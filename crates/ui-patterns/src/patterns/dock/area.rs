@@ -1932,6 +1932,18 @@ fn dock_menu_rows<P: Clone + Eq + Hash>(scene: &Scene<'_, P>, panels: &dyn DockP
     group
 }
 
+/// The state of each panel command in the scope of the group that shows `panel`: as the panel's permissions and place
+/// allow ([`dock_states`]), and disabled where the host's `dock_command_enabled` holds the command.
+fn menu_states<P: Clone + Eq + Hash>(scene: &Scene<'_, P>, panels: &dyn DockPanels<P>, panel: &P) -> Vec<(DockCommands, CommandState)> {
+    let permissions = |panel: &P| scene.permissions(panel);
+    let states = dock_states(&DockScene::new(scene.layout, scene.space, false, &permissions).floated(scene.floated), panel);
+    let held = |(command, state): (DockCommands, CommandState)| {
+        let state = if panels.dock_command_enabled(panel, command) { state } else { state.enabled(false) };
+        (command, state)
+    };
+    states.into_iter().map(held).collect()
+}
+
 /// The Auto-Collapse Iconic Panels row of a tab menu: the dock's own item row, checked from the dock's Auto-Collapse
 /// setting, which its pick reports back as the host's toggle event.
 fn auto_collapse_row(words: &MenuWords, on: bool) -> PanelRow {
@@ -1971,23 +1983,24 @@ fn panel_tab_menu_rows<P: Clone + Eq + Hash>(scene: &Scene<'_, P>, panels: &mut 
 /// The dock's rows at the top of the menu of `panel`'s icon in a collapsed column: Close and Close Tab Group when the
 /// config shows them, each where the host's `show_dock_menu_command` shows it. Close is enabled when the panel may
 /// close; Close Tab Group is enabled when every panel of the group may close, the panels the host hides included, as
-/// the workspace closes the whole group. The icon menu is outside the group's command scope, so they are item rows that
-/// [`Pass::pick`] runs as the commands.
+/// the workspace closes the whole group. The host's `dock_command_enabled` greys either. The icon menu is outside the
+/// group's command scope, so they are item rows that [`Pass::pick`] runs as the commands.
 fn icon_menu_rows<P: Clone + Eq + Hash>(scene: &Scene<'_, P>, panels: &dyn DockPanels<P>, words: &MenuWords, panel: &P) -> Vec<PanelRow> {
     let mut rows = Vec::new();
     if !scene.config.close_menu_items {
         return rows;
     }
     let row = |item: GroupItem, label: &str, enabled: bool| PanelRow::Item(Entry::new(item, Label::from(label.to_owned())).enabled(enabled));
+    let runs = |command: DockCommands| panels.dock_command_enabled(panel, command);
     let group_closes = scene
         .unpruned
         .closed_by(&Action::close_group(panel.clone()))
         .is_ok_and(|members| !members.is_empty() && members.iter().all(|member| scene.permissions(member).closable));
     if panels.show_dock_menu_command(panel, DockCommands::ClosePanel) {
-        rows.push(row(GroupItem::ClosePanel, words.panel_close.as_str(), scene.permissions(panel).closable));
+        rows.push(row(GroupItem::ClosePanel, words.panel_close.as_str(), scene.permissions(panel).closable && runs(DockCommands::ClosePanel)));
     }
     if panels.show_dock_menu_command(panel, DockCommands::CloseGroup) {
-        rows.push(row(GroupItem::CloseGroup, words.panel_close_group.as_str(), group_closes));
+        rows.push(row(GroupItem::CloseGroup, words.panel_close_group.as_str(), group_closes && runs(DockCommands::CloseGroup)));
     }
     rows
 }
@@ -2275,8 +2288,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                 // A menu with no rows never opens, so its group takes none, and shows no button for it. The Tab Group
                 // submenu is a row of its own.
                 let menu = hosted || scene.config.tab_group_item || !dock_menu_rows(scene, &**panels.borrow(), &words, shown).is_empty();
-                let permissions = |panel: &P| scene.permissions(panel);
-                let mut states = dock_states(&DockScene::new(scene.layout, scene.space, false, &permissions).floated(scene.floated), shown);
+                let mut states = menu_states(scene, &**panels.borrow(), shown);
                 names.retitle(&mut states, &command_words);
                 GroupParts { titles, hosted, menu, tab, states }
             })
@@ -2307,7 +2319,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                 .zones(scene.config.zone_rule())
                 .movable(scene.permissions(shown).movable)
                 .tab_menu(tab.clone())
-                .panel_menu_shown(*hosted || scene.config.panel_menu_always)
+                .panel_menu_shown(*hosted || scene.config.panel_menu_always || panels.borrow().panel_menu_button(&members[at]))
                 .panel_menu_icon(scene.config.panel_menu_icon.clone())
                 .panel_menu_glyphs(scene.config.panel_menu_glyphs)
                 .tab_look(scene.config.tab_look)
@@ -3626,7 +3638,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             target.placing = Some(Placing::new(scene.sizes, &spec_of, &protected).window(window.id));
             // The window is an instance of the group scope: its menu's command rows reach it, and run on its active
             // panel through the same path as a docked group's.
-            let mut states = dock_states(&DockScene::new(scene.layout, scene.space, false, &policy).floated(scene.floated), &active);
+            let mut states = menu_states(scene, &**self.panels.borrow(), &active);
             body.env.get::<DockCommandNames>().retitle(&mut states, &body.words::<DockCommandWords>());
             let mut commands = Vec::new();
             let spec = scene.spec(&active);

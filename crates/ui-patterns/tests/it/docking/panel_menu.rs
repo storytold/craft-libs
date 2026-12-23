@@ -511,6 +511,60 @@ fn close_tab_group_in_the_icon_menu_counts_the_hidden_panels_of_the_group() {
     assert_eq!(panels_of(&workspace), vec![2, 3, 4, 1], "opening the menu changed no layout");
 }
 
+/// A host with no rows of its own whose panels 0 and 3 show the panel menu button and are held open: their closing
+/// commands may not run now.
+struct HoldsOpen;
+
+impl DockPanels<usize> for HoldsOpen {
+    fn body(&mut self, _: &usize, _: &mut Ui, _: &mut BodyCx<'_>) {}
+
+    fn panel_menu_button(&self, panel: &usize) -> bool {
+        matches!(panel, 0 | 3)
+    }
+
+    fn dock_command_enabled(&self, panel: &usize, command: craft_ui::docking::DockCommands) -> bool {
+        use craft_ui::docking::DockCommands;
+        !matches!(panel, 0 | 3) || !matches!(command, DockCommands::ClosePanel | DockCommands::CloseGroup)
+    }
+}
+
+/// A host shows the panel menu button for one panel without rows of its own, and greys that panel's Close and Close Tab
+/// Group there, where a click on them closes nothing; its other dock rows stay enabled.
+#[trial]
+fn a_host_shows_one_panels_menu_button_and_greys_its_close_rows() {
+    let root = Node::split(Axis::X, SplitSize::Ratio(0.5), Node::tabs(vec![0usize, 1], 0), Node::tabs(vec![2, 5], 0));
+    let workspace = Rc::new(RefCell::new(Arc::new(Workspace::new(Layout::new(Some(root), Vec::new())))));
+    let (held, specs) = (Rc::clone(&workspace), Tracked::new(Specs));
+    let mut fixture = Fixture::new(move |ui| {
+        let mut shown = held.borrow().clone();
+        DockArea::new("Dock", Bind::bound(&mut shown), &specs, &mut HoldsOpen, DockConfig::default()).show(ui);
+        *held.borrow_mut() = shown;
+    });
+    fixture.room(Vec2::new(1200.0, 600.0)).settle();
+    let buttons: Vec<Target> =
+        fixture.by_role(Role::BUTTON).into_iter().filter(|button| fixture.tree().name_of(button.node) == Some("Panel Menu")).collect();
+    assert_eq!(buttons.len(), 1, "only panel 0's group shows the button");
+    fixture.click(&buttons[0]).idle(2);
+    assert!(disabled(&fixture, "Close") && disabled(&fixture, "Close Tab Group"), "the host holds panel 0 open");
+    assert!(!disabled(&fixture, "Float"), "the other dock rows stay enabled");
+    let close = fixture.by_label("Close").expect("the menu's Close row");
+    fixture.click(&close).idle(2);
+    assert_eq!(panels_of(&workspace), vec![0, 1, 2, 5], "a greyed Close closes nothing");
+}
+
+/// The commands a host holds on a panel are greyed in the menu of the panel's icon too, and only there.
+#[trial]
+fn the_icon_menu_greys_the_close_rows_the_host_holds() {
+    let (mut fixture, _) = collapsed_dock_of(DockConfig::default(), Specs, HoldsOpen);
+    let icon = fixture.by_label("Panel 3").expect("the second icon of the first group");
+    right_click(&mut fixture, &icon);
+    assert!(disabled(&fixture, "Close") && disabled(&fixture, "Close Tab Group"), "the host holds panel 3 open");
+    fixture.key(Key::Escape, Modifiers::NONE).idle(2);
+    let icon = fixture.by_label("Panel 4").expect("the icon of the second group");
+    right_click(&mut fixture, &icon);
+    assert!(!disabled(&fixture, "Close") && !disabled(&fixture, "Close Tab Group"), "panel 4 may close");
+}
+
 /// Floats panel 2 through the panel menu of the second group.
 fn float_second_group(fixture: &mut Fixture) {
     let buttons: Vec<_> =
