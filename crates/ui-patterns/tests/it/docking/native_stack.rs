@@ -48,6 +48,33 @@ fn framed(inner: Rect, outer: Rect) -> ViewportInfo {
     }
 }
 
+/// The scales of the monitors the windows are on.
+#[derive(Clone, Copy, Debug)]
+struct Scales {
+    main: f32,
+    left: f32,
+    right: f32,
+}
+
+impl Scales {
+    const ONE: Self = Self { main: 1.0, left: 1.0, right: 1.0 };
+}
+
+/// How many of the units the rects here are in make a point of a window at `scale`: a window reports its place in points
+/// of its own scale, except on macOS.
+fn points(os: Os, scale: f32) -> f32 {
+    if os == Os::Mac { 1.0 } else { scale }
+}
+
+fn over(rect: Rect, by: f32) -> Rect {
+    Rect::from_min_max(rect.min / by, rect.max / by)
+}
+
+fn at_scale(os: Os, info: ViewportInfo, scale: f32) -> ViewportInfo {
+    let by = |rect: Rect| over(rect, points(os, scale));
+    ViewportInfo { inner_rect: info.inner_rect.map(by), outer_rect: info.outer_rect.map(by), native_pixels_per_point: Some(scale), ..info }
+}
+
 /// A dock that floats a release no spot takes, as DesignCraft's does, with the two palettes open where they lie.
 struct Desk {
     windows: Windows,
@@ -62,10 +89,15 @@ struct Desk {
 impl Desk {
     /// The desk on `os`, with the right palette's window reporting `right` once it opens.
     fn on(os: Os, right: ViewportInfo) -> Self {
+        Self::scaled(os, right, Scales::ONE)
+    }
+
+    /// [`Self::on`], with the windows on monitors of `scales`.
+    fn scaled(os: Os, right: ViewportInfo, scales: Scales) -> Self {
         let shell = ShellInfo::default().os(os).caps(Caps::native(os));
         let windows = Windows::with(InstallSpec::new(shell, Arc::new(FakeSystem::new())));
-        windows.root_info(info(MAIN_AT));
-        let in_main = |rect: Rect| rect.translate(-MAIN_AT.min.to_vec2());
+        windows.root_info(at_scale(os, info(MAIN_AT), scales.main));
+        let in_main = |rect: Rect| over(rect.translate(-MAIN_AT.min.to_vec2()), points(os, scales.main));
         let floating = vec![Floating::single(100, vec![LEFT], 0, in_main(LEFT_AT)), Floating::single(101, vec![RIGHT], 0, in_main(RIGHT_AT))];
         let workspace = Arc::new(Workspace::new(Layout::new(Some(Node::tabs(vec![DOCKED], 0)), floating)));
         let mut desk =
@@ -80,11 +112,11 @@ impl Desk {
                     .filter_map(|(viewport, builder)| builder.position.map(|at| (*viewport, at))),
             );
         }
-        let at = |rect: Rect| opened.iter().find(|(_, at)| rect.expand(2.0).contains(*at)).map(|(viewport, _)| *viewport);
+        let at = |rect: Rect| opened.iter().find(|(_, at)| rect.expand(2.0).contains(*at * points(os, scales.main))).map(|(viewport, _)| *viewport);
         desk.left = at(LEFT_AT).expect("the left palette opens its OS window where it lies");
         desk.right = at(RIGHT_AT).expect("the right palette opens its OS window where it lies");
-        desk.windows.own_info(desk.left, info(LEFT_AT));
-        desk.windows.own_info(desk.right, right);
+        desk.windows.own_info(desk.left, at_scale(os, info(LEFT_AT), scales.left));
+        desk.windows.own_info(desk.right, at_scale(os, right, scales.right));
         for _ in 0..3 {
             desk.frame(vec![]);
         }
@@ -175,21 +207,35 @@ fn a_tab_let_go_over_a_palettes_title_bar_does_not_reach_the_main_window_under_i
     }
 }
 
-/// A tab let go over another palette's own title row, which takes no panel, floats its panel where it was let go: the
-/// OS window of a palette it was alone in moves under the pointer. The same holds for a palette that lies off the main
-/// window and one on a monitor of another scale.
+/// A panel alone in its palette, let go by its tab where nothing takes it, moves its OS window under the pointer: over
+/// another palette's own title row, on the main window or off it, over its own title row and over the bare desktop, on
+/// monitors of any scales.
 #[trial]
-fn a_lone_tab_let_go_over_a_palettes_title_row_moves_its_window_there() {
+fn a_lone_tab_let_go_where_nothing_takes_it_moves_its_window_there() {
     let off_main = Rect::from_min_size(Pos2::new(1300.0, 900.0), RIGHT_AT.size());
+    let low = Rect::from_min_size(Pos2::new(600.0, 760.0), RIGHT_AT.size());
+    let title_of = |rect: Rect| Pos2::new(rect.center().x, rect.min.y + 6.0);
+    let places = [
+        (RIGHT_AT, title_of(RIGHT_AT)),
+        (off_main, title_of(off_main)),
+        (low, title_of(low)),
+        (RIGHT_AT, title_of(LEFT_AT)),
+        (RIGHT_AT, Pos2::new(1500.0, 300.0)),
+    ];
+    let scales = [
+        Scales::ONE,
+        Scales { right: 2.0, ..Scales::ONE },
+        Scales { left: 2.0, ..Scales::ONE },
+        Scales { main: 2.0, ..Scales::ONE },
+        Scales { left: 1.5, right: 2.0, ..Scales::ONE },
+    ];
+    let mut wrong = Vec::new();
     for os in SYSTEMS {
-        for (right_px, scale) in [(RIGHT_AT, 1.0), (off_main, 1.0), (RIGHT_AT, 2.0)] {
-            // A window reports its place in points of its own scale, except on macOS.
-            let points = if os == Os::Mac { 1.0 } else { scale };
-            let rect = Rect::from_min_max(right_px.min / points, right_px.max / points);
-            let mut desk = Desk::on(os, ViewportInfo { native_pixels_per_point: Some(scale), ..info(rect) });
+        for ((right_at, at), scales) in places.into_iter().flat_map(|place| scales.map(|scales| (place, scales))) {
+            let mut desk = Desk::scaled(os, info(right_at), scales);
+            let own = points(os, scales.left);
             let from = desk.tab_of(desk.left).center();
-            let at = Pos2::new(right_px.center().x, right_px.min.y + 6.0);
-            let over = at - LEFT_AT.min.to_vec2();
+            let over = Pos2::ZERO + (at - LEFT_AT.min) / own;
             desk.frame(vec![moved(from)]);
             desk.frame(vec![press(from)]);
             for step in 1..=4 {
@@ -205,16 +251,18 @@ fn a_lone_tab_let_go_over_a_palettes_title_row_moves_its_window_there() {
                     }
                 }
             }
-            let case = format!("{os:?}, palette at {right_px:?}, scale {scale}");
-            let window = Rect::from_min_size(to.unwrap_or_else(|| panic!("the window moves: {case}")), LEFT_AT.size());
-            assert!(window.contains(at) && at.y < window.min.y + 30.0, "the title row is under the pointer at {at:?}: {window:?}, {case}");
             let layout = desk.workspace.layout();
-            let kept = layout.floating.iter().find(|window| window.contains(&LEFT)).expect("the panel floats");
-            let place = Rect::from_min_size(kept.rect.min + MAIN_AT.min.to_vec2(), kept.rect.size());
-            assert!(
-                (place.min - window.min).length() < 2.0 && place.size() == window.size(),
-                "the layout keeps that place: {place:?}, {window:?}, {case}"
-            );
+            let kept = layout.floating.iter().find(|window| window.contains(&LEFT)).map(|window| window.rect);
+            let main = points(os, scales.main);
+            // The layout keeps an open palette's rect from the main window's corner, in the palette's own points.
+            let place = kept.map(|rect| Pos2::ZERO + (rect.min.to_vec2() + MAIN_AT.min.to_vec2() / main) * own);
+            let window = to.map(|to| Rect::from_min_size(Pos2::ZERO + to.to_vec2() * own, LEFT_AT.size()));
+            let under = window.is_some_and(|window| window.contains(at) && at.y < window.min.y + 30.0 * own);
+            let same = window.zip(place).is_some_and(|(window, place)| (window.min - place).length() < 2.0 * own);
+            if !under || !same {
+                wrong.push(format!("{os:?}, let go at {at:?}, right palette at {right_at:?}, {scales:?}: sent to {window:?}, kept at {place:?}"));
+            }
         }
     }
+    assert!(wrong.is_empty(), "the title row is under the pointer and the layout keeps that place:\n{}", wrong.join("\n"));
 }

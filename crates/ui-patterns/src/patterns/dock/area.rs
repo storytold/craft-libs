@@ -460,8 +460,8 @@ struct Fit<P> {
 struct Proposed<P> {
     action: Action<P>,
     then: Vec<Action<P>>,
-    /// Whether a target of the dock took this drop, so its rect is the place let go, in the main window's points: a move
-    /// of a floating window also records its native placement.
+    /// Whether a target of the dock took this drop, so its rect is the place let go: a move of a floating window that has
+    /// a native placement also records that place there.
     dropped: bool,
 }
 
@@ -3770,8 +3770,10 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             target.rtl = scene.rtl;
             target.space = Some(scene.space);
             // An OS window's points are its own, while the floating layout is in the main window's.
-            let in_main = |at: Pos2| native::to_main(&ctx, at).unwrap_or(at);
-            target.in_space = opening.spec.is_some().then_some(&in_main as &dyn Fn(Pos2) -> Pos2);
+            let in_main = |at: Pos2, moved: Option<&Floating<P>>| {
+                native::to_main(&ctx, at, moved.and_then(|window| window.native.as_ref()).map(|native| native.scale)).unwrap_or(at)
+            };
+            target.in_space = opening.spec.is_some().then_some(&in_main);
             target.float_on_empty = scene.config.float_on_empty_drop;
             target.title_bar_docks = scene.config.title_bar_docks;
             // The scene's layout is the pruned view the windows show, so the placing hides nothing more.

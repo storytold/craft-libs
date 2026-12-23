@@ -11,7 +11,7 @@ use crate::contract::{Component, Cx, DropMark, DropOperation, DropTarget, NameBe
 use crate::primitives::IconSpec;
 use crate::runtime::drag::{self, DragPreview};
 use crate::runtime::env::{AppValues, EnvValue, EnvView, Label};
-use craft_behavior::dock::{Action, DockEdge, DockPlacement, Layout, Node, Permissions, Target};
+use craft_behavior::dock::{Action, DockEdge, DockPlacement, Floating, Layout, Node, Permissions, Target};
 use craft_behavior::{CancelReason, DockSide};
 use egui::{Context, Id, Pos2, Rect, Vec2};
 use std::hash::Hash;
@@ -386,9 +386,10 @@ pub struct DockDropTarget<'a, P> {
     pub rtl: bool,
     /// Where a floating drop lands. Without it the target only docks.
     pub space: Option<&'a FloatSpace<P>>,
-    /// Maps a point of the target's own window into the points of `space`, for a target in a floating panel's OS window
-    /// (`native::to_main`): a floating drop lands at the place the pointer has there. Without it the points are the same.
-    pub in_space: Option<&'a dyn Fn(Pos2) -> Pos2>,
+    /// Maps a point of the target's own window into `space`, for a target in a floating panel's OS window
+    /// (`native::to_main`), given the window the drop moves, if it moves a whole one: a floating drop lands at the place
+    /// the pointer has there. Without it the points are the same.
+    pub in_space: Option<InSpace<'a, P>>,
     /// A release that no spot takes floats the unit, except over the unit's own group (`DockConfig::float_on_empty_drop`).
     pub float_on_empty: bool,
     /// A floating window dragged by its title bar docks on a spot (`DockConfig::title_bar_docks`). Off: it only moves.
@@ -396,6 +397,9 @@ pub struct DockDropTarget<'a, P> {
     /// How the dock lays out its panels, for the region a drop gives them. Without it every mark is the spot's.
     pub placing: Option<Placing<'a, P>>,
 }
+
+/// See [`DockDropTarget::in_space`].
+type InSpace<'a, P> = &'a dyn Fn(Pos2, Option<&Floating<P>>) -> Pos2;
 
 impl<'a, P> DockDropTarget<'a, P> {
     /// The target of `dock` over `layout`: it docks on spots and floats nothing until `space` is set.
@@ -476,20 +480,18 @@ impl<P: Clone + Eq + Hash + Send + 'static> DockDropTarget<'_, P> {
         self.float_under(&unit, at, drag)
     }
 
-    /// [`Self::float`] for the pointer at `at` in the target's own window: the action's rect is in the points of
-    /// `space`, and the marks are where the target's window shows that place. An OS window can lie outside the float
-    /// area, on the desktop, where the float lands under the pointer too.
+    /// [`Self::float`] for the pointer at `at` in the target's own window: the action's rect is in `space`, and the marks
+    /// are where the target's window shows that place. From an OS window the float lands on the desktop, so it is under
+    /// the pointer also where it reaches out of the float area; the area still tells which edge a strip keeps to.
     fn float_under(&self, unit: &DragUnit<P>, at: Pos2, drag: &impl DockDrag<P>) -> Option<DockDropped<P>> {
         let space = self.space?;
         let Some(in_space) = self.in_space else { return self.float(space, unit, at, drag) };
-        let to = in_space(at);
-        let mut dropped = if space.area.contains(to) {
-            self.float(space, unit, to, drag)?
-        } else {
-            let mut around = space.clone();
-            around.area = space.area.union(Rect::from_center_size(to, space.area.size() * 2.0));
-            self.float(&around, unit, to, drag)?
-        };
+        let to = in_space(at, self.whole_window(unit));
+        let mut desktop = space.clone();
+        // Around the area's own centre, which splits the two edges.
+        let centre = space.area.center();
+        desktop.area = Rect::from_center_size(centre, ((to - centre).abs() + space.area.size() * 2.0) * 2.0);
+        let mut dropped = self.float(&desktop, unit, to, drag)?;
         let back = at - to;
         if let DropMark::Region { area, .. } = dropped.mark {
             dropped.mark = DropMark::region(area.translate(back));
@@ -498,6 +500,13 @@ impl<P: Clone + Eq + Hash + Send + 'static> DockDropTarget<'_, P> {
             beside.clear = beside.clear.translate(back);
         }
         Some(dropped)
+    }
+
+    /// The floating window `unit` is the whole of.
+    fn whole_window(&self, unit: &DragUnit<P>) -> Option<&Floating<P>> {
+        let window = self.layout.floating.iter().find(|window| window.contains(unit.lead()))?;
+        let moving = moving_panels(self.layout, unit);
+        window.panels().all(|panel| moving.contains(panel)).then_some(window)
     }
 
     /// The region a drop of `unit` on `spot` marks: for a tab join, the group it joins as shown now (production's
@@ -544,9 +553,7 @@ impl<P: Clone + Eq + Hash + Send + 'static> DockDropTarget<'_, P> {
             };
             keep_open_after_float(self.layout, after, shown)
         };
-        if let Some(window) = self.layout.floating.iter().find(|window| window.contains(unit.lead()))
-            && window.panels().all(|panel| moving_panels(self.layout, unit).contains(panel))
-        {
+        if let Some(window) = self.whole_window(unit) {
             // The point grabbed stays under the pointer, inside the float area; without the press, the title row.
             let (rect, edge, mark) = match (press, strip.filter(|_| window.column.iconic)) {
                 (Some(press), _) => {
