@@ -435,6 +435,27 @@ fn the_stores_face_wins_over_its_copy_in_the_os_folder() {
 }
 
 #[test]
+fn the_build_the_stores_manifest_lists_wins_over_one_left_beside_it() {
+    let root = temp("store-builds");
+    let store = root.join("home/.local/share/craft-fonts");
+    let bytes = font(&spec("Made Sans", "Regular", 400));
+    for name in ["Made-1.ttf", "Made-2.ttf"] {
+        write(&store.join("own-app-made").join(name), &bytes);
+    }
+    let cat = Catalog::new(linux_env(&root)).with_font_service(false);
+    // Whichever sorts first, and also when only the manifest changed since the last scan.
+    for listed in ["Made-2.ttf", "Made-1.ttf", "Made-2.ttf"] {
+        let manifest = format!(r#"{{"version":1,"families":[{{"dir":"own-app-made","files":[{{"name":"{listed}"}}]}}]}}"#);
+        write(&store.join("manifest.json"), manifest);
+        cat.rescan();
+        let styles = cat.styles("Made Sans");
+        assert_eq!(styles.len(), 1);
+        assert_eq!(styles[0].path, Some(store.join("own-app-made").join(listed)));
+        assert_eq!(cat.versions(&styles[0]).len(), 2);
+    }
+}
+
+#[test]
 fn installed_and_removed_fonts_are_seen_without_a_restart() {
     let root = temp("rescan");
     let cat = system(&root);
@@ -1488,6 +1509,65 @@ fn a_font_in_a_confined_folder_loads() {
     let mut read = Vec::new();
     face.open_file().unwrap().read_to_end(&mut read).unwrap();
     assert_eq!(read, inside);
+}
+
+/// The manifest of a font store in a confined folder is read like its fonts: not through a link out of the folder.
+#[cfg(unix)]
+#[test]
+fn a_confined_stores_manifest_is_not_read_from_outside() {
+    let root = temp("confined-manifest");
+    let _remove = RemoveOnDrop(root.clone());
+    let store = root.join("home/.local/share/craft-fonts");
+    let bytes = font(&spec("Made Sans", "Regular", 400));
+    for name in ["Made-1.ttf", "Made-2.ttf"] {
+        write(&store.join("own-app-made").join(name), &bytes);
+    }
+    let manifest = r#"{"version":1,"families":[{"dir":"own-app-made","files":[{"name":"Made-2.ttf"}]}]}"#;
+    let (inside, outside) = (store.join("manifest.json"), root.join("elsewhere/manifest.json"));
+    write(&inside, manifest);
+    write(&outside, manifest);
+    let picked = |confined: bool| {
+        let cat = Catalog::new(linux_env(&root)).with_font_service(false);
+        if confined {
+            cat.set_confined_dirs(vec![store.clone()]);
+        }
+        cat.styles("Made Sans")[0].path.clone().unwrap().file_name().unwrap().to_owned()
+    };
+    assert_eq!(picked(true), "Made-2.ttf", "the manifest in the folder decides");
+    std::fs::remove_file(&inside).unwrap();
+    std::os::unix::fs::symlink(&outside, &inside).unwrap();
+    assert_eq!(picked(false), "Made-2.ttf", "a store that isn't confined can keep its manifest elsewhere");
+    assert_eq!(picked(true), "Made-1.ttf", "without a manifest the first file by path is listed");
+}
+
+/// A store reached through a link into a confined folder keeps that check when the link leads elsewhere after the walk.
+#[cfg(unix)]
+#[test]
+fn a_store_link_moved_during_the_scan_gives_no_manifest_from_outside() {
+    use std::os::unix::fs::symlink;
+    let root = temp("confined-manifest-swap");
+    let _remove = RemoveOnDrop(root.clone());
+    let (picked, elsewhere) = (root.join("picked"), root.join("elsewhere"));
+    let store = root.join("home/.local/share/craft-fonts");
+    let bytes = font(&spec("Made Sans", "Regular", 400));
+    for name in ["Made-1.ttf", "Made-2.ttf"] {
+        write(&picked.join("own-app-made").join(name), &bytes);
+    }
+    write(&elsewhere.join("manifest.json"), r#"{"version":1,"families":[{"dir":"own-app-made","files":[{"name":"Made-2.ttf"}]}]}"#);
+    // The fonts stay the confined folder's, so that only the manifest comes from outside.
+    symlink(picked.join("own-app-made"), elsewhere.join("own-app-made")).unwrap();
+    std::fs::create_dir_all(store.parent().unwrap()).unwrap();
+    symlink(&picked, &store).unwrap();
+    let cat = Catalog::new(linux_env(&root)).with_font_service(false);
+    cat.set_confined_dirs(vec![picked]);
+    crate::confined::AFTER_WALK.set(Some(Box::new(move || {
+        std::fs::remove_file(&store).unwrap();
+        symlink(elsewhere, store).unwrap();
+    })));
+    let styles = cat.styles("Made Sans");
+    assert!(crate::confined::AFTER_WALK.take().is_none(), "the scan ran the swap");
+    let listed = styles[0].path.as_deref().and_then(Path::file_name).unwrap();
+    assert_eq!(listed, "Made-1.ttf", "without a manifest the first file by path is listed");
 }
 
 /// A font store in a confined folder gives no font once a link out of the folder takes its place, and its return is a

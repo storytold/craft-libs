@@ -9,7 +9,7 @@ use craft_ui::runtime::commands::{self, CommandRef, CommandSet as _, CommandStat
 use craft_ui::runtime::frame;
 use craft_ui::testing::{Fixture, trial};
 use craft_ui::text::{NumberField, TextField};
-use egui::{Event, Id, Key, Modifiers, Vec2};
+use egui::{Event, Id, ImeEvent, Key, Modifiers, Vec2};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
@@ -124,6 +124,41 @@ fn undo_with_no_step_in_the_field_runs_the_app_command() {
     rig.fixture.command_state(EditCommands::Undo, CommandState::new().enabled(false));
     rig.fixture.settle();
     assert!(rig.disabled(EditCommands::Undo), "with neither the field nor the app able to undo, the toolbar's Undo is disabled");
+}
+
+/// While text is composed in the field, Undo and Redo are the field's, though it has no step for them: Redo does nothing,
+/// Undo takes the composition back, and neither runs the app's command, whether a toolbar, a menu or a key gave it.
+#[trial]
+fn undo_and_redo_while_text_is_composed_stay_in_the_field() {
+    let history = [EditCommands::Undo, EditCommands::Redo].map(|command| CommandRef::from(command).id);
+    let fired = |rig: &Rig| -> Vec<String> {
+        frame::take_output(rig.fixture.ctx()).fired.into_iter().map(|fired| fired.command.id).filter(|id| history.contains(id)).collect()
+    };
+    for from in ["the toolbar", "a menu before the UI", "a menu in the UI", "a key"] {
+        let mut rig = rig(true);
+        rig.fixture.frame(vec![Event::Ime(ImeEvent::Preedit { text: "7".to_owned(), active_range_chars: None })]).settle();
+        for (command, shown) in [(EditCommands::Redo, "hello7"), (EditCommands::Undo, "hello")] {
+            let ran = match from {
+                "the toolbar" => rig.press(command),
+                "a key" => {
+                    frame::take_output(rig.fixture.ctx());
+                    let shift = if command == EditCommands::Redo { Modifiers::SHIFT } else { Modifiers::NONE };
+                    rig.fixture.key(Key::Z, Modifiers::COMMAND | shift).settle();
+                    fired(&rig)
+                }
+                _ => {
+                    frame::take_output(rig.fixture.ctx());
+                    rig.menu.set(Some((command, from == "a menu in the UI")));
+                    rig.fixture.settle();
+                    fired(&rig)
+                }
+            };
+            assert_eq!(ran, Vec::<String>::new(), "{command:?} from {from} runs nothing of the app's");
+            let field = rig.fixture.by_label("Name").expect("the field");
+            assert_eq!(rig.fixture.tree().value_of(field.node), Some(shown), "after {command:?} from {from}");
+            assert_eq!(*rig.text.borrow(), "hello", "the app's value after {command:?} from {from}");
+        }
+    }
 }
 
 /// Enter hands the typing to the app as a committed value, which the app's Undo takes back. With the focus still in the
