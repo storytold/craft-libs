@@ -297,7 +297,7 @@ fn gopro_vc5_dng_decodes() {
 }
 
 /// The codec makes one 12- or 14-bit Bayer mosaic whatever the IFD says: the depth is the codec's, and an IFD
-/// that declares another raster is refused, by the header probe too.
+/// that declares another raster is refused. The header probe still describes a sound one, so it can be catalogued.
 #[test]
 fn gpr_results_describe_the_decoded_mosaic() {
     let stream = || crate::vc5::synthetic_stream(64, 48, [4000, 8192, 8192, 8192], 0);
@@ -319,11 +319,14 @@ fn gpr_results_describe_the_decoded_mosaic() {
     for (what, tags) in refused {
         let bytes = write(&[gpr_ifd(stream(), [0, 1, 1, 2], &tags)]);
         assert!(matches!(decode(&bytes), Err(RawError::Unsupported(_))), "{what}: {:?}", decode(&bytes).map(|i| i.info()));
-        assert!(matches!(probe_info(&bytes), Err(RawError::Unsupported(_))), "{what}: header");
+        // (several samples behind a CFA and 32-bit integers are refused in any DNG)
+        let described = probe_info(&bytes).is_ok_and(|info| (info.width, info.height) == (64, 48));
+        assert_eq!(described, !matches!(what, "three samples" | "32-bit"), "{what}: header");
     }
-    // a pattern that isn't the 2 × 2 cell the stream is laid out by
+    // a pattern that isn't the 2 × 2 cell the stream is laid out by is damage, to the header probe too
     let bytes = write(&[gpr_ifd(stream(), [0, 1, 1, 2], &[(t::CFA_REPEAT_PATTERN_DIM, short(&[1, 4]))])]);
-    assert!(decode(&bytes).is_err());
+    assert!(matches!(decode(&bytes), Err(RawError::Corrupt(_))));
+    assert!(matches!(probe_info(&bytes), Err(RawError::Corrupt(_))));
     // nor as the reduced copy of a LinearRaw image
     let mut main = gpr_ifd(stream(), [0, 1, 1, 2], &[(t::PHOTOMETRIC, short(&[t::photometric::LINEAR_RAW]))]);
     main.set(t::IMAGE_WIDTH, Value::Long(vec![128]));
