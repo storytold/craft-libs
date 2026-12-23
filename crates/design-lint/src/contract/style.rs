@@ -173,7 +173,7 @@ fn style_fields(cx: &Cx<'_>, s: &ItemStruct, out: &mut Vec<Finding>) {
     }
 }
 
-fn names_type(ty: &Type, name: &str) -> bool {
+pub(super) fn names_type(ty: &Type, name: &str) -> bool {
     struct Find<'n>(&'n str, bool);
     impl<'ast> Visit<'ast> for Find<'_> {
         fn visit_path_segment(&mut self, s: &'ast syn::PathSegment) {
@@ -229,7 +229,7 @@ struct Walk<'c, 'a> {
     in_style: bool,
 }
 
-fn is_style_fn(sig: &syn::Signature) -> bool {
+pub(super) fn is_style_fn(sig: &syn::Signature) -> bool {
     sig.ident == "style" || sig.inputs.iter().any(|a| matches!(a, syn::FnArg::Typed(t) if names_type(&t.ty, "StyleCx")))
 }
 

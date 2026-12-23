@@ -12,6 +12,7 @@ pub(crate) mod scene_reader;
 pub(crate) mod scene_ribbon;
 #[cfg(feature = "timeline")]
 pub(crate) mod scene_timeline;
+pub(crate) mod text_looks;
 pub(crate) mod viewer;
 
 craft_ui::registry!();

@@ -126,3 +126,22 @@ mod testing {
 struct Face {
     side: f32,
 }
+
+impl Component for Tag {
+    fn style(cx: &StyleCx<'_>, key: TagStyleKey) -> TagStyle {
+        let text = TextLook::new(key.role, cx.quiet_ink());
+        TagStyle { line: cx.tokens.typography.get(text.role).line_height, text }
+    }
+
+    fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
+        let button = DialogButton { role: self.role };
+        let look = button;
+        {
+            let look = &cx.style.text;
+            let _ = look.size(cx.sizes);
+        }
+        let _ = look.role;
+        let _ = self.lines.iter().map(|line| line.role).count();
+        cx.layout(&TextRun::new("a").look(&cx.style.text)).size() + rule(self.role)
+    }
+}

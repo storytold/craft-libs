@@ -31,7 +31,7 @@ fn rules_at(src: &str, path: &str, scope: &StaticScope) -> Vec<&'static str> {
 }
 
 /// Reject fixtures: file and the rules it must trigger (all of them, nothing else).
-const REJECT: [(&str, &[&str]); 21] = [
+const REJECT: [(&str, &[&str]); 22] = [
     ("behavior-pipeline-only.rs", &["behavior/pipeline-only"]),
     ("props-reserved-setter.rs", &["props/reserved-setter"]),
     ("props-hand-setter.rs", &["props/hand-setter"]),
@@ -46,6 +46,7 @@ const REJECT: [(&str, &[&str]); 21] = [
     ("style-instance-setter.rs", &["style/instance-setter"]),
     ("style-to-egui.rs", &["style/to-egui"]),
     ("style-open.rs", &["style/open"]),
+    ("style-text-role.rs", &["style/text-role"]),
     ("contract-entry.rs", &["contract/entry"]),
     ("contract-shadow.rs", &["contract/shadow"]),
     ("contract-widget.rs", &["contract/widget"]),
@@ -81,6 +82,16 @@ fn a_private_style_and_a_private_field_are_flagged_outside_stories() {
     for path in ["crates/x/src/chips/stories.rs", "crates/x/src/chips/view_stories.rs", "crates/x/src/chips/testing/kit.rs"] {
         assert!(rules_at(&src, path, &scope()).is_empty(), "{path}");
     }
+}
+
+#[test]
+fn every_way_a_look_loses_all_but_its_role_is_flagged() {
+    let found = analyze_contract(&fixture("reject", "style-text-role.rs"), Path::new(FAMILY), &scope(), false);
+    let src = fixture("reject", "style-text-role.rs");
+    let expected: Vec<usize> = src.lines().enumerate().filter(|(_, line)| line.contains("// flagged")).map(|(at, _)| at + 1).collect();
+    assert_eq!(found.iter().map(|f| f.line).collect::<Vec<_>>(), expected, "{found:?}");
+    // Outside the layers a workspace maps (an app's own code) the rule says nothing.
+    assert!(rules_at(&src, "apps/x/src/panel.rs", &scope()).is_empty());
 }
 
 #[test]
