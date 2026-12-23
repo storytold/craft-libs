@@ -17,7 +17,7 @@ pub enum Trigger {
     /// pop-up buttons and dropdowns do, so a press held past the click time still opens it; the release that
     /// completes the click is part of that opening.
     Click,
-    /// A primary press on the opener toggles, and a secondary click inside it toggles too, hanging the layer from the
+    /// A primary press on the opener toggles, and a secondary click where it shows toggles too, hanging the layer from the
     /// opener as a press does (a pop-up menu button). Keyboard and accessibility activation toggle it too.
     Press,
     /// A context request (right click, the Menu key, AccessKit `ShowContextMenu`) opens.
@@ -111,11 +111,7 @@ impl Opener {
         let (fired, opening, pressed, clicked) = pointer::with_pass_raw(&anchor.ctx, |pass| {
             let Some(frame) = pass.frame.as_ref() else { return (false, Opening::Plain, false, false) };
             let inside = frame.pos.is_some_and(|pos| over_visible(anchor, pos));
-            let released_at = if trigger == Trigger::Context {
-                last_secondary(frame)
-            } else {
-                frame.pos.filter(|_| frame.release == Some(PointerButton::Secondary))
-            };
+            let released_at = last_secondary(frame).filter(|_| trigger == Trigger::Context || frame.release == Some(PointerButton::Secondary));
             let pointer = released_at.and_then(|pos| context_release_at(anchor, pos));
             let by_pointer = pointer.is_some();
             // A root opener opens on the primary press inside it, as a pop-up button does, however long the press is
@@ -199,7 +195,7 @@ pub(super) fn secondary_release_in(response: &Response) -> bool {
     pointer::with_pass_raw(&response.ctx, |pass| {
         pass.frame.as_ref().is_some_and(|frame| {
             frame.release == Some(PointerButton::Secondary)
-                && frame.pos.is_some_and(|pos| {
+                && last_secondary(frame).is_some_and(|pos| {
                     areas::layer_at(&response.ctx, pos) == Some(response.layer_id)
                         && response.interact_rect.contains(areas::layer_map(&response.ctx, response.layer_id).map_or(pos, |map| map.to_layer(pos)))
                 })

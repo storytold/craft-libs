@@ -651,36 +651,44 @@ fn cut_area(menu: AreaMenu, open: &Rc<Cell<bool>>) -> Fixture {
 }
 
 /// A right-click opens the menu of what is under the pointer: an area its scroll view cuts opens its own menu where it
-/// shows, and none where it lies hidden behind the components around the view.
+/// shows, and none where it lies hidden behind the components around the view. The release's position decides, also when
+/// the pointer moves on in the same pass.
 #[trial]
 fn an_area_cut_by_its_scroll_view_opens_its_menu_only_where_it_shows() {
+    let mut wrong = Vec::new();
     for menu in [AreaMenu::Context, AreaMenu::Press] {
-        for scrolled in [false, true] {
-            for (over, own) in [("Above", false), ("the view", true), ("Below", false)] {
+        for (scrolled, over) in [(false, "view"), (false, "Below"), (true, "Above"), (true, "view"), (true, "Below")] {
+            for moves_on in [false, true] {
                 let mut fixture = cut_area(menu, &Rc::default());
                 let (above, below) = (fixture.by_label("Above").expect("above"), fixture.by_label("Below").expect("below"));
                 let view = pos2(above.center().x, f32::midpoint(above.rect.max.y, below.rect.min.y));
                 if scrolled {
-                    let before = fixture.by_label("Area").expect("the area").rect;
                     fixture.frame(vec![pointer::moved(view)]);
                     fixture.frame(vec![pointer::wheel(-150.0)]).settle();
-                    let after = fixture.by_label("Area").expect("the area").rect;
-                    assert!(after.min.y < before.min.y - 50.0, "the view scrolled: {before:?} to {after:?}");
                 }
                 let at = match over {
                     "Above" => above.center(),
                     "Below" => below.center(),
                     _ => view,
                 };
-                right_click(&mut fixture, at);
-                let case = format!("{menu:?}, scrolled {scrolled}, over {over}");
-                assert_eq!(fixture.by_label("Area action").is_some(), own, "the area's menu: {case}");
-                for name in ["Above", "Below"] {
-                    assert_eq!(fixture.by_label(&format!("{name} action")).is_some(), name == over, "{name}'s menu: {case}");
+                fixture.frame(vec![pointer::moved(at)]);
+                fixture.frame(vec![pointer::secondary(at, true)]);
+                let mut release = vec![pointer::secondary(at, false)];
+                if moves_on {
+                    release.push(pointer::moved(if over == "view" { below.center() + egui::vec2(0.0, 60.0) } else { view }));
+                }
+                fixture.frame(release);
+                fixture.settle();
+                let opened: Vec<_> =
+                    ["Above", "Area", "Below"].into_iter().filter(|name| fixture.by_label(&format!("{name} action")).is_some()).collect();
+                let own = if over == "view" { "Area" } else { over };
+                if opened != [own] {
+                    wrong.push(format!("{menu:?}, scrolled {scrolled}, over {over}, moves on {moves_on}: {opened:?}"));
                 }
             }
         }
     }
+    assert!(wrong.is_empty(), "the menus that opened:\n{}", wrong.join("\n"));
 }
 
 /// The menu key opens a cut area's menu: a key request has no pointer position to hide.

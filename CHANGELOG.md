@@ -4,6 +4,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-contract: a right-click opens a component's menu only where the component shows
+
+- `Trigger::Context`, `Trigger::Press` and `Opener::context_release_at` take a right-click on the part of the opener its
+  clip shows, at the position of the release. An area taller than its scroll view no longer opens its menu over the
+  panel below, beside that panel's own menu.
+- A context menu the app opens through its binding hangs at the pointer only over the visible part of its opener, else
+  from the opener.
+
 ### craft-ui-contract: a set interface scale can keep the text size an X11 window carries
 
 - `RootEnv::scale_over_window` (`ScaleChoice::OverWindow`) sets the interface scale over the window's own scale, with
