@@ -414,6 +414,11 @@ impl<'a> Imp<'a, '_, '_> {
         prop(n, name).and_then(|v| parse_time(v, self.rate))
     }
 
+    /// Whether an element has a time there that can't be read.
+    fn unreadable(&self, n: Node<'_>, name: &str) -> bool {
+        filled(n, name).is_some() && self.time(n, name).is_none()
+    }
+
     /// The producer, playlist or tractor an element's `producer` attribute names.
     fn named(&self, n: Node<'a>) -> Option<Node<'a>> {
         n.attribute("producer").and_then(|id| self.by_id.get(id)).copied()
@@ -501,15 +506,15 @@ impl<'a> Imp<'a, '_, '_> {
     fn timeline(&self, root: Node<'a>) -> Option<Timeline<'a>> {
         let named = self.named(root);
         // Kdenlive and Shotcut name their bin on the root; it is not what the document plays.
-        let is_bin = |n: &Node<'a>| matches!(n.attribute("id"), Some("main_bin" | "main bin"));
-        let plays = |n: &Node<'a>| n.name() == "tractor" || !self.kdenlive && n.name() == "playlist" && !is_bin(n);
-        let last = |kind: &str| root.descendants().filter(|n| n.name() == kind).last();
+        let playlist = |n: &Node<'a>| n.name() == "playlist" && !matches!(n.attribute("id"), Some("main_bin" | "main bin"));
+        let tractor = |n: &Node<'a>| n.name() == "tractor";
+        let plays = |n: &Node<'a>| tractor(n) || !self.kdenlive && playlist(n);
         let mut node = named
             .filter(plays)
             .or_else(|| elements(root).filter(plays).last())
-            .or_else(|| last("tractor"))
-            .or_else(|| named.filter(|n| n.name() == "playlist"))
-            .or_else(|| last("playlist"))?;
+            .or_else(|| root.descendants().filter(tractor).last())
+            .or_else(|| named.filter(playlist))
+            .or_else(|| root.descendants().filter(playlist).last())?;
         if node.name() == "playlist" {
             return Some(Timeline { node, tracks: vec![TrackRef { node, hidden: Hidden::default() }] });
         }
@@ -699,6 +704,12 @@ impl<'a> Imp<'a, '_, '_> {
             self.warn(format!("a clip at frame {start} ends (out {src_out}) before it starts (in {src_in}) and was skipped"));
             return None;
         }
+        for point in ["in", "out"] {
+            if self.unreadable(e, point) {
+                let name = own.map_or("", |p| &p.name);
+                self.warn(format!("the {point} point of clip \"{name}\" at frame {start} can't be read: its media's own was used"));
+            }
+        }
         *pos = start.saturating_add(src_out.saturating_sub(src_in)).saturating_add(1);
         if *pos > self.max_frames {
             return None;
@@ -731,6 +742,11 @@ impl<'a> Imp<'a, '_, '_> {
         }
         let last = self.time(p, "out").or_else(|| self.time(p, "length").and_then(|l| l.checked_sub(1)));
         let read = Rc::new(Producer { name: clip_name(p), first: self.time(p, "in"), last });
+        for name in ["in", "out", "length"] {
+            if self.unreadable(p, name) {
+                self.warn(format!("the \"{name}\" of \"{}\" can't be read and was ignored", read.name));
+            }
+        }
         self.producers.insert(p.id(), Rc::clone(&read));
         read
     }

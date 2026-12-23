@@ -455,6 +455,7 @@ fn missing_media_and_unusable_entries() {
  <chain id="c0"><property name="resource">/m/a.mp4</property><property name="kdenlive:clipname">A</property></chain>
  <chain id="c1"><property name="mlt_service">avformat</property></chain>
  <producer id="tw"><property name="mlt_service">timewarp</property><property name="resource">2:/m/a.mp4</property><property name="kdenlive:clipname">Fast</property></producer>
+ <producer id="odd" in="2" out="later"><property name="resource">/m/odd.mp4</property><property name="length">12</property></producer>
  <producer id="nest"><property name="resource">&lt;tractor&gt;</property><property name="kdenlive:clipname">Nest</property></producer>
  <playlist id="main_bin"><entry producer="c0"/><entry producer="c1"/></playlist>
  <playlist id="p0">
@@ -467,13 +468,14 @@ fn missing_media_and_unusable_entries() {
   <blank length="soon"/>
   <entry producer="nest" in="0" out="4"/>
   <entry producer="c0" in="0" out="4"/>
+  <entry producer="odd" in="soon" out="1:2:3:4:5"/>
  </playlist>
  <tractor id="t0"><track producer="p0"/><track producer="nowhere"/></tractor>
 </mlt>"#;
     let (imp, report) = import_mlt(doc);
     let seq = only_sequence(&imp);
     let rate = FrameRate::FPS_25;
-    assert_eq!(clips(&seq.video_tracks[0].items, rate), vec![c("A", 45, 25, 0), c("A", 75, 5, 0)], "{report}");
+    assert_eq!(clips(&seq.video_tracks[0].items, rate), vec![c("A", 45, 25, 0), c("A", 75, 5, 0), c("odd.mp4", 80, 10, 2)], "{report}");
     for needle in [
         "a clip at frame 0 plays \"ghost\", which the document does not define: left as a gap",
         "clip without a media file \"c1\" at frame 25 was not imported",
@@ -484,6 +486,9 @@ fn missing_media_and_unusable_entries() {
         "a blank at frame 70 has no valid length",
         "nested timeline \"Nest\" at frame 70 was not imported",
         "a track plays \"nowhere\", which the document does not define",
+        "the in point of clip \"odd.mp4\" at frame 80 can't be read: its media's own was used",
+        "the out point of clip \"odd.mp4\" at frame 80 can't be read: its media's own was used",
+        "the \"out\" of \"odd.mp4\" can't be read and was ignored",
     ] {
         assert!(report.mentions(needle), "{needle:?} missing from:\n{report}");
     }
@@ -497,6 +502,12 @@ fn malformed_documents_are_errors() {
     let e = err("<xmeml version=\"4\"/>");
     assert!(e.to_string().contains("not <mlt>"), "{e}");
     assert_eq!(err("<mlt><producer id=\"a\"/></mlt>"), Error::Empty);
+    // a bin and no timeline: the bin's clips are not a track
+    for property in ["", "<property name=\"kdenlive:docproperties.version\">1.1</property>"] {
+        let bin = format!("<playlist id=\"main_bin\">{property}<entry producer=\"a\" in=\"0\" out=\"9\"/></playlist>");
+        let doc = format!("<mlt producer=\"main_bin\"><producer id=\"a\"><property name=\"resource\">/m/a.mp4</property></producer>{bin}</mlt>");
+        assert_eq!(err(&doc), Error::Empty);
+    }
     assert!(matches!(err(""), Error::Parse { .. }));
 }
 
@@ -605,8 +616,8 @@ fn a_playlist_played_by_many_tracks_is_bounded() {
     assert!(seq.video_tracks.iter().all(|t| t.items.len() == CLIPS), "a track is read whole or not at all");
     assert!(report.mentions("the rest were skipped"), "{report}");
 
-    // more clips than that are fine in a playlist played once: they are the document's own
-    let clips = (seq.video_tracks.len() + 1) * CLIPS;
+    // a longer playlist played once is the document's own size, and read whole
+    let clips = 100_001;
     let long = format!(
         r#"<mlt><producer id="p"><property name="resource">/m/p.mp4</property></producer><playlist id="pl">{}</playlist></mlt>"#,
         r#"<entry producer="p" in="0" out="1"/>"#.repeat(clips)
