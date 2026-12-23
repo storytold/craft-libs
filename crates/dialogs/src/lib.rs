@@ -256,7 +256,9 @@ pub enum Answer {
     /// A Save panel's answer: the name as typed and the file type picked, when the panel reports it (the portal's
     /// current filter, or the macOS panel's Format menu; rfd reports `None`).
     Saved {
-        /// The name as typed.
+        /// The name as typed. The macOS panel keeps only the last part of an extension with a dot in
+        /// it: `backup` saved as a `tar.gz` type is `backup.gz` here, and `backup.tar.gz` from
+        /// [`FilePanels`](crate::service::FilePanels).
         path: PathBuf,
         /// The index of the picked filter, when the panel reports it.
         filter: Option<usize>,
@@ -274,7 +276,8 @@ pub enum Answer {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct DialogAnswer {
     pub(crate) answer: Answer,
-    /// The name an unchanged portal stem takes under the picked-type policy.
+    /// The name an unchanged portal stem takes under the picked-type policy, or the name to save under
+    /// where a macOS Save sheet changed only the last part of an extension (`backup.gz` for `backup.tar.gz`).
     pub(crate) settled_portal_path: Option<PathBuf>,
 }
 

@@ -5,7 +5,7 @@
 use std::path::Path;
 
 use crate::Filter;
-use crate::service::normal;
+use crate::service::{ends_with_extension, matches_suffix_pattern, normal, supported_suffix};
 
 /// The indices into `filters` of the file types the menu lists, in order: types with an extension other than `*`.
 /// Empty when fewer than two remain: the panel then has no menu.
@@ -45,9 +45,10 @@ pub(crate) fn titles(filters: &[Filter], entries: &[usize]) -> Vec<String> {
 
 /// The file type a Save answer reports, as an index into `filters`: the one chosen in the menu (menu position
 /// `chosen`), unless the name the panel returned ends in an extension that only another listed type has: the user
-/// typed it, and the file is saved in that type. `kept` is the name the field still showed when the last choice could
-/// not rename it. A returned name equal to it that still has the extension of the name the panel opened with
-/// (`opened_with`) keeps the chosen type: the save flow gives a name with the opened extension the chosen type's
+/// typed it, and the file is saved in that type, the one with the longest such extension. A name the panel cut
+/// short is completed first ([`Passed::completed`]). `kept` is the name the field still showed when the last choice could not
+/// rename it. A returned name equal to it that still has the extension of the name the panel opened with (`opened_with`)
+/// keeps the chosen type: the save flow gives a name with the opened extension the chosen type's
 /// extension (`with_chosen_type`). Any other extension stays on the name, so the type reported is the one the name has.
 pub(crate) fn answered_type(
     returned: &str,
@@ -58,32 +59,34 @@ pub(crate) fn answered_type(
     chosen: usize,
 ) -> Option<usize> {
     let chosen = entries.get(chosen).copied()?;
-    let Some(ext) = extension(returned) else { return Some(chosen) };
-    let kept_opened = kept == Some(returned) && opened_with.and_then(extension).as_ref() == Some(&ext);
-    if filters.get(chosen).is_some_and(|f| lists(f, &ext)) || kept_opened {
+    let Some(ext) = listed_suffix(returned, entries.iter().filter_map(|&at| filters.get(at))) else { return Some(chosen) };
+    let kept_opened =
+        kept == Some(returned) && opened_with.and_then(|name| listed_suffix(name, filters.iter())) == listed_suffix(returned, filters.iter());
+    if filters.get(chosen).is_some_and(|f| f.extensions.iter().any(|e| ends_with_extension(returned, e))) || kept_opened {
         return Some(chosen);
     }
     Some(entries.iter().copied().find(|&at| filters.get(at).is_some_and(|f| lists(f, &ext))).unwrap_or(chosen))
 }
 
-/// The menu position chosen when the panel opens: the type whose extensions include `name`'s, else the first.
+/// The menu position chosen when the panel opens: the type with the longest extension `name` ends with, else the first.
 pub(crate) fn initial(name: &str, filters: &[Filter], entries: &[usize]) -> usize {
-    let Some(ext) = extension(name) else { return 0 };
+    let Some(ext) = listed_suffix(name, entries.iter().filter_map(|&at| filters.get(at))) else { return 0 };
     entries.iter().position(|&at| filters.get(at).is_some_and(|f| lists(f, &ext))).unwrap_or(0)
 }
 
 /// The name the panel shows once `chosen` is picked: an extension `chosen` lists stays; one that another of
 /// `filters` lists becomes `chosen`'s first; any other is part of the name (`art.v2`), and `chosen`'s first extension
-/// is added after it. An empty name stays empty.
+/// is added after it. The extension is the longest listed one, and the last part of one counts too
+/// ([`listed_suffix`]). An empty name stays empty.
 pub(crate) fn renamed(name: &str, chosen: &Filter, filters: &[Filter]) -> String {
     let Some(first) = first_extension(chosen) else { return name.to_owned() };
     if name.is_empty() {
         return String::new();
     }
-    match extension(name) {
+    match listed_suffix(name, filters.iter()) {
         Some(ext) if lists(chosen, &ext) => name.to_owned(),
-        Some(ext) if filters.iter().any(|f| lists(f, &ext)) => Path::new(name).with_extension(first).to_string_lossy().into_owned(),
-        _ => format!("{name}.{first}"),
+        Some(ext) => format!("{}.{first}", stem(name, &ext)),
+        None => format!("{name}.{first}"),
     }
 }
 
@@ -96,11 +99,34 @@ pub(crate) struct Given {
     pub(crate) name: String,
     /// The one given before it, with [`PASSING`] as its extension.
     pub(crate) passing: Option<String>,
+    /// What a sheet on screen, which changes only the part of a name after its last dot, shows for `passing`
+    /// (`backup.tar.craft-format` after `backup.tar.gz`).
+    passing_shown: Option<String>,
+    /// What it shows for `name` (`backup.tar.zip` for `backup.zip`).
+    shown: String,
+    /// `name` without its extension.
+    bare: String,
+    /// The extension of `name`.
+    ext: String,
 }
 
-/// The passing names ([`Given::passing`]) the choices on one panel gave it, for as long as it is open.
+/// What the last choice on a panel gave the file ([`Given`]).
+struct Last {
+    name: String,
+    /// The extension of `name`.
+    ext: String,
+    /// What the sheet shows for `name`, and what that has in place of `ext` (`tar.zip` for `zip`).
+    shown: String,
+    shown_ext: String,
+}
+
+/// The names the choices on one panel gave it, for as long as it is open.
 pub(crate) struct Passed {
-    names: Vec<String>,
+    /// The passing names ([`Given::passing`]) as given and as shown, in one spelling, each with the name it was made for
+    /// without an extension.
+    names: Vec<(String, String)>,
+    /// What the last choice gave the file.
+    last: Option<Last>,
     /// The extensions the panel allows ([`allowed`]). It may add one of them to a name, or another of the same system
     /// type (`jpeg` for `jpg`).
     extensions: Vec<String>,
@@ -112,21 +138,84 @@ pub(crate) struct Passed {
 
 impl Passed {
     pub(crate) fn new(extensions: Vec<String>, spelled: fn(&str) -> String, share_a_type: fn(&str, &str) -> bool) -> Self {
-        Self { names: Vec::new(), extensions, spelled, share_a_type }
+        Self { names: Vec::new(), last: None, extensions, spelled, share_a_type }
     }
 
-    /// Keeps the passing name of a choice, if it gave one.
+    /// Keeps the names of a choice.
     pub(crate) fn add(&mut self, given: &Given) {
-        self.names.extend(given.passing.as_deref().map(self.spelled));
+        let spelled = self.spelled;
+        let shown_ext = given.shown.strip_prefix(&given.bare).and_then(|rest| rest.strip_prefix('.')).unwrap_or(&given.ext);
+        let (name, ext) = (given.name.clone(), given.ext.clone());
+        self.last = Some(Last { name, ext, shown: given.shown.clone(), shown_ext: shown_ext.to_owned() });
+        let passing = [&given.passing, &given.passing_shown].into_iter().flatten();
+        self.names.extend(passing.map(|name| (spelled(name), given.bare.clone())));
     }
 
-    /// `name` without [`PASSING`], if it is one of the passing names, as it is or with an extension the panel added.
+    /// What the last choice gave, if `name` is what the sheet shows for it.
+    fn last_shown_as(&self, name: &str) -> Option<&Last> {
+        self.last.as_ref().filter(|last| (self.spelled)(&last.shown) == (self.spelled)(name))
+    }
+
+    /// What the last choice gave, if `name` is the name it gave: the field may read that while the sheet shows another.
+    fn last_given_as(&self, name: &str) -> Option<&Last> {
+        self.last.as_ref().filter(|last| (self.spelled)(&last.name) == (self.spelled)(name))
+    }
+
+    /// The name to save under in place of `returned`, the name the panel returned, where the panel changed only the part
+    /// after the last dot of an extension with a dot in it. `field` is the text of its name field, `chosen` the menu
+    /// position chosen, and `exists` whether there is a file `returned`, which the panel asked about replacing. `None` for
+    /// a name that stays.
+    ///
+    /// - What the sheet shows for the name the last choice gave (`backup.tar.zip`) becomes that name (`backup.zip`).
+    /// - The last part (`gz`) of an extension of the chosen type (`tar.gz`) becomes the whole, if the panel added it or no
+    ///   type lists `gz` itself. It does too if the last choice gave the whole one, because the sheet shows the same for
+    ///   it as for a `gz` the user types, but not for a file that exists, which the user may have picked in the panel.
+    /// - The last part of another type's, which no type lists itself, stays, and the chosen type's extension goes after
+    ///   it, as the panel does with any extension it doesn't allow.
+    pub(crate) fn completed(
+        &self,
+        returned: &str,
+        field: &str,
+        exists: bool,
+        filters: &[Filter],
+        entries: &[usize],
+        chosen: usize,
+    ) -> Option<String> {
+        if let Some(last) = self.last_shown_as(returned) {
+            // `backup.tar` given `tar.gz` shows as `backup.tar.gz`, which has the whole extension.
+            let has_whole = last.ext.len() > last.shown_ext.len() && ends_with_extension(returned, &last.ext);
+            let stays = has_whole || last.shown_ext.eq_ignore_ascii_case(&last.ext);
+            return (!stays).then(|| format!("{}.{}", stem(returned, &last.shown_ext), last.ext));
+        }
+        let chosen = entries.get(chosen).and_then(|&at| filters.get(at))?;
+        if chosen.extensions.iter().any(|e| ends_with_extension(returned, e) || matches_suffix_pattern(returned, e)) {
+            return None;
+        }
+        let ext = extension(returned)?;
+        let is_whole = |whole: &String| last_part(whole) == ext;
+        let mut listed = entries.iter().filter_map(|&at| filters.get(at));
+        // The type the name has: `ext` alone, one of its own that ends in it (`nii.gz`), or none.
+        let named =
+            listed.clone().flat_map(|f| &f.extensions).filter(|e| ends_with_extension(returned, e)).map(|e| normal(e)).max_by_key(String::len);
+        if let Some(whole) = compound(chosen).find(is_whole) {
+            let added = extension(field).as_ref() != Some(&ext);
+            let shortened = !exists && named.as_ref() == Some(&ext) && self.last.as_ref().is_some_and(|last| last.ext == whole);
+            return (added || shortened || named.is_none()).then(|| format!("{}.{whole}", stem(returned, &ext)));
+        }
+        let allowed_for_another = named.is_none() && listed.any(|filter| compound(filter).any(|whole| is_whole(&whole)));
+        let first = chosen.extensions.iter().find_map(|e| supported_suffix(e)).filter(|_| allowed_for_another)?;
+        Some(format!("{returned}.{first}"))
+    }
+
+    /// The name `name` was made for, without an extension, if `name` is one of the passing names, as it is or with an
+    /// extension the panel added.
     fn taken_back(&self, name: &str) -> Option<String> {
-        let bare = |name: &str| Path::new(name).with_extension("").to_string_lossy().into_owned();
         let may_be_added = |ext: &String| self.extensions.iter().any(|allowed| allowed == ext || (self.share_a_type)(allowed, ext));
-        let without_added = extension(name).filter(may_be_added).map(|_| bare(name));
-        let passing = [Some(name.to_owned()), without_added].into_iter().flatten().find(|name| self.names.contains(&(self.spelled)(name)));
-        passing.map(|name| bare(&name))
+        let without_added = extension(name).filter(may_be_added).map(|ext| stem(name, &ext));
+        [Some(name), without_added].into_iter().flatten().find_map(|name| {
+            let spelled = (self.spelled)(name);
+            self.names.iter().find(|(passing, _)| *passing == spelled).map(|(_, bare)| bare.clone())
+        })
     }
 
     /// Whether the panel took a passing name and not the one after it, so no file may be written under `returned`, the
@@ -150,6 +239,10 @@ impl Passed {
 /// `svgz` are both `public.svg-image`, so `art.svg` stayed `art.svg` with the `svgz` type chosen. Between two such
 /// extensions the name passes through [`PASSING`], whose type is no other's. So does a name without a listed extension:
 /// the sheet counts it as the type chosen before, which may be such a type.
+///
+/// A sheet on screen changes only the part of a name after its last dot (macOS 27.3): given `backup.zip` for
+/// `backup.tar.gz` it reads `backup.tar.zip`, and given `backup.tar.gz` for `backup.zip` it reads `backup.gz`. The next
+/// choice starts from the name given, and the answer has it ([`Passed::completed`]).
 pub(crate) fn choose(
     name: &str,
     filters: &[Filter],
@@ -159,27 +252,45 @@ pub(crate) fn choose(
     mut set: impl FnMut(&[String], &str),
 ) -> Option<Given> {
     let chosen = entries.get(selected).and_then(|&at| filters.get(at))?;
-    let new_name = match (passed.taken_back(name), first_extension(chosen)) {
-        (Some(stem), Some(first)) => format!("{stem}.{first}"),
-        _ => renamed(name, chosen, filters),
+    let first = first_extension(chosen)?;
+    let taken_back = passed.taken_back(name);
+    let new_name = match &taken_back {
+        Some(bare) => format!("{bare}.{first}"),
+        None => renamed(passed.last_shown_as(name).map_or(name, |last| last.name.as_str()), chosen, filters),
     };
-    let listed = extension(name).filter(|ext| filters.iter().any(|f| lists(f, ext)));
-    let another_type = listed.zip(extension(&new_name)).is_some_and(|(old, new)| !(passed.share_a_type)(&old, &new));
-    let passing = (new_name != name && !another_type).then(|| Path::new(&new_name).with_extension(PASSING).to_string_lossy().into_owned());
+    let on_screen = passed.last_given_as(name).map_or(name, |last| last.shown.as_str());
+    // A name kept has an extension of the chosen type, maybe not its first.
+    let ext = listed_suffix(&new_name, std::iter::once(chosen)).unwrap_or(first);
+    let bare = stem(&new_name, &ext).to_owned();
+    let listed = listed_suffix(name, filters.iter());
+    // The sheet goes by the part of a name after its last dot, so `tar.gz` and `gz` have one type.
+    let share_a_type = |a: &str, b: &str| last_part(a) == last_part(b) || (passed.share_a_type)(last_part(a), last_part(b));
+    let another_type = listed.as_ref().is_some_and(|old| !share_a_type(old, &ext));
+    let passing = (new_name != name && !another_type).then(|| format!("{bare}.{PASSING}"));
+    // The part the sheet changes: the one after the last dot, if that is an extension, or nothing yet.
+    let changed = listed_suffix(on_screen, filters.iter()).or_else(|| extension(on_screen).filter(|_| taken_back.is_some()));
+    let unchanged = changed.map_or(on_screen, |old| stem(on_screen, last_part(&old)));
+    let shown = if new_name == on_screen { new_name.clone() } else { format!("{unchanged}.{}", last_part(&ext)) };
+    let passing_shown = passing.is_some().then(|| format!("{unchanged}.{PASSING}"));
     if let Some(passing) = &passing {
         set(&[PASSING.to_owned()], passing);
     }
     set(&allowed(filters, entries, selected), &new_name);
-    Some(Given { name: new_name, passing })
+    Some(Given { name: new_name, passing, passing_shown, shown, bare, ext })
 }
 
 /// The extensions the panel allows with menu position `selected` chosen: that type's first, so that AppKit adds it
 /// to a name typed without one, then the other listed types', so that a name typed with one of theirs is kept.
+///
+/// Of an extension with a dot in it, only the last part (`gz` for `tar.gz`): macOS has no system type for the whole, so
+/// a panel given `tar.gz` and `zip` allowed `zip` alone and returned `backup.tar.gz` as `backup.tar.gz.zip`. A glob
+/// (`t?r.gz`) stays as it is.
 pub(crate) fn allowed(filters: &[Filter], entries: &[usize], selected: usize) -> Vec<String> {
     let chosen = entries.get(selected).copied();
     let order = chosen.into_iter().chain(entries.iter().copied().filter(|&at| Some(at) != chosen));
+    let known = |ext: &String| supported_suffix(ext).map_or_else(|| normal(ext), |ext| last_part(&ext).to_owned());
     let mut out: Vec<String> = Vec::new();
-    for ext in order.filter_map(|at| filters.get(at)).flat_map(|f| f.extensions.iter().map(|e| normal(e))) {
+    for ext in order.filter_map(|at| filters.get(at)).flat_map(|f| f.extensions.iter().map(known)) {
         if !ext.is_empty() && !out.contains(&ext) {
             out.push(ext);
         }
@@ -207,6 +318,29 @@ pub(crate) fn plain_allowed(filters: &[Filter]) -> Option<Vec<String>> {
 /// The extension a file of the type `filter` gets.
 fn first_extension(filter: &Filter) -> Option<String> {
     filter.extensions.iter().map(|e| normal(e)).find(|e| !e.is_empty())
+}
+
+/// The extension of one of `filters` that `name` ends with, the longest if several match (`tar.gz` before `gz`). With
+/// none, `name`'s last extension if it is the last part of a listed one: the panel puts `gz` alone on a name for
+/// `tar.gz` ([`allowed`]).
+fn listed_suffix<'a>(name: &str, filters: impl Iterator<Item = &'a Filter> + Clone) -> Option<String> {
+    let whole = filters.clone().flat_map(|f| &f.extensions).filter(|e| ends_with_extension(name, e)).map(|e| normal(e)).max_by_key(String::len);
+    whole.or_else(|| extension(name).filter(|ext| filters.clone().flat_map(compound).any(|e| last_part(&e) == ext)))
+}
+
+/// The extensions of `filter` with a dot in them (`tar.gz`), without globs.
+fn compound(filter: &Filter) -> impl Iterator<Item = String> + '_ {
+    filter.extensions.iter().filter_map(|e| supported_suffix(e)).filter(|e| e.contains('.'))
+}
+
+/// `name` without the extension `ext` it ends with and the dot before it.
+fn stem<'a>(name: &'a str, ext: &str) -> &'a str {
+    name.len().checked_sub(ext.len() + 1).and_then(|end| name.get(..end)).unwrap_or(name)
+}
+
+/// The part of `ext` after its last dot: all of it without one.
+fn last_part(ext: &str) -> &str {
+    ext.rsplit('.').next().unwrap_or(ext)
 }
 
 /// `name`'s extension as compared, if it has one.

@@ -32,7 +32,7 @@ use objc2_app_kit::{
 use objc2_foundation::{NSArray, NSPoint, NSRect, NSSize, NSString, NSURL};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
-use crate::{Answer, FORMAT_LABEL, FileDialog, Filter, Kind, Reply, format_menu};
+use crate::{Answer, DialogAnswer, FORMAT_LABEL, FileDialog, Filter, Kind, Reply, format_menu};
 
 const NOT_MAIN: &str = "dialogs show from the main thread only";
 const NOT_RUNNING: &str = "the app isn't running yet, so the dialog can't be shown";
@@ -181,10 +181,13 @@ pub(crate) fn show_save_sheet<W: HasWindowHandle>(d: &FileDialog, parent: &W, re
         if passed.borrow().stopped_half_way(&returned, &field) {
             return reply.send(Answer::Unavailable("the Save panel did not take the name of the chosen format".into()));
         }
-        let filter = usize::try_from(popup.indexOfSelectedItem())
-            .ok()
-            .and_then(|at| format_menu::answered_type(&returned, kept.borrow().as_deref(), opened_with.as_deref(), &filters, &entries, at));
-        reply.send(Answer::Saved { path, filter });
+        let chosen = usize::try_from(popup.indexOfSelectedItem()).ok();
+        let whole = chosen.and_then(|at| passed.borrow().completed(&returned, &field, path.exists(), &filters, &entries, at));
+        let name = whole.as_deref().unwrap_or(&returned);
+        let filter = chosen.and_then(|at| format_menu::answered_type(name, kept.borrow().as_deref(), opened_with.as_deref(), &filters, &entries, at));
+        // The panel asked about replacing `path`; the save flow asks about the completed name.
+        let settled_portal_path = whole.as_deref().map(|name| path.with_file_name(name));
+        reply.send(DialogAnswer { answer: Answer::Saved { path, filter }, settled_portal_path });
     });
     panel.beginSheetModalForWindow_completionHandler(&window, &handler);
     Ok(())

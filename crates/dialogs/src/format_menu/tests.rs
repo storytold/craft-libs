@@ -99,6 +99,161 @@ fn each_choice_follows_the_previous_one() {
     }
 }
 
+/// Two types with an extension each that ends in `gz`, and a third.
+fn archives() -> Vec<Filter> {
+    vec![Filter::new("Gzip", &["gz"]), Filter::new("Archive", &["tar.gz"]), Filter::new("Zip", &["zip"])]
+}
+
+/// An extension with a dot in it is replaced, kept and added whole, and the last part the panel left of it counts as it.
+#[trial]
+fn a_compound_extension_is_renamed_whole() {
+    let all = archives();
+    for (name, at, expected) in [
+        ("backup.tar.gz", 2, "backup.zip"),
+        ("my.backup.TAR.GZ", 2, "my.backup.zip"),
+        ("backup.tar.gz", 1, "backup.tar.gz"),
+        ("backup.tar.gz", 0, "backup.gz"),
+        ("backup.gz", 1, "backup.tar.gz"),
+        ("backup.zip", 1, "backup.tar.gz"),
+        ("backup.tar", 2, "backup.tar.zip"),
+        (".tar.gz", 2, ".tar.zip"),
+    ] {
+        assert_eq!(renamed(name, &all[at], &all), expected, "{name}");
+    }
+    let without_gzip = &all[1..];
+    assert_eq!(renamed("backup.gz", &all[2], without_gzip), "backup.zip", "the panel left the last part of `tar.gz`");
+    assert_eq!(renamed("backup.gz", &all[1], without_gzip), "backup.tar.gz");
+    assert_eq!(renamed("backup.gz", &all[2], &[Filter::new("Drawing", &["ai"]), all[2].clone()]), "backup.gz.zip", "no type has `gz`");
+}
+
+/// The panel opens on, and the answer reports, the type with the longest extension the name ends with; an extension of
+/// the chosen type keeps that type.
+#[trial]
+fn a_compound_extension_names_its_type() {
+    let all = archives();
+    let listed = entries(&all);
+    for (name, at) in [("backup.tar.gz", 1), ("backup.TAR.gz", 1), ("backup.gz", 0), ("backup.tar", 0), ("backup.zip", 2)] {
+        assert_eq!(initial(name, &all, &listed), at, "{name}");
+    }
+    let answer = |returned, kept, opened, chosen| answered_type(returned, kept, opened, &all, &listed, chosen);
+    assert_eq!(answer("backup.tar.gz", None, None, 2), Some(1), "typed with Zip chosen");
+    assert_eq!(answer("backup.gz", None, None, 2), Some(0));
+    assert_eq!(answer("backup.tar.gz", None, None, 0), Some(0), "the name has the chosen type's extension");
+    let kept = Some("backup.gz");
+    assert_eq!(answer("backup.gz", kept, kept, 1), Some(1), "the panel kept the opened name");
+    assert_eq!(answer("backup.gz", kept, Some("backup.tar.gz"), 1), Some(0), "the opened name had another extension");
+
+    // A type that allows every file is not in the menu, so its extensions don't name a type.
+    let any = [all[0].clone(), all[2].clone(), Filter::new("All files", &["*", "tar.gz"])];
+    assert_eq!(answered_type("backup.tar.gz", None, None, &any, &entries(&any), 1), Some(0));
+    assert_eq!(initial("backup.tar.gz", &[any[1].clone(), any[0].clone(), any[2].clone()], &[0, 1]), 1);
+
+    let without_gzip = &all[1..];
+    assert_eq!(answered_type("backup.gz", None, None, without_gzip, &entries(without_gzip), 0), Some(0), "the panel's `gz` for `tar.gz`");
+}
+
+/// The panel is allowed the last part of an extension with a dot in it, once.
+#[trial]
+fn the_panel_is_allowed_the_last_part_of_a_compound_extension() {
+    let all = archives();
+    let listed = entries(&all);
+    assert_eq!(allowed(&all, &listed, 1), ["gz", "zip"]);
+    assert_eq!(allowed(&all, &listed, 2), ["zip", "gz"]);
+    let globbed = [Filter::new("Archive", &["t?r.gz", "tgz"]), Filter::new("Zip", &["zip"])];
+    assert_eq!(allowed(&globbed, &entries(&globbed), 0), ["t?r.gz", "tgz", "zip"], "a glob names no extension to add");
+}
+
+/// The answer has the whole extension of the chosen type where the panel put only its last part on the name, also when
+/// another type has that part. A `gz` the user typed stays where a type has it, and is otherwise no extension of a type.
+#[trial]
+fn a_shortened_compound_extension_is_completed() {
+    let all = archives();
+    let without_gzip = &all[1..];
+    let globbed = &[Filter::new("Archive", &["t?r.gz"]), Filter::new("Volume", &["nii.gz"])];
+    for (filters, chosen, field, returned, expected) in [
+        (&globbed[..], 0, "backup.tar.gz", "backup.tar.gz", None),
+        (globbed, 0, "backup.gz", "backup.gz", None),
+        (&all, 1, "backup", "backup.gz", Some("backup.tar.gz")),
+        (&all, 1, "my.v2", "my.v2.GZ", Some("my.v2.tar.gz")),
+        (&all, 1, "backup.gz", "backup.gz", None),
+        (&all, 1, "backup.tar", "backup.tar.gz", None),
+        (&all, 1, "backup.zip", "backup.zip", None),
+        (&all, 0, "backup", "backup.gz", None),
+        (&all, 2, "backup.gz", "backup.gz", None),
+        (without_gzip, 0, "backup.gz", "backup.gz", Some("backup.tar.gz")),
+        (without_gzip, 1, "backup.gz", "backup.gz", Some("backup.gz.zip")),
+        (without_gzip, 1, "backup", "backup.zip", None),
+    ] {
+        let completed = none_passed(filters).completed(returned, field, true, filters, &entries(filters), chosen);
+        assert_eq!(completed.as_deref(), expected, "{returned} for {field} as {chosen}");
+    }
+}
+
+/// A sheet on screen changes only the part of a name after its last dot: the answer has the name the choice gave, and a
+/// later choice starts from it.
+#[trial]
+fn a_name_the_sheet_changed_in_part_is_completed() {
+    let all = archives();
+    let listed = entries(&all);
+    for choices in [
+        &[("backup.tar.gz", 2, "backup.tar.zip", "backup.zip"), ("backup.tar.zip", 1, "backup.tar.gz", "backup.tar.gz")][..],
+        &[("backup.tar.gz", 0, "backup.tar.gz", "backup.gz"), ("backup.tar.gz", 2, "backup.tar.zip", "backup.zip")],
+        &[("my.backup.zip", 1, "my.backup.gz", "my.backup.tar.gz"), ("my.backup.gz", 0, "my.backup.gz", "my.backup.gz")],
+        &[("backup", 1, "backup.gz", "backup.tar.gz"), ("backup.gz", 2, "backup.zip", "backup.zip")],
+        &[("backup.TAR.GZ", 1, "backup.TAR.GZ", "backup.TAR.GZ"), ("backup.TAR.GZ", 2, "backup.TAR.zip", "backup.zip")],
+        &[("1/2.tar.gz", 2, "1:2.tar.zip", "1:2.zip")],
+        // The field reads the name given, not the one the sheet shows.
+        &[("backup.tar.gz", 2, "backup.tar.zip", "backup.zip"), ("backup.zip", 0, "backup.tar.gz", "backup.gz")],
+        // The name has the first part of the extension already.
+        &[("backup.tar", 1, "backup.tar.gz", "backup.tar.gz")],
+    ] {
+        let mut passed = Passed::new(allowed(&all, &listed, 0), |name| name.replace(':', "/"), share_a_type);
+        for &(field, at, returned, expected) in choices {
+            passed.add(&choose(field, &all, &listed, at, &passed, |_, _| {}).expect("a position of the menu"));
+            let completed = passed.completed(returned, returned, false, &all, &listed, at);
+            assert_eq!(completed.as_deref().unwrap_or(returned), expected, "{field}");
+            assert_eq!(answered_type(expected, None, Some(choices[0].0), &all, &listed, at), Some(at), "{field}");
+        }
+    }
+
+    // The user typed another name after the choice: the sheet shows `gz` for `tar.gz` there too.
+    let after = |filters: &[Filter], returned: &str, exists: bool| {
+        let mut passed = none_passed(filters);
+        passed.add(&choose("backup.zip", filters, &entries(filters), 1, &passed, |_, _| {}).expect("a position of the menu"));
+        passed.completed(returned, returned, exists, filters, &entries(filters), 1)
+    };
+    assert_eq!(after(&all, "notes.gz", false).as_deref(), Some("notes.tar.gz"));
+    assert_eq!(after(&all, "notes.gz", true), None, "a file the panel asked about replacing");
+    assert_eq!(after(&all, "notes.zip", false), None);
+    let tgz_first = [all[0].clone(), Filter::new("Archive", &["tgz", "tar.gz"]), all[2].clone()];
+    assert_eq!(after(&tgz_first, "notes.gz", false), None, "the choice gave `tgz`, so the user typed `gz`");
+    let with_volume = [Filter::new("Volume", &["nii.gz"]), all[1].clone(), all[2].clone()];
+    assert_eq!(after(&with_volume, "scan.nii.gz", false), None, "another type has the whole extension");
+}
+
+/// Between extensions with the same last part the name passes through another, which has none of the old extension left;
+/// a choice that finds that one in the field builds on the name before it.
+#[trial]
+fn a_compound_extension_passes_through_another_name() {
+    let all = archives();
+    let choose = |name: &str, at: usize, passed: &Passed| choose(name, &all, &entries(&all), at, passed, |_, _| {}).expect("a position of the menu");
+    let mut passed = none_passed(&all);
+    let passing = format!("backup.{PASSING}");
+    for (name, at, expected) in [("backup.tar.gz", 0, "backup.gz"), ("backup.gz", 1, "backup.tar.gz")] {
+        let given = choose(name, at, &passed);
+        assert_eq!((given.name.as_str(), given.passing.as_deref()), (expected, Some(passing.as_str())), "{name}");
+        passed.add(&given);
+    }
+    assert_eq!(choose("backup.tar.gz", 2, &passed).passing, None, "`gz` and `zip` have two types");
+    // The sheet shows the third for the first: it changes only the last part of `backup.tar.gz`.
+    for left in [passing.clone(), format!("{passing}.gz"), format!("backup.tar.{PASSING}")] {
+        assert_eq!(choose(&left, 2, &passed).name, "backup.zip", "{left}");
+        assert!(passed.stopped_half_way(&left, &left), "{left}");
+    }
+    // The extension is added to a name that then reads as another type's.
+    assert_eq!(choose("backup.tar", 0, &none_passed(&all)).passing, Some(format!("backup.tar.{PASSING}")));
+}
+
 /// A Save sheet on screen as macOS 27.3 takes names: one whose extension has the system type of the file is dropped.
 /// Extensions share a type as [`share_a_type`] says.
 struct Sheet {

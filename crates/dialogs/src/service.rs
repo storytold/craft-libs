@@ -988,6 +988,7 @@ impl FilePanels {
                 // A portal panel reports a settled path only when it was opened under the picked-type
                 // policy, so that path holds even if the policy changed while the panel was open. The
                 // portal has already given that path its suffix, so the suggested extension does not apply.
+                // The macOS sheet reports one, under any policy, for an extension it changed only in part.
                 let settled = settled_portal_path.unwrap_or_else(|| match asked_name.filter(|_| from_panel) {
                     Some(name) => {
                         let asked = PickRequest { file_name: Some(name), ..request.clone() };
