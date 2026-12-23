@@ -100,9 +100,11 @@ fn each_choice_follows_the_previous_one() {
 }
 
 /// A Save sheet on screen as macOS 27.3 takes names: one whose extension has the system type of the file is dropped.
-/// `svg` and `svgz` share a type; any other extension has its own.
+/// Extensions share a type as [`share_a_type`] says.
 struct Sheet {
     shown: String,
+    /// What the panel's name field reads: the last name set, also one the sheet dropped.
+    field: String,
     /// The extension the file has the type of: the shown name's, or the type's chosen first for a name without one.
     file: String,
     allowed: Vec<String>,
@@ -111,22 +113,23 @@ struct Sheet {
 
 /// No passing name yet, on a panel for `filters`, with one spelling for a composed and a decomposed `é`.
 fn none_passed(filters: &[Filter]) -> Passed {
-    Passed::new(allowed(filters, &entries(filters), 0), |name| name.replace("e\u{301}", "é"))
+    Passed::new(allowed(filters, &entries(filters), 0), |name| name.replace("e\u{301}", "é"), share_a_type)
 }
 
-/// Whether two extensions have one system type.
+/// Whether two extensions have one system type: `svg` and `svgz` do, as do `jpg` and `jpeg`.
 fn share_a_type(a: &str, b: &str) -> bool {
-    a == b || (["svg", "svgz"].contains(&a) && ["svg", "svgz"].contains(&b))
+    a == b || [["svg", "svgz"], ["jpg", "jpeg"]].iter().any(|shared| shared.contains(&a) && shared.contains(&b))
 }
 
 impl Sheet {
     fn new(name: &str, file: &str, filters: &[Filter]) -> Self {
-        Self { shown: name.to_owned(), file: file.to_owned(), allowed: Vec::new(), passed: none_passed(filters) }
+        Self { shown: name.to_owned(), field: name.to_owned(), file: file.to_owned(), allowed: Vec::new(), passed: none_passed(filters) }
     }
 
     fn choose(&mut self, filters: &[Filter], at: usize) -> Option<String> {
-        let given = choose(&self.shown.clone(), filters, &entries(filters), at, &self.passed, share_a_type, |allowed, name| {
+        let given = choose(&self.field.clone(), filters, &entries(filters), at, &self.passed, |allowed, name| {
             self.allowed = allowed.to_vec();
+            self.field = name.to_owned();
             if let Some(ext) = extension(name).filter(|ext| !share_a_type(ext, &self.file)) {
                 self.shown = name.to_owned();
                 self.file = ext;
@@ -166,7 +169,7 @@ fn a_name_passes_through_another_only_within_a_system_type() {
     let all = [Filter::new("Drawing", &["ai"]), Filter::new("SVG", &["svg"]), Filter::new("SVG Compressed", &["svgz"])];
     let given = |name: &str, at: usize| {
         let mut given = Vec::new();
-        let answer = choose(name, &all, &entries(&all), at, &none_passed(&all), share_a_type, |_, name| given.push(name.to_owned()));
+        let answer = choose(name, &all, &entries(&all), at, &none_passed(&all), |_, name| given.push(name.to_owned()));
         let answered: Vec<String> = answer.into_iter().flat_map(|answer| answer.passing.into_iter().chain([answer.name])).collect();
         assert_eq!(answered, given, "the answer has the names the panel was given");
         given
@@ -186,7 +189,7 @@ fn after(choices: &[(&str, usize)]) -> (Given, Passed) {
     let mut passed = none_passed(&all);
     let mut last = None;
     for &(field, at) in choices {
-        let given = choose(field, &all, &entries(&all), at, &passed, share_a_type, |_, _| {}).expect("a position of the menu");
+        let given = choose(field, &all, &entries(&all), at, &passed, |_, _| {}).expect("a position of the menu");
         passed.add(&given);
         last = Some(given);
     }
@@ -228,6 +231,22 @@ fn a_passing_name_is_refused_in_another_spelling() {
     let returned = format!("cafe\u{301} 1:2.{PASSING}");
     assert!(passed.stopped_half_way(&returned, "café 1/2.svgz"));
     assert!(passed.stopped_half_way(&returned, &format!("cafe\u{301} 1/2.{PASSING}")), "the field's own spelling changed");
+}
+
+/// The panel may add the system's extension for a type (`jpeg`) where the app lists another one of it (`jpg`).
+#[trial]
+fn a_passing_name_is_refused_with_another_extension_of_an_allowed_type() {
+    let all = [Filter::new("Drawing", &["ai"]), Filter::new("Picture", &["jpg"])];
+    let mut passed = none_passed(&all);
+    let first = choose("logo", &all, &entries(&all), 1, &passed, |_, _| {}).expect("a position of the menu");
+    passed.add(&first);
+    let left = format!("{}.jpeg", first.passing.expect("a name passed through"));
+    assert!(passed.stopped_half_way(&left, &left));
+    let second = choose(&left, &all, &entries(&all), 0, &passed, |_, _| {}).expect("a position of the menu");
+    assert_eq!(second.name, "logo.ai");
+    // `png` is no allowed type's, so the user typed the name.
+    let typed = left.replace(".jpeg", ".png");
+    assert!(!passed.stopped_half_way(&typed, &typed));
 }
 
 /// A name the user typed with the extension choices pass through is saved, before and after a choice.

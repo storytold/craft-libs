@@ -148,7 +148,8 @@ pub(crate) fn show_save_sheet<W: HasWindowHandle>(d: &FileDialog, parent: &W, re
     // The name the field kept when the last choice could not rename it.
     let kept: Rc<RefCell<Option<String>>> = Rc::default();
     // The passing names every choice so far gave the panel.
-    let passed = Rc::new(RefCell::new(format_menu::Passed::new(format_menu::allowed(&d.filters, &entries, selected), composed)));
+    let extensions = format_menu::allowed(&d.filters, &entries, selected);
+    let passed = Rc::new(RefCell::new(format_menu::Passed::new(extensions, composed, craft_appkit::save_panel::share_a_file_type)));
     let (filters, listed, weak) = (d.filters.clone(), entries.clone(), Weak::new(&*panel));
     let (kept_by_choice, passed_by_choice) = (kept.clone(), passed.clone());
     let choice = craft_appkit::save_panel::on_choose(mtm, &popup, move |at| {
@@ -158,8 +159,7 @@ pub(crate) fn show_save_sheet<W: HasWindowHandle>(d: &FileDialog, parent: &W, re
             set_types(&panel, types);
             panel.setNameFieldStringValue(&NSString::from_str(name));
         };
-        let share = craft_appkit::save_panel::share_a_file_type;
-        let given = format_menu::choose(&name, &filters, &listed, at, &passed_by_choice.borrow(), share, set);
+        let given = format_menu::choose(&name, &filters, &listed, at, &passed_by_choice.borrow(), set);
         let Some(given) = given else { return };
         passed_by_choice.borrow_mut().add(&given);
         let shown = panel.nameFieldStringValue().to_string();

@@ -101,15 +101,18 @@ pub(crate) struct Given {
 /// The passing names ([`Given::passing`]) the choices on one panel gave it, for as long as it is open.
 pub(crate) struct Passed {
     names: Vec<String>,
-    /// The extensions the panel allows ([`allowed`]), one of which it may add to a name.
+    /// The extensions the panel allows ([`allowed`]). It may add one of them to a name, or another of the same system
+    /// type (`jpeg` for `jpg`).
     extensions: Vec<String>,
     /// One spelling for all the ways the panel may spell a name (a composed or a decomposed `é`).
     spelled: fn(&str) -> String,
+    /// Whether two extensions have one system type.
+    share_a_type: fn(&str, &str) -> bool,
 }
 
 impl Passed {
-    pub(crate) fn new(extensions: Vec<String>, spelled: fn(&str) -> String) -> Self {
-        Self { names: Vec::new(), extensions, spelled }
+    pub(crate) fn new(extensions: Vec<String>, spelled: fn(&str) -> String, share_a_type: fn(&str, &str) -> bool) -> Self {
+        Self { names: Vec::new(), extensions, spelled, share_a_type }
     }
 
     /// Keeps the passing name of a choice, if it gave one.
@@ -120,7 +123,8 @@ impl Passed {
     /// `name` without [`PASSING`], if it is one of the passing names, as it is or with an extension the panel added.
     fn taken_back(&self, name: &str) -> Option<String> {
         let bare = |name: &str| Path::new(name).with_extension("").to_string_lossy().into_owned();
-        let without_added = extension(name).filter(|ext| self.extensions.contains(ext)).map(|_| bare(name));
+        let may_be_added = |ext: &String| self.extensions.iter().any(|allowed| allowed == ext || (self.share_a_type)(allowed, ext));
+        let without_added = extension(name).filter(may_be_added).map(|_| bare(name));
         let passing = [Some(name.to_owned()), without_added].into_iter().flatten().find(|name| self.names.contains(&(self.spelled)(name)));
         passing.map(|name| bare(&name))
     }
@@ -142,17 +146,16 @@ impl Passed {
 /// given, or `None` for a position the menu doesn't have. `name` is the text of the panel's name field; one of the
 /// `passed` names, which an earlier choice left there, gets the chosen type's extension in place of [`PASSING`].
 ///
-/// A sheet on screen takes a new name only when the name's system type changes. `share_a_type` says whether two
-/// extensions have one system type: `svg` and `svgz` are both `public.svg-image`, so `art.svg` stayed `art.svg` with
-/// the `svgz` type chosen. Between two such extensions the name passes through [`PASSING`], whose type is no other's. So
-/// does a name without a listed extension: the sheet counts it as the type chosen before, which may be such a type.
+/// A sheet on screen takes a new name only when the name's system type changes ([`Passed::share_a_type`]): `svg` and
+/// `svgz` are both `public.svg-image`, so `art.svg` stayed `art.svg` with the `svgz` type chosen. Between two such
+/// extensions the name passes through [`PASSING`], whose type is no other's. So does a name without a listed extension:
+/// the sheet counts it as the type chosen before, which may be such a type.
 pub(crate) fn choose(
     name: &str,
     filters: &[Filter],
     entries: &[usize],
     selected: usize,
     passed: &Passed,
-    share_a_type: impl Fn(&str, &str) -> bool,
     mut set: impl FnMut(&[String], &str),
 ) -> Option<Given> {
     let chosen = entries.get(selected).and_then(|&at| filters.get(at))?;
@@ -161,7 +164,7 @@ pub(crate) fn choose(
         _ => renamed(name, chosen, filters),
     };
     let listed = extension(name).filter(|ext| filters.iter().any(|f| lists(f, ext)));
-    let another_type = listed.zip(extension(&new_name)).is_some_and(|(old, new)| !share_a_type(&old, &new));
+    let another_type = listed.zip(extension(&new_name)).is_some_and(|(old, new)| !(passed.share_a_type)(&old, &new));
     let passing = (new_name != name && !another_type).then(|| Path::new(&new_name).with_extension(PASSING).to_string_lossy().into_owned());
     if let Some(passing) = &passing {
         set(&[PASSING.to_owned()], passing);
