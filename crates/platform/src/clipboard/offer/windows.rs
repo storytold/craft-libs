@@ -33,6 +33,10 @@ const MAX_FORMATS: usize = 64;
 /// marker is on the clipboard itself, so only that is recorded.
 static UNMARKED: AtomicBool = AtomicBool::new(false);
 
+pub(in crate::clipboard) fn sequence() -> Option<u64> {
+    raw::seq_num().map(|sequence| u64::from(sequence.get()))
+}
+
 /// The clipboard needs no state of its own: the clipboard and [`UNMARKED`] are the process's.
 pub(super) struct State;
 
@@ -197,6 +201,15 @@ pub(super) fn encoded(_state: &mut State, mime: &str, limit: u64, _offered: &mut
         _ => return Ok(None),
     };
     read_padded(mime, limit, |padded| read_registered(name, padded))
+}
+
+/// The open clipboard prevents another write while both formats are inspected.
+pub(super) fn read_marked(state: &mut State, mime: &str, marker: &str, limit: u64) -> Result<Option<Vec<u8>>, ClipboardError> {
+    let _session = if in_session() { None } else { Some(ClipboardSession::open()?) };
+    if holds_encoded(state, marker) != Some(true) {
+        return Ok(None);
+    }
+    encoded(state, mime, limit, &mut None)
 }
 
 /// The bytes of the app type `mime` under its registered format ([`app_format`]), at most `limit` of them. The block

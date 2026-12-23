@@ -261,8 +261,8 @@ impl WindowHost {
         injected::inject_files(&self.ctx, viewport, at, paths, drop);
     }
 
-    /// Queues one AccessKit action request (click, focus or context menu) on `node` as one injected step behind
-    /// earlier injected input.
+    /// Queues one AccessKit action request (click, focus, context menu or scroll into view) on `node` as one injected
+    /// step behind earlier injected input.
     pub fn inject_access(&self, viewport: ViewportId, node: NodeKey, action: Declared) {
         injected::inject_access(&self.ctx, viewport, node, action);
     }

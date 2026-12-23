@@ -111,8 +111,33 @@ impl SnapTarget {
     /// A full-height line of `kind` running `along` an axis, at `position` across it: a line along `Axis::Y`
     /// snaps x, a line along `Axis::X` snaps y.
     pub const fn new(along: Axis, position: f64, kind: SnapKind) -> Self {
-        SnapTarget { along, position, kind, span: None }
+        SnapTarget { along, position, kind, span: None, except: None }
     }
+
+    /// This target without `anchor` of a moved box: that part neither snaps to it nor draws its line. A box dragged
+    /// from where it started lines its top up with the start's top, but its bottom does not meet that top.
+    #[must_use]
+    pub const fn except(mut self, anchor: SnapAnchor) -> Self {
+        self.except = Some(anchor);
+        self
+    }
+
+    /// Whether `anchor` of a moved box may meet this target; a query without one (a point, a guide) always may.
+    fn takes(&self, anchor: Option<SnapAnchor>) -> bool {
+        anchor.is_none() || self.except != anchor
+    }
+}
+
+/// The part of a moved box that meets a target on one axis.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum SnapAnchor {
+    /// The edge at the smaller coordinate: left or top.
+    LowEdge,
+    /// The edge at the larger coordinate: right or bottom.
+    HighEdge,
+    /// The centre.
+    Center,
 }
 
 /// One snap position on one axis.
@@ -129,6 +154,8 @@ pub struct SnapTarget {
     /// The extent of the target along its line, for drawing a smart guide between the two
     /// objects; `None` for a full-height line (guides, grid).
     pub span: Option<(f64, f64)>,
+    /// The part of a moved box this target leaves alone ([`except`](Self::except)); `None` takes every part.
+    pub except: Option<SnapAnchor>,
 }
 
 /// The line the UI draws for a snap that happened.
@@ -378,7 +405,7 @@ impl SnapTargets {
             (Axis::X, r.y1, edge, ys),
             (Axis::X, (r.y0 + r.y1) / 2.0, center, ys),
         ] {
-            self.add(SnapTarget { along, position, kind, span: Some(span) });
+            self.add(SnapTarget { along, position, kind, span: Some(span), except: None });
         }
     }
 
@@ -398,7 +425,7 @@ impl SnapTargets {
         let mut this = self;
         if options.guides {
             for (along, position) in guides {
-                this.add(SnapTarget { along, position, kind: SnapKind::Guide, span: None });
+                this.add(SnapTarget::new(along, position, SnapKind::Guide));
             }
         }
         if options.grid
@@ -412,12 +439,12 @@ impl SnapTargets {
             let r = bounds.abs();
             if step.x.is_finite() && step.x > 0.0 {
                 for position in lines(origin.x, step.x, r.x0, r.x1) {
-                    this.add(SnapTarget { along: Axis::Y, position, kind: SnapKind::Grid, span: None });
+                    this.add(SnapTarget::new(Axis::Y, position, SnapKind::Grid));
                 }
             }
             if step.y.is_finite() && step.y > 0.0 {
                 for position in lines(origin.y, step.y, r.y0, r.y1) {
-                    this.add(SnapTarget { along: Axis::X, position, kind: SnapKind::Grid, span: None });
+                    this.add(SnapTarget::new(Axis::X, position, SnapKind::Grid));
                 }
             }
         }
@@ -551,8 +578,22 @@ impl SnapTargets {
     /// span catches only a point or box overlapping that span there; without `across`, or for a target without a
     /// span, it is `nearest_of`.
     pub fn nearest_within(&self, along: Axis, value: f64, across: Option<(f64, f64)>, tolerance: f64, kinds: SnapKinds) -> Option<SnapTarget> {
+        self.nearest_for(None, along, value, across, tolerance, kinds)
+    }
+
+    /// [`nearest_within`](Self::nearest_within) for `anchor` of a moved box: only the targets that take it.
+    fn nearest_for(
+        &self,
+        anchor: Option<SnapAnchor>,
+        along: Axis,
+        value: f64,
+        across: Option<(f64, f64)>,
+        tolerance: f64,
+        kinds: SnapKinds,
+    ) -> Option<SnapTarget> {
         let mut best: Option<(f64, SnapTarget)> = None;
-        for target in self.targets.iter().filter(|t| t.along == along && kinds.contains(t.kind) && reaches(t, across, self.past_spans)) {
+        let caught = |t: &&SnapTarget| t.along == along && kinds.contains(t.kind) && t.takes(anchor) && reaches(t, across, self.past_spans);
+        for target in self.targets.iter().filter(caught) {
             let distance = (target.position - value).abs();
             if distance > tolerance {
                 continue;
@@ -596,6 +637,32 @@ impl SnapTargets {
         (out, lines)
     }
 
+    /// Every line of a kind in `kinds` within `tolerance` of `point`, guides first, for a point that can only move along
+    /// a path of its own and so may miss the nearest line's extent. The spans are looked up at `point` itself, on both
+    /// axes, and each line keeps its target's own span: [`line_to`](Self::line_to) draws it to where the point lands.
+    ///
+    /// Public: craft-ui-canvas's `Snap::lines_in_reach` filters through it.
+    pub fn lines_near(&self, point: Point, tolerance: f64, kinds: SnapKinds) -> Vec<SnapLine> {
+        let near = |t: &SnapTarget| {
+            let (value, along) = if t.along == Axis::Y { (point.x, point.y) } else { (point.y, point.x) };
+            let caught = kinds.contains(t.kind) && (t.position - value).abs() <= tolerance && reaches(t, Some((along, along)), self.past_spans);
+            caught.then_some(SnapLine { along: t.along, position: t.position, kind: t.kind, span: t.span })
+        };
+        let mut lines: Vec<SnapLine> = self.targets.iter().filter_map(near).collect();
+        lines.sort_by_key(|line| line.kind != SnapKind::Guide);
+        lines
+    }
+
+    /// `line` (of [`lines_near`](Self::lines_near)) drawn to a point on it, or `None` where the point lies beside the
+    /// span and the targets do not [reach past theirs](Self::reach_past_spans).
+    pub fn line_to(&self, line: &SnapLine, point: Point) -> Option<SnapLine> {
+        let at = if line.along == Axis::Y { point.y } else { point.x };
+        match line.span {
+            Some((lo, hi)) if !self.past_spans && (at < lo - TIE || hi + TIE < at) => None,
+            span => Some(SnapLine { span: span.map(|(lo, hi)| (lo.min(at), hi.max(at))), ..*line }),
+        }
+    }
+
     /// The offset that moves `rect` so its nearest edge or centre meets a target on each axis,
     /// with the lines to draw. Edges win over centres at equal distance.
     pub fn snap_rect(&self, rect: Rect, tolerance: f64) -> (Vec2, Vec<SnapLine>) {
@@ -626,7 +693,7 @@ impl SnapTargets {
         let anchors_of = |along: Axis| {
             let (lo, hi, _) = across(along);
             // Edges before the centre, so an edge wins a tie.
-            let all = [lo, hi, (lo + hi) / 2.0];
+            let all = [(SnapAnchor::LowEdge, lo), (SnapAnchor::HighEdge, hi), (SnapAnchor::Center, (lo + hi) / 2.0)];
             if centres { all.to_vec() } else { all[..2].to_vec() }
         };
         // Per axis: the nearest edge or centre target's offset.
@@ -634,9 +701,9 @@ impl SnapTargets {
         for &along in alongs {
             let (_, _, other) = across(along);
             let mut best: Option<f64> = None;
-            for anchor in anchors_of(along) {
-                if let Some(t) = self.nearest_within(along, anchor, Some(other), tolerance, kinds) {
-                    let d = t.position - anchor;
+            for (anchor, at) in anchors_of(along) {
+                if let Some(t) = self.nearest_for(Some(anchor), along, at, Some(other), tolerance, kinds) {
+                    let d = t.position - at;
                     if best.is_none_or(|b| d.abs() < b.abs() - TIE) {
                         best = Some(d);
                     }
@@ -713,18 +780,21 @@ impl SnapTargets {
         for &(along, best, gap) in &picks {
             let Some(d) = gap.or(best) else { continue };
             let (_, _, other) = across(along);
-            for (i, anchor) in anchors_of(along).into_iter().enumerate() {
-                let moved = anchor + d;
+            for (anchor, at) in anchors_of(along) {
+                let moved = at + d;
                 let hit = self
                     .targets
                     .iter()
                     .filter(|t| {
-                        t.along == along && kinds.contains(t.kind) && reaches(t, Some(other), self.past_spans) && (t.position - moved).abs() < 1e-6
+                        t.along == along
+                            && kinds.contains(t.kind)
+                            && t.takes(Some(anchor))
+                            && reaches(t, Some(other), self.past_spans)
+                            && (t.position - moved).abs() < 1e-6
                     })
                     .min_by_key(|t| u8::from(t.kind != SnapKind::Guide));
                 if let Some(t) = hit {
-                    // The third anchor is the box's centre.
-                    if i == 2 {
+                    if anchor == SnapAnchor::Center {
                         centre_hits.push((lines.len(), *t));
                     }
                     lines.push(line(t, other.0, other.1));

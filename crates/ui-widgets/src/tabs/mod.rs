@@ -13,6 +13,8 @@ pub use rules::{
 pub use tab::{Tab, TabOutput, TabPartEvent, TabRole, TabShows, TabStyle};
 pub use words::TabWords;
 
+pub use rules::DocumentTabHeight;
+
 // The strip and the document tabs.
 pub(crate) mod document;
 pub(crate) mod strip;
