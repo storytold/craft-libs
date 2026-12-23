@@ -109,6 +109,28 @@ enum Pressed {
     Outside,
 }
 
+/// Where the pointer is on the quad, which is what a drag from there does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum PerspectiveCropZone {
+    /// Inside the quad: a drag moves it.
+    Inside,
+    /// On a corner or an edge midpoint: a drag reshapes the quad.
+    Handle,
+    /// Outside the quad: a drag turns it.
+    Outside,
+}
+
+impl From<Grab> for PerspectiveCropZone {
+    fn from(grab: Grab) -> Self {
+        match grab {
+            Grab::Corner { .. } | Grab::Edge { .. } => PerspectiveCropZone::Handle,
+            Grab::Move => PerspectiveCropZone::Inside,
+            Grab::Turn => PerspectiveCropZone::Outside,
+        }
+    }
+}
+
 /// A drag in progress, kept between passes.
 #[derive(Clone, Copy, Debug)]
 struct Drag {
@@ -132,6 +154,7 @@ struct Report {
     discard: bool,
     /// A corner or the whole quad is being dragged: Auto Adjust Opacity lightens the shield.
     dragging: bool,
+    zone: Option<PerspectiveCropZone>,
 }
 
 /// The Perspective Crop tool's quad over the host's document, as Photoshop's Perspective Crop: the user marks four
@@ -202,6 +225,11 @@ pub struct PerspectiveCropOutput {
     pub discard: bool,
     /// The corner the keys act on, picked by the pointer or the Page keys; `None` for the whole quad.
     pub picked: Option<usize>,
+    /// A corner, an edge or the whole quad is being dragged or turned.
+    pub dragging: bool,
+    /// What the running drag does, or, with none, what one from the pointer's place would do; `None` while the pointer
+    /// is not over the canvas.
+    pub zone: Option<PerspectiveCropZone>,
 }
 
 impl Outcome for PerspectiveCropOutput {
@@ -675,6 +703,16 @@ impl Component for PerspectiveCropQuad<'_> {
             }
         }
         self.report.dragging = live.drag.is_some();
+        let on_handle = || (0..CORNERS).any(|at| cx.hover_pos(CORNER.at(at)).is_some() || cx.hover_pos(EDGE.at(at)).is_some());
+        self.report.zone = if let Some(drag) = &live.drag {
+            Some(drag.grab.into())
+        } else if on_handle() {
+            Some(PerspectiveCropZone::Handle)
+        } else if cx.hover_pos(INSIDE).is_some() {
+            Some(PerspectiveCropZone::Inside)
+        } else {
+            hovered.map(|_| PerspectiveCropZone::Outside)
+        };
         self.run_keys(cx, &view, quad);
         *cx.memory::<Live>() = live;
     }
@@ -733,7 +771,8 @@ impl Component for PerspectiveCropQuad<'_> {
 
     fn finish(self, cx: Cx<'_, Self>) -> PerspectiveCropOutput {
         let picked = cx.active_part().filter(|part| part.key == CORNER).and_then(|part| part.index).map(|index| index as usize);
-        PerspectiveCropOutput { edit: cx.edit_response(), apply: self.report.apply, discard: self.report.discard, picked }
+        let Report { apply, discard, dragging, zone } = self.report;
+        PerspectiveCropOutput { edit: cx.edit_response(), apply, discard, picked, dragging, zone }
     }
 }
 
