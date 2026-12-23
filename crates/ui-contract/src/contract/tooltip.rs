@@ -596,7 +596,9 @@ impl TipStyle {
         let run = TextRun::new(text).wrap(Wrap::Wrap);
         let draw = ui.draw();
         let size = self.card_size(clip.width(), |width| draw.layout(&run, width).size());
-        let pointer = ui.env.get::<PointerExtent>().rect_at(ui.ui.ctx(), at);
+        // The pointer keeps its size on the screen, whatever the scale of the layer the card is painted in.
+        let to_screen = areas::layer_to_screen(ui.ui.ctx(), ui.ui.layer_id());
+        let pointer = to_screen.inverse() * ui.env.get::<PointerExtent>().rect_at(ui.ui.ctx(), to_screen * at);
         let mut top = pointer.bottom().max(at.y + self.below);
         if top + size.y > clip.bottom() {
             top = pointer.top().min(at.y - self.below) - size.y;

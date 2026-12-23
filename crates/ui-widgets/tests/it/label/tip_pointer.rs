@@ -11,7 +11,8 @@ use craft_ui::runtime::env::Scale;
 use craft_ui::style::StyleCx;
 use craft_ui::testing::pointer::moved;
 use craft_ui::testing::{Fixture, trial};
-use egui::{Key, Modifiers, Pos2, Rect, Response, Vec2};
+use egui::emath::TSTransform;
+use egui::{Key, LayerId, Modifiers, Pos2, Rect, Response, Shape, UiBuilder, Vec2};
 
 const WINDOW: Vec2 = Vec2::new(600.0, 400.0);
 const BUTTON: Vec2 = Vec2::new(24.0, 24.0);
@@ -170,21 +171,39 @@ impl Component for Readout {
 
 #[trial]
 fn a_card_painted_at_the_pointer_stands_clear_of_its_picture() {
-    let text_at = |at: Pos2, hotspot: Vec2| {
-        let mut fixture = Fixture::new(move |ui| {
-            Readout { common: Common::new(), at }.show_at(ui, Rect::from_min_size(Pos2::ZERO, WINDOW));
-        });
-        let extent = PointerExtent::new(LARGE, hotspot).expect("a pointer with a size");
-        fixture.window(WINDOW).root_value(extent).settle();
-        fixture.texts().iter().find(|run| run.text == TIP).map(|run| run.rect).expect("the card shows its text")
-    };
-    let under = text_at(MIDDLE, Vec2::ZERO);
-    assert!(under.top() >= MIDDLE.y + LARGE.y, "under the pointer: {under:?}");
+    // Half a point is the pixel a card's place rounds to.
+    const ROUNDING: f32 = 0.5;
+    // A pinch or a zoomed body scales the layer a gesture paints in; the pointer keeps its size on the screen.
+    for scale in [1.0, 0.5, 2.0] {
+        let under = painted_card(MIDDLE, Vec2::ZERO, scale);
+        assert!(under.top() >= MIDDLE.y + LARGE.y - ROUNDING, "under the pointer at {scale}: {under:?}");
 
-    // A pointer drawn round its hot spot reaches over it too.
-    let low = Pos2::new(MIDDLE.x, WINDOW.y - LARGE.y / 2.0);
-    let over = text_at(low, LARGE / 2.0);
-    assert!(over.bottom() <= low.y - LARGE.y / 2.0, "over the pointer near the bottom: {over:?}");
+        // A pointer drawn round its hot spot reaches over it too.
+        let low = Pos2::new(MIDDLE.x, WINDOW.y - LARGE.y / 2.0);
+        let over = painted_card(low, LARGE / 2.0, scale);
+        assert!(over.bottom() <= low.y - LARGE.y / 2.0 + ROUNDING, "over the pointer near the bottom at {scale}: {over:?}");
+    }
+}
+
+/// Where the card of a [`Readout`] at `at` stands, both on the screen, painted in a layer of `scale` that fills the
+/// window: the card's surface, the smallest one behind the whole text.
+fn painted_card(at: Pos2, hotspot: Vec2, scale: f32) -> Rect {
+    let mut fixture = Fixture::new(move |ui| {
+        let layer = LayerId::new(ui.layer_id().order, ui.scope_id().with("scaled layer"));
+        ui.ctx().set_transform_layer(layer, TSTransform::from_scaling(scale));
+        let room = Rect::from_min_size(Pos2::ZERO, WINDOW / scale);
+        let mut scaled = ui.new_child(UiBuilder::new().id_salt("scaled").layer_id(layer).max_rect(room));
+        scaled.set_clip_rect(room);
+        Readout { common: Common::new(), at: at / scale }.show_at(&mut scaled, room);
+    });
+    let extent = PointerExtent::new(LARGE, hotspot).expect("a pointer with a size");
+    fixture.window(WINDOW).root_value(extent).settle();
+    let text = fixture.texts().iter().find(|run| run.text == TIP).map(|run| run.rect).expect("the card shows its text");
+    let surfaces = fixture.frame_shapes().into_iter().filter_map(|shape| match shape {
+        Shape::Rect(card) if card.fill.a() > 0 && card.blur_width == 0.0 && card.rect.contains_rect(text) => Some(card.rect),
+        _ => None,
+    });
+    surfaces.min_by(|a, b| a.area().total_cmp(&b.area())).expect("the text has a card behind it")
 }
 
 #[trial]
