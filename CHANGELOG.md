@@ -9,6 +9,17 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `LinkRecord::validate` checks the day in `created` with jiff, because chrono is unmaintained (RUSTSEC-2026-0543). It
   accepts and rejects the same texts as before, a record is written as the same bytes, and the public API is the same.
 
+### craft-ui-contract, craft-ui-widgets, craft-ui-patterns: a drag sets the check boxes of a group of rows
+
+- In a preferences page, a drag that starts on a check box sets every enabled check box of the same group it passes to
+  that box's new value, in both columns of a two-column group and in the rows the host draws. Before, the drag set no
+  box in the rows the page draws, since each stood in a row of its own.
+- Check boxes in `Field`s of one layout take one drag in every form, as check boxes shown directly in that layout
+  already did.
+- `Stack`, `Row` and `Grid` have `toggle_sweep` (`ContainerProps::toggle_sweep`): one drag sets the check boxes under
+  the container it crosses, in nested stacks and columns too. A nested container with its own `toggle_sweep`, a titled
+  section, a list's rows and a popup inside keep their own check boxes apart.
+
 ### craft-ui-contract: a solid scroll bar's thumb can be seen without the pointer on it
 
 - Under `ScrollBarRest::Solid` the thumb of a scroll area's bar and of a docked bar reaches the non-text contrast
@@ -73,6 +84,18 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - In every body that flows right to left, a drag held at the left edge scrolls on and one held at the right edge
   scrolls back; they were swapped. When the bars take lanes of their own, the horizontal bar leaves the corner under
   the vertical bar, at the left. With overlay bars, the horizontal track spans the full width.
+
+### craft-ui-contract: a collection or an edge pane with a left-to-right axis uses one direction
+
+- A collection that declares `ltr_axis` lays out its cells, header labels, empty state, body below the rows and
+  painted scroll bars left to right under a right-to-left interface, as its header presses and scroll bar presses
+  already worked. Before, a press on a header cell could sort the column on the other side, and the scroll bar was
+  painted at the left while it took presses at the right. `ItemCx::env`, and the components shown in the collection,
+  have that direction too.
+- Components that a collection with a body `transform` shows from `paint_body_under` and `paint_body_over` take their
+  context, such as the direction, from the collection. Before, they took the window's.
+- An edge pane that declares `ltr_axis` has its resize grip on the edge toward the centre under a right-to-left
+  interface. The grip was on the window's edge, so the pane could not be resized from the edge beside the centre.
 
 ### craft-ui, craft-platform: a text caret follows the system's blink setting
 
