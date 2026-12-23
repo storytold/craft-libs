@@ -8,7 +8,7 @@
 //! counted back from the vertex's most recently stored normal. On a planar face only the first
 //! corner of its first triangle is visited, and every corner of the face takes that normal. A
 //! record is three bits (reversed, x reversed, y reversed) and two angles. These rules are the
-//! ones the arrays fit when every bit and angle is consumed exactly; they are not WD text.
+//! reader's own choices where the WD is silent; they are not WD text.
 
 use super::{V, add, cross, dot, scale, sub, unit};
 
@@ -28,9 +28,9 @@ pub(in crate::tess) struct NormalArrays<'a> {
 }
 
 /// Width in bits of a normal reference on a vertex that already stores `n` normals: one more
-/// than the bit length of `n - 2`, and 1 for `n <= 2`. The WD gives no width; this one was
-/// measured on one producer's files, as the width that consumes every bit exactly, and is
-/// pinned by `reference_width_matches_the_measured_counts`.
+/// than the bit length of `n - 2`, and 1 for `n <= 2`. The WD gives no width; this closed form
+/// is the one this reader uses, and `reference_width_steps_where_n_minus_two_doubles` pins its
+/// step points.
 fn reference_bits(n: usize) -> u32 {
     1 + (usize::BITS - n.saturating_sub(2).leading_zeros())
 }

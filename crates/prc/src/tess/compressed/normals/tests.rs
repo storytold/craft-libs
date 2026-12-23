@@ -57,12 +57,15 @@ fn references_reuse_and_new_records() {
     assert!(normals(&QUAD, &tris, &bits, &angles, false).is_none());
 }
 
-/// The reference width at every stored count measured, all on one producer's files.
+/// The reference width is 1 up to two stored normals, then grows by one bit exactly when
+/// `n - 2` reaches a power of two (n = 3, 4, 6, 10, 18, ...), and never otherwise.
 #[test]
-fn reference_width_matches_the_measured_counts() {
-    let measured = [(1, 1), (2, 1), (3, 2), (4, 3), (5, 3), (6, 4), (8, 4), (12, 5), (14, 5)];
-    for (n, w) in measured {
-        assert_eq!(reference_bits(n), w, "n = {n}");
+fn reference_width_steps_where_n_minus_two_doubles() {
+    assert_eq!((reference_bits(0), reference_bits(1), reference_bits(2)), (1, 1, 1));
+    for n in 3..=1025usize {
+        let step = reference_bits(n) - reference_bits(n - 1);
+        let doubles = (n - 2).is_power_of_two();
+        assert_eq!(step, u32::from(doubles), "n = {n}");
     }
 }
 
