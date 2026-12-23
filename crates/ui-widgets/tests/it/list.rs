@@ -2668,7 +2668,7 @@ fn a_status_row_keeps_its_part_buttons_look_when_it_is_selected() {
     use craft_ui::list::{TrailingFace, TrailingPart};
     let look = |selected: bool| {
         let mut fixture = Fixture::new(move |ui| {
-            let row = ListRow::new("Brush").status_tone(craft_theme::Tone::Bad).selected(selected);
+            let row = ListRow::new("Brush").status_tone(craft_theme::variant::Tone::Bad).selected(selected);
             let row = row.trailing_part(TrailingPart::new(0), TrailingFace::Icon(part_icon()), "Options");
             craft_ui::testing::show_as_only_item(ui, row);
         });
