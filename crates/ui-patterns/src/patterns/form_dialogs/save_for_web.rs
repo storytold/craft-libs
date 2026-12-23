@@ -47,6 +47,7 @@ mod hosted;
 mod model;
 
 pub use hosted::HostedSaveForWeb;
+use model::reduction_drops_edits;
 pub use model::{
     Animation, ColorTable, ColorTableEdit, ColorTableEvent, Dither, OptimizeAnswer, OptimizeRequest, OptimizeScope, OptimizeStart, SaveForWebOptions,
     SaveForWebResult, TableMarks, TableOrder, WEB_SPEEDS, WantedVariant, WebAntiAlias, WebDocument, WebFormat, WebMetadata, WebPreset,
@@ -76,6 +77,20 @@ const COLOR_TABLES: [ColorTable; 7] = [
     ColorTable::BlackWhite,
     ColorTable::Grayscale,
 ];
+
+/// Whether `edit` changes the colours of the table, which makes it the Custom table. Locking, sorting, restoring and the
+/// file actions leave the colours as they are; a loaded table arrives from the host, which sets Custom itself.
+fn edits_colors(edit: &ColorTableEdit) -> bool {
+    matches!(
+        edit,
+        ColorTableEdit::Transparent
+            | ColorTableEdit::WebShift
+            | ColorTableEdit::Shift(_)
+            | ColorTableEdit::Unshift
+            | ColorTableEdit::UnshiftAll
+            | ColorTableEdit::Delete
+    )
+}
 
 /// The download speed the Download select opens at, in kilobits per second.
 const OPENING_SPEED: f64 = WEB_SPEEDS[1];
@@ -125,9 +140,9 @@ craft_ui::words! {
         perceptual: "saveForWeb.perceptual" = "Perceptual";
         selective: "saveForWeb.selective" = "Selective";
         adaptive: "saveForWeb.adaptive" = "Adaptive";
-        restrictive: "saveForWeb.restrictive" = "Restrictive (Web)";
+        restrictive: "saveForWeb.restrictive" = "Restrictive";
         exact: "saveForWeb.exact" = "Exact";
-        black_white: "saveForWeb.blackWhite" = "Black-White";
+        black_white: "saveForWeb.blackWhite" = "Black - White";
         grayscale: "saveForWeb.grayscale" = "Grayscale";
         colors: "saveForWeb.colors" = "Colors";
         dither: "saveForWeb.dither" = "Dither";
@@ -898,11 +913,16 @@ impl<'a> SaveForWebDialog<'a> {
                 options.slices.select(number, add);
             }
 
-            // Choosing another encode or changing the reduction drops the host's edits of the generated table.
+            // Changing the table's colours by hand makes it the Custom table, where the host lists one.
+            if color_tables.contains(&ColorTable::Custom) && asked.table.iter().any(|event| edits_colors(&event.edit)) {
+                options.color_table = ColorTable::Custom;
+            }
+            // Choosing another encode or changing the reduction drops the host's edits of the generated table; a switch
+            // to the Custom table, which is those edits, keeps them.
             let reduction = options.reduction();
-            let bound_reduction_changed =
-                restore_bound_reduction && live.preview_options.as_ref().is_some_and(|requested| requested.reduction() != reduction);
-            if adopted_variant || reduction != before.0.reduction() || bound_reduction_changed {
+            let bound_reduction_changed = restore_bound_reduction
+                && live.preview_options.as_ref().is_some_and(|requested| reduction_drops_edits(requested.reduction(), reduction));
+            if adopted_variant || reduction_drops_edits(before.0.reduction(), reduction) || bound_reduction_changed {
                 asked.table.push(ColorTableEvent { edit: ColorTableEdit::Restore, colors: Vec::new() });
             }
             if bound_changed || (options.clone(), live.link.pixels(), live.view, live.frame) != before {

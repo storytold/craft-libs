@@ -46,6 +46,18 @@ craft_ui::words! {
     }
 }
 
+// The same for the Color Table list's later entries and its tooltip.
+craft_ui::words! {
+    /// The Color Table list's Custom and system palette entries, and its tooltip.
+    struct TableListWords {
+        custom: "saveForWeb.customTable" = "Custom";
+        system_mac: "saveForWeb.systemMac" = "Mac OS";
+        system_windows: "saveForWeb.systemWindows" = "Windows";
+        /// The tooltip of the Color Table list.
+        tip: "saveForWeb.colorTableTip" = "Color reduction algorithm";
+    }
+}
+
 /// The range of a percent slider.
 const PERCENT: RangeInclusive<f64> = 0.0..=100.0;
 /// The range of Quality.
@@ -373,7 +385,7 @@ fn quality_row(ui: &mut Ui, words: &SaveForWebWords, options: &mut SaveForWebOpt
 }
 
 /// The word of the palette method `table`.
-fn color_table_name(words: &SaveForWebWords, table: ColorTable) -> Label {
+fn color_table_name(words: &SaveForWebWords, list_words: &TableListWords, table: ColorTable) -> Label {
     match table {
         ColorTable::Perceptual => words.perceptual.clone(),
         ColorTable::Selective => words.selective.clone(),
@@ -382,14 +394,32 @@ fn color_table_name(words: &SaveForWebWords, table: ColorTable) -> Label {
         ColorTable::Exact => words.exact.clone(),
         ColorTable::BlackWhite => words.black_white.clone(),
         ColorTable::Grayscale => words.grayscale.clone(),
+        ColorTable::Custom => list_words.custom.clone(),
+        ColorTable::SystemMac => list_words.system_mac.clone(),
+        ColorTable::SystemWindows => list_words.system_windows.clone(),
     }
+}
+
+/// The Color Table list's entries for `tables`, in their order, with a separator wherever the group changes: the
+/// generated palettes, Custom, then the fixed palettes.
+fn color_table_entries(words: &SaveForWebWords, list_words: &TableListWords, tables: &[ColorTable]) -> Vec<Entry<ColorTable>> {
+    let mut entries = Vec::with_capacity(tables.len() + 2);
+    for (at, table) in tables.iter().enumerate() {
+        if at > 0 && tables[at - 1].group() != table.group() {
+            entries.push(Entry::separator());
+        }
+        entries.push(Entry::new(*table, color_table_name(words, list_words, *table)));
+    }
+    entries
 }
 
 fn color_table_row(ui: &mut Ui, kit: &Kit<'_>, options: &mut SaveForWebOptions) {
     let words = kit.words;
-    let entries: Vec<Entry<ColorTable>> = kit.color_tables.iter().map(|table| Entry::new(*table, color_table_name(words, *table))).collect();
+    let list_words = Env::of(ui).words::<TableListWords>();
+    let entries = color_table_entries(words, &list_words, kit.color_tables);
     row(ui, &words.color_table, "table", |ui| {
-        if let Some(table) = Select::new(words.color_table.clone(), Bind::given(options.color_table), &entries).show(ui).value().cloned() {
+        let select = Select::new(words.color_table.clone(), Bind::given(options.color_table), &entries).tooltip(list_words.tip.clone());
+        if let Some(table) = select.show(ui).value().cloned() {
             options.color_table = table;
         }
     });
