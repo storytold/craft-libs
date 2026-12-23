@@ -1,7 +1,8 @@
 //! Which key roles take Delete: a command scope gets Delete from a focused button, while a deletable list and a text
 //! field keep it, and a collection that leaves its arrows to its owner lets the owner's arrow command run.
 
-use craft_ui::contract::{Bind, CommandSet, Commands as _, Show as _, ShowContainer as _};
+use craft_ui::choice::Switch;
+use craft_ui::contract::{Bind, CommandSet, Commands as _, Props as _, Show as _, ShowContainer as _};
 use craft_ui::popover::Popover;
 use craft_ui::runtime::commands::CommandScope;
 use craft_ui::runtime::focus::Initial;
@@ -64,4 +65,25 @@ fn backspace_and_delete_in_a_text_field_edit_the_text() {
     fixture.idle(2);
     assert_eq!(*text.borrow(), "b");
     assert_eq!(ran.remove.get(), 0);
+}
+
+#[trial]
+fn enter_on_a_focused_switch_does_not_toggle_it() {
+    let on = Rc::new(RefCell::new(false));
+    let shown = on.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        Switch::new(Bind::bound(&mut *shown.borrow_mut())).label("Wi-Fi").show(ui);
+    });
+    fixture.settle();
+    fixture.key(Key::Tab, Modifiers::NONE);
+    fixture.idle(2);
+    fixture.key(Key::Enter, Modifiers::NONE);
+    fixture.idle(2);
+    assert!(!*on.borrow());
+    fixture.key(Key::Space, Modifiers::NONE);
+    fixture.idle(2);
+    assert!(*on.borrow());
+    fixture.key(Key::Space, Modifiers::NONE);
+    fixture.idle(2);
+    assert!(!*on.borrow());
 }
