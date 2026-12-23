@@ -1,5 +1,5 @@
 //! Desktop colour, contrast, motion, text-scale and caret-blink preferences and GNOME's window-button
-//! layout through the XDG Settings portal, the system's contrast, animation, text size and caret-blink
+//! layout through the XDG Settings portal, the system's mode, contrast, animation, text size and caret-blink
 //! settings on Windows and macOS, plus the browser's contrast and motion media queries on the web.
 //!
 //! Derived from PdfCraft's activation-safe subscription and GNOME schema fallback,
@@ -134,6 +134,24 @@ impl Shared {
             (self.wake)();
         }
     }
+    /// The theme as the system's own settings say it, from a worker that asks them. `before` is `value` as it was
+    /// before the worker asked: a report that changed it since is newer than the answer and stands.
+    #[cfg(any(windows, target_os = "macos", all(test, not(target_arch = "wasm32"))))]
+    fn publish_theme(&self, before: u8, theme: Theme) {
+        let code = if theme == Theme::Dark { 1 } else { 2 };
+        if code != before && self.value.compare_exchange(before, code, Ordering::AcqRel, Ordering::Acquire).is_ok() {
+            self.changed();
+        }
+    }
+    /// The theme as the host heard it from its window, ahead of the worker's next read. Runs no wake: the host is
+    /// drawing the frame it tells this in.
+    #[cfg(any(windows, target_os = "macos", all(test, not(target_arch = "wasm32"))))]
+    fn report_theme(&self, theme: Theme) {
+        let code = if theme == Theme::Dark { 1 } else { 2 };
+        if self.value.swap(code, Ordering::AcqRel) != code {
+            self.generation.fetch_add(1, Ordering::AcqRel);
+        }
+    }
     #[cfg(not(target_arch = "wasm32"))]
     fn publish_contrast(&self, contrast: Contrast) {
         self.publish_code(
@@ -220,8 +238,8 @@ impl Watcher {
     /// startup failure return `None`; browser targets never start a desktop watcher.
     ///
     /// Linux and the BSDs subscribe to the XDG Settings portal. Windows and macOS start a worker
-    /// that reads the system's contrast, animation, caret-blink and (Windows) text size settings once a
-    /// second; the theme stays `None` there.
+    /// that reads the system's mode, contrast, animation, caret-blink and (Windows) text size settings
+    /// once a second.
     pub fn start_active(active: bool, wake: impl Fn() + Send + Sync + 'static) -> Option<Self> {
         #[cfg(all(unix, not(target_os = "macos"), not(target_arch = "wasm32")))]
         {
@@ -240,6 +258,14 @@ impl Watcher {
         }
     }
     /// Read the cached preference without blocking; `None` means no known preference.
+    ///
+    /// - Linux and the BSDs: the portal's `org.freedesktop.appearance` `color-scheme`, else GNOME's.
+    /// - Windows: the mode for apps, from the text color of `UISettings`; light under a contrast theme.
+    /// - macOS: the user default `AppleInterfaceStyle`; light in an app whose defaults or
+    ///   `Info.plist` set `NSRequiresAquaSystemAppearance`.
+    ///
+    /// Windows and macOS are read once a second, whatever mode the app gives its windows. A change the
+    /// host hears sooner from its window ([`SystemReader::report_theme`]) counts at once.
     pub fn current(&self) -> Option<Theme> {
         self.shared.get()
     }
@@ -379,7 +405,7 @@ impl Watcher {
     ///
     /// Returns early, with `current()`, when the portal is absent and the `gsettings` fallback
     /// found nothing, or when the desktop reports no preference; on Windows and macOS after the
-    /// first read of the system's settings, always with `None`. Call it once while building the
+    /// first read of the system's settings. Call it once while building the
     /// first frame so a light desktop does not flash dark:
     ///
     /// ```ignore
@@ -505,6 +531,8 @@ fn is_gnome_session(var: &dyn Fn(&str) -> Option<String>) -> bool {
 mod desktop;
 #[cfg(all(unix, not(target_os = "macos"), not(target_arch = "wasm32")))]
 mod files;
+#[cfg(any(windows, target_os = "macos", all(test, not(target_arch = "wasm32"))))]
+mod mode;
 #[cfg(any(windows, target_os = "macos", all(test, not(target_arch = "wasm32"))))]
 mod native;
 #[cfg(all(unix, not(target_os = "macos"), not(target_arch = "wasm32")))]
