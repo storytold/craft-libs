@@ -4,7 +4,7 @@
 //! open monomadic wrote for FilmCraft (storytold/filmcraft#3835).
 
 use super::block::{BlockRef, FrameRef, codec_delay_ticks, expand, scan_cluster, track_index};
-use super::io::{Cache, Hdr, Io};
+use super::io::{Cache, Io};
 use super::open::sample;
 use super::{FrameBudget, MkvFile};
 use crate::matroska::ebml::Size;
@@ -55,12 +55,25 @@ impl MkvFile {
     /// the GOP before its keyframe.
     ///
     /// An error means that only the full index will do: the track has no Cues, or they point
-    /// outside the Clusters or go back in the file as time goes on. Cues that leave out part of the
-    /// file are no error; the span over that part is as long as the part is, which `end - start` tells
-    /// before it is read.
+    /// outside the Clusters or go back in the file as time goes on; the Segment's size is unknown
+    /// ([`MkvFile::live`]), so that a cue could point into another Segment after it; or the SeekHead
+    /// lists an Info among the Clusters that open did not read, which can change the timestamp scale.
+    /// Cues that leave out part of the file are no error; the span over that part is as long as the
+    /// part is, which `end - start` tells before it is read.
     pub fn cue_spans(&self, track: usize) -> Result<Vec<CueSpan>> {
         let t = self.tracks.get(track).ok_or(Error::NoSuchTrack(track))?;
         let Some(first_cluster) = self.first_cluster else { return invalid("no Clusters") };
+        if self.live {
+            return invalid("the Segment's size is unknown");
+        }
+        let infos = self.seek_head.iter().filter(|e| e.id == INFO).filter_map(|e| self.segment_data_start.checked_add(e.position));
+        let unread = infos.filter(|at| (first_cluster..self.segment_end).contains(at)).find(|at| !self.infos_read.contains(at));
+        if let Some(at) = unread {
+            return invalid(format!("the Info element at {at} was not read"));
+        }
+        if self.scale_changed {
+            return invalid("the timestamp scale changes between Clusters");
+        }
         let delay = codec_delay_ticks(t, self.info.timestamp_scale);
         let mut spans: Vec<CueSpan> = Vec::new();
         let mut last_time = None;
@@ -104,8 +117,14 @@ impl MkvFile {
     /// for video no keyframe, or the Clusters do not end where the next span starts), or the data is
     /// damaged. Damage is not searched for the next Cluster as the full index does.
     ///
-    /// Only what lies in the span is checked. A cue that points at bytes inside a frame that look like
-    /// a Cluster holding the cued frame is found by the span before it, which does not end there.
+    /// Only what lies in the span is checked. What is wrong before it is found by the spans before it:
+    /// a cue that points at bytes inside a frame that look like a Cluster holding the cued frame (the
+    /// span before does not end there), or, in a damaged file, an Info that no SeekHead lists or the
+    /// start of another file. So samples are certain to be the full index's once every span before
+    /// theirs is indexed too; an error from any span is a reason to drop what the others gave.
+    ///
+    /// The limit on the number of frames ([`Error::TooLarge`]) is for one call. A caller that keeps
+    /// the tables of many spans has to limit their total itself.
     pub fn index_span<S: ByteSource + ?Sized>(&self, src: &S, span: &CueSpan) -> Result<SpanIndex> {
         // without a recovery budget, damage ends the scan instead of starting a search
         let mut cache = Cache { recovery_left: 0, ..Cache::default() };
@@ -137,11 +156,11 @@ impl MkvFile {
                     pos = cluster.end.max(h.data_start());
                 }
                 _ if out.clusters.is_empty() => return invalid(format!("a cue points at {pos}, which is not a Cluster")),
-                // a chained Segment: only the first one is read
+                // another file that the Segment's size takes in: only the first Segment is read
                 EBML | SEGMENT if span.end == self.segment_end => return Ok(out),
                 EBML | SEGMENT => return invalid(format!("the Segment ends at {pos}, before the last cue")),
                 _ if h.size == Size::Unknown || h.overruns(self.segment_end) => return invalid(format!("damaged element at {pos}")),
-                INFO if !self.lists(&h) => return invalid(format!("an Info element at {pos} that the SeekHead does not list")),
+                INFO if !self.infos_read.contains(&h.pos) => return invalid(format!("the Info element at {pos} was not read")),
                 _ => pos = h.end(self.segment_end),
             }
         }
@@ -150,11 +169,6 @@ impl MkvFile {
             return invalid(format!("no Cluster starts at {}, where a cue points", span.end));
         }
         Ok(out)
-    }
-
-    /// Whether the SeekHead lists this element, so that it was read at open.
-    fn lists(&self, h: &Hdr) -> bool {
-        self.seek_head.iter().any(|e| e.id == h.id && self.segment_data_start.checked_add(e.position) == Some(h.pos))
     }
 
     /// Every cue of `span` must name a frame among `blocks`, those of the Cluster it points at.

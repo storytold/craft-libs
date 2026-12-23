@@ -14,7 +14,7 @@ use crate::matroska::ids::{
 use crate::matroska::meta::{Attachment, SegmentInfo, parse_chapters, parse_cues, parse_info, parse_seekhead, parse_tags, parse_tracks};
 use crate::matroska::track::{Sample, TrackKind, gcd};
 use crate::source::ByteSource;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// Open a Matroska/WebM file with default options (full sample index).
 pub fn open<S: ByteSource>(src: S) -> Result<MkvFile> {
@@ -98,6 +98,8 @@ pub(super) fn open_impl<S: ByteSource + ?Sized>(src: &S, opts: &OpenOptions, cac
         indexed: false,
         index_end: None,
         resume: None,
+        infos_read: HashSet::new(),
+        scale_changed: false,
         crc_checked: 0,
         crc_errors: Vec::new(),
         warnings: Vec::new(),
@@ -335,7 +337,12 @@ impl Walker<'_> {
         }
         match h.id {
             SEEK_HEAD => file.seek_head.extend(parse_seekhead(&data)),
-            INFO => file.info = parse_info(&data),
+            INFO => {
+                let info = parse_info(&data);
+                file.scale_changed |= self.blocks_seen && info.timestamp_scale != file.info.timestamp_scale;
+                file.info = info;
+                file.infos_read.insert(h.pos);
+            }
             TRACKS if file.tracks.is_empty() => {
                 if Children::new(&data).filter(|e| e.id == TRACK_ENTRY).count() > MAX_TRACKS {
                     return Err(Error::TooLarge("track count"));
