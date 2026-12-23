@@ -50,6 +50,8 @@ pub(crate) enum Value {
     /// (path of pids from the root to the target collection, key pid, key)
     Weak(Vec<u16>, u16, Vec<u8>),
     WeakVec(Vec<u16>, u16, Vec<Vec<u8>>),
+    /// As [`Value::WeakVec`], for a property whose type is a set of weak references.
+    WeakSet(Vec<u16>, u16, Vec<Vec<u8>>),
     Stream(Vec<u8>),
 }
 
@@ -309,7 +311,7 @@ impl W {
                     d.extend_from_slice(key);
                     (SF_WEAK, d)
                 }
-                Value::WeakVec(path, key_pid, keys) => {
+                Value::WeakVec(path, key_pid, keys) | Value::WeakSet(path, key_pid, keys) => {
                     let name = storage_name(pid);
                     let tag = self.tag(path);
                     let size = keys.first().map_or(0, Vec::len);
@@ -323,7 +325,7 @@ impl W {
                         index.extend_from_slice(&k);
                     }
                     self.cfb.stream(node, &format!("{name} index"), index).map_err(|e| e.to_string())?;
-                    (SF_WEAK_VECTOR, utf16z(&name))
+                    (if matches!(v, Value::WeakSet(..)) { SF_WEAK_SET } else { SF_WEAK_VECTOR }, utf16z(&name))
                 }
                 Value::Stream(data) => {
                     let name = storage_name(pid);
@@ -580,7 +582,8 @@ impl R<'_, '_> {
                     for k in 0..count as usize {
                         keys.push(idx.get(9 + k * size..9 + (k + 1) * size).ok_or_else(|| bad("short weak collection index"))?.to_vec());
                     }
-                    Value::WeakVec(self.path(tag)?, key_pid, keys)
+                    let path = self.path(tag)?;
+                    if sf == SF_WEAK_SET { Value::WeakSet(path, key_pid, keys) } else { Value::WeakVec(path, key_pid, keys) }
                 }
                 SF_DATA_STREAM => {
                     let name = utf16_of(v.get(1..).unwrap_or(&[]));

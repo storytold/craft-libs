@@ -430,7 +430,7 @@ pub(crate) fn write(
             .data_prop(pid::OPDEF_IS_TIME_WARP, vec![0])
             .data_prop(pid::OPDEF_NUMBER_INPUTS, inputs.to_le_bytes().to_vec());
         if !params.is_empty() {
-            o.set(pid::OPDEF_PARAMETERS_DEFINED, Value::WeakVec(path::PARAMETER_DEFS.to_vec(), pid::IDENTIFICATION, params));
+            o.set(pid::OPDEF_PARAMETERS_DEFINED, Value::WeakSet(path::PARAMETER_DEFS.to_vec(), pid::IDENTIFICATION, params));
         }
         opdefs.push(o);
     }
@@ -468,10 +468,10 @@ pub(crate) fn write(
         dict.set(pid::INTERPOLATION_DEFINITIONS, Value::StrongSet(idefs, pid::IDENTIFICATION));
     }
 
-    let mut content = Obj::new(cls::CONTENT_STORAGE).with(pid::MOBS, Value::StrongSet(mobs, pid::MOB_ID));
-    if !essence.is_empty() {
-        content.set(pid::ESSENCE_DATA, Value::StrongSet(essence, pid::ESSENCE_MOB_ID));
-    }
+    // EssenceData is required, so a file with no embedded media has an empty set
+    let content = Obj::new(cls::CONTENT_STORAGE)
+        .with(pid::MOBS, Value::StrongSet(mobs, pid::MOB_ID))
+        .with(pid::ESSENCE_DATA, Value::StrongSet(essence, pid::ESSENCE_MOB_ID));
     let ident = Obj::new(cls::IDENTIFICATION)
         .data_prop(pid::COMPANY_NAME, utf16z(identity.company))
         .data_prop(pid::PRODUCT_NAME, utf16z(identity.product))
