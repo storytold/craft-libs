@@ -281,8 +281,8 @@ const TIE: f64 = 1e-9;
 /// Gaps closer than this are equal: objects sit on whole pixels, so two gaps are equal to the pixel or a pixel apart.
 const EQUAL_GAP: f64 = 0.5;
 
-/// A gap between two neighbouring objects that equals the next gap of a run of three, the object being moved one of
-/// them: Smart Guides' equal spacing ([`SnapTargets::equal_gaps`]). The app draws a line across the gap with its
+/// A gap between two neighbouring objects that equals the next gap of a run of three or more, the object being moved one
+/// of them: Smart Guides' equal spacing ([`SnapTargets::equal_gaps`]). The app draws a line across the gap with its
 /// length beside it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
@@ -472,9 +472,9 @@ impl SnapTargets {
 
     /// The equal gaps `moved` makes with the objects ([`add_rect`](Self::add_rect) with `LayerEdge` edges and
     /// [`add_object`](Self::add_object)), as Smart Guides mark them: in a row (along `Axis::X`) and in a column (along
-    /// `Axis::Y`), three objects where each neighbouring pair overlaps across the run and the two gaps between them are
-    /// equal to the pixel, `moved` first, last or in the middle. Object sizes do not matter. Both gaps of each such run,
-    /// none when the gaps differ or touch.
+    /// `Axis::Y`), three or more objects where each neighbouring pair overlaps across the run and the gaps between them
+    /// are equal to the pixel, `moved` first, last or in between. Object sizes do not matter. Every gap of each such run,
+    /// which ends at the first gap that differs; none when the gaps beside `moved` differ or touch.
     pub fn equal_gaps(&self, moved: Rect) -> Vec<EqualGap> {
         let moved = moved.abs();
         let mut out = Vec::new();
@@ -485,29 +485,30 @@ impl SnapTargets {
                 let centre = |(lo, hi): (f64, f64)| (lo + hi) / 2.0;
                 EqualGap { along, span: (a_end, b_start), position: (centre(a_across) + centre(b_across)) / 2.0 }
             };
-            let mut push = |first: EqualGap, second: EqualGap| {
-                if first.len() > 0.0 && second.len() > 0.0 && (first.len() - second.len()).abs() < EQUAL_GAP {
-                    for g in [first, second] {
-                        if !out.contains(&g) {
-                            out.push(g);
-                        }
+            let equal = |a: &EqualGap, b: &EqualGap| (a.len() - b.len()).abs() < EQUAL_GAP;
+            // The gaps outwards from `moved` on one side, nearest first, while they equal the nearest one.
+            let run = |after: bool| {
+                let mut gaps: Vec<EqualGap> = Vec::new();
+                let mut from = moved;
+                while let Some(next) = self.neighbour(&from, along, after) {
+                    let g = if after { gap(&from, &next) } else { gap(&next, &from) };
+                    // A gap longer than nothing also moves the walk on, so it ends.
+                    if g.len() <= 0.0 || gaps.first().is_some_and(|nearest| !equal(nearest, &g)) {
+                        break;
                     }
+                    gaps.push(g);
+                    from = next;
                 }
+                gaps
             };
-            let before = self.neighbour(&moved, along, false);
-            let after = self.neighbour(&moved, along, true);
-            if let Some(p) = before {
-                if let Some(q) = self.neighbour(&p, along, false) {
-                    push(gap(&q, &p), gap(&p, &moved));
-                }
-                if let Some(n) = after {
-                    push(gap(&p, &moved), gap(&moved, &n));
-                }
+            let (before, after) = (run(false), run(true));
+            // One gap alone on a side counts only where it equals the gap on the other side of `moved`.
+            let between = before.first().zip(after.first()).is_some_and(|(b, a)| equal(b, a));
+            if between || before.len() > 1 {
+                out.extend(before.into_iter().rev());
             }
-            if let Some(n) = after
-                && let Some(m) = self.neighbour(&n, along, true)
-            {
-                push(gap(&moved, &n), gap(&n, &m));
+            if between || after.len() > 1 {
+                out.extend(after);
             }
         }
         out
