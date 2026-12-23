@@ -593,7 +593,13 @@ fn edit_rig(tool: WaveTool, read_only: bool) -> EditRig {
                 let out = strip.show(ui);
                 let mut seen = seen.borrow_mut();
                 seen.extend(out.grips.iter().map(|(_, edit)| edit.phase()));
-                seen.extend(out.stroke.iter().map(|_| None));
+                seen.extend(out.stroke.iter().map(|stroke| match stroke {
+                    DragEvent::Begin(_) => Some(GesturePhase::Begin),
+                    DragEvent::Update(_) => Some(GesturePhase::Update),
+                    DragEvent::Commit(_) => Some(GesturePhase::Commit),
+                    DragEvent::Cancel => Some(GesturePhase::Cancel),
+                    _ => None,
+                }));
                 seen.extend(out.envelope.iter().map(EditEvent::phase));
             });
             for n in 0..20 {
@@ -644,23 +650,28 @@ fn a_read_only_grips_keys_do_not_scroll_what_holds_the_strip() {
     }
 }
 
-/// A drag of the envelope line that began before the strip turned read-only ends with its commit, so the host is never
-/// left with an open gesture; one that begins on a read-only strip reports nothing, its cancel included.
+/// An envelope, grip or Draw drag under way when the strip turns read-only ends with one cancel, as a clip lane's does,
+/// and its later moves and release report nothing. One that begins on a read-only strip reports nothing, its Escape
+/// included.
 #[trial]
-fn an_envelope_drag_ends_though_the_strip_turns_read_only() {
-    let mut rig = edit_rig(WaveTool::Envelope, false);
-    let rect = rig.rect();
-    let from = pos2(rect.left() + 400.0, rect.bottom() - 0.8 * rect.height());
-    rig.fixture.drag_hold_at(from, vec2(0.0, 8.0));
-    rig.read_only.set(true);
-    rig.fixture.frame(Vec::new()).release_at(from + vec2(0.0, 8.0)).settle();
-    let phases = rig.edits.borrow().clone();
-    assert_eq!(phases.first(), Some(&Some(GesturePhase::Begin)), "the drag began: {phases:?}");
-    assert_eq!(phases.last(), Some(&Some(GesturePhase::Commit)), "the drag ends: {phases:?}");
+fn a_drag_on_a_strip_that_turns_read_only_ends_cancelled() {
+    for tool in [WaveTool::Envelope, WaveTool::View, WaveTool::Draw] {
+        let mut rig = edit_rig(tool, false);
+        let rect = rig.rect();
+        let (from, by) = match tool {
+            WaveTool::Envelope => (pos2(rect.left() + 400.0, rect.bottom() - 0.8 * rect.height()), vec2(0.0, 8.0)),
+            _ => (pos2(rect.left() + 300.0, rect.center().y), vec2(40.0, 4.0)),
+        };
+        rig.fixture.drag_hold_at(from, by);
+        let begun = rig.edits.take();
+        assert_eq!(begun.first(), Some(&Some(GesturePhase::Begin)), "{tool:?}: the drag began: {begun:?}");
+        rig.read_only.set(true);
+        rig.fixture.frame(Vec::new()).release_at(from + by * 1.5).settle();
+        assert_eq!(rig.edits.take(), [Some(GesturePhase::Cancel)], "{tool:?}: the drag ends cancelled");
 
-    rig.edits.borrow_mut().clear();
-    rig.fixture.drag_hold_at(from, vec2(0.0, 8.0)).key(Key::Escape, Modifiers::NONE).release_at(from + vec2(0.0, 8.0)).settle();
-    assert!(rig.edits.borrow().is_empty(), "a drag on a read-only strip: {:?}", rig.edits.borrow());
+        rig.fixture.drag_hold_at(from, by).key(Key::Escape, Modifiers::NONE).release_at(from + by).settle();
+        assert_eq!(rig.edits.take(), [], "{tool:?}: a drag on a read-only strip");
+    }
 }
 
 /// A read-only strip reports no edit: its grips take no drag, double click or key, the Draw tool begins no stroke and
