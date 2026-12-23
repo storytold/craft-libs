@@ -597,6 +597,37 @@ fn a_scan_that_runs_out_of_file_handles_still_reads_every_font() {
     assert_eq!(cat.scanned_faces().len(), 600);
 }
 
+/// A font that can't be opened is tried again by every rescan, though its size and modification time stay the same, and
+/// changes nothing until it opens.
+#[cfg(unix)]
+#[test]
+fn a_font_that_could_not_be_opened_is_read_once_it_can_be() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = temp("unopened");
+    let _remove = RemoveOnDrop(root.clone());
+    let file = root.join("home/.local/share/fonts/F.ttf");
+    write(&file, font(&spec("Family", "Regular", 400)));
+    let mode = |mode| std::fs::set_permissions(&file, std::fs::Permissions::from_mode(mode)).unwrap();
+    mode(0o000);
+    if std::fs::File::open(&file).is_ok() {
+        eprintln!("skipped: this process can read mode-000 files");
+        return;
+    }
+    let cat = Catalog::new(linux_env(&root)).with_font_service(false);
+    cat.rescan();
+    assert!(cat.scanned_faces().is_empty());
+    let generation = cat.generation();
+    cat.rescan();
+    assert_eq!(cat.generation(), generation, "a second failure changes nothing");
+
+    mode(0o644);
+    cat.rescan();
+    assert_eq!(cat.scanned_faces().len(), 1);
+    let generation = cat.generation();
+    cat.rescan();
+    assert_eq!(cat.generation(), generation, "read once");
+}
+
 /// Overwrites the file at `path` in place (same file, no rename), as a font editor exporting over the same name does,
 /// and moves its modification time `later` past the old one.
 fn rewrite_in_place(path: &Path, data: &[u8], later: Duration) {

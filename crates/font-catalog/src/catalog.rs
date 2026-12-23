@@ -502,6 +502,8 @@ struct Cached {
     len: u64,
     modified: Option<SystemTime>,
     faces: Vec<Face>,
+    /// The file couldn't be opened, so it has no faces here and the next scan tries again.
+    unopened: bool,
 }
 
 #[derive(Default)]
@@ -1765,6 +1767,7 @@ impl Catalog {
             let Look { stamp, hidden, found } = look;
             let WalkedFile { path, source, first, confined, .. } = file;
             let unlisted = source == Source::Store && listed.as_ref().is_some_and(|files| !files.contains(&path));
+            let unopened = matches!(found, Faces::Failed { .. });
             let mut faces = match (found, cached) {
                 (Faces::Unchanged, Some(c)) => {
                     relisted |= c.faces.iter().any(|f| f.info.hidden != hidden || f.unlisted != unlisted);
@@ -1774,10 +1777,9 @@ impl Catalog {
                     read = true;
                     faces
                 }
-                // Remembered without faces until the file changes, so one that can never be opened isn't news to every
-                // rescan.
-                (Faces::Failed { refused: false }, _) => {
-                    read = true;
+                // Remembered, so a file that still can't be opened isn't news to every rescan.
+                (Faces::Failed { refused: false }, cached) => {
+                    read |= !cached.is_some_and(|c| c.unopened);
                     vec![]
                 }
                 _ => {
@@ -1795,7 +1797,7 @@ impl Catalog {
             let (len, mtime) = (stamp.len, stamp.modified);
             // Also a file with no faces: one read while it was being written is read again once it changes.
             stamped.push((source == Source::System && !first, path.clone(), stamp));
-            files.insert(path, Cached { len, modified: mtime, faces });
+            files.insert(path, Cached { len, modified: mtime, faces, unopened });
         }
         stamped.sort_by_key(|(later, ..)| *later);
         let stamped_files: Vec<(PathBuf, FileStamp)> = stamped.into_iter().take(MAX_STAMPED_FILES).map(|(_, p, s)| (p, s)).collect();
@@ -2103,7 +2105,8 @@ impl Walk {
         let stamp = FileStamp::of(&meta);
         let hidden = hide_unnamed && *source == Source::System && !self.is_named(key);
         let unchanged = cached.is_some_and(|c| {
-            c.len == stamp.len
+            !c.unopened
+                && c.len == stamp.len
                 && c.modified == stamp.modified
                 && c.faces.first().is_none_or(|face| face.info.indexed_stamp.for_fallback().is_some() && face.info.confinement() == confinement)
                 // A confined file is opened again too: its path can lead elsewhere since the walk.
