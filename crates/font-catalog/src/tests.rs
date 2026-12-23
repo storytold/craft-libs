@@ -403,7 +403,7 @@ fn the_scan_finds_store_fonts_by_header_and_in_deep_folders() {
 
 /// A store inside a system font folder, which is walked first, still has its files read by their header and listed.
 #[test]
-fn a_sto[SEKRET-8a8dea66]() {
+fn nested_store_fonts_are_listed() {
     let root = temp("store-in-system");
     let env = FontEnv { os: Os::MacOs, root: root.clone(), home: Some(root.join("home")), ..Default::default() };
     let fonts = root.join("System/Library/Fonts");
