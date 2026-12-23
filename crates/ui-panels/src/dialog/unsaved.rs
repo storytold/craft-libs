@@ -93,6 +93,10 @@ impl Outcome for UnsavedChangesOutput {
 /// failure (`reason`), a blocked Save (`save_blocked`) and the documents still to ask about (`remaining`) change what
 /// it shows.
 ///
+/// Where the app's file service shows the platform's own alert (`Files::alert`), the question about one document to close
+/// or quit is that alert: the same words, in the alert's own order and with its own keys. In zenity's box, on Linux and
+/// the BSDs, Enter answers Save, Escape answers Cancel, and Don't Save has no key of its own.
+///
 /// The node has the alert-dialog role (`Role::ALERT_DIALOG`), described by the consequence message and any save
 /// failure reason.
 ///

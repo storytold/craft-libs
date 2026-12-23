@@ -759,7 +759,7 @@ impl FooterButton {
     }
 
     /// Whether the button takes input once its footer has been shown for `shown` seconds: enabled and armed.
-    fn live(&self, shown: f64) -> bool {
+    pub(crate) fn live(&self, shown: f64) -> bool {
         self.enabled && self.armed_after.is_none_or(|seconds| shown >= seconds)
     }
 }

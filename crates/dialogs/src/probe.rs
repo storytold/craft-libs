@@ -50,7 +50,7 @@ pub(crate) fn known_problem() -> Option<String> {
 
 /// Whether `program` is an executable file in one of the `path` directories.
 // pc: apps/photocraft/src/file_dialog_probe.rs:50 on_path
-fn on_path(program: &str, path: &std::ffi::OsStr) -> bool {
+pub(crate) fn on_path(program: &str, path: &std::ffi::OsStr) -> bool {
     std::env::split_paths(path).any(|dir| dir.join(program).is_file())
 }
 

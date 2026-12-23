@@ -15,10 +15,16 @@
 //! model. One dialog shows at a time; later requests wait in order.
 //!
 //! On macOS, Open and Folder show as a free-standing panel that doesn't block the window, as
-//! native apps do; Save and message boxes show as a sheet on the parent window. Elsewhere every
-//! dialog is a modal owned by the parent window.
+//! native apps do; Save and message boxes show as a sheet on the parent window. On Windows every
+//! dialog is a modal owned by the parent window. On Linux and the BSDs the file dialogs are the
+//! desktop portal's, owned by the parent window, and a message box is zenity's: with an X11
+//! parent in an X11 session the crate makes it a dialog of the parent window, and in a Wayland
+//! session it is a window of its own (zenity 4 cannot be attached to another program's window). The
+//! framework's prompts show as one only in an X11 session with an X11 parent; in a Wayland session,
+//! XWayland windows included, they stay in the window.
 #![warn(missing_docs)]
 
+mod alerts;
 mod filter;
 #[cfg(any(target_os = "macos", test))]
 mod format_menu;
@@ -32,6 +38,8 @@ pub(crate) mod save_tests;
 pub mod service;
 #[cfg(feature = "ui")]
 pub mod ui;
+#[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "dragonfly", target_os = "netbsd", target_os = "openbsd"))]
+mod zenity;
 
 /// The registrations of this crate's UI types, for its integration binary.
 #[cfg(feature = "screen-testing")]
@@ -398,9 +406,18 @@ impl<T> Dialogs<T> {
     /// of every frame, with the window as `parent`. On macOS, Save and message boxes need the
     /// parent (they show as its sheet) and answer [`Answer::Unavailable`] without one.
     pub fn show_pending<W: HasWindowHandle + HasDisplayHandle>(&mut self, parent: Option<&W>) {
+        self.show_pending_if(parent, |_| true);
+    }
+
+    /// The queue wake can withdraw a request. Settle it without showing it so its owner frees the slot.
+    fn show_pending_if<W: HasWindowHandle + HasDisplayHandle>(&mut self, parent: Option<&W>, wanted: impl Fn(&T) -> bool) {
         self.poll();
         while self.open.is_none() {
             let Some((request, hint, then)) = self.queue.pop_front() else { return };
+            if !wanted(&then) {
+                self.answers.push((then, Answer::Cancelled.into()));
+                continue;
+            }
             #[cfg(test)]
             self.hints_shown.push(hint);
             let may_set_aside = matches!(&request, Request::File(d) if matches!(d.kind, Kind::Open { .. } | Kind::Folder));
@@ -419,7 +436,12 @@ impl<T> Dialogs<T> {
                         }
                     };
                     match &mut self.hook {
-                        Some(hook) => hook(&mut run),
+                        // The hook can run app code before handing off to the native backend.
+                        Some(hook) => hook(&mut || {
+                            if wanted(&then) {
+                                run();
+                            }
+                        }),
                         None => run(),
                     }
                     shown.unwrap_or_default()
@@ -478,16 +500,16 @@ impl<T> Dialogs<T> {
         self.show = answer_with.map_or(Show::Native, Show::Override);
     }
 
-    /// Stops the open dialog when `gone` says nobody waits for its answer any more (its pick was
-    /// forgotten): a portal Save closes. An Open or Folder dialog cannot be closed from outside, so
-    /// it is set aside and the next request shows beside it; its answer still comes as usual and
-    /// the caller drops it. Other dialogs stay open until they answer. Says whether the dialog was
-    /// set aside.
+    /// Stops the open dialog when `gone` says nobody waits for its answer any more (its pick or
+    /// alert was forgotten): a portal Save or a zenity message box closes. An Open or Folder dialog
+    /// cannot be closed from outside, so it is set aside and the next request shows beside it; its
+    /// answer still comes as usual and the caller drops it. Other dialogs stay open until they
+    /// answer. Says whether the dialog was set aside.
     pub(crate) fn cancel_open_if(&mut self, gone: impl FnOnce(&T) -> bool) -> bool {
         if let Some(open) = &mut self.open
             && gone(&open.then)
         {
-            open.shown.cancel_save();
+            open.shown.close();
             if open.may_set_aside
                 && let Some(open) = self.open.take()
             {
@@ -521,7 +543,14 @@ impl<T> Dialogs<T> {
         };
         if let Some(open) = self.open.take() {
             self.answers.push((open.then, answer));
+            // The app may have drawn before this pump: the answer, and the queue's next dialog, wait for another pass.
+            self.wake.wake();
         }
+    }
+
+    /// Asks the app for another pass.
+    pub(crate) fn wake(&self) {
+        self.wake.wake();
     }
 }
 

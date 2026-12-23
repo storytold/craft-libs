@@ -1,5 +1,6 @@
 //! `Prompt` (24.4): a question with answers on the modal preset of `Dialog`.
 
+use super::BlockingOverlay;
 use super::frame::DialogOutput;
 use super::modal::Dialog;
 use crate::choice::Checkbox;
@@ -9,13 +10,14 @@ use crate::layout_components::{Row, Stack};
 use crate::notices::{Notice, NoticeLayout};
 use crate::primitives::IconSpec;
 use crate::runtime::env::{Env, Label};
-use crate::runtime::focus::Initial;
+use crate::runtime::focus::{FocusTarget, Initial};
 use crate::runtime::overlay::{CloseReason, LayerRole};
 use crate::sections::{DialogRole, FooterButton, Section};
-use craft_behavior::{IconId, Mixed};
+use craft_behavior::{CursorIcon, EditEvent, IconId, Mixed};
+use craft_host::{AlertAnswer, AlertButton, AlertId, AlertRole, NativeAlert};
 use craft_keymap::{Chord, mnemonic};
 use craft_theme::variant::Tone;
-use egui::{Response, Ui};
+use egui::{Context, Id, Response, Ui};
 use std::sync::Arc;
 
 #[cfg(feature = "suite")]
@@ -159,6 +161,176 @@ fn default_answer(answers: &[FooterButton]) -> Option<usize> {
 }
 
 type Below<'a> = Box<dyn FnMut(&mut Ui) + 'a>;
+
+/// The alert that a prompt asked the platform for, with what the alert asks. It is taken down as this is dropped: the
+/// alert goes with the opening that asked it, so its answer never reaches another.
+struct Ticket {
+    host: Arc<craft_host::Host>,
+    id: AlertId,
+    asks: NativeAlert,
+}
+
+impl Drop for Ticket {
+    fn drop(&mut self) {
+        self.host.files().forget_alert(self.id);
+    }
+}
+
+/// Where a prompt stands with the platform's own alert.
+#[derive(Clone, Default)]
+struct NativeState {
+    /// The alert that waits.
+    asked: Option<Arc<Ticket>>,
+    /// The prompt draws itself for this opening: the alert could not show or carry it.
+    drawn: bool,
+    /// An answer of the alert closed the prompt, which has no binding that says so.
+    closed: bool,
+    /// The pass that last showed the prompt, so what an earlier opening left is dropped.
+    pass: u64,
+}
+
+/// The layer that holds the window's input while the alert of the prompt with the dialog `dialog` waits.
+fn hold_layer(dialog: Id) -> Id {
+    dialog.with("native alert")
+}
+
+/// Runs `f` on the state of the prompt with the dialog `dialog`. It is kept beside the open state of the hold layer, in
+/// the slot that a dialog host forgets when it ends the dialog that shows the layer (`overlay::end_stack_dialog`), so
+/// that one opened in its place starts anew.
+fn native_state<R>(ctx: &Context, dialog: Id, f: impl FnOnce(&mut NativeState) -> R) -> R {
+    crate::runtime::memory::with_session(ctx, crate::runtime::memory::sub(hold_layer(dialog), "open"), f)
+}
+
+/// The pass's outcome of the platform's own alert, where the app's file service shows one (`Files::alert`; on Linux
+/// and the BSDs, zenity's message box as a dialog of an X11 app window). `None` draws the prompt instead: the service
+/// shows no alert (none on this platform or none installed, no X11 app window, a scripted service, the web), a native
+/// alert cannot carry the prompt (a list of lines, a details section, the caller's own content such as Apply to All, an
+/// answer that is unavailable, waits or leaves the prompt open, an Escape or a close action that gives no answer or
+/// another than Cancel, buttons it cannot place), the alert could not show, or what the prompt asks changed while it
+/// waited. The alert carries the title, the message, the tone line, paragraphs and note as text under it, and each answer
+/// on a button placed by its role: Enter's answer as the default, Cancel as the one Escape and closing give. While it
+/// waits the prompt draws nothing, but the window takes no pointer or keys of its own: the box is another program's
+/// window, so a modal layer with no look ([`BlockingOverlay`]) holds the window's input as the drawn prompt would.
+///
+/// `dialog` is the id of the dialog that the prompt is when it is drawn: whatever its words, it is the same prompt as
+/// long as that is the same dialog. `keys` are the answers of Escape, with the close action, and of Enter. `open` is the
+/// prompt's bound open state, `None` when it keeps its own: a prompt that is closed has no alert.
+fn native_alert(
+    ui: &mut Ui,
+    dialog: Id,
+    (title, message): (&Label, &Label),
+    answers: &[FooterButton],
+    extras: &Extras<'_>,
+    keys: (Option<usize>, Option<usize>),
+    open: Option<bool>,
+) -> Option<PromptOutput> {
+    let ctx = ui.ctx().clone();
+    // A measuring run shows nothing: the real run asks, and takes the answer that the app then gets.
+    if crate::runtime::measure::active(&ctx) || ui.is_sizing_pass() {
+        return None;
+    }
+    let (escape_at, enter_at) = keys;
+    let cancel_at = answers.iter().position(|answer| answer.role() == DialogRole::Cancel);
+    let unfit = escape_at.is_none()
+        || answers.iter().any(|answer| !answer.live(0.0) || !answer.closes())
+        || (answers.len() > 1 && escape_at != cancel_at)
+        || !extras.lines.is_empty()
+        || extras.details.is_some()
+        || extras.below.is_some();
+    let env = Env::of(ui);
+    let view = env.view();
+    let host = view.host()?.clone();
+    let question = || {
+        let informative: Vec<String> = extras
+            .tone
+            .iter()
+            .map(|(_, text)| text)
+            .chain(&extras.paragraphs)
+            .chain(&extras.note)
+            .map(|text| view.resolve(text).as_str().trim().to_owned())
+            .filter(|text| !text.is_empty())
+            .collect();
+        let buttons = answers
+            .iter()
+            .enumerate()
+            .map(|(at, answer)| {
+                let role = match answer.role() {
+                    _ if Some(at) == enter_at => AlertRole::Default,
+                    DialogRole::Cancel => AlertRole::Cancel,
+                    DialogRole::Destructive => AlertRole::Destructive,
+                    _ => AlertRole::Other,
+                };
+                AlertButton::new(view.resolve(answer.label()).as_str(), role)
+            })
+            .collect();
+        NativeAlert::new(view.resolve(message).as_str(), informative.join("\n\n"), buttons).title(view.resolve(title).as_str())
+    };
+    let pass = ctx.cumulative_pass_nr();
+    let hold = hold_layer(dialog);
+    // What had the focus before the hold layer took it: the focus goes back there when the answer comes, as a drawn
+    // dialog gives it back when it closes.
+    let opener = hold.with("opener");
+    native_state(&ctx, dialog, |state| {
+        if pass > state.pass + 1 {
+            // A pass without the prompt ended that opening. One that keeps its own open state has it for the session,
+            // hidden or not: so it was drawn, or closed.
+            state.asked = None;
+            state.drawn &= open.is_none();
+        }
+        state.pass = pass;
+        let closed = open.map_or(state.closed, |open| !open);
+        let asks = (!closed && !unfit && !state.drawn).then(question);
+        let answer = match (state.asked.clone(), asks) {
+            (None, None) => {
+                // Once drawn, it stays drawn until it closes: no box takes the place of a dialog the user sees.
+                state.drawn = !closed;
+                return (closed && open.is_none()).then(|| PromptOutput { response: ui.response(), closed: None, picked: None });
+            }
+            (None, Some(asks)) => {
+                let Some(id) = host.files().alert(asks.clone()) else {
+                    state.drawn = true;
+                    return None;
+                };
+                // A prompt that a host shows in place of a waiting one finds the layer up, and keeps that one's opener.
+                if !crate::runtime::overlay::is_open(&ctx, hold) {
+                    let focused = crate::runtime::focus::focused_rec(&ctx).map(|rec| match rec.stop.part {
+                        Some(part) => FocusTarget::Part(rec.stop.id, part),
+                        None => FocusTarget::Id(rec.stop.id),
+                    });
+                    crate::runtime::memory::with_session(&ctx, opener, |opener| *opener = focused);
+                }
+                state.asked = Some(Arc::new(Ticket { host: host.clone(), id, asks }));
+                host.files().take_alert(id)
+            }
+            (Some(ticket), Some(asks)) if ticket.asks == asks => ticket.host.files().take_alert(ticket.id),
+            // The app closed the prompt, or it asks something else by now: the box goes in this pass, so that it never
+            // takes an answer beside the window, or one to a question that it didn't ask.
+            (Some(_), _) => Some(AlertAnswer::Unavailable),
+        };
+        // The hold layer goes without a close of its own, so the focus it took goes back here, for every answer: a button
+        // closes the prompt, and `Unavailable` draws it, whose dialog then gives the focus back to the same place.
+        if answer.is_some()
+            && let Some(opener) = crate::runtime::memory::with_session(&ctx, opener, Option::<FocusTarget>::take)
+        {
+            crate::runtime::focus::request(&ctx, opener);
+        }
+        match answer {
+            None => {
+                let shown = BlockingOverlay::new(title.clone()).id(hold).cursor(CursorIcon::Default).show(ui, |_, _| {});
+                Some(PromptOutput { response: shown.output.response, closed: None, picked: None })
+            }
+            Some(AlertAnswer::Button(at)) if at < answers.len() => {
+                *state = NativeState { closed: open.is_none(), pass, ..NativeState::default() };
+                let why = if Some(at) == cancel_at { CloseReason::Requested } else { CloseReason::Activated };
+                Some(PromptOutput { response: ui.response(), closed: Some(why), picked: Some(at) })
+            }
+            Some(_) => {
+                *state = NativeState { drawn: !closed, pass, ..NativeState::default() };
+                None
+            }
+        }
+    })
+}
 
 /// What a prompt shows under its message, in this order: a tone line, paragraphs, a list of lines, a collapsible
 /// section, and the caller's own content.
@@ -388,13 +560,32 @@ impl<'a> Prompt<'a> {
 
     /// Shows the prompt.
     pub fn show(self, ui: &mut Ui) -> PromptOutput {
+        if Env::of(ui).get::<PromptLook>() != PromptLook::Message {
+            return self.show_as(ui, false);
+        }
+        crate::runtime::env::with_env(
+            ui,
+            |overrides| {
+                overrides.values.set(super::DialogTitleAlign::Start);
+                // A message box has no title bar: its title heads it over the rule.
+                overrides.values.set(super::DialogHeaderLook::Ruled);
+                // Its answers stand in the platform's order, round-ended: the accent one solid, the others outlined.
+                overrides.values.set(crate::sections::DialogFooterLook::Platform);
+                overrides.values.set(crate::sections::DialogButtonLook::Pill);
+            },
+            |ui| self.show_as(ui, true),
+        )
+    }
+
+    /// Shows the prompt in `ui`, the scope that its dialog takes its id in, with the message box's look or not.
+    fn show_as(self, ui: &mut Ui, message_look: bool) -> PromptOutput {
         let Prompt {
             title,
             message,
             answers,
             extras,
             icon,
-            open,
+            mut open,
             escape,
             close_on_escape,
             show_close_button,
@@ -408,6 +599,24 @@ impl<'a> Prompt<'a> {
         } = self;
         let escape_at = escape_answer(&answers, escape);
         let enter_at = if no_default { None } else { default_answer(&answers) };
+        // The platform's own alert, where the app's file service shows one and it can carry the prompt; drawn below
+        // everywhere else, and always for a job's progress window. The alert always closes on Escape and by its window,
+        // and gives an answer either way: a prompt that says otherwise hands it no Escape answer, and is drawn.
+        let alert_escape_at = escape_at.filter(|_| close_on_escape && show_close_button && !dismiss);
+        let bound = open.as_mut().and_then(|open| open.reborrow().get()).map(|open| open == Mixed::Same(true));
+        let mut dialog = Dialog::prompt(title.clone());
+        let id = dialog.next_id(ui);
+        if layer_role != LayerRole::Progress
+            && let Some(output) = native_alert(ui, id, (&title, &message), &answers, &extras, (alert_escape_at, enter_at), bound)
+        {
+            if let Some(open) = open.as_mut().filter(|_| output.closed.is_some()) {
+                let _ = open.reborrow().apply(&EditEvent::set(Mixed::Same(true), false, Arc::from(""), None));
+            }
+            // The dialog shows closed behind the alert, so that the next one shown here keeps an id of its own.
+            let mut shut = false;
+            dialog.opened(Bind::bound(&mut shut)).show(ui, |_, _| {});
+            return output;
+        }
         // A prompt with no default by design focuses Cancel, and its footer keeps Enter from every button.
         let cancel_at = answers.iter().position(|answer| answer.role() == DialogRole::Cancel).filter(|_| no_default);
         let answers: Vec<FooterButton> =
@@ -416,7 +625,7 @@ impl<'a> Prompt<'a> {
         // other one would let Enter answer with it (Discard under a blocked Recover, Cancel in a job window).
         // A prompt asked to focus nothing first keeps Cancel holding Enter, but lands the focus on no button.
         let initial = if (enter_at.is_some() || cancel_at.is_some()) && !no_first_focus { Initial::Default } else { Initial::Keep };
-        let mut dialog = Dialog::prompt(title)
+        dialog = dialog
             .buttons(answers)
             .initial_focus(initial)
             .close_on_enter(enter_at.is_some())
@@ -451,7 +660,6 @@ impl<'a> Prompt<'a> {
         if let Some(open) = open {
             dialog = dialog.opened(open);
         }
-        let message_look = Env::of(ui).get::<PromptLook>() == PromptLook::Message;
         let gap = if message_look {
             // A message box: its sentences keep to the message line, not the form dialogs' paragraph line. It stands off
             // its content by the message margins (`Pad::Message`) and reads in the message box's set: its own title,
@@ -469,44 +677,30 @@ impl<'a> Prompt<'a> {
             dialog = dialog.ignore_escape();
         }
         let mut extras = extras;
-        let show = |ui: &mut Ui| {
-            dialog.show(ui, |ui, _| {
-                // The message and each paragraph stand a row apart, or a paragraph apart in a message box.
-                Stack::new().gap(gap).show(ui, |ui, _| {
-                    match &icon {
-                        Some(icon) => {
-                            Row::new().show(ui, |ui, _| {
-                                Icon::new(IconSpec::svg(icon.clone())).tone(Tone::Accent).show(ui);
-                                Text::new(message.clone()).show(ui);
-                            });
-                        }
-                        None => {
+        let shown = dialog.show(ui, |ui, _| {
+            // The message and each paragraph stand a row apart, or a paragraph apart in a message box.
+            Stack::new().gap(gap).show(ui, |ui, _| {
+                match &icon {
+                    Some(icon) => {
+                        Row::new().show(ui, |ui, _| {
+                            Icon::new(IconSpec::svg(icon.clone())).tone(Tone::Accent).show(ui);
                             Text::new(message.clone()).show(ui);
-                        }
+                        });
                     }
-                    if !extras.is_empty() {
-                        extras.show(ui);
+                    None => {
+                        Text::new(message.clone()).show(ui);
                     }
-                });
-            })
-        };
-        let shown = if message_look {
-            crate::runtime::env::with_env(
-                ui,
-                |overrides| {
-                    overrides.values.set(super::DialogTitleAlign::Start);
-                    // A message box has no title bar: its title heads it over the rule.
-                    overrides.values.set(super::DialogHeaderLook::Ruled);
-                    // Its answers stand in the platform's order, round-ended: the accent one solid, the others outlined.
-                    overrides.values.set(crate::sections::DialogFooterLook::Platform);
-                    overrides.values.set(crate::sections::DialogButtonLook::Pill);
-                },
-                show,
-            )
-        } else {
-            show(ui)
-        };
+                }
+                if !extras.is_empty() {
+                    extras.show(ui);
+                }
+            });
+        });
         let DialogOutput { response, closed, picked } = shown.output;
+        if closed.is_some() && bound.is_some() {
+            // This opening is over: the next question shown here asks the platform's alert.
+            native_state(ui.ctx(), id, |state| state.drawn = false);
+        }
         let picked = picked.or(match closed {
             Some(CloseReason::Enter) => enter_at,
             Some(_) if dismiss => None,
