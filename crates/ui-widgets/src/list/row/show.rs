@@ -1111,6 +1111,7 @@ impl ListRow<'_> {
             if cx.part_if_declared(part).is_some() {
                 let node = access.node(part, Role::IMAGE);
                 node.name = Name::Text(label.to_owned());
+                node.description = self.thumb_tip_of(target).map(|tip| cx.env.resolve(tip).as_str().to_owned());
                 node.full_key(key.clone());
             }
         }
