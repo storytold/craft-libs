@@ -1833,6 +1833,47 @@ fn a_drag_for_the_front_window_drops_on_a_window_wide_target_by_its_windows_fram
     assert_eq!((behind.borrow().caught, front.borrow().caught), (0, 1), "the drops of the main window and of the one in front");
 }
 
+/// Where the windows report no place on the desktop (Wayland), a drag for the front window drops on a window-wide target of
+/// another window or of the source's as any other drag does.
+#[trial]
+fn a_drag_for_the_front_window_without_a_desktop_place_drops_on_a_window_wide_target() {
+    for (front_window, in_other) in [(false, true), (true, true), (false, false), (true, false)] {
+        let case = format!("for the front window: {front_window}, the target in the other window: {in_other}");
+        let seen = RefCell::new(Seen::default());
+        let windows = Windows::new();
+        let other = ViewportId::from_hash_of("other");
+        windows.root_info(ViewportInfo::default());
+        windows.child_info(ViewportInfo::default());
+        let frame = |events: Vec<egui::Event>| {
+            windows.frame(events, vec![], |ui| {
+                Chip { common: Common::new(), seen: &seen, preview: DragPreview::None }.id_salt("chip").show_at(ui, CHIP);
+                if !in_other {
+                    Catch { common: Common::new(), seen: &seen }.id_salt("catch").show_at(ui, SLOT);
+                }
+                ui.ctx().show_viewport_immediate(other, ViewportBuilder::default(), |other_ui, _| {
+                    if in_other {
+                        Catch { common: Common::new(), seen: &seen }.id_salt("catch").show_at(other_ui, SLOT);
+                    }
+                });
+            });
+        };
+        let from = CHIP.center();
+        for events in [vec![], vec![], vec![moved(from)], vec![press(from)], vec![moved(from + Vec2::new(0.0, 30.0))]] {
+            frame(events);
+        }
+        assert!(drag::active::<Payload>(&windows.ctx).is_some(), "the drag runs ({case})");
+        if front_window {
+            drag::front_window_only(&windows.ctx);
+        }
+        let to = Pos2::new(600.0, 400.0);
+        for events in [vec![moved(to)], vec![], vec![release(to)], vec![], vec![], vec![]] {
+            frame(events);
+        }
+        assert_eq!(seen.borrow().caught, 1, "the window-wide target's drops ({case})");
+        assert_eq!(seen.borrow().ended.len(), 1, "the source saw the end once ({case})");
+    }
+}
+
 /// A drag for the front window that rests over a list behind another window selects nothing there. Once that window
 /// goes, the row the pointer rested on all along is selected after the wait; one that scrolled under the still pointer
 /// behind the window is selected only after the pointer moves.

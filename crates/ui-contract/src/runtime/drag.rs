@@ -444,9 +444,43 @@ struct Session {
     refused: Option<Arc<dyn Any + Send + Sync>>,
     /// Whether only the frontmost window under the pointer takes the drop ([`front_window_only`]).
     front_window: bool,
-    /// For such a session, the frontmost window under the release (`Some(None)` for none), once the release is
-    /// resolved: a window that comes to the front before the drop is delivered does not refuse it.
-    released_over: Option<Option<ViewportId>>,
+    /// For such a session, what lay in front under the release, once the release is resolved: a window that comes to the
+    /// front before the drop is delivered does not refuse it.
+    released_over: Option<Front>,
+}
+
+/// What lies in front under the pointer of a session for the front window only ([`front_window_only`]).
+#[derive(Clone, Copy)]
+enum Front {
+    /// The pointer has no known place on the desktop (Wayland tells no window position).
+    Unknown,
+    /// No window of the app lies there.
+    NoWindow,
+    Window(ViewportId),
+}
+
+impl Front {
+    /// A `point` of `None` counts as outside every window while the source's window has a place: its pointer is not noted
+    /// yet.
+    fn under(ctx: &Context, point: Option<DesktopPoint>) -> Self {
+        let host = WindowHost::of(ctx);
+        match point {
+            Some(point) => host.front_at(point).map_or(Self::NoWindow, Self::Window),
+            None if source_viewport(ctx).and_then(|source| host.place(source)).is_some() => Self::NoWindow,
+            None => Self::Unknown,
+        }
+    }
+
+    /// Whether the running viewport takes a drop there; the source's takes one outside every window. Where the pointer has
+    /// no known place, any does, as in a session for every window.
+    fn takes(self, ctx: &Context) -> bool {
+        let viewport = pass::current_viewport(ctx);
+        match self {
+            Self::Unknown => true,
+            Self::NoWindow => !runs_elsewhere(ctx, viewport),
+            Self::Window(front) => front == viewport,
+        }
+    }
 }
 
 /// The mark of the target that would take a drop, with the viewport that registered it and the tokens of the region
@@ -620,8 +654,9 @@ pub fn start(
 /// Has the running session drop only in the frontmost window under the pointer: a target whose window is minimized, or
 /// lies behind another window of the app there ([`WindowHost::covered_at`]), takes nothing, and no tab there is
 /// selected by the drag resting on it. A window-wide target (`Pointer::window_drop_target`) takes a drop anywhere on its
-/// window, its frame included, and the one in the source's window also takes a drop outside every window of the app. A
-/// source whose payload has targets in windows that overlap calls it once the session started.
+/// window, its frame included, and the one in the source's window also takes a drop outside every window of the app. Where
+/// the platform tells no window position (Wayland), targets take drops as they do without it. A source whose payload has
+/// targets in windows that overlap calls it once the session started.
 pub fn front_window_only(ctx: &Context) {
     board(ctx, |board| {
         if let Some(session) = &mut board.session {
@@ -636,42 +671,30 @@ pub(crate) fn reaches(ctx: &Context, at: Pos2) -> bool {
     match front_window_session(ctx) {
         None => true,
         Some(None) => !WindowHost::of(ctx).covered_at(pass::current_viewport(ctx), at),
-        Some(Some(front)) => front_takes(ctx, front),
+        Some(Some(front)) => front.takes(ctx),
     }
 }
 
 /// Whether the running session reaches the window-wide targets of the running viewport: always, unless it is for the
-/// front window only ([`front_window_only`]). Then the viewport's window must be the frontmost one under the pointer,
-/// or the source's window with the pointer outside every window of the app.
+/// front window only ([`front_window_only`]) and the pointer has a known place on the desktop. Then the viewport's window
+/// must be the frontmost one under the pointer, or the source's window with the pointer outside every window of the app.
 pub(crate) fn reaches_window(ctx: &Context) -> bool {
     let front = match front_window_session(ctx) {
         None => return true,
         Some(Some(front)) => front,
         Some(None) => {
             let (viewport, host) = (pass::current_viewport(ctx), WindowHost::of(ctx));
-            let point = if runs_elsewhere(ctx, viewport) {
-                host.drag_point()
-            } else {
-                let Some(at) = session_pointer(ctx) else { return false };
-                host.place(viewport).map(|place| place.to_desktop(at))
-            };
-            point.and_then(|point| host.front_at(point))
+            let own = if runs_elsewhere(ctx, viewport) { None } else { host.place(viewport).zip(session_pointer(ctx)) };
+            Front::under(ctx, own.map(|(place, at)| place.to_desktop(at)).or_else(|| host.drag_point()))
         }
     };
-    front_takes(ctx, front)
+    front.takes(ctx)
 }
 
-/// For a running session for the front window only ([`front_window_only`]), the frontmost window under its release once
-/// that is resolved ([`Session::released_over`]). `None` for any other session and without one.
-fn front_window_session(ctx: &Context) -> Option<Option<Option<ViewportId>>> {
+/// For a running session for the front window only ([`front_window_only`]), what lay in front under its release once that
+/// is resolved ([`Session::released_over`]). `None` for any other session and without one.
+fn front_window_session(ctx: &Context) -> Option<Option<Front>> {
     board(ctx, |board| board.session.as_ref().filter(|session| session.front_window).map(|session| session.released_over))
-}
-
-/// Whether the running viewport takes a drop over the window `front`, the frontmost under the pointer; the source's
-/// takes one outside every window.
-fn front_takes(ctx: &Context, front: Option<ViewportId>) -> bool {
-    let viewport = pass::current_viewport(ctx);
-    front.map_or_else(|| !runs_elsewhere(ctx, viewport), |front| front == viewport)
 }
 
 /// Keeps the frontmost window under the release that the source's end hook resolved in this pass, for a session for the
@@ -688,7 +711,7 @@ fn note_released_over(ctx: &Context, origin: Option<WindowPlace>) {
         Some((desktop, _)) => desktop,
         None => local.and_then(|(at, _)| at).zip(origin).map(|(at, origin)| origin.to_desktop(at)),
     };
-    let front = point.and_then(|point| WindowHost::of(ctx).front_at(point));
+    let front = Front::under(ctx, point.or_else(|| WindowHost::of(ctx).drag_point()));
     board(ctx, |board| {
         if let Some(session) = &mut board.session {
             session.released_over = Some(front);

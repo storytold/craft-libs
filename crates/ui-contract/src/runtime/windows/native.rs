@@ -6,6 +6,7 @@ use super::host::scale_of;
 use super::logic;
 use super::shell::{base_shell, os_of, window_info};
 use super::spec::{Standing, WindowLevel};
+use super::viewport::{applied_level, owners_below};
 use super::{HandOff, Record, SEARCH_EVERY, shared};
 use crate::runtime::egui::{pass, viewports};
 use crate::runtime::frame::{PerViewport, Stored};
@@ -125,9 +126,19 @@ pub fn act(ctx: &Context, viewport: ViewportId, action: WindowAction) -> bool {
         WindowAction::Close => viewports::close(ctx, viewport),
         WindowAction::Focus => viewports::raise(ctx, viewport),
         WindowAction::Raise => {
-            let level = standing(ctx, viewport, level_of(ctx, viewport)).level;
+            // A window no mount opened and no `SetLevel` reached goes back to the level it has.
+            let own = PerViewport::<Record>::with(ctx, viewport, |record| record.level);
+            let level = own.map_or_else(|| applied_level(ctx, viewport), |level| standing(ctx, viewport, level).level);
             PerViewport::<Record>::with(ctx, viewport, |record| record.sent_level = Some(level));
-            viewports::raise_above(ctx, viewport, level);
+            // On Windows a window that leaves the topmost level takes its owners out of it too.
+            let on_top = |window: ViewportId| applied_level(ctx, window) == egui::WindowLevel::AlwaysOnTop;
+            let leaves_alone = os_of(ctx) != Os::Windows || !owners_below(ctx, viewport).into_iter().any(on_top);
+            if own.is_none() && level == egui::WindowLevel::AlwaysOnTop && leaves_alone {
+                viewports::restack(ctx, viewport, level);
+                ctx.request_repaint_of(viewport);
+            } else {
+                viewports::raise_above(ctx, viewport, level);
+            }
             super::note_came_forward(ctx, viewport);
         }
         WindowAction::Minimize => viewports::command(ctx, viewport, egui::ViewportCommand::Minimized(true)),

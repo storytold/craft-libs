@@ -6056,6 +6056,94 @@ fn a_window_that_passes_the_pointer_covers_nothing() {
     }
 }
 
+/// A window the app opens with egui itself stands as its builder says: one that stays on top, or on Windows one the main
+/// window owns, lies over the focused main window. A hidden one, one that passes the pointer and one whose owner Windows
+/// minimized are not listed. Raising a window that stays on top leaves it there, until its builder names another level.
+#[trial]
+fn a_window_opened_with_egui_lies_where_its_builder_puts_it() {
+    let other = ViewportId::from_hash_of("other");
+    let top = || ViewportBuilder::default().with_window_level(egui::WindowLevel::AlwaysOnTop);
+    let windows_on = |os: Os| {
+        let windows = Windows::with(InstallSpec::new(ShellInfo::default().os(os).caps(Caps::native(os)), Arc::new(FakeSystem::new())));
+        let at = |rect: Rect, focused: bool| ViewportInfo {
+            inner_rect: Some(rect),
+            outer_rect: Some(rect),
+            focused: Some(focused),
+            ..ViewportInfo::default()
+        };
+        windows.root_info(at(Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0)), true));
+        windows.child_info(at(Rect::from_min_size(Pos2::new(100.0, 100.0), Vec2::new(200.0, 150.0)), false));
+        windows
+    };
+    let frame = |windows: &Windows, builder: &ViewportBuilder| {
+        windows.frame(vec![], vec![], |ui| {
+            ui.ctx().show_viewport_immediate(other, builder.clone(), |_, _| {});
+        })
+    };
+    let under = |windows: &Windows, builder: &ViewportBuilder| {
+        after_frames(3, || frame(windows, builder));
+        WindowHost::of(&windows.ctx).viewports_under(ViewportId::ROOT, Pos2::new(150.0, 150.0))
+    };
+    let owned = ViewportBuilder::default().with_owner(ViewportId::ROOT);
+    let passes = top().with_mouse_passthrough(true);
+    for (case, os, builder, expected) in [
+        ("an ordinary window", Os::Linux, ViewportBuilder::default(), vec![ViewportId::ROOT, other]),
+        ("a window that stays on top", Os::Linux, top(), vec![other, ViewportId::ROOT]),
+        ("a window that passes the pointer", Os::Linux, passes, vec![ViewportId::ROOT]),
+        ("a hidden window", Os::Linux, top().with_visible(false), vec![ViewportId::ROOT]),
+        ("an owned window on Windows", Os::Windows, owned.clone(), vec![other, ViewportId::ROOT]),
+        ("an owned window on Linux", Os::Linux, owned.clone(), vec![ViewportId::ROOT, other]),
+    ] {
+        assert_eq!(under(&windows_on(os), &builder), expected, "{case}");
+    }
+    let main = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0)));
+    for (os, listed) in [(Os::Windows, vec![]), (Os::Linux, vec![other])] {
+        let windows = windows_on(os);
+        windows.root_info(ViewportInfo { inner_rect: main, outer_rect: main, minimized: Some(true), ..ViewportInfo::default() });
+        assert_eq!(under(&windows, &owned), listed, "the owner is minimized on {os:?}");
+    }
+
+    let windows = windows_on(Os::Linux);
+    under(&windows, &top());
+    assert!(WindowHost::of(&windows.ctx).act(other, WindowAction::Raise), "the window is raised");
+    let sent = frame(&windows, &top()).commands.into_iter().filter_map(|(id, command)| match command {
+        ViewportCommand::WindowLevel(level) if id == other => Some(level),
+        _ => None,
+    });
+    // A window system ignores the level a window has, so the window leaves it first.
+    let levels: Vec<_> = sent.collect();
+    assert_eq!(levels, [egui::WindowLevel::Normal, egui::WindowLevel::AlwaysOnTop], "the raised window comes back to its level");
+    assert_eq!(under(&windows, &top()), [other, ViewportId::ROOT], "after the raise");
+    let ordinary = ViewportBuilder::default().with_window_level(egui::WindowLevel::Normal);
+    assert_eq!(under(&windows, &ordinary), [ViewportId::ROOT, other], "once its builder makes it ordinary");
+}
+
+/// A window the app opens with egui itself, larger than the main window and without the focus, lies in front of the main
+/// window while it is the one that had the focus last.
+#[trial]
+fn a_window_opened_with_egui_that_had_the_focus_last_lies_in_front() {
+    let windows = Windows::new();
+    let other = ViewportId::from_hash_of("other");
+    let info = |size: f32, focused: bool| {
+        let rect = Some(Rect::from_min_size(Pos2::ZERO, Vec2::splat(size)));
+        ViewportInfo { inner_rect: rect, outer_rect: rect, focused: Some(focused), ..ViewportInfo::default() }
+    };
+    let under = |main_focused: bool, other_focused: bool| {
+        windows.root_info(info(300.0, main_focused));
+        windows.child_info(info(500.0, other_focused));
+        for _ in 0..3 {
+            windows.frame(vec![], vec![], |ui| {
+                ui.ctx().show_viewport_immediate(other, ViewportBuilder::default(), |_, _| {});
+            });
+        }
+        WindowHost::of(&windows.ctx).viewports_under(ViewportId::ROOT, Pos2::new(100.0, 100.0))
+    };
+    under(false, true);
+    assert_eq!(under(false, false), [other, ViewportId::ROOT], "after the other window had the focus");
+    under(true, false);
+    assert_eq!(under(false, false), [ViewportId::ROOT, other], "after the main window had the focus");
+}
+
 /// The windows under a point of a window are found at each window's own scale: outside macOS a window's points are its
 /// physical pixels over that scale. A window that reports no place on the desktop has none under its points.
 #[trial]

@@ -178,6 +178,37 @@ pub fn current(ctx: &Context) -> Facts {
     ctx.input(|input| facts_of(input.viewport()))
 }
 
+/// What a viewport's builder says of where its window stands; `None` for what it leaves unset.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Built {
+    pub level: Option<WindowLevel>,
+    pub passes_pointer: Option<bool>,
+    pub visible: Option<bool>,
+    /// The viewport whose window owns this one on Windows.
+    pub owner: Option<ViewportId>,
+}
+
+impl Built {
+    /// These settings with those of a `later` builder, which leaves what it does not set as it is
+    /// (`ViewportBuilder::patch`).
+    pub(crate) fn patched(self, later: Self) -> Self {
+        Self {
+            level: later.level.or(self.level),
+            passes_pointer: later.passes_pointer.or(self.passes_pointer),
+            visible: later.visible.or(self.visible),
+            owner: later.owner.or(self.owner),
+        }
+    }
+}
+
+/// The running viewport's builder, as its opener last gave it.
+pub(crate) fn built(ctx: &Context) -> Built {
+    ctx.viewport(|viewport| {
+        let builder = &viewport.builder;
+        Built { level: builder.window_level, passes_pointer: builder.mouse_passthrough, visible: builder.visible, owner: builder.owner }
+    })
+}
+
 /// The facts of every viewport the last root input reported, from outside a pass.
 pub(crate) fn reported(ctx: &Context) -> Vec<(ViewportId, Facts)> {
     ctx.input(|input| input.raw.viewports.iter().map(|(id, info)| (*id, facts_of(info))).collect())

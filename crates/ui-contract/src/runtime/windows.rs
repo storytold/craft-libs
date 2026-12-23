@@ -245,8 +245,10 @@ pub(crate) struct Record {
     lowered: bool,
     /// The level the window was last built at.
     stood_at: Option<egui::WindowLevel>,
-    /// The level a command last gave a window no mount opened (the root).
+    /// The level a command last gave a window no mount opened (the root), unless its builder changed the level since.
     sent_level: Option<egui::WindowLevel>,
+    /// How the app built a window it opened with egui itself, not through a mount, as of the window's last pass.
+    built: Option<viewports::Built>,
     /// Whether the window last stood as one of an app without the focus, and the root frame in which that last changed.
     /// A popup window follows a frame after its opener's (`viewport::away_after_opener`).
     stood_away: Option<(bool, Option<u64>)>,
@@ -927,7 +929,18 @@ pub(crate) fn begin(ctx: &Context) {
         facts.zoom = shared(ctx, |shared| shared.input_zoom);
     }
     refresh(ctx, viewport, facts);
-    PerViewport::<Record>::with(ctx, viewport, |record| record.facts_frame = Some(frame));
+    let built = viewports::built(ctx);
+    PerViewport::<Record>::with(ctx, viewport, |record| {
+        record.facts_frame = Some(frame);
+        let before = record.built.take();
+        if record.kind.is_none() {
+            let built = before.unwrap_or_default().patched(built);
+            if before.is_some_and(|before| before.level != built.level) {
+                (record.level, record.sent_level) = (None, None);
+            }
+            record.built = Some(built);
+        }
+    });
     viewport::take_pending_focus_return(ctx, viewport, &facts);
     let title = PerViewport::<Record>::with(ctx, viewport, |record| {
         (facts.focus_reported && std::mem::take(&mut record.announce_focus)).then(|| record.title.clone()).flatten()
@@ -1591,7 +1604,7 @@ fn flush_store(_ctx: &Context) {}
 fn restacked(ctx: &Context, windows: &[ViewportId], focused: &[ViewportId]) -> Vec<ViewportId> {
     let mut stacking = shared(ctx, |shared| shared.stacking.clone());
     stacking.retain(|viewport| windows.contains(viewport));
-    let owners = |viewport: ViewportId| if os_of(ctx) == Os::Windows { viewport::os_owners(ctx, viewport) } else { Vec::new() };
+    let owners = |viewport: ViewportId| if os_of(ctx) == Os::Windows { viewport::owners_below(ctx, viewport) } else { Vec::new() };
     for front in focused {
         let top = owners(*front).last().copied().unwrap_or(*front);
         // The windows that never had the focus stand behind the ones that had it.
@@ -1708,7 +1721,14 @@ fn follow_activity(ctx: &Context) -> bool {
         repaint::request_after(ctx, ViewportId::ROOT, ACTIVE_POLL_SECONDS);
     }
     let frame = pass::root_frame_nr(ctx);
-    let stacking = restacked(ctx, &windows, &focused);
+    // The windows the app opened with egui itself stand among the others, though the app's state does not follow them.
+    let own = live.iter().copied().filter(|viewport| *viewport != ViewportId::ROOT && !mounted(ctx, *viewport));
+    let stacked: Vec<ViewportId> = windows.iter().copied().chain(own.clone()).collect();
+    let has_focus = |viewport: &ViewportId| {
+        PerViewport::<Record>::with_existing(ctx, *viewport, |record| record.facts.is_some_and(|facts| facts.focus_reported)).unwrap_or(false)
+    };
+    let in_front: Vec<ViewportId> = focused.iter().copied().chain(own.filter(has_focus)).collect();
+    let stacking = restacked(ctx, &stacked, &in_front);
     let (repaint, raise) = shared(ctx, |shared| {
         shared.stacking = stacking;
         let app = AppState { away, modal, minimized };

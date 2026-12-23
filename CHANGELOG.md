@@ -168,11 +168,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
   before the ordinary windows, and one kept at the bottom after them. On Windows, a window that came to the front is
   listed together with its OS owner and the other windows that owner owns: a focused palette puts the main window in
   front of the document windows that had the focus before it. A window that passes the pointer to the windows behind it
-  (a tooltip's) is not listed.
+  (a tooltip's) is not listed. A window the app opens with egui itself counts with the level, the visibility, the pointer
+  passthrough and the owner of its `ViewportBuilder`, and `WindowAction::Raise` leaves such a window at that level.
 - New: `WindowHost::covered_at(viewport, at)` tells whether a point of a window lies behind another window of the app, or
   the window is minimized or hidden. After `drag::front_window_only(ctx)` the running drag drops only in the frontmost
   window under the pointer, and selects no tab in a window behind it. A window-wide target follows the same rule; the one
-  in the source's window still takes a drop outside every window of the app.
+  in the source's window still takes a drop outside every window of the app. Where the platform tells no window position
+  (Wayland), targets take drops as they do without it.
 
 ### craft-ui-contract: a container with a left-to-right axis scrolls in that order under a right-to-left interface
 

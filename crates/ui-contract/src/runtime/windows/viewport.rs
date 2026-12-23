@@ -472,10 +472,14 @@ pub(super) fn shown_palette_level(ctx: &Context, window: ViewportId) -> Option<e
     .flatten()
 }
 
-/// The level the window system has `window` at: the one it was last built at, else the one a command gave a window no
-/// mount opened (the root), else the ordinary one.
+/// The level the window system has `window` at: the one its mount last built it at, else, for a window no mount opened,
+/// the one a command gave it, else the one its builder names, else the ordinary one.
 pub(super) fn applied_level(ctx: &Context, window: ViewportId) -> egui::WindowLevel {
-    PerViewport::<Record>::with_existing(ctx, window, |record| record.stood_at.or(record.sent_level)).flatten().unwrap_or_default()
+    PerViewport::<Record>::with_existing(ctx, window, |record| {
+        record.stood_at.or(record.sent_level).or_else(|| record.built.and_then(|built| built.level))
+    })
+    .flatten()
+    .unwrap_or_default()
 }
 
 /// Gives the focus back to the window that had it when the app's state showed `viewport` again, once `viewport`
@@ -672,9 +676,24 @@ fn hides_with_minimized_owner(ctx: &Context, viewport: ViewportId) -> bool {
 
 /// The window's chain of OS owners, starting with its immediate owner.
 pub(super) fn os_owners(ctx: &Context, window: ViewportId) -> Vec<ViewportId> {
+    owner_chain(ctx, window, |record| record.owner.filter(|_| record.has_os_owner))
+}
+
+/// The windows Windows keeps `window` above: its chain of OS owners ([`os_owners`]), the owners named by the builders of
+/// windows no mount opened included. A windowless root and a closed window own none.
+pub(super) fn owners_below(ctx: &Context, window: ViewportId) -> Vec<ViewportId> {
+    let (windowless, open) = (super::windowless_root(ctx), viewports::reported(ctx));
+    let has_window = |owner: &ViewportId| if *owner == ViewportId::ROOT { !windowless } else { open.iter().any(|(id, _)| id == owner) };
+    owner_chain(ctx, window, |record| {
+        let built = || record.built?.owner.filter(has_window);
+        record.owner.filter(|_| record.has_os_owner).or_else(built)
+    })
+}
+
+fn owner_chain(ctx: &Context, window: ViewportId, owner_of: impl Fn(&Record) -> Option<ViewportId>) -> Vec<ViewportId> {
     let mut owners = Vec::new();
     let mut current = window;
-    while let Some(Some(owner)) = PerViewport::<Record>::with_existing(ctx, current, |record| record.owner.filter(|_| record.has_os_owner)) {
+    while let Some(Some(owner)) = PerViewport::<Record>::with_existing(ctx, current, |record| owner_of(record)) {
         if owner == window || owners.contains(&owner) {
             break;
         }

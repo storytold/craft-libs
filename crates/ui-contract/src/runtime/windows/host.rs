@@ -5,7 +5,7 @@ use super::native::{WindowAction, act};
 use super::placement::{StandardRestart, placement_of};
 use super::shell::{base_shell, shell_of, window_info};
 use super::spec::frame_of;
-use super::viewport::{applied_level, os_owners};
+use super::viewport::{applied_level, owners_below};
 use super::{Record, keep_root_frame, shared};
 use crate::runtime::egui::access::{AccessTree, Declared, NodeKey};
 use crate::runtime::egui::injected::{self, InjectedPointer, Released};
@@ -606,7 +606,9 @@ impl WindowHost {
             .into_iter()
             .filter(|(viewport, _)| {
                 !PerViewport::<Record>::with_existing(&self.ctx, *viewport, |record| {
-                    record.is_hidden() || record.awaiting_first_paint || record.lifted || record.passes_pointer
+                    let built = record.built.unwrap_or_default();
+                    let hidden = record.is_hidden() || record.awaiting_first_paint || built.visible == Some(false);
+                    hidden || record.lifted || record.passes_pointer || built.passes_pointer == Some(true)
                 })
                 .unwrap_or(false)
             })
@@ -622,7 +624,10 @@ impl WindowHost {
             size.x * size.y
         };
         // On Windows a window lies over its owners, at the highest of their levels and with the focus one of them has.
-        let owners = |viewport: &ViewportId| if super::os_of(&self.ctx) == Os::Windows { os_owners(&self.ctx, *viewport) } else { Vec::new() };
+        let owners = |viewport: &ViewportId| if super::os_of(&self.ctx) == Os::Windows { owners_below(&self.ctx, *viewport) } else { Vec::new() };
+        // It is minimized with each of them.
+        let minimized = |viewport: &ViewportId| self.facts(*viewport).is_some_and(|facts| facts.state == WindowState::Minimized);
+        under.retain(|(viewport, _)| !owners(viewport).iter().any(minimized));
         // A window at a higher level lies over the ones below it, whichever has the focus.
         let level = |viewport: &ViewportId| match applied_level(&self.ctx, *viewport) {
             egui::WindowLevel::AlwaysOnBottom => 0,
