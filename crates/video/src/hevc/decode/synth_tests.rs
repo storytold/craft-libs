@@ -769,9 +769,27 @@ fn hvcc_rejects_a_valid_picture_slice_without_starting_a_picture() {
 
         let mut decoder = Decoder::with_threads(1);
         assert!(decoder.configure_hvcc(&hvcc).is_err(), "array type {kind}");
+        // nor is a parameter set of the record kept, with which the picture would decode
+        assert!(decoder.decode(&stream, 0).is_err(), "array type {kind}");
         assert!(decoder.flush().is_empty());
         assert_eq!(decoder.stats().pictures, 0);
     }
+}
+
+/// The units of a record come one at a time. A list of them would know how many are left, and take
+/// several times the size of a record of tiny units.
+#[test]
+fn hvcc_units_are_walked_not_listed() {
+    let mut hvcc = vec![0; 23];
+    hvcc[0] = 1;
+    hvcc[22] = 3;
+    // two SEI units, no SPS, and one SEI unit more
+    hvcc.extend_from_slice(&[39, 0, 2, 0, 2, 0x4e, 1, 0, 3, 0x4e, 1, 7]);
+    hvcc.extend_from_slice(&[33, 0, 0]);
+    hvcc.extend_from_slice(&[40, 0, 1, 0, 2, 0x50, 1]);
+    let (_, nals) = super::hvcc_nals(&hvcc).unwrap();
+    assert_eq!(nals.size_hint(), (0, None));
+    assert!(nals.eq([&[0x4e, 1][..], &[0x4e, 1, 7], &[0x50, 1]]));
 }
 
 /// A length-prefixed sample whose last unit is cut short fails as the listed sample did, and the

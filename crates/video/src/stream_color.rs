@@ -94,12 +94,18 @@ fn sequence_header_color(obus: &[u8], to_frame: bool) -> Option<ColorTags> {
 
 #[cfg(feature = "h264-decode")]
 fn h264(params: &CodecParams) -> Option<nal::Track<'_>> {
-    nal::Track::new(params, |record| crate::h264::decode::avcc_parameter_sets(record).ok(), nal::h264_unit)
+    nal::Track::new(params, |record| boxed(crate::h264::decode::avcc_parameter_sets(record)), nal::h264_unit)
 }
 
 #[cfg(feature = "hevc-decode")]
 fn hevc(params: &CodecParams) -> Option<nal::Track<'_>> {
-    nal::Track::new(params, |record| crate::hevc::decode::hvcc_nals(record).ok(), nal::hevc_unit)
+    nal::Track::new(params, |record| boxed(crate::hevc::decode::hvcc_nals(record)), nal::hevc_unit)
+}
+
+/// What a decoder reads in an `avcC` or `hvcC` record, as [`nal::Track::new`] takes it for either.
+#[cfg(any(feature = "h264-decode", feature = "hevc-decode"))]
+fn boxed<'a, E>(record: Result<(usize, impl IntoIterator<Item = &'a [u8]> + 'a), E>) -> Option<nal::Record<'a>> {
+    record.ok().map(|(length_size, sets)| (length_size, Box::new(sets.into_iter()) as _))
 }
 
 /// H.264 and HEVC, whose slices lead to their SPS in the same way.
@@ -111,8 +117,8 @@ mod nal {
     use crate::frame::ColorTags;
 
     /// What an `avcC` or `hvcC` record holds: the size of the length before each NAL unit of a
-    /// sample, and the record's own NAL units.
-    type Record<'a> = (usize, Vec<&'a [u8]>);
+    /// sample, and the record's own NAL units, one at a time as a hostile one can hold millions.
+    pub(super) type Record<'a> = (usize, Box<dyn Iterator<Item = &'a [u8]> + 'a>);
 
     /// What leads from a picture to its colour, as a NAL unit states it.
     pub(super) enum Unit {
@@ -124,7 +130,7 @@ mod nal {
     /// A track's configuration, and how its samples are read.
     pub(super) struct Track<'a> {
         /// The NAL units in the configuration.
-        sets: Vec<&'a [u8]>,
+        sets: Box<dyn Iterator<Item = &'a [u8]> + 'a>,
         /// The size of the length before each NAL unit of a sample; `None` for Annex B samples.
         length_size: Option<usize>,
         /// Reads a NAL unit of the codec: `None` for one that leads nowhere and for a damaged one.
@@ -136,26 +142,27 @@ mod nal {
         pub(super) fn new(params: &'a CodecParams, record: fn(&'a [u8]) -> Option<Record<'a>>, unit: fn(&[u8]) -> Option<Unit>) -> Option<Self> {
             let extradata = params.extradata.as_slice();
             if extradata.is_empty() || crate::track::is_annex_b(extradata) {
-                return Some(Track { sets: annexb_nals(extradata), length_size: None, unit });
+                return Some(Track { sets: Box::new(annexb_nals(extradata).into_iter()), length_size: None, unit });
             }
             let (length_size, sets) = record(extradata)?;
             Some(Track { sets, length_size: Some(length_size), unit })
         }
 
         /// The colour of the first SPS in the configuration.
-        pub(super) fn configured(&self) -> Option<ColorTags> {
-            self.sets.iter().filter_map(|nal| (self.unit)(nal)).find_map(|unit| if let Unit::Sps { color, .. } = unit { Some(color) } else { None })
+        pub(super) fn configured(self) -> Option<ColorTags> {
+            self.sets.filter_map(self.unit).find_map(|unit| if let Unit::Sps { color, .. } = unit { Some(color) } else { None })
         }
 
         /// The colour of the SPS that the picture in the last sample of `run` decodes with.
-        pub(super) fn picture<S: AsRef<[u8]>>(&self, run: &[S]) -> Option<ColorTags> {
+        pub(super) fn picture<S: AsRef<[u8]>>(self, run: &'a [S]) -> Option<ColorTags> {
             let (picture, before) = run.split_last()?;
-            let earlier = self.sets.iter().copied().chain(before.iter().flat_map(|sample| self.nals(sample.as_ref())));
-            let earlier = earlier.filter_map(self.unit).filter(|unit| !matches!(unit, Unit::Slice { .. }));
+            let Track { sets, length_size, unit } = self;
+            let earlier = sets.chain(before.iter().flat_map(|sample| nals(sample.as_ref(), length_size)));
+            let earlier = earlier.filter_map(unit).filter(|unit| !matches!(unit, Unit::Slice { .. }));
             // H.264 has 32 SPS ids and 256 PPS ids, and HEVC fewer.
             let (mut sps_colors, mut pps_sps_ids) = ([None; 32], [None; 256]);
             let mut last = None;
-            for unit in earlier.chain(self.nals(picture.as_ref()).filter_map(self.unit)) {
+            for unit in earlier.chain(nals(picture.as_ref(), length_size).filter_map(unit)) {
                 match unit {
                     Unit::Sps { id, color } => {
                         if let Some(slot) = sps_colors.get_mut(id as usize) {
@@ -176,13 +183,13 @@ mod nal {
             }
             last
         }
+    }
 
-        /// The NAL units of a sample, up to one that is cut short.
-        fn nals<'s>(&self, sample: &'s [u8]) -> Box<dyn Iterator<Item = &'s [u8]> + 's> {
-            match self.length_size {
-                Some(size) => Box::new(length_prefixed_nal_units(sample, size).map_while(Result::ok)),
-                None => Box::new(annexb_nals(sample).into_iter()),
-            }
+    /// The NAL units of a sample, up to one that is cut short.
+    fn nals(sample: &[u8], length_size: Option<usize>) -> Box<dyn Iterator<Item = &[u8]> + '_> {
+        match length_size {
+            Some(size) => Box::new(length_prefixed_nal_units(sample, size).map_while(Result::ok)),
+            None => Box::new(annexb_nals(sample).into_iter()),
         }
     }
 
