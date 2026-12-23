@@ -396,6 +396,15 @@ fn a_lookup_shared_by_two_tags_still_counts_for_both() {
     }
 }
 
+/// The font's only character table is Mac Roman (format 6, from code 0x31, `1`).
+#[test]
+fn a_mac_roman_font_has_feature_samples() {
+    let cmap = [0u16, 1, 1, 0, 0, 12, 6, 12, 0, 0x31, 1, 3].map(u16::to_be_bytes).concat();
+    let font = with_table(&one_glyph_font(), b"cmap", &cmap);
+    let d = craft_font_info::read(&with_table(&font, b"GSUB", &hostile_gsub(1, 1, 1, Coverage::Glyph)), 0).unwrap();
+    assert_eq!(d.features.iter().map(|f| (f.sample.as_str(), f.changed)).collect::<Vec<_>>(), [("1", 1)]);
+}
+
 /// Each layout table has its own record cap. Hitting it exactly is not truncation,
 /// and skipping records is distinct from cutting a known feature's coverage short.
 #[test]

@@ -302,7 +302,7 @@ The native menu does not show them: muda 0.21 gives no access to the `NSMenuItem
 objc2 builds only through `unsafe` calls, and the workspace forbids unsafe code. The egui bar
 shows them in its shortcut column.
 
-Check and radio items are AppKit check items. AppKit flips one when it is chosen; the next sync
+Check and radio items are AppKit check items; a mixed item shows AppKit's dash. AppKit flips one when it is chosen; the next sync
 sets it back to the app's state, so the app's state always wins.
 
 While a menu is open, a click or Escape in the window closes it and does not reach egui (no
