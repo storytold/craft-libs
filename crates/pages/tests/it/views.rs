@@ -298,6 +298,32 @@ fn gapless_page_pictures_cover_their_shared_edges() {
                     "at {ppp}x zoom {zoom}, painted {paint:?} did not cover placed {place:?} (texels {texels:?})"
                 );
             }
+            // The pictures' clips meet at the shared edges too: no device row or column between
+            // snapped neighbours is left unpainted by both clips, and neither clip overshoots
+            // the seam by more than the one rounding pixel.
+            let clipped: Vec<egui::Rect> = fixture
+                .frame_clipped_shapes()
+                .into_iter()
+                .filter_map(|(clip, shape)| match shape {
+                    egui::Shape::Mesh(mesh) if mesh.texture_id != egui::TextureId::default() => Some(clip),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(clipped.len(), placed.len(), "at {ppp}x zoom {zoom}, clipped picture count differs from placed pages");
+            let meets = |a: egui::Rect, b: egui::Rect, horizontal: bool| {
+                let (a_end, b_start) = if horizontal { (a.right() * ppp, b.left() * ppp) } else { (a.bottom() * ppp, b.top() * ppp) };
+                a_end >= b_start - 0.01 && a_end - b_start <= 1.01
+            };
+            assert!(
+                meets(clipped[0], clipped[1], true),
+                "at {ppp}x zoom {zoom}, horizontal neighbours' clips gap or overshoot the seam: {clipped:?}"
+            );
+            if clipped.len() >= 4 {
+                assert!(
+                    meets(clipped[0], clipped[2], false),
+                    "at {ppp}x zoom {zoom}, vertical neighbours' clips gap or overshoot the seam: {clipped:?}"
+                );
+            }
             // The two pages in the first row meet horizontally with no uncovered strip between their painted pictures.
             assert_eq!(placed[0].right(), placed[1].left(), "placed rects should meet at {ppp}x zoom {zoom}: {placed:?}");
             assert!(
