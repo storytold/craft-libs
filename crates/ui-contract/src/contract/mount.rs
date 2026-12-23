@@ -3,7 +3,7 @@
 
 use super::body::shown_placement;
 use super::container::PaneEdge;
-use super::overlay::{self, FloatPlace, Layer, Outside, Overlay, Place, ResizeEdges};
+use super::overlay::{self, FloatPlace, Layer, Outside, Overlay, Place, PopupExit, ResizeEdges};
 use super::run::{Host, HostCx, HostPass, Inline, ShowAt};
 use super::{ContainerProps, Mount, ShellPane};
 use crate::runtime::egui::areas;
@@ -13,9 +13,9 @@ use crate::runtime::focus::FocusPolicy;
 use crate::runtime::layout_memory;
 use crate::runtime::memory::{MemoryStage, SaveKey, sub};
 use crate::runtime::motion::{self, Presence};
-use crate::runtime::overlay::CloseReason;
+use crate::runtime::overlay::{CloseReason, Rank};
 use crate::runtime::windows::{self, ViewportOpen, WindowSpec};
-use craft_behavior::ScopeKind;
+use craft_behavior::{MotionMode, ScopeKind};
 use egui::{Id, Pos2, Rect, Ui, Vec2};
 
 /// The host a mount chose, and whether it shows the container fading out.
@@ -33,7 +33,11 @@ pub(super) fn host(props: &ContainerProps, at: &HostCx<'_>, open: bool, title: &
         let presence = if at.ui.is_sizing_pass() {
             Presence { t: 1.0, visible: open, exiting: false }
         } else {
-            motion::layer_presence(ctx, sub(at.id, "presence"), props.owner.unwrap_or(at.id), at.env.motion, open, overlay.motion)
+            let mut policy = at.env.motion;
+            if !open && leaves_at_once(overlay, at.env) {
+                policy.mode = MotionMode::Off;
+            }
+            motion::layer_presence(ctx, sub(at.id, "presence"), props.owner.unwrap_or(at.id), policy, open, overlay.motion)
         };
         (presence.visible.then_some(presence.t), !open)
     };
@@ -85,6 +89,12 @@ pub(super) fn host(props: &ContainerProps, at: &HostCx<'_>, open: bool, title: &
         shell.note_dialog();
     }
     mounted
+}
+
+/// Whether `overlay` is a menu, a list box or a popover under [`PopupExit::AtOnce`], which shows nothing from the pass
+/// that finds it closed. Dialogs, toasts and tooltips fade out under either.
+fn leaves_at_once(overlay: &Overlay, env: &Env) -> bool {
+    overlay.rank == Rank::Popup && overlay.focus.kind != ScopeKind::Dialog && env.get::<PopupExit>() == PopupExit::AtOnce
 }
 
 /// Whether a shown container of `mount` is a dialog, a modal or a window for the shell it shows in

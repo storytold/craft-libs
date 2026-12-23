@@ -519,6 +519,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
   straight edges. 3:2, 4:3 and square sources get `base_detail_radius` unchanged. It is opt-in: `plane_sigmas` and
   `tone_base_detail` are unchanged, so existing edits render as before until a consumer takes it under a new rendering
   process.
+### craft-ui-contract: menus and lists that close at once
+
+- `contract::overlay::PopupExit` sets how a menu, a list box or a popover leaves once it closes. The default `Fade`
+  keeps today's fade; `AtOnce`, which an app sets at its root, removes it in the pass that finds it closed. Dialogs,
+  toasts and tooltips keep their fade.
+
 ### craft-ui-widgets
 
 - `Select::mixed_label` sets the word a select shows while its value is mixed; without it the select keeps the
