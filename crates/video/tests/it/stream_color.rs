@@ -82,11 +82,23 @@ fn params(codec: CodecId, configuration: &[u8]) -> CodecParams {
 
 /// The colour a decoder of the track tags the last picture of `run` with.
 fn decoded(params: &CodecParams, run: &[Vec<u8>]) -> ColorTags {
+    let (refused, colors) = decode(params, run);
+    assert_eq!((refused, colors.len()), (vec![], run.len()));
+    *colors.last().unwrap()
+}
+
+/// The samples of `run` that a decoder of the track refuses, and the colours of the pictures it gives.
+fn decode(params: &CodecParams, run: &[Vec<u8>]) -> (Vec<usize>, Vec<ColorTags>) {
     let mut decoder = TrackDecoder::new(params).unwrap();
-    let mut frames: Vec<_> = run.iter().zip(0..).flat_map(|(sample, pts)| decoder.decode(sample, pts).unwrap()).collect();
+    let (mut refused, mut frames) = (Vec::new(), Vec::new());
+    for (at, sample) in run.iter().enumerate() {
+        match decoder.decode(sample, at as i64) {
+            Ok(decoded) => frames.extend(decoded),
+            Err(_) => refused.push(at),
+        }
+    }
     frames.extend(decoder.flush().unwrap());
-    assert_eq!(frames.len(), run.len());
-    frames.last().unwrap().color
+    (refused, frames.iter().map(|frame| frame.color).collect())
 }
 
 /// A track has its parameter sets in its record, in its samples below a record that holds none (as
@@ -159,6 +171,39 @@ fn a_predicted_picture_has_the_colour_of_the_run_it_decodes_in() {
         let run = [sample(&first, &first.sets, 0), sample(&second, &second.sets, 0), sample(&second, &[], 1)];
         assert_eq!((decoded(&params, &run), from_picture(&params, &run)), (BT709, Some(BT709)), "{codec:?}: a new SPS on the way");
         assert_eq!(from_picture::<Vec<u8>>(&params, &[]), None, "{codec:?}: no picture");
+    }
+}
+
+/// A decoder takes no unit of a sample whose framing is broken, and none that follows one it refuses. A
+/// picture after such a sample keeps the parameter sets from before it.
+#[test]
+fn an_earlier_sample_counts_as_far_as_the_decoder_takes_it() {
+    for codec in NAL_CODECS {
+        let [hlg, pq] = [HLG, PQ_FULL].map(|color| encode(codec, color));
+        let [.., sps, pps] = pq.sets.as_slice() else { panic!("{codec:?} without an SPS and a PPS") };
+        // a set's header and one byte more, which holds a PPS's ids
+        let start = |set: &[u8]| set[..if codec == CodecId::Hevc { 3 } else { 2 }].to_vec();
+        let invalid = vec![0x80, 1];
+        let track = params(codec, &hlg.bare_record);
+        for (case, units, cut_short, refused, stated) in [
+            ("a new SPS", vec![sps.clone()], false, false, PQ_FULL),
+            ("a new SPS after an empty unit", vec![Vec::new(), sps.clone()], false, false, PQ_FULL),
+            ("a new SPS, then a damaged one", vec![sps.clone(), start(sps)], false, true, PQ_FULL),
+            ("a new SPS, then a unit that is cut short", vec![sps.clone()], true, true, HLG),
+            ("a new SPS after a damaged one", vec![start(sps), sps.clone()], false, true, HLG),
+            ("a new SPS after a damaged PPS", vec![start(pps), sps.clone()], false, true, HLG),
+            ("a new SPS after the first set, damaged", vec![start(&pq.sets[0]), sps.clone()], false, true, HLG),
+            ("a new SPS after an invalid header", vec![invalid.clone(), sps.clone()], false, true, HLG),
+        ] {
+            let mut sample = prefixed(&units, 2);
+            if cut_short {
+                sample.extend([0, 9, 0x26]);
+            }
+            let run = [prefixed(&[hlg.sets.as_slice(), &hlg.pictures[0]].concat(), 2), sample, prefixed(&hlg.pictures[1], 2)];
+            let expected = (if refused { vec![1] } else { vec![] }, vec![HLG, stated]);
+            assert_eq!(decode(&track, &run), expected, "{codec:?}: {case}: decoded");
+            assert_eq!(from_picture(&track, &run), Some(stated), "{codec:?}: {case}");
+        }
     }
 }
 

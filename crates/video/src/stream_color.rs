@@ -45,9 +45,12 @@ pub fn from_configuration(params: &CodecParams) -> Option<ColorTags> {
 /// Samples are as [`TrackDecoder::decode`](crate::TrackDecoder::decode) takes them:
 /// length-prefixed NAL units when the configuration is an `avcC` or `hvcC` record, else Annex B.
 ///
+/// A sample before the picture's counts as far as a decoder takes it: not at all when its framing is
+/// broken, and else up to a unit that the decoder refuses. The picture's own sample counts up to where
+/// it is cut short, and when that is before its first slice, the last SPS is the best guess.
+///
 /// `None` when the picture leads to no parameter set, and for the codecs [`from_configuration`] does
-/// not read. A sample that is cut short before its first slice counts as far as it goes: the last SPS
-/// is then the best guess.
+/// not read.
 pub fn from_picture<S: AsRef<[u8]>>(params: &CodecParams, run: &[S]) -> Option<ColorTags> {
     match params.codec {
         #[cfg(feature = "h264-decode")]
@@ -93,12 +96,12 @@ fn sequence_header_color(obus: &[u8], to_frame: bool) -> Option<ColorTags> {
 }
 
 #[cfg(feature = "h264-decode")]
-fn h264(params: &CodecParams) -> Option<nal::Track<'_>> {
+fn h264(params: &CodecParams) -> Option<nal::Track<'_, crate::h264::decode::params::Sps>> {
     nal::Track::new(params, |record| boxed(crate::h264::decode::avcc_parameter_sets(record)), nal::h264_unit)
 }
 
 #[cfg(feature = "hevc-decode")]
-fn hevc(params: &CodecParams) -> Option<nal::Track<'_>> {
+fn hevc(params: &CodecParams) -> Option<nal::Track<'_, ()>> {
     nal::Track::new(params, |record| boxed(crate::hevc::decode::hvcc_nals(record)), nal::hevc_unit)
 }
 
@@ -112,8 +115,9 @@ fn boxed<'a, E>(record: Result<(usize, impl IntoIterator<Item = &'a [u8]> + 'a),
 #[cfg(any(feature = "h264-decode", feature = "hevc-decode"))]
 mod nal {
     use craft_media::CodecParams;
-    use craft_media::bitstream::{BitReader, annexb_nals, length_prefixed_nal_units, unescape_rbsp};
+    use craft_media::bitstream::{BitReader, unescape_rbsp};
 
+    use crate::access_unit::{leading_nal_units, nal_units};
     use crate::frame::ColorTags;
 
     /// What an `avcC` or `hvcC` record holds: the size of the length before each NAL unit of a
@@ -121,98 +125,144 @@ mod nal {
     pub(super) type Record<'a> = (usize, Box<dyn Iterator<Item = &'a [u8]> + 'a>);
 
     /// What leads from a picture to its colour, as a NAL unit states it.
-    pub(super) enum Unit {
-        Sps { id: u32, color: ColorTags },
-        Pps { id: u32, sps_id: u32 },
-        Slice { pps_id: u32 },
+    pub(super) enum Unit<S> {
+        /// `sps` is what a later unit is read with.
+        Sps {
+            id: u32,
+            color: ColorTags,
+            sps: S,
+        },
+        Pps {
+            id: u32,
+            sps_id: u32,
+        },
+        Slice {
+            pps_id: u32,
+        },
+        /// One that leads nowhere.
+        Other,
+    }
+
+    /// Reads a NAL unit of a codec with the SPSs before it, by id: `None` for one that the decoder
+    /// refuses.
+    type ReadUnit<S> = fn(&[u8], &[Option<S>]) -> Option<Unit<S>>;
+
+    /// The parameter sets a decoder keeps, each in place of the one before it with its id.
+    struct Sets<S> {
+        // H.264 has 32 SPS ids and 256 PPS ids, and HEVC fewer.
+        spss: Vec<Option<S>>,
+        colors: [Option<ColorTags>; 32],
+        pps_sps_ids: [Option<u32>; 256],
+        /// The colour of the last SPS.
+        last: Option<ColorTags>,
+    }
+
+    impl<S> Sets<S> {
+        fn new() -> Self {
+            Sets { spss: std::iter::repeat_with(|| None).take(32).collect(), colors: [None; 32], pps_sps_ids: [None; 256], last: None }
+        }
+
+        /// Keeps `unit` if it is a parameter set.
+        fn keep(&mut self, unit: Unit<S>) {
+            match unit {
+                Unit::Sps { id, color, sps } => {
+                    if let (Some(slot), Some(slot_color)) = (self.spss.get_mut(id as usize), self.colors.get_mut(id as usize)) {
+                        (*slot, *slot_color, self.last) = (Some(sps), Some(color), Some(color));
+                    }
+                }
+                Unit::Pps { id, sps_id } => {
+                    if let Some(slot) = self.pps_sps_ids.get_mut(id as usize) {
+                        *slot = Some(sps_id);
+                    }
+                }
+                Unit::Slice { .. } | Unit::Other => {}
+            }
+        }
+
+        /// The colour of the SPS that the PPS `pps_id` names.
+        fn color(&self, pps_id: u32) -> Option<ColorTags> {
+            let sps_id = (*self.pps_sps_ids.get(pps_id as usize)?)?;
+            *self.colors.get(sps_id as usize)?
+        }
     }
 
     /// A track's configuration, and how its samples are read.
-    pub(super) struct Track<'a> {
+    pub(super) struct Track<'a, S> {
         /// The NAL units in the configuration.
-        sets: Box<dyn Iterator<Item = &'a [u8]> + 'a>,
+        configuration: Box<dyn Iterator<Item = &'a [u8]> + 'a>,
         /// The size of the length before each NAL unit of a sample; `None` for Annex B samples.
         length_size: Option<usize>,
-        /// Reads a NAL unit of the codec: `None` for one that leads nowhere and for a damaged one.
-        unit: fn(&[u8]) -> Option<Unit>,
+        unit: ReadUnit<S>,
     }
 
-    impl<'a> Track<'a> {
+    impl<'a, S> Track<'a, S> {
         /// `record` reads an `avcC` or `hvcC` record. `None` when it cannot, as the decoder cannot.
-        pub(super) fn new(params: &'a CodecParams, record: fn(&'a [u8]) -> Option<Record<'a>>, unit: fn(&[u8]) -> Option<Unit>) -> Option<Self> {
+        pub(super) fn new(params: &'a CodecParams, record: fn(&'a [u8]) -> Option<Record<'a>>, unit: ReadUnit<S>) -> Option<Self> {
             let extradata = params.extradata.as_slice();
             if extradata.is_empty() || crate::track::is_annex_b(extradata) {
-                return Some(Track { sets: Box::new(annexb_nals(extradata).into_iter()), length_size: None, unit });
+                return Some(Track { configuration: Box::new(leading_nal_units(extradata, None)), length_size: None, unit });
             }
-            let (length_size, sets) = record(extradata)?;
-            Some(Track { sets, length_size: Some(length_size), unit })
+            let (length_size, configuration) = record(extradata)?;
+            Some(Track { configuration, length_size: Some(length_size), unit })
         }
 
         /// The colour of the first SPS in the configuration.
-        pub(super) fn configured(self) -> Option<ColorTags> {
-            self.sets.filter_map(self.unit).find_map(|unit| if let Unit::Sps { color, .. } = unit { Some(color) } else { None })
+        pub(super) fn configured(mut self) -> Option<ColorTags> {
+            self.configuration.find_map(|nal| if let Some(Unit::Sps { color, .. }) = (self.unit)(nal, &[]) { Some(color) } else { None })
         }
 
         /// The colour of the SPS that the picture in the last sample of `run` decodes with.
-        pub(super) fn picture<S: AsRef<[u8]>>(self, run: &'a [S]) -> Option<ColorTags> {
+        pub(super) fn picture<T: AsRef<[u8]>>(self, run: &[T]) -> Option<ColorTags> {
             let (picture, before) = run.split_last()?;
-            let Track { sets, length_size, unit } = self;
-            let earlier = sets.chain(before.iter().flat_map(|sample| nals(sample.as_ref(), length_size)));
-            let earlier = earlier.filter_map(unit).filter(|unit| !matches!(unit, Unit::Slice { .. }));
-            // H.264 has 32 SPS ids and 256 PPS ids, and HEVC fewer.
-            let (mut sps_colors, mut pps_sps_ids) = ([None; 32], [None; 256]);
-            let mut last = None;
-            for unit in earlier.chain(nals(picture.as_ref(), length_size).filter_map(unit)) {
-                match unit {
-                    Unit::Sps { id, color } => {
-                        if let Some(slot) = sps_colors.get_mut(id as usize) {
-                            *slot = Some(color);
-                            last = Some(color);
-                        }
-                    }
-                    Unit::Pps { id, sps_id } => {
-                        if let Some(slot) = pps_sps_ids.get_mut(id as usize) {
-                            *slot = Some(sps_id);
-                        }
-                    }
-                    Unit::Slice { pps_id } => {
-                        let sps_id: u32 = (*pps_sps_ids.get(pps_id as usize)?)?;
-                        return *sps_colors.get(sps_id as usize)?;
-                    }
+            let Track { configuration, length_size, unit } = self;
+            let mut sets = Sets::new();
+            for nal in configuration {
+                if let Some(unit) = unit(nal, &sets.spss) {
+                    sets.keep(unit);
                 }
             }
-            last
-        }
-    }
-
-    /// The NAL units of a sample, up to one that is cut short.
-    fn nals(sample: &[u8], length_size: Option<usize>) -> Box<dyn Iterator<Item = &[u8]> + '_> {
-        match length_size {
-            Some(size) => Box::new(length_prefixed_nal_units(sample, size).map_while(Result::ok)),
-            None => Box::new(annexb_nals(sample).into_iter()),
+            // The decoder takes nothing from a sample whose framing is broken, and leaves out what
+            // follows a unit that it refuses.
+            for nals in before.iter().filter_map(|sample| nal_units(sample.as_ref(), length_size).ok()) {
+                for nal in nals {
+                    let Some(unit) = unit(nal, &sets.spss) else { break };
+                    sets.keep(unit);
+                }
+            }
+            for nal in leading_nal_units(picture.as_ref(), length_size) {
+                match unit(nal, &sets.spss) {
+                    Some(Unit::Slice { pps_id }) => return sets.color(pps_id),
+                    Some(unit) => sets.keep(unit),
+                    None => {}
+                }
+            }
+            sets.last
         }
     }
 
     #[cfg(feature = "h264-decode")]
-    pub(super) fn h264_unit(nal: &[u8]) -> Option<Unit> {
+    pub(super) fn h264_unit(nal: &[u8], spss: &[Option<crate::h264::decode::params::Sps>]) -> Option<Unit<crate::h264::decode::params::Sps>> {
         use crate::h264::decode::{
-            params::Sps,
+            params::{Pps, Sps},
             slice::{NalHeader, nal_type},
         };
-        let (&header, payload) = nal.split_first()?;
+        let Some((&header, payload)) = nal.split_first() else { return Some(Unit::Other) };
         match NalHeader::parse(header).ok()?.nal_unit_type {
             nal_type::SPS => {
                 let sps = Sps::parse(&unescape_rbsp(payload)).ok()?;
-                let vui = sps.vui.unwrap_or_default();
+                let vui = sps.vui.clone().unwrap_or_default();
                 let color = ColorTags {
                     primaries: vui.colour_primaries,
                     transfer: vui.transfer_characteristics,
                     matrix: vui.matrix_coefficients,
                     full_range: vui.full_range,
                 };
-                Some(Unit::Sps { id: sps.id, color })
+                Some(Unit::Sps { id: sps.id, color, sps })
             }
-            nal_type::PPS => pps(payload),
+            nal_type::PPS => {
+                let pps = Pps::parse(&unescape_rbsp(payload), spss).ok()?;
+                Some(Unit::Pps { id: pps.id, sps_id: pps.sps_id })
+            }
             nal_type::SLICE | nal_type::IDR => {
                 let start = rbsp_start(payload);
                 let mut r = BitReader::new(&start);
@@ -220,23 +270,25 @@ mod nal {
                 let _slice_type = r.read_ue().ok()?;
                 Some(Unit::Slice { pps_id: r.read_ue().ok()? })
             }
-            _ => None,
+            _ => Some(Unit::Other),
         }
     }
 
     #[cfg(feature = "hevc-decode")]
-    pub(super) fn hevc_unit(nal: &[u8]) -> Option<Unit> {
+    pub(super) fn hevc_unit(nal: &[u8], _: &[Option<()>]) -> Option<Unit<()>> {
         use crate::hevc::decode::{
-            params::Sps,
+            params::{Pps, Sps, Vps},
             slice::{NalHeader, nal_type},
         };
+        // The decoder skips one too short for a header.
+        let Some((_, payload)) = nal.split_at_checked(2) else { return Some(Unit::Other) };
         let header = NalHeader::parse(nal).ok()?;
         // The decoder skips what isn't the base layer's, as a spatial video's other eye.
         if header.layer_id != 0 {
-            return None;
+            return Some(Unit::Other);
         }
-        let payload = nal.get(2..)?;
         match header.nal_type {
+            nal_type::VPS => Vps::parse(&unescape_rbsp(payload)).ok().map(|_| Unit::Other),
             nal_type::SPS => {
                 let sps = Sps::parse(&unescape_rbsp(payload)).ok()?;
                 let vui = sps.vui.unwrap_or_default();
@@ -246,9 +298,12 @@ mod nal {
                     matrix: vui.matrix_coefficients,
                     full_range: vui.full_range,
                 };
-                Some(Unit::Sps { id: sps.id, color })
+                Some(Unit::Sps { id: sps.id, color, sps: () })
             }
-            nal_type::PPS => pps(payload),
+            nal_type::PPS => {
+                let pps = Pps::parse(&unescape_rbsp(payload)).ok()?;
+                Some(Unit::Pps { id: pps.id, sps_id: pps.sps_id })
+            }
             nal_type::TRAIL_N..=nal_type::RASL_R | nal_type::BLA_W_LP..=nal_type::CRA => {
                 let start = rbsp_start(payload);
                 let mut r = BitReader::new(&start);
@@ -259,18 +314,11 @@ mod nal {
                 }
                 Some(Unit::Slice { pps_id: r.read_ue().ok()? })
             }
-            _ => None,
+            _ => Some(Unit::Other),
         }
     }
 
-    /// A PPS starts with its own id and its SPS's, in H.264 and HEVC.
-    fn pps(payload: &[u8]) -> Option<Unit> {
-        let start = rbsp_start(payload);
-        let mut r = BitReader::new(&start);
-        Some(Unit::Pps { id: r.read_ue().ok()?, sps_id: r.read_ue().ok()? })
-    }
-
-    /// Enough of a unit's payload for the ids it starts with, so that a large slice isn't copied.
+    /// Enough of a slice's payload for the PPS id it starts with, so that a large one isn't copied.
     fn rbsp_start(payload: &[u8]) -> Vec<u8> {
         unescape_rbsp(payload.get(..32).unwrap_or(payload))
     }
