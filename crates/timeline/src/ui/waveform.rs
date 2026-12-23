@@ -639,14 +639,14 @@ impl<'a> WaveformStrip<'a> {
     }
 
     /// The Draw tool's press: the stroke stays in the lane the press began in, and each pass adds the points between
-    /// the stroke's last point and the pointer.
+    /// the stroke's last point and the pointer. A read-only strip begins no stroke.
     fn run_draw(&mut self, axis: &TimeAxis, cx: &mut Cx<'_, Self>) {
         let rect = cx.rect;
         let step = 1.0 / cx.response.ctx.pixels_per_point();
         let Some(phase) = cx.part_if_declared(BODY).map(|result| result.press.phase) else { return };
         let Some(start) = phase.start().filter(|start| start.button == PointerButton::Primary) else { return };
         match phase {
-            PressPhase::DragStart { pos, .. } => {
+            PressPhase::DragStart { pos, .. } if editable(cx) => {
                 let lane = self.lane_at(rect, start.origin.y);
                 let along = StrokeLane { axis, rect, lane: self.lane_rect(rect, lane), step };
                 let mut stroke = WaveStroke::new(self.lane_count().map(|_| lane), Vec::new());
@@ -677,16 +677,17 @@ impl<'a> WaveformStrip<'a> {
     }
 
     /// The hosted envelope line under [`WaveTool::Envelope`], adding keys: its edits, a click's added key among them,
-    /// and its key menus.
+    /// and its key menus. A read-only strip begins no edit; a drag that began before it turned read-only still ends.
     fn run_envelope(&mut self, axis: &TimeAxis, cx: &mut Cx<'_, Self>) {
         let Some(info) = self.envelope.clone().filter(|_| self.tool == WaveTool::Envelope) else { return };
         let look = cx.style.lines.clone();
         let line = ValueLine::new(LineOwner::Strip, info, cx.rect).update(axis, &look, true, cx);
-        self.events.envelope = line.edit;
+        self.events.envelope = line.edit.and_then(|edit| if editable(cx) { Some(edit) } else { ValueLine::refuse_new(edit, cx) });
         self.events.envelope_context = line.context;
     }
 
-    /// The grips' presses and keys, written through their binding.
+    /// The grips' presses and keys, written through their binding. A read-only strip's grips still take the focus, and
+    /// no press or key begins an edit.
     fn run_grips(&mut self, axis: &TimeAxis, cx: &mut Cx<'_, Self>) {
         let grips = self.grips;
         let mut values = self.grip_values();
@@ -702,9 +703,9 @@ impl<'a> WaveformStrip<'a> {
                 self.events.grip_focused = true;
                 // A double click also targets the part on its second press. Wait for its release in `run`.
                 let reset = cx.reset_part() == Some(part) && !press.double_pressed();
-                if let Some(event) = held.keys(cx, reset, grip.shift_fine_arrows) {
-                    events.push((n, event));
-                }
+                // The grip takes its keys whether or not it moves, so none scrolls what holds the strip.
+                let stepped = held.keys(cx, reset, grip.shift_fine_arrows);
+                events.extend(stepped.filter(|_| editable(cx)).map(|event| (n, event)));
             }
             events.extend(held.run(cx, &press).into_iter().map(|event| (n, event)));
         }
@@ -834,6 +835,11 @@ fn level_at(lane: Rect, y: f32) -> f32 {
     if reach > 0.0 { ((lane.center().y - y) / reach).clamp(-1.0, 1.0) } else { 0.0 }
 }
 
+/// Whether the strip takes edits: it is enabled and not read-only.
+fn editable(cx: &Cx<'_, WaveformStrip<'_>>) -> bool {
+    cx.resolved.enabled && !cx.resolved.read_only
+}
+
 /// The x of a grip at `value` on `track`.
 fn grip_x(track: &Range<f32>, value: f64) -> f32 {
     track.start + (track.end - track.start) * value.clamp(0.0, 1.0) as f32
@@ -960,7 +966,7 @@ impl GripPress<'_> {
         let Some(start) = press.phase.start().filter(|start| start.button == PointerButton::Primary) else { return Vec::new() };
         let n = self.n;
         match press.phase {
-            PressPhase::DragStart { .. } => {
+            PressPhase::DragStart { .. } if editable(cx) => {
                 let id = next_gesture_id(&cx.response.ctx);
                 let mut segments = DragSegments::default();
                 let now = self.drag.value_segmented(self.value, press, false, &mut segments).unwrap_or(self.value);
@@ -983,7 +989,7 @@ impl GripPress<'_> {
                 .map(|held| EditEvent::commit(held.id, Mixed::Same(held.rest), held.now))
                 .into_iter()
                 .collect(),
-            PressPhase::Release { click: true, .. } if start.clicks >= 2 => {
+            PressPhase::Release { click: true, .. } if start.clicks >= 2 && editable(cx) => {
                 let reset = self.reset.clamp(0.0, 1.0);
                 if reset == self.value { Vec::new() } else { vec![EditEvent::set(Mixed::Same(self.value), reset, self.label, None)] }
             }

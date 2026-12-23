@@ -1074,6 +1074,36 @@ fn ranked_within(unit: &Reported) -> bool {
     unit.rank.is_some() || unit.nested.iter().any(|nested| ranked_within(&nested.unit))
 }
 
+/// The unit `leaf` of the row `row` as that row's step left it: without the units nested in it that left, at any depth,
+/// and narrower by their widths and gaps; `None` when the unit itself left.
+fn kept_unit(ctx: &egui::Context, row: Id, leaf: &Reported) -> Option<Reported> {
+    if shrink_cap(ctx, row, leaf.leaf).is_some_and(|cap| cap.dropped) {
+        return None;
+    }
+    let mut unit = leaf.clone();
+    let mut freed = (0.0, 0.0);
+    unit.nested = Vec::with_capacity(leaf.nested.len());
+    for nested in &leaf.nested {
+        let widths = nested.unit.widths;
+        match kept_unit(ctx, nested.row, &nested.unit) {
+            Some(kept) => {
+                freed.0 += widths.ideal - kept.widths.ideal;
+                freed.1 += widths.least - kept.widths.least;
+                unit.nested.push(NestedUnit { row: nested.row, gap: nested.gap, unit: kept });
+            }
+            None => {
+                freed.0 += widths.ideal + nested.gap;
+                freed.1 += widths.least + nested.gap;
+            }
+        }
+    }
+    let ideal = (leaf.widths.ideal - freed.0).max(0.0);
+    let least = (leaf.widths.least - freed.1).clamp(0.0, ideal);
+    unit.widths = ShrinkUnit { ideal, least };
+    unit.whole = (leaf.whole - freed.0).clamp(least, ideal);
+    Some(unit)
+}
+
 /// Adds the record keys (`shrink_key` of their rows) of the units `nested` in a unit, at any depth.
 fn nested_keys(nested: &[NestedUnit], keys: &mut Vec<Id>) {
     for unit in nested {
@@ -1758,6 +1788,15 @@ fn measure_shrinking<R>(ui: &mut Ui, place: &Env, id: Id, sweep: &mut ShrinkSwee
         }
         let (inner, no_room) = counting_row(&ctx, id, || sweep(&mut first, Shrink::Count(id), &mut *body));
         let leaves = pass_state::with::<ShrinkReports, _>(&ctx, |reports| reports.0.remove(&id)).unwrap_or_default();
+        if nested_in.is_some() {
+            // The outer row counts its units anew and decides again which leave, so a drop of its step in an earlier
+            // measuring run of the pass, in another room, does not hold in this one.
+            with_rank_dropped(&ctx, |dropped| {
+                for leaf in &leaves {
+                    dropped.0.remove(&shrink_key(id, leaf.leaf));
+                }
+            });
+        }
         let fills = pass_state::with::<FillLeasts, _>(&ctx, |reports| reports.0.remove(&id)).unwrap_or_default();
         let rect = first.min_rect();
         let fixed = rect.width() - leaves.iter().map(|leaf| leaf.took).sum::<f32>();
@@ -1798,10 +1837,14 @@ fn measure_shrinking<R>(ui: &mut Ui, place: &Env, id: Id, sweep: &mut ShrinkSwee
     // outer row then drops them by rank among its own. A row with no ranked unit inside hands nothing, so the outer row
     // ranks as it would without it.
     // A row that runs more than once in the sweep (its container's measuring run, then its placing) hands its latest units.
+    // In a room of its own (a bar sized from its content, `counts_in_no_room`) the row may have dropped a unit in the
+    // step above: the width its container reports is without that unit, so it hands only the units it kept. The outer
+    // step would take a dropped one's width out again and keep the group as a sliver.
     if let Some(outer) = nested_in
         && leaves.iter().any(ranked_within)
     {
-        let handed = leaves.iter().map(|leaf| NestedUnit { row: id, gap, unit: leaf.clone() });
+        let handed: Vec<NestedUnit> =
+            leaves.iter().filter_map(|leaf| kept_unit(&ctx, id, leaf)).map(|unit| NestedUnit { row: id, gap, unit }).collect();
         with_nested(&ctx, |nested| {
             let units = nested.0.entry(outer).or_default();
             units.retain(|unit| unit.row != id);

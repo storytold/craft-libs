@@ -1011,6 +1011,19 @@ impl<'a> ValueLine<'a> {
         EditEvent::begin(id, Mixed::Same(rest), label, None)
     }
 
+    /// What is left of `edit` in an owner that takes no edits: a drag that began before the owner stopped taking them
+    /// goes on to its end. A new edit is refused, and a new drag is let go, so none of its later events come.
+    pub(super) fn refuse_new<C: Component>(edit: EditEvent<ValueLineEdit>, cx: &mut Cx<'_, C>) -> Option<EditEvent<ValueLineEdit>> {
+        match edit {
+            EditEvent::Begin { .. } => {
+                *cx.press_slot::<LineDrag>() = None;
+                None
+            }
+            EditEvent::Set { .. } => None,
+            edit => Some(edit),
+        }
+    }
+
     /// The drag this line holds, when `mine` says its grab is the pressed part's, through `phase`: the update of a
     /// move, the commit of a release, the cancel of a cancel (Escape restores the edit the drag began from).
     fn follow<C: Component>(
