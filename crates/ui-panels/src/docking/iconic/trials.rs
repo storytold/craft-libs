@@ -717,6 +717,49 @@ fn a_content_tall_flyout_ignores_the_docked_height_that_its_docked_group_keeps()
     assert!(near(group.height(), docked), "docked in a column the group keeps its docked height: {group:?} for {docked}");
 }
 
+/// A panel that asks for a flyout wider than its column opens one that wide, while another panel of the same group keeps
+/// the column's width; a width the user gave the group wins over both, and a width that is no width asks for nothing.
+#[trial]
+fn a_panel_can_ask_for_the_width_its_flyout_opens_with() {
+    let width_of = |name: &'static str, asked: Option<f32>, given: Option<f32>| {
+        let shown = Rc::new(Cell::new(None));
+        let (seen, open) = (Rc::clone(&shown), Cell::new(None));
+        let mut fixture = Fixture::new(move |ui| {
+            let mut group = Group::new(vec![0, 1], 0);
+            group.flyout_width = given;
+            let column = Column::new(vec![group]);
+            let spec = |panel: &u8| match (panel, asked) {
+                (0, Some(width)) => PanelSpec::new("Swatches").flyout_width(width),
+                (0, None) => PanelSpec::new("Swatches"),
+                _ => PanelSpec::new("Brushes"),
+            };
+            let place = Rect::from_min_size(Pos2::ZERO, Vec2::new(RAIL, SCREEN.y));
+            let mut now = open.get();
+            IconicColumn::new("Panels", global("iconic column", "flyout width"), &column, Bind::bound(&mut now), &spec)
+                .within(screen())
+                .show_flyouts_at(ui, place, |_, at, _, _| match at {
+                    GroupAt::Measure(_) => Some(DOCKED),
+                    GroupAt::Show(rect) => {
+                        seen.set(Some(rect));
+                        None
+                    }
+                });
+            open.set(now);
+        });
+        fixture.room(SCREEN).settle();
+        let icon = fixture.by_label(name).expect("the panel's icon").rect.center();
+        fixture.click_at(icon).settle();
+        shown.get().expect("the flyout is open").width()
+    };
+    let column = width_of("Swatches", None, None);
+    let wide = column + 80.0;
+    assert!(near(width_of("Swatches", Some(wide), None), wide), "the flyout opens as wide as its panel asks");
+    assert!(near(width_of("Brushes", Some(wide), None), column), "the other panel of the group keeps the column's width");
+    assert!(near(width_of("Swatches", Some(column - 40.0), None), column), "a narrower ask leaves the column's width");
+    assert!(near(width_of("Swatches", Some(wide), Some(column + 30.0)), column + 30.0), "the width the user gave wins");
+    assert!(near(width_of("Swatches", Some(f32::NAN), None), column), "no width asks for nothing");
+}
+
 /// The names of the panels of the tall-body trials, which set no heights.
 const TALL: [&str; 8] = ["One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight"];
 /// What the body of a flyout in the tall-body trial measures.

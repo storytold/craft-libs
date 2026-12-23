@@ -612,7 +612,7 @@ impl<'a, P: Value + Hash + Debug + 'static> IconicColumn<'a, P> {
 
     /// The flyout of the cell `at` beside `column`, inside `bounds`, on the screen side `right` of the column: its top
     /// is the top of its group's icons shifted by the group's saved offset and kept inside the bounds, its width the
-    /// group's flyout width else `expanded`, its height the group's own else what its panels ask for, and neither is
+    /// group's flyout width else `expanded` or the shown panel's wider [`PanelSpec::flyout_width`], its height the group's own else what its panels ask for, and neither is
     /// less than `least`.
     fn flyout_plan(
         &self,
@@ -626,11 +626,13 @@ impl<'a, P: Value + Hash + Debug + 'static> IconicColumn<'a, P> {
         let (group_at, _) = *self.flat().get(at)?;
         let icons = self.laid.as_ref()?.cells.iter().find(|(group, _, _)| *group == group_at)?.2.top();
         let group = self.flyout_group(at)?;
-        let width = group.flyout_width.filter(|width| width.is_finite() && *width > 0.0).unwrap_or(expanded).max(least.x).min(bounds.width());
+        let shown = group.active_panel().map(|panel| (self.spec)(panel));
+        let opening = shown.as_ref().and_then(|spec| spec.flyout_width).map_or(expanded, |width| width.max(expanded));
+        let width = group.flyout_width.filter(|width| width.is_finite() && *width > 0.0).unwrap_or(opening).max(least.x).min(bounds.width());
         let fixed = group.flyout_height.is_some_and(|height| height.is_finite() && height >= 0.0);
         let height = self.flyout_height(&group, sizes).max(least.y).min(bounds.height());
         let offset = group.flyout_offset.filter(|offset| offset.is_finite()).unwrap_or(0.0);
-        let growth = group.active_panel().and_then(|panel| (self.spec)(panel).flyout_growth);
+        let growth = shown.and_then(|spec| spec.flyout_growth);
         // A limited flyout may show shorter than the height saved, so its top gives way only for the least height; the
         // layer keeps the height it takes inside the bounds.
         let room = if growth.is_some() { least.y } else { height };
