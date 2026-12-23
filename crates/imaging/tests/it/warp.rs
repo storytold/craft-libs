@@ -352,9 +352,11 @@ fn points_by_keyboard_neither_show_nor_drag_under_the_pointer() {
 fn points_by_keyboard_show_the_point_the_keyboard_is_on() {
     let before = WarpMesh::identity(RECT, 1, 1);
     let mut h = harness_of(before.clone(), 0.0, false, None, true);
+    // The canvas is the first Tab stop, the grid in it the second.
+    h.fixture.key(Key::Tab, Modifiers::NONE);
     h.fixture.key(Key::Tab, Modifiers::NONE);
     h.fixture.frame(Vec::new());
-    assert_eq!(h.picked.get(), Some(0), "Tab reaches the first corner");
+    assert_eq!(h.picked.get(), Some(0), "Tab from the canvas reaches the first corner");
     assert_eq!(points_drawn(&mut h), 3, "the corner and its two handles");
     h.fixture.key(Key::ArrowRight, Modifiers::NONE);
     assert!(h.mesh().points[0].x > before.points[0].x, "and the arrows move it");
