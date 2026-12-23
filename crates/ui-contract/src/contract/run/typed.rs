@@ -16,7 +16,7 @@ use crate::runtime::env::{AppValues, Env, Message, ThemeScope};
 use crate::runtime::focus;
 use crate::runtime::layout_memory::Inputs;
 use crate::runtime::memory::{MemoryStage, sub};
-use crate::runtime::overlay::CloseReason;
+use crate::runtime::overlay::{self, CloseReason, Rank};
 use crate::runtime::reads::{self, BindKey};
 use crate::style::{Flags, StateSet, StyleCx, StyleView, UiTokens};
 use craft_behavior::{EditEvent, Flow, ItemSource, KeyRole, PartRef, Proposal, Roving, Sense};
@@ -657,13 +657,24 @@ pub(crate) fn show_container<C: Container, R>(
         inner = Some(body(ui, cx));
     };
     held(slot).adapt(&place);
+    let popup_run = begin_popup_run(held(slot), ui, None);
     let mut hooks = crate::contract::body::BodyHooks::of(held(slot), &mut call);
     let mut typed = Typed::owned(slot, &mut *hooks);
     super::run(&mut typed, ui, at, tip, place);
     let output = typed.output();
+    if let Some(outer) = popup_run {
+        overlay::end_popup_run(ui.ctx(), outer);
+    }
     let id = crate::contract::Outcome::response(&output).id;
     let settle = ran.then(|| crate::contract::settle::SettleAt { ctx: ui.ctx().clone(), body: sub(id, "body"), owner: id });
     Inner { output, inner, settle }
+}
+
+/// Notes that `comp` runs under `id`, or the id its next `show` takes, when it is a popup layer: what
+/// `overlay::end_popup_run` takes after it.
+fn begin_popup_run<C: Container>(comp: &C, ui: &Ui, id: Option<Id>) -> Option<usize> {
+    let popup = matches!(&comp.props(Internal::new()).mount, crate::contract::Mount::Layer(overlay) if overlay.rank == Rank::Popup);
+    popup.then(|| overlay::begin_popup_run(ui.ctx(), id.unwrap_or_else(|| next_id(comp, ui))))
 }
 
 /// The id the next `show` of `comp` in `ui` takes, read as `measure_in` reads it: nothing is registered and the
@@ -755,12 +766,17 @@ pub(crate) fn measure_container<C: Container, R>(
     id: Option<Id>,
     under: Option<&crate::contract::cx::Under>,
 ) -> Vec2 {
+    let popup_run = begin_popup_run(comp, ui, id);
     let mut call = |ui: &mut Ui, cx: &mut BodyCx<'_>| {
         body(ui, cx);
     };
     comp.adapt(&crate::runtime::env::Env::of(ui));
     let mut hooks = crate::contract::body::BodyHooks::of(comp, &mut call);
-    measure_shape(comp, ui, id, proposal, under, &mut *hooks, super::MeasureFor::Component)
+    let size = measure_shape(comp, ui, id, proposal, under, &mut *hooks, super::MeasureFor::Component);
+    if let Some(outer) = popup_run {
+        overlay::end_popup_run(ui.ctx(), outer);
+    }
+    size
 }
 
 /// A measuring run's extent: the shape's `measured_extent` under a `Cx` that senses nothing and writes only to the

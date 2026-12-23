@@ -86,6 +86,7 @@ pass_state! {
         measuring: crate::runtime::measure::Measuring,
         registry: crate::runtime::memory::Registry,
         closes: crate::runtime::overlay::Closes,
+        running_popups: crate::runtime::overlay::RunningPopups,
         scopes: crate::runtime::access::scope::Stack,
         root_tokens: crate::runtime::env::tokens::RootTokenCache,
         styles: crate::style::cache::StyleCache,

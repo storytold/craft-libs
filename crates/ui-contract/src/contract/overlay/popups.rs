@@ -251,6 +251,11 @@ pub(crate) fn open_map(stage: &mut MemoryStage, owner: Id) -> IdMap<bool> {
     registered_by(&ctx, owner)
         .into_iter()
         .map(|popup| {
+            // A popup that reads closed took its end already: one waiting since an earlier frame is not for the opening
+            // queued in this pass.
+            if overlay::close_ends(&ctx, popup) && !stage.shown::<OpenSlot>(popup).0 {
+                overlay::forget_closes_before(&ctx, popup, crate::runtime::egui::pass::root_frame_nr(&ctx));
+            }
             if overlay::take_close(&ctx, popup).is_some() {
                 queue(&ctx, popup, OpenOp::Close);
             }
@@ -274,6 +279,15 @@ pub(crate) fn write_open(stage: &mut MemoryStage, owner: Id) {
         stage.shown::<OpenSlot>(popup).0 = open;
         with_popups(&ctx, |popups| popups.pending.retain(|(id, _)| *id != popup));
     }
+}
+
+/// Drops the open changes of the popups `ended` that no owner wrote and the layers of those whose containers did not
+/// finish, for [`overlay::end_popups`].
+pub(crate) fn drop_unwritten(ctx: &Context, ended: &[Id]) {
+    with_popups(ctx, |popups| {
+        popups.pending.retain(|(id, _)| !ended.contains(id));
+        popups.layers.retain(|layer| !ended.contains(&layer.id));
+    });
 }
 
 /// The seconds a press must be held for `Trigger::Hold`.

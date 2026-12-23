@@ -375,10 +375,43 @@ pub(crate) struct Persist {
     raise_again: Vec<Id>,
 }
 
-/// The closes queued and not yet taken, each with the root frame that queued it and whether it is carried: a carried
-/// close waits for its owner however long the owner does not run.
+/// How long a queued close waits for its owner, and when the layer stops running.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Wait {
+    /// Until the frame after the request: the layer runs once more in the pass that takes the close, then fades out.
+    Frame,
+    /// However long the owner does not run; else as `Frame`.
+    Owner,
+    /// For `ENDED_FRAMES` frames, and the pass that takes the close does not run the layer's content (`end_popups`).
+    Ended,
+}
+
+/// The root frames a close of [`end_popups`] waits for its owner. An open popup's owner runs in the first of them that
+/// draws it; an owner that does not run closed the popup itself, and a later opening of it is its own.
+const ENDED_FRAMES: u64 = 8;
+
+impl Wait {
+    /// Whether a close queued in the root frame `queued` still waits after the frame `now`.
+    fn lasts(self, queued: u64, now: u64) -> bool {
+        match self {
+            Wait::Frame => queued + 1 >= now,
+            Wait::Owner => true,
+            Wait::Ended => queued + ENDED_FRAMES >= now,
+        }
+    }
+}
+
+/// The closes queued and not yet taken, each with the root frame that queued it and how it waits.
 #[derive(Default)]
-pub(crate) struct Closes(Vec<(Id, CloseReason, u64, bool)>);
+pub(crate) struct Closes(Vec<(Id, CloseReason, u64, Wait)>);
+
+/// The popup layers whose containers run now, measured or shown, in every window, innermost last. A panic that unwinds
+/// through one leaves it here until [`end_popups`] or a container of a later frame.
+#[derive(Default)]
+pub(crate) struct RunningPopups {
+    frame: u64,
+    ids: Vec<Id>,
+}
 
 fn with_pass<R>(ctx: &Context, f: impl FnOnce(&mut Pass) -> R) -> R {
     let viewport = pass::current_viewport(ctx);
@@ -433,7 +466,7 @@ pub fn request_close(ctx: &Context, id: Id, why: CloseReason) {
     if !crate::runtime::measure::effect(ctx, "overlay::request_close") {
         return;
     }
-    push_close(ctx, id, why, false);
+    push_close(ctx, id, why, Wait::Frame);
 }
 
 /// Queues a close of the layer `id` that waits for its owner however long the owner does not run: for a layer whose
@@ -442,7 +475,7 @@ pub fn request_close_when_shown(ctx: &Context, id: Id, why: CloseReason) {
     if !crate::runtime::measure::effect(ctx, "overlay::request_close_when_shown") {
         return;
     }
-    push_close(ctx, id, why, true);
+    push_close(ctx, id, why, Wait::Owner);
 }
 
 /// Queues a close of every popup layer of the running viewport shown last frame that a command closes
@@ -486,17 +519,60 @@ fn close_popups_except(ctx: &Context, inside: &[Id], for_modal: bool) {
             .collect()
     });
     for id in popups {
-        push_close(ctx, id, CloseReason::Requested, false);
+        push_close(ctx, id, CloseReason::Requested, Wait::Frame);
     }
 }
 
-fn push_close(ctx: &Context, id: Id, why: CloseReason, carried: bool) {
+/// Closes at once, with no exit fade, every popup of the running viewport and any popup whose content a panic left
+/// unfinished in this pass. The content runs again only after something opens the popup anew. Modal layers, windows and
+/// toasts stay. A popup whose caller holds its open state writes the close there when it next runs.
+///
+/// A host that catches a panic around its whole UI and goes on calls it before the next pass: [`close_popups`] lets a
+/// popup fade out, and content that panics would do so again in each pass of the fade.
+pub fn end_popups(ctx: &Context) {
+    let mut ended = pass_state::with::<RunningPopups, _>(ctx, |running| std::mem::take(&mut running.ids));
+    let mut fading = Vec::new();
+    with_pass(ctx, |pass| {
+        for entry in pass.last.iter().chain(&pass.current).filter(|entry| entry.rank == Rank::Popup) {
+            // A popup that fades out is closed already: it takes no close that could meet its next opening.
+            if entry.exiting { &mut fading } else { &mut ended }.push(entry.id);
+        }
+    });
+    ended.retain(|id| !fading.contains(id));
+    crate::contract::overlay::drop_unwritten(ctx, &ended);
+    for id in fading {
+        crate::runtime::motion::end_layer(ctx, id);
+    }
+    for id in ended {
+        crate::runtime::motion::end_layer(ctx, id);
+        push_close(ctx, id, CloseReason::Requested, Wait::Ended);
+    }
+}
+
+/// Notes that the container of the popup layer `id` runs, until the [`end_popup_run`] that takes what this returns.
+pub(crate) fn begin_popup_run(ctx: &Context, id: Id) -> usize {
+    let frame = pass::root_frame_nr(ctx);
+    pass_state::with::<RunningPopups, _>(ctx, |running| {
+        if running.frame != frame {
+            running.frame = frame;
+            running.ids.clear();
+        }
+        running.ids.push(id);
+        running.ids.len() - 1
+    })
+}
+
+pub(crate) fn end_popup_run(ctx: &Context, outer: usize) {
+    pass_state::with::<RunningPopups, _>(ctx, |running| running.ids.truncate(outer));
+}
+
+fn push_close(ctx: &Context, id: Id, why: CloseReason, wait: Wait) {
     let frame = pass::root_frame_nr(ctx);
     pass_state::with::<Closes, _>(ctx, |closes| {
-        if carried {
-            closes.0.retain(|(closed, .., kept)| !(*closed == id && *kept));
+        if wait != Wait::Frame {
+            closes.0.retain(|(closed, .., kept)| !(*closed == id && *kept == wait));
         }
-        closes.0.push((id, why, frame, carried));
+        closes.0.push((id, why, frame, wait));
     });
     crate::runtime::egui::repaint::request_of(ctx, crate::runtime::egui::pass::current_viewport(ctx));
 }
@@ -521,6 +597,11 @@ pub(crate) fn forget_closes_before(ctx: &Context, id: Id, frame: u64) {
 /// The queued close of `id`, left queued.
 pub(crate) fn peek_close(ctx: &Context, id: Id) -> Option<CloseReason> {
     pass_state::with::<Closes, _>(ctx, |closes| closes.0.iter().find(|(closed, ..)| *closed == id).map(|entry| entry.1))
+}
+
+/// Whether the queued close of `id` keeps its content from running in the pass that takes it (`end_popups`).
+pub(crate) fn close_ends(ctx: &Context, id: Id) -> bool {
+    pass_state::with::<Closes, _>(ctx, |closes| closes.0.iter().any(|(closed, .., wait)| *closed == id && *wait == Wait::Ended))
 }
 
 /// Whether any layer of the running viewport that `filter` counts was shown last frame.
@@ -827,7 +908,7 @@ pub(crate) fn close_descendants(ctx: &Context, id: Id) {
         at += 1;
     }
     for descendant in members.into_iter().filter(|member| *member != id) {
-        push_close(ctx, descendant, CloseReason::Requested, true);
+        push_close(ctx, descendant, CloseReason::Requested, Wait::Owner);
     }
 }
 
@@ -1453,7 +1534,7 @@ pub(crate) fn end_pass(ctx: &Context) {
         with_persist(ctx, viewport, |persist| persist.raise_again = asked);
     }
     // An owner takes a close in the frame after the request at the latest; one nobody took is for a layer that is not shown.
-    pass_state::with::<Closes, _>(ctx, |closes| closes.0.retain(|(.., queued, carried)| *carried || queued + 1 >= now));
+    pass_state::with::<Closes, _>(ctx, |closes| closes.0.retain(|(.., queued, wait)| wait.lasts(*queued, now)));
     let top_modal = current.iter().rev().find(|entry| entry.blocks_window() && !entry.exiting);
     if let Some(entry) = top_modal.filter(|entry| !entry.window) {
         areas::set_modal_layer(ctx, entry.layer);

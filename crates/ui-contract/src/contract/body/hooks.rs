@@ -313,6 +313,9 @@ impl BodyHooks<'_> {
         let props = resolved.as_ref().unwrap_or(props);
         let sized = self.body_sized(props, at.size);
         let mounted = crate::contract::mount::host(sized.as_ref().unwrap_or(props), &at, self.open, at.label, moving);
+        if let Some(why) = self.ended {
+            return crate::contract::mount::ended(why);
+        }
         if mounted.exiting {
             self.exiting = true;
             self.open = true;
@@ -351,6 +354,7 @@ impl BodyHooks<'_> {
         let props = Arc::clone(&self.props);
         self.open = open_now(comp, stage, id, &props);
         let ctx = stage.ctx().clone();
+        let ended = crate::runtime::overlay::close_ends(&ctx, id);
         self.read_close(&ctx, id, quiet);
         // The caller's scroll offset: the position it holds, the default when it is mixed or unset.
         let bound_scroll = comp.scroll_binding().map(|bind| match bind.get() {
@@ -358,6 +362,11 @@ impl BodyHooks<'_> {
             _ => ScrollPos::default(),
         });
         self.read_after_open(stage, id, env, quiet, bound_scroll);
+        // Nothing measures or shows the content in this run. A run that takes the close writes it (`host_in`).
+        if ended && self.open {
+            self.open = false;
+            self.ended = self.reason.filter(|_| !quiet);
+        }
     }
 
     fn extent_in(&mut self, props: &ContainerProps, ui: &Ui, env: &Env, at: ShowAt, id: Id, scx: &StyleCx<'_>) -> Vec2 {
@@ -2761,7 +2770,11 @@ impl BodyHooks<'_> {
         }
         let (comp, core) = pass.split();
         let id = core.id;
-        let open = if self.open_given { self.open } else { open_now(comp, &mut *core.memory, id, props) };
+        let open = if self.open_given {
+            self.open
+        } else {
+            open_now(comp, &mut *core.memory, id, props) && !crate::runtime::overlay::close_ends(&core.ctx, id)
+        };
         let flows = matches!(at.at, ShowAt::Flow) && in_flow(comp.container_props());
         let weight = comp.fill_weight();
         self.measure_open_room(at, id, open, flows, weight)
