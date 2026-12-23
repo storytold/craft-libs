@@ -48,6 +48,11 @@ craft_ui::words! {
         contributors_tab: "aboutDialog.contributors" = "Contributors";
         models_tab: "aboutDialog.models" = "Models";
         licenses_tab: "aboutDialog.licenses" = "Licenses";
+        /// The hints of the four built-in tabs, shown under the pointer.
+        about_hint: "aboutDialog.tabHint" = "Show the version and the links";
+        contributors_hint: "aboutDialog.contributorsHint" = "Show the people who built this app";
+        models_hint: "aboutDialog.modelsHint" = "Show the models that helped build this app";
+        licenses_hint: "aboutDialog.licensesHint" = "Show the licenses of the code this app uses";
         /// The name of the Licenses tab's picker, which lists the licenses by name.
         license: "aboutDialog.license" = "License";
         /// The footer button of the listed layout ([`AboutLayout::Listed`]).
@@ -157,19 +162,41 @@ pub enum AboutColumn {
     Start,
 }
 
+/// Which pages the dialog has ([`AboutDialog::pages`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum AboutPages {
+    /// About, Contributors and Models, Licenses with licenses, then the app's tabs, under a tab strip; OK or Close
+    /// closes.
+    #[default]
+    Tabbed,
+    /// The About page alone, with no tab strip and no closing footer button: the title row's close x and Escape close
+    /// it, and the app's button ([`AboutDialog::action`]) is the footer's only one. LoopCraft's About, as production
+    /// drew it.
+    Single,
+}
+
 /// A tab the app adds after Models and Licenses: a name for the hosted dialog's `tab` field, a title and a body.
 ///
 /// The body is `Send` because a [`HostedAbout`] lives on the dialog stack, which needs its dialogs `Send`.
 pub struct AboutAppTab {
     name: &'static str,
     title: Label,
+    hint: Option<Label>,
     body: Box<dyn FnMut(&mut Ui) + Send>,
 }
 
 impl AboutAppTab {
     /// A tab named `name` in the hosted dialog's `tab` field, titled `title`, whose content `body` draws.
     pub fn new(name: &'static str, title: impl Into<Label>, body: impl FnMut(&mut Ui) + Send + 'static) -> Self {
-        AboutAppTab { name, title: title.into(), body: Box::new(body) }
+        AboutAppTab { name, title: title.into(), hint: None, body: Box::new(body) }
+    }
+
+    /// The hint the tab shows under the pointer; none by default.
+    #[must_use]
+    pub fn hint(mut self, hint: impl Into<Label>) -> Self {
+        self.hint = Some(hint.into());
+        self
     }
 }
 
@@ -251,6 +278,8 @@ pub struct AboutOutput {
     /// The URL of the link, the community button or the contributor activated in this pass. The dialog opens it
     /// itself only under [`open_links`](AboutDialog::open_links); otherwise the app does.
     pub link: Option<String>,
+    /// True in the pass the app's footer button ([`AboutDialog::action`]) was activated.
+    pub action: bool,
 }
 
 impl Outcome for AboutOutput {
@@ -309,10 +338,20 @@ pub struct AboutDialog<'a> {
     /// How the column layout's lines stand ([`AboutLayout::Column`]).
     #[prop]
     column: AboutColumn,
+    /// Which pages the dialog has: the tabbed pages by default, or the About page alone ([`AboutPages::Single`]).
+    #[prop]
+    pages: AboutPages,
     /// Whether the dialog opens an activated link itself (`request_open`); off by default, when the app opens the
     /// link it reads from [`AboutOutput::link`]. A link is reported either way.
     #[prop]
     open_links: bool,
+    /// One app button in the footer beside OK or Close, in the platform's order; it does not close the dialog. The app
+    /// builds it as a [`DialogRole::Other`] button.
+    #[prop(into)]
+    action: Option<FooterButton>,
+    /// Whether the dialog is a tool window that leaves the app usable behind it (`Dialog::modeless`); modal by default.
+    #[prop]
+    modeless: bool,
 }
 
 impl<'a> AboutDialog<'a> {
@@ -327,16 +366,23 @@ impl<'a> AboutDialog<'a> {
             app_tabs: None,
             layout: AboutLayout::default(),
             column: AboutColumn::default(),
+            pages: AboutPages::default(),
             open_links: false,
+            action: None,
+            modeless: false,
         }
     }
 
     /// Shows the dialog.
     pub fn show(self, ui: &mut Ui) -> AboutOutput {
-        let AboutDialog { info, credits, open, tab, licenses, mut app_tabs, layout, column, open_links } = self;
+        let AboutDialog { info, credits, open, tab, licenses, mut app_tabs, layout, column, pages, open_links, action, modeless } = self;
+        let single = pages == AboutPages::Single;
+        // The app's button reports and leaves the dialog open; it stands with the other outcomes in the footer's order.
+        let action = action.map(|button| button.stays_open(true));
         let licenses = licenses.unwrap_or_default();
         // The strip shows the titles while the body draws a tab, so it reads its own copy of them.
-        let app_titles: Vec<Label> = app_tabs.as_deref().unwrap_or_default().iter().map(|app| app.title.clone()).collect();
+        let app_titles: Vec<(Label, Option<Label>)> =
+            app_tabs.as_deref().unwrap_or_default().iter().map(|app| (app.title.clone(), app.hint.clone())).collect();
         let env = Env::of(ui);
         let words = env.words::<AboutWords>();
         let common = env.words::<CommonWords>();
@@ -352,9 +398,17 @@ impl<'a> AboutDialog<'a> {
             AboutLayout::Centred => common.ok.clone(),
             AboutLayout::Listed | AboutLayout::Column | AboutLayout::Branded => words.close.clone(),
         };
-        let mut dialog = Dialog::new(title.clone()).collection_body().close_on_enter(true).buttons([FooterButton::new(button, DialogRole::Accept)]);
+        // OK or Close is the first button given, the app's button the second (`DialogOutput::picked` counts in this order);
+        // the single page gives no closing button, so the app's is the first.
+        let closing = (!single).then(|| FooterButton::new(button, DialogRole::Accept));
+        let action_at = usize::from(closing.is_some());
+        let buttons = closing.into_iter().chain(action);
+        let mut dialog = Dialog::new(title.clone()).automation_key("about").collection_body().close_on_enter(true).buttons(buttons);
         if let Some(open) = open {
             dialog = dialog.opened(open);
+        }
+        if modeless {
+            dialog = dialog.modeless();
         }
         // The listed layout is a wide dialog, as WordCraft's About, whose tabs hold the credit tables. The column
         // layout is narrow on its About tab and as wide on the tabs that hold a table or a license text, as
@@ -370,14 +424,18 @@ impl<'a> AboutDialog<'a> {
             {
                 kept.tab = held;
             }
+            if single {
+                kept.tab = AboutTab::About;
+            }
             let before = kept.tab;
             // The column layout is as narrow as its About tab, as DeckCraft's; its credit tables open as wide as the
             // listed layout's, so their toolbars and columns show whole.
             let credits = layout == AboutLayout::Column && matches!(kept.tab, AboutTab::Contributors | AboutTab::Models | AboutTab::Licenses);
             let shown = Shown { wide: matches!(layout, AboutLayout::Listed | AboutLayout::Branded) || credits, ..shown_at };
             *view.borrow_mut() = kept;
-            // The section gap sets the tab strip apart from the shown tab's content.
-            let body = Stack::new().gap(Gap::Section).header(|ui, _| shown.tabs(ui, &title, &app_titles, &view)).fill_width();
+            // The section gap sets the tab strip apart from the shown tab's content; the single page has no strip.
+            let body = Stack::new().gap(Gap::Section).fill_width();
+            let body = if single { body } else { body.header(|ui, _| shown.tabs(ui, &title, &app_titles, &view)) };
             let body = if credits { body.least_width(LeastWidth::WideDialog) } else { body };
             body.show(ui, |ui, _| {
                 let tab = view.borrow().tab;
@@ -405,8 +463,8 @@ impl<'a> AboutDialog<'a> {
             }
             *cx.memory::<View>() = view.borrow().clone();
         });
-        let DialogOutput { response, closed, .. } = shown_dialog.output;
-        AboutOutput { response, closed, link: link.into_inner() }
+        let DialogOutput { response, closed, picked, .. } = shown_dialog.output;
+        AboutOutput { response, closed, link: link.into_inner(), action: picked == Some(action_at) }
     }
 }
 
@@ -439,20 +497,22 @@ impl Shown<'_> {
         *self.link.borrow_mut() = url.map(str::to_owned);
     }
 
-    /// The tab strip: the three built in, Licenses when there are licenses, then one per app tab titled `app`. A pick
-    /// of a tab is kept in `view`.
-    fn tabs(&self, ui: &mut Ui, title: &Label, app: &[Label], view: &RefCell<View>) {
+    /// The tab strip: the three built in, Licenses when there are licenses, then one per app tab of `app`'s title and
+    /// hint. Each tab shows its hint under the pointer. A pick of a tab is kept in `view`.
+    fn tabs(&self, ui: &mut Ui, title: &Label, app: &[(Label, Option<Label>)], view: &RefCell<View>) {
         let words = self.words;
         let mut tabs = vec![
-            (AboutTab::About, words.about_tab.clone()),
-            (AboutTab::Contributors, words.contributors_tab.clone()),
-            (AboutTab::Models, words.models_tab.clone()),
+            (AboutTab::About, words.about_tab.clone(), Some(words.about_hint.clone())),
+            (AboutTab::Contributors, words.contributors_tab.clone(), Some(words.contributors_hint.clone())),
+            (AboutTab::Models, words.models_tab.clone(), Some(words.models_hint.clone())),
         ];
         if !self.licenses.is_empty() {
-            tabs.push((AboutTab::Licenses, words.licenses_tab.clone()));
+            tabs.push((AboutTab::Licenses, words.licenses_tab.clone(), Some(words.licenses_hint.clone())));
         }
-        tabs.extend(app.iter().enumerate().filter_map(|(at, title)| u8::try_from(at).ok().map(|at| (AboutTab::App(at), title.clone()))));
-        let source = keyed(&tabs[..], |tab: &(AboutTab, Label)| tab.0).with_text(|tab| Cow::Borrowed(tab.1.as_str()));
+        tabs.extend(
+            app.iter().enumerate().filter_map(|(at, (title, hint))| u8::try_from(at).ok().map(|at| (AboutTab::App(at), title.clone(), hint.clone()))),
+        );
+        let source = keyed(&tabs[..], |tab: &(AboutTab, Label, Option<Label>)| tab.0).with_text(|tab| Cow::Borrowed(tab.1.as_str()));
         let shown = view.borrow().tab;
         // The strip sits in the stack's header, which is as tall as what it holds: it takes its tabs' height. The listed
         // layout's tabs are a strip of tab faces over a rule, as WordCraft's About had them; the centred and column
@@ -462,7 +522,11 @@ impl Shown<'_> {
             AboutLayout::Centred | AboutLayout::Column | AboutLayout::Branded => Env::of(ui).get::<DialogTabLook>().kind(),
         };
         let out = TabStrip::new(title.clone()).kind(kind).shown(shown).natural_height(true).show_items(ui, &source, &mut |key, _| {
-            let tab = Tab::new(tabs.iter().find(|tab| tab.0 == *key).map_or_else(Label::default, |tab| tab.1.clone()));
+            let entry = tabs.iter().find(|tab| tab.0 == *key);
+            let mut tab = Tab::new(entry.map_or_else(Label::default, |tab| tab.1.clone()));
+            if let Some(hint) = entry.and_then(|tab| tab.2.clone()) {
+                tab = tab.tooltip(hint);
+            }
             // A built-in tab is keyed `about.tab.<name>` by its name in the hosted dialog's `tab` field.
             match TAB_NAMES.iter().find(|(known, _)| known == key) {
                 Some((_, name)) => tab.automation_key(format!("about.tab.{name}")),
@@ -890,7 +954,14 @@ pub struct HostedAbout {
     app_tabs: Vec<AboutAppTab>,
     layout: AboutLayout,
     column: AboutColumn,
+    pages: AboutPages,
     open_links: bool,
+    /// The app's footer button ([`AboutDialog::action`]).
+    action: Option<FooterButton>,
+    /// The app's button was activated since the last [`take_action`](HostedAbout::take_action).
+    acted: bool,
+    /// The dialog leaves the app usable behind it ([`modeless`](HostedAbout::modeless)).
+    modeless: bool,
     #[cfg(feature = "testing")]
     facts: crate::testing::StoryOutput,
 }
@@ -909,10 +980,35 @@ impl HostedAbout {
             app_tabs: Vec::new(),
             layout: AboutLayout::default(),
             column: AboutColumn::default(),
+            pages: AboutPages::default(),
             open_links: false,
+            action: None,
+            acted: false,
+            modeless: false,
             #[cfg(feature = "testing")]
             facts: crate::testing::StoryOutput::default(),
         }
+    }
+
+    /// One app button in the footer beside OK or Close ([`AboutDialog::action`]); it leaves the dialog open, and
+    /// [`take_action`](Self::take_action) reports it.
+    #[must_use]
+    pub fn action(mut self, button: impl Into<FooterButton>) -> Self {
+        self.action = Some(button.into());
+        self
+    }
+
+    /// Shows the dialog modelessly, as a tool window the app stays usable behind ([`AboutDialog::modeless`]); the
+    /// default is modal.
+    #[must_use]
+    pub fn modeless(mut self) -> Self {
+        self.modeless = true;
+        self
+    }
+
+    /// Whether the app's button was activated since the last call, once.
+    pub fn take_action(&mut self) -> bool {
+        std::mem::take(&mut self.acted)
     }
 
     /// The license texts of the Licenses tab ([`AboutDialog::licenses`]); without any the dialog has no Licenses tab.
@@ -950,6 +1046,13 @@ impl HostedAbout {
         self
     }
 
+    /// Which pages the dialog has ([`AboutDialog::pages`]).
+    #[must_use]
+    pub fn pages(mut self, pages: AboutPages) -> Self {
+        self.pages = pages;
+        self
+    }
+
     /// Whether the dialog opens an activated link itself ([`AboutDialog::open_links`]); off by default, when the app
     /// opens what [`take_link`](Self::take_link) gives.
     #[must_use]
@@ -977,6 +1080,7 @@ impl HostedAbout {
     /// past the given ones, and Licenses without licenses, show About, so they are named so.
     fn tab_name(&self, tab: AboutTab) -> &str {
         if let AboutTab::App(at) = tab
+            && self.pages == AboutPages::Tabbed
             && let Some(app) = self.app_tabs.get(usize::from(at))
         {
             return app.name;
@@ -990,13 +1094,20 @@ impl HostedAbout {
         if let Some((tab, _)) = TAB_NAMES.iter().find(|(tab, known)| *known == name && self.has(*tab)) {
             return Some(*tab);
         }
+        if self.pages == AboutPages::Single {
+            return None;
+        }
         let at = self.app_tabs.iter().position(|app| app.name == name)?;
         u8::try_from(at).ok().map(AboutTab::App)
     }
 
-    /// Whether the dialog shows the built-in `tab`: Licenses only with licenses, the others always.
+    /// Whether the dialog shows the built-in `tab`: the single page only About; else Licenses only with licenses, the
+    /// others always.
     fn has(&self, tab: AboutTab) -> bool {
-        tab != AboutTab::Licenses || !self.licenses.is_empty()
+        match self.pages {
+            AboutPages::Single => tab == AboutTab::About,
+            _ => tab != AboutTab::Licenses || !self.licenses.is_empty(),
+        }
     }
 }
 
@@ -1025,6 +1136,10 @@ impl StackDialog for HostedAbout {
         self.id
     }
 
+    fn modeless(&self) -> bool {
+        self.modeless
+    }
+
     fn show(&mut self, ui: &mut Ui, _: &DialogStack) -> Option<DialogResult<()>> {
         let shown = AboutDialog {
             info: &self.info,
@@ -1035,9 +1150,13 @@ impl StackDialog for HostedAbout {
             app_tabs: Some(&mut self.app_tabs[..]),
             layout: self.layout,
             column: self.column,
+            pages: self.pages,
             open_links: self.open_links,
+            action: self.action.clone(),
+            modeless: self.modeless,
         }
         .show(ui);
+        self.acted |= shown.action;
         #[cfg(feature = "testing")]
         {
             self.facts = crate::contract::Outcome::story_facts(&shown);

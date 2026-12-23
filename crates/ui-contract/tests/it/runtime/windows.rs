@@ -14,7 +14,7 @@ use craft_behavior::placement::Placement;
 use craft_behavior::{Cursor, CursorIcon, PartKey, PointerButton, ScrollPos, Sense};
 use craft_host::target::{Backend, Caps, Os, ShellInfo, WindowChrome, WindowInfo, WindowKind};
 use craft_keymap::{Key, Mods};
-use craft_ui::contract::overlay::Dismiss;
+use craft_ui::contract::overlay::{Dismiss, Outside};
 use craft_ui::contract::{
     Bind, BindMut, Common, Component, Container, ContainerProps, Cx, Mount, Overlay, Props as _, Role, Scroll, Show as _, ShowContainer as _, Sizing,
     THUMB,
@@ -27,6 +27,7 @@ use craft_ui::runtime::windows::{WindowAction, WindowHost, WindowLevel, WindowSp
 use craft_ui::style::StyleCx;
 use craft_ui::testing::input::key_press;
 use craft_ui::testing::pointer::{moved, part_rect_of_node, press, release, trackpad, wheel};
+use craft_ui::testing::style::os_activation_count;
 use craft_ui::testing::windows::{FakeSystem, NoWindows};
 use craft_ui::testing::{Fixture, Frames, forget_measurements, trial};
 use craft_ui_test_kit::body::Slab;
@@ -1245,6 +1246,45 @@ fn a_popup_window_of_the_modals_window_keeps_the_keyboard() {
     assert_eq!(outs.iter().map(|out| focus_requests(out, palette)).sum::<usize>(), 0, "the modal's window leaves it there");
 }
 
+/// A newer modal's window asks for focus while its older popup holds focus and stays open beneath the modal.
+#[trial]
+fn a_newer_modals_window_asks_for_focus_while_its_older_popup_has_it() {
+    let windows = on_x11();
+    windows.root_info(focus(false));
+    windows.child_info(focus(true));
+    let frame = |popup, newer_modal| {
+        windows.frame(vec![], vec![], |ui| {
+            Palette::new("tool", Some(WindowSpec::tool())).show(ui, |ui, _| {
+                if popup {
+                    let overlay = layer_at_the_menu(Overlay::menu().dismiss(Dismiss::new().modal(false)));
+                    let props = ContainerProps::new().mount(Mount::Layer(overlay));
+                    Modal { common: Common::new(), props }.id_salt("popup").show(ui, |ui, _| {
+                        ui.label("Palette menu");
+                    });
+                }
+                if newer_modal {
+                    let props = ContainerProps::new().mount(Mount::FullWindow);
+                    Modal { common: Common::new(), props }.id_salt("newer modal").show(ui, |_, _| {});
+                }
+            });
+        })
+    };
+    let palette = builder_titled(&frame(false, false), "tool").0;
+    windows.app_modal(Some(palette));
+    frame(false, false);
+    let popup = (0..4).find_map(|_| popup_window(&frame(true, false), palette)).expect("the menu has its own window");
+    windows.focus(popup);
+    for _ in 0..PAST_THE_WAIT {
+        frame(true, false);
+    }
+    let outs: Vec<_> = (0..PAST_THE_WAIT).map(|_| frame(true, true)).collect();
+    let requests: Vec<_> = outs.iter().enumerate().flat_map(|(at, out)| vec![at; focus_requests(out, palette)]).collect();
+    assert!(
+        matches!(requests.as_slice(), [at] if *at > 1) && outs.iter().all(|out| popup_window(out, palette) == Some(popup)),
+        "the opener asks for focus once after the wait while the popup stays open: {requests:?}"
+    );
+}
+
 /// A popup window opened in a palette's first frames stays open while the palette's window has the focus: the
 /// palette counts among the app's windows from the frame it opened in, before the main window's input lists it, so
 /// the app is not away.
@@ -2107,6 +2147,45 @@ fn a_layer_in_a_popup_window_closes_after_its_timeout() {
     assert_eq!(popup_window(&out, palette), None, "its popup window closed with it");
 }
 
+/// A command that runs in a popup window of a palette window closes the popup unless its layer keeps open on commands.
+#[trial]
+fn a_command_in_a_popup_window_closes_it_as_its_layer_says() {
+    for closes in [true, false] {
+        let windows = on_x11();
+        windows.root_info(focus(true));
+        windows.child_info(focus(true));
+        let overlay = Overlay::menu().dismiss(Dismiss::new().commands(closes));
+        let (open, closed, command) = (Cell::new(false), RefCell::new(Vec::new()), Cell::new(false));
+        let frame = || {
+            let mut is_open = open.get();
+            let out = windows.frame(vec![], vec![], |ui| {
+                Palette::new("tool", Some(WindowSpec::tool())).show(ui, |ui, _| {
+                    let props = ContainerProps::new().mount(Mount::Layer(overlay.clone()));
+                    Sheet { common: Common::new(), props, open: Some(Bind::bound(&mut is_open)), closed: &closed }.id_salt("sheet").show(
+                        ui,
+                        |ui, _| {
+                            if command.take() {
+                                craft_ui::runtime::overlay::close_popups(ui.ctx());
+                            }
+                        },
+                    );
+                });
+            });
+            open.set(is_open);
+            out
+        };
+        let palette = builder_titled(&frame(), "tool").0;
+        open.set(true);
+        let out = after_frames(3, frame);
+        assert!(popup_window(&out, palette).is_some(), "the layer opened in the palette shows in a popup window");
+        assert_eq!(*closed.borrow(), [], "nothing closed the layer before the command");
+        command.set(true);
+        after_frames(3, frame);
+        assert!(!command.get(), "the command ran in the popup's own pass");
+        assert_eq!(open.get(), !closes, "a layer with commands({closes}) after a command in its window: {:?}", closed.borrow());
+    }
+}
+
 /// A popup that a press in another window of the app opened stays open, also when its opener runs a second pass of the
 /// frame it opens in, and a later press there closes it.
 #[trial]
@@ -2482,6 +2561,14 @@ fn builder_titled<'a>(out: &'a craft_ui_test_kit::windows::Out, title: &str) -> 
     (*id, builder)
 }
 
+/// What the last of `count` runs of `frame` sent out.
+fn after_frames(count: usize, mut frame: impl FnMut() -> Out) -> Out {
+    for _ in 1..count {
+        frame();
+    }
+    frame()
+}
+
 /// A palette stays above the app's windows while one of them has focus. Each frame's activity is decided once
 /// every window has reported its focus in its own pass, and the palette's window is built with it in the next frame.
 /// Focus moving from the main window to the palette's never drops the palette, though the main window's input still
@@ -2497,7 +2584,8 @@ fn a_palette_drops_its_level_while_the_app_is_inactive() {
         windows.root_info(focus(main));
         let out = windows.frame(vec![], vec![], |ui| {
             windows.child_info(focus(palette));
-            Palette::new("tool", Some(WindowSpec::tool())).show(ui, |_, _| {});
+            // Unowned: Windows keeps an owned palette ordinary in every state.
+            Palette::new("tool", Some(WindowSpec::tool().owned(false))).show(ui, |_, _| {});
         });
         builder_titled(&out, "tool").1.window_level
     };
@@ -2534,7 +2622,8 @@ fn a_palette_drops_its_level_when_the_system_reports_the_app_inactive() {
         windows.root_info(focus());
         let out = windows.frame(vec![], vec![], |ui| {
             windows.child_info(ViewportInfo { focused: Some(false), ..ViewportInfo::default() });
-            Palette::new("tool", Some(WindowSpec::tool())).show(ui, |_, _| {});
+            // Unowned: Windows keeps an owned palette ordinary in every state, with no activity to follow.
+            Palette::new("tool", Some(WindowSpec::tool().owned(false))).show(ui, |_, _| {});
         });
         (builder_titled(&out, "tool").1.window_level, out.root_repaint)
     };
@@ -2593,6 +2682,302 @@ fn a_palette_drops_its_level_when_the_system_reports_the_app_inactive() {
     assert_eq!(idle, none, "an inactive app whose windows agree waits for the next input");
 }
 
+/// On Windows a tool palette's window is owned by the main window it was opened from, which Windows keeps it above, so
+/// it stands as an ordinary window whether the app is active or not: at the bottom of the stack it would go behind the
+/// main window while the user works in another app on another monitor. A palette with a taskbar entry has no owner
+/// and still goes to the bottom, as does a palette-level document window, which is never owned. On Linux, where the owner
+/// does nothing, the tool palette goes to the bottom too.
+#[trial]
+fn an_owned_palette_stays_ordinary_on_windows_while_the_app_is_inactive() {
+    let level_and_owner = |os: Os, spec: WindowSpec| {
+        let system = Arc::new(FakeSystem::new());
+        let windows = Windows::with(InstallSpec::new(ShellInfo::default().os(os).caps(Caps::native(os)), system.clone()));
+        let frame = |active: bool| {
+            windows.root_info(ViewportInfo { focused: Some(active), ..ViewportInfo::default() });
+            let out = windows.frame(vec![], vec![], |ui| {
+                windows.child_info(ViewportInfo { focused: Some(false), ..ViewportInfo::default() });
+                Palette::new("tool", Some(spec.clone())).show(ui, |_, _| {});
+            });
+            let builder = builder_titled(&out, "tool").1;
+            (builder.window_level, builder.owner)
+        };
+        let settled = |active: bool| {
+            system.set_app_active(Some(active));
+            for _ in 0..4 {
+                frame(active);
+            }
+            frame(active)
+        };
+        (settled(true), settled(false))
+    };
+    let (normal, bottom, on_top) = (Some(egui::WindowLevel::Normal), Some(egui::WindowLevel::AlwaysOnBottom), Some(egui::WindowLevel::AlwaysOnTop));
+    let root = Some(ViewportId::ROOT);
+
+    let (active, away) = level_and_owner(Os::Windows, WindowSpec::tool());
+    assert_eq!(active, (normal, root), "the main window owns the tool palette, which stands as an ordinary window");
+    assert_eq!(away, (normal, root), "the inactive app's tool palette stays ordinary, above its main window");
+
+    let (active, away) = level_and_owner(Os::Windows, WindowSpec::tool().taskbar(true));
+    assert_eq!(active, (on_top, None), "a palette with a taskbar entry has no owner and stands on top");
+    assert_eq!(away, (bottom, None), "an unowned palette goes to the bottom once the app is inactive");
+
+    let document = WindowSpec::document().level(WindowLevel::Palette).taskbar(false).owned(true);
+    let (active, away) = level_and_owner(Os::Windows, document);
+    assert_eq!((active.1, away), (None, (bottom, None)), "a palette-level document window is never owned, so a modal can cover it");
+
+    let (active, away) = level_and_owner(Os::Linux, WindowSpec::tool());
+    assert_eq!((active.0, away.0), (on_top, bottom), "on Linux the tool palette still leaves the top once the app is inactive");
+}
+
+/// On Windows, an open tool palette keeps its owner when adding a taskbar entry recreates its window.
+/// A palette that opens with a taskbar entry gains an owner when the entry is removed.
+/// An owned palette stays at the ordinary window level when the app becomes inactive.
+#[trial]
+fn an_owned_palette_keeps_its_owner_when_its_taskbar_entry_changes() {
+    let os = Os::Windows;
+    let system = Arc::new(FakeSystem::new());
+    let windows = Windows::with(InstallSpec::new(ShellInfo::default().os(os).caps(Caps::native(os)), system.clone()));
+    let frame = |title: &'static str, spec: WindowSpec, active: bool| {
+        system.set_app_active(Some(active));
+        windows.root_info(ViewportInfo { focused: Some(active), ..ViewportInfo::default() });
+        windows.frame(vec![], vec![], |ui| {
+            windows.child_info(ViewportInfo { focused: Some(false), ..ViewportInfo::default() });
+            Palette::new(title, Some(spec.clone())).show(ui, |_, _| {});
+        })
+    };
+    let settled = |title, spec: WindowSpec, active| {
+        for _ in 0..4 {
+            frame(title, spec.clone(), active);
+        }
+        let out = frame(title, spec, active);
+        let (id, builder) = builder_titled(&out, title);
+        (id, builder.owner, builder.window_level)
+    };
+    let root = Some(ViewportId::ROOT);
+    let (id, owner, _) = settled("tool", WindowSpec::tool(), true);
+    assert_eq!(owner, root, "the main window owns the tool palette when it opens");
+
+    let taskbar = WindowSpec::tool().taskbar(true);
+    let out = frame("tool", taskbar.clone(), true);
+    let (_, builder) = builder_titled(&out, "tool");
+    assert_eq!(builder.owner, root, "adding the taskbar entry keeps the owner in the first output");
+    assert_eq!(builder.taskbar, Some(true), "the first output adds the taskbar entry");
+    let (recreated_id, owner, _) = settled("tool", taskbar.clone(), true);
+    assert_eq!(recreated_id, id, "the palette keeps its viewport ID");
+    assert_eq!(owner, root, "the recreated palette keeps its owner");
+
+    let (_, owner, level) = settled("tool", taskbar.clone(), false);
+    assert_eq!(owner, root, "the inactive app's palette keeps its owner");
+    assert_eq!(level, Some(egui::WindowLevel::Normal), "the inactive app's owned palette stays ordinary");
+
+    let (id, owner, _) = settled("taskbar tool", taskbar.clone(), true);
+    assert_eq!(owner, None, "the palette opens without an owner when it has a taskbar entry");
+    let (_, owner, level) = settled("taskbar tool", taskbar, false);
+    assert_eq!(owner, None, "the inactive app's palette is still unowned");
+    assert_eq!(level, Some(egui::WindowLevel::AlwaysOnBottom), "the inactive app's unowned palette goes to the bottom");
+
+    let out = frame("taskbar tool", WindowSpec::tool(), false);
+    let (_, builder) = builder_titled(&out, "taskbar tool");
+    assert_eq!(builder.owner, root, "removing the taskbar entry assigns the owner in the first output");
+    assert_eq!(builder.taskbar, Some(false), "the first output removes the taskbar entry");
+    let (recreated_id, owner, level) = settled("taskbar tool", WindowSpec::tool(), false);
+    assert_eq!(recreated_id, id, "the palette keeps its viewport ID when its taskbar entry is removed");
+    assert_eq!(owner, root, "removing the taskbar entry gives the palette its opener as owner");
+    assert_eq!(level, Some(egui::WindowLevel::Normal), "the inactive app's newly owned palette stays ordinary");
+}
+
+/// On Windows, a maximized tool window stays maximized when raising it to the palette level gives it an owner.
+#[trial]
+fn a_tool_window_stays_maximized_when_it_gains_an_owner() {
+    let os = Os::Windows;
+    let windows = Windows::with(InstallSpec::new(ShellInfo::default().os(os).caps(Caps::native(os)), Arc::new(FakeSystem::new())));
+    let frame = || {
+        windows.frame(vec![], vec![], |ui| {
+            Palette::new("tool", Some(WindowSpec::tool().level(WindowLevel::Normal))).show(ui, |_, _| {});
+        })
+    };
+    frame();
+    windows.child_info(ViewportInfo { maximized: Some(true), ..ViewportInfo::default() });
+    for _ in 0..3 {
+        frame();
+    }
+    let out = frame();
+    let (id, builder) = builder_titled(&out, "tool");
+    assert_eq!(builder.owner, None, "the tool window is unowned at the normal level");
+
+    assert!(WindowHost::of(&windows.ctx).act(id, WindowAction::SetLevel(WindowLevel::Palette)));
+    let out = frame();
+    let (_, builder) = builder_titled(&out, "tool");
+    assert_eq!(builder.owner, Some(ViewportId::ROOT), "the palette gains its opener as owner");
+    assert_eq!(builder.maximized, Some(true), "the recreated palette stays maximized");
+}
+
+/// On Windows, an owned tool palette stays maximized when it moves from the main window to a document window.
+#[trial]
+fn an_owned_tool_palette_stays_maximized_when_its_opener_changes() {
+    let os = Os::Windows;
+    let windows = Windows::with(InstallSpec::new(ShellInfo::default().os(os).caps(Caps::native(os)), Arc::new(FakeSystem::new())));
+    let tool = egui::Id::unique("tool");
+    let show_tool = |ui: &mut egui::Ui| {
+        Palette::new("tool", Some(WindowSpec::tool())).id(tool).show(ui, |_, _| {});
+    };
+    let frame = |from_document: bool| {
+        windows.frame(vec![], vec![], |ui| {
+            if !from_document {
+                show_tool(ui);
+            }
+            Palette::new("document", Some(WindowSpec::document())).show(ui, |ui, _| {
+                if from_document {
+                    show_tool(ui);
+                }
+            });
+        })
+    };
+    frame(false);
+    windows.child_info(ViewportInfo { maximized: Some(true), ..ViewportInfo::default() });
+    let out = frame(false);
+    let (id, builder) = builder_titled(&out, "tool");
+    assert_eq!(builder.owner, Some(ViewportId::ROOT), "the main window owns the palette");
+    assert_eq!(builder.maximized, None, "the open palette leaves its state to the window system");
+
+    let out = frame(true);
+    let (document, _) = builder_titled(&out, "document");
+    let (recreated_id, builder) = builder_titled(&out, "tool");
+    assert_eq!(recreated_id, id, "the palette keeps its viewport ID");
+    assert_eq!(builder.owner, Some(document), "the document window now owns the palette");
+    assert_eq!(builder.maximized, Some(true), "the recreated palette stays maximized");
+}
+
+struct MaximizedPalette(ViewportId);
+
+impl egui::Plugin for MaximizedPalette {
+    fn debug_name(&self) -> &'static str {
+        "maximized palette"
+    }
+
+    fn input_hook(&mut self, _: &egui::Context, input: &mut egui::RawInput) {
+        if let Some(info) = input.viewports.get_mut(&self.0) {
+            info.maximized = Some(true);
+        }
+    }
+}
+
+/// On Windows, an owned tool palette stays maximized when its opener gets a new OS window.
+#[trial]
+fn an_owned_tool_palette_stays_maximized_when_its_opener_is_recreated() {
+    let os = Os::Windows;
+    let windows = Windows::with(InstallSpec::new(ShellInfo::default().os(os).caps(Caps::native(os)), Arc::new(FakeSystem::new())));
+    let frame = |taskbar| {
+        windows.frame(vec![], vec![], |ui| {
+            Palette::new("outer", Some(WindowSpec::tool().taskbar(taskbar))).show(ui, |ui, _| {
+                Palette::new("inner", Some(WindowSpec::tool())).show(ui, |_, _| {});
+            });
+        })
+    };
+    let out = frame(false);
+    let (outer, builder) = builder_titled(&out, "outer");
+    assert_eq!(builder.tool_window, Some(true), "the opener starts with the tool-window style");
+    let (inner, builder) = builder_titled(&out, "inner");
+    assert_eq!(builder.owner, Some(outer), "the outer palette owns the inner palette");
+
+    // Nested windows report their own facts. The hook sets only the inner palette's state, including in the root's listing.
+    windows.ctx.add_plugin(MaximizedPalette(inner));
+    let out = frame(false);
+    assert_eq!(builder_titled(&out, "inner").1.maximized, None, "the open palette leaves its state to the window system");
+
+    let out = frame(true);
+    let (recreated_outer, builder) = builder_titled(&out, "outer");
+    assert_eq!(recreated_outer, outer, "the opener keeps its viewport ID");
+    assert_eq!(builder.tool_window, Some(false), "adding a taskbar entry drops the opener's tool-window style");
+    assert_eq!(builder.maximized, Some(false), "the recreated opener carries its own window state");
+    let (recreated_inner, builder) = builder_titled(&out, "inner");
+    assert_eq!(recreated_inner, inner, "the inner palette keeps its viewport ID");
+    assert_eq!(builder.owner, Some(outer), "the inner palette keeps its opener as owner");
+    assert_eq!(builder.maximized, Some(true), "the inner palette carries its maximized state into the replacement window");
+}
+
+/// On Windows, a document and its owned palette carry their window states into their replacements when the
+/// document becomes fixed-size.
+#[trial]
+fn an_owned_tool_palette_stays_maximized_when_its_document_becomes_fixed_size() {
+    use craft_ui::contract::overlay::{OverlayFit, SizeLimits};
+
+    let os = Os::Windows;
+    let windows = Windows::with(InstallSpec::new(ShellInfo::default().os(os).caps(Caps::native(os)), Arc::new(FakeSystem::new())));
+    let frame = |fixed: bool| {
+        windows.frame(vec![], vec![], |ui| {
+            let mut overlay = Overlay::floating().resizable(!fixed).fit(OverlayFit::Resizable);
+            if fixed {
+                let size = Vec2::new(480.0, 320.0);
+                overlay = overlay.size_limits(SizeLimits::new(size, size));
+            }
+            let props = ContainerProps::new().mount(Mount::viewport_with(overlay, WindowSpec::document()));
+            Palette { common: Common::new(), props }.label("document").id_salt("document").show(ui, |ui, _| {
+                Palette::new("tool", Some(WindowSpec::tool())).show(ui, |_, _| {});
+            });
+        })
+    };
+    let out = frame(false);
+    let (document, builder) = builder_titled(&out, "document");
+    assert_eq!((builder.resizable, builder.maximize_button), (Some(true), None), "the document opens resizable");
+    let (tool, builder) = builder_titled(&out, "tool");
+    assert_eq!(builder.owner, Some(document), "the document owns the palette");
+
+    windows.ctx.add_plugin(MaximizedPalette(tool));
+    let out = frame(false);
+    assert_eq!(builder_titled(&out, "tool").1.maximized, None, "the open palette leaves its state to the window system");
+
+    let out = frame(true);
+    let (recreated_document, builder) = builder_titled(&out, "document");
+    assert_eq!(recreated_document, document, "the document keeps its viewport ID");
+    assert_eq!((builder.resizable, builder.maximize_button), (Some(false), Some(false)), "the fixed-size document disables maximization");
+    assert_eq!(builder.maximized, Some(false), "the replacement document carries its own window state");
+    let (recreated_tool, builder) = builder_titled(&out, "tool");
+    assert_eq!(recreated_tool, tool, "the palette keeps its viewport ID");
+    assert_eq!(builder.owner, Some(document), "the palette keeps the document as its owner");
+    assert_eq!(builder.maximized, Some(true), "the replacement palette keeps its maximized state");
+}
+
+/// On Windows, changing a document's taskbar entry replaces its window and keeps its owned palette shown and maximized.
+#[trial]
+fn an_owned_tool_palette_stays_maximized_when_its_document_changes_taskbar_entry() {
+    let os = Os::Windows;
+    let windows = Windows::with(InstallSpec::new(ShellInfo::default().os(os).caps(Caps::native(os)), Arc::new(FakeSystem::new())));
+    // One pass per frame, so the opening frame's builder is the one the window opened with.
+    windows.ctx.options_mut(|options| options.max_passes = std::num::NonZeroUsize::MIN);
+    let frame = |taskbar| {
+        windows.frame(vec![], vec![], |ui| {
+            Palette::new("document", Some(WindowSpec::document().taskbar(taskbar))).show(ui, |ui, _| {
+                Palette::new("tool", Some(WindowSpec::tool().shown_after_first_paint(true))).show(ui, |_, _| {});
+            });
+        })
+    };
+    let out = frame(true);
+    let (document, builder) = builder_titled(&out, "document");
+    assert_eq!((builder.taskbar, builder.tool_window), (Some(true), Some(false)));
+    let (tool, builder) = builder_titled(&out, "tool");
+    assert_eq!(builder.owner, Some(document), "the document window owns the palette");
+    let opening_visibility = (builder.visible, visibility_commands(&out, tool).last());
+
+    windows.ctx.add_plugin(MaximizedPalette(tool));
+    let out = frame(true);
+    assert_eq!(builder_titled(&out, "tool").1.maximized, None, "the open palette leaves its state to the window system");
+
+    let out = frame(false);
+    let (recreated_document, builder) = builder_titled(&out, "document");
+    assert_eq!(recreated_document, document, "the document keeps its viewport ID");
+    assert_eq!((builder.taskbar, builder.tool_window), (Some(false), Some(false)), "only the taskbar flag changes");
+    let (recreated_tool, builder) = builder_titled(&out, "tool");
+    assert_eq!(recreated_tool, tool, "the palette keeps its viewport ID");
+    assert_eq!(builder.owner, Some(document), "the palette keeps the document as its owner");
+    assert_eq!(builder.maximized, Some(true), "the replacement palette keeps its maximized state");
+    assert_eq!(
+        (opening_visibility, builder.visible),
+        ((Some(false), Some(true)), Some(true)),
+        "the palette opens hidden, shows after painting, and opens its replacement visible"
+    );
+}
+
 /// A palette stands as an ordinary window while an app-modal layer in the main window blocks it, so the modal is never
 /// behind a palette: the frame after the modal opens builds the palette's window at the ordinary level, a later frame
 /// raises the main window above it once, by its level (egui ignores `Focus` for a window that has focus), and the
@@ -2604,7 +2989,8 @@ fn a_palette_stands_behind_the_window_that_holds_a_modal() {
     let frame = |modal: bool| {
         let out = windows.frame(vec![], vec![], |ui| {
             windows.child_info(ViewportInfo { focused: Some(false), ..ViewportInfo::default() });
-            Palette::new("tool", Some(WindowSpec::tool())).show(ui, |_, _| {});
+            // Unowned, so it stands on top on every platform (Windows keeps an owned one ordinary).
+            Palette::new("tool", Some(WindowSpec::tool().owned(false))).show(ui, |_, _| {});
             if modal {
                 let props = ContainerProps::new().mount(Mount::Layer(Overlay::modal()));
                 Modal { common: Common::new(), props }.id_salt("save prompt").show(ui, |_, _| {});
@@ -2634,6 +3020,1202 @@ fn a_palette_stands_behind_the_window_that_holds_a_modal() {
     );
     frame(false);
     assert_eq!(frame(false), (on_top, vec![]), "the modal closed: the palette stands above again");
+}
+
+/// A Windows palette hides while its document owner shows an inline app modal, and returns once the modal closes.
+/// A palette owned by the main window stays visible throughout. A palette that becomes a document loses its OS owner
+/// and stays visible under the former owner's modal.
+#[trial]
+fn a_windows_palette_hides_while_its_document_owner_holds_a_modal() {
+    let os = Os::Windows;
+    let windows = Windows::with(InstallSpec::new(ShellInfo::default().os(os).caps(Caps::native(os)), Arc::new(FakeSystem::new())));
+    windows.root_info(ViewportInfo { focused: Some(true), ..ViewportInfo::default() });
+    let taskbar = Cell::new(false);
+    let frame = |modal: bool, becomes_document: bool| {
+        windows.frame(vec![], vec![], |ui| {
+            Palette::new("main tool", Some(WindowSpec::tool())).show(ui, |_, _| {});
+            Palette::new("document", Some(WindowSpec::document())).show(ui, |ui, _| {
+                let spec = if becomes_document { WindowSpec::document() } else { WindowSpec::tool() };
+                let spec = spec.taskbar(taskbar.get()).chrome(WindowChrome::Native);
+                Palette::new("document tool", Some(spec)).show(ui, |_, _| {});
+                if modal {
+                    let props = ContainerProps::new().mount(Mount::Layer(Overlay::modal()));
+                    Modal { common: Common::new(), props }.id_salt("save prompt").show(ui, |_, _| {});
+                }
+            });
+        })
+    };
+    let out = frame(false, false);
+    let (document, _) = builder_titled(&out, "document");
+    let (document_tool, builder) = builder_titled(&out, "document tool");
+    assert_eq!(builder.owner, Some(document));
+    assert_ne!(builder.visible, Some(false), "the document's palette opens visible");
+    let (main_tool, builder) = builder_titled(&out, "main tool");
+    assert_eq!(builder.owner, Some(ViewportId::ROOT));
+    let settle = |modal| {
+        let mut visibility = Vec::new();
+        for _ in 0..4 {
+            let out = frame(modal, false);
+            assert_ne!(builder_titled(&out, "main tool").1.visible, Some(false), "the main window's palette stays visible");
+            for (id, command) in out.commands {
+                if let ViewportCommand::Visible(shown) = command {
+                    assert!(id != main_tool || shown, "the document's modal never hides the main window's palette");
+                    if id == document_tool {
+                        visibility.push(shown);
+                    }
+                }
+            }
+        }
+        visibility
+    };
+    settle(false);
+    assert_eq!(settle(true), [false], "the document's palette hides while its owner holds the modal");
+    assert_eq!(settle(false), [true], "the document's palette returns after the modal closes");
+
+    let changed = WindowHost::of(&windows.ctx).act(document_tool, WindowAction::SetLevel(WindowLevel::Normal));
+    let transitions = (settle(true), settle(false));
+    assert_eq!((changed, transitions), (true, (vec![false], vec![true])), "the owned tool hides and returns at the normal level");
+
+    WindowHost::of(&windows.ctx).act(document_tool, WindowAction::SetLevel(WindowLevel::Palette));
+    // Change the taskbar and tool-window flags before conversion so only ownership causes recreation in that pass.
+    taskbar.set(true);
+    windows.ctx.add_plugin(MaximizedPalette(document_tool));
+    settle(false);
+    let converted = frame(false, true);
+    let (id, builder) = builder_titled(&converted, "document tool");
+    assert_eq!((id, builder.owner), (document_tool, Some(document_tool)), "the new document keeps its viewport ID and names itself as owner");
+    assert_eq!(builder.maximized, Some(true), "the replacement document window keeps its maximized state");
+    assert!(
+        (0..4).all(|_| {
+            let out = frame(true, true);
+            builder_titled(&out, "document tool").1.visible != Some(false) && !visibility_commands(&out, document_tool).any(|shown| !shown)
+        }),
+        "the new document stays visible under its former owner's modal"
+    );
+}
+
+/// The visibility commands `window` was sent in the frame `out`, in order.
+fn visibility_commands(out: &Out, window: ViewportId) -> impl Iterator<Item = bool> + '_ {
+    out.commands.iter().filter_map(move |(id, command)| match command {
+        ViewportCommand::Visible(shown) if *id == window => Some(*shown),
+        _ => None,
+    })
+}
+
+/// Closing a document's inline modal wakes the owned palette even while a newer modal stays open elsewhere.
+#[trial]
+fn a_windows_palette_returns_when_its_owners_modal_closes_under_a_newer_modal() {
+    let os = Os::Windows;
+    let windows = Windows::with(InstallSpec::new(ShellInfo::default().os(os).caps(Caps::native(os)), Arc::new(FakeSystem::new())));
+    windows.root_env(RootEnv::default().motion(craft_behavior::MotionMode::Off));
+    let frame = |older, newer| {
+        windows.frame(vec![], vec![], |ui| {
+            Palette::new("document", Some(WindowSpec::document())).show(ui, |ui, _| {
+                Palette::new("tool", Some(WindowSpec::tool())).show(ui, |_, _| {});
+                if older {
+                    let props = ContainerProps::new().mount(Mount::Layer(Overlay::modal()));
+                    Modal { common: Common::new(), props }.id_salt("older modal").show(ui, |_, _| {});
+                }
+            });
+            Palette::new("other document", Some(WindowSpec::document())).show(ui, |ui, _| {
+                if newer {
+                    let props = ContainerProps::new().mount(Mount::Layer(Overlay::modal()));
+                    Modal { common: Common::new(), props }.id_salt("newer modal").show(ui, |_, _| {});
+                }
+            });
+        })
+    };
+    let first = frame(false, false);
+    let (document, _) = builder_titled(&first, "document");
+    let (tool, builder) = builder_titled(&first, "tool");
+    assert_eq!(builder.owner, Some(document));
+    windows.focus(builder_titled(&first, "other document").0);
+    let settle = |older, newer| (0..8).map(|_| frame(older, newer)).collect::<Vec<_>>();
+    let visibility = |frames: &[Out]| frames.iter().flat_map(|out| visibility_commands(out, tool)).collect::<Vec<_>>();
+    assert_eq!(visibility(&settle(true, false)), [false], "the older modal hides its owner's palette");
+    let both = settle(true, true);
+    assert!(visibility(&both).is_empty(), "the palette stays hidden under both modals");
+    assert!(!both.last().unwrap().root_repaint.is_zero(), "both modals have settled");
+
+    let closing = frame(false, true);
+    let next = closing.root_repaint.is_zero().then(|| frame(false, true));
+    let shown = next.as_ref().and_then(|out| visibility_commands(out, tool).last());
+    assert_eq!(shown, Some(true), "closing the older modal requests the root repaint that shows the palette");
+}
+
+/// Closing the top of two inline modals opened in the same frame wakes the root.
+#[trial]
+fn closing_the_top_of_two_modals_opened_together_repaints_the_root() {
+    let os = Os::Windows;
+    let windows = Windows::with(InstallSpec::new(ShellInfo::default().os(os).caps(Caps::native(os)), Arc::new(FakeSystem::new())));
+    windows.root_env(RootEnv::default().motion(craft_behavior::MotionMode::Off));
+    let frame = |modals| {
+        windows.frame(vec![], vec![], |ui| {
+            Palette::new("document", Some(WindowSpec::document())).show(ui, |ui, _| {
+                for salt in ["lower modal", "top modal"].into_iter().take(modals) {
+                    let props = ContainerProps::new().mount(Mount::Layer(Overlay::modal()));
+                    Modal { common: Common::new(), props }.id_salt(salt).show(ui, |_, _| {});
+                }
+            });
+        })
+    };
+    let settled = after_frames(8, || frame(2));
+    assert!(!settled.root_repaint.is_zero(), "the root is idle while both modals stay open");
+    assert!(frame(1).root_repaint.is_zero(), "closing the top modal requests a root repaint in the same pass");
+}
+
+/// A Windows palette stays hidden when a separate dialog opens above the inline modal in its document owner.
+#[trial]
+fn a_windows_palette_stays_hidden_when_its_owners_modal_opens_a_dialog() {
+    let os = Os::Windows;
+    let windows = Windows::with(InstallSpec::new(ShellInfo::default().os(os).caps(Caps::native(os)), Arc::new(FakeSystem::new())));
+    windows.root_info(ViewportInfo { focused: Some(true), ..ViewportInfo::default() });
+    let frame = |inline, dialog| {
+        windows.frame(vec![], vec![], |ui| {
+            Palette::new("document", Some(WindowSpec::document())).show(ui, |ui, _| {
+                Palette::new("tool", Some(WindowSpec::tool())).show(ui, |_, _| {});
+                if inline {
+                    let props = ContainerProps::new().mount(Mount::Layer(Overlay::modal()));
+                    Modal { common: Common::new(), props }.id_salt("inline modal").show(ui, |ui, _| {
+                        ui.label("Inline modal");
+                        if dialog {
+                            let props = ContainerProps::new().mount(Mount::viewport_with(Overlay::modal(), WindowSpec::dialog()));
+                            Modal { common: Common::new(), props }.label("dialog").id_salt("dialog").show(ui, |_, _| {});
+                        }
+                    });
+                }
+            });
+        })
+    };
+    let first = frame(false, false);
+    let document = builder_titled(&first, "document").0;
+    let (tool, builder) = builder_titled(&first, "tool");
+    assert_eq!(builder.owner, Some(document));
+    assert_ne!(builder.visible, Some(false), "the palette opens visible");
+    let settle = |inline, dialog| (0..8).map(|_| frame(inline, dialog)).collect::<Vec<_>>();
+    let visibility = |frames: &[Out]| frames.iter().flat_map(|out| visibility_commands(out, tool)).collect::<Vec<_>>();
+    assert_eq!(visibility(&settle(true, false)), [false], "the inline modal hides the palette");
+
+    let both = settle(true, true);
+    let last = both.last().expect("both modals had time to settle");
+    assert!(texts_of(last, document).iter().any(|(text, _)| text == "Inline modal"), "the inline modal still shows in the document");
+    let (dialog, builder) = builder_titled(last, "dialog");
+    assert_ne!(dialog, document, "the second modal has its own window");
+    assert_eq!(builder.owner, Some(document), "the dialog and palette share an owner");
+    assert!(both.iter().any(|out| visibility_commands(out, dialog).any(|shown| shown)), "the dialog shows after its first pass");
+    assert!(visibility(&both).is_empty(), "the palette stays hidden while both modals show");
+    assert_eq!(visibility(&settle(false, false)), [true], "the palette returns after both modals close");
+}
+
+/// An owned Windows palette-level modal shows above its owner's inline modal while an ordinary tool palette stays hidden.
+#[trial]
+fn an_owned_windows_palette_level_modal_shows_above_its_owners_inline_modal() {
+    let os = Os::Windows;
+    let windows = Windows::with(InstallSpec::new(ShellInfo::default().os(os).caps(Caps::native(os)), Arc::new(FakeSystem::new())));
+    windows.root_info(ViewportInfo { focused: Some(true), ..ViewportInfo::default() });
+    let frame = |inline, dialog| {
+        windows.frame(vec![], vec![], |ui| {
+            Palette::new("document", Some(WindowSpec::document())).show(ui, |ui, _| {
+                Palette::new("tool", Some(WindowSpec::tool())).show(ui, |_, _| {});
+                if inline {
+                    let props = ContainerProps::new().mount(Mount::Layer(Overlay::modal()));
+                    Modal { common: Common::new(), props }.id_salt("inline modal").show(ui, |ui, _| {
+                        ui.label("Inline modal");
+                        if dialog {
+                            let spec = WindowSpec::dialog().level(WindowLevel::Palette);
+                            let props = ContainerProps::new().mount(Mount::viewport_with(Overlay::modal(), spec));
+                            Modal { common: Common::new(), props }.label("palette modal").id_salt("palette modal").show(ui, |_, _| {});
+                        }
+                    });
+                }
+            });
+        })
+    };
+    let first = frame(false, false);
+    let document = builder_titled(&first, "document").0;
+    let (tool, builder) = builder_titled(&first, "tool");
+    assert_eq!(builder.owner, Some(document));
+    assert_ne!(builder.visible, Some(false), "the tool palette opens visible");
+    let settle = |inline, dialog| (0..8).map(|_| frame(inline, dialog)).collect::<Vec<_>>();
+    let visibility = |frames: &[Out], window| frames.iter().flat_map(|out| visibility_commands(out, window)).collect::<Vec<_>>();
+    assert_eq!(visibility(&settle(true, false), tool), [false], "the inline modal hides the tool palette");
+
+    let both = settle(true, true);
+    let last = both.last().expect("both modals had time to settle");
+    assert!(texts_of(last, document).iter().any(|(text, _)| text == "Inline modal"), "the inline modal still shows in the document");
+    let (dialog, builder) = builder_titled(last, "palette modal");
+    assert_ne!(dialog, document, "the second modal has its own window");
+    assert_eq!(builder.owner, Some(document), "the palette-level modal belongs to the document");
+    assert_eq!(visibility(&both, dialog), [true], "the palette-level modal is shown after its first pass and never receives a hide command");
+    assert!(visibility(&both, tool).is_empty(), "the tool palette stays hidden while both modals show");
+}
+
+/// A palette-level modal opened from an inline modal in the main window appears after its first pass on Windows
+/// and Linux. The ordinary tool palette stays hidden while both modals show.
+#[trial]
+fn a_palette_level_modal_shows_above_the_main_windows_inline_modal() {
+    fn check(os: Os) {
+        let windows = Windows::with(InstallSpec::new(ShellInfo::default().os(os).caps(Caps::native(os)), Arc::new(FakeSystem::new())));
+        windows.root_info(ViewportInfo { focused: Some(true), ..ViewportInfo::default() });
+        let frame = |inline, dialog| {
+            windows.frame(vec![], vec![], |ui| {
+                Palette::new("tool", Some(WindowSpec::tool())).show(ui, |_, _| {});
+                if inline {
+                    let props = ContainerProps::new().mount(Mount::Layer(Overlay::modal()));
+                    Modal { common: Common::new(), props }.id_salt("inline modal").show(ui, |ui, _| {
+                        ui.label("Inline modal");
+                        if dialog {
+                            let spec = WindowSpec::dialog().level(WindowLevel::Palette);
+                            let props = ContainerProps::new().mount(Mount::viewport_with(Overlay::modal(), spec));
+                            Modal { common: Common::new(), props }.label("palette modal").id_salt("palette modal").show(ui, |_, _| {});
+                        }
+                    });
+                }
+            })
+        };
+        let first = frame(false, false);
+        let (tool, builder) = builder_titled(&first, "tool");
+        assert_ne!(builder.visible, Some(false), "{os:?}: the ordinary palette opens visible");
+        let settle = |dialog| (0..8).map(|_| frame(true, dialog)).collect::<Vec<_>>();
+        let visibility = |frames: &[Out], window| frames.iter().flat_map(|out| visibility_commands(out, window)).collect::<Vec<_>>();
+        assert_eq!(visibility(&settle(false), tool), [false], "{os:?}: the inline modal hides the ordinary tool palette");
+
+        let both = settle(true);
+        let last = both.last().expect("both modals had time to settle");
+        assert!(texts_of(last, ViewportId::ROOT).iter().any(|(text, _)| text == "Inline modal"), "{os:?}: the inline modal still shows");
+        let (dialog, builder) = builder_titled(last, "palette modal");
+        assert_eq!(builder.owner, Some(ViewportId::ROOT), "{os:?}: the modal's builder names the main window as owner");
+        assert_eq!(visibility(&both, dialog), [true], "{os:?}: the palette-level modal appears and never receives a hide command");
+        let opening = both.iter().find(|out| out.builders.iter().any(|(id, _)| *id == dialog)).expect("the opening frame was recorded");
+        assert_eq!(builder_titled(opening, "palette modal").1.visible, Some(false), "{os:?}: the first pass starts hidden");
+        assert!(visibility(&both, tool).is_empty(), "{os:?}: the ordinary tool palette stays hidden while both modals show");
+    }
+
+    check(Os::Windows);
+    check(Os::Linux);
+}
+
+/// A menu opened in a palette-level modal has a visible and interactive popup window while the main window's older
+/// inline modal keeps an ordinary tool palette hidden. A newer modal in the opener blocks the menu's input.
+#[trial]
+fn a_palette_level_modals_popup_shows_above_the_main_windows_inline_modal() {
+    fn check(os: Os) {
+        let shell = ShellInfo::default().os(os).caps(Caps::native(os));
+        let shell = if os == Os::Linux { shell.backend(Backend::X11) } else { shell };
+        let windows = Windows::with(InstallSpec::new(shell, Arc::new(FakeSystem::new())));
+        let desktop = Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0));
+        windows.root_info(ViewportInfo { focused: Some(true), inner_rect: Some(desktop), ..ViewportInfo::default() });
+        let place = Rect::from_min_size(Pos2::ZERO, Vec2::splat(300.0));
+        windows.child_info(ViewportInfo { inner_rect: Some(place), outer_rect: Some(place), ..ViewportInfo::default() });
+        let item = RefCell::new(Seen::default());
+        let focus_item = Cell::new(false);
+        let frame = |inline, dialog, menu| {
+            windows.frame(vec![], vec![], |ui| {
+                Palette::new("tool", Some(WindowSpec::tool())).show(ui, |_, _| {});
+                if inline {
+                    let props = ContainerProps::new().mount(Mount::Layer(Overlay::modal()));
+                    Modal { common: Common::new(), props }.id_salt("inline modal").show(ui, |ui, _| {
+                        ui.label("Inline modal");
+                        if dialog {
+                            let spec = WindowSpec::dialog().level(WindowLevel::Palette);
+                            let props = ContainerProps::new().mount(Mount::viewport_with(Overlay::modal(), spec));
+                            Modal { common: Common::new(), props }.label("palette modal").id_salt("palette modal").show(ui, |ui, _| {
+                                if menu {
+                                    let overlay = Overlay::menu().dismiss(Dismiss::new().outside(Outside::Absorb).modal(false));
+                                    let props = ContainerProps::new().mount(Mount::Layer(layer_at_the_menu(overlay)));
+                                    Modal { common: Common::new(), props }.id_salt("menu").show(ui, |ui, _| {
+                                        Probe::new(&item).label("Palette menu item").show(ui);
+                                        if focus_item.get()
+                                            && let Some(id) = item.borrow().id
+                                        {
+                                            use craft_ui::runtime::focus::{FocusTarget, request};
+                                            request(ui.ctx(), FocusTarget::Id(id));
+                                        }
+                                    });
+                                }
+                            });
+                        }
+                    });
+                }
+            })
+        };
+        let first = frame(false, false, false);
+        let (tool, builder) = builder_titled(&first, "tool");
+        assert_ne!(builder.visible, Some(false), "{os:?}: the ordinary tool palette opens visible");
+        let inline: Vec<_> = (0..4).map(|_| frame(true, false, false)).collect();
+        let visibility = |frames: &[Out], window| frames.iter().flat_map(|out| visibility_commands(out, window)).collect::<Vec<_>>();
+        assert_eq!(visibility(&inline, tool), [false], "{os:?}: the inline modal hides the tool palette");
+
+        let both: Vec<_> = (0..8).map(|_| frame(true, true, false)).collect();
+        let last = both.last().expect("both modals had time to settle");
+        let (dialog, _) = builder_titled(last, "palette modal");
+        assert_eq!(visibility(&both, dialog), [true], "{os:?}: the palette-level modal appears");
+        assert!(visibility(&both, tool).is_empty(), "{os:?}: the ordinary tool palette stays hidden while both modals show");
+
+        let menu: Vec<_> = (0..4).map(|_| frame(true, true, true)).collect();
+        let last = menu.last().expect("the menu had time to settle");
+        assert!(texts_of(last, ViewportId::ROOT).iter().any(|(text, _)| text == "Inline modal"), "{os:?}: the inline modal still shows");
+        let (popup, builder) =
+            last.builders.iter().find(|(id, _)| ![ViewportId::ROOT, tool, dialog].contains(id)).expect("the menu has a popup window");
+        let on_top = Some(egui::WindowLevel::AlwaysOnTop);
+        assert_eq!(builder.window_level, on_top, "{os:?}: the menu popup stands at the topmost level");
+        if os == Os::Linux {
+            assert_eq!(builder_titled(last, "palette modal").1.window_level, on_top, "{os:?}: the modal stands at the topmost level");
+            assert_eq!(builder_titled(last, "tool").1.window_level, Some(egui::WindowLevel::Normal), "{os:?}: the tool palette is lowered");
+        }
+        assert_eq!(visibility(&menu, *popup), [true], "{os:?}: the popup appears and never receives a hide command");
+        assert!(visibility(&menu, dialog).is_empty(), "{os:?}: the palette-level modal stays visible");
+        assert!(visibility(&menu, tool).is_empty(), "{os:?}: the ordinary tool palette stays hidden while the menu shows");
+
+        let activate = |under_modal: bool| {
+            windows.app_modal(under_modal.then_some(dialog));
+            windows.focus(*popup);
+            for _ in 0..4 {
+                frame(true, true, true);
+            }
+            let shown = frame(true, true, true);
+            shown.builders.iter().find(|(id, _)| id == popup).expect("the same popup is still mounted");
+            let at = item.borrow().rect.center();
+            let before = item.borrow().activations;
+            windows.send(*popup, vec![moved(at), press(at), release(at)]);
+            for _ in 0..4 {
+                frame(true, true, true);
+            }
+            let after_click = item.borrow().activations;
+
+            focus_item.set(true);
+            frame(true, true, true);
+            focus_item.set(false);
+            windows.send(*popup, vec![key_press(egui::Key::Enter, egui::Modifiers::NONE), key_release(egui::Key::Enter)]);
+            for _ in 0..4 {
+                frame(true, true, true);
+            }
+            (after_click - before, item.borrow().activations - after_click)
+        };
+        let (above, below) = (activate(false), activate(true));
+        assert_eq!((above.0, below.0), (1, 0), "{os:?}: a click activates the item only while the popup is above the opener's modal");
+        assert_eq!((above.1, below.1), (1, 0), "{os:?}: Enter activates the item only while the popup is above the opener's modal");
+    }
+
+    check(Os::Windows);
+    check(Os::Linux);
+}
+
+/// An overlapping menu in the main window stays inline below a palette-level modal, with or without an inline modal
+/// in the main window.
+#[trial]
+fn a_palette_level_modal_stays_above_the_main_windows_menu() {
+    fn check(os: Os, inline: bool) {
+        let windows = Windows::with(InstallSpec::new(ShellInfo::default().os(os).caps(Caps::native(os)), Arc::new(FakeSystem::new())));
+        windows.root_env(RootEnv::default().motion(craft_behavior::MotionMode::Off));
+        let desktop = Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0));
+        windows.root_info(ViewportInfo { focused: Some(true), inner_rect: Some(desktop), ..ViewportInfo::default() });
+        let place = Rect::from_min_size(Pos2::ZERO, Vec2::splat(300.0));
+        windows.child_info(ViewportInfo { inner_rect: Some(place), outer_rect: Some(place), ..ViewportInfo::default() });
+        let frame = |show_inline, dialog| {
+            windows.frame(vec![], vec![], |ui| {
+                let show_dialog = |ui: &mut egui::Ui| {
+                    if dialog {
+                        let spec = WindowSpec::dialog().level(WindowLevel::Palette);
+                        let props = ContainerProps::new().mount(Mount::viewport_with(Overlay::modal(), spec));
+                        Modal { common: Common::new(), props }.label("palette modal").id_salt("palette modal").show(ui, |_, _| {});
+                    }
+                };
+                if show_inline {
+                    let props = ContainerProps::new().mount(Mount::Layer(Overlay::modal()));
+                    Modal { common: Common::new(), props }.id_salt("inline modal").show(ui, |ui, _| {
+                        ui.label("Inline modal");
+                        show_dialog(ui);
+                    });
+                } else {
+                    show_dialog(ui);
+                }
+                let overlay = layer_at_the_menu(Overlay::menu().dismiss(Dismiss::new().modal(false)));
+                let props = ContainerProps::new().mount(Mount::Layer(overlay));
+                Modal { common: Common::new(), props }.id_salt("menu").show(ui, |ui, _| {
+                    ui.label("Main menu");
+                });
+            })
+        };
+        for _ in 0..4 {
+            frame(false, false);
+        }
+        if inline {
+            for _ in 0..4 {
+                frame(true, false);
+            }
+        }
+        let frames: Vec<_> = (0..8).map(|_| frame(inline, true)).collect();
+        let last = frames.last().expect("the palette-level modal had time to settle");
+        let (dialog, _) = builder_titled(last, "palette modal");
+        let visibility: Vec<_> = frames.iter().flat_map(|out| visibility_commands(out, dialog)).collect();
+        assert_eq!(visibility, [true], "{os:?}, inline modal {inline}: the palette-level modal appears and never receives a hide command");
+        assert!(
+            frames.iter().all(|out| out.builders.iter().all(|(id, _)| [ViewportId::ROOT, dialog].contains(id))),
+            "{os:?}, inline modal {inline}: the menu never opens a window above the palette-level modal"
+        );
+        assert!(
+            texts_of(last, ViewportId::ROOT).iter().any(|(text, _)| text == "Main menu"),
+            "{os:?}, inline modal {inline}: the menu still shows in the main window"
+        );
+        if os == Os::Linux {
+            assert!(windows.in_front(dialog, ViewportId::ROOT), "inline modal {inline}: the modal stands above the main window");
+        }
+    }
+
+    check(Os::Windows, true);
+    check(Os::Windows, false);
+    check(Os::Linux, true);
+    check(Os::Linux, false);
+}
+
+/// An overlapping main-window menu returns inline when the palette-level modal appears. The fixture checks that the
+/// modal is in front on Linux.
+#[trial]
+fn a_main_window_menu_returns_inline_when_a_palette_level_modal_overlaps_it() {
+    fn check(os: Os) {
+        let shell = ShellInfo::default().os(os).caps(Caps::native(os));
+        let shell = if os == Os::Linux { shell.backend(Backend::X11) } else { shell };
+        let windows = Windows::with(InstallSpec::new(shell, Arc::new(FakeSystem::new())));
+        windows.root_env(RootEnv::default().motion(craft_behavior::MotionMode::Off));
+        let desktop = Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0));
+        windows.root_info(ViewportInfo { focused: Some(true), inner_rect: Some(desktop), ..ViewportInfo::default() });
+        let place = Rect::from_min_size(Pos2::ZERO, Vec2::splat(300.0));
+        let frame = |menu, dialog| {
+            windows.child_info(ViewportInfo { focused: Some(false), inner_rect: Some(place), outer_rect: Some(place), ..ViewportInfo::default() });
+            windows.frame(vec![], vec![], |ui| {
+                Palette::new("tool", Some(WindowSpec::tool())).show(ui, |_, _| {});
+                if dialog {
+                    let spec = WindowSpec::dialog().level(WindowLevel::Palette);
+                    let props = ContainerProps::new().mount(Mount::viewport_with(Overlay::modal(), spec));
+                    Modal { common: Common::new(), props }.label("palette modal").id_salt("palette modal").show(ui, |_, _| {});
+                }
+                if menu {
+                    let overlay = layer_at_the_menu(Overlay::menu().dismiss(Dismiss::new().modal(false)));
+                    let props = ContainerProps::new().mount(Mount::Layer(overlay));
+                    Modal { common: Common::new(), props }.id_salt("menu").show(ui, |ui, _| {
+                        ui.label("Main menu");
+                    });
+                }
+            })
+        };
+        let first = frame(false, false);
+        let (tool, builder) = builder_titled(&first, "tool");
+        let mut shown = MenuUnderPalette::palette_shown(&first, builder.visible != Some(false));
+        for _ in 0..3 {
+            shown = MenuUnderPalette::palette_shown(&frame(false, false), shown);
+        }
+        for _ in 0..5 {
+            shown = MenuUnderPalette::palette_shown(&frame(true, false), shown);
+        }
+        let opening = frame(true, false);
+        shown = MenuUnderPalette::palette_shown(&opening, shown);
+        let (lift, _) = MenuUnderPalette::lifted(&opening).expect("the menu has a window over the tool palette");
+        assert!(windows.in_front(lift, tool), "{os:?}: the menu window shows above the tool palette");
+
+        let frames: Vec<_> = (0..8).map(|_| frame(true, true)).collect();
+        let last = frames.last().expect("the palette-level modal had time to settle");
+        let (dialog, _) = builder_titled(last, "palette modal");
+        assert!(
+            last.builders.iter().all(|(id, _)| [ViewportId::ROOT, tool, dialog].contains(id)),
+            "{os:?}: the menu has no window once the palette-level modal shows"
+        );
+        let opening = frames.iter().find_map(|out| out.builders.iter().find(|(id, _)| *id == dialog)).expect("the palette-level modal opens");
+        let visibility: Vec<_> = frames.iter().flat_map(|out| visibility_commands(out, dialog)).collect();
+        assert!(!visibility.contains(&false), "{os:?}: the palette-level modal never receives a hide command");
+        assert!(opening.1.visible != Some(false) || visibility.contains(&true), "{os:?}: the palette-level modal shows");
+        let menu_is_inline = |out: &Out| {
+            out.builders.iter().all(|(id, _)| [ViewportId::ROOT, tool, dialog].contains(id))
+                && texts_of(out, ViewportId::ROOT).iter().any(|(text, _)| text == "Main menu")
+        };
+        assert!(menu_is_inline(last), "{os:?}: the menu still shows in the main window");
+        if os == Os::Linux {
+            assert!(windows.in_front(dialog, ViewportId::ROOT), "the modal is in front of the main window that paints the menu");
+        }
+        let inline = frames.iter().rposition(|out| !menu_is_inline(out)).map_or(0, |frame| frame + 1);
+        assert!(
+            frames.iter().skip(inline + 1).all(|out| !visibility_commands(out, tool).any(|shown| shown)),
+            "{os:?}: the tool palette receives no show command after the menu settles inline"
+        );
+        let shown = frames.iter().fold(shown, |shown, out| MenuUnderPalette::palette_shown(out, shown));
+        assert!(!shown, "{os:?}: the tool palette is hidden in the last frame");
+    }
+
+    check(Os::Windows);
+    check(Os::Linux);
+}
+
+/// A main-window menu lifted over a palette-level document loses its topmost level under an inline modal.
+#[trial]
+fn a_lifted_main_window_menu_lowers_under_an_inline_modal() {
+    for os in [Os::Windows, Os::Linux] {
+        let shell = ShellInfo::default().os(os).caps(Caps::native(os));
+        let shell = if os == Os::Linux { shell.backend(Backend::X11) } else { shell };
+        let windows = Windows::with(InstallSpec::new(shell, Arc::new(FakeSystem::new())));
+        windows.root_env(RootEnv::default().motion(craft_behavior::MotionMode::Off));
+        let desktop = Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0));
+        windows.root_info(ViewportInfo { focused: Some(true), inner_rect: Some(desktop), ..ViewportInfo::default() });
+        let place = Rect::from_min_size(Pos2::ZERO, Vec2::splat(300.0));
+        let frame = |menu, modal| {
+            windows.child_info(ViewportInfo { focused: Some(false), inner_rect: Some(place), outer_rect: Some(place), ..ViewportInfo::default() });
+            windows.frame(vec![], vec![], |ui| {
+                Palette::new("document", Some(WindowSpec::document().level(WindowLevel::Palette))).show(ui, |_, _| {});
+                if menu {
+                    let overlay = layer_at_the_menu(Overlay::menu().dismiss(Dismiss::new().modal(false)));
+                    let props = ContainerProps::new().mount(Mount::Layer(overlay));
+                    Modal { common: Common::new(), props }.id_salt("menu").show(ui, |ui, _| {
+                        ui.label("Main menu");
+                    });
+                }
+                if modal {
+                    let props = ContainerProps::new().mount(Mount::Layer(Overlay::modal()));
+                    Modal { common: Common::new(), props }.id_salt("inline modal").show(ui, |ui, _| {
+                        ui.label("Inline modal");
+                    });
+                }
+            })
+        };
+        for _ in 0..4 {
+            frame(false, false);
+        }
+        let opening = after_frames(6, || frame(true, false));
+        let document = builder_titled(&opening, "document").0;
+        let is_menu_window = |id| ![ViewportId::ROOT, document].contains(&id);
+        let (lift, builder) = opening.builders.iter().find(|(id, _)| is_menu_window(*id)).expect("the menu has a lifted window");
+        let on_top = Some(egui::WindowLevel::AlwaysOnTop);
+        assert_eq!(builder.window_level, on_top, "{os:?}: the menu window opens at the topmost level");
+
+        let frames: Vec<_> = (0..8).map(|_| frame(true, true)).collect();
+        let last = frames.last().expect("the inline modal had time to settle");
+        assert!(texts_of(last, ViewportId::ROOT).iter().any(|(text, _)| text == "Inline modal"), "{os:?}: the modal shows in the main window");
+        assert!(
+            last.builders.iter().all(|(id, builder)| !is_menu_window(*id) || builder.window_level != on_top),
+            "{os:?}: no menu window stays topmost under the inline modal"
+        );
+        let normal = Some(egui::WindowLevel::Normal);
+        let lowered = frames
+            .iter()
+            .position(|out| out.builders.iter().any(|(id, builder)| id == lift && builder.window_level == normal))
+            .expect("the lifted menu's builder drops to the normal level");
+        // The document's level change makes it eligible for restacking on the next frame.
+        assert!(
+            frames[lowered..].iter().all(|out| !out.commands.contains(&(*lift, ViewportCommand::WindowLevel(egui::WindowLevel::AlwaysOnTop)))),
+            "{os:?}: the lowered menu receives no topmost command"
+        );
+    }
+}
+
+/// A menu in its own popup window loses its topmost level when an inline modal opens inside the palette that opened it.
+#[trial]
+fn a_palette_dialogs_popup_lowers_under_its_inline_modal() {
+    for os in [Os::Windows, Os::Linux] {
+        let shell = ShellInfo::default().os(os).caps(Caps::native(os));
+        let shell = if os == Os::Linux { shell.backend(Backend::X11) } else { shell };
+        let windows = Windows::with(InstallSpec::new(shell, Arc::new(FakeSystem::new())));
+        windows.root_env(RootEnv::default().motion(craft_behavior::MotionMode::Off));
+        let desktop = Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0));
+        windows.root_info(ViewportInfo { focused: Some(true), inner_rect: Some(desktop), ..ViewportInfo::default() });
+        let place = Rect::from_min_size(Pos2::ZERO, Vec2::splat(300.0));
+        windows.child_info(ViewportInfo { focused: Some(false), inner_rect: Some(place), outer_rect: Some(place), ..ViewportInfo::default() });
+        let frame = |menu, modal| {
+            windows.frame(vec![], vec![], |ui| {
+                let spec = WindowSpec::dialog().level(WindowLevel::Palette);
+                let props = ContainerProps::new().mount(Mount::viewport_with(Overlay::modal(), spec));
+                Modal { common: Common::new(), props }.label("palette modal").id_salt("palette modal").show(ui, |ui, _| {
+                    if menu {
+                        let overlay = layer_at_the_menu(Overlay::menu().dismiss(Dismiss::new().modal(false)));
+                        let props = ContainerProps::new().mount(Mount::Layer(overlay));
+                        Modal { common: Common::new(), props }.id_salt("menu").show(ui, |ui, _| {
+                            ui.label("Palette menu");
+                        });
+                    }
+                    if modal {
+                        let props = ContainerProps::new().mount(Mount::FullWindow);
+                        Modal { common: Common::new(), props }.id_salt("inline modal").show(ui, |ui, _| {
+                            ui.label("Inline modal");
+                        });
+                    }
+                });
+            })
+        };
+        for _ in 0..8 {
+            frame(false, false);
+        }
+        let opening = after_frames(6, || frame(true, false));
+        let dialog = builder_titled(&opening, "palette modal").0;
+        let (popup, builder) = opening.builders.iter().find(|(id, _)| ![ViewportId::ROOT, dialog].contains(id)).expect("the menu has a popup window");
+        let on_top = Some(egui::WindowLevel::AlwaysOnTop);
+        assert_eq!(builder.window_level, on_top, "{os:?}: the menu popup opens at the topmost level");
+
+        let last = after_frames(8, || frame(true, true));
+        assert!(texts_of(&last, dialog).iter().any(|(text, _)| text == "Inline modal"), "{os:?}: the modal shows inside the dialog");
+        let (_, builder) = last.builders.iter().find(|(id, _)| id == popup).expect("the menu keeps its popup window");
+        assert_ne!(builder.window_level, on_top, "{os:?}: the menu popup does not stay topmost under the inline modal");
+    }
+}
+
+/// An app-reported modal lowers a popup already open in its viewport and lets a popup it opens stay topmost.
+#[trial]
+fn a_palette_dialogs_popup_lowers_under_its_app_modal() {
+    let windows = on_x11();
+    windows.root_env(RootEnv::default().motion(craft_behavior::MotionMode::Off));
+    let desktop = Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0));
+    windows.root_info(ViewportInfo { focused: Some(true), inner_rect: Some(desktop), ..ViewportInfo::default() });
+    let place = Rect::from_min_size(Pos2::ZERO, Vec2::splat(300.0));
+    windows.child_info(ViewportInfo { focused: Some(false), inner_rect: Some(place), outer_rect: Some(place), ..ViewportInfo::default() });
+    let menu = |ui: &mut egui::Ui, name: &'static str| {
+        let overlay = layer_at_the_menu(Overlay::menu().dismiss(Dismiss::new().modal(false)));
+        let props = ContainerProps::new().mount(Mount::Layer(overlay));
+        Modal { common: Common::new(), props }.id_salt(name).show(ui, |ui, _| {
+            ui.label(name);
+        });
+    };
+    let frame = |early, modal, late| {
+        windows.frame(vec![], vec![], |ui| {
+            let spec = WindowSpec::dialog().level(WindowLevel::Palette);
+            let props = ContainerProps::new().mount(Mount::viewport_with(Overlay::modal(), spec));
+            Modal { common: Common::new(), props }.label("palette modal").id_salt("palette modal").show(ui, |ui, _| {
+                if early {
+                    menu(ui, "Early menu");
+                }
+                if modal {
+                    egui::Modal::new(egui::Id::unique("app modal")).show(ui.ctx(), |ui| {
+                        ui.label("App modal");
+                        if late {
+                            menu(ui, "Late menu");
+                        }
+                    });
+                }
+            });
+        })
+    };
+    let level = |out: &Out, window| out.builders.iter().find(|(id, _)| *id == window).expect("the popup window stays mounted").1.window_level;
+    for _ in 0..8 {
+        frame(false, false, false);
+    }
+    let opening = after_frames(6, || frame(true, false, false));
+    let dialog = builder_titled(&opening, "palette modal").0;
+    let early = popup_window(&opening, dialog).expect("the early menu has a popup window");
+    let on_top = Some(egui::WindowLevel::AlwaysOnTop);
+    assert_eq!(level(&opening, early), on_top, "the early popup opens at the topmost level");
+
+    windows.app_modal(Some(dialog));
+    let under = after_frames(8, || frame(true, true, false));
+    assert!(texts_of(&under, dialog).iter().any(|(text, _)| text == "App modal"), "the app modal shows in the palette dialog");
+    let normal = Some(egui::WindowLevel::Normal);
+    assert_eq!(level(&under, early), normal, "the app modal lowers the early popup");
+
+    let after = after_frames(6, || frame(true, true, true));
+    let late = after
+        .builders
+        .iter()
+        .map(|(id, _)| *id)
+        .find(|id| ![ViewportId::ROOT, dialog, early].contains(id))
+        .expect("the late menu has its own popup window");
+    assert_eq!(level(&after, late), on_top, "the popup opened by the app modal stays topmost");
+    assert_eq!(level(&after, early), normal, "the early popup stays lowered");
+}
+
+/// An overlapping menu stays inline when a palette-level modal opens from the document, with or without an inline
+/// modal in the document. The fixture checks that the palette-level modal is in front on Linux.
+#[trial]
+fn a_document_windows_menu_stays_inline_with_an_overlapping_palette_level_modal() {
+    fn check(os: Os, inline: bool) {
+        let windows = Windows::with(InstallSpec::new(ShellInfo::default().os(os).caps(Caps::native(os)), Arc::new(FakeSystem::new())));
+        windows.root_env(RootEnv::default().motion(craft_behavior::MotionMode::Off));
+        windows.root_info(ViewportInfo { focused: Some(true), ..ViewportInfo::default() });
+        let place = Rect::from_min_size(Pos2::ZERO, Vec2::splat(300.0));
+        windows.child_info(ViewportInfo { inner_rect: Some(place), outer_rect: Some(place), ..ViewportInfo::default() });
+        let frame = |show_inline, dialog| {
+            windows.frame(vec![], vec![], |ui| {
+                Palette::new("document", Some(WindowSpec::document())).show(ui, |ui, _| {
+                    let show_dialog = |ui: &mut egui::Ui| {
+                        if dialog {
+                            let spec = WindowSpec::dialog().level(WindowLevel::Palette);
+                            let props = ContainerProps::new().mount(Mount::viewport_with(Overlay::modal(), spec));
+                            Modal { common: Common::new(), props }.label("palette modal").id_salt("palette modal").show(ui, |_, _| {});
+                        }
+                    };
+                    if show_inline {
+                        let props = ContainerProps::new().mount(Mount::Layer(Overlay::modal()));
+                        Modal { common: Common::new(), props }.id_salt("inline modal").show(ui, |ui, _| {
+                            ui.label("Inline modal");
+                            show_dialog(ui);
+                        });
+                    } else {
+                        show_dialog(ui);
+                    }
+                    let overlay = layer_at_the_menu(Overlay::menu().dismiss(Dismiss::new().modal(false)));
+                    let props = ContainerProps::new().mount(Mount::Layer(overlay));
+                    Modal { common: Common::new(), props }.id_salt("menu").show(ui, |ui, _| {
+                        ui.label("Document menu");
+                    });
+                });
+            })
+        };
+        let opening: Vec<_> = (0..4).map(|_| frame(false, false)).collect();
+        let document = builder_titled(opening.last().expect("the document had time to settle"), "document").0;
+        if inline {
+            for _ in 0..4 {
+                frame(true, false);
+            }
+        }
+        let frames: Vec<_> = (0..8).map(|_| frame(inline, true)).collect();
+        let last = frames.last().expect("the palette-level modal had time to settle");
+        let (dialog, _) = builder_titled(last, "palette modal");
+        // The modal window shows as its builder opens it or by a later command.
+        let opening = frames.iter().find_map(|out| out.builders.iter().find(|(id, _)| *id == dialog)).map(|(_, builder)| builder.visible);
+        let visibility: Vec<_> = frames.iter().flat_map(|out| visibility_commands(out, dialog)).collect();
+        assert!(!visibility.contains(&false), "{os:?}, inline modal {inline}: the palette-level modal never receives a hide command");
+        let shown = visibility.last().copied().unwrap_or(opening != Some(Some(false)));
+        assert!(shown, "{os:?}, inline modal {inline}: the palette-level modal appears");
+        assert!(
+            frames.iter().all(|out| out.builders.iter().all(|(id, _)| [ViewportId::ROOT, document, dialog].contains(id))),
+            "{os:?}, inline modal {inline}: the menu never opens a window of its own"
+        );
+        assert!(
+            texts_of(last, document).iter().any(|(text, _)| text == "Document menu"),
+            "{os:?}, inline modal {inline}: the menu still shows in the document window"
+        );
+        if os == Os::Linux {
+            assert!(windows.in_front(dialog, document), "inline modal {inline}: the modal is in front of the document that paints the menu");
+        }
+    }
+
+    check(Os::Windows, true);
+    check(Os::Windows, false);
+    check(Os::Linux, true);
+    check(Os::Linux, false);
+}
+
+/// A Windows palette's popup hides under its document owner's modal and returns when that modal closes. A newer modal
+/// in the palette brings the palette back while its older popup stays hidden.
+#[trial]
+fn a_windows_palettes_popup_hides_while_the_palettes_document_owner_holds_a_modal() {
+    let os = Os::Windows;
+    let windows = Windows::with(InstallSpec::new(ShellInfo::default().os(os).caps(Caps::native(os)), Arc::new(FakeSystem::new())));
+    windows.root_info(ViewportInfo { focused: Some(true), ..ViewportInfo::default() });
+    let place = Rect::from_min_size(Pos2::ZERO, Vec2::splat(300.0));
+    windows.child_info(ViewportInfo { inner_rect: Some(place), outer_rect: Some(place), ..ViewportInfo::default() });
+    let frame = |modal| {
+        windows.frame(vec![], vec![], |ui| {
+            Palette::new("document", Some(WindowSpec::document())).show(ui, |ui, _| {
+                Palette::new("tool", Some(WindowSpec::tool())).show(ui, |ui, _| {
+                    let overlay = layer_at_the_menu(Overlay::menu().dismiss(Dismiss::new().modal(false)));
+                    let props = ContainerProps::new().mount(Mount::Layer(overlay));
+                    Modal { common: Common::new(), props }.id_salt("menu").show(ui, |ui, _| {
+                        ui.label("Palette menu");
+                    });
+                });
+                if modal {
+                    let props = ContainerProps::new().mount(Mount::Layer(Overlay::modal()));
+                    Modal { common: Common::new(), props }.id_salt("inline modal").show(ui, |_, _| {});
+                }
+            });
+        })
+    };
+    let settle = |modal| (0..4).map(|_| frame(modal)).collect::<Vec<_>>();
+    let opening = settle(false);
+    let last = opening.last().expect("the palette and popup had time to settle");
+    let document = builder_titled(last, "document").0;
+    let (tool, builder) = builder_titled(last, "tool");
+    assert_eq!(builder.owner, Some(document));
+    let (popup, builder) =
+        last.builders.iter().find(|(id, _)| ![ViewportId::ROOT, document, tool].contains(id)).expect("the menu has a popup window");
+    let popup = *popup;
+    assert_eq!(builder.owner, None, "the popup has no OS owner");
+    let visibility = |frames: &[Out], window| frames.iter().flat_map(|out| visibility_commands(out, window)).collect::<Vec<_>>();
+    assert_eq!(visibility(&opening, popup), [true], "the popup shows before the modal opens");
+
+    let under_modal = settle(true);
+    assert!(under_modal.iter().all(|out| out.builders.iter().any(|(id, _)| *id == popup)), "the menu stays mounted under the modal");
+    assert_eq!(visibility(&under_modal, tool), [false], "the inline modal hides the palette");
+    assert_eq!(visibility(&under_modal, popup), [false], "the popup hides with the palette");
+
+    let closed = settle(false);
+    assert_eq!(visibility(&closed, tool), [true], "the palette returns after the modal closes");
+    assert_eq!(visibility(&closed, popup), [true], "the same popup returns with the palette");
+
+    assert_eq!(visibility(&settle(true), popup), [false], "the document modal hides the popup again");
+    windows.app_modal(Some(tool));
+    let newer_modal = settle(true);
+    assert_eq!(visibility(&newer_modal, tool), [true], "the palette returns when it holds a newer modal");
+    assert!(newer_modal.iter().all(|out| out.builders.iter().any(|(id, _)| *id == popup)), "the older popup stays mounted");
+    assert!(visibility(&newer_modal, popup).is_empty(), "the older popup stays hidden beneath the palette's modal");
+}
+
+/// A newer modal in a Windows palette's popup brings the popup back above the document owner's modal.
+#[trial]
+fn a_windows_palettes_popup_reshows_when_it_opens_its_own_modal() {
+    let os = Os::Windows;
+    let shell = ShellInfo::default().os(os).backend(Backend::X11).caps(Caps::native(os));
+    let windows = Windows::with(InstallSpec::new(shell, Arc::new(FakeSystem::new())));
+    windows.root_info(ViewportInfo { focused: Some(true), ..ViewportInfo::default() });
+    let place = Rect::from_min_size(Pos2::ZERO, Vec2::splat(300.0));
+    windows.child_info(ViewportInfo { inner_rect: Some(place), outer_rect: Some(place), ..ViewportInfo::default() });
+    let frame = |document_modal, popup_modal| {
+        windows.frame(vec![], vec![], |ui| {
+            Palette::new("document", Some(WindowSpec::document())).show(ui, |ui, _| {
+                Palette::new("tool", Some(WindowSpec::tool())).show(ui, |ui, _| {
+                    let overlay = layer_at_the_menu(Overlay::menu().dismiss(Dismiss::new().modal(false)));
+                    let props = ContainerProps::new().mount(Mount::Layer(overlay));
+                    Modal { common: Common::new(), props }.id_salt("menu").show(ui, |ui, _| {
+                        ui.label("Palette menu");
+                        if popup_modal {
+                            let props = ContainerProps::new().mount(Mount::FullWindow);
+                            Modal { common: Common::new(), props }.id_salt("popup modal").show(ui, |ui, _| {
+                                ui.label("Popup modal");
+                            });
+                        }
+                    });
+                });
+                if document_modal {
+                    let props = ContainerProps::new().mount(Mount::Layer(Overlay::modal()));
+                    Modal { common: Common::new(), props }.id_salt("document modal").show(ui, |_, _| {});
+                }
+            });
+        })
+    };
+    let settle = |document_modal, popup_modal| (0..4).map(|_| frame(document_modal, popup_modal)).collect::<Vec<_>>();
+    let opening = settle(false, false);
+    let last = opening.last().expect("the palette and popup had time to settle");
+    let document = builder_titled(last, "document").0;
+    let (tool, builder) = builder_titled(last, "tool");
+    assert_eq!(builder.owner, Some(document), "the document owns the palette");
+    let (popup, builder) =
+        last.builders.iter().find(|(id, _)| ![ViewportId::ROOT, document, tool].contains(id)).expect("the palette menu has its own popup window");
+    let popup = *popup;
+    assert_eq!(builder.owner, None, "the popup has no OS owner of its own");
+    let visibility = |frames: &[Out], window| frames.iter().flat_map(|out| visibility_commands(out, window)).collect::<Vec<_>>();
+    assert_eq!(visibility(&opening, popup), [true], "the popup shows before the modal opens");
+
+    windows.root_info(ViewportInfo { focused: Some(false), ..ViewportInfo::default() });
+    windows.focus(document);
+    let under_modal = settle(true, false);
+    assert!(under_modal.iter().all(|out| out.builders.iter().any(|(id, _)| *id == popup)), "the menu stays mounted under the document modal");
+    assert_eq!(visibility(&under_modal, tool), [false], "the document modal hides the palette");
+    assert_eq!(visibility(&under_modal, popup), [false], "the document modal hides the popup");
+
+    let with_popup_modal = settle(true, true);
+    assert_eq!(visibility(&with_popup_modal, popup), [true], "the popup shows and stays visible with its own newer modal");
+    assert!(visibility(&with_popup_modal, tool).is_empty(), "the palette stays hidden under the document modal");
+    let last = with_popup_modal.last().expect("the popup modal had time to settle");
+    assert!(texts_of(last, popup).iter().any(|(text, _)| text == "Popup modal"), "the newer modal shows inside the same popup window");
+
+    windows.focus(popup);
+    assert!(
+        settle(true, true).iter().all(|out| focus_requests(out, document) == 0),
+        "the shown popup keeps focus from returning to the document it blocks"
+    );
+}
+
+/// A Windows palette, its popup and a tool inside that popup follow the palette's minimized document owner.
+/// A main-window menu over the hidden palette stays inline. A modal in the popup keeps it and its own menu reachable.
+#[trial]
+fn a_windows_palettes_popup_hides_while_the_palettes_document_owner_is_minimized() {
+    let os = Os::Windows;
+    let shell = ShellInfo::default().os(os).backend(Backend::X11).caps(Caps::native(os));
+    let windows = Windows::with(InstallSpec::new(shell, Arc::new(FakeSystem::new())));
+    windows.root_env(RootEnv::default().motion(craft_behavior::MotionMode::Off));
+    let desktop = Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0));
+    windows.root_info(ViewportInfo { focused: Some(true), inner_rect: Some(desktop), ..ViewportInfo::default() });
+    windows.focus(ViewportId::ROOT);
+    let place = Rect::from_min_size(Pos2::ZERO, Vec2::splat(300.0));
+    windows.child_info(ViewportInfo { inner_rect: Some(place), outer_rect: Some(place), ..ViewportInfo::default() });
+    let main_menu = Cell::new(false);
+    let frame = |popup_modal, root_events| {
+        windows.frame(root_events, vec![], |ui| {
+            Palette::new("document", Some(WindowSpec::document())).show(ui, |ui, _| {
+                Palette::new("tool", Some(WindowSpec::tool())).show(ui, |ui, _| {
+                    let overlay = layer_at_the_menu(Overlay::menu().dismiss(Dismiss::new().outside(Outside::Keep).modal(false)));
+                    let props = ContainerProps::new().mount(Mount::Layer(overlay));
+                    Modal { common: Common::new(), props }.id_salt("menu").show(ui, |ui, _| {
+                        ui.label("Palette menu");
+                        Palette::new("popup tool", Some(WindowSpec::tool())).show(ui, |_, _| {});
+                        if popup_modal {
+                            let props = ContainerProps::new().mount(Mount::FullWindow);
+                            Modal { common: Common::new(), props }.id_salt("popup modal").show(ui, |ui, _| {
+                                ui.label("Popup modal");
+                                let overlay = layer_at_the_menu(Overlay::menu().dismiss(Dismiss::new().outside(Outside::Keep).modal(false)));
+                                let props = ContainerProps::new().mount(Mount::Layer(overlay));
+                                Modal { common: Common::new(), props }.id_salt("modal menu").show(ui, |ui, _| {
+                                    ui.label("Modal menu");
+                                });
+                            });
+                        }
+                    });
+                });
+            });
+            if main_menu.get() {
+                let overlay = layer_at_the_menu(Overlay::menu().dismiss(Dismiss::new().modal(false)));
+                let props = ContainerProps::new().mount(Mount::Layer(overlay));
+                Modal { common: Common::new(), props }.id_salt("main menu").show(ui, |ui, _| {
+                    ui.label("Main menu");
+                });
+            }
+        })
+    };
+    let settle = |popup_modal| (0..4).map(|_| frame(popup_modal, vec![])).collect::<Vec<_>>();
+    let opening = settle(false);
+    let last = opening.last().expect("the palette and popup had time to settle");
+    let document = builder_titled(last, "document").0;
+    let (tool, builder) = builder_titled(last, "tool");
+    assert_eq!(builder.owner, Some(document));
+    let (popup_tool, popup_tool_builder) = builder_titled(last, "popup tool");
+    let (popup, builder) =
+        last.builders.iter().find(|(id, _)| ![ViewportId::ROOT, document, tool, popup_tool].contains(id)).expect("the menu has a popup window");
+    let popup = *popup;
+    assert_eq!(builder.owner, None, "the popup has no OS owner");
+    let visibility = |frames: &[Out], window| frames.iter().flat_map(|out| visibility_commands(out, window)).collect::<Vec<_>>();
+    assert_eq!(visibility(&opening, popup), [true], "the popup shows before the document is minimized");
+
+    // The document uses the root children's facts. The nested palette and popup each have their own facts.
+    let shown_document = windows.facts(document);
+    let minimized_document = ViewportInfo { minimized: Some(true), inner_rect: None, outer_rect: None, ..shown_document.clone() };
+    windows.child_info(minimized_document.clone());
+    let minimized = settle(false);
+    assert_eq!(visibility(&minimized, popup), [false], "the popup hides while its document is minimized");
+    assert!(minimized.iter().all(|out| out.builders.iter().any(|(id, _)| *id == popup)), "the menu stays mounted while hidden");
+    assert_eq!(visibility(&minimized, tool), [false], "the runtime hides the owned palette");
+
+    main_menu.set(true);
+    let frames = settle(false);
+    assert!(
+        frames.iter().all(|out| out.builders.iter().all(|(id, _)| [ViewportId::ROOT, document, tool, popup, popup_tool].contains(id))),
+        "the main menu opens no window over the hidden palette"
+    );
+    let last = frames.last().expect("the main menu had time to settle");
+    assert!(texts_of(last, ViewportId::ROOT).iter().any(|(text, _)| text == "Main menu"), "the main menu paints in the main window");
+    main_menu.set(false);
+    settle(false);
+
+    windows.child_info(ViewportInfo { minimized: Some(false), ..shown_document });
+    let restored = settle(false);
+    assert_eq!(visibility(&restored, popup), [true], "the same popup returns when its document is restored");
+    assert_eq!(visibility(&restored, tool), [true], "the owned palette returns when its document is restored");
+    assert_eq!(
+        (popup_tool_builder.owner, visibility(&minimized, popup_tool), visibility(&restored, popup_tool)),
+        (Some(popup), vec![false], vec![true]),
+        "the tool owned by the popup follows the document through minimize and restore"
+    );
+
+    let with_modal = settle(true);
+    let last = with_modal.last().expect("the modal menu had time to settle");
+    let (modal_menu, _) = last
+        .builders
+        .iter()
+        .find(|(id, _)| *id != popup && texts_of(last, *id).iter().any(|(text, _)| text == "Modal menu"))
+        .expect("the popup modal's menu has its own window");
+    let opening_builder = with_modal
+        .iter()
+        .flat_map(|out| &out.builders)
+        .find(|(id, _)| id == modal_menu)
+        .map(|(_, builder)| builder)
+        .expect("the modal menu's opening builder");
+    let menu_visible = visibility(&with_modal, *modal_menu).last().copied().unwrap_or(opening_builder.visible != Some(false));
+    assert!(menu_visible, "the popup modal's menu is visible before minimization");
+    windows.child_info(minimized_document);
+    let minimized_with_modal = settle(true);
+    let last = minimized_with_modal.last().expect("the popup modal had time to settle after minimization");
+    assert!(
+        texts_of(last, popup).iter().any(|(text, _)| text == "Popup modal")
+            && !visibility(&minimized_with_modal, popup).contains(&false)
+            && minimized_with_modal.iter().all(|out| out.builders.iter().any(|(id, _)| *id == popup)),
+        "the popup stays reachable while it holds a modal"
+    );
+    assert!(
+        last.builders.iter().any(|(id, _)| id == modal_menu) && !visibility(&minimized_with_modal, *modal_menu).contains(&false),
+        "the popup modal's menu stays visible"
+    );
+
+    let at = Pos2::new(20.0, 20.0);
+    let pressed = frame(true, vec![moved(at), press(at)]);
+    assert!(pressed.commands.contains(&(popup, ViewportCommand::Focus)), "the blocked press asks for focus on the popup");
+    assert!(
+        !pressed.commands.contains(&(document, ViewportCommand::Minimized(false))),
+        "the blocked press leaves the popup opener's document minimized"
+    );
+}
+
+/// A blocked press restores the minimized document that owns the Windows palette holding the modal. A focus gain
+/// alone leaves the document minimized.
+#[trial]
+fn a_press_blocked_by_a_windows_palettes_modal_restores_its_minimized_owner() {
+    let os = Os::Windows;
+    let windows = Windows::with(InstallSpec::new(ShellInfo::default().os(os).caps(Caps::native(os)), Arc::new(FakeSystem::new())));
+    windows.root_env(RootEnv::default().motion(craft_behavior::MotionMode::Off));
+    windows.root_info(focus(false));
+    let frame = || {
+        windows.frame(vec![], vec![], |ui| {
+            Palette::new("owner", Some(WindowSpec::document())).show(ui, |ui, _| {
+                Palette::new("tool", Some(WindowSpec::tool())).show(ui, |ui, _| {
+                    // A modal layer opens in a popup window without an owner. A full-window modal stays in the palette.
+                    let props = ContainerProps::new().mount(Mount::FullWindow);
+                    Modal { common: Common::new(), props }.id_salt("palette modal").show(ui, |_, _| {});
+                });
+                Palette::new("other document", Some(WindowSpec::document())).show(ui, |_, _| {});
+            });
+        })
+    };
+    let first = frame();
+    let owner = builder_titled(&first, "owner").0;
+    let tool = builder_titled(&first, "tool").0;
+    let other = builder_titled(&first, "other document").0;
+    windows.focus(tool);
+    windows.child_info(ViewportInfo { minimized: Some(true), ..windows.facts(owner) });
+    let at = Pos2::new(20.0, 20.0);
+    for _ in 0..4 {
+        frame();
+    }
+    windows.focus(other);
+    let focused = frame();
+    assert!(
+        !focused.commands.contains(&(owner, ViewportCommand::Minimized(false))),
+        "a focus gain in the blocked document leaves the modal palette's owner minimized"
+    );
+
+    windows.send(other, vec![moved(at), press(at)]);
+    let pressed = frame();
+    assert!(pressed.commands.contains(&(owner, ViewportCommand::Minimized(false))), "the blocked press restores the modal palette's document owner");
+}
+
+/// A popup has no shown window while its Windows taskbar palette is minimized. Its window shows again on restore.
+#[trial]
+fn a_windows_popup_hides_while_its_taskbar_palette_is_minimized() {
+    let os = Os::Windows;
+    let windows = Windows::with(InstallSpec::new(ShellInfo::default().os(os).caps(Caps::native(os)), Arc::new(FakeSystem::new())));
+    let desktop = Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0));
+    windows.root_info(ViewportInfo { focused: Some(true), inner_rect: Some(desktop), ..ViewportInfo::default() });
+    let place = Rect::from_min_size(Pos2::ZERO, Vec2::splat(300.0));
+    windows.child_info(ViewportInfo { inner_rect: Some(place), outer_rect: Some(place), ..ViewportInfo::default() });
+    let frame = || {
+        windows.frame(vec![], vec![], |ui| {
+            Palette::new("tool", Some(WindowSpec::tool().taskbar(true))).show(ui, |ui, _| {
+                let overlay = layer_at_the_menu(Overlay::menu().dismiss(Dismiss::new().outside(Outside::Keep)));
+                let props = ContainerProps::new().mount(Mount::Layer(overlay));
+                Modal { common: Common::new(), props }.id_salt("menu").show(ui, |ui, _| {
+                    ui.label("Palette menu");
+                });
+            });
+        })
+    };
+    let settle = || (0..4).map(|_| frame()).collect::<Vec<_>>();
+    let opening = settle();
+    let tool = builder_titled(&opening[3], "tool").0;
+    assert!(popup_window(&opening[3], tool).is_some(), "the palette has a popup window before minimization");
+    windows.child_info(ViewportInfo { minimized: Some(true), inner_rect: None, outer_rect: None, ..windows.facts(tool) });
+    assert!(settle().iter().all(|out| popup_window(out, tool).is_none()), "the minimized palette has no popup window");
+
+    windows.child_info(ViewportInfo { minimized: Some(false), inner_rect: Some(place), outer_rect: Some(place), ..windows.facts(tool) });
+    let restored = settle();
+    let popup = popup_window(&restored[3], tool).expect("the restored palette has a popup window");
+    let builder = restored.iter().flat_map(|out| &out.builders).find(|(id, _)| *id == popup).map(|(_, builder)| builder);
+    let shown = restored
+        .iter()
+        .flat_map(|out| visibility_commands(out, popup))
+        .last()
+        .unwrap_or_else(|| builder.is_some_and(|builder| builder.visible != Some(false)));
+    assert!(shown, "the popup window is shown after the palette is restored");
+}
+
+/// A replacement Windows palette opens hidden while its document owner is minimized and shows when it is restored.
+#[trial]
+fn an_owned_windows_palette_recreated_while_its_owner_is_minimized_shows_on_restore() {
+    let os = Os::Windows;
+    let windows = Windows::with(InstallSpec::new(ShellInfo::default().os(os).caps(Caps::native(os)), Arc::new(FakeSystem::new())));
+    windows.root_info(ViewportInfo { focused: Some(true), ..ViewportInfo::default() });
+    let frame = |taskbar| {
+        windows.frame(vec![], vec![], |ui| {
+            Palette::new("document", Some(WindowSpec::document())).show(ui, |ui, _| {
+                Palette::new("tool", Some(WindowSpec::tool().taskbar(taskbar))).show(ui, |_, _| {});
+            });
+        })
+    };
+    let opening = frame(false);
+    let document = builder_titled(&opening, "document").0;
+    let tool = builder_titled(&opening, "tool").0;
+    windows.child_info(ViewportInfo { minimized: Some(true), ..windows.facts(document) });
+    frame(false);
+
+    let replacement = frame(true);
+    let builder = builder_titled(&replacement, "tool").1;
+    assert_eq!(builder.visible, Some(false), "the replacement opens hidden");
+
+    windows.child_info(ViewportInfo { minimized: Some(false), ..windows.facts(document) });
+    let restored = frame(true);
+    assert_eq!(visibility_commands(&restored, tool).last(), Some(true), "restoring the owner shows the replacement");
+}
+
+/// A Windows palette that first opened hidden gets a hide command in its replacement's first pass.
+#[trial]
+fn an_owned_windows_palette_hides_in_its_replacement_pass() {
+    let os = Os::Windows;
+    let windows = Windows::with(InstallSpec::new(ShellInfo::default().os(os).caps(Caps::native(os)), Arc::new(FakeSystem::new())));
+    windows.root_env(RootEnv::default().motion(craft_behavior::MotionMode::Off));
+    windows.root_info(ViewportInfo { focused: Some(true), ..ViewportInfo::default() });
+    // One pass per frame, so the opening frame's builder is the one the window opened with.
+    windows.ctx.options_mut(|options| options.max_passes = std::num::NonZeroUsize::MIN);
+    let hide_in_pass = Cell::new(None);
+    let frame = |modal, taskbar: Option<bool>| {
+        hide_in_pass.set(None);
+        windows.frame(vec![], vec![], |ui| {
+            Palette::new("document", Some(WindowSpec::document())).show(ui, |ui, _| {
+                if modal {
+                    let props = ContainerProps::new().mount(Mount::Layer(Overlay::modal()));
+                    Modal { common: Common::new(), props }.id_salt("save prompt").show(ui, |_, _| {});
+                }
+                if let Some(taskbar) = taskbar {
+                    Palette::new("tool", Some(WindowSpec::tool().taskbar(taskbar))).show(ui, |ui, _| {
+                        let ctx = ui.ctx();
+                        if ctx.viewport(|viewport| viewport.commands.contains(&ViewportCommand::Visible(false))) {
+                            hide_in_pass.set(Some(ctx.viewport_id()));
+                        }
+                    });
+                }
+            });
+        })
+    };
+    // The document finishes a pass with the modal before it opens the palette.
+    let document = builder_titled(&frame(true, None), "document").0;
+    let opening = frame(true, Some(false));
+    let (tool, builder) = builder_titled(&opening, "tool");
+    assert_eq!(builder.owner, Some(document));
+    assert_eq!(builder.visible, Some(false), "the palette first opens hidden under its owner's modal");
+
+    let restored: Vec<_> = (0..4).flat_map(|_| visibility_commands(&frame(false, Some(false)), tool).collect::<Vec<_>>()).collect();
+    assert_eq!(restored, [true], "the palette shows after the modal closes");
+
+    windows.child_info(ViewportInfo { minimized: Some(true), ..windows.facts(document) });
+    let replacement = frame(false, Some(true));
+    let (replacement_id, builder) = builder_titled(&replacement, "tool");
+    assert_eq!(replacement_id, tool);
+    assert_eq!(builder.taskbar, Some(true));
+    assert_eq!(visibility_commands(&replacement, tool).collect::<Vec<_>>(), [false], "the replacement receives exactly one hide command");
+    assert_eq!(hide_in_pass.get(), Some(tool), "the hide command is queued during the replacement's own pass");
+}
+
+/// A Windows palette owned by the main window hides while the app's own egui code shows a modal in the main window,
+/// and returns once the modal closes.
+#[trial]
+fn a_windows_palette_hides_while_the_app_shows_its_own_modal_in_its_owner() {
+    let os = Os::Windows;
+    let windows = Windows::with(InstallSpec::new(ShellInfo::default().os(os).caps(Caps::native(os)), Arc::new(FakeSystem::new())));
+    windows.root_info(ViewportInfo { focused: Some(true), ..ViewportInfo::default() });
+    let frame = || {
+        windows.frame(vec![], vec![], |ui| {
+            Palette::new("tool", Some(WindowSpec::tool())).show(ui, |_, _| {});
+        })
+    };
+    let first = frame();
+    let (tool, builder) = builder_titled(&first, "tool");
+    assert_eq!(builder.owner, Some(ViewportId::ROOT));
+    let settle = || (0..4).map(|_| frame()).collect::<Vec<_>>();
+    let visibility = |frames: &[Out]| frames.iter().flat_map(|out| visibility_commands(out, tool)).collect::<Vec<_>>();
+    settle();
+    windows.app_modal(Some(ViewportId::ROOT));
+    assert_eq!(visibility(&settle()), [false], "the app's modal in the main window hides the palette");
+    windows.app_modal(None);
+    assert_eq!(visibility(&settle()), [true], "the palette returns after the modal closes");
 }
 
 /// A dialog opened from the body of another dialog's own window comes in front of that window as it appears, after
@@ -2705,7 +4287,8 @@ fn a_palette_stands_behind_a_dialogs_own_window_once_the_app_is_idle() {
             mounted.set((false, false));
             windows.child_info(ViewportInfo { focused: Some(false), inner_rect: place, outer_rect: place, ..ViewportInfo::default() });
             windows.frame(vec![], vec![], |ui| {
-                Palette::new("tool", Some(WindowSpec::tool())).show(ui, |_, _| {});
+                // Unowned, so it leaves the topmost level on every platform (Windows keeps an owned one ordinary).
+                Palette::new("tool", Some(WindowSpec::tool().owned(false))).show(ui, |_, _| {});
                 if menu {
                     Modal { common: Common::new(), props: menu_layer() }.id_salt("menu").show(ui, |_, _| mounted.set((true, mounted.get().1)));
                 }
@@ -2800,6 +4383,41 @@ fn a_dialogs_own_window_stays_above_palettes_lowered_after_it_opened() {
     assert_eq!(raises(8, true), 1, "raised once above the palettes as the app gets the focus back");
 }
 
+#[trial]
+fn each_root_focus_gain_activates_the_system_reader_once() {
+    let windows = Windows::new();
+    for (focused, activations) in [(false, 0), (true, 1), (true, 1), (false, 1), (true, 2), (true, 2)] {
+        windows.root_info(ViewportInfo { focused: Some(focused), ..ViewportInfo::default() });
+        windows.frame(vec![], vec![], |_| {});
+        assert_eq!(os_activation_count(&windows.ctx), activations);
+    }
+}
+
+#[trial]
+fn document_focus_activates_the_system_reader_only_when_the_app_gains_focus() {
+    let windows = Windows::with(
+        InstallSpec::new(ShellInfo::default().os(Os::Windows).caps(Caps::native(Os::Windows)), Arc::new(FakeSystem::new())).windowless_root(),
+    );
+    let frame = || {
+        windows.frame(vec![], vec![], |ui| {
+            Palette::new("first", Some(WindowSpec::document())).show(ui, |_, _| {});
+            Palette::new("second", Some(WindowSpec::document())).show(ui, |_, _| {});
+        })
+    };
+    let no_window = ViewportId::from_hash_of("no window");
+    windows.root_info(focus(false));
+    windows.child_info(focus(false));
+    let opened = frame();
+    let first = builder_titled(&opened, "first").0;
+    let second = builder_titled(&opened, "second").0;
+    windows.child_listed(Some(focus(false)));
+    for (focused, activations) in [(no_window, 0), (first, 1), (no_window, 1), (first, 2), (second, 2)] {
+        windows.focus(focused);
+        frame();
+        assert_eq!(os_activation_count(&windows.ctx), activations);
+    }
+}
+
 /// A palette's window is hidden while the main window is minimized and shown again at its place when the main window
 /// is restored, on Windows and Linux; a document window stays. On macOS a minimized main window leaves the app active,
 /// and its palettes stay.
@@ -2837,6 +4455,8 @@ fn palettes_hide_while_the_main_window_is_minimized() {
 #[trial]
 fn a_palette_shown_again_after_a_restore_gives_the_focus_back_to_the_main_window() {
     let focus_to_root = |out: &Out| out.commands.iter().filter(|(id, command)| *id == ViewportId::ROOT && *command == ViewportCommand::Focus).count();
+    // An unowned palette, whose level tells whether the app counts as away (an owned one stands ordinary throughout).
+    let spec = || WindowSpec::tool().owned(false);
     // A main window minimized and restored with one palette open; returns the windows, a frame and the palette.
     let restored = || {
         let windows =
@@ -2844,7 +4464,7 @@ fn a_palette_shown_again_after_a_restore_gives_the_focus_back_to_the_main_window
         let frame = |windows: &Windows, minimized: bool, root_focused: bool| {
             windows.root_info(ViewportInfo { minimized: Some(minimized), focused: Some(root_focused), ..ViewportInfo::default() });
             windows.frame(vec![], vec![], |ui| {
-                Palette::new("tool", Some(WindowSpec::tool())).show(ui, |_, _| {});
+                Palette::new("tool", Some(spec())).show(ui, |_, _| {});
             })
         };
         let first = frame(&windows, false, true);
@@ -2906,7 +4526,7 @@ fn a_palette_shown_again_after_a_restore_gives_the_focus_back_to_the_main_window
     let ctrl_f6 = craft_ui::testing::input::key_press(egui::Key::F6, egui::Modifiers::CTRL);
     craft_ui::runtime::frame::take_output(&windows.ctx);
     let cycled = windows.frame(vec![ctrl_f6], vec![], |ui| {
-        Palette::new("tool", Some(WindowSpec::tool())).show(ui, |_, _| {});
+        Palette::new("tool", Some(spec())).show(ui, |_, _| {});
     });
     // The app takes the frame's output before the next frame, which acts on the fired Ctrl+F6.
     craft_ui::runtime::frame::take_output(&windows.ctx);
@@ -2924,9 +4544,10 @@ fn a_third_window_taking_the_focus_ends_the_focus_return() {
     let windows = Windows::with(InstallSpec::new(ShellInfo::default().os(Os::Windows).caps(Caps::native(Os::Windows)), Arc::new(FakeSystem::new())));
     let frame = |minimized: bool, root_focused: bool| {
         windows.root_info(ViewportInfo { minimized: Some(minimized), focused: Some(root_focused), ..ViewportInfo::default() });
+        // Unowned palettes, whose level tells whether the app counts as away.
         windows.frame(vec![], vec![], |ui| {
-            Palette::new("tool", Some(WindowSpec::tool())).show(ui, |_, _| {});
-            Palette::new("other", Some(WindowSpec::tool())).show(ui, |_, _| {});
+            Palette::new("tool", Some(WindowSpec::tool().owned(false))).show(ui, |_, _| {});
+            Palette::new("other", Some(WindowSpec::tool().owned(false))).show(ui, |_, _| {});
         })
     };
     let focus_to_root = |out: &Out| out.commands.iter().filter(|(id, command)| *id == ViewportId::ROOT && *command == ViewportCommand::Focus).count();
@@ -3052,6 +4673,75 @@ fn windowless_palette_restored() -> (Windows, impl Fn(&Windows) -> Out, Viewport
     let shown = (0..3).any(|_| frame(&windows).commands.contains(&(tool, ViewportCommand::Visible(true))));
     assert!(shown, "the document restored: the palette is shown again");
     (windows, frame, doc, tool)
+}
+
+/// On Windows, a tool palette opened from a windowless root has no OS owner. It stands above the focused document
+/// and drops to the bottom when the app becomes inactive.
+#[trial]
+fn a_tool_palette_opened_from_a_windowless_root_drops_while_the_app_is_inactive() {
+    let (windows, frame, doc, _) = windowless_palette_restored();
+    let settled = |focused| {
+        windows.focus(focused);
+        for _ in 0..4 {
+            frame(&windows);
+        }
+        frame(&windows)
+    };
+
+    let active = settled(doc);
+    let builder = builder_titled(&active, "tool").1;
+    assert_eq!(builder.owner, None, "the windowless root cannot own the tool palette");
+    assert_eq!(builder.window_level, Some(egui::WindowLevel::AlwaysOnTop), "the palette stands above the focused document");
+
+    let inactive = settled(ViewportId::from_hash_of("no window"));
+    let builder = builder_titled(&inactive, "tool").1;
+    assert_eq!(builder.window_level, Some(egui::WindowLevel::AlwaysOnBottom), "the inactive app's unowned palette goes to the bottom");
+}
+
+/// On Windows, a tool palette loses its OS owner when it moves from a document window to a windowless root.
+/// It stands above the focused document and drops to the bottom when the app becomes inactive.
+#[trial]
+fn a_tool_palette_moved_to_a_windowless_root_drops_while_the_app_is_inactive() {
+    let os = Os::Windows;
+    let windows = Windows::with(InstallSpec::new(ShellInfo::default().os(os).caps(Caps::native(os)), Arc::new(FakeSystem::new())).windowless_root());
+    let tool = egui::Id::unique("tool");
+    let show_tool = |ui: &mut egui::Ui| {
+        Palette::new("tool", Some(WindowSpec::tool())).id(tool).show(ui, |_, _| {});
+    };
+    let frame = |from_document: bool| {
+        windows.frame(vec![], vec![], |ui| {
+            Palette::new("doc", Some(WindowSpec::document())).show(ui, |ui, _| {
+                if from_document {
+                    show_tool(ui);
+                }
+            });
+            if !from_document {
+                show_tool(ui);
+            }
+        })
+    };
+    windows.child_info(ViewportInfo { minimized: Some(false), ..ViewportInfo::default() });
+    let first = frame(true);
+    let doc = builder_titled(&first, "doc").0;
+    let (id, builder) = builder_titled(&first, "tool");
+    assert_eq!(builder.owner, Some(doc), "the document window owns the palette when it opens");
+
+    let settled = |focused| {
+        windows.focus(focused);
+        for _ in 0..4 {
+            frame(false);
+        }
+        frame(false)
+    };
+    let active = settled(doc);
+    let (recreated_id, builder) = builder_titled(&active, "tool");
+    assert_eq!(recreated_id, id, "the palette keeps its viewport ID");
+    assert_eq!(builder.owner, Some(ViewportId::ROOT), "the builder keeps naming the current opener");
+    assert_eq!(builder.window_level, Some(egui::WindowLevel::AlwaysOnTop), "the palette stands above the focused document");
+
+    let inactive = settled(ViewportId::from_hash_of("no window"));
+    let builder = builder_titled(&inactive, "tool").1;
+    assert_eq!(builder.window_level, Some(egui::WindowLevel::AlwaysOnBottom), "the inactive app's unowned palette goes to the bottom");
 }
 
 /// A windowless root's focus goes back to the document window that had it last, which is resolved when the palette is
@@ -3989,6 +5679,41 @@ fn a_withdrawal_drops_the_point_aimed_requests_behind_the_one_whose_step_ran() {
     assert!(b_pressed.get(), "the key behind the click still ran");
     assert!(host.take_injected_withdrawn(), "the dropped click counts as withdrawn");
     assert!(host.injected_idle());
+}
+
+/// A chord lets go of its modifiers with its key, as a quick real chord does: chords sent one after another take no
+/// more frames than plain keys, so a client pacing a frame pair per key (journeys' repeated Ctrl+Z) sees each one run
+/// before the next and none left queued.
+#[trial]
+fn an_injected_chord_takes_as_many_frames_as_a_plain_key() {
+    let windows = Windows::new();
+    let host = WindowHost::of(&windows.ctx);
+    let (presses, modifier_left) = (Cell::new(0), Cell::new(false));
+    let frames = |count| {
+        for _ in 0..count {
+            windows.frame(vec![], vec![], |ui| {
+                ui.ctx().input(|input| {
+                    presses.set(
+                        presses.get()
+                            + input.events.iter().filter(|event| matches!(event, Event::Key { key: egui::Key::Z, pressed: true, .. })).count(),
+                    );
+                    modifier_left.set(input.modifiers.command);
+                });
+            });
+        }
+    };
+    frames(1);
+    host.inject_key(ViewportId::ROOT, Key::Z, Mods::NONE, false);
+    frames(2);
+    assert_eq!(presses.get(), 1);
+    assert!(host.injected_idle(), "a plain key takes a frame pair");
+    for round in 1..=3 {
+        host.inject_key(ViewportId::ROOT, Key::Z, Mods::CMD, false);
+        frames(2);
+        assert_eq!(presses.get(), 1 + round, "each chord runs in its own frame pair");
+        assert!(host.injected_idle(), "nothing of the chord is left queued");
+    }
+    assert!(!modifier_left.get(), "the chord's modifier is let go");
 }
 
 /// Injected input with a NaN or infinite point queues nothing, as a window never reports one, and a release at such a
@@ -5178,6 +6903,7 @@ fn a_palette_opened_under_an_open_menu_of_the_root_shows() {
 /// The main window with a menu that holds a clickable row, and a palette window at `palette` on the desktop.
 struct MenuUnderPalette {
     windows: Windows,
+    tool: WindowSpec,
     palette: Cell<Rect>,
     child_scale: Cell<Option<f32>>,
     open: Cell<bool>,
@@ -5217,8 +6943,13 @@ impl MenuUnderPalette {
 
     /// The palette over the main window's top left in `windows`, with the menu closed.
     fn in_windows(windows: Windows) -> Self {
+        Self::with_tool(windows, WindowSpec::tool())
+    }
+
+    fn with_tool(windows: Windows, tool: WindowSpec) -> Self {
         let bed = MenuUnderPalette {
             windows,
+            tool,
             palette: Cell::new(Rect::from_min_size(Pos2::ZERO + Self::ORIGIN, Vec2::splat(300.0))),
             child_scale: Cell::new(None),
             open: Cell::new(false),
@@ -5270,7 +7001,7 @@ impl MenuUnderPalette {
                     }
                 }
             });
-            Palette::new("tool", Some(WindowSpec::tool())).show(ui, |ui, _| {
+            Palette::new("tool", Some(self.tool.clone())).show(ui, |ui, _| {
                 self.key_window.set(Some(WindowHost::of(ui.ctx()).key_window()));
             });
             if self.open.get() {
@@ -6315,6 +8046,34 @@ fn a_focused_menu_above_a_palette_reports_its_owner_as_the_key_window() {
     assert_eq!(bed.key_window.get(), Some(ViewportId::ROOT), "the palette routes keys to the lifted menu's owner");
 }
 
+/// A menu above an owned Windows palette polls system activity and leaves the topmost level after a missed focus loss.
+#[trial]
+fn a_menu_above_an_owned_windows_palette_polls_for_missed_focus_loss() {
+    let system = Arc::new(FakeSystem::new());
+    let os = Os::Windows;
+    let shell = ShellInfo::default().os(os).caps(Caps::native(os));
+    let windows = Windows::with(InstallSpec::new(shell, system.clone()));
+    windows.root_env(RootEnv::default().motion(craft_behavior::MotionMode::Off));
+    system.set_app_active(Some(true));
+    let bed = MenuUnderPalette::in_windows(windows);
+    bed.open.set(true);
+    let settled = || (0..9).map(|_| bed.frame(vec![])).last().expect("the menu had time to settle");
+    let active = settled();
+    let (_, tool) = builder_titled(&active, "tool");
+    let (_, menu) = MenuUnderPalette::lifted(&active).expect("the menu has a lifted window");
+    let on_top = Some(egui::WindowLevel::AlwaysOnTop);
+    let delay = active.root_repaint.as_secs_f64();
+    assert!(delay > 1.0 && delay <= 2.0, "the root activity poll is due in more than one and at most two seconds, got {delay}s");
+
+    system.set_app_active(Some(false));
+    let clear_after_poll = settled().builders.iter().all(|(_, builder)| builder.window_level != on_top);
+    assert_eq!(
+        (tool.owner, tool.window_level, menu.window_level, clear_after_poll),
+        (Some(ViewportId::ROOT), Some(egui::WindowLevel::Normal), on_top, true),
+        "the menu over the owned palette starts topmost and clears the topmost level when the app goes inactive"
+    );
+}
+
 /// A lifted menu never requests focus for its minimized owner, which would restore that window.
 #[trial]
 fn a_menu_above_a_palette_leaves_its_minimized_owner_alone() {
@@ -6339,11 +8098,11 @@ fn a_menu_above_a_palette_leaves_its_minimized_owner_alone() {
 fn a_menu_above_a_palette_leaves_the_desktop_while_the_app_is_away() {
     for (os, gone_within) in [(Os::Windows, 2), (Os::Linux, 34), (Os::Mac, 34)] {
         let shell = ShellInfo::default().os(os).backend(Backend::X11).caps(Caps::native(os));
-        let bed = MenuUnderPalette::in_windows(Windows::with(InstallSpec::new(shell, Arc::new(FakeSystem::new()))));
+        let windows = Windows::with(InstallSpec::new(shell, Arc::new(FakeSystem::new())));
+        let bed = MenuUnderPalette::with_tool(windows, WindowSpec::tool().owned(false));
         bed.open.set(true);
-        for _ in 0..3 {
-            bed.frame(vec![]);
-        }
+        let active = (0..3).map(|_| bed.frame(vec![])).last().expect("the menu had time to settle");
+        assert_eq!(builder_titled(&active, "tool").1.window_level, Some(egui::WindowLevel::AlwaysOnTop), "{os:?}: the active palette starts topmost");
         let window = bed.window();
         let root = |focused| ViewportInfo {
             focused: Some(focused),
@@ -6367,7 +8126,8 @@ fn a_menu_above_a_palette_leaves_the_desktop_while_the_app_is_away() {
         assert!(MenuUnderPalette::lifted(&out).is_none(), "{os:?}: the menu's window goes with the app's focus");
         assert!(texts_of(&out, ViewportId::ROOT).iter().any(|(text, _)| text == "Item"), "{os:?}: the menu stays open in the main window");
         assert!(bed.closed.borrow().is_empty(), "{os:?}: nothing closed the menu");
-        assert_ne!(builder_titled(&out, "tool").1.window_level, Some(egui::WindowLevel::AlwaysOnTop), "{os:?}: the palette leaves its level");
+        let expected = if os == Os::Mac { egui::WindowLevel::Normal } else { egui::WindowLevel::AlwaysOnBottom };
+        assert_eq!(builder_titled(&out, "tool").1.window_level, Some(expected), "{os:?}: the palette drops when the app is away");
         bed.windows.root_info(root(true));
         for _ in 0..3 {
             assert!(MenuUnderPalette::palette_shown(&bed.frame(vec![]), true), "{os:?}: the palette stays shown as the app returns");
@@ -7221,7 +8981,7 @@ fn a_dialog_opening_before_a_palette_in_the_same_frame_waits_for_it_on_windows()
         windows.child_info(ViewportInfo { focused: Some(false), inner_rect: Some(rect), outer_rect: Some(rect), ..ViewportInfo::default() });
         windows.frame(vec![], vec![], |ui| {
             Palette::full_window("Dialog").show(ui, |_, _| {});
-            Palette::new("Tool", Some(WindowSpec::tool())).show(ui, |_, _| {});
+            Palette::new("Tool", Some(WindowSpec::tool().owned(false))).show(ui, |_, _| {});
         })
     };
     let opening = frame();
@@ -7233,11 +8993,63 @@ fn a_dialog_opening_before_a_palette_in_the_same_frame_waits_for_it_on_windows()
         .iter()
         .position(|out| out.commands.contains(&(dialog, ViewportCommand::Visible(true))))
         .expect("the dialog reveals in a later frame after the tool is lowered");
+    // The tool opens topmost and lowers in a later pass of the opening frame or in a frame after it.
+    let (tool, _) = builder_titled(&opening, "Tool");
     assert!(
         std::iter::once(&opening)
             .chain(frames.iter().take(shown))
-            .any(|out| builder_titled(out, "Tool").1.window_level == Some(egui::WindowLevel::Normal)),
-        "the tool becomes an ordinary window in a completed frame before the dialog reveals"
+            .any(|out| out.commands.contains(&(tool, ViewportCommand::WindowLevel(egui::WindowLevel::Normal)))),
+        "the tool receives the ordinary level in a completed frame before the dialog reveals"
+    );
+}
+
+#[trial]
+fn a_dialog_waits_for_a_lifted_menu_above_an_owned_palette_on_windows() {
+    let shell = ShellInfo::default().os(Os::Windows).caps(Caps::native(Os::Windows));
+    let windows = Windows::with(InstallSpec::new(shell, Arc::new(FakeSystem::new())));
+    windows.ctx.options_mut(|options| options.max_passes = std::num::NonZeroUsize::MIN);
+    windows.root_env(RootEnv::default().motion(craft_behavior::MotionMode::Off));
+    let desktop = Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0));
+    windows.root_info(ViewportInfo { focused: Some(true), inner_rect: Some(desktop), ..ViewportInfo::default() });
+    let place = Rect::from_min_size(Pos2::ZERO, Vec2::splat(300.0));
+    let frame = |menu, dialog| {
+        windows.child_info(ViewportInfo { focused: Some(false), inner_rect: Some(place), outer_rect: Some(place), ..ViewportInfo::default() });
+        windows.frame(vec![], vec![], |ui| {
+            if dialog {
+                Palette::full_window("Dialog").show(ui, |_, _| {});
+            }
+            if menu {
+                let overlay = layer_at_the_menu(Overlay::menu().dismiss(Dismiss::new().modal(false)));
+                let props = ContainerProps::new().mount(Mount::Layer(overlay));
+                Modal { common: Common::new(), props }.id_salt("menu").show(ui, |ui, _| {
+                    ui.label("Main menu");
+                });
+            }
+            Palette::new("tool", Some(WindowSpec::tool())).show(ui, |_, _| {});
+        })
+    };
+    for _ in 0..4 {
+        frame(false, false);
+    }
+    let settled = after_frames(6, || frame(true, false));
+    let (tool, builder) = builder_titled(&settled, "tool");
+    assert_eq!(builder.owner, Some(ViewportId::ROOT), "the main window owns the tool palette");
+    assert_eq!(builder.window_level, Some(egui::WindowLevel::Normal), "the owned tool stands at the ordinary level");
+    let (lift, builder) = MenuUnderPalette::lifted(&settled).expect("the menu has a lifted window");
+    assert_eq!(builder.window_level, Some(egui::WindowLevel::AlwaysOnTop), "the menu stands at the topmost level");
+    assert!(windows.in_front(lift, tool), "the lifted menu stands above the tool palette");
+
+    let frames: Vec<_> = (0..5).map(|_| frame(true, true)).collect();
+    let (dialog, _) = builder_titled(&frames[0], "Dialog");
+    let lowered = frames
+        .iter()
+        .position(|out| out.builders.iter().any(|(id, builder)| *id == lift && builder.window_level == Some(egui::WindowLevel::Normal)))
+        .expect("the lifted menu is built at the ordinary level");
+    let shown = frames.iter().position(|out| out.commands.contains(&(dialog, ViewportCommand::Visible(true)))).expect("the dialog reveals");
+    assert!(lowered < shown, "the lifted menu is built at the ordinary level in a completed frame before the dialog reveals");
+    assert!(
+        frames[lowered..=shown].iter().all(|out| !out.commands.contains(&(lift, ViewportCommand::WindowLevel(egui::WindowLevel::AlwaysOnTop)))),
+        "the lifted menu receives no topmost command from lowering through the dialog reveal"
     );
 }
 

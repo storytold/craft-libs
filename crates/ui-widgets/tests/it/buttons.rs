@@ -8,6 +8,7 @@ use craft_behavior::{GesturePhase, IconId, PartKey};
 use craft_host::target::Os;
 use craft_keymap::Mods;
 use craft_theme::ControlSize;
+use craft_theme::Size;
 use craft_theme::Variant;
 use craft_ui::buttons::{
     Arrangement, Button, ButtonChord, CommandSearch, ControlPlace, GroupLevel, IconButton, PushButtonLook, SplitButton, SplitMenu,
@@ -22,6 +23,7 @@ use craft_ui::pickers::ComboBox;
 use craft_ui::runtime::commands::{AppCatalog, Binding, CommandDef, CommandInput, CommandRef, CommandState, Commands as _, Dispatch, Scope};
 use craft_ui::runtime::env::{Env, InBar, in_room, with_env};
 use craft_ui::runtime::frame::take_output;
+use craft_ui::style::StyleCx;
 use craft_ui::testing::focus::key_release;
 use craft_ui::testing::input::key_press;
 use craft_ui::testing::layout::in_region;
@@ -342,6 +344,32 @@ impl HoverTrial {
     }
 }
 
+/// Only the previous hover and click state survives a pass. A one-pass report needs no separate slot per button.
+#[trial]
+fn a_button_reports_hover_without_storing_the_report_between_passes() {
+    use craft_ui::testing::memory::{slot_records_at, sub};
+
+    let last = Rc::new(Cell::new(None));
+    let out = last.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let shown = Button::new("Play").show(ui);
+        out.set(Some((shown.response.id, shown.hover)));
+    });
+    fixture.settle();
+    let (id, idle) = last.get().expect("the button ran");
+    let report = sub(id, "hover");
+    assert_eq!(idle, Hover::default());
+    assert_eq!(slot_records_at(fixture.ctx(), report), 0, "an idle button keeps no report slot");
+
+    let button = fixture.by_label("Play").expect("the button is in the access tree").center();
+    fixture.frame(vec![moved(button)]);
+    assert!(last.get().expect("the pointer entered").1.over);
+    fixture.frame(Vec::new());
+    let stayed = last.get().expect("the pointer stayed").1;
+    assert!(stayed.over && !stayed.entered);
+    assert_eq!(slot_records_at(fixture.ctx(), report), 0, "entering the button keeps no report slot");
+}
+
 #[trial]
 fn a_click_holds_until_the_pointer_leaves() {
     let mut trial = HoverTrial::new();
@@ -594,6 +622,44 @@ fn in_ribbon(ui: &mut Ui, show: impl FnOnce(&mut Ui)) {
     );
 }
 
+/// An icon-only toggle with a trailing icon has room for both icons and the gap between them in every place: side by side,
+/// and one over the other.
+#[trial]
+fn an_icon_only_toggle_has_room_for_its_trailing_icon() {
+    let places = [
+        ControlPlace::Standard,
+        ControlPlace::Ribbon,
+        ControlPlace::SideMenu,
+        ControlPlace::CallToAction,
+        ControlPlace::PageAction,
+        ControlPlace::OverPicture,
+        ControlPlace::Rack,
+        ControlPlace::PageCommit,
+    ];
+    for (density, place) in [Size::Compact, Size::Comfortable].into_iter().flat_map(|density| places.map(|place| (density, place))) {
+        for arrangement in [Arrangement::Inline, Arrangement::Stacked] {
+            let mut fixture = Fixture::new(move |ui| {
+                let set = |scope: &mut craft_ui::runtime::env::Overrides| {
+                    scope.values.set(place);
+                };
+                with_env(ui, set, |ui| {
+                    let toggle = ToggleButton::new("Bold", Bind::given(false)).icon(IconId::new("plus")).trailing_icon(IconId::new("check"));
+                    toggle.icon_only().arrangement(arrangement).show(ui);
+                });
+            });
+            fixture.density(density).settle();
+            let shown = fixture.by_label("Bold").expect("the toggle is shown").rect;
+            let (room, wanted) = StyleCx::with_root(fixture.ctx(), |cx| match arrangement {
+                Arrangement::Stacked => (shown.height(), cx.tokens.size.icon.lg + cx.control().gap + cx.glyph()),
+                _ => (shown.width(), 2.0 * cx.glyph() + cx.control().gap),
+            });
+            // A stacked face in a ribbon also keeps the room of its label's lines.
+            let roomier = place == ControlPlace::Ribbon && arrangement == Arrangement::Stacked;
+            assert!(room + 0.5 >= wanted && (roomier || room <= wanted + 0.5), "{density:?}, {place:?}, {arrangement:?}: {room} for {wanted}");
+        }
+    }
+}
+
 /// A stacked button or toggle takes the control corners: the capsule an inline button may take, stretched over an
 /// icon and two label lines, drew a pressed ribbon pen as an oval.
 #[trial]
@@ -739,6 +805,36 @@ fn a_switchs_meaning_lights_its_own_tone_only_under_the_status_look() {
     }
     assert!(mute != solo && solo != record && mute != record, "each meaning lights its own tone");
     assert_eq!(on_fill(Some(SwitchMeaning::Mute), false), on_fill(None, false), "without the status look a meaning changes nothing");
+}
+
+/// The record dot stays in its recording tone at rest. Arming a solid switch moves that
+/// tone to a distinct plate instead of telling the two states apart by colour alone.
+#[trial]
+fn a_solid_record_switch_moves_its_status_tone_from_the_dot_to_the_tile() {
+    use craft_theme::{Contrast, Mode, Rgba};
+    use craft_ui::buttons::ActiveLook;
+    use craft_ui::testing::style::tokens;
+
+    for mode in [Mode::Dark, Mode::Light] {
+        let mut fixture = Fixture::new(|ui| {
+            let _ = ToggleButton::new("Record", Bind::given(true))
+                .icon(IconId::new("circle_filled"))
+                .icon_only()
+                .meaning(SwitchMeaning::Record)
+                .active_look(ActiveLook::Solid)
+                .show(ui);
+        });
+        fixture.root_value(SwitchTones::Status);
+        fixture.theme(mode, Contrast::Standard).settle();
+        let style = fixture.styles_of(std::any::type_name::<ToggleButton<'static>>()).into_iter().next().expect("the toggle style");
+        let glyph = &style.looks.icons.first().expect("the record dot").color;
+        let plate = &style.looks.surface.as_ref().expect("the record button").fill;
+        let armed = plate.on.as_ref().expect("the active tile").rest;
+        assert_eq!(Rgba(armed.egui().to_array()), tokens(mode, Contrast::Standard).color.status.bad.solid);
+        assert_eq!(glyph.off.rest, armed);
+        assert_ne!(plate.off.rest, armed);
+        assert_ne!(glyph.on.as_ref().expect("the armed glyph").rest, armed);
+    }
 }
 
 /// Under the status look a labelled switch that says what it switches is a small filled tile at rest: a fill with no
@@ -1521,6 +1617,38 @@ fn pressed_per_frame(holds: bool, steps: impl FnOnce(Pos2, Pos2) -> Vec<Vec<Even
         .collect()
 }
 
+/// A push button that is a drag source keeps its click: a click with no travel activates it and starts no session, and
+/// a drag past the slop starts one session and activates nothing.
+#[trial]
+fn a_drag_source_push_button_clicks_and_drags() {
+    let rect = Cell::new(Rect::NOTHING);
+    let seen = RefCell::new(Vec::new());
+    let mut show = |ui: &mut Ui| {
+        let out = Button::new("Drums").drag_source(5_u32, craft_ui::contract::DragPreview::None).show(ui);
+        rect.set(out.rect);
+        seen.borrow_mut().push((out.clicks, out.drag_started(), craft_ui::runtime::drag::active::<u32>(ui.ctx()).map(|v| *v)));
+    };
+    let mut frames = Frames::new();
+    frames.idle(3, &mut show);
+    let at = rect.get().center();
+    seen.borrow_mut().clear();
+    for events in [vec![moved(at)], vec![press(at)], vec![release(at)], vec![]] {
+        frames.frame(events, &mut show);
+    }
+    assert!(seen.borrow().iter().any(|(clicks, ..)| *clicks == 1), "a click activates the button: {:?}", seen.borrow());
+    assert!(seen.borrow().iter().all(|(_, started, payload)| !started && payload.is_none()), "a click starts no session");
+    seen.borrow_mut().clear();
+    let far = at + vec2(60.0, 0.0);
+    for events in [vec![moved(at)], vec![press(at)], vec![moved(far)]] {
+        frames.frame(events, &mut show);
+    }
+    assert_eq!(seen.borrow().iter().filter(|(_, started, _)| *started).count(), 1, "a drag starts one session");
+    assert!(seen.borrow().iter().any(|(_, _, payload)| *payload == Some(5)), "the session carries the payload");
+    frames.frame(vec![release(far)], &mut show);
+    frames.frame(vec![], &mut show);
+    assert!(seen.borrow().iter().all(|(clicks, ..)| *clicks == 0), "a drag activates nothing: {:?}", seen.borrow());
+}
+
 /// `ButtonOutput::held` of each frame of `steps` for a button that does not hold the pointer.
 fn held_per_frame(steps: impl FnOnce(Pos2, Pos2) -> Vec<Vec<Event>>) -> Vec<bool> {
     pressed_per_frame(false, steps).iter().map(|pressed| pressed.held).collect()
@@ -1864,6 +1992,38 @@ fn fills_in(shapes: &[egui::Shape], within: Rect) -> Vec<egui::Color32> {
         .collect()
 }
 
+/// A toolbar can give each icon its own neutral face without changing the pitch or the on mark.
+#[trial]
+fn a_filled_icon_key_keeps_its_target_and_distinguishes_the_selected_key() {
+    use craft_ui::buttons::{ActiveLook, FILLED};
+    let paint = |variant, selected| {
+        let mut frames = Frames::new();
+        let rect = Cell::new(Rect::NOTHING);
+        let mut show = |ui: &mut Ui| {
+            with_env(
+                ui,
+                |overrides| {
+                    overrides.values.set(ActiveLook::Solid);
+                },
+                |ui| {
+                    let out = IconButton::new(IconId::new("play")).label("Play").variant(variant).selected(selected).show(ui);
+                    rect.set(out.response.rect);
+                },
+            );
+        };
+        let _ = frames.frame_shapes(&mut show);
+        let shapes = frames.frame_shapes(&mut show);
+        (rect.get(), fills_in(&shapes, rect.get()))
+    };
+    let (ghost, bare) = paint(Variant::GHOST, false);
+    let (button, off) = paint(FILLED, false);
+    let (active, on) = paint(FILLED, true);
+    assert_eq!(ghost, button);
+    assert_eq!(active, button);
+    assert!(!off.is_empty() && off != bare, "a resting key keeps its own face");
+    assert_ne!(off, on, "the on colour still marks the selected key");
+}
+
 /// An app's labelled toggles may show on in their own look (`TextToggleLook`) while its icon toggles keep the scope's
 /// `ActiveLook`: in one panel, the labelled toggle's on plate follows the value and the icon toggle's does not.
 #[trial]
@@ -1969,6 +2129,54 @@ fn a_flat_labelled_toggle_paints_no_face_while_off_and_its_plate_while_on() {
     assert!(paint(solid, false) > 0, "a secondary labelled toggle paints its face while off");
     assert_eq!(paint(solid.flat(), false), 0, "a flat one paints its label alone while off");
     assert!(paint(solid.flat(), true) > 0, "a flat one paints its on plate while on");
+}
+
+/// A filled off tile stays visible without boxing each label. Selection must still read separately.
+#[trial]
+fn a_filled_text_toggle_uses_its_face_for_separation_and_preserves_the_on_colour() {
+    let toggle = std::any::type_name::<ToggleButton<'static>>();
+    let paint = |look| {
+        let (surface, _) = seen(toggle, "Snap", move |ui| {
+            with_env(
+                ui,
+                |overrides| {
+                    overrides.values.set(look);
+                },
+                |ui| {
+                    let _ = ToggleButton::new("Snap", Bind::given(false)).show(ui);
+                },
+            );
+        });
+        surface.expect("a toggle face")
+    };
+    let look = TextToggleLook::new(craft_ui::buttons::ActiveLook::Solid);
+    let (outline, filled) = (paint(look), paint(look.filled()));
+    assert_ne!(outline.fill.off.rest, filled.fill.off.rest);
+    assert_eq!(outline.fill.on, filled.fill.on);
+    assert_ne!(filled.fill.off.rest, filled.fill.on.expect("selected face").rest);
+    assert!(filled.border.as_ref().is_none_or(|edge| edge.off.rest.egui().a() == 0));
+}
+
+// A prominent picker value uses the requested type for the button's measure and its painted face.
+#[trial]
+fn a_picker_buttons_prominent_value_measures_and_paints_at_its_own_size() {
+    use craft_ui::buttons::ButtonFrame;
+    use craft_ui::primitives::HAlign;
+    use craft_ui::style::TypeRole;
+    let measure = |prominent| {
+        let mut fixture = Fixture::new(move |ui| {
+            let button = Button::new("Current selection").frame(ButtonFrame::Dropdown).align(HAlign::End);
+            let button = if prominent { button.text_role(TypeRole::Heading) } else { button };
+            button.show(ui);
+        });
+        fixture.settle();
+        let Some(button) = fixture.by_label("Current selection") else { panic!("the button keeps its name") };
+        let Some(run) = fixture.texts().iter().find(|run| run.text == "Current selection") else { panic!("the complete value is painted") };
+        (button.rect.width(), run.rect.width())
+    };
+    let (width, painted) = measure(false);
+    let (larger, text) = measure(true);
+    assert!(larger > width && text > painted, "the face and the text grow together");
 }
 
 /// The colour the first vertex of the text run `label` is painted in.
@@ -2085,4 +2293,74 @@ fn a_page_commit_button_is_taller_than_a_standard_one() {
     let commit = placed_button(ControlPlace::PageCommit);
     assert!(commit.height() >= standard.height() + 4.0, "taller: {commit:?} against {standard:?}");
     assert!(commit.width() >= standard.width(), "no narrower: {commit:?} against {standard:?}");
+}
+
+/// A read-out button reports the figure it shows as its node's value (`Button::value`), as a read-out field does, so a
+/// script reading a mixer strip's peak finds the level on the button it clicks to reset it; a plain button reports none.
+/// Guards against a button that could carry no value (L-223).
+#[trial]
+fn a_read_out_button_reports_its_value() {
+    let mut fixture = Fixture::new(|ui| {
+        let _ = Button::new("Peak").value("-3.0 dB").automation_key("peak").show(ui);
+        let _ = Button::new("Reset").automation_key("reset").show(ui);
+    });
+    fixture.settle();
+    let tree = fixture.tree();
+    let node = |key: &str| *tree.find_key(key).first().unwrap_or_else(|| panic!("{key} is shown"));
+    assert_eq!(tree.role_of(node("peak")), Some(Role::BUTTON), "the read-out stays a button");
+    assert_eq!(tree.value_of(node("peak")), Some("-3.0 dB"), "the read-out reports its figure");
+    assert_eq!(tree.value_of(node("reset")), None, "a plain button reports no value");
+}
+
+/// A tinted button's source colour is a separate mark. Its selection stays visible over the tint
+/// while leaving the hit target and the label alone in either direction.
+#[trial]
+fn a_tinted_button_keeps_its_leading_stripe_and_selected_edge() {
+    use craft_i18n::Direction;
+    use craft_theme::Rgba;
+    use craft_ui::style::DataColor;
+    use egui::{Color32, Shape};
+
+    let stripe = Color32::from_rgb(221, 157, 71);
+    let tint = Color32::from_rgb(84, 56, 42);
+    for direction in [Direction::Ltr, Direction::Rtl] {
+        let shown = |selected: bool| {
+            let mut fixture = Fixture::new(move |ui| {
+                Button::new("Bass").tint(Rgba::rgb(84, 56, 42)).stripe(DataColor::new(stripe)).selected(selected).show(ui);
+            });
+            fixture.direction(direction).settle();
+            let shapes = fixture.frame_shapes();
+            let mark = shapes
+                .iter()
+                .find_map(|shape| match shape {
+                    Shape::Rect(r) if r.fill == stripe => Some(r.rect),
+                    _ => None,
+                })
+                .expect("the colour stripe");
+            let label = shapes
+                .iter()
+                .find_map(|shape| match shape {
+                    Shape::Text(t) if t.galley.text() == "Bass" => Some(t.visual_bounding_rect()),
+                    _ => None,
+                })
+                .expect("the channel label");
+            let (at, face) = shapes
+                .iter()
+                .enumerate()
+                .find_map(|(at, shape)| match shape {
+                    Shape::Rect(r) if r.fill == tint => Some((at, r.rect)),
+                    _ => None,
+                })
+                .expect("the tint");
+            assert!(face.contains_rect(mark) && mark.height() > mark.width());
+            assert!(if direction == Direction::Ltr { mark.right() <= label.left() } else { mark.left() >= label.right() });
+            let outlined = shapes
+                .iter()
+                .skip(at + 1)
+                .any(|shape| matches!(shape, Shape::Rect(r) if r.rect == face && r.stroke.width > 0.0 && r.stroke.color.a() > 0));
+            assert_eq!(outlined, selected);
+            (face, mark, label)
+        };
+        assert_eq!(shown(false), shown(true));
+    }
 }

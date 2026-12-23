@@ -3,30 +3,38 @@
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
 
-use craft_behavior::{Axis, Metrics, PointerButton, PressPhase, Sense};
+use std::ops::Range;
+
+use craft_behavior::scroll::ScrollSpan;
+use craft_behavior::{Axis, GesturePhase, Metrics, PartKey, PartRef, PointerButton, PressPhase, Sense};
+use craft_theme::Opacity;
 use craft_ui::contract::{
-    Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, MeasureCx, Outcome, PaintUi, Pointer as _, Props as _, Role,
+    Access, Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, MeasureCx, Outcome, PaintUi, PartsCx, Pointer as _, Props as _,
+    Remember as _, Role, THUMB, THUMB_END, THUMB_START,
 };
-use craft_ui::primitives::{PaintShape, StrokeWidth};
+use craft_ui::primitives::{PaintShape, ScrollBar, StrokeWidth};
+use craft_ui::runtime::access::Numeric;
 use craft_ui::runtime::env::Label;
-use craft_ui::style::{ComponentStyle, DataColor, StyleColor, StyleCx};
-use egui::{Color32, CornerRadius, Pos2, Rangef, Rect, Response, Vec2, pos2};
+use craft_ui::style::{ComponentStyle, DataColor, Stateful, States, StyleColor, StyleCx};
+use egui::{Color32, CornerRadius, Rangef, Rect, Response, Vec2, pos2};
 
 use crate::time::{Tick, TimeRange, TimeView};
 
-/// The overview shows this long past the content's end (SoundCraft `universe.rs:16`).
-const TAIL_SECONDS: f64 = 10.0;
 /// The room a run leaves above and below in its row, and the least width of a run, in points
 /// (SoundCraft `universe.rs:25`, `:26`).
 const RUN_INSET: f32 = 0.5;
 const RUN_MIN_WIDTH: f32 = 1.0;
-/// The overview's height, in control heights.
-const HEIGHT_IN_CONTROLS: f32 = 1.5;
+/// The least height of a run, in points: a timeline with more tracks than the overview has room for at this height
+/// shows the tracks that fit, from the top (production loopcraft `overview.rs:17`, `:55-60`).
+const RUN_MIN_HEIGHT: f32 = 1.0;
+/// The overview's scroll part: the whole rect is its track, the window its thumb.
+const OVERVIEW: PartKey = PartKey::new("overview");
 
-/// The time the overview spans: the content's end plus the tail.
-fn overview_total(end: Tick) -> Tick {
-    end + Tick::from_seconds_f64(TAIL_SECONDS)
-}
+/// The end of the overview's span, in seconds, as it stood when the press on the overview went down: while the press
+/// holds, the strip keeps this span, so the runs stay put under the pointer while an end drag resizes the window.
+/// Written on the press's Down and cleared on its release or cancel.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Frozen(f64);
 
 /// A run of touching clips of one colour on one track, along the overview's width.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -38,6 +46,32 @@ pub struct OverviewRun {
     pub span: Rangef,
     /// The run's fill colour.
     pub color: Color32,
+    /// Whether the run's clips are muted: drawn dimmed.
+    pub muted: bool,
+}
+
+/// A clip as the overview shows it: its range, its colour, and whether it is muted.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct OverviewClip {
+    /// The clip's place on the timeline.
+    pub range: TimeRange,
+    /// The clip's fill colour.
+    pub color: Color32,
+    /// Whether the clip is muted: drawn dimmed.
+    pub muted: bool,
+}
+
+impl OverviewClip {
+    /// An unmuted clip over `range` filled `color`.
+    pub fn new(range: TimeRange, color: Color32) -> Self {
+        OverviewClip { range, color, muted: false }
+    }
+
+    /// The clip muted or not.
+    pub fn muted(self, muted: bool) -> Self {
+        OverviewClip { muted, ..self }
+    }
 }
 
 /// The runs of every track of a timeline, laid out along an overview of some width; [`TimelineOverview`] spreads the
@@ -47,41 +81,50 @@ pub struct OverviewRun {
 pub struct OverviewRuns {
     /// The number of tracks, each a row.
     pub tracks: usize,
+    /// The length the runs were laid out over, from zero: a run's x maps back to time through it.
+    pub span: Tick,
     /// The width the runs were laid out for, in points.
     pub width: f32,
     /// The runs, track by track.
     pub runs: Vec<OverviewRun>,
 }
 
-/// The overview's runs for `tracks` (each a list of clip ranges and colours, in time order) along an overview `width`
-/// points across, over the content's `end` plus the tail the overview adds. Each clip is at least one point wide, and
-/// neighbours of one colour that touch or overlap merge into one run, which covers exactly the same pixels in the same
-/// order (a drum edit holds tens of thousands of clips under a point wide). The app caches the result per document
-/// revision and width.
+/// The overview's runs for `tracks` (each a list of clips, in time order) along an overview `width` points across, over
+/// `span`: the whole length the caller shows, its content's end and whatever room it keeps past it. Each clip is at
+/// least one point wide, and neighbours of one colour and one muted state that touch or overlap merge into one run,
+/// which covers exactly the same pixels in the same order (a drum edit holds tens of thousands of clips under a point
+/// wide). A clip that starts in the pixel column its open run starts in joins that run whatever its colour, and the
+/// run takes the look of the clip that reaches furthest: a pixel shows one colour, so a track has at most one run per
+/// pixel column however many clips it holds. The app caches the result per document revision and width.
 // soundcraft: crates/ui-egui/src/edit_window/universe.rs:15 `universe_runs`.
-pub fn overview_runs(tracks: &[Vec<(TimeRange, Color32)>], end: Tick, width: f32) -> OverviewRuns {
-    let total = overview_total(end).0.max(1) as f32;
+pub fn overview_runs(tracks: &[Vec<OverviewClip>], span: Tick, width: f32) -> OverviewRuns {
+    let total = span.0.max(1) as f32;
     let mut runs = Vec::new();
     for (track, clips) in tracks.iter().enumerate() {
-        let block = |from: f32, to: f32, color: Color32| OverviewRun { track, span: Rangef::new(from, to), color };
-        let mut run: Option<(f32, f32, Color32)> = None;
-        for &(range, color) in clips {
+        let block = |(from, to, color, muted): (f32, f32, Color32, bool)| OverviewRun { track, span: Rangef::new(from, to), color, muted };
+        let mut run: Option<(f32, f32, Color32, bool)> = None;
+        for &OverviewClip { range, color, muted } in clips {
             let from = range.start.0 as f32 / total * width;
             let to = (range.end().0 as f32 / total * width).max(from + RUN_MIN_WIDTH);
             run = match run {
-                Some((a, b, held)) if held == color && from >= a && from <= b => Some((a, b.max(to), held)),
-                Some((a, b, held)) => {
-                    runs.push(block(a, b, held));
-                    Some((from, to, color))
+                Some((a, b, held, held_muted)) if held == color && held_muted == muted && from >= a && from <= b => {
+                    Some((a, b.max(to), held, held_muted))
                 }
-                None => Some((from, to, color)),
+                Some((a, b, held, held_muted)) if from >= a && from.floor() <= a.floor() => {
+                    Some(if to > b { (a, to, color, muted) } else { (a, b, held, held_muted) })
+                }
+                Some(open) => {
+                    runs.push(block(open));
+                    Some((from, to, color, muted))
+                }
+                None => Some((from, to, color, muted)),
             };
         }
-        if let Some((a, b, held)) = run {
-            runs.push(block(a, b, held));
+        if let Some(open) = run {
+            runs.push(block(open));
         }
     }
-    OverviewRuns { tracks: tracks.len(), width, runs }
+    OverviewRuns { tracks: tracks.len(), span, width, runs }
 }
 
 /// The style of the overview.
@@ -90,80 +133,118 @@ pub fn overview_runs(tracks: &[Vec<(TimeRange, Color32)>], end: Tick, width: f32
 pub struct OverviewStyle {
     #[style(metrics)]
     metrics: Metrics,
-    /// The outline of the box that marks the visible window.
+    /// The box that marks the visible window: its outline, and its fill at [`Opacity::WASH`].
     window: StyleColor,
+    /// The opacity of the window box's outline: [`Opacity::SECONDARY`] at rest, in full while the bar is hovered or
+    /// pressed.
+    outline: Stateful<f32>,
+    /// The recessed well the runs sit in, the scroll part's track.
+    track: StyleColor,
     /// The playhead's line.
     playhead: StyleColor,
-    /// The window box's corners.
+    /// The well's and the window box's corners.
     radius: CornerRadius,
     /// How far the window box reaches above and below the runs.
     overhang: f32,
     /// The overview's height.
     height: f32,
+    /// The shortest the window box gets, the scroll part's least thumb, so the box and its hit zones agree.
+    min_thumb: f32,
 }
 
-/// Pro Tools' Universe (SoundCraft): the runs, the visible window as a box, the playhead while playing; a click or
-/// drag centres the window at the pointer, changing the view's start. Total time is the content end plus 10
-/// seconds. Not a Tab stop (pointer-only; the time area scrolls from the keyboard); AccessKit: an image named by
-/// the overview's label.
+/// The whole timeline in miniature (SoundCraft): each track's runs in a recessed well, the visible window as a box,
+/// the playhead while playing. The overview is a horizontal scroll bar over the timeline: dragging the window
+/// scrolls, dragging either of its ends zooms about the other end, and a press on the well outside the window pages
+/// toward the press. While a press holds, the strip keeps the span it had at the press. The overview spans from zero
+/// to the runs' span or the window's end, whichever is later. Not a Tab stop (the time area scrolls from the
+/// keyboard); AccessKit: a scroll bar named by the overview's label.
 #[derive(craft_ui::contract::Component, craft_ui::contract::Props)]
 pub struct TimelineOverview<'a> {
     #[common]
     common: Common,
     runs: &'a OverviewRuns,
     view: Bind<'a, TimeView>,
+    /// The sequence's end, as the host gives it to [`TimelineView`](super::TimelineView): the widest zoom shows it
+    /// whole.
     end: Tick,
-    /// The width of the timeline's time area, in points: the width of the window box.
+    /// The width of the timeline's time area, in points: the window box covers what it shows.
     #[prop(quantity = "points")]
     shown_width: f32,
     /// The playhead to draw; none draws none.
     #[prop]
     playhead: Option<Tick>,
+    /// The span frozen by the held press, as `update` left it, for `paint` and `access`.
+    frozen: Option<Frozen>,
 }
 
 impl<'a> TimelineOverview<'a> {
-    /// An overview named `label` of `runs` over `end`, that edits `view`.
+    /// An overview named `label` of `runs`, that edits `view`; it spans from zero to `runs.span` or the window's end,
+    /// whichever is later. `end` is the sequence's end, the one the host gives [`TimelineView`](super::TimelineView):
+    /// the widest zoom shows it whole, as the view's own limit does.
     pub fn new(label: impl Into<Label>, runs: &'a OverviewRuns, view: Bind<'a, TimeView>, end: Tick) -> Self {
-        TimelineOverview { common: Common::new(), runs, view, end, shown_width: 0.0, playhead: None }.label(label).ltr_axis()
+        TimelineOverview { common: Common::new(), runs, view, end, shown_width: 0.0, playhead: None, frozen: None }.label(label).ltr_axis()
     }
 
-    /// The fraction of the overview's span the window covers.
-    fn shown_fraction(&self, view: &TimeView) -> f64 {
-        let seconds = f64::from(self.shown_width) / view.points_per_second.max(f64::EPSILON);
-        Tick::from_seconds_f64(seconds).0 as f64 / overview_total(self.end).0.max(1) as f64
+    /// The scroll span of `view`, in seconds: the content from zero to the runs' span or the window's end, whichever is
+    /// later, or to `frozen` while a press holds; the visible range is the window. An end drag shows between the
+    /// closest zoom's seconds and the floor's, the limits [`TimelineView`](super::TimelineView)'s bar uses, so the
+    /// overview, the bar and the wheel stop at one zoom. `None` for a zero or non-finite zoom or width.
+    fn span(&self, view: &TimeView, frozen: Option<Frozen>) -> Option<ScrollSpan> {
+        let (pps, width) = (view.points_per_second, f64::from(self.shown_width));
+        if !(pps > 0.0 && pps.is_finite() && width > 0.0 && width.is_finite()) {
+            return None;
+        }
+        let start = view.start.seconds();
+        let visible = start..start + width / pps;
+        let end = frozen.map_or(self.runs.span.seconds(), |Frozen(end)| end).max(visible.end);
+        let floor = TimeView::least_zoom(self.end, self.shown_width);
+        Some(ScrollSpan::new(0.0..end, visible).resize_ends(width / TimeView::MAX_ZOOM..=width / floor))
     }
 
-    /// The view that centres the window at `x`, on an overview in `rect`.
-    fn centred(&self, view: &TimeView, rect: Rect, x: f32) -> TimeView {
-        let at = f64::from((x - rect.min.x) / rect.width().max(f32::EPSILON));
-        let first = (at - self.shown_fraction(view) / 2.0).clamp(0.0, 1.0);
-        TimeView { start: Tick((first * overview_total(self.end).0.max(1) as f64).round() as i64), ..*view }
+    /// The end of the overview's content in seconds: the span's while it is valid, else the runs' span.
+    fn content_end(&self, span: Option<&ScrollSpan>) -> f64 {
+        span.map_or(self.runs.span.seconds(), |span| span.content.end)
     }
 
-    /// Where `run` sits on an overview in `rect`: its track's row of the band the window box overhangs, inset by
-    /// [`RUN_INSET`] above and below, and its span stretched from the width the runs were laid out for.
-    fn run_rect(&self, run: &OverviewRun, rect: Rect, style: &OverviewStyle) -> Rect {
+    /// The view whose window covers `range`, the range the scroll part moved to from `shown`, the window as the span
+    /// had it: a changed length sets the zoom to fit it, within the limits, and the start always follows. `None` for an
+    /// empty range, and for the window itself (a cancelled press that never moved hands it back), which moves nothing.
+    fn moved(&self, view: &TimeView, shown: &Range<f64>, range: &Range<f64>) -> Option<TimeView> {
+        let seconds = range.end - range.start;
+        if !(seconds > 0.0 && seconds.is_finite()) || range == shown {
+            return None;
+        }
+        let mut next = *view;
+        let zoomed = ((shown.end - shown.start) - seconds).abs() > f64::EPSILON;
+        if zoomed {
+            let floor = TimeView::least_zoom(self.end, self.shown_width);
+            next.points_per_second = (f64::from(self.shown_width) / seconds).clamp(floor, TimeView::MAX_ZOOM);
+        }
+        next.start = Tick::from_seconds_f64(range.start.max(0.0));
+        Some(next)
+    }
+
+    /// Where `run` sits on an overview in `rect` whose content ends at `end` seconds: its track's row of the band the
+    /// window box overhangs, inset by [`RUN_INSET`] above and below, and its span mapped back to time through the runs'
+    /// span, then onto `rect` through `end`. The rows share the band but are never shorter than [`RUN_MIN_HEIGHT`]; the
+    /// inset gives way first, so a row too low for it holds a run as high as the row. `None` for a run whose row that
+    /// leaves below the band, which is not drawn.
+    fn run_rect(&self, run: &OverviewRun, rect: Rect, style: &OverviewStyle, end: f64) -> Option<Rect> {
         let band = rect.shrink2(Vec2::new(0.0, style.overhang));
-        let row = band.height() / self.runs.tracks.max(1) as f32;
-        let stretch = if self.runs.width > 0.0 { rect.width() / self.runs.width } else { 0.0 };
+        let row = (band.height() / self.runs.tracks.max(1) as f32).max(RUN_MIN_HEIGHT);
+        let inset = RUN_INSET.min((row - RUN_MIN_HEIGHT) / 2.0);
         let top = band.min.y + run.track as f32 * row;
-        Rect::from_min_max(
-            pos2(rect.min.x + run.span.min * stretch, top + RUN_INSET),
-            pos2(rect.min.x + run.span.max * stretch, top + row - RUN_INSET),
-        )
-    }
-
-    /// The window box of `view`, in `rect`.
-    fn window(&self, view: &TimeView, rect: Rect) -> Rect {
-        let total = overview_total(self.end).0.max(1) as f64;
-        let first = (view.start.0 as f64 / total) as f32;
-        let last = first + self.shown_fraction(view) as f32;
-        Rect::from_min_max(pos2(rect.min.x + first * rect.width(), rect.min.y), pos2(rect.min.x + last.min(1.0) * rect.width(), rect.max.y))
+        if top + row > band.max.y {
+            return None;
+        }
+        let share = if end > 0.0 { (self.runs.span.seconds() / end) as f32 } else { 0.0 };
+        let stretch = if self.runs.width > 0.0 { rect.width() / self.runs.width * share } else { 0.0 };
+        Some(Rect::from_min_max(pos2(rect.min.x + run.span.min * stretch, top + inset), pos2(rect.min.x + run.span.max * stretch, top + row - inset)))
     }
 }
 
 impl Component for TimelineOverview<'_> {
-    const ROLE: Role = Role::IMAGE;
+    const ROLE: Role = Role::SCROLL_BAR;
     const OVERLAYS: bool = false;
     const SINGLE_VALUE: bool = true;
     type Style = OverviewStyle;
@@ -174,19 +255,20 @@ impl Component for TimelineOverview<'_> {
         OverviewStyle {
             metrics: Metrics::new(),
             window: cx.color(tokens.color.overlay.line),
+            outline: Stateful::new(Opacity::SECONDARY).off(States::new(Opacity::SECONDARY, 1.0, 1.0, Opacity::SECONDARY)),
+            track: cx.color(tokens.color.surface.sunken),
             // the playhead's colour of the app's timeline look
-            playhead: cx.color(match cx.env::<super::view::TimelineLook>() {
-                super::view::TimelineLook::Video => tokens.color.line.focus,
-                _ => tokens.color.accent.indicator,
-            }),
+            playhead: super::view::playhead_color(cx),
             radius: cx.field().radius,
             overhang: tokens.space.gap.tight,
-            height: cx.control().height * HEIGHT_IN_CONTROLS,
+            height: tokens.size.bar.overview,
+            min_thumb: cx.scroll_bar().min_thumb,
         }
     }
 
+    /// The overview senses nothing itself: its scroll part takes the presses.
     fn sense(&self) -> Sense {
-        Sense::DRAG
+        Sense::empty()
     }
 
     fn fills(&self) -> Option<Axis> {
@@ -201,41 +283,106 @@ impl Component for TimelineOverview<'_> {
         Some(self.view.reborrow())
     }
 
-    /// A press, a drag and the release centre the window at the pointer: one gesture from press to release.
+    /// The whole rect is one horizontal scroll part over the span; the pipeline runs its window drag, its end drags
+    /// and its page press.
+    fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
+        let Some(view) = cx.value().copied() else { return };
+        if rect.width() <= 0.0 {
+            return;
+        }
+        let Some(span) = self.span(&view, cx.press_slot::<Frozen>()) else { return };
+        cx.scroll(OVERVIEW, rect, Axis::X, span);
+    }
+
+    /// One edit gesture from a primary press's Down on the scroll part (the well, the window or either of its ends) to
+    /// its release: the Down begins the gesture and freezes the strip's span, each move the part reports becomes the
+    /// view whose window covers it, the release commits, and a cancelled press cancels, which restores the view held
+    /// at the Down. A press that does not move (a click on the window) commits the view it began with. A second pass
+    /// of a frame sees no second Down and a move of its own pass only (a drag's later pass moves by nothing, which
+    /// proposes the value already proposed), so it repeats no move.
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
         let Some(view) = cx.value().copied() else { return };
-        let phase = cx.press().phase;
-        let (at, last): (Option<Pos2>, bool) = match phase {
-            PressPhase::Down { start, .. } if start.button == PointerButton::Primary => (Some(start.origin), false),
-            PressPhase::DragStart { pos, start, .. } | PressPhase::Drag { pos, start, .. } if start.button == PointerButton::Primary => {
-                (Some(pos), false)
-            }
-            PressPhase::Release { pos, start, .. } if start.button == PointerButton::Primary => (Some(pos), true),
-            _ => (None, false),
-        };
-        let Some(at) = at else { return };
-        if matches!(phase, PressPhase::Down { .. }) {
+        if matches!(cx.gesture(), Some(GesturePhase::Cancel)) {
+            *cx.press_slot::<Frozen>() = None;
+            self.frozen = None;
+            return;
+        }
+        let phase = [PartRef::from(OVERVIEW), OVERVIEW.at(THUMB), OVERVIEW.at(THUMB_START), OVERVIEW.at(THUMB_END)]
+            .into_iter()
+            .filter_map(|part| cx.part_if_declared(part).map(|result| result.press.phase))
+            .find(|phase| phase.start().is_some_and(|start| start.button == PointerButton::Primary));
+        if let Some(PressPhase::Down { .. }) = phase {
+            *cx.press_slot::<Frozen>() = self.span(&view, None).map(|span| Frozen(span.content.end));
             cx.begin();
         }
-        cx.propose(self.centred(&view, cx.rect, at.x));
-        if last {
+        if let Some(PressPhase::Cancel { reason, .. }) = phase {
+            *cx.press_slot::<Frozen>() = None;
+            self.frozen = None;
+            cx.cancel(reason.into());
+            return;
+        }
+        let span = self.span(&view, *cx.press_slot::<Frozen>());
+        let pressed = phase.is_some_and(|phase| phase.button_down());
+        if let (Some(span), Some(range)) = (span.as_ref(), cx.scroll_moved(OVERVIEW))
+            && let Some(next) = self.moved(&view, &span.visible, &range)
+        {
+            if pressed || cx.gesture_before().is_some() {
+                cx.propose(next);
+            } else if next != view {
+                // An AccessKit click on the track pages at once.
+                cx.set(next);
+            }
+        }
+        if let Some(PressPhase::Release { .. }) = phase {
+            *cx.press_slot::<Frozen>() = None;
             cx.commit();
+        }
+        self.frozen = *cx.press_slot::<Frozen>();
+    }
+
+    /// The well, the runs (muted ones faded), the window box over the same thumb the scroll part hits, outlined in full
+    /// while the bar is hovered or pressed, then the playhead.
+    fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
+        let (rect, style) = (cx.rect, cx.style);
+        let span = cx.value().and_then(|view| self.span(view, self.frozen));
+        let end = self.content_end(span.as_ref());
+        let draw = ui.draw();
+        draw.fill(&PaintShape::Rect(rect, style.radius), style.track);
+        for run in &self.runs.runs {
+            let Some(run_rect) = self.run_rect(run, rect, style, end) else { continue };
+            let shape = PaintShape::Rect(run_rect, CornerRadius::ZERO);
+            if run.muted {
+                draw.faded(Opacity::DISABLED, |draw| draw.data_fill(&shape, DataColor::new(run.color)));
+            } else {
+                draw.data_fill(&shape, DataColor::new(run.color));
+            }
+        }
+        if let Some(span) = &span {
+            let window = PaintShape::Rect(ScrollBar::thumb(style.min_thumb, rect, Axis::X, cx.flow.is_rtl(), span), style.radius);
+            draw.faded(Opacity::WASH, |draw| draw.fill(&window, style.window));
+            let outline = cx.scroll_bar_state(OVERVIEW).resolve(&style.outline);
+            draw.faded(outline, |draw| draw.stroke(&window, StrokeWidth::Medium, style.window));
+        }
+        if let Some(playhead) = self.playhead
+            && end > 0.0
+        {
+            let x = rect.min.x + (playhead.seconds() / end) as f32 * rect.width();
+            if (rect.min.x..=rect.max.x).contains(&x) {
+                draw.stroke(&PaintShape::Path(vec![pos2(x, rect.min.y), pos2(x, rect.max.y)]), StrokeWidth::Thin, style.playhead);
+            }
         }
     }
 
-    fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
-        let Some(view) = cx.value().copied() else { return };
-        let (rect, style) = (cx.rect, cx.style);
-        let draw = ui.draw();
-        for run in &self.runs.runs {
-            draw.data_fill(&PaintShape::Rect(self.run_rect(run, rect, style), CornerRadius::ZERO), DataColor::new(run.color));
-        }
-        draw.stroke(&PaintShape::Rect(self.window(&view, rect), style.radius), StrokeWidth::Medium, style.window);
-        if let Some(playhead) = self.playhead {
-            let total = overview_total(self.end).0.max(1) as f64;
-            let x = rect.min.x + (playhead.0 as f64 / total) as f32 * rect.width();
-            draw.stroke(&PaintShape::Path(vec![pos2(x, rect.min.y), pos2(x, rect.max.y)]), StrokeWidth::Thin, style.playhead);
-        }
+    /// A scroll bar whose value is the window's start past zero, out of the room the window leaves, named by the label.
+    fn access(&self, access: &mut Access, cx: &Cx<'_, Self>) {
+        access.orientation(Axis::X);
+        let Some(span) = cx.value().and_then(|view| self.span(view, self.frozen)) else {
+            access.numeric(Numeric::empty(0.0..=0.0));
+            return;
+        };
+        let room = (span.content.end - span.content.start - (span.visible.end - span.visible.start)).max(0.0);
+        let position = (span.visible.start - span.content.start).clamp(0.0, room);
+        access.numeric(Numeric::new(position, 0.0..=room));
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> TimelineOverviewOutput {
@@ -247,7 +394,7 @@ impl Component for TimelineOverview<'_> {
 #[derive(Debug)]
 #[non_exhaustive]
 pub struct TimelineOverviewOutput {
-    /// The view: a click or drag centres the window, one gesture from press to release.
+    /// The view: a window drag, an end drag or a page press on the well, one gesture from the press to the release.
     pub view: EditResponse<TimeView>,
 }
 
