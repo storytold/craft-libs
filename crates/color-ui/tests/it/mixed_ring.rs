@@ -4,7 +4,7 @@
 use craft_behavior::Mixed;
 use craft_color_ui::ui::{Paint, PaintChip, PaintChipSize, PairWell, SwatchPair, Well};
 use craft_theme::{Contrast, Mode, Rgba, Srgba, contrast_ratio};
-use craft_ui::contract::{Bind, Show as _, ShowContainer as _};
+use craft_ui::contract::{Bind, Props as _, Show as _, ShowContainer as _};
 use craft_ui::layout_components::Stack;
 use craft_ui::primitives::MixedMark;
 use craft_ui::style::SurfaceKind;
@@ -29,23 +29,30 @@ fn mixed_wells(mark: MixedMark) -> Fixture {
     })
 }
 
-/// The open middle of the well at `well`: inside the innermost outline round its center, when that outline leaves a band
-/// round it.
-fn hole(shapes: &[Shape], well: Rect) -> Option<Rect> {
-    let outlines = shapes.iter().filter_map(|shape| match shape {
-        Shape::Rect(rect) if rect.stroke.width > 0.0 && rect.stroke.color.a() > 0 && rect.rect.center().distance(well.center()) < 1.0 => {
-            Some(rect.rect.shrink(rect.stroke.width))
-        }
-        _ => None,
-    });
-    outlines.min_by(|a, b| a.area().total_cmp(&b.area())).filter(|inside| inside.height() < well.height() * 0.7)
+/// The open middle of the well in the control at `control`: inside the innermost outline round its center, when that
+/// outline leaves a band between it and the outermost one.
+fn hole(shapes: &[Shape], control: Rect) -> Option<Rect> {
+    let outlines: Vec<_> = shapes
+        .iter()
+        .filter_map(|shape| match shape {
+            Shape::Rect(rect) if rect.stroke.width > 0.0 && rect.stroke.color.a() > 0 && rect.rect.center().distance(control.center()) < 1.0 => {
+                Some(rect)
+            }
+            _ => None,
+        })
+        .collect();
+    let well = outlines.iter().map(|outline| outline.rect.height()).fold(0.0, f32::max);
+    let inside = outlines.iter().map(|outline| outline.rect.shrink(outline.stroke.width)).min_by(|a, b| a.area().total_cmp(&b.area()))?;
+    (inside.height() < well * 0.7).then_some(inside)
 }
 
 /// The bounds and color of each mixed mark drawn over the center of `well`: a level line, or the ink of a question mark.
 fn marks(shapes: &[Shape], well: Rect) -> Vec<(Rect, Color32)> {
     let marks = shapes.iter().filter_map(|shape| match shape {
         Shape::Text(text) if text.galley.text() == "?" => {
-            Some((text.galley.mesh_bounds.translate(text.pos.to_vec2()), text.galley.job.sections.first()?.format.color))
+            // The glyph's own vertices: a fade changes them and not the layout's color.
+            let color = text.galley.rows.first()?.row.visuals.mesh.vertices.first()?.color;
+            Some((text.galley.mesh_bounds.translate(text.pos.to_vec2()), color))
         }
         Shape::Path(path) if path.points.len() == 2 && path.points[0].y == path.points[1].y => {
             let egui::epaint::ColorMode::Solid(color) = path.stroke.color else { return None };
@@ -95,6 +102,28 @@ fn a_mixed_rings_mark_takes_the_ink_of_a_brand_surface() {
         let colors: Vec<Color32> = marks(&fixture.frame_shapes(), well).into_iter().map(|(_, color)| color).collect();
         let [r, g, b, a] = text.on_accent_fill.0;
         assert_eq!(colors, [Color32::from_rgba_unmultiplied(r, g, b, a)], "{mark:?}: the mark is in the brand surface's ink");
+    }
+}
+
+/// A disabled pair dims the mark of its mixed ring well, as it dims the colors of its other wells.
+#[trial]
+fn a_disabled_pair_dims_the_mark_of_its_mixed_ring() {
+    for mark in [MixedMark::Dash, MixedMark::Question, MixedMark::QuestionOnWhite] {
+        let alpha = |enabled: bool| {
+            let mut fixture = Fixture::new(move |ui| {
+                let well = |label: &'static str| PairWell::new(label, Mixed::<Srgba>::Mixed).mixed_mark(mark);
+                SwatchPair::<()>::new("Fill and Stroke", [well("Fill"), well("Stroke").ring(true)], Bind::given(Well::Secondary))
+                    .popover(false)
+                    .enabled(enabled)
+                    .show(ui);
+            });
+            fixture.settle();
+            let well = fixture.by_label("Stroke").expect("the ring well").rect;
+            let marks = marks(&fixture.frame_shapes(), well);
+            marks.first().unwrap_or_else(|| panic!("{mark:?}, enabled {enabled}: the mark")).1.a()
+        };
+        assert_eq!(alpha(true), 255, "{mark:?}: the mark of an enabled pair is opaque");
+        assert!(alpha(false) < 200, "{mark:?}: the mark of a disabled pair is dimmed");
     }
 }
 

@@ -364,7 +364,7 @@ pub(crate) struct WellLook {
 /// is filled with the surface the well sits on, and the band gets a solid ring's outlines. The No Color diagonal runs
 /// across the whole well, the ring's hole included.
 pub(crate) fn paint_well(ui: &mut PaintUi<'_>, cx: &Cx<'_, impl craft_ui::contract::ContentPainter>, well: Rect, paint: &Paint, style: &WellLook) {
-    let rest = rest();
+    let rest = still(State::Rest);
     if let (true, Paint::Solid(color)) = (style.ring, paint) {
         paint_ring(&ui.draw(), well, *color, &style.swatch, &rest, style.radius);
         return;
@@ -426,14 +426,14 @@ pub(crate) fn paint_well(ui: &mut PaintUi<'_>, cx: &Cx<'_, impl craft_ui::contra
 }
 
 /// The mixed well of `PaintChip` and `SwatchPair` with `ring(true)`: a neutral ring with `mark` in its open middle
-/// ([`paint_mixed_ring`]).
-pub(crate) fn paint_mixed_ring_well(ui: &PaintUi<'_>, well: Rect, mark: MixedMark, style: &WellLook) {
-    paint_mixed_ring(&ui.draw(), well, mark, &style.swatch, &rest(), style.radius);
+/// ([`paint_mixed_ring`]), in `state`: `Disabled` for a component that is disabled and not faded as a whole.
+pub(crate) fn paint_mixed_ring_well(ui: &PaintUi<'_>, well: Rect, mark: MixedMark, style: &WellLook, state: State) {
+    paint_mixed_ring(&ui.draw(), well, mark, &style.swatch, &still(state), style.radius);
 }
 
-/// The state a well's outlines are drawn in: a well shows its paint the same whatever the pointer does.
-fn rest() -> StateSet {
-    StateSet::new(State::Rest, Flags::empty(), StateMix::new(0.0, 0.0, 0.0))
+/// `state` with nothing animated, for a well's outlines: a well shows its paint the same whatever the pointer does.
+fn still(state: State) -> StateSet {
+    StateSet::new(state, Flags::empty(), StateMix::new(0.0, 0.0, 0.0))
 }
 
 /// A paint chip as large as its [`chip_size`](Self::chip_size) (by default a control high and 1.5 times as wide), with the
@@ -936,7 +936,7 @@ impl Component for PaintChip<'_> {
         let mut look = cx.style.well_look(self.ring);
         let Some(paint) = cx.value().cloned() else {
             if self.ring {
-                paint_mixed_ring_well(ui, well, self.mixed_mark, &look);
+                paint_mixed_ring_well(ui, well, self.mixed_mark, &look, State::Rest);
             } else {
                 ui.face(WELL, Swatch::new(cx.resolved.label.to_owned(), Mixed::<Srgba>::Mixed).mixed_mark(self.mixed_mark));
             }

@@ -230,8 +230,8 @@ fn a_mixed_stroke_swatch_is_a_ring_with_its_mark_in_the_middle() {
             Swatch::new("White ring", Mixed::<Srgba>::Mixed).mixed_mark(MixedMark::QuestionOnWhite).stroke().show(ui);
         });
     });
-    fixture.room(vec2(300.0, 100.0));
-    fixture.settle();
+    // The dark theme, whose neutral fill is not white.
+    fixture.theme(Mode::Dark, Contrast::Standard).room(vec2(300.0, 100.0)).settle();
     let shapes = flat(fixture.frame_shapes());
     let lines = |label: &str| {
         let well = fixture.by_label(label).expect(label).rect;
@@ -239,7 +239,7 @@ fn a_mixed_stroke_swatch_is_a_ring_with_its_mark_in_the_middle() {
             .iter()
             .filter_map(|shape| match shape {
                 Shape::Rect(rect) if rect.stroke.width > 0.0 && rect.stroke.color.a() > 0 && rect.rect.center().distance(well.center()) < 1.0 => {
-                    Some((rect.rect.shrink(rect.stroke.width), rect.stroke.color))
+                    Some((rect.rect.shrink(rect.stroke.width), rect.stroke))
                 }
                 _ => None,
             })
@@ -263,7 +263,8 @@ fn a_mixed_stroke_swatch_is_a_ring_with_its_mark_in_the_middle() {
         };
         assert_eq!(shapes.iter().filter(inside).count(), 1, "{label}: the question mark is inside the open middle {hole:?}");
     }
-    let white = |label: &str| lines(label).1.iter().any(|(_, color)| *color == egui::Color32::WHITE);
+    // A ring's outlines are one point thick and may be white; its band is thicker.
+    let white = |label: &str| lines(label).1.iter().any(|(_, line)| line.color == egui::Color32::WHITE && line.width > 1.5);
     assert!(white("White ring") && !white("Ring"), "only the band of `QuestionOnWhite` is white");
 }
 
@@ -271,9 +272,10 @@ fn a_mixed_stroke_swatch_is_a_ring_with_its_mark_in_the_middle() {
 /// caption reads on the panel that shows through the open middle.
 #[trial]
 fn a_ring_swatchs_channel_bar_and_caption_are_drawn_over_its_ring() {
-    for color in [Mixed::Same(Srgba::rgb(0.2, 0.4, 0.8)), Mixed::Mixed] {
+    let blue = Mixed::Same(Srgba::rgb(0.2, 0.4, 0.8));
+    for (color, size) in [(blue, ControlSize::Md), (Mixed::Mixed, ControlSize::Md), (blue, ControlSize::Sm)] {
         let mut fixture = Fixture::new(move |ui| {
-            Swatch::new("Red", color).stroke().bar(DataChannel::Red).caption("R").show(ui);
+            Swatch::new("Red", color).stroke().bar(DataChannel::Red).caption("R").size(size).show(ui);
         });
         fixture.theme(Mode::Light, Contrast::Standard).room(vec2(300.0, 100.0)).settle();
         let well = fixture.by_role(Role::COLOR_WELL).first().expect("the swatch").rect;
@@ -290,16 +292,66 @@ fn a_ring_swatchs_channel_bar_and_caption_are_drawn_over_its_ring() {
                 matches!(shape, Shape::Rect(rect) if rect.fill.a() > 0 && well.contains_rect(rect.rect) && rect.rect.height() < well.height() / 3.0)
             })
             .expect("the channel bar");
-        let captions = shapes.iter().enumerate().filter_map(|(at, shape)| match shape {
+        let mut captions = shapes.iter().enumerate().filter_map(|(at, shape)| match shape {
             Shape::Text(text) if text.galley.text().eq_ignore_ascii_case("r") => Some((at, text.galley.job.sections.first()?.format.color)),
             _ => None,
         });
-        let (caption, ink) = captions.last().expect("the caption");
+        let (caption, ink) = captions.next_back().expect("the caption");
         assert!(bar > last_line && caption > last_line, "{color:?}: the bar ({bar}) and caption ({caption}) follow the ring ({last_line})");
         let panel = tokens(Mode::Light, Contrast::Standard).color.surface.panel;
         let ratio = craft_theme::contrast_ratio(craft_theme::Rgba::from(ink), panel);
         assert!(ratio >= 4.5, "{color:?}: the caption reads on the panel in the open middle: {ratio}");
     }
+}
+
+/// A ring swatch widens until its caption fits between the sides of its band, and a mixed one shows the caption in
+/// place of its mark, which would be drawn over the same spot. A channel bar leaves the caption in the open middle.
+#[trial]
+fn a_ring_swatchs_caption_has_the_open_middle_to_itself() {
+    for (color, bar) in [(Mixed::Same(Srgba::rgb(0.2, 0.4, 0.8)), true), (Mixed::Mixed, false), (Mixed::Mixed, true)] {
+        let mut fixture = Fixture::new(move |ui| {
+            let swatch = Swatch::new("Ink", color).stroke().mixed_mark(MixedMark::Question).caption("Magenta");
+            if bar { swatch.bar(DataChannel::Red) } else { swatch }.show(ui);
+        });
+        fixture.room(vec2(300.0, 100.0)).settle();
+        let well = fixture.by_role(Role::COLOR_WELL).first().expect("the swatch").rect;
+        let shapes = flat(fixture.frame_shapes());
+        let inside = shapes.iter().filter_map(|shape| match shape {
+            Shape::Rect(rect) if rect.stroke.width > 0.0 && rect.stroke.color.a() > 0 && rect.rect.center().distance(well.center()) < 1.0 => {
+                Some(rect.rect.shrink(rect.stroke.width))
+            }
+            _ => None,
+        });
+        let hole = inside.min_by(|a, b| a.area().total_cmp(&b.area())).expect("the swatch is a ring");
+        let texts: Vec<_> = shapes
+            .iter()
+            .filter_map(|shape| match shape {
+                Shape::Text(text) => Some((text.galley.text().to_uppercase(), text.galley.mesh_bounds.translate(text.pos.to_vec2()))),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(texts.iter().map(|(text, _)| text.as_str()).collect::<Vec<_>>(), ["MAGENTA"], "{color:?}: the caption alone");
+        // Centered text starts on a whole pixel, so it can lie half a pixel to one side.
+        let (bounds, hole) = (texts[0].1, hole.expand(0.51));
+        assert!(hole.contains_rect(bounds), "{color:?}, bar {bar}: the caption {bounds:?} is inside the band {hole:?}");
+    }
+}
+
+/// A round ring keeps its shape, so a caption wider than its open middle crosses the band and keeps the ink that stands
+/// out from the ring's color.
+#[trial]
+fn a_caption_wider_than_a_round_rings_middle_reads_on_its_band() {
+    let color = Srgba::rgb(0.05, 0.05, 0.4);
+    let mut fixture = Fixture::new(move |ui| {
+        Swatch::new("Shadows", color).shape(SwatchShape::Round).stroke().caption("RGB").show(ui);
+    });
+    fixture.theme(Mode::Light, Contrast::Standard).room(vec2(300.0, 100.0)).settle();
+    let ink = flat(fixture.frame_shapes()).iter().find_map(|shape| match shape {
+        Shape::Text(text) => text.galley.job.sections.first().map(|section| section.format.color),
+        _ => None,
+    });
+    let ratio = craft_theme::contrast_ratio(craft_theme::Rgba::from(ink.expect("the caption")), craft_theme::Rgba::from(egui::Color32::from(color)));
+    assert!(ratio >= 4.5, "the caption reads on the band: {ratio}");
 }
 
 /// A mixed hexagon swatch with `stroke()` keeps its hexagon: a ring is drawn on a square or round well only, so no

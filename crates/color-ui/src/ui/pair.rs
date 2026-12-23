@@ -11,7 +11,7 @@ use craft_ui::contract::{
 use craft_ui::primitives::{Glyph, IconSpec, MixedMark, PaintShape, StrokeWidth};
 use craft_ui::runtime::commands::FireSource;
 use craft_ui::runtime::env::Label;
-use craft_ui::style::{ComponentStyle, Flags, FocusLook, GlyphRole, StyleColor, StyleCx, SurfaceEdge, SurfaceStyle, UiTokens};
+use craft_ui::style::{ComponentStyle, Flags, FocusLook, GlyphRole, State, StyleColor, StyleCx, SurfaceEdge, SurfaceStyle, UiTokens};
 use egui::emath::GuiRounding as _;
 use egui::{Color32, CornerRadius, Painter, Pos2, Rect, Response, Shape, Stroke, StrokeKind, Vec2, pos2, vec2};
 
@@ -737,7 +737,10 @@ impl<P: Clone + Send + Sync + 'static> Component for SwatchPair<'_, P> {
                 };
                 match shown.paint.same() {
                     Some(paint) => paint_well(ui, cx, at, paint, &look),
-                    None if shown.ring => paint_mixed_ring_well(ui, at, shown.mixed_mark, &look),
+                    None if shown.ring => {
+                        let state = if cx.resolved.enabled { State::Rest } else { State::Disabled };
+                        paint_mixed_ring_well(ui, at, shown.mixed_mark, &look, state);
+                    }
                     None => ui.draw().swatch_well(at, corners, shown.mixed_mark.fill()),
                 }
                 // A ring well draws its own outlines.
