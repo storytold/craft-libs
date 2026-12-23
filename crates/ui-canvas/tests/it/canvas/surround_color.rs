@@ -3,6 +3,7 @@
 
 use craft_behavior::kurbo::{Point, Rect};
 use craft_behavior::{CanvasView, PixelSize};
+use craft_theme::{Mode, ThemeId};
 use craft_ui::canvas::{AppPaint, Canvas, CanvasSpace, PageBorder, PageFrame, Pasteboard, PasteboardColor, RasterDisplay};
 use craft_ui::contract::{Show as _, ShowContainer as _};
 use craft_ui::runtime::env::RootEnv;
@@ -52,7 +53,10 @@ fn show(setup: Setup) -> Shown {
         });
         seen.set(shown.space);
     });
+    // A theme with a pattern, whose divider rule differs from its surround.
     let mut root = RootEnv::default();
+    root.set_theme(ThemeId::parse("craft.studio").expect("a built-in"));
+    root.mode = Mode::Dark.into();
     root.canvas_pattern = setup.dots;
     fixture.root(root);
     fixture.room(vec2(400.0, 300.0)).settle();
