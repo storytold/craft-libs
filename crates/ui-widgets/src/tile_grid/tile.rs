@@ -13,7 +13,7 @@ use crate::buttons::IconButton;
 use crate::choice::{Checkbox, ChoiceWords, Rating};
 use crate::contract::{
     Access, Bind, Common, Component, Cx, DisabledLook, Focus as _, ItemOutput, MeasureCx, Name, NoValue, Outcome, PaintUi, PartsCx, Pointer as _,
-    Props as _, Role, Styled as _, WordSetCx as _,
+    Props as _, Role, Styled as _, WordSetCx as _, style_of,
 };
 use crate::display::lamp::lamp_face;
 use crate::display::{Badge, Picture};
@@ -30,7 +30,7 @@ use craft_behavior::{
 };
 use craft_keymap::Mods;
 use craft_theme::variant::{Emphasis, Tone};
-use craft_theme::{Opacity, Rgba, Srgba, Stateful, States, TypeRole, Variant, over};
+use craft_theme::{Opacity, Rgba, Srgba, Stateful, States, TypeRole, TypeTokens, Variant, over};
 use egui::{Color32, CornerRadius, Pos2, Rect, Response, Vec2};
 
 /// Stars a rating has.
@@ -175,8 +175,8 @@ const CAPTION_TIP: PartKey = PartKey::new("caption_tip");
 const CHECK_REASON: &str = "In a tile grid with checks, Space toggles the lead tile's check";
 const RATING_REASON: &str = "In a tile grid with rating keys, the digits rate the selected tiles";
 
-/// The sizes a tile takes from its control size and the tokens. An app changes the public ones: the grid sizes its tiles
-/// by the others from the same tokens, before a tile has its style, so a `TokenAdjust` changes them in both.
+/// The sizes a tile takes from its control size and the tokens. An app changes the public ones: the grid places its tiles
+/// by the tokens the others come from, so a `TokenAdjust` changes them in both.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct Sizes {
@@ -211,10 +211,6 @@ pub struct Sizes {
     pub face_large: f32,
     /// The lines the caption keeps for the name.
     pub(super) name_lines: u8,
-    /// The height of all the name's lines together.
-    pub(super) name_line: f32,
-    /// The height of the detail's line: the caption type's line height.
-    pub(super) detail_line: f32,
     /// The width of the caption's column before the picture under `CaptionPlace::Start`: the control height.
     pub(super) start: f32,
     /// The picture width of a tile measured on its own: least, and ideal (a grid's card thumbnail at zoom 1).
@@ -223,6 +219,32 @@ pub struct Sizes {
     /// its reading end and bottom for the two sheets behind it.
     pub sheet: f32,
 }
+
+/// The heights of a tile's caption text, at the sizes its looks set it.
+#[derive(Clone, Copy, Debug)]
+struct Lines {
+    /// The lines the caption keeps for the name, together.
+    name: f32,
+    /// The detail's line.
+    detail: f32,
+    /// The detail's line where a change made it higher than its role's, else 0: what a detail beside the name needs.
+    beside: f32,
+}
+
+impl Lines {
+    /// The caption's lines for a name of `lines` lines, each `name` high, and a detail in the look `detail`.
+    fn new(lines: u8, name: f32, detail: &TextLook, sizes: &TypeTokens) -> Lines {
+        Lines { name: f32::from(lines) * name, detail: detail.line_height(sizes), beside: detail.grown_line(DETAIL_ROLE, sizes) }
+    }
+}
+
+/// The role a tile's name is set in.
+fn name_role(card: bool, text: CardText, caption_type: CaptionType) -> TypeRole {
+    if card { text.name_role() } else { caption_type.role() }
+}
+
+/// The role of a tile's detail and of its offline band's text.
+const DETAIL_ROLE: TypeRole = TypeRole::Caption;
 
 /// What a tile adds around its picture for each caption arrangement, from the sizes: the grid sizes its cards with it.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -236,21 +258,24 @@ pub(super) struct AroundPicture {
     bare: Around,
 }
 
+impl TileStyle {
+    /// The heights of the caption's text a host keeps room for: an offline tile's name counts too.
+    fn most_lines(&self, tokens: &UiTokens) -> Lines {
+        let sizes = &tokens.typography;
+        let name = self.name.line_height(sizes).max(self.name_failed.line_height(sizes));
+        Lines::new(self.sizes.name_lines, name, &self.detail, sizes)
+    }
+}
+
 impl AroundPicture {
-    fn of(
-        cx: &StyleCx<'_>,
-        card: bool,
-        text: CardText,
-        caption_type: CaptionType,
-        regular_card_padding: bool,
-        look: PictureLook,
-        name_lines: u8,
-    ) -> AroundPicture {
-        let (action_place, ring) = (look.action_place, ring_stands_off(look.edge, look.action_place));
+    /// For tiles as `tile` makes them with each caption arrangement, in their style as the app left it.
+    pub(super) fn of<'t>(cx: &StyleCx<'_>, tile: impl Fn(CaptionPlace) -> Tile<'t>) -> AroundPicture {
         let around = |place: CaptionPlace, detail: bool| {
-            let sizes = Sizes::of(cx, card, text, caption_type, place, regular_card_padding, name_lines).with_ring(cx, ring);
-            let mut around = sizes.around(place, detail);
-            if action_place == TileActionPlace::Band {
+            let tile = tile(place);
+            let style = style_of(cx, &tile);
+            let sizes = &style.sizes;
+            let mut around = sizes.around(style.most_lines(cx.tokens), place, detail);
+            if tile.action_place == TileActionPlace::Band {
                 around.start = sizes.glyph + sizes.column(place);
                 around.end = sizes.glyph;
                 around.top += sizes.bar;
@@ -283,13 +308,6 @@ impl AroundPicture {
     }
 }
 
-/// How a grid draws its tiles' pictures: where the actions go and how the picture's edge looks.
-#[derive(Clone, Copy, Debug)]
-pub(super) struct PictureLook {
-    pub(super) action_place: TileActionPlace,
-    pub(super) edge: PictureEdge,
-}
-
 /// Whether a selection ring stands off the picture: a framed picture's does, but a band tile shows its selection round
 /// the whole tile.
 fn ring_stands_off(edge: PictureEdge, action_place: TileActionPlace) -> bool {
@@ -299,24 +317,13 @@ fn ring_stands_off(edge: PictureEdge, action_place: TileActionPlace) -> bool {
 impl Sizes {
     /// The sizes of a tile with its caption in `place`. A bare tile keeps only the room its selection ring draws in, so
     /// a grid packs bare tiles close.
-    fn of(
-        cx: &StyleCx<'_>,
-        card: bool,
-        text: CardText,
-        caption_type: CaptionType,
-        place: CaptionPlace,
-        regular_card_padding: bool,
-        plain_lines: u8,
-    ) -> Sizes {
+    fn of(cx: &StyleCx<'_>, card: bool, text: CardText, place: CaptionPlace, regular_card_padding: bool, plain_lines: u8) -> Sizes {
         let (tokens, control) = (cx.tokens, cx.control());
-        let line = tokens.typography.get(TypeRole::Caption).line_height;
         let name_lines = match (place, card) {
             (CaptionPlace::BelowWrapped, _) => 2.max(plain_lines),
             (_, true) => text.name_lines(),
             (_, false) => plain_lines.max(1),
         };
-        let name_role = if card { text.name_role() } else { caption_type.role() };
-        let name_line = f32::from(name_lines) * tokens.typography.get(name_role).line_height;
         let inset = match (card, place) {
             (true, _) if regular_card_padding => tokens.space.pad.regular,
             (true, _) if text == CardText::Source => tokens.space.pad.roomy,
@@ -339,8 +346,6 @@ impl Sizes {
             plate_badge: tokens.size.icon.md,
             face_large: tokens.size.thumb.lg,
             name_lines,
-            name_line,
-            detail_line: line,
             start: control.height,
             thumbs: [tokens.size.thumb.sm, tokens.size.thumb.card],
             sheet: tokens.space.gap.tight,
@@ -354,18 +359,21 @@ impl Sizes {
     }
 
     /// What the tile adds around its picture with its caption in `place`, with a detail line reserved or not.
-    fn around(&self, place: CaptionPlace, detail: bool) -> Around {
-        Around::new(self.inset + self.column(place), self.inset, self.inset, self.inset + self.caption(place, detail))
+    fn around(&self, lines: Lines, place: CaptionPlace, detail: bool) -> Around {
+        Around::new(self.inset + self.column(place), self.inset, self.inset, self.inset + self.caption(lines, place, detail))
     }
 
     /// The height of the caption band under the picture.
-    fn caption(&self, place: CaptionPlace, detail: bool) -> f32 {
+    fn caption(&self, lines: Lines, place: CaptionPlace, detail: bool) -> f32 {
         match place {
             CaptionPlace::Below | CaptionPlace::BelowInline | CaptionPlace::BelowWrapped => {
                 let gaps = if self.card { self.inset } else { self.above() + self.tight };
                 // An inline caption sets the detail beside the name; the others set it on a line under the name.
-                let detail_line = detail && place != CaptionPlace::BelowInline;
-                gaps + self.name_line + if detail_line { self.detail_line } else { 0.0 }
+                match (detail, place) {
+                    (false, _) => gaps + lines.name,
+                    (true, CaptionPlace::BelowInline) => gaps + lines.name.max(lines.beside),
+                    (true, _) => gaps + lines.name + lines.detail,
+                }
             }
             _ => 0.0,
         }
@@ -390,12 +398,12 @@ pub struct TileStyle {
     pub surface: SurfaceLook,
     /// The padding around the picture and its caption.
     #[style(metrics)]
-    #[style(closed = "the grid sizes its tiles by the same padding before they have a style; a `TokenAdjust` changes both")]
+    #[style(closed = "the grid sizes its tiles by the same padding, `Sizes::inset`; a `TokenAdjust` changes both")]
     metrics: Metrics,
     /// The focus ring.
     #[style(focus)]
     pub focus: FocusLook,
-    /// The name. The grid keeps the lines of the shared role for it, so a larger role runs into what lies under the name.
+    /// The name.
     #[style(text)]
     pub name: TextLook,
     /// The text face in the picture area.
@@ -404,10 +412,10 @@ pub struct TileStyle {
     /// The name of an offline tile, in the room `name` has.
     #[style(text)]
     pub name_failed: TextLook,
-    /// The detail line. The grid keeps a line of the shared role for it, so a larger role runs past the caption.
+    /// The detail line.
     #[style(text)]
     pub detail: TextLook,
-    /// The text of the offline band, whose height is `sizes.band`.
+    /// The text of the offline band, whose height is `sizes.band` and what a higher line of this text adds to it.
     #[style(text)]
     pub band_text: TextLook,
     /// The glyph of the offline band: change it with `sizes.band`, the band's height.
@@ -876,20 +884,9 @@ impl<'a> Tile<'a> {
     /// reading start. A tile grid sizes a tile as the picture plus this. It assumes an open tile: no selection ring
     /// standing off the picture, as a framed non-band tile has.
     pub fn around_picture(cx: &StyleCx<'_>, place: CaptionPlace, detail: bool) -> Around {
-        Sizes::of(cx, false, CardText::File, CaptionType::Small, place, false, 1).around(place, detail)
-    }
-
-    /// What a tile adds around its picture for every caption arrangement.
-    pub(super) fn around(
-        cx: &StyleCx<'_>,
-        card: bool,
-        text: CardText,
-        caption_type: CaptionType,
-        regular_card_padding: bool,
-        look: PictureLook,
-        name_lines: u8,
-    ) -> AroundPicture {
-        AroundPicture::of(cx, card, text, caption_type, regular_card_padding, look, name_lines)
+        let tile = Tile::new(Label::default()).caption(place);
+        let style = style_of(cx, &tile);
+        style.sizes.around(style.most_lines(cx.tokens), place, detail)
     }
 
     /// Whether the caption band holds a detail line.
@@ -932,11 +929,29 @@ impl<'a> Tile<'a> {
         }
     }
 
-    fn place(&self, style: &TileStyle, area: Rect, rtl: bool, bar_shown: bool, faces: &Faces, pill_sizes: &[Vec2]) -> Placed {
-        let sizes = &style.sizes;
-        let flow = Flow::new(area, rtl);
+    /// The look of the name: an offline tile's own.
+    fn name_look<'s>(&self, style: &'s TileStyle) -> &'s TextLook {
+        if matches!(self.status, TileStatus::Offline(_)) { &style.name_failed } else { &style.name }
+    }
+
+    /// The heights of the caption's text under `style`; a summary card's name has no offline look.
+    fn lines(&self, style: &TileStyle, tokens: &UiTokens) -> Lines {
+        let name = if self.summary_action.is_some() { &style.name } else { self.name_look(style) };
+        let sizes = &tokens.typography;
+        Lines::new(style.sizes.name_lines, name.line_height(sizes), &style.detail, sizes)
+    }
+
+    /// The height of the offline band: the style's, and what its text's look adds to the line of its role.
+    fn offline_band(style: &TileStyle, tokens: &UiTokens) -> f32 {
+        let added = style.band_text.line_height(&tokens.typography) - tokens.typography.get(DETAIL_ROLE).line_height;
+        style.sizes.band + added.max(0.0)
+    }
+
+    fn place(&self, style: &TileStyle, tokens: &UiTokens, flow: Flow, bar_shown: bool, faces: &Faces, pill_sizes: &[Vec2]) -> Placed {
+        let (sizes, lines) = (&style.sizes, self.lines(style, tokens));
+        let (area, rtl) = (flow.rect(), flow.is_rtl());
         let column = sizes.column(self.caption);
-        let band_height = sizes.caption(self.caption, self.has_detail_line());
+        let band_height = sizes.caption(lines, self.caption, self.has_detail_line());
         let (start, rest) = flow.take_start(column);
         let controls = if self.action_place == TileActionPlace::Band { sizes.bar } else { 0.0 };
         let picture = Rect::from_min_max(rest.rect().min + Vec2::new(0.0, controls), rest.rect().max - Vec2::new(0.0, band_height + controls));
@@ -945,14 +960,14 @@ impl<'a> Tile<'a> {
         let (caption, name, detail, marks) = match self.caption {
             CaptionPlace::Below | CaptionPlace::BelowWrapped => {
                 let above = sizes.above();
-                let name = Rect::from_min_size(egui::pos2(band.left(), band.top() + above), Vec2::new(band.width(), sizes.name_line));
-                let detail = self.detail.as_ref().map(|_| Rect::from_min_size(name.left_bottom(), Vec2::new(band.width(), sizes.detail_line)));
+                let name = Rect::from_min_size(egui::pos2(band.left(), band.top() + above), Vec2::new(band.width(), lines.name));
+                let detail = self.detail.as_ref().map(|_| Rect::from_min_size(name.left_bottom(), Vec2::new(band.width(), lines.detail)));
                 (band, name, detail, Vec::new())
             }
             // The detail's share of the line is cut from the name's end once the detail is measured (`parts`).
             CaptionPlace::BelowInline => {
                 let above = if sizes.card { sizes.inset } else { sizes.tight };
-                let line = Rect::from_min_size(egui::pos2(band.left(), band.top() + above), Vec2::new(band.width(), sizes.name_line));
+                let line = Rect::from_min_size(egui::pos2(band.left(), band.top() + above), Vec2::new(band.width(), lines.name));
                 let name = match self.label_color {
                     Some(_) => {
                         let (cell, rest) = Flow::new(line, rtl).take_start(sizes.dot);
@@ -964,7 +979,7 @@ impl<'a> Tile<'a> {
                 (band, name, self.detail.as_ref().map(|_| name), Vec::new())
             }
             CaptionPlace::Start => {
-                let name = Rect::from_min_size(egui::pos2(start.left(), start.top() + sizes.tight), Vec2::new(start.width(), sizes.name_line));
+                let name = Rect::from_min_size(egui::pos2(start.left(), start.top() + sizes.tight), Vec2::new(start.width(), lines.name));
                 let first = name.bottom() + sizes.tight;
                 let side = style.mark.side;
                 let marks = (0..self.marks.len())
@@ -982,7 +997,7 @@ impl<'a> Tile<'a> {
         let pictures = Flow::new(picture, rtl);
         let mut floor = picture.bottom();
         let band_rect = matches!(self.status, TileStatus::Offline(_)).then(|| {
-            let rect = Rect::from_min_max(egui::pos2(picture.left(), floor - sizes.band), picture.right_bottom());
+            let rect = Rect::from_min_max(egui::pos2(picture.left(), floor - Self::offline_band(style, tokens)), picture.right_bottom());
             floor = rect.top();
             rect
         });
@@ -1154,8 +1169,7 @@ impl Component for Tile<'_> {
         let clear = Rgba::TRANSPARENT;
         let c = |rgba: Rgba| cx.color(rgba);
         let ring = ring_stands_off(key.picture_edge, key.action_place);
-        let sizes =
-            Sizes::of(cx, key.card, key.card_text, key.caption_type, key.caption, key.regular_card_padding, key.name_lines).with_ring(cx, ring);
+        let sizes = Sizes::of(cx, key.card, key.card_text, key.caption, key.regular_card_padding, key.name_lines).with_ring(cx, ring);
         // Band and filled tiles use the collection's selection fill over the whole tile. Otherwise selection and hover
         // are rings around the picture; only a card has a fill of its own.
         let filled = key.picture_edge == PictureEdge::Fill;
@@ -1263,12 +1277,12 @@ impl Component for Tile<'_> {
             // An offline name reads in the bad tone's text for a neutral surface, and keeps it on a selected tile whose
             // selection is a ring, as it stands on no fill.
             name_failed: TextLook::new(
-                if key.card { key.card_text.name_role() } else { key.caption_type.role() },
+                name_role(key.card, key.card_text, key.caption_type),
                 if filled { ink(c(colors.status.bad.on_neutral)) } else { Stateful::new(c(colors.status.bad.on_neutral)) },
             ),
             glyph: TextLook::new(TypeRole::Title, ink(c(text.normal))),
-            detail: TextLook::new(TypeRole::Caption, ink(c(if key.card { text.muted } else { text.faint }))),
-            band_text: TextLook::new(TypeRole::Caption, fixed(text.on_status)).on(fixed(colors.status.bad.solid)),
+            detail: TextLook::new(DETAIL_ROLE, ink(c(if key.card { text.muted } else { text.faint }))),
+            band_text: TextLook::new(DETAIL_ROLE, fixed(text.on_status)).on(fixed(colors.status.bad.solid)),
             band_icon: IconLook::new(sizes.glyph, fixed(text.on_status)).on(fixed(colors.status.bad.solid)),
             mark: IconLook::new(tokens.size.icon.glyph_sm, if framed { fixed(text.faint) } else { ink(c(text.faint)) }),
             stars: on_bar(c(text.on_picture), tokens.size.icon.glyph_sm),
@@ -1309,15 +1323,16 @@ impl Component for Tile<'_> {
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
         let sizes = &cx.style.sizes;
+        let lines = self.lines(cx.style, cx.tokens);
         if self.summary_action.is_some() {
             let width = cx.room.map_or(sizes.thumbs[1], |room| room.min(sizes.thumbs[1]));
             // A `Source` card's summary keeps room for the standard icon.
             let source = self.card && self.card_text == CardText::Source;
             let icon = if source { cx.tokens.size.icon.lg } else { cx.style.face.side };
-            return Vec2::new(width, icon + sizes.name_line + 2.0 * sizes.detail_line + 3.0 * sizes.tight);
+            return Vec2::new(width, icon + lines.name + 2.0 * lines.detail + 3.0 * sizes.tight);
         }
         let ratio = self.aspect.of(1.0);
-        let caption = sizes.caption(self.caption, self.has_detail_line());
+        let caption = sizes.caption(lines, self.caption, self.has_detail_line());
         let column = sizes.column(self.caption);
         // An icon tile's picture is its icon. Any other picture is a card of a grid at zoom 1: as wide as the thumbnail
         // side, with what the density adds around it. A narrower room shrinks the picture to fit.
@@ -1371,7 +1386,7 @@ impl Component for Tile<'_> {
                 BadgeVisibility::Never => false,
                 _ => cx.hovered() || cx.resolved.selected == Some(true) || self.has_bar_values(),
             };
-        let mut placed = self.place(cx.style, cx.content_rect, rtl, bar_shown, &faces, &pill_sizes);
+        let mut placed = self.place(cx.style, cx.tokens, Flow::new(cx.content_rect, rtl), bar_shown, &faces, &pill_sizes);
         if self.summary_action.is_some() {
             placed.picture = cx.content_rect;
         }
@@ -1703,8 +1718,7 @@ impl Tile<'_> {
             };
             Some((area, TextRun::new(label).look(&style.name).elide()))
         } else if self.caption != CaptionPlace::None && !self.renaming {
-            let look = if matches!(self.status, TileStatus::Offline(_)) { &style.name_failed } else { &style.name };
-            let run = TextRun::new(label).role(look.role);
+            let run = TextRun::new(label).look(self.name_look(style));
             let lines = style.sizes.name_lines;
             let run = match (lines > 1, self.caption) {
                 (true, _) => run.wrap(Wrap::Clamp(lines)).align(HAlign::Center),
@@ -1750,7 +1764,7 @@ impl Tile<'_> {
 
     fn paint_glyph(draw: &crate::primitives::Draw<'_>, cx: &Cx<'_, Self>, area: Rect, glyph: &str, layout: GlyphLayout) {
         let look = &cx.style.glyph;
-        let run = Self::glyph_run(glyph, layout).role(look.role).color(cx.resolve(&look.color)).elide();
+        let run = Self::glyph_run(glyph, layout).look(look).color(cx.resolve(&look.color)).elide();
         let layout = draw.layout(&run, area.width());
         draw.galley(area.center() - layout.size() / 2.0, &layout);
     }
@@ -1794,7 +1808,12 @@ impl Tile<'_> {
                 if layout.galley.rows.len() > 2 {
                     layout = draw.layout(&run.elide(), picture.width());
                 }
-                draw.galley(egui::pos2(Self::text_x(picture, layout.size().x, cx), icon.bottom() + style.sizes.tight), &layout);
+                // The title starts at the icon's top: what a change adds to its line moves the description down.
+                let sizes = cx.env.type_sizes();
+                let own = sizes.get(name_role(self.card, self.card_text, self.caption_type)).line_height;
+                let added = (style.name.line_height(sizes) - own).max(0.0);
+                let top = icon.bottom() + added + style.sizes.tight;
+                draw.galley(egui::pos2(Self::text_x(picture, layout.size().x, cx), top), &layout);
             }
             let run = TextRun::new(action).look(&style.detail).color(style.range).elide();
             let layout = draw.layout(&run, picture.width());
@@ -1939,9 +1958,7 @@ impl Tile<'_> {
         }
         let style = cx.style;
         let draw = ui.draw();
-        let failed = matches!(self.status, TileStatus::Offline(_));
-        let look = if failed { &style.name_failed } else { &style.name };
-        let ink = cx.resolve(&look.color);
+        let ink = cx.resolve(&self.name_look(style).color);
         let mut name_bottom = placed.name.bottom();
         if let (Some(color), Some(rect)) = (self.label_color, placed.swatch) {
             draw.data_fill(&PaintShape::Rect(rect, style.plate_radius), DataColor::new(Color32::from(color)));

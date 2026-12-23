@@ -24,7 +24,7 @@ pub struct ListRowStyle {
     #[style(focus)]
     pub focus: FocusLook,
     /// The label. Its role also gives the height of the label's line, and a row that is measured grows with it: a source that
-    /// fixes its rows' heights, an undo list and a tile grid's headers keep theirs.
+    /// fixes its rows' heights and a tile grid's headers keep theirs.
     #[style(text)]
     pub text: TextLook,
     /// The row's icon. Its ink only: the side is `sizes.mark`.
@@ -48,10 +48,10 @@ pub struct ListRowStyle {
     /// normal ink under the pointer. Its ink only: the side is as `toggle`'s.
     #[style(icon)]
     pub toggle_off: IconLook,
-    /// The detail line.
+    /// The detail line, the wrapped lines and, in the row's lead role, the leading text.
     #[style(text)]
     pub detail: TextLook,
-    /// A text cell.
+    /// A text cell and a status cell's text.
     #[style(text)]
     pub cell: TextLook,
     /// A text cell of a column that reads muted.

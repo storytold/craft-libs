@@ -5,7 +5,7 @@ use super::{NodeGraph, NodeGraphStyle};
 use crate::contract::{Bind, Cx, PaintUi, PartsCx, Pointer as _, Remember as _, Role, Styled as _};
 use crate::fonts::FontRef;
 use crate::primitives::{DocRun, DocText, Draw, IconSpec, PaintShape, StrokeWidth, TextRun};
-use crate::style::{DataColor, Flags, StyleColor};
+use crate::style::{DataColor, Flags, StyleColor, TextLook};
 use craft_behavior::{
     CancelReason, CanvasTransform, EditEvent, GestureId, HitLevel, HitPriority, IconId, Mixed, PartKey, PointerButton, PressPhase, PressStart,
     PressState, Selection, Sense,
@@ -172,9 +172,10 @@ fn grip_rect(frame: Rect, side: f32) -> Rect {
     Rect::from_min_max(frame.max - Vec2::splat(side), frame.max)
 }
 
-/// One run of annotation text at `size`, in `ink`.
-fn run(text: &str, size: f32, ink: StyleColor) -> [DocRun<'_>; 1] {
-    [DocRun::new(text, FontRef::proportional(), size, DataColor::new(ink.egui()))]
+/// One run of annotation text in the letter case and weight of `look`, at `size`, in `ink`.
+fn run<'t>(text: &'t str, look: &TextLook, size: f32, ink: StyleColor) -> [DocRun<'t>; 1] {
+    let run = DocRun::new(look.cased(text), FontRef::proportional(), size, DataColor::new(ink.egui()));
+    [if look.strong { run.bold() } else { run }]
 }
 
 /// Where a note shown at `frame` covers: its rect, taller where its text wrapped to the rect's width runs on.
@@ -201,7 +202,7 @@ fn paint_backdrop(draw: &Draw<'_>, frame: Rect, backdrop: &Backdrop<'_>, text: f
     draw.stroke(&shape, if selected { StrokeWidth::Medium } else { StrokeWidth::Thin }, edge);
     if !backdrop.description.is_empty() {
         let inner = frame.shrink(style.grip_side);
-        let runs = run(backdrop.description, text, ink);
+        let runs = run(backdrop.description, &style.text, text, ink);
         let text = DocText { wrap: Some(inner.width()), ..DocText::new(&runs) };
         draw.clipped(inner, |draw| {
             draw.doc(inner, &text);
@@ -211,9 +212,9 @@ fn paint_backdrop(draw: &Draw<'_>, frame: Rect, backdrop: &Backdrop<'_>, text: f
     draw.stroke(&PaintShape::Path(vec![grip.left_bottom(), grip.right_top()]), StrokeWidth::Thin, style.grip);
 }
 
-/// Paints the note `note` shown at `frame`: its text wrapped to the rect's width, in `ink`.
-fn paint_note(draw: &Draw<'_>, frame: Rect, note: &Note<'_>, text: f32, ink: StyleColor) {
-    let runs = run(note.text, text, ink);
+/// Paints the note `note` shown at `frame`: its text in `look` at `size`, wrapped to the rect's width, in `ink`.
+fn paint_note(draw: &Draw<'_>, frame: Rect, note: &Note<'_>, (look, size): (&TextLook, f32), ink: StyleColor) {
+    let runs = run(note.text, look, size, ink);
     draw.doc(frame, &DocText { wrap: Some(frame.width()), ..DocText::new(&runs) });
 }
 
@@ -221,7 +222,7 @@ fn paint_note(draw: &Draw<'_>, frame: Rect, note: &Note<'_>, text: f32, ink: Sty
 /// `edge` when selected.
 fn paint_marker(draw: &Draw<'_>, pin: Rect, marker: &Marker<'_>, style: &NodeGraphStyle, selected: Option<StyleColor>) {
     draw.icon(pin, &IconSpec::svg(IconId::new("pin")).color(style.marker));
-    let label = TextRun::new(marker.label).role(style.text_role);
+    let label = TextRun::new(marker.label).look(&style.text);
     let size = draw.layout(&label, f32::INFINITY).size();
     let bounds = pin.union(label_rect(pin, size));
     draw.text(label_rect(pin, size), &label);
@@ -296,8 +297,9 @@ impl<'a> Layers<'a> {
     /// overlap. Returns each annotation's part, the backdrop's body without its grip, by key and rect in the rows'
     /// space.
     pub(super) fn parts<E: 'static>(&self, origin: Pos2, cx: &mut PartsCx<'_, NodeGraph<'_, E>>) -> Vec<(AnnotationKey, Rect)> {
-        let (grip_side, text_role) = (cx.style.grip_side, cx.style.text_role);
-        let (text, icon) = (cx.tokens.typography.get(text_role).size, cx.tokens.size.icon.md);
+        let style = cx.style;
+        let (grip_side, look) = (style.grip_side, &style.text);
+        let (text, icon) = (look.size(&cx.tokens.typography), cx.tokens.size.icon.md);
         let mut shown = Vec::with_capacity(self.backdrops.len() + self.notes.len() + self.markers.len());
         for (order, backdrop) in self.backdrops.iter().enumerate() {
             let frame = in_body(origin, backdrop.rect);
@@ -318,7 +320,7 @@ impl<'a> Layers<'a> {
         }
         for note in self.notes {
             let frame = in_body(origin, note.rect);
-            let runs = run(note.text, text, StyleColor(egui::Color32::PLACEHOLDER));
+            let runs = run(note.text, look, text, StyleColor(egui::Color32::PLACEHOLDER));
             let height = cx.layout_doc(&DocText { wrap: Some(frame.width()), ..DocText::new(&runs) }).size().y;
             let key = AnnotationKey::Note(note.id);
             let covers = note_rect(frame, height);
@@ -333,7 +335,7 @@ impl<'a> Layers<'a> {
         }
         for marker in self.markers {
             let pin = pin_rect(origin + marker.at.to_vec2(), icon);
-            let label = cx.layout(&TextRun::new(marker.label).role(text_role)).size();
+            let label = cx.layout(&TextRun::new(marker.label).look(look)).size();
             let key = AnnotationKey::Marker(marker.id);
             let covers = pin.union(label_rect(pin, label));
             shown.push((key, covers));
@@ -352,10 +354,10 @@ impl<'a> Layers<'a> {
     pub(super) fn paint_under<E: 'static>(&self, origin: Pos2, ui: &mut PaintUi<'_>, cx: &Cx<'_, NodeGraph<'_, E>>) {
         let style = cx.style;
         let (title_size, text) = ui.with_style(cx.resolved.variant, |scx| {
-            let size = |role| scx.tokens.typography.get(role).size;
-            (size(style.title_role), size(style.text_role))
+            let sizes = &scx.tokens.typography;
+            (style.title.size(sizes), style.text.size(sizes))
         });
-        let ink = cx.resolve(&style.note_text);
+        let (title_ink, ink) = (cx.resolve(&style.title.color), cx.resolve(&style.text.color));
         let draw = ui.draw();
         for backdrop in self.backdrops {
             let frame = in_body(origin, backdrop.rect);
@@ -363,7 +365,7 @@ impl<'a> Layers<'a> {
             let selected = self.selected == Some(AnnotationKey::Backdrop(backdrop.id));
             paint_backdrop(&draw, frame, backdrop, text, style, (cx.resolve_part(part, &style.backdrop_edge), ink, selected));
             if let Some(title) = backdrop.title {
-                let runs = run(title, title_size, ink);
+                let runs = run(title, &style.title, title_size, title_ink);
                 let text = DocText { wrap: Some(frame.width()), ..DocText::new(&runs) }.elide();
                 let height = cx.layout_doc(&text).size().y;
                 draw.doc(Rect::from_min_size(Pos2::new(frame.left(), frame.top() - height), Vec2::new(frame.width(), height)), &text);
@@ -375,10 +377,10 @@ impl<'a> Layers<'a> {
     /// shows over a note as it takes the press there.
     pub(super) fn paint_over<E: 'static>(&self, origin: Pos2, ui: &mut PaintUi<'_>, cx: &Cx<'_, NodeGraph<'_, E>>) {
         let style = cx.style;
-        let (text, icon) = ui.with_style(cx.resolved.variant, |scx| (scx.tokens.typography.get(style.text_role).size, scx.tokens.size.icon.md));
+        let (text, icon) = ui.with_style(cx.resolved.variant, |scx| (style.text.size(&scx.tokens.typography), scx.tokens.size.icon.md));
         let draw = ui.draw();
         for note in self.notes {
-            paint_note(&draw, in_body(origin, note.rect), note, text, cx.resolve_part(NOTE.at(note.id), &style.note_text));
+            paint_note(&draw, in_body(origin, note.rect), note, (&style.text, text), cx.resolve_part(NOTE.at(note.id), &style.text.color));
         }
         for marker in self.markers {
             let pin = pin_rect(origin + marker.at.to_vec2(), icon);

@@ -1,6 +1,6 @@
 //! Painting a row's trailing items, toggles, thumbnails, text and cells.
 
-use super::placement::{Placed, Sizes, StatusMeasure, action_link};
+use super::placement::{LineHeights, Placed, Sizes, StatusMeasure, action_link};
 use super::show::{LINK, STATUS_ACTION, TEXT_CELL, TOGGLE};
 use super::style::{ListRowStyle, RowForm, row_ink_of};
 use super::thumb::{RowThumb, ThumbPaint, ThumbTargetLook, target_at};
@@ -364,20 +364,21 @@ impl ListRow<'_> {
         draw: &Draw<'_>,
         cx: &Cx<'_, Self>,
         (label, sizes): (Rect, &Sizes),
+        lines: LineHeights,
         hue: Option<StyleColor>,
         document: Option<f32>,
     ) -> (f32, Rect, Rect) {
         let style = cx.style;
         let rtl = cx.flow.is_rtl();
-        let wrapped = self.lines.as_ref().map(|lines| {
-            let run = lines.run().role(style.detail.role).color(cx.resolve(&style.detail.color)).wrap(self.lines_wrap());
-            let layout = draw.layout(&run, self.text_block(label, sizes, 0.0).0.width());
+        let wrapped = self.lines.as_ref().map(|text| {
+            let run = text.run().look(&style.detail).color(cx.resolve(&style.detail.color)).wrap(self.lines_wrap());
+            let layout = draw.layout(&run, self.text_block(label, sizes, lines, 0.0).0.width());
             (run, layout)
         });
-        let lines = wrapped.as_ref().map_or(0.0, |(_, layout)| sizes.gap + layout.size().y);
+        let wrapped_height = wrapped.as_ref().map_or(0.0, |(_, layout)| sizes.gap + layout.size().y);
         let band = label;
-        let (label, mut top) = self.text_block(label, sizes, lines + self.below_height(sizes));
-        let label_height = self.label_field.as_ref().and_then(|field| field.size).map_or(sizes.label_line, |size| size.ideal.y);
+        let (label, mut top) = self.text_block(label, sizes, lines, wrapped_height + self.below_height(sizes));
+        let label_height = self.label_height(lines);
         let label_rect = Rect::from_min_size(Pos2::new(label.left(), top), Vec2::new(label.width(), label_height));
         let mut name = band;
         // A heading's detail sits at the end of the label's line and the title is cut to what it leaves.
@@ -386,14 +387,13 @@ impl ListRow<'_> {
                 let run = self.detail_run(detail).look(&style.detail).color(cx.resolve(&style.detail.color)).elide();
                 let shown = draw.layout(&run, label.width());
                 let x = if rtl { label.left() } else { label.right() - shown.size().x };
-                draw.galley(Pos2::new(x, top + (sizes.label_line - shown.size().y) / 2.0), &shown);
+                draw.galley(Pos2::new(x, top + (lines.label - shown.size().y) / 2.0), &shown);
                 shown.size().x + sizes.gap
             }
             _ => 0.0,
         };
         if !self.renaming && !self.label_has_field() && self.label_field.is_none() {
-            let muted = self.label_column(&self.cells).is_some_and(|column| self.muted.contains(column));
-            let look = if muted { &style.cell_muted } else { &style.text };
+            let look = self.label_look(style);
             let ink = hue.unwrap_or_else(|| cx.resolve(&look.color));
             let width = (label.width() - beside).max(0.0);
             // A heading's detail at the left end of the line leaves the room right of it.
@@ -404,12 +404,12 @@ impl ListRow<'_> {
                     // alone; measure made the row tall enough for it.
                     let runs = [run];
                     let text = DocText { align: rows.align, ..DocText::new(&runs).elide() };
-                    draw.doc(Rect::from_min_size(Pos2::new(from, top + (sizes.label_line - height) / 2.0), Vec2::new(width, height)), &text);
+                    draw.doc(Rect::from_min_size(Pos2::new(from, top + (lines.label - height) / 2.0), Vec2::new(width, height)), &text);
                 }
                 _ => {
                     let cut = if self.elide_middle { Wrap::ElideMiddle } else { Wrap::Elide };
-                    let run = self.label_run(cx.resolved.label).role(style.text.role).color(ink).wrap(cut);
-                    let room = Rect::from_min_size(Pos2::new(from, top), Vec2::new(width, sizes.label_line));
+                    let run = self.label_run(cx.resolved.label).look(look).color(ink).wrap(cut);
+                    let room = Rect::from_min_size(Pos2::new(from, top), Vec2::new(width, lines.label));
                     let after = self.detail_after_label();
                     if self.underline == LabelUnderline::Dashed || after.is_some() {
                         let shown = draw.layout(&run, room.width());
@@ -433,7 +433,7 @@ impl ListRow<'_> {
                                 let run = TextRun::new(detail.as_str()).look(&style.detail).color(cx.resolve(&style.detail.color)).elide();
                                 let shown = draw.layout(&run, left);
                                 let x = if from_right { start + left - shown.size().x } else { start };
-                                draw.galley(Pos2::new(x, top + (sizes.label_line - shown.size().y) / 2.0), &shown);
+                                draw.galley(Pos2::new(x, top + (lines.label - shown.size().y) / 2.0), &shown);
                             }
                         }
                     } else {
@@ -444,21 +444,21 @@ impl ListRow<'_> {
                 }
             }
         }
-        top += self.label_height(sizes);
+        top += label_height;
         if self.progress_layout == ProgressLayout::Card {
             top += self.progress_line(sizes);
         }
         if let Some(detail) = self.detail.as_ref().filter(|_| self.detail_line()) {
-            let run = self.detail_run(detail).role(style.detail.role).color(cx.resolve(&style.detail.color)).elide();
-            draw.text(Rect::from_min_size(Pos2::new(label.left(), top), Vec2::new(label.width(), sizes.detail_line)), &run);
-            top += sizes.detail_line;
+            let run = self.detail_run(detail).look(&style.detail).color(cx.resolve(&style.detail.color)).elide();
+            draw.text(Rect::from_min_size(Pos2::new(label.left(), top), Vec2::new(label.width(), lines.detail)), &run);
+            top += lines.detail;
         }
         if let Some((run, layout)) = wrapped {
             // Under the label, at the side its paragraph starts at.
             let x = draw.text_x(label, &run, &layout);
             draw.galley(Pos2::new(x, top + sizes.gap), &layout);
         }
-        (top + lines, label_rect, name)
+        (top + wrapped_height, label_rect, name)
     }
 }
 
@@ -489,7 +489,7 @@ impl ListRow<'_> {
         let (align, numeric, cut) = self.align_of(&text.column);
         let mut span = Span::new(text.text.as_str());
         span.tabular = numeric;
-        let run = TextRun::spans(vec![span]).role(self.cell_look(style, &text.column).role).align(align);
+        let run = TextRun::spans(vec![span]).look(&self.cell_text_look(style, at)).align(align);
         if text.wrap { run.wrap(Wrap::Wrap) } else { run.wrap(cut) }
     }
 
@@ -535,11 +535,7 @@ impl ListRow<'_> {
                 room = split_field_text(room, rtl, width, sizes.gap).1;
             }
             let layout = ui.draw().layout(&run, room.width());
-            let line = if look.role == cx.style.text.role {
-                sizes.label_line
-            } else {
-                ui.with_style(cx.resolved.variant, |scx| scx.tokens.typography.get(look.role).line_height)
-            };
+            let line = look.line_height(cx.env.type_sizes());
             let top = if text.wrap { room.top() + ((room.height() - layout.size().y) / 2.0).max(0.0) } else { room.center().y - line / 2.0 };
             let x = ui.draw().text_x(room, &run, &layout);
             if self.cell_selects(*at) {
@@ -554,7 +550,7 @@ impl ListRow<'_> {
     /// paired ink on a selected row), then the action link in the link look of its own part's state.
     pub(super) fn paint_statuses(&self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>, placed: &Placed, sizes: &Sizes) {
         let rtl = cx.flow.is_rtl();
-        let role = cx.style.cell.role;
+        let look = &cx.style.cell;
         let form = RowForm::of(self.option, self.command);
         for (at, _, cell) in &placed.statuses {
             let status = &self.statuses[*at].status;
@@ -569,17 +565,17 @@ impl ListRow<'_> {
                     cell,
                     sizes,
                     rtl,
-                    role,
+                    look,
                     StatusMeasure { text_width: &|run| draw.layout(run, f32::INFINITY).size().x, action_width: &|_| cx.part(part).rect.width() },
                 );
                 if let (Some(slot), Some(icon)) = (slots.icon, tone_icon(status.tone)) {
                     draw.icon(Rect::from_center_size(slot.center(), Vec2::splat(sizes.mark)), &IconSpec::svg(IconId::new(icon)).color(ink));
                 }
-                draw.text(slots.text, &TextRun::new(status.text.as_str()).role(role).color(ink).elide());
+                draw.text(slots.text, &TextRun::new(status.text.as_str()).look(look).color(ink).elide());
                 slots.action.and(status.action.as_ref())
             };
             if let Some(action) = action {
-                ui.face(part, action_link(action, role));
+                ui.face(part, action_link(action, look));
             }
         }
     }
@@ -603,7 +599,7 @@ impl ListRow<'_> {
             .iter()
             .filter(|text| self.field_suffixes.contains(&text.column))
             .map(|text| {
-                let run = TextRun::new(text.text.as_str()).role(self.cell_look(cx.style, &text.column).role);
+                let run = TextRun::new(text.text.as_str()).look(self.cell_look(cx.style, &text.column));
                 (text.column.clone(), ui.draw().layout(&run, f32::INFINITY).size().x)
             })
             .collect();

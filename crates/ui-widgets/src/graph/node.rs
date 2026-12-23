@@ -9,7 +9,7 @@ use crate::contract::{
 };
 use crate::primitives::{Draw, HAlign, PaintShape, PaintSlot, StrokeWidth, TextRun};
 use crate::style::{
-    ComponentStyle, Corners, DataColor, Flags, HandleLook, RuleKind, Stateful, StyleColor, StyleCx, SurfaceKind, SurfaceLook, TypeRole,
+    ComponentStyle, Corners, DataColor, Flags, HandleLook, Ink, RuleKind, Stateful, StyleColor, StyleCx, SurfaceKind, SurfaceLook, TextLook, TypeRole,
 };
 use craft_behavior::{CursorIcon, Flow, HitLevel, HitPriority, HitShape, Insets, Metrics, PartKey, PointerButton, PressPhase, PressState, Sense};
 use craft_theme::{Opacity, Rgba};
@@ -25,6 +25,9 @@ const BODY: PartKey = PartKey::new("body");
 /// How many strengths a dimmed node's veil is tried at, from the whole one down.
 const VEIL_STEPS: u8 = 16;
 
+/// The type role of a card's title.
+const TITLE_ROLE: TypeRole = TypeRole::Label;
+
 /// The style of a node: a raised card that takes the accent edge when selected.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
@@ -37,15 +40,17 @@ pub struct NodeStyle {
     /// The surface: fill, border and corners.
     #[style(surface)]
     pub surface: SurfaceLook,
-    /// The type role of the title, in a row `title_height` high or the kind's header band.
-    #[style(closed = "the text has no `TextLook` yet, by which an app changes its type and ink together")]
-    role: TypeRole,
+    /// The title of a card, in a row `title_height` high or the kind's header band. A band's title takes its ink from the
+    /// band, and a dimmed node's from `DimmedLook::title`.
+    pub title: TextLook,
+    /// The caption in a card's footer; a dimmed node's takes its ink from `DimmedLook::footer`.
+    pub footer: TextLook,
     /// A port's dot: its diameter, its fill in each state and its edge colour. The edge is always `stroke.thin` wide.
     #[style(closed = "the node is clipped to the port size of the same tokens; a `TokenAdjust` changes both")]
     handle: HandleLook,
     /// How far from a port's centre a press or drop still reaches it.
     pub reach: f32,
-    /// The height of the title's row above the controls: the control height.
+    /// The height of the title's row above the controls: the control height. A title that needs more takes it.
     pub title_height: f32,
     /// The thin edge of a Dot's circle. A Card's is the border of its `surface`.
     pub edge: Stateful<StyleColor>,
@@ -64,6 +69,13 @@ pub struct NodeStyle {
     pub strike: StrokeWidth,
     /// The look of a dimmed node; `None` for one that is not.
     pub dimmed: Option<DimmedLook>,
+}
+
+impl NodeStyle {
+    /// The height of the title's row: `title_height`, or what the title's line needs beyond it.
+    fn title_row(&self, sizes: &craft_theme::TypeTokens) -> f32 {
+        crate::display::row_for(self.title_height, &self.title, TITLE_ROLE, sizes)
+    }
 }
 
 /// What a dimmed node paints apart from its own look: a veil over its surface, and the inks that read on the veiled
@@ -387,12 +399,9 @@ impl<E: 'static> Node<'_, E> {
         let (rect, style, variant) = (cx.rect, cx.style, cx.resolved.variant);
         let draw = ui.draw();
         let (bounds, zoom) = self.text;
-        let (title_size, footer_size) = ui.with_style(variant, |scx| {
-            let size = |role| scx.tokens.typography.get(role).size;
-            (size(style.role), size(TypeRole::Caption))
-        });
-        let title_scale = bounds.scale(bounds.title, title_size, zoom);
-        let footer_scale = bounds.scale(bounds.footer, footer_size, zoom);
+        let sizes = &ui.env.tokens.typography;
+        let title_scale = bounds.scale(bounds.title, style.title.size(sizes), zoom);
+        let footer_scale = bounds.scale(bounds.footer, style.footer.size(sizes), zoom);
         // A band's text keeps the node's side padding.
         let padded = |band: Rect| Rect::from_x_y_ranges(cx.content_rect.x_range(), band.y_range());
         let dimmed = style.dimmed.as_ref();
@@ -419,7 +428,7 @@ impl<E: 'static> Node<'_, E> {
                     draw.icon(mark, icon);
                 }
                 if !cleared || header.keeps_title {
-                    let mut run = TextRun::new(self.kind.title()).role(style.role).size_scale(title_scale).elide();
+                    let mut run = TextRun::new(self.kind.title()).look(&style.title).size_scale(title_scale).elide();
                     if header.centered {
                         run = run.align(HAlign::Center);
                     }
@@ -444,7 +453,7 @@ impl<E: 'static> Node<'_, E> {
                             scx.color(pick).egui()
                         });
                         let shadow = run.clone().data_color(DataColor::new(shade));
-                        let reach = title_scale;
+                        let reach = title_scale * style.title.scale;
                         for (x, y) in [(-1.0, -1.0), (0.0, -1.0), (1.0, -1.0), (-1.0, 0.0), (1.0, 0.0), (-1.0, 1.0), (0.0, 1.0), (1.0, 1.0)] {
                             draw.text(title.translate(Vec2::new(x, y) * reach), &shadow);
                         }
@@ -454,17 +463,17 @@ impl<E: 'static> Node<'_, E> {
             }
             None => {
                 let inner = cx.content_rect;
-                let title = Rect::from_min_size(inner.min, Vec2::new(inner.width(), style.title_height));
-                let run = TextRun::new(self.kind.title()).role(style.role).size_scale(title_scale);
-                draw.text(title, &dimmed.map_or(run.clone(), |dimmed| run.color(dimmed.title)));
+                let title = Rect::from_min_size(inner.min, Vec2::new(inner.width(), style.title_row(sizes)));
+                let run = TextRun::new(self.kind.title()).look(&style.title).size_scale(title_scale);
+                draw.text(title, &run.color(dimmed.map_or_else(|| cx.resolve(&style.title.color), |dimmed| dimmed.title)));
             }
         }
         if let Some(footer) = footer {
             let band = Rect::from_min_max(Pos2::new(rect.left(), rect.bottom() - footer.height), rect.max);
             let caption = TextRun::new(footer.text)
-                .role(TypeRole::Caption)
+                .look(&style.footer)
                 .size_scale(footer_scale)
-                .color(dimmed.map_or_else(|| draw.role(|c| c.text.muted), |dimmed| dimmed.footer))
+                .color(dimmed.map_or_else(|| cx.resolve(&style.footer.color), |dimmed| dimmed.footer))
                 .align(HAlign::Center);
             draw.text(padded(band), &caption.elide());
         }
@@ -540,7 +549,8 @@ impl<E: 'static> Component for Node<'_, E> {
             ring,
             metrics: Metrics::new().padding(Insets::uniform(control.pad_x)).min_size(Vec2::splat(control.height)).gap(control.gap),
             surface,
-            role: TypeRole::Label,
+            title: TextLook::new(TITLE_ROLE, Stateful::new(cx.ink(Ink::OnPanel))),
+            footer: TextLook::new(TypeRole::Caption, Stateful::new(cx.color(color.text.muted))),
             reach: handle.side.max(cx.tokens.size.hit.target) / 2.0,
             handle,
             title_height: control.height,
@@ -554,9 +564,9 @@ impl<E: 'static> Component for Node<'_, E> {
 
     /// The title's width or the controls', and the title row's height above the controls.
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
-        let title = cx.layout(&TextRun::new(self.kind.title()).role(cx.style.role)).galley.size();
+        let title = cx.layout(&TextRun::new(self.kind.title()).look(&cx.style.title)).galley.size();
         let controls = self.kind.measure_controls(cx);
-        Vec2::new(title.x.max(controls.x), cx.style.title_height + controls.y)
+        Vec2::new(title.x.max(controls.x), cx.style.title_row(&cx.tokens.typography) + controls.y)
     }
 
     /// In a free layout an item's root shape senses `DRAG`: a press selects, and a drag of a selected item moves
@@ -642,7 +652,7 @@ impl<E: 'static> Component for Node<'_, E> {
         let hover_changes_paint = self.port_labels == PortLabels::OnHover || header.as_ref().is_some_and(|band| band.overlay);
         let hovered = hover_changes_paint
             && (cx.hit() || (self.dot && cx.part(BODY).hovered) || (0..self.kind.port_count()).any(|port| cx.part(PORT.at(port as u64)).hovered));
-        let mut below = Rect::from_min_max(Pos2::new(inner.left(), inner.top() + style.title_height), inner.max);
+        let mut below = Rect::from_min_max(Pos2::new(inner.left(), inner.top() + style.title_row(&ui.env.tokens.typography)), inner.max);
         {
             let draw = ui.draw();
             if self.dot {

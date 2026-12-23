@@ -13,7 +13,7 @@ use super::layout::{
     Around, ArrangeSpacing, GridLayout, HeaderScroll, Slot, TailRow, TileGroup, Tiling, arrange, aspects_of, columns_in, fit_candidates,
     normalize_columns, slot_at,
 };
-use super::tile::{AroundPicture, PictureLook};
+use super::tile::AroundPicture;
 use super::{CaptionPlace, CaptionType, CardMark, CardText, PictureEdge, Tile, TileActionPlace, TilePartEvent, TileZoom, ZoomStep};
 use crate::contract::{
     Access, Bind, BindMut, Collection, CollectionEvent, CollectionProps, CollectionResponse, ColumnKind, ColumnSpec, Common, Component,
@@ -253,15 +253,7 @@ impl GridSizes {
         GridSizes {
             card: Self::card_side(cx),
             thumbs: [cx.tokens.size.thumb.sm, cx.tokens.size.thumb.md, cx.tokens.size.thumb.lg],
-            around: Tile::around(
-                cx,
-                card,
-                grid.card_text,
-                grid.caption_type,
-                grid.regular_card_padding,
-                PictureLook { action_place: grid.action_place, edge: grid.picture_edge },
-                grid.name_lines,
-            ),
+            around: AroundPicture::of(cx, |place| grid.arranged(Tile::new(Label::default())).caption(place)),
             spacing,
             // Bare tiles sit with no gap between them: the room around each picture keeps them apart.
             bare_spacing: if card { spacing } else { ArrangeSpacing { gap: 0.0, ..spacing } },
@@ -519,6 +511,13 @@ impl<K: PartialEq> DropTarget<GroupDrag<K>> for GroupDrop<K> {
 }
 
 impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> TileGrid<'a, K> {
+    /// `tile` with what this grid sets on every tile's arrangement: all its style key holds but the caption's place and
+    /// the rules round it.
+    fn arranged<'t>(&self, tile: Tile<'t>) -> Tile<'t> {
+        let tile = tile.caption_type(self.caption_type).name_lines(self.name_lines).picture_edge(self.picture_edge).action_place(self.action_place);
+        if self.card { tile.card().card_text(self.card_text).regular_card_padding(self.regular_card_padding).card_mark(self.card_mark) } else { tile }
+    }
+
     /// Projects full-outline reorder positions to tiles after removing moved keys; headers and tails are refused.
     pub fn tile_reorder(&self, source: &dyn ItemSource<K>, movement: &crate::contract::ReorderMove<K>) -> Option<crate::contract::ReorderMove<K>> {
         let outline = Outline::new(source, &self.shown_groups(), self.tail, self.collapses(), self.group_heads);
@@ -1455,18 +1454,14 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Collection for TileGrid<'_, K
     /// Every tile gets the grid's caption place, detail line, picture edge, row rules and actions' place, the card look, and its
     /// row's rename state. Under `checks` a tile's check is its own selection, so the app keeps no second copy of it.
     fn dress<'r>(&self, tile: Self::Item<'r>, row: &RowState) -> Self::Item<'r> {
-        let tile = tile
+        let tile = self
+            .arranged(tile)
             .caption(self.caption)
-            .caption_type(self.caption_type)
             .detail_line(self.detail_line)
-            .picture_edge(self.picture_edge)
             .ruled_row(self.ruled_rows())
-            .name_lines(self.name_lines)
-            .action_place(self.action_place)
             .renaming(row.renaming)
             .selected(row.selected);
-        let tile = if self.checks { tile.check(if row.selected { ToggleState::On } else { ToggleState::Off }) } else { tile };
-        if self.card { tile.card().card_text(self.card_text).regular_card_padding(self.regular_card_padding).card_mark(self.card_mark) } else { tile }
+        if self.checks { tile.check(if row.selected { ToggleState::On } else { ToggleState::Off }) } else { tile }
     }
 
     fn rename_problem(&self, key: &K, name: &str) -> Option<Label> {

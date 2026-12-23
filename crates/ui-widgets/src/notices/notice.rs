@@ -258,9 +258,9 @@ pub struct NoticeStyle {
     pub byline: TextLook,
     /// How far a byline beside a brand title sits above the title's bottom edge.
     pub byline_lift: f32,
-    /// The type roles of `brand` and `byline` and the lift by the tokens.
+    /// `brand`, `byline` and the lift by the tokens.
     #[style(closed = "it is what the three start from, which tells a byline an adjustment moved past the title")]
-    own_brand: (TypeRole, TypeRole, f32),
+    own_brand: (TextLook, TextLook, f32),
     /// Between the rows of an inline or card notice: its head, each bullet line, the "…and n more" line and the
     /// actions (at least the gap before the actions); between a centered notice's icon, title, message and hosted leaves,
     /// where it is at least the gap of `metrics`.
@@ -300,7 +300,8 @@ impl NoticeStyle {
     /// How far a byline `byline` high reaches above and below the title `title` high it sits beside, where an adjustment moved
     /// it there: the title's block holds both.
     fn byline_reach(&self, title: f32, byline: f32) -> [f32; 2] {
-        if (self.brand.role, self.byline.role, self.byline_lift) == self.own_brand {
+        let (brand, byline_look, lift) = &self.own_brand;
+        if self.brand.layout_key() == brand.layout_key() && self.byline.layout_key() == byline_look.layout_key() && self.byline_lift == *lift {
             return [0.0; 2];
         }
         [(byline + self.byline_lift - title).max(0.0), (-self.byline_lift).max(0.0)]
@@ -542,15 +543,21 @@ impl<'a> Notice<'a> {
             .collect()
     }
 
-    /// A text of the notice: the centred layout centres its lines.
-    fn run(&self, text: &str, role: TypeRole) -> TextRun<'static> {
-        let run = TextRun::new(text.to_owned()).role(role).wrap(Wrap::Wrap);
+    /// A text of the notice in `look`: the centred layout centres its lines. The user copies these texts, so a look's
+    /// letter case does not apply to them.
+    fn run(&self, text: &str, look: &TextLook) -> TextRun<'static> {
+        let run = TextRun::new(text.to_owned()).look(&look.as_written()).wrap(Wrap::Wrap);
         if self.layout == NoticeLayout::Centred { run.align(HAlign::Center) } else { run }
     }
 
     /// The title's look: the brand look for a centred brand title.
     fn title_look<'s>(&self, style: &'s NoticeStyle) -> &'s TextLook {
         if self.brand.is_some() && !self.row() { &style.brand } else { &style.title }
+    }
+
+    /// The message's look: its own under a title.
+    fn message_look<'s>(&self, style: &'s NoticeStyle) -> &'s TextLook {
+        if self.titled() { &style.detail } else { &style.message }
     }
 
     /// The width the elements wrap at when the notice is `width` wide.
@@ -588,8 +595,8 @@ impl<'a> Notice<'a> {
     }
 
     /// The face of an inline or toast notice's action; a toast's reads in the card's text color.
-    fn link(&self, role: TypeRole, label: Label) -> Link {
-        let link = Link::new(label).role(role);
+    fn link(&self, message: &TextLook, label: Label) -> Link {
+        let link = Link::new(label).set_in(message);
         if self.layout == NoticeLayout::Toast { link.on_inverse() } else { link }
     }
 
@@ -597,7 +604,7 @@ impl<'a> Notice<'a> {
     /// style's least width where `width` has room for it.
     fn action_sizes(&self, cx: &MeasureCx<'_, Self>, labels: &[ResolvedAction], width: f32) -> Vec<Vec2> {
         if self.links() {
-            return labels.iter().map(|action| cx.face(self.link(cx.style.message.role, action.label.clone()))).collect();
+            return labels.iter().map(|action| cx.face(self.link(&cx.style.message, action.label.clone()))).collect();
         }
         let sizes: Vec<Vec2> =
             labels.iter().enumerate().map(|(at, action)| cx.face(self.button(at, action.label.clone(), cx.style.field_actions))).collect();
@@ -626,12 +633,12 @@ impl<'a> Notice<'a> {
             && (!width.is_finite() || remaining >= actions_width);
         let action_width = if inline_actions { actions_width + gap } else { 0.0 };
         let column = if width.is_finite() { (width - icon_width - dismiss_width - action_width).max(0.0) } else { f32::INFINITY };
-        let run = |text: &str, role: TypeRole| cx.layout_at(&self.run(text, role), column).size();
-        let title_role = self.title_look(cx.style).role;
-        let title_layout = texts.title.as_deref().map(|title| cx.layout_at(&self.run(title, title_role), column));
+        let run = |text: &str, look: &TextLook| cx.layout_at(&self.run(text, look), column).size();
+        let title_look = self.title_look(cx.style);
+        let title_layout = texts.title.as_deref().map(|title| cx.layout_at(&self.run(title, title_look), column));
         let mut title = title_layout.as_ref().map(|layout| layout.size());
         let brand = title.zip(texts.byline.as_deref()).map(|(name, byline)| {
-            let byline = run(byline, cx.style.byline.role);
+            let byline = run(byline, &cx.style.byline);
             let beside = (name.x + gap + byline.x <= column).then(|| cx.style.byline_reach(name.y, byline.y));
             (name, byline, beside)
         });
@@ -641,14 +648,13 @@ impl<'a> Notice<'a> {
                 None => Vec2::new(name.x.max(byline.x), name.y + gap + byline.y),
             });
         }
-        let message_role = if self.titled() { cx.style.detail.role } else { cx.style.message.role };
-        let message_layout = (!texts.message.is_empty()).then(|| cx.layout_at(&self.run(texts.message, message_role), column));
+        let message_layout = (!texts.message.is_empty()).then(|| cx.layout_at(&self.run(texts.message, self.message_look(cx.style)), column));
         let message = message_layout.as_ref().map_or(Vec2::ZERO, |layout| layout.size());
         let bullet = if texts.lines.is_empty() { 0.0 } else { cx.layout(&TextRun::new(BULLET).look(&cx.style.line)).size().x + gap };
         // The bullet lines run under the icon and the dismiss button as well, across the whole width.
         let line_column = if width.is_finite() { (width - bullet).max(0.0) } else { f32::INFINITY };
-        let line_sizes: Vec<Vec2> = texts.lines.iter().map(|line| cx.layout_at(&self.run(line, cx.style.line.role), line_column).size()).collect();
-        let more = texts.more.as_deref().map(|more| cx.layout_at(&self.run(more, cx.style.more.role), width).size());
+        let line_sizes: Vec<Vec2> = texts.lines.iter().map(|line| cx.layout_at(&self.run(line, &cx.style.line), line_column).size()).collect();
+        let more = texts.more.as_deref().map(|more| cx.layout_at(&self.run(more, &cx.style.more), width).size());
         let stack = cx.style.stack;
         let content_width = self.content_sizes.iter().map(|size| size.x).fold(0.0, f32::max);
         // In a row layout the lines, the hosted leaves and the actions run from the content's start edge, under the icon.
@@ -888,6 +894,7 @@ impl Component for Notice<'_> {
         let byline = TextLook::new(TypeRole::Label, own_ink.clone().unwrap_or_else(|| stateful(faint)));
         let line = TextLook::new(message.role, own_ink.clone().unwrap_or_else(|| stateful(muted)));
         let more = TextLook::new(message.role, own_ink.unwrap_or_else(|| stateful(faint)));
+        let own_brand = (brand.clone(), byline.clone(), cx.tokens.space.gap.stack);
         NoticeStyle {
             surface,
             metrics: Metrics::new().padding(padding).gap(if window { cx.tokens.space.gap.stack } else { control.gap }),
@@ -896,7 +903,7 @@ impl Component for Notice<'_> {
             brand,
             byline,
             byline_lift: cx.tokens.space.gap.stack,
-            own_brand: (TypeRole::Display, TypeRole::Label, cx.tokens.space.gap.stack),
+            own_brand,
             stack,
             lead,
             title_gap: if window { cx.tokens.space.gap.item } else { 0.0 },
@@ -1028,10 +1035,10 @@ impl Component for Notice<'_> {
             cx.part(TITLE, title).sense(Sense::HOVER);
         }
         if let Some(title) = texts.title.as_deref().filter(|_| placed.title.is_some()) {
-            cx.selectable_text(TITLE_TEXT, &self.run(title, self.title_look(cx.style).role));
+            cx.selectable_text(TITLE_TEXT, &self.run(title, self.title_look(cx.style)));
         }
         if let Some(byline) = texts.byline.as_deref().filter(|_| placed.byline.is_some()) {
-            cx.selectable_text(BYLINE, &self.run(byline, cx.style.byline.role));
+            cx.selectable_text(BYLINE, &self.run(byline, &cx.style.byline));
         }
         // A line's text is its tooltip's anchor, not a selection: the pointer resting on the icon or the message shows
         // what the line keeps off it.
@@ -1041,14 +1048,13 @@ impl Component for Notice<'_> {
                 cx.part(LINE_TIP, head).tooltip(TooltipSpec::new(Label::from(tip)));
             }
         } else if placed.message.is_some() {
-            let role = if self.titled() { cx.style.detail.role } else { cx.style.message.role };
-            cx.selectable_text(MESSAGE, &self.run(texts.message, role));
+            cx.selectable_text(MESSAGE, &self.run(texts.message, self.message_look(cx.style)));
         }
         for (at, line) in texts.lines.iter().enumerate() {
-            cx.selectable_text(LINE.at(at as u64), &self.run(line, cx.style.line.role));
+            cx.selectable_text(LINE.at(at as u64), &self.run(line, &cx.style.line));
         }
         if let Some(more) = &texts.more {
-            cx.selectable_text(MORE, &self.run(more, cx.style.more.role));
+            cx.selectable_text(MORE, &self.run(more, &cx.style.more));
         }
         let default = self.actions.iter().zip(&placed.labels).rposition(|(action, resolved)| resolved.enabled && action.default);
         for (at, ((rect, resolved), action)) in placed.actions.iter().zip(&placed.labels).zip(&self.actions).enumerate() {
@@ -1151,7 +1157,7 @@ impl Component for Notice<'_> {
         for (at, action) in placed.labels.iter().enumerate() {
             let part = ACTION.at(at as u64);
             if self.links() {
-                ui.face(part, self.link(cx.style.message.role, action.label.clone()).enabled(action.shown));
+                ui.face(part, self.link(&cx.style.message, action.label.clone()).enabled(action.shown));
             } else {
                 ui.face(part, self.button(at, action.label.clone(), cx.style.field_actions).enabled(action.shown));
             }
@@ -1172,28 +1178,28 @@ impl Component for Notice<'_> {
         }
         if let (Some(rect), Some(title)) = (placed.title, self.title.as_ref()) {
             let look = self.title_look(cx.style);
-            let run = self.run(cx.env.resolve(title).as_str(), look.role);
+            let run = self.run(cx.env.resolve(title).as_str(), look);
             ui.selectable_text(TITLE_TEXT, rect, &run.color(cx.resolve(&look.color)));
         }
         if let (Some(rect), Some(byline)) = (placed.byline, self.brand.as_ref().filter(|_| !self.row())) {
             let look = &cx.style.byline;
-            let run = self.run(cx.env.resolve(byline).as_str(), look.role);
+            let run = self.run(cx.env.resolve(byline).as_str(), look);
             ui.selectable_text(BYLINE, rect, &run.color(cx.resolve(&look.color)));
         }
-        let look = if self.titled() { &cx.style.detail } else { &cx.style.message };
+        let look = self.message_look(cx.style);
         if let Some(message) = placed.message {
-            let run = self.run(cx.resolved.label, look.role);
+            let run = self.run(cx.resolved.label, look);
             ui.selectable_text(MESSAGE, message, &run.color(cx.resolve(&look.color)));
         }
         let texts = self.texts(&cx.env, &words, cx.format(), cx.resolved.label);
         let (line, more) = (&cx.style.line, &cx.style.more);
         for (at, ((bullet, rect), text)) in placed.lines.iter().zip(&texts.lines).enumerate() {
             let ink = cx.resolve(&line.color);
-            ui.draw().text(*bullet, &TextRun::new(BULLET).role(line.role).color(ink));
-            ui.selectable_text(LINE.at(at as u64), *rect, &self.run(text, line.role).color(ink));
+            ui.draw().text(*bullet, &TextRun::new(BULLET).look(line).color(ink));
+            ui.selectable_text(LINE.at(at as u64), *rect, &self.run(text, line).color(ink));
         }
         if let (Some(rect), Some(text)) = (placed.more, &texts.more) {
-            ui.selectable_text(MORE, rect, &self.run(text, more.role).color(cx.resolve(&more.color)));
+            ui.selectable_text(MORE, rect, &self.run(text, more).color(cx.resolve(&more.color)));
         }
     }
 

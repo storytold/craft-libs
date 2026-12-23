@@ -183,7 +183,7 @@ impl Collection for UndoList<'_> {
     }
 
     fn item_layout(&self, source: &dyn ItemSource<usize>, width: f32, cx: &StyleCx<'_>) -> SpanLayout {
-        SpanLayout::new(source, width, self.items.row_height.of(cx))
+        SpanLayout::sized(source, width, self.items.row_height.of(cx))
     }
 
     fn dress<'r>(&self, row: Self::Item<'r>, _: &RowState) -> Self::Item<'r> {
