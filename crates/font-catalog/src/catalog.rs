@@ -1749,10 +1749,20 @@ impl Catalog {
         let mut stamped: Vec<(bool, PathBuf, FileStamp)> = Vec::new();
         let walked = std::mem::take(&mut walk.files);
         let looks = in_parallel(&walked, |file| walk.look_at(file, state.files.get(&file.path), hide_unnamed));
-        for (WalkedFile { path, source, first, confined, .. }, look) in walked.into_iter().zip(looks) {
-            let Some(Look { stamp, hidden, found }) = look else { continue };
+        for (file, look) in walked.into_iter().zip(looks) {
+            let Some(mut look) = look else { continue };
+            let cached = state.files.remove(&file.path);
+            // A path the walk found twice, by two keys (a link moved meanwhile): the first entry took what the last scan
+            // remembers, so the later one looks at the file again instead of relying on it.
+            if cached.is_none()
+                && matches!(look.found, Faces::Unchanged)
+                && let Some(again) = walk.look_at(&file, None, hide_unnamed)
+            {
+                look = again;
+            }
+            let Look { stamp, hidden, found } = look;
+            let WalkedFile { path, source, first, confined, .. } = file;
             let unlisted = source == Source::Store && listed.as_ref().is_some_and(|files| !files.contains(&path));
-            let cached = state.files.remove(&path);
             let mut faces = match (found, cached) {
                 (Faces::Unchanged, Some(c)) => {
                     relisted |= c.faces.iter().any(|f| f.info.hidden != hidden || f.unlisted != unlisted);
