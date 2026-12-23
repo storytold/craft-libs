@@ -169,7 +169,10 @@ All crates share the workspace version. See [the versioning policy](docs/version
   listed together with its OS owner and the other windows that owner owns: a focused palette puts the main window in
   front of the document windows that had the focus before it. A window that passes the pointer to the windows behind it
   (a tooltip's) is not listed. A window the app opens with egui itself counts with the level, the visibility, the pointer
-  passthrough and the owner of its `ViewportBuilder`, and `WindowAction::Raise` leaves such a window at that level.
+  passthrough and the owner of its `ViewportBuilder`, or with the level, the visibility and the passthrough an egui
+  command gave it since. `WindowAction::Raise` leaves such a window at its level.
+- A window that `WindowAction::Raise` brought to the front is listed before the other windows at its level, the focused
+  one included, until a window takes the focus or the focused one is pressed, moved or resized.
 - New: `WindowHost::covered_at(viewport, at)` tells whether a point of a window lies behind another window of the app, or
   the window is minimized or hidden. After `drag::front_window_only(ctx)` the running drag drops only in the frontmost
   window under the pointer, and selects no tab in a window behind it. A window-wide target follows the same rule; the one

@@ -560,8 +560,9 @@ impl WindowHost {
     }
 
     /// The shown window under the desktop point `at`: where windows overlap, the one at the highest level (a palette or
-    /// another window that stays on top), else the focused one, else the one focused last, else the smallest. On Windows
-    /// a palette comes to the front with the window that owns it and lies over it.
+    /// another window that stays on top), else the focused one, else the one focused last, else the smallest. A window
+    /// that [`WindowAction::Raise`] brought to the front counts as the focused one until a window takes the focus. On
+    /// Windows a palette comes to the front with the window that owns it and lies over it.
     pub fn viewport_at(&self, at: Pos2) -> Option<ViewportId> {
         self.viewports_at(at).first().copied()
     }
@@ -601,14 +602,20 @@ impl WindowHost {
 
     /// The shown windows under `point`, the topmost first.
     fn stacked_at(&self, point: DesktopPoint) -> Vec<ViewportId> {
-        let stacking = shared(&self.ctx, |shared| shared.stacking.clone());
+        let (stacking, raised, had_focus) =
+            shared(&self.ctx, |shared| (shared.stacking.clone(), !shared.raised.is_empty(), shared.had_focus.clone()));
+        // A window can take the focus in a pass of its own, before the root's next pass drops the raises.
+        let took_focus = |viewport: &ViewportId| {
+            let focused = PerViewport::<Record>::with_existing(&self.ctx, *viewport, |record| record.facts.is_some_and(|facts| facts.focus_reported));
+            focused == Some(true) && had_focus.iter().all(|(held, _)| held != viewport)
+        };
+        let raised_last = raised && !viewports::reported(&self.ctx).iter().any(|(viewport, _)| took_focus(viewport));
         let mut under: Vec<(ViewportId, WindowFacts)> = viewports::reported(&self.ctx)
             .into_iter()
             .filter(|(viewport, _)| {
                 !PerViewport::<Record>::with_existing(&self.ctx, *viewport, |record| {
-                    let built = record.built.unwrap_or_default();
-                    let hidden = record.is_hidden() || record.awaiting_first_paint || built.visible == Some(false);
-                    hidden || record.lifted || record.passes_pointer || built.passes_pointer == Some(true)
+                    let hidden = record.is_hidden() || record.awaiting_first_paint || record.hidden_by_app();
+                    hidden || record.lifted || record.lets_pointer_through()
                 })
                 .unwrap_or(false)
             })
@@ -634,7 +641,8 @@ impl WindowHost {
             egui::WindowLevel::Normal => 1,
             egui::WindowLevel::AlwaysOnTop => 2,
         };
-        let focused = |viewport: &ViewportId| self.facts(*viewport).is_some_and(|facts| facts.focused);
+        // A window raised since the focus last moved lies over the focused one: the stacking order alone tells.
+        let focused = |viewport: &ViewportId| !raised_last && self.facts(*viewport).is_some_and(|facts| facts.focused);
         let height = |viewport: &ViewportId| {
             let raised = stacking.iter().position(|stacked| stacked == viewport).map_or(0, |at| at + 1);
             let owners = owners(viewport);

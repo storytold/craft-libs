@@ -567,7 +567,7 @@ fn return_focus(ctx: &Context, to: ViewportId, from: ViewportId, facts: &viewpor
 /// the backend keeps for the window: the first builder, patched with each later one (`ViewportBuilder::patch`). A first
 /// build replaces nothing. The tool-window, owner and modal flags count only when `os` is Windows, as `patch` counts
 /// them in a Windows build.
-fn builder_recreated(kept: &mut Option<egui::ViewportBuilder>, builder: &egui::ViewportBuilder, os: Os) -> bool {
+pub(super) fn builder_recreated(kept: &mut Option<egui::ViewportBuilder>, builder: &egui::ViewportBuilder, os: Os) -> bool {
     let mut patch = builder.clone();
     let Some(kept) = kept else {
         *kept = Some(patch);

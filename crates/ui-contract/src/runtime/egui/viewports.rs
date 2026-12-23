@@ -189,6 +189,11 @@ pub(crate) struct Built {
 }
 
 impl Built {
+    /// What `builder` says.
+    pub(crate) fn of(builder: &ViewportBuilder) -> Self {
+        Self { level: builder.window_level, passes_pointer: builder.mouse_passthrough, visible: builder.visible, owner: builder.owner }
+    }
+
     /// These settings with those of a `later` builder, which leaves what it does not set as it is
     /// (`ViewportBuilder::patch`).
     pub(crate) fn patched(self, later: Self) -> Self {
@@ -202,11 +207,8 @@ impl Built {
 }
 
 /// The running viewport's builder, as its opener last gave it.
-pub(crate) fn built(ctx: &Context) -> Built {
-    ctx.viewport(|viewport| {
-        let builder = &viewport.builder;
-        Built { level: builder.window_level, passes_pointer: builder.mouse_passthrough, visible: builder.visible, owner: builder.owner }
-    })
+pub(crate) fn builder_of_running(ctx: &Context) -> ViewportBuilder {
+    ctx.viewport(|viewport| viewport.builder.clone())
 }
 
 /// The facts of every viewport the last root input reported, from outside a pass.

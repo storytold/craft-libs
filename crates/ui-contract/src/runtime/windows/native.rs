@@ -129,17 +129,23 @@ pub fn act(ctx: &Context, viewport: ViewportId, action: WindowAction) -> bool {
             // A window no mount opened and no `SetLevel` reached goes back to the level it has.
             let own = PerViewport::<Record>::with(ctx, viewport, |record| record.level);
             let level = own.map_or_else(|| applied_level(ctx, viewport), |level| standing(ctx, viewport, level).level);
+            let before = applied_level(ctx, viewport);
             PerViewport::<Record>::with(ctx, viewport, |record| record.sent_level = Some(level));
             // On Windows a window that leaves the topmost level takes its owners out of it too.
             let on_top = |window: ViewportId| applied_level(ctx, window) == egui::WindowLevel::AlwaysOnTop;
             let leaves_alone = os_of(ctx) != Os::Windows || !owners_below(ctx, viewport).into_iter().any(on_top);
-            if own.is_none() && level == egui::WindowLevel::AlwaysOnTop && leaves_alone {
+            let restacks = own.is_none() && level == egui::WindowLevel::AlwaysOnTop && leaves_alone;
+            if restacks {
                 viewports::restack(ctx, viewport, level);
                 ctx.request_repaint_of(viewport);
             } else {
                 viewports::raise_above(ctx, viewport, level);
             }
             super::note_came_forward(ctx, viewport);
+            // A topmost window that is not restacked keeps its place: it never leaves its level.
+            if restacks || [before, level] != [egui::WindowLevel::AlwaysOnTop; 2] {
+                super::note_raised(ctx, viewport, level);
+            }
         }
         WindowAction::Minimize => viewports::command(ctx, viewport, egui::ViewportCommand::Minimized(true)),
         WindowAction::ToggleMaximize => viewports::command(ctx, viewport, egui::ViewportCommand::Maximized(window.state != WindowState::Maximized)),
