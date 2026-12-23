@@ -12,6 +12,7 @@ use craft_ui::patterns::form_dialogs::{
 };
 use craft_ui::patterns::presets::PresetError;
 use craft_ui::runtime::env::{Env, Label};
+use craft_ui::testing::focus::AccessActionKind;
 use craft_ui::testing::{Fixture, access, trial};
 use egui::{Context, Key, Modifiers, Rect, Ui, Vec2};
 use serde_json::{Value, json};
@@ -403,8 +404,8 @@ struct Shown<H> {
     artboards: PdfArtboards,
     mode: PdfExportMode,
     host: H,
-    /// The preset name the app refuses.
-    refused: Option<&'static str>,
+    /// The preset names the app refuses.
+    refused: &'static [&'static str],
     held: Option<PdfExportResult>,
     summary: Option<String>,
     presets: Vec<PdfPresetEvent>,
@@ -423,7 +424,7 @@ impl<H: PdfExportHost + 'static> Shown<H> {
             artboards: PdfArtboards::All,
             mode: PdfExportMode::Save,
             host,
-            refused: None,
+            refused: &[],
             held: None,
             summary: None,
             presets: Vec::new(),
@@ -452,8 +453,9 @@ impl<H: PdfExportHost + 'static> Shown<H> {
             if let Some(built_in) = built_in.as_ref() {
                 dialog = dialog.builtin_presets(built_in.as_slice());
             }
-            if let Some(refused) = *refused {
-                dialog = dialog.check_name(move |name: &str| (name == refused).then_some(PresetError::InvalidName));
+            if !refused.is_empty() {
+                let refused = *refused;
+                dialog = dialog.check_name(move |name: &str| refused.contains(&name).then_some(PresetError::InvalidName));
             }
             let out = dialog.show(ui);
             presets.extend(out.presets);
@@ -924,46 +926,90 @@ fn escape_in_the_name_prompt_closes_the_prompt_and_keeps_the_dialog() {
     assert!(shown.borrow().closed, "the next Escape closes the dialog");
 }
 
-/// The prompt asks the app's check after its own for taken names, and Enter on a refused name neither saves nor closes.
+/// The prompt of New and of Rename asks the app's check after its own for taken names, so a name both refuse is a taken
+/// one. Enter on a refused name neither saves nor closes.
 #[trial]
 fn the_name_prompt_stays_open_on_a_name_the_app_refuses() {
-    let (shown, mut fixture) = Shown { refused: Some("Reserved"), ..Shown::new(app()) }.open();
-    click(&mut fixture, "New…");
-    for (name, reason) in [("Reserved", "This name can't be used."), ("mine", "A preset with this name already exists.")] {
-        fixture.key(Key::A, Modifiers::COMMAND).type_text(name).idle(2);
+    for renames in [false, true] {
+        let saved = vec![mine(), PdfPreset { name: "Second".to_owned(), ..mine() }];
+        let (shown, mut fixture) = Shown { refused: &["Reserved", "Second"], saved, ..Shown::new(app()) }.open();
+        if renames {
+            let picker = fixture.by_role(Role::COMBO_BOX).first().copied().expect("the preset field");
+            fixture.access(AccessActionKind::Focus, &picker).idle(3);
+            fixture.key(Key::F2, Modifiers::NONE).idle(4);
+        } else {
+            click(&mut fixture, "New…");
+        }
+        let (invalid, taken) = ("This name can't be used.", "A preset with this name already exists.");
+        for (name, reason) in [("Reserved", invalid), ("Second", taken), ("second", taken)] {
+            fixture.key(Key::A, Modifiers::COMMAND).type_text(name).idle(2);
+            fixture.key(Key::Enter, Modifiers::NONE).idle(4);
+            assert!(prompts(&fixture), "renames {renames}, {name}: the prompt stays open");
+            assert!(painted(&fixture, reason), "renames {renames}, {name}: with the reason");
+            assert_eq!(shown.borrow().presets, Vec::new(), "renames {renames}, {name}: nothing is saved");
+        }
+        fixture.key(Key::A, Modifiers::COMMAND).type_text("Fine").idle(2);
         fixture.key(Key::Enter, Modifiers::NONE).idle(4);
-        assert!(prompts(&fixture), "{name}: the prompt stays open");
-        assert!(painted(&fixture, reason), "{name}: with the reason");
-        assert_eq!(shown.borrow().presets, Vec::new(), "{name}: nothing is saved");
+        assert!(!prompts(&fixture), "renames {renames}: a free name closes the prompt");
+        let shown = shown.borrow();
+        let named = match shown.presets.as_slice() {
+            [PdfPresetEvent::Saved(preset)] if !renames => &preset.name,
+            [PdfPresetEvent::Renamed { to, .. }] if renames => to,
+            other => panic!("renames {renames}: {other:?}"),
+        };
+        assert_eq!(named, "Fine", "renames {renames}");
     }
-    fixture.key(Key::A, Modifiers::COMMAND).type_text("Fine").idle(2);
-    fixture.key(Key::Enter, Modifiers::NONE).idle(4);
-    assert!(!prompts(&fixture), "a free name closes the prompt");
-    assert!(matches!(shown.borrow().presets.as_slice(), [PdfPresetEvent::Saved(preset)] if preset.name == "Fine"));
 }
 
-/// An app that names the row to correct.
-struct Corrects(Option<&'static str>);
+/// An app that names the row to correct, and leaves rows out.
+#[derive(Default)]
+struct Corrects {
+    row: Option<&'static str>,
+    leaves_out: &'static [&'static str],
+}
 
 impl PdfExportHost for Corrects {
     fn focus_row(&self) -> Option<&str> {
-        self.0
+        self.row
     }
+
+    fn shows(&self, path: &str) -> bool {
+        !self.leaves_out.contains(&path)
+    }
+}
+
+/// Shows Security and names `row` in the same pass, as an answer to OK does, and says what has the focus then.
+fn corrected(shown: &RefCell<Shown<Corrects>>, fixture: &mut Fixture, row: &'static str) -> Option<String> {
+    shown.borrow_mut().section = PdfSection::Security;
+    shown.borrow_mut().host.row = Some(row);
+    fixture.idle(1);
+    shown.borrow_mut().host.row = None;
+    fixture.idle(3);
+    focused_name(fixture)
 }
 
 #[trial]
 fn the_row_an_app_wants_corrected_gets_the_focus() {
-    let (shown, mut fixture) = Shown { section: PdfSection::Security, ..Shown::new(Corrects(None)) }.open();
-    let correct = |fixture: &mut Fixture, path: &'static str| {
-        shown.borrow_mut().host.0 = Some(path);
-        fixture.idle(1);
-        shown.borrow_mut().host.0 = None;
-        fixture.idle(3);
-        focused_name(fixture)
-    };
-    let (switch, field) = ("Require a password to open the document", "Open password");
-    assert_eq!(correct(&mut fixture, "security.openPassword").as_deref(), Some(switch), "the field takes no input yet");
-    click(&mut fixture, switch);
-    assert_eq!(correct(&mut fixture, "security.openPassword").as_deref(), Some(field), "the empty field, not its check box");
-    assert_eq!(correct(&mut fixture, "standard").as_deref(), Some("Standard"), "any other row by its first control");
+    for (row, switch, field) in [
+        ("security.openPassword", "Require a password to open the document", "Open password"),
+        ("security.permissionsPassword", "Restrict printing, editing and other tasks", "Permissions password"),
+    ] {
+        let (shown, mut fixture) = Shown::new(Corrects::default()).open();
+        assert_eq!(corrected(&shown, &mut fixture, row).as_deref(), Some(switch), "{row}: the field takes no input yet");
+        click(&mut fixture, switch);
+        assert_eq!(corrected(&shown, &mut fixture, row).as_deref(), Some(field), "{row}: the empty field, not its check box");
+        assert_eq!(corrected(&shown, &mut fixture, "standard").as_deref(), Some("Standard"), "any other row by its first control");
+    }
+}
+
+#[trial]
+fn a_row_that_is_left_out_or_takes_no_input_moves_no_focus() {
+    const ROW: &str = "security.openPassword";
+    const LEFT_OUT: &[&str] = &[ROW];
+    let standard = PdfSettings { standard: Standard::PdfX1a, ..mine().settings };
+    for (case, leaves_out, settings) in [("left out", LEFT_OUT, mine().settings), ("off under the standard", &[], standard)] {
+        let (shown, mut fixture) = Shown { settings, ..Shown::new(Corrects { row: None, leaves_out }) }.open();
+        assert_eq!(corrected(&shown, &mut fixture, "standard").as_deref(), Some("Standard"), "{case}");
+        assert_eq!(corrected(&shown, &mut fixture, ROW).as_deref(), Some("Standard"), "{case}: the focus stays");
+    }
 }

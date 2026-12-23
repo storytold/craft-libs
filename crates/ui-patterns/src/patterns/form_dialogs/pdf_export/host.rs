@@ -124,10 +124,13 @@ pub trait PdfExportHost {
         None
     }
 
-    /// The path of the dialog's row to focus: the setting the app wants corrected after it refused OK. The app names it for
-    /// one pass, with its section shown: every pass that names it moves the focus there. A password's field gets the focus
-    /// while it takes input, any other row's first control does. The artboards, the bleed sides, the flattener preset and
-    /// the app's own rows don't get it.
+    /// The path of the dialog's row to focus: the setting the app wants corrected after it refused OK. A password's field
+    /// gets the focus while it takes input; otherwise the row's first control does, unless the focus is in the row already.
+    /// The focus stays where it is while the row isn't shown or nothing in it takes the focus, and for the artboards, the
+    /// bleed sides, the flattener preset and the app's own rows.
+    ///
+    /// The app names the row for one pass, with its section shown, and then returns `None`: every pass that names it takes
+    /// the focus back from outside the row, so while the name stays the user can't leave the row by Tab or a click.
     fn focus_row(&self) -> Option<&str> {
         None
     }
