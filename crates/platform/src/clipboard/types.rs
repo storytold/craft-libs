@@ -214,7 +214,10 @@ pub(crate) fn is_app_type(mime: &str) -> bool {
 
 /// The name the app type `mime` goes under where the platform's name comes from `name`: the registered format's.
 /// `None` for a type that isn't registered.
-#[cfg(all(feature = "clipboard-system", not(target_arch = "wasm32"), any(windows, target_os = "macos", test)))]
+#[cfg(any(
+    all(feature = "clipboard-system", not(target_arch = "wasm32"), any(windows, target_os = "macos", test)),
+    all(feature = "drag-out-system", target_os = "macos")
+))]
 pub(crate) fn app_type_name(mime: &str, name: impl Fn(&ClipFormat) -> &'static str) -> Option<&'static str> {
     ClipFormat::named(mime).map(name)
 }
@@ -231,10 +234,20 @@ pub struct Flavor {
 
 impl Flavor {
     /// A [`URI_LIST`] flavor (RFC 2483) of the files `paths`, which a write puts on the system
-    /// clipboard as copied files, the way a file manager's Copy does.
-    #[cfg(all(feature = "clipboard-system", not(target_arch = "wasm32")))]
+    /// clipboard as copied files, the way a file manager's Copy does, and a drag to another app offers as files.
+    /// A relative path is read from the current directory of this call. One that can't be made absolute, such as an
+    /// empty path, is left out.
+    #[cfg(all(any(feature = "clipboard-system", feature = "drag-out-system"), not(target_arch = "wasm32")))]
     pub fn files(paths: &[std::path::PathBuf]) -> Flavor {
-        Self::new(URI_LIST, super::convert::uri_list(paths, cfg!(windows)).into_bytes())
+        // A `file:` URI can't hold a relative path: its first folder would be read as a host.
+        let absolute = |path: &std::path::PathBuf| {
+            if path.is_absolute() {
+                return Some(path.clone());
+            }
+            std::path::absolute(path).inspect_err(|error| log::warn!("clipboard: a relative path is left out of a file list: {error}")).ok()
+        };
+        let paths: Vec<_> = paths.iter().filter_map(absolute).collect();
+        Self::new(URI_LIST, super::convert::uri_list(&paths, cfg!(windows)).into_bytes())
     }
 
     /// A flavor of `data` with the given MIME type.
@@ -256,7 +269,7 @@ impl Flavor {
         Self::new(TEXT, text.as_bytes().to_vec())
     }
 
-    /// The image of an [`RGBA8`] flavor's bytes; `None` when they are not a whole image (pf.C-P3, S-L190).
+    /// The image of an [`RGBA8`] flavor's bytes, or `None` without a complete header.
     pub fn rgba8_image(&self) -> Option<ClipboardImage> {
         super::convert::rgba8_image(&self.data)
     }
@@ -356,8 +369,7 @@ impl ClipboardImage {
     /// `import_os_clipboard`'s filter).
     // pc: crates/ui-egui/src/app/clipboard.rs:60 image.filter
     pub fn is_whole(&self) -> bool {
-        let bytes = u64::from(self.width) * u64::from(self.height) * 4;
-        bytes != 0 && self.rgba.len() as u64 == bytes
+        super::convert::whole_pixels(self.width, self.height, self.rgba.len())
     }
 }
 

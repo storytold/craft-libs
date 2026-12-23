@@ -2248,6 +2248,8 @@ struct PaletteLayer {
     inner_open: Cell<bool>,
     inner_closed: RefCell<Vec<CloseReason>>,
     control: RefCell<Seen>,
+    /// The opacity of the first layer's body in each pass that shows it.
+    opacities: RefCell<Vec<f32>>,
     /// Whether the first layer's body shows a tool window titled "inner tool".
     inner_tool: Cell<bool>,
     /// Whether every frame runs its pass a second time.
@@ -2287,6 +2289,7 @@ impl PaletteLayer {
             inner_open: Cell::new(false),
             inner_closed: RefCell::default(),
             control: RefCell::default(),
+            opacities: RefCell::default(),
             inner_tool: Cell::new(false),
             twice: Cell::new(false),
             palette: ViewportId::ROOT,
@@ -2334,6 +2337,9 @@ impl PaletteLayer {
                 let props = ContainerProps::new().mount(Mount::Layer(self.overlay.clone()));
                 let layer = Sheet { common: Common::new(), props, open: Some(Bind::bound(&mut open)), closed: &self.closed };
                 layer.id_salt("layer").show(ui, |ui, _| {
+                    if !ui.is_sizing_pass() {
+                        self.opacities.borrow_mut().push(ui.opacity());
+                    }
                     Probe::new(&self.control).show(ui);
                     let props = ContainerProps::new().mount(Mount::Layer(self.inner.clone()));
                     let inner = Sheet { common: Common::new(), props, open: Some(Bind::bound(&mut inner_open)), closed: &self.inner_closed };
@@ -2363,6 +2369,73 @@ impl PaletteLayer {
             })
         };
         (0..count).flat_map(sent).collect()
+    }
+}
+
+/// On Windows a layer in a popup window of a palette shows whole from its first pass and goes at once, as a partly
+/// transparent window does not blend with the desktop there. It fades on another platform, and so does a layer on Windows
+/// that covers the palette's own window.
+#[trial]
+fn a_popup_window_of_a_palette_does_not_fade_on_windows() {
+    let cases = [
+        (Os::Windows, Overlay::tooltip(), false),
+        (Os::Windows, Overlay::popover(), false),
+        (Os::Windows, Overlay::full_window(FocusPolicy::DIALOG), true),
+        (Os::Linux, Overlay::tooltip(), true),
+    ];
+    for (os, overlay, fades) in cases {
+        let what = format!("{os:?}, {:?}", overlay.rank);
+        let bed = PaletteLayer::with_the_layer_closed(os, WindowSpec::tool(), overlay);
+        let partial = |opacities: &[f32]| opacities.iter().any(|opacity| (0.01..0.99).contains(opacity));
+        // The first opening of a layer starts at its end, so the second one is looked at.
+        for open in [true, false] {
+            bed.open.set(open);
+            bed.frames(PAST_THE_WAIT);
+        }
+        bed.opacities.take();
+        bed.open.set(true);
+        bed.frames(PAST_THE_WAIT);
+        let opening = bed.opacities.take();
+        assert!(opening.last().is_some_and(|opacity| *opacity > 0.99), "{what}: the layer shows: {opening:?}");
+        assert_eq!(partial(&opening), fades, "{what}: opening: {opening:?}");
+        bed.open.set(false);
+        bed.frames(PAST_THE_WAIT);
+        let closing = bed.opacities.take();
+        assert_eq!(partial(&closing), fades, "{what}: closing: {closing:?}");
+        assert!(fades || closing.is_empty(), "{what}: the layer goes at once: {closing:?}");
+    }
+}
+
+/// The tooltip of a control in a palette goes in the frame the pointer leaves the control on Windows, where its window
+/// cannot fade, and fades out on another platform.
+#[trial]
+fn a_tooltips_window_goes_with_the_pointer_on_windows() {
+    use craft_ui::contract::tooltip::{DELAY, attach};
+    for (os, fades) in [(Os::Windows, false), (Os::Linux, true)] {
+        let shell = ShellInfo::default().os(os).backend(Backend::X11).caps(Caps::native(os));
+        let windows = Windows::with(InstallSpec::new(shell, Arc::new(FakeSystem::new())));
+        windows.root_info(focus(false));
+        windows.child_info(focus(true));
+        let control = Cell::new(Rect::NOTHING);
+        let tooltip = craft_ui::contract::Tooltip::from("Hint");
+        let frame = |events| {
+            windows.frame(vec![], events, |ui| {
+                Palette::new("tool", Some(WindowSpec::tool())).show(ui, |ui, _| {
+                    let response = ui.allocate_response(Vec2::splat(20.0), egui::Sense::hover());
+                    control.set(response.rect);
+                    attach(&response, &tooltip);
+                });
+            })
+        };
+        let shows = |out: &Out| out.texts.iter().flat_map(|(_, texts)| texts).any(|text| text.text == "Hint");
+        after_frames(3, || frame(vec![]));
+        frame(vec![moved(control.get().center())]);
+        // The kit runs sixty frames a second.
+        let rest = (DELAY * 60.0) as usize + PAST_THE_WAIT;
+        assert!(shows(&after_frames(rest, || frame(vec![]))), "{os:?}: a rest shows the tooltip");
+        let left = control.get().max + Vec2::splat(100.0);
+        assert_eq!(shows(&frame(vec![moved(left)])), fades, "{os:?}: whether the tooltip still shows as the pointer leaves");
+        assert!(!shows(&after_frames(PAST_THE_WAIT, || frame(vec![]))), "{os:?}: the tooltip is gone in the end");
     }
 }
 

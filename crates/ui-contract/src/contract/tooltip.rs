@@ -5,6 +5,10 @@
 //! component opened and a running drag hide it. A press on the component, or on one of its parts for the component's
 //! own tooltip, keeps its tooltip hidden until the pointer leaves it, so what the press opens (a popover under a
 //! swatch, a select's list) is not covered.
+//! When the pointer goes from a part whose tooltip shows to another part of the component, that part's tooltip shows at
+//! once. A part that a scroll brings under a resting pointer waits for the whole delay. The tooltip of a part goes
+//! without a fade when the pointer leaves the part: the component then has only the text and the place of what the
+//! pointer is on now.
 //!
 //! A component with no tooltip shows its own label as the tooltip when its type declares `Component::SHOWS_LABEL`
 //! false (or an instance does, through `Component::shows_label`): no text paints that name, inside a field or not. A
@@ -63,6 +67,9 @@ struct TipState {
     /// Where the pointer was, on the screen, when it opened the tooltip; `None` for one the keyboard opened. Kept while
     /// the tooltip shows and fades, so the card does not follow the pointer.
     opened_at: Option<egui::Pos2>,
+    /// The subject came under a pointer that did not move, as a scrolled row does: its tooltip waits for the whole
+    /// delay, also in the grace of another one.
+    scrolled_in: bool,
 }
 
 /// When the last tooltip of the context hid.
@@ -454,7 +461,17 @@ fn show_tip(call: TipCall<'_>) {
         TipState::default()
     });
     if state.subject != subject {
-        state = TipState { subject, opened_at: state.opened_at, ..TipState::default() };
+        let moved = pointer::with_frame(ctx, |frame, _| frame.is_some_and(|frame| frame.delta != Vec2::ZERO));
+        if state.shown && moved {
+            note_hidden(ctx, now);
+        }
+        // The text and the place of the subject the pointer left are gone, so its layer ends without a fade.
+        let left = tip_layer(id, state.subject);
+        if motion::layer_fading(ctx, left) {
+            motion::end_layer(ctx, left);
+            overlay::forget_layer(ctx, left, owner);
+        }
+        state = TipState { subject, scrolled_in: pointer_on && !moved, ..TipState::default() };
     }
     let when_now = spec.is_some_and(|spec| spec.when == TooltipWhen::Now);
     let screen = areas::layer_to_screen(ctx, rect_layer) * rect;
@@ -471,8 +488,9 @@ fn show_tip(call: TipCall<'_>) {
         state.since = None;
     }
     let due = state.since.map(|since| since + if when_now { 0.0 } else { DELAY });
-    let in_grace = pass_state::with::<Grace, _>(ctx, |grace| grace.0.is_some_and(|hid| now - hid < GRACE));
-    let show = wants && !suppressed && due.is_some_and(|due| now >= due || in_grace);
+    let in_grace = !state.scrolled_in && pass_state::with::<Grace, _>(ctx, |grace| grace.0.is_some_and(|hid| now - hid < GRACE));
+    // A tooltip the grace showed early stays when the grace ends before its own delay does.
+    let show = wants && !suppressed && due.is_some_and(|due| state.shown || now >= due || in_grace);
     if let (Some(due), true, false) = (due, wants, show)
         && !suppressed
         && due > now
@@ -480,14 +498,15 @@ fn show_tip(call: TipCall<'_>) {
         repaint::request_after(ctx, pass::current_viewport(ctx), due - now);
     }
     if state.shown && !show {
-        pass_state::with::<Grace, _>(ctx, |grace| grace.0 = Some(now));
+        note_hidden(ctx, now);
     }
     if show && !state.shown {
         state.opened_at = if pointer_on { areas::pointer_pos(ctx) } else { None };
     }
     state.shown = show;
-    let tip_id = sub(id, "tip");
-    let presence = motion::layer_presence(ctx, tip_id, owner, env.motion, show, overlay_motion());
+    let tip_id = tip_layer(id, subject);
+    let policy = overlay::layer_motion(ctx, &Overlay::tooltip(), env.motion);
+    let presence = motion::layer_presence(ctx, tip_id, owner, policy, show, overlay_motion());
     if state.shown || state.since.is_some() || state.dismissed || presence.visible {
         store::put(ctx, state_id, state);
     }
@@ -538,6 +557,20 @@ fn show_tip(call: TipCall<'_>) {
             }
         }
     });
+}
+
+/// The layer of the tooltip of `subject` on the component `id`. Each part has its own, so its tooltip is placed by its
+/// own size and side, not by those of the part the pointer came from.
+fn tip_layer(id: egui::Id, subject: Option<PartRef>) -> egui::Id {
+    let own = sub(id, "tip");
+    subject.map_or(own, |part| sub(own, part))
+}
+
+/// Records that a tooltip hid at `now`, which starts the [`GRACE`]. A component that ran earlier in this pass has not
+/// seen it, so the next pass is asked for: a tooltip that goes without a fade asks for none itself.
+fn note_hidden(ctx: &egui::Context, now: f64) {
+    pass_state::with::<Grace, _>(ctx, |grace| grace.0 = Some(now));
+    repaint::request_next_frame(ctx, pass::current_viewport(ctx));
 }
 
 fn overlay_motion() -> motion::MotionSpec {
