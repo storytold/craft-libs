@@ -101,6 +101,8 @@ fn pins_of(kind: BlurKind, amounts: &[f64]) -> BlurPins {
 struct Overlay {
     fixture: Fixture,
     pins: Rc<RefCell<BlurPins>>,
+    /// How many edit events the overlay reported.
+    edits: Rc<Cell<usize>>,
     view: Rc<Cell<Option<CanvasView>>>,
     /// The presses the overlay left to the host.
     ignored: Rc<RefCell<Vec<Pos2>>>,
@@ -110,6 +112,8 @@ fn overlay(pins: BlurPins) -> Overlay {
     let pins = Rc::new(RefCell::new(pins));
     let view = Rc::new(Cell::new(None));
     let ignored = Rc::new(RefCell::new(Vec::new()));
+    let edits = Rc::new(Cell::new(0));
+    let count = Rc::clone(&edits);
     let (shown_pins, shown_view, seen) = (Rc::clone(&pins), Rc::clone(&view), Rc::clone(&ignored));
     let mut fixture = Fixture::new(move |ui| {
         let room = ui.available_rect_before_wrap();
@@ -119,12 +123,13 @@ fn overlay(pins: BlurPins) -> Overlay {
             let mut held = shown_pins.borrow_mut();
             BlurPinsOverlay::new("Blur pins", Bind::bound(&mut *held)).show_at(ui, body.rect)
         });
+        count.set(count.get() + shown.inner.as_ref().map_or(0, |output| output.edit.events.len()));
         if let Some(press) = shown.inner.and_then(|output| output.ignored_press) {
             seen.borrow_mut().push(press.pos);
         }
     });
     fixture.settle();
-    Overlay { fixture, pins, view, ignored }
+    Overlay { fixture, pins, edits, view, ignored }
 }
 
 impl Overlay {
@@ -219,8 +224,9 @@ fn blur_pins_slow_press_turns_the_ring_and_selects_a_pin() {
     assert!(turned > 15.0, "a slow small drag turns it: {turned}");
     // The far side of the ring, dragged the other way: the same turn.
     let far = centre - (at - centre);
+    o.edits.set(0);
     o.fixture.advance(1.0).drag_slowly_at(far, egui::Vec2::ZERO).settle();
-    assert_eq!(o.pins.borrow().pins[0].amount, turned, "a slow click turns nothing");
+    assert_eq!(o.edits.get(), 0, "a slow click edits nothing");
     o.fixture.advance(1.0).drag_slowly_at(far, -by).settle();
     let again = o.pins.borrow().pins[0].amount;
     assert!((again - turned - (turned - 15.0)).abs() < 0.01, "the ring turns by the drag alone: {again} after {turned}");

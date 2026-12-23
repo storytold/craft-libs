@@ -199,20 +199,23 @@ fn a_long_hold_drags_a_column_grip() {
 fn a_long_hold_drags_an_inside_label() {
     let by = Vec2::new(2.5, 0.0);
     let value = Rc::new(RefCell::new(Some(10.0)));
-    let shown = value.clone();
+    let edits = Rc::new(Cell::new(0));
+    let (shown, count) = (value.clone(), edits.clone());
     let mut fixture = Fixture::new(move |ui| {
         let side = SideLabel::new().kind(LabelKind::Glyph(GlyphLabel::text("Width scale"))).layout(FieldLayout::Inside).scrub(true);
         Field::new("Angle").side(side).show(ui, |ui, _| {
-            NumberField::new("Angle", Bind::bound(&mut *shown.borrow_mut())).scrub_by_label().show(ui);
+            let out = NumberField::new("Angle", Bind::bound(&mut *shown.borrow_mut())).scrub_by_label().show(ui);
+            count.set(count.get() + out.events.len());
         });
     });
     let field = fixture.settle().by_label("Angle").expect("the field").rect;
     let mut added = |x: f32| {
         let label = Pos2::new(field.left() + x, field.center().y);
         let before = value.borrow().expect("a value");
+        edits.set(0);
         fixture.advance(1.0).drag_at(label, by).settle();
         fixture.advance(1.0).drag_slowly_at(label, Vec2::ZERO).settle();
-        assert_eq!(*value.borrow(), Some(before), "a click scrubs nothing, a slow one included");
+        assert_eq!(edits.get(), 0, "a click edits nothing, a slow one included");
         fixture.advance(1.0).drag_slowly_at(label, by).settle();
         value.borrow().expect("a value") - before
     };

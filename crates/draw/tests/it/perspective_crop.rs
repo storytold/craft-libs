@@ -189,6 +189,14 @@ fn rectangle((a, b): (Point, Point)) -> [(f64, f64); 4] {
 
 /// The quad alone on a canvas, kept inside [`BOUNDS`], starting at `start`; and its value.
 fn bounded(start: [Point; 4]) -> (Fixture, Rc<RefCell<Option<[Point; 4]>>>) {
+    let (fixture, quad, _) = bounded_counting(start);
+    (fixture, quad)
+}
+
+/// [`bounded`] and the count of its edit events.
+fn bounded_counting(start: [Point; 4]) -> (Fixture, Rc<RefCell<Option<[Point; 4]>>>, Rc<Cell<usize>>) {
+    let edits = Rc::new(Cell::new(0));
+    let count = Rc::clone(&edits);
     let quad = Rc::new(RefCell::new(Some(start)));
     let shown = Rc::clone(&quad);
     let mut fixture = Fixture::new(move |ui| {
@@ -196,11 +204,12 @@ fn bounded(start: [Point; 4]) -> (Fixture, Rc<RefCell<Option<[Point; 4]>>>) {
         let view = CanvasView::new(room, Point::new(200.0, 150.0), 1.0);
         let _ = Canvas::new("Document").document(SIZE).view(view).show(ui, |ui, body| {
             let mut quad = shown.borrow_mut();
-            let _ = PerspectiveCropQuad::new("Perspective crop", Bind::bound(&mut *quad)).bounds(BOUNDS).show_at(ui, body.rect);
+            let out = PerspectiveCropQuad::new("Perspective crop", Bind::bound(&mut *quad)).bounds(BOUNDS).show_at(ui, body.rect);
+            count.set(count.get() + out.edit.events.len());
         });
     });
     fixture.settle();
-    (fixture, quad)
+    (fixture, quad, edits)
 }
 
 fn inside(q: &[Point; 4]) -> bool {
@@ -545,10 +554,10 @@ fn a_slow_small_drag_moves_the_quad() {
     let moved = quad.borrow().expect("the quad");
     assert!(moved != start && same_shape(&start, &moved), "{moved:?}");
 
-    let (mut fixture, quad) = bounded(start);
+    let (mut fixture, quad, edits) = bounded_counting(start);
     let elsewhere = at + Vec2::new(40.0, 30.0);
     fixture.drag_slowly_at(elsewhere, Vec2::ZERO).settle();
-    assert_eq!(*quad.borrow(), Some(start), "a slow click moves nothing");
+    assert_eq!(edits.get(), 0, "a slow click edits nothing");
     fixture.advance(1.0).drag_slowly_at(elsewhere, by).settle();
     let again = quad.borrow().expect("the quad");
     assert!((again[0] - moved[0]).hypot() < 0.01, "the quad moves by the drag alone: {again:?} and {moved:?}");
