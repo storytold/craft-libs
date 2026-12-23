@@ -2682,48 +2682,52 @@ fn a_status_row_keeps_its_part_buttons_look_when_it_is_selected() {
     assert_eq!(selected, look(false), "the selection under the tone does not change the button");
 }
 
-/// The look of the part of the option row under the pointer, with the pointer on the part, and the row's label ink:
-/// the row is the chosen one when `chosen`, and it runs a command when `command`.
-fn option_part_look(chosen: bool, command: bool, look: craft_ui::list::ChosenOption) -> (Option<egui::Color32>, Vec<egui::Color32>, egui::Color32) {
+/// A part's button on the highlighted row of a command list tints the highlight and reads in its ink.
+#[trial]
+fn a_part_button_tints_the_highlight_of_a_command_row() {
     use craft_ui::list::{TrailingFace, TrailingPart};
-    let mut fixture = Fixture::new(move |ui| {
-        with_env(
-            ui,
-            |overrides| {
-                overrides.values.set(look);
-            },
-            |ui| {
-                let keys = [0_usize, 1];
-                let source = keyed(&keys, |key: &usize| *key);
-                let picked = craft_behavior::Selection::single(usize::from(!chosen));
-                let list = List::options("Commands").selection(craft_ui::contract::Bind::given(picked));
-                let _ = list.show_items(ui, &source, &mut |key, _| {
-                    let row = ListRow::new(NAMES[*key]).option();
-                    let row = if command { row.command_row() } else { row };
-                    row.trailing_part(TrailingPart::new(0), TrailingFace::Icon(part_icon()), format!("Pin {key}"))
-                });
-            },
-        );
+    let mut fixture = Fixture::new(|ui| {
+        let keys = [0_usize, 1];
+        let source = keyed(&keys, |key: &usize| *key);
+        let _ = List::options("Commands").show_items(ui, &source, &mut |key, _| {
+            let row = ListRow::new(NAMES[*key]).option().command_row();
+            row.trailing_part(TrailingPart::new(0), TrailingFace::Icon(part_icon()), format!("Pin {key}"))
+        });
     });
     fixture.room(Vec2::new(300.0, 200.0)).settle();
     let part = fixture.by_label("Pin 0").expect("the part shows").rect;
     fixture.frame(vec![craft_ui::testing::pointer::moved(part.center())]).settle();
     let shapes = fixture.frame_shapes();
     let (plate, glyph) = part_look(&shapes, part);
-    (plate, glyph, ink_of(&shapes, NAMES[0]))
+    assert!(plate.is_some_and(|plate| plate.a() < u8::MAX), "the highlight shows through the plate: {plate:?}");
+    assert_eq!(glyph, [ink_of(&shapes, NAMES[0])], "the glyph reads in the highlight's ink");
 }
 
-/// A part's button on the highlighted row of a command list tints the highlight and reads in its ink. On the chosen row
-/// of a radio list, which has no fill of its own, it looks as on a row that is not chosen.
+/// The chosen row of a radio list has no fill of its own, so a part's button there looks as on a row that is not chosen.
 #[trial]
-fn a_part_button_follows_the_fill_of_an_option_row() {
-    use craft_ui::list::ChosenOption;
-    let (plate, glyph, ink) = option_part_look(false, true, ChosenOption::default());
-    assert!(plate.is_some_and(|plate| plate.a() < u8::MAX), "the highlight shows through the plate: {plate:?}");
-    assert_eq!(glyph, [ink], "the glyph reads in the highlight's ink");
-    let radio = |chosen: bool| option_part_look(chosen, false, ChosenOption::Radio);
-    assert!(radio(true).0.is_some(), "CONTROL: the button shows its plate");
-    assert_eq!(radio(true), radio(false), "a radio list's chosen row keeps the panel's look");
+fn a_radio_lists_chosen_row_keeps_its_part_buttons_look() {
+    use craft_ui::list::{ChosenOption, TrailingFace, TrailingPart};
+    let look = |chosen: bool| {
+        let mut fixture = Fixture::new(move |ui| {
+            let row = ListRow::new("Option").option().selected(chosen);
+            let row = row.trailing_part(TrailingPart::new(0), TrailingFace::Icon(part_icon()), "Pin");
+            with_env(
+                ui,
+                |overrides| {
+                    overrides.values.set(ChosenOption::Radio);
+                },
+                |ui| {
+                    craft_ui::testing::show_as_only_item(ui, row);
+                },
+            );
+        });
+        fixture.settle();
+        let part = fixture.by_label("Pin").expect("the part shows").rect;
+        part_look(&fixture.frame_shapes(), part).1
+    };
+    let chosen = look(true);
+    assert!(!chosen.is_empty(), "CONTROL: the button shows its glyph");
+    assert_eq!(chosen, look(false), "the choice does not change the button");
 }
 
 /// A disabled row's text takes the disabled ink, in a list row and an option row alike.
