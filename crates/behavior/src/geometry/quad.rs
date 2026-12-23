@@ -852,12 +852,15 @@ impl BoxState {
     }
 
     /// Whether the box is still an affine image of its rect (opposite sides parallel), so W and H
-    /// describe it; a distorted or perspective box is not.
+    /// describe it; a distorted or perspective box is not. Where the box lies makes no difference beyond the
+    /// rounding of its coordinates.
     pub fn is_parallelogram(&self) -> bool {
         let q = &self.quad;
-        let scale = q.iter().flat_map(|p| [p.x, p.y]).fold(1.0f64, |m, v| m.max(v.abs()));
-        let d = (q[0].to_vec2() + q[2].to_vec2()) - (q[1].to_vec2() + q[3].to_vec2());
-        d.x.abs() <= scale * 1e-9 && d.y.abs() <= scale * 1e-9
+        let size = q.iter().map(|p| (*p - q[0]).hypot()).fold(1.0f64, f64::max);
+        let far = q.iter().flat_map(|p| [p.x, p.y]).fold(0.0f64, |m, v| m.max(v.abs()));
+        let tolerance = size * 1e-9 + far * 16.0 * f64::EPSILON;
+        let d = (q[1] - q[0]) - (q[2] - q[3]);
+        d.x.abs() <= tolerance && d.y.abs() <= tolerance
     }
 
     /// The box read as the options bar shows it, `rect` being the box before the transform and
@@ -1043,7 +1046,8 @@ impl BoxState {
     ///
     /// Leaning a distorted box can make another of its sides the longer one, which is then the side it is read from. So
     /// the side that gets the skew is the one whose result reads the skew asked for: the side read now when that does,
-    /// else the one that comes nearest. Where the longer side changes, a few skews are read by no such box.
+    /// else the one that comes nearest. Where the longer side changes, a few skews are read by no such box. The box is
+    /// only leaned, never scaled, so W or H read differently when another side of another length is read.
     fn skewed_about_pivot(&self, rect: Rect, skew_v: f64, to_h: f64, to_v: f64) -> Self {
         let (to_h, to_v) = (to_h.clamp(-SKEW_LIMIT, SKEW_LIMIT), to_v.clamp(-SKEW_LIMIT, SKEW_LIMIT));
         let (bottom, right) = self.sides_read();

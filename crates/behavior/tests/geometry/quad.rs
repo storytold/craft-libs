@@ -209,6 +209,16 @@ fn turning_a_distorted_box_keeps_its_other_readings() {
     }
 }
 
+/// A distorted box reads the same wherever it lies.
+#[test]
+fn moving_a_distorted_box_far_away_keeps_its_readings() {
+    let rect = Rect::new(0.0, 0.0, 100.0, 100.0);
+    let start = BoxState::new([p(0.0, 0.0), p(100.0, 0.0), p(130.0, 120.0), p(0.0, 100.0)], p(57.5, 55.0));
+    let (near, far) = (start.parts(rect, 0.0), start.moved(Vec2::new(1e12, 0.0)).parts(rect, 0.0));
+    assert!((near.w - far.w).abs() < 1e-3 && (near.h - far.h).abs() < 1e-3 && (near.angle - far.angle).abs() < 0.1, "{near:?} {far:?}");
+    assert!(BoxState::from_rect(rect).turned_about_pivot(0.3).moved(Vec2::new(3e5, -3e5)).is_parallelogram(), "a turned box stays one");
+}
+
 /// A skew typed on a distorted box reads back as typed, also when leaning the box makes its other side the longer one.
 #[test]
 fn a_skew_set_on_a_distorted_box_reads_back() {
