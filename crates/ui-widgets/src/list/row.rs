@@ -1034,6 +1034,23 @@ impl<'a> ListRow<'a> {
         self
     }
 
+    /// Changes the toggle cell the row already has in `column`, for a caller that gets a row another component built (the
+    /// Layers panel's `row`): `change` gets the cell and returns the one to show, so what it leaves alone stays as it
+    /// was, the cell's name, state and fill too. The cell keeps its column. A row without a cell there stays as it is.
+    ///
+    /// ```ignore
+    /// row.change_toggle(EYE, ToggleCell::empty_off)
+    /// ```
+    #[must_use]
+    pub fn change_toggle(mut self, column: ColumnKey, change: impl FnOnce(ToggleCell) -> ToggleCell) -> Self {
+        if let Some(at) = self.toggles.iter().position(|cell| cell.column == column) {
+            let mut cell = change(self.toggles.remove(at));
+            cell.column = column;
+            self.toggles.insert(at, cell);
+        }
+        self
+    }
+
     /// `text` in the column `column` of `cells(..)`, in the body role and the row's ink on one line, elided. One call
     /// per text column; a column that `cells(..)` does not list (hidden, or a plain list) shows nothing. A press on
     /// it acts on the row.

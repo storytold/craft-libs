@@ -8,6 +8,9 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 - `LayersPanel::row` hands the app each row as the panel built it, a plain `ListRow`, with the layer it stands for
   (`ui::experimental::LayerRowAt`), and shows the row the app returns. It is experimental: it may change in any release.
+- `ListRow::change_toggle` changes the toggle cell a row already has. With `LayerColumn::key` an app gives a hidden
+  layer's eye another look in its `row`: `ToggleCell::empty_off` for an empty cell, the new `ToggleCell::off_icon` for
+  the crossed-out eye. Without it the cell keeps its outlined box.
 
 ### craft-layers, craft-ui-contract: four fixes for apps with rules of their own in the Layers panel
 

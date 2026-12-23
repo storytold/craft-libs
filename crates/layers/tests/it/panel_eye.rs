@@ -6,6 +6,7 @@ use craft_layers::ui::panel::{EyeAlt, LayerColumn, LayersEvent, LayersPanel};
 use craft_layers::ui::tree::{LayerInfo, LayerKind, LayerRowKey};
 use craft_theme::{Contrast, Mode};
 use craft_ui::contract::Tracked;
+use craft_ui::list::ToggleCell;
 use craft_ui::testing::{Fixture, pointer, trial};
 use egui::{Color32, Modifiers, Rect, Shape, Vec2};
 use std::cell::RefCell;
@@ -168,4 +169,79 @@ fn with_eye_alt_host_alt_and_alt_shift_on_an_eye_report_cell_clicks_and_toggle_n
         own[0]
     );
     assert!(cell_clicks(&own[0]).is_empty(), "and reports no cell click: {:?}", own[0]);
+}
+
+/// An app's change of the eye cell in the panel's `row`.
+type EyeLook = fn(ToggleCell) -> ToggleCell;
+
+/// The panel over "Top", "Middle" and "Bottom", all hidden, with the eye `look` of the app; a toggle flips the eyes it
+/// names. Gives the fixture and each toggle's rows and new state.
+fn looked(look: Option<EyeLook>) -> (Fixture, Rc<RefCell<Vec<(Vec<u32>, bool)>>>) {
+    let mut tree = FakeLayers::default();
+    for name in ["Top", "Middle", "Bottom"] {
+        let mut info = LayerInfo::new(name, LayerKind::Pixel);
+        info.visible = false;
+        info.locks.all = true;
+        tree.add(None, info, false);
+    }
+    let (tree, flips) = (RefCell::new(Tracked::new(tree)), Rc::new(RefCell::new(Vec::new())));
+    let sink = Rc::clone(&flips);
+    let mut fixture = Fixture::new(move |ui| {
+        let mut tree = tree.borrow_mut();
+        let panel = LayersPanel::new(&tree).lock_column(true);
+        let panel = match look {
+            Some(look) => panel.row(move |_, row| row.change_toggle(LayerColumn::Visibility.key(), look)),
+            None => panel,
+        };
+        for event in panel.show(ui).events {
+            if let LayersEvent::Toggle(toggle) = event
+                && let Some(&visible) = toggle.edit.value()
+            {
+                let rows: Vec<u32> = toggle.rows.iter().map(|row| *row.layer()).collect();
+                for id in &rows {
+                    tree.layer_mut(*id).info.visible = visible;
+                }
+                sink.borrow_mut().push((rows, visible));
+            }
+        }
+    });
+    fixture.room(Vec2::new(420.0, 560.0)).settle();
+    (fixture, flips)
+}
+
+/// An app picks how a hidden layer's eye looks in its `row`: empty, or the crossed-out eye in place of the panel's
+/// outline. The cell keeps its name, a click and a sweep still flip it, the lock beside it stays as it was, and the eye
+/// of a shown layer looks as in every panel.
+#[trial]
+fn an_app_changes_the_look_of_a_hidden_layers_eye_and_nothing_else() {
+    let looks: [(Option<EyeLook>, (bool, usize)); 3] =
+        [(None, (false, 1)), (Some(ToggleCell::empty_off), (false, 0)), (Some(ToggleCell::off_icon), (true, 0))];
+    let mut on_and_lock = Vec::new();
+    for (look, (icon, boxes)) in looks {
+        let (mut fixture, flips) = looked(look);
+        let cell = |fixture: &Fixture, name: &str| fixture.by_label(name).unwrap_or_else(|| panic!("no cell {name:?}")).rect;
+        let [top, middle, bottom] = ["Top", "Middle", "Bottom"].map(|name| cell(&fixture, &format!("Visibility {name}")));
+        for hovered in [false, true] {
+            if hovered {
+                fixture.frame(vec![pointer::moved(top.center())]).idle(2);
+            }
+            let drawn = drawn_in(&mut fixture, top);
+            assert_eq!((drawn.0 > 0, drawn.1), (icon, boxes), "hovered {hovered}");
+        }
+
+        fixture.click_at(top.center()).settle();
+        let one_shown = |flips: &[(Vec<u32>, bool)]| !flips.is_empty() && flips.iter().all(|(rows, visible)| rows.len() == 1 && *visible);
+        assert!(one_shown(&flips.borrow()), "a click shows the layer: {:?}", flips.borrow());
+        let lock = cell(&fixture, "Lock Top");
+        on_and_lock.push((drawn_in(&mut fixture, top), drawn_in(&mut fixture, lock)));
+
+        flips.borrow_mut().clear();
+        fixture.frame(vec![pointer::moved(middle.center())]).frame(vec![pointer::press(middle.center())]);
+        fixture.frame(vec![pointer::moved(bottom.center())]).frame(vec![pointer::release(bottom.center())]).settle();
+        let mut swept: Vec<u32> = flips.borrow().iter().filter(|(_, visible)| *visible).flat_map(|(rows, _)| rows.clone()).collect();
+        swept.sort_unstable();
+        swept.dedup();
+        assert_eq!(swept.len(), 2, "a sweep shows both layers");
+    }
+    assert!(on_and_lock.iter().all(|drawn| *drawn == on_and_lock[0] && drawn.0.0 > 0 && drawn.1.0 > 0), "{on_and_lock:?}");
 }
