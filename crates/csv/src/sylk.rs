@@ -77,7 +77,7 @@ pub struct Sheet {
 }
 
 /// What an `F` record formats.
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy)]
 enum Scope {
     Cell(u32, u32),
     Row(u32),
@@ -172,20 +172,34 @@ pub fn read(bytes: &[u8]) -> Result<Sheet, Error> {
             _ => {}
         }
     }
-    let mut by_scope: HashMap<Scope, &str> = HashMap::new();
+    let mut row_formats: HashMap<u32, &str> = HashMap::new();
+    let mut col_formats: HashMap<u32, &str> = HashMap::new();
+    let mut sheet_format = None;
     for (scope, index) in assigned {
         // A format the file doesn't list, or an empty one, sets nothing: an earlier one stays.
         let Some(code) = formats.get(index).filter(|code| !code.is_empty()) else { continue };
-        by_scope.insert(scope, code);
-        if let Scope::Cell(r, c) = scope
-            && code != "General"
-        {
-            sheet.cells.entry((r, c)).or_default();
+        match scope {
+            // `General` makes no cell, but on one that is there it stands in the way of the row's,
+            // column's and sheet's format until those are applied below.
+            Scope::Cell(r, c) if code == "General" => {
+                if let Some(cell) = sheet.cells.get_mut(&(r, c)) {
+                    cell.format = Some(code.clone());
+                }
+            }
+            Scope::Cell(r, c) => sheet.cells.entry((r, c)).or_default().format = Some(code.clone()),
+            Scope::Row(r) => _ = row_formats.insert(r, code),
+            Scope::Col(c) => _ = col_formats.insert(c, code),
+            Scope::Sheet => sheet_format = Some(code.as_str()),
         }
     }
     for (&(r, c), cell) in &mut sheet.cells {
-        let code = [Scope::Cell(r, c), Scope::Row(r), Scope::Col(c), Scope::Sheet].iter().find_map(|scope| by_scope.get(scope));
-        cell.format = code.filter(|code| **code != "General").map(|code| code.to_string());
+        if cell.format.is_none() {
+            let code = row_formats.get(&r).or_else(|| col_formats.get(&c)).copied().or(sheet_format);
+            cell.format = code.map(str::to_string);
+        }
+        if cell.format.as_deref() == Some("General") {
+            cell.format = None;
+        }
     }
     Ok(sheet)
 }
