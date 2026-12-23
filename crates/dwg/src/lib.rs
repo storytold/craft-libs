@@ -2009,6 +2009,16 @@ mod native {
         convert(dxf, None, None).map(|(dwg, _)| dwg)
     }
 
+    /// Whether acadrust reads the text of an R2000 DXF that declares `code_page` (a `$DWGCODEPAGE`
+    /// value) in that code page, so the DWG bridge can write it there. A name acadrust doesn't
+    /// know (`DOS737`, `ISO8859_2` spelt with `_`, `MACINTOSH`, any name with spaces around it) it
+    /// reads as Windows-1252, and in `DOS864` byte 25 is `٪` to CADCraft but `%` to acadrust; for
+    /// those the bridge writes every other character as a `\U+XXXX` escape, which acadrust reads
+    /// whatever the code page.
+    pub fn reads_code_page(code_page: &str) -> bool {
+        !code_page.eq_ignore_ascii_case("DOS864") && acadrust::io::dxf::code_page::try_encoding_from_code_page(code_page).is_some()
+    }
+
     /// Convert DXF bytes into a DWG file of `version`, a code from [`super::VERSIONS`] ("AC1032"),
     /// whatever version the DXF declares.
     ///
@@ -2077,7 +2087,8 @@ mod native {
         if declared >= kept {
             return None;
         }
-        let text: std::borrow::Cow<'_, [u8]> = if dxf.is_ascii() || kept < acadrust::DxfVersion::AC1021 {
+        // Declared as 2007 or later the DXF is UTF-8 already, whatever `$DWGCODEPAGE` says.
+        let text: std::borrow::Cow<'_, [u8]> = if dxf.is_ascii() || kept < acadrust::DxfVersion::AC1021 || declared >= acadrust::DxfVersion::AC1021 {
             std::borrow::Cow::Borrowed(dxf)
         } else {
             // As acadrust decodes an older DXF: by its code page, Windows-1252 for one it doesn't
@@ -4066,6 +4077,7 @@ mod native {
 #[cfg(not(no_dwg_bridge))]
 pub use native::{
     dwg_to_dxf, dwg_to_dxf_noted, dwg_to_dxf_with, dxf_to_dwg, dxf_to_dwg_as, dxf_to_dwg_kept_as, dxf_to_dwg_kept_noted, dxf_to_dwg_noted,
+    reads_code_page,
 };
 
 /// What saving as DWG left out: how many records of each DXF type (upper case) the DWG writer
@@ -4146,6 +4158,11 @@ pub fn dwg_to_dxf_with(_bytes: &[u8], _limits: Limits) -> Result<Vec<u8>, String
 #[cfg(no_dwg_bridge)]
 pub fn dxf_to_dwg(_dxf: &[u8]) -> Result<Vec<u8>, String> {
     Err(format!("DWG files can't be written in the {NO_BRIDGE_BUILD} build yet; save as DXF"))
+}
+/// Without a bridge no code page is read by one.
+#[cfg(no_dwg_bridge)]
+pub fn reads_code_page(_code_page: &str) -> bool {
+    false
 }
 #[cfg(no_dwg_bridge)]
 pub fn dxf_to_dwg_as(_dxf: &[u8], _version: &str) -> Result<Vec<u8>, String> {
@@ -5102,6 +5119,43 @@ mod tests {
         // A `$ACADVER` outside the HEADER section is not the file's version.
         let late = b"  0\r\nSECTION\r\n  2\r\nHEADER\r\n  0\r\nENDSEC\r\n  9\r\n$ACADVER\r\n  1\r\nAC1015\r\n";
         assert_eq!(native::declare_version(late, acadrust::DxfVersion::AC1032), None);
+    }
+
+    /// A DXF already declared 2007 or later is UTF-8 whatever `$DWGCODEPAGE` says: promoted to a
+    /// newer version only its `$ACADVER` changes, its UTF-8 text and escapes stay byte for byte.
+    #[cfg(not(no_dwg_bridge))]
+    #[test]
+    fn declare_version_keeps_the_text_of_a_utf8_version() {
+        let dxf = String::from_utf8(r2000("Média \\U+00E9".as_bytes())).unwrap().replacen("AC1015", "AC1021", 1);
+        let out = native::declare_version(dxf.as_bytes(), acadrust::DxfVersion::AC1032).unwrap();
+        assert_eq!(String::from_utf8(out).unwrap(), dxf.replacen("AC1021", "AC1032", 1));
+    }
+
+    /// The code pages the bridge writes text in are those acadrust reads as themselves; a name it
+    /// doesn't know, or reads differently, gets escapes.
+    #[cfg(not(no_dwg_bridge))]
+    #[test]
+    fn the_bridge_writes_only_code_pages_acadrust_reads() {
+        for cp in ["ANSI_1252", "ansi_1251", "ANSI_932", "DOS437", "DOS866", "DOS869", "JOHAB", "ISO8859-2"] {
+            assert!(reads_code_page(cp), "{cp}");
+        }
+        for cp in [
+            "DOS720",
+            "DOS737",
+            "DOS775",
+            "DOS864",
+            "dos864",
+            "ISO8859_2",
+            "ISO8859_15",
+            "MACINTOSH",
+            "ANSI_1361",
+            "UTF8",
+            "",
+            "NO_SUCH_CP",
+            " ANSI_932 ",
+        ] {
+            assert!(!reads_code_page(cp), "{cp}");
+        }
     }
 
     /// The header is read as group code and value pairs up to the first `0`/`ENDSEC`: a `$ACADVER`
