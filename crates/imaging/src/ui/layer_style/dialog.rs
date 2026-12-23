@@ -597,7 +597,7 @@ impl Work {
                     }
                 }
                 ListAction::AddCopy(id) => {
-                    // The same limit for a copy the `+` on a selected Drop Shadow adds.
+                    // The same limit for a copy the `+` on a Drop Shadow row adds.
                     let spec = self.next.style.effect(id).and_then(|effect| specs.iter().find(|spec| spec.kind == effect.kind));
                     if spec.is_none_or(|spec| self.next.can_add(spec)) {
                         self.next.add_copy(id);
