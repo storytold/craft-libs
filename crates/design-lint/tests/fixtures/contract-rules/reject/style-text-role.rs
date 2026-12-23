@@ -33,6 +33,8 @@ fn height(look: &TextLook, sizes: &TypeTokens) -> f32 {
         let _ = look.role;
     }
     let own = look.role; // flagged
+    let beside = look.in_role_of(host).role; // flagged
+    let hosted = look.set_in(host).role; // flagged
     match &style.detail {
         Some(detail) => return sizes.get(detail.role).size, // flagged
         None => {}

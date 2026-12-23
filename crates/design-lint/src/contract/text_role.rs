@@ -24,7 +24,7 @@ use super::types::{derives, flat_items};
 pub const ID: &str = "style/text-role";
 
 /// Methods that give a look back.
-const SAME_LOOK: [&str; 5] = ["clone", "as_ref", "in_role", "as_written", "unwrap_or"];
+const SAME_LOOK: [&str; 7] = ["clone", "as_ref", "in_role", "in_role_of", "set_in", "as_written", "unwrap_or"];
 
 /// Methods of an optional look that give it to their closure.
 const GIVES_LOOK: [&str; 8] = ["map", "map_or", "map_or_else", "is_some_and", "is_none_or", "and_then", "filter", "inspect"];
