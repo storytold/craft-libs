@@ -32,6 +32,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
   `craft-font-manager`'s Appearance filter use it. No call changes.
 - The time these instructions can take is limited, for one glyph and for one EPS file. A glyph over a limit is drawn
   without them, as before.
+- The instructions run in `vendor/craft-skrifa`, a copy of skrifa 0.47.0 that also limits the work of a single
+  instruction. Apps get it with `craft-font-instructions` and need no `[patch]` entry for it.
 
 ### craft-font-catalog: a link put in a confined folder after the scan gives no font from outside it
 

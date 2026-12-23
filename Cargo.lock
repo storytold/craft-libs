@@ -3024,6 +3024,7 @@ dependencies = [
 name = "craft-font-instructions"
 version = "0.1.0"
 dependencies = [
+ "craft-skrifa",
  "skrifa 0.47.0",
  "write-fonts 0.54.1",
 ]
@@ -4698,6 +4699,14 @@ dependencies = [
  "serde_json",
  "thiserror 2.0.21",
  "zip",
+]
+
+[[package]]
+name = "craft-skrifa"
+version = "0.47.0"
+dependencies = [
+ "bytemuck",
+ "read-fonts 0.44.0",
 ]
 
 [[package]]

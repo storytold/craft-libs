@@ -105,8 +105,8 @@ pub struct Face {
 
 /// The TrueType data one conversion has read, and what it may still spend on TrueType programs.
 pub struct Faces {
-    /// The fonts read, each once.
-    read: Vec<Rc<Face>>,
+    /// The fonts read, each once, by the length of their data. The memory limit bounds them.
+    read: HashMap<usize, Vec<Rc<Face>>>,
     /// The Type 42 fonts among them by FID.
     by_fid: HashMap<usize, Rc<Face>>,
     /// The program points left ([`FaceOutlines::program_points`]). One takes about a millisecond at most, which its
@@ -120,12 +120,14 @@ impl Faces {
     /// 200,000 program points at the default step limit, and in proportion at another.
     pub fn new(steps: u64) -> Self {
         let points = usize::try_from(steps / 250).unwrap_or(usize::MAX);
-        Self { read: Vec::new(), by_fid: HashMap::new(), points, started: Vec::new() }
+        Self { read: HashMap::new(), by_fid: HashMap::new(), points, started: Vec::new() }
     }
 }
 
-/// Fonts whose data is kept.
-const MAX_FACES: usize = 256;
+/// Memory a kept font takes besides its data.
+const KEPT_FACE_BYTES: usize = 256;
+/// Memory a kept FID takes. A file can make any number of sizes of one font, each with its own.
+pub(crate) const KEPT_FID_BYTES: usize = 64;
 /// Memory a kept glyph takes besides its path.
 const KEPT_GLYPH_BYTES: usize = 128;
 /// Work of finding out whether a glyph is over the limits of one glyph, which reads some hundreds of its parts.
@@ -160,9 +162,8 @@ pub fn face_by_fid(ip: &mut Interp, font: &PDict, fid: usize) -> Option<Rc<Face>
         return Some(face.clone());
     }
     let face = face(ip, font)?;
-    if ip.faces.by_fid.len() < MAX_FACES {
-        ip.faces.by_fid.insert(fid, face.clone());
-    }
+    ip.alloc(KEPT_FID_BYTES).ok()?;
+    ip.faces.by_fid.insert(fid, face.clone());
     Some(face)
 }
 
@@ -173,8 +174,8 @@ pub fn face(ip: &mut Interp, font: &PDict) -> Option<Rc<Face>> {
     let len = strings.iter().fold(0usize, |len, s| len.saturating_add(s.len & !1));
     let steps = len.div_ceil(DATA_BYTES_PER_STEP) as u64;
     // A kept font is compared with the strings as they are, so finding it again takes no memory.
-    for at in (0..ip.faces.read.len()).rev() {
-        let Some(face) = ip.faces.read.get(at).filter(|face| face.data.len() == len).cloned() else { continue };
+    for at in (0..ip.faces.read.get(&len).map_or(0, Vec::len)).rev() {
+        let Some(face) = ip.faces.read.get(&len).and_then(|faces| faces.get(at)).cloned() else { continue };
         // Each comparison reads the list of strings again.
         ip.charge(steps + strings.len() as u64).ok()?;
         if is_joined(&face.data, &strings) {
@@ -182,22 +183,22 @@ pub fn face(ip: &mut Interp, font: &PDict) -> Option<Rc<Face>> {
         }
     }
     // One string can be in the array many times, so the data is charged before it is joined.
-    ip.alloc(len).ok()?;
+    ip.alloc(len.saturating_add(KEPT_FACE_BYTES)).ok()?;
     ip.charge(steps).ok()?;
     let data = joined(&strings);
-    let mut programs = skrifa::FontRef::new(&data).map(|f| FaceOutlines::new(f, Location::default()).programs().clone()).unwrap_or_default();
+    let outlines = skrifa::FontRef::new(&data).map(|f| FaceOutlines::new(f, Location::default()));
+    let (mut programs, bytes) = outlines.map(|outlines| (outlines.programs().clone(), outlines.program_bytes())).unwrap_or_default();
     // Subsets of one font share its own programs.
     if programs.are_needed() && !ip.faces.started.contains(&programs) {
         if pay(ip, START_POINTS) {
+            ip.alloc(bytes).ok()?;
             ip.faces.started.push(programs.clone());
         } else {
             programs = FontPrograms::default();
         }
     }
     let face = Rc::new(Face { data, programs, glyphs: RefCell::default() });
-    if ip.faces.read.len() < MAX_FACES {
-        ip.faces.read.push(face.clone());
-    }
+    ip.faces.read.entry(len).or_default().push(face.clone());
     Some(face)
 }
 
@@ -411,6 +412,50 @@ mod tests {
         let steps = ip.steps;
         assert!(face(&mut ip, &font).is_some());
         assert_eq!(ip.steps - steps, 1000 + 3 * 1001 + 1, "the list, three comparisons and a copy");
+    }
+
+    /// An EPS file can hold a subset of a font for each run of its text.
+    #[test]
+    fn a_file_with_many_fonts_joins_the_data_of_each_once() {
+        let mut ip = interp();
+        let fonts: Vec<PDict> = (1..=300).map(|len| with_data(vec![0; 2 * len])).collect();
+        for font in &fonts {
+            assert!(face(&mut ip, font).is_some());
+        }
+        let memory = ip.memory;
+        for (fid, font) in fonts.iter().enumerate() {
+            let first = face_by_fid(&mut ip, font, fid).expect("the font has data");
+            // The FID alone finds it again.
+            let again = face_by_fid(&mut ip, &PDict::new(1), fid).expect("the font has been read");
+            assert!(Rc::ptr_eq(&first, &again));
+        }
+        assert_eq!(ip.memory - memory, 300 * KEPT_FID_BYTES);
+    }
+
+    #[test]
+    fn a_kept_font_takes_memory_besides_its_data() {
+        let mut ip = interp();
+        let memory = ip.memory;
+        assert!(face(&mut ip, &with_data(vec![0; 10])).is_some());
+        assert_eq!(ip.memory - memory, 10 + KEPT_FACE_BYTES);
+    }
+
+    #[test]
+    fn the_programs_of_a_font_take_the_memory_it_reserves() {
+        let mut ip = interp();
+        // Both fonts have the same programs, which the second one shares.
+        for (glyph, programs) in [(square(), 512 * 16), (Vec::new(), 0)] {
+            let mut data = test_support::font(INSTRUCTED_FAMILY, &[], &[glyph]);
+            let maxp = skrifa::FontRef::new(&data)
+                .ok()
+                .and_then(|font| font.table_directory().table_records().iter().find(|table| table.tag() == "maxp").map(|table| table.offset()))
+                .expect("the font has the table") as usize;
+            // The number of functions is 512, and each takes 16 bytes.
+            data[maxp + 20..maxp + 22].copy_from_slice(&512u16.to_be_bytes());
+            let (memory, len) = (ip.memory, data.len());
+            assert!(face(&mut ip, &with_data(data)).is_some());
+            assert_eq!(ip.memory - memory, len + KEPT_FACE_BYTES + programs);
+        }
     }
 
     #[test]

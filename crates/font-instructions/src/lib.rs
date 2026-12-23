@@ -14,15 +14,19 @@ use std::cell::Cell;
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
+// The instructions run in craft-skrifa, which limits the work of one instruction. The rest, and every type in this crate's
+// interface, is skrifa's.
+use craft_skrifa::instance::{LocationRef, Size as InterpreterSize};
+use craft_skrifa::outline::{DrawError as InterpreterError, DrawSettings as InterpreterSettings, Engine, HintingInstance, HintingOptions, Target};
 use skrifa::instance::{Location, NormalizedCoord, Size};
-use skrifa::outline::{
-    DrawError, DrawSettings, Engine, HintingInstance, HintingOptions, OutlineGlyphCollection, OutlineGlyphFormat, OutlinePen, Target,
-};
+use skrifa::outline::{DrawError, DrawSettings, OutlineGlyphFormat, OutlinePen};
 use skrifa::raw::TableProvider;
 use skrifa::raw::tables::glyf::{Glyf, Glyph};
 use skrifa::raw::tables::loca::Loca;
 use skrifa::{FontRef, GlyphId, MetadataProvider, Tag};
 
+#[cfg(test)]
+mod interpreter_tests;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;
 #[cfg(test)]
@@ -84,6 +88,17 @@ impl<'a> FaceOutlines<'a> {
         })
     }
 
+    /// How many bytes the font's programs take once they have run, for a caller that limits the memory of a document: the
+    /// functions, values and points that the font reserves for them. 0 for a font that is drawn from its stored points.
+    pub fn program_bytes(&self) -> usize {
+        let Some(maxp) = self.font.maxp().ok().filter(|_| self.programs().are_needed()) else { return 0 };
+        let count = |limit: Option<u16>| usize::from(limit.unwrap_or_default());
+        let definitions = count(maxp.max_function_defs()) + count(maxp.max_instruction_defs());
+        let values = count(maxp.max_storage()) + self.font.cvt().map_or(0, |values| values.len());
+        // A point is kept twice, with a byte of flags.
+        definitions * 16 + values * 4 + count(maxp.max_twilight_points()) * 17
+    }
+
     /// The face these outlines belong to.
     pub fn font(&self) -> &FontRef<'a> {
         &self.font
@@ -117,16 +132,15 @@ impl<'a> FaceOutlines<'a> {
 
     /// Draw `glyph`, with its instructions if `run` allows its number of program points.
     fn draw_if(&self, glyph: GlyphId, run: impl FnOnce(usize) -> bool, pen: &mut impl OutlinePen) -> Option<Result<(), DrawError>> {
-        let outlines = self.font.outline_glyphs();
-        let outline = outlines.get(glyph)?;
-        let instance = self.interpreter(&outlines).filter(|_| self.count(glyph).is_some_and(run));
-        let settings =
-            instance.map_or_else(|| DrawSettings::unhinted(Size::unscaled(), &self.location), |instance| DrawSettings::hinted(instance, false));
-        Some(outline.draw(settings, pen).map(|_| ()))
+        let outline = self.font.outline_glyphs().get(glyph)?;
+        Some(match self.interpreter().filter(|_| self.count(glyph).is_some_and(run)) {
+            Some(instance) => draw_instructed(&self.font, instance, glyph, pen),
+            None => outline.draw(DrawSettings::unhinted(Size::unscaled(), &self.location), pen).map(|_| ()),
+        })
     }
 
-    fn interpreter(&self, outlines: &OutlineGlyphCollection<'a>) -> Option<&HintingInstance> {
-        self.programs().0.as_ref()?.get_or_init(|| start(&self.font, outlines, &self.location)).as_ref()
+    fn interpreter(&self) -> Option<&HintingInstance> {
+        self.programs().0.as_ref()?.get_or_init(|| start(&self.font, &self.location)).as_ref()
     }
 
     /// How long drawing `glyph` may take, for a caller that limits what a document may cost: the points that each of
@@ -134,7 +148,7 @@ impl<'a> FaceOutlines<'a> {
     /// instructions, and one instruction can visit all the points. `None` when the glyph is drawn from its stored
     /// points.
     pub fn program_points(&self, glyph: GlyphId) -> Option<usize> {
-        self.interpreter(&self.font.outline_glyphs())?;
+        self.interpreter()?;
         self.count(glyph)
     }
 
@@ -148,7 +162,7 @@ impl<'a> FaceOutlines<'a> {
     /// Whether the font's glyphs are drawn with their instructions: it needs them, and its own programs neither fail
     /// nor turn them off.
     pub fn is_instructed(&self) -> bool {
-        self.interpreter(&self.font.outline_glyphs()).is_some()
+        self.interpreter().is_some()
     }
 
     /// The program points of `glyph`; `None` when it is over a limit.
@@ -262,7 +276,7 @@ const MAX_INTERPRETERS: usize = 16;
 
 /// Run the font program and the control value program of `font` at one pixel per font unit. `None` when they fail or
 /// turn instructions off.
-fn start(font: &FontRef<'_>, outlines: &OutlineGlyphCollection<'_>, location: &Location) -> Option<HintingInstance> {
+fn start(font: &FontRef<'_>, location: &Location) -> Option<HintingInstance> {
     let units_per_em = font.head().ok()?.units_per_em();
     let twilight_points = font.maxp().ok()?.max_twilight_points().unwrap_or_default();
     if units_per_em == 0 || twilight_points > MAX_TWILIGHT_POINTS {
@@ -270,8 +284,26 @@ fn start(font: &FontRef<'_>, outlines: &OutlineGlyphCollection<'_>, location: &L
     }
     // The engine and target skrifa's `require_interpreter` asks for.
     let options = HintingOptions { engine: Engine::Interpreter, target: Target::Mono };
-    let instance = HintingInstance::new(outlines, Size::new(f32::from(units_per_em)), location, options).ok()?;
+    let outlines = craft_skrifa::MetadataProvider::outline_glyphs(font);
+    let instance =
+        HintingInstance::new(&outlines, InterpreterSize::new(f32::from(units_per_em)), LocationRef::new(location.coords()), options).ok()?;
     instance.is_enabled().then_some(instance)
+}
+
+/// Draw `glyph` with its instructions. An error in them ends them and is not an error here.
+fn draw_instructed(font: &FontRef<'_>, instance: &HintingInstance, glyph: GlyphId, pen: &mut impl OutlinePen) -> Result<(), DrawError> {
+    let outline = craft_skrifa::MetadataProvider::outline_glyphs(font).get(glyph).ok_or(DrawError::GlyphNotFound(glyph))?;
+    match outline.draw(InterpreterSettings::hinted(instance, false), pen) {
+        Ok(_) => Ok(()),
+        Err(error) => Err(match error {
+            InterpreterError::GlyphNotFound(glyph) => DrawError::GlyphNotFound(glyph),
+            InterpreterError::InsufficientMemory => DrawError::InsufficientMemory,
+            InterpreterError::RecursionLimitExceeded(glyph) => DrawError::RecursionLimitExceeded(glyph),
+            InterpreterError::TooManyPoints(glyph) => DrawError::TooManyPoints(glyph),
+            InterpreterError::InvalidAnchorPoint(glyph, point) => DrawError::InvalidAnchorPoint(glyph, point),
+            _ => DrawError::Malformed,
+        }),
+    }
 }
 
 /// What the interpreter state of a font is made from: the tables its programs read, and the variation location.
@@ -285,8 +317,14 @@ impl<'a> Key<'a> {
     fn new(font: &FontRef<'a>, location: &'a Location) -> Option<Self> {
         let tables = [b"head", b"maxp", b"fpgm", b"prep", b"cvt ", b"cvar", b"gvar"].map(|tag| {
             let bytes = font.table_data(Tag::new(tag)).map(|data| data.as_bytes()).unwrap_or_default();
-            // Of `gvar`, the programs depend on the axis count in its 20-byte header.
-            if tag == b"gvar" { bytes.get(..20).unwrap_or(bytes) } else { bytes }
+            // Of `head`, the programs depend on the flags and the em size, not on the checksum and the date, which differ in
+            // each subset of a font. Of `gvar`, they depend on the axis count in its 20-byte header.
+            let used = match tag {
+                b"head" => bytes.get(16..20),
+                b"gvar" => bytes.get(..20),
+                _ => None,
+            };
+            used.unwrap_or(bytes)
         });
         (tables.iter().map(|table| table.len()).sum::<usize>() <= MAX_TABLE_BYTES).then(|| Self { tables, coords: location.coords() })
     }

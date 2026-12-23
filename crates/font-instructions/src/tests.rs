@@ -276,14 +276,17 @@ fn instruction_tables_over_the_limit_are_not_run() -> Result<(), ReadError> {
 #[test]
 fn a_font_shares_its_interpreter_and_another_font_does_not() -> Result<(), ReadError> {
     let (first, second) = (stroke_font(INSTRUCTED_FAMILY), instructed(&[0x01], &[]));
-    let copy = first.clone();
+    let (copy, subset, large) = (first.clone(), with_value(b"head", 8, 0x1234)?, with_value(b"head", 18, 2000)?);
     let (first, copy, second) = (FontRef::new(&first)?, FontRef::new(&copy)?, FontRef::new(&second)?);
+    let (subset, large) = (FontRef::new(&subset)?, FontRef::new(&large)?);
     let (default, bold) = (Location::default(), Location::new(1));
     let cache = Interpreters(Mutex::new(Vec::new()));
     let shared = |font: &FontRef<'_>, location: &Location| Key::new(font, location).map(|key| cache.get(&key)).ok_or(ReadError::OutOfBounds);
 
     let state = shared(&first, &default)?;
     assert!(Arc::ptr_eq(&state, &shared(&copy, &default)?));
+    assert!(Arc::ptr_eq(&state, &shared(&subset, &default)?), "another checksum");
+    assert!(!Arc::ptr_eq(&state, &shared(&large, &default)?), "another em size");
     assert!(!Arc::ptr_eq(&state, &shared(&second, &default)?), "another control value program");
     assert!(!Arc::ptr_eq(&state, &shared(&first, &bold)?), "another variation location");
     Ok(())

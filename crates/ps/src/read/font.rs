@@ -822,10 +822,10 @@ mod tests {
         };
         let (first, memory) = draw(false);
         assert!(memory >= data.len() + first.path.len() * crate::read::interp::SEG_BYTES, "the font and the path: {memory}");
-        for cid in [false, true] {
+        for (cid, kept) in [(false, crate::read::type42::KEPT_FID_BYTES), (true, 0)] {
             let (glyph, memory) = draw(cid);
             assert!(std::rc::Rc::ptr_eq(&glyph, &first));
-            assert_eq!(memory, 0, "nothing was made, CIDFont: {cid}");
+            assert_eq!(memory, kept, "at most the FID was kept, CIDFont: {cid}");
         }
     }
 
