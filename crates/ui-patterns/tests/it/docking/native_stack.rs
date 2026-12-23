@@ -3,15 +3,21 @@
 
 use super::Numbered;
 use craft_behavior::dock::{Floating, Layout, Node, Workspace};
+use craft_host::target::{Caps, Os, ShellInfo};
 use craft_ui::contract::{Bind, BodyCx, Role, Tracked};
 use craft_ui::docking::{DockConfig, DockPanels};
 use craft_ui::patterns::dock::DockArea;
+use craft_ui::runtime::InstallSpec;
 use craft_ui::testing::pointer::{moved, press, release};
 use craft_ui::testing::trial;
+use craft_ui::testing::windows::FakeSystem;
 use craft_ui_test_kit::windows::{Out, Windows};
 use egui::{Event, Pos2, Rect, Ui, Vec2, ViewportId, ViewportInfo};
 use std::sync::Arc;
 
+/// The systems with palettes in OS windows. Windows keeps a palette above the main window by owning it, the others by
+/// its level.
+const SYSTEMS: [Os; 3] = [Os::Linux, Os::Mac, Os::Windows];
 const DOCKED: usize = 1;
 const LEFT: usize = 2;
 const RIGHT: usize = 3;
@@ -54,13 +60,10 @@ struct Desk {
 }
 
 impl Desk {
-    fn new() -> Self {
-        Self::with_right(info(RIGHT_AT))
-    }
-
-    /// The desk with the right palette's window reporting `right` once it opens.
-    fn with_right(right: ViewportInfo) -> Self {
-        let windows = Windows::new();
+    /// The desk on `os`, with the right palette's window reporting `right` once it opens.
+    fn on(os: Os, right: ViewportInfo) -> Self {
+        let shell = ShellInfo::default().os(os).caps(Caps::native(os));
+        let windows = Windows::with(InstallSpec::new(shell, Arc::new(FakeSystem::new())));
         windows.root_info(info(MAIN_AT));
         let in_main = |rect: Rect| rect.translate(-MAIN_AT.min.to_vec2());
         let floating = vec![Floating::single(100, vec![LEFT], 0, in_main(LEFT_AT)), Floating::single(101, vec![RIGHT], 0, in_main(RIGHT_AT))];
@@ -114,28 +117,30 @@ impl Desk {
 /// window, which floats a release no spot takes, lies under the pointer too.
 #[trial]
 fn a_tab_dragged_from_one_palette_onto_another_joins_it_and_not_the_main_window_under_it() {
-    let mut desk = Desk::new();
-    let from = desk.tab_of(desk.left).center();
-    let target = desk.tab_of(desk.right);
-    // The left window holds the pointer while its button is down: it sees the pointer in its own points, outside it.
-    let over = RIGHT_AT.min + Vec2::new(target.right() - 4.0, target.center().y) - LEFT_AT.min.to_vec2();
-    desk.frame(vec![moved(from)]);
-    desk.frame(vec![press(from)]);
-    for step in 1..=4 {
-        desk.frame(vec![moved(from + (over - from) * (step as f32 / 4.0))]);
-    }
-    desk.frame(vec![]);
-    desk.frame(vec![release(over)]);
-    for _ in 0..3 {
+    for os in SYSTEMS {
+        let mut desk = Desk::on(os, info(RIGHT_AT));
+        let from = desk.tab_of(desk.left).center();
+        let target = desk.tab_of(desk.right);
+        // The left window holds the pointer while its button is down: it sees the pointer in its own points, outside it.
+        let over = RIGHT_AT.min + Vec2::new(target.right() - 4.0, target.center().y) - LEFT_AT.min.to_vec2();
+        desk.frame(vec![moved(from)]);
+        desk.frame(vec![press(from)]);
+        for step in 1..=4 {
+            desk.frame(vec![moved(from + (over - from) * (step as f32 / 4.0))]);
+        }
         desk.frame(vec![]);
+        desk.frame(vec![release(over)]);
+        for _ in 0..3 {
+            desk.frame(vec![]);
+        }
+        let layout = desk.workspace.layout();
+        let holding: Vec<_> = layout.floating.iter().filter(|window| window.contains(&LEFT)).collect();
+        assert!(
+            holding.len() == 1 && holding[0].column.groups.iter().any(|group| group.panels.contains(&LEFT) && group.panels.contains(&RIGHT)),
+            "{os:?}: the tab joins the right palette's group: {:?}",
+            layout.floating
+        );
     }
-    let layout = desk.workspace.layout();
-    let holding: Vec<_> = layout.floating.iter().filter(|window| window.contains(&LEFT)).collect();
-    assert!(
-        holding.len() == 1 && holding[0].column.groups.iter().any(|group| group.panels.contains(&LEFT) && group.panels.contains(&RIGHT)),
-        "the tab joins the right palette's group: {:?}",
-        layout.floating
-    );
 }
 
 /// The right palette's OS title bar lies outside its content and over the main window's dock. A tab dragged onto it and
@@ -143,27 +148,29 @@ fn a_tab_dragged_from_one_palette_onto_another_joins_it_and_not_the_main_window_
 /// it came from tears it off where it was let go. Beside the title bar the main window gets the same drag.
 #[trial]
 fn a_tab_let_go_over_a_palettes_title_bar_does_not_reach_the_main_window_under_it() {
-    let title = Rect::from_min_max(Pos2::new(RIGHT_AT.min.x, RIGHT_AT.min.y - 30.0), RIGHT_AT.max);
-    let mut desk = Desk::with_right(framed(RIGHT_AT, title));
-    let from = desk.tab_of(desk.left).center();
-    let over = Pos2::new(RIGHT_AT.center().x, RIGHT_AT.min.y - 15.0) - LEFT_AT.min.to_vec2();
-    desk.frame(vec![moved(from)]);
-    desk.frame(vec![press(from)]);
-    for step in 1..=4 {
-        desk.frame(vec![moved(from + (over - from) * (step as f32 / 4.0))]);
-    }
-    desk.frame(vec![moved(over - Vec2::new(0.0, 40.0))]);
-    desk.frame(vec![]);
-    assert!(desk.main_reached, "the main window gets the drag above the title bar");
-    desk.frame(vec![moved(over)]);
-    desk.frame(vec![]);
-    assert!(!desk.main_reached, "the title bar keeps the drag from the main window");
-    desk.frame(vec![release(over)]);
-    for _ in 0..3 {
+    for os in SYSTEMS {
+        let title = Rect::from_min_max(Pos2::new(RIGHT_AT.min.x, RIGHT_AT.min.y - 30.0), RIGHT_AT.max);
+        let mut desk = Desk::on(os, framed(RIGHT_AT, title));
+        let from = desk.tab_of(desk.left).center();
+        let over = Pos2::new(RIGHT_AT.center().x, RIGHT_AT.min.y - 15.0) - LEFT_AT.min.to_vec2();
+        desk.frame(vec![moved(from)]);
+        desk.frame(vec![press(from)]);
+        for step in 1..=4 {
+            desk.frame(vec![moved(from + (over - from) * (step as f32 / 4.0))]);
+        }
+        desk.frame(vec![moved(over - Vec2::new(0.0, 40.0))]);
         desk.frame(vec![]);
-        assert!(!desk.main_reached, "the title bar keeps the release from the main window");
+        assert!(desk.main_reached, "{os:?}: the main window gets the drag above the title bar");
+        desk.frame(vec![moved(over)]);
+        desk.frame(vec![]);
+        assert!(!desk.main_reached, "{os:?}: the title bar keeps the drag from the main window");
+        desk.frame(vec![release(over)]);
+        for _ in 0..3 {
+            desk.frame(vec![]);
+            assert!(!desk.main_reached, "{os:?}: the title bar keeps the release from the main window");
+        }
+        let layout = desk.workspace.layout();
+        let holding: Vec<_> = layout.floating.iter().filter(|window| window.contains(&LEFT)).map(|window| window.id).collect();
+        assert_eq!(holding, [100], "{os:?}: the tab floats from its own palette and is not docked: {layout:?}");
     }
-    let layout = desk.workspace.layout();
-    let holding: Vec<_> = layout.floating.iter().filter(|window| window.contains(&LEFT)).map(|window| window.id).collect();
-    assert_eq!(holding, [100], "the tab floats from its own palette and is not docked: {layout:?}");
 }

@@ -7501,21 +7501,23 @@ fn a_drag_over_a_lifted_menu_reaches_its_window_until_the_menus_window_is_minimi
 
 /// Which of two overlapping windows gets the pointer of a drag from a third: a window at the top native level covers one
 /// that is not there, whatever level put it there and whether the app opened it or it is the main window. Two windows
-/// at the same native level do not cover each other.
+/// at the same native level do not cover each other. On Windows the main window owns its palettes, which stand above it
+/// at any level of its own.
 #[trial]
 fn a_window_covers_another_for_a_foreign_drag_by_their_native_levels() {
     let levels = [WindowLevel::Normal, WindowLevel::Palette, WindowLevel::AlwaysOnTop];
     let top = |level| level != WindowLevel::Normal;
-    for main in levels {
-        for tool in levels {
+    for os in [Os::Linux, Os::Mac, Os::Windows] {
+        for (main, tool) in levels.into_iter().flat_map(|main| levels.map(|tool| (main, tool))) {
             // The main window follows the last level sent, not the other one sent before; raising it keeps its level.
             let before = if top(main) { WindowLevel::Normal } else { WindowLevel::Palette };
             for raise in [false, true] {
                 let mut actions = vec![WindowAction::SetLevel(before), WindowAction::SetLevel(main)];
                 actions.extend(raise.then_some(WindowAction::Raise));
-                let ForeignDrag { over_main, over_tool, .. } = ForeignDrag::run(&Desks::default(), actions, tool);
-                let case = format!("main window {before:?} then {main:?}, raised: {raise}, tool window {tool:?}");
-                assert_eq!(over_main.is_some(), top(main) || !top(tool), "the main window gets the pointer: {case}");
+                let ForeignDrag { over_main, over_tool, .. } = ForeignDrag::run(&Desks { os, ..Desks::default() }, actions, tool);
+                let owned = os == Os::Windows && tool == WindowLevel::Palette;
+                let case = format!("{os:?}, main window {before:?} then {main:?}, raised: {raise}, tool window {tool:?}");
+                assert_eq!(over_main.is_some(), !owned && (top(main) || !top(tool)), "the main window gets the pointer: {case}");
                 assert_eq!(over_tool, top(tool) || !top(main), "the tool window gets the pointer: {case}");
             }
         }

@@ -407,9 +407,8 @@ fn palette_on_top(ctx: &Context, viewport: ViewportId) -> bool {
         })
 }
 
-/// Whether a window of the app stands over `viewport`'s at `spot`: a window at the top level ([`at_top_level`]: a
-/// palette of the active app, say) holds it and `viewport`'s is not at that level, so the desktop shows that window
-/// there and not `viewport`'s. Two windows at the top level have no order the app knows, so neither covers the other. The
+/// Whether a window of the app stands over `viewport`'s at `spot`: a window that stands above it ([`stands_above`]: a
+/// palette over the main window, say) holds the spot, so the desktop shows that window there and not `viewport`'s. The
 /// window holds the spot anywhere on it, title bar and frame included. The spot and the windows are compared in the space
 /// the windows share, since each reports its place at its own monitor's scale.
 ///
@@ -419,9 +418,6 @@ fn palette_on_top(ctx: &Context, viewport: ViewportId) -> bool {
 /// there. The window of a popup or such a layer that closed stays listed until the next frame: until then the popup's
 /// counts like any other, and the layer's still shows `viewport`'s.
 pub(crate) fn covered_at(ctx: &Context, viewport: ViewportId, spot: Spot, moved: Option<ViewportId>) -> bool {
-    if at_top_level(ctx, viewport) {
-        return false;
-    }
     let host = super::WindowHost::of(ctx);
     let Some(place) = host.place_for(viewport, spot) else { return false };
     let reported = viewports::reported(ctx);
@@ -437,19 +433,35 @@ pub(crate) fn covered_at(ctx: &Context, viewport: ViewportId, spot: Spot, moved:
         window != viewport
             && Some(window) != moved
             && takes_desktop_pointer(ctx, window, &listed)
-            && at_top_level(ctx, window)
+            && stands_above(ctx, window, viewport)
             && PerViewport::<Record>::with_existing(ctx, window, |record| record.opener.is_none()).unwrap_or(false)
             && host.holds(window, place, true)
     })
 }
 
-/// Whether `window` is shown at the level above every ordinary window, whatever [`WindowLevel`] put it there: the level
-/// it was last built at, or the one last sent to a window the app does not build (the root).
+/// Whether the desktop keeps `window` above `other` whichever was raised last: `other` is one of its owners that the
+/// window system keeps it above ([`kept_above`]), or it is at the top level ([`at_top_level`]) and `other` is not. Two
+/// windows at the same level, neither of which owns the other, have no order the app knows.
+fn stands_above(ctx: &Context, window: ViewportId, other: ViewportId) -> bool {
+    kept_above(ctx, window).contains(&other) || (at_top_level(ctx, window) && !at_top_level(ctx, other))
+}
+
+/// The OS owners the window system keeps `window` above, at whatever level it stands: Windows does so.
+fn kept_above(ctx: &Context, window: ViewportId) -> Vec<ViewportId> {
+    if os_of(ctx) == Os::Windows { os_owners(ctx, window) } else { Vec::new() }
+}
+
+/// Whether `window` is shown above every ordinary window, whatever [`WindowLevel`] put it there: by the level it was
+/// last built at, or the one last sent to a window the app does not build (the root), or because it is kept above an
+/// owner that is ([`kept_above`]).
 fn at_top_level(ctx: &Context, window: ViewportId) -> bool {
-    PerViewport::<Record>::with_existing(ctx, window, |record| {
-        !record.is_hidden() && record.stood_at.or(record.told_level) == Some(egui::WindowLevel::AlwaysOnTop)
-    })
-    .unwrap_or(false)
+    let at_top = |window| {
+        PerViewport::<Record>::with_existing(ctx, window, |record| {
+            !record.is_hidden() && record.stood_at.or(record.told_level) == Some(egui::WindowLevel::AlwaysOnTop)
+        })
+        .unwrap_or(false)
+    };
+    at_top(window) || kept_above(ctx, window).into_iter().any(at_top)
 }
 
 /// Whether `window`, which the root's input lists with the facts `listed`, shows on the desktop and takes the pointer
