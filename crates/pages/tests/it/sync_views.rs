@@ -1,6 +1,7 @@
 //! The synced pair: the caption band over each half and the room left to its view.
 
 use craft_i18n::Direction;
+use craft_pages::layout::PageDisplay;
 use craft_pages::ui::fixtures::{DemoPages, PAPER};
 use craft_pages::ui::{Lead, PageView, PageViewState, SyncedViews, SyncedViewsState};
 use craft_ui::testing::{Fixture, trial};
@@ -61,4 +62,30 @@ fn captions_sit_over_each_half_and_the_view_takes_the_rest() {
             );
         }
     }
+}
+
+/// The follower lays out its spreads in the leader's reading order, so the two halves of a compare view show the same
+/// spread order and their offsets line up.
+#[trial]
+fn the_follower_takes_the_leaders_right_to_left_spreads() {
+    let layouts: Rc<RefCell<[Vec<kurbo::Rect>; 2]>> = Rc::default();
+    let seen = Rc::clone(&layouts);
+    let pages = DemoPages::new(3);
+    let mut pair = SyncedViewsState::default();
+    let leader = PageViewState { display: PageDisplay::TwoUp, rtl: true, ..PageViewState::default() };
+    let (mut left, mut right) = (PageViewState::default(), leader);
+    let mut fixture = Fixture::new(move |ui| {
+        let mut rects: [Vec<kurbo::Rect>; 2] = Default::default();
+        SyncedViews::new("Compare", &mut pair).halves(ui, (&mut left, &mut right), |ui, rect, state, half| {
+            let label = if half == Lead::Left { "Old pages" } else { "New pages" };
+            let out = PageView::new(label, &pages, state, PAPER).show_at(ui, rect, |_, _| ());
+            rects[usize::from(half == Lead::Right)] = out.layout.rects.clone();
+            Some(out)
+        });
+        *seen.borrow_mut() = rects;
+    });
+    fixture.room(vec2(900.0, 600.0)).settle();
+    let [follower, leader] = &*layouts.borrow();
+    assert!(leader[0].x0 >= leader[1].x1, "precondition: the leader's first page sits right of its second: {leader:?}");
+    assert!(follower[0].x0 >= follower[1].x1, "the follower's first page sits right of its second too: {follower:?}");
 }
