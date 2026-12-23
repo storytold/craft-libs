@@ -10,7 +10,8 @@ use craft_layers::ui::filter::{FilterBy, LayerFilter};
 use craft_layers::ui::mock::{FakeLayers, sub_row};
 use craft_layers::ui::options::LayersSettings;
 use craft_layers::ui::panel::{
-    LayerDrop, LayerMove, LayerPosition, LayerSelect, LayersDrag, LayersEvent, LayersFooterButton, LayersPanel, MaskMove, MenuTarget,
+    LayerDrop, LayerMove, LayerPosition, LayerSelect, LayersDrag, LayersEvent, LayersFooterButton, LayersPanel, LayersPanelCommands, MaskMove,
+    MenuTarget,
 };
 use craft_layers::ui::tree::{LayerInfo, LayerKind, LayerPart, LayerRowKey, LayerTree as _, SubRow, SubRows};
 use craft_theme::LabelColor;
@@ -210,6 +211,18 @@ fn a_host_rule_applies_to_the_resolved_layer_move() {
         fixture.release_at(above).idle(2);
         assert_eq!(drops(), [expected]);
     }
+}
+
+/// The stacking commands move no layer to a place the host refuses, and still move it elsewhere.
+#[trial]
+fn a_host_rule_applies_to_the_stacking_commands() {
+    let mut tree = FakeLayers::sample();
+    tree.keep_background_at_bottom = true;
+    tree.selection.layers = vec![8];
+    for command in [LayersPanelCommands::MoveDown, LayersPanelCommands::MoveToBottom] {
+        assert!(command.event(&tree, "Move").is_none(), "{command:?} would land below the Background");
+    }
+    assert!(LayersPanelCommands::MoveUp.event(&tree, "Move").is_some(), "a place above the Background is taken");
 }
 
 #[trial]

@@ -384,8 +384,8 @@ pub(super) fn drop_event<T: LayerTree>(
     }
 }
 
-/// The drop a stacking command makes of the selected layers, `None` when they cannot move that way
-/// or do not share a parent. `label` names the undo step.
+/// The drop a stacking command makes of the selected layers, `None` when they cannot move that way,
+/// the tree refuses the place or they do not share a parent. `label` names the undo step.
 pub(super) fn stacking_event<T: LayerTree>(tree: &T, command: LayersPanelCommands, label: Arc<str>) -> Option<LayersEvent<T::Id>> {
     let selected = tree.selection().layers;
     let first = selected.first()?;
@@ -410,6 +410,6 @@ pub(super) fn stacking_event<T: LayerTree>(tree: &T, command: LayersPanelCommand
     if layers.contains(&target) {
         return None;
     }
-    let drop = LayerDrop::Layers(LayerMove::new(layers, target, position, false));
-    Some(LayersEvent::Drop(EditEvent::set(Mixed::Mixed, drop, label, None)))
+    let movement = LayerMove::new(layers, target, position, false);
+    tree.accepts_layer_move(&movement).then(|| LayersEvent::Drop(EditEvent::set(Mixed::Mixed, LayerDrop::Layers(movement), label, None)))
 }

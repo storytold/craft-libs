@@ -624,8 +624,8 @@ even when the embedding binary disables defaults.
 - New `LayerTree::accepts_layer_move(movement)`, given the `LayerMove` a drop of layers would report: the target layer
   and the side of it. Its default takes every move, so existing apps are unchanged. `accepts_drop` gets a position among
   the displayed rows, which counts open groups' layers and effects rows; an app that keeps a layer in place, such as a
-  Background at the bottom, asks here instead. A refused move shows no marker and no canvas preview and reports no drop
-  (storytold/photocraft#27083).
+  Background at the bottom, asks here instead. A refused move shows no marker and no canvas preview and reports no drop;
+  the stacking commands (`LayersPanelCommands::event`) make none either (storytold/photocraft#27083).
 - `LayerPosition` is `PlainData`.
 
 ### craft-layers: an app's hint on a layer row's lock
