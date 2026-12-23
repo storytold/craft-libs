@@ -847,7 +847,7 @@ impl Writer {
         let Some(FBlock::Para(p)) = blocks.get(i) else { return None };
         let ix = p.index.as_deref()?;
         // Its paragraphs' groups whole (one tied to a paragraph since edited writes it anew).
-        let run = blocks.get(i..i + ix.1.max(1)).unwrap_or(&[]);
+        let run = blocks.get(i..i + ix.1.max(1))?;
         if !run.iter().all(|b| !matches!(b, FBlock::Para(q) if !self.group_whole(q))) {
             return None;
         }
@@ -949,11 +949,20 @@ impl Writer {
     }
 
     pub(super) fn blocks(&mut self, blocks: &[FBlock], out: &mut String, depth: usize) {
+        self.section_blocks(blocks, blocks.len(), out, depth);
+    }
+
+    /// The first `len` blocks of `flow` (a section's), and how many after them were written too:
+    /// a list or an index kept as read is written whole, also when a section starts inside it.
+    pub(super) fn section_blocks(&mut self, flow: &[FBlock], len: usize, out: &mut String, depth: usize) -> usize {
+        let blocks = flow.get(..len).unwrap_or(flow);
         let joined = join_deleted_marks(blocks);
         let (blocks, chains) = match &joined {
             Some((b, c)) => (b.as_slice(), Some(c)),
             None => (blocks, None),
         };
+        // (That start is in its markup, so only while the page setup is as read.)
+        let kept_in = if self.kept_pages { flow } else { blocks };
         let chain = |i: usize| chains.and_then(|c| c.get(&i));
         let mut i = 0;
         while let Some(b) = blocks.get(i) {
@@ -962,7 +971,7 @@ impl Writer {
                 self.master = self.pending_start.take();
                 // An index or a list kept as read (its paragraphs all as read): as it was.
                 if chains.is_none()
-                    && let Some(n) = self.kept_run(blocks, i, out)
+                    && let Some(n) = self.kept_run(kept_in, i, out)
                 {
                     i += n;
                     continue;
@@ -1059,6 +1068,7 @@ impl Writer {
                 }
             }
         }
+        i.saturating_sub(blocks.len())
     }
 
     /// The ODF element for field `instr` showing `result`, with the date style and sequence
