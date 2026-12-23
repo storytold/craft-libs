@@ -541,6 +541,11 @@ fn unparsed_note(text: &str, name: String) -> Text {
     Text::new(text.to_owned()).shade(Shade::Faint).elide(Elide::End).label(name)
 }
 
+/// The look of a fixed shortcut's row: dimmed once another command took its keys.
+fn fixed_look<'s>(style: &'s CommandRowStyle, fixed: &FixedLine) -> &'s TextLook {
+    if fixed.now_used_by.is_some() { &style.dim } else { &style.label }
+}
+
 /// The part of `row` that starts `at` from its leading edge and runs `length`, over the row's full height.
 fn band(flow: &Flow, row: Rect, at: f32, length: f32) -> Rect {
     let span = flow.span(at, length);
@@ -609,7 +614,7 @@ impl Component for CommandRow<'_> {
                 }
             }
             Line::Fixed(fixed) => {
-                let keys = cx.layout(&TextRun::new(fixed.keys.as_str()).role(cx.style.label.role)).size().x;
+                let keys = cx.layout(&TextRun::new(fixed.keys.as_str()).look(fixed_look(cx.style, fixed))).size().x;
                 cx.cell_width(&SHORTCUT, keys + 2.0 * cx.style.pad);
             }
             Line::Header { .. } => {}
@@ -693,12 +698,11 @@ impl CommandRow<'_> {
     }
 
     fn paint_fixed(&self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>, rtl: bool, area: Rect, fixed: &FixedLine) {
-        let taken = fixed.now_used_by.is_some();
-        let color = if taken { &cx.style.dim.color } else { &cx.style.label.color };
-        let run = TextRun::new(fixed.label.as_str()).role(cx.style.label.role).color(cx.resolve(color)).elide();
+        let look = fixed_look(cx.style, fixed);
+        let run = TextRun::new(fixed.label.as_str()).look(look).color(cx.resolve(&look.color)).elide();
         ui.draw().text(area, &run);
         let keys = Flow::new(self.cell(SHORTCUT), rtl).inset(Insets::horizontal(cx.style.pad));
-        let run = TextRun::new(fixed.keys.as_str()).role(cx.style.label.role).color(cx.resolve(color)).elide();
+        let run = TextRun::new(fixed.keys.as_str()).look(look).color(cx.resolve(&look.color)).elide();
         ui.draw().text(keys, &run);
         if let Some(holder) = &fixed.now_used_by {
             let tip = self.env.words.now_used_by_label.fill(&[("label", holder)]);

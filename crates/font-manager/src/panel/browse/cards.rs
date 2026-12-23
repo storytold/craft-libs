@@ -10,7 +10,6 @@ use super::{
     Text, TextLook, TextRun, Tone, TypeRole, Variant, Vec2,
 };
 use craft_ui::primitives::RectSide;
-use craft_ui::style::grown;
 
 use crate::Source;
 use crate::panel::lines;
@@ -419,8 +418,8 @@ impl FamilyCard {
         // Half a point of slack: a card shown at its own ideal width keeps the one line it was measured with.
         let beside = name.x + end.iter().map(|(_, size)| style.gap + size.x).sum::<f32>() <= inner + 0.5;
         let under = if beside { Vec::new() } else { lines::wrapped(end.iter().map(|(_, size)| size.x), inner, style.gap) };
-        let line = |role: TypeRole| cx.tokens.typography.get(role).line_height;
-        let header = name.y.max(style.line).max(grown(line(style.meta.role), line(META_ROLE))).max(if beside { line_height(&end) } else { 0.0 });
+        let line = name.y.max(style.line).max(style.meta.grown_line(META_ROLE, &cx.tokens.typography));
+        let header = line.max(if beside { line_height(&end) } else { 0.0 });
         let mut sample = self.sample(&words);
         let sample = cx.child("sample", &mut sample, Proposal::Width(inner));
         Plan { name, end, under, header, sample }

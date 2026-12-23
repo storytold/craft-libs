@@ -1799,11 +1799,12 @@ impl Component for FontPicker<'_> {
         // box at theirs: only its adornments count, and it shows the start of the name in the room it is given, so a
         // row keeps its label beside it and a property row keeps it in its value column.
         let least = cx.proposal == craft_behavior::Proposal::Min;
+        let look = FieldStyle::sample_text(&cx.style.field.text).as_written();
         let widest = if compact || self.width_chars.is_some() {
-            let height = cx.field_text(&TextRun::new(if current.is_empty() { " " } else { current })).y;
+            let height = cx.field_text(&TextRun::new(if current.is_empty() { " " } else { current }).look(&look)).y;
             Vec2::new(cx.tokens.size.length.short, height)
         } else {
-            let widest = [NAME_SAMPLE, current].into_iter().map(|text| cx.field_text(&TextRun::new(text))).fold(Vec2::ZERO, Vec2::max);
+            let widest = [NAME_SAMPLE, current].into_iter().map(|text| cx.field_text(&TextRun::new(text).look(&look))).fold(Vec2::ZERO, Vec2::max);
             if least { Vec2::new(0.0, widest.y) } else { widest }
         };
         let name = cx.words::<FontPickerWords>().list.clone();
@@ -1815,7 +1816,7 @@ impl Component for FontPicker<'_> {
             // Keep at least one glyph of text, even if the request is very narrow.
             let width = cx.style.metrics.ideal_width;
             let padding = cx.style.metrics.padding;
-            let glyph = cx.field_text(&TextRun::new("0")).x;
+            let glyph = cx.field_text(&TextRun::new("0").look(&look)).x;
             widest.x.min((width - padding.start - padding.end - reserved).max(glyph))
         } else {
             widest.x
@@ -1839,7 +1840,7 @@ impl Component for FontPicker<'_> {
                 .pointer_only("Alt+Down opens the list")
                 .toggles(POPUP);
         }
-        let mut options = TextOptions::new();
+        let mut options = TextOptions::new().set_in(&cx.style.field.text);
         options.select_on_focus = true;
         // A selection of several families shows an empty field, as the reference applications do.
         options.mixed = cx.value().is_none();

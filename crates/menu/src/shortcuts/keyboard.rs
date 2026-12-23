@@ -342,13 +342,9 @@ pub struct KeyboardPaneStyle {
     /// The focus ring.
     #[style(focus)]
     pub focus: FocusLook,
-    /// The type role of a cap's legend and command name; their ink comes from `inks`, and from `on_ink` on a modifier
-    /// that is on. The lines keep the height of the `Caption` role's.
+    /// A cap's legend and command name; their ink comes from `inks`, and from `on_ink` on a modifier that is on.
     #[style(text)]
     pub text: TextLook,
-    /// The height of one line of the caps' text.
-    #[style(closed = "the line height of the `Caption` role, which its tokens hold; a `TokenAdjust` changes both")]
-    line: f32,
     /// The width of a key one unit wide at the pane's least size: a control's height. A wider pane draws bigger keys.
     pub step: f32,
     /// Cap fills by class, and the ink that reads on each: free, application, panel or context, both.
@@ -423,7 +419,6 @@ impl Component for KeyCaps {
             metrics: Metrics::new(),
             focus: cx.focus_look(),
             text: TextLook::new(TypeRole::Caption, craft_theme::Stateful::new(cx.ink(craft_ui::style::Ink::OnPanel))),
-            line: cx.tokens.typography.get(TypeRole::Caption).line_height,
             step: cx.control().height,
             // A free key is a raised cap (the neutral tone's soft fill is the sunken surface, which a dialog may share); a
             // held key is the solid fill of its tone, so the classes read at a glance.
@@ -533,10 +528,11 @@ impl Component for KeyCaps {
                 // and only a name longer than that ends in an ellipsis. A cap with no line to spare above its legend
                 // shows the legend alone; its name stays in the key's accessible name.
                 CapNames::Wrapped => {
-                    let (top, bottom) = inner.split_top_bottom_at_y((inner.bottom() - style.line).max(inner.top()));
-                    if let Some(title) = view.title.as_ref().filter(|_| top.height() >= style.line) {
-                        let lines = (2..=3_u8).rev().find(|&n| top.height() >= f32::from(n) * style.line).unwrap_or(1);
-                        draw.text(top, &TextRun::new(title.as_str()).role(style.text.role).color(ink).wrap(Wrap::Clamp(lines)));
+                    let line = style.text.line_height(cx.env.type_sizes());
+                    let (top, bottom) = inner.split_top_bottom_at_y((inner.bottom() - line).max(inner.top()));
+                    if let Some(title) = view.title.as_ref().filter(|_| top.height() >= line) {
+                        let lines = (2..=3_u8).rev().find(|&n| top.height() >= f32::from(n) * line).unwrap_or(1);
+                        draw.text(top, &TextRun::new(title.as_str()).look(&style.text).color(ink).wrap(Wrap::Clamp(lines)));
                     }
                     draw.text(bottom, &TextRun::new(view.legend.as_str()).look(&style.text).color(ink).wrap(Wrap::Elide));
                 }

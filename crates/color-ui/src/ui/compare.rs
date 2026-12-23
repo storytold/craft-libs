@@ -6,7 +6,7 @@ use craft_ui::contract::{Access, Common, Component, Cx, MeasureCx, Meta as _, Na
 use craft_ui::display::{Shade, Text};
 use craft_ui::primitives::{PaintShape, StrokeWidth, TextRun, WellFill};
 use craft_ui::runtime::env::Label;
-use craft_ui::style::{ComponentStyle, FocusLook, StyleColor, StyleCx, TypeRole, grown};
+use craft_ui::style::{ComponentStyle, FocusLook, StyleColor, StyleCx, TextLook, TypeRole, grown};
 use egui::{CornerRadius, Rect, Response, Vec2, pos2};
 
 use super::picker::ColorPickerWords;
@@ -26,7 +26,7 @@ pub struct CompareSwatchStyle {
     /// The focus ring of the current half.
     #[style(focus)]
     pub focus: FocusLook,
-    /// The block's width: `size.thumb.sample.md`.
+    /// The block's width: `size.thumb.sample.md`. A wider caption in a look an app changed widens it.
     pub width: f32,
     /// Each half's height: `size.thumb.sample.sm`, so the block is taller than wide.
     pub half: f32,
@@ -40,6 +40,9 @@ pub struct CompareSwatchStyle {
     /// The height of a caption's text where an adjustment made it higher than a line of its role, else 0.
     #[style(closed = "it is the caption's; an `Adjust` of `TextStyle` changes both")]
     caption: f32,
+    /// The look of a caption's text where an adjustment changes its size, else `None`.
+    #[style(closed = "it is the caption's; an `Adjust` of `TextStyle` changes both")]
+    caption_look: Option<TextLook>,
     /// The half's height, the gap and a warning's height by the tokens.
     #[style(closed = "they are what `half`, `gap` and `warning` start from, which tells a column an adjustment made longer")]
     own: [f32; 3],
@@ -109,6 +112,8 @@ pub struct CompareSwatch<'a> {
     no_current: bool,
     restore: bool,
     warning: Option<usize>,
+    /// The width of the block, from the measure and the parts.
+    width: f32,
 }
 
 impl<'a> CompareSwatch<'a> {
@@ -122,6 +127,7 @@ impl<'a> CompareSwatch<'a> {
             no_current: false,
             restore: false,
             warning: None,
+            width: 0.0,
         }
         .label(label)
     }
@@ -142,6 +148,13 @@ impl<'a> CompareSwatch<'a> {
     /// The height of one caption: its line, or what an adjustment of its text makes higher.
     fn caption_height(cx: &MeasureCx<'_, Self>, text: &str) -> f32 {
         cx.layout(&TextRun::new(text).role(TypeRole::Caption)).size().y.max(cx.style.caption)
+    }
+
+    /// The width of the block: the style's, or that of a wider caption in a look an adjustment changed.
+    fn block_width(style: &CompareSwatchStyle, words: &ColorPickerWords, width: impl Fn(&TextRun<'_>) -> f32) -> f32 {
+        let Some(look) = &style.caption_look else { return style.width };
+        let captions = [&words.new_caption, &words.current_caption];
+        captions.map(|text| width(&TextRun::new(text.as_str()).look(look))).into_iter().fold(style.width, f32::max)
     }
 }
 
@@ -166,13 +179,13 @@ fn caption_of(height: f32, style: &CompareSwatchStyle) -> f32 {
     ((height - 2.0 * style.half) / 2.0 - style.gap).max(0.0)
 }
 
-/// The block's rect and its two halves at the start of `rect`, under a caption `caption` high and the gap, in reading
+/// The rect of a block `width` wide and its two halves at the start of `rect`, under a caption `caption` high and the gap, in reading
 /// order (the caller mirrors them right to left).
-fn halves(rect: Rect, style: &CompareSwatchStyle, caption: f32) -> (Rect, Rect, Rect) {
+fn halves(rect: Rect, width: f32, style: &CompareSwatchStyle, caption: f32) -> (Rect, Rect, Rect) {
     let top = rect.top() + caption + style.gap;
     let left = rect.left();
-    let new = Rect::from_min_size(pos2(left, top), Vec2::new(style.width, style.half));
-    let current = Rect::from_min_size(pos2(left, new.bottom()), Vec2::new(style.width, style.half));
+    let new = Rect::from_min_size(pos2(left, top), Vec2::new(width, style.half));
+    let current = Rect::from_min_size(pos2(left, new.bottom()), Vec2::new(width, style.half));
     (new.union(current), new, current)
 }
 
@@ -186,7 +199,7 @@ impl Component for CompareSwatch<'_> {
         let tokens = cx.tokens;
         let chip = ColorWarningChip::style(cx, ColorWarningChip::space().style_key());
         let text = style_of(cx, &caption_text(""));
-        let line = |role: TypeRole| tokens.typography.get(role).line_height;
+        let own_text = Text::style(cx, caption_text("").style_key()).text;
         let (half, gap, own) = (tokens.size.thumb.sample.sm, tokens.space.gap.tight, chip.outer(ColorWarningArrangement::Stacked).y);
         CompareSwatchStyle {
             metrics: Metrics::new(),
@@ -197,9 +210,10 @@ impl Component for CompareSwatch<'_> {
             gap,
             warning: cx.adjusted_style(chip).outer(ColorWarningArrangement::Stacked),
             caption: grown(
-                (line(text.text.role) + text.metrics.padding.top + text.metrics.padding.bottom).max(text.metrics.min_size.y),
-                line(TypeRole::Caption),
+                (text.text.line_height(&tokens.typography) + text.metrics.padding.top + text.metrics.padding.bottom).max(text.metrics.min_size.y),
+                own_text.line_height(&tokens.typography),
             ),
+            caption_look: (text.text.layout_key() != own_text.layout_key()).then(|| text.text.clone()),
             own: [half, gap, own],
         }
     }
@@ -213,13 +227,16 @@ impl Component for CompareSwatch<'_> {
         let new = Self::caption_height(cx, words.new_caption.as_str());
         let caption = new.max(Self::caption_height(cx, words.current_caption.as_str()));
         let style = cx.style;
-        Vec2::new(style.width + style.gap + style.warning.x, style.height(caption, self.warnings.len().max(WARNINGS)))
+        self.width = Self::block_width(style, &words, |run| cx.layout_at(run, f32::INFINITY).size().x);
+        Vec2::new(self.width + style.gap + style.warning.x, style.height(caption, self.warnings.len().max(WARNINGS)))
     }
 
     fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
-        let restore = cx.env.words::<ColorPickerWords>().restore.as_str().to_owned();
+        let words = cx.env.words::<ColorPickerWords>();
+        self.width = Self::block_width(cx.style, &words, |run| cx.layout_at(run, f32::INFINITY).size().x);
+        let restore = words.restore.as_str().to_owned();
         let flow = craft_behavior::Flow::new(rect, cx.flow.is_rtl());
-        let (_, _, current) = halves(rect, cx.style, caption_of(rect.height(), cx.style));
+        let (_, _, current) = halves(rect, self.width, cx.style, caption_of(rect.height(), cx.style));
         if !self.no_current {
             cx.part(CURRENT, flow.to_physical(current)).sense(Sense::CLICK | Sense::FOCUS).focusable().tooltip(restore);
         }
@@ -243,7 +260,7 @@ impl Component for CompareSwatch<'_> {
         let style = cx.style;
         let caption = caption_of(cx.rect.height(), style);
         let flow = craft_behavior::Flow::new(cx.rect, cx.flow.is_rtl());
-        let (block, new, current) = halves(cx.rect, style, caption);
+        let (block, new, current) = halves(cx.rect, self.width, style, caption);
         let above = Rect::from_min_max(pos2(block.left(), cx.rect.top()), pos2(block.right(), block.top() - style.gap));
         let under = Rect::from_min_max(pos2(block.left(), block.bottom() + style.gap), pos2(block.right(), cx.rect.bottom()));
         let (block, new, current, above, under) =
@@ -255,7 +272,7 @@ impl Component for CompareSwatch<'_> {
         let _ = ui.child(CURRENT_CAPTION, under, caption_text(words.current_caption.as_str()));
         ui.draw().stroke(&PaintShape::Rect(block, CornerRadius::ZERO), StrokeWidth::Thin, style.edge);
         // The warnings column: each chip its icon over its swatch, the first level with the block's top.
-        let column = cx.rect.left() + style.width + style.gap;
+        let column = cx.rect.left() + self.width + style.gap;
         for (at, warning) in self.warnings.iter().enumerate() {
             let top = block.top() + at as f32 * (style.warning.y + style.gap);
             let chip = flow.to_physical(Rect::from_min_size(pos2(column, top), style.warning));

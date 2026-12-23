@@ -252,7 +252,7 @@ const NAME_ROLE: TypeRole = TypeRole::Label;
 /// The height of the higher of the rows' buttons where an app's adjustment makes it higher than the tokens do, else 0.
 fn grown_button(cx: &StyleCx<'_>) -> f32 {
     let height = |cx: &StyleCx<'_>, style: &ButtonStyle| {
-        let (padding, line) = (style.metrics.padding, cx.tokens.typography.get(style.text.role).line_height);
+        let (padding, line) = (style.metrics.padding, style.text.line_height(&cx.tokens.typography));
         (line + padding.top + padding.bottom).max(style.metrics.min_size.y)
     };
     let of = |variant: Variant| {
@@ -344,8 +344,8 @@ impl<'r> StyleRow<'r> {
         self.line.apply.iter().map(|_| Piece::Apply).chain(action.iter().copied()).collect()
     }
 
-    /// The height of each line of the name and the pieces: the style's, or that of the name or of the buttons among them where
-    /// an app made those higher.
+    /// The height of each line of the name and the pieces: the style's, or that of the name or of the buttons among them
+    /// where an app made those higher.
     fn line_height(&self, style: &FontStyleRowStyle) -> f32 {
         let buttons = self.pieces.iter().any(|(piece, _)| *piece != Piece::Progress);
         let height = style.height.max(self.name_height);
@@ -444,10 +444,7 @@ impl Component for StyleRow<'_> {
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
         let style = cx.style;
-        let role = style.name.role;
-        let name = cx.layout(&TextRun::new(self.line.label.as_str()).role(role)).size().x + 2.0 * style.pad;
-        let line_height = |role: TypeRole| cx.tokens.typography.get(role).line_height;
-        self.name_height = grown(line_height(role), line_height(NAME_ROLE));
+        let name = cx.layout(&TextRun::new(self.line.label.as_str()).look(&style.name)).size().x + 2.0 * style.pad;
         let pieces: Vec<(Piece, f32)> = (self.ends().into_iter())
             .map(|piece| {
                 let id = ("end", piece as u8);
@@ -467,6 +464,7 @@ impl Component for StyleRow<'_> {
         let beside = line <= room + 0.5;
         self.under = if beside { Vec::new() } else { lines::wrapped(pieces.iter().map(|(_, width)| *width), room, style.gap) };
         self.pieces = pieces;
+        self.name_height = style.name.grown_line(NAME_ROLE, &cx.tokens.typography);
         let sample = cx.child("sample", &mut self.sample_leaf(), Proposal::Width(room));
         Vec2::new(room, self.top(style) + sample.y)
     }
