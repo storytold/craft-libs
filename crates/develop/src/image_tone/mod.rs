@@ -96,8 +96,11 @@ impl ToneControls {
 pub struct ImageCopy {
     w: usize,
     h: usize,
-    /// Cells per pixel, across and down.
+    /// Cells per pixel of the image the copy stands for, across and down: one over the block side
+    /// the cells were averaged over, whatever the image's size.
     scale: [f32; 2],
+    /// The size of the image the copy stands for.
+    size: [usize; 2],
     exact: bool,
     cells: Vec<Option<[f32; 3]>>,
 }
@@ -128,7 +131,7 @@ impl ImageCopy {
                 *cell = (sum[3] > 0.0).then(|| [0, 1, 2].map(|k| (sum[k] / sum[3]) as f32));
             }
         });
-        Some(Self { w: cw, h: ch, scale: [cw as f32 / w as f32, ch as f32 / h as f32], exact: f == 1, cells })
+        Some(Self { w: cw, h: ch, scale: [1.0 / f as f32; 2], size: [w, h], exact: f == 1, cells })
     }
 
     /// This copy as the copy of an image `w * h` pixels large that this image was itself a
@@ -136,7 +139,8 @@ impl ImageCopy {
     #[must_use]
     pub fn of_larger(self, w: usize, h: usize) -> Self {
         let exact = self.exact && w == self.w && h == self.h;
-        Self { scale: [self.w as f32 / w.max(1) as f32, self.h as f32 / h.max(1) as f32], exact, ..self }
+        let scale = [self.scale[0] * self.size[0] as f32 / w.max(1) as f32, self.scale[1] * self.size[1] as f32 / h.max(1) as f32];
+        Self { scale, size: [w, h], exact, ..self }
     }
 
     fn map(&mut self, f: impl Fn([f32; 3]) -> [f32; 3]) {
