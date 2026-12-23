@@ -8,7 +8,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 - `lenient` reads of a ZIP entry with method 95 give `ZipError::Unsupported`, naming the feature, when the XZ stream is
   intact but uses a SHA-256 integrity check, the delta filter or an executable (BCJ) filter. They used to give
-  `ZipError::Corrupt`, "XZ stream for … is damaged". A damaged stream is still `Corrupt`.
+  `ZipError::Corrupt`, "XZ stream for … is damaged". A stream found damaged before the feature is
+  reached is still `Corrupt`. What comes after an unsupported feature can't be checked.
 
 ### craft-font-catalog: a link put in a confined folder after the scan gives no font from outside it
 

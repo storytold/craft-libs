@@ -119,23 +119,49 @@ pub(crate) fn xz(input: &[u8], max_out: u64) -> Result<Vec<u8>, XzError> {
 #[cfg(feature = "lenient-lzma")]
 /// The check or filter `stream` declares that made lzma-rs stop with `reason`, or `None` when the
 /// stream is damaged. lzma-rs reports both as text in one error variant, so its reason counts only
-/// when the stream header and the first block header, each intact by its own CRC-32, declare the
-/// same feature.
+/// when the stream header and the headers of the blocks up to the one it stopped at, each intact
+/// by its own CRC-32, declare the same feature. `stream` is one that [`xz_stream_ranges`] found.
 fn xz_unsupported(stream: &[u8], reason: &str) -> Option<&'static str> {
-    let crc_ok = |data: &[u8], crc: &[u8]| crc.try_into().ok().map(u32::from_le_bytes) == Some(crate::lenient::crc32(data));
-    if stream.get(..6)? != b"\xfd7zXZ\0" || !crc_ok(stream.get(6..8)?, stream.get(8..12)?) {
+    if stream.get(..6)? != b"\xfd7zXZ\0" || !xz_crc_ok(stream.get(6..8)?, stream.get(8..12)?) {
         return None;
     }
+    if reason == "Unsupported SHA-256 checksum (not yet implemented)" {
+        // The check is of the first block's data, so its header is the only one read.
+        xz_missing_filter(stream.get(12..)?)?;
+        return (stream.get(7)? & 0x0f == 0x0a).then_some("a SHA-256 integrity check");
+    }
+    // The index, which ends where the 12-byte footer starts, has the size of each block.
+    let footer = stream.get(stream.len().checked_sub(12)?..)?;
+    let backward = u32::from_le_bytes(footer.get(4..8)?.try_into().ok()?);
+    let index_at = usize::try_from((u64::from(backward) + 1) * 4 + 12).ok().and_then(|size| stream.len().checked_sub(size))?;
+    let mut records = stream.get(index_at + 1..)?;
+    let mut at = 12usize;
+    for _ in 0..xz_vli(&mut records).ok()? {
+        if let Some((id, name)) = xz_missing_filter(stream.get(at..index_at)?)? {
+            return (reason == format!("Unknown filter id {id}")).then_some(name);
+        }
+        let unpadded = usize::try_from(xz_vli(&mut records).ok()?).ok()?;
+        at = at.checked_add(unpadded.checked_next_multiple_of(4)?)?;
+        xz_vli(&mut records).ok()?; // the size of its data
+    }
+    None
+}
+
+#[cfg(feature = "lenient-lzma")]
+fn xz_crc_ok(data: &[u8], crc: &[u8]) -> bool {
+    crc.try_into().ok().map(u32::from_le_bytes) == Some(crate::lenient::crc32(data))
+}
+
+#[cfg(feature = "lenient-lzma")]
+/// The first filter the header of `block` declares that lzma-rs lacks: its id and its name.
+/// `Some(None)` when there is none, `None` when the header is damaged or the filter has no name here.
+fn xz_missing_filter(block: &[u8]) -> Option<Option<(u64, &'static str)>> {
     // Block header: size byte ((n + 1) * 4 bytes in all, CRC-32 last), flags (filter count and
     // optional sizes), sizes, then filter flags. A size byte of 0 is the index: no block.
-    let size = usize::from(*stream.get(12)?);
-    let header = stream.get(12..)?.get(..(size + 1) * 4)?;
-    let (body, crc) = header.split_at_checked(size * 4)?;
-    if size == 0 || !crc_ok(body, crc) {
+    let size = usize::from(*block.first()?);
+    let (body, crc) = block.get(..(size + 1) * 4)?.split_at_checked(size * 4)?;
+    if size == 0 || !xz_crc_ok(body, crc) {
         return None;
-    }
-    if reason == "Unsupported SHA-256 checksum (not yet implemented)" && stream.get(7)? & 0x0f == 0x0a {
-        return Some("a SHA-256 integrity check");
     }
     let flags = *body.get(1)?;
     let mut rest = body.get(2..)?;
@@ -144,12 +170,12 @@ fn xz_unsupported(stream: &[u8], reason: &str) -> Option<&'static str> {
             xz_vli(&mut rest).ok()?;
         }
     }
-    let mut found = None;
+    let mut missing = None;
     for _ in 0..=(flags & 0x03) {
         let id = xz_vli(&mut rest).ok()?;
         let properties = usize::try_from(xz_vli(&mut rest).ok()?).ok()?;
         rest = rest.get(properties..)?;
-        if found.is_some() {
+        if missing.is_some() {
             continue; // the decoder stops at the first filter it lacks
         }
         let name = match id {
@@ -165,13 +191,10 @@ fn xz_unsupported(stream: &[u8], reason: &str) -> Option<&'static str> {
             0x0b => "the RISC-V executable filter",
             _ => return None,
         };
-        if reason != format!("Unknown filter id {id}") {
-            return None;
-        }
-        found = Some(name);
+        missing = Some((id, name));
     }
     // Only zeros may follow the filters. The decoder stops before it looks at them.
-    found.filter(|_| rest.iter().all(|&byte| byte == 0))
+    rest.iter().all(|&byte| byte == 0).then_some(missing)
 }
 
 #[cfg(feature = "lenient-lzma")]
@@ -368,6 +391,14 @@ mod tests {
             damaged[at] = value;
             let crc = crate::lenient::crc32(&damaged[12..20]);
             damaged[20..24].copy_from_slice(&crc.to_le_bytes());
+            assert_eq!(xz(&damaged, 100), Err(DecompressError::Corrupt.into()), "byte {at}");
+        }
+        // A later block is read too: its filter counts, unless its header or one before it is damaged.
+        assert_eq!(xz(fx::XZ_X86_LATER, 100), Err(XzError::Unsupported("the x86 executable filter")));
+        let later = fx::XZ_X86_LATER.windows(4).position(|w| w == [0x02, 0x01, 0x04, 0x00]).unwrap();
+        for at in [14, 58, later + 3, later + 8] {
+            let mut damaged = fx::XZ_X86_LATER.to_vec();
+            damaged[at] ^= 0x10;
             assert_eq!(xz(&damaged, 100), Err(DecompressError::Corrupt.into()), "byte {at}");
         }
         // A later stream is judged by its own headers.
