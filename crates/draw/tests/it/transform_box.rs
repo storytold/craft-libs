@@ -1062,7 +1062,8 @@ fn a_reference_point_not_drawn_at_rest_shows_while_held_or_picked_and_still_drag
     assert_eq!(state.quad, BoxState::from_rect(RECT).quad, "the box stays put");
 
     let (mut h, _) = at_rest(true, false);
-    h.fixture.key(Key::Tab, Modifiers::NONE).settle();
+    // The first Tab stops on the canvas, the second on the box.
+    h.fixture.key(Key::Tab, Modifiers::NONE).key(Key::Tab, Modifiers::NONE).settle();
     h.fixture.key(Key::Home, Modifiers::NONE).settle();
     let on_a_corner = shapes(&mut h);
     h.fixture.key(Key::End, Modifiers::NONE).settle();
