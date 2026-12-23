@@ -106,9 +106,11 @@ pub(super) fn tile_columns(panes: usize) -> usize {
     (panes.max(1) as f32).sqrt().ceil() as usize
 }
 
-/// The first `n` cells of [`arrange_rects`] in the columns they stand in, left to right and each from the top. `None`
-/// for an arrangement without cells.
+/// The first `n` cells of [`arrange_rects`] in the columns they stand in, left to right and each from the top: no
+/// more cells than the arrangement has (2, 3, 4 or 6), so groups past them stand in no column. `None` for an
+/// arrangement without cells.
 pub(super) fn arrange_columns(arrangement: Arrangement, n: usize) -> Option<Vec<Vec<usize>>> {
+    let n = arrangement.group_count(n).map_or(n, |cells| cells.min(n));
     let grid = |columns: usize| (0..columns.min(n)).map(|column| (column..n).step_by(columns).collect()).collect();
     Some(match arrangement {
         Arrangement::TileAllVertically | Arrangement::TwoUpVertical | Arrangement::ThreeUpVertical => (0..n).map(|cell| vec![cell]).collect(),

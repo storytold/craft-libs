@@ -98,9 +98,11 @@ impl<D: Clone + Eq + Hash> DocumentWindows<D> {
 
     /// How many panes each column of the document area shows, left to right, once panes of the arrangement closed
     /// ([`close_empty_panes`](Self::close_empty_panes)): the docked groups then stand column by column. Empty while
-    /// the arrangement's own cells show.
+    /// the arrangement's own cells show, and when the saved counts do not describe `docked` (a zero count, or counts
+    /// that do not add up to the docked groups).
     pub fn columns(&self) -> &[usize] {
-        if self.arrangement.is_some() && self.columns.iter().sum::<usize>() == self.docked.len() { &self.columns } else { &[] }
+        let total = self.columns.iter().try_fold(0usize, |sum, &panes| if panes == 0 { None } else { sum.checked_add(panes) });
+        if self.arrangement.is_some() && total == Some(self.docked.len()) { &self.columns } else { &[] }
     }
 
     /// The docked groups (their places in `docked`) in the columns the arrangement shows them in, left to right and
@@ -568,6 +570,30 @@ mod tests {
         windows.arrangement = Some(Arrangement::FourUp);
         assert!(windows.columns().is_empty(), "a new arrangement shows its own cells");
         assert_eq!(stored(&windows), [1, 3, 4, 6], "the columns stay columns of the grid");
+    }
+
+    #[test]
+    fn saved_columns_that_do_not_describe_the_docked_groups_are_ignored() {
+        let docked = (1..=2).map(|n| DocumentGroup { id: u64::from(n), documents: vec![n], shown: Some(n) }).collect();
+        let mut windows = DocumentWindows::<u32> { docked, arrangement: Some(Arrangement::TwoUpVertical), ..DocumentWindows::default() };
+        windows.columns = vec![1, 1];
+        assert_eq!(windows.columns(), [1, 1]);
+        for corrupt in [vec![0, 2], vec![usize::MAX, 3], vec![2, 1]] {
+            windows.columns = corrupt;
+            assert!(windows.columns().is_empty());
+            assert_eq!(windows.pane_columns(), Some(vec![vec![0], vec![1]]), "the arrangement's own cells show");
+        }
+    }
+
+    #[test]
+    fn groups_past_the_arrangements_cells_stand_in_no_column() {
+        let docked = (1..=4).map(|n| DocumentGroup { id: u64::from(n), documents: vec![n], shown: Some(n) }).collect();
+        let mut windows = DocumentWindows::<u32> { docked, arrangement: Some(Arrangement::TwoUpVertical), ..DocumentWindows::default() };
+        assert_eq!(windows.pane_columns(), Some(vec![vec![0], vec![1]]));
+        windows.arrangement = Some(Arrangement::ThreeUpStacked);
+        assert_eq!(windows.pane_columns(), Some(vec![vec![0], vec![1, 2]]));
+        windows.arrangement = Some(Arrangement::SixUp);
+        assert_eq!(windows.pane_columns(), Some(vec![vec![0, 3], vec![1], vec![2]]));
     }
 
     #[test]
