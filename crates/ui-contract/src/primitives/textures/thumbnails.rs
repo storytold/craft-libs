@@ -219,6 +219,21 @@ pub struct ThumbPaint {
     /// The paper the picture sits on, when the document gives one: a fill under the picture's rect in place of the
     /// transparency grid (default none). It wins over `checker`; the two never paint together.
     pub paper: Option<DataColor>,
+    /// Stretch the picture a device pixel past its rect over the paper's edge (default off): for a
+    /// page picture in a view that clips to the page rect, where the filled paper rect tessellates
+    /// (rounding and feathering) a pixel past the hard textured quad. An unpacked texture's UV
+    /// grows with the quad, so the interior mapping is unchanged and the added pixel samples
+    /// clamped edge texels; a packed texture keeps its atlas-clamped UV and stretches slightly
+    /// instead, so it never samples a neighbour. Off where the caller clips to a core rect the
+    /// picture exactly fills: there the added pixel is trimmed away unused.
+    pub paper_overscan: bool,
+    /// Fill the paper over the whole cell, not only under the fitted picture (default off): a
+    /// contained picture (another aspect, or a stand-in from a differently-shaped layout)
+    /// letterboxes inside the cell, and the letterbox stays on paper. Independent of
+    /// `paper_overscan`: a caller can want cell paper without the stretch (a gapped page view)
+    /// or the stretch is meaningless without paper. Off where the caller painted inside the
+    /// cell around the picture (a tile's frame strokes), which a whole-cell fill would cover.
+    pub paper_cell: bool,
     /// Multiplies the picture (default untinted): a dimmed row's faint thumbnail.
     pub tint: DataColor,
     /// What a picture that is not ready, or failed, shows: a glyph or a caption (default `Glyph`).
@@ -243,6 +258,8 @@ impl Default for ThumbPaint {
             checker: true,
             grid: Checker::new(),
             paper: None,
+            paper_overscan: false,
+            paper_cell: false,
             tint: DataColor::new(super::UNTINTED),
             states: StateLook::Glyph,
         }
@@ -276,6 +293,22 @@ impl ThumbPaint {
     #[must_use]
     pub fn paper(mut self, paper: DataColor) -> Self {
         self.paper = Some(paper);
+        self
+    }
+
+    /// Sets whether the picture stretches a device pixel past its rect over the paper's edge (see
+    /// [`paper_overscan`](Self::paper_overscan)).
+    #[must_use]
+    pub fn paper_overscan(mut self, overscan: bool) -> Self {
+        self.paper_overscan = overscan;
+        self
+    }
+
+    /// Sets whether the paper fills the whole cell instead of only under the fitted picture (see
+    /// [`paper_cell`](Self::paper_cell)).
+    #[must_use]
+    pub fn paper_cell(mut self, cell: bool) -> Self {
+        self.paper_cell = cell;
         self
     }
 
@@ -576,11 +609,41 @@ fn paint_picture(cx: &ContentPainterCx<'_>, cell: Rect, texture: &CachedTexture,
         ThumbFit::Cover => (cell, cover_uv(cell, size)),
     };
     if let Some(paper) = paint.paper {
-        cx.painter.rect_filled(target, 0.0, paper.0);
+        // With paper_cell, paper under the whole cell: a contained picture (another aspect, or a
+        // stand-in from a differently-shaped layout) letterboxes inside the cell, and the
+        // letterbox stays on paper instead of showing the canvas beneath. Without it the paper
+        // stays under the fitted picture only, preserving whatever the caller painted inside
+        // the cell around the picture (a tile's frame strokes, say).
+        let paper_rect = if paint.paper_cell { cell } else { target };
+        cx.painter.rect_filled(paper_rect, 0.0, paper.0);
     } else if paint.checker {
         cx.checker_with(&paint.grid, target, egui::CornerRadius::ZERO);
     }
-    textures::paint(&cx.painter, texture.id, target, within(texture.uv(), fit), paint.tint.0, egui::CornerRadius::ZERO);
+    // The filled paper rect tessellates with rounding and feathering; the textured quad is hard.
+    // At the bottom (and by alignment at other edges) the paper can extend a device pixel past
+    // the quad, showing as a paper line along the picture's edge. Grow the quad and its UV by
+    // the same device pixel: the interior mapping is unchanged (texel for texel), and the added
+    // pixel samples clamped edge texels — transparent there stays transparent, so the paper
+    // still shows through it. Only an unpacked texture (its own, like page pictures) may grow
+    // its UV: a packed picture's UV stops at its atlas cell, and expanding past it would sample
+    // the gutter or a neighbour when the expansion exceeds the padding, so packed pictures keep
+    // the clamped UV and take the slight stretch instead.
+    let ppp = cx.pixels_per_point();
+    let (texture_rect, uv_rect) =
+        if paint.paper.is_some() && paint.paper_overscan && ppp.is_finite() && ppp > 0.0 && target.width() > 0.0 && target.height() > 0.0 {
+            let grow = 1.0 / ppp;
+            let unpacked = texture.origin == [0, 0] && texture.page.width == texture.size.width && texture.page.height == texture.size.height;
+            let uv_rect = if unpacked {
+                let uv_grow = vec2(fit.width() * grow / target.width(), fit.height() * grow / target.height());
+                Rect::from_min_max(fit.min - uv_grow, fit.max + uv_grow)
+            } else {
+                fit
+            };
+            (target.expand(grow), uv_rect)
+        } else {
+            (target, fit)
+        };
+    textures::paint(&cx.painter, texture.id, texture_rect, within(texture.uv(), uv_rect), paint.tint.0, egui::CornerRadius::ZERO);
 }
 
 /// The part `fit` (fractions of `outer`, 0 to 1) of the uv rect `outer`.
