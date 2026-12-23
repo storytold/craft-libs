@@ -2,9 +2,11 @@
 
 use craft_behavior::SelectionChange;
 use craft_layers::ui::mock::FakeLayers;
+use craft_layers::ui::options::{LayersOptions, LayersSettings};
 use craft_layers::ui::panel::{LayerDrop, LayerMove, LayerPosition, LayersEvent, LayersPanel};
-use craft_layers::ui::tree::{LayerInfo, LayerKind, LayerPart, LayerSelection};
+use craft_layers::ui::tree::{LayerInfo, LayerKind, LayerPart, LayerSelection, MaskInfo};
 use craft_ui::contract::Tracked;
+use craft_ui::list::ThumbSize;
 use craft_ui::testing::{Fixture, pointer, trial};
 use egui::{Key, Modifiers, Pos2, Vec2};
 use std::cell::RefCell;
@@ -111,5 +113,36 @@ fn a_shift_range_keeps_its_start_when_the_app_keeps_part_of_it() {
         let mut picked = picked.to_vec();
         picked.sort_unstable();
         assert_eq!(selected, picked, "{row}");
+    }
+}
+
+/// A row's description names the targeted part where there is one to tell apart: a picture the row shows, or a mask.
+#[trial]
+fn a_row_without_a_picture_or_a_mask_names_no_target() {
+    for (size, thumbnail, mask, named) in [
+        (ThumbSize::Medium, true, false, true),
+        (ThumbSize::None, true, false, false),
+        (ThumbSize::Medium, false, false, false),
+        (ThumbSize::None, true, true, true),
+    ] {
+        let mut tree = FakeLayers::default();
+        let mut info = LayerInfo::new("Art", LayerKind::Pixel);
+        info.thumbnail = thumbnail;
+        if mask {
+            info.masks.push(MaskInfo::new(LayerPart::LayerMask, true, true));
+        }
+        let id = tree.add(None, info, false);
+        select(&mut tree, &[id]);
+        let mut options = LayersOptions::default();
+        options.thumbnail_size = size;
+        let mut settings = LayersSettings::default();
+        settings.options = options;
+        let tree = Tracked::new(tree);
+        let mut fixture = Fixture::new(move |ui| drop(LayersPanel::new(&tree).settings(&settings).show(ui)));
+        fixture.room(Vec2::new(420.0, 560.0));
+        fixture.settle();
+        let node = fixture.by_label("Art").expect("the row has a node").node;
+        let said = fixture.tree().description_of(node).unwrap_or_default().to_owned();
+        assert_eq!(said.contains("pixels targeted"), named, "{size:?}, thumbnail {thumbnail}, mask {mask}: {said}");
     }
 }

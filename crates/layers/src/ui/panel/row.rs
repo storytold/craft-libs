@@ -655,7 +655,10 @@ fn layer_row<'r, T: LayerTree>(cx: &'r PanelContext<'r, T>, id: &T::Id) -> ListR
     if let Some(warning) = info.warning.clone() {
         row = row.trailing_icon(IconSpec::svg(IconId::new("warning")), warning);
     }
-    let description = row_description(words, &info, active.then_some(cx.selection.target));
+    // Where the row shows no pictures and the layer has nothing else to target, there is no target to tell apart.
+    let one_part = info.masks.is_empty() && !info.has_smart_filters && cx.selection.target == LayerPart::Pixels;
+    let targeted = active && (tiled && !glyph_only || !one_part);
+    let description = row_description(words, &info, targeted.then_some(cx.selection.target));
     if let Some(cell) = cx.trailing {
         row = cell.add(row, &LayerRowKey::Layer(id.clone()), &info, cx.trailing_fit);
     }
