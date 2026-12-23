@@ -627,6 +627,25 @@ fn a_held_panel_greys_move_panel_to_and_maximize_frame() {
     }
 }
 
+/// An entry of a Move Panel To submenu that was open when the host's hold began moves nothing.
+#[trial]
+fn an_open_move_panel_to_submenu_moves_nothing_once_the_panel_is_held() {
+    for on in [false, true] {
+        let (mut fixture, workspace, hold) = held_dock(true);
+        let before = panels_of(&workspace);
+        let button = fixture.by_label("Panel Menu").expect("the panel menu button");
+        fixture.click(&button).idle(2);
+        let submenu = fixture.by_label("Move Panel To").expect("the submenu's row");
+        fixture.click(&submenu).idle(2);
+        let entries: Vec<Target> =
+            fixture.by_role(Role::MENU_ITEM).into_iter().filter(|item| fixture.tree().name_of(item.node) == Some("Panel 2")).collect();
+        assert_eq!(entries.len(), 1, "the submenu lists the other group");
+        hold.set(on);
+        fixture.click(&entries[0]).idle(2);
+        assert_eq!(panels_of(&workspace) == before, on, "held: {on}");
+    }
+}
+
 /// A command fired before the host's hold began, but not yet run, does not run.
 #[trial]
 fn a_command_queued_before_the_hold_does_not_run() {

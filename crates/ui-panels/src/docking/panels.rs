@@ -204,8 +204,12 @@ pub trait DockPanels<P> {
     /// every command run): `false` greys the command's row in the panel's menu, its tab menu and its docked icon's menu,
     /// and turns its shortcut off, while the panel is the shown one. The answer may change from pass to pass with the
     /// host's state (a modal edit that holds the panel open), so a host that versions its panels
-    /// ([`content`](Self::content)) counts it in the version. It narrows the menus alone: what the panel may do in the
-    /// workspace stays its permissions'.
+    /// ([`content`](Self::content)) counts it in the version.
+    ///
+    /// It stops the command, whatever asks for it: a menu row, a shortcut, or a double click on a titled header that
+    /// floats or docks the panel. It does not stop what runs no command of this panel: close buttons, drags, and the
+    /// commands of the group's other panels, whose Close Tab Group closes this one too. A host that holds a whole group
+    /// answers `false` for each of its panels, and what the panel may do in the workspace stays its permissions'.
     fn dock_command_enabled(&self, _panel: &P, _command: super::DockCommands) -> bool {
         true
     }
