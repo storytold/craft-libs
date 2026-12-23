@@ -1,11 +1,13 @@
 //! `EguiStyle::Theme`: an app's own egui code draws in the theme's colors and mode, whatever mode the OS is in.
 
-use craft_theme::{Contrast, Mode, Rgba, ThemeId, builtins, contrast_ratio, extreme_ink, over, text_contrast_min};
+use craft_theme::{Contrast, Mode, ModeChoice, Rgba, ThemeId, builtins, contrast_ratio, extreme_ink, format, over, text_contrast_min};
 use craft_ui::runtime::egui::style::EguiStyle;
+use craft_ui::runtime::env::RootEnv;
 use craft_ui::testing::{Fixture, trial};
 use egui::{Color32, Shape, Theme, ThemePreference, Visuals};
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::Arc;
 
 /// A built-in theme with both modes, where egui's own label or weak text misses the text minimum on the panel.
 const MEDIUM: &str = "craft.vectorcraft-modern-medium";
@@ -142,6 +144,36 @@ fn egui_widget_text_reads_on_a_translucent_plate_over_the_window() {
         let shown = over(plate.into(), surface.into());
         let ratio = contrast_ratio(ink.into(), shown);
         assert!(ratio >= text_contrast_min(Contrast::Standard), "text {ink:?} is {ratio:.2}:1 on the plate over the {what}, {shown:?}");
+    }
+}
+
+/// Under a theme with translucent text, widget text is measured as it shows on its plate: text that is too faint there
+/// turns opaque and reads, and text that reads stays translucent. A label keeps the theme's text either way.
+#[trial]
+fn egui_widget_text_counts_the_alpha_of_the_themes_text() {
+    for (text, stays) in [("#FFFFFF40", false), ("#FFFFFFE0", true)] {
+        let theme = format!(
+            r##"{{
+                "schema": "craft-design-theme", "schema_version": 1,
+                "id": "trial.translucent-text", "name": "Translucent text",
+                "seeds": {{
+                    "neutral": "#535353", "accent": "#78ADF6",
+                    "status": {{ "good": "#85DC6A", "warn": "#E8B046", "bad": "#FF8080", "info": "#78ADF6" }}
+                }},
+                "dark": {{ "text.normal": "{text}", "surface.panel": "#000000", "surface.raised": "#000000" }}
+            }}"##
+        );
+        let def = Arc::new(format::parse(theme.as_bytes()).expect("the trial's theme parses").theme);
+        let (mut fixture, seen) = app(EguiStyle::Theme, Mode::Dark);
+        fixture.root(RootEnv::new().library_theme(def).mode(ModeChoice::Dark)).root_value(EguiStyle::Theme).settle();
+        let visuals = seen.borrow().clone();
+        let widget = &visuals.widgets.inactive;
+        assert!(visuals.text_color().a() < u8::MAX, "a label keeps the theme's translucent text {text}");
+        assert_eq!(widget.text_color() == visuals.text_color(), stays, "whether widget text is the theme's {text}");
+        for plate in [widget.weak_bg_fill, widget.bg_fill].map(Rgba::from) {
+            let ratio = contrast_ratio(over(widget.text_color().into(), plate), plate);
+            assert!(ratio >= text_contrast_min(Contrast::Standard), "{text} text shows at {ratio:.2}:1 on {plate:?}");
+        }
     }
 }
 

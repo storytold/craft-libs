@@ -129,16 +129,21 @@ impl ThemeColors {
     /// `text` as a widget with the plates of `widget` draws it: moved to the text contrast minimum where it is short of
     /// it on a plate or on the panel or window, which a checkbox's label and a button without a frame stand on. egui has
     /// one ink for all of them, so where no lightness of `text` reaches the minimum on each it is white or black, whichever
-    /// has the better worst contrast.
+    /// has the better worst contrast. Translucent text is measured as it shows on each of them, and one that is short of
+    /// the minimum there turns opaque before it moves.
     fn ink_on(&self, widget: &egui::style::WidgetVisuals) -> Color32 {
         let (panel, window) = (Rgba::from(self.panel), Rgba::from(self.window));
         let (button, plate) = (Rgba::from(widget.weak_bg_fill), Rgba::from(widget.bg_fill));
         // A translucent plate shows the surface under it.
         let backgrounds = [panel, window, over(button, panel), over(button, window), over(plate, panel), over(plate, window)];
         let minimum = text_contrast_min(self.contrast);
-        let ink = backgrounds.into_iter().fold(Rgba::from(self.text), |ink, background| ensure_contrast(ink, background, minimum));
-        let reads = backgrounds.into_iter().all(|background| contrast_ratio(ink, background) >= minimum);
-        color(if reads { ink } else { extreme_ink(backgrounds) })
+        let reads = |ink: Rgba| backgrounds.into_iter().all(|background| contrast_ratio(over(ink, background), background) >= minimum);
+        let text = Rgba::from(self.text);
+        if reads(text) {
+            return self.text;
+        }
+        let ink = backgrounds.into_iter().fold(text.with_alpha(u8::MAX), |ink, background| ensure_contrast(ink, background, minimum));
+        color(if reads(ink) { ink } else { extreme_ink(backgrounds) })
     }
 
     /// Writes the colors into `visuals`. Stroke widths, widget plates and the selection (a fill and the ink on it)
