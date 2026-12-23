@@ -65,8 +65,11 @@ fn legacy_json_extracts_assets_and_applies_v1_migrations() -> Result<(), Box<dyn
 
 #[test]
 fn newer_metadata_precedes_malformed_document_json() -> Result<(), Box<dyn std::error::Error>> {
-    let bytes = craft_document_bundle::write(b"{", VERSION + 1, "future", None, &[], &[], BUNDLE)?;
-    assert!(matches!(load::<Value>(&bytes), Err(Error::TooNew(version)) if version == u64::from(VERSION + 1)));
+    // Without features, that covers version 6 as well.
+    for (codec, version) in [(Codec::default(), 6), (Codec::default(), 7), (Codec::new(Feature::ALL), 7)] {
+        let bytes = craft_document_bundle::write(b"{", version, "future", None, &[], &[], BUNDLE)?;
+        assert!(matches!(codec.load::<Value>(&bytes), Err(Error::TooNew(found)) if found == u64::from(version)), "{version}");
+    }
     assert!(matches!(load::<Value>(b"not a package"), Err(Error::NotOurs(_))));
     Ok(())
 }
@@ -279,8 +282,16 @@ fn a_document_that_only_resembles_a_newer_feature_keeps_its_version() {
             "stories":{"4":{"objects":[{"item":{"id":8,"content":{"type":"none"}}}]}}
         }),
         json!({"hyperlinks":[{"source":{"kind":"text","story":4}}],"xml":{"elements":{"3":{"tag":"P","content":{"kind":"story","story":4}}}}}),
+        // Settings of a preset are free-form, and an object without a tag is no structure element.
+        json!({"presets":{"export":[{"name":"Draft","settings":{"mixed":{"a":1}}}]},"note":{"content":{"kind":"text","text":"x"}}}),
+        // The id of a placeholder's object, on something anchored that is no page item.
+        json!({
+            "dataMerge":{"placeholders":[{"anchor":{"kind":"item","id":7}}]},
+            "stories":{"4":{"objects":[{"id":7,"item":{"id":8,"content":{"type":"none"}}}]}}
+        }),
+        json!({"endnoteOptions":{"numbering":"restartEverySection"}}),
         json!({"mixedInkGroups":[],"endnoteFramesByStory":{},"bookEndnotes":null,"endnoteOptions":{"numbering":"continuous"}}),
-        json!({"xrefFormats":[{"definition":"<csv> p. <pageNum />","characterStyle":""},{"definition":"<pageNum />","characterStyle":"[None]"}]}),
+        json!({"xrefFormats":[{"definition":"<csv> <cs> <cs/> </cs> p. <pageNum />","characterStyle":""},{"definition":"<pageNum />","characterStyle":"[None]"}]}),
         json!({"endnotes":[{"id":1,"fixedNumber":null}]}),
         // The `notes` of a story are its footnotes.
         json!({"stories":{"4":{"notes":[{"id":1,"fixedNumber":7}]}}}),
@@ -293,11 +304,28 @@ fn a_document_that_only_resembles_a_newer_feature_keeps_its_version() {
 }
 
 #[test]
-fn a_document_lists_every_feature_it_uses() {
+fn a_document_lists_every_feature_it_uses() -> Result<(), Box<dyn std::error::Error>> {
     // A book's collected endnotes keep the numbers their documents fixed.
     let notes = json!([{"id":1,"fixedNumber":7}]);
     let document = json!({"bookEndnotes":{"section":{"sources":[{"notes":notes}]}},"mixedInkGroups":[{"name":"Tints"}]});
-    assert_eq!(features_in(&document), [Feature::MixedInkGroup, Feature::FixedEndnoteNumber, Feature::BookEndnotes]);
+    let used = [Feature::MixedInkGroup, Feature::FixedEndnoteNumber, Feature::BookEndnotes];
+    assert_eq!(features_in(&document), used);
+
+    let bytes = Codec::new(Feature::ALL).save(&document, "test", None, &[], &[])?;
+    let stored = craft_document_bundle::read(&bytes, VERSION, BUNDLE).map_err(Error::from)?.document;
+    assert_eq!(stored["requiredFeatures"], json!(["mixedInkGroup", "fixedEndnoteNumber", "bookEndnotes"]));
+    assert_eq!(Codec::new(&used).load::<Value>(&bytes)?.document, document);
+    for missing in used {
+        let others: Vec<Feature> = used.into_iter().filter(|feature| *feature != missing).collect();
+        assert!(matches!(Codec::new(&others).load::<Value>(&bytes), Err(Error::TooNew(6))), "{missing:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_document_that_cannot_hold_the_feature_list_is_not_saved() {
+    let document = json!([{"model":"lab","l":1,"a":2,"b":3}]);
+    assert!(matches!(Codec::new(&[Feature::LabColor]).save(&document, "test", None, &[], &[]), Err(Error::Unsaveable(_))));
 }
 
 #[test]

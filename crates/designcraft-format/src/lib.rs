@@ -15,6 +15,8 @@ use serde_json::Value;
 
 pub const MIME: &str = "application/vnd.designcraft+zip";
 pub const VERSION: u32 = 6;
+/// The newest version whose files list no [`Feature`]s.
+const VERSION_WITHOUT_FEATURES: u32 = 5;
 pub const EXTENSION: &str = "designcraft";
 pub const PREVIEW: &str = "preview.png";
 pub const PROXIES_DIRECTORY: &str = "proxies";
@@ -160,9 +162,11 @@ impl Feature {
 /// user typed, and does not raise the version. So a new [`Feature`] in this crate does not change
 /// how an application writes its documents until it lists that feature.
 ///
-/// A feature the model has but the list lacks is written without protection: older applications open
-/// the file and lose the feature. Test each one with [`Codec::required_version`]; [`features_in`]
-/// finds features regardless of the list. Use one codec for both directions.
+/// A feature the model has but the list lacks is written without protection: an application without it
+/// opens the file and loses the feature, or calls the file damaged. That holds for a version 6 file
+/// too, whose list then names only the other features. Test each one with
+/// [`Codec::required_version`]; [`features_in`] finds features regardless of the list. Use one codec
+/// for both directions.
 ///
 /// The top-level key `requiredFeatures` is reserved: a version 6 file holds the list there, and it is
 /// removed on load.
@@ -232,8 +236,13 @@ impl<'a> Codec<'a> {
 
     /// [`load`] with the supported features. A document that needs any other feature, one this crate
     /// doesn't know included, is refused as [`Error::TooNew`].
+    ///
+    /// The list is part of the document, so a codec with features reads the document and its assets
+    /// first, and reports a version 6 file it can't read as damaged. A codec without features refuses
+    /// every version 6 file before reading it.
     pub fn load<T: DeserializeOwned>(&self, bytes: &[u8]) -> Result<Loaded<T>, Error> {
-        let mut package = craft_document_bundle::read(bytes, VERSION, BUNDLE)?;
+        let newest = if self.supported.is_empty() { VERSION_WITHOUT_FEATURES } else { VERSION };
+        let mut package = craft_document_bundle::read(bytes, newest, BUNDLE)?;
         if package.version >= 6 {
             let listed = package.document.as_object_mut().and_then(|document| document.remove(REQUIRED_FEATURES));
             if !self.reads(listed.as_ref()) {
@@ -335,6 +344,10 @@ pub fn features_in(document: &Value) -> Vec<Feature> {
     if document.pointer("/settings/legacyFirstBaseline").and_then(Value::as_bool) == Some(true) {
         found.insert(Feature::LegacyFirstBaseline);
     }
+    let mut swatches = document.get("swatches").and_then(Value::as_array).into_iter().flatten();
+    if swatches.any(|swatch| swatch.get("mixed").is_some_and(Value::is_object)) {
+        found.insert(Feature::MixedInk);
+    }
     // The notes a book collected; elsewhere `notes` are footnotes.
     let sources = document.pointer("/bookEndnotes/section/sources").and_then(Value::as_array).into_iter().flatten();
     if sources.filter_map(|source| source.get("notes")).any(has_fixed_number) {
@@ -382,9 +395,6 @@ fn scan_object(object: &Value, found: &mut HashSet<Feature>) {
     if has_str(object, "model", &["lab"]) && ["l", "a", "b"].iter().all(|channel| object.get(channel).is_some_and(Value::is_number)) {
         found.insert(Feature::LabColor);
     }
-    if object.get("mixed").is_some_and(Value::is_object) {
-        found.insert(Feature::MixedInk);
-    }
     if has_str(object, "kind", &["aboveLine"]) && has_str(object, "align", &["towardsSpine", "awayFromSpine", "textAlign"]) {
         found.insert(Feature::AnchoredAlignment);
     }
@@ -413,10 +423,10 @@ fn has_fixed_number(notes: &Value) -> bool {
     notes.as_array().is_some_and(|notes| notes.iter().any(|note| note.get("fixedNumber").is_some_and(Value::is_number)))
 }
 
-/// Whether a cross-reference format's definition has a `<cs …>` tag, and not only a longer name such
-/// as `<csv>`.
+/// Whether a cross-reference format's definition has a `<cs name="…">` tag. A `<cs>` without
+/// attributes names no style.
 fn has_character_style_tag(definition: &str) -> bool {
-    definition.split("<cs").skip(1).any(|rest| rest.starts_with(|next: char| next.is_whitespace() || next == '>' || next == '/'))
+    definition.split("<cs").skip(1).any(|rest| rest.starts_with(char::is_whitespace))
 }
 
 fn has_str(value: &Value, key: &str, any: &[&str]) -> bool {
