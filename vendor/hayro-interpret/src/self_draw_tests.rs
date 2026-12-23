@@ -4,7 +4,7 @@
 //! interprets it while drawing the form. The tests of a form that draws itself directly or
 //! through another form are in `context.rs`.
 
-use crate::context::content_was_truncated;
+use crate::context::{MAX_PAGE_CONTENT, charge_content, content_was_truncated};
 use crate::font::{Glyph, Type3Glyph};
 use crate::pattern::Pattern;
 use crate::{
@@ -179,6 +179,11 @@ impl<'a> Device<'a> for Recorder<'a> {
 /// Draws the page of `pdf` and returns what was drawn and whether the page was reported
 /// truncated.
 fn draw(pdf: &Pdf, defer_glyphs: bool) -> (Drawn, bool) {
+    draw_within(pdf, defer_glyphs, MAX_PAGE_CONTENT)
+}
+
+/// [`draw`], when forms may decode only `content_left` bytes.
+fn draw_within(pdf: &Pdf, defer_glyphs: bool, content_left: usize) -> (Drawn, bool) {
     let cache = InterpreterCache::new();
     let warnings = Arc::new(Mutex::new(Vec::new()));
     let sink = warnings.clone();
@@ -193,6 +198,7 @@ fn draw(pdf: &Pdf, defer_glyphs: bool) -> (Drawn, bool) {
         pdf.xref(),
         settings,
     );
+    charge_content(MAX_PAGE_CONTENT - content_left);
     let mut device = Recorder {
         defer_glyphs,
         ..Recorder::default()
@@ -420,4 +426,28 @@ fn forms_that_draw_each_other_through_shared_resources_are_each_drawn_once() {
     let (drawn, truncated) = draw(&pdf, false);
     assert_eq!(drawn.paths, 2);
     assert!(!truncated);
+}
+
+#[test]
+fn a_form_reached_inside_itself_is_not_decoded_again() {
+    // Form 5 is filtered, and the page's budget holds what it decodes to only once. It reaches
+    // itself by name, through form 6, and as the group of a soft mask.
+    let resources = "<< /XObject << /F 5 0 R >> >>";
+    let mask = "/ExtGState << /M << /SMask << /S /Alpha /G 5 0 R >> >> >>";
+    for (own, content) in [
+        ("", "/F Do"),
+        ("/Resources << /XObject << /F 5 0 R >> >>", "/F Do"),
+        ("/Resources << /XObject << /Other 6 0 R >> >>", "/Other Do"),
+        (&*format!("/Resources << {mask} >>"), "/M gs"),
+    ] {
+        let content = format!("{content} {SQUARE}");
+        let hex: String = content.bytes().map(|byte| format!("{byte:02x}")).collect();
+        let entries = format!(
+            "/Type /XObject /Subtype /Form /BBox [0 0 10 10] /Group << /S /Transparency >> /Filter /ASCIIHexDecode {own}"
+        );
+        let other = format!("/Type /XObject /Subtype /Form /BBox [0 0 10 10] /Resources {resources}");
+        let pdf = pdf(resources, "/F Do", &[stream(&entries, &hex), stream(&other, "/F Do")]);
+        let (drawn, truncated) = draw_within(&pdf, false, content.len() * 3 / 2);
+        assert_eq!((drawn.paths, truncated), (1, false), "{own}");
+    }
 }
