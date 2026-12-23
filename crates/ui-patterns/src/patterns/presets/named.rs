@@ -3,7 +3,13 @@
 //!
 //! The host keeps the library and performs every event the row reports. New and Rename open the prompt: Enter or OK
 //! commits the name, Escape or Cancel closes it, and a name the host refuses shows its message under the field and
-//! keeps the prompt open. An Escape in the prompt is the prompt's alone: a dialog around the row stays open.
+//! keeps the prompt open. An Escape in the prompt is the prompt's alone: a dialog around the row stays open. The keys
+//! of one pass count in the order they were pressed: an Enter before an Escape commits the name, and one after it commits
+//! nothing.
+//!
+//! An Escape that closes the prompt gives the focus back to the control that opened it where a dialog, a popup or a menu
+//! surrounds the row, at any depth; anywhere else nothing has the focus then, so in a panel the next keys are the
+//! window's (`RootEnv::escape_leaves_fields`).
 
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
@@ -27,11 +33,12 @@ use crate::runtime::access::part_key;
 use crate::runtime::commands::{CommandSet as _, CommandState, Commands as _, FireSource};
 use crate::runtime::env::{Env, Label, Message};
 use crate::runtime::focus::{self, FocusTarget};
+use crate::runtime::keys;
 use crate::runtime::words::CommonWords;
 use crate::text::TextField;
 use craft_behavior::{IconId, Value};
 use craft_theme::Variant;
-use egui::{Id, Response, Ui};
+use egui::{Id, Key, Response, Ui};
 use std::hash::Hash;
 use std::sync::Arc;
 
@@ -243,7 +250,7 @@ struct Draft<K> {
     text: String,
     /// The prompt has just opened and asks for the focus.
     focus: bool,
-    /// The control that opened the prompt, which has the focus back when Escape closes it.
+    /// The control that opened the prompt: where the focus goes when Escape closes the prompt in a dialog or a popup.
     opener: Option<Id>,
 }
 
@@ -514,7 +521,7 @@ impl<'a, K: Value + Eq + Hash + crate::contract::MemoProps + 'static> NamedPrese
                     }
                 });
             }
-            if let Some(opener) = give_back {
+            if let Some(opener) = give_back.filter(|_| focus::running_in_layer(ui.ctx())) {
                 focus::request(ui.ctx(), FocusTarget::Id(opener));
             }
         });
@@ -633,17 +640,17 @@ impl<K: Value + Eq + Hash + crate::contract::MemoProps + 'static> Prompt<'_, '_,
         // prompt takes it first. A popup opened from the prompt holds the focus, and so keeps its own Escape.
         let stops = [field, Some(ok.id), cancel.as_ref().map(|cancel| cancel.id)];
         let focused = stops.into_iter().flatten().any(|id| focus::is_focused(ui.ctx(), id));
-        let escaped = (focused && cx.take_cancel()) || escaped;
+        // Whether one of the keys came before the Escape the prompt has in this pass; `None` when it has none.
+        let before_escape = |commits: &[Key]| keys::pressed_before_escape(ui.ctx(), commits).filter(|_| focused || escaped);
+        let entered = before_escape(&[Key::Enter]);
+        // A field that gives up the focus on Escape reports no Enter of that pass. It has not read what was typed in the
+        // pass either, so the name is known only when nothing was typed before the Enter.
+        let left_after_enter = escaped && entered == Some(true) && keys::typing_starts_with(ui.ctx(), Key::Enter);
+        let submits =
+            (submitted && entered != Some(false)) || left_after_enter || (clicked(&ok) && before_escape(&[Key::Enter, Key::Space]) != Some(false));
+        let cancelled = cancel.is_some_and(|cancel| clicked(&cancel));
         let name = effective_name(&draft.text, fallback);
-        if escaped {
-            // A field that keeps its Escape has let go of the focus by now, and nothing else has taken it.
-            let lost = focused || !focus::has_any(ui.ctx());
-            return Some(if lost { PromptEnd::Escaped } else { PromptEnd::Closed });
-        }
-        if cancel.is_some_and(|cancel| clicked(&cancel)) {
-            return Some(PromptEnd::Closed);
-        }
-        if (clicked(&ok) || submitted) && !name.is_empty() && naming.problem(&name).is_none() {
+        if submits && !cancelled && !name.is_empty() && naming.problem(&name).is_none() {
             match draft.target.clone() {
                 None => events.push(NamedPresetEvent::Create { name }),
                 Some(key) if target_label != Some(name.as_str()) => events.push(NamedPresetEvent::Rename { key, text: name }),
@@ -651,7 +658,14 @@ impl<K: Value + Eq + Hash + crate::contract::MemoProps + 'static> Prompt<'_, '_,
             }
             return Some(PromptEnd::Closed);
         }
-        None
+        // A field that took the Escape and reports the pass's Enter doesn't report the Escape, which closes the prompt all the
+        // same: the Enter came after it or committed nothing.
+        if (focused && cx.take_cancel()) || escaped || (submitted && entered.is_some()) {
+            // A field that keeps its Escape has let go of the focus by now, and nothing else has taken it.
+            let lost = focused || !focus::has_any(ui.ctx());
+            return Some(if lost { PromptEnd::Escaped } else { PromptEnd::Closed });
+        }
+        cancelled.then_some(PromptEnd::Closed)
     }
 }
 
