@@ -1420,7 +1420,8 @@ pub(crate) fn keys_state(ctx: &Context) -> (Vec<Key>, bool, bool) {
 }
 
 /// Counts an input of `viewport` whose `events` hold one sent to the focus: a key, text, IME, clipboard or AccessKit
-/// action event (`Input::Sent`). Read before any stage takes events, so the IME's and the ones a shortcut takes count.
+/// action event, or the window losing the focus, which ends a composition (`Input::Sent`). Read before any stage takes
+/// events, so the IME's and the ones a shortcut takes count.
 pub(crate) fn count_sent(ctx: &Context, viewport: ViewportId, events: &[Arrived]) {
     let sent = events.iter().any(|arrived| {
         matches!(
@@ -1434,6 +1435,7 @@ pub(crate) fn count_sent(ctx: &Context, viewport: ViewportId, events: &[Arrived]
                 | egui::Event::PasteImage(_)
                 | egui::Event::MiddleClickPaste { .. }
                 | egui::Event::AccessKitActionRequest(_)
+                | egui::Event::WindowFocused(false)
         )
     });
     if sent {

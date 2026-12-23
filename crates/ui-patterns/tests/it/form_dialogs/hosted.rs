@@ -238,7 +238,8 @@ fn a_hosted_image_size_can_leave_focus_unset_until_tab() {
     assert!(fixture.focused_stop().is_none());
     fixture.key(Key::Tab, Modifiers::NONE);
     fixture.idle(1);
-    assert!(fixture.focused_stop().is_some());
+    let tree = fixture.tree();
+    assert_eq!(tree.name_of(tree.focused_key()), Some("Width"), "the first Tab enters the dimensions");
     assert!(host.borrow_mut().confirm_by_id(fixture.ctx(), id));
     assert!(!host.borrow().is_open::<HostedImageSize>());
 }

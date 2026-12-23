@@ -17,7 +17,7 @@ use crate::ui::ruler::{RulerLook, TimelineRuler};
 use craft_ui::buttons::Button;
 use craft_ui::contract::{Bind, LeastHeight, Show as _, ShowContainer as _, Validity, clicked};
 use craft_ui::contract::{Props as _, Sizing};
-use craft_ui::layout_components::Row;
+use craft_ui::layout_components::{Row, Stack};
 use craft_ui::runtime::env::Message;
 use craft_ui::runtime::env::{Env, Label};
 use craft_ui::testing::{Drive, Fixture, StoryData, StoryOutput, pointer, story};
@@ -326,12 +326,16 @@ const SWITCH_LOOK: &str = "Switch look";
 /// brighter on the ruler; the button switches to the plain lines of the same divisions.
 #[story(TimelineView<'static>, covers = [], title = "Phrase bands", drive = Drive::Never)]
 fn phrase_bands(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
-    let lines = data.value("phraseLines", false);
-    if clicked(&Button::new(SWITCH_LOOK).show(ui)) {
-        *lines = !*lines;
-    }
-    let look = if *lines { DivisionLook::Lines } else { DivisionLook::Phrases };
-    musical(ui, data, "phrases", look, |view| view)
+    // The stack lays the button out from the reading start, so it mirrors with the time area under it.
+    let shown = Stack::new().show(ui, |ui, _| {
+        let lines = data.value("phraseLines", false);
+        if clicked(&Button::new(SWITCH_LOOK).show(ui)) {
+            *lines = !*lines;
+        }
+        let look = if *lines { DivisionLook::Lines } else { DivisionLook::Phrases };
+        musical(ui, data, "phrases", look, |view| view)
+    });
+    shown.inner.unwrap_or_default()
 }
 
 /// A music editor's time area: a [`RulerLook::Music`] ruler numbering every bar over four-bar phrases, a loop region
@@ -379,18 +383,22 @@ const FIT_RANGE: &str = "Show 8 to 12 seconds";
 #[story(TimelineView<'static>, covers = [], title = "Fit a range", drive = Drive::Never)]
 fn fit_a_range(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let (asked, view) = data.value("fitRange", (None::<TimeRange>, TimeView::new(Tick::ZERO, POINTS_PER_SECOND)));
-    if clicked(&Button::new(FIT_RANGE).show(ui)) {
-        *asked = Some(TimeRange::from_bounds(Tick::from_seconds_f64(8.0), Tick::from_seconds_f64(12.0)));
-    }
-    let area = TimelineView::new("Time", Bind::bound(view), format(), Tick::from_seconds_f64(END_SECONDS));
-    let area = match asked.take() {
-        Some(range) => area.show_range(range),
-        None => area,
-    };
-    let out = area.show(ui, |ui, _| {
-        TimelineRuler::new("Time ruler", Bind::given(Tick::ZERO)).show(ui);
+    // As in the phrase story, the stack mirrors the button with the time area.
+    let shown = Stack::new().show(ui, |ui, _| {
+        if clicked(&Button::new(FIT_RANGE).show(ui)) {
+            *asked = Some(TimeRange::from_bounds(Tick::from_seconds_f64(8.0), Tick::from_seconds_f64(12.0)));
+        }
+        let area = TimelineView::new("Time", Bind::bound(view), format(), Tick::from_seconds_f64(END_SECONDS));
+        let area = match asked.take() {
+            Some(range) => area.show_range(range),
+            None => area,
+        };
+        let out = area.show(ui, |ui, _| {
+            TimelineRuler::new("Time ruler", Bind::given(Tick::ZERO)).show(ui);
+        });
+        StoryOutput::from(out.output)
     });
-    out.output.into()
+    shown.inner.unwrap_or_default()
 }
 
 /// The marks of the host marks story: a step cursor's line at 6 s and a pattern end's flag at 20 s.
