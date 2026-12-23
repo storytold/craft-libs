@@ -1232,6 +1232,103 @@ fn a_host_set_keeps_only_its_families_and_an_ordered_one_lists_them_in_its_order
     assert_eq!(listed(&catalog, &on, &[]), all, "a key naming no set filters nothing");
 }
 
+/// An open library list over three families, in `layout`, keeping `filters`: a Document set with its own toggle, and
+/// `more` sets after Starred (Ubuntu), Display (Hack), Body (Inter) and the disabled Gone and Empty in the menu
+/// "Library".
+fn set_menu_rig(layout: FilterLayout, filters: &Rc<RefCell<FontFilters>>, more: usize) -> Fixture {
+    let catalog = three_faces();
+    let filters = Rc::clone(filters);
+    let (hack, inter, ubuntu) = (vec!["Hack".to_owned()], vec!["Inter".to_owned()], vec!["Ubuntu".to_owned()]);
+    let numbered: Vec<(String, String)> = (0..more).map(|at| (format!("more-{at}"), format!("Shelf {at}"))).collect();
+    let mut settings = FontPickerSettings::default();
+    let mut family = "Inter".to_owned();
+    let mut fx = Fixture::new(move |ui| {
+        let mut sets = vec![
+            FamilySet::new("document", "Document", &hack),
+            FamilySet::new("starred", "Starred", &ubuntu).menu("Library"),
+            FamilySet::new("display", "Display", &hack).menu("Library").section("Collections").series(1),
+            FamilySet::new("body", "Body", &inter).menu("Library").section("Collections").series(200),
+            FamilySet::new("gone", "Gone", &[]).menu("Library").section("Tags").enabled(false).hint("Nothing in it is installed"),
+            FamilySet::new("empty", "Empty", &[]).menu("Library").section("Tags").enabled(false),
+        ];
+        sets.extend(numbered.iter().map(|(key, name)| FamilySet::new(key, name.clone(), &ubuntu).menu("Library").section("Tags")));
+        let mut filters = filters.borrow_mut();
+        FontPicker::new("Font family", Bind::bound(&mut family), &catalog)
+            .settings(Bind::bound(&mut settings))
+            .filters(Bind::bound(&mut filters))
+            .filter_layout(layout)
+            .sets(&sets)
+            .show(ui);
+    });
+    // Tall enough for every row under the filters, so a missing row is a filtered one.
+    fx.room(Room::Window.size() * 1.5);
+    fx.settle();
+    open(&mut fx);
+    fx
+}
+
+/// Opens the menu "Library" of a [`set_menu_rig`] and clicks its entry `entry`.
+fn pick_from_menu(fx: &mut Fixture, entry: &str) {
+    fx.click(&fx.by_label("Library").expect("the menu's dropdown")).settle();
+    fx.click(&fx.by_label(entry).unwrap_or_else(|| panic!("the menu lists {entry}"))).settle();
+}
+
+/// The families whose rows show.
+fn rows_shown(fx: &Fixture) -> Vec<&'static str> {
+    ["Hack", "Inter", "Ubuntu"].into_iter().filter(|family| fx.by_label(&format!("Favorite {family}")).is_some()).collect()
+}
+
+/// Sets with a menu share one dropdown in both filter layouts: a pick narrows the list to that set and turns the
+/// menu's other sets off, and Any turns them all off. Sets outside the menu keep their state.
+#[trial]
+fn sets_with_a_menu_are_picked_one_at_a_time_from_its_dropdown() {
+    for layout in [FilterLayout::Chips, FilterLayout::Toolbar] {
+        let filters = Rc::new(RefCell::new(FontFilters::default()));
+        let mut fx = set_menu_rig(layout, &filters, 0);
+        assert!(fx.by_label("Display").is_none(), "a set with a menu has no toggle of its own ({layout:?})");
+        assert_eq!(rows_shown(&fx), ["Hack", "Inter", "Ubuntu"]);
+
+        pick_from_menu(&mut fx, "Display");
+        assert_eq!((rows_shown(&fx), filters.borrow().sets.clone()), (vec!["Hack"], vec!["display".to_owned()]));
+        pick_from_menu(&mut fx, "Body");
+        assert_eq!((rows_shown(&fx), filters.borrow().sets.clone()), (vec!["Inter"], vec!["body".to_owned()]));
+
+        filters.borrow_mut().sets.insert(0, "document".to_owned());
+        fx.settle();
+        assert!(rows_shown(&fx).is_empty(), "sets that are on narrow together");
+        pick_from_menu(&mut fx, "Any");
+        assert_eq!((rows_shown(&fx), filters.borrow().sets.clone()), (vec!["Hack"], vec!["document".to_owned()]));
+    }
+}
+
+/// The menu groups its sets under their section headings, and a disabled set stays listed but cannot be picked.
+#[trial]
+fn a_set_menu_shows_its_sections_and_keeps_disabled_sets_from_being_picked() {
+    let filters = Rc::new(RefCell::new(FontFilters::default()));
+    let mut fx = set_menu_rig(FilterLayout::Chips, &filters, 0);
+    fx.click(&fx.by_label("Library").expect("the menu's dropdown")).settle();
+    let top = |text: &str| fx.texts().iter().find(|painted| painted.text == text).map(|painted| painted.rect.top());
+    let order: Vec<Option<f32>> = ["Starred", "Collections", "Display", "Body", "Tags", "Gone"].into_iter().map(top).collect();
+    assert!(order.iter().all(Option::is_some), "every entry and heading shows: {order:?}");
+    assert!(order.is_sorted(), "each section's sets follow its heading: {order:?}");
+    for disabled in ["Gone", "Empty"] {
+        fx.click(&fx.by_label(disabled).unwrap_or_else(|| panic!("the disabled set {disabled} is listed"))).settle();
+        assert!(filters.borrow().sets.is_empty(), "the disabled set {disabled} is not picked");
+    }
+}
+
+/// A menu of many sets has a search field, which finds a set by its name.
+#[trial]
+fn a_menu_of_many_sets_is_searched_by_name() {
+    let filters = Rc::new(RefCell::new(FontFilters::default()));
+    let mut fx = set_menu_rig(FilterLayout::Chips, &filters, 300);
+    fx.click(&fx.by_label("Library").expect("the menu's dropdown")).settle();
+    fx.type_text("Shelf 287").settle();
+    assert!(fx.by_label("Shelf 12").is_none(), "the search leaves the matches");
+    fx.click(&fx.by_label("Shelf 287").expect("the search lists the set")).settle();
+    assert_eq!((rows_shown(&fx), filters.borrow().sets.clone()), (vec!["Ubuntu"], vec!["more-287".to_owned()]));
+}
+
 #[trial]
 fn a_picker_that_stops_showing_with_a_preview_is_reported_once_in_ended_previews() {
     let catalog = catalog_of(&[INTER_REGULAR, epaint_default_fonts::HACK_REGULAR]);

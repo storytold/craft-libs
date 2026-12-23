@@ -1171,9 +1171,10 @@ fn list_with_read(
         rows.retain(|r| r.class == Some(class));
     }
     // The sets narrow the rows before the script and property filters, so families outside them queue no reads.
-    let on = active(listing.sets, filters);
-    for set in &on {
-        rows.retain(|r| set.position(&r.family).is_some());
+    // Each set is read once, so a library of thousands of families costs one lookup a row.
+    let on: Vec<_> = active(listing.sets, filters).into_iter().map(|set| (set.ordered, set.places())).collect();
+    for (_, places) in &on {
+        rows.retain(|r| places.contains_key(&r.family.to_ascii_lowercase()));
     }
     // Weight and width come from the scan, so they narrow the rows before the script read.
     if filters.properties.weight.is_some() || filters.properties.width.is_some() {
@@ -1202,8 +1203,8 @@ fn list_with_read(
         rows.retain(|r| infos.has(&r.family, &filters.properties, read));
     }
     // The first set that is on and ordered gives the order; the others only filter.
-    if let Some(set) = on.iter().find(|set| set.ordered) {
-        rows.sort_by_cached_key(|r| set.position(&r.family));
+    if let Some((_, places)) = on.iter().find(|(ordered, _)| *ordered) {
+        rows.sort_by_cached_key(|r| places.get(&r.family.to_ascii_lowercase()).copied());
     }
     let mut comparable = true;
     if let Some(reference_family) = filters.similar.as_deref() {

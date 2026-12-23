@@ -11,6 +11,7 @@ use std::sync::Arc;
 
 use craft_behavior::{ColumnKey, ColumnWidth, DisplayOrder, IconId, ItemSource, PointerButton, Preview, Selection, SizeHint};
 use craft_font_catalog::{Catalog, FaceInfo};
+use craft_theme::Srgba;
 use craft_ui::buttons::{Button, IconButton, ToggleButton};
 use craft_ui::choice::{Radio, RadioGroup};
 use craft_ui::contract::overlay::{Dismiss, OverlayFit, SizeLimits, ViewportShare};
@@ -22,7 +23,7 @@ use craft_ui::display::{Divider, Elide, Text};
 use craft_ui::layout::measure_slot;
 use craft_ui::layout_components::{Row, Stack};
 use craft_ui::list::{List, ListRow, RowEvent, ThumbSize, ToggleCell, ToggleFace, ToggleState, TrailingFace, TreeLeaves};
-use craft_ui::pickers::Select;
+use craft_ui::pickers::{Select, SelectLook};
 use craft_ui::primitives::{FacesCx, IconSpec};
 use craft_ui::runtime::env::{Env, Label};
 use craft_ui::runtime::memory::StageAccess;
@@ -601,6 +602,75 @@ fn set_chip(ui: &mut egui::Ui, set: &FamilySet<'_>, keys: &mut Vec<String>) {
     }
 }
 
+/// How many sets a menu lists before its list has a search field.
+const SEARCHED_SETS: usize = 12;
+
+/// The menus the sets name ([`FamilySet::menu`]), each once, in the order of their first sets.
+fn set_menus<'s>(sets: &'s [FamilySet<'_>]) -> Vec<&'s Label> {
+    let mut menus: Vec<&Label> = Vec::new();
+    for menu in sets.iter().filter_map(|set| set.menu.as_ref()) {
+        if !menus.contains(&menu) {
+            menus.push(menu);
+        }
+    }
+    menus
+}
+
+/// The host's family sets, with the colors their swatches show ([`FontPickerStyle::series`]).
+#[derive(Clone, Copy)]
+struct HostSets<'a> {
+    sets: &'a [FamilySet<'a>],
+    series: &'a [Srgba],
+}
+
+/// The dropdowns of the sets with a menu, one row: each menu's name, then Any and its sets.
+fn set_menu_row(ui: &mut egui::Ui, host: HostSets<'_>, keys: &mut Vec<String>, words: &FontPickerWords) {
+    let menus = set_menus(host.sets);
+    if menus.is_empty() {
+        return;
+    }
+    Row::new().wrap(true).show(ui, |ui, _| {
+        for menu in &menus {
+            set_menu(ui, menu, host, keys, words);
+        }
+    });
+}
+
+/// The dropdown named `menu`: Any, then its sets under their section headings, each with the swatch of its color. A
+/// pick turns the menu's other sets off.
+fn set_menu(ui: &mut egui::Ui, menu: &Label, host: HostSets<'_>, keys: &mut Vec<String>, words: &FontPickerWords) {
+    let listed: Vec<&FamilySet<'_>> = host.sets.iter().filter(|set| set.menu.as_ref() == Some(menu)).collect();
+    let mut entries: Vec<Entry<Option<String>>> = Vec::with_capacity(listed.len() + 1);
+    entries.push(Entry::new(None, words.any_property.clone()));
+    let mut section: Option<&Label> = None;
+    for set in &listed {
+        if set.section.as_ref() != section {
+            section = set.section.as_ref();
+            entries.push(section.map_or_else(Entry::separator, |section| Entry::heading(section.clone())));
+        }
+        let mut entry = Entry::new(Some(set.key.to_owned()), set.label.clone()).key(set.key).enabled(set.enabled);
+        if let Some(color) = set.series.and_then(|index| host.series.iter().cycle().nth(usize::from(index))) {
+            entry = entry.swatch(*color);
+        }
+        if let Some(hint) = &set.hint {
+            entry = if set.enabled { entry.description(hint.clone()) } else { entry.disabled_reason(hint.clone()) };
+        }
+        entries.push(entry);
+    }
+    let before = listed.iter().find(|set| set.enabled && keys.iter().any(|key| key == set.key)).map(|set| set.key.to_owned());
+    let mut chosen = before.clone();
+    Row::new().show(ui, |ui, _| {
+        Text::new(menu.clone()).show(ui);
+        // The quiet box fits the pick up to a field's length, so a long name does not widen the menu.
+        let select = Select::new(menu.clone(), Bind::bound(&mut chosen), &entries).look(SelectLook::Quiet);
+        if listed.len() > SEARCHED_SETS { select.searchable() } else { select }.show(ui);
+    });
+    if chosen != before {
+        keys.retain(|key| !listed.iter().any(|set| key == set.key));
+        keys.extend(chosen);
+    }
+}
+
 /// The Sample Text dropdown over the host's `texts`, showing `chosen`; a pick writes its key to `key`.
 fn sample_text_select(
     ui: &mut egui::Ui,
@@ -700,14 +770,14 @@ struct PreviewChoices<'s, 'a> {
     key: &'s mut Option<String>,
 }
 
-/// The `Chips` filter area: the script row; Favorites, the host sets, Any Kind and the classes; Font Technology,
-/// Variable and, when `properties` is given, the Appearance chip, which opens the property dropdowns under it and,
-/// turned off, clears them; and a line, at least `line` points high, with the similar chip while Show Similar Fonts is
-/// on.
+/// The `Chips` filter area: the script row; Favorites, the host sets, Any Kind and the classes; the dropdowns of the
+/// host sets with a menu; Font Technology, Variable and, when `properties` is given, the Appearance chip, which opens
+/// the property dropdowns under it and, turned off, clears them; and a line, at least `line` points high, with the
+/// similar chip while Show Similar Fonts is on.
 fn filter_chips(
     ui: &mut egui::Ui,
     filters: &mut FontFilters,
-    sets: &[FamilySet<'_>],
+    host: HostSets<'_>,
     scripts: &[FontScript],
     mut properties: Option<&mut bool>,
     (words, line): (&FontPickerWords, f32),
@@ -723,7 +793,7 @@ fn filter_chips(
         }
         Row::new().wrap(true).show(ui, |ui, _| {
             ToggleButton::new(words.favorites.clone(), Bind::bound(&mut filters.favorites)).show(ui);
-            for set in sets {
+            for set in host.sets.iter().filter(|set| set.menu.is_none()) {
                 set_chip(ui, set, &mut filters.sets);
             }
             choice_chip(ui, words.any_kind.clone(), &mut filters.class, None, None);
@@ -731,9 +801,10 @@ fn filter_chips(
                 choice_chip(ui, class_label(class, words), &mut filters.class, Some(class), None);
             }
         });
-        for hint in sets.iter().filter(|set| !set.enabled).filter_map(|set| set.hint.as_ref()) {
+        for hint in host.sets.iter().filter(|set| !set.enabled && set.menu.is_none()).filter_map(|set| set.hint.as_ref()) {
             Text::new(hint.clone()).show(ui);
         }
+        set_menu_row(ui, host, &mut filters.sets, words);
         let mut open = properties.as_deref_mut().map(|open| (*open || filters.properties.any(), open));
         Row::new().wrap(true).show(ui, |ui, _| {
             Text::new(words.font_technology.clone()).show(ui);
@@ -763,25 +834,27 @@ fn filter_chips(
     });
 }
 
-/// The filter area of a bound list: the `Chips` filters, or the filter bar with the property rows under it when
-/// `properties` is given. `line` is the height of the line each keeps for what only an active filter shows.
+/// The filter area of a bound list: the `Chips` filters, or the filter bar with the dropdowns of the host sets with a
+/// menu under it and, when `properties` is given, the property rows. `line` is the height of the line each keeps for
+/// what only an active filter shows.
 fn filter_area(
     ui: &mut egui::Ui,
     filters: &mut FontFilters,
     chips: bool,
-    (sets, scripts): (&[FamilySet<'_>], &[FontScript]),
+    (host, scripts): (HostSets<'_>, &[FontScript]),
     properties: Option<&mut bool>,
     (hide_classes, family): (&mut bool, &str),
     (words, line, width): (&FontPickerWords, f32, Option<f32>),
 ) {
     if chips {
-        filter_chips(ui, filters, sets, scripts, properties, (words, line));
+        filter_chips(ui, filters, host, scripts, properties, (words, line));
     } else {
         filter_bar(ui, filters, hide_classes, family, scripts, words);
+        set_menu_row(ui, host, &mut filters.sets, words);
         if properties.is_some() {
             property_rows(ui, &mut filters.properties, true, words);
         }
-        summary_line(ui, filters, sets, (words, line, width));
+        summary_line(ui, filters, host.sets, (words, line, width));
     }
 }
 
@@ -992,7 +1065,7 @@ struct PickerControls<'a> {
     plain: bool,
     chips: bool,
     properties: bool,
-    sets: &'a [FamilySet<'a>],
+    host: HostSets<'a>,
     scripts: &'a [FontScript],
     words: &'a FontPickerWords,
     kept_line: f32,
@@ -1019,7 +1092,7 @@ impl PickerControls<'_> {
                 ui,
                 filters,
                 self.chips,
-                (self.sets, self.scripts),
+                (self.host, self.scripts),
                 open,
                 (hide_classes, self.reference),
                 (self.words, self.kept_line, self.rows_width),
@@ -1368,8 +1441,9 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
     let popup_size = picker.popup_size.clone();
     let resizable = popup_size.is_some();
     let pad = 2.0 * cx.style.popup_pad;
+    let host = HostSets { sets, series: &cx.style.series };
     let controls =
-        PickerControls { plain, chips, properties, sets, scripts, words: &words, kept_line, rows_width, reference: &reference, texts, chosen };
+        PickerControls { plain, chips, properties, host, scripts, words: &words, kept_line, rows_width, reference: &reference, texts, chosen };
     let base_minimum = egui::vec2(list_size.star + list_size.least_name + pad, sample_size.row * LEAST_ROWS as f32 + pad);
     let minimum = popup_floor.unwrap_or_else(|| {
         let restored = popup_size.as_ref().filter(|_| open).and_then(|save| {
