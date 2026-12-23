@@ -14,6 +14,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `LinkRecord::validate` checks the day in `created` with jiff, because chrono is unmaintained (RUSTSEC-2026-0543). It
   accepts and rejects the same texts as before, a record is written as the same bytes, and the public API is the same.
 
+### craft-ui-contract: a right-click opens a component's menu only where the component shows
+
+- Openers with `Trigger::Context` or `Trigger::Press`, and `Opener::context_release_at`, take a right-click on the part
+  of the opener its clip shows, at the position of the release. An area taller than its scroll view no longer opens its
+  menu over the panel below, beside that panel's own menu.
+- A context menu the app opens through its binding hangs at the pointer only over the visible part of its opener, else
+  from the opener.
+
 ### craft-ui-contract: a set interface scale can keep the text size an X11 window carries
 
 - `RootEnv::scale_over_window` (`ScaleChoice::OverWindow`) sets the interface scale over the window's own scale, with
@@ -37,6 +45,18 @@ All crates share the workspace version. See [the versioning policy](docs/version
   whose content fits along y runs to the body's end edge, and a press at that edge reaches the content. Content that
   fits along an axis until the other bar takes its lane gets a bar there too.
 
+### craft-ui-contract: floating palettes stay shown on Windows while their window shows a dialog
+
+- On Windows a palette window stays shown while the window that owns it shows a dialog in a layer. The palette takes no
+  input. A dialog over a palette shows in front of it, in a window that the dialog's own window owns, so a system dialog
+  opened from the dialog comes in front of both.
+- On Windows the system does not move or resize a palette that a dialog in another window blocks, where the window's hit
+  test uses the app's drag areas (`WindowHost::install_hit_sink`).
+- The palette still hides while such a dialog fades in over it or the app is inactive, for a dialog that fills its
+  window, for the app's own egui modal, and while a newer modal shows in another window. It also hides for a floating
+  layer or a toast over the dialog that reaches past the dialog and over the palette. Palettes without an owner and
+  palettes on other platforms hide as before.
+
 ### craft-ui-contract, craft-ui-widgets, craft-ui-patterns: a drag sets the check boxes of a group of rows
 
 - In a preferences page, a drag that starts on a check box sets every enabled check box of the same group it passes to
@@ -55,6 +75,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
   more under the pointer. At rest it used to be nearly the track's colour in most themes. A canvas bar with document
   chrome has another track, where Tokyo Night light stays a little under the minimum. Apps that leave `ScrollBarRest` at
   `Thin` see no change.
+
+### craft-tablet: a tablet's own mouse or puck is not read as a pen
+
+- The WinTab reader (`wintab`) asks the driver what each cursor is (`CSR_TYPE`). A tablet mouse or a puck reports
+  `None`, as a pen that left does, or nothing while the pen is pressing the tablet. Before, its packets were reported
+  as a pen's samples.
+- It asks again after a tool leaves the tablet, so an airbrush that takes a pen's place reads its wheel.
+- A cursor whose type the driver does not report is still read as a pen.
 
 ### craft-table: a delete in an open cell no longer leaves a selection behind
 
@@ -214,6 +242,17 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `FaceIndex` finds the faces those name among a `craft-font-catalog` catalog's fonts. `ResolvedMembers::missing` lists
   the ones it doesn't find: the font isn't installed, or its file couldn't be read or has changed since the catalog's
   scan.
+
+### craft-ui-canvas, craft-ui-contract: a held Hand or Zoom lasts while another window shows a canvas
+
+- When canvases in several windows share one `Momentary` set, a key hold ends only when its key goes up in the window it
+  began in, or that window loses the focus or closes. A canvas in another window used to end it in the same frame, as it
+  never saw the key, and the drag went to the selected tool. That window's modifiers no longer change the held tool.
+- A drag keeps the momentary tool it began with when another canvas of the set runs after the key goes up.
+- The shared momentary Hand, Zoom and Rotate View move, glide and paint only the canvas they were last pressed on; the
+  other canvases of the set are left alone.
+- Breaking, `craft-ui-contract`: `runtime::commands::HeldDown` gains the public field `viewport` (the window its key
+  went down in), so a struct literal or an exhaustive pattern of it outside the crate no longer compiles.
 
 ### craft-font-manager: host sets grouped in a dropdown
 
@@ -1467,6 +1506,24 @@ Breaking (migrate as shown):
 ### craft-video
 
 - Decode ProRes alpha coded only for the visible lines of a partial bottom row, preserving full-buffer terminal-difference compatibility.
+- AV1: `Decoder::decode_first` decodes a chunk up to its first picture, for stills. `Decoder::reset` forgets the stream and
+  keeps the worker threads, so one decoder can read many stills. `Decoder::set_frame_budget` caps the luma samples of the
+  frames it decodes, hidden ones included. `Decoder::frame_budget` returns what is left, and `Decoder::frame_samples`
+  what a frame counts for.
+
+### craft-image-codecs, craft-heif: grid tiles are decoded once
+
+- A picture that several cells of an AVIF or HEIF grid show is decoded once, so a small file that lists one tile
+  thousands of times no longer takes thousands of decodes.
+- AVIF decodes only the first picture of each item, and the AV1 frames of an image, hidden ones included, may hold
+  eight times the pixels of its pictures together (or of 16 megapixels, in a smaller image). An alpha plane has a limit
+  of its own. The coded data of an AVIF grid's distinct tiles may add up to four times the file.
+- The coded data of the distinct tiles of a HEIF alpha image or thumbnail may add up to the size of the file, as the main
+  image's already could. So may the `hvcC` parameter sets of the distinct tiles of any HEIF grid, not counting 4096
+  bytes of each tile's, and what is read of the other properties of an image's items: the strings of `auxC`, `hvcC`
+  properties that a later one replaces, and all of them again for each reference from an auxiliary image. Items that
+  aren't read don't count. A file whose references would take over 268 million steps to look up is refused.
+  `decode_thumbnail` returns the smallest thumbnail whose data can be read, of the eight smallest that are large enough.
 
 ### craft-ui-contract: UTF-16 text insertion budgets
 
