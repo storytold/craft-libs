@@ -57,8 +57,11 @@ struct TableB {
     row: Option<Vec<Cell>>,
     /// How many merged cells of the rows above reach the row being read.
     merged: usize,
-    /// How many of them end right above each later row.
+    /// How many of them end right above each later row, and at `usize::MAX` with their row group.
     merged_ends: std::collections::HashMap<usize, usize>,
+    /// The grid column and the end of each, from the left, while the source writes out all cells that
+    /// they cover (`mso-yfti-vmerge`); else none.
+    continued: Vec<(usize, usize)>,
     group_start: usize,
     /// The table or one of its cells asks for borders.
     bordered: bool,
@@ -71,28 +74,62 @@ struct TableB {
 impl TableB {
     /// Whether a document's table is sure to have room for the cell being read. Besides the cells read
     /// before it in its row, one for each merged cell that reaches the row from above may come before
-    /// it: `insert_covered` puts those in when the table ends.
+    /// it: `insert_covered` puts those in when the table ends, unless the source has written them out.
     fn has_room(&self) -> bool {
         use craft_wordmodel::table::{MAX_COLS, MAX_ROWS};
-        self.rows.len() < MAX_ROWS && self.row.as_ref().map_or(0, Vec::len) + self.merged < MAX_COLS
+        let before = self.row.as_deref().unwrap_or_default();
+        self.rows.len() < MAX_ROWS && before.len() < MAX_COLS && before.len() + self.merged - self.continued_in(before) < MAX_COLS
+    }
+
+    /// How many of the merged cells above go on in `cells`, the first ones of the row being read. The
+    /// count stops at one that does not: a cell is put in there, which moves those behind it.
+    fn continued_in(&self, cells: &[Cell]) -> usize {
+        let (mut column, mut found) = (0, 0);
+        for cell in cells {
+            if cell.covered && self.continued.get(found).is_some_and(|merged| merged.0 == column) {
+                found += 1;
+            }
+            column += cell.colspan as usize;
+        }
+        found
     }
 
     /// Ends the row being read, if there is one.
     fn end_row(&mut self) {
         let Some(row) = self.row.take() else { return };
-        for cell in row.iter().filter(|cell| cell.rowspan != 1) {
-            self.merged += 1;
-            // A span of 0 goes on to the end of its row group: `finish_row_group` ends it.
-            if cell.rowspan > 0 {
-                *self.merged_ends.entry(self.rows.len() + cell.rowspan as usize).or_default() += 1;
+        // Nothing is put into a complete row, so its cells stay in the columns that they are read in.
+        let complete = self.continued_in(&row) == self.merged;
+        let mut column = 0;
+        for cell in &row {
+            if cell.rowspan != 1 {
+                // A span of 0 goes on to the end of its row group: `finish_row_group` ends it.
+                let end = if cell.rowspan == 0 { usize::MAX } else { self.rows.len() + cell.rowspan as usize };
+                self.merged += 1;
+                *self.merged_ends.entry(end).or_default() += 1;
+                if cell.vmerge_restart {
+                    self.continued.push((column, end));
+                }
             }
+            column += cell.colspan as usize;
         }
         self.rows.push(row);
-        self.merged -= self.merged_ends.remove(&self.rows.len()).unwrap_or_default();
+        self.end_merged(self.rows.len());
+        // The columns are of use only while they are right, and those of all merged cells are known.
+        if !complete || self.continued.len() < self.merged {
+            self.continued.clear();
+        }
+        self.continued.sort_unstable();
+    }
+
+    /// The merged cells that end at `end` reach no further.
+    fn end_merged(&mut self, end: usize) {
+        self.merged -= self.merged_ends.remove(&end).unwrap_or_default();
+        self.continued.retain(|merged| merged.1 != end);
     }
 
     fn finish_row_group(&mut self) {
         self.end_row();
+        self.end_merged(usize::MAX);
         let end = self.rows.len().min(craft_wordmodel::table::MAX_ROWS);
         if let Some(rows) = self.rows.get_mut(self.group_start..end) {
             let mut remaining = 0u32;
@@ -101,7 +138,6 @@ impl TableB {
                 remaining += 1;
                 for cell in row.iter_mut().filter(|cell| cell.rowspan == 0) {
                     cell.rowspan = remaining.clamp(1, 1000);
-                    self.merged -= 1;
                 }
             }
         }
@@ -1428,6 +1464,7 @@ impl<'r> Builder<'r> {
                 row: None,
                 merged: 0,
                 merged_ends: std::collections::HashMap::new(),
+                continued: Vec::new(),
                 group_start: 0,
                 bordered: declares_border(attrs, &css, true),
                 col_widths: Vec::new(),

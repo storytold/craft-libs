@@ -168,13 +168,18 @@ fn an_item_that_the_document_leaves_out_is_not_counted() {
     let row = |cells, last| format!("<tr>{}<td>{last}</td></tr>", "<td></td>".repeat(cells));
     // A merged cell takes a place in the row below it too, or in every row left in its row group.
     let (two, group) = ("<tr><td rowspan=2></td></tr>", "<tbody><tr><td rowspan=0></td></tr>");
+    // Its source may write out a cell for that place itself, right below it.
+    let restart = "<td rowspan=2 style='mso-yfti-vmerge:restart'></td></tr>";
+    let written_out = row(MAX_COLS - 1, "ITEM").replacen("<td", "<td style='mso-yfti-vmerge:continue'", 1);
     for (kept, rows) in [
         (false, row(MAX_COLS, "ITEM")),
         (false, row(MAX_COLS, "<table><tr><td>ITEM</td></tr></table>")),
         (false, row(0, "").repeat(MAX_ROWS) + &row(0, "ITEM")),
         (false, two.to_string() + &row(MAX_COLS - 1, "ITEM")),
         (false, group.to_string() + &row(MAX_COLS - 1, "ITEM")),
+        (false, format!("<tr><td></td>{restart}{written_out}")),
         // Kept: the last place beside a merged cell, and a row below any number that have ended.
+        (true, format!("<tr>{restart}{written_out}")),
         (true, two.to_string() + &row(MAX_COLS - 2, "ITEM")),
         (true, format!("{two}<tr></tr>").repeat(MAX_COLS) + &row(0, "ITEM")),
         (true, format!("{group}<tr></tr></tbody>").repeat(MAX_COLS) + &row(0, "ITEM")),
