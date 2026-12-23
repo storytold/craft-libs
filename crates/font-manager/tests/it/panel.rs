@@ -2,11 +2,13 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc;
-use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::thread::JoinHandle;
 use std::time::Duration;
 
 use craft_behavior::PointerButton;
@@ -25,6 +27,8 @@ use craft_ui::runtime::windows::WindowHost;
 use craft_ui::testing::focus::{AccessActionKind, access_request_on};
 use craft_ui::testing::{Fixture, Room, Target, trial};
 use egui::{Event, Key, Modifiers, Pos2, Vec2, ViewportId};
+
+use super::reports::{Reports, WatchedStore};
 
 const HACK: &str = "ofl/hack/Hack-Regular.ttf";
 const UBUNTU: &str = "ufl/ubuntu/Ubuntu-Light.ttf";
@@ -89,37 +93,107 @@ struct Rig {
     fx: Fixture,
     panel: Rc<RefCell<FontsPanel>>,
     store: Arc<FakeStore>,
-    woken: Arc<Woken>,
+    /// Gets a report for each repaint asked for from threads other than the test's, as the preview workers ask for one
+    /// after each result, and for each [`Stop`] a [`Running`] job reaches and its end.
+    reports: Arc<Reports>,
     /// The family and style of each face the panel reported for the host to apply.
     applied: Rc<RefCell<Vec<(String, String)>>>,
 }
 
-/// How long a test waits for another thread before it fails as hung. A result that comes does not depend on it.
-const HANG: Duration = Duration::from_secs(10);
-
-/// Counts the repaints asked for from threads other than the test's, as the preview workers ask for one after each
-/// result.
-#[derive(Default)]
-struct Woken {
-    count: Mutex<u64>,
-    changed: Condvar,
+/// A job on a thread of its own. Its end is a report, so a wait for what it does ends with the job.
+struct Running {
+    thread: JoinHandle<()>,
+    ended: Arc<AtomicBool>,
 }
 
-impl Woken {
-    fn count(&self) -> u64 {
-        *self.count.lock().unwrap_or_else(PoisonError::into_inner)
+impl Running {
+    fn start(job: Task, reports: &Arc<Reports>) -> Running {
+        /// Reports the end of the job, also when it panics.
+        struct End(Arc<AtomicBool>, Arc<Reports>);
+
+        impl Drop for End {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::SeqCst);
+                self.1.report();
+            }
+        }
+
+        let ended = Arc::new(AtomicBool::new(false));
+        let end = End(Arc::clone(&ended), Arc::clone(reports));
+        let thread = std::thread::spawn(move || {
+            let _end = end;
+            job();
+        });
+        Running { thread, ended }
     }
 
-    fn wake(&self) {
-        *self.count.lock().unwrap_or_else(PoisonError::into_inner) += 1;
-        self.changed.notify_all();
+    #[track_caller]
+    fn join(self) {
+        self.thread.join().unwrap();
+    }
+}
+
+/// A place where a [`Running`] job waits for the trial. The job goes on when the trial releases the stop, and also when
+/// the trial panics, which drops it.
+struct Stop {
+    reached: Arc<AtomicBool>,
+    reports: Arc<Reports>,
+    /// Never sends. The job waits until it is dropped.
+    held: mpsc::Sender<()>,
+}
+
+impl Stop {
+    /// A stop, and what the job calls at it.
+    fn new(reports: &Arc<Reports>) -> (Stop, impl FnOnce() + Send + use<>) {
+        let (held, released) = mpsc::channel();
+        let stop = Stop { reached: Arc::new(AtomicBool::new(false)), reports: Arc::clone(reports), held };
+        let (reached, reports) = (Arc::clone(&stop.reached), Arc::clone(reports));
+        let hook = move || {
+            reached.store(true, Ordering::SeqCst);
+            reports.report();
+            let _ = released.recv();
+        };
+        (stop, hook)
     }
 
-    /// Waits until a repaint is asked for after [`Woken::count`] was `seen`.
-    fn wait_past(&self, seen: u64) {
-        let count = self.count.lock().unwrap_or_else(PoisonError::into_inner);
-        let (count, _) = self.changed.wait_timeout_while(count, HANG, |count| *count == seen).unwrap_or_else(PoisonError::into_inner);
-        assert!(*count > seen, "previews kept loading");
+    /// Waits until `job` is at the stop, and fails when it ends without getting there.
+    #[track_caller]
+    fn wait(&self, job: &Running) {
+        let reached = || self.reached.load(Ordering::SeqCst);
+        self.reports.wait_until(|| reached() || job.ended.load(Ordering::SeqCst));
+        assert!(reached(), "the job ended before it reached the stop");
+    }
+
+    /// Lets the job go on.
+    fn release(self) {
+        drop(self.held);
+    }
+}
+
+#[trial]
+fn a_job_at_a_stop_goes_on_when_its_trial_panics() {
+    let reports = Arc::new(Reports::default());
+    let (stop, hook) = Stop::new(&reports);
+    let job = Running::start(Box::new(hook), &reports);
+    stop.wait(&job);
+    let panicked = catch_unwind(AssertUnwindSafe(move || {
+        let _stop = stop;
+        panic!("the trial fails while the job waits");
+    }));
+    assert!(panicked.is_err());
+    job.join();
+}
+
+#[trial]
+fn a_wait_for_a_stop_fails_when_the_job_ends_or_panics_before_it() {
+    let jobs: [Task; 2] = [Box::new(|| {}), Box::new(|| panic!("the job fails before the stop"))];
+    for job in jobs {
+        let reports = Arc::new(Reports::default());
+        // The hook outlives the job, as one that the fake store still holds.
+        let (stop, _hook) = Stop::new(&reports);
+        let job = Running::start(job, &reports);
+        let waited = catch_unwind(AssertUnwindSafe(|| stop.wait(&job)));
+        assert!(waited.is_err(), "the wait ended with the job");
     }
 }
 
@@ -175,6 +249,11 @@ fn catalog(root: &Path) -> Arc<Catalog> {
 
 /// `panel` over `store`, shown to a window of `host`.
 fn show(panel: FontsPanel, store: Arc<FakeStore>, host: Arc<Host>) -> Rig {
+    show_reporting(panel, store, host, Arc::default())
+}
+
+/// [`show`] with the repaints of other threads reported to `reports`.
+fn show_reporting(panel: FontsPanel, store: Arc<FakeStore>, host: Arc<Host>, reports: Arc<Reports>) -> Rig {
     let panel = Rc::new(RefCell::new(panel));
     let shown = Rc::clone(&panel);
     let applied = Rc::new(RefCell::new(Vec::new()));
@@ -183,19 +262,28 @@ fn show(panel: FontsPanel, store: Arc<FakeStore>, host: Arc<Host>) -> Rig {
         let out = FontsPanelView::new(&mut shown.borrow_mut()).show(ui);
         reported.borrow_mut().extend(out.apply.map(|face| (face.family, face.style)));
     });
-    let woken = Arc::new(Woken::default());
-    let (counted, test) = (Arc::clone(&woken), std::thread::current().id());
+    let (repaints, test) = (Arc::clone(&reports), std::thread::current().id());
     fx.ctx().set_repaint_observer(move |_| {
         if std::thread::current().id() != test {
-            counted.wake();
+            repaints.report();
         }
     });
     fx.in_room(Room::Window).host(host);
     fx.settle();
-    Rig { fx, panel, store, woken, applied }
+    Rig { fx, panel, store, reports, applied }
 }
 
 impl Rig {
+    /// Runs `job` on a thread of its own.
+    fn run(&self, job: Task) -> Running {
+        Running::start(job, &self.reports)
+    }
+
+    /// A stop for a job of this panel, and what the fake store calls at it.
+    fn stop(&self) -> (Stop, impl FnOnce() + Send + use<>) {
+        Stop::new(&self.reports)
+    }
+
     fn named(&self, role: Role, name: &str) -> Target {
         self.fx
             .by_role(role)
@@ -1166,9 +1254,10 @@ fn a_cards_install_menu_chooses_where_the_fonts_go() {
 struct FakeService {
     answered: Mutex<Vec<String>>,
     cancelled: Mutex<Vec<String>>,
-    /// Requests that reached the service, notified on `arrived` as each one does.
-    started: Mutex<usize>,
-    arrived: Condvar,
+    /// Requests that reached the service, each one reported to `reports`.
+    started: AtomicUsize,
+    /// The reports of the rig that draws from the service.
+    reports: Arc<Reports>,
     held: AtomicBool,
     /// Answers sample subsets with HTTP 404, as for a sample text the service doesn't have.
     no_samples: AtomicBool,
@@ -1180,8 +1269,8 @@ struct FakeService {
 
 impl Fetch for FakeService {
     fn get(&self, url: &str, _: u64, cancel: &Cancel) -> Result<Vec<u8>, FetchError> {
-        *self.started.lock().unwrap_or_else(PoisonError::into_inner) += 1;
-        self.arrived.notify_all();
+        self.started.fetch_add(1, Ordering::SeqCst);
+        self.reports.report();
         while self.held.load(Ordering::SeqCst) && !cancel.is_cancelled() {
             std::thread::sleep(Duration::from_millis(2));
         }
@@ -1208,14 +1297,12 @@ impl FakeService {
 
     /// The requests that reached the service.
     fn started(&self) -> usize {
-        *self.started.lock().unwrap_or_else(PoisonError::into_inner)
+        self.started.load(Ordering::SeqCst)
     }
 
-    /// Waits until a request has reached the service.
-    fn wait_started(&self) {
-        let started = self.started.lock().unwrap_or_else(PoisonError::into_inner);
-        let (started, _) = self.arrived.wait_timeout_while(started, HANG, |started| *started == 0).unwrap_or_else(PoisonError::into_inner);
-        assert!(*started > 0, "the service was asked");
+    /// The preview pool over `store` that asks this service, with its workers watched for [`Reports`].
+    fn previews(self: &Arc<Self>, store: &Arc<FakeStore>) -> Previews {
+        Previews::new(Arc::new(WatchedStore::new(store.clone(), &self.reports))).with_fetcher(self.clone())
     }
 
     /// The numbers of the families whose `subset` the URLs of `answered` name: `sample`, `ascii`, or `u/` for typed
@@ -1269,9 +1356,9 @@ fn service_rig(name: &str, service: &Arc<FakeService>, index: Index) -> Rig {
     let root = root(name);
     std::fs::create_dir_all(root.join("store")).unwrap();
     let store = Arc::new(FakeStore::new(root.join("store"), HashMap::new()));
-    let previews = Previews::new(store.clone()).with_fetcher(service.clone()).with_cache(None);
+    let previews = service.previews(&store).with_cache(None);
     let panel = FontsPanel::new(Options::new(catalog(&root), store.clone(), Ok(index))).with_previews(previews);
-    show(panel, store, host_with(Arc::new(MemorySections::default()), Arc::new(InlineJobs)))
+    show_reporting(panel, store, host_with(Arc::new(MemorySections::default()), Arc::new(InlineJobs)), service.reports.clone())
 }
 
 impl Rig {
@@ -1288,11 +1375,11 @@ impl Rig {
     fn load(&mut self) {
         let mut quiet = 0;
         for _ in 0..500 {
-            let seen = self.woken.count();
+            let seen = self.reports.count();
             self.fx.frame(Vec::new());
             if self.panel.borrow().loading_previews() {
                 quiet = 0;
-                self.woken.wait_past(seen);
+                self.reports.wait_past(seen);
                 continue;
             }
             quiet += 1;
@@ -1301,6 +1388,19 @@ impl Rig {
             }
         }
         panic!("previews kept loading");
+    }
+
+    /// Runs passes until a request has reached `service`, and fails when the previews came without one.
+    fn wait_for_request(&mut self, service: &FakeService) {
+        loop {
+            let seen = self.reports.count();
+            self.fx.frame(Vec::new());
+            if service.started() > 0 {
+                return;
+            }
+            assert!(self.panel.borrow().loading_previews(), "the service was asked");
+            self.reports.wait_past(seen);
+        }
     }
 
     /// Types `text` as the sample, waits for the pause and loads what it asks for.
@@ -1397,7 +1497,7 @@ fn a_resize_and_a_search_cancel_no_preview() {
     service.held.store(true, Ordering::SeqCst);
     let mut rig = service_rig("previews-kept", &service, latin_index());
     rig.set_previews(true);
-    service.wait_started();
+    rig.wait_for_request(&service);
     let shown = rig.numbers();
     rig.fx.room(Room::Window.size() + Vec2::new(40.0, 120.0)).settle();
     rig.type_into("Search", "Family");
@@ -1516,9 +1616,9 @@ fn selected_text_uses_stock_subsets_or_the_preset() {
     std::fs::write(system.join("Ubuntu-Light.ttf"), epaint_default_fonts::UBUNTU_LIGHT).unwrap();
     std::fs::create_dir_all(root.join("store")).unwrap();
     let store = Arc::new(FakeStore::new(root.join("store"), HashMap::new()));
-    let previews = Previews::new(store.clone()).with_fetcher(service.clone()).with_cache(None);
+    let previews = service.previews(&store).with_cache(None);
     let panel = FontsPanel::new(Options::new(catalog(&root), store.clone(), Ok(variable_index("Varia")))).with_previews(previews);
-    let mut rig = show(panel, store, host_with(Arc::new(MemorySections::default()), Arc::new(InlineJobs)));
+    let mut rig = show_reporting(panel, store, host_with(Arc::new(MemorySections::default()), Arc::new(InlineJobs)), service.reports.clone());
     let selection = "é";
     rig.panel.borrow_mut().set_selected_text(Some(selection));
     rig.set_previews(true);
@@ -1618,10 +1718,10 @@ fn a_cached_ascii_subset_draws_when_the_sample_is_unavailable() {
     cache.put(&ascii.path(), include_bytes!("../data/Tiny-glyf.woff2"));
     store.set_preview_service(Some(SERVICE)).unwrap();
     store.set_previews_enabled(false).unwrap();
-    let previews = Previews::new(store.clone()).with_fetcher(service.clone()).with_cache(Some(cache));
+    let previews = service.previews(&store).with_cache(Some(cache));
     let mut panel = FontsPanel::new(Options::new(catalog(&root), store.clone(), Ok(variable_index("Varia A")))).with_previews(previews);
     panel.set_selected_text(Some("A"));
-    let mut rig = show(panel, store, host_with(Arc::new(MemorySections::default()), Arc::new(InlineJobs)));
+    let mut rig = show_reporting(panel, store, host_with(Arc::new(MemorySections::default()), Arc::new(InlineJobs)), service.reports.clone());
     rig.load();
     let card = rig.named(Role::LIST_ITEM, "Varia A").rect;
     assert!(rig.fx.texts().iter().any(|run| run.text == "A" && card.contains(run.rect.center())), "the cached ASCII subset draws the selection");
@@ -2364,21 +2464,15 @@ fn canceling_a_running_install_installs_nothing() {
     rig.type_into("Search", "Hack");
     rig.store.hold();
     rig.click("Install");
-    let seen = rig.woken.count();
-    let run = deferred.runner();
-    let (done, finished) = mpsc::channel();
-    let runner = std::thread::spawn(move || {
-        run();
-        let _ = done.send(());
-    });
+    let seen = rig.reports.count();
+    let runner = rig.run(deferred.runner());
     // The progress report asks for a repaint, and then the download is held.
-    rig.woken.wait_past(seen);
+    rig.reports.wait_past(seen);
     rig.fx.settle();
     rig.click("Cancel");
-    let ended = finished.recv_timeout(HANG);
+    // A download that Cancel did not stop goes on from here and installs the family.
     rig.store.release();
-    ended.expect("Cancel should stop the download while it is still held");
-    runner.join().unwrap();
+    runner.join();
     rig.fx.settle();
     assert_eq!(canceled_announcements(&rig.fx), 1);
     assert_eq!(rig.store.calls(), [Call::Install("Hack".into())], "the canceled family is not copied to the system fonts");
@@ -2396,20 +2490,18 @@ fn an_error_after_canceling_a_retry_leaves_no_download_failure() {
     rig.click("Install");
     deferred.runner()();
     rig.fx.settle();
-    let (failing, started) = mpsc::channel();
-    let (release, released) = mpsc::channel();
+    let (error, hold) = rig.stop();
     rig.store.fail_next_with(move || {
-        failing.send(()).unwrap();
-        released.recv_timeout(HANG).expect("the trial releases the error");
+        hold();
         "Download failed".into()
     });
 
     rig.click("Retry");
-    let runner = std::thread::spawn(deferred.runner());
-    started.recv_timeout(HANG).expect("the download reached the error");
+    let runner = rig.run(deferred.runner());
+    error.wait(&runner);
     rig.click("Cancel");
-    release.send(()).unwrap();
-    runner.join().unwrap();
+    error.release();
+    runner.join();
     rig.fx.settle();
 
     assert!(!rig.has_installed("Hack"));
@@ -2423,21 +2515,17 @@ fn the_panel_stays_busy_until_it_shows_the_install_result() {
     let mut rig = setup_jobs("busy-install", Arc::new(MemorySections::default()), deferred.clone());
     rig.allow();
     rig.type_into("Search", "Hack");
-    let (writing, started) = mpsc::channel();
-    let (release, released) = mpsc::channel();
-    rig.store.before_next_write(move || {
-        writing.send(()).unwrap();
-        released.recv_timeout(HANG).expect("the trial releases the write");
-    });
+    let (write, hold) = rig.stop();
+    rig.store.before_next_write(hold);
 
     assert!(!rig.panel.borrow().is_busy());
     rig.click("Install");
     assert!(rig.panel.borrow().is_busy(), "the install is queued");
-    let runner = std::thread::spawn(deferred.runner());
-    started.recv_timeout(HANG).expect("the install reached the write");
+    let runner = rig.run(deferred.runner());
+    write.wait(&runner);
     assert!(rig.panel.borrow().is_busy(), "the install is running");
-    release.send(()).unwrap();
-    runner.join().unwrap();
+    write.release();
+    runner.join();
     assert!(rig.panel.borrow().is_busy(), "the result awaits the next pass");
 
     rig.fx.settle();
@@ -2451,21 +2539,17 @@ fn an_install_cannot_be_canceled_while_writing_store_files() {
     let mut rig = setup_jobs("cancel-during-write", Arc::new(MemorySections::default()), deferred.clone());
     rig.allow();
     rig.type_into("Search", "Hack");
-    let (writing, started) = mpsc::channel();
-    let (release, released) = mpsc::channel();
-    rig.store.before_next_write(move || {
-        writing.send(()).unwrap();
-        released.recv_timeout(HANG).expect("the trial releases the write");
-    });
+    let (write, hold) = rig.stop();
+    rig.store.before_next_write(hold);
     rig.click("Install");
     rig.named(Role::BUTTON, "Cancel");
-    let runner = std::thread::spawn(deferred.runner());
-    started.recv_timeout(HANG).expect("the install reached the write");
+    let runner = rig.run(deferred.runner());
+    write.wait(&runner);
     rig.fx.settle();
     let can_cancel = rig.fx.by_label("Cancel").is_some();
     let installed_before_write = rig.has_installed("Hack");
-    release.send(()).unwrap();
-    runner.join().unwrap();
+    write.release();
+    runner.join();
     rig.fx.settle();
     assert!(!can_cancel, "the install has stopped accepting cancellation");
     assert!(!installed_before_write && rig.has_installed("Hack"), "the files are installed after the write resumes");
@@ -2499,12 +2583,8 @@ fn check_cancel_focus(name: &str, install: &str) {
     assert!(announcements.iter().all(|text| !text.starts_with("Installing")));
     assert!(rig.fx.by_label("Cancel").is_none());
 
-    let (writing, started) = mpsc::channel();
-    let (release, released) = mpsc::channel();
-    rig.store.before_next_write(move || {
-        writing.send(()).unwrap();
-        released.recv_timeout(HANG).expect("the trial releases the write");
-    });
+    let (write, hold) = rig.stop();
+    rig.store.before_next_write(hold);
 
     rig.click_in_sheet(install);
     let cancel = rig.sheet_button("Cancel");
@@ -2513,11 +2593,11 @@ fn check_cancel_focus(name: &str, install: &str) {
     let controls = rig.fx.tree().keys();
     let _ = craft_ui::runtime::frame::take_output(rig.fx.ctx());
 
-    let runner = std::thread::spawn(deferred.runner());
-    started.recv_timeout(HANG).expect("the install reached the write");
+    let runner = rig.run(deferred.runner());
+    write.wait(&runner);
     rig.fx.settle();
-    release.send(()).unwrap();
-    runner.join().unwrap();
+    write.release();
+    runner.join();
 
     let sheet = rig.named(Role::DIALOG, "Hack");
     let tree = rig.fx.tree();
@@ -2548,22 +2628,17 @@ fn an_install_cannot_be_canceled_while_copying_to_the_os_font_folder() {
     let mut rig = setup_jobs("cancel-after-install", Arc::new(MemorySections::default()), deferred.clone());
     rig.allow();
     rig.type_into("Search", "Hack");
-    let (copying, started) = mpsc::channel();
-    let (release, released) = mpsc::channel();
-    rig.store.before_next_copy(move || {
-        copying.send(()).unwrap();
-        released.recv_timeout(HANG).expect("the trial releases the copy");
-    });
+    let (copy, hold) = rig.stop();
+    rig.store.before_next_copy(hold);
     rig.click("Install");
     rig.named(Role::BUTTON, "Cancel");
-    let run = deferred.runner();
-    let runner = std::thread::spawn(run);
-    started.recv_timeout(HANG).expect("the install reached the copy");
+    let runner = rig.run(deferred.runner());
+    copy.wait(&runner);
     rig.fx.settle();
     let can_cancel = rig.fx.by_label("Cancel").is_some();
     let installing = rig.fx.texts().iter().any(|run| run.text.starts_with("Installing"));
-    release.send(()).unwrap();
-    runner.join().unwrap();
+    copy.release();
+    runner.join();
     assert!(installing, "the install is still in progress during the copy");
     assert!(!can_cancel, "the install cannot be canceled during the copy");
     rig.fx.settle();
@@ -2588,14 +2663,10 @@ fn the_focus_follows_a_pending_style_when_another_one_is_installed() {
     rig.click_in_sheet("Install");
     rig.click_in_sheet("Install");
 
-    let (writing, started) = mpsc::channel();
-    let (release_write, write_released) = mpsc::channel();
-    rig.store.before_next_write(move || {
-        writing.send(()).unwrap();
-        write_released.recv_timeout(HANG).expect("the trial releases the italic");
-    });
-    let runner = std::thread::spawn(deferred.runner());
-    started.recv_timeout(HANG).expect("the italic reached its write");
+    let (italic_write, hold) = rig.stop();
+    rig.store.before_next_write(hold);
+    let runner = rig.run(deferred.runner());
+    italic_write.wait(&runner);
     rig.fx.settle();
     let upright = "Variable 100–900";
     let before = rig.named(Role::LIST_ITEM, upright).rect;
@@ -2603,15 +2674,13 @@ fn the_focus_follows_a_pending_style_when_another_one_is_installed() {
     rig.fx.access(AccessActionKind::Focus, &cancel).settle();
     assert_eq!(rig.fx.tree().focused_key(), cancel.node);
 
-    let (downloading, started) = mpsc::channel();
-    let (release_download, download_released) = mpsc::channel();
+    let (upright_download, hold) = rig.stop();
     rig.store.fail_next_with(move || {
-        downloading.send(()).unwrap();
-        download_released.recv_timeout(HANG).expect("the trial releases the upright style");
+        hold();
         "Download failed".into()
     });
-    release_write.send(()).unwrap();
-    started.recv_timeout(HANG).expect("the italic is installed and the upright style downloads");
+    italic_write.release();
+    upright_download.wait(&runner);
     rig.fx.settle();
     let moved = rig.sheet_button("Cancel");
     assert!(rig.named(Role::LIST_ITEM, upright).rect.top() > before.top(), "the pending style moved down");
@@ -2619,8 +2688,8 @@ fn the_focus_follows_a_pending_style_when_another_one_is_installed() {
     assert_eq!(rig.fx.tree().focused_key(), cancel.node);
     let _ = craft_ui::runtime::frame::take_output(rig.fx.ctx());
     rig.key(Key::Enter);
-    release_download.send(()).unwrap();
-    runner.join().unwrap();
+    upright_download.release();
+    runner.join();
     rig.fx.settle();
     assert_eq!(canceled_announcements(&rig.fx), 1);
     assert_eq!(rig.store.calls().last(), Some(&Call::InstallFile("Varia".into(), "ofl/varia/Varia[wght].ttf".into())));
@@ -2914,19 +2983,15 @@ fn canceling_after_the_preview_download_discards_the_files() {
     let mut rig = setup_jobs("cancel-preview-after-download", Arc::new(MemorySections::default()), deferred.clone());
     rig.allow();
     rig.type_into("Search", "Hack");
-    let (downloaded, ready) = mpsc::channel();
-    let (release, released) = mpsc::channel();
-    rig.store.after_next_download(move || {
-        downloaded.send(()).unwrap();
-        released.recv_timeout(HANG).expect("the trial releases the download");
-    });
+    let (downloaded, hold) = rig.stop();
+    rig.store.after_next_download(hold);
 
     rig.click("Preview");
-    let runner = std::thread::spawn(deferred.runner());
-    ready.recv_timeout(HANG).expect("the preview files arrived");
+    let runner = rig.run(deferred.runner());
+    downloaded.wait(&runner);
     rig.click("Cancel");
-    release.send(()).unwrap();
-    runner.join().unwrap();
+    downloaded.release();
+    runner.join();
     rig.fx.settle();
 
     assert!(rig.fx.by_label("Preview").is_some(), "the canceled preview can be started again");
@@ -2999,32 +3064,26 @@ fn a_canceled_style_install_restores_a_removal_failure_until_an_install_finishes
     rig.click_in_sheet("Remove");
     rig.click_in_sheet("Install");
 
-    let (writing, started) = mpsc::channel();
-    let (release_write, write_released) = mpsc::channel();
-    rig.store.before_next_write(move || {
-        writing.send(()).unwrap();
-        write_released.recv_timeout(HANG).expect("the trial releases the first install");
-    });
-    let runner = std::thread::spawn(deferred.runner());
-    started.recv_timeout(HANG).expect("the first style reached its write");
+    let (first_write, hold) = rig.stop();
+    rig.store.before_next_write(hold);
+    let runner = rig.run(deferred.runner());
+    first_write.wait(&runner);
     rig.fx.settle();
     assert!(rig.present("Couldn't remove"), "the removal failed after the first style was queued");
 
     rig.click_in_sheet("Install");
     assert!(!rig.present("Couldn't remove"), "the second style hides the failure");
-    let (downloading, started) = mpsc::channel();
-    let (release_download, download_released) = mpsc::channel();
+    let (second_download, hold) = rig.stop();
     rig.store.fail_next_with(move || {
-        downloading.send(()).unwrap();
-        download_released.recv_timeout(HANG).expect("the trial releases the second install");
+        hold();
         "Download interrupted".into()
     });
-    release_write.send(()).unwrap();
-    started.recv_timeout(HANG).expect("the first style finished and the second started");
+    first_write.release();
+    second_download.wait(&runner);
     rig.fx.settle();
     rig.click_in_sheet("Cancel");
-    release_download.send(()).unwrap();
-    runner.join().unwrap();
+    second_download.release();
+    runner.join();
     rig.fx.settle();
     assert!(!rig.present("Couldn't remove"), "canceling the second style leaves the retired failure gone");
     assert!(!rig.present("Retry"));
@@ -3350,15 +3409,11 @@ fn late_style_cannot_be_applied(name: &str, replace: bool, resolve_target: bool)
     } else {
         rig.click_in_sheet("Install");
         rig.click_in_sheet("Remove all");
-        let (copying, installed) = mpsc::channel();
-        let (release, released) = mpsc::channel();
-        rig.store.before_next_copy(move || {
-            copying.send(()).unwrap();
-            released.recv_timeout(HANG).expect("the trial releases the copy");
-        });
-        let runner = std::thread::spawn(deferred.runner());
-        installed.recv_timeout(HANG).expect("the install reached the copy");
-        Some((release, runner))
+        let (copy, hold) = rig.stop();
+        rig.store.before_next_copy(hold);
+        let runner = rig.run(deferred.runner());
+        copy.wait(&runner);
+        Some((copy, runner))
     };
     if !resolve_target {
         std::fs::remove_file(dir.join("Varia-Italic.ttf")).unwrap();
@@ -3370,9 +3425,9 @@ fn late_style_cannot_be_applied(name: &str, replace: bool, resolve_target: bool)
     let new_face = rig.panel.borrow().installed().iter().flat_map(|family| &family.faces).any(|face| face.path.as_ref() == Some(&path));
     let apply_offered = rig.fx.by_label("Apply").is_some();
     let remove_offered = !resolve_target && rig.fx.by_label("Remove").is_some();
-    if let Some((release, runner)) = pending_install {
-        release.send(()).unwrap();
-        runner.join().unwrap();
+    if let Some((copy, runner)) = pending_install {
+        copy.release();
+        runner.join();
     } else {
         deferred.runner()();
     }
