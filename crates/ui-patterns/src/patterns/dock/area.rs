@@ -2358,8 +2358,9 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                 GroupParts { titles, hosted, menu, tab, states }
             })
         };
-        // A flyout's Float button floats the shown panel where the flyout is, as far as the panel may float.
-        let floats_out = scene.permissions(shown).movable && scene.permissions(shown).floatable;
+        // A flyout's Float button, where the dock turns it on, floats the shown panel where the flyout is, as far as
+        // the panel may float. The press below reads the same value, so a press only floats from a button this pass showed.
+        let floats_out = scene.config.flyout_float_button && scene.permissions(shown).movable && scene.permissions(shown).floatable;
         // The host's key of each source the group emits (its tabs and its bar), asked while the group reports its nodes:
         // the borrow lasts the call, never across the header hook, which borrows the host mutably.
         let source_key = |kind: &SourceKind<P>| panels.borrow().source_key(kind);

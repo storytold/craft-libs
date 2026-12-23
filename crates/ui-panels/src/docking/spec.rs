@@ -124,8 +124,16 @@ impl DockGrid {
     pub fn resolved(mut self, sizes: &DockSizes) -> Self {
         self.widths = match self.widths {
             GridWidths::Content { .. } => self.widths,
-            GridWidths::Rail(RailDensity::Regular) => GridWidths::Content { first: sizes.rail_first, step: sizes.rail_step },
-            GridWidths::Rail(RailDensity::Dense) => GridWidths::Content { first: sizes.dense_rail_first, step: sizes.dense_rail_step },
+            GridWidths::Rail(density) => {
+                let (button, first, step) = if density.is_dense() {
+                    (sizes.dense_rail_button, sizes.dense_rail_first, sizes.dense_rail_step)
+                } else {
+                    (sizes.rail_button, sizes.rail_first, sizes.rail_step)
+                };
+                // Only the button in each cell is scaled: the padding and the gaps keep their size.
+                let grown = density.scale(button) - button;
+                GridWidths::Content { first: first + grown, step: step + grown }
+            }
         };
         self
     }
