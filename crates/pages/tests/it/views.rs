@@ -2336,6 +2336,33 @@ fn a_wide_right_to_left_spread_is_entered_at_the_edge_the_reader_comes_from() {
     assert!(spread.x0 >= shown.offset.0 && spread.x1 - shown.offset.0 > view, "the earlier spread shows from its left edge: {spread:?}");
 }
 
+/// A new right-to-left two-page view with a cover opens on the cover from its right edge, not at the right edge of a
+/// later spread wider than the view, where the cover's row shows nothing.
+#[trial]
+fn a_right_to_left_view_with_a_cover_opens_on_the_cover() {
+    let (_fixture, _, out) = layout_rig(
+        3,
+        state_with(|s| {
+            s.continuous = false;
+            s.display = PageDisplay::TwoUp;
+            s.cover = true;
+            s.rtl = true;
+            s.fit = Fit::None;
+            s.zoom = 2.0;
+        }),
+    );
+    let shown = out.borrow();
+    let (cover, view) = (shown.rects[0], f64::from(shown.view.width()));
+    let spread = shown.rects[1].union(shown.rects[2]);
+    assert!(spread.width() > view, "precondition: the later spread is wider than the view");
+    assert!(spread.x1 > cover.x1 + view, "precondition: the spread's right edge is a view past the cover's");
+    assert!(
+        cover.x1 > shown.offset.0 && cover.x1 - shown.offset.0 <= view,
+        "the cover shows from its right edge: {cover:?} at {:?} in a view {view} wide",
+        shown.offset
+    );
+}
+
 /// In a continuous view the current page is the one that shows the most of itself, the topmost of a tie; the page
 /// gone to stays current while it shows wholly or as much as any other, as the reader scrolls (production's rule,
 /// not the page under the view's middle).

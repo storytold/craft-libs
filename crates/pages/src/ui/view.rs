@@ -94,11 +94,12 @@ pub struct PageViewState {
     /// Right-to-left reading order ([`LayoutOptions::rtl`]): two-page spreads are the mirror image
     /// of left to right, the earlier page of each pair on the right and the cover alone left of the
     /// centre line, while a page alone at the end stays centred (PdfCraft's #2339); a new view with
-    /// `offset.0` left at 0 and no go-to starts at the right edge, where reading begins; at a spread's
-    /// edge plain Left turns forward and Right back, while Cmd or Ctrl with them, Page Up and Down,
-    /// Home, End, Up and Down keep document order. Right-to-left columns turn with the arrows in
-    /// document order and open at the left edge. The view lays out with this value, not the
-    /// `rtl` of the options it is given, as it does for `display`, `cover` and `continuous`.
+    /// `offset.0` left at 0 and no go-to starts at the right edge of the row it shows, where
+    /// reading begins; at a spread's edge plain Left turns forward and Right back, while Cmd or
+    /// Ctrl with them, Page Up and Down, Home, End, Up and Down keep document order. Right-to-left
+    /// columns turn with the arrows in document order and open at the left edge. The view lays out
+    /// with this value, not the `rtl` of the options it is given, as it does for `display`, `cover`
+    /// and `continuous`.
     pub rtl: bool,
     /// Separate pages with a gap and shadow; off joins adjacent page edges.
     pub page_gaps: bool,
@@ -1132,10 +1133,14 @@ fn run_pass(
         state.offset = go_to_offset(top, &geo, state.continuous, state.offset, (vw, vh), &build.spacing, build.go_to_place);
     }
     // Left to right, a new view starts at x = 0, where reading begins. Right to left, two-page spreads begin at their
-    // right edge, so a new view with no offset placed and no go-to starts there; else a spread wider than the view
-    // would open on its later page and the first Left would turn past the earlier one unseen.
+    // right edge, so a new view with no offset placed and no go-to starts at the right edge of the current row; else a
+    // spread wider than the view would open on its later page and the first Left would turn past the earlier one
+    // unseen. The row's edge, not the content's: a cover sits left of the centre line, and a wider spread after it
+    // would put the content's right edge past it.
     if mem.offset.is_none() && state.go_to.is_none() && state.rtl && state.display == PageDisplay::TwoUp && state.offset.0 == 0.0 {
-        state.offset.0 = offset_range(geo.doc.x0, geo.doc.x1, vw).1;
+        let (lo, hi) = offset_range(geo.doc.x0, geo.doc.x1, vw);
+        let right = row_rect(&geo, state.current, &build.layout_options(&state)).map_or(hi, |row| row.x1 + build.spacing.side - vw);
+        state.offset.0 = clamp_between(right, lo, hi);
     }
     state.zoom = geo.scale / SCREEN_POINTS_PER_POINT;
 
