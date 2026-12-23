@@ -928,6 +928,22 @@ fn a_deferred_second_click_release_activates_once_without_becoming_a_hold() {
     }
 }
 
+/// An owed release seen while a newer press holds the button belongs to the ended press, not to that newer one.
+#[trial]
+fn a_deferred_second_click_release_is_not_a_hold_when_a_newer_press_is_down() {
+    for command in [None, Some(EditCommands::Paste)] {
+        let mut rig = build_double(false, command, true);
+        let target = button(&rig);
+        rig.fixture.click(&target).idle(2);
+        assert_eq!(fired(&rig), 1);
+        let at = target.center();
+        rig.fixture.frame(vec![press(at), craft_ui::testing::pointer::release(at)]);
+        rig.fixture.advance(HELD).frame(vec![press(at)]);
+        assert_eq!(fired(&rig), 1, "the owed click activates once although a newer press is down");
+        assert_eq!(rig.selected.borrow().len(), if command.is_some() { 0 } else { 2 });
+    }
+}
+
 /// A genuine hold, including the second press of a pair, still suppresses the click command.
 #[trial]
 fn real_holds_after_single_or_double_press_keep_their_release_suppression() {
