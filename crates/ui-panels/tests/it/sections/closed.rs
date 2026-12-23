@@ -38,3 +38,35 @@ fn a_closed_section_leaves_no_more_room_under_its_header_than_an_open_one_under_
         assert!(closed <= open + 0.5, "{look:?}: closed, {closed} px under the header; open, {open} px under the body");
     }
 }
+
+/// While a section closes, its body is covered from the bottom up and the section under it rises; the body's row is not
+/// slid up by the gap under the header as that gap shrinks, so it keeps its place, and its pixels, until it is covered.
+#[trial]
+fn a_closing_sections_body_keeps_its_place_while_it_is_covered() {
+    use craft_behavior::MotionMode;
+    let open = Rc::new(Cell::new(true));
+    let (row, next) = (Rc::new(Cell::new(Rect::NOTHING)), Rc::new(Cell::new(Rect::NOTHING)));
+    let (open_in, row_in, next_in) = (Rc::clone(&open), Rc::clone(&row), Rc::clone(&next));
+    let mut fixture = Fixture::new(move |ui| {
+        Stack::new().show(ui, |ui, _| {
+            let mut shown = open_in.get();
+            Section::new("Rulers").open(Bind::bound(&mut shown)).show(ui, |ui, _| {
+                row_in.set(Text::new("Pixels").show(ui).rect);
+            });
+            next_in.set(Text::new("Next").show(ui).rect);
+        });
+    });
+    fixture.motion(MotionMode::Full).room(Vec2::new(400.0, 300.0)).settle();
+    let (rest, rest_next) = (row.get(), next.get());
+    open.set(false);
+    let mut rose = false;
+    for _ in 0..4 {
+        fixture.advance(0.016).frame(Vec::new());
+        rose |= next.get().top() < rest_next.top() - 0.5;
+        if next.get().top() > rest.top() {
+            let top = row.get().top();
+            assert!((top - rest.top()).abs() < 0.01, "the closing body's row stays where it stood open: {top} against {}", rest.top());
+        }
+    }
+    assert!(rose, "the section under it rises while the body closes: {:?} from {rest_next:?}", next.get());
+}

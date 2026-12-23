@@ -2220,8 +2220,10 @@ impl BodyHooks<'_> {
         let props = plan.props;
         let body_env = plan.body_env.as_ref().expect("the label step ran");
         let reveal_clip = (plan.animated && self.presence.t < 1.0).then(|| {
+            // The body stands `slide` below its line, so the line's share of the body ends that much higher in it.
             let body_rect = plan.body_rect;
-            Rect::from_min_max(body_rect.min, Pos2::new(body_rect.max.x, body_rect.min.y + self.body_height() * self.presence.t))
+            let shown = (self.body_height() * self.presence.t - plan.regions.slide).max(0.0);
+            Rect::from_min_max(body_rect.min, Pos2::new(body_rect.max.x, body_rect.min.y + shown))
         });
         let run = BodyRun {
             ctx: &plan.ctx,

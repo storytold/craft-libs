@@ -248,6 +248,10 @@ pub(super) struct Regions {
     pub(super) beside: f32,
     /// The bands of the rules between the regions (`RuleBands`), each with the side its rule runs along.
     pub(super) rules: [Option<(Rect, RectSide)>; 4],
+    /// How far the body stands below where the shrinking gap under a stacked header puts the body's line while the body
+    /// opens or closes: the gap's share the presence has taken away. The body keeps the place it has open and is
+    /// covered or revealed from its bottom (`BodyHooks::body_step`); 0 once it rests.
+    pub(super) slide: f32,
 }
 
 impl Regions {
@@ -597,7 +601,11 @@ impl<'b> BodyHooks<'b> {
         let (rise, give) = self.header_band_room(header_h, inline);
         let header_top = inner.min.y + self.rules.above_band() - rise;
         let header = band(header_top, if props.header.is_some() { header_top + header_h.max(0.0) + give } else { header_top });
-        let mut body = band(top, bottom);
+        // While the body opens or closes, the gap under a stacked header shrinks with its presence, so the body's line
+        // rises; the body itself keeps the place it has open and is covered from the bottom, so its content does not
+        // slide by fractions of a pixel.
+        let slide = if inline || header_h <= 0.0 { 0.0 } else { self.header_gap * (1.0 - self.presence.t).clamp(0.0, 1.0) };
+        let mut body = band(top, bottom).translate(Vec2::new(0.0, slide));
         let header = if inline {
             // The header keeps the width it measured, none when it measured nothing; before its first measure it
             // takes the whole line. The body takes the rest.
@@ -676,7 +684,7 @@ impl<'b> BodyHooks<'b> {
             let x = if rtl { end.max.x } else { end.min.x - self.rules.end };
             (Rect::from_x_y_ranges(x..=x + self.rules.end, top..=bottom), RectSide::end(rtl))
         });
-        Regions { header, body, end, footer, parts_footer, beside: width - body.width(), rules: [above, under, footer_rule, end_rule] }
+        Regions { header, body, end, footer, parts_footer, beside: width - body.width(), rules: [above, under, footer_rule, end_rule], slide }
     }
 }
 
