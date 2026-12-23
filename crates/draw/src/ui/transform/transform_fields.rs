@@ -267,6 +267,8 @@ pub struct TransformFields<'a> {
     edit_target: Option<egui::IdSalt>,
     /// The decimals of the length fields, set by [`length_decimals`](Self::length_decimals).
     length_decimals: Option<fn(UnitKind) -> usize>,
+    /// The decimals of X and Y alone, set by [`position_decimals`](Self::position_decimals).
+    position_decimals: Option<fn(UnitKind) -> usize>,
     /// The step of the length fields, set by [`length_steps`](Self::length_steps).
     length_steps: Option<fn(UnitKind) -> f64>,
 }
@@ -295,6 +297,7 @@ impl<'a> TransformFields<'a> {
             document: None,
             edit_target: None,
             length_decimals: None,
+            position_decimals: None,
             length_steps: None,
         }
     }
@@ -412,6 +415,14 @@ impl<'a> TransformFields<'a> {
         self
     }
 
+    /// The most decimals X and Y show for their unit, in place of [`length_decimals`](Self::length_decimals) and the
+    /// unit's own; W and H keep theirs. `rule(UnitKind::Pixels)` returning 2 shows a reference point on a half pixel
+    /// as 257.5.
+    pub fn position_decimals(mut self, rule: fn(UnitKind) -> usize) -> Self {
+        self.position_decimals = Some(rule);
+        self
+    }
+
     /// Shows the fields.
     pub fn show(self, ui: &mut Ui) -> TransformFieldsOutput {
         let TransformFields {
@@ -435,6 +446,7 @@ impl<'a> TransformFields<'a> {
             document,
             edit_target,
             length_decimals,
+            position_decimals,
             length_steps,
         } = self;
         let env = Env::of(ui);
@@ -461,6 +473,7 @@ impl<'a> TransformFields<'a> {
             document,
             edit_target,
             length_decimals,
+            position_decimals,
             length_steps,
             out: Out::default(),
         };
@@ -512,6 +525,7 @@ struct Cells<'a> {
     document: Option<craft_behavior::kurbo::Size>,
     edit_target: Option<egui::IdSalt>,
     length_decimals: Option<fn(UnitKind) -> usize>,
+    position_decimals: Option<fn(UnitKind) -> usize>,
     length_steps: Option<fn(UnitKind) -> f64>,
     out: Out,
 }
@@ -577,6 +591,7 @@ impl Cells<'_> {
             document: self.document,
             relative,
             length_decimals: self.length_decimals,
+            position_decimals: self.position_decimals,
             length_steps: self.length_steps,
         };
         // A new edit target's fields read its own row and start box: the gestures begun for the old target are forgotten.
