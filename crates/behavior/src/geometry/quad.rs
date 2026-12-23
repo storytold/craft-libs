@@ -341,11 +341,22 @@ impl BoxRules {
         if refused { TransformMode::Free } else { self.mode }
     }
 
-    /// Whether a drag of `part` changes the box: in Distort, Scale and Skew everything but the outside; the outside
-    /// only where rotating is allowed; and never a handle the box does not [show](Self::shows). A click outside a
-    /// refused zone still applies the box (the transform box declares the outside for clicks).
+    /// The mode a drag of `part` follows: a Perspective side over content that refuses skewing scales as Free Transform
+    /// does.
+    fn part_mode(&self, part: BoxPart) -> TransformMode {
+        match (self.effective_mode(), part) {
+            (TransformMode::Perspective, BoxPart::Edge(_)) if !self.allow.skew => TransformMode::Free,
+            (mode, _) => mode,
+        }
+    }
+
+    /// Whether a drag of `part` changes the box: in Distort, Scale and Skew everything but the outside, a Distort side
+    /// only where skewing is allowed; the outside only where rotating is allowed; and never a handle the box does not
+    /// [show](Self::shows). A click outside a refused zone still applies the box (the transform box declares the
+    /// outside for clicks).
     pub fn allows(&self, part: BoxPart) -> bool {
         let by_mode = match self.effective_mode() {
+            TransformMode::Distort if matches!(part, BoxPart::Edge(_)) => self.allow.skew,
             TransformMode::Distort | TransformMode::Scale | TransformMode::Skew => part != BoxPart::Outside,
             _ => true,
         };
@@ -389,7 +400,7 @@ impl BoxRules {
     /// `drag_modifiers`) does to the box, or `None` where the rules
     /// refuse the part ([`allows`](Self::allows)). [`drag`] acts on this kind.
     pub fn drag_kind(&self, part: BoxPart, mods: Mods) -> Option<BoxDrag> {
-        self.allows(part).then(|| resolve_kind(self.effective_mode(), part, self.drag_modifiers(part, mods)))
+        self.allows(part).then(|| resolve_kind(self.part_mode(part), part, self.drag_modifiers(part, mods)))
     }
 }
 
@@ -486,9 +497,9 @@ struct Gesture {
 /// A drag in the rules' effective mode. Content that refuses distorting stays a parallelogram
 /// (editable type), so a Skew corner slides its whole edge.
 fn apply_mode_drag(g: &Gesture, p: Point, rules: &BoxRules, mut mods: Mods) -> BoxState {
-    let (mode, parallel) = (rules.effective_mode(), !rules.allow.distort);
-    // Distort and Perspective move a side as a skew only over content that skews, on a box not distorted yet.
-    let plain_side = matches!(g.part, BoxPart::Edge(_)) && !(rules.allow.skew && BoxState::new(g.quad0, g.pivot0).is_parallelogram());
+    let (mode, parallel) = (rules.part_mode(g.part), !rules.allow.distort);
+    // Distort and Perspective move a side as a skew only on a box not distorted yet.
+    let plain_side = matches!(g.part, BoxPart::Edge(_)) && !BoxState::new(g.quad0, g.pivot0).is_parallelogram();
     match (resolve_kind(mode, g.part, mods), g.part) {
         // A corner moves alone along one of its two edges, whichever the drag mostly follows; ⌥
         // moves the opposite corner the other way.

@@ -1,6 +1,6 @@
 //! Side handles in Distort and Perspective: a side moves with its two corners.
 
-use craft_behavior::geometry::{BoxAllow, BoxPart, BoxRules, BoxState, TransformMode, drag};
+use craft_behavior::geometry::{BoxAllow, BoxDrag, BoxPart, BoxRules, BoxState, TransformMode, drag};
 use craft_keymap::Mods;
 use kurbo::{Point, Rect, Vec2};
 
@@ -60,8 +60,9 @@ fn a_side_of_a_distorted_box_is_not_skewed() {
 
 #[test]
 fn content_that_refuses_skewing_has_no_side_skew() {
-    for mode in MODES {
+    for (mode, kind) in [(TransformMode::Distort, None), (TransformMode::Perspective, Some(BoxDrag::Scale))] {
         let rules = BoxRules::in_mode(mode).with_allow(BoxAllow::new(true, false, true));
         assert_moved(upright(), side_drag(rules, upright(), 0, Vec2::new(12.0, 0.0)), &[], Vec2::ZERO);
+        assert_eq!(rules.drag_kind(BoxPart::Edge(0), Mods::NONE), kind, "{mode:?}");
     }
 }
