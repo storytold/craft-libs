@@ -217,7 +217,7 @@ pub fn kind_of(code: i32) -> Kind {
 
 #[expect(clippy::cast_possible_truncation, reason = "DXF numeric parsing intentionally truncates finite real values to i64.")]
 fn typed(code: i32, text: &str) -> Value {
-    let t = text.trim();
+    let t = trim(text);
     match kind_of(code) {
         Kind::Real => match t.parse::<f64>() {
             Ok(v) if v.is_finite() => Value::Real(v),
@@ -424,7 +424,8 @@ fn unescape_owned(s: String) -> String {
 }
 
 fn has_escape(s: &str) -> bool {
-    s.contains("\\U+") || s.contains("\\M+")
+    // Nearly every string has no backslash at all, which one quick search finds.
+    s.contains('\\') && (s.contains("\\U+") || s.contains("\\M+"))
 }
 
 /// The longest escape: a surrogate pair of two `\U+XXXX` (14 characters).
@@ -484,7 +485,7 @@ fn ascii_lines(text: &str) -> impl Iterator<Item = &str> {
         if rest.is_empty() {
             return None;
         }
-        let end = rest.find(['\r', '\n']).unwrap_or(rest.len());
+        let end = line_end(rest.as_bytes()).unwrap_or(rest.len());
         let line = rest.get(..end).unwrap_or_default();
         let after = rest.get(end..).unwrap_or_default();
         rest = after.strip_prefix("\r\n").or_else(|| after.strip_prefix(['\r', '\n'])).unwrap_or(after);
@@ -498,7 +499,7 @@ fn byte_lines(mut rest: &[u8]) -> impl Iterator<Item = &[u8]> {
         if rest.is_empty() {
             return None;
         }
-        let end = rest.iter().position(|&b| b == b'\r' || b == b'\n').unwrap_or(rest.len());
+        let end = line_end(rest).unwrap_or(rest.len());
         let line = &rest[..end];
         let after = &rest[end..];
         rest = match after {
@@ -507,6 +508,34 @@ fn byte_lines(mut rest: &[u8]) -> impl Iterator<Item = &[u8]> {
         };
         Some(line)
     })
+}
+
+/// The position of the first CR or LF in `bytes`, found eight bytes at a time: the lines of a
+/// DXF are a few bytes each, and a large drawing has tens of millions of them.
+fn line_end(bytes: &[u8]) -> Option<usize> {
+    const CR: u64 = u64::from_ne_bytes([b'\r'; 8]);
+    const LF: u64 = u64::from_ne_bytes([b'\n'; 8]);
+    const LOW: u64 = u64::from_ne_bytes([0x01; 8]);
+    const HIGH: u64 = u64::from_ne_bytes([0x80; 8]);
+    // Nonzero exactly when a byte of `x` is zero.
+    let zero_in = |x: u64| x.wrapping_sub(LOW) & !x & HIGH != 0;
+    let (words, tail) = bytes.as_chunks::<8>();
+    for (i, w) in words.iter().enumerate() {
+        let x = u64::from_ne_bytes(*w);
+        if zero_in(x ^ CR) || zero_in(x ^ LF) {
+            return w.iter().position(|&b| b == b'\r' || b == b'\n').map(|j| i * 8 + j);
+        }
+    }
+    tail.iter().position(|&b| b == b'\r' || b == b'\n').map(|j| words.len() * 8 + j)
+}
+
+/// `s.trim()`, without walking the characters when both ends are plain ASCII: the ASCII
+/// whitespace is cut, and only text that then starts or ends with a character `trim_ascii`
+/// keeps but `trim` may not (a vertical tab, or any non-ASCII character) is trimmed in full.
+fn trim(s: &str) -> &str {
+    let t = s.trim_ascii();
+    let plain = |b: Option<&u8>| b.is_none_or(|&b| b.is_ascii() && b != 0x0b);
+    if plain(t.as_bytes().first()) && plain(t.as_bytes().last()) { t } else { s.trim() }
 }
 
 /// Parse ASCII DXF text into typed tags.
@@ -564,7 +593,7 @@ fn visit_ascii_tags(text: &str, max_tags: usize, recover: bool, mut visit: impl 
     let mut damaged = None;
     loop {
         let Some((ln, code_line)) = lines.next() else { break };
-        let ct = code_line.trim();
+        let ct = trim(code_line);
         if ct.is_empty() {
             continue;
         }
@@ -1189,6 +1218,34 @@ pub fn record_slices(tags: &[Tag]) -> Vec<(String, &[Tag])> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Line ends are found as a search for either character finds them, at every offset into
+    /// the eight-byte words and past them.
+    #[test]
+    fn line_end_finds_the_first_cr_or_lf() {
+        let texts =
+            ["", "abc", "\n", "\r", "  10\r\n1.5\r\n", "0123456789abcdef\nx", "0123456789abcdefg\r", "é\u{a0}\n", "1234567\n", "12345678\r\n"];
+        for text in texts {
+            for start in 0..=text.len() {
+                let bytes = &text.as_bytes()[start..];
+                assert_eq!(line_end(bytes), bytes.iter().position(|&b| b == b'\r' || b == b'\n'), "{text:?} from {start}");
+            }
+        }
+    }
+
+    /// The fast trim gives what `str::trim` gives, whatever whitespace is at either end.
+    #[test]
+    fn trim_matches_str_trim() {
+        let ends = ["", " ", "\t", "\r\n", "\u{b}", "\u{c}", "\u{a0}", "\u{85}", "\u{3000}", " \u{b} ", "\u{a0} "];
+        for inner in ["", "10", "é", "A B", "\u{b}x", "x\u{a0}"] {
+            for left in ends {
+                for right in ends {
+                    let s = format!("{left}{inner}{right}");
+                    assert_eq!(trim(&s), s.trim(), "{s:?}");
+                }
+            }
+        }
+    }
 
     /// The writer's own code and real formatting gives the text `format!` gave.
     #[test]
