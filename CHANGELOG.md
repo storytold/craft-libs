@@ -1151,11 +1151,12 @@ Breaking (migrate as shown):
 - `<app>:save` carries `saveAs` and `export` (`SaveKind`): a copy posts `saveAs: false, export: true`, Save As `saveAs: true, export: false`. `Host::post_save_kind` and `files::page_save_for` post it; `post_save` stays.
 - A host advertises `export: true` in its `<app>:host` reply to receive copies separately. For a host without that capability, direct calls to `Host::post_save_kind(..., SaveKind::Export)` return an error for the caller to handle. `BrowserFiles` falls back to a browser download when configured with `files::page_save_for`.
 
-### craft-web-host: a host can leave out the app's title bar and File tab
+### craft-web-host: an app can leave out its title bar and File tab when its host asks
 
 - New `Chrome`, read from `?chrome=none|notitlebar|nofiletab` on the frame's URL or `data-chrome` on the canvas
-  (`Chrome::detect`, and `web::chrome(canvas)` in a web build), with GridCraft's values (`ChromeValue`): an embedding
-  host that owns the files can keep the app's own Open and Save As out of reach. Anything else keeps the whole frame.
+  (`Chrome::detect`, and `web::chrome(canvas)` in a web build), with GridCraft's values (`ChromeValue`). An app
+  that draws its frame by it keeps its own Open and Save As away from a host that owns the files. Unknown query values
+  are skipped, then the canvas attribute is read; with no known value in either, the app keeps its whole frame.
   New `Host::post_ready_honouring_chrome` sends `ready` with `chrome`, the values the app names, so the host knows
   whether it still has to cover the app's frame (storytold/craft-libs#610).
 
