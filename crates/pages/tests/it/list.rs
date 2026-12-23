@@ -174,37 +174,6 @@ fn select_all_keeps_the_clicked_row_and_can_be_left_to_the_app() {
     }
 }
 
-/// By default an unlocked row that is neither hovered nor selected draws no lock, and a locked one does. With
-/// `show_open_locks` the unlocked row draws its open lock too, and a click on it reports the lock either way.
-#[trial]
-fn show_open_locks_draws_the_open_lock_on_every_row() {
-    for shown in [false, true] {
-        let seen: Seen = Rc::default();
-        let sink = Rc::clone(&seen);
-        let mut fixture = Fixture::new(move |ui| {
-            let rows = [PageListRow::new("Cover"), PageListRow::new("Spread"), PageListRow::new("Back").locked(true)];
-            let mut picked = Selection::single(0);
-            let list = PageList::new("Artboards", &rows, &mut picked, 0);
-            // The default case leaves the option unset, so it checks `PageList::new`'s own default.
-            let list = if shown { list.show_open_locks(true) } else { list };
-            sink.borrow_mut().extend(list.show(ui).events);
-        });
-        fixture.room(PANEL);
-        fixture.settle();
-        let shapes = fixture.frame_shapes();
-        let draws = |fixture: &Fixture, name: &str| {
-            let lock = fixture.by_label(name).expect("every row exposes its lock").rect;
-            shapes.iter().any(|shape| matches!(shape, egui::Shape::Mesh(mesh) if lock.contains(mesh.calc_bounds().center())))
-        };
-        assert!(draws(&fixture, "Unlock Back"), "a locked row draws its lock");
-        assert_eq!(draws(&fixture, "Lock Spread"), shown, "an unlocked row at rest draws its open lock only with show_open_locks");
-        let lock = fixture.by_label("Lock Spread").expect("the open lock").rect.center();
-        seen.borrow_mut().clear();
-        fixture.click_at(lock).settle();
-        assert!(seen.borrow().contains(&PageListEvent::lock(1, true)), "a click on the open lock reports the lock: {:?}", seen.borrow());
-    }
-}
-
 /// Both labels remain available to accessibility. Only the active row paints a filled color square,
 /// and changing the active row changes which square is filled.
 #[trial]

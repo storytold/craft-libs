@@ -214,10 +214,9 @@ impl Outcome for PageListOutput {
 
 /// The list, built per pass.
 ///
-/// - Rows are `ListRow`s under no header row: the number, the name, the lock (shown while locked; an open one on a
-///   hovered, selected or focused row, or on every row with [`show_open_locks`](Self::show_open_locks)) and the options
-///   icon as trailing parts. The active row is the list's current item and its lead. A double click on the number fits
-///   the row (`Fit`).
+/// - Rows are `ListRow`s under no header row: the number, the name, the lock (shown while locked, on hover
+///   otherwise) and the options icon as trailing parts. The active row is the list's current item and its lead. A
+///   double click on the number fits the row (`Fit`).
 /// - Pointer, keys, rename and drag are the table's: click activates and picks; Shift-click extends,
 ///   Cmd/Ctrl-click toggles; one Tab stop, up and down move the active row, F2 renames, Enter activates, Delete and
 ///   Backspace delete, Cmd/Ctrl+] and [ move the picked rows, the Menu key and Shift+F10 open the menu. Select All
@@ -233,14 +232,13 @@ pub struct PageList<'a> {
     rename: Option<usize>,
     document: Option<u64>,
     select_all: bool,
-    open_locks: bool,
 }
 
 impl<'a> PageList<'a> {
     /// A list named `label` of `rows`, with `picked` as the selection and `active` as the page or artboard being
     /// edited.
     pub fn new(label: impl Into<Label>, rows: &'a [PageListRow], picked: &'a mut Selection<usize>, active: usize) -> Self {
-        PageList { label: label.into(), rows, picked, active, rename: None, document: None, select_all: true, open_locks: false }
+        PageList { label: label.into(), rows, picked, active, rename: None, document: None, select_all: true }
     }
 
     /// The document the list shows, so the list's own state (rename, scroll, lead) is per document: a rename left
@@ -263,14 +261,6 @@ impl<'a> PageList<'a> {
         self
     }
 
-    /// Whether every unlocked row shows its open lock at rest (off by default). Off, the open lock shows only on a
-    /// hovered, selected or focused row. A locked row shows its lock either way.
-    #[must_use]
-    pub fn show_open_locks(mut self, on: bool) -> Self {
-        self.open_locks = on;
-        self
-    }
-
     /// Starts renaming `row` (the app's Rename command): its field opens at the list's next pass.
     #[must_use]
     pub fn start_rename(mut self, row: usize) -> Self {
@@ -280,7 +270,7 @@ impl<'a> PageList<'a> {
 
     /// Shows the list and returns its response and the events for the app to apply.
     pub fn show(self, ui: &mut Ui) -> PageListOutput {
-        let PageList { label, rows, picked, active, rename, document, select_all, open_locks } = self;
+        let PageList { label, rows, picked, active, rename, document, select_all } = self;
         // Row numbers restart in every document, so with a document the list's state (the panel's scroll and the
         // table inside it) is keyed by the list's label and the document.
         let panel = Panel::new(label.clone());
@@ -357,8 +347,6 @@ impl<'a> PageList<'a> {
                         let fill = |template: &Label| Label::from(WordTemplate::new(template.as_str()).fill(&[("row", &rows[row].name)]));
                         let item = if rows[row].locked {
                             item.trailing_part(LOCK, TrailingFace::Icon(IconSpec::svg(IconId::new("lock"))), fill(&words.unlock_row))
-                        } else if open_locks {
-                            item.trailing_part(LOCK, TrailingFace::Icon(IconSpec::svg(IconId::new("lock_open"))), fill(&words.lock_row))
                         } else {
                             item.trailing_part_revealed(LOCK, TrailingFace::Icon(IconSpec::svg(IconId::new("lock_open"))), fill(&words.lock_row))
                         };

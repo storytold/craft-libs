@@ -4,7 +4,7 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
-### craft-ui-contract, craft-ui-widgets, craft-pages: the buttons at the end of a selected row blend with its fill
+### craft-ui-contract, craft-ui-widgets: the buttons at the end of a selected row blend with its fill
 
 - The icon buttons and toggles at the end of a selected `ListRow`, its "More" button included, show the pointer and the
   press as a translucent tint over the row's fill, and their glyphs take the ink of that fill. Before, they painted the
@@ -14,8 +14,6 @@ All crates share the workspace version. See [the versioning policy](docs/version
   because the accent can be the selection's own color.
 - `PaintUi::face_on_fill` paints a part's face that way in any composite, and `StyleCx::on_fill` tells a style that its
   component is such a face.
-- `PageList::show_open_locks(true)` shows the open lock on every unlocked row. It is off by default: the open lock then
-  shows on a hovered, selected or focused row, as before.
 
 ### craft-ipc: the date check of a link record uses jiff instead of chrono
 
