@@ -562,11 +562,12 @@ fn a_titled_window_shows_the_menu_button_the_host_asks_for() {
         let mut workspace = Arc::new(Workspace::new(Layout::new(Some(Node::tabs(vec![1usize, 2], 0)), vec![window])));
         let specs = Tracked::new(Specs);
         let mut fixture = Fixture::new(move |ui| {
-            let config = DockConfig::default().titled_headers(true);
+            // The title row's own Close button would share the menu row's name.
+            let config = DockConfig::default().titled_headers(true).close_button(false);
             DockArea::new("Dock", Bind::bound(&mut workspace), &specs, &mut HoldsOpen, config).show(ui);
         });
         fixture.room(Vec2::new(1200.0, 600.0)).settle();
-        let button = fixture.by_label("Panel Menu");
+        let button = fixture.by_label(&format!("Panel {panel} menu"));
         assert_eq!(button.is_some(), asked, "panel {panel}'s window");
         if let Some(button) = button {
             fixture.click(&button).idle(2);
