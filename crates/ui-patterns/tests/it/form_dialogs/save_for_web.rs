@@ -463,6 +463,13 @@ fn slices_and_palette_edits_follow_the_settings() {
     assert_eq!(result.options.slices, WebSlices::Selected(vec![1, 2]), "Save answers the selected slices");
 }
 
+/// Whether a control named Transparency Amount reports a value that starts with `start`.
+fn amount_reads(fixture: &Fixture, start: &str) -> bool {
+    let tree = fixture.tree();
+    let named = |key| tree.name_of(key) == Some("Transparency Amount");
+    tree.keys().into_iter().any(|key| named(key) && tree.value_of(key).is_some_and(|value| value.starts_with(start)))
+}
+
 /// GIF and PNG-8 with Transparency show the Transparency Dither list and its amount, greyed unless Diffusion; settings
 /// saved before the list existed read as no transparency dither at 100 %.
 #[trial]
@@ -474,7 +481,7 @@ fn the_transparency_dither_rows_follow_the_format_and_the_method() {
     assert!(fixture.by_label("Transparency Dither").is_some(), "GIF with Transparency shows the list");
     let amount = fixture.by_label("Transparency Amount").expect("the amount shows without Diffusion");
     assert!(fixture.tree().is_disabled_key(amount.node), "and is greyed");
-    assert!(fixture.tree().value_of(amount.node).is_some_and(|value| value.starts_with('0')), "and reads 0");
+    assert!(amount_reads(&fixture, "0"), "and reads 0");
 
     let select = fixture.by_label("Transparency Dither").expect("the Transparency Dither list");
     fixture.click(&select).settle();
@@ -487,7 +494,7 @@ fn the_transparency_dither_rows_follow_the_format_and_the_method() {
     assert_eq!(current(&host).transparency_dither, Dither::Diffusion, "the pick is the setting");
     let amount = fixture.by_label("Transparency Amount").expect("Diffusion shows its amount");
     assert!(!fixture.tree().is_disabled_key(amount.node), "Diffusion can edit the amount");
-    assert!(fixture.tree().value_of(amount.node).is_some_and(|value| value.starts_with("100")), "the stored amount is back");
+    assert!(amount_reads(&fixture, "100"), "the stored amount is back");
 
     let transparency = fixture.by_label("Transparency").expect("the Transparency check box");
     fixture.click(&transparency).settle();
@@ -524,6 +531,8 @@ fn the_opted_in_vector_dialog_picks_artboard_fill_and_dither_from_the_preset() {
     let (host, mut fixture) = open(web);
     let fill = fixture.by_label("Include Artboard Fill").expect("the opted-in fill checkbox");
     assert!(current(&host).include_artboard_fill);
+    fixture.access(AccessActionKind::ScrollIntoView, &fill).settle();
+    let fill = fixture.by_label("Include Artboard Fill").expect("the fill checkbox in view");
     fixture.click(&fill).settle();
     assert!(!current(&host).include_artboard_fill);
     let clip = fixture.by_label("Clip to Artboard").expect("the clip checkbox");
@@ -537,6 +546,8 @@ fn the_opted_in_vector_dialog_picks_artboard_fill_and_dither_from_the_preset() {
     assert!(!fixture.tree().is_disabled_key(fill.node));
 
     let picker = fixture.by_label("Preset").expect("the preset list");
+    fixture.access(AccessActionKind::ScrollIntoView, &picker).settle();
+    let picker = fixture.by_label("Preset").expect("the preset list in view");
     fixture.click(&picker).settle();
     let entry = fixture.by_label("Filled artboard").expect("the preset entry");
     fixture.click(&entry).settle();

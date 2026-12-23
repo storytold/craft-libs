@@ -10,7 +10,7 @@ use crate::runtime::requests::ColorRequest;
 
 use crate::buttons::{Button, IconButton};
 use crate::choice::{CellMarks, Checkbox, Swatch, SwatchTable};
-use crate::contract::{Bind, Entry, Gap, Props as _, Show as _, ShowContainer as _, Sizing, Trigger, clicked};
+use crate::contract::{Bind, Entry, FieldLayout, Gap, Props as _, Show as _, ShowContainer as _, Sizing, Trigger, clicked};
 
 use crate::display::{Shade, Text};
 use crate::form::{Field, FieldGroup, SliderField, SliderFieldLayout};
@@ -74,17 +74,18 @@ fn whole(units: &Units, name: Label, value: f64, range: RangeInclusive<f64>) -> 
 /// A slider row named `label` over `range`, in percent when `percent`; the whole number it reports.
 fn slider(ui: &mut Ui, label: &Label, key: &'static str, value: u8, range: RangeInclusive<f64>, percent: bool) -> Option<u8> {
     let mut picked = None;
-    row(ui, label, key, |ui| {
-        let mut slider = SliderField::new(label.clone(), Bind::given(f64::from(value)), range.clone())
-            .step(1.0)
-            .id_salt("slider")
-            .layout(SliderFieldLayout::Inline);
-        if percent {
-            slider = slider.unit_kind(UnitKind::Percent);
-        }
-        picked = slider.show(ui).value().cloned().map(|v| v.round().clamp(*range.start(), *range.end()) as u8);
-    });
+    row(ui, label, key, |ui| picked = slider_control(ui, label, value, range.clone(), percent));
     picked
+}
+
+/// The slider and number field of a slider row named `label`.
+fn slider_control(ui: &mut Ui, label: &Label, value: u8, range: RangeInclusive<f64>, percent: bool) -> Option<u8> {
+    let mut slider =
+        SliderField::new(label.clone(), Bind::given(f64::from(value)), range.clone()).step(1.0).id_salt("slider").layout(SliderFieldLayout::Inline);
+    if percent {
+        slider = slider.unit_kind(UnitKind::Percent);
+    }
+    slider.show(ui).value().cloned().map(|v| v.round().clamp(*range.start(), *range.end()) as u8)
 }
 
 /// A check box row.
@@ -601,10 +602,13 @@ fn transparency_dither_rows(ui: &mut Ui, words: &SaveForWebWords, options: &mut 
     });
     let shown = if options.transparency_dither == Dither::None { 0 } else { options.transparency_dither_amount };
     let editable = options.transparency_dither == Dither::Diffusion;
-    let picked = ui.add_enabled_ui(editable, |ui| slider(ui, &words.transparency_amount, "transparency-amount", shown, PERCENT, true)).inner;
-    if let Some(amount) = picked {
-        options.transparency_dither_amount = amount;
-    }
+    // The label sits above its slider: in the shared label column it would widen the settings at the previews' cost.
+    let label = &words.transparency_amount;
+    Field::new(label.clone()).layout(FieldLayout::Above).id_salt("transparency-amount").enabled(editable).show(ui, |ui, _| {
+        if let Some(amount) = slider_control(ui, label, shown, PERCENT, true) {
+            options.transparency_dither_amount = amount;
+        }
+    });
 }
 
 /// The Matte button, which asks the app's colour picker, and the matte as hexadecimal text.
