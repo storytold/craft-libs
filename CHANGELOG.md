@@ -101,7 +101,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 ### craft-ui-panels, craft-ui-patterns: a dock host greys panel commands and shows the menu button per panel
 
 - `DockPanels::dock_command_enabled` greys a dock command of one panel while the host's state holds it, in the panel
-  menu, the tab menu and a docked icon's menu, without changing the panel's permissions. The default enables all.
+  menu, the tab menu and a docked icon's menu, without changing the panel's permissions. A held command also stops the
+  double clicks that run it, and a held Float hides a flyout's Float button. The default enables all.
 - `DockPanels::panel_menu_button` shows the panel menu button on the group of one panel that has no rows of its own.
   The default is off, as before.
 

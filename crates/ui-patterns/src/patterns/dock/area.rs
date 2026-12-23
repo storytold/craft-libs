@@ -2409,8 +2409,12 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             })
         };
         // A flyout's Float button, where the dock turns it on, floats the shown panel where the flyout is, as far as
-        // the panel may float. The press below reads the same value, so a press only floats from a button this pass showed.
-        let floats_out = scene.config.flyout_float_button && scene.permissions(shown).movable && scene.permissions(shown).floatable;
+        // the panel may float and while the host does not hold Float. The press below reads the same value, so a press
+        // only floats from a button this pass showed.
+        let floats_out = scene.config.flyout_float_button
+            && scene.permissions(shown).movable
+            && scene.permissions(shown).floatable
+            && !self.held(shown, DockCommands::FloatPanel);
         // The host's key of each source the group emits (its tabs and its bar), asked while the group reports its nodes:
         // the borrow lasts the call, never across the header hook, which borrows the host mutably.
         let source_key = |kind: &SourceKind<P>| panels.borrow().source_key(kind);
@@ -2719,7 +2723,8 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             self.pick(shown, item);
         }
         self.run_shown(shown, output.commands, source);
-        if output.toggle_minimized {
+        // A double click on the grip or the empty tab strip runs Minimize, so the host's hold stops it too.
+        if output.toggle_minimized && !self.held(shown, DockCommands::ToggleMinimized) {
             self.report.actions.push(
                 match look.section {
                     Some(open) => Action::set_stack_open(shown.clone(), !open),

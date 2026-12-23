@@ -4,7 +4,7 @@
 use craft_behavior::Axis;
 use craft_behavior::Mixed;
 use craft_behavior::PartKey;
-use craft_behavior::dock::{Action, Column, DockEdge, Floating, Group, Layout, Node, SplitSize, Workspace};
+use craft_behavior::dock::{Action, Column, DockEdge, Floating, Group, Layout, Node, PanelState, SplitSize, Workspace};
 use craft_ui::contract::{Bind, BodyCx, PlainData, Role, ShowContainer as _, Tracked};
 use craft_ui::docking::{DockConfig, DockPanels, HidePanels, PanelKey, PanelSpec, PanelSpecs, WindowMenuRows};
 use craft_ui::menu::{Menu, PanelRow};
@@ -725,6 +725,44 @@ fn an_open_icon_menu_expands_nothing_once_the_panel_is_held() {
             fixture.click(&expand).idle(3);
             assert!(!collapsed(&workspace), "the bar's own row expands the column");
         }
+    }
+}
+
+/// A flyout shows no Float button while the host holds Float on its panel.
+#[trial]
+fn a_held_panels_flyout_has_no_float_button() {
+    for on in [false, true] {
+        let hold = Rc::new(std::cell::Cell::new(on));
+        let config = DockConfig::default().flyout_float_button(true);
+        let (mut fixture, _) = collapsed_dock_of(config, Specs, HoldsAll { held: hold });
+        let icon = fixture.by_label("Panel 3").expect("the second icon of the first group");
+        fixture.click(&icon).idle(3);
+        assert!(fixture.by_label("Panel Menu").is_some(), "the flyout is open");
+        assert_eq!(fixture.by_label("Float").is_none(), on, "held: {on}");
+    }
+}
+
+/// A double click on the empty room of a tab strip minimizes no group while the host holds Minimize.
+#[trial]
+fn a_double_click_on_a_held_panels_tab_strip_does_not_minimize() {
+    for on in [false, true] {
+        let dock = Node::dock(DockEdge::Start, vec![Column::new(vec![Group::new(vec![0usize, 1], 0)])]);
+        let root = Node::split(Axis::X, SplitSize::FixedFirst(400.0), dock, Node::tabs(vec![2], 0));
+        let workspace = Rc::new(RefCell::new(Arc::new(Workspace::new(Layout::new(Some(root), Vec::new())))));
+        let (shown_in, specs) = (Rc::clone(&workspace), Tracked::new(Specs));
+        let mut host = HoldsAll { held: Rc::new(std::cell::Cell::new(on)) };
+        let mut fixture = Fixture::new(move |ui| {
+            let mut shown = shown_in.borrow().clone();
+            DockArea::new("Dock", Bind::bound(&mut shown), &specs, &mut host, DockConfig::default()).show(ui);
+            *shown_in.borrow_mut() = shown;
+        });
+        fixture.room(Vec2::new(1200.0, 600.0)).settle();
+        let tabs = fixture.by_role(Role::TAB);
+        let last = tabs.into_iter().find(|tab| fixture.tree().name_of(tab.node) == Some("Panel 1")).expect("the last tab");
+        let empty = Pos2::new(last.rect.right() + 40.0, last.rect.center().y);
+        fixture.click_at(empty).click_at(empty).settle();
+        let minimized = workspace.borrow().layout().panel_state(&0) != PanelState::Front;
+        assert_eq!(minimized, !on, "held: {on}");
     }
 }
 
