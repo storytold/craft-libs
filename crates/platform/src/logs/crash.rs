@@ -32,10 +32,19 @@ struct State {
 static STATE: Mutex<Option<State>> = Mutex::new(None);
 /// The most recent panic summary.
 static LAST: Mutex<Option<String>> = Mutex::new(None);
-/// The summary the hook reported last, with the Unix time of the report in seconds.
-static REPORTED: Mutex<Option<(String, u64)>> = Mutex::new(None);
+/// What the hook reported last.
+static REPORTED: Mutex<Option<Report>> = Mutex::new(None);
 /// The seconds after a report in which the hook does not report the same panic again.
-const REPEAT_SECS: u64 = 60;
+const REPEAT_SECS: f64 = 60.0;
+
+/// The panic the hook reported last and when.
+struct Report {
+    summary: String,
+    /// The Unix day of the crash log the report is in.
+    day: u64,
+    /// The monotonic time of the report in seconds: a change of the system clock moves no repeat's minute.
+    at: f64,
+}
 
 /// A poisoned lock is taken over: the hook runs while panicking and must not panic itself.
 fn lock<T>(m: &'static Mutex<T>) -> MutexGuard<'static, T> {
@@ -50,14 +59,19 @@ fn unix_secs() -> u64 {
     (crate::clock::unix_ms() / 1000.0) as u64
 }
 
-/// Whether the hook reports the panic `summary` at `now`, a Unix time in seconds: not while it repeats the panic of the
-/// last report, except once in [`REPEAT_SECS`] and on a new day, whose crash log has no report of it.
-fn report_now(summary: &str, now: u64) -> bool {
+fn monotonic_secs() -> f64 {
+    crate::clock::monotonic_ms() / 1000.0
+}
+
+/// Whether the hook reports the panic `summary` at the Unix time `unix` and the monotonic time `now`, in seconds: not
+/// while it repeats the panic of the last report, except once in [`REPEAT_SECS`] and on another day, whose crash log
+/// has no report of it.
+fn report_now(summary: &str, unix: u64, now: f64) -> bool {
+    let day = unix / 86_400;
     let mut reported = lock(&REPORTED);
-    let repeats =
-        reported.as_ref().is_some_and(|(last, at)| last == summary && now / 86_400 == at / 86_400 && now.saturating_sub(*at) < REPEAT_SECS);
+    let repeats = reported.as_ref().is_some_and(|last| last.summary == summary && last.day == day && now - last.at < REPEAT_SECS);
     if !repeats {
-        *reported = Some((summary.to_owned(), now));
+        *reported = Some(Report { summary: summary.to_owned(), day, at: now });
     }
     !repeats
 }
@@ -131,7 +145,7 @@ pub fn install(app: &'static str, version: &'static str, dir: Option<PathBuf>) {
             let thread = std::thread::current().name().unwrap_or("unnamed").to_owned();
             let summary = format!("{message} (at {at}, thread {thread})");
             *lock(&LAST) = Some(summary.clone());
-            if !report_now(&summary, unix_secs()) {
+            if !report_now(&summary, unix_secs(), monotonic_secs()) {
                 return;
             }
             let app = lock(&STATE).as_ref().map_or("app", |s| s.app);
