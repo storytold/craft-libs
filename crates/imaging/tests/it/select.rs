@@ -412,6 +412,18 @@ fn a_fixed_ratio_drag_beside_the_document_selects_nothing() {
     assert_eq!(events, [SelectEvent::Deselect]);
 }
 
+/// With a selection, the same drag with Add or Subtract reports nothing, so the selection stays.
+#[trial]
+fn a_fixed_ratio_drag_beside_the_document_keeps_the_selection_with_add_or_subtract() {
+    let selected = Fake::selected(Rect::new(300.0, 250.0, 350.0, 290.0));
+    let mut marquee = rig("Marquee", MarqueeTool::new(MarqueeKind::Rectangle), selected);
+    marquee.tool_mut().tool().constraint(Constraint::Ratio(1.0, 1.0));
+    for mods in [Mods::SHIFT, Mods::ALT] {
+        let events = stroke(&mut marquee, (0.0, 100.5), (-90.0, 200.5), mods, mods);
+        assert_eq!(events, [], "{mods:?}");
+    }
+}
+
 /// A Fixed Ratio box held at the document's edge and moved with Space snaps at its size.
 #[trial]
 fn a_fixed_ratio_box_at_the_edge_snaps_with_space_at_its_size() {

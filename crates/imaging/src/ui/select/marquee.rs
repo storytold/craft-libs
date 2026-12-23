@@ -79,7 +79,8 @@ struct MarqueePress {
 /// - A Fixed Ratio rectangle stays inside the document at its ratio, also when the press is outside it; an ellipse
 ///   may run past the edge.
 /// - A release without a drag, or with no area, is a click: [`SelectEvent::Deselect`]. With Fixed Size a click
-///   places the box there.
+///   places the box there. A Fixed Ratio rectangle dragged to no area with Add or Subtract reports nothing, so the
+///   selection stays.
 /// - [`MarqueeKind::SingleRow`] and [`MarqueeKind::SingleColumn`] select the pixel row (column) under the pointer
 ///   across the whole document, following the pointer until the release; a click selects too.
 /// - A press inside the selection drags it ([`SelectEvent::DragSelection`], module docs), its bounds snapping; a Cmd
@@ -393,8 +394,9 @@ impl CanvasTool for SelectToolPass<'_, MarqueeTool> {
         tool.show_readout(cx);
     }
 
-    /// Commits: `Commit { shape, operation }` for a rectangle or ellipse with area, `Deselect` for a click, the
-    /// drag's `Commit` for a selection drag (a line marquee's drag that did not move selects its line instead).
+    /// Commits: `Commit { shape, operation }` for a rectangle or ellipse with area, `Deselect` for a click or a drag
+    /// with no area (nothing for a Fixed Ratio rectangle's such drag with Add or Subtract), the drag's `Commit` for a
+    /// selection drag (a line marquee's drag that did not move selects its line instead).
     fn release(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
         let tool = &mut *self.tool;
         let Some(place) = Place::of(cx) else { return };
@@ -428,6 +430,13 @@ impl CanvasTool for SelectToolPass<'_, MarqueeTool> {
                 SelectEvent::Commit { shape: SelectionShape::Ellipse(rect), operation: press.operation }
             }
             Some(rect) => SelectEvent::Commit { shape: SelectionShape::Rectangle(rect), operation: press.operation },
+            // A box with no room inside the document adds and takes away nothing: the selection stays.
+            None if press.gesture.has_begun()
+                && tool.stays_inside()
+                && matches!(press.operation, SelectionOperation::Add | SelectionOperation::Subtract) =>
+            {
+                return;
+            }
             None => SelectEvent::Deselect,
         };
         tool.report.push(event);
