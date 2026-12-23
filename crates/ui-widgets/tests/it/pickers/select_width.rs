@@ -77,6 +77,29 @@ fn a_content_sized_select_fits_its_widest_entry() {
     assert_eq!(shown, Some(false), "the content-sized select shows its widest entry whole inside its box");
 }
 
+/// A select sized to its content has room for the picked entry's icon beside the widest entry's whole name.
+#[trial]
+fn a_content_sized_select_fits_its_widest_entry_with_its_icon() {
+    let icon = craft_ui::primitives::IconSpec::disc;
+    for look in [SelectLook::default(), SelectLook::Quiet] {
+        let rects = Rc::new(Cell::new([egui::Rect::NOTHING; 2]));
+        let seen = rects.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let plain = [Entry::new(0u8, "One"), Entry::new(1u8, "Twelve and more")];
+            let with_icons = plain.clone().map(|entry| entry.icon(icon()));
+            let show = |ui: &mut egui::Ui, name: &'static str, entries: &[Entry<u8>]| {
+                Select::new(name, Bind::given(1u8), entries).look(look).sizing(Sizing::Content).show(ui).response.rect
+            };
+            seen.set([show(ui, "Plain", &plain), show(ui, "Icons", &with_icons)]);
+        });
+        fixture.settle();
+        let [plain, icons] = rects.get();
+        assert!(icons.width() > plain.width(), "{look:?}: the icon has its own room: {icons:?} {plain:?}");
+        let shown = fixture.texts().iter().find(|run| run.text == "Twelve and more" && icons.contains_rect(run.rect)).map(|run| run.elided);
+        assert_eq!(shown, Some(false), "{look:?}: the name beside the icon is whole");
+    }
+}
+
 #[trial]
 fn a_content_sized_select_ignores_a_placeholder_replaced_by_an_unlisted_label() {
     let widths = Rc::new(Cell::new([0.0; 2]));
