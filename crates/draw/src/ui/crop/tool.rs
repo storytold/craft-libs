@@ -186,6 +186,8 @@ impl<'a> CropInput<'a> {
 ///   Classic Mode), P toggles Classic Mode; I is Front Image. The tool keeps these keys only while a crop
 ///   is pending (a frame drawn or changed) and no drag runs: over the untouched default frame they stay
 ///   the app's, as in Photoshop.
+/// - Ratio and size: choosing one starts the crop ([`refit`](Self::refit)). One that was set before the tool was
+///   picked only fits the default frame: the first Enter starts that crop and the next one applies it.
 /// - Straighten: [`toggle_straighten`](Self::toggle_straighten) (the bar's button) arms one line;
 ///   Cmd (Ctrl) held is a temporary Straighten.
 /// - Box Undo and Redo: the app routes Edit > Undo and Redo to [`undo`](Self::undo) and
@@ -352,15 +354,29 @@ impl CropTool {
                 self.straightened(angle, fit, input.document, &mut out.events);
             }
         }
-        if let Some(cause) = apply
-            && let Some(event) = self.apply_for(Some(cause), input.settings, input.document, units)
-        {
-            out.events.push(event);
+        if let Some(cause) = apply {
+            // Enter over a frame that only waits for the crop to start starts it; the next Enter applies it.
+            let started = if cause == CropApply::Enter { self.start_fitted(input.settings, input.document, units) } else { None };
+            out.events.extend(started.or_else(|| self.apply_for(Some(cause), input.settings, input.document, units)));
         }
         if discard && let Some(event) = self.discard() {
             out.events.push(event);
         }
         out
+    }
+
+    /// Starts the crop of the untouched default frame that a ratio or size set before the tool was picked fitted: the
+    /// frame stays as it is and is pending from here on, as one box step. `None` for any other frame: a free one, a
+    /// selection's (Enter applies it) and a hidden one.
+    fn start_fitted(&mut self, settings: &CropSettings, document: &CropDocument, units: &Units) -> Option<CropEvent> {
+        let session = &self.session;
+        if !session.is_default() || session.from_selection() || session.dismissed() {
+            return None;
+        }
+        settings.ratio_value(document, units)?;
+        let frame = session.frame()?;
+        self.end_nudges();
+        Some(CropEvent::Frame(self.session.set(frame, false, &self.step)))
     }
 
     /// A Straighten line levelled the frame by `angle`, as one box step: with `fit` (the button was armed)
@@ -408,7 +424,8 @@ impl CropTool {
 
     /// The bar changed the ratio or W x H x Resolution ([`CropBarOutput::ratio`](super::CropBarOutput::ratio)):
     /// the frame refits to [`CropSettings::ratio_value`] about its centre, from the frame the field edit
-    /// began with while `editing`, as one box step. Returns the frame's `Set` for the host's mirror, or
+    /// began with while `editing`, as one box step. Choosing a ratio or size starts the crop: the untouched default
+    /// frame is pending from here on, also when it already fits. Returns the frame's `Set` for the host's mirror, or
     /// `None` when nothing changed. In image mode the next pass turns the view with the frame.
     pub fn refit(&mut self, settings: &CropSettings, document: &CropDocument, units: &Units, editing: bool) -> Option<CropEvent> {
         self.session.show_frame();
@@ -425,12 +442,10 @@ impl CropTool {
         let sized = settings.target(document, units).is_some();
         // The untouched selection frame leaves its state with the first refit, even when it already fits.
         let selection = self.session.from_selection();
-        if next == current && !selection && (editing || !sized) {
+        if next == current && !selection && (editing || !(sized || self.session.is_default())) {
             return None;
         }
-        // Fitting the untouched default frame to a ratio alone is not an edit.
-        let keep_default = !editing && !sized && self.session.is_default();
-        let event = self.session.set(next, keep_default, &self.step);
+        let event = self.session.set(next, false, &self.step);
         self.synced = None;
         Some(CropEvent::Frame(event))
     }
