@@ -1038,6 +1038,7 @@ mod tests {
         let listed = |tests| overprints(&list, &spots, &flat, &cut.trace, tests).len();
         assert_eq!((listed(MAX_BOX_TESTS), listed(0)), (1, 2));
     }
+
     /// The work of [`shown_in`] and the inks it finds for a row of `count` squares under one bar,
     /// for a picture as large as the bar. `ink` gives each square's.
     fn work(count: u16, ink: &dyn Fn(u16) -> InkId) -> (usize, usize) {

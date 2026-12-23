@@ -277,7 +277,7 @@ fn flatten_group(
         for r in &regions {
             path.extend(r.path.iter());
         }
-        let piece = shown_somewhere(&nodes, &b, &regions);
+        let piece = shown_somewhere(&nodes, &b, &regions, MAX_SHOWN_WORK);
         whole(out, &mut cut.trace, path, ComplexReason::TooManyRegions(regions.len()), piece);
         out.report.flattened += members.len();
         return Ok(());
@@ -398,12 +398,13 @@ fn flatten_group(
     Ok(())
 }
 
-/// Regions times shapes that [`shown_somewhere`] looks through. Past it every shape counts.
+/// The most work [`shown_somewhere`] does for a group.
 const MAX_SHOWN_WORK: usize = 100_000_000;
 
-/// What shows of a group in at least one of its `regions`, for one picture of all of it.
-fn shown_somewhere(nodes: &[Node], b: &Builder<'_>, regions: &[geom::Region]) -> Piece {
-    if regions.len().saturating_mul(b.leaves.len()) > MAX_SHOWN_WORK {
+/// What shows of a group in at least one of its `regions`, for one picture of all of it. Every
+/// shape counts when that takes more than `work`, in regions times shapes.
+fn shown_somewhere(nodes: &[Node], b: &Builder<'_>, regions: &[geom::Region], work: usize) -> Piece {
+    if regions.len().saturating_mul(b.leaves.len()) > work {
         return Piece::of(&b.leaves);
     }
     let (mut shows, mut shown) = (vec![false; b.leaves.len()], Vec::new());
@@ -1136,6 +1137,19 @@ mod tests {
         assert_eq!((f.report.kept, f.report.flattened), (0, 3));
         assert_eq!(at(&f, 20.0, 15.0, &[Y, K]).1, [0.0, 1.0]);
         assert_eq!(at(&f, 45.0, 15.0, &[Y, K]).1, [1.0, 0.0]);
+    }
+
+    #[test]
+    fn hidden_art_of_a_whole_group_counts_only_past_the_work_limit() {
+        let (inks, notes) = (InkSet::new(), PageNotes::default());
+        let mut b = Builder::new(&inks, &notes);
+        let area = Rect::new(0.0, 0.0, 100.0, 100.0);
+        let nodes: Vec<Node> = [C, K].iter().map(|id| b.node(&solid(area, &[(*id, 1.0)]), Around::default()).unwrap().unwrap()).collect();
+        let limits = FlattenSweepLimits::default();
+        let regions = geom::regions_with_limits(&b.shapes, &b.clips, geom::DEFAULT_SLIVER, limits.max_sweep_work, limits.max_sweep_units).unwrap();
+        let inks_within = |work| shown_somewhere(&nodes, &b, &regions, work).leaf.inks.into_iter().collect::<Vec<_>>();
+        assert_eq!(inks_within(MAX_SHOWN_WORK), [K]);
+        assert_eq!(inks_within(0), [C, K]);
     }
 
     #[test]
