@@ -351,6 +351,9 @@ struct Live {
     /// The Preset row's picker.
     preset: PresetState<String>,
     optimize: OptimizeRows,
+    /// JPEG's quality from before the quality name list's running gesture, which a cancel puts back, and the quality
+    /// that gesture last left: any other quality by then is the app's, and stays.
+    quality_before: Option<(u8, u8)>,
 }
 
 #[derive(Clone)]
@@ -389,6 +392,7 @@ impl Default for Live {
             speed: OPENING_SPEED,
             preset: PresetState::new(),
             optimize: OptimizeRows::default(),
+            quality_before: None,
         }
     }
 }
