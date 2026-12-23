@@ -216,10 +216,13 @@ fn drop_changed(ip: &mut Interp, array: &PArr, len: usize) -> Option<()> {
     let Some(old) = ip.faces.by_array.insert(key(array), len) else { return Some(()) };
     // The search for the font is work too.
     ip.charge(ip.faces.read.get(&old).map_or(0, Vec::len) as u64 / 16).ok()?;
-    if let Some(faces) = ip.faces.read.get_mut(&old)
-        && let Some(at) = faces.iter().position(|face| key(&face.array) == key(array))
-        && Rc::into_inner(faces.remove(at)).is_some()
-    {
+    let Some(faces) = ip.faces.read.get_mut(&old) else { return Some(()) };
+    let Some(at) = faces.iter().position(|face| key(&face.array) == key(array)) else { return Some(()) };
+    let face = faces.remove(at);
+    if faces.is_empty() {
+        ip.faces.read.remove(&old);
+    }
+    if Rc::into_inner(face).is_some() {
         // No font with an FID holds the old data, so its memory is free again.
         ip.memory = ip.memory.saturating_sub(old.saturating_add(KEPT_FACE_BYTES));
     }
@@ -452,9 +455,11 @@ mod tests {
         assert!(array.set(0, Obj::Str(PStr::new(vec![7; 2000]), false)));
         assert!(face(&mut ip, &font).is_some());
         assert_eq!(ip.memory - memory, 1000, "the shorter version is dropped");
+        assert_eq!(ip.faces.read.len(), 2, "the lengths 1000 and 2000");
         assert!(array.set(0, Obj::Str(string.clone(), false)));
         assert!(face(&mut ip, &font).is_some());
         assert_eq!(ip.memory, memory);
+        assert_eq!(ip.faces.read.len(), 1, "no font of 2000 bytes is left");
 
         // A font with an FID keeps the data it was first drawn with.
         let first = face_by_fid(&mut ip, &font, 1).expect("the font has data");

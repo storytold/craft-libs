@@ -307,7 +307,9 @@ impl<'a> Zone<'a> {
                         };
                     }
                 } else {
-                    let scale = math::div((cur2 - cur1).to_bits(), orus2 - orus1);
+                    // Craft patch (arithmetic of FreeType): the points of a
+                    // composite glyph can be any distance apart.
+                    let scale = math::div((cur2 - cur1).to_bits(), orus2.wrapping_sub(orus1));
                     for ((orig, unscaled), point) in iter {
                         let a = orig.$coord;
                         point.$coord = if a <= org1 {
@@ -315,7 +317,8 @@ impl<'a> Zone<'a> {
                         } else if a >= org2 {
                             a + delta2
                         } else {
-                            cur1 + F26Dot6::from_bits(math::mul(unscaled.$coord - orus1, scale))
+                            let distance = unscaled.$coord.wrapping_sub(orus1);
+                            cur1 + F26Dot6::from_bits(math::mul(distance, scale))
                         };
                     }
                 }

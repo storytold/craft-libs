@@ -16,6 +16,9 @@ impl<'a> Engine<'a> {
     /// Set internal state for running the specified program.
     pub fn reset(&mut self, program: Program, is_pedantic: bool) {
         self.program.reset(program);
+        // Craft patch (state of FreeType): each program starts with an empty
+        // stack.
+        self.value_stack.clear();
         // Reset overall graphics state, keeping the retained bits.
         self.graphics.reset();
         self.graphics.is_pedantic = is_pedantic;

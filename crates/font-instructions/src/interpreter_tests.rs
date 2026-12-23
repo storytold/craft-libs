@@ -70,6 +70,8 @@ fn references() -> Vec<u8> {
 #[derive(Clone, Copy, Default)]
 struct Programs<'a> {
     font: &'a [u8],
+    /// The control value program, which runs after the font program.
+    control: &'a [u8],
     glyph: &'a [u8],
     /// Limits in the `maxp` table.
     limits: &'a [(usize, u16)],
@@ -87,7 +89,7 @@ impl Programs<'_> {
         let mut part = square();
         part[..2].copy_from_slice(&(1 + self.empty_contours).to_be_bytes());
         part.splice(12..12, [0, 3].repeat(usize::from(self.empty_contours)));
-        let base = font(INSTRUCTED_FAMILY, &[], &[Vec::new(), square(), composite(&[1, 3], self.glyph), part]);
+        let base = font(INSTRUCTED_FAMILY, self.control, &[Vec::new(), square(), composite(&[1, 3], self.glyph), part]);
         let base = FontRef::new(&base)?;
         let maxp_tag = Tag::new(b"maxp");
         let mut maxp = base.table_data(maxp_tag).ok_or(ReadError::TableIsMissing(maxp_tag))?.as_bytes().to_vec();
@@ -232,6 +234,95 @@ fn isect_takes_the_largest_difference_of_two_points() -> Result<(), ReadError> {
     // Point 5 goes to where the line through points 1 and 2 meets the line through points 0 and 4.
     let program = [&far[..], &[PUSHB, 5, PUSHB, 1, PUSHB, 2, PUSHB, 0, PUSHB, 4, ISECT, PUSHB, 6, PUSHB, 64, SHPIX]].concat();
     assert_ne!(draw(&program)?, draw(&far)?, "the instructions after ISECT run");
+    Ok(())
+}
+
+#[test]
+fn msirp_moves_the_original_of_a_twilight_point() -> Result<(), ReadError> {
+    const MDRP: u8 = 0xC0;
+    const MSIRP: u8 = 0x3A;
+    const SZP0: u8 = 0x13;
+    const SZP1: u8 = 0x14;
+    // MSIRP puts twilight point 0 one pixel from point 5 of the glyph, and MDRP keeps point 5 at its distance from it.
+    let program = [
+        &[SVTCA_X, PUSHB, 5, SRP0, PUSHB, 0, SZP1, PUSHB, 0, PUSHB, 64, MSIRP][..],
+        &[PUSHB, 0, SZP0, PUSHB, 1, SZP1, PUSHB, 0, SRP0, PUSHB, 5, MDRP],
+        // Move point 6, which shows that the program came this far.
+        &[PUSHB, 6, PUSHB, 64, SHPIX],
+    ]
+    .concat();
+    let drawn = Programs { glyph: &program, limits: &[(MAX_TWILIGHT, 1)], ..Programs::default() }.draw()?;
+    assert_eq!(drawn, draw(&[SVTCA_X, PUSHB, 6, PUSHB, 64, SHPIX])?);
+    Ok(())
+}
+
+#[test]
+fn the_points_of_a_part_can_be_any_distance_apart() -> Result<(), ReadError> {
+    const IUP_Y: u8 = 0x30;
+    const MD: u8 = 0x4A;
+    const SFVTPV: u8 = 0x0E;
+    const SPVFS: u8 = 0x0A;
+    const SVTCA_Y: u8 = 0x00;
+    // The part moves point 0 by -2^30 and points 1 and 2 by 2^30, which is 2^14 doubled 16 times, on both axes.
+    let double = [DUP, ADD].repeat(16);
+    let mut part = Vec::new();
+    for axis in [SVTCA_X, SVTCA_Y] {
+        for (point, by) in [(0, 16_384u16.wrapping_neg()), (1, 16_384), (2, 16_384)] {
+            part.extend([&[axis, PUSHB, point][..], &push(by), &double, &[SHPIX]].concat());
+        }
+        // Point 1 goes past point 2, so that IUP places point 2 between points 0 and 1.
+        part.extend([&[PUSHB, 1][..], &push(16_384), &[SHPIX]].concat());
+    }
+    let draw = |program: &[u8]| {
+        let glyphs = [Vec::new(), square(), composite(&[1], &part), composite(&[2], program)];
+        let bytes = font(INSTRUCTED_FAMILY, &[], &glyphs);
+        let mut pen = SvgPen::new();
+        let drawn = FaceOutlines::new(FontRef::new(&bytes)?, Location::default()).draw(GlyphId::new(3), &mut pen);
+        assert!(drawn.is_some_and(|drawn| drawn.is_ok()), "the glyph draws");
+        Ok::<_, ReadError>(pen.to_string())
+    };
+    // Move points 0 and 1 by different distances for IUP to follow.
+    let touch = [PUSHB, 0, PUSHB, 64, SHPIX, PUSHB, 1, PUSHB, 128, SHPIX];
+    let diagonal = [&push(0x2D41)[..], &push(0x2D41), &[SPVFS, SFVTPV]].concat();
+    for (name, code) in [
+        ("IUP on x", [&[SVTCA_X][..], &touch, &[IUP_X]].concat()),
+        ("IUP on y", [&[SVTCA_Y][..], &touch, &[IUP_Y]].concat()),
+        ("MD on x", vec![SVTCA_X, PUSHB, 1, PUSHB, 0, MD]),
+        ("MD on y", vec![SVTCA_Y, PUSHB, 1, PUSHB, 0, MD]),
+        ("MD on a diagonal", [&diagonal[..], &[PUSHB, 1, PUSHB, 0, MD]].concat()),
+    ] {
+        let after = [&code[..], &[SVTCA_X, PUSHB, 3, PUSHB, 64, SHPIX]].concat();
+        assert_ne!(draw(&after)?, draw(&code)?, "the instructions after {name} run");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_jump_to_before_the_program_is_an_error() -> Result<(), ReadError> {
+    const JMPR: u8 = 0x1C;
+    const JROF: u8 = 0x79;
+    // The jump counts from its own instruction, which the instructions that push its values precede.
+    for (name, condition, jump) in [("JMPR", None, JMPR), ("JROT", Some(1), JROT), ("JROF", Some(0), JROF)] {
+        let program = |distance: u16| {
+            let mut program = push(distance).to_vec();
+            program.extend(condition.map(|condition| [PUSHB, condition]).into_iter().flatten());
+            program.push(jump);
+            program
+        };
+        let at = program(0).len() as u16 - 1;
+        assert!(!Programs { font: &program((at + 1).wrapping_neg()), ..Programs::default() }.starts()?, "{name} to before the program");
+        assert!(Programs { font: &program(1), ..Programs::default() }.starts()?, "{name} to the end of the program");
+    }
+    Ok(())
+}
+
+#[test]
+fn each_program_starts_with_an_empty_stack() -> Result<(), ReadError> {
+    // Both programs leave 20 values, and the stack has room for 32.
+    let values = [&[NPUSHB, 20][..], &[0; 20]].concat();
+    assert!(Programs { font: &values, control: &values, ..Programs::default() }.starts()?);
+    let twice = values.repeat(2);
+    assert!(!Programs { font: &twice, ..Programs::default() }.starts()?, "one program with 40 values");
     Ok(())
 }
 

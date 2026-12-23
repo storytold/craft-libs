@@ -178,7 +178,10 @@ impl Engine<'_> {
                 .program
                 .decoder
                 .pc
-                .wrapping_add_signed(jump_offset as isize);
+                // Craft patch (state of FreeType): a jump to before the
+                // program is an error, not its end.
+                .checked_add_signed(jump_offset as isize)
+                .ok_or(HintErrorKind::InvalidJump)?;
         }
         Ok(())
     }
