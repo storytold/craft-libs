@@ -32,7 +32,7 @@ const LIST_ROWS: u16 = 10;
 #[derive(Debug)]
 #[non_exhaustive]
 pub struct PresetManagerTaken<G, K> {
-    /// The kind the user picked in this pass.
+    /// The kind the select moved to in this pass: a pick, a preview, or the kind that cancelling a preview put back.
     pub kind: Option<G>,
     /// The renames, deletes and picks of the rows, in order.
     pub events: Vec<PresetEvent<K>>,
@@ -146,7 +146,7 @@ impl<'a, G: Value, K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> Pre
             dialog = dialog.opened(open);
         }
         let shown = dialog.show(ui, |ui, _| {
-            let kind_pick = Select::new(words.manager_kind.clone(), kind.reborrowed(), kinds).show(ui).value().cloned();
+            let kind_pick = Select::new(words.manager_kind.clone(), kind.reborrowed(), kinds).show(ui).events.landed().cloned();
             // Each kind's browser keeps its own state: its search, scroll and open groups.
             let events: Vec<PresetEvent<K>> = Stack::new()
                 .id_salt(("preset-kind", index))
