@@ -481,6 +481,8 @@ pub(crate) struct Board {
     /// The sessions started on this context. [`end_detached`] compares it, so a later session is not ended for an
     /// earlier one.
     started: u64,
+    /// The modifiers of the stacking key whose move is being judged ([`with_key_modifiers`]).
+    key_mods: Option<Mods>,
 }
 
 /// A target that accepted in one pass.
@@ -1104,9 +1106,13 @@ pub(crate) fn take_ordinal(ctx: &Context, owner: Id) -> u32 {
 }
 
 /// The release's modifiers for a drop being delivered; on a running drag, the current pick
-/// modifiers. Unlike a plain pointer pick, a deferred drop may be delivered after the keys changed.
+/// modifiers. Unlike a plain pointer pick, a deferred drop may be delivered after the keys changed. While a collection
+/// asks whether it takes a stacking key's move, the key's own modifiers, also in a pass that delivers a drop.
 pub fn drop_modifiers(ctx: &Context) -> Mods {
     crate::runtime::replay::note_input(ctx, crate::runtime::inputs::Input::Drag);
+    if let Some(mods) = board(ctx, |board| board.key_mods) {
+        return mods;
+    }
     let session = board(ctx, |board| {
         let session = board.session.as_ref()?;
         Some((session.local_release.or(session.foreign_release).map(|(_, mods)| mods), (!session.os).then_some(session.button)))
@@ -1116,6 +1122,14 @@ pub fn drop_modifiers(ctx: &Context) -> Mods {
         Some((None, button)) => release_of(ctx, &pointer::frame(ctx), button).1,
         None => pointer::frame(ctx).pick_mods,
     }
+}
+
+/// Runs `judge`, the acceptance of a stacking key's move, with [`drop_modifiers`] giving the key's modifiers `mods`.
+pub(crate) fn with_key_modifiers<R>(ctx: &Context, mods: Mods, judge: impl FnOnce() -> R) -> R {
+    let before = board(ctx, |board| board.key_mods.replace(mods));
+    let judged = judge();
+    board(ctx, |board| board.key_mods = before);
+    judged
 }
 
 /// The operation the release's modifiers pick over a target that copies with `copy`.

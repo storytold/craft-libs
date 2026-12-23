@@ -100,6 +100,8 @@ pub struct ItemMove {
     pub front: bool,
     /// All the way, not one place.
     pub all_the_way: bool,
+    /// The modifiers of the key press.
+    pub mods: craft_keymap::Mods,
 }
 
 impl ItemMove {
@@ -111,10 +113,10 @@ impl ItemMove {
 
 /// The stacking-key move routed to the focused item this pass.
 pub fn take_move_item(intents: &mut Intents) -> Option<ItemMove> {
-    [(true, false), (false, false), (true, true), (false, true)]
-        .into_iter()
-        .find(|&(front, all_the_way)| intents.take_exact(&Intent::move_item(front, all_the_way)))
-        .map(|(front, all_the_way)| ItemMove { front, all_the_way })
+    [(true, false), (false, false), (true, true), (false, true)].into_iter().find_map(|(front, all_the_way)| {
+        let mods = intents.take_exact_with_mods(&Intent::move_item(front, all_the_way))?;
+        Some(ItemMove { front, all_the_way, mods })
+    })
 }
 
 /// The share of a group row's height, at its top and at its bottom, where a drop lands before or after the row; the

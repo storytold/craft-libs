@@ -1,0 +1,161 @@
+//! `LayersPanel` over an app with rules of its own: what it is asked, what it keeps of a pick, and what its rows say.
+
+use craft_behavior::SelectionChange;
+use craft_layers::ui::mock::FakeLayers;
+use craft_layers::ui::options::{LayersOptions, LayersSettings};
+use craft_layers::ui::panel::{LayerDrop, LayerMove, LayerPosition, LayersEvent, LayersPanel};
+use craft_layers::ui::tree::{LayerInfo, LayerKind, LayerPart, LayerSelection, MaskInfo};
+use craft_ui::contract::Tracked;
+use craft_ui::list::ThumbSize;
+use craft_ui::testing::{Fixture, pointer, trial};
+use egui::{Key, Modifiers, Pos2, Vec2};
+use std::cell::RefCell;
+use std::rc::Rc;
+
+type Events = Rc<RefCell<Vec<LayersEvent<u32>>>>;
+
+/// The panel over `tree` with the options `set` gives it. The selection stays the tree's own.
+fn rig(tree: FakeLayers, set: impl for<'a> Fn(LayersPanel<'a, FakeLayers>) -> LayersPanel<'a, FakeLayers> + 'static) -> (Fixture, Events) {
+    let (tree, events) = (Tracked::new(tree), Events::default());
+    let sink = Rc::clone(&events);
+    let mut fixture = Fixture::new(move |ui| sink.borrow_mut().extend(set(LayersPanel::new(&tree)).show(ui).events));
+    fixture.room(Vec2::new(420.0, 560.0));
+    fixture.settle();
+    (fixture, events)
+}
+
+/// Two groups, "One" with a, b and c and "Two" with d and e, all open.
+fn groups() -> (FakeLayers, [u32; 7]) {
+    let mut tree = FakeLayers::default();
+    let one = tree.add(None, LayerInfo::new("One", LayerKind::Group), true);
+    let [a, b, c] = ["a", "b", "c"].map(|name| tree.add(Some(one), LayerInfo::new(name, LayerKind::Pixel), false));
+    let two = tree.add(None, LayerInfo::new("Two", LayerKind::Group), true);
+    let [d, e] = ["d", "e"].map(|name| tree.add(Some(two), LayerInfo::new(name, LayerKind::Pixel), false));
+    (tree, [one, a, b, c, two, d, e])
+}
+
+fn select(tree: &mut FakeLayers, layers: &[u32]) {
+    tree.selection = LayerSelection::new(layers.to_vec(), layers.last().copied(), LayerPart::Pixels);
+}
+
+fn name(fixture: &Fixture, text: &str) -> Pos2 {
+    fixture.texts().iter().find(|run| run.text == text).map(|run| run.rect.center()).unwrap_or_else(|| panic!("{text:?} is painted"))
+}
+
+/// Presses the row named `from` and holds it over the top edge of the row named `to`.
+fn drag_over(fixture: &mut Fixture, from: &str, to: &str) -> Pos2 {
+    let from = name(fixture, from);
+    let row = fixture.by_label(to).expect("the target row has a node").rect;
+    let to = Pos2::new(from.x, row.top() + 1.0);
+    fixture.frame(vec![pointer::moved(from)]).frame(vec![pointer::press(from)]);
+    fixture.frame(vec![pointer::moved(from + Vec2::new(0.0, 8.0))]).frame(vec![pointer::moved(to)]).frame(vec![pointer::moved(to)]);
+    to
+}
+
+fn moves(events: &Events) -> Vec<LayerMove<u32>> {
+    let events = std::mem::take(&mut *events.borrow_mut());
+    let drops = events.into_iter().filter_map(|event| match event {
+        LayersEvent::Drop(edit) => edit.value().cloned(),
+        _ => None,
+    });
+    drops.filter_map(|drop| if let LayerDrop::Layers(layers) = drop { Some(layers) } else { None }).collect()
+}
+
+/// A stacking key pressed in the pass that delivers a drop is judged with its own modifiers, and the drop with those of
+/// its release: here only the key holds the Cmd/Ctrl that the group it moves in asks for.
+#[trial]
+fn a_stacking_key_beside_a_delivered_drop_keeps_its_own_modifiers() {
+    let (mut tree, [one, _, b, _, _, _, e]) = groups();
+    select(&mut tree, &[b]);
+    tree.needs_cmd = Some(one);
+    let (mut fixture, events) = rig(tree, |panel| panel);
+    let at = name(&fixture, "b");
+    fixture.click_at(at).idle(40);
+    let to = drag_over(&mut fixture, "b", "e");
+    fixture.frame(vec![pointer::release(to)]);
+    fixture.key(Key::CloseBracket, Modifiers::COMMAND).idle(2);
+    let moved: Vec<_> = moves(&events).into_iter().map(|mv| (mv.layers, mv.target, mv.position)).collect();
+    let (dropped, raised) = ((vec![b], e, LayerPosition::Before), (vec![b], one, LayerPosition::Into));
+    assert_eq!(moved, [dropped, raised]);
+}
+
+/// An app that selects only the top-level layers of a picked range keeps the range's start for the next Shift click.
+#[trial]
+fn a_shift_range_keeps_its_start_when_the_app_keeps_part_of_it() {
+    let (mut tree, [one, .., two, _, _]) = groups();
+    let [three, four] = ["Three", "Four"].map(|name| tree.add(None, LayerInfo::new(name, LayerKind::Group), false));
+    let tops = [one, two, three, four];
+    let tree = Rc::new(RefCell::new(Tracked::new(tree)));
+    let shared = Rc::clone(&tree);
+    let mut fixture = Fixture::new(move |ui| {
+        let mut tree = shared.borrow_mut();
+        for event in LayersPanel::new(&tree).show(ui).events {
+            if let LayersEvent::Select(picked) = event
+                && let SelectionChange::Set(mut layers) = picked.change
+            {
+                layers.retain(|layer| tops.contains(layer));
+                select(&mut tree, &layers);
+            }
+        }
+    });
+    fixture.room(Vec2::new(420.0, 560.0));
+    fixture.settle();
+    for (held, row, picked) in [
+        (Modifiers::NONE, "One", &tops[..1]),
+        (Modifiers::SHIFT, "Three", &tops[..3]),
+        (Modifiers::SHIFT, "Four", &tops[..4]),
+        (Modifiers::SHIFT, "Two", &tops[..2]),
+    ] {
+        let at = name(&fixture, row);
+        fixture.advance(1.0).hold(held).click_at(at).settle();
+        let mut selected = tree.borrow().selection.layers.clone();
+        selected.sort_unstable();
+        let mut picked = picked.to_vec();
+        picked.sort_unstable();
+        assert_eq!(selected, picked, "{row}");
+    }
+}
+
+/// A row's description names the targeted part where there is one to tell apart: a picture the row shows, or a mask.
+#[trial]
+fn a_row_without_a_picture_or_a_mask_names_no_target() {
+    for (size, thumbnail, mask, named) in [
+        (ThumbSize::Medium, true, false, true),
+        (ThumbSize::None, true, false, false),
+        (ThumbSize::Medium, false, false, false),
+        (ThumbSize::None, true, true, true),
+    ] {
+        let mut tree = FakeLayers::default();
+        let mut info = LayerInfo::new("Art", LayerKind::Pixel);
+        info.thumbnail = thumbnail;
+        if mask {
+            info.masks.push(MaskInfo::new(LayerPart::LayerMask, true, true));
+        }
+        let id = tree.add(None, info, false);
+        select(&mut tree, &[id]);
+        let mut options = LayersOptions::default();
+        options.thumbnail_size = size;
+        let mut settings = LayersSettings::default();
+        settings.options = options;
+        let tree = Tracked::new(tree);
+        let mut fixture = Fixture::new(move |ui| drop(LayersPanel::new(&tree).settings(&settings).show(ui)));
+        fixture.room(Vec2::new(420.0, 560.0));
+        fixture.settle();
+        let node = fixture.by_label("Art").expect("the row has a node").node;
+        let said = fixture.tree().description_of(node).unwrap_or_default().to_owned();
+        assert_eq!(said.contains("pixels targeted"), named, "{size:?}, thumbnail {thumbnail}, mask {mask}: {said}");
+    }
+}
+
+/// With the lock column on, a locked row has no second lock at its end.
+#[trial]
+fn the_lock_column_replaces_the_lock_at_the_rows_end() {
+    for column in [true, false] {
+        let mut tree = FakeLayers::default();
+        let mut info = LayerInfo::new("Plate", LayerKind::Layer);
+        info.locks.all = true;
+        tree.add(None, info, false);
+        let (fixture, _) = rig(tree, move |panel| panel.lock_column(column));
+        assert_eq!((fixture.by_label("Unlock Plate").is_some(), fixture.by_label("Lock Plate").is_some()), (!column, column));
+    }
+}
