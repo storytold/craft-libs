@@ -335,10 +335,12 @@ impl EffectKind {
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub enum LayerAttribute {
-    /// The layer's own eye is on.
+    /// The layer's eye is on, and so is that of every group around it ([`LayerFilter::lists`];
+    /// [`shows`](Self::shows) sees the layer's own eye only).
     #[default]
     Visible,
-    /// Any lock is on, the Background's too.
+    /// Any lock is on, the Background's too, or a group around the layer locks it
+    /// ([`LayerInfo::inherited_lock`]).
     Locked,
     /// A pixel layer with no visible pixels: only the app knows ([`LayerTree::listed`]); the
     /// generic rule counts no layer as empty.
@@ -420,7 +422,7 @@ impl LayerAttribute {
         let (base, opposite) = self.base();
         let has = match base {
             LayerAttribute::Visible => info.visible,
-            LayerAttribute::Locked => info.locks.any(),
+            LayerAttribute::Locked => info.locks.any() || info.inherited_lock,
             LayerAttribute::Linked => info.linked,
             LayerAttribute::Clipped => info.clipped,
             LayerAttribute::LayerMask => info.masks.iter().any(|mask| mask.part == LayerPart::LayerMask),
@@ -502,7 +504,8 @@ pub struct LayerFilter {
     pub by: FilterBy,
     /// Kind: the kinds toggled on, in the order they were toggled.
     pub kinds: Vec<FilterKind>,
-    /// Name: the text as typed; matched trimmed and ignoring case.
+    /// Name: the text as typed, matched ignoring case; spaces around it count, and only spaces filter nothing. Objects
+    /// matches it trimmed.
     pub name: String,
     /// Effect: the effect kind; Bevel & Emboss at first.
     pub effect: EffectKind,
@@ -575,13 +578,13 @@ impl LayerFilter {
 
     /// Whether a layer is listed under this filter, from its row alone: always when the filter
     /// isn't [`active`](Self::active). Kind: its [`LayerKind::filter_kind`] is one of `kinds` (a
-    /// group matches none). Name: `info.name` lowercased contains the trimmed `name` lowercased.
+    /// group matches none). Name: `info.name` lowercased contains `name` lowercased, spaces around it included.
     /// Effect: `effect` is one of its [`effect_kinds`](LayerInfo::effect_kinds). Mode:
     /// `info.blend_key == mode`. Attribute: [`LayerAttribute::shows`]. Color: its label is
     /// `color`. Smart Object: its [`smart`](LayerInfo::smart) source is toggled on (Library, Out of Date
     /// and Missing list none here). Selected, Artboard and Group read the tree, so this lists every layer for them; use
     /// [`LayerFilter::lists`]. Objects: one of the ticked `objects` and one of the ticked `states` (each
-    /// group takes every row while nothing is ticked in it) and the name, all AND-ed.
+    /// group takes every row while nothing is ticked in it) and the trimmed name, all AND-ed.
     pub fn shows(&self, info: &LayerInfo) -> bool {
         // pc: crates/ui-egui/src/panels/layer_filter_ui.rs `Filter::shows`.
         if !self.active() {
@@ -589,7 +592,7 @@ impl LayerFilter {
         }
         match self.by {
             FilterBy::Kind => info.kind.filter_kind().is_some_and(|kind| self.kinds.contains(&kind)),
-            FilterBy::Name => info.name.to_lowercase().contains(&self.name.trim().to_lowercase()),
+            FilterBy::Name => info.name.to_lowercase().contains(&self.name.to_lowercase()),
             FilterBy::Effect => info.effect_kinds.contains(&self.effect),
             FilterBy::Mode => info.blend_key == self.mode,
             FilterBy::Attribute => self.attribute.shows(info),
@@ -615,7 +618,8 @@ impl LayerFilter {
     /// artboard. It reads the selection for each layer, so an app with large trees computes the
     /// artboards once in its own `listed`. Selected: the layer is selected now; an app that keeps
     /// the layers selected when the type was picked (so a click on a listed row does not
-    /// change what is listed), answers from that set in its own `listed`. Every other type:
+    /// change what is listed), answers from that set in its own `listed`. Attribute Visible and Not
+    /// Visible: a layer in a hidden group is not visible, however deep. Every other type:
     /// [`LayerFilter::shows`].
     pub fn lists<T: LayerTree + ?Sized>(&self, tree: &T, id: &T::Id) -> bool {
         // pc: crates/ui-egui/src/panels/layer_filter_ui/group.rs `listed`, layer_filter_ui.rs `board_rows`.
@@ -638,6 +642,10 @@ impl LayerFilter {
                 }
             }
             FilterBy::Selected => tree.selection().layers.contains(id),
+            FilterBy::Attribute if self.attribute.base().0 == LayerAttribute::Visible => {
+                let hidden = std::iter::successors(Some(id.clone()), |at| tree.parent(at)).any(|at| !tree.info(&at).visible);
+                hidden == (self.attribute == LayerAttribute::NotVisible)
+            }
             _ => self.shows(&tree.info(id)),
         }
     }
@@ -981,6 +989,7 @@ impl<'a> LayerFilterBar<'a> {
                     .named_by(named)
                     .face_icon(IconSpec::svg(IconId::new("search")))
                     .sizing(Sizing::Content)
+                    .tab_moves_on()
                     .enabled(live);
                 // Only Kind's tooltip is measured in the reference; the other types keep showing none. The description
                 // follows the type shown after this pass's keys, as the name does.
@@ -1028,13 +1037,15 @@ impl<'a> LayerFilterBar<'a> {
                 FilterBy::Effect => {
                     let effects: Vec<Entry<EffectKind>> =
                         EffectKind::ALL.into_iter().map(|kind| Entry::new(kind, kind.label(&words).clone())).collect();
-                    let picked = Select::new(words.filter_effect.clone(), Bind::given(current.effect), &effects).enabled(live).show(ui);
+                    let picked =
+                        Select::new(words.filter_effect.clone(), Bind::given(current.effect), &effects).tab_moves_on().enabled(live).show(ui);
                     if let Some(effect) = picked.value() {
                         next.effect = *effect;
                     }
                 }
                 FilterBy::Mode => {
-                    let picked = Select::new(words.blend_mode.clone(), Bind::given(current.mode.clone()), blend_modes).enabled(live).show(ui);
+                    let picked =
+                        Select::new(words.blend_mode.clone(), Bind::given(current.mode.clone()), blend_modes).tab_moves_on().enabled(live).show(ui);
                     if let Some(mode) = picked.value() {
                         next.mode.clone_from(mode);
                     }
@@ -1042,7 +1053,10 @@ impl<'a> LayerFilterBar<'a> {
                 FilterBy::Attribute => {
                     let attributes: Vec<Entry<LayerAttribute>> =
                         LayerAttribute::ALL.into_iter().map(|attribute| Entry::new(attribute, attribute.label(&words).clone())).collect();
-                    let picked = Select::new(words.filter_attribute.clone(), Bind::given(current.attribute), &attributes).enabled(live).show(ui);
+                    let picked = Select::new(words.filter_attribute.clone(), Bind::given(current.attribute), &attributes)
+                        .tab_moves_on()
+                        .enabled(live)
+                        .show(ui);
                     if let Some(attribute) = picked.value() {
                         next.attribute = *attribute;
                     }
@@ -1053,7 +1067,7 @@ impl<'a> LayerFilterBar<'a> {
                         .chain(LabelColor::ALL.into_iter().map(Some))
                         .map(|color| Entry::new(color, label_color_label(color, &list_words)))
                         .collect();
-                    let picked = Select::new(words.filter_color.clone(), Bind::given(current.color), &colors).enabled(live).show(ui);
+                    let picked = Select::new(words.filter_color.clone(), Bind::given(current.color), &colors).tab_moves_on().enabled(live).show(ui);
                     if let Some(color) = picked.value() {
                         next.color = *color;
                     }
