@@ -165,6 +165,23 @@ fn a_primary_rgb_sub_ifd_does_not_hide_a_bigger_raw_image() {
     assert_eq!(probe(&bytes), Some(RawFormat::OtherTiff), "a private block beside the RGB picture");
 }
 
+/// A mask or a reduced copy listed before the primary RGB SubIFD, at its size, is not the picture a TIFF
+/// reader opens, so the file stays an ordinary picture.
+#[test]
+fn a_mask_or_reduced_copy_beside_the_primary_rgb_sub_ifd_is_not_a_raw() {
+    for (tag, kind) in [(t::NEW_SUBFILE_TYPE, 4), (t::NEW_SUBFILE_TYPE, 1), (t::SUBFILE_TYPE, 2)] {
+        let mut other = rgb_ifd(64, 48)
+            .with(tag, Value::Long(vec![kind]))
+            .with(t::BITS_PER_SAMPLE, Value::Short(vec![8]))
+            .with(t::SAMPLES_PER_PIXEL, Value::Short(vec![1]))
+            .with(t::PHOTOMETRIC, Value::Short(vec![if kind == 4 { 4 } else { t::photometric::BLACK_IS_ZERO }]));
+        other.set_image(ImageData::Strips { rows_per_strip: 48, strips: vec![vec![90u8; 64 * 48]] });
+        let mut ifd0 = rgb_ifd(16, 12).with(t::NEW_SUBFILE_TYPE, Value::Long(vec![1]));
+        ifd0.add_sub_ifd(other).add_sub_ifd(rgb_ifd(64, 48).with(t::NEW_SUBFILE_TYPE, Value::Long(vec![0])));
+        assert_eq!(probe(&write(&[ifd0])), None, "tag {tag} = {kind}");
+    }
+}
+
 /// Exif says the picture is far bigger than IFD0 and the file holds a block that could carry it.
 #[test]
 fn thumbnail_with_a_private_block_behind_the_exif_size_is_an_undecodable_raw() {

@@ -608,20 +608,22 @@ fn thumbnail_shell(t: &Tiff, len: usize) -> Option<ThumbnailShell> {
     shell(full)
 }
 
-/// The size of IFD0's biggest `SubIFDs` child (the first of equals, the one a TIFF reader opens), when IFD0
+/// The size of IFD0's biggest `SubIFDs` child that is no mask or reduced-resolution copy (the first of
+/// equals, the one `craft-image-codecs`' `TiffInfo::default_page` opens), when IFD0
 /// says it is a reduced-resolution copy (`NewSubfileType` bit 0) and that child says it is the primary
 /// image (`NewSubfileType` 0) and holds ordinary RGB: three samples of 8 or 16 bits (TIFF 6.0; the
 /// TIFF/EP layout of a thumbnail in IFD0). Film scanners write this (Nikon Scan's NEF,
 /// storytold/craft-libs#3134): a rendered picture any TIFF reader opens, not a raw image in a private
 /// block. A smaller RGB child beside a grey mosaic is only a preview, so it does not count.
 fn primary_rgb_sub_ifd(ifd0: &craft_tiff::Ifd) -> Option<(u32, u32)> {
-    use craft_tiff::tags::{BITS_PER_SAMPLE, IMAGE_LENGTH, IMAGE_WIDTH, NEW_SUBFILE_TYPE, PHOTOMETRIC, SAMPLES_PER_PIXEL, photometric};
+    use craft_tiff::tags::{BITS_PER_SAMPLE, IMAGE_LENGTH, IMAGE_WIDTH, NEW_SUBFILE_TYPE, PHOTOMETRIC, SAMPLES_PER_PIXEL, SUBFILE_TYPE, photometric};
     if ifd0.u32(NEW_SUBFILE_TYPE)? & 1 == 0 {
         return None;
     }
     let (s, size) = ifd0
         .sub_ifds
         .iter()
+        .filter(|s| s.u32(NEW_SUBFILE_TYPE).unwrap_or(0) & 0b101 == 0 && s.u32(SUBFILE_TYPE) != Some(2))
         .filter_map(|s| Some((s, (s.u32(IMAGE_WIDTH)?, s.u32(IMAGE_LENGTH)?))))
         .filter(|(_, (w, h))| *w > 0 && *h > 0)
         .rev() // `max_by_key` keeps the last of equals
