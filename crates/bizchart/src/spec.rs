@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::format::{NumberFormat, NumberFormatWire, de_pct};
+use crate::waterfall::{StepRole, Waterfall, WaterfallColors};
 use crate::{Backdrop, ColorSpec, SPEC_VERSION};
 
 /// Everything needed to lay out one chart. The apps store it with the chart they draw from it.
@@ -37,6 +38,24 @@ pub struct ChartSpec {
     pub labels: LabelOptions,
     /// Theme colour slots by series index. Default: accent1..accent6 cycling.
     pub style: StyleRef,
+    /// Which way the bars run, for the waterfalls, which have no bar kinds of their own. `None`
+    /// (the default) is the kind's own way: columns, except for the `*Bar` kinds. The other
+    /// kinds take their way from their name and ignore this. JSON `orientation`, `"columns"` or
+    /// `"bars"`, left out when `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub orientation: Option<Orientation>,
+    /// Flipped: the value axis runs the other way, so columns hang from the top and bars grow
+    /// leftward. The whole chart is mirrored along the value axis (labels beyond a column's end
+    /// go below it, category labels sit on the baseline's side), except that a stack keeps its
+    /// reading order: a column still reads top to bottom and a bar left to right in
+    /// [`ChartSpec::segment_order`]. Honoured by the waterfall kinds; the other kinds ignore it.
+    /// JSON `flip`, left out when false.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub flip: bool,
+    /// The waterfall kinds' totals, connector breaks and grounds; the other kinds ignore it.
+    /// JSON `waterfall`, left out when it is the default.
+    #[serde(default, skip_serializing_if = "Waterfall::is_default")]
+    pub waterfall: Waterfall,
     /// Where the data came from, when it is linked. Default: `None`.
     pub link: Option<LinkRecord>,
     /// Element name, used to address the chart (for example by a fill command). Default: `None`.
@@ -58,15 +77,27 @@ impl ChartSpec {
             decorations: Vec::new(),
             labels: LabelOptions::for_kind(kind),
             style: StyleRef::default(),
+            orientation: None,
+            flip: false,
+            waterfall: Waterfall::default(),
             link: None,
             name: None,
             extra: Map::new(),
         }
     }
 
+    /// The way the chart's bars run: [`ChartSpec::orientation`] for the waterfall kinds, else
+    /// (and when it is `None`) the kind's own.
+    pub fn effective_orientation(&self) -> Orientation {
+        let own = if self.kind.is_bar() { Orientation::Bars } else { Orientation::Columns };
+        if self.kind.is_waterfall() { self.orientation.unwrap_or(own) } else { own }
+    }
+
     /// The JSON keys this build did not recognise, as paths: `"totals"`, `"labels.style"`,
-    /// `"labels.formatAbs.x"`, `"style.font"`, `"style.cells[0].outline"`, `"data.note"`,
-    /// `"data.series[1].unit"`. Empty for a spec this build fully understands.
+    /// `"labels.formatAbs.x"`, `"style.font"`, `"style.cells[0].outline"`,
+    /// `"style.waterfall.x"`, `"waterfall.x"`, `"waterfall.totals[0].x"`,
+    /// `"waterfall.ground[1].x"`, `"data.note"`, `"data.series[1].unit"`. Empty for a spec this
+    /// build fully understands.
     ///
     /// The keys are kept and written back on save, but this build cannot honour them, so an app
     /// should ask the user before saving changes over a spec that has any.
@@ -79,6 +110,14 @@ impl ChartSpec {
         keys.extend(self.style.extra.keys().map(|k| format!("style.{k}")));
         for (i, c) in self.style.cells.iter().enumerate() {
             keys.extend(c.extra.keys().map(|k| format!("style.cells[{i}].{k}")));
+        }
+        keys.extend(self.style.waterfall.extra.keys().map(|k| format!("style.waterfall.{k}")));
+        keys.extend(self.waterfall.extra.keys().map(|k| format!("waterfall.{k}")));
+        for (i, t) in self.waterfall.totals.iter().enumerate() {
+            keys.extend(t.extra.keys().map(|k| format!("waterfall.totals[{i}].{k}")));
+        }
+        for (i, g) in self.waterfall.ground.iter().enumerate() {
+            keys.extend(g.extra.keys().map(|k| format!("waterfall.ground[{i}].{k}")));
         }
         keys.extend(self.data.extra.keys().map(|k| format!("data.{k}")));
         for (j, s) in self.data.series.iter().enumerate() {
@@ -96,6 +135,10 @@ impl ChartSpec {
     /// - A series or category that was renamed in place (a new name at the same index, where
     ///   the old name is gone and the new name is new) keeps its overrides.
     /// - Overrides of a series or category that is no longer there are dropped.
+    ///
+    /// The waterfall's totals, breaks and grounds ([`ChartSpec::waterfall`]) follow their
+    /// series and categories in the same way, and those whose series or category is gone are
+    /// dropped. A break follows the category before it.
     ///
     /// Unknown keys are kept too: where the new table, or a new series, has none, it takes the
     /// old table's, or the old series' that it was matched with.
@@ -117,6 +160,37 @@ impl ChartSpec {
             c.series = series;
             c.category = category;
             true
+        });
+        let wf = &mut self.waterfall;
+        wf.totals.retain_mut(|t| match (moved(&old_s, &new_s, t.series), moved(old_c, new_c, t.category)) {
+            (Some(series), Some(category)) => {
+                (t.series, t.category) = (series, category);
+                true
+            }
+            _ => false,
+        });
+        wf.breaks.retain_mut(|b| match moved(old_c, new_c, *b) {
+            Some(i) => {
+                *b = i;
+                true
+            }
+            None => false,
+        });
+        wf.ground.retain_mut(|g| {
+            let series = match g.series {
+                Some(j) => match moved(&old_s, &new_s, j) {
+                    Some(j) => Some(j),
+                    None => return false,
+                },
+                None => None,
+            };
+            match moved(old_c, new_c, g.category) {
+                Some(category) => {
+                    (g.series, g.category) = (series, category);
+                    true
+                }
+                None => false,
+            }
         });
         if data.extra.is_empty() {
             data.extra = std::mem::take(&mut self.data.extra);
@@ -144,8 +218,9 @@ fn moved(old: &[String], new: &[String], i: usize) -> Option<usize> {
     renamed.then_some(i)
 }
 
-/// Chart kinds. This build lays out the first six; the rest are names it can read and write, and
-/// [`crate::layout`] returns [`crate::LayoutError::UnsupportedKind`] for them.
+/// Chart kinds. This build lays out the first six and the two waterfalls; the rest are names it
+/// can read and write, and [`crate::layout`] returns [`crate::LayoutError::UnsupportedKind`] for
+/// them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
@@ -162,9 +237,12 @@ pub enum Kind {
     ClusteredColumn,
     /// Clustered horizontal bars.
     ClusteredBar,
-    /// Waterfall that builds up (not laid out yet).
+    /// Waterfall that builds up: the running level starts at 0 on the left, so steps add up from
+    /// left to right. See [`crate::Waterfall`].
     WaterfallBuildUp,
-    /// Waterfall that builds down (not laid out yet).
+    /// Waterfall that builds down: the running level starts at 0 on the right, so a first
+    /// computed cell is the total of the steps after it, and positive steps hang down from it.
+    /// See [`crate::Waterfall`].
     WaterfallBuildDown,
     /// Mekko with a % axis (not laid out yet).
     MekkoPercent,
@@ -216,7 +294,29 @@ impl Kind {
 
     /// True when this build's [`crate::layout`] can lay out this kind.
     pub const fn is_supported(self) -> bool {
-        matches!(self, Kind::StackedColumn | Kind::StackedBar | Kind::PercentColumn | Kind::PercentBar | Kind::ClusteredColumn | Kind::ClusteredBar)
+        matches!(
+            self,
+            Kind::StackedColumn
+                | Kind::StackedBar
+                | Kind::PercentColumn
+                | Kind::PercentBar
+                | Kind::ClusteredColumn
+                | Kind::ClusteredBar
+                | Kind::WaterfallBuildUp
+                | Kind::WaterfallBuildDown
+        )
+    }
+
+    /// True for the two waterfall kinds.
+    pub const fn is_waterfall(self) -> bool {
+        matches!(self, Kind::WaterfallBuildUp | Kind::WaterfallBuildDown)
+    }
+
+    /// True for the kinds named as bars (`StackedBar`, `PercentBar`, `ClusteredBar`). A
+    /// waterfall runs as bars when [`ChartSpec::orientation`] says so; see
+    /// [`ChartSpec::effective_orientation`].
+    pub const fn is_bar(self) -> bool {
+        matches!(self, Kind::StackedBar | Kind::PercentBar | Kind::ClusteredBar)
     }
 
     /// True for the kinds whose value axis is a share of 100%.
@@ -268,9 +368,19 @@ impl Series {
     }
 }
 
-/// The order of the segments in the stacked and 100% kinds. Positive values stack up from zero
-/// and negative values down from it, whatever the order; the order says which series comes
-/// where along the stack.
+/// Which way a chart's bars run. JSON `"columns"` or `"bars"`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Orientation {
+    /// Categories left to right, values bottom to top.
+    Columns,
+    /// Categories top to bottom, values left to right.
+    Bars,
+}
+
+/// The order of the segments in the stacked, 100% and waterfall kinds. Positive values stack up
+/// from zero (in a waterfall, from the running level) and negative values down from it, whatever
+/// the order; the order says which series comes where along the stack.
 ///
 /// Bars are columns turned a quarter turn clockwise, so the top of a column is the right-hand
 /// end of a bar. The clustered kinds ignore the order: series 0 is the leftmost column of each
@@ -322,8 +432,13 @@ pub enum Decoration {
     /// 4 pt beyond the end on the total's own side of zero: a total of 0 or more beyond the
     /// positive end (the zero line when there is no positive part), a negative one beyond the
     /// negative end, even when the column has a positive part too.
+    ///
+    /// On a waterfall each column gets one beyond its end: a step column its net step (beyond
+    /// its top when it rises, its bottom when it falls), a total column its total (beyond its
+    /// far end from 0), signed. A total alone in its column has that label anyway.
     TotalLabels,
-    /// Connectors between waterfall bars (not drawn yet).
+    /// Connectors between waterfall columns at the running level; see [`crate::Waterfall`]. The
+    /// other kinds ignore it.
     Connectors,
     /// An arrow showing the difference between two categories (not drawn yet).
     DifferenceArrow {
@@ -361,7 +476,8 @@ pub struct LabelOptions {
     /// to the share format's decimals, as a cell showing it would be, so three equal thirds show
     /// 33%, 33% and 33%; [`LabelOptions::sum_to_total`] rounds them so they add up to 100.
     ///
-    /// Applies to every kind laid out; it is the default only for the 100% kinds. In stacked and
+    /// Applies to every kind laid out except the waterfalls, which ignore it and label values
+    /// (see [`crate::Waterfall`]); it is the default only for the 100% kinds. In stacked and
     /// clustered charts, a category whose total is 0 gets no segment labels, and a category that
     /// mixes positive and negative values can have shares below 0 or above 100, which are
     /// labelled like any other.
@@ -472,6 +588,10 @@ pub struct StyleRef {
     /// JSON `cells`, left out when empty.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub cells: Vec<CellStyle>,
+    /// A waterfall's colours for rises, falls and totals; see [`WaterfallColors`]. JSON
+    /// `waterfall`, left out when nothing is set.
+    #[serde(skip_serializing_if = "WaterfallColors::is_default")]
+    pub waterfall: WaterfallColors,
     /// Unknown JSON keys, kept for the next save. Must not repeat a field name above.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -529,12 +649,34 @@ impl StyleRef {
         last(Some(category)).or_else(|| last(None)).map_or(Backdrop::Series(series), Backdrop::Custom)
     }
 
-    /// The colour of a data fill: series `n`'s accent, or a [`CellStyle`]'s fill. `None` for a
-    /// `Custom` index with no entry or no fill.
+    /// The colour of a data fill: series `n`'s accent, or a [`CellStyle`]'s fill. A `Custom`
+    /// index past `cells` names a waterfall colour ([`StyleRef::step_fill`]): `cells.len()` up,
+    /// `+ 1` down, `+ 2` total. `None` for a `Custom` index with no entry or no fill.
     pub fn fill_color(&self, fill: Backdrop) -> Option<ColorSpec> {
         match fill {
             Backdrop::Series(j) => Some(ColorSpec::accent(self.accent(j))),
-            Backdrop::Custom(k) => self.cells.get(k)?.fill.clone(),
+            Backdrop::Custom(k) => match self.cells.get(k) {
+                Some(c) => c.fill.clone(),
+                None => {
+                    let role =
+                        [StepRole::Up, StepRole::Down, StepRole::Total].into_iter().find(|r| Some(k) == self.cells.len().checked_add(r.offset()))?;
+                    self.waterfall.get(role).cloned()
+                }
+            },
+        }
+    }
+
+    /// What fills a waterfall's segment of `series` in `category`, showing `role`: a colour set
+    /// by hand on that cell wins; then the waterfall's colour for the role
+    /// ([`StyleRef::waterfall`]), as [`Backdrop::Custom`] with the index `cells.len()` (up),
+    /// `+ 1` (down) or `+ 2` (total); then as [`StyleRef::segment_fill`]. This is the paint
+    /// [`crate::layout`] gives a waterfall segment's rectangle.
+    pub fn step_fill(&self, series: usize, category: usize, role: StepRole) -> Backdrop {
+        let own = self.cells.iter().rposition(|c| c.series == series && c.category == Some(category) && c.fill.is_some());
+        match own {
+            Some(k) => Backdrop::Custom(k),
+            None if self.waterfall.get(role).is_some() => Backdrop::Custom(self.cells.len().saturating_add(role.offset())),
+            None => self.segment_fill(series, category),
         }
     }
 
@@ -745,6 +887,12 @@ struct ChartSpecWire {
     #[serde(default)]
     style: StyleRef,
     #[serde(default)]
+    orientation: Option<Orientation>,
+    #[serde(default)]
+    flip: bool,
+    #[serde(default)]
+    waterfall: Waterfall,
+    #[serde(default)]
     link: Option<LinkRecord>,
     #[serde(default)]
     name: Option<String>,
@@ -805,6 +953,9 @@ impl TryFrom<ChartSpecWire> for ChartSpec {
             decorations: w.decorations,
             labels,
             style: w.style,
+            orientation: w.orientation,
+            flip: w.flip,
+            waterfall: w.waterfall,
             link: w.link,
             name: w.name,
             extra: w.extra,

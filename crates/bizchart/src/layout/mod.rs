@@ -1,25 +1,27 @@
-//! The layout: stacked, 100% and clustered charts, as columns and as bars.
+//! The layout: stacked, 100% and clustered charts and waterfalls, as columns and as bars.
 
 mod draw;
 mod frame;
+mod mirror;
 mod model;
 mod spread;
+mod waterfall;
 
 use std::collections::HashSet;
 
-use crate::spec::{ChartSpec, Decoration, Kind, SegmentOrder};
+use crate::spec::{ChartSpec, Decoration, Kind, Orientation, SegmentOrder};
+use crate::waterfall::StepRole;
 use crate::{
     Area, DisplayList, FormatProblem, LayoutError, MAX_CATEGORIES, MAX_DECIMALS, MAX_LABEL_SIZE, MAX_LABELS, MAX_SERIES, MIN_LABEL_SIZE,
     NumberFormatter, SPEC_VERSION, TextMeasurer,
 };
 
-/// Which way the bars run.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Orientation {
-    /// Categories left to right, values bottom to top.
-    Columns,
-    /// Categories top to bottom, values left to right.
-    Bars,
+/// The other order.
+fn reversed(order: SegmentOrder) -> SegmentOrder {
+    match order {
+        SegmentOrder::Sheet => SegmentOrder::Reverse,
+        SegmentOrder::Reverse => SegmentOrder::Sheet,
+    }
 }
 
 /// The order a stack is built in out from zero along the value axis, for `order` as the reader
@@ -27,10 +29,9 @@ enum Orientation {
 /// of a column, at the left of a bar), so with values running up a column and right along a bar,
 /// a bar is stacked as a column of the other order would be.
 fn value_axis_order(orientation: Orientation, order: SegmentOrder) -> SegmentOrder {
-    match (orientation, order) {
-        (Orientation::Columns, o) => o,
-        (Orientation::Bars, SegmentOrder::Sheet) => SegmentOrder::Reverse,
-        (Orientation::Bars, SegmentOrder::Reverse) => SegmentOrder::Sheet,
+    match orientation {
+        Orientation::Columns => order,
+        Orientation::Bars => reversed(order),
     }
 }
 
@@ -40,20 +41,19 @@ enum Mode {
     Stacked,
     Percent,
     Clustered,
+    /// The waterfall kinds: stacked steps floating at the running level, and totals.
+    Waterfall,
 }
 
-fn classify(kind: Kind) -> Option<(Orientation, Mode)> {
-    use Mode::{Clustered, Percent, Stacked};
-    use Orientation::{Bars, Columns};
-    match kind {
-        Kind::StackedColumn => Some((Columns, Stacked)),
-        Kind::StackedBar => Some((Bars, Stacked)),
-        Kind::PercentColumn => Some((Columns, Percent)),
-        Kind::PercentBar => Some((Bars, Percent)),
-        Kind::ClusteredColumn => Some((Columns, Clustered)),
-        Kind::ClusteredBar => Some((Bars, Clustered)),
-        _ => None,
-    }
+fn classify(spec: &ChartSpec) -> Option<(Orientation, Mode)> {
+    let mode = match spec.kind {
+        Kind::StackedColumn | Kind::StackedBar => Mode::Stacked,
+        Kind::PercentColumn | Kind::PercentBar => Mode::Percent,
+        Kind::ClusteredColumn | Kind::ClusteredBar => Mode::Clustered,
+        Kind::WaterfallBuildUp | Kind::WaterfallBuildDown => Mode::Waterfall,
+        _ => return None,
+    };
+    Some((spec.effective_orientation(), mode))
 }
 
 /// Lays out `spec` in a frame of `frame_w` × `frame_h` points.
@@ -64,9 +64,9 @@ fn classify(kind: Kind) -> Option<(Orientation, Mode)> {
 ///
 /// Checks run in this order: version, kind, frame, category and series counts, ragged series,
 /// duplicate names (categories, then series), `labels.decimals`, the number formats
-/// (`format_abs`, then `format_pct`), `style.label_size`, the colours in `style.cells`, label
-/// count, non-finite values, negative values in 100% charts. Then 0 categories or 0 series give
-/// an empty list.
+/// (`format_abs`, then `format_pct`), `style.label_size`, the colours in `style.cells` and then
+/// `style.waterfall`'s up, down and total, label count, non-finite values, negative values in
+/// 100% charts. Then 0 categories or 0 series give an empty list.
 ///
 /// Each segment's rectangle is filled as [`crate::StyleRef::segment_fill`] says: a colour set
 /// by hand ([`crate::Paint::Custom`]) or its series' accent ([`crate::Paint::Series`]).
@@ -74,7 +74,21 @@ fn classify(kind: Kind) -> Option<(Orientation, Mode)> {
 /// Values and totals are formatted with [`crate::LabelOptions::format_abs`], shares with
 /// [`crate::LabelOptions::format_pct`]; see [`crate::LabelOptions::number_format`].
 ///
-/// Of the decorations, this build draws [`Decoration::TotalLabels`] and ignores the rest.
+/// Of the decorations, this build draws [`Decoration::TotalLabels`], and for the waterfall kinds
+/// [`Decoration::Connectors`], and ignores the rest.
+///
+/// **Waterfalls** ([`Kind::WaterfallBuildUp`], [`Kind::WaterfallBuildDown`]; see
+/// [`crate::Waterfall`] for the rules) run as columns or bars ([`ChartSpec::orientation`]),
+/// upright or flipped ([`ChartSpec::flip`]). Every cell is a segment: a step's cells float from
+/// the running level, a total stands on the baseline and reaches the running level, and a step
+/// that crosses zero is one bar. Segment labels show a step cell's size unsigned (signed only
+/// when the value format puts a sign on every number), and a total's value signed. A total alone
+/// in its column is labelled beyond its far end from 0 ([`crate::TextRole::TotalLabel`]), as is
+/// every column with [`Decoration::TotalLabels`] (see there); one sharing its column is labelled
+/// inside it. Connectors are 0.75 pt lines in [`crate::Paint::Gridline`], at the running level
+/// from one bar's side to the next; a skewed one (conflicting grounds) is dashed. Segments are
+/// filled as [`crate::StyleRef::step_fill`] says. `labels.percent` is ignored. What could not
+/// be done as asked is reported in [`DisplayList::warnings`].
 ///
 /// Every label the chart calls for is drawn, whatever the room; fonts are never shrunk (the app
 /// measures every label at `style.label_size`). Where room runs out:
@@ -107,20 +121,34 @@ pub fn layout(
     if data.categories.is_empty() || data.series.is_empty() {
         return Ok(DisplayList::default());
     }
+    // A flipped chart is laid out upright and mirrored along the value axis. A stack keeps its
+    // reading order through the flip, so it is laid out in the other order first.
+    let flip = mode == Mode::Waterfall && spec.flip;
+    let order = if flip { reversed(spec.segment_order) } else { spec.segment_order };
     let opts = frame::Options {
         orientation,
         mode,
-        order: spec.segment_order,
-        totals: wants_totals(spec),
+        order,
         series_labels: wants_series_labels(spec),
         format_abs: spec.labels.number_format(false),
         format_pct: spec.labels.number_format(true),
     };
-    let model = model::build(spec, mode, value_axis_order(orientation, spec.segment_order), opts.format_pct.decimals.unwrap_or(0))?;
+    let model = if mode == Mode::Waterfall {
+        waterfall::build(spec, value_axis_order(orientation, order), &opts.format_abs)?
+    } else {
+        model::build(spec, mode, value_axis_order(orientation, order), opts.format_pct.decimals.unwrap_or(0), wants_totals(spec))?
+    };
     let mut labels = frame::measure_labels(spec, &model, &opts, fmt, measure);
     let plot = frame::fit(frame_w, frame_h, &mut labels, &opts, measure);
     let drawn = draw::draw(spec, &model, &opts, &labels, &plot, fmt, measure)?;
-    Ok(DisplayList { prims: drawn.prims, plot: Some(Area { x: plot.x, y: plot.y, w: plot.w, h: plot.h }), crowded: drawn.crowded })
+    let mut area = Area { x: plot.x, y: plot.y, w: plot.w, h: plot.h };
+    let mut prims = drawn.prims;
+    if flip {
+        let along = mirror::Along::of(orientation, frame_w, frame_h);
+        along.prims(&mut prims, measure);
+        area = along.area(area);
+    }
+    Ok(DisplayList { prims, plot: Some(area), crowded: drawn.crowded, warnings: model.warnings })
 }
 
 fn wants_totals(spec: &ChartSpec) -> bool {
@@ -136,7 +164,7 @@ fn validate(spec: &ChartSpec, w: f64, h: f64) -> Result<(Orientation, Mode), Lay
     if spec.v != SPEC_VERSION {
         return Err(LayoutError::UnsupportedVersion(spec.v));
     }
-    let (orientation, mode) = classify(spec.kind).ok_or(LayoutError::UnsupportedKind(spec.kind))?;
+    let (orientation, mode) = classify(spec).ok_or(LayoutError::UnsupportedKind(spec.kind))?;
     if !(w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0) {
         return Err(LayoutError::BadFrame);
     }
@@ -182,6 +210,11 @@ fn validate(spec: &ChartSpec, w: f64, h: f64) -> Result<(Orientation, Mode), Lay
     if let Some(cell) = spec.style.cells.iter().position(|c| c.fill.as_ref().is_some_and(|f| !f.is_valid())) {
         return Err(LayoutError::BadColor { cell });
     }
+    for role in [StepRole::Up, StepRole::Down, StepRole::Total] {
+        if spec.style.waterfall.get(role).is_some_and(|f| !f.is_valid()) {
+            return Err(LayoutError::BadColor { cell: spec.style.cells.len().saturating_add(role.offset()) });
+        }
+    }
     if label_count(spec) > MAX_LABELS {
         return Err(LayoutError::TooManyLabels);
     }
@@ -216,7 +249,8 @@ fn label_count(spec: &ChartSpec) -> usize {
     let n_cat = spec.data.categories.len();
     let n_ser = spec.data.series.len();
     let segments = if spec.labels.segments { n_cat.saturating_mul(n_ser) } else { 0 };
-    let totals = if wants_totals(spec) { n_cat } else { 0 };
+    // A waterfall labels a lone total beyond its column even without total labels.
+    let totals = if wants_totals(spec) || spec.kind.is_waterfall() { n_cat } else { 0 };
     let series = if wants_series_labels(spec) { n_ser } else { 0 };
     segments.saturating_add(n_cat).saturating_add(totals).saturating_add(series)
 }

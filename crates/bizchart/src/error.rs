@@ -49,9 +49,11 @@ pub enum LayoutError {
     /// [`crate::MIN_LABEL_SIZE`]`..=`[`crate::MAX_LABEL_SIZE`] points.
     LabelSizeOutOfRange,
     /// The colour of `style.cells[cell]` is invalid: a theme tint that is not finite or is
-    /// outside `-1..=1`.
+    /// outside `-1..=1`. An index past `style.cells` names a waterfall colour, as its
+    /// [`crate::Paint::Custom`] does: `cells.len()` for `style.waterfall.up`, `+ 1` for `down`,
+    /// `+ 2` for `total`.
     BadColor {
-        /// Index into `style.cells`.
+        /// Index into `style.cells`, or past it for `style.waterfall`.
         cell: usize,
     },
     /// A value is too large to lay out or round exactly.
@@ -112,7 +114,11 @@ impl fmt::Display for LayoutError {
             Self::LabelSizeOutOfRange => {
                 write!(f, "label size must be a finite number of points in {}..={}", crate::MIN_LABEL_SIZE, crate::MAX_LABEL_SIZE)
             }
-            Self::BadColor { cell } => write!(f, "the colour of style.cells[{cell}] has a tint that is not a number in -1..=1"),
+            Self::BadColor { cell } => write!(
+                f,
+                "the colour of style.cells[{cell}] (or, past the cells, of style.waterfall's up, \
+                 down and total) has a tint that is not a number in -1..=1"
+            ),
             Self::ValueTooLarge => write!(f, "a value is too large to lay out or round exactly"),
             Self::UnsupportedKind(kind) => {
                 write!(f, "chart kind {kind:?} is not supported by this build")

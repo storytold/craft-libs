@@ -7,13 +7,14 @@ use super::{Mode, Orientation};
 use crate::spec::{ChartSpec, SegmentOrder, SeriesLabelPlacement};
 use std::collections::HashMap;
 
+use crate::waterfall::StepRole;
 use crate::{Anchor, Backdrop, LayoutError, NumberFormatter, Paint, Prim, Stroke, TextMeasurer, TextRole};
 
 /// Gap between a bar and its total label, and between the plot and the category labels.
 const LABEL_GAP: f64 = 4.0;
 /// Gap between the series labels and the plot.
 const SERIES_GAP: f64 = 3.0;
-/// Width of the zero line.
+/// Width of the zero line and of a waterfall's connectors.
 const ZERO_LINE_WIDTH: f64 = 0.75;
 /// A segment label must leave this much room inside its segment, across both axes; one that
 /// doesn't is drawn on a box.
@@ -49,9 +50,10 @@ struct Placed {
     overhang: bool,
 }
 
-/// Emits, in order: segment rectangles, the zero line, segment labels (one too big for its
-/// segment right after its box), total labels, category labels, series labels. Segment labels
-/// are painted [`Paint::TextOn`] their segment's fill; every other label [`Paint::Text`].
+/// Emits, in order: segment rectangles, a waterfall's connectors, the zero line, segment labels
+/// (one too big for its segment right after its box), total labels, category labels, series
+/// labels. Segment labels are painted [`Paint::TextOn`] their segment's fill; every other label
+/// [`Paint::Text`]; lines [`Paint::Gridline`].
 ///
 /// Every label is drawn whatever the room: a segment label that does not fit inside its segment
 /// stays centred on it, on a box in the segment's fill; band labels keep their places even when
@@ -92,8 +94,17 @@ pub(super) fn draw(
             fills.insert((c.series, c.category), k);
         }
     }
-    let fill_of = |series: usize, category: usize| {
-        fills.get(&(series, Some(category))).or_else(|| fills.get(&(series, None))).map_or(Backdrop::Series(series), |&k| Backdrop::Custom(k))
+    // A waterfall segment's role colour comes after its own cell's colour and before its
+    // series' (see `StyleRef::step_fill`).
+    let n_cells = spec.style.cells.len();
+    let fill_of = |series: usize, category: usize, role: Option<StepRole>| {
+        if let Some(&k) = fills.get(&(series, Some(category))) {
+            return Backdrop::Custom(k);
+        }
+        if let Some(r) = role.filter(|r| spec.style.waterfall.get(*r).is_some()) {
+            return Backdrop::Custom(n_cells.saturating_add(r.offset()));
+        }
+        fills.get(&(series, None)).map_or(Backdrop::Series(series), |&k| Backdrop::Custom(k))
     };
 
     let mut prims = Vec::new();
@@ -109,12 +120,12 @@ pub(super) fn draw(
                     let sub = bar / n_ser as f64;
                     (bar_start + sub * seg.series as f64, sub)
                 }
-                Mode::Stacked | Mode::Percent => (bar_start, bar),
+                Mode::Stacked | Mode::Percent | Mode::Waterfall => (bar_start, bar),
             };
             let (pa, pb) = (val_pos(seg.from), val_pos(seg.to));
             let (v0, vl) = (pa.min(pb), (pa - pb).abs());
             let (x, y, w, h) = if columns { (c0, v0, cl, vl) } else { (v0, c0, vl, cl) };
-            let backdrop = fill_of(seg.series, i);
+            let backdrop = fill_of(seg.series, i, seg.role);
             prims.push(Prim::Rect { x, y, w, h, fill: backdrop.into(), series: Some(seg.series), category: Some(i) });
 
             let Some((value, share)) = seg.label else {
@@ -141,6 +152,20 @@ pub(super) fn draw(
         }
     }
 
+    // A waterfall's connectors: from one bar's side to the next one's, at the running level.
+    // A skewed one (its two levels differ) is dashed.
+    for c in &model.connectors {
+        let start = cat_origin + slot * c.after as f64 + slot / 6.0 + bar;
+        let end = cat_origin + slot * (c.after + 1) as f64 + slot / 6.0;
+        let (a, b) = (val_pos(c.from), val_pos(c.to));
+        let stroke = Stroke { paint: Paint::Gridline, width: ZERO_LINE_WIDTH, dash: c.from != c.to };
+        prims.push(if columns {
+            Prim::Line { x1: start, y1: a, x2: end, y2: b, stroke }
+        } else {
+            Prim::Line { x1: a, y1: start, x2: b, y2: end, stroke }
+        });
+    }
+
     if model.lo < 0.0 {
         let z = val_pos(0.0);
         let stroke = Stroke { paint: Paint::Gridline, width: ZERO_LINE_WIDTH, dash: false };
@@ -164,20 +189,20 @@ pub(super) fn draw(
         prims.push(text(x, y, anchor, s, role));
     };
 
-    if opts.totals {
-        for (i, (col, total)) in model.columns.iter().zip(&labels.totals).enumerate() {
-            let label = &total.label;
-            let Some(size) = label.size else { continue };
-            let end = val_pos(if total.low { col.lo } else { col.hi });
-            let (x, y, anchor) = match (columns, total.low) {
-                (true, false) => (slot_mid(i), end - LABEL_GAP, Anchor::BottomCenter),
-                (true, true) => (slot_mid(i), end + LABEL_GAP, Anchor::TopCenter),
-                (false, false) => (end + LABEL_GAP, slot_mid(i), Anchor::LeftCenter),
-                (false, true) => (end - LABEL_GAP, slot_mid(i), Anchor::RightCenter),
-            };
-            let overhang = along(size) > slot + FIT_EPS;
-            band_label(x, y, anchor, size, &label.text, TextRole::TotalLabel, overhang, &mut prims);
-        }
+    for t in &labels.totals {
+        let (Some(col), Some(size)) = (model.columns.get(t.column), t.label.size) else {
+            continue;
+        };
+        let i = t.column;
+        // Beyond the high end: above a column, right of a bar; beyond the low end: below, left.
+        let (x, y, anchor) = match (columns, t.low) {
+            (true, false) => (slot_mid(i), val_pos(col.hi) - LABEL_GAP, Anchor::BottomCenter),
+            (true, true) => (slot_mid(i), val_pos(col.lo) + LABEL_GAP, Anchor::TopCenter),
+            (false, false) => (val_pos(col.hi) + LABEL_GAP, slot_mid(i), Anchor::LeftCenter),
+            (false, true) => (val_pos(col.lo) - LABEL_GAP, slot_mid(i), Anchor::RightCenter),
+        };
+        let overhang = along(size) > slot + FIT_EPS;
+        band_label(x, y, anchor, size, &t.label.text, TextRole::TotalLabel, overhang, &mut prims);
     }
 
     for (i, label) in labels.categories.iter().enumerate() {
@@ -203,7 +228,7 @@ pub(super) fn draw(
                 // the top for columns, at the left for bars.
                 let first_at_start = match opts.mode {
                     Mode::Clustered => true,
-                    Mode::Stacked | Mode::Percent => opts.order == SegmentOrder::Sheet,
+                    Mode::Stacked | Mode::Percent | Mode::Waterfall => opts.order == SegmentOrder::Sheet,
                 };
                 for label in &labels.series {
                     let j = label.series as f64;

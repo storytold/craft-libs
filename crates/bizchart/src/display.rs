@@ -2,9 +2,9 @@
 
 /// What [`crate::layout`] produces: primitives in points, origin at the top left of the frame.
 ///
-/// Primitives come in drawing order: segment rectangles first, then the zero line, then text.
-/// A segment label too big for its segment comes right after its box: a [`Prim::Rect`] with no
-/// series, in the segment's fill.
+/// Primitives come in drawing order: segment rectangles first, then a waterfall's connectors, the
+/// zero line and text. A segment label too big for its segment comes right after its box: a
+/// [`Prim::Rect`] with no series, in the segment's fill.
 ///
 /// Every label the chart calls for is drawn; none is hidden for want of room. A label that
 /// cannot have its own place is drawn anyway and listed in [`DisplayList::crowded`], so the app
@@ -28,6 +28,44 @@ pub struct DisplayList {
     /// their boxes do (the measured text, or a boxed label's box). In ascending order; empty when
     /// every label has room.
     pub crowded: Vec<usize>,
+    /// What the layout could not do as the spec asks, though it drew the chart: an app shows
+    /// these so the user can fix the spec. Empty when there is nothing to report. Only the
+    /// waterfall kinds report any so far.
+    pub warnings: Vec<Warning>,
+}
+
+/// Something the layout could not do as the spec asks, though it drew the chart.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum Warning {
+    /// Two grounds pull a waterfall's chain to different places, so the connector between
+    /// category `after` and category `after + 1` cannot join one level: it is drawn skewed and
+    /// dashed, from the level on one side to the level on the other.
+    ConflictingConnector {
+        /// The category before the connector.
+        after: usize,
+    },
+    /// A second computed cell in one waterfall column: only one counts per column (the one with
+    /// the lowest series index), and this one draws nothing.
+    ExtraTotal {
+        /// The category.
+        category: usize,
+        /// The series of the cell that was left out.
+        series: usize,
+    },
+    /// A ground that cannot apply, and was ignored: on a total column (which always stands on
+    /// the baseline), on a cell with no step segment, or on a column whose chain an earlier
+    /// ground of the same column already places elsewhere.
+    IgnoredGround {
+        /// Index into `spec.waterfall.ground`.
+        index: usize,
+    },
+    /// A waterfall rounding each label on its own ([`crate::StepRounding::Each`]) shows steps
+    /// that don't add up to this total as shown; the total's label shows both numbers.
+    RoundingDifference {
+        /// The total's category.
+        category: usize,
+    },
 }
 
 impl DisplayList {

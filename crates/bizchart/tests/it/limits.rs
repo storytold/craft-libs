@@ -197,7 +197,7 @@ fn unsupported_kinds() {
     for kind in Kind::ALL {
         let s = spec(kind, fixture_3x3());
         let r = layout(&s, 400.0, 300.0, &Fmt, &Measure);
-        if LAID_OUT.contains(&kind) {
+        if LAID_OUT.contains(&kind) || kind.is_waterfall() {
             assert!(kind.is_supported());
             assert!(r.is_ok(), "{kind:?}");
         } else {

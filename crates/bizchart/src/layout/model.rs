@@ -3,7 +3,8 @@
 use super::Mode;
 use crate::format::round_as_cells;
 use crate::spec::{ChartSpec, SegmentOrder};
-use crate::{LayoutError, round_preserving_total};
+use crate::waterfall::StepRole;
+use crate::{LayoutError, Warning, round_preserving_total};
 
 /// One drawn segment, in value units.
 pub(super) struct Segment {
@@ -15,25 +16,51 @@ pub(super) struct Segment {
     /// The number to print in the segment, and whether it is a share in percent; `None` for no
     /// label.
     pub label: Option<(f64, bool)>,
+    /// A waterfall segment's role, which may set its fill; `None` in the other kinds.
+    pub role: Option<StepRole>,
+}
+
+/// A label beyond one end of a column: its number, and whether it goes beyond the low end
+/// (below a column, left of a bar) rather than the high end.
+#[derive(Clone, Copy)]
+pub(super) struct EndLabel {
+    pub value: f64,
+    pub low: bool,
+    /// A waterfall total's steps summed as shown, when that differs from the total as shown
+    /// (with [`crate::StepRounding::Each`]): drawn on a second line after `Σ`.
+    pub sum: Option<f64>,
 }
 
 /// One category's column (or bar, or cluster).
 pub(super) struct Column {
     /// Segments with a non-zero extent, in series order (whatever order they are stacked in).
     pub segments: Vec<Segment>,
-    /// The total label's number: the signed sum of the category's values (`None` as 0).
-    pub label_total: f64,
-    /// Whether the total label goes beyond the low end: the total is below 0.
-    pub total_low: bool,
-    /// The column's far end on the positive side (0 if it has none).
+    /// The label beyond the column's end, if it has one: the total label (the signed sum of the
+    /// category's values, `None` as 0), or a waterfall's total.
+    pub end_label: Option<EndLabel>,
+    /// The column's high end (outside waterfalls the far end on the positive side, 0 if it has
+    /// none), where a high end label goes.
     pub hi: f64,
-    /// The column's far end on the negative side (0 if it has none).
+    /// The column's low end (outside waterfalls the far end on the negative side, 0 if it has
+    /// none), where a low end label goes.
     pub lo: f64,
+}
+
+/// A waterfall connector, in value units: from the level on the right of column `after` (the
+/// bottom of a bar) to the level on the left of the next one; skewed when they differ.
+pub(super) struct Connector {
+    pub after: usize,
+    pub from: f64,
+    pub to: f64,
 }
 
 /// The whole chart in value units.
 pub(super) struct Model {
     pub columns: Vec<Column>,
+    /// A waterfall's connectors; empty for the other kinds.
+    pub connectors: Vec<Connector>,
+    /// What could not be done as the spec asks.
+    pub warnings: Vec<Warning>,
     /// Bottom of the value scale (≤ 0).
     pub lo: f64,
     /// Top of the value scale (> lo).
@@ -52,9 +79,10 @@ impl Model {
 const NET_SLACK: f64 = 1e-9;
 
 /// `order` is the stacking order along the value axis (see `value_axis_order`, which turns the
-/// spec's reading order into it for bars). `share_decimals` is the share format's decimals: share labels are rounded to them, on their
-/// own or (with `labels.sum_to_total`) so a category's labels add up to 100 as shown.
-pub(super) fn build(spec: &ChartSpec, mode: Mode, order: SegmentOrder, share_decimals: u8) -> Result<Model, LayoutError> {
+/// spec's reading order into it for bars). `share_decimals` is the share format's decimals: share
+/// labels are rounded to them, on their own or (with `labels.sum_to_total`) so a category's labels
+/// add up to 100 as shown. `totals`: each column has a total label.
+pub(super) fn build(spec: &ChartSpec, mode: Mode, order: SegmentOrder, share_decimals: u8, totals: bool) -> Result<Model, LayoutError> {
     let data = &spec.data;
     let labels = &spec.labels;
     let n_cat = data.categories.len();
@@ -105,7 +133,9 @@ pub(super) fn build(spec: &ChartSpec, mode: Mode, order: SegmentOrder, share_dec
         let mut segments = Vec::with_capacity(cells.len());
         let ends;
         match mode {
-            Mode::Stacked | Mode::Percent => {
+            // The waterfall kinds have their own engine (`super::waterfall`); laid out here they
+            // would stack like this.
+            Mode::Stacked | Mode::Percent | Mode::Waterfall => {
                 // A 100% column stacks its shares. Its values were checked non-negative, so a
                 // zero total means every cell is 0, and the column draws nothing.
                 let extents: Vec<f64> = match mode {
@@ -117,7 +147,7 @@ pub(super) fn build(spec: &ChartSpec, mode: Mode, order: SegmentOrder, share_dec
                 for (k, (&(series, v), &(from, to))) in cells.iter().zip(&spans).enumerate() {
                     if v != 0.0 {
                         let label = label_for(k, v);
-                        segments.push(Segment { series, from, to, label });
+                        segments.push(Segment { series, from, to, label, role: None });
                     }
                 }
                 if !(pos.is_finite() && neg.is_finite()) {
@@ -136,13 +166,14 @@ pub(super) fn build(spec: &ChartSpec, mode: Mode, order: SegmentOrder, share_dec
                     top = top.max(v);
                     if v != 0.0 {
                         let label = label_for(k, v);
-                        segments.push(Segment { series, from: 0.0, to: v, label });
+                        segments.push(Segment { series, from: 0.0, to: v, label, role: None });
                     }
                 }
                 ends = (bottom, top);
             }
         }
-        columns.push(Column { segments, label_total: total, total_low, hi: ends.1, lo: ends.0 });
+        let end_label = totals.then_some(EndLabel { value: total, low: total_low, sum: None });
+        columns.push(Column { segments, end_label, hi: ends.1, lo: ends.0 });
     }
 
     if hi - lo == 0.0 {
@@ -152,7 +183,7 @@ pub(super) fn build(spec: &ChartSpec, mode: Mode, order: SegmentOrder, share_dec
     if !(hi - lo).is_finite() {
         return Err(LayoutError::ValueTooLarge);
     }
-    Ok(Model { columns, lo, hi })
+    Ok(Model { columns, connectors: Vec::new(), warnings: Vec::new(), lo, hi })
 }
 
 /// Stacks one column's `extents` (one per present cell, in series order) in `order`: for each,
@@ -163,7 +194,7 @@ pub(super) fn build(spec: &ChartSpec, mode: Mode, order: SegmentOrder, share_dec
 /// extents are stacked from the last cell out and negative ones from the first;
 /// [`SegmentOrder::Reverse`] is its mirror image. Bars are passed the other order, so they read
 /// left to right in series order.
-fn stack(extents: &[f64], order: SegmentOrder) -> (Vec<(f64, f64)>, f64, f64) {
+pub(super) fn stack(extents: &[f64], order: SegmentOrder) -> (Vec<(f64, f64)>, f64, f64) {
     let mut spans = vec![(0.0, 0.0); extents.len()];
     // Folded from +0.0, so an empty side ends at 0, not -0.
     let (mut pos, mut neg) = (0.0_f64, 0.0_f64);

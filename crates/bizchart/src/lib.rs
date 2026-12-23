@@ -49,17 +49,19 @@ mod format;
 mod layout;
 mod round;
 mod spec;
+mod waterfall;
 
 pub use color::{BadRgb, ColorSpec, Rgb, ThemeColor, contrasting_text};
-pub use display::{Anchor, Area, Backdrop, DisplayList, Paint, Prim, Seg, Stroke, TextRole};
+pub use display::{Anchor, Area, Backdrop, DisplayList, Paint, Prim, Seg, Stroke, TextRole, Warning};
 pub use error::LayoutError;
 pub use format::{FormatProblem, MAX_AFFIX_CHARS, MAX_MAGNITUDE, NegativeStyle, NumberFormat, Separators, SignStyle};
 pub use layout::layout;
 pub use round::round_preserving_total;
 pub use spec::{
     BlockLayout, CategoryNames, CellStyle, ChartSpec, DataTable, Decoration, ExtraRow, Kind, LINK_NAME_PREFIX, LabelOptions, LinkRecord, LinkSource,
-    SegmentOrder, Series, SeriesLabelPlacement, SeriesNames, StyleRef, is_link_id,
+    Orientation, SegmentOrder, Series, SeriesLabelPlacement, SeriesNames, StyleRef, is_link_id,
 };
+pub use waterfall::{Edge, Ground, StepRole, StepRounding, TotalCell, Waterfall, WaterfallColors};
 
 /// The `ChartSpec` schema version this build reads and writes.
 pub const SPEC_VERSION: u32 = 1;

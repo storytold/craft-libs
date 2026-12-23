@@ -1,8 +1,10 @@
 //! Layout gates: rules every chart keeps, whatever its data, frame and font size.
 //!
-//! Every kind laid out goes over every spec of the catalogue in `common/gates.rs` at each of 8
-//! frame sizes from 60 × 300 to 960 × 540 pt and each of 7 label font sizes from 6 to 32 pt.
-//! Text is measured with [`Sized`], the shared test measurer scaled to the font size.
+//! Every kind laid out as stacks or clusters goes over every spec of the catalogue in
+//! `common/gates.rs` at each of 8 frame sizes from 60 × 300 to 960 × 540 pt and each of 7 label
+//! font sizes from 6 to 32 pt; both waterfall kinds do the same with the waterfall catalogue in
+//! each of their four orientations (column, flipped column, bar, flipped bar). Text is measured
+//! with [`Sized`], the shared test measurer scaled to the font size.
 //!
 //! - **G1, containment:** every primitive's box (rectangle, line, path, measured text placed by
 //!   its anchor) lies inside the frame, within 0.5 pt.
@@ -11,8 +13,9 @@
 //!   label, sits on a box, is longer than its slot, or lies flush with the frame's edge (where
 //!   a label moved into the frame ends up).
 //! - **G3, every label:** every label the spec calls for is drawn: segment labels (one per
-//!   visible segment; shares only where the category total is not 0), total labels, category
-//!   labels (with their names) and series labels.
+//!   visible segment; shares only where the category total is not 0; for waterfalls, as the
+//!   independent statement of the rules in `common/waterfall.rs` works them out, a lone total's
+//!   label beyond its end), total labels, category labels (with their names) and series labels.
 //!
 //! A breach fails its gate unless one of the gate's named exceptions covers it; each says why
 //! it is allowed. An exception that covers nothing fails the gate too, so a fixed one is taken
@@ -21,9 +24,13 @@
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
-use crate::common::gates::{Bx, FONTS, FRAMES, Sized, VARIANTS, Variant, catalogue_spec, prim_box, tables, twenty_categories};
-use crate::common::{self, LAID_OUT, is_bar};
-use craft_bizchart::{ChartSpec, Decoration, DisplayList, Kind, Prim, Separators, SeriesLabelPlacement, TextRole, layout};
+use crate::common::gates::{
+    Bx, FONTS, FRAMES, ORIENTATIONS, Sized, VARIANTS, Variant, WATERFALLS, catalogue_spec, prim_box, tables, twenty_categories, waterfall_spec,
+    waterfall_tables,
+};
+use crate::common::waterfall::bars;
+use crate::common::{self, LAID_OUT};
+use craft_bizchart::{ChartSpec, Decoration, DisplayList, Kind, Orientation, Prim, Separators, SeriesLabelPlacement, TextRole, layout};
 
 /// G1's tolerance in points.
 const G1_TOLERANCE: f64 = 0.5;
@@ -36,6 +43,9 @@ const FIT_EPS: f64 = 1e-9;
 #[derive(Clone, Debug)]
 struct Case {
     kind: Kind,
+    /// A waterfall's `orientation` and `flip`; `(None, false)` for the other kinds.
+    orientation: Option<Orientation>,
+    flip: bool,
     table: &'static str,
     variant: Variant,
     w: f64,
@@ -43,9 +53,21 @@ struct Case {
     font: f64,
 }
 
+impl Case {
+    /// The kind, and a waterfall's orientation: "WaterfallBuildUp flipped bars".
+    fn shape(&self) -> String {
+        if !self.kind.is_waterfall() {
+            return format!("{:?}", self.kind);
+        }
+        let flip = if self.flip { " flipped" } else { "" };
+        let turn = if self.orientation == Some(Orientation::Bars) { "bars" } else { "columns" };
+        format!("{:?}{flip} {turn}", self.kind)
+    }
+}
+
 impl std::fmt::Display for Case {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{:?} {} {} {}x{} @{}pt", self.kind, self.table, self.variant.name(), self.w, self.h, self.font)
+        write!(f, "{} {} {} {}x{} @{}pt", self.shape(), self.table, self.variant.name(), self.w, self.h, self.font)
     }
 }
 
@@ -235,7 +257,7 @@ fn has_cause(ctx: &Ctx, i: &Item, labels: &[&Item]) -> bool {
     let overlaps = labels.iter().any(|o| o.index != i.index && meets(&b, &weighed(ctx, o), FIT_EPS));
     let flush = [b.x0, b.y0, ctx.case.w - b.x1, ctx.case.h - b.y1].iter().any(|d| d.abs() <= FIT_EPS);
     let long = ctx.dl.plot.is_some_and(|p| {
-        let bars = is_bar(ctx.case.kind);
+        let bars = bars(ctx.spec);
         let n_cat = ctx.spec.data.categories.len() as f64;
         let n_ser = ctx.spec.data.series.len() as f64;
         let (w, h) = (i.b.x1 - i.b.x0, i.b.y1 - i.b.y0);
@@ -282,6 +304,9 @@ fn g2(ctx: &Ctx) -> Vec<Breach> {
 
 /// How many labels of each role `spec` calls for, worked out from the data alone.
 fn wanted(spec: &ChartSpec) -> Vec<(TextRole, usize)> {
+    if spec.kind.is_waterfall() {
+        return common::waterfall::wanted(spec);
+    }
     let d = &spec.data;
     let n_cat = d.categories.len();
     let cells = |i: usize| d.series.iter().filter_map(move |s| s.values[i]);
@@ -351,19 +376,30 @@ fn lay(case: &Case, spec: &ChartSpec) -> (DisplayList, Sized) {
 /// or on an exception that covers nothing. Prints the per-kind results.
 fn run_gate(gate: &str, exceptions: &[Exception], find: fn(&Ctx) -> Vec<Breach>) {
     let tables = tables();
+    let wf_tables = waterfall_tables();
+    // Each kind, with a waterfall in each of its orientations.
+    let shapes = LAID_OUT.iter().map(|&k| (k, (None, false))).chain(WATERFALLS.iter().flat_map(|&k| ORIENTATIONS.iter().map(move |&o| (k, o))));
     let mut tally: BTreeMap<String, Tally> = BTreeMap::new();
     let mut unexcused: Vec<(Case, Breach)> = Vec::new();
-    for kind in LAID_OUT {
-        for t in &tables {
+    for (kind, (orientation, flip)) in shapes {
+        let n_tables = if kind.is_waterfall() { wf_tables.len() } else { tables.len() };
+        for t in 0..n_tables {
             for variant in VARIANTS {
                 for (w, h) in FRAMES {
                     for font in FONTS {
-                        let Some(spec) = catalogue_spec(kind, t, variant, font) else {
+                        let (name, spec) = if kind.is_waterfall() {
+                            let wt = &wf_tables[t];
+                            let spec = waterfall_spec(kind, wt, variant, (orientation, flip), font);
+                            (wt.table.name, spec)
+                        } else {
+                            (tables[t].name, catalogue_spec(kind, &tables[t], variant, font))
+                        };
+                        let Some(spec) = spec else {
                             continue;
                         };
-                        let case = Case { kind, table: t.name, variant, w, h, font };
+                        let case = Case { kind, orientation, flip, table: name, variant, w, h, font };
                         let (dl, measure) = lay(&case, &spec);
-                        let row = tally.entry(format!("{kind:?}")).or_default();
+                        let row = tally.entry(case.shape()).or_default();
                         row.layouts += 1;
                         row.crowded += usize::from(!dl.crowded.is_empty());
                         let ctx = Ctx { case: &case, spec: &spec, dl: &dl, items: items(&dl, &measure) };
@@ -390,7 +426,7 @@ fn run_gate(gate: &str, exceptions: &[Exception], find: fn(&Ctx) -> Vec<Breach>)
     for (kind, row) in &tally {
         let _ = writeln!(
             report,
-            "  {kind:<16} {:>5} layouts ({:>5} with crowded labels), {:>5} with no breach; \
+            "  {kind:<33} {:>5} layouts ({:>5} with crowded labels), {:>5} with no breach; \
              {:>6} breaches, {:>6} excused",
             row.layouts,
             row.crowded,
@@ -413,7 +449,7 @@ fn run_gate(gate: &str, exceptions: &[Exception], find: fn(&Ctx) -> Vec<Breach>)
     if !unexcused.is_empty() {
         let mut classes: BTreeMap<(String, String), (usize, String)> = BTreeMap::new();
         for (case, b) in &unexcused {
-            let entry = classes.entry((format!("{:?}", case.kind), b.class())).or_insert((0, format!("{case}: {b}")));
+            let entry = classes.entry((case.shape(), b.class())).or_insert((0, format!("{case}: {b}")));
             entry.0 += 1;
         }
         let mut msg = format!("{gate}: {} breaches no exception covers\n", unexcused.len());
@@ -451,7 +487,7 @@ fn the_twenty_category_case_keeps_all_80_labels() {
                 let mut spec = ChartSpec::new(kind, twenty_categories());
                 spec.decorations.push(Decoration::TotalLabels);
                 spec.style.label_size = Some(14.0);
-                let case = Case { kind, table: "crowded", variant: Variant::Values, w, h, font: 14.0 };
+                let case = Case { kind, orientation: None, flip: false, table: "crowded", variant: Variant::Values, w, h, font: 14.0 };
                 let (dl, measure) = lay(&case, &spec);
                 let ctx = Ctx { case: &case, spec: &spec, dl: &dl, items: items(&dl, &measure) };
                 let count = |role| ctx.items.iter().filter(|i| i.what.role() == Some(role)).count();

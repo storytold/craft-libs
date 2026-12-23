@@ -2,6 +2,7 @@
 //! an independent statement of the band rules.
 
 pub mod gates;
+pub mod waterfall;
 
 use craft_bizchart::{
     Anchor, ChartSpec, DataTable, Decoration, DisplayList, Kind, NumberFormat, NumberFormatter, Prim, SegmentOrder, Series, TextMeasurer, TextRole,
@@ -14,7 +15,8 @@ pub const CH_H: f64 = 8.0;
 /// Geometry tolerance in points.
 pub const EPS: f64 = 1e-9;
 
-/// The kinds this build lays out.
+/// The kinds this build lays out as stacks or clusters. The waterfalls are
+/// [`gates::WATERFALLS`].
 pub const LAID_OUT: [Kind; 6] =
     [Kind::StackedColumn, Kind::StackedBar, Kind::PercentColumn, Kind::PercentBar, Kind::ClusteredColumn, Kind::ClusteredBar];
 

@@ -4,6 +4,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-bizchart: waterfall charts
+
+- `layout` draws `Kind::WaterfallBuildUp` and `Kind::WaterfallBuildDown`: floating steps, computed totals, connectors,
+  breaks and grounds (`ChartSpec::waterfall`), as columns or bars (`ChartSpec::orientation`), upright or flipped
+  (`ChartSpec::flip`). The steps as shown add up to the totals as shown (`StepRounding`).
+- `DisplayList::warnings` lists what a chart asks for that can't be drawn as asked, such as grounds that disagree.
+- `StyleRef::waterfall` colours rises, falls and totals.
+
 ### craft-bizchart: new crate, layout for business charts
 
 - `layout` turns a `ChartSpec` (stacked, 100% and clustered charts, as columns and as bars) into a `DisplayList` of

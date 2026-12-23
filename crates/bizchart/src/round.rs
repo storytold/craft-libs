@@ -41,6 +41,25 @@ const FRAC_MASK: i128 = (1 << FRAC_BITS) - 1;
 /// An empty input returns an empty vector.
 pub fn round_preserving_total(values: &[f64], decimals: u8) -> Result<Vec<f64>, LayoutError> {
     let scale = *POW10.get(usize::from(decimals)).ok_or(LayoutError::DecimalsOutOfRange)?;
+    // |f_i| < 2^52 + 1, so the conversion is exact.
+    Ok(round_units(values, decimals, None)?.into_iter().map(|f| f as f64 / scale).collect())
+}
+
+/// [`round_preserving_total`]'s rounding, in whole units of `10^-decimals`, to `target` units
+/// when given instead of the rounded total. The waterfall labels use it so the steps between two
+/// totals add up to the difference of the totals as shown, which can be one unit away from their
+/// own rounded sum.
+///
+/// With a target, the deficit `k = target − Σ f_i` can fall outside `0..=n`: every entry then
+/// moves by `k div n` units and the `k mod n` with the largest remainders by one more, so an
+/// entry on the grid (remainder 0) is the last to move up and the first to move down.
+///
+/// # Errors
+///
+/// As [`round_preserving_total`]; also [`LayoutError::ValueTooLarge`] if `target` is 2^52
+/// units or more from 0.
+pub(crate) fn round_units(values: &[f64], decimals: u8, target: Option<i128>) -> Result<Vec<i128>, LayoutError> {
+    let scale = *POW10.get(usize::from(decimals)).ok_or(LayoutError::DecimalsOutOfRange)?;
     if let Some(index) = values.iter().position(|v| !v.is_finite()) {
         return Err(LayoutError::NonFiniteValue { series: 0, index });
     }
@@ -65,25 +84,40 @@ pub fn round_preserving_total(values: &[f64], decimals: u8) -> Result<Vec<f64>, 
 
     // Σ|fixed| < 2^126 + n, inside i128; checked anyway so an overflow can never panic.
     let total = fixed.iter().try_fold(0_i128, |acc, &q| acc.checked_add(q)).ok_or(LayoutError::ValueTooLarge)?;
-    let target = if total >= 0 { (total + HALF) >> FRAC_BITS } else { -((HALF - total) >> FRAC_BITS) };
+    let target = match target {
+        Some(t) if t.unsigned_abs() >= 1 << 52 => return Err(LayoutError::ValueTooLarge),
+        Some(t) => t,
+        None if total >= 0 => (total + HALF) >> FRAC_BITS,
+        None => -((HALF - total) >> FRAC_BITS),
+    };
 
     // Arithmetic shift floors toward −∞; the masked low bits are the remainder in [0, 1).
     let mut floors: Vec<i128> = fixed.iter().map(|&q| q >> FRAC_BITS).collect();
     let floor_sum = floors.iter().try_fold(0_i128, |acc, &f| acc.checked_add(f)).ok_or(LayoutError::ValueTooLarge)?;
 
     let n = values.len();
-    // `k` is in 0..=n by construction; clamped so a broken invariant cannot index out of range.
-    let k = usize::try_from((target - floor_sum).max(0)).unwrap_or(n).min(n);
-    if k > 0 {
+    let Ok(count) = i128::try_from(n) else {
+        return Err(LayoutError::ValueTooLarge);
+    };
+    if count == 0 {
+        return Ok(floors);
+    }
+    // Without a target `k` is in 0..=n by construction, so `each` is 0 (or 1 when k = n, the
+    // same as taking every entry). Both sides are below 2^53 here, so nothing overflows.
+    let k = target - floor_sum;
+    let each = k.div_euclid(count);
+    let more = usize::try_from(k.rem_euclid(count)).unwrap_or(0).min(n);
+    for f in &mut floors {
+        *f += each;
+    }
+    if more > 0 {
         let mut order: Vec<(i128, usize)> = fixed.iter().map(|&q| q & FRAC_MASK).zip(0..n).collect();
         order.sort_unstable_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
-        for &(_, i) in order.iter().take(k) {
+        for &(_, i) in order.iter().take(more) {
             if let Some(f) = floors.get_mut(i) {
                 *f += 1;
             }
         }
     }
-
-    // |f_i| < 2^52 + 1, so the conversion is exact.
-    Ok(floors.into_iter().map(|f| f as f64 / scale).collect())
+    Ok(floors)
 }

@@ -1,7 +1,7 @@
 # craft-bizchart
 
-Layout for business charts: stacked, 100% and clustered charts, as columns and as bars, with
-segment labels, totals and series names.
+Layout for business charts: stacked, 100% and clustered charts and waterfalls, as columns and as
+bars, with segment labels, totals and series names.
 
 A `ChartSpec` (kind, categories × series data, label options, decorations) goes in. A display list
 of rectangles, lines, paths and text anchors comes out, in points, with the origin at the top left
@@ -18,10 +18,11 @@ reference formatter an app can call so every app writes a chart's numbers alike.
 
 ## What it draws
 
-- Six kinds: `stackedColumn`, `stackedBar`, `percentColumn`, `percentBar`, `clusteredColumn` and
-  `clusteredBar`. The other kinds can be read and written, and `layout` returns
-  `LayoutError::UnsupportedKind` for them.
-- Of the decorations, `totalLabels`. The others are kept in the spec and not drawn yet.
+- Eight kinds: `stackedColumn`, `stackedBar`, `percentColumn`, `percentBar`, `clusteredColumn`,
+  `clusteredBar`, `waterfallBuildUp` and `waterfallBuildDown`. The other kinds can be read and
+  written, and `layout` returns `LayoutError::UnsupportedKind` for them.
+- Of the decorations, `totalLabels`, and `connectors` on waterfalls. The others are kept in the spec
+  and not drawn yet.
 
 ## Rules
 
@@ -29,6 +30,14 @@ reference formatter an app can call so every app writes a chart's numbers alike.
   a bar. `SegmentOrder::Reverse` is the mirror image.
 - **Totals.** A total is the signed sum of its category. It sits beyond the end on its own side of
   zero, so a negative total goes below its column, or left of its bar.
+- **Waterfalls.** Each column is a step that floats from the running level, or a total that stands
+  on the baseline. The cells listed in `waterfall.totals` are computed from the steps. Build-up runs
+  from the left and build-down from the right. A break starts the sum again from 0, and a ground
+  moves its run of columns so the chosen edge sits on the baseline; grounds that can't both hold are
+  reported in `DisplayList::warnings`. The steps as shown add up to the totals as shown: 100.04, 50.03
+  and 99.93 into 250.0 show 100.1, 50.0 and 99.9. With `waterfall.rounding: "each"` every number is
+  rounded on its own, and a total its steps miss shows both numbers. `orientation` and `flip` turn a
+  waterfall into bars or mirror it, and `style.waterfall` colours rises, falls and totals.
 - **Labels are never dropped or shrunk.** A segment label too big for its segment stays centred on
   it, on a box in the segment's colour. A category name wider than its slot wraps at spaces down to
   its longest word. The plot keeps at least a third of the frame. Every label stays inside the

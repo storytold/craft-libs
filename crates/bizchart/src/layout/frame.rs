@@ -9,10 +9,9 @@ use crate::{NumberFormat, NumberFormatter, TextMeasurer, TextRole};
 pub(super) struct Options {
     pub orientation: Orientation,
     pub mode: Mode,
-    /// The spec's segment order, which a legend of stacks follows.
+    /// The spec's segment order, which a legend of stacks follows (the other one when the
+    /// chart is flipped, as it is laid out upright and then mirrored).
     pub order: SegmentOrder,
-    /// The `TotalLabels` decoration is set.
-    pub totals: bool,
     /// Segment labels are off and there is more than one series.
     pub series_labels: bool,
     /// The format of values and totals, with `decimals` set.
@@ -28,12 +27,6 @@ pub(super) struct Label {
     pub size: Option<(f64, f64)>,
 }
 
-/// A total label, and whether it goes beyond the low end of its column.
-pub(super) struct TotalLabel {
-    pub label: Label,
-    pub low: bool,
-}
-
 /// A series label to draw. Its measurement was valid and, when placed beside the first
 /// category, its series has a visible segment there.
 pub(super) struct SeriesLabel {
@@ -43,11 +36,20 @@ pub(super) struct SeriesLabel {
     pub h: f64,
 }
 
+/// A label beyond one end of a column (a total label): its column, the end it goes beyond (the
+/// low one: below a column, left of a bar), and its text.
+pub(super) struct EndText {
+    pub column: usize,
+    pub low: bool,
+    pub label: Label,
+}
+
 /// The band labels, measured once.
 pub(super) struct Labels {
     pub categories: Vec<Label>,
-    /// Empty unless [`Options::totals`].
-    pub totals: Vec<TotalLabel>,
+    /// The labels beyond the columns' ends, in column order: the total labels, and a
+    /// waterfall's totals.
+    pub totals: Vec<EndText>,
     /// Empty unless [`Options::series_labels`]; in series order.
     pub series: Vec<SeriesLabel>,
     pub series_placement: SeriesLabelPlacement,
@@ -65,7 +67,7 @@ pub(super) struct Plot {
     /// The series band's length along its own axis: the frame height for columns (the band runs
     /// down the left edge), the frame width for bars (it runs along the top).
     pub series_band_len: f64,
-    /// The thickness of the band of negative totals between the plot and the category labels.
+    /// The thickness of the band of low-end labels between the plot and the category labels.
     pub low_band: f64,
 }
 
@@ -93,15 +95,21 @@ fn label(measure: &dyn TextMeasurer, text: String, role: TextRole) -> Label {
 
 pub(super) fn measure_labels(spec: &ChartSpec, model: &Model, opts: &Options, fmt: &dyn NumberFormatter, measure: &dyn TextMeasurer) -> Labels {
     let categories = spec.data.categories.iter().map(|c| label(measure, c.clone(), TextRole::CategoryLabel)).collect();
-    let totals = if opts.totals {
-        model
-            .columns
-            .iter()
-            .map(|c| TotalLabel { label: label(measure, fmt.format(c.label_total, &opts.format_abs), TextRole::TotalLabel), low: c.total_low })
-            .collect()
-    } else {
-        Vec::new()
-    };
+    let totals = model
+        .columns
+        .iter()
+        .enumerate()
+        .filter_map(|(column, c)| {
+            let end = c.end_label?;
+            let mut text = fmt.format(end.value, &opts.format_abs);
+            // A waterfall total its steps as shown miss: both numbers, not a silent gap.
+            if let Some(sum) = end.sum {
+                text.push_str("\nΣ ");
+                text.push_str(&fmt.format(sum, &opts.format_abs));
+            }
+            Some(EndText { column, low: end.low, label: label(measure, text, TextRole::TotalLabel) })
+        })
+        .collect();
     let placement = spec.labels.series_labels;
     let series_label = |j: usize| -> Option<SeriesLabel> {
         let text = lines(spec.data.series.get(j)?.name.clone());
@@ -125,8 +133,8 @@ fn band<'a>(labels: impl IntoIterator<Item = &'a Label>, widths: bool, pad: f64)
     labels.into_iter().filter_map(|l| l.size).map(|(w, h)| if widths { w } else { h }).fold(0.0, f64::max) + pad
 }
 
-/// The thickness of the band of total labels beyond one end of the columns (`low` or not), or 0
-/// when that end has none.
+/// The thickness of the band of labels beyond one end of the columns (`low` or not), or 0 when
+/// that end has none.
 fn total_band(labels: &Labels, low: bool, widths: bool) -> f64 {
     let mut side = labels.totals.iter().filter(|t| t.low == low).peekable();
     if side.peek().is_none() { 0.0 } else { band(side.map(|t| &t.label), widths, 4.0) }
@@ -137,8 +145,9 @@ fn total_band(labels: &Labels, low: bool, widths: bool) -> f64 {
 /// Columns: category labels below (height `max h + 4`), total labels above (`max h + 4`), series
 /// labels on the left (width `max w + 6`). Bars are the same rotated 90°: category labels on the
 /// left (`max w + 4`), total labels on the right (`max w + 4`), series labels on top (`max h + 6`).
-/// The series band is sized from the labels that will be drawn. The labels of negative totals take
-/// a band of their own between the plot and the category labels, sized the same way.
+/// The series band is sized from the labels that will be drawn. Labels beyond the low ends of the
+/// columns (negative totals, a waterfall's falls) take a band of their own between the plot and
+/// the category labels, sized the same way.
 ///
 /// Category labels wider than their slot are wrapped first (see [`wrap`]): for columns, to the
 /// slot's width but never narrower than their longest word; for bars, to their longest word, and

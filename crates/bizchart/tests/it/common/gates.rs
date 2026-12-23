@@ -1,8 +1,12 @@
 //! The layout gates' world: frame and font sizes, a measurer scaled to the font size, and a
-//! catalogue of representative specs for every kind laid out. `gates.rs` runs the gates over it.
+//! catalogue of representative specs for every kind laid out, the waterfalls in each of their
+//! four orientations. `gates.rs` runs the gates over it.
 
 use super::{CH_H, CH_W, Rng, fixture_3x3, fixture_9x4, table};
-use craft_bizchart::{Anchor, ChartSpec, DataTable, Decoration, Kind, Prim, Series, SeriesLabelPlacement, TextMeasurer, TextRole};
+use craft_bizchart::{
+    Anchor, ChartSpec, DataTable, Decoration, Edge, Ground, Kind, Orientation, Prim, Series, SeriesLabelPlacement, StepRounding, TextMeasurer,
+    TextRole, TotalCell, Waterfall,
+};
 
 /// The gates' frame sizes in points, from 60 × 300 to 960 × 540: tall and narrow, short and
 /// wide, square, and the common slide and sheet shapes.
@@ -238,4 +242,153 @@ pub fn twenty_categories() -> DataTable {
             Series::new("South", cycle(&[-1.0, -2.0, -3.0, -4.0])),
         ],
     )
+}
+
+/// The waterfall kinds.
+pub const WATERFALLS: [Kind; 2] = [Kind::WaterfallBuildUp, Kind::WaterfallBuildDown];
+
+/// A waterfall's four orientations (`orientation`, `flip`): column, flipped column, bar and
+/// flipped bar.
+pub const ORIENTATIONS: [(Option<Orientation>, bool); 4] =
+    [(None, false), (None, true), (Some(Orientation::Bars), false), (Some(Orientation::Bars), true)];
+
+/// A table of the waterfall catalogue and its computed cells, breaks and grounds.
+pub struct WfTable {
+    pub table: Table,
+    pub waterfall: Waterfall,
+}
+
+fn wf(totals: &[(usize, usize)], breaks: &[usize], ground: Vec<Ground>) -> Waterfall {
+    Waterfall { totals: totals.iter().map(|&(i, j)| TotalCell::new(i, j)).collect(), breaks: breaks.to_vec(), ground, ..Waterfall::default() }
+}
+
+/// The waterfall catalogue's tables, in a fixed order; each is laid out as both kinds, so a
+/// build-up table is also read from the right. Random values come from fixed seeds.
+///
+/// - `wf-small`: one row, 12, −5, e, −9, e (`e`: a computed cell).
+/// - `wf-down`: a bridge read from the right, 7 × 3: a lone `e` first and an `e` in the middle
+///   of a stack.
+/// - `wf-mixed`: 8 × 2 with negatives, a break and a ground.
+/// - `wf-conflict`: 6 × 1 with grounds that disagree, so connectors are skewed.
+/// - `wf-many`: 48 × 3 with a computed cell every 8 categories and one extra.
+/// - `wf-sparse`: zeros and empty cells, a column of empty cells as a total.
+/// - `wf-20`: the crowded label case (see [`twenty_categories`]) with a subtotal every 5.
+pub fn waterfall_tables() -> Vec<WfTable> {
+    let mut rng = Rng::new(8812);
+    let many = DataTable::new(
+        (1..=48).map(|i| format!("W{i:02}")).collect(),
+        ["Plan", "Actual", "Forecast"]
+            .iter()
+            .map(|n| {
+                Series::new(
+                    *n,
+                    (0..48)
+                        .map(|_| {
+                            let v = rng.tenths(1, 30);
+                            Some(if rng.next().is_multiple_of(3) { -v } else { v })
+                        })
+                        .collect(),
+                )
+            })
+            .collect(),
+    );
+    let mut many_totals: Vec<(usize, usize)> = (0..6).map(|k| (8 * k + 7, 0)).collect();
+    many_totals.push((47, 1));
+    vec![
+        WfTable {
+            table: Table {
+                name: "wf-small",
+                data: table(&["Start", "Price", "Sub", "Cost", "End"], &[("Value", vec![Some(12.0), Some(-5.0), None, Some(-9.0), None])]),
+                decimals: 0,
+            },
+            waterfall: wf(&[(2, 0), (4, 0)], &[], vec![]),
+        },
+        WfTable {
+            table: Table {
+                name: "wf-down",
+                data: table(
+                    &["FY26", "Price", "Volume", "Gross", "Cost", "FX", "FY25"],
+                    &[
+                        ("Core", vec![None, Some(4.5), Some(-2.0), None, Some(-3.0), Some(0.5), Some(40.0)]),
+                        ("Growth", vec![None, Some(1.5), Some(3.0), None, Some(-1.0), Some(-0.5), Some(12.0)]),
+                        ("Other", vec![None, Some(-0.5), Some(1.0), Some(2.0), None, Some(0.25), Some(6.0)]),
+                    ],
+                ),
+                decimals: 1,
+            },
+            waterfall: wf(&[(0, 0), (3, 1)], &[], vec![]),
+        },
+        WfTable {
+            table: Table {
+                name: "wf-mixed",
+                data: table(
+                    &["Q1", "Q2", "Q3", "H1", "Q4", "Q5", "Q6", "H2"],
+                    &[
+                        ("Core", vec![Some(12.5), Some(-8.0), Some(4.0), None, Some(-6.0), Some(9.5), Some(-3.0), None]),
+                        ("Growth", vec![Some(3.0), Some(2.5), Some(-7.5), None, Some(1.5), Some(-2.0), Some(4.0), None]),
+                    ],
+                ),
+                decimals: 1,
+            },
+            waterfall: wf(&[(3, 0), (7, 0)], &[3], vec![Ground::new(5, None, Edge::Bottom)]),
+        },
+        WfTable {
+            table: Table {
+                name: "wf-conflict",
+                data: table(&["a", "b", "c", "d", "e", "f"], &[("Value", vec![Some(5.0), Some(3.0), Some(-2.0), Some(4.0), Some(-6.0), Some(2.0)])]),
+                decimals: 0,
+            },
+            waterfall: wf(
+                &[],
+                &[],
+                vec![
+                    Ground::new(0, None, Edge::Bottom),
+                    Ground::new(2, None, Edge::Top),
+                    Ground::new(3, Some(0), Edge::Top),
+                    Ground::new(4, None, Edge::Bottom),
+                ],
+            ),
+        },
+        WfTable { table: Table { name: "wf-many", data: many, decimals: 1 }, waterfall: wf(&many_totals, &[], vec![]) },
+        WfTable {
+            table: Table {
+                name: "wf-sparse",
+                data: table(
+                    &["One", "Two", "Three", "Four", "Five"],
+                    &[
+                        ("A", vec![Some(5.0), Some(0.0), None, Some(0.0), None]),
+                        ("B", vec![None, Some(0.0), None, Some(7.0), Some(0.0)]),
+                        ("C", vec![Some(2.0), Some(0.0), None, None, None]),
+                    ],
+                ),
+                decimals: 0,
+            },
+            waterfall: wf(&[(4, 0), (2, 2)], &[], vec![]),
+        },
+        WfTable {
+            table: Table { name: "wf-20", data: twenty_categories(), decimals: 0 },
+            waterfall: wf(&[(4, 0), (9, 0), (14, 0), (19, 0)], &[], vec![]),
+        },
+    ]
+}
+
+/// The catalogue spec for a waterfall `kind` over `t`, as [`catalogue_spec`] makes it, with
+/// connectors on and the chart turned and flipped as `(orientation, flip)` says. Total labels
+/// stay on only for the variants without segment values or with shares, so lone totals'
+/// own labels (beyond their ends) are laid out too.
+pub fn waterfall_spec(kind: Kind, t: &WfTable, variant: Variant, (orientation, flip): (Option<Orientation>, bool), font: f64) -> Option<ChartSpec> {
+    let mut s = catalogue_spec(kind, &t.table, variant, font)?;
+    s.waterfall = t.waterfall.clone();
+    s.orientation = orientation;
+    s.flip = flip;
+    s.decorations.push(Decoration::Connectors);
+    if matches!(variant, Variant::Values) {
+        s.decorations.retain(|d| *d != Decoration::TotalLabels);
+    }
+    // The shares variant opts out of rounding steps together, so totals whose steps don't add up
+    // as shown carry a second line.
+    if matches!(variant, Variant::Shares) {
+        s.waterfall.rounding = StepRounding::Each;
+    }
+    Some(s)
 }
