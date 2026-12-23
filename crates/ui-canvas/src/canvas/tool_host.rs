@@ -898,7 +898,8 @@ impl<'m> ToolHost<'m> {
         let momentary_tool = match momentary.as_deref_mut() {
             Some(momentary) => {
                 let keys = follow_held_keys(&ctx, pass.id, env.view().command_chain(), momentary, (&holds, &down), input.mods, in_gesture);
-                let mods = momentary.mods_in(viewport, input.mods);
+                // The modifiers of the window the hold began in, so every canvas shows one tool.
+                let mods = momentary.held_elsewhere(viewport).map_or(input.mods, |place| pointer::mods_in(&ctx, place.viewport));
                 gesture_tool.unwrap_or_else(|| momentary.tool_holding(keys, navigates, mods, false))
             }
             None => {
@@ -1659,6 +1660,15 @@ impl<'a, 't: 'a> Run<'a, 't> {
         stand_in.is_some() || self.momentary.is_none_or(|tool| self.owns(tool))
     }
 
+    /// Gives `key` to the tool of the moment; returns whether it acted. The momentary Hand acts on no key, but a key ends its
+    /// glide: one pressed over this canvas leaves the glide of another alone.
+    fn key(&mut self, key: &ToolKey) -> bool {
+        if self.momentary == Some(MomentaryTool::Hand) && !self.runs_here() {
+            return false;
+        }
+        self.call(None, |tool, cx| tool.key(key, cx))
+    }
+
     /// Whether the drag or glide of the set's `tool` is this canvas's.
     fn owns(&self, tool: MomentaryTool) -> bool {
         self.set.as_deref().is_none_or(|set| set.runs_on(tool, self.canvas))
@@ -2230,7 +2240,7 @@ impl<'a, 't: 'a> Run<'a, 't> {
     fn offer(&mut self, intents: &mut keys::Intents, read: impl FnOnce(&mut keys::Intents) -> Option<ToolKey>) -> bool {
         let mut next = intents.clone();
         let Some(key) = read(&mut next) else { return false };
-        if !self.call(None, |tool, cx| tool.key(&key, cx)) {
+        if !self.key(&key) {
             return false;
         }
         *intents = next;
@@ -2271,27 +2281,27 @@ impl<'a, 't: 'a> Run<'a, 't> {
         let claims = self.state.claims;
         for chord in delete_chords(claims).filter(|chord| keys::take_claimed(ctx, canvas, *chord)) {
             let delete = ToolKey::delete(chord.key == Key::Delete);
-            if self.call(None, |tool, cx| tool.key(&delete, cx)) {
+            if self.key(&delete) {
                 self.response.took_key = Some(delete);
             }
         }
         if claims.keyboard {
             for chord in kept_chords().filter(|chord| keys::take_claimed(ctx, canvas, *chord)) {
                 let kept = ToolKey::Kept(chord);
-                if self.call(None, |tool, cx| tool.key(&kept, cx)) {
+                if self.key(&kept) {
                     self.response.took_key = Some(kept);
                 }
             }
         }
         for chord in claims.keys.iter().copied().filter(|chord| keys::take_claimed(ctx, canvas, *chord)) {
             let kept = ToolKey::Kept(chord);
-            if self.call(None, |tool, cx| tool.key(&kept, cx)) {
+            if self.key(&kept) {
                 self.response.took_key = Some(kept);
             }
         }
         if claims.alt_tap && keys::take_alt_tap(ctx, canvas) {
             let tap = ToolKey::AltTap;
-            if self.call(None, |tool, cx| tool.key(&tap, cx)) {
+            if self.key(&tap) {
                 self.response.took_key = Some(tap);
             }
         }

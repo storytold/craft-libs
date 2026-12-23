@@ -73,6 +73,8 @@ struct Rig {
     /// The calls the selected tool got.
     strokes: Cell<usize>,
     open: Cell<bool>,
+    /// The window that shows no canvas, although it stays open.
+    without_canvas: Cell<Option<At>>,
     /// How many shapes each window painted in the last frame.
     painted: RefCell<Vec<(ViewportId, usize)>>,
 }
@@ -86,6 +88,7 @@ impl Rig {
             tools: Default::default(),
             strokes: Cell::new(0),
             open: Cell::new(true),
+            without_canvas: Cell::new(None),
             painted: RefCell::default(),
         };
         craft_ui::testing::windows::set_os(&rig.windows.ctx, Platform::Windows);
@@ -95,6 +98,9 @@ impl Rig {
     }
 
     fn canvas(&self, ui: &mut egui::Ui, at: At) {
+        if self.without_canvas.get() == Some(at) {
+            return;
+        }
         let (index, name) = if at == At::Main { (0, "Main") } else { (1, "Floating") };
         let room = ui.available_rect_before_wrap();
         let view = self.views[index].get().unwrap_or_else(|| CanvasView::new(room, Point::new(2000.0, 1500.0), 1.0));
@@ -365,5 +371,45 @@ fn shift_turns_the_hand_in_every_window_and_only_the_turned_canvas_shows_the_com
         rig.quiet(1);
         assert!(rig.painted(at) > before.0, "{at:?}: the turned canvas shows the compass");
         assert_eq!(rig.painted(at.other()), before.1, "{at:?}: the other canvas shows none");
+    }
+}
+
+/// The other window follows the Shift of the window that holds Space also once that window shows no canvas any more.
+#[trial]
+fn the_held_tool_follows_the_modifiers_of_its_window_without_a_canvas_there() {
+    for at in BOTH {
+        let rig = Rig::new();
+        *rig.set.borrow_mut() = Momentary::new(NavigationOptions::default()).shift(MomentaryShift::RotateView);
+        rig.hold(at, Modifiers::NONE);
+        rig.modifiers(at, Modifiers::SHIFT);
+        rig.step(at.other(), vec![pointer::moved(rig.view(at.other()).rect.center())]);
+        rig.without_canvas.set(Some(at));
+        rig.quiet(3);
+        assert_eq!(rig.tool(at.other()), Some(MomentaryTool::RotateView), "{at:?}: Shift is still down");
+        rig.modifiers(at, Modifiers::NONE);
+        rig.quiet(3);
+        assert_eq!(rig.tool(at.other()), Some(MomentaryTool::Hand), "{at:?}: Shift is up and Space still down");
+    }
+}
+
+/// A key pressed over a canvas with the Hand held leaves the glide of a flick in the other window running.
+#[trial]
+fn a_key_leaves_the_glide_in_the_other_window_alone() {
+    for at in BOTH {
+        let rig = Rig::new();
+        rig.hold(at, Modifiers::NONE);
+        let from = rig.view(at).rect.center();
+        rig.step(at, vec![pointer::press(from)]);
+        for step in 1..=6 {
+            rig.step(at, vec![pointer::moved(from + Vec2::new(15.0 * step as f32, 0.0))]);
+        }
+        rig.step(at, vec![pointer::release(from + Vec2::new(90.0, 0.0))]);
+        rig.step(at, vec![key_release(Key::Space, Modifiers::NONE)]);
+
+        rig.hold(at.other(), Modifiers::NONE);
+        rig.step(at.other(), vec![key_press(Key::ArrowRight, Modifiers::NONE)]);
+        let after_key = rig.view(at);
+        rig.quiet(10);
+        assert_ne!(rig.view(at).center, after_key.center, "{at:?}: the glide goes on");
     }
 }

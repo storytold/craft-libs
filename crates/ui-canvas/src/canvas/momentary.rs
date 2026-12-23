@@ -133,8 +133,6 @@ pub struct Momentary {
     /// Where the current key hold began. A set shared by canvases in several windows follows the keys of that window
     /// only: the other windows never see them.
     held_place: Option<HoldPlace>,
-    /// The modifiers of the window the current key hold began in, for the canvases of the other windows.
-    held_mods: Mods,
     /// The canvas of the last press each of the set's tools took (the Hand, the Zoom, the Rotate View): the only one its
     /// drag or glide moves. A Zoom on one canvas leaves the Hand's glide on another alone.
     pressed_on: [Option<Id>; 3],
@@ -159,7 +157,6 @@ impl Momentary {
             held_from_key: false,
             held_start: None,
             held_place: None,
-            held_mods: Mods::NONE,
             pressed_on: [None; 3],
             rebound: None,
             latched: None,
@@ -211,7 +208,6 @@ impl Momentary {
         if phase != FirePhase::Repeat || self.held != Some(command) {
             self.held_start = None;
             self.held_place = None;
-            self.held_mods = Mods::NONE;
             self.rebound = None;
         }
         match phase {
@@ -282,15 +278,6 @@ impl Momentary {
     /// Where the current key hold began, for a canvas in `viewport` when its key went down in another window.
     pub(crate) fn held_elsewhere(&self, viewport: ViewportId) -> Option<&HoldPlace> {
         self.held_place.as_ref().filter(|place| self.key_held().is_some() && place.viewport != viewport)
-    }
-
-    /// The modifiers that pick the held tool for a canvas in `viewport`, whose window holds `mods`: those of the window the
-    /// key hold began in, so every canvas shows one tool.
-    pub(crate) fn mods_in(&mut self, viewport: ViewportId, mods: Mods) -> Mods {
-        if self.held_elsewhere(viewport).is_none() {
-            self.held_mods = mods;
-        }
-        self.held_mods
     }
 
     /// The press that started the current key hold, if the board named it.
