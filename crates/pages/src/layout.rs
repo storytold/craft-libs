@@ -93,7 +93,9 @@ pub enum Fit {
 pub struct LayoutOptions {
     #[allow(missing_docs)]
     pub display: PageDisplay,
-    /// [`PageDisplay::TwoUp`]: the first page alone, as a cover.
+    /// [`PageDisplay::TwoUp`]: the first page alone, as a cover. It takes the slot of a spread's
+    /// second page, and the content is at least two cover widths and a gap wide, so the cover
+    /// keeps its side of the centre line however wide it is.
     pub cover: bool,
     /// Every page scrolls past; off shows one row (a page or a spread) at a time ([`shown_row`]).
     pub continuous: bool,
@@ -164,8 +166,9 @@ pub struct PagedLayout {
 ///   left, `gap` below the one before (none with [`page_gaps`](LayoutOptions::page_gaps) off),
 ///   from `margin` at the top.
 /// - [`PageDisplay::TwoUp`]: pages in pairs, each pair centred and a shorter page centred vertically
-///   on the taller one; with a cover the first
-///   page sits alone right of the centre line, and a page alone at the end is centred. With
+///   on the taller one; with a cover the first page sits alone right of the centre line (the
+///   content is at least two cover widths and a gap wide, so it stays clear of the line and
+///   inside), and a page alone at the end is centred. With
 ///   [`rtl`](LayoutOptions::rtl) the rows are the mirror image: the earlier page of a pair sits on
 ///   the right and the cover alone left of the centre line; a page alone at the end stays centred.
 /// - [`PageDisplay::Columns`]: rows of as many slots as fit (`(width - gap) / (slot + gap)`,
@@ -211,7 +214,10 @@ pub fn place_pages(sizes: &[Size], scale: f64, viewport: Size, options: &LayoutO
                 _ => shown.chunks(2).collect(),
             };
             let row_width = |row: &[Size]| row.iter().map(|s| s.width).sum::<f64>() + gap * (row.len() as f64 - 1.0);
-            content_w = (rows.iter().map(|r| row_width(r)).fold(0.0, f64::max) + 2.0 * spacing.side).max(vw);
+            // A cover takes one slot of a spread, so the content has room for two of them about the centre line: a
+            // cover wider than half the widest spread, or the only page, stays on its side of the line and inside.
+            let cover_pair = if options.cover { shown.first().map_or(0.0, |cover| 2.0 * cover.width + gap) } else { 0.0 };
+            content_w = (rows.iter().map(|r| row_width(r)).fold(cover_pair, f64::max) + 2.0 * spacing.side).max(vw);
             for (index, row) in rows.into_iter().enumerate() {
                 let row_h = row.iter().map(|s| s.height).fold(0.0, f64::max);
                 let mut x = if options.cover && index == 0 {

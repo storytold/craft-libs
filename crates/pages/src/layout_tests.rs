@@ -197,9 +197,11 @@ fn two_up_rtl_keeps_the_cover_on_its_own() {
 
 #[trial]
 fn two_up_rtl_mirrors_left_to_right_and_stays_inside_the_content() {
-    // A wide odd last page, and zooms far past the viewport where a row is wider than it.
+    // A wide odd last page, and zooms far past the viewport where a row is wider than it. A cover wider than half the
+    // widest spread, and the only page as a cover past the viewport, still keep their side of the centre line.
     let wide_last = [LETTER, LETTER, Size::new(1400.0, 600.0)];
-    let cases: [(&[Size], f64, bool); 7] = [
+    let wide_cover = [Size::new(1400.0, 600.0), LETTER, LETTER];
+    let cases: [(&[Size], f64, bool); 9] = [
         (&[LETTER], 6.0, false),
         (&wide_last, 6.0, false),
         (&wide_last, 6.0, true),
@@ -207,6 +209,8 @@ fn two_up_rtl_mirrors_left_to_right_and_stays_inside_the_content() {
         (&wide_last, 0.5, true),
         (&[LETTER; 5], 0.5, true),
         (&[LETTER; 4], 0.5, true),
+        (&wide_cover, 1.0, true),
+        (&[LETTER], 3.0, true),
     ];
     for (sizes, scale, cover) in cases {
         let ltr = LayoutOptions { display: PageDisplay::TwoUp, cover, ..LayoutOptions::ACROBAT };
@@ -223,6 +227,18 @@ fn two_up_rtl_mirrors_left_to_right_and_stays_inside_the_content() {
                 "page {page} at {scale}, cover {cover}: {r:?} mirrors {l:?}"
             );
             assert_eq!((r.y0, r.y1), (l.y0, l.y1), "page {page} keeps its row");
+        }
+        for (order, layout) in [("ltr", &left_to_right), ("rtl", &right_to_left)] {
+            for (page, rect) in layout.rects.iter().enumerate() {
+                assert!(rect.x0 >= 0.0 && rect.x1 <= width + 1e-6, "{order} page {page} at {scale}, cover {cover}: {rect:?} inside 0..{width}");
+            }
+        }
+        if cover {
+            // The cover keeps the slot of a spread's second page, clear of the centre line.
+            let (centre, gap) = (width / 2.0, SPACING.gap);
+            let (r, l) = (right_to_left.rects[0], left_to_right.rects[0]);
+            assert!(r.x1 <= centre - gap / 2.0 + 1e-6, "{} pages at {scale}: the rtl cover {r:?} stays left of the centre {centre}", sizes.len());
+            assert!(l.x0 >= centre + gap / 2.0 - 1e-6, "{} pages at {scale}: the ltr cover {l:?} stays right of the centre {centre}", sizes.len());
         }
     }
 }
