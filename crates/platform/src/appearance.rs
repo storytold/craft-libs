@@ -36,12 +36,13 @@ pub enum Contrast {
 }
 
 /// The bits of [`Shared::value`] that hold the theme's code.
-const THEME_CODE: u8 = 0b11;
+const THEME_CODE: u64 = 0b11;
 
 struct Shared {
     /// The theme in the bits of [`THEME_CODE`]: 0 unknown, 1 dark, 2 light. The bits above count the reports of the
-    /// host's window ([`Shared::report_theme`]) and wrap.
-    value: AtomicU8,
+    /// host's window ([`Shared::report_theme`]), in 62 bits: no read is under way long enough for the count to come
+    /// round to the same number.
+    value: AtomicU64,
     /// 0 unknown, 1 standard, 2 high.
     contrast: AtomicU8,
     /// 0 unknown, 1 animations allowed, 2 reduced motion.
@@ -77,7 +78,7 @@ impl Shared {
     #[cfg(not(target_arch = "wasm32"))]
     fn new(active: bool, wake: Box<dyn Fn() + Send + Sync>) -> Self {
         Self {
-            value: AtomicU8::new(0),
+            value: AtomicU64::new(0),
             contrast: AtomicU8::new(0),
             motion: AtomicU8::new(0),
             text_scale: AtomicU32::new(0),
@@ -142,7 +143,7 @@ impl Shared {
     /// The theme as the system's own settings say it, from a worker that asks them. `before` is `value` as it was
     /// before the worker asked: a report since then is newer than the answer and stands.
     #[cfg(any(windows, target_os = "macos", all(test, not(target_arch = "wasm32"))))]
-    fn publish_theme(&self, before: u8, theme: Theme) {
+    fn publish_theme(&self, before: u64, theme: Theme) {
         let value = before & !THEME_CODE | if theme == Theme::Dark { 1 } else { 2 };
         if value != before && self.value.compare_exchange(before, value, Ordering::AcqRel, Ordering::Acquire).is_ok() {
             self.changed();
@@ -154,7 +155,7 @@ impl Shared {
     fn report_theme(&self, theme: Theme) {
         let code = if theme == Theme::Dark { 1 } else { 2 };
         // Counted whatever it says, so a read under way sees a report that brought the same theme back.
-        let counted = |value: u8| (value & !THEME_CODE).wrapping_add(THEME_CODE + 1) | code;
+        let counted = |value: u64| (value & !THEME_CODE).wrapping_add(THEME_CODE + 1) | code;
         let mut before = self.value.load(Ordering::Acquire);
         while let Err(now) = self.value.compare_exchange_weak(before, counted(before), Ordering::AcqRel, Ordering::Acquire) {
             before = now;

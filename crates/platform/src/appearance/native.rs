@@ -67,7 +67,7 @@ fn spawn_with(
 
 /// A setting whose read fails publishes nothing, so its last answer stands. A text scale outside 0.5..=3.0 is no
 /// scaling, as on Linux. `theme` is the slot's theme before the read ([`Shared::publish_theme`]).
-fn publish(shared: &Shared, theme: u8, settings: Settings) {
+fn publish(shared: &Shared, theme: u64, settings: Settings) {
     if let Some(answer) = settings.theme {
         shared.publish_theme(theme, answer);
     }
@@ -338,8 +338,17 @@ mod tests {
         assert_eq!(shared.get(), Some(Theme::Dark), "the read is older than both reports");
         assert_eq!(wakes.try_recv(), Err(mpsc::TryRecvError::Empty));
 
+        // A power of two of reports during the sixth read brings a count of 16 bits or fewer round to where it was.
+        for _ in 0..1 << 16 {
+            shared.report_theme(Theme::Dark);
+        }
         answer.send(Some(Theme::Light))?;
-        with_deadline(HANG_GUARD, "the seventh read", move || asked.recv())?;
+        let asked = with_deadline(HANG_GUARD, "the seventh read", move || asked.recv().map(|()| asked))?;
+        assert_eq!(shared.get(), Some(Theme::Dark), "the read is older than every report");
+        assert_eq!(wakes.try_recv(), Err(mpsc::TryRecvError::Empty));
+
+        answer.send(Some(Theme::Light))?;
+        with_deadline(HANG_GUARD, "the eighth read", move || asked.recv())?;
         assert_eq!(wakes.try_recv(), Ok(Some((Some(Theme::Light), 6))), "the system's mode replaces a report it differs from");
 
         let _ = stop.send(());
