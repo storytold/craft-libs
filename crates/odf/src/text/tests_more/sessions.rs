@@ -11,7 +11,7 @@ use craft_wordmodel::{Block, Comment, Document, Paragraph, PartKind, Pos, Revisi
 use std::fmt::Debug;
 use std::sync::Arc;
 
-const NS_MORE: &str = r#"xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0" xmlns:svg="urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0" xmlns:number="urn:oasis:names:tc:opendocument:xmlns:datastyle:1.0" xmlns:dc="http://purl.org/dc/elements/1.1/""#;
+const NS_MORE: &str = r#"xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0" xmlns:svg="urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0" xmlns:number="urn:oasis:names:tc:opendocument:xmlns:datastyle:1.0" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:dr3d="urn:oasis:names:tc:opendocument:xmlns:dr3d:1.0""#;
 
 /// A document of `body`, with automatic styles `auto` and common styles `common`.
 fn open(auto: &str, common: &str, body: &str) -> Document {
@@ -101,10 +101,23 @@ fn glued(d: &Document) -> Vec<Vec<(usize, usize)>> {
     all.iter().flat_map(|(_, x)| [x.start, x.end]).flatten().map(|end| places(end.id)).filter(|at| !at.is_empty()).collect()
 }
 
+/// The values of the attribute `name` in `xml`, in order.
+fn values<'a>(xml: &'a str, name: &str) -> Vec<&'a str> {
+    xml.split(&format!(" {name}=\"")).skip(1).filter_map(|value| value.split('"').next()).collect()
+}
+
 /// Of the elements in `xml`, no two have the same id.
 fn assert_own_ids(xml: &str) {
-    let ids: Vec<&str> = xml.split(" xml:id=\"").skip(1).filter_map(|id| id.split('"').next()).collect();
+    let ids = values(xml, "xml:id");
     assert!(ids.iter().enumerate().all(|(k, id)| !ids[..k].contains(id)), "{ids:?}");
+}
+
+/// The shapes in `xml` are pairs, each with the connector of [`connected`] between the two: the shapes' ids.
+fn connected_pairs(xml: &str) -> Vec<&str> {
+    let [ids, starts, ends] = ["draw:id", "draw:start-shape", "draw:end-shape"].map(|name| values(xml, name));
+    let named: Vec<&str> = starts.into_iter().zip(ends).flat_map(|(start, end)| [start, end]).collect();
+    assert_eq!(named, ids);
+    ids
 }
 
 #[test]
@@ -421,6 +434,57 @@ fn a_copied_shape_takes_no_id_the_text_has() {
     let group = paras(&d)[0].objects[0].clone();
     para(&mut d, 0).push_object(group, &Default::default());
     assert_own_ids(&content_of(&export(&d).unwrap()));
+}
+
+#[test]
+fn a_whole_paragraph_that_is_copied_has_shapes_of_its_own() {
+    let drawn = connected("a", "b").concat().replacen("</text:p><text:p>", "", 1);
+    let check = |d: &Document| {
+        let xml = content_of(&export(d).unwrap());
+        assert_own_ids(&xml);
+        let ids = connected_pairs(&xml);
+        assert_eq!((ids.len(), &ids[..2]), (4, ["a", "b"].as_slice()));
+    };
+    // On its own, in a list or in a table, which is copied to the end. Then nothing more is done, or a section
+    // starts with the copy or with the first: that one is written anew.
+    let list = format!("<text:list><text:list-item>{drawn}</text:list-item></text:list>");
+    let table =
+        format!("<table:table><table:table-column/><table:table-row><table:table-cell>{drawn}</table:table-cell></table:table-row></table:table>");
+    for holder in [&drawn, &list, &table] {
+        let mut d = open("", "", &format!("<text:p>One.</text:p>{holder}<text:p>Two.</text:p>"));
+        d.body.push(d.body[1].clone());
+        check(&d);
+        for before in [2, 0] {
+            let mut d = d.clone();
+            para(&mut d, before).section = Some(Box::default());
+            check(&d);
+        }
+    }
+    // Into a text box, and the first is edited.
+    let boxed = r#"<text:p><draw:frame text:anchor-type="paragraph" svg:width="3in"><draw:text-box><text:p>In it.</text:p></draw:text-box></draw:frame></text:p>"#;
+    let mut d = open("", "", &(drawn + boxed));
+    let whole = d.body[0].clone();
+    d.parts.values_mut().for_each(|part| part.blocks.push(whole.clone()));
+    typed(&mut d, 0);
+    check(&d);
+}
+
+#[test]
+fn only_the_ids_of_its_drawings_are_new_in_a_copy() {
+    // Another program's: a scene, which isn't read, two shapes without an id, one with an empty id, and one with a
+    // glue point of its own, whose id is a number. A connector goes from the scene to that glue point.
+    let size = r#"text:anchor-type="paragraph" svg:width="1in" svg:height="1in""#;
+    let held = format!(
+        r#"<text:p><dr3d:scene xml:id="s" {size}/><draw:rect {size}/><draw:rect {size}/><draw:rect draw:id="" {size}/><draw:rect xml:id="a" {size}><draw:glue-point draw:id="4" svg:x="1cm" svg:y="1cm"/></draw:rect><draw:connector text:anchor-type="paragraph" draw:start-shape="s" draw:start-glue-point="0" draw:end-shape="a" draw:end-glue-point="4"/>Held.</text:p>"#
+    );
+    let mut d = open("", "", &held);
+    d.body.push(d.body[0].clone());
+    let xml = content_of(&export(&d).unwrap());
+    assert_own_ids(&xml);
+    let [ids, starts, ends, others] = ["xml:id", "draw:start-shape", "draw:end-shape", "draw:id"].map(|name| values(&xml, name));
+    assert_eq!(ids[..2], ["s", "a"]);
+    assert_eq!((starts, ends), (vec![ids[0], ids[2]], vec![ids[1], ids[3]]));
+    assert_eq!(others, ["", "4", "", "4"]);
 }
 
 #[test]

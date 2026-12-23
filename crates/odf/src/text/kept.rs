@@ -548,6 +548,37 @@ pub(super) fn names(xml: &str) -> BTreeSet<String> {
     out
 }
 
+/// Calls `f` with each id that a drawing in `xml` has (`true`) and with each by which one there refers to a drawing
+/// (`false`), as `xml` writes them, in order. (A glue point's `draw:id` is none: it is a number in its shape.)
+pub(super) fn drawing_ids(xml: &str, mut f: impl FnMut(&str, bool)) {
+    if !xml.contains("<draw:") && !xml.contains("<dr3d:") {
+        return;
+    }
+    events_at(xml.as_bytes(), |ev, (from, end)| {
+        let drawing = matches!(&ev, Ev::Start(q, _) if (q.starts_with("draw:") || q.starts_with("dr3d:")) && q != "draw:glue-point");
+        let Some(tag) = xml.get(from..end).filter(|_| drawing) else { return };
+        let attrs = [("xml:id", true), ("draw:id", true), ("draw:start-shape", false), ("draw:end-shape", false), ("draw:caption-id", false)];
+        let mut ids: Vec<(&str, bool)> = attrs.into_iter().filter_map(|(attr, has)| Some((raw_attr(tag, attr)?, has))).collect();
+        ids.sort_by_key(|(id, _)| id.as_ptr());
+        ids.into_iter().for_each(|(id, has)| f(id, has));
+    });
+}
+
+/// `xml` with each of its [`drawing_ids`] as `to` has it (`None`: as it is).
+pub(super) fn with_ids(xml: &str, to: &dyn Fn(&str) -> Option<String>) -> String {
+    let (mut out, mut done) = (String::with_capacity(xml.len()), 0);
+    drawing_ids(xml, |id, _| {
+        let Some(new) = to(&attr_text(id)) else { return };
+        // `id` is a piece of `xml`.
+        let at = id.as_ptr() as usize - xml.as_ptr() as usize;
+        out.push_str(xml.get(done..at).unwrap_or(""));
+        out.push_str(&new);
+        done = at + id.len();
+    });
+    out.push_str(xml.get(done..).unwrap_or(""));
+    out
+}
+
 /// The number after each `mark` in the names and ids `xml` gives or refers to (the values of its
 /// attributes), added to `out`: 0 where none follows.
 pub(super) fn numbers_after(mark: &str, xml: &str, out: &mut BTreeSet<u64>) {
@@ -1084,6 +1115,14 @@ mod tests {
         // One is defined where an element of its kind has the name, not the other kind.
         let ours = r#"<office:styles><style:style style:name="N" style:family="paragraph"/></office:styles>"#;
         assert!(defined(ours, &d["common:N"]) && !defined(ours, &d["common:N|list"]));
+    }
+
+    #[test]
+    fn only_the_ids_of_drawings_are_changed() {
+        // However the file spells them, but nothing that only looks like one.
+        let xml = r#"<text:p xml:id="a">xml:id="a"<draw:rect draw:name=' xml:id="a"' draw:id = 'a' xml:id="&#97;"/><draw:connector draw:end-shape="b" draw:start-shape="a"/></text:p>"#;
+        let new = with_ids(xml, &|id| (id == "a").then(|| "n".to_string()));
+        assert_eq!(new, xml.replace("= 'a'", "= 'n'").replace("&#97;", "n").replace(r#"start-shape="a""#, r#"start-shape="n""#));
     }
 
     #[test]

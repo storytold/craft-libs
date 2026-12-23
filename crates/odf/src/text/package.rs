@@ -802,121 +802,132 @@ fn flow_sections(blocks: &[FBlock], last: &SectionProps) -> Vec<(SectionProps, s
     out
 }
 
-/// Write an `.odt` package.
-/// The kinds of the shapes with drawing ids in `blocks` (paragraphs, tables, groups), by id.
-fn conn_kinds(blocks: &[FBlock]) -> super::HashMap<u32, craft_wordmodel::para::ShapeKind> {
-    fn walk(blocks: &[FBlock], depth: usize, out: &mut super::HashMap<u32, craft_wordmodel::para::ShapeKind>) {
-        if depth > model::MAX_DEPTH {
-            return;
-        }
+/// A part of the text whose drawings get their ids together: a paragraph, or a table, list or index that has markup to be
+/// written as read, with the paragraphs in it.
+#[derive(Default)]
+struct Piece<'a> {
+    /// It is in a text box, a note or a comment.
+    story: bool,
+    /// Its markup, and that of the paragraphs in it, which may be written as read where its own can't be.
+    markup: Vec<&'a mut std::sync::Arc<str>>,
+    /// Its shapes and their kinds, which are written where no markup is.
+    shapes: Vec<(craft_wordmodel::para::ShapeKind, &'a mut model::Conn)>,
+}
+
+impl<'a> Piece<'a> {
+    /// Adds `blocks`, which the writer has at `depth`, to it, and the pieces of the text boxes, notes and comments in
+    /// them to `out`. It goes as deep as the writer does: a shape that isn't written has no id for a connector to name.
+    fn add(&mut self, blocks: &'a mut [FBlock], depth: usize, out: &mut Vec<Piece<'a>>) {
         for b in blocks {
             match b {
-                FBlock::Para(p) => p.inlines.iter().for_each(|i| inline(i, 0, out)),
-                FBlock::Table(t) => t.rows.iter().flatten().for_each(|c| walk(&c.blocks, depth + 1, out)),
-            }
-        }
-    }
-    fn inline(i: &super::Inline, depth: usize, out: &mut super::HashMap<u32, craft_wordmodel::para::ShapeKind>) {
-        match i {
-            super::Inline::Shape { kind, look, .. } => {
-                if let Some(c) = look.conn.as_deref().filter(|c| c.id != 0) {
-                    out.insert(c.id, *kind);
+                FBlock::Para(p) => {
+                    self.markup.extend(p.index.as_deref_mut().map(|(xml, _)| xml).into_iter().chain(&mut p.kept));
+                    self.inlines(&mut p.inlines, 0, out);
                 }
+                FBlock::Table(t) if depth < model::MAX_DEPTH => {
+                    self.markup.extend(&mut t.kept);
+                    for c in t.rows.iter_mut().flatten() {
+                        if self.markup.is_empty() {
+                            pieces(&mut c.blocks, depth + 1, self.story, out);
+                        } else {
+                            self.add(&mut c.blocks, depth + 1, out);
+                        }
+                    }
+                }
+                FBlock::Table(_) => {}
             }
-            super::Inline::Group { members, .. } if depth < model::MAX_GROUP_DEPTH => members.iter().for_each(|m| inline(&m.inline, depth + 1, out)),
-            _ => {}
         }
     }
-    let mut out = super::HashMap::new();
-    walk(blocks, 0, &mut out);
-    out
-}
 
-/// The paragraphs of `blocks` that are written anew, in tables too, and the markup that is written as read.
-fn anew_and_as_read<'a>(blocks: &'a mut [FBlock], anew: &mut Vec<&'a mut model::Para>, as_read: &mut Vec<std::sync::Arc<str>>) {
-    // Paragraphs left of a list or an index that is written as read as a whole: its first one has the markup.
-    let mut whole = 0;
-    for b in blocks {
-        match b {
-            FBlock::Para(p) => {
-                if let Some((xml, n)) = p.index.as_deref() {
-                    as_read.push(xml.clone());
-                    whole = *n;
+    /// Adds `inlines`, which are in `depth` groups.
+    fn inlines(&mut self, inlines: &'a mut [super::Inline], depth: usize, out: &mut Vec<Piece<'a>>) {
+        for i in inlines {
+            match i {
+                super::Inline::Shape { kind, look, blocks, .. } => {
+                    self.shapes.extend(look.conn.as_deref_mut().map(|c| (*kind, c)));
+                    pieces(blocks, 1, true, out);
                 }
-                match &p.kept {
-                    Some(xml) => as_read.push(xml.clone()),
-                    None if whole == 0 => anew.push(p),
-                    None => {}
+                super::Inline::Group { members, .. } if depth <= model::MAX_GROUP_DEPTH => {
+                    members.iter_mut().for_each(|m| self.inlines(std::slice::from_mut(&mut m.inline), depth + 1, out));
                 }
+                super::Inline::Note { blocks, .. } => pieces(blocks, 1, true, out),
+                // (Its tables are written as paragraphs.)
+                super::Inline::Comment { comment, .. } => pieces(&mut comment.blocks, 0, true, out),
+                _ => {}
             }
-            FBlock::Table(t) => match &t.kept {
-                Some(xml) => as_read.push(xml.clone()),
-                None => t.rows.iter_mut().flatten().for_each(|c| anew_and_as_read(&mut c.blocks, anew, as_read)),
-            },
-        }
-        whole = whole.saturating_sub(1);
-    }
-}
-
-/// Calls `f` with the drawing id of each shape in `inlines` and in groups there, and what its ends are glued to.
-fn conns(inlines: &mut [super::Inline], f: &mut dyn FnMut(&mut model::Conn)) {
-    for i in inlines {
-        match i {
-            super::Inline::Shape { look, .. } => look.conn.as_deref_mut().into_iter().for_each(&mut *f),
-            super::Inline::Group { members, .. } => members.iter_mut().for_each(|m| conns(std::slice::from_mut(&mut m.inline), f)),
-            _ => {}
         }
     }
 }
 
-/// Gives each shape in `blocks`, the text before it is written, a drawing id of its own: a copy of a shape has
-/// the shape's. The one that is written as read, with the id that it has in the file (`kept`), keeps it, or else
-/// the first one. The connectors in a paragraph with only the copy are the copy's.
-fn own_shape_ids(kept: Option<&craft_wordmodel::kept::KeptXml>, blocks: &mut [FBlock]) {
+/// Adds the pieces of `blocks`, which the writer has at `depth`, to `out`.
+fn pieces<'a>(mut blocks: &'a mut [FBlock], depth: usize, story: bool, out: &mut Vec<Piece<'a>>) {
+    while let Some(first) = blocks.first() {
+        // (The first paragraph of a list or an index has its markup, and how many blocks it takes.)
+        let n = if let FBlock::Para(p) = first { p.index.as_deref().map_or(1, |(_, n)| *n) } else { 1 };
+        let n = n.clamp(1, blocks.len());
+        let (these, rest) = std::mem::take(&mut blocks).split_at_mut(n);
+        blocks = rest;
+        let mut piece = Piece { story, ..Default::default() };
+        piece.add(these, depth, out);
+        out.push(piece);
+    }
+}
+
+/// Gives each shape in `blocks`, the text before `w` writes it, a drawing id of its own, and so an id of its own in the
+/// file: a copy of a shape has the shape's. Markup to be written as read gets the same ids as the shapes in it, so it
+/// doesn't matter which of the two is written. Of the shapes with one id the first that has markup keeps it, or else the
+/// first; those in the text come before those in stories. The connectors in a piece with only a copy are the copy's.
+fn own_shape_ids(w: &mut Writer, blocks: &mut [FBlock]) {
     use std::collections::{BTreeMap, BTreeSet};
-    let (mut anew, mut as_read) = (Vec::new(), Vec::new());
-    anew_and_as_read(blocks, &mut anew, &mut as_read);
-    // The ids in what is written as read.
-    let mut written = BTreeSet::new();
-    for xml in as_read.iter().filter(|xml| xml.contains("<draw:")) {
-        super::xml::all_attrs(xml, |k, v| {
-            if k == "xml:id" || k == "draw:id" {
-                written.insert(v);
-            }
-        });
-    }
-    // The drawing ids in use, which no copy gets (a shape has it, or had it in the file, or a connector names it),
-    // and those that are given to a shape already.
-    let (mut used, mut given) = (BTreeSet::new(), BTreeSet::new());
-    for (key, def) in kept.into_iter().flat_map(|k| &k.defs) {
+    let mut all = Vec::new();
+    pieces(blocks, 0, false, &mut all);
+    all.sort_by_key(|p| (p.story, p.markup.is_empty()));
+    // The drawing ids of the shapes that were read, by their ids in the file; and those that no copy gets, as a shape
+    // has it, or had it in the file, or a connector names it.
+    let (mut ids, mut used) = (BTreeMap::new(), BTreeSet::new());
+    for (key, def) in w.kept_defs.iter() {
         let Some(id) = key.strip_prefix("shape:").and_then(|id| id.parse::<u32>().ok()) else { continue };
         used.insert(id);
-        if super::kept::raw_attr(def, "xml:id").is_some_and(|name| written.contains(&*super::kept::attr_text(name))) {
-            given.insert(id);
-        }
+        ids.extend(super::kept::raw_attr(def, "xml:id").map(|name| (super::kept::attr_text(name).into_owned(), id)));
     }
-    for p in &mut anew {
-        conns(&mut p.inlines, &mut |c| {
-            used.insert(c.id);
-            used.extend([c.start, c.end].into_iter().flatten().map(|end| end.id));
-        });
+    for (_, c) in all.iter().flat_map(|p| &p.shapes) {
+        used.insert(c.id);
+        used.extend([c.start, c.end].into_iter().flatten().map(|end| end.id));
     }
     let mut free = (1..).filter(|id| !used.contains(id));
-    for p in anew {
-        // The ids that shapes here had, each with the one that the first of them has now.
+    // The first to ask for an id gets it, and each other one a new one. (0 is none.)
+    let mut given = BTreeSet::from([0]);
+    let mut own = |id: u32| if given.insert(id) { id } else { free.next().unwrap_or(0) };
+    for mut p in all {
+        // The ids that the drawings here had, each with the one that the first of them has now.
         let mut now = BTreeMap::new();
-        conns(&mut p.inlines, &mut |c| {
-            let had = c.id;
-            if had != 0 && !given.insert(had) {
-                c.id = free.next().unwrap_or(0);
-            }
+        for xml in &p.markup {
+            super::kept::drawing_ids(xml, |name, has| {
+                if has && !name.is_empty() {
+                    // (One that is only kept, not read, has no drawing id yet.)
+                    let had = *ids.entry(super::kept::attr_text(name).into_owned()).or_insert_with(|| own(0));
+                    now.entry(had).or_insert_with(|| own(had));
+                }
+            });
+        }
+        let mut seen = BTreeSet::new();
+        for (kind, c) in p.shapes.iter_mut().filter(|(_, c)| c.id != 0) {
+            let (had, first) = (c.id, seen.insert(c.id));
+            c.id = now.get(&had).copied().filter(|_| first).unwrap_or_else(|| own(had));
             now.entry(had).or_insert(c.id);
-        });
-        conns(&mut p.inlines, &mut |c| {
+            w.conn_kinds.insert(c.id, *kind);
+        }
+        for (_, c) in &mut p.shapes {
             for end in [&mut c.start, &mut c.end].into_iter().flatten() {
                 end.id = now.get(&end.id).copied().unwrap_or(end.id);
             }
-        });
+        }
+        if now.iter().any(|(had, id)| had != id) {
+            let new = |name: &str| ids.get(name).and_then(|had| now.get(had).filter(|id| *id != had)).map(|id| w.shape_name(*id));
+            for xml in p.markup {
+                *xml = super::kept::with_ids(xml, &new).into();
+            }
+        }
     }
 }
 
@@ -1258,8 +1269,7 @@ fn export_as(doc: &Document, mime: &str) -> Result<Vec<u8>, String> {
     // The file's master pages are written as read: what was kept may start them.
     w.kept_pages = kept.is_some_and(|k| k.pages_as_read(doc));
     w.accents.clone_from(&accents);
-    own_shape_ids(kept, &mut flow.blocks);
-    w.conn_kinds = conn_kinds(&flow.blocks);
+    own_shape_ids(&mut w, &mut flow.blocks);
     w.sources = doc.sources.iter().map(|s| (s.tag.clone(), s.clone())).collect();
     w.custom_props = doc.custom_props.iter().filter(|p| p.kind != "raw").map(|p| p.name.clone()).collect();
     w.user_fields = doc.custom_props.iter().filter(|p| p.odf_user_field && p.kind != "raw").map(|p| p.name.clone()).collect();
