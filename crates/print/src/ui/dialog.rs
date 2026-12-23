@@ -2787,8 +2787,8 @@ impl HostedPrint {
     }
 
     /// Sets `field` in [`PrintMode::Settings`], as an edit of the user's, through the row that [owns it](Param::owns_field):
-    /// of several, one that [keeps](Param::keeps_value) a value before read-only text, then one that takes input now
-    /// before a hidden or disabled one, then one with that key or unit key before one that has it as a companion or
+    /// of several, one that [keeps](Param::keeps_value) a value before read-only text, then one that is visible
+    /// and enabled by its own conditions, then one with that key or unit key before one that has it as a companion or
     /// picked colour, then the first.
     /// Without one it is refused: as inactive when it names something the mode does not show, else as unknown.
     fn set_settings_row(&mut self, field: &str, value: serde_json::Value) -> Result<(), String> {
@@ -3026,7 +3026,8 @@ impl StackDialog for HostedPrint {
     /// editor, `name`. A `Settings` key an app's row shows in the sections layout lists the row's value.
     /// [`PrintMode::Settings`] lists `section`, `notes` and the values its rows keep, the sections' and, with
     /// [`PrintLayout::Sections`], the header's: it shows none of the others, and a value no row keeps any more is not listed.
-    /// In every mode the value of a row its conditions hide stays listed, as it stays in the answer; setting it is refused.
+    /// In every mode the value of a row its conditions hide stays listed, as it stays in the answer. Setting it is refused,
+    /// unless in [`PrintMode::Settings`] another row that takes input owns it.
     fn json_fields(&self) -> Option<serde_json::Value> {
         let mut map = match serde_json::to_value(&self.fields).ok()? {
             serde_json::Value::Object(map) => map,

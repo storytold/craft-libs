@@ -1204,6 +1204,10 @@ fn the_settings_mode_sets_the_row_that_takes_input() {
             }
         }
     }
+    let rows = vec![Param::read_only_text("file", "File", "Three"), count().visible_when("off", never())];
+    let mut dialog = HostedPrint::new(State::default(), DialogFields::default(), vec![PrintSection::new("A", rows)]).mode(PrintMode::Settings);
+    let refused = dialog.set_json_field(&ctx, "file", number).expect_err("no row takes input");
+    assert!(refused.contains("hidden or disabled"), "the refusal names the hidden row's state: {refused}");
 }
 
 /// What a sheet asks to read out is said once while the sheet keeps it, and again only after a different text.
