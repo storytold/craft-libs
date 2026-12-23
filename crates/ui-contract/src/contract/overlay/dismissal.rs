@@ -136,17 +136,17 @@ fn hangs_from_opener(opener: &Opener, opening: Opening, place: &Place) -> bool {
 
 /// The dismissal of a layer shown in the popup window `popup`, decided in its opener's pass, beside what the popup's
 /// own pass decides: a layer that closes on outside presses closes on one in the opener outside it and its anchor
-/// (absorbed or not, as its rule says), and on one in any other window of the app; a popup also closes once the app
-/// has no focus. An absorbing layer can't keep a press in another OS window from reaching that window. A press in the
-/// window of a layer in its family (a popup a host's dialog showed from it, which the opener's window opened) is
-/// inside it.
+/// (absorbed or not, as its rule says), and on one in any other window of the app; a menu or a list of choices also
+/// closes once the app has no focus ([`Overlay::closes_when_app_away`](super::props::Overlay::closes_when_app_away)).
+/// An absorbing layer can't keep a press in another OS window from reaching that window. A press in the window of a
+/// layer in its family (a popup a host's dialog showed from it, which the opener's window opened) is inside it.
 pub(super) fn popup_dismissal(ctx: &Context, layer: &Layer<'_>, rect: Rect, anchor: Rect, popup: egui::ViewportId) -> Option<CloseReason> {
     let here = match layer.overlay.dismiss.outside {
         Outside::Keep | Outside::Ask => return None,
         Outside::Absorb => overlay::absorbed_press_outside(ctx, layer.id),
         Outside::Close => press_outside(ctx, layer, rect, anchor) && !overlay::press_navigates(ctx),
     };
-    let away = layer.overlay.rank == Rank::Popup && crate::runtime::windows::app_away(ctx);
+    let away = layer.overlay.closes_when_app_away() && crate::runtime::windows::app_away(ctx);
     let appeared = overlay::appeared_this_frame(ctx, layer.id);
     let members =
         overlay::family(ctx, layer.id).into_iter().filter(|id| *id != layer.id && overlay::entry(ctx, *id).is_some_and(|entry| entry.window));

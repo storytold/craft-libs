@@ -6,15 +6,15 @@ use super::placement::{Placement, measure_layer, overlay_of, shown_placement};
 use super::regions::{
     LabelColumns, LabelsFound, PartSlots, RegionFrame, RegionSizes, Regions, RuleBands, end_full_height, footer_in_body, footer_in_end,
     footer_rule_under, gap_of, header_gap_of, header_room_of, keeps_header_room, label_extra_of, least_of, most_of, pad_of, paint_bracket,
-    paint_edge_rule, paint_rules, rect_of, shared_labels, shared_line,
+    paint_edge_rule, paint_rules, shared_labels, shared_line,
 };
 use super::reorder::REORDER_BAND;
 use super::scroll::{
     ChildStarts, Glide, Jumps, STRIP_BACK, STRIP_FORWARD, ScrollState, aim_glide, follow_anchor, jump_frame, overflow_inset,
-    overflows_by_less_than_a_view, past_end_room, placed_offset, scroll_of, scroll_strip_height, strips_of, view_within,
+    overflows_by_less_than_a_view, past_end_room, placed_offset, scroll_of, strips_of, view_within,
 };
 use super::size::MeasureKey;
-use super::view::{BodyParts, ContainerMeasure, ContainerPass, ContainerView, MeasureOf, PassOf};
+use super::view::{BodyParts, ContainerMeasure, ContainerPass, ContainerView, MeasureOf, PartsAt, PassOf};
 use super::window::{WindowMode, os_window, top_band, window_instance};
 use super::{BodyHooks, BodyView};
 use crate::contract::cx::CxCore;
@@ -36,7 +36,7 @@ use crate::runtime::motion::{Driver, Presence, spec};
 use crate::runtime::overlay::CloseReason;
 use crate::runtime::pass_state;
 use crate::runtime::{keys, layout_memory, pointer, wheel, windows};
-use crate::style::{StyleCx, SurfaceKind, band_color, scroll_bar_thickness, surface_style};
+use crate::style::{StyleCx, SurfaceKind, band_color, surface_style};
 use craft_behavior::layout_memory::measure_tolerance;
 use craft_behavior::{CancelRule, CursorIcon, EditEvent, KeyRole, Mixed, ReorderKeys, Roving, ScrollPos, ScrollSpan, WheelRoom, WheelTaker};
 use craft_theme::variant::Tone;
@@ -400,6 +400,8 @@ impl BodyHooks<'_> {
     /// instead when the room still allows it (`reusable`).
     fn measured_extent_in(&mut self, pass: &mut dyn ContainerPass<'_>, at: &Measuring<'_, '_>) -> Vec2 {
         self.footer_band = pass.footer_parts(at.ui, at.env).max(0.0);
+        // `ShowContainer::measure_in` measures with hooks no `read` step ran.
+        self.read_thickness(&at.env.tokens);
         // A layer measures under its opener's env and runs in its own, which flows in the layer's direction
         // (`Scoped::layer_direction`): its measuring run lays out in that direction too.
         let layer_env = matches!(self.props.mount, Mount::Layer(_) | Mount::Viewport { .. } | Mount::FullWindow)
@@ -711,9 +713,11 @@ impl BodyHooks<'_> {
         let mut scroll_wheel = None;
         let scroll = scroll_of(&props);
         if self.open && scroll.is_some() {
-            let at = regions.body;
+            // The bars, the strips and the range are those of the control the label step leaves the body, as they are
+            // painted; the wheel scrolls it from over its label too.
+            let at = self.control_ahead(&props, &here, regions.body, room.x);
             self.view = Some(at);
-            let view = scroll.map_or(at, |scroll| self.shown_view(scroll, at));
+            let view = scroll.map_or(at, |scroll| self.seen_view(scroll, at));
             if let Some(scroll) = scroll {
                 self.clamp_offset(scroll, view.size());
             }
@@ -722,7 +726,9 @@ impl BodyHooks<'_> {
             }
             if let Some((back, forward)) = scroll.and_then(|scroll| self.strips(scroll, at)) {
                 for (strip, rect) in [(STRIP_BACK, back), (STRIP_FORWARD, forward)] {
-                    pcx.part(strip, rect).pointer_only("The arrow keys, Page Up and Page Down and the wheel scroll the rows");
+                    if rect.is_positive() {
+                        pcx.part(strip, rect).pointer_only("The arrow keys, Page Up and Page Down and the wheel scroll the rows");
+                    }
                 }
             }
             if let Some(scroll) = scroll {
@@ -734,7 +740,7 @@ impl BodyHooks<'_> {
                     let reset_extent = Vec2::new(max.x as f32, max.y as f32);
                     let reset_positive = if rtl { Vec2::new(reset_extent.x, 0.0) } else { Vec2::ZERO };
                     scroll_wheel = Some((
-                        WheelTaker::new(here.id, at)
+                        WheelTaker::new(here.id, regions.body)
                             .vertical(vertical)
                             .horizontal(horizontal)
                             .scrolls(true)
@@ -959,7 +965,11 @@ impl BodyHooks<'_> {
             *stage.session::<WindowMode>(sub(id, "window_mode")) = self.mode.clone();
         }
         if self.moved {
-            let at_end = self.last.view.map(rect_of).is_some_and(|view| self.offset.y >= f64::from(self.last_extent.1 - view.height()) - 0.5);
+            // In the view this pass moved the content through, which a pass that resized the body did not share with the last.
+            let at_end = self.view.zip(scroll_of(&self.props)).is_some_and(|(view, scroll)| {
+                let end = self.max_offset(self.seen_view(scroll, view).size()).y;
+                self.offset.y >= end - 0.5
+            });
             stage.session::<ScrollState>(sub(id, "scroll")).follow_end = Some(at_end);
         }
         if !self.props.fixed_extent {
@@ -1114,7 +1124,7 @@ impl BodyHooks<'_> {
             _ => false,
         };
         self.last = stage.recall::<BodyView>(sub(id, "view"));
-        self.strip = scroll_strip_height(&env.tokens);
+        self.read_thickness(&env.tokens);
         self.row = env.tokens.size.control.md;
         let Some(scroll) = scroll else { return };
         // A layer opening resets saved scrolling unless the body already has an explicit reset.
@@ -1149,7 +1159,7 @@ impl BodyHooks<'_> {
         self.offset = held;
         self.offset_at_read = held;
         let rtl = self.flows_rtl(env);
-        let view = self.last.view.map_or(Vec2::ZERO, |view| self.shown_view(scroll, rect_of(view)).size());
+        let view = self.last_seen(scroll);
         // Step 4 applies, in order, the scroll bar, AccessKit and reveal moves the update step of the last pass queued
         // (`Jumps`), this pass's wheel share and the scroll moves queued for the body.
         let frame = jump_frame(&ctx);
@@ -1287,7 +1297,7 @@ impl BodyHooks<'_> {
         if let Some((scroll, view)) = scroll.zip(self.view)
             && let Some(rect) = crate::contract::take_reveal(&core.ctx, core.id, Some(core.response.layer_id))
         {
-            let view = self.shown_view(scroll, view);
+            let view = self.seen_view(scroll, view);
             let (by, _) = crate::contract::steps::reveal_move(rect, view);
             let rtl = core.flow.is_rtl();
             let id = core.id;
@@ -1686,8 +1696,6 @@ struct ScrollRegion {
     max: Rect,
     /// The view this pass shows.
     shown: ScrollPos,
-    /// The bars' thickness.
-    bar: f32,
     /// The run lays the content out for the view.
     lays_out: bool,
     /// The bars' inset and the part of the body the content shows in, as the extent the run starts from gives them.
@@ -2052,6 +2060,59 @@ impl BodyHooks<'_> {
         (plan.regions.body, plan.regions.beside) = (placed.body, placed.beside);
     }
 
+    /// How far a beside label starts past the row's start edge for the lead slot (`lead_step`): the group's lead column,
+    /// or the container's own slot and gap. Zero if neither the group nor the container has a lead, or the label is elsewhere.
+    fn lead_reach(ctx: &Context, props: &ContainerProps, tokens: &crate::style::UiTokens) -> f32 {
+        if !props.label.as_deref().is_some_and(|side| side.layout == label::FieldLayout::Beside) {
+            return 0.0;
+        }
+        let own = if props.lead { tokens.size.icon.glyph_sm + tokens.space.gap.inline } else { 0.0 };
+        layout::ambient_width(ctx, &layout::LEAD, own).unwrap_or(own).max(0.0)
+    }
+
+    /// What the label step reads to place the label `side` of a container and its control in the row `at`. The bars of a
+    /// scrolling body are placed from it before the label step runs (`control_ahead`), so the two agree.
+    fn label_in<'p>(&self, props: &'p ContainerProps, side: &'p label::SideLabel, resolved: &'p Resolved<'_>, at: &LabelRow<'_>) -> LabelIn<'p> {
+        let (ctx, id, body) = (at.ctx, at.id, at.body);
+        // A row of a group with a lead leaves the lead slot before its label.
+        let reach = at.lead_reach.min(body.width().max(0.0));
+        let row = if self.frame_rtl { body.with_max_x(body.max.x - reach) } else { body.with_min_x(body.min.x + reach) };
+        let content_width = self.sizing(props).content_width();
+        LabelIn {
+            scope: id,
+            owner: id,
+            parent: at.node.then_some(id),
+            row,
+            content_width,
+            room: if content_width { layout::ambient_room(ctx).map_or(at.room, |offered| at.room.max(offered)) } else { row.width() },
+            content_row: false,
+            egui_cell: self.egui_cell,
+            text: resolved.label_value,
+            side,
+            help: props.help.as_deref(),
+            enabled: resolved.enabled,
+            size: resolved.size,
+            control_min: scope::measured_control_min(ctx, id),
+            leaf: false,
+            in_column: self.in_column,
+            claims: false,
+            status: props.footer.is_some_and(|footer| footer.status),
+            tooltip: resolved.tooltip,
+            trailing: Vec2::ZERO,
+        }
+    }
+
+    /// The rect the label step will leave the control in the body rect `body` this pass: all of it without a label.
+    /// `room` is the width of the container's room.
+    fn control_ahead(&self, props: &ContainerProps, here: &PartsAt<'_>, body: Rect, room: f32) -> Rect {
+        let Some(side) = props.label.as_deref() else { return body };
+        let ctx = here.ui.ctx();
+        // The label step reports the row's lead again: no transcript keeps this read.
+        let lead_reach = layout_memory::boundary(ctx, true, || Self::lead_reach(ctx, props, here.tokens));
+        let row = LabelRow { ctx, id: here.id, node: false, body, lead_reach, room };
+        label::control_ahead(here.ui, here.scope, &self.label_in(props, side, here.resolved, &row)).control
+    }
+
     /// The lead slot of a beside label (`ContainerProps::lead`): a glyph-wide slot at the row's start edge, inside the
     /// container's rect, with the inline gap before the label. Every beside-labelled row of a label group reads the
     /// group's lead column, so when one row has a lead every row's label starts past the slot and the group's labels
@@ -2062,20 +2123,11 @@ impl BodyHooks<'_> {
     #[inline(never)]
     fn lead_step(&mut self, pass: &mut dyn ContainerPass<'_>, ui: &mut Ui, env: &Env, plan: &mut BodyPlan<'_>) {
         let props = plan.props;
-        plan.lead_reach = 0.0;
-        if !props.label.as_deref().is_some_and(|side| side.layout == label::FieldLayout::Beside) {
+        plan.lead_reach = Self::lead_reach(&plan.ctx, props, &env.tokens);
+        if !props.lead || plan.lead_reach <= 0.0 {
             return;
         }
         let side = env.tokens.size.icon.glyph_sm;
-        let own = if props.lead { side + env.tokens.space.gap.inline } else { 0.0 };
-        let reach = layout::ambient_width(&plan.ctx, &layout::LEAD, own).unwrap_or(own);
-        if reach <= 0.0 {
-            return;
-        }
-        plan.lead_reach = reach;
-        if !props.lead {
-            return;
-        }
         let body = plan.regions.body;
         let height = env.control(plan.resolved.size).height;
         let start = if plan.frame_rtl { body.max.x - side } else { body.min.x };
@@ -2117,33 +2169,8 @@ impl BodyHooks<'_> {
         plan.line = if self.centres_line(props) { Some(line.unwrap_or(0.0).max(plan.regions.body.height())) } else { line };
         plan.body_rect = plan.regions.body;
         if let Some(side) = props.label.as_deref() {
-            let resolved = plan.resolved;
-            // A row of a group with a lead leaves the lead slot before its label.
-            let (body, reach) = (plan.regions.body, plan.lead_reach.min(plan.regions.body.width().max(0.0)));
-            let row = if plan.frame_rtl { body.with_max_x(body.max.x - reach) } else { body.with_min_x(body.min.x + reach) };
-            let content_width = self.sizing(props).content_width();
-            let input = LabelIn {
-                scope: id,
-                owner: id,
-                parent: plan.node.then_some(id),
-                row,
-                content_width,
-                room: if content_width { layout::ambient_room(ctx).map_or(plan.room.x, |offered| plan.room.x.max(offered)) } else { row.width() },
-                content_row: false,
-                egui_cell: self.egui_cell,
-                text: resolved.label_value,
-                side,
-                help: props.help.as_deref(),
-                enabled: resolved.enabled,
-                size: resolved.size,
-                control_min: scope::measured_control_min(ctx, id),
-                leaf: false,
-                in_column: self.in_column,
-                claims: false,
-                status: props.footer.is_some_and(|footer| footer.status),
-                tooltip: resolved.tooltip,
-                trailing: Vec2::ZERO,
-            };
+            let row = LabelRow { ctx, id, node: plan.node, body: plan.regions.body, lead_reach: plan.lead_reach, room: plan.room.x };
+            let input = self.label_in(props, side, plan.resolved, &row);
             let placed = label::run(ui, env, &input, None);
             (plan.body_rect, plan.label_rect, plan.caption) = (placed.control, placed.label, placed.caption);
             plan.label_input = Some(input);
@@ -2379,16 +2406,11 @@ impl BodyHooks<'_> {
         let (ctx, id, rtl) = (run.ctx, run.id, run.rtl);
         let off = self.offset;
         let big = crate::contract::MAX_EXTENT;
-        let bar = scroll_bar_thickness(&run.env.tokens);
         let last = Vec2::new(self.last_extent.0, self.last_extent.1);
-        let inset = overflow_inset(scroll, last, at.size(), bar);
-        let shows = view_within(scroll, last, at, self.strip);
+        let inset = overflow_inset(scroll, last, at.size(), self.thickness());
+        let shows = view_within(scroll, last, at, self.thickness());
         let whole_rows = shows != at;
-        // The strips already set the visible bottom edge used for whole-row clipping and reveal.
-        let bottom = if whole_rows { shows.max.y } else { shows.max.y - inset.y };
-        // The content leaves the lane of the vertical bar, on the side `scroll_geometry` gives it.
-        let (left, right) = if self.frame_rtl { (shows.min.x + inset.x, shows.max.x) } else { (shows.min.x, shows.max.x - inset.x) };
-        let seen = Rect::from_min_max(Pos2::new(left, shows.min.y), Pos2::new(right, bottom));
+        let seen = self.seen_view(scroll, at);
         let (width, height) = (if scroll.horizontal_on() { big } else { seen.width() }, if scroll.vertical_on() { big } else { seen.height() });
         let Vec2 { x, y } = placed_offset(off, ctx.pixels_per_point());
         let x = if scroll.horizontal_on() { x } else { 0.0 };
@@ -2396,7 +2418,10 @@ impl BodyHooks<'_> {
         let max = Rect::from_min_size(Pos2::new(min_x, seen.min.y - y), Vec2::new(width, height));
         let layout_of = *body_ui.layout();
         let mut region_ui = alloc::child(body_ui, UiBuilder::new().scope_id(sub(id, "scroll_region")).layout(layout_of).max_rect(max));
-        region_ui.set_clip_rect(shows.intersect(body_ui.clip_rect()));
+        // Content that scrolls along both axes runs on past both lanes: cut there, it neither paints under a bar nor takes
+        // its presses. Content laid out beside its one bar keeps what it paints past its edge, as a focus ring.
+        let clip = if scroll.horizontal_on() && scroll.vertical_on() { seen } else { shows };
+        region_ui.set_clip_rect(clip.intersect(body_ui.clip_rect()));
         // The view this pass shows, where this run lays the content out.
         let shown = self.view_offset;
         let shift = Vec2::new(
@@ -2431,14 +2456,14 @@ impl BodyHooks<'_> {
             }
         });
         let installed = Env::install_for(&region_ui, env.clone());
-        ScrollRegion { ui: region_ui, env, installed, seen, max, shown, bar, lays_out, laid_for: (inset, shows) }
+        ScrollRegion { ui: region_ui, env, installed, seen, max, shown, lays_out, laid_for: (inset, shows) }
     }
 
     /// After a scrolling body's content ran: the anchor and glide follow what it placed, and the body takes what the
     /// view shows of it.
     fn scrolled(&mut self, run: &BodyRun<'_>, scroll: Scroll, at: Rect, region: ScrollRegion, bars: &mut Vec2) -> Option<Vec2> {
         let (ctx, id) = (run.ctx, run.id);
-        let ScrollRegion { ui: region_ui, installed, seen, max, shown, bar, lays_out, laid_for, .. } = region;
+        let ScrollRegion { ui: region_ui, installed, seen, max, shown, lays_out, laid_for, .. } = region;
         Env::restore(ctx, installed);
         let content = region_ui.min_rect().size();
         let placed = lays_out.then(|| crate::runtime::lazy::placed(ctx, id));
@@ -2472,15 +2497,15 @@ impl BodyHooks<'_> {
         // Content laid out beside the vertical bar's lane that overflows by less than a view may fit at the full width.
         // Each measuring sweep sets both, so the last of the sweeps that settle a label column decides them.
         if !run.real {
-            let leaves = (overflow_inset(scroll, extent, at.size(), bar), view_within(scroll, extent, at, self.strip));
+            let leaves = (overflow_inset(scroll, extent, at.size(), self.thickness()), view_within(scroll, extent, at, self.thickness()));
             let shown = laid_for.1.height();
             self.view_moves = (leaves != laid_for).then_some((extent.x, extent.y));
             self.lane_overflows = (leaves == laid_for && laid_for.0.x > 0.0 && extent.y - shown < shown).then_some((extent.x, extent.y));
         }
         // Along an axis it scrolls the body took what the view shows; along the other it took its content.
-        *bars = overflow_inset(scroll, extent, at.size(), bar);
+        *bars = overflow_inset(scroll, extent, at.size(), self.thickness());
         // Strips take their height from the view: a body that overflows takes all of its room.
-        let strips = strips_of(scroll, extent, at, self.strip).map_or(0.0, |(back, forward)| back.height() + forward.height());
+        let strips = strips_of(scroll, extent, at, self.thickness()).map_or(0.0, |(back, forward)| back.height() + forward.height());
         let took = extent + *bars + Vec2::new(0.0, strips);
         Some(Vec2::new(
             if scroll.horizontal_on() { took.x.min(at.width()) } else { took.x },
@@ -2714,6 +2739,20 @@ impl BodyHooks<'_> {
         paint_rules(ui, env, &plan.regions);
         paint_edge_rule(ui, props, env, plan.rect);
     }
+}
+
+/// The row a container's label and its control share, as `BodyHooks::label_in` reads it.
+struct LabelRow<'r> {
+    ctx: &'r Context,
+    id: Id,
+    /// The container has a node of its own in AccessKit.
+    node: bool,
+    /// The body rect of the regions, the lead slot included.
+    body: Rect,
+    /// How far the label starts past the row's start edge (`BodyHooks::lead_reach`).
+    lead_reach: f32,
+    /// The width of the container's room.
+    room: f32,
 }
 
 /// The invisible sizing-pass `Ui` a measuring sweep of container `id` lays its regions out in.
@@ -2979,6 +3018,7 @@ impl BodyHooks<'_> {
             scroll_bound: self.scroll_bound,
             last_extent: self.last_extent,
             strip: self.strip,
+            bar: self.bar,
             row: self.row,
             anchor: self.anchor,
             follows_end: self.follows_end,

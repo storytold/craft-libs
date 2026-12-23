@@ -118,6 +118,8 @@ impl Draft {
             self.text.replace_range(from..to, "");
             self.caret = from;
         }
+        // Shift+arrows can end where they began; that anchor selects nothing and must not outlive the edit.
+        self.anchor = None;
     }
 
     fn move_by(&mut self, step: NavMove, mods: MoveMods) {
