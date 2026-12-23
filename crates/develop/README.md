@@ -49,6 +49,18 @@ Differences from LightCraft (ordinary-range output is covered by the baseline fi
   summed-area counts or padded table cannot be represented; patch-area arithmetic no longer overflows
   `i32`. An already-cancelled oversized-patch request returns `Cancelled`, not an unavailable-patch result.
 
+## Measured Camera Raw develop
+
+Some stages of `camera_raw` (the Camera Raw Filter on rendered pixels) follow measurements of
+Photoshop 2026's Camera Raw Filter (Camera Raw 18.6), observed as a black box on synthetic images
+and on photographs and renders owned by a contributor. No Adobe code, profiles or data files are
+used. The tables, their interpolation and the corrections are this crate's own model. Each module
+says what was measured, how, and how close the result is:
+
+| Module | Sliders | Data |
+|---|---|---|
+| `camera_raw::white_balance`, `camera_raw::colour_lut` | Temperature, Tint | `data/camera_raw_colour.bin` |
+
 ## Limits
 
 This crate includes the sensor stage and consumes decoded images from `craft-raw`. Raw loading

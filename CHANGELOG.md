@@ -1122,6 +1122,17 @@ even when the embedding binary disables defaults.
 - The non-exhaustive `craft_behavior::Shape` carries the optional qualification in its recorded hit metadata;
   its existing constructor defaults it to none. No input is rewritten or replayed to another owner.
 
+### craft-develop: Camera Raw Temperature and Tint as measured
+
+- The Camera Raw Filter's Temperature and Tint follow measured curves per channel, with a measured colour correction
+  on top, instead of fixed channel gains. Mid grey at Temperature −50 becomes about 102 / 146 / 211 (it was
+  118 / 129 / 139). A ProPhoto or Adobe RGB document reads the curves in sRGB's channels, so a colour develops as it
+  does in an sRGB document. `encoding_gamma` 1.8 means ProPhoto and 563/256 Adobe RGB; any other value, such as a
+  BT.709 document's 2.2, means sRGB's primaries. Rendered pixels change wherever Temperature or Tint is set; Exposure alone is unchanged.
+- `per_pixel` returns `None` while Temperature or Tint is set, so a GPU preview built on it develops those settings on
+  the CPU. The new `white_balance_steps` (with `BalanceStep`, `BALANCE_STEPS` and `FIX_GRID`) describes the stage for
+  a GPU implementation. `white_balance_gains` is unchanged. Part of storytold/photocraft#12228.
+
 ### craft-scraft-format: recording identity on session sources (breaking)
 
 - `Source` gains three optional fields, absent in existing sessions and not written when empty: `media_identity`

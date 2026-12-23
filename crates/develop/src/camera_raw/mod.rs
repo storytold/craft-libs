@@ -2,8 +2,10 @@
 //!
 //! Stages, in order (each skipped when its controls are neutral, so defaults are an identity):
 //!
-//! 1. **White balance and exposure** in linear light (the document's values decoded with the sRGB
-//!    curve as a perceptual working encoding; encoding is undone exactly at the end).
+//! 1. **White balance**: Temperature and Tint as measured curves per channel with a colour
+//!    correction on top (see `white_balance`), then **exposure** in linear light (the document's
+//!    values decoded with the sRGB curve as a perceptual working encoding; encoding is undone
+//!    exactly at the end).
 //! 2. **Dehaze**: K. He, J. Sun, X. Tang, *Single Image Haze Removal Using Dark Channel Prior*,
 //!    CVPR 2009 (dark channel, atmospheric light from its brightest 0.1 %, transmission refined
 //!    with the guided filter); negative amounts add haze toward the atmospheric light.
@@ -48,7 +50,8 @@ pub struct DevelopInputs {
     /// Pixel-size multiplier for previews on downsampled proxies (radii in px scale by it).
     pub pixel_scale: f32,
     /// The document's transfer curve: 0 for sRGB's, else the gamma of a power-law space (1.8 for ProPhoto). Whites and
-    /// Blacks act on light.
+    /// Blacks act on light. Temperature and Tint also take the document's primaries from it: 1.8 means ProPhoto's,
+    /// 563/256 Adobe RGB's, and any other value sRGB's.
     pub encoding_gamma: f32,
 }
 
@@ -60,34 +63,138 @@ impl Default for DevelopInputs {
 
 use util::{hash01, linear_to_srgb, par_rows, srgb_to_linear};
 
+mod colour_lut;
 pub mod local_tone;
 mod per_pixel;
+mod primaries;
 pub mod spatial;
+mod white_balance;
 mod whites_blacks;
 
 pub use local_tone::{LocalTone, ToneKind, TonePass};
 pub use per_pixel::{
     CURVE_LUT, Grade, Grain, PerPixel, Vignette, VignetteStyle, WB_STEPS, WhitesBlacks, WhitesBlacksModel, per_pixel, spatial, spatial_tone,
-    white_black_points, whites_blacks_model,
+    white_balance_steps, white_black_points, whites_blacks_model,
 };
 pub use spatial::{Clarity, Dehaze, Detail, Texture};
+pub use white_balance::{BalanceStep, STEPS as BALANCE_STEPS};
+
+/// Nodes per channel of a [`BalanceStep`]'s colour correction grid.
+pub const FIX_GRID: usize = colour_lut::N;
 
 /// How the pixels encode light: the sRGB curve (gamma 0) or a pure power law (ProPhoto's 1.8,
-/// Adobe RGB's 2.2). The tone controls work on light, so the document's own curve decodes it.
+/// Adobe RGB's 563/256), and the primaries that go with it. The tone controls work on light, so
+/// the document's own curve decodes it. The measured white balance was fitted on sRGB, so it
+/// reads the document's colours converted into sRGB's primaries (unclamped, so colours outside
+/// sRGB's gamut survive).
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct Encoding(f32);
+pub(crate) struct Encoding {
+    gamma: f32,
+    primaries: DocPrimaries,
+}
+
+/// The primaries of the document's linear RGB, as its transfer curve implies them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DocPrimaries {
+    Srgb,
+    ProPhoto,
+    AdobeRgb,
+}
 
 impl Encoding {
+    /// sRGB's curve and primaries.
+    #[cfg(test)]
+    pub(crate) const SRGB: Encoding = Encoding { gamma: 0.0, primaries: DocPrimaries::Srgb };
+
+    /// The curve of `gamma`, with the primaries that go with it: ProPhoto's gamma 1.8 is
+    /// ProPhoto, Adobe RGB's 563/256 (2.19921875, or 2.1992 rounded) Adobe RGB, everything else
+    /// sRGB's. The match is tight so that a gamma of 2.2, as a BT.709 document's, which has
+    /// sRGB's primaries, is not read as Adobe RGB.
     pub(crate) fn of(gamma: f32) -> Self {
-        Encoding(if gamma.is_finite() && gamma > 0.0 { gamma.clamp(0.5, 4.0) } else { 0.0 })
+        let gamma = if gamma.is_finite() && gamma > 0.0 { gamma.clamp(0.5, 4.0) } else { 0.0 };
+        let primaries = match gamma {
+            g if (g - 1.8).abs() < 1e-4 => DocPrimaries::ProPhoto,
+            g if (g - 563.0 / 256.0).abs() < 1e-4 => DocPrimaries::AdobeRgb,
+            _ => DocPrimaries::Srgb,
+        };
+        Encoding { gamma, primaries }
     }
+
+    /// The power-law gamma, or 0 for the sRGB curve.
+    pub(crate) fn gamma(self) -> f32 {
+        self.gamma
+    }
+
     /// A value in this encoding as linear light.
     pub(crate) fn decode(self, v: f32) -> f32 {
-        if self.0 > 0.0 { v.max(0.0).powf(self.0) } else { srgb_to_linear(v) }
+        if self.gamma > 0.0 { v.max(0.0).powf(self.gamma) } else { srgb_to_linear(v) }
     }
+
     /// Linear light back into this encoding, the inverse of [`Encoding::decode`].
     pub(crate) fn encode(self, v: f32) -> f32 {
-        if self.0 > 0.0 { v.max(0.0).powf(1.0 / self.0) } else { linear_to_srgb(v) }
+        if self.gamma > 0.0 { v.max(0.0).powf(1.0 / self.gamma) } else { linear_to_srgb(v) }
+    }
+
+    /// Whether the document's primaries are sRGB's.
+    pub(crate) fn srgb_primaries(self) -> bool {
+        self.primaries == DocPrimaries::Srgb
+    }
+
+    /// Linear document RGB in linear sRGB primaries (exactly `c` for sRGB documents).
+    fn to_srgb_linear(self, c: [f32; 3]) -> [f32; 3] {
+        match self.primaries {
+            DocPrimaries::Srgb => c,
+            DocPrimaries::ProPhoto => primaries::mat(&primaries::PROPHOTO_TO_SRGB, c),
+            DocPrimaries::AdobeRgb => primaries::mat(&primaries::PROPHOTO_TO_SRGB, primaries::mat(&primaries::ADOBE_TO_PROPHOTO, c)),
+        }
+    }
+
+    /// Linear sRGB back into the document's linear RGB, the inverse of `to_srgb_linear`.
+    fn back_from_srgb_linear(self, c: [f32; 3]) -> [f32; 3] {
+        match self.primaries {
+            DocPrimaries::Srgb => c,
+            DocPrimaries::ProPhoto => primaries::mat(&primaries::SRGB_TO_PROPHOTO, c),
+            DocPrimaries::AdobeRgb => primaries::mat(&primaries::PROPHOTO_TO_ADOBE, primaries::mat(&primaries::SRGB_TO_PROPHOTO, c)),
+        }
+    }
+
+    /// A pixel in this encoding as sRGB-encoded values in sRGB's primaries, the domain the
+    /// measured tables were fitted in; unclamped. Exactly `c` for sRGB documents.
+    pub(crate) fn to_srgb_encoded(self, c: [f32; 3]) -> [f32; 3] {
+        if self.srgb_primaries() {
+            return if self.gamma > 0.0 { c.map(|v| linear_to_srgb(self.decode(v))) } else { c };
+        }
+        self.to_srgb_linear(c.map(|v| self.decode(v))).map(linear_to_srgb)
+    }
+
+    /// The inverse of [`Encoding::to_srgb_encoded`].
+    pub(crate) fn back_from_srgb_encoded(self, s: [f32; 3]) -> [f32; 3] {
+        if self.srgb_primaries() {
+            return if self.gamma > 0.0 { s.map(|v| self.encode(srgb_to_linear(v))) } else { s };
+        }
+        self.back_from_srgb_linear(s.map(srgb_to_linear)).map(|v| self.encode(v))
+    }
+}
+
+/// Stage 1 on straight pixels: Temperature and Tint (measured curves, see `white_balance`),
+/// then exposure's gain in linear light.
+struct StageOne {
+    balance: Option<white_balance::Balance>,
+    gains: Option<[f32; 3]>,
+    enc: Encoding,
+}
+
+impl StageOne {
+    /// `None` when Temperature, Tint and Exposure are all 0.
+    fn new(p: &CameraRaw, enc: Encoding) -> Option<Self> {
+        let balance = white_balance::curves(p.temperature, p.tint);
+        let gains = per_pixel::gains(p);
+        (balance.is_some() || gains.is_some()).then_some(StageOne { balance, gains, enc })
+    }
+
+    fn apply(&self, q: [f32; 4]) -> [f32; 4] {
+        let q = self.balance.as_ref().map_or(q, |b| white_balance::pixel(q, b, self.enc));
+        self.gains.map_or(q, |g| balance(q, g))
     }
 }
 
@@ -561,11 +668,11 @@ fn is_linear(c: &[[f32; 2]]) -> bool {
     c.len() < 2 || c.iter().all(|p| (p[0] - p[1]).abs() < 1e-3)
 }
 
-/// Camera Raw's white-balance channel gains for Temperature / Tint (−100…100), relative to the
-/// as-shot balance: warmer raises red and lowers blue (±35 % at the ends); a negative tint
-/// raises green, a positive one lowers it toward magenta (±25 %). An observed approximation of
-/// Adobe Camera Raw's sliders, not a colour-temperature model; shared by the filter (in linear
-/// RGB) and the raw open (on the camera's white-balance multipliers) so both agree.
+/// White-balance channel gains for Temperature / Tint (−100…100), relative to the as-shot
+/// balance: warmer raises red and lowers blue (±35 % at the ends); a negative tint raises green,
+/// a positive one lowers it toward magenta (±25 %). A rough approximation for raw white-balance
+/// multipliers, not a colour-temperature model. The filter itself applies the measured curves in
+/// `white_balance` on rendered pixels.
 pub fn white_balance_gains(temperature: f32, tint: f32) -> [f32; 3] {
     let t = temperature / 100.0;
     let tn = tint / 100.0;
@@ -782,10 +889,10 @@ impl PreparedRegionDevelop {
         if (!points_active && p.dehaze == 0.0 && p.shadows == 0.0 && p.highlights == 0.0) || !region.valid_for(frame.len()) {
             return None;
         }
-        let gains = per_pixel::gains(p);
+        let stage_one = StageOne::new(p, Encoding::of(inputs.encoding_gamma));
         let calibration = Calibration::new(p);
         let before_dehaze = |q| {
-            let q = gains.map_or(q, |g| balance(q, g));
+            let q = stage_one.as_ref().map_or(q, |s| s.apply(q));
             calibration.as_ref().map_or(q, |stage| stage.apply(q))
         };
         let [w, h] = frame_size;
@@ -924,11 +1031,11 @@ fn develop_region_until(
     if stop() {
         return false;
     }
-    // 1. White balance + exposure in linear light.
-    if let Some(g) = per_pixel::gains(p) {
+    // 1. White balance (measured curves), then exposure in linear light.
+    if let Some(stage) = StageOne::new(p, Encoding::of(inputs.encoding_gamma)) {
         par_rows(px, w, 1, |_, row| {
             for q in row.iter_mut() {
-                *q = balance(*q, g);
+                *q = stage.apply(*q);
             }
         });
     }
@@ -1182,7 +1289,7 @@ fn contrast(q: [f32; 4], k_con: f32) -> [f32; 4] {
     tone(q, l0, lc, lc, k_con)
 }
 
-/// Stage 1 on one pixel: white balance and exposure `gains` in linear light.
+/// Exposure's `gains` on one pixel, in linear light.
 fn balance(mut q: [f32; 4], g: [f32; 3]) -> [f32; 4] {
     for c in 0..3 {
         q[c] = linear_to_srgb((srgb_to_linear(q[c]) * g[c]).max(0.0));
@@ -1549,6 +1656,19 @@ mod tests {
             $(s.$f = $v;)*
             s
         }};
+    }
+
+    /// Only ProPhoto's gamma and Adobe RGB's (as given, or rounded to 4 decimals) imply their
+    /// primaries. Another power law, such as a BT.709 document's 2.2, is read in sRGB's primaries.
+    #[test]
+    fn only_prophoto_and_adobe_gammas_imply_their_primaries() {
+        assert_eq!(Encoding::of(1.8).primaries, DocPrimaries::ProPhoto);
+        for g in [563.0 / 256.0, 2.1992] {
+            assert_eq!(Encoding::of(g).primaries, DocPrimaries::AdobeRgb, "{g}");
+        }
+        for g in [0.0, 1.0, 2.2, 2.4, 1.8005] {
+            assert!(Encoding::of(g).srgb_primaries(), "{g}");
+        }
     }
 
     /// [`super::develop`] with the default inputs (full scale, sRGB encoding, seed 0).
