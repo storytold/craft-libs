@@ -4,6 +4,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-print: list every paper size of a Windows printer
+
+- `windows_paper_sizes(printer)` lists every size in the driver's PrintCapabilities as `WindowsPaperSize`, up to 1024.
+  Sides under 1 inch are included, and no margins are read. A custom size, the PostScript custom size included, has the
+  size of the paper in the user's Printing Preferences and is marked `custom`. It returns `None` on other systems and
+  when the driver can't be read. `printer_papers`, `windows_paper_choices` and `windows_paper_catalog` give the same
+  results as before.
+
 ### craft-ui-patterns: Save for Web lists its formats as GIF, JPEG, PNG-8, PNG-24, WBMP, WebP
 
 - `WebFormat::ALL`, the order of Save for Web's format list, is GIF, JPEG, PNG-8, PNG-24, WBMP, then WebP. It was GIF,
