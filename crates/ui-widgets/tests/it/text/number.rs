@@ -1544,20 +1544,22 @@ fn key_over(kind: KeyField, key: &str) -> (bool, String, String) {
 #[trial]
 fn a_whole_percent_field_takes_a_typed_key_only_if_its_draft_keeps_it() {
     use KeyField::{AbsoluteWholePercent, Named, NamedOpen, SignedZoom, WholePercent, Zoom};
-    let rows: [(KeyField, &str, bool); 17] = [
+    let rows: [(KeyField, &str, bool); 19] = [
         (WholePercent, "7", true),
         (WholePercent, "+", false),
         (AbsoluteWholePercent, "+", true),
         (AbsoluteWholePercent, "+7", true),
-        (AbsoluteWholePercent, ".", false),
+        (AbsoluteWholePercent, ".", true),
+        (AbsoluteWholePercent, ",", false),
         (WholePercent, "-", true),
         (WholePercent, "%", true),
-        (WholePercent, ".", false),
+        (WholePercent, ".", true),
+        (WholePercent, ",", false),
         (WholePercent, "a", false),
         (Zoom, "5", true),
         (Zoom, "%", false),
         (Zoom, "-", false),
-        (Zoom, ".", false),
+        (Zoom, ".", true),
         (SignedZoom, "-", true),
         (Named, "5", true),
         (Named, "m", false),

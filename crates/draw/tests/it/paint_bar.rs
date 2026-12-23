@@ -1051,7 +1051,8 @@ fn absolute_plus_in_opacity_is_opt_in_and_does_not_change_flow() {
     }
 }
 
-/// The bar of `tool` over `opacity`, with Opacity and Flow taking only digits, `-` and `%` as typed when `whole` is set.
+/// The bar of `tool` over `opacity`, with Opacity and Flow taking only digits, `-`, `%` and the locale's decimal separator
+/// as typed when `whole` is set.
 fn whole_typing_harness(tool: PaintTool, whole: bool, opacity: f64) -> (Fixture, Rc<RefCell<Host>>) {
     let mut values = PaintValues::new(0u32);
     values.opacity = opacity;
@@ -1076,16 +1077,44 @@ fn whole_typing_harness(tool: PaintTool, whole: bool, opacity: f64) -> (Fixture,
             alerts.extend(out.out_of_range);
         });
     });
+    fixture.host(english_host());
     fixture.in_room(Room::Window).settle();
     (fixture, host)
 }
 
-/// With whole-percent typing on (photocraft#17610), a letter or a decimal separator typed into Opacity or Flow never
-/// reaches the field, while digits, `-` and `%` still go in: "a7b" commits 7 and "5.5" commits 55, where the bar
-/// without it reads something else; "-1.5%" reads as -15 and reports the range alert, and "abc" leaves the text and
-/// the value as they were with no alert. A rejected key leaves focus free to move on with Tab.
+/// A host whose locale writes the decimal separator as a comma.
+fn decimal_comma_host() -> Arc<craft_host::Host> {
+    let (i18n, _) = craft_i18n::I18n::from_owned(Vec::new(), &["en"]);
+    i18n.set_format(craft_i18n::Format::from_tag("de"));
+    Arc::new(craft_host::Host::builder(AppInfo { id: "trial", name: "Trial", version: "0" }).i18n(Arc::new(i18n)).build())
+}
+
+/// Whole-percent typing keeps the locale's own decimal separator and drops the other one (photocraft#28391): the own
+/// one rounds to a whole percent (5.5 to 6), the other never reaches the text (55), both without an alert.
 #[trial]
-fn whole_percent_typing_drops_letters_and_the_separator_from_opacity_and_flow() {
+fn whole_percent_typing_drops_only_the_separator_the_locale_does_not_use() {
+    for (comma, own, other) in [(false, "5.5", "5,5"), (true, "5,5", "5.5")] {
+        for label in ["Opacity", "Flow"] {
+            for (typed, kept) in [(own, 0.06), (other, 0.55)] {
+                let (mut fixture, host) = whole_typing_harness(PaintTool::Brush, true, 0.5);
+                fixture.host(if comma { decimal_comma_host() } else { english_host() });
+                fixture.settle();
+                type_into(&mut fixture, label, typed);
+                let host = host.borrow();
+                let value = if label == "Opacity" { host.values.opacity } else { host.values.flow };
+                assert!((value - kept).abs() < 1e-9, "{label} {typed}, decimal comma {comma}: {value} != {kept}");
+                assert!(host.alerts.is_empty(), "{label} {typed}, decimal comma {comma}: no alert");
+            }
+        }
+    }
+}
+
+/// With whole-percent typing on (photocraft#17610), a letter or the separator the locale does not use typed into Opacity
+/// or Flow never reaches the field, while digits, `-` and `%` still go in: "a7b" commits 7 and "5,5" commits 55; the
+/// bar without it reads the letters otherwise; "-1.5%" reads below the range and reports the range alert, and "abc" leaves
+/// the text and the value as they were with no alert. A rejected key leaves focus free to move on with Tab.
+#[trial]
+fn whole_percent_typing_drops_letters_and_the_other_separator_from_opacity_and_flow() {
     let typed_value = |label: &str, whole: bool, start: f64, typed: &str| {
         let (mut fixture, host) = whole_typing_harness(PaintTool::Brush, whole, start);
         type_into(&mut fixture, label, typed);
@@ -1095,7 +1124,7 @@ fn whole_percent_typing_drops_letters_and_the_separator_from_opacity_and_flow() 
     };
     for label in ["Opacity", "Flow"] {
         for (start, typed, kept, alerts, filter_matters) in
-            [(0.01, "a7b", 0.07, 0, true), (0.07, "5.5", 0.55, 0, true), (1.0, "-1.5%", 0.01, 1, false), (0.42, "abc", 0.42, 0, false)]
+            [(0.01, "a7b", 0.07, 0, true), (0.07, "5,5", 0.55, 0, false), (1.0, "-1.5%", 0.01, 1, false), (0.42, "abc", 0.42, 0, false)]
         {
             let (value, reported) = typed_value(label, true, start, typed);
             assert!((value - kept).abs() < 1e-9, "{label} {typed}: {value} != {kept}");
@@ -1111,7 +1140,7 @@ fn whole_percent_typing_drops_letters_and_the_separator_from_opacity_and_flow() 
     let field = fixture.by_label("Opacity").expect("the bar shows Opacity");
     fixture.click(&field);
     fixture.key(Key::A, Modifiers::COMMAND);
-    fixture.type_text("x.");
+    fixture.type_text("x,");
     fixture.settle();
     let typing = fixture.focused();
     let field = fixture.by_label("Opacity").expect("the bar shows Opacity");
@@ -1216,7 +1245,7 @@ fn whole_percent_typing_drops_letters_without_an_alert() {
 }
 
 /// An IME deletion alone is no composition (a mobile keyboard's backspace can arrive as one): typing that shares its
-/// pass is still filtered, so ".5" typed after "55" in the same pass drops the separator and reads 555, which the
+/// pass is still filtered, so "a5" typed after "55" in the same pass drops the letter and reads 555, which the
 /// field holds at 100 %.
 #[trial]
 fn whole_percent_typing_filters_text_typed_beside_an_ime_deletion() {
@@ -1226,12 +1255,12 @@ fn whole_percent_typing_filters_text_typed_beside_an_ime_deletion() {
     fixture.key(Key::A, Modifiers::COMMAND);
     fixture.type_text("55");
     fixture.settle();
-    fixture.frame(vec![Event::Ime(ImeEvent::DeleteSurrounding { before_chars: 0, after_chars: 0 }), Event::Text(".5".to_owned())]);
+    fixture.frame(vec![Event::Ime(ImeEvent::DeleteSurrounding { before_chars: 0, after_chars: 0 }), Event::Text("a5".to_owned())]);
     fixture.settle();
     fixture.key(Key::Enter, Modifiers::NONE);
     fixture.settle();
     let opacity = host.borrow().values.opacity;
-    assert!((opacity - 1.0).abs() < 1e-9, "the separator typed beside a deletion is dropped (555 holds at 100 %): {opacity}");
+    assert!((opacity - 1.0).abs() < 1e-9, "the letter typed beside a deletion is dropped (555 holds at 100 %): {opacity}");
 }
 
 /// The Opacity field takes the document key the host gives it (photocraft#17611): asking for the keyboard there
