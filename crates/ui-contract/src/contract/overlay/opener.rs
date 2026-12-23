@@ -78,7 +78,7 @@ pub struct Opener {
 
 impl Opener {
     /// The device-independent screen position of this pass's secondary release that would open
-    /// a context menu on `anchor`. Uses the same layer and anchor bounds as the context trigger,
+    /// a context menu on `anchor`. Uses the same layer and visible anchor bounds as the context trigger,
     /// including while the press lifecycle still holds capture. Keyboard requests return none.
     pub fn context_release_at(anchor: &Response) -> Option<Pos2> {
         if !anchor.enabled() {
@@ -110,9 +110,7 @@ impl Opener {
         let request = keys::context_request(&anchor.ctx, anchor.id);
         let (fired, opening, pressed, clicked) = pointer::with_pass_raw(&anchor.ctx, |pass| {
             let Some(frame) = pass.frame.as_ref() else { return (false, Opening::Plain, false, false) };
-            let inside = frame
-                .pos
-                .is_some_and(|pos| anchor.rect.contains(areas::layer_map(&anchor.ctx, anchor.layer_id).map_or(pos, |map| map.to_layer(pos))));
+            let inside = frame.pos.is_some_and(|pos| over_visible(anchor, pos));
             let released_at = if trigger == Trigger::Context {
                 last_secondary(frame)
             } else {
@@ -181,11 +179,18 @@ fn last_secondary(frame: &pointer::PointerFrame) -> Option<Pos2> {
     frame.releases.iter().rev().find(|release| release.button == PointerButton::Secondary).map(|release| release.pos)
 }
 
+/// Whether the screen position `pos` lies on the part of `anchor`'s rect that its clip shows. A scroll view cuts an opener
+/// taller than it, and what is shown past the view's edge is another component's. The interaction rect alone is too wide: a
+/// labelled control's covers its label, and a right-click there is a context request that hangs the menu from the control.
+fn over_visible(anchor: &Response, pos: Pos2) -> bool {
+    let pos = areas::layer_map(&anchor.ctx, anchor.layer_id).map_or(pos, |map| map.to_layer(pos));
+    anchor.rect.contains(pos) && anchor.interact_rect.contains(pos)
+}
+
 // The pointer branch of a context opener, shared with hosts that handle a distant release themselves.
 fn context_release_at(anchor: &Response, pos: Pos2) -> Option<Pos2> {
-    (anchor.rect.contains(areas::layer_map(&anchor.ctx, anchor.layer_id).map_or(pos, |map| map.to_layer(pos)))
-        && areas::layer_at(&anchor.ctx, pos).is_some_and(|at| areas::within_layer(&anchor.ctx, at, anchor.layer_id)))
-    .then_some(pos)
+    (over_visible(anchor, pos) && areas::layer_at(&anchor.ctx, pos).is_some_and(|at| areas::within_layer(&anchor.ctx, at, anchor.layer_id)))
+        .then_some(pos)
 }
 
 /// Whether a secondary-button release lands inside `response`'s rect, where its clip shows it, in this pass: the secondary click a

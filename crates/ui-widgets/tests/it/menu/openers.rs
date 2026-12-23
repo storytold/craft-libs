@@ -600,3 +600,113 @@ fn a_press_outside_nested_menu_chains_closes_the_whole_family() {
     eprintln!("outside all three: A={}, B={}, C={}", states.0, states.1, states.2);
     assert_eq!(states, (false, false, false), "both absorbing menus and their popover family close");
 }
+
+/// How the menu of [`cut_area`]'s area opens.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum AreaMenu {
+    Context,
+    Press,
+    /// A context menu the app opens through its binding.
+    Bound,
+}
+
+/// A component above and one below a scroll view 100 points high, which shows part of an area 400 points high. Each has a
+/// menu of its own.
+fn cut_area(menu: AreaMenu, open: &Rc<Cell<bool>>) -> Fixture {
+    use craft_ui::contract::Scroll;
+    use craft_ui::layout_components::Stack;
+    let open = open.clone();
+    let neighbour = |ui: &mut egui::Ui, name: &str| {
+        let button = Button::new(name.to_owned()).show(ui);
+        Menu::context(format!("{name} menu"), &button).show(ui, |ui, _| {
+            MenuItem::new(format!("{name} action")).show(ui);
+        });
+    };
+    let mut fixture = Fixture::new(move |ui| {
+        neighbour(ui, "Above");
+        Stack::new().id_salt("view").fill_width().scroll(Scroll::vertical()).room_height(100.0).show(ui, |ui, _| {
+            let (_, rect) = ui.allocate_space(egui::vec2(200.0, 400.0));
+            let area = Button::new("Area").show_at(ui, rect);
+            let rows = |ui: &mut egui::Ui| {
+                MenuItem::new("Area action").show(ui);
+            };
+            match menu {
+                AreaMenu::Context => {
+                    Menu::context("Area menu", &area).show(ui, |ui, _| rows(ui));
+                }
+                AreaMenu::Press => {
+                    Menu::new("Area menu").opened_by(&area, Trigger::Press).show(ui, |ui, _| rows(ui));
+                }
+                AreaMenu::Bound => {
+                    let mut shown = open.get();
+                    Menu::context("Area menu", &area).open(Bind::bound(&mut shown)).show(ui, |ui, _| rows(ui));
+                    open.set(shown);
+                }
+            }
+        });
+        neighbour(ui, "Below");
+    });
+    fixture.settle();
+    fixture
+}
+
+/// A right-click opens the menu of what is under the pointer: an area its scroll view cuts opens its own menu where it
+/// shows, and none where it lies hidden behind the components around the view.
+#[trial]
+fn an_area_cut_by_its_scroll_view_opens_its_menu_only_where_it_shows() {
+    for menu in [AreaMenu::Context, AreaMenu::Press] {
+        for scrolled in [false, true] {
+            for (over, own) in [("Above", false), ("the view", true), ("Below", false)] {
+                let mut fixture = cut_area(menu, &Rc::default());
+                let (above, below) = (fixture.by_label("Above").expect("above"), fixture.by_label("Below").expect("below"));
+                let view = pos2(above.center().x, f32::midpoint(above.rect.max.y, below.rect.min.y));
+                if scrolled {
+                    let before = fixture.by_label("Area").expect("the area").rect;
+                    fixture.frame(vec![pointer::moved(view)]);
+                    fixture.frame(vec![pointer::wheel(-150.0)]).settle();
+                    let after = fixture.by_label("Area").expect("the area").rect;
+                    assert!(after.min.y < before.min.y - 50.0, "the view scrolled: {before:?} to {after:?}");
+                }
+                let at = match over {
+                    "Above" => above.center(),
+                    "Below" => below.center(),
+                    _ => view,
+                };
+                right_click(&mut fixture, at);
+                let case = format!("{menu:?}, scrolled {scrolled}, over {over}");
+                assert_eq!(fixture.by_label("Area action").is_some(), own, "the area's menu: {case}");
+                for name in ["Above", "Below"] {
+                    assert_eq!(fixture.by_label(&format!("{name} action")).is_some(), name == over, "{name}'s menu: {case}");
+                }
+            }
+        }
+    }
+}
+
+/// The menu key opens a cut area's menu: a key request has no pointer position to hide.
+#[trial]
+fn the_menu_key_opens_the_menu_of_an_area_its_scroll_view_cuts() {
+    let mut fixture = cut_area(AreaMenu::Context, &Rc::default());
+    fixture.key(egui::Key::Tab, egui::Modifiers::NONE).settle();
+    fixture.key(egui::Key::Tab, egui::Modifiers::NONE).settle();
+    let area = fixture.by_label("Area").expect("the area");
+    assert_eq!(fixture.tree().focused_key(), area.node, "the area has the focus");
+    fixture.key(egui::Key::F10, egui::Modifiers::SHIFT).settle();
+    assert!(fixture.by_label("Area action").is_some(), "the menu key opens the area's menu");
+}
+
+/// A context menu its app opens hangs at the pointer over the part of the opener that shows, else from the opener.
+#[trial]
+fn a_context_menu_opened_by_its_app_hangs_at_the_pointer_only_over_the_visible_opener() {
+    for (over_view, at_pointer) in [(true, true), (false, false)] {
+        let open = Rc::new(Cell::new(false));
+        let mut fixture = cut_area(AreaMenu::Bound, &open);
+        let (above, below) = (fixture.by_label("Above").expect("above"), fixture.by_label("Below").expect("below"));
+        let at = if over_view { pos2(above.center().x, f32::midpoint(above.rect.max.y, below.rect.min.y)) } else { below.center() };
+        fixture.frame(vec![pointer::moved(at)]).settle();
+        open.set(true);
+        fixture.settle();
+        let menu = menu_rect(&fixture).expect("the app opened the menu");
+        assert_eq!(menu.min.distance(at) < 4.0, at_pointer, "over the view {over_view}: the menu at {menu:?}, the pointer at {at:?}");
+    }
+}
