@@ -282,6 +282,8 @@ pub fn place_with_horizontal_fallback(request: &PlaceRequest, allow_fallback: bo
         }
     };
     let clears = |off: &Placement| off.size.x >= placed.size.x && off.size.y >= placed.size.y && !covers(avoid, off.rect);
+    // A kept side the overlay has without the rect is not given up for it.
+    let allow_fallback = allow_fallback && request.kept.is_none_or(|kept| kept != placed.side);
     let mut request = PlaceRequest { anchor: grown(placed.side), ..*request };
     let mut off = place_at_anchor(&request, allow_fallback);
     // Past the rect neither side of the anchor had the width, so the overlay hangs below or above both, lined up with
@@ -611,6 +613,8 @@ mod tests {
         let below = place_with_horizontal_fallback(&request.avoid(Some(tall)), true);
         assert_eq!((below.side, below.rect.top(), below.size), (Side::Below, tall.bottom(), request.size), "{below:?}");
         assert_eq!(below.rect.left(), row.left(), "still at its opener's start: {below:?}");
+        let kept = request.kept(Some(Side::End)).avoid(Some(tall));
+        assert_eq!(place_with_horizontal_fallback(&kept, true), beside, "one that keeps its side stays there");
 
         let level = rect(390.0, 305.0, 60.0, 15.0);
         let end = request.align(Align::End);
