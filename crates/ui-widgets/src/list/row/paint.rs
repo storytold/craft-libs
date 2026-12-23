@@ -19,9 +19,9 @@ use craft_behavior::{Flow, IconId, Mixed, PartRef};
 use craft_theme::{ControlSize, Rgba, Stateful, States, over};
 use egui::{CornerRadius, Pos2, Rect, Vec2};
 
-/// Paints `face` for the trailing part `key`, in `on_fill` where the row's fill has a paired ink and as on the panel
+/// Paints `face` for the row's part `key`, in `on_fill` where the row's fill has a paired ink and as on the panel
 /// elsewhere.
-fn part_face<C: Show>(ui: &mut PaintUi<'_>, key: PartRef, face: C, on_fill: Option<&Stateful<StyleColor>>) {
+pub(super) fn part_face<C: Show>(ui: &mut PaintUi<'_>, key: PartRef, face: C, on_fill: Option<&Stateful<StyleColor>>) {
     match on_fill {
         Some(ink) => ui.face_on_fill(key, face, ink),
         None => ui.face(key, face),
@@ -45,15 +45,20 @@ impl ListRow<'_> {
             || item_part_open(&cx.ctx, cx.id, key)
     }
 
+    /// The ink the faces of the row's parts take for `part_face`: on a selection's or a command highlight's fill they read
+    /// in the ink paired with that fill and tint it. `None` elsewhere, and under a status tone, whose fill covers that
+    /// one, so there they look as on the panel.
+    pub(super) fn on_fill_ink(&self, cx: &Cx<'_, Self>) -> Option<Stateful<StyleColor>> {
+        cx.resolve(&cx.style.fill_ink).filter(|_| self.status_tone.is_none()).map(|ink| {
+            let disabled = cx.style.part_text.off.disabled.unwrap_or(ink);
+            Stateful::new(ink).off(States::new(ink, ink, ink, disabled))
+        })
+    }
+
     pub(super) fn paint_trailing(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>, placed: &Placed) {
         let side = Vec2::splat(cx.style.sizes.icon);
         let selected = cx.resolved.selected == Some(true) || cx.env.facts_of(cx.id).is_some_and(|facts| facts.flags.contains(Flags::SELECTED));
-        // On a selection's or a command highlight's fill the parts' buttons read in the ink paired with that fill and tint it.
-        // A status tone's fill covers that fill, so there they look as on the panel.
-        let on_fill = cx.resolve(&cx.style.fill_ink).filter(|_| self.status_tone.is_none()).map(|ink| {
-            let disabled = cx.style.part_text.off.disabled.unwrap_or(ink);
-            Stateful::new(ink).off(States::new(ink, ink, ink, disabled))
-        });
+        let on_fill = self.on_fill_ink(cx);
         let on_fill = on_fill.as_ref();
         let drags = &self.drags;
         let handle = |part: &super::TrailingPart| drags.iter().any(|(spot, _)| *spot == super::RowDragSpot::Trailing(*part));

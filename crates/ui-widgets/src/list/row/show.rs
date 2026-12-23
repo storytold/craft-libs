@@ -2,7 +2,7 @@
 
 use super::ListRowStyleKey;
 use super::output::{RowEvent, RowOutput};
-use super::paint::draw_clip_arrow;
+use super::paint::{draw_clip_arrow, part_face};
 use super::placement::{Placed, Sizes, StatusMeasure, action_link, lead_run};
 use super::style::{FillKey, ListRowStyle, RowForm, fill_ink_of, fill_of, hued_ink, quiet_row_ink, row_ink_of, selected_outline};
 use super::thumb::{RowThumb, target_at};
@@ -728,10 +728,9 @@ impl Component for ListRow<'_> {
             && placed.disclosure.is_some()
             && !self.disclosure_by_host
         {
-            ui.face(
-                DISCLOSURE,
-                Disclosure::new(Bind::given(open)).node(false).label(self.accessible_name.clone().unwrap_or_else(|| cx.resolved.label.to_owned())),
-            );
+            let name = self.accessible_name.clone().unwrap_or_else(|| cx.resolved.label.to_owned());
+            let face = Disclosure::new(Bind::given(open)).node(false).label(name);
+            part_face(ui, DISCLOSURE.into(), face, self.on_fill_ink(cx).as_ref());
         }
         {
             let draw = ui.draw();

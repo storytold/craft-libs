@@ -2661,6 +2661,29 @@ fn a_selected_rows_part_buttons_tint_the_selection_and_read_in_its_ink() {
     }
 }
 
+/// The disclosure of a selected group row, before its label, reads in the selection's ink. Under a status tone, whose
+/// fill covers the selection, it looks as it does on the same row while it is not selected.
+#[trial]
+fn a_selected_group_rows_disclosure_reads_in_the_selection_ink() {
+    let look = |selected: bool, tone: Option<craft_theme::variant::Tone>| {
+        let mut fixture = Fixture::new(move |ui| {
+            let row = ListRow::new("Group").depth(0).group(false).selected(selected);
+            let row = if let Some(tone) = tone { row.status_tone(tone) } else { row };
+            craft_ui::testing::show_as_only_item(ui, row);
+        });
+        fixture.settle();
+        let row = fixture.by_label("Group").expect("the group row").node;
+        let part = craft_ui::testing::pointer::part_rect_of_node(fixture.ctx(), row.into(), craft_behavior::PartKey::new("disclosure"));
+        let shapes = fixture.frame_shapes();
+        (part_look(&shapes, part.expect("the disclosure")).1, ink_of(&shapes, "Group"))
+    };
+    let (glyph, ink) = look(true, None);
+    assert_eq!(glyph, [ink], "the disclosure reads in the selection's ink");
+    let toned = |selected: bool| look(selected, Some(craft_theme::variant::Tone::Bad)).0;
+    assert!(!toned(true).is_empty(), "CONTROL: the disclosure shows under a tone");
+    assert_eq!(toned(true), toned(false), "the selection under the tone does not change the disclosure");
+}
+
 /// A toggle that is on at the end of a selected row shows a plate that tints the selection more than an off toggle's
 /// does under the pointer, and its glyph reads in the selection's ink. That holds too in an app whose toggles light only
 /// their glyph in the accent, which may be the selection's own color.
