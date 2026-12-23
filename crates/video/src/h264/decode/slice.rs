@@ -286,15 +286,11 @@ impl SliceHeader {
         let redundant_pic_cnt = if pps.redundant_pic_cnt_present { r.read_ue()? } else { 0 };
         let direct_spatial_mv_pred = if slice_type.is_b() { r.read_flag()? } else { false };
         let mut num_ref_idx_active = [pps.num_ref_idx_l0_default_active, pps.num_ref_idx_l1_default_active];
-        if !slice_type.is_intra() {
-            if r.read_flag()? {
-                num_ref_idx_active[0] = r.read_ue_plus(1)?;
-                if slice_type.is_b() {
-                    num_ref_idx_active[1] = r.read_ue_plus(1)?;
-                }
+        if !slice_type.is_intra() && r.read_flag()? {
+            num_ref_idx_active[0] = r.read_ue_plus(1)?;
+            if slice_type.is_b() {
+                num_ref_idx_active[1] = r.read_ue_plus(1)?;
             }
-            let max = if field_pic { 32 } else { 16 };
-            ensure!(num_ref_idx_active[0] <= max && num_ref_idx_active[1] <= max, "num_ref_idx_active out of range");
         }
         if !slice_type.is_b() {
             num_ref_idx_active[1] = 0;
@@ -302,6 +298,10 @@ impl SliceHeader {
         if slice_type.is_intra() {
             num_ref_idx_active[0] = 0;
         }
+        // checked after the lists a slice does not use are cleared: a P frame of an interlaced
+        // stream keeps a PPS default for list 1 of up to 32
+        let max = if field_pic { 32 } else { 16 };
+        ensure!(num_ref_idx_active[0] <= max && num_ref_idx_active[1] <= max, "num_ref_idx_active out of range");
         ensure!(nal.nal_unit_type != 20 && nal.nal_unit_type != 21, "MVC slices are not supported");
         let ref_pic_list_mod = Self::parse_ref_pic_list_mods(&mut r, slice_type)?;
         let mut pred_weight_table = None;
@@ -408,7 +408,7 @@ impl SliceHeader {
 }
 
 /// POC decoding state carried between pictures (8.2.1).
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default)]
 pub struct PocState {
     /// PicOrderCntMsb / pic_order_cnt_lsb of the previous reference picture (type 0).
     prev_ref_msb: i32,
@@ -441,7 +441,8 @@ pub fn is_new_picture(prev: &SliceHeader, sh: &SliceHeader, sps: &Sps) -> bool {
     false
 }
 
-/// Output of POC computation.
+/// Output of POC computation. For a field picture `top` and `bottom` both hold the field's own
+/// order count, so [`Poc::frame`] is PicOrderCnt of the current picture either way.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Poc {
     pub top: i32,
@@ -456,8 +457,40 @@ impl Poc {
     }
 }
 
+/// expectedPicOrderCnt of a picture with POC type 1 (8.2.1.2, 8-7 to 8-9).
+fn expected_order_count(frame_num_offset: i32, frame_num: u32, is_ref: bool, sps: &Sps) -> i64 {
+    let n = sps.offset_for_ref_frame.len() as i64;
+    let mut abs_frame_num = if n != 0 { i64::from(frame_num_offset) + i64::from(frame_num) } else { 0 };
+    if !is_ref && abs_frame_num > 0 {
+        abs_frame_num -= 1;
+    }
+    let mut expected = 0i64;
+    if abs_frame_num > 0 {
+        let cycle_cnt = (abs_frame_num - 1) / n;
+        let in_cycle = (abs_frame_num - 1) % n;
+        let delta_cycle = sps.offset_for_ref_frame.iter().map(|&o| i64::from(o)).sum::<i64>();
+        expected = cycle_cnt.saturating_mul(delta_cycle);
+        for &o in &sps.offset_for_ref_frame[..=in_cycle as usize] {
+            expected = expected.saturating_add(i64::from(o));
+        }
+    }
+    if is_ref { expected } else { expected.saturating_add(i64::from(sps.offset_for_non_ref_pic)) }
+}
+
+/// TopFieldOrderCnt and BottomFieldOrderCnt of a frame with POC type 1 from its
+/// expectedPicOrderCnt and delta_pic_order_cnt (8.2.1.2, 8-9). The real frames of
+/// [`PocState::compute`] and the "non-existing" frames of [`PocState::gap_frame_poc`] share it, so
+/// both narrow to `i32` at the same steps.
+fn frame_order_counts(expected: i64, delta: [i32; 2], sps: &Sps) -> [i32; 2] {
+    let clamp = |v: i64| v.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32;
+    let top = clamp(expected.saturating_add(i64::from(delta[0])));
+    let bottom = clamp(i64::from(top).saturating_add(i64::from(sps.offset_for_top_to_bottom_field)).saturating_add(i64::from(delta[1])));
+    [top, bottom]
+}
+
 impl PocState {
-    /// Compute TopFieldOrderCnt/BottomFieldOrderCnt of a frame (8.2.1.1-8.2.1.3).
+    /// Compute TopFieldOrderCnt/BottomFieldOrderCnt of a frame, or the order count of a field
+    /// (8.2.1.1-8.2.1.3).
     pub fn compute(&self, sh: &SliceHeader, sps: &Sps) -> Poc {
         match sps.pic_order_cnt_type {
             0 => {
@@ -472,34 +505,22 @@ impl PocState {
                     prev_msb
                 };
                 let top = msb.saturating_add(lsb);
-                let bottom = top.saturating_add(sh.delta_pic_order_cnt_bottom);
+                // (8-5): a bottom field's count is PicOrderCntMsb + pic_order_cnt_lsb as well
+                let bottom = if sh.field_pic { top } else { top.saturating_add(sh.delta_pic_order_cnt_bottom) };
                 Poc { top, bottom, msb, frame_num_offset: 0 }
             }
             1 => {
                 let frame_num_offset = self.frame_num_offset(sh.idr, sh.frame_num, sps);
-                let n = sps.offset_for_ref_frame.len() as i64;
-                let mut abs_frame_num = if n != 0 { i64::from(frame_num_offset) + i64::from(sh.frame_num) } else { 0 };
-                if sh.nal_ref_idc == 0 && abs_frame_num > 0 {
-                    abs_frame_num -= 1;
+                let expected = expected_order_count(frame_num_offset, sh.frame_num, sh.nal_ref_idc != 0, sps);
+                let clamp = |v: i64| v.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32;
+                if sh.field_pic {
+                    // (8-10): a bottom field adds offset_for_top_to_bottom_field and its own
+                    // delta_pic_order_cnt[0]
+                    let offset = if sh.bottom_field { i64::from(sps.offset_for_top_to_bottom_field) } else { 0 };
+                    let v = clamp(expected.saturating_add(offset).saturating_add(i64::from(sh.delta_pic_order_cnt[0])));
+                    return Poc { top: v, bottom: v, msb: 0, frame_num_offset };
                 }
-                let mut expected = 0i64;
-                if abs_frame_num > 0 {
-                    let cycle_cnt = (abs_frame_num - 1) / n;
-                    let in_cycle = (abs_frame_num - 1) % n;
-                    let delta_cycle = sps.offset_for_ref_frame.iter().map(|&o| i64::from(o)).sum::<i64>();
-                    expected = cycle_cnt.saturating_mul(delta_cycle);
-                    for &o in &sps.offset_for_ref_frame[..=in_cycle as usize] {
-                        expected = expected.saturating_add(i64::from(o));
-                    }
-                }
-                if sh.nal_ref_idc == 0 {
-                    expected = expected.saturating_add(i64::from(sps.offset_for_non_ref_pic));
-                }
-                let top = expected.saturating_add(i64::from(sh.delta_pic_order_cnt[0])).clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32;
-                let bottom = i64::from(top)
-                    .saturating_add(i64::from(sps.offset_for_top_to_bottom_field))
-                    .saturating_add(i64::from(sh.delta_pic_order_cnt[1]))
-                    .clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32;
+                let [top, bottom] = frame_order_counts(expected, sh.delta_pic_order_cnt, sps);
                 Poc { top, bottom, msb: 0, frame_num_offset }
             }
             _ => {
@@ -545,6 +566,21 @@ impl PocState {
         } else {
             self.prev_frame_num_offset = poc.frame_num_offset;
             self.prev_frame_num = sh.frame_num;
+        }
+    }
+
+    /// PicOrderCnt of the "non-existing" frame `frame_num` of the frame_num gap process: that of a
+    /// reference frame whose delta_pic_order_cnt are 0 (8.2.5.2). Type 0 gives these frames no
+    /// order count and keeps them out of the lists that are ordered by it; it is 0 here.
+    pub fn gap_frame_poc(&self, frame_num: u32, sps: &Sps) -> i32 {
+        let frame_num_offset = self.frame_num_offset(false, frame_num, sps);
+        match sps.pic_order_cnt_type {
+            0 => 0,
+            1 => {
+                let [top, bottom] = frame_order_counts(expected_order_count(frame_num_offset, frame_num, true, sps), [0, 0], sps);
+                top.min(bottom)
+            }
+            _ => 2i32.saturating_mul(frame_num_offset.saturating_add(frame_num as i32)),
         }
     }
 
@@ -675,6 +711,26 @@ mod poc_tests {
         let state = PocState { prev_frame_num_offset: 2, ..PocState::default() };
         let poc = state.compute(&sh, &sps);
         assert_eq!(poc.top, i32::MAX);
+    }
+
+    /// A "non-existing" frame has the order count of a reference frame without deltas (8.2.5.2),
+    /// across a frame_num wrap too, and where the top field's count saturates.
+    #[test]
+    fn a_gap_frame_has_the_order_count_of_a_reference_frame() {
+        for (poc_type, offsets, bottom_offset) in [(1, vec![4, 6], 3), (1, vec![4, 6], -3), (1, vec![i32::MAX, 1], -2), (2, vec![4, 6], 0)] {
+            let mut sps = sps(1);
+            sps.pic_order_cnt_type = poc_type;
+            sps.offset_for_ref_frame = offsets;
+            sps.offset_for_top_to_bottom_field = bottom_offset;
+            let mut state = PocState::default();
+            for frame_num in (0..16).chain(0..4) {
+                let sh = header(frame_num, 0, 0, [0, 0], 1);
+                let poc = state.compute(&sh, &sps);
+                assert_eq!(state.gap_frame_poc(frame_num, &sps), poc.frame(), "type {poc_type} frame_num {frame_num}");
+                state.update_gap_frame(frame_num, &sps);
+            }
+            assert!(state.prev_frame_num_offset > 0);
+        }
     }
 
     #[test]
