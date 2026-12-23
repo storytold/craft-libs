@@ -216,6 +216,11 @@ fn moving_a_distorted_box_far_away_keeps_its_readings() {
     let start = BoxState::new([p(0.0, 0.0), p(100.0, 0.0), p(130.0, 120.0), p(0.0, 100.0)], p(57.5, 55.0));
     let (near, far) = (start.parts(rect, 0.0), start.moved(Vec2::new(1e12, 0.0)).parts(rect, 0.0));
     assert!((near.w - far.w).abs() < 1e-3 && (near.h - far.h).abs() < 1e-3 && (near.angle - far.angle).abs() < 0.1, "{near:?} {far:?}");
+    // The left and right are equally long and lean opposite ways, so reading the other one shows in the skew.
+    let k = 1.0 + 3.0 / 16384.0;
+    let even = BoxState::new([p(0.0, 0.0), p(75.0 * k, 100.0 * k), p(-40.0 * k, 155.0 * k), p(-85.0 * k, 95.0 * k)], p(0.0, 0.0));
+    let (near, far) = (even.parts(rect, 0.0), even.moved(Vec2::new(1e12, 0.0)).parts(rect, 0.0));
+    assert!((near.skew_h - far.skew_h).abs() < 0.1, "{near:?} {far:?}");
     assert!(BoxState::from_rect(rect).turned_about_pivot(0.3).moved(Vec2::new(3e5, -3e5)).is_parallelogram(), "a turned box stays one");
 }
 

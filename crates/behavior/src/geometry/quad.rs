@@ -851,14 +851,18 @@ impl BoxState {
         BoxState { quad: self.quad.map(|q| q + by), pivot: self.pivot + by }
     }
 
+    /// How far rounding can put a difference of two corners off, where the box lies.
+    fn rounding(&self) -> f64 {
+        self.quad.iter().flat_map(|p| [p.x, p.y]).fold(0.0f64, |m, v| m.max(v.abs())) * 16.0 * f64::EPSILON
+    }
+
     /// Whether the box is still an affine image of its rect (opposite sides parallel), so W and H
     /// describe it; a distorted or perspective box is not. Where the box lies makes no difference beyond the
     /// rounding of its coordinates.
     pub fn is_parallelogram(&self) -> bool {
         let q = &self.quad;
         let size = q.iter().map(|p| (*p - q[0]).hypot()).fold(1.0f64, f64::max);
-        let far = q.iter().flat_map(|p| [p.x, p.y]).fold(0.0f64, |m, v| m.max(v.abs()));
-        let tolerance = size * 1e-9 + far * 16.0 * f64::EPSILON;
+        let tolerance = size * 1e-9 + self.rounding();
         let d = (q[1] - q[0]) - (q[2] - q[3]);
         d.x.abs() <= tolerance && d.y.abs() <= tolerance
     }
@@ -1002,8 +1006,10 @@ impl BoxState {
             return (false, false);
         }
         let q = &self.quad;
-        // Longer by more than rounding, so that turning a box with two equal sides does not change the side read.
-        let longer = |a: Vec2, b: Vec2| a.hypot() > b.hypot() * (1.0 + 1e-9);
+        // Longer by more than rounding, so that turning or moving a box with two equal sides does not change the side
+        // read.
+        let rounding = self.rounding();
+        let longer = |a: Vec2, b: Vec2| a.hypot() > b.hypot() * (1.0 + 1e-9) + rounding;
         (longer(q[2] - q[3], q[1] - q[0]), !longer(q[3] - q[0], q[2] - q[1]))
     }
 
