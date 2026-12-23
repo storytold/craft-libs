@@ -132,8 +132,10 @@ pub enum ToolKey {
     /// Escape with no gesture running.
     Cancel,
     /// A key press the tool kept with [`ToolClaims::keyboard`]: every key without Ctrl or Cmd, so the app's chords
-    /// still run, but Enter, Escape, Delete and Backspace, which arrive as `Submit`, `Cancel` and `Delete`. It carries
-    /// no release; [`ToolContext::held`] says whether the key is still down.
+    /// still run, but Enter, Escape, Delete and Backspace, which arrive as `Submit`, `Cancel` and `Delete`. Under a
+    /// host with a momentary set ([`ToolHost::momentary`](super::ToolHost::momentary)) Space, with or without Shift,
+    /// is also left out between presses: it stays the momentary Hand's, and arrives as `Kept` only while the tool's
+    /// own press is down. It carries no release; [`ToolContext::held`] says whether the key is still down.
     Kept(Chord),
     /// Alt (Option) pressed and let go with nothing between, while the tool claims it ([`ToolClaims::alt_tap`]).
     AltTap,

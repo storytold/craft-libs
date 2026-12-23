@@ -441,7 +441,8 @@ struct HostState {
     /// The keys the tool claimed at the end of the last pass.
     claims: ToolClaims,
     /// The keys held at the end of the last pass for the tool a momentary one stood in for. The tool gets them when the
-    /// momentary tool ends in the pass that brings them.
+    /// momentary tool ends in the pass that brings them; while a momentary tool runs, or after
+    /// [`ToolHost::switch_from`], nobody does.
     kept_claims: ToolClaims,
     /// The canvas of the last pass, for [`ToolHost::cancel`] outside a pass.
     rect: Option<Rect>,
@@ -1201,6 +1202,8 @@ impl<'m> ToolHost<'m> {
     /// open draft ends it as its documentation says (the Pen commits a path with enough anchors). Call it before the
     /// app selects the next tool. Returns whether a tool was told: false only before the canvas's first pass.
     pub fn switch_from(self, ctx: &Context, canvas: Id, leaving: &mut dyn CanvasTool) -> bool {
+        // The keys held for the leaving tool while a momentary one ran are not the next tool's.
+        with_session(ctx, state_id(canvas), |slot: &mut HostState| slot.kept_claims = ToolClaims::NONE);
         if self.cancel(ctx, canvas, leaving, CancelReason::HostChanged).cancelled {
             return true;
         }
@@ -2238,8 +2241,11 @@ impl<'a, 't: 'a> Run<'a, 't> {
         if taken {
             keys::settle(ctx, Some(canvas), &intents);
         }
-        for claims in [self.state.claims, self.state.kept_claims] {
-            self.claimed_keys(ctx, canvas, claims);
+        self.claimed_keys(ctx, canvas, self.state.claims);
+        // The keys held for the tool a momentary one stands in for are not the momentary tool's: it gets none, and the
+        // Hand's glide does not stop for them.
+        if self.momentary.is_none() {
+            self.claimed_keys(ctx, canvas, self.state.kept_claims);
         }
         if self.state.claims.alt_tap && keys::take_alt_tap(ctx, canvas) {
             let tap = ToolKey::AltTap;
