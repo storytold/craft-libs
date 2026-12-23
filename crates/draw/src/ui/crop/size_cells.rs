@@ -90,7 +90,8 @@ impl SizeLimits {
         if !self.in_pixels && !self.length_by_resolution_field {
             return self.length.0..=self.length.1;
         }
-        let at = |pixels: f64| unit.from_pixels(pixels, 1.0, pixels_per_inch, points_per_inch);
+        let lengths = Lengths { pixels_per_inch, points_per_inch, columns: None };
+        let at = |pixels: f64| lengths.in_unit(pixels, unit);
         if self.length_by_resolution_field {
             // Each end reaches out to the number the alert writes for it, so a length the alert names is taken.
             let scale = 10f64.powi(*unit.decimals().end() as i32);
@@ -132,19 +133,26 @@ struct Lengths {
 }
 
 impl Lengths {
+    /// The resolution lengths convert at: any above 0, also under 1 px/in, where [`UnitKind::to_pixels`] would take 1.
+    fn resolution(self) -> f64 {
+        if self.pixels_per_inch.is_finite() && self.pixels_per_inch > 0.0 { self.pixels_per_inch } else { 1.0 }
+    }
+
     /// `value` in `unit` as pixels; Columns through the column size, `None` without one.
     fn to_pixels(self, value: f64, unit: UnitKind) -> Option<f64> {
         match unit {
-            UnitKind::Columns => Some(self.columns?.points(value, false) / self.points_per_inch * self.pixels_per_inch.max(1.0)),
-            _ => unit.to_pixels(value, 1.0, self.pixels_per_inch, self.points_per_inch),
+            UnitKind::Columns => Some(self.columns?.points(value, false) / self.points_per_inch * self.resolution()),
+            UnitKind::Pixels => Some(value),
+            _ => Some(value / unit.per_inch(self.points_per_inch)? * self.resolution()),
         }
     }
 
     /// `pixels` in `unit`; the inverse of [`to_pixels`](Self::to_pixels).
     fn in_unit(self, pixels: f64, unit: UnitKind) -> Option<f64> {
         match unit {
-            UnitKind::Columns => Some(self.columns?.columns(pixels / self.pixels_per_inch.max(1.0) * self.points_per_inch, false)),
-            _ => unit.from_pixels(pixels, 1.0, self.pixels_per_inch, self.points_per_inch),
+            UnitKind::Columns => Some(self.columns?.columns(pixels / self.resolution() * self.points_per_inch, false)),
+            UnitKind::Pixels => Some(pixels),
+            _ => Some(pixels / self.resolution() * unit.per_inch(self.points_per_inch)?),
         }
     }
 
@@ -450,12 +458,12 @@ pub(crate) mod tests {
     #[trial]
     fn crop_lengths_hold_the_same_pixels_in_every_unit() {
         let ppt = UnitKind::POINTS_PER_INCH;
-        for ppi in [1.0, 72.0, 300.0, 10_000.0] {
+        for ppi in [0.5, 1.0, 72.0, 300.0, 10_000.0] {
             let pixels = SizeLimits::CROP.length_range(UnitKind::Pixels, ppi, ppt);
             for unit in UnitKind::LENGTHS {
                 let range = SizeLimits::CROP.length_range(unit, ppi, ppt);
                 let step = 10f64.powi(-(*unit.decimals().end() as i32));
-                let at = |px: f64| unit.from_pixels(px, 1.0, ppi, ppt).unwrap_or(f64::NAN);
+                let at = |px: f64| if unit == UnitKind::Pixels { px } else { px / ppi * unit.per_inch(ppt).unwrap_or(f64::NAN) };
                 let (low, high) = (at(*pixels.start()), at(*pixels.end()));
                 assert!(*range.start() > 0.0, "{unit:?} at {ppi}: no length of zero");
                 assert!(range.contains(&low) && range.contains(&high), "{unit:?} at {ppi}: {low}..={high} in {range:?}");

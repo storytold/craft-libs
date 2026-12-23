@@ -332,6 +332,10 @@ fn w_and_h_limits_follow_the_resolution_field() {
         ("", Some((100.0, Pixels)), "4000 in", (4000.0, Inches), Nothing),
         ("150", Some((100.0, Pixels)), "2500 in", (2000.0, Inches), Clamped(Inches)),
         ("150", Some((1.0, Inches)), "2000", (2000.0, Inches), Nothing),
+        // Under 1 px/in as well: 300 000 px are 600 000 in, 1 px is 2 in, and a typed length is kept as typed.
+        ("0.5", Some((4.0, Inches)), "700000", (600_000.0, Inches), Clamped(Inches)),
+        ("0.5", Some((4.0, Inches)), "1", (4.0, Inches), Restored(Inches)),
+        ("0.5", Some((100.0, Pixels)), "100 in", (100.0, Inches), Nothing),
         // The least length as the alert writes it.
         ("300", Some((100.0, Pixels)), "0.003 in", (0.003, Inches), Nothing),
         // A typed unit keeps the length as typed, also at the resolution an empty field stands for.
