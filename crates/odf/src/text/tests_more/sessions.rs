@@ -268,7 +268,7 @@ fn a_connector_stays_on_its_shapes_whatever_is_edited_later() {
     let read = open("", "", &body.map(|b| format!("<text:p>{b}Text.</text:p>")).concat());
     let mut new = read.clone();
     new.kept.clear();
-    // For each end of each connector, where the shapes of its id are.
+    // For each end of each connector that is on a shape, where the shapes of its id are.
     let look = |d: &Document| {
         let mut all = Vec::new();
         for (i, p) in paras(d).iter().enumerate() {
@@ -279,7 +279,7 @@ fn a_connector_stays_on_its_shapes_whatever_is_edited_later() {
             }
         }
         let places = |id: u32| all.iter().filter(|(_, x)| x.id == id).map(|(at, _)| *at).collect::<Vec<_>>();
-        all.iter().flat_map(|(_, x)| [x.start, x.end]).flatten().map(|end| places(end.id)).collect::<Vec<_>>()
+        all.iter().flat_map(|(_, x)| [x.start, x.end]).flatten().map(|end| places(end.id)).filter(|at| !at.is_empty()).collect::<Vec<_>>()
     };
     assert_eq!(look(&read), [[(0, 0)], [(0, 1)], [(2, 0)], [(2, 1)]]);
     // The first two shapes are edited, and again when they are below the others; then their connector.
@@ -290,16 +290,18 @@ fn a_connector_stays_on_its_shapes_whatever_is_edited_later() {
     let edits: [Edit; 3] = [&|d| typed(d, 0), &below, &|d| typed(d, 2)];
     sessions(read, &edits, look);
     let d = sessions(new, &edits, look);
-    // They are deleted with their connector, and then another shape is drawn.
+    // They are deleted, but not their connector, and another shape is drawn: the connector isn't on it.
     let drawn = |d: &mut Document| {
+        d.body.remove(1);
         let mut shape = para(d, 0).objects[0].clone();
         let InlineObject::Shape { extra, .. } = &mut shape else { panic!("a shape") };
         extra.id = d.next_shape_id();
         para(d, 0).push_object(shape, &Default::default());
     };
-    let mut d = sessions(d, &[&|d| d.body.truncate(1), &drawn], look);
+    let mut d = sessions(d, &[&drawn], look);
+    assert_eq!(look(&d), [[(0, 0)], [(0, 1)]]);
     // The others are copied with theirs, and the copy is edited: it has a connector of its own.
-    d.body.push(d.body[0].clone());
+    d.body[1] = d.body[0].clone();
     typed(&mut d, 1);
     assert_eq!(look(&import(&export(&d).unwrap()).unwrap()), [[(0, 0)], [(0, 1)], [(1, 0)], [(1, 1)]]);
 }
