@@ -320,7 +320,8 @@ fn strip_drag_inserts_after_the_lower_half_of_a_page() {
                 landed()
             };
             assert_eq!(drop(0.25), Vec::<usize>::new(), "{with:?}: before the next page, where it is");
-            assert!(!drop(0.75).is_empty(), "{with:?}: after the next page");
+            // A grid's positions count its headers: with sections, the end of the first one.
+            assert_eq!(drop(0.75), [if sections { 2 } else { 1 }], "{with:?}: after the next page");
         }
     }
 }
@@ -337,8 +338,10 @@ fn a_one_column_strip_keeps_its_headers_and_gaps() {
         fixture.drag_at(from, egui::pos2(above.center().x, y) - from).settle();
         landed()
     };
-    let (upper, lower) = (drop(header - 5.0), drop(header + 5.0));
-    assert!(!upper.is_empty() && upper == lower, "either half of the header: {upper:?}, {lower:?}");
+    // The first section's header and page, then the second's header: past the end of the first section, which is 2.
+    for half in [-5.0, 5.0] {
+        assert_eq!(drop(header + half), [3], "{half} from the middle of the header");
+    }
     let (mut fixture, landed) = dragged_strip(Dragged { fill_width: true, ..Dragged::default() });
     let from = tile(&fixture, 1);
     let (above, below) = (fixture.by_label("Page 2").expect("second page").rect, fixture.by_label("Page 3").expect("third page").rect);
@@ -902,7 +905,9 @@ fn a_very_long_first_page_keeps_the_strip_card_at_the_largest_zoom_and_card() {
 fn a_very_long_first_page_keeps_its_card_widened_to_fill_the_strip() {
     for room in [900.0, 1500.0, 4000.0] {
         let view = View { zoom: 1.5, card: Some(512.0), room: vec2(room, 6000.0), fill_width: true };
-        let tile = first_card(kurbo::Size::new(1.0, 1000.0), view).unwrap_or_else(|| panic!("a card in a panel {room} wide"));
+        let card = |view: View| first_card(kurbo::Size::new(1.0, 1000.0), view).unwrap_or_else(|| panic!("a card in a panel {room} wide"));
+        let (tile, plain) = (card(view), card(View { fill_width: false, ..view }));
+        assert!(tile.width() > plain.width() + 10.0, "{room}: {tile:?} is wider than {plain:?}");
         assert!(tile.height() > tile.width() && tile.height() <= craft_ui::contract::MAX_EXTENT, "{room}: {tile:?}");
     }
 }
