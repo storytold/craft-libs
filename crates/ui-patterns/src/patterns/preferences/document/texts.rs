@@ -5,7 +5,7 @@ use super::rules::{RuleKind, SettingRule};
 use super::{CustomSettings, SettingsDocument};
 use crate::contract::Entry;
 use crate::patterns::preferences::model::{RowKind, RowSpec};
-use crate::runtime::env::{Label, UnitKind};
+use crate::runtime::env::{Label, UnitKind, Word};
 use craft_host::target::Os;
 use craft_i18n::Words;
 use craft_theme::Rgba;
@@ -25,8 +25,9 @@ pub(super) struct PageText {
     /// The English title and additional search words, including their translations.
     pub(super) keywords: String,
     pub(super) custom: bool,
-    /// The titled groups in the order of their first row.
-    pub(super) groups: Vec<String>,
+    /// The groups in the order of their first row: each one's translated title, or for an untitled group its name, and
+    /// whether it is untitled ([`SettingRule::untitled_group`](super::SettingRule::untitled_group)).
+    pub(super) groups: Vec<(String, bool)>,
     pub(super) rows: Vec<RowText>,
 }
 
@@ -34,14 +35,30 @@ pub(super) struct RowText {
     /// The dotted path.
     key: String,
     label: String,
-    /// The English label, for the search.
+    /// The English label and additional search words, including their translations.
     keywords: String,
     help: Option<String>,
     /// The row's hover text, translated under `setting.<path>.help`; it paints no line.
     tooltip: Option<String>,
     /// The index in [`PageText::groups`].
     pub(super) group: Option<usize>,
+    /// The row stands in its group's second column.
+    second_column: bool,
     shape: Shape,
+}
+
+/// The text Search matches besides the label: the English label, then each search word and its translation.
+fn search_text(english: String, search_words: &[Word], words: Option<&Words>) -> String {
+    let mut text = english;
+    for word in search_words {
+        text.push('\n');
+        text.push_str(word.english);
+        if let Some(translated) = words.and_then(|words| words.translated_label(*word)) {
+            text.push('\n');
+            text.push_str(&translated);
+        }
+    }
+    text
 }
 
 /// The control of a row, from its rule and the type of its value.
@@ -93,7 +110,8 @@ fn shape_of(rule: Option<&SettingRule>, value: Option<&toml::Value>) -> Option<S
 
 /// A choice row of the translated `options`, with `value` chosen.
 fn choice_kind<'a>(options: &'a [(String, Label)], counted: Option<UnitKind>, value: &'a str) -> RowKind<'a> {
-    let kind = RowKind::choice(value, options.iter().map(|(id, label)| Entry::new(id.as_str(), label.clone())).collect());
+    let entry = |(id, label): &'a (String, Label)| if id.is_empty() { Entry::separator() } else { Entry::new(id.as_str(), label.clone()) };
+    let kind = RowKind::choice(value, options.iter().map(entry).collect());
     match counted {
         Some(unit) => kind.counting(unit),
         None => kind,
@@ -154,20 +172,11 @@ impl<T: Serialize + DeserializeOwned + Default + Clone + PartialEq, C: CustomSet
             .map(|(id, english)| {
                 let custom = self.custom_pages.contains(&id);
                 let title = self.translate(&format!("settingsPage.{id}"), &english);
-                let mut keywords = english;
-                if let Some(info) = self.pages.iter().find(|page| page.id == id) {
-                    for word in &info.search_words {
-                        keywords.push('\n');
-                        keywords.push_str(word.english);
-                        if let Some(translated) = words.as_ref().and_then(|words| words.translated_label(*word)) {
-                            keywords.push('\n');
-                            keywords.push_str(&translated);
-                        }
-                    }
-                }
+                let info = self.pages.iter().find(|page| page.id == id);
+                let keywords = search_text(english, info.map_or(&[], |info| &info.search_words), words.as_ref());
                 let mut page = PageText { title, keywords, custom, groups: Vec::new(), rows: Vec::new(), id };
                 if !custom {
-                    self.build_rows(&mut page);
+                    self.build_rows(&mut page, words.as_ref());
                 }
                 page
             })
@@ -175,7 +184,7 @@ impl<T: Serialize + DeserializeOwned + Default + Clone + PartialEq, C: CustomSet
         Texts { pages }
     }
 
-    fn build_rows(&self, page: &mut PageText) {
+    fn build_rows(&self, page: &mut PageText, words: Option<&Words>) {
         let table = self.saved_table.get(&page.id).and_then(toml::Value::as_table);
         let mut keys: Vec<String> = self.order.keys.get(&page.id).cloned().unwrap_or_default();
         // Custom rows of settings that live outside the struct.
@@ -191,7 +200,7 @@ impl<T: Serialize + DeserializeOwned + Default + Clone + PartialEq, C: CustomSet
             let rule = self.rules.get(&path);
             let Some(mut shape) = shape_of(rule, table.and_then(|t| t.get(&key))) else { continue };
             if let Shape::Choice(options, None) = &mut shape {
-                for (id, label) in options.iter_mut() {
+                for (id, label) in options.iter_mut().filter(|(id, _)| !id.is_empty()) {
                     *label = Label::from(self.translate(&format!("setting.{path}.{id}"), label.as_str()));
                 }
             }
@@ -203,20 +212,21 @@ impl<T: Serialize + DeserializeOwned + Default + Clone + PartialEq, C: CustomSet
             if rule.is_some_and(|rule| rule.restart) {
                 help.push(self.own.restart.as_str().to_owned());
             }
-            let group = rule.and_then(|rule| rule.group.as_deref()).map(|english| {
-                let title = self.translate(&format!("settingGroup.{english}"), english);
-                page.groups.iter().position(|g| *g == title).unwrap_or_else(|| {
-                    page.groups.push(title);
+            let group = rule.and_then(|rule| rule.group.as_deref().map(|group| (group, rule.untitled))).map(|(english, untitled)| {
+                let title = if untitled { english.to_owned() } else { self.translate(&format!("settingGroup.{english}"), english) };
+                page.groups.iter().position(|g| *g == (title.clone(), untitled)).unwrap_or_else(|| {
+                    page.groups.push((title, untitled));
                     page.groups.len() - 1
                 })
             });
             page.rows.push(RowText {
                 label: self.translate(&format!("setting.{path}"), &english),
-                keywords: english,
+                keywords: search_text(english, rule.map_or(&[], |rule| &rule.search_words), words),
                 help: (!help.is_empty()).then(|| help.join("\n")),
                 tooltip,
                 key: path,
                 group,
+                second_column: rule.is_some_and(|rule| rule.second_column),
                 shape,
             });
         }
@@ -252,7 +262,8 @@ impl<T: Serialize + DeserializeOwned + Default + Clone + PartialEq, C: CustomSet
             (Shape::CustomRows, _) => RowKind::CustomRows,
             _ => return None,
         };
-        let spec = RowSpec::new(&row.key, &row.label, kind).keywords(&row.keywords).visible(self.row_visible(&row.key));
+        let spec =
+            RowSpec::new(&row.key, &row.label, kind).keywords(&row.keywords).visible(self.row_visible(&row.key)).second_column(row.second_column);
         let spec = match &row.help {
             Some(help) => spec.help(help),
             None => spec,

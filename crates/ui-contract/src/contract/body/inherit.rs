@@ -54,10 +54,19 @@ impl BodyHooks<'_> {
         let id = core.id;
         // A layer's content starts from its opener's scope with the layer-local fields fresh, in a measure under the
         // opener's env as in the run under the layer's.
-        if matches!(props.mount, Mount::Layer(_) | Mount::Viewport { .. } | Mount::FullWindow) {
+        let layer = matches!(props.mount, Mount::Layer(_) | Mount::Viewport { .. } | Mount::FullWindow);
+        if layer {
             scoped.start_layer();
             let floor = self.layer_floor(props, &scoped.tokens);
             scoped.inherited_mut().values.set(crate::contract::overlay::LayerFloor(floor));
+        }
+        // A labeled row's toggle belongs with those of the rows beside it. A container with a header is a group of its own.
+        if props.toggle_sweep {
+            scoped.sweep_group = Some(id);
+        } else if props.header.is_some() {
+            scoped.sweep_group = None;
+        } else if props.label.is_some() && !layer {
+            scoped.sweep_group = core.pointer_group.or(scoped.sweep_group);
         }
         // The container's own `enabled(false)` greys everything inside it, as a scope would.
         scoped.enabled &= core.resolved.enabled;
@@ -75,17 +84,25 @@ impl BodyHooks<'_> {
             scoped.direction = Direction::Ltr;
         }
         // A container that paints a fill reads in that fill's ink, so what it holds (an app icon's accent parts, text with
-        // no colour of its own) does too: OnDark on a brand rail or scrim, OnPanel on a panel nested inside one. A frame
+        // no colour of its own) does too: OnAccentFill on a brand rail, OnDark on a scrim, OnPanel on a panel nested inside one. A frame
         // paints no fill, and a container with no surface paints none either: both keep the ink they sit in.
         scoped.ink = match props.surface {
             None | Some(SurfaceKind::Frame) => core.ink,
             Some(kind) => kind.ink(),
         };
-        // A unit of a row given its width, counted in no room (`mount_room`) under `RowUnitCount::Asked`.
-        let counted = matches!(scoped.shrink, Some(crate::layout::Shrink::Count(_)))
-            && !scoped.content.0
-            && scoped.values.get::<crate::layout::RowUnitCount>() == crate::layout::RowUnitCount::Asked;
+        // A unit of a row given its width, counted in no room (`mount_room`).
+        let counted = crate::layout::counts_in_no_room(scoped, props.fit_rank.is_some());
+        // The row whose counting sweep runs the container as a unit: a ranked row in its body hands that row its units.
+        let unit_of = match scoped.shrink {
+            Some(crate::layout::Shrink::Count(row)) => Some(row),
+            _ => None,
+        };
         scoped.start_room();
+        scoped.shrink_unit_of = unit_of;
+        // The view the row scrolls in along x is no room of the unit either: the rows in it keep their whole widths.
+        if let Some(view) = scoped.lazy.as_mut().filter(|_| counted) {
+            view.no_room_x = true;
+        }
         // A container that sized an axis itself (a rect it was shown at, a fixed layer, a role's width) bounds the room
         // along it for every region: a child that fills its header's or footer's width takes the band, never the view
         // of a body further out that scrolls. One measured in a room unbounded along an axis it does not scroll (a

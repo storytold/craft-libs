@@ -1,10 +1,11 @@
 //! The Win32 calls that need `unsafe`, behind a safe API: subclassing a window's procedure with a handler, making a
 //! window handle from its raw value, copying an enhanced metafile's records, the displays with their colour profiles
-//! (the `display` module), and the pointer message hooks and pen flags for pen tablet input (`pointer_hooks`). Windows
-//! only; the crate is empty elsewhere.
+//! (the `display` module), the pointer message hooks and pen flags for pen tablet input (`pointer_hooks`), the
+//! owner and access list of files (`security`), and the text caret's blink time. Windows only; the crate is empty
+//! elsewhere.
 //!
-//! This is the only crate (besides the benchmark's allocator) that allows `unsafe`; the design-lint rule
-//! `contract/unsafe-allow` names it. Every block says why it is sound.
+//! This is one of the crates that may allow `unsafe`; the design-lint rule `contract/unsafe-allow` names it. Every
+//! block says why it is sound.
 #![warn(missing_docs)]
 #![cfg(windows)]
 #![allow(unsafe_code)]
@@ -16,7 +17,9 @@ use std::sync::{LazyLock, Mutex, PoisonError};
 use winsafe::{self as w, co, msg};
 
 pub mod display;
+pub mod keyboard;
 pub mod pointer_hooks;
+pub mod security;
 
 /// Tells this crate's subclass from another one on the same window.
 const SUBCLASS_ID: usize = 0x4352_5733;
@@ -50,6 +53,14 @@ pub fn handle(raw: isize) -> w::HWND {
 /// The raw value of `window`.
 pub fn raw(window: &w::HWND) -> isize {
     window.ptr() as isize
+}
+
+/// The user's caret blink time (`GetCaretBlinkTime`): the milliseconds between two inversions of the caret, `u32::MAX`
+/// (`INFINITE`) when it doesn't blink, and 0 when the call failed. winsafe's wrapper reports `INFINITE` as the
+/// failure.
+pub fn caret_blink_time() -> u32 {
+    // SAFETY: the call takes no arguments and reads a setting of the user.
+    unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetCaretBlinkTime() }
 }
 
 /// Puts a subclass on the window `raw` that offers every message to `handler` first. Returns whether the window is
@@ -135,6 +146,48 @@ pub fn clipboard_enhmetafile_bits(buffer: Option<&mut [u8]>) -> Option<u32> {
     // and it does for the whole call, since nothing here closes it. GDI writes at most `size` bytes, which is no
     // more than the length of `buffer`, and nothing with a null buffer.
     Some(unsafe { GetEnhMetaFileBits(handle, size, data) })
+}
+
+/// An enhanced metafile made from EMF file bytes, for the clipboard (`CF_ENHMETAFILE`). Dropping it deletes the
+/// metafile; [`set_clipboard`](Self::set_clipboard) hands it to the clipboard instead.
+#[derive(Debug)]
+pub struct EnhMetafile(*mut c_void);
+
+impl EnhMetafile {
+    /// The metafile whose EMF file bytes are `bytes`; an error when GDI doesn't take them as one.
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self, String> {
+        use windows_sys::Win32::Graphics::Gdi::SetEnhMetaFileBits;
+        let size = u32::try_from(bytes.len()).map_err(|_| "the metafile is too large".to_owned())?;
+        // SAFETY: `bytes` is valid for `size` bytes, which GDI only reads; the metafile it makes is a new handle.
+        let metafile = unsafe { SetEnhMetaFileBits(size, bytes.as_ptr()) };
+        if metafile.is_null() {
+            return Err("the bytes are not an enhanced metafile".to_owned());
+        }
+        Ok(Self(metafile))
+    }
+
+    /// Puts the metafile on the clipboard, beside what it holds. The calling thread must have the clipboard open.
+    /// The clipboard takes the metafile on success; on failure it is deleted when `self` drops.
+    pub fn set_clipboard(self) -> Result<(), String> {
+        use windows_sys::Win32::System::DataExchange::SetClipboardData;
+        /// `CF_ENHMETAFILE`.
+        const CF_ENHMETAFILE: u32 = 14;
+        // SAFETY: `self.0` is a valid enhanced metafile handle. On success the clipboard owns it, and `forget` keeps
+        // `Drop` from deleting it.
+        if unsafe { SetClipboardData(CF_ENHMETAFILE, self.0) }.is_null() {
+            return Err("the clipboard did not take the metafile".to_owned());
+        }
+        std::mem::forget(self);
+        Ok(())
+    }
+}
+
+impl Drop for EnhMetafile {
+    fn drop(&mut self) {
+        use windows_sys::Win32::Graphics::Gdi::DeleteEnhMetaFile;
+        // SAFETY: `self.0` is a valid metafile handle that this value still owns, deleted once here.
+        unsafe { DeleteEnhMetaFile(self.0) };
+    }
 }
 
 fn subclasses<R>(f: impl FnOnce(&mut HashMap<isize, Callbacks>) -> R) -> R {

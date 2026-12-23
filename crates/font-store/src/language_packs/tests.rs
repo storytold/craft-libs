@@ -650,6 +650,48 @@ fn network_off_pins_and_checksums_are_enforced() {
     }
     store.disable_network().unwrap();
     assert!(matches!(store.install_pack_from(false, &index, &nl, &Cancel::new(), &mut |_| {}), Err(Error::NetworkOff)));
+
+    store.enable_network().unwrap();
+    let commits = Arc::new(AtomicUsize::new(0));
+    let count = Arc::clone(&commits);
+    let cancel = Cancel::with_commit_notification(move || {
+        count.fetch_add(1, Ordering::SeqCst);
+    });
+    assert!(store.install_pack_from(false, &index, &bad_sha, &cancel, &mut |_| {}).is_err());
+    assert_eq!(commits.load(Ordering::SeqCst), 0);
+    store.install_pack_from(false, &index, &nl, &cancel, &mut |_| assert!(cancel.can_cancel())).unwrap();
+    assert_eq!(commits.load(Ordering::SeqCst), 1);
+    assert!(!cancel.can_cancel());
+}
+
+#[test]
+fn canceling_a_pack_install_stops_waiting_for_the_store_lock() {
+    const HANG: Duration = Duration::from_secs(10);
+
+    let (mut store, _server, pin, _) = setup("cancel-lock");
+    let index = store.fetch_pack_index_from(&IndexSource::Pinned(pin), &Cancel::new()).unwrap();
+    let dir = store.dir().to_path_buf();
+    let lock = store.lock().unwrap();
+    let cancel = Cancel::new();
+    let flag = cancel.clone();
+    let (contended, waiting) = std::sync::mpsc::channel();
+    let (done, finished) = std::sync::mpsc::channel();
+    store.lock_contended = Some(contended);
+    let installer = std::thread::spawn(move || {
+        let result = store.install_pack_from(false, &index, index.pack("nl").unwrap(), &flag, &mut |_| {});
+        done.send(result).unwrap();
+    });
+
+    let reached_lock = waiting.recv_timeout(HANG);
+    cancel.cancel();
+    let result = finished.recv_timeout(HANG);
+    drop(lock);
+    let result = result.expect("the installer stopped while the lock was held");
+    installer.join().unwrap();
+    reached_lock.expect("the installer reached the held lock");
+    assert!(matches!(result, Err(Error::Cancelled)), "{result:?}");
+    assert!(!dir.join(LANGUAGE_PACKS).join("nl").exists());
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
@@ -741,4 +783,57 @@ fn hostile_archives_are_refused() {
         let err = unpack(&bare, &temp("promise").join("nl"), &e).unwrap_err();
         assert!(err.contains("promises"), "{err}");
     }
+}
+
+/// The optional file installs alongside spelling and the required standard fallback.
+#[test]
+fn nonstandard_patterns_install_without_dropping_spelling() {
+    let archive = zst(&tar_of(&[
+        ("pack.toml", FILE, b"locale = \"hu\"\n"),
+        ("spelling.aff", FILE, b"SET UTF-8\n"),
+        ("spelling.dic", FILE, b"1\nasszony\n"),
+        ("hyphenation.pat", FILE, b"as1szony\n"),
+        ("hyphenation.nonstandard", FILE, b"UTF-8\nas5szon2y/sz=,2,1\n"),
+        ("LICENCES/MPL-1.1.txt", FILE, b"Test licence."),
+    ]));
+    let (store, server, pin, _) = setup("nonstandard");
+    server.serve("release/hu.tar.zst", &archive);
+    let index = PackIndex::from_json(&index_json(&[entry("hu", &format!("{RELEASE}hu.tar.zst"), &archive)])).unwrap();
+    let _ = pin;
+    store.install_pack_from(false, &index, index.pack("hu").unwrap(), &Cancel::new(), &mut |_| {}).unwrap();
+    let root = store.language_packs_dir().join("hu");
+    assert_eq!(std::fs::read(root.join("hyphenation.nonstandard")).unwrap(), b"UTF-8\nas5szon2y/sz=,2,1\n");
+    assert_eq!(std::fs::read(root.join("spelling.dic")).unwrap(), b"1\nasszony\n");
+    assert!(root.join("hyphenation.pat").is_file());
+}
+
+/// Even a spelling-only index cannot bypass the fallback or root-file allow-list.
+#[test]
+fn nonstandard_patterns_require_the_exact_name_and_standard_fallback() {
+    let pack = PackEntry { spelling: false, hyphenation: false, ..pack_entry("hu", b"") };
+    for (name, error) in [("hyphenation.nonstandard", "standard hyphenation.pat"), ("hyphenation.nonstandard.exe", "not a file")] {
+        let archive = zst(&tar_of(&[("pack.toml", FILE, b"locale = \"hu\"\n"), (name, FILE, b"UTF-8\na1a\n")]));
+        assert!(unpack(&archive, &temp("nonstandard-invalid").join("hu"), &pack).unwrap_err().contains(error));
+    }
+}
+
+/// Exercise the actual craft-i18n archive, not a reconstructed fixture.
+#[test]
+#[ignore = "requires CRAFT_TEST_HU_ARTIFACTS and CRAFT_TEST_HU_ORIGINAL from the verified pack build"]
+fn real_hungarian_archive_preserves_upstream_bytes_and_install_contract() {
+    let artifacts = PathBuf::from(std::env::var("CRAFT_TEST_HU_ARTIFACTS").unwrap());
+    let original = std::fs::read(std::env::var("CRAFT_TEST_HU_ORIGINAL").unwrap()).unwrap();
+    let index = PackIndex::from_json(&std::fs::read(artifacts.join("index.json")).unwrap()).unwrap();
+    let pack = index.pack("hu").unwrap();
+    let archive = std::fs::read(artifacts.join("hu.tar.zst")).unwrap();
+    assert_eq!(archive.len() as u64, pack.size);
+    assert_eq!(sha256_hex(&archive), pack.sha256);
+    let root = temp("actual-hu").join("hu");
+    unpack(&archive, &root, pack).unwrap();
+    assert_eq!(std::fs::read(root.join("hyphenation.nonstandard")).unwrap(), original);
+    for name in ["hyphenation.pat", "spelling.aff", "spelling.dic", "LICENCES/MPL-1.1.txt", "LICENCES/MPL-2.0.txt"] {
+        assert!(std::fs::metadata(root.join(name)).unwrap().len() > 0, "{name}");
+    }
+    assert!(!root.join("LICENCES/MODIFICATIONS-hu-hyphenation.txt").exists());
+    std::fs::remove_dir_all(root.parent().unwrap()).unwrap();
 }
