@@ -457,9 +457,12 @@ impl Tablet {
             if !self.wintab_stroke {
                 self.wintab_progress = PenStroke::default();
             }
-            // Places after the frame's last move belong to the stroke's next one; a hover's are not kept.
+            // Places after the frame's last move belong to the stroke's next one; a hover's are not kept, but the touches
+            // of a press still to come are.
             if self.wintab_stroke {
                 crate::wintab::keep_places(rest);
+            } else if pen.get() {
+                crate::wintab::keep_places(crate::pen_path::pressing(&rest).to_vec());
             }
             if let Some(retry) = crate::wintab::retry_in() {
                 ctx.request_repaint_after(retry);

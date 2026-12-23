@@ -160,6 +160,13 @@ pub(crate) fn this_stroke(places: &[Place], phase: Phase) -> usize {
     places.len()
 }
 
+/// The touches at the end of `places`, when the pen still touches: a frame can end after the touch's cursor move and
+/// before its click, and the press in the next frame is to start there.
+#[cfg(feature = "egui")]
+pub(crate) fn pressing(places: &[Place]) -> &[Place] {
+    &places[places.iter().rposition(|place| !place.contact).map_or(0, |nr| nr + 1)..]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -186,6 +193,17 @@ mod tests {
         let Taken { moves, origin, .. } = path.take();
         assert!(moves.is_empty(), "each move is given once");
         assert_eq!(origin, Some((-900, 40)));
+    }
+
+    /// A frame that ends with the pen touching and no button down yet: the touches wait for the press, a hover does
+    /// not.
+    #[cfg(feature = "egui")]
+    #[test]
+    fn a_touch_waits_for_its_press_and_a_hover_does_not() {
+        let hover = Place { at: (1.0, 0.0), contact: false };
+        assert_eq!(pressing(&[hover, place(2.0, 0.0), place(3.0, 0.0)]), [place(2.0, 0.0), place(3.0, 0.0)]);
+        assert!(pressing(&[place(2.0, 0.0), hover]).is_empty(), "the pen lifted");
+        assert!(pressing(&[hover]).is_empty());
     }
 
     /// The driver maps the pen another way: the places from before are not where the pen was in the new mapping.
