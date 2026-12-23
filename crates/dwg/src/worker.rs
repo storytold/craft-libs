@@ -30,7 +30,7 @@ use super::{FreeMemory, LimitOptions, Limits};
 /// The argument that makes the app a worker.
 pub const WORKER_ARG: &str = "--dwg-worker";
 /// Bumped when the messages change: an app updated while running may start a newer copy.
-const PROTOCOL: u8 = 4;
+const PROTOCOL: u8 = 5;
 const DECODE: u8 = 1;
 const ENCODE: u8 = 2;
 const CRASH: u8 = 0xff;
@@ -41,7 +41,7 @@ const MAX_NOTES_BYTES: u64 = 64 << 20;
 /// Most bytes accepted as a written DWG.
 const MAX_DWG_REPLY: u64 = 2 << 30;
 /// Most bytes one request holds: the largest input, whichever the direction (a DXF to write may
-/// take up to [`Limits::MAX_DXF_BYTES`]), and its header (at most 539 bytes with both version
+/// take up to [`Limits::MAX_DXF_BYTES`]), and its header (at most 547 bytes with both version
 /// strings at their longest).
 const MAX_REQUEST: u64 = Limits::MAX_DXF_BYTES + 1024;
 /// What a conversion says when it has no worker and is not allowed to run here.
@@ -201,6 +201,7 @@ fn request(op: u8, options: LimitOptions, version: &str) -> Vec<u8> {
     r.extend((options.max_dxf_bytes() as u64).to_le_bytes());
     r.extend(free.to_le_bytes());
     r.push(kind);
+    r.extend((options.max_tags() as u64).to_le_bytes());
     push_str(&mut r, version);
     r
 }
@@ -349,6 +350,25 @@ fn write_reply(out: &mut impl Write, reply: Reply) -> std::io::Result<()> {
     out.flush()
 }
 
+/// The options a request carries after its protocol byte and operation, as [`request`] writes
+/// them: the two byte limits, the free memory with its kind, and the tag budget. Takes what it reads
+/// off the front of `b`. `None` when they are cut short, or the kind is one it doesn't know.
+fn take_options(b: &mut &[u8]) -> Option<LimitOptions> {
+    let max_dwg_bytes = usize::try_from(take_u64(b)?).ok()?;
+    let max_dxf_bytes = usize::try_from(take_u64(b)?).ok()?;
+    let free = take_u64(b)?;
+    let memory = match *take(b, 1)?.first()? {
+        0 => FreeMemory::Fixed,
+        1 => FreeMemory::NotRead,
+        2 => FreeMemory::Read(free),
+        3 => FreeMemory::Set(free),
+        4 => FreeMemory::Budget(free),
+        _ => return None,
+    };
+    let max_tags = usize::try_from(take_u64(b)?).ok()?;
+    Some(LimitOptions { limits: Limits { max_dwg_bytes, max_dxf_bytes }, memory, max_tags })
+}
+
 /// What a request asks for, or why it can't be served.
 fn handle(mut b: &[u8]) -> Reply {
     let bad = || "the DWG worker got a request it can't read (a different bridge version?)".to_string();
@@ -356,18 +376,7 @@ fn handle(mut b: &[u8]) -> Reply {
         return Err(bad());
     }
     let op = take(&mut b, 1).and_then(<[u8]>::first).copied().ok_or_else(bad)?;
-    let max_dwg_bytes = take_u64(&mut b).and_then(|n| usize::try_from(n).ok()).ok_or_else(bad)?;
-    let max_dxf_bytes = take_u64(&mut b).and_then(|n| usize::try_from(n).ok()).ok_or_else(bad)?;
-    let free = take_u64(&mut b).ok_or_else(bad)?;
-    let memory = match take(&mut b, 1).and_then(<[u8]>::first) {
-        Some(0) => FreeMemory::Fixed,
-        Some(1) => FreeMemory::NotRead,
-        Some(2) => FreeMemory::Read(free),
-        Some(3) => FreeMemory::Set(free),
-        Some(4) => FreeMemory::Budget(free),
-        _ => return Err(bad()),
-    };
-    let options = LimitOptions { limits: Limits { max_dwg_bytes, max_dxf_bytes }, memory };
+    let options = take_options(&mut b).ok_or_else(bad)?;
     let version_len = take(&mut b, 1).and_then(<[u8]>::first).copied().ok_or_else(bad)?;
     let version = take(&mut b, usize::from(version_len)).and_then(|v| std::str::from_utf8(v).ok()).ok_or_else(bad)?;
     match op {
@@ -477,7 +486,7 @@ mod tests {
         let dxf = b"0\nEOF\n";
         let limits = Limits { max_dxf_bytes: dxf.len() - 1, ..Limits::DEFAULT };
         for memory in [FreeMemory::Fixed, FreeMemory::NotRead, FreeMemory::Read(64 << 30), FreeMemory::Set(64 << 30), FreeMemory::Budget(64 << 30)] {
-            let mut request = self::request(ENCODE, LimitOptions { limits, memory }, "AC1032");
+            let mut request = self::request(ENCODE, LimitOptions { memory, ..LimitOptions::fixed(limits) }, "AC1032");
             push_str(&mut request, "");
             request.extend(dxf);
             let e = handle(&request).unwrap_err();
@@ -491,12 +500,30 @@ mod tests {
         assert_eq!(handle(&odd).unwrap_err(), "the DWG worker got a request it can't read (a different bridge version?)");
     }
 
+    /// The options reach the worker whole: a request carries the two byte limits, the free memory
+    /// with its kind, and the tag budget, and reads back to the same options, for fixed limits and
+    /// for each kind of memory. The version follows them.
+    #[test]
+    fn the_options_round_trip_through_a_request() {
+        let fixed = LimitOptions::fixed(Limits::DEFAULT);
+        let mut all = vec![fixed, LimitOptions::for_memory(64 << 30), LimitOptions::following(FreeMemory::NotRead)];
+        for memory in [FreeMemory::Read(64 << 30), FreeMemory::Set(4 << 30), FreeMemory::Budget(48 << 30)] {
+            all.push(LimitOptions { memory, ..fixed });
+        }
+        for options in all {
+            let request = self::request(DECODE, options, "AC1032");
+            let mut b = &request[2..];
+            assert_eq!(take_options(&mut b), Some(options), "{options:?}");
+            assert_eq!(b.len(), 1 + "AC1032".len(), "the version's length and text follow the options");
+        }
+    }
+
     /// A request longer than the worker reads is refused before it is sent, never cut short; the
     /// largest DXF with both version strings at their longest still fits.
     #[test]
     fn a_request_longer_than_the_worker_reads_is_refused() {
-        assert!(fits_request(539, Limits::MAX_DXF_BYTES));
-        assert!(!fits_request(539, Limits::MAX_DXF_BYTES + 1024));
+        assert!(fits_request(547, Limits::MAX_DXF_BYTES));
+        assert!(!fits_request(547, Limits::MAX_DXF_BYTES + 1024));
         assert!(!fits_request(u64::MAX, 1), "no overflow");
     }
 

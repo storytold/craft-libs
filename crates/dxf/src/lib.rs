@@ -250,9 +250,12 @@ const BINARY_SENTINEL: &[u8] = b"AutoCAD Binary DXF\r\n\x1a\0";
 const UTF8_BOM: &[u8] = b"\xEF\xBB\xBF";
 /// Most group codes read from one file by default. A `Tag` takes 40 bytes plus its text, so this
 /// bounds the tag list to about 4 GB plus text. 50 million rejected large DWGs that converted fine
-/// (a 172 MB drawing has 56 million, issue #1948). The file-size limits bound memory too: 512 MB
-/// for a DXF opened directly, 1 GB for a DWG's DXF rendition. Set `CADCRAFT_MAX_DXF_TAGS` to
-/// raise or lower it.
+/// (a 172 MB drawing has 56 million, issue #1948). The file-size limit bounds memory too: 512 MB
+/// for a DXF opened directly. This default is unchanged: [`parse`] and [`parse_recovering`] still
+/// stop at it. A DWG's DXF rendition is not held to 1 GB by this default: a caller that converts a
+/// DWG with the limits-aware options of `craft_dwg` reads the rendition with [`parse_with_limit`] at
+/// the group-code budget those options give (`LimitOptions::max_tags`), which is aligned with their
+/// DXF byte limit. Set `CADCRAFT_MAX_DXF_TAGS` to raise or lower the default.
 pub const MAX_TAGS: usize = 100_000_000;
 
 /// Environment variable overriding [`MAX_TAGS`] (a positive integer).
