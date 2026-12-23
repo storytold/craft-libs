@@ -545,7 +545,8 @@ impl Component for PointPicker<'_> {
         let placed = self.placed(cx.value().unwrap_or(&ALL_MIXED));
         let thumb = Rect::from_center_size(self.position(placed, self.plot(rect)), Vec2::splat(cx.style.hit));
         let sense = Sense::CLICK | Sense::DRAG | Sense::TAKE_FOCUS;
-        // A click on a relative picker leaves its point alone, so a long hold may start the drag.
+        // A click on a relative picker leaves its point alone and a drag moves it by the pointer's travel, so a long hold
+        // may start the drag.
         let sense = sense | if self.drag == PointDrag::Jump { Sense::SETS_ON_PRESS } else { Sense::HOLD_DRAGS };
         cx.part(Self::WELL, rect).sense(sense).value_part().cursor(CursorIcon::Crosshair).pointer_only("the arrow keys move the point");
         let thumb_sense = if self.drag == PointDrag::Jump { Sense::DRAG | Sense::SETS_ON_PRESS | Sense::TAKE_FOCUS } else { sense };

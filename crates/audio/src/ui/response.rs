@@ -883,8 +883,9 @@ impl Component for PlotHandle<'_> {
     }
 
     fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
+        // A drag puts the node under the pointer, so a long hold starts none: a slow click off its centre would move it.
         cx.part(NODE, rect)
-            .sense(Sense::CLICK | Sense::DRAG | Sense::HOLD_DRAGS | Sense::TAKE_FOCUS)
+            .sense(Sense::CLICK | Sense::DRAG | Sense::TAKE_FOCUS)
             .cursor(CursorIcon::Move)
             .pointer_only("the arrow keys move the node");
     }

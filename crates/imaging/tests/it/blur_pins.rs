@@ -200,8 +200,8 @@ fn blur_pins_leave_a_cmd_press_to_the_host() {
     assert_eq!(o.pins.borrow().pins.len(), 2, "a plain press adds a pin");
 }
 
-/// A slow drag smaller than slop turns the ring of the selected pin, whose click does nothing; a slow click on another
-/// pin selects it and moves nothing.
+/// A slow drag smaller than slop turns the ring of the selected pin by the drag, wherever on the ring it begins; a click
+/// does nothing, a slow one included. A slow click on another pin selects it and moves nothing.
 #[trial]
 fn blur_pins_slow_press_turns_the_ring_and_selects_a_pin() {
     let mut o = overlay(pins_of(BlurKind::Field, &[15.0, 15.0]));
@@ -215,11 +215,40 @@ fn blur_pins_slow_press_turns_the_ring_and_selects_a_pin() {
     o.fixture.drag_at(at, by).settle();
     assert_eq!(o.pins.borrow().pins[0].amount, 15.0, "a click turns nothing");
     o.fixture.advance(1.0).drag_slowly_at(at, by).settle();
-    assert!(o.pins.borrow().pins[0].amount > 15.0, "a slow small drag turns it: {}", o.pins.borrow().pins[0].amount);
+    let turned = o.pins.borrow().pins[0].amount;
+    assert!(turned > 15.0, "a slow small drag turns it: {turned}");
+    // The far side of the ring, dragged the other way: the same turn.
+    let far = centre - (at - centre);
+    o.fixture.advance(1.0).drag_slowly_at(far, egui::Vec2::ZERO).settle();
+    assert_eq!(o.pins.borrow().pins[0].amount, turned, "a slow click turns nothing");
+    o.fixture.advance(1.0).drag_slowly_at(far, -by).settle();
+    let again = o.pins.borrow().pins[0].amount;
+    assert!((again - turned - (turned - 15.0)).abs() < 0.01, "the ring turns by the drag alone: {again} after {turned}");
 
     let before = o.pins.borrow().pins[1];
     let other = o.at(200.0, 150.0);
     o.fixture.drag_slowly_at(other, by).settle();
     assert_eq!(o.pins.borrow().selected, Some(1), "a slow click selects the pin");
     assert_eq!(o.pins.borrow().pins[1].y, before.y, "and moves nothing");
+}
+
+/// A slow click on an iris handle beside its middle leaves the shape as it is, still or with a drift smaller than slop: a
+/// drag puts the handle under the pointer. A drag past slop shapes the pin.
+#[trial]
+fn blur_pins_slow_click_on_a_handle_changes_nothing() {
+    let start = pins_of(BlurKind::Iris, &[15.0]);
+    let pin = start.pins[0];
+    let shape = pin.iris.expect("an Iris pin has a shape");
+    let handles = [("axis", AXIS_HANDLES[0]), ("round", round_handle(shape)), ("feather", feather_handles(shape)[0])];
+    for (name, (u, v)) in handles {
+        let mut o = overlay(start.clone());
+        let handle = iris_point(&start, &pin, shape, u, v);
+        let at = o.at(handle.x, handle.y) + egui::Vec2::new(2.0, 2.0);
+        for drift in [egui::Vec2::ZERO, egui::Vec2::new(2.0, 1.0)] {
+            o.fixture.advance(1.0).drag_slowly_at(at, drift).settle();
+            assert_eq!(o.pins.borrow().pins[0], pin, "{name}: a slow click that drifts by {drift:?}");
+        }
+        o.fixture.advance(1.0).drag_at(at, egui::Vec2::new(-20.0, 16.0)).settle();
+        assert_ne!(o.pins.borrow().pins[0].iris, pin.iris, "{name}: a drag past slop");
+    }
 }

@@ -354,8 +354,8 @@ impl<'a> TransitionSpans<'a> {
         for info in self.transitions.iter().filter(|info| !info.copy) {
             let rect = span_rect(info, row, axis);
             let Some(zone) = edge_zone(rect.width(), &look.zones) else { continue };
-            // A click picks a transition of a clip lane. A lane of its own reports edits only, so a long hold may start
-            // the drag there.
+            // A click picks a transition of a clip lane. A lane of its own reports edits only, which move by the pointer's
+            // travel, so a long hold may start the drag there.
             let hold = if self.lane { Sense::HOLD_DRAGS } else { Sense::empty() };
             let sense = Sense::CLICK | Sense::DRAG | hold | Sense::CONTEXT_CLICK;
             let priority = HitPriority::new(HitLevel::Edge, 1);

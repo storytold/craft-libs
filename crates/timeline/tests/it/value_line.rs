@@ -959,8 +959,8 @@ fn a_pen_click_beside_a_track_key_does_not_add_a_second_key_on_the_same_frame() 
     assert_eq!(model.borrow().keys.len(), 4);
 }
 
-/// A slow drag smaller than slop moves a bend and a key, whose clicks do nothing; a slow click on the line beside them
-/// is the clip's and moves no level.
+/// A slow drag smaller than slop moves a bend and a key by the drag, also from beside their middles, where a click does
+/// nothing, a slow one included; a slow click on the line beside them is the clip's and moves no level.
 #[trial]
 fn a_slow_press_drags_a_bend_and_a_key_and_clicks_the_line() {
     let (mut fixture, model, seen) = panel();
@@ -985,6 +985,25 @@ fn a_slow_press_drags_a_bend_and_a_key_and_clicks_the_line() {
         }
     }
     assert!(still.is_empty(), "a slow small drag moves both: {still:?}");
+    let slowly = |what: &str, off: egui::Vec2, by: egui::Vec2| {
+        let (mut fixture, model, seen) = panel();
+        model.borrow_mut().bends = vec![ValueBend::new(1, seconds(4.0), BENT)];
+        fixture.settle();
+        let at = if what == "bend" { fixture.by_label(BEND_NAME).expect("the bend's handle").center() } else { Place::of(&fixture).at(3.0) };
+        seen.borrow_mut().edits.clear();
+        fixture.drag_slowly_at(at + off, by).settle();
+        assert_eq!(by == egui::Vec2::ZERO, line_events(&seen.borrow()).is_empty(), "{what}: only a drag edits: {:?}", line_events(&seen.borrow()));
+        match committed(&seen.borrow()) {
+            Some(ValueLineEdit::Bend { position, .. } | ValueLineEdit::MoveKey { position, .. }) => Some(position),
+            _ => None,
+        }
+    };
+    let (off, drift) = (vec2(0.0, 2.5), vec2(0.0, 1.0));
+    for what in ["bend", "key"] {
+        assert_eq!(slowly(what, off, egui::Vec2::ZERO), None, "{what}: a slow click changes nothing");
+        let (centred, beside) = (slowly(what, egui::Vec2::ZERO, drift).expect("a move"), slowly(what, off, drift).expect("a move"));
+        assert!((centred - beside).abs() < 1e-3, "{what}: it moves by the drift alone: {beside}, {centred} from its middle");
+    }
     model.borrow_mut().bends.clear();
     fixture.settle();
     seen.borrow_mut().edits.clear();

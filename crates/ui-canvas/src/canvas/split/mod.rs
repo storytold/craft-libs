@@ -548,10 +548,11 @@ impl<D: Clone + Send + Sync + 'static> Component for SplitViews<'_, D> {
         // A divider lies over the panes' bodies (a canvas whose tool takes any press): it takes the whole press on its
         // bar, click and secondary press included, or a press below a drag-only shape would go to the body under it (a
         // right press would ask that canvas for its menu). Neither does anything, so the divider declares no
-        // accessible Click.
+        // accessible Click. A drag puts the divider under the pointer, so a long hold starts none: a slow click off its
+        // middle would move it.
         for (index, divider) in dividers(&laid, rect, &sizes).iter().enumerate() {
             divider::declare(cx, rect, DIVIDER, index as u64, divider)
-                .sense(Sense::DRAG | Sense::CLICK | Sense::HOLD_DRAGS | Sense::CONTEXT_CLICK | Sense::KEEP_FOCUS)
+                .sense(Sense::DRAG | Sense::CLICK | Sense::CONTEXT_CLICK | Sense::KEEP_FOCUS)
                 .access_click(false);
         }
     }

@@ -578,15 +578,17 @@ fn a_nodes_reported_step_is_what_an_arrow_moves_its_frequency() {
     assert!(near(step, after.0 - before.0, 1e-3), "the reported step {step} is the arrow's move {}", after.0 - before.0);
 }
 
-/// A slow drag smaller than slop moves a node, which a click leaves where it is; the same drag made at once is a click.
+/// A slow click on a node beside its centre leaves it where it is, still or with a drift smaller than slop: a drag puts
+/// the node under the pointer. A drag past slop moves it.
 #[trial]
-fn a_slow_small_drag_moves_a_node() {
-    let by = vec2(2.0, -2.0);
+fn a_slow_click_moves_no_node() {
     let mut rig = Rig::new();
-    let at = rig.node("Peak").center();
-    rig.fixture.drag_at(at, by).settle();
-    assert_eq!(rig.value(0), (PEAK[0], PEAK[1]), "a click moves nothing");
-    rig.fixture.advance(1.0).drag_slowly_at(at, by).settle();
+    let beside = rig.node("Peak").center() + vec2(4.0, -4.0);
+    for drift in [egui::Vec2::ZERO, vec2(1.0, -1.0)] {
+        rig.fixture.advance(1.0).drag_slowly_at(beside, drift).settle();
+        assert_eq!(rig.value(0), (PEAK[0], PEAK[1]), "a slow click that drifts by {drift:?}");
+    }
+    rig.fixture.advance(1.0).drag_at(beside, vec2(30.0, -20.0)).settle();
     let (x, y) = rig.value(0);
     assert!(x > PEAK[0] && y > PEAK[1], "right and up raise both: {x}, {y}");
 }

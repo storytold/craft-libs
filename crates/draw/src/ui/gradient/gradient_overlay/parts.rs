@@ -210,8 +210,9 @@ impl GradientOverlay<'_> {
                 LinePart::Stop(_) => (HitShape::circle(at(part), radius(part)), HitLevel::Handle, 2, CursorIcon::Grab),
                 LinePart::Midpoint(_) => (HitShape::Polygon(self.midpoint_shape(start, end, at(part), style)), HitLevel::Handle, 1, CursorIcon::Grab),
             };
-            // A click on the line changes nothing, so a long hold may start its drag; on the other parts it picks the stop.
-            // Where Shift draws a line, a slow Shift+click would draw one of no length.
+            // A click on the line changes nothing and a drag moves it by the pointer's travel, so a long hold may start the
+            // drag; a click on the other parts picks the stop. Where Shift draws a line, a slow Shift+click would draw one
+            // the size of its drift.
             let sense = if live && part == LinePart::Line && !self.shift_draws_line { sense | Sense::HOLD_DRAGS } else { sense };
             let builder =
                 cx.part(part_ref(part), shape).sense(sense).priority(HitPriority::new(level, sub)).cursor(cursor).drag_cursor(CursorIcon::Grabbing);

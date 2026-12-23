@@ -1513,8 +1513,9 @@ fn angle_small_circle_midpoint_press_edits_the_midpoint_not_the_center() {
     }
 }
 
-/// A slow drag smaller than slop moves the whole line, whose click does nothing. A slow click on a stop picks it and
-/// moves nothing, and a slow Shift+click on the line asks for no new line where Shift draws one.
+/// A slow drag smaller than slop moves the whole line by the drag, wherever on the line it begins; a click does nothing,
+/// a slow one included. A slow click on a stop picks it and moves nothing, and a slow Shift+click on the line asks for no
+/// new line where Shift draws one.
 #[trial]
 fn a_slow_press_drags_the_line_and_picks_a_stop() {
     let by = egui::vec2(2.0, 2.0);
@@ -1530,6 +1531,16 @@ fn a_slow_press_drags_the_line_and_picks_a_stop() {
     s.fixture.advance(1.0).drag_slowly_at(at, by).settle();
     assert_ne!(s.value.borrow().line, before.line, "a slow small drag moves the line");
     assert_eq!(s.value.borrow().stops, before.stops);
+    let moved = s.value.borrow().line.start - before.line.start;
+
+    let mut s = shown();
+    let end = |name: &str| s.fixture.by_label(name).expect("the line's end").center();
+    let elsewhere = end("Start point").lerp(end("End point"), 0.65);
+    s.fixture.drag_slowly_at(elsewhere, egui::Vec2::ZERO).settle();
+    assert_eq!(s.ended.borrow().0, 0, "a slow click edits nothing");
+    s.fixture.advance(1.0).drag_slowly_at(elsewhere, by).settle();
+    let again = s.value.borrow().line.start - before.line.start;
+    assert!((again - moved).hypot() < 0.01, "the line moves by the drag alone: {again:?} and {moved:?}");
 
     let mut s = shown();
     let stop = s.fixture.by_label("Color stop 2 of 3").expect("the middle stop").center();

@@ -720,7 +720,8 @@ impl<'a> ValueLine<'a> {
                 .cursor(CursorIcon::ResizeVertical)
                 .pointer_only("the host's bend commands change a bend without the pointer");
         }
-        // Only the Select tool's click picks a key; under the others it changes nothing, so a long hold may start the drag.
+        // Only the Select tool's click picks a key. Under the others it changes nothing, and a drag moves the key by the
+        // pointer's travel, so a long hold may start it.
         let hold = if self.tool == ValueTool::Select { Sense::empty() } else { Sense::HOLD_DRAGS };
         for (n, key) in self.sorted().iter().enumerate().take(KEYS_PER_LINE as usize) {
             let rect = self.key_rect(axis, look, key);

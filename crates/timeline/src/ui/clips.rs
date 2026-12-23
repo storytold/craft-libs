@@ -1529,7 +1529,7 @@ impl<'a> ClipLane<'a> {
         let geometry = self.geometry(axis, lane, look);
         // Under `LockedClips::Pickable` a locked clip still takes clicks and menus (picks are no edits), and its drags,
         // which the lane refuses; an inert one takes hover alone.
-        // The Hand's click does nothing, so a long hold may start its pan.
+        // The Hand's click does nothing and its drag pans by the pointer's travel, so a long hold may start the pan.
         let hold = if self.tool == TimelineTool::Hand { Sense::HOLD_DRAGS } else { Sense::empty() };
         let sense = Sense::CLICK | Sense::DRAG | hold | Sense::CONTEXT_CLICK;
         let sense = match (self.locked, look.locked_picks) {

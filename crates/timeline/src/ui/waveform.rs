@@ -1063,8 +1063,8 @@ impl Component for WaveformStrip<'_> {
                 // The press sets the playhead. With a drag source, a slow click that drifts up or down would begin that
                 // drag and take the playhead back.
                 WaveTool::Scrub if self.source.is_none() => Sense::SETS_ON_PRESS,
-                // A click draws nothing.
-                WaveTool::Draw => Sense::HOLD_DRAGS,
+                // A drag draws a stroke or selects a range from the press, so a long hold starts none: a slow click would
+                // leave one the size of its drift.
                 _ => Sense::empty(),
             };
             let body = cx.part(BODY, rect).sense(Sense::DRAG | Sense::CLICK | hold).priority(BODY_PRIORITY);
@@ -1085,8 +1085,9 @@ impl Component for WaveformStrip<'_> {
         for n in 0..self.grips.len() {
             let Some(&value) = values.get(n) else { continue };
             let x = grip_x(&track, value);
+            // A drag puts the grip under the pointer, so a long hold starts none: a slow click off its middle would move it.
             cx.part(GRIP.at(n as u64), Rect::from_min_max(pos2(x - half, rect.top()), pos2(x + half, rect.bottom())))
-                .sense(Sense::CLICK | Sense::DRAG | Sense::HOLD_DRAGS | Sense::TAKE_FOCUS)
+                .sense(Sense::CLICK | Sense::DRAG | Sense::TAKE_FOCUS)
                 .priority(GRIP_PRIORITY)
                 .cursor(CursorIcon::ResizeHorizontal)
                 .focusable()

@@ -3486,10 +3486,26 @@ fn a_press_on_an_anchor_takes_it_over_a_shown_handle_end_within_reach() {
     assert_eq!(h.state.borrow().selection, sel(1, &[(0, 1)]), "a handle drag keeps the selection");
 }
 
-/// A slow drag smaller than slop moves a handle's end, whose click does nothing; a slow click on an anchor picks it and
-/// moves nothing.
+/// A slow drag smaller than slop moves a handle's end by the drag, also from beside its middle, where a click does
+/// nothing, a slow one included; a slow click on an anchor picks it and moves nothing.
 #[trial]
 fn a_slow_press_drags_a_handle_and_picks_an_anchor() {
+    let slowly = |off: ScreenVec, by: ScreenVec| {
+        let mut h = harness(vec![path_a()]);
+        h.update(|state| state.selection = sel(1, &[(0, 2)]));
+        let handle = h.screen(p(290.0, 100.0));
+        h.fixture.drag_slowly_at(handle + off, by).settle();
+        match h.last_change() {
+            None => None,
+            Some(PathEdit::MoveHandle { side: HandleSide::Out, to, .. }) => Some(to),
+            other => panic!("a move of the handle: {other:?}"),
+        }
+    };
+    let (off, drift) = (vec2(3.0, 0.0), vec2(0.0, 1.0));
+    assert_eq!(slowly(off, ScreenVec::ZERO), None, "a slow click moves nothing");
+    let (centred, beside) = (slowly(ScreenVec::ZERO, drift).expect("a move"), slowly(off, drift).expect("a move"));
+    assert!((centred - beside).hypot() < 0.01, "the handle moves by the drift alone: {beside:?}, {centred:?} from its middle");
+
     let by = vec2(2.0, 2.0);
     let mut h = harness(vec![path_a()]);
     h.update(|state| state.selection = sel(1, &[(0, 2)]));

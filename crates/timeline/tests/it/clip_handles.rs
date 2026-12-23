@@ -33,6 +33,8 @@ fn clip(id: u64, name: &'static str, from: f64, to: f64) -> ClipInfo<'static> {
 #[derive(Default)]
 struct Seen {
     handles: Vec<(ClipId, EditEvent<ClipHandleEdit>)>,
+    /// The sum of the pans.
+    pan: egui::Vec2,
     menus: Vec<(ContextTarget, Rect, Option<Pos2>)>,
     /// Every frame runs two passes: the second gets none of the frame's input.
     twice: bool,
@@ -73,6 +75,7 @@ fn reaching_lane(
             let mut seen = captured.borrow_mut();
             seen.handles.extend(out.events.handle);
             seen.menus.extend(out.events.context);
+            seen.pan += out.events.pan.unwrap_or_default();
         }
     });
     fixture.room(ROOM).settle();
@@ -366,9 +369,10 @@ fn the_clip_menu_arrow_reports_the_clip_and_is_absent_on_a_clip_too_narrow_for_i
     assert!(keyed(&fixture, "timeline.clip.2.menu").is_none(), "a clip too narrow for the arrow has none");
 }
 
-/// A slow drag smaller than slop moves a clip's gain, which a click leaves alone.
+/// A slow drag smaller than slop moves a clip's gain or fade by the drag, also from beside the handle's middle; a click
+/// leaves them alone, a slow one included.
 #[trial]
-fn a_slow_small_drag_moves_the_gain() {
+fn a_slow_small_drag_moves_the_gain_and_the_fades() {
     let faded = ClipInfo { handles: Some(ClipHandles::new(0.5, seconds(1.0), seconds(1.0))), ..clip(1, "Audio", 1.0, 5.0) };
     let (mut fixture, seen) = lane(vec![faded], None, false, TimelineTool::Selection);
     let gain = keyed(&fixture, "timeline.clip.1.gain").expect("the gain handle").center();
@@ -377,4 +381,37 @@ fn a_slow_small_drag_moves_the_gain() {
     fixture.advance(1.0).drag_slowly_at(gain, vec2(0.0, -2.0)).settle();
     let updates = seen.borrow().handles.iter().filter(|(_, event)| matches!(event, EditEvent::Update { .. })).count();
     assert!(updates > 0, "{:?}", seen.borrow().handles);
+
+    let beside = vec2(2.5, 2.5);
+    for (handle, by) in [("gain", vec2(0.0, -2.0)), ("fadeIn", vec2(2.0, 0.0)), ("fadeOut", vec2(-2.0, 0.0))] {
+        let target = keyed(&fixture, &format!("timeline.clip.1.{handle}")).expect("the handle");
+        assert!(target.rect.contains(target.center() + beside), "{handle}: premise");
+        let mut slowly = |off: egui::Vec2, by: egui::Vec2| {
+            seen.borrow_mut().handles.clear();
+            fixture.advance(1.0).drag_slowly_at(target.center() + off, by).settle();
+            seen.borrow().handles.iter().filter_map(|(_, event)| edit_of(event).cloned()).next_back()
+        };
+        assert_eq!(slowly(beside, egui::Vec2::ZERO), None, "{handle}: a slow click edits nothing");
+        let centred = slowly(egui::Vec2::ZERO, by);
+        assert!(centred.is_some(), "{handle}: a slow small drag edits");
+        assert_eq!(slowly(beside, by), centred, "{handle}: the edit is the drag's alone");
+    }
+}
+
+/// Under the Hand tool a slow drag smaller than slop pans by the drag, over a clip and over the empty lane; a slow click
+/// pans nothing.
+#[trial]
+fn a_slow_small_drag_pans_under_the_hand_tool() {
+    let (mut fixture, seen) = lane(vec![clip(1, "Audio", 1.0, 5.0)], None, false, TimelineTool::Hand);
+    let on_clip = fixture.by_label("Audio").expect("the clip").center();
+    let on_lane = on_clip + vec2(4.0 * POINTS_PER_SECOND as f32, 0.0);
+    let by = vec2(-2.0, 1.0);
+    for (at, place) in [(on_clip, "a clip"), (on_lane, "the empty lane")] {
+        seen.borrow_mut().pan = egui::Vec2::ZERO;
+        fixture.advance(1.0).drag_at(at, by).settle();
+        fixture.advance(1.0).drag_slowly_at(at, egui::Vec2::ZERO).settle();
+        assert_eq!(seen.borrow().pan, egui::Vec2::ZERO, "over {place}: a click pans nothing");
+        fixture.advance(1.0).drag_slowly_at(at, by).settle();
+        assert!((seen.borrow().pan - by).length() < 0.01, "over {place}: {:?}", seen.borrow().pan);
+    }
 }

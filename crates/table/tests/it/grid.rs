@@ -602,18 +602,17 @@ fn row_headers_widen_for_the_rows_the_view_shows() {
     assert!(row.row >= 99, "the view shows row 100, not {row:?}");
 }
 
-/// A slow drag smaller than slop resizes a column or a row at its edge, where a click does nothing; a slow click on a
-/// column's heading selects the column.
+/// A slow drag smaller than slop resizes a column or a row at its edge by the drag, also from beside the edge, where a
+/// click does nothing, a slow one included; a slow click on a column's heading selects the column.
 #[trial]
 fn a_slow_press_resizes_at_an_edge_and_selects_at_a_heading() {
     let mut rig = rig(None, a1(), 1.0);
+    // The size a drag added to column 1 or row 1.
     let resized = |edits: Vec<GridEdit>| {
-        edits.iter().any(|edit| {
-            matches!(
-                edit,
-                GridEdit::ResizeColumn { column: 1, width: EditEvent::Commit { before: Mixed::Same(from), after, .. }, .. }
-                | GridEdit::ResizeRow { row: 1, height: EditEvent::Commit { before: Mixed::Same(from), after, .. }, .. } if after > from
-            )
+        edits.iter().find_map(|edit| match edit {
+            GridEdit::ResizeColumn { column: 1, width: EditEvent::Commit { before: Mixed::Same(from), after, .. }, .. }
+            | GridEdit::ResizeRow { row: 1, height: EditEvent::Commit { before: Mixed::Same(from), after, .. }, .. } => Some(after - from),
+            _ => None,
         })
     };
     let mut still = Vec::new();
@@ -622,9 +621,20 @@ fn a_slow_press_resizes_at_an_edge_and_selects_at_a_heading() {
         rig.fixture.drag_at(at, by).settle();
         assert!(rig.take_edits().is_empty(), "{edge}: a click changes nothing");
         rig.fixture.advance(1.0).drag_slowly_at(at, by).settle();
-        if !resized(rig.take_edits()) {
+        let centred = resized(rig.take_edits());
+        if !centred.is_some_and(|added| added > 0.0) {
             still.push(edge);
         }
+        // The rig keeps the sizes the grid asks for, so the edge has moved with the drag.
+        let beside = rig.part_rect(PartKey::new(edge).at(1)).center() + by;
+        rig.fixture.advance(1.0).drag_slowly_at(beside, Vec2::ZERO).settle();
+        assert!(rig.take_edits().is_empty(), "{edge}: a slow click changes nothing");
+        rig.fixture.advance(1.0).drag_slowly_at(beside, by).settle();
+        let again = resized(rig.take_edits());
+        assert!(
+            again.zip(centred).is_some_and(|(again, centred)| (again - centred).abs() < 0.01),
+            "{edge}: it moves by the drag alone: {again:?} and {centred:?}"
+        );
     }
     assert!(still.is_empty(), "a slow small drag resizes at each edge, not only at some: {still:?}");
     let heading = rig.part_rect(PartKey::new("column_header").at(2)).center();

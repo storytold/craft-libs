@@ -2336,15 +2336,31 @@ fn a_press_just_inside_a_large_handles_edge_grabs_it() {
     assert_eq!(quad[0], Point::new(RECT.x0, RECT.y0), "the opposite corner stayed: {quad:?}");
 }
 
-/// A slow drag smaller than slop moves a line's free end, whose click does nothing.
+/// A slow drag smaller than slop moves a line's free end by the drag, also from beside its middle, where a click does
+/// nothing, a slow one included.
 #[trial]
 fn a_slow_small_drag_moves_a_free_line_end() {
     let (from, to) = (Point::new(RECT.x0, RECT.y1), Point::new(RECT.x1, RECT.y0));
-    let mut h = harness(BoxState::from_rect(RECT), |config| {
-        config.reference_point = false;
-        config.zone = RotateZone::Band;
-        config.line = Some(LineLook::new(from, to).ends(LineEnds::Free));
-    });
+    let line = || {
+        harness(BoxState::from_rect(RECT), |config| {
+            config.reference_point = false;
+            config.zone = RotateZone::Band;
+            config.line = Some(LineLook::new(from, to).ends(LineEnds::Free));
+        })
+    };
+    let slowly = |off: Vec2, by: Vec2| {
+        let mut h = line();
+        let at = h.screen(to) + off;
+        h.fixture.drag_slowly_at(at, by).settle();
+        let host = h.host.borrow();
+        host.line_ends.last().map(|drag| drag.at)
+    };
+    let (off, drift) = (by(3.0, 0.0), by(0.0, 1.0));
+    assert_eq!(slowly(off, Vec2::ZERO), None, "a slow click moves nothing");
+    let (centred, beside) = (slowly(Vec2::ZERO, drift).expect("a move"), slowly(off, drift).expect("a move"));
+    assert!((centred - beside).hypot() < 0.01, "the end moves by the drift alone: {beside:?}, {centred:?} from its middle");
+
+    let mut h = line();
     let (at, by) = (h.screen(to), by(2.0, 2.0));
     h.fixture.drag_at(at, by).settle();
     assert!(h.host.borrow().line_ends.is_empty(), "a click moves nothing");
