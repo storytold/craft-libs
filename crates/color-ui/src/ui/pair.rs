@@ -198,7 +198,7 @@ pub struct SwatchPairOutput<P = ()> {
     /// The well double-clicked in this pass.
     pub double_clicked: Option<Well>,
     /// The well whose press ended in this pass away from it: over the other well, or outside both. Such a press is no
-    /// click, so `clicked` is `None`. A well that drags a payload (`drags`) reports none.
+    /// click, so `clicked` is `None`. A press that dragged the well's payload (`drags`) reports none.
     pub released_away: Option<Well>,
     /// The edits of the picker in the popup, in order; empty while no popup is open.
     pub events: EditEvents<PickedColor>,
@@ -608,7 +608,7 @@ impl<P: Clone + Send + Sync + 'static> Component for SwatchPair<'_, P> {
                 cx.start_drag(payload.clone(), DragPreview::None);
             }
             if let PressPhase::Release { pos, click: false, .. } = press.phase
-                && self.payload(i as usize).is_none()
+                && !press.passed_slop()
             {
                 let rects = self.placed(cx.style, cx.rect, cx.flow.is_rtl());
                 let front = self.front(active);

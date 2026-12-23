@@ -809,3 +809,28 @@ fn a_press_released_off_its_well_reports_the_pressed_well() {
         assert_eq!(*log.borrow(), vec![(Some(Well::Primary), None)], "a click");
     }
 }
+
+/// A payload drag whose well turns mixed on the way, and so offers its payload no more, still ends as a drag: no release
+/// away.
+#[trial]
+fn a_payload_drag_that_turns_its_well_mixed_reports_no_release_away() {
+    let (mixed, started, away) = (Rc::new(Cell::new(false)), Rc::new(Cell::new(false)), Rc::new(Cell::new(None)));
+    let (is_mixed, seen_start, seen_away) = (mixed.clone(), started.clone(), away.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let fore = if is_mixed.get() { Mixed::Mixed } else { Mixed::Same(Srgba::BLACK) };
+        let wells = [PairWell::new("Fore", fore), PairWell::new("Back", Srgba::WHITE)];
+        let pair = SwatchPair::<()>::new("Colours", wells, Bind::given(Well::Primary)).popover(false);
+        let out = pair.drags([Some(1u8), None]).accepts(|_, _| true).show(ui);
+        seen_start.set(seen_start.get() || out.over.is_some());
+        seen_away.set(seen_away.get().or(out.released_away));
+    });
+    fixture.room(vec2(200.0, 200.0)).settle();
+    let wells = fixture.by_role(Role::RADIO_BUTTON);
+    let (from, over) = (in_primary(wells[0].rect), in_secondary(wells[1].rect));
+    fixture.drag_hold_at(from, over - from);
+    assert!(started.get(), "the payload is dragged over the other well");
+    mixed.set(true);
+    fixture.frame(vec![moved(egui::pos2(190.0, 190.0))]);
+    fixture.release_at(egui::pos2(190.0, 190.0));
+    assert_eq!(away.get(), None);
+}
