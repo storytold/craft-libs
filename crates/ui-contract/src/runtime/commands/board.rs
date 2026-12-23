@@ -2239,8 +2239,8 @@ pub(crate) fn fall_through(ctx: &Context, command: craft_behavior::EditCommand, 
     if !resolved.enabled {
         return;
     }
-    // An app-scope command a modal layer's instance declares is delivered to that instance.
-    let target = if app { resolved.instance } else { instance };
+    // A command a modal layer's instance declares is delivered to that instance, whichever scope it is of.
+    let target = resolved.instance;
     let fired = Fired { target, place, ..Fired::new(command, FireSource::Key, FirePhase::Press, pass::now(ctx)) };
     let viewport = pass::current_viewport(ctx);
     let pass_nr = pass::pass_nr(ctx, viewport);
@@ -2279,7 +2279,7 @@ pub(crate) fn request_paste_at(ctx: &Context, at: egui::Pos2) {
     if !resolved.enabled {
         return;
     }
-    let target = if app { resolved.instance } else { instance };
+    let target = resolved.instance;
     let fired = Fired { target, paste_at: Some(at), ..Fired::new(command, FireSource::Pointer, FirePhase::Press, pass::now(ctx)) };
     with(ctx, |board| {
         board.pending_pastes.insert(pass::current_viewport(ctx), fired);
@@ -2326,8 +2326,9 @@ fn fire_in(ctx: &Context, command: &CommandRef, source: FireSource, from: Option
     if !resolved.enabled {
         return false;
     }
-    // An app-scope command a modal layer's instance declares is delivered to that instance.
-    let target = if app { resolved.instance } else { instance };
+    // A command a modal layer's instance declares is delivered to that instance, whichever scope it is of: the
+    // instance that answers for it is the one that receives it, not the one the pick chose.
+    let target = resolved.instance;
     // A command fired from no component of the window (a native menu, the palette) closes the open popups, as a key's
     // command and a menu pick do, except the popup its instance is in and the popups it was opened from.
     let inside: Vec<Id> = with(ctx, |board| target.and_then(|target| board.instances.get(target)?.layer).into_iter().collect());
@@ -2857,8 +2858,8 @@ pub(crate) fn begin(ctx: &Context) {
             decline(ctx, hit, app, &resolved, time, shortcuts.pasted.as_ref());
             return None;
         }
-        // An app-scope command a modal layer's instance declares is delivered to that instance.
-        let target = if app { resolved.instance } else { instance };
+        // A command a modal layer's instance declares is delivered to that instance, whichever scope it is of.
+        let target = resolved.instance;
         let pasted = with(ctx, |board| {
             if let Some((key, keymap)) = key.filter(|_| holds_key) {
                 board.held.retain(|held| held.down.key != key);
@@ -3141,8 +3142,9 @@ pub(crate) fn end(ctx: &Context) {
 #[cfg(feature = "suite")]
 pub(crate) mod raw_focus_tests {
     use super::{
-        AppCatalog, Chord, CommandChain, CommandDef, CommandInput, CommandRef, CommandScope, CommandState, Context, Dispatch, Instance, Layout,
-        ModalRule, Trigger, ViewportId, app_runs_now, chord_input, focus, hold_runs_now, install, register_instance, runs_now, set_input, with,
+        AppCatalog, Chord, CommandChain, CommandDef, CommandInput, CommandRef, CommandScope, CommandState, Context, Dispatch, FireSource, Instance,
+        Layout, ModalRule, Trigger, ViewportId, app_runs_now, chord_input, fire_from, focus, hold_runs_now, install, register_instance, runs_now,
+        set_input, with,
     };
     use crate::testing::trial;
 
@@ -3162,6 +3164,41 @@ pub(crate) mod raw_focus_tests {
     fn raw_keymap_eligibility_uses_recorded_instance_state() {
         let result = raw_shortcut_eligibility(false, false);
         assert!(result.is_ok(), "{result:?}");
+    }
+
+    #[trial]
+    fn a_scoped_command_a_modal_instance_declares_goes_to_that_instance() {
+        let result = declared_in_another_window();
+        assert!(result.is_ok(), "{result:?}");
+    }
+
+    fn declared_in_another_window() -> Result<(), String> {
+        use crate::runtime::egui::memory::unique;
+
+        let command = CommandRef::new("declared.command");
+        let scope = CommandScope::new("declared.panel");
+        let ctx = Context::default();
+        install(&ctx, false).map_err(|error| format!("{error:?}"))?;
+        let def = CommandDef::new(command.clone(), "Command", scope.scope().ok_or("invalid scope")?).with_modal(ModalRule::Declared);
+        let catalog = AppCatalog::new(vec![def], 1).map_err(|error| format!("{error:?}"))?;
+        set_input(&ctx, &CommandInput::new().catalog(catalog));
+        // This window has an instance of the scope the focus is not in; the focused instance in the other window is the
+        // one inside the top modal layer, and it declares the command.
+        let [own, modal] = [unique("own"), unique("modal")];
+        let other = ViewportId::from_hash_of("window with the modal layer");
+        register_instance(&ctx, scope, own);
+        with(&ctx, |board| {
+            board.instances.upsert(Instance { id: modal, scope, viewport: other, stamp: 0, layer: None });
+            let number = board.number(&command.id);
+            board.published.insert((number, Some(modal)), CommandState::new().enabled(true));
+            board.modal_published.insert((number, Some(modal)));
+            board.here.modal_open = true;
+            board.here.focused = vec![(other, vec![modal])];
+        });
+        assert!(fire_from(&ctx, &command, FireSource::Automation), "the declaring instance enables the command");
+        let targets = with(&ctx, |board| board.out.iter().map(|(_, _, fired)| fired.target).collect::<Vec<_>>());
+        assert_eq!(targets, vec![Some(modal)], "the instance that answers for the command receives it, not this window's");
+        Ok(())
     }
 
     fn raw_shortcut_eligibility(hold: bool, app: bool) -> Result<(), String> {

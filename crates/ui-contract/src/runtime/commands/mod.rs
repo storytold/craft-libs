@@ -823,7 +823,9 @@ pub trait Commands: CommandAccess {
 /// the canvas it holds open), else the one that contained the focus of this viewport most recently, else the first live
 /// one of this viewport. Only when none of these is an instance of the scope does the command go to one in another
 /// viewport: the one around that viewport's focus first, and when no focus chain holds an instance, the first live
-/// instance of any viewport. Returns whether the command was queued: a disabled command, or a scoped command with no
+/// instance of any viewport. A command that an instance inside the top modal layer declares (`ModalRule::Declared`)
+/// goes to that instance in place of all of these, in whichever viewport it is: the instance that answers for the
+/// command receives it. Returns whether the command was queued: a disabled command, or a scoped command with no
 /// live instance, is not.
 pub fn fire(ctx: &Context, command: impl Into<CommandRef>, source: FireSource) -> bool {
     if !crate::runtime::measure::effect(ctx, "commands::fire") {
