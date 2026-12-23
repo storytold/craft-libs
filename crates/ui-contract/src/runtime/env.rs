@@ -48,7 +48,7 @@ mod view;
 pub use app_values::{AppValues, EnvValue, StyleValue};
 pub use craft_platform::appearance::SystemReader;
 use host_words::{host_dates, host_format, host_words};
-pub use overrides::{Overrides, ThemeScope, WheelScope, WordsOverride, in_room, with_env};
+pub use overrides::{Overrides, ThemeScope, WheelScope, WordsOverride, in_room, with_env, with_values};
 pub use root::{ResolvedRoot, RootEnv};
 pub use scrub::ScrubDrags;
 pub use system::{SystemState, system_appearance, system_text_scale};
@@ -56,7 +56,10 @@ pub(crate) use tokens::TokenInputs;
 #[cfg(feature = "testing")]
 pub(crate) use tokens::root_token_resolves;
 use tokens::tokens_for;
-pub use values::{AltCodeKeys, AltCodePages, ArenaId, ColumnAlign, InBar, MotionPolicy, PaneEdge, PopupRegion, RowPressed, Scale, WheelSpeed};
+pub use values::{
+    AltCodeKeys, AltCodePages, ArenaId, ColumnAlign, InBar, MotionPolicy, PaneEdge, PopupRegion, PressKeepsFocus, RowPressed, Scale, ScaleChoice,
+    WheelSpeed,
+};
 pub use view::EnvView;
 
 /// The inherited context of a `Ui`: one `Arc` clone per read.
@@ -354,6 +357,10 @@ pub struct Scoped {
     /// The shrink step of the unwrapped `Row` or `Stack` body that encloses the scope, as its direct children in flow
     /// take part in it.
     pub(crate) shrink: Option<Shrink>,
+    /// The shrinking `Row` body whose counting sweep (`Shrink::Count`) runs the container whose body the scope is, as
+    /// one of that row's units: a `Row` body here hands that row its ranked units (`layout::run_shrinking`). Each
+    /// container sets it for its body, `None` outside such a sweep; the row's own sweeps clear it for its children.
+    pub(crate) shrink_unit_of: Option<Id>,
     /// The sweep of the content-sized `Stack` column that encloses the scope, as its direct children in flow see it:
     /// a held fill-width child reports the width it measured at, and after the column's second sweep measures and
     /// shows at the width the column settled on (`ColumnSweep`).
@@ -697,6 +704,7 @@ impl Scoped {
         self.panel_rect = None;
         self.footer_slot = None;
         self.inherited_mut().values.set(InBar(false));
+        self.inherited_mut().values.set(PressKeepsFocus(false));
         self.inherited_mut().values.set(windows::OnMoveBand(false));
     }
 
@@ -732,6 +740,7 @@ impl Scoped {
         self.fill_view = None;
         self.content_fill_view = None;
         self.shrink = None;
+        self.shrink_unit_of = None;
         self.column = None;
         self.offered = None;
         self.shown_least = None;
@@ -757,6 +766,7 @@ impl Scoped {
             || self.fill_view.is_some()
             || self.content_fill_view.is_some()
             || self.shrink.is_some()
+            || self.shrink_unit_of.is_some()
             || self.column.is_some()
             || self.offered.is_some()
             || self.shown_least.is_some()
@@ -1115,6 +1125,7 @@ impl Env {
                 fill_view: None,
                 content_fill_view: None,
                 shrink: None,
+                shrink_unit_of: None,
                 column: None,
                 least: false,
                 offered: None,
