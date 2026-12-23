@@ -26,7 +26,7 @@ use crate::runtime::env::{AppValues, EnvValue, Label, in_room};
 use crate::runtime::focus::{ActivateKeys, KeyUse};
 use crate::style::{ComponentStyle, StyleColor, StyleCx};
 use craft_behavior::dock::{DocumentWindows, arrange_rects};
-use craft_behavior::{Axis, CanvasView, Flow, HitLevel, HitPriority, Metrics, PartKey, Sense};
+use craft_behavior::{Axis, CancelReason, CanvasView, Flow, HitLevel, HitPriority, Metrics, PartKey, Sense};
 use egui::{CornerRadius, Pos2, Rect, Response, Ui, Vec2};
 use std::sync::Arc;
 
@@ -237,7 +237,8 @@ fn spans(
 /// of 3-up Stacked spans only the second column. `columns` that hold `count` panes take the place of the layout's
 /// cells ([`lay_out_columns`]).
 fn lay_out(layout: SplitLayout, count: usize, columns: &[usize], at: &SplitAt, full: Rect) -> Laid {
-    if !columns.is_empty() && !columns.contains(&0) && columns.iter().sum::<usize>() == count {
+    let total = columns.iter().try_fold(0usize, |total, &panes| total.checked_add(panes));
+    if !columns.is_empty() && !columns.contains(&0) && total == Some(count) {
         return lay_out_columns(columns, at, full);
     }
     let cells =
@@ -494,7 +495,9 @@ pub struct SplitViews<'a, D: Clone + Send + Sync + 'static = ()> {
     count: usize,
     /// How many panes each column shows, from the start edge, in place of the layout's own cells: an arrangement whose
     /// panes closed (`DocumentWindows::columns`). The panes then count down each column in turn. Read only when they
-    /// add up to `count`; empty by default.
+    /// add up to `count` (no entry 0, the sum not overflowing); empty by default. A close that leaves one pane also
+    /// leaves `DocumentWindows::columns` empty: a one-pane layout ([`SplitLayout::ConsolidateAllToTabs`]) then fills
+    /// the area.
     #[prop]
     columns: Vec<usize>,
     activated: Option<usize>,
@@ -596,11 +599,14 @@ impl<D: Clone + Send + Sync + 'static> SplitViews<'_, D> {
 }
 
 /// Dragging a divider moves its boundary (one gesture from the drag's start to its release), the arrow keys move the
-/// focused divider by a step, Shift or Page by a jump, and assistive technology sets it to a value.
+/// focused divider by a step, Shift or Page by a jump, and assistive technology sets it to a value. A drag whose
+/// divider is no longer laid out (panes closed under it) is cancelled: no part is left to read its release.
 fn resize<D: Clone + Send + Sync + 'static>(cx: &mut Cx<'_, SplitViews<'_, D>>, at: &SplitAt, laid: &Laid, dividers: &[Divider]) {
     let rect = cx.rect;
+    let mut held = false;
     for (index, divider) in dividers.iter().enumerate() {
         let dragged = divider::pointer(cx, DIVIDER, index as u64, divider);
+        held |= dragged.is_some();
         if let Some(Drag::Start(_)) = dragged {
             cx.begin();
         }
@@ -609,6 +615,10 @@ fn resize<D: Clone + Send + Sync + 'static>(cx: &mut Cx<'_, SplitViews<'_, D>>, 
             Some(Drag::Release) => cx.commit(),
             None => {}
         }
+    }
+    // The drag is the only gesture here, and its divider reports it in every pass while it is laid out.
+    if !held && cx.gesture_before().is_some() {
+        cx.cancel(CancelReason::Removed);
     }
     let sizes = cx.style.sizes;
     let keyed: Vec<(u64, Divider)> = dividers.iter().enumerate().map(|(index, divider)| (index as u64, *divider)).collect();
