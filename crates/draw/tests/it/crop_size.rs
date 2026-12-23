@@ -341,6 +341,12 @@ fn w_and_h_limits_follow_the_resolution_field() {
         // A typed unit keeps the length as typed, also at the resolution an empty field stands for.
         ("300", Some((100.0, Pixels)), "1 cm", (1.0, Centimetres), Nothing),
         ("", Some((100.0, Pixels)), "1 cm", (1.0, Centimetres), Nothing),
+        // A length typed into a Columns field is held to the lengths' range.
+        ("300", Some((2.0, Columns)), "500000 px", (300_000.0, Pixels), Clamped(Pixels)),
+        ("300", Some((2.0, Columns)), "0.5 px", (2.0, Columns), Restored(Pixels)),
+        ("300", Some((2.0, Columns)), "3 in", (3.0, Inches), Nothing),
+        // No length goes past what the target reads: 1 000 000 000 points at 0.01 px/in are under 300 000 px.
+        ("0.01", Some((100.0, Pixels)), "1440000000 pt", (1e9, UnitKind::Points), Clamped(UnitKind::Points)),
         // A count of columns is no length.
         ("300", Some((100.0, Pixels)), "0.5 col", (0.5, Columns), Nothing),
     ];

@@ -93,11 +93,12 @@ impl SizeLimits {
         let lengths = Lengths { pixels_per_inch, points_per_inch, columns: None };
         let at = |pixels: f64| lengths.in_unit(pixels, unit);
         if self.length_by_resolution_field {
-            // Each end reaches out to the number the alert writes for it, so a length the alert names is taken.
+            // Each end reaches out to the number the alert writes for it, so a length the alert names is taken; none
+            // goes past `FIELD_MAX`, the longest length the target reads.
             let scale = 10f64.powi(*unit.decimals().end() as i32);
             let written = |end: f64| Some((end * scale).round() / scale).filter(|v| *v > 0.0).unwrap_or(end);
             return match (at(self.length.0), at(self.length.1)) {
-                (Some(low), Some(high)) => low.min(written(low))..=high.max(written(high)),
+                (Some(low), Some(high)) => low.min(written(low))..=high.max(written(high)).min(FIELD_MAX),
                 // Columns hold no length of their own.
                 _ => LENGTH_MIN..=FIELD_MAX,
             };
@@ -281,6 +282,7 @@ impl LengthCell<'_> {
         let range = range_in(unit);
         let mut typed = None;
         let mut before = None;
+        let mut strict_entry = false;
         let mut typed_unit = None;
         let mut alert = None;
         let mut picked = None;
@@ -313,6 +315,7 @@ impl LengthCell<'_> {
                 typed = None;
             }
             if field.invalid_entry.is_some() {
+                strict_entry = true;
                 *invalid_entry = field.invalid_entry;
             }
             if let Some(entries) = self.menu {
@@ -321,31 +324,38 @@ impl LengthCell<'_> {
             }
         });
         let mut held = None;
+        // The field checks a length in its own unit. A Columns field has no range of lengths, so one typed there is
+        // checked here even where the field let it pass.
+        let passed = typed.flatten().filter(|_| typed_unit.is_some_and(|to| to != unit) && !strict_entry);
         if limits.length_by_resolution_field
-            && let Some(mut refused) = alert.take()
+            && let Some(mut refused) = alert.take().or_else(|| passed.map(|value| RangeAlert::new(value, value, range.clone())))
         {
             // The typed length is judged in the unit it was typed in, which the field takes over.
             let to = typed_unit.unwrap_or(unit);
             let entered = if to == unit || to == UnitKind::Columns { Some(refused.typed) } else { entry.convert(refused.typed, base, to) };
             let entered = entered.unwrap_or(refused.typed);
-            let range = range_in(to);
-            if range.contains(&entered) {
-                held = Some(CropLength::new(entered, to));
-            } else if entered > *range.end() {
-                let high = *range.end();
-                (refused.typed, refused.kept, refused.unit_kind) = (entered, high, Some(to));
-                (refused.range, refused.decimals) = (range, to.decimals());
-                // A pixel field asks for whole numbers; the unit taken over may not.
-                refused.whole = *to.decimals().end() == 0;
-                held = Some(CropLength::new(high, to));
+            let (low, high) = range_in(to).into_inner();
+            let mut word = |kept: f64, unit: UnitKind| {
+                (refused.kept, refused.range, refused.unit_kind) = (kept, range_in(unit), Some(unit));
+                // A pixel field asks for whole numbers; the unit worded here may not.
+                (refused.decimals, refused.whole) = (unit.decimals(), *unit.decimals().end() == 0);
+            };
+            // The conversion's rounding is no fault of the entry.
+            held = Some(if entered > high * (1.0 + 1e-9) {
+                word(high, to);
+                refused.typed = entered;
                 *out_of_range = Some(refused);
-            } else {
+                CropLength::new(high, to)
+            } else if entered < low * (1.0 - 1e-9) {
                 // Too short: the length from before the edit comes back; an empty field takes the least length.
-                let kept = before.flatten().unwrap_or(refused.kept);
-                refused.kept = kept;
-                held = Some(CropLength::new(kept, unit));
+                let worded = if unit == UnitKind::Columns { to } else { unit };
+                let kept = before.flatten().map_or(CropLength::new(*range_in(worded).start(), worded), |value| CropLength::new(value, unit));
+                word(kept.value, worded);
                 *invalid_entry = Some(refused);
-            }
+                kept
+            } else {
+                CropLength::new(entered, to)
+            });
         }
         if alert.is_some() {
             *out_of_range = alert;
