@@ -17,6 +17,8 @@ use std::sync::Arc;
 
 mod background;
 pub(crate) mod bar;
+#[cfg(test)]
+pub(crate) mod label_hit_area_tests;
 pub(crate) mod overlay;
 pub(crate) mod properties;
 #[cfg(test)]
@@ -25,6 +27,9 @@ pub(crate) mod smart_guides_tests;
 pub(crate) mod stories;
 mod tool;
 mod words;
+
+#[cfg(test)]
+pub(crate) mod label_click_tests;
 
 pub use bar::{ArtboardBar, ArtboardBarOutput, ArtboardBarTarget, ArtboardCommand};
 pub use overlay::{ArtboardOverlay, ArtboardOverlayOutput};

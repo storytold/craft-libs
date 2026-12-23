@@ -326,8 +326,8 @@ fn the_curves_dialog_smooths_from_a_footer_button() {
     }
     fixture.settle();
     let tree = fixture.tree();
-    let named = tree.keys().into_iter().filter(|&key| tree.name_of(key) == Some("Smooth")).count();
-    assert_eq!(named, 1, "the dialog has one Smooth, in its footer");
+    let buttons: Vec<_> = tree.with_role(Role::BUTTON).into_iter().filter_map(|key| tree.name_of(key)).collect();
+    assert_eq!(buttons.iter().filter(|name| **name == "Smooth").count(), 1, "the dialog has one Smooth, in its footer: {buttons:?}");
     let smooth = fixture.by_label("Smooth").expect("the footer's Smooth button");
     assert!(!fixture.tree().is_disabled_key(smooth.node), "a drawn curve enables Smooth");
     fixture.click(&smooth).settle();

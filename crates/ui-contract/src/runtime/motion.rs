@@ -3,6 +3,7 @@
 use crate::runtime::egui::{memory as store, pass, repaint};
 use crate::runtime::env::MotionPolicy;
 use crate::runtime::frame::{self, PerViewport};
+use crate::runtime::inputs::Input;
 use crate::runtime::memory::{self, MemoryStage};
 use craft_behavior::{MotionKind, Playback};
 use craft_theme::Motion;
@@ -87,9 +88,6 @@ pub mod spec {
     /// A text caret's blink.
     pub const BLINK: MotionSpec = MotionSpec::new(Token::Caret, MotionKind::Blink, Curve::Tween);
 }
-
-/// How long a blinking caret shows or hides its stroke, in seconds: the platform's usual caret rate.
-const BLINK_HALF_PERIOD: f64 = 0.53;
 
 /// A value a tween can run over.
 pub trait Interpolate: Copy + PartialEq + Send + Sync + 'static {
@@ -560,17 +558,28 @@ impl Driver<'_> {
         loop_phase(self.stage.ctx(), self.policy, period, tick)
     }
 
-    /// Whether a caret that last moved or was typed at `restart` shows its stroke now. It shows solid for a
-    /// half period after `restart`, then alternates; a mode whose Blink row is solid never hides it.
+    /// Whether a caret that last moved or was typed at `restart` shows its stroke now. It shows for the policy's
+    /// first phase after `restart`, then hides and shows in turn. A mode whose Blink row is solid never hides it, and
+    /// neither does a steady caret; both ask for no pass.
     pub(crate) fn blink(&self, restart: f64) -> bool {
+        let ctx = self.stage.ctx();
+        // Before the returns below: a view whose caret is steady runs again when the system starts to blink it.
+        crate::runtime::replay::note_input(ctx, Input::Caret);
         if self.policy.mode.playback(spec::BLINK.kind()) != Playback::Run {
             return true;
         }
-        let now = frame::clock(self.stage.ctx());
-        let since = (now - restart).max(0.0);
-        let step = (since / BLINK_HALF_PERIOD).floor();
-        self.wake_at(restart + (step + 1.0) * BLINK_HALF_PERIOD);
-        step % 2.0 == 0.0
+        let Some((shown, hidden)) = self.policy.caret.phases() else { return true };
+        let now = frame::clock(ctx);
+        let period = (shown + hidden).as_secs_f64();
+        let mut turn = ((now - restart).max(0.0) / period).floor();
+        // The division can round a pass that runs just as a turn begins into the turn before it.
+        if now >= restart + (turn + 1.0) * period {
+            turn += 1.0;
+        }
+        let hides_at = restart + turn * period + shown.as_secs_f64();
+        let visible = now < hides_at;
+        self.wake_at(if visible { hides_at } else { restart + (turn + 1.0) * period });
+        visible
     }
 
     pub(crate) fn now(&self) -> f64 {
@@ -642,7 +651,8 @@ pub trait Animate: crate::runtime::memory::sealed::Sealed {
     /// the mode asks for the still frame.
     fn phase(&self, period: f64, tick: Option<f64>) -> Option<f32>;
     /// Whether a caret last moved at `restart` (a pass time) shows now: solid right after `restart`, then
-    /// blinking; always solid where the motion table's Blink row is solid.
+    /// blinking at the system's rate; always solid where the system's caret is steady or the
+    /// motion table's Blink row is solid, which it is under reduced motion.
     fn blink(&self, restart: f64) -> bool;
     /// The pass's time in seconds, read once per frame.
     fn now(&self) -> f64;

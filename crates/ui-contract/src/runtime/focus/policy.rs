@@ -432,6 +432,9 @@ pub struct KeyUse {
     /// The component keeps plain Tab (`KeepKeys::Tab`) but not Shift+Tab, which moves the focus out of it as from any
     /// stop: a canvas text editor whose host has no Tab keys of its own types Tab and leaves on Shift+Tab.
     pub shift_tab_leaves: bool,
+    /// A bare Tab moves the focus off the component however it got the focus, as from a text field, in a window whose
+    /// Tab otherwise hides the panels from a control a press focused (`RootEnv::tab_toggles_chrome`).
+    pub tab_moves_on: bool,
 }
 
 /// Where a dialog with the default first focus (`Initial::FirstField`) puts the focus when it opens.
@@ -484,6 +487,7 @@ impl KeyUse {
         quiet_alt: false,
         command_keys: false,
         shift_tab_leaves: false,
+        tab_moves_on: false,
     };
     /// A divider between panes: it takes the arrows as moves of its value, but it is no document and no canvas tool, so
     /// it marks no window as showing a document and takes no nudges.
@@ -531,12 +535,19 @@ impl KeyUse {
             quiet_alt: false,
             command_keys: false,
             shift_tab_leaves: false,
+            tab_moves_on: false,
         }
     }
 
     /// The same use letting Shift+Tab move the focus out while it keeps plain Tab (`shift_tab_leaves`).
     pub const fn with_shift_tab_leaves(mut self) -> Self {
         self.shift_tab_leaves = true;
+        self
+    }
+
+    /// The same use letting a bare Tab move the focus on also after a press gave it (`tab_moves_on`).
+    pub const fn with_tab_moves_on(mut self) -> Self {
+        self.tab_moves_on = true;
         self
     }
 
