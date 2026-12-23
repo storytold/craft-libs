@@ -278,6 +278,14 @@ fn in_flow(props: &ContainerProps) -> bool {
     !matches!(props.mount, Mount::Layer(_) | Mount::FullWindow | Mount::Viewport { .. })
 }
 
+/// Notes for `overlay::end_popups` the open state the owner of the running container `id` holds, before a queued close
+/// changes it.
+fn note_owner_open(ctx: &Context, props: &ContainerProps, id: Id, open: bool) {
+    if overlay_of(props).is_some() {
+        crate::runtime::overlay::note_popup_run_open(ctx, id, open);
+    }
+}
+
 /// The bodies of the shape hooks: they take the container and its contexts as trait objects, so they are compiled
 /// once for every container type.
 impl BodyHooks<'_> {
@@ -354,6 +362,7 @@ impl BodyHooks<'_> {
         let props = Arc::clone(&self.props);
         self.open = open_now(comp, stage, id, &props);
         let ctx = stage.ctx().clone();
+        note_owner_open(&ctx, &props, id, self.open);
         let ended = crate::runtime::overlay::close_ends(&ctx, id);
         self.read_close(&ctx, id, quiet);
         // The caller's scroll offset: the position it holds, the default when it is mixed or unset.
@@ -2812,7 +2821,9 @@ impl BodyHooks<'_> {
         let open = if self.open_given {
             self.open
         } else {
-            open_now(comp, &mut *core.memory, id, props) && !crate::runtime::overlay::close_ends(&core.ctx, id)
+            let open = open_now(comp, &mut *core.memory, id, props);
+            note_owner_open(&core.ctx, props, id, open);
+            open && !crate::runtime::overlay::close_ends(&core.ctx, id)
         };
         let flows = matches!(at.at, ShowAt::Flow) && in_flow(comp.container_props());
         let weight = comp.fill_weight();

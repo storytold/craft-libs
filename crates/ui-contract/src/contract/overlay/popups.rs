@@ -281,12 +281,13 @@ pub(crate) fn write_open(stage: &mut MemoryStage, owner: Id) {
     }
 }
 
-/// Drops the open changes of the popups `ended` that no owner wrote and the layers of those whose containers did not
-/// finish, for [`overlay::end_popups`].
-pub(crate) fn drop_unwritten(ctx: &Context, ended: &[Id]) {
+/// Drops, of the popups `ended` (each with whether it is open), the open changes of the open ones that no owner wrote
+/// and the layers whose containers did not finish, for [`overlay::end_popups`]. A closed one keeps its change, which may
+/// be the close its owner has yet to write.
+pub(crate) fn drop_unwritten(ctx: &Context, ended: &IdMap<bool>) {
     with_popups(ctx, |popups| {
-        popups.pending.retain(|(id, _)| !ended.contains(id));
-        popups.layers.retain(|layer| !ended.contains(&layer.id));
+        popups.pending.retain(|(id, _)| ended.get(id) != Some(&true));
+        popups.layers.retain(|layer| !ended.contains_key(&layer.id));
     });
 }
 

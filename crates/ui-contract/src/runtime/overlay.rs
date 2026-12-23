@@ -413,7 +413,8 @@ pub(crate) struct Closes(Vec<(Id, CloseReason, u64, Wait)>);
 #[derive(Default)]
 pub(crate) struct RunningPopups {
     frame: u64,
-    ids: Vec<Id>,
+    /// Each one's id and the open state its owner holds, `None` until the run reads it.
+    popups: Vec<(Id, Option<bool>)>,
 }
 
 fn with_pass<R>(ctx: &Context, f: impl FnOnce(&mut Pass) -> R) -> R {
@@ -533,22 +534,32 @@ fn close_popups_except(ctx: &Context, inside: &[Id], for_modal: bool) {
 /// A host that catches a panic around its whole UI and goes on calls it before the next pass: [`close_popups`] lets a
 /// popup fade out, and content that panics would do so again in each pass of the fade.
 pub fn end_popups(ctx: &Context) {
-    let mut ended = pass_state::with::<RunningPopups, _>(ctx, |running| std::mem::take(&mut running.ids));
-    let mut fading = Vec::new();
+    let running = pass_state::with::<RunningPopups, _>(ctx, |running| std::mem::take(&mut running.popups));
+    // Whether each popup is open, from the latest that tells: its unfinished run, its layer in this pass, its layer in
+    // the last one. An unfinished run that had not read the open state counts as open when no layer tells.
+    let mut popups: IdMap<bool> = IdMap::default();
+    for (id, open) in running.iter().rev() {
+        if let Some(open) = open {
+            popups.entry(*id).or_insert(*open);
+        }
+    }
     with_pass(ctx, |pass| {
-        for entry in pass.last.iter().chain(&pass.current).filter(|entry| entry.rank == Rank::Popup) {
-            // A popup that fades out is closed already: it takes no close that could meet its next opening.
-            if entry.exiting { &mut fading } else { &mut ended }.push(entry.id);
+        // An OS window stays, whatever rank its fallback layer has.
+        let shown = pass.current.iter().chain(&pass.last).filter(|entry| entry.rank == Rank::Popup && (entry.popup || !entry.window));
+        for entry in shown {
+            popups.entry(entry.id).or_insert(!entry.exiting);
         }
     });
-    ended.retain(|id| !fading.contains(id));
-    crate::contract::overlay::drop_unwritten(ctx, &ended);
-    for id in fading {
-        crate::runtime::motion::end_layer(ctx, id);
+    for (id, _) in running {
+        popups.entry(id).or_insert(true);
     }
-    for id in ended {
+    crate::contract::overlay::drop_unwritten(ctx, &popups);
+    for (id, open) in popups {
         crate::runtime::motion::end_layer(ctx, id);
-        push_close(ctx, id, CloseReason::Requested, Wait::Ended);
+        // A popup that fades out is closed already: it takes no close that could meet its next opening.
+        if open {
+            push_close(ctx, id, CloseReason::Requested, Wait::Ended);
+        }
     }
 }
 
@@ -558,15 +569,24 @@ pub(crate) fn begin_popup_run(ctx: &Context, id: Id) -> usize {
     pass_state::with::<RunningPopups, _>(ctx, |running| {
         if running.frame != frame {
             running.frame = frame;
-            running.ids.clear();
+            running.popups.clear();
         }
-        running.ids.push(id);
-        running.ids.len() - 1
+        running.popups.push((id, None));
+        running.popups.len() - 1
     })
 }
 
+/// Notes the open state the owner of the layer `id` holds, when `id` is a popup layer whose container runs.
+pub(crate) fn note_popup_run_open(ctx: &Context, id: Id, open: bool) {
+    pass_state::with::<RunningPopups, _>(ctx, |running| {
+        if let Some(run) = running.popups.iter_mut().rev().find(|(popup, _)| *popup == id) {
+            run.1 = Some(open);
+        }
+    });
+}
+
 pub(crate) fn end_popup_run(ctx: &Context, outer: usize) {
-    pass_state::with::<RunningPopups, _>(ctx, |running| running.ids.truncate(outer));
+    pass_state::with::<RunningPopups, _>(ctx, |running| running.popups.truncate(outer));
 }
 
 fn push_close(ctx: &Context, id: Id, why: CloseReason, wait: Wait) {

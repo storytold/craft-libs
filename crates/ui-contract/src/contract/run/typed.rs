@@ -18,6 +18,7 @@ use crate::runtime::layout_memory::Inputs;
 use crate::runtime::memory::{MemoryStage, sub};
 use crate::runtime::overlay::{self, CloseReason, Rank};
 use crate::runtime::reads::{self, BindKey};
+use crate::runtime::windows;
 use crate::style::{Flags, StateSet, StyleCx, StyleView, UiTokens};
 use craft_behavior::{EditEvent, Flow, ItemSource, KeyRole, PartRef, Proposal, Roving, Sense};
 use craft_theme::Variant;
@@ -674,11 +675,19 @@ pub(crate) fn show_container<C: Container, R>(
     Inner { output, inner, settle }
 }
 
-/// Notes that `comp` runs under `id`, or the id its next `show` takes, when it is a popup layer: what
-/// `overlay::end_popup_run` takes after it.
+/// Notes that `comp` runs under `id`, or the id its next `show` takes, when it is a popup layer, the fallback layer of a
+/// viewport mount included and its OS window not: what `overlay::end_popup_run` takes after it.
 fn begin_popup_run<C: Container>(comp: &C, ui: &Ui, id: Option<Id>) -> Option<usize> {
-    let popup = matches!(&comp.props(Internal::new()).mount, crate::contract::Mount::Layer(overlay) if overlay.rank == Rank::Popup);
-    popup.then(|| overlay::begin_popup_run(ui.ctx(), id.unwrap_or_else(|| next_id(comp, ui))))
+    use crate::contract::Mount;
+    let mount = &comp.props(Internal::new()).mount;
+    if !matches!(mount, Mount::Layer(overlay) | Mount::Viewport { fallback: overlay, .. } if overlay.rank == Rank::Popup) {
+        return None;
+    }
+    let id = id.unwrap_or_else(|| next_id(comp, ui));
+    if matches!(mount, Mount::Viewport { spec, .. } if windows::mount_window(ui.ctx(), id, spec.as_ref())) {
+        return None;
+    }
+    Some(overlay::begin_popup_run(ui.ctx(), id))
 }
 
 /// The id the next `show` of `comp` in `ui` takes, read as `measure_in` reads it: nothing is registered and the

@@ -28,6 +28,8 @@ struct State {
     ask: Cell<bool>,
     /// Whether the popup's content panics.
     fails: Cell<bool>,
+    /// The part after the popup panics in the next pass.
+    fails_after: Cell<bool>,
     /// Whether the popup is open: the value the caller binds in the bound form.
     open: Cell<bool>,
     /// The runs of the popup's content.
@@ -206,8 +208,78 @@ fn a_popup_its_caller_closed_opens_again() {
     bound_popup_closes(false, true);
 }
 
-fn bound_popup_closes(measured: bool, caller_closes: bool) {
+/// The fallback layer of a viewport mount is a popup like any other: it closes though its content panics in the pass that
+/// opens it, before a layer of it was shown.
+#[trial]
+fn a_viewport_popup_without_os_windows_closes_as_it_opens() {
     let state = Rc::new(State::default());
+    let mut fixture = bound_fixture(&state, Mount::viewport(below_the_corner()), true, false);
+    state.fails.set(true);
+    state.ask.set(true);
+    fixture.frame(Vec::new());
+    closed_until_opened_again(&mut fixture, &state);
+}
+
+/// Shows a bound popup, closes it and shows a pass of its exit fade.
+fn fading_popup(state: &Rc<State>, measured: bool) -> Fixture {
+    let mut fixture = bound_fixture(state, Mount::Layer(below_the_corner()), measured, false);
+    state.ask.set(true);
+    fixture.settle();
+    assert!(state.runs.get() > 0 && state.open.get(), "the popup shows");
+    state.open.set(false);
+    let runs = state.runs.get();
+    fixture.frame(Vec::new());
+    assert!(state.runs.get() > runs, "the popup fades out");
+    fixture
+}
+
+/// A popup opened again while it fades out is open: it closes when its content panics, measured by its caller or shown.
+#[trial]
+fn a_popup_opened_again_in_its_fade_closes() {
+    for measured in [false, true] {
+        let state = Rc::new(State::default());
+        let mut fixture = fading_popup(&state, measured);
+        state.fails.set(true);
+        state.ask.set(true);
+        fixture.frame(Vec::new());
+        closed_until_opened_again(&mut fixture, &state);
+    }
+}
+
+/// The popup opened again in its fade closes too when it showed whole and a part after it panicked.
+#[trial]
+fn a_popup_opened_again_in_its_fade_closes_for_a_panic_after_it() {
+    let state = Rc::new(State::default());
+    let mut fixture = fading_popup(&state, false);
+    state.fails_after.set(true);
+    state.ask.set(true);
+    fixture.frame(Vec::new());
+    closed_until_opened_again(&mut fixture, &state);
+}
+
+/// A popup its caller closed takes no close when its content panics in the first pass of the fade: the next opening
+/// stays open.
+#[trial]
+fn a_popup_whose_content_panics_as_it_fades_opens_again() {
+    let state = Rc::new(State::default());
+    let mut fixture = bound_fixture(&state, Mount::Layer(below_the_corner()), false, false);
+    state.ask.set(true);
+    fixture.settle();
+    assert!(state.open.get(), "the popup shows");
+    state.open.set(false);
+    state.fails.set(true);
+    fixture.frame(Vec::new());
+    assert_eq!(state.caught.get(), 1, "the content panicked in the fade");
+    state.fails.set(false);
+    state.ask.set(true);
+    let runs = state.runs.get();
+    fixture.settle();
+    assert!(state.open.get() && state.runs.get() > runs, "the popup opens again and stays open");
+}
+
+/// Shows a popup in `mount` whose open state is `state.open`; `measured` measures it before each show, and
+/// `caller_closes` closes it after a caught panic.
+fn bound_fixture(state: &Rc<State>, mount: Mount, measured: bool, caller_closes: bool) -> Fixture {
     let shown = state.clone();
     let mut fixture = Fixture::new(move |ui| {
         if shown.ask.take() {
@@ -216,16 +288,25 @@ fn bound_popup_closes(measured: bool, caller_closes: bool) {
         let mut open = shown.open.get();
         let caught = shown.caught.get();
         guarded(&shown, ui, |ui| {
-            let props = ContainerProps::new().mount(Mount::Layer(below_the_corner()));
+            let props = ContainerProps::new().mount(mount.clone());
             let mut sheet = Sheet { common: Common::new(), props, open: Bind::bound(&mut open) }.id_salt("sheet");
             if measured {
                 sheet.measure_in(ui, Proposal::Ideal, |ui, _| shown.content(ui));
             }
             sheet.show(ui, |ui, _| shown.content(ui));
+            if shown.fails_after.take() {
+                resume_unwind(Box::new("the part after the popup fails"));
+            }
         });
         shown.open.set(open && !(caller_closes && shown.caught.get() > caught));
     });
     fixture.settle();
+    fixture
+}
+
+fn bound_popup_closes(measured: bool, caller_closes: bool) {
+    let state = Rc::new(State::default());
+    let mut fixture = bound_fixture(&state, Mount::Layer(below_the_corner()), measured, caller_closes);
     state.ask.set(true);
     fixture.settle();
     assert!(state.runs.get() > 0 && state.open.get(), "the popup shows");
@@ -273,4 +354,49 @@ fn a_panic_in_a_window_leaves_the_pass_around_it_running() {
     frame();
     assert_eq!(running.get(), Some(ViewportId::ROOT));
     assert!(state.runs.get() > runs, "the window shows its content again");
+}
+
+/// A window whose fallback layer is a popup is a window where OS windows show: it stays open when its content panics,
+/// caught around the window or inside it.
+#[trial]
+fn a_panic_in_a_window_with_a_popup_fallback_leaves_it_open() {
+    for inside in [false, true] {
+        let windows = Windows::new();
+        let state = State::default();
+        state.open.set(true);
+        let frame = || {
+            windows.frame(vec![], vec![], |ui| {
+                let mut open = state.open.get();
+                guarded(&state, ui, |ui| {
+                    let props = ContainerProps::new().mount(Mount::viewport_with(Overlay::menu(), WindowSpec::tool()));
+                    let sheet = Sheet { common: Common::new(), props, open: Bind::bound(&mut open) };
+                    sheet.id_salt("window").show(ui, |ui, _| {
+                        if ui.ctx().viewport_id() == ViewportId::ROOT {
+                            return;
+                        }
+                        if inside {
+                            guarded(&state, ui, |ui| state.content(ui));
+                        } else {
+                            state.content(ui);
+                        }
+                    });
+                });
+                state.open.set(open);
+            })
+        };
+        for _ in 0..3 {
+            frame();
+        }
+        assert!(state.runs.get() > 0 && state.open.get(), "the window shows its content");
+        state.fails.set(true);
+        frame();
+        assert!(state.caught.get() > 0, "the host caught the panic");
+        state.fails.set(false);
+        let runs = state.runs.get();
+        for _ in 0..3 {
+            frame();
+        }
+        assert!(state.open.get(), "the window stays open");
+        assert!(state.runs.get() > runs, "the window shows its content again");
+    }
 }
