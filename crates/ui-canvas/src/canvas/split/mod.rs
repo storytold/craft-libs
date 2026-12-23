@@ -237,7 +237,8 @@ fn spans(
 /// of 3-up Stacked spans only the second column. `columns` that hold `count` panes take the place of the layout's
 /// cells ([`lay_out_columns`]).
 fn lay_out(layout: SplitLayout, count: usize, columns: &[usize], at: &SplitAt, full: Rect) -> Laid {
-    if !columns.is_empty() && !columns.contains(&0) && columns.iter().sum::<usize>() == count {
+    let total = columns.iter().try_fold(0usize, |total, &panes| total.checked_add(panes));
+    if !columns.is_empty() && !columns.contains(&0) && total == Some(count) {
         return lay_out_columns(columns, at, full);
     }
     let cells =
@@ -490,7 +491,7 @@ pub struct SplitViews<'a, D: Clone + Send + Sync + 'static = ()> {
     count: usize,
     /// How many panes each column shows, from the start edge, in place of the layout's own cells: an arrangement whose
     /// panes closed (`DocumentWindows::columns`). The panes then count down each column in turn. Read only when they
-    /// add up to `count`; empty by default.
+    /// add up to `count` (no entry 0, the sum not overflowing); empty by default.
     #[prop]
     columns: Vec<usize>,
     activated: Option<usize>,

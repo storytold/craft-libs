@@ -587,3 +587,19 @@ fn each_column_has_row_dividers_of_its_own() {
     assert!(near(rect_of(&fixture, PANE, 0).height(), left.height()), "the first column keeps its rows");
     assert!(rect_of(&fixture, PANE, 3).height() > right.height() + 1.0, "the last column's row line moved");
 }
+
+fn overflowing_columns(ui: &mut egui::Ui, data: &mut StoryData) -> StoryOutput {
+    let (at, at_at) = data.value_at("split", SplitAt::default());
+    SplitViews::new("Views", SplitLayout::FourUp, at_at.bind(at)).count(4).columns(vec![usize::MAX, 5]).show(ui, |_, _| ()).output.into()
+}
+
+/// Column counts whose total overflows are not column counts: the named arrangement keeps its own cells.
+#[trial]
+fn column_counts_that_overflow_leave_the_arrangement_its_own_cells() {
+    let mut fixture = Fixture::story(&Story::new("overflowing columns", overflowing_columns));
+    fixture.room(ROOM).settle();
+    let panes: Vec<Rect> = (0..4).map(|pane| rect_of(&fixture, PANE, pane)).collect();
+    assert!(near(panes[0].width(), panes[1].width()) && near(panes[0].height(), panes[2].height()), "4-up's own cells: {panes:?}");
+    let id = fixture.root_id().expect("the split views were shown");
+    assert!(fixture.part(id, PANE.at(4)).is_none(), "no pane beyond the four");
+}
