@@ -299,7 +299,7 @@ pub(crate) fn layer_presence(ctx: &Context, base: Id, owner: Id, policy: MotionP
 
 /// Ends the overlay layer `base` with no exit: it forgets its openness, so its next opening starts as its first one did.
 pub(crate) fn end_layer(ctx: &Context, base: Id) {
-    drop(store::take::<Tween<f32>>(ctx, memory::sub(base, ("anim", "open"))));
+    let _ = store::take::<Tween<f32>>(ctx, memory::sub(base, ("anim", "open")));
     // A record of a run that found the layer up does not hold for the next one.
     note_unsettled(ctx);
 }
