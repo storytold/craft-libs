@@ -27,7 +27,7 @@ use kurbo::{BezPath, Rect, Shape as _};
 
 use super::geom::{self, ClipPath, GeomError, Shape};
 use super::notes::PageNotes;
-use super::policy::{Cut, ItemTrace, Leaf, ListTrace, Masked, Piece, RegionTrace, Trace};
+use super::policy::{Around, Cut, ItemTrace, Leaf, ListTrace, Piece, RegionTrace, Trace};
 use super::{BlendMode, DisplayList, FillItem, FillRule, GroupItem, Item, Paint};
 use crate::ink::{InkColor, InkId, InkSet, Overprint, Process};
 
@@ -232,7 +232,7 @@ fn flatten_group(
     let mut nodes = Vec::new();
     for &i in members {
         b.top = i;
-        if let Some(n) = b.node(&list.items[i], Masked::default())? {
+        if let Some(n) = b.node(&list.items[i], Around::default())? {
             nodes.push(n);
         }
     }
@@ -691,15 +691,15 @@ impl<'a> Builder<'a> {
         Some(Node::Leaf(self.shapes.len() - 1))
     }
 
-    fn painted(&mut self, path: &BezPath, rule: FillRule, paint: &Paint, overprint: Overprint, masked: Masked) -> Result<Option<Node>, FlattenError> {
+    fn painted(&mut self, path: &BezPath, rule: FillRule, paint: &Paint, overprint: Overprint, around: Around) -> Result<Option<Node>, FlattenError> {
         let source = match paint {
             Paint::Solid(color) => match Source::new(color, overprint, self.inks)? {
-                Some(s) => (!masked.any).then_some(s),
+                Some(s) => (!around.mask).then_some(s),
                 None => return Ok(None),
             },
             Paint::Gradient { .. } => None,
         };
-        Ok(self.leaf(path.clone(), rule, source, Leaf::paint(paint, overprint, masked, self.inks)))
+        Ok(self.leaf(path.clone(), rule, source, Leaf::paint(paint, overprint, around, self.inks)))
     }
 
     /// Makes `text` the current tag unless one is set; returns the tag to restore.
@@ -712,17 +712,17 @@ impl<'a> Builder<'a> {
         outer
     }
 
-    fn node(&mut self, item: &Item, masked: Masked) -> Result<Option<Node>, FlattenError> {
+    fn node(&mut self, item: &Item, around: Around) -> Result<Option<Node>, FlattenError> {
         match item {
-            Item::Fill(f) => self.painted(&f.path, f.rule, &f.paint, f.overprint, masked),
+            Item::Fill(f) => self.painted(&f.path, f.rule, &f.paint, f.overprint, around),
             Item::Text(t) => {
                 let outer = self.push_tag(t.text.as_deref());
-                let node = self.painted(&t.outlines, FillRule::NonZero, &t.paint, t.overprint, masked);
+                let node = self.painted(&t.outlines, FillRule::NonZero, &t.paint, t.overprint, around);
                 self.tag = outer;
                 node
             }
             Item::Image(im) => {
-                let holds = Leaf::image(im, masked, self.inks, self.notes);
+                let holds = Leaf::image(im, around, self.inks, self.notes);
                 Ok(self.leaf(im.transform * Rect::new(0.0, 0.0, 1.0, 1.0).to_path(0.1), FillRule::NonZero, None, holds))
             }
             Item::Group(g) => {
@@ -732,13 +732,13 @@ impl<'a> Builder<'a> {
                     self.clip_stack.push(self.clips.len());
                     self.clips.push(ClipPath { path: clip.clone(), rule: g.clip_rule });
                 }
-                let masked = masked.within(g, self.notes);
+                let around = around.within(g, self.notes);
                 let (plain_path, knockout_path) = (self.plain_path, self.knockout_path);
                 self.plain_path &= g.opacity >= 1.0 && g.blend == BlendMode::Normal;
                 self.knockout_path |= g.knockout;
                 let mut children = Vec::with_capacity(g.children.len());
                 for c in &g.children {
-                    match self.node(c, masked)? {
+                    match self.node(c, around)? {
                         // A clip (or a plain form) is not an element of a knockout group: the
                         // elements inside it are, and knock each other out.
                         Some(Node::Group(inner)) if g.knockout && is_plain(c) => children.extend(inner.elements()),

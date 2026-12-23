@@ -1,9 +1,11 @@
 //! Spot inks of flattened art turned into process color ([`SpotOverlaps`], [`OverLimit`]).
 //!
 //! Colors composite in the spot inks first and the result converts, so blend modes and overprint
-//! give what they give without the conversion.
+//! give what they give without the conversion. The exception is a picture whose items name more
+//! than [`MAX_SPOT_INKS`] spots: when it converts, it is painted in process color
+//! ([`make_picture`]).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, VecDeque};
 
 use craft_pdf::interpret::color::CmykConversion;
 use kurbo::{Affine, Rect, Shape as _};
@@ -36,6 +38,7 @@ pub(super) struct Spots<'a> {
     overlaps: bool,
     over_limit: bool,
     names: BTreeSet<InkId>,
+    refined: Refined,
     pub report: SpotConversion,
 }
 
@@ -50,6 +53,7 @@ impl<'a> Spots<'a> {
             overlaps: settings.spot_overlaps == SpotOverlaps::ToProcess,
             over_limit: settings.over_limit == OverLimit::ToProcess,
             names: BTreeSet::new(),
+            refined: Refined::default(),
             report: SpotConversion::default(),
         }
     }
@@ -190,7 +194,7 @@ impl<'a> Spots<'a> {
         match paint {
             Paint::Solid(color) => *color = self.process.resolve(color, self.cms),
             Paint::Gradient { stops, .. } => {
-                *stops = refined_stops(stops, &self.process, self.cms);
+                *stops = self.refined.stops(stops, &self.process, self.cms);
                 stops.iter_mut().for_each(|(_, color)| *color = self.process.resolve(color, self.cms));
             }
         }
@@ -204,6 +208,29 @@ impl<'a> Spots<'a> {
 const MAX_HALVINGS: u32 = 6;
 /// How far a tint may be from the converted color between two stops: half a step of 8 bits.
 const STOP_TOLERANCE: f32 = 0.5 / 255.0;
+
+type Stops = Vec<(f32, InkColor)>;
+
+/// The last gradients that went through [`refined_stops`] for one set of process inks: a tiling
+/// pattern repeats the same few many times.
+#[derive(Default)]
+struct Refined(VecDeque<(Stops, Stops)>);
+
+impl Refined {
+    const KEPT: usize = 16;
+
+    fn stops(&mut self, stops: &Stops, process: &InkSet, cms: &dyn CmykConversion) -> Stops {
+        if let Some((_, refined)) = self.0.iter().find(|(from, _)| from == stops) {
+            return refined.clone();
+        }
+        let refined = refined_stops(stops, process, cms);
+        if self.0.len() == Self::KEPT {
+            self.0.pop_front();
+        }
+        self.0.push_back((stops.clone(), refined.clone()));
+        refined
+    }
+}
 
 /// `stops` with more of them, for a gradient that is painted in the inks of `process`. Tints change
 /// evenly between two stops, the process color they make doesn't, so stops are added where the
@@ -249,18 +276,18 @@ fn add_stops(
 }
 
 /// `item` with [`refined_stops`] in its gradients.
-fn refine(item: &mut Item, process: &InkSet, cms: &dyn CmykConversion) {
+fn refine(item: &mut Item, refined: &mut Refined, process: &InkSet, cms: &dyn CmykConversion) {
     let paint = match item {
         Item::Fill(f) => &mut f.paint,
         Item::Text(t) => &mut t.paint,
         Item::Image(_) => return,
         Item::Group(g) => {
             let mask = g.mask.iter_mut().flat_map(|m| &mut m.group.children);
-            return g.children.iter_mut().chain(mask).for_each(|c| refine(c, process, cms));
+            return g.children.iter_mut().chain(mask).for_each(|c| refine(c, refined, process, cms));
         }
     };
     if let Paint::Gradient { stops, .. } = paint {
-        *stops = refined_stops(stops, process, cms);
+        *stops = refined.stops(stops, process, cms);
     }
 }
 
@@ -410,7 +437,8 @@ pub(super) fn make_picture(
     // The region painted with `inks`, for one whose items name more spot inks than are separated.
     let with = |raster: &mut Rasterizer<'_>, inks: InkSet| {
         let mut items: Vec<Item> = region.items.iter().filter_map(|&i| list.items.get(i)).cloned().collect();
-        items.iter_mut().for_each(|item| refine(item, &inks, cms));
+        let mut refined = Refined::default();
+        items.iter_mut().for_each(|item| refine(item, &mut refined, &inks, cms));
         let region = ComplexRegion { items: (0..items.len()).collect(), ..region.clone() };
         raster.region_of(&DisplayList { page: list.page, inks, items }, &region, how.dpi)
     };
