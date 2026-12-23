@@ -346,6 +346,7 @@ fn held_memory() -> Option<u64> {
 /// Free and held memory from Linux's `/proc` and cgroup files.
 #[cfg(target_os = "linux")]
 mod proc_memory {
+    use std::io;
     use std::path::{Path, PathBuf};
 
     /// `MemAvailable`, and no more than this process's cgroup leaves: inside a container
@@ -355,14 +356,16 @@ mod proc_memory {
     /// limited group's usage can't be read: the room under any of them can't be established, so
     /// the host's memory alone is not used for it.
     pub(super) fn free() -> Option<u64> {
-        free_in(|p| std::fs::read_to_string(p).ok())
+        free_in(|p| std::fs::read_to_string(p))
     }
 
-    /// [`free`] with the `/proc` and cgroup files read by `read`.
-    pub(super) fn free_in(read: impl Fn(&Path) -> Option<String>) -> Option<u64> {
-        let available = kb_field(&read(Path::new("/proc/meminfo"))?, "MemAvailable")?;
+    /// [`free`] with the `/proc` and cgroup files read by `read`. Its error tells a file that isn't
+    /// there ([`io::ErrorKind::NotFound`]) from one that is but can't be read: only the first is
+    /// evidence that a group has no `memory.max` (see [`cgroup_room`]).
+    pub(super) fn free_in(read: impl Fn(&Path) -> io::Result<String>) -> Option<u64> {
+        let available = kb_field(&read(Path::new("/proc/meminfo")).ok()?, "MemAvailable")?;
         // A membership that can't be read is not the absence of one.
-        let proc_self_cgroup = read(Path::new("/proc/self/cgroup"))?;
+        let proc_self_cgroup = read(Path::new("/proc/self/cgroup")).ok()?;
         // An unreadable mountinfo holds no mount, so a cgroup v2 membership stays unresolved.
         let mountinfo = read(Path::new("/proc/self/mountinfo")).unwrap_or_default();
         match locate(&proc_self_cgroup, &mountinfo) {
@@ -391,15 +394,16 @@ mod proc_memory {
     /// Where this process's cgroup v2 group is, in the mounted hierarchy.
     #[derive(Debug, PartialEq, Eq)]
     pub(super) enum Location {
-        /// No cgroup v2 membership (a machine with only cgroup v1, or no `/proc/self/cgroup`), so
-        /// no group bounds the process here.
+        /// No cgroup v2 membership (a machine with only cgroup v1: its `/proc/self/cgroup` has no
+        /// `0::` line), so no group bounds the process here.
         NoV2,
         /// A cgroup v2 membership that no mounted cgroup2 hierarchy holds: its limits can't be
         /// found, so the free memory is unknown rather than taken from the host alone.
         Unresolved,
         /// The group's directory, the mount point the walk up to it stops at, and whether that
         /// mount shows the whole hierarchy (its mount root is `/`), so its mount point is the root
-        /// group.
+        /// group, or the root of the process's cgroup namespace, which can be another group on the
+        /// host with a limit of its own.
         Mounted { dir: PathBuf, mount: PathBuf, whole: bool },
     }
 
@@ -484,9 +488,9 @@ mod proc_memory {
     /// none does, or that the room can't be established.
     #[derive(Debug, PartialEq, Eq)]
     pub(super) enum Room {
-        /// No group above the process has a limit: `memory.max` reads `max`, the group has no
-        /// memory controller (its `cgroup.controllers` doesn't list `memory`), or it is the root
-        /// group, which has no `memory.max`.
+        /// No group above the process has a limit: `memory.max` reads `max`, or it isn't there
+        /// because the group has no memory controller (its `cgroup.controllers` doesn't list
+        /// `memory`) or is the root of the whole hierarchy, which has no `memory.max`.
         Unlimited,
         /// The least room under the limited groups.
         Left(u64),
@@ -500,26 +504,34 @@ mod proc_memory {
     /// `memory.max` less its `memory.current`, saturating at zero. `memory.current` includes the
     /// file cache, and none of it is credited back: the kernel may reclaim some, but no separate
     /// sample of that part is taken, so the room is never more than the limit less the usage.
-    /// `whole` says the mount point is the root group (see [`Location::Mounted`]). `read` reads a
-    /// file.
-    pub(super) fn cgroup_room(dir: &Path, mount: &Path, whole: bool, read: impl Fn(&Path) -> Option<String>) -> Room {
+    /// `whole` says the mount point is the top of the whole hierarchy (see [`Location::Mounted`]).
+    /// `read` reads a file, telling one that isn't there from one that can't be read (see
+    /// [`free_in`]).
+    pub(super) fn cgroup_room(dir: &Path, mount: &Path, whole: bool, read: impl Fn(&Path) -> io::Result<String>) -> Room {
         let mut least: Option<u64> = None;
         for d in dir.ancestors().take_while(|d| d.starts_with(mount)) {
             let max = match read(&d.join("memory.max")) {
-                Some(text) if text.trim() == "max" => continue,
-                Some(text) => match text.trim().parse::<u64>() {
+                Ok(text) if text.trim() == "max" => continue,
+                Ok(text) => match text.trim().parse::<u64>() {
                     Ok(max) => max,
                     Err(_) => return Room::Unknown,
                 },
-                // The root group has no memory.max, and nor has a group without the memory
-                // controller; any other group's limit can't be read.
-                None if whole && d == mount => continue,
-                None => match read(&d.join("cgroup.controllers")) {
-                    Some(controllers) if !controllers.split_whitespace().any(|c| c == "memory") => continue,
-                    _ => return Room::Unknown,
-                },
+                // Only a memory.max that isn't there is no limit: the root group has none, and nor
+                // has a group without the memory controller. The top of a whole mount can be the
+                // root of a cgroup namespace, another group on the host with a limit of its own, so
+                // a memory.max there that can't be read is unknown like any other.
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                    if whole && d == mount {
+                        continue;
+                    }
+                    match read(&d.join("cgroup.controllers")) {
+                        Ok(controllers) if !controllers.split_whitespace().any(|c| c == "memory") => continue,
+                        _ => return Room::Unknown,
+                    }
+                }
+                Err(_) => return Room::Unknown,
             };
-            let Some(current) = read(&d.join("memory.current")).and_then(|c| c.trim().parse::<u64>().ok()) else {
+            let Some(current) = read(&d.join("memory.current")).ok().and_then(|c| c.trim().parse::<u64>().ok()) else {
                 return Room::Unknown;
             };
             let room = max.saturating_sub(current);
@@ -4052,6 +4064,16 @@ mod tests {
     #[cfg(not(no_dwg_bridge))]
     const MINIMAL_DXF: &str = "  0\nSECTION\n  2\nHEADER\n  9\n$ACADVER\n  1\nAC1032\n  0\nENDSEC\n  0\nEOF\n";
 
+    /// A `read` of synthetic `/proc` and cgroup files: the text of `path` in `files`, or not found.
+    #[cfg(target_os = "linux")]
+    fn synthetic<K, V>(files: &std::collections::HashMap<K, V>, path: &std::path::Path) -> std::io::Result<String>
+    where
+        K: std::borrow::Borrow<str> + std::hash::Hash + Eq,
+        V: AsRef<str>,
+    {
+        path.to_str().and_then(|p| files.get(p)).map(|t| t.as_ref().to_string()).ok_or_else(|| std::io::ErrorKind::NotFound.into())
+    }
+
     /// Makes `stage` panic on the current thread until dropped.
     #[cfg(not(no_dwg_bridge))]
     struct PanicIn;
@@ -4279,7 +4301,7 @@ mod tests {
             ("/sys/fs/cgroup/app.slice/memory.current", "8589934592\n"),
         ]
         .into();
-        let room = |files: &HashMap<&str, &str>| cgroup_room(dir, mount, true, |p| files.get(p.to_str()?).map(|s| (*s).to_string()));
+        let room = |files: &HashMap<&str, &str>| cgroup_room(dir, mount, true, |p| synthetic(files, p));
         assert_eq!(room(&files), Room::Left(2 << 30));
         // The file cache is not credited back: a large inactive_file in memory.stat adds no room,
         // so the room is the same with and without it.
@@ -4293,22 +4315,23 @@ mod tests {
         unread.remove("/sys/fs/cgroup/app.slice/run-1.scope/memory.current");
         assert_eq!(room(&unread), Room::Unknown, "a finite limit with unreadable usage");
         files.insert("/sys/fs/cgroup/other.slice/memory.max", "max\n");
-        let read = |p: &Path| files.get(p.to_str()?).map(|s| (*s).to_string());
+        let read = |p: &Path| synthetic(&files, p);
         assert_eq!(cgroup_room(Path::new("/sys/fs/cgroup/other.slice"), mount, true, read), Room::Unlimited, "no limit anywhere");
         // A root group that does have a memory.max (the root of a cgroup namespace, which is
         // another group on the host) is counted like any other.
         let over: HashMap<&str, &str> = [("/sys/fs/cgroup/memory.max", "100"), ("/sys/fs/cgroup/memory.current", "200")].into();
-        assert_eq!(cgroup_room(mount, mount, true, |p| over.get(p.to_str()?).map(|s| (*s).to_string())), Room::Left(0), "over its limit");
+        assert_eq!(cgroup_room(mount, mount, true, |p| synthetic(&over, p)), Room::Left(0), "over its limit");
     }
 
     /// A non-root group whose limit can't be read leaves the room unknown rather than unlimited: a
-    /// missing or unreadable `memory.max` counts as no limit only at the root group or where the
-    /// group's `cgroup.controllers` shows it has no memory controller, and a `memory.max` that is
-    /// neither `max` nor a number is unknown too.
+    /// missing `memory.max` counts as no limit only at the root group or where the group's
+    /// `cgroup.controllers` shows it has no memory controller, one that is there but can't be read
+    /// never does, and a `memory.max` that is neither `max` nor a number is unknown too.
     #[cfg(target_os = "linux")]
     #[test]
     fn an_unreadable_group_limit_leaves_the_room_unknown() {
         use std::collections::HashMap;
+        use std::io;
         use std::path::Path;
 
         use proc_memory::{Room, cgroup_room};
@@ -4322,7 +4345,7 @@ mod tests {
             ("/sys/fs/cgroup/app.slice/memory.current", "8589934592\n"),
         ]
         .into();
-        let room = |files: &HashMap<&str, &str>, whole: bool| cgroup_room(dir, mount, whole, |p| files.get(p.to_str()?).map(|s| (*s).to_string()));
+        let room = |files: &HashMap<&str, &str>, whole: bool| cgroup_room(dir, mount, whole, |p| synthetic(files, p));
         assert_eq!(room(&base, true), Room::Left(2 << 30), "the root group without memory.max");
 
         // The scope's memory.max is gone: unknown, unless the scope has no memory controller.
@@ -4335,6 +4358,14 @@ mod tests {
         assert_eq!(room(&gone, true), Room::Left(2 << 30), "no memory controller: no limit of its own");
         gone.insert("/sys/fs/cgroup/app.slice/run-1.scope/cgroup.controllers", "");
         assert_eq!(room(&gone, true), Room::Left(2 << 30), "no controller at all");
+        // A memory.max that is there but can't be read is a limit that can't be read, whatever
+        // cgroup.controllers says.
+        let mut denied = base.clone();
+        denied.insert("/sys/fs/cgroup/app.slice/run-1.scope/cgroup.controllers", "cpu pids\n");
+        let scope_max = Path::new("/sys/fs/cgroup/app.slice/run-1.scope/memory.max");
+        let room_denied =
+            cgroup_room(dir, mount, true, |p| if p == scope_max { Err(io::ErrorKind::PermissionDenied.into()) } else { synthetic(&denied, p) });
+        assert_eq!(room_denied, Room::Unknown, "an unreadable memory.max");
 
         // A memory.max that is neither `max` nor a number is no limit that can be used.
         let mut garbled = base.clone();
@@ -4405,7 +4436,7 @@ mod tests {
             ("/mnt/memory.current", "0"),
         ]
         .into();
-        let room = cgroup_room(Path::new("/mnt/app/run-1.scope"), Path::new("/mnt/app"), false, |p| above.get(p.to_str()?).map(|s| (*s).to_string()));
+        let room = cgroup_room(Path::new("/mnt/app/run-1.scope"), Path::new("/mnt/app"), false, |p| synthetic(&above, p));
         assert_eq!(room, Room::Unlimited, "the group above the mount point is not seen");
     }
 
@@ -4441,7 +4472,7 @@ mod tests {
             .map(|(p, t)| (p.to_string(), t.to_string()))
             .collect()
         };
-        let free = |files: &HashMap<String, String>| free_in(|p| files.get(p.to_str()?).cloned());
+        let free = |files: &HashMap<String, String>| free_in(|p| synthetic(files, p));
         for mountinfo in [&subtree_first, &subtree_last] {
             assert_eq!(free(&files(mountinfo)), Some(1 << 30), "the limit above the subtree's root counts: {mountinfo}");
         }
@@ -4466,6 +4497,41 @@ mod tests {
         assert_eq!(free(&gone), None, "a non-root group's limit can't be read");
         gone.insert("/sys/fs/cgroup/user.slice/app.slice/cgroup.controllers".into(), "cpu pids\n".into());
         assert_eq!(free(&gone), Some(1 << 30), "a group without the memory controller has no limit of its own");
+    }
+
+    /// The top of a whole cgroup2 mount is the root group only outside a cgroup namespace: inside
+    /// one it is the namespace's root, another group on the host, with a limit of its own. So a
+    /// `memory.max` there bounds the free memory, one that is there but can't be read leaves it
+    /// unknown, and only one that isn't there is the root group's absence of a limit.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_namespace_root_limit_bounds_the_free_memory_and_an_unreadable_one_leaves_it_unknown() {
+        use std::collections::HashMap;
+        use std::io;
+        use std::path::Path;
+
+        use proc_memory::free_in;
+
+        // The host has 100 GB available; the namespace's root, the top of the mount, leaves 1 GB.
+        let mut files: HashMap<&str, &str> = [
+            ("/proc/meminfo", "MemAvailable:   104857600 kB\n"),
+            ("/proc/self/cgroup", "0::/app.scope\n"),
+            ("/proc/self/mountinfo", "25 21 0:24 / /sys/fs/cgroup rw,nosuid shared:8 - cgroup2 cgroup2 rw,nsdelegate\n"),
+            ("/sys/fs/cgroup/app.scope/memory.max", "max\n"),
+            ("/sys/fs/cgroup/memory.max", "4294967296\n"),
+            ("/sys/fs/cgroup/memory.current", "3221225472\n"),
+        ]
+        .into();
+        let free = |files: &HashMap<&str, &str>, unreadable: Option<&str>| {
+            free_in(|p| if Some(p) == unreadable.map(Path::new) { Err(io::ErrorKind::PermissionDenied.into()) } else { synthetic(files, p) })
+        };
+        assert_eq!(free(&files, None), Some(1 << 30), "the namespace root's finite limit");
+        assert_eq!(free(&files, Some("/sys/fs/cgroup/memory.max")), None, "the namespace root's limit can't be read");
+        assert_eq!(free(&files, Some("/sys/fs/cgroup/memory.current")), None, "the namespace root's usage can't be read");
+        // The root group of the whole hierarchy has no memory.max: no limit, so the host's.
+        files.remove("/sys/fs/cgroup/memory.max");
+        files.remove("/sys/fs/cgroup/memory.current");
+        assert_eq!(free(&files, None), Some(100 << 30), "the root group, without memory.max");
     }
 
     /// Both directions take the limit they are given. An exceeded limit that came from the free

@@ -14,8 +14,10 @@ group is found in the cgroup2 hierarchy mounted in `/proc/self/mountinfo` (its m
 point, with the escapes undone; of several mounts that hold it, the one with the shortest root), and
 its limits are read up to that mount point. A process whose cgroup membership can't be read, whose
 cgroup v2 group no mount holds, or one of whose group limits can't be read has its free memory
-unknown, not the host's `MemAvailable` alone. A group below the root without a `memory.max` has no
-limit of its own only where its `cgroup.controllers` doesn't list the memory controller.
+unknown, not the host's `MemAvailable` alone. A `memory.max` that is there but can't be read is
+unknown too, also at the top of the mount, which inside a cgroup namespace is a group with a limit
+of its own. Only a missing `memory.max` means no limit: at the root group, and below it where the
+group's `cgroup.controllers` doesn't list the memory controller.
 Elsewhere, or to assume another figure (never less than 16 GiB), the `CADCRAFT_MEMORY_GB` variable.
 A group's room is its `memory.max` less its `memory.current`: the file cache is counted as used and
 is not credited back. Where a limit below the cap follows the memory, an exceeded limit says what
