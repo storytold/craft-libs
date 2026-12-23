@@ -103,18 +103,27 @@ pub struct Options {
     pub mix: bool,
     /// Return each track's own gain and pan too, and each cut's own gain alone.
     pub tracks: bool,
+    /// Mark the two channels of a stereo track with [`AudioTrack::side`], both with that track's name
+    /// and mix, instead of numbering them and warning about it.
+    pub stereo: bool,
 }
 impl Options {
     /// Asks for the gain, dissolves and markers, and for each track's own gain and pan.
     #[must_use]
     pub fn with_track_mix() -> Self {
-        Self { mix: true, tracks: true }
+        Self { mix: true, tracks: true, stereo: false }
     }
 
     /// Asks for the gain, dissolves and markers.
     #[must_use]
     pub fn with_mix() -> Self {
-        Self { mix: true, tracks: false }
+        Self { mix: true, tracks: false, stereo: false }
+    }
+
+    /// Asks also for the channels of stereo tracks to be marked.
+    #[must_use]
+    pub fn with_stereo(self) -> Self {
+        Self { stereo: true, ..self }
     }
 }
 /// A cut with exact times in seconds.
@@ -133,6 +142,14 @@ pub struct Cut {
     /// Its gain and dissolves.
     pub mix: CutMix,
 }
+/// Which channel of a stereo track a mono one is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Side {
+    /// The left one. The right one comes next.
+    Left,
+    /// The right one, of the track before it.
+    Right,
+}
 /// Ordered audio edits from one timeline slot.
 #[non_exhaustive]
 pub struct AudioTrack {
@@ -145,8 +162,12 @@ pub struct AudioTrack {
     /// The track's own gain and pan. Empty unless [`Options::tracks`] asks for them. A stereo track
     /// is split into two mono ones, which have its gain but no pan, as one place between left and
     /// right would put both channels there. Unless that pan is in the middle, a warning says
-    /// `bypassed the pan of a split channel pair`.
+    /// `bypassed the pan of a split channel pair`. With [`Options::stereo`] both have the pan of the
+    /// stereo track.
     pub mix: TrackMix,
+    /// The channel this is of a stereo track, when [`Options::stereo`] asks for it. A place where only
+    /// one side has a cut is silent on the other.
+    pub side: Option<Side>,
 }
 /// Selected composition ready for host media resolution.
 #[non_exhaustive]
@@ -686,7 +707,8 @@ fn from_compound(cf: &CompoundFile<'_>, selection: Option<&str>, options: Option
             out.warnings.push(format!("{name}: replaced dissolves with hard cuts at their cut points"))
         }
         let width = width.unwrap_or(1);
-        if width == 2 {
+        let stereo = width == 2 && options.stereo;
+        if width == 2 && !stereo {
             out.warnings.push(format!("{name}: split channel pair into ordered mono tracks"));
             // One place between left and right would put both channels there.
             let middle = match track_mix.pan.take() {
@@ -699,8 +721,9 @@ fn from_compound(cf: &CompoundFile<'_>, selection: Option<&str>, options: Option
             }
         }
         for (i, cuts) in lanes.into_iter().take(width).enumerate() {
-            let name = if width == 2 { format!("{name} [{}]", i + 1) } else { name.clone() };
-            out.tracks.push(AudioTrack { name, cuts, duration: er.units(cursor)?, mix: track_mix.clone() });
+            let name = if width == 2 && !stereo { format!("{name} [{}]", i + 1) } else { name.clone() };
+            let side = stereo.then_some(if i == 0 { Side::Left } else { Side::Right });
+            out.tracks.push(AudioTrack { name, cuts, duration: er.units(cursor)?, mix: track_mix.clone(), side });
         }
     }
     out.sources = files.sources;

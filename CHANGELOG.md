@@ -569,6 +569,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
   `model::TrackMix`. Clip gain is then the clip's own alone. `aaf::write_with_track_mix` writes them.
 - What the other functions return is unchanged. `turnover::AudioTrack` is now `#[non_exhaustive]`.
 
+### craft-aaf: both channels of a stereo track
+
+- A sound track can join two mono channels. `Preview` returned only the left one. `Preview::open_with_stereo` with
+  `Preview::right_channel` returns the right one too.
+- `turnover::Options::with_stereo` marks the two channels a turnover returns as mono tracks (`AudioTrack::side`), so an
+  app can make them one stereo track with its own pan.
+- A gain around silence no longer warns about several clips. What the other functions return is otherwise unchanged.
+
 ### craft-psd: stricter 1-bit plane and layer RGBA conversion
 
 - `unpack_bits` and `plane_to_u8` at depth 1 now return `PsdError::Invalid` when the packed data is

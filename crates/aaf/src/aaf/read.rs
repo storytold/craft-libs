@@ -11,6 +11,8 @@ use crate::{Error, Report, Result};
 
 type MobId = [u8; 32];
 
+const FIRST_INPUT: &str = "effects other than audio gain are not imported (their first input is used)";
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum DataKind {
     Picture,
@@ -182,12 +184,31 @@ pub(super) fn usable(gain: Gain) -> Option<Gain> {
     .then_some(gain)
 }
 
+/// The two inputs of an operation that joins a left and a right channel, both as long as it is.
+fn channel_pair(og: &Obj) -> Option<[&Obj; 2]> {
+    let op = og.weak_key(pid::OPERATION).and_then(|k| <Auid>::try_from(k).ok());
+    match og.objs(pid::INPUT_SEGMENTS) {
+        [left, right] if op == Some(def::CHANNEL_COMBINER) && [left, right].iter().all(|i| len_of(i) == len_of(og)) => Some([left, right]),
+        _ => None,
+    }
+}
+
+/// The right channel of each sound track that joins two mono channels, by its composition and its
+/// place in it.
+pub(super) type RightChannels = HashMap<(usize, usize), CTrack>;
+
 /// Each sound track's own gain and pan, by its composition and its place in it.
 pub(super) type TrackMixes = HashMap<(usize, usize), TrackMix>;
 
 struct R<'a> {
     /// Set to read the tracks' own gain and pan apart from their clips'.
     track_mixes: Option<&'a mut TrackMixes>,
+    /// Set to read both channels of the tracks that join two.
+    right_channels: Option<&'a mut RightChannels>,
+    /// The input of a joined pair being read: 0 is the left one.
+    side: usize,
+    /// The number of joined pairs met in the track so far.
+    pairs: u32,
     report: &'a mut Report,
     options: super::ReadOptions,
     mobs: HashMap<MobId, &'a Obj>,
@@ -244,13 +265,15 @@ pub(crate) fn read(
 ) -> Result<Document> {
     let mut root = store::read(bytes).map_err(|e| Error::Parse { format: "AAF", message: e })?;
     super::classes::resolve(&mut root);
-    document(&root, options, report, None, &|_| None, Extras { references, track_mixes: None }, |_, _, _| {})
+    document(&root, options, report, None, &|_| None, Extras { references, ..Default::default() }, |_, _, _| {})
 }
 
 /// What [`document`] fills in beside the document, when it is given.
+#[derive(Default)]
 pub(super) struct Extras<'a> {
     pub references: Option<&'a mut BTreeMap<usize, super::FileReference>>,
     pub track_mixes: Option<&'a mut TrackMixes>,
+    pub right_channels: Option<&'a mut RightChannels>,
 }
 
 /// Visit the concrete file source behind each model source index, including nested edits.
@@ -279,6 +302,9 @@ pub(super) fn document(
     }
     let mut r = R {
         track_mixes: extras.track_mixes,
+        right_channels: extras.right_channels,
+        side: 0,
+        pairs: 0,
         report,
         deferred,
         deferred_rate,
@@ -426,13 +452,14 @@ impl R<'_> {
                     let layered = !layers.is_empty();
                     let whole = units_to_ticks(len_of(seg), er.0, er.1);
                     // A nested composition's tracks are read as its clips play them.
-                    let seg = if ckind == CKind::Sound && slot.is_none() && self.open.len() <= 1 {
-                        self.track_mix(seg, whole, units_to_ticks(origin.max(0), er.0, er.1), comp.tracks.len())
-                    } else {
-                        seg
-                    };
+                    let own = ckind == CKind::Sound && slot.is_none() && self.open.len() <= 1;
+                    let seg = if own { self.track_mix(seg, whole, units_to_ticks(origin.max(0), er.0, er.1), comp.tracks.len()) } else { seg };
                     for layer in if layered { layers } else { vec![seg] } {
+                        // A nested composition is read in the middle of the track that plays it, whose count goes on after.
+                        let outer = std::mem::take(&mut self.pairs);
                         let mut items = self.segment(layer, er, ckind, 0);
+                        let right = if own && self.pairs > 0 { self.right_channel(layer, er, &items) } else { None };
+                        self.pairs = outer;
                         if layered {
                             fit(&mut items, whole);
                         }
@@ -462,7 +489,15 @@ impl R<'_> {
                             na += 1;
                             na
                         };
-                        comp.tracks.push(CTrack { kind: ckind, name, number: if number > 0 && !layered { number } else { n }, channels, items });
+                        let number = if number > 0 && !layered { number } else { n };
+                        if let (Some(mut items), Some(rights)) = (right, self.right_channels.as_deref_mut()) {
+                            if origin > 0 {
+                                trim_front(&mut items, units_to_ticks(origin, er.0, er.1));
+                            }
+                            let track = CTrack { kind: ckind, name: name.clone(), number, channels, items };
+                            rights.insert((self.doc.compositions.len(), comp.tracks.len()), track);
+                        }
+                        comp.tracks.push(CTrack { kind: ckind, name, number, channels, items });
                     }
                 }
                 DataKind::Other => self.report.info("a slot of an unsupported data kind was skipped"),
@@ -533,6 +568,8 @@ impl R<'_> {
                     self.report.info("an effect without input was imported as a gap");
                     return vec![CItem::Filler(len)];
                 };
+                let wanted = self.right_channels.is_some() && kind == CKind::Sound && self.open.len() <= 1;
+                let pair = if wanted { channel_pair(c) } else { None };
                 let gain = if is_gain(c) {
                     let gain = amplitude(c, len);
                     if gain.is_none() {
@@ -540,10 +577,14 @@ impl R<'_> {
                     }
                     gain
                 } else {
-                    self.report.warn("effects other than audio gain are not imported (their first input is used)");
+                    if pair.is_some() {
+                        self.pairs = self.pairs.saturating_add(1);
+                    } else {
+                        self.report.warn(FIRST_INPUT);
+                    }
                     None
                 };
-                let mut items = self.segment(input, rate, kind, depth);
+                let mut items = self.segment(pair.map_or(input, |p| p[self.side]), rate, kind, depth);
                 // the operation's length rules
                 fit(&mut items, len);
                 if let Some(g) = gain {
@@ -557,6 +598,8 @@ impl R<'_> {
                                     .warn("nested audio gains could not be combined; the inner gain was kept and the outer gain was bypassed"),
                             },
                         },
+                        // Silence has no level to lose.
+                        items if !items.iter().any(|i| matches!(i, CItem::Clip(_))) => {}
                         _ => self.report.warn("audio gain around several clips was not imported"),
                     }
                 }
@@ -593,6 +636,34 @@ impl R<'_> {
                 vec![CItem::Filler(len)]
             }
         }
+    }
+
+    /// The right channel of a track whose left one gave `left`, both of mono sources. Where only
+    /// one side has a clip, the other has a gap.
+    fn right_channel(&mut self, seg: &Obj, rate: (i64, i64), left: &[CItem]) -> Option<Vec<CItem>> {
+        let pairs = self.pairs;
+        let before = std::mem::take(self.report);
+        self.side = 1;
+        let items = self.segment(seg, rate, CKind::Sound, 0);
+        self.side = 0;
+        // Both reads go through what the channels share, so only what is new is added.
+        let found = std::mem::replace(self.report, before);
+        for e in found.entries {
+            if !self.report.entries.iter().any(|b| b.level == e.level && b.message == e.message) {
+                self.report.entries.push(e);
+            }
+        }
+        let mono = |i: &CItem| match i {
+            CItem::Clip(c) => self.doc.sources.get(c.source).is_some_and(|s| s.channels == 1),
+            _ => true,
+        };
+        if left.iter().chain(&items).all(mono) {
+            return Some(items);
+        }
+        for _ in 0..pairs {
+            self.report.warn(FIRST_INPUT);
+        }
+        None
     }
 
     /// The track under the gain and pan operations around the whole of it, which are kept apart.

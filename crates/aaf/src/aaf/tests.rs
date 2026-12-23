@@ -1691,7 +1691,7 @@ fn damaged_turnovers_never_panic() {
         let _ = turnover::read(&g, None);
         let _ = turnover::read_with(&g, None, turnover::Options::with_mix());
         let _ = turnover::read_with(&g, None, turnover::Options::with_track_mix());
-        let _ = preview::Preview::open_with_track_mix(std::io::Cursor::new(g), &ReadOptions::default(), &mut Report::default());
+        let _ = preview::Preview::open_with_stereo(std::io::Cursor::new(g), &ReadOptions::default(), &mut Report::default());
     }
     // A gain as long as a length can be, in a slot with the slowest rate there is.
     let mut root = turnover_root();
@@ -2279,6 +2279,106 @@ fn turnover_handles_single_clip_sequences_inside_gain_and_pan() {
         assert_eq!(result.tracks[0].cuts.len(), 1);
         assert!(result.warnings.iter().any(|s| s.contains("bypassed")));
     }
+}
+
+/// A composition whose first track joins its two mono channels, the right one silent when asked.
+fn stereo_root(silent_right: bool) -> Obj {
+    let mut root = turnover_root();
+    let comp = turnover_mobs(&mut root).iter().find(|m| m.class == cls::COMPOSITION_MOB).unwrap();
+    let clips = comp.objs(pid::SLOTS).iter().filter_map(|s| s.strong(pid::SEGMENT)).flat_map(|s| s.objs(pid::COMPONENTS));
+    let mut pair: Vec<_> = clips.filter(|x| x.class == cls::SOURCE_CLIP).cloned().collect();
+    if silent_right {
+        pair[1].set(pid::SOURCE_ID, Value::Data(vec![0; 32]));
+    }
+    let n = pair[0].i64(pid::LENGTH).unwrap();
+    let level = |op, parameter: store::Auid, quarters, input: Obj| {
+        let value = Obj::new(cls::CONSTANT_VALUE)
+            .data_prop(pid::PARAMETER_DEFINITION, parameter.to_vec())
+            .data_prop(pid::CONSTANT_VALUE, write::indirect(def::TYPE_RATIONAL, &store::rational(quarters, 4)));
+        audio_group(op, input.i64(pid::LENGTH).unwrap(), vec![input]).with(pid::PARAMETERS, Value::StrongVec(vec![value]))
+    };
+    let track = turnover_track(&mut root);
+    let joined = level(def::MONO_AUDIO_GAIN, def::PARAM_AMPLITUDE, 2, audio_group(def::CHANNEL_COMBINER, n, pair));
+    // Several components, so the clip's gain can't pass for the track's.
+    let items = objs_mut(track, pid::COMPONENTS);
+    items[0] = joined;
+    items.push(sound_component(cls::FILLER, n));
+    let whole: i64 = items.iter().map(|c| c.i64(pid::LENGTH).unwrap()).sum();
+    track.set(pid::LENGTH, Value::Data(whole.to_le_bytes().to_vec()));
+    *track = level(def::MONO_AUDIO_PAN, def::PARAM_PAN, 1, track.clone());
+    root
+}
+
+/// Both readers give the two channels of a stereo track, with its gain and pan, when asked to.
+#[test]
+fn a_stereo_track_keeps_its_right_channel_gain_and_pan() {
+    use turnover::{Options, Side};
+    let half = Some(Gain::Constant(0.5));
+    let quarter = Some(Gain::Constant(0.25));
+    let clips =
+        |t: &crate::model::CTrack| -> Vec<_> { t.items.iter().filter_map(|i| if let CItem::Clip(c) = i { Some(c.clone()) } else { None }).collect() };
+    for silent in [false, true] {
+        let bytes = store::write(&stereo_root(silent), craft_cfb::Version::V4).unwrap();
+        let t = turnover::read_with(&bytes, None, Options::with_track_mix().with_stereo()).unwrap();
+        assert_eq!(t.tracks.iter().map(|t| t.side).collect::<Vec<_>>(), [Some(Side::Left), Some(Side::Right), None]);
+        assert_eq!((&t.tracks[0].name, &t.tracks[0].mix), (&t.tracks[1].name, &t.tracks[1].mix));
+        assert_eq!(t.tracks[0].mix.pan, quarter);
+        assert!(!t.warnings.iter().any(|w| w.contains("pair")), "{:?}", t.warnings);
+        assert_eq!(t.tracks[1].cuts.len(), usize::from(!silent));
+
+        let mut report = Report::default();
+        let options = ReadOptions::default();
+        let p = preview::Preview::open_with_stereo(std::io::Cursor::new(bytes.clone()), &options, &mut report).unwrap();
+        assert!(!report.has_warnings(), "{report}");
+        assert_eq!(p.track_mix(0, 0).unwrap().pan, quarter);
+        assert!(p.right_channel(0, 1).is_none(), "a mono track has no right channel");
+        let (left, right) = (&p.document().compositions[0].tracks[0], p.right_channel(0, 0).unwrap());
+        let length = |t: &crate::model::CTrack| t.items.iter().map(|i| i.len().0).sum::<i64>();
+        assert_eq!(length(left), length(right));
+        let (l, r) = (clips(left), clips(right));
+        assert_eq!((l.len(), r.len()), (1, usize::from(!silent)));
+        assert_eq!(l[0].gain, half);
+        if let [r] = r.as_slice() {
+            assert_ne!(p.document().sources[l[0].source].name, p.document().sources[r.source].name);
+            assert_eq!(r.gain, half);
+        }
+        // An app that doesn't ask still hears that a channel is missing.
+        let mut report = Report::default();
+        let p = preview::Preview::open_with_track_mix(std::io::Cursor::new(bytes), &options, &mut report).unwrap();
+        assert!(p.right_channel(0, 0).is_none() && report.has_warnings());
+    }
+}
+
+/// A nested composition is read in the middle of the track that plays it. That track still counts as stereo,
+/// so a right channel that can't be read is reported.
+#[test]
+fn a_nested_composition_after_a_stereo_clip_keeps_the_warning() {
+    let mut root = stereo_root(false);
+    let comp = |root: &mut Obj| turnover_mobs(root).iter().find(|m| m.class == cls::COMPOSITION_MOB).unwrap().clone();
+    let mut inner = comp(&mut turnover_root());
+    inner.set(pid::MOB_ID, Value::Data(vec![7; 32]));
+    let plays = |s: &&Obj| s.strong(pid::SEGMENT).is_some_and(|g| g.objs(pid::COMPONENTS).iter().any(|c| c.class == cls::SOURCE_CLIP));
+    let slot = inner.objs(pid::SLOTS).iter().find(plays).unwrap().u32(pid::SLOT_ID).unwrap();
+    let outer = turnover_mobs(&mut root).iter_mut().find(|m| m.class == cls::COMPOSITION_MOB).unwrap();
+    let track = objs_mut(outer, pid::SLOTS)
+        .iter_mut()
+        .filter_map(|s| s.get(pid::SEGMENT).is_some().then(|| strong_mut(s, pid::SEGMENT)))
+        .find(|s| s.class == cls::OPERATION_GROUP)
+        .unwrap();
+    let items = objs_mut(&mut objs_mut(track, pid::INPUT_SEGMENTS)[0], pid::COMPONENTS);
+    // The silence after the stereo clip becomes the nested composition, of the same length.
+    let pair = &items[0].objs(pid::INPUT_SEGMENTS)[0];
+    let mut nested = pair.objs(pid::INPUT_SEGMENTS)[0].clone();
+    nested.set(pid::SOURCE_ID, Value::Data(vec![7; 32]));
+    nested.set(pid::SOURCE_MOB_SLOT_ID, Value::Data(slot.to_le_bytes().to_vec()));
+    *items.last_mut().unwrap() = nested;
+    turnover_mobs(&mut root).push(inner);
+
+    let bytes = store::write(&root, craft_cfb::Version::V4).unwrap();
+    let mut report = Report::default();
+    let p = preview::Preview::open_with_stereo(std::io::Cursor::new(bytes), &ReadOptions::default(), &mut report).unwrap();
+    assert_eq!(p.document().nested.len(), 1);
+    assert!(p.right_channel(0, 0).is_some() || report.to_string().contains("first input"), "{report}");
 }
 
 #[test]

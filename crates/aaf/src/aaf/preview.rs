@@ -11,7 +11,7 @@ use super::{
 };
 use crate::{
     Error, Report, Result,
-    model::{Document, TrackMix},
+    model::{CTrack, Document, TrackMix},
 };
 use craft_cfb::{CompoundFile, Limits};
 
@@ -21,6 +21,7 @@ pub struct Preview {
     document: Document,
     embedded: HashMap<usize, Embedded>,
     track_mixes: read::TrackMixes,
+    right_channels: read::RightChannels,
 }
 
 struct Embedded {
@@ -73,17 +74,24 @@ impl Preview {
     /// Parse editorial metadata from a seekable input. No embedded essence is read, except the first
     /// bytes of a stream whose sample rate only its WAVE header gives.
     pub fn open(reader: impl Read + Seek + Send + 'static, options: &ReadOptions, report: &mut Report) -> Result<Self> {
-        Self::parse(reader, options, report, false)
+        Self::parse(reader, options, report, false, false)
     }
 
     /// Like [`Preview::open`], but reads the gain and pan around whole sound tracks for
     /// [`Preview::track_mix`]. Without it they are dropped with a warning, except the gain of a track
     /// of one clip, which becomes the clip's.
     pub fn open_with_track_mix(reader: impl Read + Seek + Send + 'static, options: &ReadOptions, report: &mut Report) -> Result<Self> {
-        Self::parse(reader, options, report, true)
+        Self::parse(reader, options, report, true, false)
     }
 
-    fn parse(reader: impl Read + Seek + Send + 'static, options: &ReadOptions, report: &mut Report, track_mix: bool) -> Result<Self> {
+    /// Like [`Preview::open_with_track_mix`], but also reads the right channel of the sound tracks that
+    /// join two mono ones, for [`Preview::right_channel`]. Without it only their left channel is read,
+    /// with a warning.
+    pub fn open_with_stereo(reader: impl Read + Seek + Send + 'static, options: &ReadOptions, report: &mut Report) -> Result<Self> {
+        Self::parse(reader, options, report, true, true)
+    }
+
+    fn parse(reader: impl Read + Seek + Send + 'static, options: &ReadOptions, report: &mut Report, track_mix: bool, stereo: bool) -> Result<Self> {
         let cf = CompoundFile::open_reader(reader, Limits::default()).map_err(error)?;
         let mut found = Vec::new();
         let mut root = store::read_tree(&cf, Some(&mut found)).map_err(error)?;
@@ -101,7 +109,12 @@ impl Preview {
         };
         let mut embedded = HashMap::new();
         let mut track_mixes = read::TrackMixes::new();
-        let extras = read::Extras { references: None, track_mixes: track_mix.then_some(&mut track_mixes) };
+        let mut right_channels = read::RightChannels::new();
+        let extras = read::Extras {
+            references: None,
+            track_mixes: track_mix.then_some(&mut track_mixes),
+            right_channels: stereo.then_some(&mut right_channels),
+        };
         let document = read::document(&root, options, report, Some(&streams), &rate, extras, |index, id, desc| {
             if let Some(&entry) = streams.get(&id)
                 && let Some(e) = cf.entry(entry)
@@ -109,7 +122,7 @@ impl Preview {
                 embedded.insert(index, Embedded { entry, pcm: layout(desc, e.size) });
             }
         })?;
-        Ok(Self { cf, document, embedded, track_mixes })
+        Ok(Self { cf, document, embedded, track_mixes, right_channels })
     }
 
     /// The editorial model. Each nested reference exposes its addressed slot. The primary
@@ -122,6 +135,15 @@ impl Preview {
     /// when it has any and [`Preview::open_with_track_mix`] opened the file.
     pub fn track_mix(&self, composition: usize, track: usize) -> Option<&TrackMix> {
         self.track_mixes.get(&(composition, track))
+    }
+
+    /// The right channel of a sound track that joins two mono ones, by its composition and its place
+    /// among that one's tracks, when [`Preview::open_with_stereo`] opened the file. The track itself is
+    /// the left channel, and the mix of [`Preview::track_mix`] is that of both. The two have their cuts
+    /// at the same times. A clip that is in only one of them leaves the other silent there, and one
+    /// that joins no channels is in both.
+    pub fn right_channel(&self, composition: usize, track: usize) -> Option<&CTrack> {
+        self.right_channels.get(&(composition, track))
     }
 
     /// Whether the given document source has an embedded essence stream.
