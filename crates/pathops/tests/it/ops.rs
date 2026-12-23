@@ -998,6 +998,21 @@ fn remove_redundant_collinear_and_curve() {
 }
 
 #[test]
+fn remove_redundant_line_joints_share_the_original_tolerance() {
+    use kurbo::ParamCurveNearest;
+
+    let points = [(0.0, 0.0), (1.0, 1.2), (2.0, 0.8), (3.0, 0.0)].map(|(x, y)| Point::new(x, y));
+    let path = PathData::single(SubPath::polyline(&points, false));
+    let simplified = remove_redundant_points(&path, 1.0);
+    assert_eq!(simplified.anchor_count(), 3);
+    let outline = simplified.to_bezpath();
+    for point in points {
+        let distance_sq = outline.segments().map(|seg| seg.nearest(point, 1e-9).distance_sq).fold(f64::INFINITY, f64::min);
+        assert!(distance_sq <= 1.0, "original anchor {point:?} is outside tolerance");
+    }
+}
+
+#[test]
 fn add_anchor_points_doubles() {
     let c = circle(0.0, 0.0, 10.0);
     let a = add_anchor_points(&c);

@@ -443,6 +443,8 @@ impl ListRow<'_> {
                 check_box: toggle.check_box,
                 cell: if cells { crate::runtime::access::sub_node_id(id, TOGGLE_CELL.at(at as u64)) } else { id },
                 key: toggle.key.clone(),
+                // `toggle_parts` tips every cell: with its own tooltip, its column's key, or its name.
+                tipped: true,
             })
             .collect();
         crate::contract::put_toggle_names(cx.ui.ctx(), cx.resolved.id, names);
@@ -469,24 +471,58 @@ impl ListRow<'_> {
 
     /// The width of the line of components under the text, with the gaps between them.
     pub(super) fn below_width(&self, sizes: &Sizes) -> f32 {
-        let widths: Vec<f32> = self.below.iter().filter_map(|below| below.size).map(|size| size.ideal.x).collect();
-        widths.iter().sum::<f32>() + sizes.gap * widths.len().saturating_sub(1) as f32
+        let (count, width) =
+            self.below.iter().filter_map(|below| below.size).fold((0usize, -0.0_f32), |(count, width), size| (count + 1, width + size.ideal.x));
+        width + sizes.gap * count.saturating_sub(1) as f32
     }
 
-    /// The height of the progress line, a caption line at the bottom of the label band; 0 without progress.
+    /// The height of the progress line, a caption line at the bottom of the label band, or the height of the component
+    /// at its end where that is taller; 0 without progress.
     pub(super) fn progress_line(&self, sizes: &Sizes) -> f32 {
-        if self.progress.is_some() { sizes.detail_line } else { 0.0 }
+        if self.progress.is_some() { sizes.detail_line.max(self.progress_field_size().y) } else { 0.0 }
     }
 
-    /// The part of the label band the progress bar takes, for wrapped lines `lines` high as `text_block` takes them:
-    /// the band's bottom line, or on a card the line between the label and the detail.
-    pub(super) fn progress_band(&self, label: Rect, sizes: &Sizes, lines: f32) -> Rect {
+    /// The measured size of the component at the end of the progress line; zero without one.
+    fn progress_field_size(&self) -> Vec2 {
+        self.progress_field.as_ref().and_then(|field| field.size).map_or(Vec2::ZERO, |size| size.ideal)
+    }
+
+    /// The width the component at the end of the progress line takes from the bar, with the gap before it.
+    pub(super) fn progress_field_width(&self, sizes: &Sizes) -> f32 {
+        let width = self.progress_field_size().x;
+        if width > 0.0 { width + sizes.gap } else { 0.0 }
+    }
+
+    /// The progress line in the label band, for wrapped lines `lines` high as `text_block` takes them: the band's bottom
+    /// line, or on a card the line between the label and the detail.
+    fn progress_row(&self, label: Rect, sizes: &Sizes, lines: f32) -> Rect {
         let line = self.progress_line(sizes);
         let top = match self.progress_layout {
             ProgressLayout::Line => label.bottom() - line,
             ProgressLayout::Card => self.text_block(label, sizes, lines).1 + self.label_height(sizes),
         };
         Rect::from_x_y_ranges(label.x_range(), top..=top + line)
+    }
+
+    /// The part of the progress line the bar takes: all of it, less the component at its end edge and the gap before
+    /// that, with the bar's caption line centred in the line's height.
+    pub(super) fn progress_band(&self, label: Rect, sizes: &Sizes, lines: f32, rtl: bool) -> Rect {
+        let row = self.progress_row(label, sizes, lines);
+        let field = self.progress_field_width(sizes).min(row.width());
+        let x = if rtl { row.left() + field..=row.right() } else { row.left()..=row.right() - field };
+        let top = row.center().y - sizes.detail_line / 2.0;
+        Rect::from_x_y_ranges(x, top..=top + sizes.detail_line.min(row.height()))
+    }
+
+    /// Where the component at the end of the progress line stands: at the line's end edge, centred in its height, as
+    /// wide as it measures up to the line's width; `None` without one or without progress.
+    pub(super) fn progress_field_rect(&self, label: Rect, sizes: &Sizes, lines: f32, rtl: bool) -> Option<Rect> {
+        self.progress?;
+        let size = self.progress_field.as_ref()?.size?.ideal;
+        let row = self.progress_row(label, sizes, lines);
+        let width = size.x.min(row.width());
+        let x = if rtl { row.left() } else { row.right() - width };
+        Some(Rect::from_min_size(Pos2::new(x, row.center().y - size.y / 2.0), Vec2::new(width, size.y)))
     }
 
     /// The label's line, or its field's height.

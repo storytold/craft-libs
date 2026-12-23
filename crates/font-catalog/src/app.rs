@@ -32,7 +32,8 @@
 //! - CLI: [`configure`] instead of [`start`]: the first lookup scans and waits for it, and nothing
 //!   polls.
 //! - wasm: there are no folders, no font service and no threads. Fonts come in through
-//!   [`Catalog::add_bytes`]; [`start`] polls nothing and [`on_activated`] does nothing.
+//!   [`Catalog::add_bytes`]; [`start`] scans on the calling thread and polls nothing, and
+//!   [`on_activated`] does nothing.
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
@@ -75,8 +76,9 @@ impl Default for AppFonts {
 }
 
 /// Start the global catalog for a desktop or web app: [`configure`], the first scan on a
-/// background thread, and the font store poll. It doesn't wait for the scan. Call it once, before
-/// the first window and before anything else uses [`Catalog::global`] or [`on_activated`].
+/// background thread, and the font store poll. It doesn't wait for the scan, except on a target
+/// without threads (wasm32), where the scan runs on this thread before it returns. Call it once,
+/// before the first window and before anything else uses [`Catalog::global`] or [`on_activated`].
 pub fn start(fonts: AppFonts) -> &'static Arc<Catalog> {
     let poll = fonts.store_poll;
     let catalog = configure(fonts);

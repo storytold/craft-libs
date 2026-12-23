@@ -46,9 +46,9 @@ mod values;
 mod view;
 
 pub use app_values::{AppValues, EnvValue, StyleValue};
-pub use craft_platform::appearance::SystemReader;
+pub use craft_platform::appearance::{CaretBlink, SystemReader};
 use host_words::{host_dates, host_format, host_words};
-pub use overrides::{Overrides, ThemeScope, WheelScope, WordsOverride, in_room, with_env};
+pub use overrides::{Overrides, ThemeScope, WheelScope, WordsOverride, in_room, with_env, with_values};
 pub use root::{ResolvedRoot, RootEnv};
 pub use scrub::ScrubDrags;
 pub use system::{SystemState, system_appearance, system_text_scale};
@@ -56,7 +56,10 @@ pub(crate) use tokens::TokenInputs;
 #[cfg(feature = "testing")]
 pub(crate) use tokens::root_token_resolves;
 use tokens::tokens_for;
-pub use values::{AltCodeKeys, AltCodePages, ArenaId, ColumnAlign, InBar, MotionPolicy, PaneEdge, PopupRegion, RowPressed, Scale, WheelSpeed};
+pub use values::{
+    AltCodeKeys, AltCodePages, ArenaId, ColumnAlign, InBar, MotionPolicy, PaneEdge, PopupRegion, PressKeepsFocus, RowPressed, Scale, ScaleChoice,
+    WheelSpeed,
+};
 pub use view::EnvView;
 
 /// The inherited context of a `Ui`: one `Arc` clone per read.
@@ -142,9 +145,9 @@ pub(crate) struct Flow {
     cell: Option<(u32, bool)>,
     /// Top relative to the view's room, and height, of the settled grid row its Fill child takes.
     grid_row: Option<(u32, u32)>,
-    /// The bits of the centre and height of the row line a memoized view's children take their slots on
-    /// (`Flow::on_line`), so a moved line runs the view.
-    line: Option<(u32, u32)>,
+    /// The bits of the centre and height, and whether the row line a memoized view's children take their slots on
+    /// (`Flow::on_line`) is settled. A moved or newly settled line runs the view.
+    line: Option<(u32, u32, bool)>,
     /// The bits of the height of the wrapping row's line the view's direct children take (`Scoped::view_line`), so a
     /// line of another height runs the view.
     wrap_line: Option<u32>,
@@ -209,10 +212,10 @@ impl Flow {
         Flow { share: share.map(f32::to_bits), ..self }
     }
 
-    /// These facts for a view whose children take their slots on the row line `line` (`centre`, `height`).
-    pub(crate) fn on_line(self, line: Option<(Option<f32>, Option<f32>)>) -> Flow {
+    /// These facts for a view whose children take their slots on the row line `line`.
+    pub(crate) fn on_line(self, line: Option<RowLine>) -> Flow {
         let bits = |value: Option<f32>| value.map_or(u32::MAX, f32::to_bits);
-        Flow { line: line.map(|(centre, height)| (bits(centre), bits(height))), ..self }
+        Flow { line: line.map(|line| (bits(line.centre), bits(line.height), line.settled)), ..self }
     }
 }
 
@@ -326,6 +329,11 @@ pub struct Scoped {
     pub(crate) view_line: Option<ViewLine>,
     /// The memoized view whose direct children are allocated in this room.
     pub(crate) memo_child_owner: Option<Id>,
+    /// The group whose toggles one drag sweeps, when it is not the layout a toggle stands in: that of the enclosing
+    /// container with `ContainerProps::toggle_sweep`, or for what a labeled row shows, the group the row itself stands in.
+    /// A container with a header, a collection's row and a popup, dialog or window opened inside start without one.
+    /// Part of `memo_scope_key`: a memoized view keeps the groups of its toggles (`replay::Facts::sweep_groups`).
+    pub(crate) sweep_group: Option<Id>,
     /// A rule precedes the start of the body this scope opens: its container draws one under its header, or draws
     /// nothing of its own and itself follows one. The body's layout opens its flow start with it.
     pub(crate) after_rule: bool,
@@ -354,6 +362,10 @@ pub struct Scoped {
     /// The shrink step of the unwrapped `Row` or `Stack` body that encloses the scope, as its direct children in flow
     /// take part in it.
     pub(crate) shrink: Option<Shrink>,
+    /// The shrinking `Row` body whose counting sweep (`Shrink::Count`) runs the container whose body the scope is, as
+    /// one of that row's units: a `Row` body here hands that row its ranked units (`layout::run_shrinking`). Each
+    /// container sets it for its body, `None` outside such a sweep; the row's own sweeps clear it for its children.
+    pub(crate) shrink_unit_of: Option<Id>,
     /// The sweep of the content-sized `Stack` column that encloses the scope, as its direct children in flow see it:
     /// a held fill-width child reports the width it measured at, and after the column's second sweep measures and
     /// shows at the width the column settled on (`ColumnSweep`).
@@ -672,6 +684,7 @@ impl Scoped {
         self.cell_fills = CellFill::Own;
         self.least = false;
         self.bracket = None;
+        self.sweep_group = None;
         self.measure = None;
         self.arena = None;
         self.roving = None;
@@ -697,6 +710,7 @@ impl Scoped {
         self.panel_rect = None;
         self.footer_slot = None;
         self.inherited_mut().values.set(InBar(false));
+        self.inherited_mut().values.set(PressKeepsFocus(false));
         self.inherited_mut().values.set(windows::OnMoveBand(false));
     }
 
@@ -732,6 +746,7 @@ impl Scoped {
         self.fill_view = None;
         self.content_fill_view = None;
         self.shrink = None;
+        self.shrink_unit_of = None;
         self.column = None;
         self.offered = None;
         self.shown_least = None;
@@ -757,6 +772,7 @@ impl Scoped {
             || self.fill_view.is_some()
             || self.content_fill_view.is_some()
             || self.shrink.is_some()
+            || self.shrink_unit_of.is_some()
             || self.column.is_some()
             || self.offered.is_some()
             || self.shown_least.is_some()
@@ -877,6 +893,7 @@ impl Scoped {
             // compare `EnvKey`, so a size measured for another OS must not match.
             key.feed_hash(&self.os);
             key.feed_hash(&(self.arena, self.roving, self.item, self.row, self.scroll_owner.map(|owner| (owner.id, owner.view))));
+            key.feed_hash(&self.sweep_group);
             // The scale only: a zoom re-measures, a pan moves the settled region, which the layer's transform places.
             key.feed_hash(&self.view_scale.to_bits());
             self.footer_slot.map(|slot| (slot.owner, slot.size)).key(&mut key);
@@ -1029,17 +1046,20 @@ impl Env {
         let app = host.as_ref().and_then(|host| craft_theme::AppId::parse(host.app().id).ok());
         let inputs = TokenInputs::of(root, resolved, app);
         let tokens = tokens_for(ctx, &inputs);
-        let motion = MotionPolicy::new(motion_mode(ctx, resolved.motion), tokens.tokens().motion);
+        let mut motion = MotionPolicy::new(motion_mode(ctx, resolved.motion), tokens.tokens().motion);
+        motion.caret = system::caret_blink(ctx);
         let os = windows::os_of(ctx);
         let scale = Scale(pixels_per_point);
         let line_ratio = crate::fonts::stack_facts(ctx).line_ratio;
         let shell = Arc::new(windows::shell_of(ctx, pass::current_viewport(ctx)));
         let active = shell.window.active;
         let keyboard = Arc::new(crate::runtime::keys::layout_of(ctx));
-        // The window facts, the safe rect and the layout are tracked inputs: a view that read them runs when they change.
+        // The window facts, the safe rect, the layout and the caret blink are tracked inputs: a view that read them runs
+        // when they change.
         let safe = crate::runtime::egui::areas::safe_rect_raw(ctx);
         crate::runtime::inputs::observe(ctx, crate::runtime::inputs::Input::Shell, ((*shell).clone(), safe));
         crate::runtime::inputs::observe(ctx, crate::runtime::inputs::Input::Keyboard, (*keyboard).clone());
+        crate::runtime::inputs::observe(ctx, crate::runtime::inputs::Input::Caret, motion.caret);
         let words = host_words(ctx, host.as_ref());
         let key = EnvKey::new(tokens.key(), root.direction, scale, os, active, root.values.style_hash())
             .with_line(line_ratio)
@@ -1106,6 +1126,7 @@ impl Env {
                 view_cell: None,
                 view_line: None,
                 memo_child_owner: None,
+                sweep_group: None,
                 after_rule: false,
                 column_row: false,
                 bracket: None,
@@ -1115,6 +1136,7 @@ impl Env {
                 fill_view: None,
                 content_fill_view: None,
                 shrink: None,
+                shrink_unit_of: None,
                 column: None,
                 least: false,
                 offered: None,
