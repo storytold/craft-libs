@@ -1689,7 +1689,18 @@ fn damaged_turnovers_never_panic() {
             g[at] = (seed >> 40) as u8;
         }
         let _ = turnover::read(&g, None);
+        let _ = turnover::read_with(&g, None, turnover::Options::with_mix());
     }
+    // A gain as long as a length can be, in a slot with the slowest rate there is.
+    let mut root = turnover_root();
+    let clip = sound_component(cls::SOURCE_CLIP, i64::MAX);
+    *turnover_track(&mut root) = audio_group(def::MONO_AUDIO_GAIN, i64::MAX, vec![clip]);
+    let comp = turnover_mobs(&mut root).iter_mut().find(|m| m.class == cls::COMPOSITION_MOB).unwrap();
+    for slot in objs_mut(comp, pid::SLOTS) {
+        slot.set(pid::EDIT_RATE, Value::Data(store::rational(1, i64::from(i32::MAX))));
+    }
+    let bytes = store::write(&root, craft_cfb::Version::V4).unwrap();
+    assert!(turnover::read_with(&bytes, None, turnover::Options::with_mix()).is_err());
 }
 
 #[test]
@@ -1915,8 +1926,63 @@ fn a_turnover_combines_nested_gains_and_says_what_it_leaves_out() {
         let t = read(seq(vec![gain(value, clip.clone())]));
         assert!(t.tracks[0].cuts[0].mix.gain.is_none() && bypassed(&t), "{value:?}: {:?}", t.warnings);
     }
-    let t = read(audio_group(def::MONO_AUDIO_PAN, n, vec![clip]));
+    let t = read(audio_group(def::MONO_AUDIO_PAN, n, vec![clip.clone()]));
     assert!(t.tracks[0].cuts[0].mix.gain.is_none() && bypassed(&t), "pan is not gain: {:?}", t.warnings);
+    let mut older = gain(Some((1, 2)), clip.clone());
+    older.set(pid::OPERATION, Value::Weak(path::OPERATION_DEFS.to_vec(), pid::IDENTIFICATION, def::MONO_AUDIO_PAN.to_vec()));
+    let t = read(older);
+    assert!(t.tracks[0].cuts[0].mix.gain == Some(Gain::Constant(0.5)) && !bypassed(&t), "unless an older file says so: {:?}", t.warnings);
+
+    // A gain on the recording itself, under one on the clip.
+    let mut root = turnover_root();
+    let master = turnover_mobs(&mut root).iter_mut().find(|m| m.class == cls::MASTER_MOB).unwrap();
+    for slot in objs_mut(master, pid::SLOTS) {
+        let segment = strong_mut(slot, pid::SEGMENT);
+        *segment = gain(Some((1, 2)), segment.clone());
+    }
+    *turnover_track(&mut root) = gain(Some((1, 2)), clip);
+    let t = turnover::read_with(&store::write(&root, craft_cfb::Version::V4).unwrap(), None, turnover::Options::with_mix()).unwrap();
+    assert_eq!(t.tracks[0].cuts[0].mix.gain, Some(Gain::Constant(0.25)));
+}
+
+/// A dissolve longer than a clip beside it, or that runs into the clip's other dissolve, can't be
+/// played, so it stays a hard cut and is said to.
+#[test]
+fn a_turnover_dissolve_too_long_for_its_clips_stays_a_hard_cut() {
+    let source = store::read(&audio_turnover_with(|i, name| vec![clip(FrameRate::FPS_24, i, 0, 12, name)], None)).unwrap();
+    let mut root = source.clone();
+    let whole = turnover_track(&mut root).objs(pid::COMPONENTS)[0].clone();
+    let frame = whole.i64(pid::LENGTH).unwrap() / 12;
+    // Clips of these lengths in frames, with a dissolve of (length, cut point) after each but the last.
+    let fades = |lengths: &[i64], dissolves: &[(i64, i64)]| {
+        let mut items = Vec::new();
+        let mut total = 0;
+        for (i, n) in lengths.iter().enumerate() {
+            let mut clip = whole.clone();
+            clip.set(pid::LENGTH, Value::Data((n * frame).to_le_bytes().to_vec()));
+            items.push(clip);
+            total += n;
+            if let Some((n, cut)) = dissolves.get(i) {
+                let group = audio_group(def::MONO_AUDIO_DISSOLVE, n * frame, vec![]);
+                items.push(
+                    sound_component(cls::TRANSITION, n * frame)
+                        .data_prop(pid::CUT_POINT, (cut * frame).to_le_bytes().to_vec())
+                        .with(pid::OPERATION_GROUP, Value::Strong(Box::new(group))),
+                );
+                total -= n;
+            }
+        }
+        let mut root = source.clone();
+        *turnover_track(&mut root) = sound_component(cls::SEQUENCE, total * frame).with(pid::COMPONENTS, Value::StrongVec(items));
+        let bytes = store::write(&root, craft_cfb::Version::V4).unwrap();
+        let t = turnover::read_with(&bytes, None, turnover::Options::with_mix()).unwrap();
+        let hard = t.warnings.iter().any(|w| w.contains("hard cuts"));
+        (t.tracks[0].cuts.iter().map(|c| (c.mix.fade_in.is_some(), c.mix.fade_out.is_some())).collect::<Vec<_>>(), hard)
+    };
+    assert_eq!(fades(&[12, 6, 12], &[(3, 1), (3, 1)]), (vec![(false, true), (true, true), (true, false)], false), "meeting ones are kept");
+    assert_eq!(fades(&[12, 3, 12], &[(6, 0)]), (vec![(false, false); 3], true), "longer than the clip after it");
+    assert_eq!(fades(&[4, 12], &[(6, 6)]), (vec![(false, false); 2], true), "longer than the clip before it");
+    assert_eq!(fades(&[12, 12, 12], &[(10, 5), (10, 5)]), (vec![(false, true), (true, false), (false, false)], true), "overlapping");
 }
 
 #[test]

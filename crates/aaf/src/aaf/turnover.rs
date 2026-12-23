@@ -68,7 +68,8 @@ pub struct FileSource {
     /// Samples per second.
     pub sample_rate: u32,
 }
-/// A dissolve over a cut point, in seconds. The clip on each side has the media it needs for it.
+/// A dissolve over a cut point, in seconds. The clip on each side has the media it needs for it, and
+/// a clip's two dissolves don't overlap. A dissolve too long for that is left a hard cut, with a warning.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Dissolve {
@@ -107,6 +108,7 @@ impl Options {
     }
 }
 /// A cut with exact times in seconds.
+#[non_exhaustive]
 pub struct Cut {
     /// Editorial clip name.
     pub name: String,
@@ -131,6 +133,7 @@ pub struct AudioTrack {
     pub duration: Ratio,
 }
 /// Selected composition ready for host media resolution.
+#[non_exhaustive]
 pub struct Turnover {
     /// Composition name.
     pub name: Option<String>,
@@ -200,6 +203,9 @@ struct Mix {
     keep: bool,
     /// The gains [`Mix::dry`] went through since they were last taken, outermost first.
     gains: Vec<Gain>,
+    /// Within a recording's own chain, which many cuts can share: a gain line there is left out unread.
+    recorded: bool,
+    lost_gain: bool,
     bypassed: bool,
     dissolve: bool,
     muted: bool,
@@ -236,10 +242,15 @@ impl Mix {
             if !same_span(item, dry) {
                 return Err(bad("Invalid audio operation span"));
             }
-            let gain = (self.keep && is_gain(item)).then(|| amplitude(item, units_to_ticks(length(item).unwrap_or(0), rate.0, rate.1)));
-            match gain.flatten().and_then(usable) {
-                Some(gain) => self.gains.push(gain),
-                None => self.bypassed = true,
+            if self.keep && is_gain(item) {
+                let line = item.objs(pid::PARAMETERS).iter().any(|p| p.class == cls::VARYING_VALUE);
+                let gain = if self.recorded && line { None } else { amplitude(item, units_to_ticks(length(item)?, rate.0, rate.1)) };
+                match gain.and_then(usable) {
+                    Some(gain) => self.gains.push(gain),
+                    None => self.lost_gain = true,
+                }
+            } else {
+                self.bypassed = true;
             }
             item = dry;
         }
@@ -252,7 +263,7 @@ impl Mix {
         let mut all: Option<Gain> = None;
         for gain in std::mem::take(&mut self.gains).into_iter().rev() {
             if shared && matches!(gain, Gain::Varying { .. }) {
-                self.bypassed = true;
+                self.lost_gain = true;
                 continue;
             }
             all = self.combined(all, Some(gain));
@@ -264,7 +275,7 @@ impl Mix {
     fn combined(&mut self, inner: Option<Gain>, outer: Option<Gain>) -> Option<Gain> {
         let (Some(a), Some(b)) = (&inner, &outer) else { return inner.or(outer) };
         let product = compose_gain(a, b);
-        self.bypassed |= product.is_none();
+        self.lost_gain |= product.is_none();
         product.or(inner)
     }
 
@@ -283,7 +294,6 @@ impl Mix {
         {
             return Err(bad("Unsupported audio transition"));
         }
-        self.dissolve |= !self.keep;
         Ok((n - cut, cut, stored_effect(group).unwrap_or_else(|| "constant_power".into())))
     }
 }
@@ -479,8 +489,11 @@ fn from_compound(cf: &CompoundFile<'_>, selection: Option<&str>, options: Option
             && slot.class == cls::EVENT_MOB_SLOT
             && let Some((n, d)) = slot.rational(pid::EVENT_EDIT_RATE).filter(|(n, d)| *n > 0 && *d > 0)
         {
-            out.markers.extend(markers_of(seg, (n, d)));
-            continue;
+            let markers = markers_of(seg, (n, d));
+            if !markers.is_empty() {
+                out.markers.extend(markers);
+                continue;
+            }
         }
         if data_kind(seg) == DataKind::Timecode {
             if !primary.is_some_and(|p| std::ptr::eq(slot, p)) {
@@ -520,6 +533,8 @@ fn from_compound(cf: &CompoundFile<'_>, selection: Option<&str>, options: Option
         let mut cursor = 0i64;
         let mut head = 0;
         let mut fade_in: Option<Dissolve> = None;
+        // The length of that dissolve.
+        let mut faded = 0;
         component_count = component_count.checked_add(items.len()).filter(|n| *n <= 100_000).ok_or_else(|| bad("Too many audio components"))?;
         let mut iter = items.iter().peekable();
         while let Some(raw) = iter.next() {
@@ -527,17 +542,22 @@ fn from_compound(cf: &CompoundFile<'_>, selection: Option<&str>, options: Option
                 return Err(at(bad("Invalid audio sequence component")));
             }
             let (tail, next_head, effect) = if let Some(t) = iter.next_if(|t| t.class == cls::TRANSITION) {
-                if iter.peek().is_none() || data_kind(t) != DataKind::Sound {
+                let Some(next) = iter.peek().filter(|_| data_kind(t) == DataKind::Sound) else {
                     return Err(at(bad("Invalid audio transition placement")));
-                }
-                mix.trims(t).map_err(&at)?
+                };
+                let (tail, head, effect) = mix.trims(t).map_err(&at)?;
+                let long = tail + head;
+                let fits = |item: &Obj, taken: i64| item.i64(pid::LENGTH).is_some_and(|n| long <= n.saturating_sub(taken));
+                let fits = options.mix && long > 0 && fits(raw, faded) && fits(next, 0);
+                mix.dissolve |= !options.mix || (long > 0 && !fits);
+                faded = if fits { long } else { 0 };
+                (tail, head, fits.then_some(effect))
             } else {
-                (0, 0, String::new())
+                faded = 0;
+                (0, 0, None)
             };
-            let fade_out = (options.mix && (tail > 0 || next_head > 0))
-                .then(|| Ok(Dissolve { before: er.units(next_head)?, after: er.units(tail)?, effect }))
-                .transpose()
-                .map_err(&at)?;
+            let fade_out =
+                effect.map(|effect| Ok(Dissolve { before: er.units(next_head)?, after: er.units(tail)?, effect })).transpose().map_err(&at)?;
             let original = length(raw).map_err(&at)?;
             let span = original
                 .checked_sub(head)
@@ -580,6 +600,7 @@ fn from_compound(cf: &CompoundFile<'_>, selection: Option<&str>, options: Option
             if !clips.is_empty() && (span == 0 || *width.get_or_insert(clips.len()) != clips.len()) {
                 return Err(at(bad("Empty cut or inconsistent channel count")));
             }
+            mix.recorded = true;
             for (lane, clip) in lanes.iter_mut().zip(clips) {
                 if clip.mob_id(pid::SOURCE_ID) == Some([0; 32]) {
                     out.warnings.push(format!("Read a SourceClip with no source in {name} as silence"));
@@ -595,6 +616,7 @@ fn from_compound(cf: &CompoundFile<'_>, selection: Option<&str>, options: Option
                 let name = clip.mob_id(pid::SOURCE_ID).and_then(|id| files.mobs.get(&id)).and_then(|m| m.string(pid::MOB_NAME)).unwrap_or_default();
                 lane.push(Cut { name, source, offset, start: er.units(cursor)?, end: er.units(end)?, mix });
             }
+            mix.recorded = false;
             head = next_head;
             fade_in = fade_out;
             cursor = end;
@@ -602,8 +624,13 @@ fn from_compound(cf: &CompoundFile<'_>, selection: Option<&str>, options: Option
         if seg.class == cls::SEQUENCE && seg.i64(pid::LENGTH) != Some(cursor) {
             return Err(bad("Sequence declared length differs from components"));
         }
-        if mix.bypassed {
+        if mix.bypassed && mix.keep {
+            out.warnings.push(format!("{name}: bypassed audio processing (pan or plug-ins)"))
+        } else if mix.bypassed {
             out.warnings.push(format!("{name}: bypassed audio processing (gain, pan or plug-ins)"))
+        }
+        if mix.lost_gain {
+            out.warnings.push(format!("{name}: bypassed gain that isn't one level or one line for a clip"))
         }
         if mix.muted {
             out.warnings.push(format!("{name}: kept selected silence, omitted inactive alternatives"))
