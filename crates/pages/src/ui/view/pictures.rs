@@ -222,7 +222,7 @@ impl Component for PagePictures<'_> {
         let (thumbs, details) = page_stores(&ctx, self.owner, picture_options(&ctx));
         details.hold(self.hold_detail);
         let ppp = painter.pixels_per_point();
-        let paint = ThumbPaint::default().paper(self.paper).paper_overscan(!self.gaps).states(StateLook::Captioned);
+        let paint = ThumbPaint::default().paper(self.paper).paper_cell(true).paper_overscan(!self.gaps).states(StateLook::Captioned);
         for placed in self.pages {
             let (top, bottom) = placed.band;
             let eps = 1.0 / ppp;
@@ -270,7 +270,7 @@ impl Component for PagePictures<'_> {
                 // Only a picture of this region: another region's stand-in would sit in the wrong place.
                 if matches!(state, TextureState::Ready(_)) {
                     let (target, fit) = texel_aligned(detail.rect, &state, ppp, false);
-                    details.paint(&painter, target, &state, &paint.fit(fit).paper_overscan(false));
+                    details.paint(&painter, target, &state, &paint.fit(fit).paper_overscan(false).paper_cell(false));
                 }
             }
         }
