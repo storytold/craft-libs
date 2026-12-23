@@ -116,8 +116,8 @@ impl SystemReader {
     /// An integration reports no change while the window has a mode of its own, so this alone goes stale in an app
     /// that is fixed to light or dark. On Windows and macOS a running watcher reads the system's mode as well: a
     /// report counts at once, and stands until the watcher's next read. On Windows one that repeats the last report,
-    /// and the first one after the watcher's first read, change nothing: each new window sends one, and before
-    /// Windows 10 1809 it says light in either mode.
+    /// and the first one where the watcher has read a mode, change nothing: each new window sends one, and before
+    /// Windows 10 1809 it says light in either mode. Where the watcher could read none, the report is the only answer.
     pub fn report_theme(&self, theme: Theme) {
         let reported = &self.reported;
         let code = if theme == Theme::Dark { 1 } else { 2 };

@@ -328,9 +328,17 @@ mod tests {
         assert_eq!(shared.get(), Some(Theme::Dark), "a failed read keeps the mode");
         assert_eq!(wakes.try_recv(), Err(mpsc::TryRecvError::Empty), "a report wakes nobody: the host is drawing");
 
+        // Two reports during the fifth read bring back the mode it began with.
+        shared.report_theme(Theme::Light);
+        shared.report_theme(Theme::Dark);
         answer.send(Some(Theme::Light))?;
-        with_deadline(HANG_GUARD, "the sixth read", move || asked.recv())?;
-        assert_eq!(wakes.try_recv(), Ok(Some((Some(Theme::Light), 4))), "the system's mode replaces a report it differs from");
+        let asked = with_deadline(HANG_GUARD, "the sixth read", move || asked.recv().map(|()| asked))?;
+        assert_eq!(shared.get(), Some(Theme::Dark), "the read is older than both reports");
+        assert_eq!(wakes.try_recv(), Err(mpsc::TryRecvError::Empty));
+
+        answer.send(Some(Theme::Light))?;
+        with_deadline(HANG_GUARD, "the seventh read", move || asked.recv())?;
+        assert_eq!(wakes.try_recv(), Ok(Some((Some(Theme::Light), 6))), "the system's mode replaces a report it differs from");
 
         let _ = stop.send(());
         drop(answer);
