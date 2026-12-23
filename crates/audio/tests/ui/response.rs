@@ -4,13 +4,16 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::rc::Rc;
 
-use craft_audio::ui::response::{PlotAxis, PlotCurve, PlotNode, ResponsePlot};
+use craft_audio::ui::response::{PlotAxis, PlotCurve, PlotInk, PlotNode, ResponsePlot};
 use craft_behavior::{EditEvent, Mixed};
-use craft_ui::contract::{Bind, Show as _};
+use craft_ui::contract::{Bind, Props as _, Show as _};
 use craft_ui::testing::{Fixture, Target, pointer, trial};
 use egui::{Key, Modifiers, Shape, vec2};
 
 type Point = [Mixed<f64>; 2];
+
+/// What one node's point and width edits reported, in order.
+type PointAndWidthEdits = (Vec<EditEvent<Point>>, Vec<EditEvent<f64>>);
 
 /// The two nodes of the drag trial: a peak that moves freely and a high pass that keeps its level.
 const PEAK: [f64; 2] = [1_000.0, 0.0];
@@ -114,6 +117,26 @@ fn a_drag_paints_the_node_label_and_ring_at_the_same_value() {
         }
     }
     rig.fixture.frame(vec![pointer::release(from + vec2(70.0, -35.0))]);
+}
+
+/// A node is a part of its plot: the pointer over it shows the plot's hint, as over the curve (an equaliser's bands).
+#[trial]
+fn the_pointer_over_a_node_shows_its_plots_hint() {
+    const HINT: &str = "Drag a band to set its frequency and gain";
+    let seen = Rc::new(RefCell::new(None));
+    let hovered = Rc::clone(&seen);
+    let mut fixture = Fixture::new(move |ui| {
+        let mut peak = Mixed::each(PEAK);
+        ResponsePlot::new("Equaliser", PlotAxis::LogFrequency, -30.0..=30.0)
+            .tooltip(HINT)
+            .nodes(vec![PlotNode::new("peak", "Peak", Bind::bound(&mut peak))])
+            .show(ui);
+        *hovered.borrow_mut() = craft_ui::contract::tooltip::hovered_hint(ui.ctx());
+    });
+    fixture.room(vec2(700.0, 400.0)).settle();
+    let node = fixture.by_label("Peak").expect("the node is in the tree").center();
+    fixture.frame(vec![pointer::moved(node)]).idle(1);
+    assert_eq!(seen.borrow().as_deref(), Some(HINT), "the node shows the plot's hint");
 }
 
 /// An editor's plot takes the app's `size.plot.editor` and a preview plot keeps `size.plot.height`: an app that sets the
@@ -268,6 +291,113 @@ fn a_double_click_toggles_a_node_without_moving_it_and_the_wheel_over_it_counts_
     assert_eq!(rig.values.get(), before, "the wheel moves nothing");
 }
 
+/// In a free wheel scope, hovering suffices and two sub-notch turns retain their distances.
+#[trial]
+fn a_hovered_node_reports_the_full_vertical_wheel_travel() {
+    use craft_ui::runtime::env::{WheelScope, with_env};
+    let travel = Rc::new(Cell::new(0.0_f32));
+    let seen = travel.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let plot = ResponsePlot::new("Response", PlotAxis::LogFrequency, -30.0..=30.0).nodes(vec![PlotNode::new(
+            "peak",
+            "Peak",
+            Bind::given(Mixed::each(PEAK)),
+        )]);
+        let out = with_env(ui, |env| env.wheel = Some(WheelScope::Free), |ui| plot.show(ui));
+        for node in out.nodes {
+            seen.set(seen.get() + node.wheel_points);
+        }
+    });
+    fixture.room(vec2(700.0, 400.0)).settle();
+    let at = fixture.by_label("Peak").expect("the node").center();
+    fixture.frame(vec![pointer::moved(at)]);
+    fixture.frame(vec![pointer::wheel(5.0)]);
+    let first = travel.get();
+    assert!(first > 0.0);
+    fixture.frame(vec![pointer::wheel(-10.0)]);
+    fixture.settle();
+    assert_eq!(travel.get(), -first, "twice the distance in reverse must count twice as much");
+}
+
+/// A drag with the width's modifier held scrubs the width and leaves the point: up raises the width from where it stood,
+/// the drag runs on as one width gesture that begins from the start and commits on release, and the point reports no
+/// move and its drag does not end.
+#[trial]
+fn a_shift_drag_scrubs_the_width_and_leaves_the_point() {
+    let point = Rc::new(Cell::new(Mixed::each(PEAK)));
+    let width = Rc::new(Cell::new(1.0_f64));
+    let events: Rc<RefCell<PointAndWidthEdits>> = Rc::default();
+    let (held, wide, seen) = (point.clone(), width.clone(), events.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let (mut now, mut q) = (held.get(), wide.get());
+        let shown = ResponsePlot::new("Equaliser", PlotAxis::LogFrequency, -30.0..=30.0)
+            .nodes(vec![PlotNode::new("peak", "Peak", Bind::bound(&mut now)).width(Bind::bound(&mut q), craft_keymap::Mods::SHIFT)])
+            .show(ui);
+        for node in &shown.nodes {
+            let mut seen = seen.borrow_mut();
+            seen.0.extend(node.edit.events.iter().cloned());
+            seen.1.extend(node.width.iter().flat_map(|width| width.events.iter().cloned()));
+        }
+        held.set(now);
+        wide.set(q);
+    });
+    fixture.room(vec2(700.0, 400.0)).settle();
+    let at = fixture.by_label("Peak").expect("the node").center();
+    fixture.hold(Modifiers::SHIFT);
+    fixture.drag_hold_at(at, vec2(0.0, -60.0));
+    let mid = width.get();
+    assert!(mid > 1.0, "dragging up with Shift raises the width: {mid}");
+    assert_eq!(point.get(), Mixed::each(PEAK), "the point stays where it was");
+    fixture.release_at(at + vec2(0.0, -60.0)).settle();
+    fixture.hold(Modifiers::NONE);
+    let seen = events.borrow();
+    assert!(seen.0.iter().all(|event| !matches!(event, EditEvent::Cancel { .. })), "the point's drag never ends as refused: {:?}", seen.0);
+    let begins = seen.1.iter().filter(|event| matches!(event, EditEvent::Begin { .. })).count();
+    let commit = seen.1.iter().find_map(|event| match event {
+        EditEvent::Commit { before, after, .. } => Some((*before, *after)),
+        _ => None,
+    });
+    assert_eq!(begins, 1, "the scrub is one gesture: {:?}", seen.1);
+    assert!(matches!(commit, Some((Mixed::Same(from), to)) if from == 1.0 && to > from), "it commits from the start: {commit:?}");
+    assert_eq!(point.get(), Mixed::each(PEAK), "the release leaves the point too");
+}
+
+/// An editor that fixes its Q sensitivity keeps the same drag when its plot gets taller.
+#[trial]
+fn fixed_width_travel_is_independent_of_plot_height() {
+    use craft_audio::ui::response::PlotKind;
+    use craft_ui::runtime::env::RootEnv;
+    use std::sync::Arc;
+    let distance = 60.0;
+    let scrub = |kind: PlotKind, travel: u16| {
+        let width = Rc::new(Cell::new(1.0_f64));
+        let wide = width.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let mut q = wide.get();
+            let node = PlotNode::new("peak", "Peak", Bind::given(Mixed::each(PEAK)))
+                .width(Bind::bound(&mut q), craft_keymap::Mods::SHIFT)
+                .width_travel(travel);
+            ResponsePlot::new("Response", PlotAxis::LogFrequency, -30.0..=30.0).kind(kind).nodes(vec![node]).show(ui);
+            wide.set(q);
+        });
+        let mut root = RootEnv::default();
+        root.sizes = Arc::new(craft_theme::AppSizes::parse(br#"{"all":{"size.plot.editor":320}}"#).expect("the sizes parse"));
+        fixture.root(root).room(vec2(640.0, 600.0)).settle();
+        let at = fixture.by_label("Peak").expect("the node").center();
+        fixture.hold(Modifiers::SHIFT);
+        fixture.drag_hold_at(at, vec2(0.0, -distance));
+        fixture.release_at(at + vec2(0.0, -distance)).settle();
+        width.get()
+    };
+    let travel = 40;
+    let short = scrub(PlotKind::Standard, travel);
+    let tall = scrub(PlotKind::Editor, travel);
+    let octaves = f64::from(distance) / f64::from(travel);
+    assert!((short.log2() - octaves).abs() < 0.0001, "include the distance travelled before the first drag report");
+    assert!((short - tall).abs() < 0.0001, "same drag in both plots: {short}, {tall}");
+    assert!(short > scrub(PlotKind::Standard, 80), "a longer travel is less sensitive");
+}
+
 /// A changed plot samples once per device column; a settled plot replays its paint.
 #[trial]
 fn the_curve_is_sampled_once_per_device_pixel_column() {
@@ -324,6 +454,35 @@ fn segments(shapes: &[Shape]) -> Vec<(egui::Color32, egui::Pos2, egui::Pos2)> {
             _ => None,
         })
         .collect()
+}
+
+/// The colours of the paths a plot of a flat curve in `ink` strokes: its curve's.
+fn curve_inks(ink: PlotInk) -> Vec<egui::Color32> {
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = ResponsePlot::new("Response", PlotAxis::LogFrequency, -30.0..=30.0).curve(PlotCurve::new(|_| Some(0.0), 0)).ink(ink).show(ui);
+    });
+    fixture.room(vec2(700.0, 400.0));
+    fixture.settle();
+    fixture
+        .frame_shapes()
+        .into_iter()
+        .filter_map(|shape| match shape {
+            Shape::Path(path) if path.points.len() > 2 => match path.stroke.color {
+                egui::epaint::ColorMode::Solid(color) => Some(color),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect()
+}
+
+/// An equaliser draws the response the user shapes in the accent, as production's effect editors did: under
+/// `PlotInk::Accent` the curve takes an ink the default series ink's curve does not.
+#[trial]
+fn an_accent_plot_curve_paints_in_another_ink_than_the_series_curve() {
+    let (series, accent) = (curve_inks(PlotInk::Series), curve_inks(PlotInk::Accent));
+    assert!(!series.is_empty() && !accent.is_empty(), "premise: both plots stroke their curve");
+    assert!(accent.iter().any(|color| !series.contains(color)), "the accent curve takes its own ink: {accent:?} against {series:?}");
 }
 
 /// A plot's grid stands back from its curve as a panel's dividers do, not in the overlay grid drawn over a document:

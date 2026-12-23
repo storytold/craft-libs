@@ -854,33 +854,13 @@ fn a_rescan_does_not_open_an_added_font_path_that_is_now_a_fifo() {
     assert_eq!(cat.styles("Draft Sans").len(), 1, "the added face stays");
     let added = cat.add_file(&file, Source::Document, &Limits::default());
     assert!(matches!(added, Err(FontFileError::NotAFont)), "add_file refuses a FIFO as not a font");
-    // A FIFO swapped in after a caller's check is read as no font without waiting for a writer, on the targets whose
-    // `O_NONBLOCK` the open sets.
-    #[cfg(any(
-        target_os = "linux",
-        target_os = "android",
-        target_os = "macos",
-        target_os = "ios",
-        target_os = "freebsd",
-        target_os = "netbsd",
-        target_os = "openbsd",
-        target_os = "dragonfly",
-        target_os = "haiku"
-    ))]
+    // A FIFO swapped in after a caller's check is read as no font without waiting for a writer.
     assert!(read_faces(&file, Source::Document).is_empty());
 }
 
 /// Loading a face whose file is now a FIFO does not wait for a writer: bytes still held are used, as for a removed
 /// file, and with none held the load fails.
-#[cfg(any(
-    target_os = "linux",
-    target_os = "macos",
-    target_os = "freebsd",
-    target_os = "netbsd",
-    target_os = "openbsd",
-    target_os = "dragonfly",
-    target_os = "haiku"
-))]
+#[cfg(unix)]
 #[test]
 fn loading_a_face_whose_file_is_now_a_fifo_does_not_wait() {
     use std::sync::atomic::AtomicBool;
@@ -917,17 +897,20 @@ fn loading_a_face_whose_file_is_now_a_fifo_does_not_wait() {
     assert!(cat.load(&face).is_err(), "with no bytes held the load fails");
 }
 
+/// Every Unix system opens a font file with its own `O_NONBLOCK`: without it, opening a FIFO waits for a writer.
+#[cfg(unix)]
+#[test]
+fn a_font_file_is_opened_without_blocking() {
+    let root = temp("open-nonblocking");
+    let _remove = RemoveOnDrop(root.clone());
+    let file = root.join("Draft-Regular.ttf");
+    write(&file, b"font");
+    let flags = rustix::fs::fcntl_getfl(open_font_file(&file).unwrap()).unwrap();
+    assert!(flags.contains(rustix::fs::OFlags::NONBLOCK), "{flags:?}");
+}
+
 /// A FIFO without a writer holds up a plain open for as long as the test runs.
-#[cfg(any(
-    target_vendor = "apple",
-    target_os = "linux",
-    target_os = "android",
-    target_os = "freebsd",
-    target_os = "netbsd",
-    target_os = "openbsd",
-    target_os = "dragonfly",
-    target_os = "haiku"
-))]
+#[cfg(unix)]
 #[test]
 fn opening_a_font_file_refuses_a_fifo_and_a_folder_without_waiting() {
     let root = temp("open-font-file");
@@ -1391,6 +1374,300 @@ fn a_confined_folder_follows_only_links_that_stay_inside_it() {
     assert_eq!(families(false), (true, true), "links are followed out of a folder that isn't confined");
     assert_eq!(families(true), (true, false), "a confined folder follows no link out of it");
     let _ = std::fs::remove_dir_all(&root);
+}
+
+/// Every way to read a face of a confined folder gives the file that is in it.
+#[test]
+fn a_font_in_a_confined_folder_loads() {
+    use std::io::Read as _;
+    let root = temp("confined-load");
+    let _remove = RemoveOnDrop(root.clone());
+    let picked = root.join("picked");
+    let inside = font(&spec("Inside Face", "Regular", 400));
+    write(&picked.join("own/Inside.ttf"), &inside);
+    let cat = Catalog::new(linux_env(&root)).with_font_service(false);
+    cat.set_app_dirs(vec![picked.clone()]);
+    cat.set_confined_dirs(vec![picked]);
+    let (face, _) = cat.resolve("Inside Face", "Regular").unwrap();
+
+    assert_eq!(&*cat.load(&face).unwrap().bytes, inside);
+    assert!(!cat.load_single(&face).unwrap().bytes.is_empty());
+    let mut read = Vec::new();
+    face.open_file().unwrap().read_to_end(&mut read).unwrap();
+    assert_eq!(read, inside);
+}
+
+/// A confined folder that didn't exist when it was set gives its fonts once it does.
+#[test]
+fn a_confined_folder_made_later_is_read() {
+    let root = temp("confined-later");
+    let _remove = RemoveOnDrop(root.clone());
+    let picked = root.join("later/picked");
+    let cat = Catalog::new(linux_env(&root)).with_font_service(false);
+    cat.set_app_dirs(vec![picked.clone()]);
+    cat.set_confined_dirs(vec![picked.clone()]);
+    assert!(cat.families().is_empty());
+    write(&picked.join("Inside.ttf"), font(&spec("Inside Face", "Regular", 400)));
+    cat.rescan();
+    assert_eq!(&*cat.families(), ["Inside Face"]);
+}
+
+/// A catalog confined to `picked`, which holds `sub/Inside.ttf`, beside `elsewhere/Outside.ttf`; and a step that puts a
+/// link to `elsewhere` in the place of `picked/sub`, where the same file name leads to the outside font.
+#[cfg(unix)]
+fn confined_with_swap(root: &Path) -> (Catalog, impl FnOnce() + 'static) {
+    let (picked, elsewhere) = (root.join("picked"), root.join("elsewhere"));
+    write(&picked.join("sub/Inside.ttf"), font(&spec("Inside Face", "Regular", 400)));
+    write(&elsewhere.join("Inside.ttf"), font(&spec("Outside Face", "Regular", 400)));
+    let cat = Catalog::new(linux_env(root)).with_font_service(false);
+    cat.set_app_dirs(vec![picked.clone()]);
+    cat.set_confined_dirs(vec![picked.clone()]);
+    let swap = move || {
+        std::fs::remove_dir_all(picked.join("sub")).unwrap();
+        std::os::unix::fs::symlink(elsewhere, picked.join("sub")).unwrap();
+    };
+    (cat, swap)
+}
+
+#[cfg(unix)]
+#[test]
+fn a_folder_swapped_for_a_link_during_the_scan_gives_no_font_from_outside() {
+    let root = temp("confined-scan-swap");
+    let _remove = RemoveOnDrop(root.clone());
+    let (cat, swap) = confined_with_swap(&root);
+    crate::confined::AFTER_WALK.set(Some(Box::new(swap)));
+    assert!(cat.families().is_empty(), "the file opened through the link is outside the confined folder: {:?}", cat.families());
+    assert!(crate::confined::AFTER_WALK.take().is_none(), "the scan ran the swap");
+
+    // The refusal isn't remembered as what the file holds: a file of the same size and time there later is read.
+    let (file, outside) = (root.join("picked/sub/Inside.ttf"), root.join("elsewhere/Inside.ttf"));
+    let time = std::fs::metadata(&outside).unwrap().modified().unwrap();
+    std::fs::remove_file(root.join("picked/sub")).unwrap();
+    write(&file, std::fs::read(&outside).unwrap());
+    std::fs::File::options().write(true).open(&file).unwrap().set_modified(time).unwrap();
+    cat.rescan();
+    assert_eq!(&*cat.families(), ["Outside Face"]);
+}
+
+/// Also a file an earlier scan read, when the one the link leads to has the same size and time.
+#[cfg(unix)]
+#[test]
+fn a_remembered_file_swapped_during_the_scan_is_left_out() {
+    let root = temp("confined-rescan-swap");
+    let _remove = RemoveOnDrop(root.clone());
+    let (cat, swap) = confined_with_swap(&root);
+    assert_eq!(&*cat.families(), ["Inside Face"]);
+    let (inside, outside) = (root.join("picked/sub/Inside.ttf"), root.join("elsewhere/Inside.ttf"));
+    let time = std::fs::metadata(&inside).unwrap().modified().unwrap();
+    std::fs::copy(&inside, &outside).unwrap();
+    std::fs::File::options().write(true).open(&outside).unwrap().set_modified(time).unwrap();
+    crate::confined::AFTER_WALK.set(Some(Box::new(swap)));
+    cat.rescan();
+    assert!(cat.families().is_empty(), "{:?}", cat.families());
+}
+
+/// A confined folder that was a link when it was given keeps its first target, in a scan of the folder holding the link.
+#[cfg(unix)]
+#[test]
+fn a_confined_link_moved_to_another_folder_does_not_take_it_in() {
+    let root = temp("confined-link-moved");
+    let _remove = RemoveOnDrop(root.clone());
+    let link = root.join("around/picked");
+    write(&root.join("first/Inside.ttf"), font(&spec("Inside Face", "Regular", 400)));
+    write(&root.join("elsewhere/Outside.ttf"), font(&spec("Outside Face", "Regular", 400)));
+    std::fs::create_dir(root.join("around")).unwrap();
+    std::os::unix::fs::symlink(root.join("first"), &link).unwrap();
+    let cat = Catalog::new(linux_env(&root)).with_font_service(false);
+    cat.set_app_dirs(vec![root.join("around")]);
+    cat.set_confined_dirs(vec![link.clone()]);
+    assert_eq!(&*cat.families(), ["Inside Face"]);
+    std::fs::remove_file(&link).unwrap();
+    std::os::unix::fs::symlink(root.join("elsewhere"), &link).unwrap();
+    cat.rescan();
+    assert!(cat.families().is_empty(), "{:?}", cat.families());
+}
+
+/// Also when a lister names the folder, or a file in it, in whatever spelling.
+#[cfg(unix)]
+#[test]
+fn a_confined_folder_a_lister_names_does_not_take_a_links_target_in() {
+    for named in ["picked/sub", "picked/sub/Inside.ttf", "alias/picked/sub", "elsewhere/../picked/sub/Inside.ttf"] {
+        let root = temp("confined-listed");
+        let _remove = RemoveOnDrop(root.clone());
+        write(&root.join("picked/sub/Inside.ttf"), font(&spec("Inside Face", "Regular", 400)));
+        write(&root.join("elsewhere/sub/Inside.ttf"), font(&spec("Outside Face", "Regular", 400)));
+        std::os::unix::fs::symlink(&root, root.join("alias")).unwrap();
+        let listed = root.join(named);
+        let cat = Catalog::new(linux_env(&root)).with_font_service(false).with_lister(Arc::new(move || vec![listed.clone()]));
+        cat.set_confined_dirs(vec![root.join("picked")]);
+        assert_eq!(&*cat.families(), ["Inside Face"]);
+        std::fs::rename(root.join("picked"), root.join("moved")).unwrap();
+        std::os::unix::fs::symlink(root.join("elsewhere"), root.join("picked")).unwrap();
+        cat.rescan();
+        assert!(cat.families().is_empty(), "{named}: {:?}", cat.families());
+    }
+}
+
+/// A path that goes through a confined folder to one beside it names the folder beside it.
+#[test]
+fn a_folder_reached_through_the_parent_of_a_confined_one_is_not_confined() {
+    let root = temp("confined-beside");
+    let _remove = RemoveOnDrop(root.clone());
+    std::fs::create_dir(root.join("picked")).unwrap();
+    write(&root.join("shared/Shared.ttf"), font(&spec("Shared Face", "Regular", 400)));
+    let cat = Catalog::new(linux_env(&root)).with_font_service(false);
+    cat.set_app_dirs(vec![root.join("picked/../shared")]);
+    cat.set_confined_dirs(vec![root.join("picked")]);
+    assert_eq!(&*cat.families(), ["Shared Face"]);
+}
+
+/// Where letter case tells folders apart, a folder beside the confined one isn't confined for its name.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_folder_named_like_the_confined_one_in_other_case_is_not_confined() {
+    let root = temp("confined-case");
+    let _remove = RemoveOnDrop(root.clone());
+    std::fs::create_dir(root.join("picked")).unwrap();
+    write(&root.join("Picked/Other.ttf"), font(&spec("Other Face", "Regular", 400)));
+    let cat = Catalog::new(linux_env(&root)).with_font_service(false);
+    cat.set_app_dirs(vec![root.join("Picked")]);
+    cat.set_confined_dirs(vec![root.join("picked")]);
+    assert_eq!(&*cat.families(), ["Other Face"]);
+}
+
+/// The folder a confined link led to stays confined too, for a lister that names it itself.
+#[cfg(unix)]
+#[test]
+fn the_folder_a_confined_link_led_to_does_not_take_a_links_target_in() {
+    let root = temp("confined-target-moved");
+    let _remove = RemoveOnDrop(root.clone());
+    write(&root.join("first/Inside.ttf"), font(&spec("Inside Face", "Regular", 400)));
+    write(&root.join("elsewhere/Inside.ttf"), font(&spec("Outside Face", "Regular", 400)));
+    std::os::unix::fs::symlink(root.join("first"), root.join("picked")).unwrap();
+    let listed = root.join("first");
+    let cat = Catalog::new(linux_env(&root)).with_font_service(false).with_lister(Arc::new(move || vec![listed.clone()]));
+    cat.set_confined_dirs(vec![root.join("picked")]);
+    assert_eq!(&*cat.families(), ["Inside Face"]);
+    std::fs::rename(root.join("first"), root.join("moved")).unwrap();
+    std::os::unix::fs::symlink(root.join("elsewhere"), root.join("first")).unwrap();
+    cat.rescan();
+    assert!(cat.families().is_empty(), "{:?}", cat.families());
+}
+
+/// Bytes read before the folder was confined aren't given to a face found in it since.
+#[cfg(unix)]
+#[test]
+fn a_confined_face_does_not_get_bytes_read_without_the_check() {
+    let root = temp("confined-held-bytes");
+    let _remove = RemoveOnDrop(root.clone());
+    let (cat, swap) = confined_with_swap(&root);
+    cat.set_confined_dirs(Vec::new());
+    let (face, _) = cat.resolve("Inside Face", "Regular").unwrap();
+    let held = cat.load(&face).unwrap();
+    let generation = cat.generation();
+    cat.set_confined_dirs(vec![root.join("picked")]);
+    cat.rescan();
+    assert_eq!(cat.changes_since(generation).changed, ["Inside Face"], "a caller holding the face takes the confined one");
+    let (face, _) = cat.resolve("Inside Face", "Regular").unwrap();
+    assert!(!Arc::ptr_eq(&cat.load(&face).unwrap().bytes, &held.bytes));
+    swap();
+    assert!(cat.load(&face).is_err(), "the bytes still held were read without the check");
+}
+
+/// Confining the folder of a face's other version changes the family, though the face it lists stays the same.
+#[test]
+fn a_version_that_becomes_confined_changes_its_family() {
+    let root = temp("confined-version");
+    let _remove = RemoveOnDrop(root.clone());
+    let (first, second) = (root.join("a"), root.join("z"));
+    let data = font(&spec("Twice Face", "Regular", 400));
+    write(&first.join("Face.ttf"), &data);
+    write(&second.join("Face.ttf"), &data);
+    let cat = Catalog::new(linux_env(&root)).with_font_service(false);
+    cat.set_app_dirs(vec![first.clone(), second.clone()]);
+    let (listed, _) = cat.resolve("Twice Face", "Regular").unwrap();
+    assert_eq!(listed.path, Some(first.join("Face.ttf")));
+    let generation = cat.generation();
+    cat.set_confined_dirs(vec![second]);
+    cat.rescan();
+    assert_eq!(cat.resolve("Twice Face", "Regular").unwrap().0.path, listed.path);
+    assert_eq!(cat.changes_since(generation).changed, ["Twice Face"], "a caller holding the other version takes the confined one");
+}
+
+/// An app folder below a confined folder stays confined when the app gives its folders again after a swap.
+#[cfg(unix)]
+#[test]
+fn an_app_folder_below_a_confined_one_given_again_stays_confined() {
+    let root = temp("confined-given-again");
+    let _remove = RemoveOnDrop(root.clone());
+    let (cat, swap) = confined_with_swap(&root);
+    swap();
+    cat.set_app_dirs(vec![root.join("picked/sub")]);
+    assert!(cat.families().is_empty(), "{:?}", cat.families());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_folder_swapped_for_a_link_after_the_scan_gives_no_font_from_outside() {
+    let root = temp("confined-load-swap");
+    let _remove = RemoveOnDrop(root.clone());
+    let (cat, swap) = confined_with_swap(&root);
+    let (face, _) = cat.resolve("Inside Face", "Regular").unwrap();
+    swap();
+    fn refused<T>(read: Result<T, FontFileError>) -> bool {
+        matches!(read, Err(FontFileError::Io(e)) if e.kind() == std::io::ErrorKind::PermissionDenied)
+    }
+    assert!(refused(cat.load(&face)), "load");
+    assert!(refused(cat.load_single(&face)), "load_single");
+    assert!(refused(face.open_file()), "open_file");
+    assert!(cat.load_family("Inside Face").is_empty(), "load_family");
+}
+
+/// The confined folder is the one its path led to when it was set, for the scans after it too.
+#[cfg(unix)]
+#[test]
+fn a_confined_folder_swapped_for_a_link_does_not_take_the_target_in() {
+    let root = temp("confined-root-swap");
+    let _remove = RemoveOnDrop(root.clone());
+    let (cat, _) = confined_with_swap(&root);
+    assert_eq!(&*cat.families(), ["Inside Face"]);
+    std::fs::rename(root.join("picked"), root.join("moved")).unwrap();
+    std::os::unix::fs::symlink(root.join("elsewhere"), root.join("picked")).unwrap();
+    cat.rescan();
+    assert!(cat.families().is_empty(), "{:?}", cat.families());
+}
+
+/// Also when the scan comes to it from a folder that isn't confined, which other links may lead out of.
+#[cfg(unix)]
+#[test]
+fn a_confined_folder_inside_another_does_not_take_a_links_target_in() {
+    let root = temp("confined-nested-swap");
+    let _remove = RemoveOnDrop(root.clone());
+    let (around, picked) = (root.join("around"), root.join("around/picked"));
+    write(&picked.join("Inside.ttf"), font(&spec("Inside Face", "Regular", 400)));
+    write(&root.join("elsewhere/Outside.ttf"), font(&spec("Outside Face", "Regular", 400)));
+    let cat = Catalog::new(linux_env(&root)).with_font_service(false);
+    cat.set_app_dirs(vec![around]);
+    cat.set_confined_dirs(vec![picked.clone()]);
+    assert_eq!(&*cat.families(), ["Inside Face"]);
+    std::fs::rename(&picked, root.join("moved")).unwrap();
+    std::os::unix::fs::symlink(root.join("elsewhere"), &picked).unwrap();
+    cat.rescan();
+    assert!(cat.families().is_empty(), "{:?}", cat.families());
+}
+
+/// Opening a face whose file is now a FIFO doesn't wait for a writer.
+#[cfg(unix)]
+#[test]
+fn a_face_whose_file_became_a_fifo_is_not_opened() {
+    let root = temp("open-fifo");
+    let _remove = RemoveOnDrop(root.clone());
+    let (cat, _) = confined_with_swap(&root);
+    let (face, _) = cat.resolve("Inside Face", "Regular").unwrap();
+    let path = face.path.clone().unwrap();
+    std::fs::remove_file(&path).unwrap();
+    assert!(std::process::Command::new("mkfifo").arg(&path).status().is_ok_and(|s| s.success()), "mkfifo made the FIFO");
+    assert!(matches!(face.open_file(), Err(FontFileError::NotAFont)));
 }
 
 /// A FIFO named like a font, in a scanned folder or named by a lister, is skipped: opening it
