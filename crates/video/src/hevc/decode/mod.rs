@@ -35,6 +35,7 @@ mod parallel;
 mod parallel_scratch;
 pub mod params;
 mod picture;
+mod sets;
 pub mod slice;
 mod slicedec;
 #[rustfmt::skip]

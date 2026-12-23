@@ -5,17 +5,17 @@
 //! feature) that publishes finished CTB rows into the picture's shared [`Frame`]; jobs of later pictures
 //! block per row on the reference data they read, so several pictures decode concurrently.
 
-use crate::access_unit::nal_units;
+use crate::access_unit::{ParameterSets, Unit, nal_units};
 use crate::hevc::decode::dpb::{Dpb, Output, OutputMeta, PocState, RefPicSet, build_ref_lists};
 use crate::hevc::decode::error::{Error, Result, ensure, invalid, unsupported};
 #[cfg(feature = "threads")]
 use crate::hevc::decode::parallel_scratch::ScratchBudget;
-use crate::hevc::decode::params::{Layout, Pps, Sps, Vps};
+use crate::hevc::decode::params::{Layout, Pps, Sps};
 use crate::hevc::decode::picture::{Frame, FrameRef, Sample, stores_u8};
+use crate::hevc::decode::sets::Sets;
 use crate::hevc::decode::slice::{NalHeader, SliceHeader, nal_type};
 use crate::hevc::decode::slicedec::{Blk, F_INTRA, F_SKIP, PicState, SliceDecoder, SliceJob, prepare_slices};
 use crate::hevc::decode::{ChromaFormat, ColorInfo, Picture};
-use craft_media::bitstream::unescape_rbsp;
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
@@ -128,9 +128,7 @@ impl Shared {
 
 /// H.265 / HEVC decoder.
 pub struct Decoder {
-    vpss: Vec<Option<Arc<Vps>>>,
-    spss: Vec<Option<Arc<Sps>>>,
-    ppss: Vec<Option<Arc<Pps>>>,
+    sets: Sets,
     nal_length_size: Option<usize>,
     dpb: Dpb<FrameRef>,
     poc_state: PocState,
@@ -201,9 +199,7 @@ impl Decoder {
         #[cfg(not(feature = "threads"))]
         let helpers = 0;
         Decoder {
-            vpss: vec![None; 16],
-            spss: vec![None; 16],
-            ppss: vec![None; 64],
+            sets: Sets::default(),
             nal_length_size: None,
             dpb: Dpb::default(),
             poc_state: PocState::default(),
@@ -362,36 +358,13 @@ impl Decoder {
     }
 
     fn handle_nal(&mut self, nal: &[u8], pts: i64) -> Result<()> {
-        if nal.len() < 2 {
-            return Ok(());
-        }
-        let hdr = NalHeader::parse(nal)?;
-        if hdr.layer_id != 0 {
-            return Ok(());
-        }
-        match hdr.nal_type {
-            nal_type::VPS => {
-                let v = Vps::parse(&unescape_rbsp(&nal[2..]))?;
-                let id = v.id as usize;
-                self.vpss[id] = Some(Arc::new(v));
-            }
-            nal_type::SPS => {
-                let s = Sps::parse(&unescape_rbsp(&nal[2..]))?;
-                let id = s.id as usize;
-                self.spss[id] = Some(Arc::new(s));
-            }
-            nal_type::PPS => {
-                let p = Pps::parse(&unescape_rbsp(&nal[2..]))?;
-                let id = p.id as usize;
-                self.ppss[id] = Some(Arc::new(p));
-            }
-            nal_type::EOS | nal_type::EOB => {
+        match self.sets.take(nal)? {
+            Unit::Slice(hdr) => self.handle_slice(nal, hdr, pts)?,
+            Unit::EndOfSequence => {
                 self.submit_pending();
                 self.after_eos = true;
             }
-            0..=9 | 16..=21 => self.handle_slice(nal, hdr, pts)?,
-            // AUD, SEI, filler, reserved and unspecified NAL units are skipped
-            _ => {}
+            Unit::Other => {}
         }
         Ok(())
     }
@@ -438,15 +411,12 @@ impl Decoder {
             }
             return Ok(());
         }
-        let ppss = &self.ppss;
-        let spss = &self.spss;
         let prev = self.pending.as_ref().map(|p| &p.last_sh);
         let (sh, pps, sps) = SliceHeader::parse(
             &rbsp,
             hdr,
             |id| {
-                let pps = ppss[id as usize].as_ref().ok_or_else(|| Error::MissingParameterSet(format!("PPS {id}")))?;
-                let sps = spss[pps.sps_id as usize].as_ref().ok_or_else(|| Error::MissingParameterSet(format!("SPS {}", pps.sps_id)))?;
+                let (pps, sps) = self.sets.named_by(id)?;
                 Ok((pps.clone(), sps.clone()))
             },
             prev,
@@ -892,7 +862,7 @@ fn make_picture(o: &Output<FrameRef>) -> Picture {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use craft_media::bitstream::annexb_nals;
+    use craft_media::bitstream::{annexb_nals, unescape_rbsp};
 
     fn decoder_with_full_queue() -> Decoder {
         let mut decoder = Decoder::new();
