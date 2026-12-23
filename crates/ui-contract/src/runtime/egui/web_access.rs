@@ -358,7 +358,22 @@ impl Mirror {
         format!("craft-access-{}-{}", self.id, id.0)
     }
     fn semantics(&self, e: &Element, n: &Node, input: Option<&str>) {
-        attr(e, "role", role(n.role()));
+        let mut kind = role(n.role());
+        let (mut now, mut min, mut max) = (n.numeric_value(), n.min_numeric_value(), n.max_numeric_value());
+        if n.role() == Role::Meter {
+            // Audio peaks can be below the floor of their lane. Expose the displayed range.
+            // A meter waiting for its first reading has no current value to announce.
+            match (now, min, max) {
+                (Some(value), Some(lo), Some(hi)) if value.is_finite() && lo.is_finite() && hi.is_finite() && lo <= hi => {
+                    now = Some(value.clamp(lo, hi));
+                }
+                _ => {
+                    kind = Some("group");
+                    (now, min, max) = (None, None, None);
+                }
+            }
+        }
+        attr(e, "role", kind);
         attr(e, "aria-label", n.label());
         attr(e, "aria-description", n.description());
         attr(e, "inert", n.is_hidden().then_some(""));
@@ -367,15 +382,14 @@ impl Mirror {
         attr(e, "aria-readonly", n.is_read_only().then_some("true"));
         attr(e, "aria-selected", n.is_selected().map(boolean));
         attr(e, "aria-expanded", n.is_expanded().map(boolean));
-        attr(
-            e,
-            "aria-checked",
-            n.toggled().map(|s| match s {
-                Toggled::False => "false",
-                Toggled::True => "true",
-                Toggled::Mixed => "mixed",
-            }),
-        );
+        // Buttons expose a pressed state. Clear the other attribute too when a DOM element changes roles.
+        let toggled = n.toggled().map(|s| match s {
+            Toggled::False => "false",
+            Toggled::True => "true",
+            Toggled::Mixed => "mixed",
+        });
+        attr(e, "aria-pressed", toggled.filter(|_| kind == Some("button")));
+        attr(e, "aria-checked", toggled.filter(|_| kind != Some("button")));
         attr(
             e,
             "aria-live",
@@ -390,11 +404,10 @@ impl Mirror {
             attr(e, name, (!ids.is_empty()).then_some(&ids));
         }
         attr(e, "aria-placeholder", n.placeholder());
-        for (name, num) in [("aria-valuenow", n.numeric_value()), ("aria-valuemin", n.min_numeric_value()), ("aria-valuemax", n.max_numeric_value())]
-        {
+        for (name, num) in [("aria-valuenow", now), ("aria-valuemin", min), ("aria-valuemax", max)] {
             attr(e, name, num.map(|v| v.to_string()).as_deref());
         }
-        attr(e, "aria-valuetext", n.value().filter(|_| n.numeric_value().is_some()));
+        attr(e, "aria-valuetext", n.value().filter(|_| now.is_some()));
         attr(e, "tabindex", n.supports_action(Action::Focus).then_some("0"));
         for action in [
             Action::Focus,
@@ -589,6 +602,7 @@ fn role(r: Role) -> Option<&'static str> {
         Role::AlertDialog => "alertdialog",
         Role::Alert => "alert",
         Role::Status => "status",
+        Role::Meter => "meter",
         Role::ProgressIndicator => "progressbar",
         Role::Splitter => "separator",
         Role::Tooltip => "tooltip",

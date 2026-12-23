@@ -117,7 +117,7 @@ impl<'a> Field<'a> {
     #[must_use]
     pub fn level(mut self, level: u8) -> Self {
         self.level = level;
-        self.props.label = self.props.label.take().map(|side| side.level(level));
+        self.props.label = self.props.label.take().map(|side| Box::new(side.level(level)));
         self
     }
 
@@ -133,7 +133,7 @@ impl<'a> Field<'a> {
     #[must_use]
     pub fn layout(mut self, layout: FieldLayout) -> Self {
         self.layout = Some(layout);
-        self.props.label = self.props.label.take().map(|side| side.layout(layout));
+        self.props.label = self.props.label.take().map(|side| Box::new(side.layout(layout)));
         self
     }
 
@@ -165,7 +165,7 @@ impl<'a> Field<'a> {
             Some(layout) => side.layout(layout),
             None => side,
         };
-        self.props.label = Some(if self.level > 0 { side.level(self.level) } else { side });
+        self.props.label = Some(Box::new(if self.level > 0 { side.level(self.level) } else { side }));
         self
     }
 
