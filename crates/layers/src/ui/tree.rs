@@ -17,7 +17,7 @@ use craft_ui::runtime::env::Label;
 use craft_ui::style::DataColor;
 
 use super::filter::{EffectKind, LayerFilter, SmartSource};
-use super::panel::{MenuTarget, RowTransfer};
+use super::panel::{LayerMove, MenuTarget, RowTransfer};
 
 /// The app's model of its layers, held in a [`Tracked`](craft_ui::contract::Tracked) the panel reads
 /// (`LayersPanel::new(&Tracked<T>)`). It is plain data, so every edit moves the tracked revision, which keys what
@@ -113,6 +113,16 @@ pub trait LayerTree: PlainData {
     /// Cmd/Ctrl, read from `mods`). Accepts every drop by default.
     fn accepts_drop(&self, mv: &ReorderMove<LayerRowKey<Self::Id>>, mods: Mods) -> bool {
         let _ = (mv, mods);
+        true
+    }
+
+    /// Whether a resolved layer move may land at its target and position.
+    /// Unlike [`accepts_drop`](Self::accepts_drop), this receives the layer destination after
+    /// expanded effect and filter rows have been resolved. The panel applies it consistently to
+    /// the hover marker, preview, reported drop and stacking commands. Accepts every layer move by
+    /// default.
+    fn accepts_layer_move(&self, movement: &LayerMove<Self::Id>) -> bool {
+        let _ = movement;
         true
     }
 

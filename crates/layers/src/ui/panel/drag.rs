@@ -208,6 +208,21 @@ pub(super) fn layer_drop<K: Clone + PartialEq>(
     (slot != from || mv.copy).then(|| LayerDrop::SubRows(SubRowMove { layer: owner.clone(), group, from, to: slot, copy: mv.copy }))
 }
 
+/// Resolves the row move and applies the host's rule to its actual layer destination.
+/// Effects and Smart Filter moves keep their existing acceptance rules.
+pub(super) fn accepted_layer_drop<T: LayerTree>(
+    tree: &T,
+    mv: &ReorderMove<LayerRowKey<T::Id>>,
+    order: &[LayerRowKey<T::Id>],
+    relaxed: bool,
+) -> Option<LayerDrop<T::Id>> {
+    let drop = layer_drop(mv, order, &|id| tree.parent(id), &reorderable(tree), relaxed)?;
+    match &drop {
+        LayerDrop::Layers(movement) if !tree.accepts_layer_move(movement) => None,
+        _ => Some(drop),
+    }
+}
+
 /// Whether dragged rows may land before position `insert` of `order`, the keys of the displayed `rows`. A pointer
 /// lands above or among a layer's effects or Smart Filter rows only over that layer's own row, which goes into it.
 /// A stacking key redirected from the top level to the owner's first slot also sets `over` to that row. Otherwise
@@ -237,7 +252,7 @@ pub(super) fn accepts_gap<K: Clone + PartialEq>(
 }
 
 /// Whether the tree takes the drop the list would report as `mv`, with the modifiers held during the hover. The tree is
-/// asked about the layer drop `mv` means ([`layer_drop`], with the same `order` and `relaxed`), in the group it lands in.
+/// asked about the layer drop `mv` means ([`accepted_layer_drop`], with the same `order` and `relaxed`), in the group it lands in.
 pub(super) fn accepts_drop<T: LayerTree>(
     tree: &T,
     mv: &ReorderMove<LayerRowKey<T::Id>>,
@@ -245,8 +260,7 @@ pub(super) fn accepts_drop<T: LayerTree>(
     relaxed: bool,
     mods: Mods,
 ) -> bool {
-    let parent_of = |id: &T::Id| tree.parent(id);
-    match layer_drop(mv, order, &parent_of, &reorderable(tree), relaxed) {
+    match accepted_layer_drop(tree, mv, order, relaxed) {
         Some(LayerDrop::Layers(layers)) => {
             let parent = match layers.position {
                 LayerPosition::Into => Some(layers.target),
@@ -355,16 +369,15 @@ pub(super) fn clip_cursor<T: LayerTree>(tree: &T, above: &LayerRowKey<T::Id>, be
 const CLIP_HOTSPOT: [f32; 2] = [15.0, 16.0];
 
 /// The reorder event of the list as the panel reports it: one `Set` per drop.
-pub(super) fn drop_event<K: Clone + PartialEq>(
-    edit: EditEvent<ReorderMove<LayerRowKey<K>>>,
-    order: &[LayerRowKey<K>],
-    parent_of: &dyn Fn(&K) -> Option<K>,
-    reorderable: &dyn Fn(&K, SubRowGroup) -> bool,
+pub(super) fn drop_event<T: LayerTree>(
+    tree: &T,
+    edit: EditEvent<ReorderMove<LayerRowKey<T::Id>>>,
+    order: &[LayerRowKey<T::Id>],
     relaxed: bool,
-) -> Option<LayersEvent<K>> {
+) -> Option<LayersEvent<T::Id>> {
     match edit {
         EditEvent::Set { after, label, .. } => {
-            let drop = layer_drop(&after, order, parent_of, reorderable, relaxed)?;
+            let drop = accepted_layer_drop(tree, &after, order, relaxed)?;
             Some(LayersEvent::Drop(EditEvent::set(Mixed::Mixed, drop, label, None)))
         }
         _ => None,
