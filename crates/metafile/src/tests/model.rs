@@ -569,10 +569,11 @@ fn a_turned_bitmap_keeps_its_pixels_and_carries_the_turn() {
 #[test]
 fn compressed_bitmaps_share_one_decode_budget_per_file() {
     let small = png(3, 1, [0, 0, 0, 255]);
-    crate::dib::set_decode_budget(7);
+    let budget = crate::dib::BudgetGuard::start(7);
     assert!(crate::dib::decode_compressed(&small).is_some());
     assert!(crate::dib::decode_compressed(&small).is_some());
     assert!(crate::dib::decode_compressed(&small).is_none(), "one pixel left: the third image is not decoded");
+    drop(budget);
     // Every parse starts with the whole budget again.
     let p = parse_emf(&[stretch_dibits(3, 1, 5, &small)]);
     assert_eq!(p.items.len(), 1);
@@ -639,4 +640,61 @@ fn truncated_and_mutated_files_with_these_records_never_panic() {
             }
         }
     }
+}
+
+#[test]
+fn an_image_this_build_cannot_decode_is_listed_and_drawn_from_the_callers_copy() {
+    // A format with no decoder in this build; other crates in one build can switch WebP or TIFF
+    // on in `image`. Only the signature matters here.
+    let Some(img) =
+        [(image::ImageFormat::WebP, b"RIFF\x0c\0\0\0WEBPVP8 \0\0\0\0".to_vec()), (image::ImageFormat::Tiff, b"II*\0\x08\0\0\0\0\0\0\0".to_vec())]
+            .into_iter()
+            .find(|(f, _)| !f.reading_enabled())
+            .map(|(_, b)| b)
+    else {
+        return;
+    };
+    let obj = cat(vec![h32(0xDBC0_1002), h32(1), h32(0), h32(0), h32(0), h32(0), h32(1), img.clone()]);
+    let draw = prec(0x401A, 2, &cat(vec![h32(0), h32(2), f32s(&[0.0, 0.0, 2.0, 2.0]), f32s(&[0.0, 0.0, 40.0, 20.0])]));
+    let file = emf(&[plus_comment(&[plus_header(false), prec(0x4008, 0x0500 | 2, &obj), draw])], [0; 4], [0; 4]);
+    let bitmaps = |p: &Picture| p.items.iter().filter(|i| matches!(i, Item::Bitmap { .. })).count();
+    assert_eq!(bitmaps(&parse(&file).unwrap()), 0);
+    assert_eq!(crate::undecodable_images(&file), vec![img]);
+
+    let copy = |rgba: Vec<u8>| crate::parse_with(&file, std::rc::Rc::new(move |_: &[u8]| Some(crate::Decoded::new(2, 2, rgba.clone())))).unwrap();
+    let drawn = copy([200, 0, 0, 255].repeat(4));
+    assert_eq!(bitmaps(&drawn), 1);
+    assert!(drawn.dropped_images < parse(&file).unwrap().dropped_images);
+    assert_eq!(bitmaps(&copy(vec![0; 3])), 0, "a copy whose pixels don't match its size is refused");
+    assert_eq!(bitmaps(&parse(&file).unwrap()), 0, "the hook ends with its parse");
+
+    // A hook that parses the same file again isn't called from inside itself.
+    let calls = std::rc::Rc::new(std::cell::Cell::new(0));
+    let (c, inner) = (calls.clone(), file.clone());
+    let _ = crate::parse_with(
+        &file,
+        std::rc::Rc::new(move |_: &[u8]| {
+            c.set(c.get() + 1);
+            let _ = crate::parse(&inner);
+            None
+        }),
+    );
+    assert_eq!(calls.get(), 1);
+}
+
+#[test]
+fn a_hook_whose_captures_parse_again_when_dropped_is_put_back_without_a_panic() {
+    struct ParsesOnDrop;
+    impl Drop for ParsesOnDrop {
+        fn drop(&mut self) {
+            let _ = crate::parse_with(&[], std::rc::Rc::new(|_: &[u8]| None));
+        }
+    }
+    let held = ParsesOnDrop;
+    let hook = std::rc::Rc::new(move |_: &[u8]| {
+        let _ = &held;
+        None
+    });
+    assert!(crate::parse_with(&[], hook).is_err());
+    assert!(crate::undecodable_images(&[]).is_empty(), "the hook slot is usable again");
 }
