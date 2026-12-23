@@ -23,7 +23,7 @@ const MAXIMIZE_WAIT: f64 = 2.0;
 pub(super) enum Restore {
     /// X11: eframe shows the root window after its first frame, and the window manager ignores a maximize asked of a
     /// hidden window, so the window is maximized again once it shows ([`maximize`]). `asked` is the pass time the
-    /// maximize was asked of the shown window at, and the window's size then, in points at zoom 1.
+    /// maximize was asked of the shown window at, and the window's first known size from then on, in points at zoom 1.
     Maximize { asked: Option<(f64, Option<Vec2>)> },
 }
 
@@ -263,17 +263,19 @@ pub(super) fn follow_restore(ctx: &Context) -> bool {
 /// has shown the window, which can then take the request, so that the window comes up maximized, or ignore it. Done when
 /// the window reports maximized, or when the window manager refused it: no answer within [`MAXIMIZE_WAIT`] seconds, or a
 /// window whose size the user changed first, whose placement is recorded from then on. The user changes it from the size
-/// it showed at, not from the saved one: a window too large for the screen is cut to it as it opens and shows. Until the
-/// window manager has maximized it, X11 can report the window where its contents were before the window manager's frame
-/// went round them, which would record its normal place a title bar lower. Returns whether it is done.
+/// it showed at, not from the saved one: a window too large for the screen is cut to it as it opens and shows. Entering
+/// full screen is no such change. Until the window manager has maximized it, X11 can report the window where its
+/// contents were before the window manager's frame went round them, which would record its normal place a title bar
+/// lower. Returns whether it is done.
 fn maximize(ctx: &Context, asked: &mut Option<(f64, Option<Vec2>)>) -> bool {
     let facts = viewports::current(ctx);
     if facts.maximized {
         return true;
     }
     let now = pass::now(ctx);
-    let size = settled_zoom(ctx).zip(facts.inner).map(|(zoom, inner)| inner.size() * zoom);
-    let Some((at, shown_at)) = *asked else {
+    // Not known in the frame of a change of zoom, and in full screen it is the screen's.
+    let size = settled_zoom(ctx).filter(|_| !facts.fullscreen).zip(facts.inner).map(|(zoom, inner)| inner.size() * zoom);
+    let Some((at, shown_at)) = asked else {
         let shown = match ctx.input(|input| input.viewport().occluded) {
             Some(covered) => !covered,
             // X11 tells as soon as the window shows. Windows never does: there it shows after the first frame.
@@ -287,8 +289,8 @@ fn maximize(ctx: &Context, asked: &mut Option<(f64, Option<Vec2>)>) -> bool {
         }
         return false;
     };
-    let resized = size.zip(shown_at).is_some_and(|(size, shown_at)| (size - shown_at).abs().max_elem() > SHORT_LEAST);
-    resized || now - at > MAXIMIZE_WAIT
+    let resized = size.is_some_and(|size| (size - *shown_at.get_or_insert(size)).abs().max_elem() > SHORT_LEAST);
+    resized || now - *at > MAXIMIZE_WAIT
 }
 
 /// Asks for the frame in which the X11 restore takes an unanswered maximize as refused ([`MAXIMIZE_WAIT`]): an idle app

@@ -570,20 +570,45 @@ fn a_window_cut_to_the_screen_on_x11_is_maximized_again_and_keeps_its_saved_plac
 }
 
 /// A maximize the window manager refuses ends the X11 restore once the user resizes the window: the user's place is
-/// recorded, and a later maximize by the user keeps it as the normal place, not the one the window opened with.
+/// recorded, and a later maximize by the user keeps it as the normal place, not the one the window opened with. The
+/// same holds when the interface zoom changes in the frame in which the window shows, whose size is not known then.
 #[trial]
 fn a_refused_restore_maximize_on_x11_leaves_the_users_later_place_alone() {
-    let (windows, store, _) = restored_x11_window();
-    let opened = Rect::from_min_size(Pos2::new(132.0, 78.0), Vec2::new(1440.0, 920.0));
-    x11_frame(&windows, opened, None);
-    x11_frame(&windows, opened, Some(false));
-    let chosen = Rect::from_min_size(Pos2::new(300.0, 200.0), Vec2::new(900.0, 700.0));
-    for _ in 0..8 {
-        x11_frame(&windows, chosen, Some(false));
+    for zoom in [1.0, 1.25] {
+        let (windows, store, _) = restored_x11_window();
+        let opened = Rect::from_min_size(Pos2::new(132.0, 78.0), Vec2::new(1440.0, 920.0));
+        x11_frame(&windows, opened, None);
+        windows.root_env(RootEnv::default().scale(Scale::new(zoom)));
+        x11_frame(&windows, opened, Some(false));
+        x11_frame(&windows, opened / zoom, Some(false));
+        let chosen = Rect::from_min_size(Pos2::new(300.0, 200.0), Vec2::new(900.0, 700.0));
+        for _ in 0..8 {
+            x11_frame(&windows, chosen / zoom, Some(false));
+        }
+        x11_frame(&windows, Rect::from_min_size(Pos2::new(0.0, 32.0), Vec2::new(1704.0, 1033.0)) / zoom, Some(true));
+        let kept = main_entry(&store).expect("the placement after the user's maximize");
+        assert_eq!((kept.position_px, kept.normal.size, kept.maximized), (Some([300, 200]), [900.0, 700.0], true), "zoom {zoom}");
     }
-    x11_frame(&windows, Rect::from_min_size(Pos2::new(0.0, 32.0), Vec2::new(1704.0, 1033.0)), Some(true));
-    let kept = main_entry(&store).expect("the placement after the user's maximize");
-    assert_eq!((kept.position_px, kept.normal.size, kept.maximized), (Some([300, 200]), [900.0, 700.0], true));
+}
+
+/// Full screen entered while the X11 restore waits gives the window the screen's size, which is no resize by the user:
+/// the store keeps the placement the window opened with. A window that is never maximized ends the wait after the two
+/// seconds there too, and is recorded in full screen, over the normal size it was saved with.
+#[trial]
+fn full_screen_does_not_end_the_wait_of_an_x11_restore() {
+    let (windows, store, saved) = restored_x11_window();
+    let window = Rect::from_min_size(Pos2::new(132.0, 78.0), Vec2::new(1440.0, 920.0));
+    x11_frame(&windows, window, None);
+    x11_frame(&windows, window, Some(false));
+    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1920.0, 1080.0));
+    windows.root_info(ViewportInfo { occluded: Some(false), native_pixels_per_point: Some(1.0), ..reported_root(screen, false, true) });
+    // The kit runs 60 frames a second.
+    let frames = |count: usize| (0..count).for_each(|_| drop(windows.frame(vec![], vec![], |_| {})));
+    frames(60);
+    assert_eq!(main_entry(&store), Some(saved.clone()), "a second on, the store keeps the opened placement");
+    frames(80);
+    let kept = main_entry(&store).expect("the placement after the wait");
+    assert_eq!((kept.normal.size, kept.maximized, kept.fullscreen), (saved.normal.size, false, true), "recorded as it is");
 }
 
 /// A maximize the window manager leaves unanswered ends the X11 restore after two seconds: until then the store keeps
