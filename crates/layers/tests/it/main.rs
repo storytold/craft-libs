@@ -10,6 +10,7 @@ pub(crate) mod inherited_lock;
 #[path = "../../src/ui/filter/kind_button_look_tests.rs"]
 mod kind_button_look_tests;
 pub(crate) mod options;
+pub(crate) mod panel_app_rules;
 pub(crate) mod panel_badges;
 pub(crate) mod panel_disabled_scope;
 pub(crate) mod panel_drag_menu;
@@ -27,6 +28,7 @@ pub(crate) mod panel_memo;
 pub(crate) mod panel_no_thumbnails;
 pub(crate) mod panel_order;
 pub(crate) mod panel_reveal;
+pub(crate) mod panel_row_hook;
 pub(crate) mod panel_rows;
 #[path = "../../src/ui/filter/smart_icon_theme_tests.rs"]
 mod smart_icon_theme_tests;

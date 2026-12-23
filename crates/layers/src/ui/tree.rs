@@ -133,6 +133,18 @@ pub trait LayerTree: PlainData {
         true
     }
 
+    /// Whether the dragged `rows` lie only at the top level, never inside a layer, for a document whose layers hold
+    /// objects and no other layers. A drop anywhere over the rows then takes the nearest gap between two top-level layers, each with
+    /// everything in it, and a stacking key moves the rows past whole top-level layers. The answer covers all the rows
+    /// together: for a drag that mixes such rows with others, answer false and refuse it in
+    /// [`accepts_drop`](Self::accepts_drop). Rows that [`top_level_takes`](Self::top_level_takes) refuses as well have
+    /// no place to go. While a filter lists rows without the groups that hold them, a drop beside a row of a group is
+    /// refused. By default no row is bound to the top level.
+    fn top_level_only(&self, rows: &[LayerRowKey<Self::Id>]) -> bool {
+        let _ = rows;
+        false
+    }
+
     /// Whether the mask `part` of layer `from`, dragged by its thumbnail, may drop onto the row of layer `to`, another
     /// layer. A row that refuses shows no marker and takes nothing. By default a layer takes a mask of a kind it does
     /// not have (Photoshop asks before it replaces one); PhotoCraft takes only layer masks.
@@ -224,6 +236,13 @@ pub struct LayerInfo {
     pub lock_hint: Option<String>,
     /// Whether a double click or F2 renames the layer in place.
     pub renamable: bool,
+    /// What the rename field opens with, where that is not the shown name: an unnamed layer shows "<rectangle>" and
+    /// opens "rectangle". Left as it is, the layer isn't renamed. `None`, the default, opens the shown name.
+    pub rename_draft: Option<String>,
+    /// Whether the layer may go without a name: clearing the rename field then reports a
+    /// [`Rename`](super::panel::LayersEvent::Rename) with an empty text. Off by default, where an empty field renames
+    /// nothing.
+    pub name_optional: bool,
     /// Clipped to the layer below: the row's clip arrow and indent.
     pub clipped: bool,
     /// Linked to other layers: the link indicator.
@@ -321,6 +340,8 @@ impl LayerInfo {
             background: false,
             lock_hint: None,
             renamable: true,
+            rename_draft: None,
+            name_optional: false,
             clipped: false,
             linked: false,
             blend_key: String::from("normal"),

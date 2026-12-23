@@ -4,6 +4,47 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-layers: an app changes the rows of the Layers panel itself
+
+- `LayersPanel::row` hands the app each row as the panel built it, a plain `ListRow`, with the layer it stands for
+  (`ui::experimental::LayerRowAt`), and shows the row the app returns. It is experimental: it may change in any release.
+- `ListRow::change_toggle` changes the toggle cell a row already has. With `LayerColumn::key` an app gives a hidden
+  layer's eye another look in its `row`: `ToggleCell::empty_off` for an empty cell, the new `ToggleCell::off_icon` for
+  the crossed-out eye. Without it the cell keeps its outlined box.
+- `ListRow::no_icon` takes the icon off a row, such as the glyph of the layer's kind.
+
+### craft-layers: more of the Layers panel is the app's choice
+
+Each is off, or as before, unless the app sets it.
+
+- `drag_scope`: a drag carries the selection, the grabbed row, or with the new `DragScope::Siblings` the selected rows of
+  the grabbed row's group, which the stacking keys then move too. `List::drag_scope` takes the value as well.
+- `drag_copies(false)`: Alt copies nothing.
+- `RenameOn::SlowClick`: a slow second click on the selected layer's name renames it, and a double click activates it.
+- `LayerInfo::rename_draft` is what the rename field opens with where that is not the shown name, and
+  `LayerInfo::name_optional` lets an emptied field take the name off.
+- `primary_picks(true)`: a right-click opens the menu for its row and leaves the selection as it is.
+- `cell_menu(CellMenu::Row)`: a right-click on an eye or a lock opens the row's menu.
+- `type_ahead(true)` and `select_all(true)`: with the rows focused, typed letters move to a layer and Cmd/Ctrl+A selects
+  every shown one.
+- `LayersOutput::list` and `list_rect`: the rows' list, for a focus request, and where it shows.
+- `thumbnail_size`: the size of the rows' thumbnails, or none, for an app without Panel Options.
+- `tree_leaves(TreeLeaves::Aligned)`: an empty top-level layer's name lines up with the others'.
+- `LayerTree::top_level_only`: layers that never nest drop into the nearest gap between two top-level layers wherever they
+  are held, and a stacking key takes them past whole layers. `List::top_level_only` asks the same of any tree.
+
+### craft-layers, craft-ui-contract: four fixes for apps with rules of their own in the Layers panel
+
+- A stacking key (Cmd/Ctrl+[ or ]) pressed while a drop is delivered is judged with the key's own modifiers.
+  `runtime::drag::drop_modifiers` used to give the drop's, so `LayerTree::accepts_drop` could refuse or take the move by
+  the wrong ones. `reorder::ItemMove::mods` has the key's.
+- A Shift range keeps its start when the app selects only part of the range the panel reported, such as its top-level
+  layers. The next Shift click used to start from the active layer.
+- The description of an active layer no longer says "pixels targeted" where its row shows no picture and the layer has no
+  mask and no Smart Filters.
+- With `LayersPanel::lock_column` on, a locked row shows its lock in the column only, and `LayerInfo::lock_hint` is that
+  cell's tooltip. The row used to show a second lock at its end.
+
 ### craft-ui-contract: a set interface scale can keep the text size an X11 window carries
 
 - `RootEnv::scale_over_window` (`ScaleChoice::OverWindow`) sets the interface scale over the window's own scale, with

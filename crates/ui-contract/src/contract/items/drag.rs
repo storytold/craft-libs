@@ -684,7 +684,11 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
     fn begin_row_drag(&mut self, cx: &mut Cx<'_, C>, props: &CollectionProps, at: usize) -> bool {
         let id = cx.core.id;
         let key = self.source.key(at);
-        let places = if props.drag_scope == DragScope::Grabbed { vec![at] } else { self.acted_on(at) };
+        let places = match props.drag_scope {
+            DragScope::Selection => self.acted_on(at),
+            DragScope::Grabbed => vec![at],
+            DragScope::Siblings => self.siblings_acted_on(at),
+        };
         let keys = self.keys_at(&places);
         let count = keys.len() as u64;
         let text = || match props.drag_count {
@@ -730,10 +734,10 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         drop_spot(layout, &outline, &|at| self.source.section_stop(at), self.xf, (rect, offset, rtl), groups, at)
     }
 
+    /// The nearest gap between row `grabbed` and its siblings.
     /// Sibling restriction resolves before acceptance so every consumer uses the same legal mark and target.
-    fn sibling_spot(&self, layout: &C::ItemLayout, place: Placement, grabbed: &C::Key, step: f32, at: Pos2) -> Option<Spot> {
+    fn sibling_spot(&self, layout: &C::ItemLayout, place: Placement, grabbed: usize, step: f32, at: Pos2) -> Option<Spot> {
         let Placement { rect, offset, rtl } = place;
-        let grabbed = self.index_of(grabbed)?;
         let outline = Outline::new(&*self.source);
         let gap = reorder::sibling_gap_at(&outline, grabbed, |row| self.screen(layout, rect, row, offset, rtl), rtl, step, at)?;
         // Acceptance describes the resolved sibling rather than an unrelated row under the pointer.
@@ -757,7 +761,10 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             return self.empty_spot(rect, at).filter(|spot| comp.accepts(payload, None, spot.insert));
         }
         let spot = if rule.siblings_only {
-            self.sibling_spot(layout, place, &payload.grabbed, step.unwrap_or(0.0), at)
+            self.index_of(&payload.grabbed).and_then(|grabbed| self.sibling_spot(layout, place, grabbed, step.unwrap_or(0.0), at))
+        } else if let Some(step) = step.filter(|_| comp.top_level_only(payload)) {
+            // The first row is always a root, so its siblings are the roots.
+            if comp.top_level_takes(payload) { self.sibling_spot(layout, place, 0, step, at) } else { None }
         } else {
             let tree =
                 step.map(|step| TreeDrop { step, top_level: comp.top_level_takes(payload), below_rows_at_top_level: rule.below_rows_at_top_level });
@@ -1098,7 +1105,11 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
     }
 
     /// Redirects a stacking gap that cannot stay at the top level; only its first slot means a drop onto the root row.
+    /// Items that lie only at the top level take no gap inside a root row.
     fn key_drop_gap(&self, comp: &C, drag: &ListDrag<C::Key>, gap: reorder::KeyGap, groups: bool) -> Option<(reorder::KeyGap, Option<C::Key>)> {
+        if groups && comp.top_level_only(drag) {
+            return (gap.parent.is_none() && comp.top_level_takes(drag)).then_some((gap, None));
+        }
         if !groups || gap.parent.is_some() || comp.top_level_takes(drag) {
             return Some((gap, None));
         }
@@ -1108,12 +1119,14 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
     }
 
     /// A stacking key on the lead row `at`: the rows `acted_on` names move, as a row drag takes them
-    /// (`reorder::key_move`).
+    /// (`reorder::key_move`). Items that lie only at the top level go past whole root rows
+    /// (`reorder::key_move_among_siblings`).
     pub(super) fn key_reorder(&mut self, comp: &C, cx: &mut Cx<'_, C>, props: &CollectionProps, at: usize, mv: reorder::ItemMove) {
         let groups = props.reorder.is_some_and(|rule| rule.into_groups);
         let outline = Outline::new(&*self.source);
         let tree = groups.then_some(&outline as &dyn craft_behavior::NavOutline);
-        let mut places = self.acted_on(at);
+        // A tree whose moves stay within one group refuses rows of several, so the key takes what a drag of its row would.
+        let mut places = if props.drag_scope == DragScope::Siblings { self.siblings_acted_on(at) } else { self.acted_on(at) };
         places.sort_unstable();
         // A selected row inside another selected row moves with it.
         if groups {
@@ -1132,7 +1145,11 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         let toward_end = mv.toward_end(self.overflow);
         let (keys, key) = (self.keys_at(&places), self.source.key(at));
         let drag = ListDrag::new(cx.core.id, keys.clone(), key.clone());
-        let gap = reorder::key_move(self.source.len(), tree, &places, toward_end, mv.all_the_way);
+        let gap = if groups && comp.top_level_only(&drag) {
+            reorder::key_move_among_siblings(&outline, &places, toward_end, mv.all_the_way)
+        } else {
+            reorder::key_move(self.source.len(), tree, &places, toward_end, mv.all_the_way)
+        };
         let gap = gap.and_then(|gap| self.key_drop_gap(comp, &drag, gap, groups));
         // The root row the gap moved into can be one of the moved rows.
         let Some((gap, over)) = gap.filter(|(gap, _)| !groups || !self.inside_dragged(&drag, gap.parent)) else { return };
@@ -1145,12 +1162,13 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             return;
         }
         // The collection's own reorder rules govern a stacking key as they govern a drag.
-        if !keys.iter().all(|moved| comp.can_drag(moved)) || !comp.accepts(&drag, over.as_ref(), gap.insert) {
-            return;
-        }
         let before = ReorderMove::new(key.clone(), keys.clone(), from, false).in_group(held);
         let after = ReorderMove::new(key, keys, to, false).in_group(parent);
-        if !comp.accepts_move(&after) {
+        // A drop delivered in the same pass keeps the release's modifiers; the key is judged with its own.
+        let accepted = crate::runtime::drag::with_key_modifiers(&cx.core.ctx, mv.mods, || {
+            after.keys.iter().all(|moved| comp.can_drag(moved)) && comp.accepts(&drag, over.as_ref(), gap.insert) && comp.accepts_move(&after)
+        });
+        if !accepted {
             return;
         }
         self.events.push(CollectionEvent::Reorder(EditEvent::set(Mixed::Same(before), after, cx.core.label_arc(), None)));

@@ -8,12 +8,12 @@ use craft_ui::runtime::env::Label;
 use egui::{Rect, Ui};
 use std::sync::Arc;
 
-use super::super::Session;
 use super::super::context::PanelContext;
 use super::super::drag::{LayersDrag, drop_event, host_drop_place, part_drop_event, reorderable};
 use super::super::events::{ActivateOn, LayerColumn, LayerSelect, LayerToggle, LayersEvent, MenuTarget};
 use super::super::menu::{MenuAt, OpenMenu, shared_label};
 use super::super::row::{EYE, FX_BADGE, FX_PART, LOCK_PART, NAME, OPTIONS_PART, REMOVE_PART};
+use super::super::{CellMenu, Session};
 use super::rows::{ToggleSweeps, thumb_click_replaces_select, thumb_part};
 use crate::ui::sweep::{SweepOut, sweep_events};
 use crate::ui::tree::{LayerPart, LayerRowKey, LayerTree, SubRowGroup, sub_row_of};
@@ -119,15 +119,16 @@ pub(super) fn map_events<T: LayerTree>(
             }
             CollectionEvent::ContextMenu(request) => {
                 let layer = request.key.layer().clone();
-                let eye = request.column.as_ref() == Some(&EYE) && matches!(request.key, LayerRowKey::Layer(_));
-                let plain = request.column.as_ref().is_none_or(|column| *column == NAME) || request.key.sub_row().is_some();
+                let row_menu = cx.cell_menu == CellMenu::Row;
+                let eye = !row_menu && request.column.as_ref() == Some(&EYE) && matches!(request.key, LayerRowKey::Layer(_));
+                let plain = row_menu || request.column.as_ref().is_none_or(|column| *column == NAME) || request.key.sub_row().is_some();
                 let selected = cx.selection.layers.contains(&layer);
                 if eye {
                     let rows = if selected { cx.selection.layers.clone() } else { vec![layer.clone()] };
                     let current = shared_label(tree, &rows);
                     session.menu = Some(OpenMenu::Eye { layer, rows, current });
                 } else if plain {
-                    if !selected {
+                    if !selected && !cx.primary_picks {
                         events.push(LayersEvent::Select(LayerSelect::new(SelectionChange::Set(vec![layer.clone()]), None).on_row(&request.key)));
                         session.produced = vec![layer.clone()];
                         session.anchor = Some(LayerRowKey::Layer(layer));
@@ -157,13 +158,19 @@ pub(super) fn map_events<T: LayerTree>(
             CollectionEvent::Delete(keys) => events.push(LayersEvent::Delete(keys)),
             CollectionEvent::Toggle(edit) => toggle_events(edit, session.sweeps_for(cx.look, cx.eye_alt), &mut toggle_label, events),
             CollectionEvent::Rename(EditEvent::Commit { after, .. } | EditEvent::Set { after, .. }) => {
+                // What the field opened with, and whether the row may go without a name.
                 let current = match &after.key {
-                    LayerRowKey::Layer(id) => Some(tree.info(id).name),
-                    sub => sub_row_of(tree, sub).map(|row| row.label),
+                    LayerRowKey::Layer(id) => {
+                        let info = tree.info(id);
+                        Some((info.rename_draft.unwrap_or(info.name), info.name_optional))
+                    }
+                    sub => sub_row_of(tree, sub).map(|row| (row.label, false)),
                 };
                 let text = after.name.trim();
-                if let Some(current) = current
-                    && !text.is_empty()
+                // The typed name loses its outer spaces; one left as it was is no rename, whatever spaces it has.
+                if let Some((current, optional)) = current
+                    && (optional || !text.is_empty())
+                    && after.name != current
                     && text != current
                 {
                     events.push(LayersEvent::Rename { row: after.key.clone(), text: text.to_owned() });

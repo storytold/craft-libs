@@ -105,13 +105,14 @@ pub(super) fn named(pattern: &Label, row: &str) -> Label {
     Label::from(craft_i18n::fmt(pattern.as_str(), &[("row", row)]))
 }
 
-pub(super) fn build_row<'r, T: LayerTree>(cx: &'r PanelContext<'r, T>, key: &LayerRowKey<T::Id>) -> ListRow<'r> {
+/// The row of `key`, with what its layer shows; `None` for a key that is no row of the tree.
+pub(super) fn build_row<'r, T: LayerTree>(cx: &'r PanelContext<'r, T>, key: &LayerRowKey<T::Id>) -> (ListRow<'r>, Option<LayerInfo>) {
     match key {
         LayerRowKey::Layer(id) => layer_row(cx, id),
         LayerRowKey::Effects(id, index) => sub_row(cx, id, SubRowGroup::Effects, *index),
         LayerRowKey::Filters(id, index) => sub_row(cx, id, SubRowGroup::SmartFilters, *index),
         LayerRowKey::MaskEffects(id, index) => sub_row(cx, id, SubRowGroup::MaskEffects, *index),
-        LayerRowKey::Mask(id, _) => ListRow::new(cx.tree.info(id).name).layer(true),
+        LayerRowKey::Mask(id, _) => (ListRow::new(cx.tree.info(id).name).layer(true), None),
     }
 }
 
@@ -410,7 +411,12 @@ fn with_toggles<'r, T: LayerTree>(cx: &PanelContext<'_, T>, info: &LayerInfo, ro
     }
     let mut row = row.toggle(eye);
     if cx.lock_column {
-        row = row.toggle(ToggleCell::lock(LOCK, info.locks.any() || info.inherited_lock).name(named(&words.lock_cell, &info.name)));
+        let lock = ToggleCell::lock(LOCK, info.locks.any() || info.inherited_lock).name(named(&words.lock_cell, &info.name));
+        // The hint tells how to unlock, which the indicator at the row's end says where there is no column.
+        row = row.toggle(match info.lock_hint.as_deref().filter(|hint| info.locks.any() && !hint.is_empty()) {
+            Some(hint) => lock.tooltip(hint.to_owned()),
+            None => lock,
+        });
     }
     row
 }
@@ -492,7 +498,7 @@ fn with_marks<'r>(mut row: ListRow<'r>, info: &LayerInfo, hovered: bool, bar: bo
     row
 }
 
-fn layer_row<'r, T: LayerTree>(cx: &'r PanelContext<'r, T>, id: &T::Id) -> ListRow<'r> {
+fn layer_row<'r, T: LayerTree>(cx: &'r PanelContext<'r, T>, id: &T::Id) -> (ListRow<'r>, Option<LayerInfo>) {
     let info = cx.tree.info(id);
     let words = cx.words;
     let size = cx.options.thumbnail_size;
@@ -624,7 +630,10 @@ fn layer_row<'r, T: LayerTree>(cx: &'r PanelContext<'r, T>, id: &T::Id) -> ListR
 
     // The first trailing item is the outermost: the lock closes the row, the effects disclosure sits inside it, and the
     // blend label is the first to drop out when the panel is narrow.
-    row = lock_indicator(row, words, &info);
+    // The lock column shows the lock already.
+    if !cx.lock_column {
+        row = lock_indicator(row, words, &info);
+    }
     if has_effects_disclosure(&info, cx.effects_parts) {
         let open = cx.tree.sub_rows_open(id, SubRowGroup::Effects);
         let pattern = if open { &words.collapse_effects } else { &words.expand_effects };
@@ -655,17 +664,20 @@ fn layer_row<'r, T: LayerTree>(cx: &'r PanelContext<'r, T>, id: &T::Id) -> ListR
     if let Some(warning) = info.warning.clone() {
         row = row.trailing_icon(IconSpec::svg(IconId::new("warning")), warning);
     }
-    let description = row_description(words, &info, active.then_some(cx.selection.target));
+    // Where the row shows no pictures and the layer has nothing else to target, there is no target to tell apart.
+    let one_part = info.masks.is_empty() && !info.has_smart_filters && cx.selection.target == LayerPart::Pixels;
+    let targeted = active && (tiled && !glyph_only || !one_part);
+    let description = row_description(words, &info, targeted.then_some(cx.selection.target));
     if let Some(cell) = cx.trailing {
         row = cell.add(row, &LayerRowKey::Layer(id.clone()), &info, cx.trailing_fit);
     }
-    row.description(description)
+    (row.description(description), Some(info))
 }
 
-fn sub_row<'r, T: LayerTree>(cx: &'r PanelContext<'r, T>, id: &T::Id, group: SubRowGroup, index: Option<usize>) -> ListRow<'r> {
+fn sub_row<'r, T: LayerTree>(cx: &'r PanelContext<'r, T>, id: &T::Id, group: SubRowGroup, index: Option<usize>) -> (ListRow<'r>, Option<LayerInfo>) {
     let key = LayerRowKey::of_sub_row(id.clone(), group, index);
     // A header-less group has no header row; the display order lists none, so a stale key builds an empty row.
-    let Some(sub) = sub_row_of(cx.tree, &key) else { return ListRow::new("").layer(true) };
+    let Some(sub) = sub_row_of(cx.tree, &key) else { return (ListRow::new("").layer(true), None) };
     let words = cx.words;
     let info = cx.tree.info(id);
     let mut row = ListRow::new(sub.label.clone()).layer(true).description(sub_row_description(words, group, &info.name));
@@ -711,5 +723,5 @@ fn sub_row<'r, T: LayerTree>(cx: &'r PanelContext<'r, T>, id: &T::Id, group: Sub
     if let Some(cell) = cx.trailing {
         row = cell.add(row, &key, &info, cx.trailing_fit);
     }
-    row
+    (row, Some(info))
 }

@@ -758,6 +758,14 @@ impl<'a> ListRow<'a> {
         self
     }
 
+    /// The row without the icon it was built with, for a caller that changes a row another component built (the Layers
+    /// panel's `row`). Its leading slot closes up.
+    #[must_use]
+    pub fn no_icon(mut self) -> Self {
+        self.icon = None;
+        self
+    }
+
     /// Makes the row the divider of a group head under `GroupHeads::Rule`.
     #[must_use]
     pub(super) fn rule_head(mut self) -> Self {
@@ -1031,6 +1039,23 @@ impl<'a> ListRow<'a> {
     #[must_use]
     pub fn toggle(mut self, cell: ToggleCell) -> Self {
         self.toggles.push(cell);
+        self
+    }
+
+    /// Changes the toggle cell the row already has in `column`, for a caller that gets a row another component built (the
+    /// Layers panel's `row`): `change` gets the cell and returns the one to show, so what it leaves alone stays as it
+    /// was, the cell's name, state and fill too. The cell keeps its column. A row without a cell there stays as it is.
+    ///
+    /// ```ignore
+    /// row.change_toggle(EYE, ToggleCell::empty_off)
+    /// ```
+    #[must_use]
+    pub fn change_toggle(mut self, column: ColumnKey, change: impl FnOnce(ToggleCell) -> ToggleCell) -> Self {
+        if let Some(at) = self.toggles.iter().position(|cell| cell.column == column) {
+            let mut cell = change(self.toggles.remove(at));
+            cell.column = column;
+            self.toggles.insert(at, cell);
+        }
         self
     }
 

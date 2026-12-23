@@ -195,6 +195,21 @@ impl ToggleCell {
         self
     }
 
+    /// The off icon shows in every row, also on a cell that was given another off look before ([`empty_off`],
+    /// [`outlined_off`], [`off_box`]), which [`always_visible`](Self::always_visible) leaves in place.
+    ///
+    /// [`empty_off`]: Self::empty_off
+    /// [`outlined_off`]: Self::outlined_off
+    /// [`off_box`]: Self::off_box
+    #[must_use]
+    pub fn off_icon(mut self) -> Self {
+        self.always_visible = true;
+        self.empty_off = false;
+        self.outlined_off = false;
+        self.off_box = false;
+        self
+    }
+
     /// The off icon never shows, also under the pointer: an off cell stays an empty box.
     #[must_use]
     pub fn empty_off(mut self) -> Self {

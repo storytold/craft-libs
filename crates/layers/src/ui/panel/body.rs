@@ -21,13 +21,13 @@ use craft_ui::list::{HoverTint, List, SelectedTint};
 use craft_ui::runtime::env::{Env, Label, with_env};
 use egui::Ui;
 
-use super::Session;
 use super::context::PanelContext;
 use super::drag::{
     LayersDrag, accepts_drop, accepts_gap, accepts_part_drop, clip_cursor, host_drop_place, layer_drop, mask_release_event, own_mask, reorderable,
 };
 use super::events::{LayerDrop, LayerMove, LayersEvent};
 use super::row::{EYE, LOCK, NAME, build_row};
+use super::{RenameOn, Session};
 use crate::ui::tree::{LayerRowKey, LayerTree, sub_row_of};
 
 /// What the rows' pass returns.
@@ -77,28 +77,33 @@ pub(super) fn show_body<T: LayerTree>(
 
     // The space below the rows is the bottom of the top level, except in a flattened view, whose drops land beside the
     // neighbouring listed layers wherever their groups are.
-    let reorder = ReorderRule::new().into_groups().copy_with(CopyKeys::Alt);
+    let reorder = ReorderRule::new().into_groups();
+    let reorder = if cx.drag_copies { reorder.copy_with(CopyKeys::Alt) } else { reorder };
     let mut list = List::new(cx.words.list.clone())
         .id(cx.list)
         .tree(true)
+        .tree_leaves(cx.tree_leaves)
         .reorder(if relaxed { reorder } else { reorder.below_rows_at_top_level() })
         .allow_empty(true)
-        // Cmd/Ctrl+A with the rows focused is the app's Select All (pixels); selecting every layer is its own command.
-        .select_all(false)
+        // Off, Cmd/Ctrl+A with the rows focused is the app's Select All (pixels), and letters are its keys.
+        .select_all(cx.select_all)
+        .type_ahead(cx.type_ahead)
         .deletable(cx.deletable)
         .focus_on_press(cx.focus_rows_on_press)
+        .drag_scope(cx.drag_scope)
+        .primary_picks(cx.primary_picks)
         .rename(true)
-        .rename_column(NAME)
-        .rename_on_name_only(cx.rename_on == super::RenameOn::Name)
         .columns(columns)
         .selection(Bind::bound(&mut selection))
         .can_rename(|key| match key {
             LayerRowKey::Layer(id) => tree.info(id).renamable,
             sub => sub_row_of(tree, sub).is_some_and(|row| row.renamable),
         })
+        .rename_draft(|key| key.is_layer().then(|| tree.info(key.layer()).rename_draft).flatten())
         .accepts(|drag: &ListDrag<LayerRowKey<T::Id>>, over, insert| accepts_gap(drag, rows, order, (over, insert)))
         .accepts_move(|mv| accepts_drop(tree, mv, order, relaxed, craft_ui::runtime::drag::drop_modifiers(&ctx)))
         .top_level_takes(|drag| relaxed || tree.top_level_takes(&drag.keys))
+        .top_level_only(|drag| tree.top_level_only(&drag.keys))
         .drag_payload({
             let document = cx.document;
             move |drag: &ListDrag<LayerRowKey<T::Id>>| Some(LayersDrag::of_rows(drag, document))
@@ -107,6 +112,11 @@ pub(super) fn show_body<T: LayerTree>(
             accepts_part_drop(tree, list_id, drag, at)
         }))
         .edge_press(Mods::ALT, |above: &LayerRowKey<T::Id>, below: &LayerRowKey<T::Id>| clip_cursor(tree, above, below));
+    list = match cx.rename_on {
+        RenameOn::Name => list.rename_column(NAME).rename_on_name_only(true),
+        RenameOn::Column => list.rename_column(NAME),
+        RenameOn::SlowClick => list.slow_click_rename(true),
+    };
     if let Some(drops) = cx.drops {
         list = drops.kinds(list, &host_place);
     }
@@ -129,11 +139,16 @@ pub(super) fn show_body<T: LayerTree>(
                 mask_rows.retain(|(shown, _): &(LayerRowKey<T::Id>, egui::Rect)| shown != key);
                 mask_rows.push((key.clone(), item.rect));
             }
-            let row = build_row(cx, key).cells(item.cells()).state(item.row.clone());
-            match rows.rows().get(item.at) {
+            let (row, info) = build_row(cx, key);
+            let row = row.cells(item.cells()).state(item.row.clone());
+            let row = match rows.rows().get(item.at) {
                 Some(shown) if shown.has_children => row.depth(shown.paint_depth).group(shown.open),
                 Some(shown) => row.depth(shown.paint_depth),
                 None => row,
+            };
+            match (cx.row, &info) {
+                (Some(hook), Some(info)) => hook.change(key, info, row),
+                _ => row,
             }
         })
     };
