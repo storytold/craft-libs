@@ -622,6 +622,10 @@ pub struct SaveForWebDialog<'a> {
     /// Shows Save Color Table… and Load Color Table… in the table menu; each files a [`ColorTableEvent`].
     #[prop(flag)]
     table_files: bool,
+    /// Greys Embed Color Profile in every format that shows it: the document has no profile the host writes into a
+    /// web file.
+    #[prop(flag)]
+    profile_unavailable: bool,
     /// Whether the zoom row has Preview in Browser.
     #[prop]
     browser_preview: BrowserPreview,
@@ -665,6 +669,7 @@ impl<'a> SaveForWebDialog<'a> {
             marks: None,
             optimize: false,
             table_files: false,
+            profile_unavailable: false,
             browser_preview: BrowserPreview::default(),
             optimize_start: None,
             optimize_answer: None,
@@ -701,6 +706,7 @@ impl<'a> SaveForWebDialog<'a> {
             marks,
             optimize,
             table_files,
+            profile_unavailable,
             browser_preview,
             optimize_start,
             optimize_answer,
@@ -889,6 +895,7 @@ impl<'a> SaveForWebDialog<'a> {
                         document: &document,
                         optimize,
                         table_files,
+                        profile_unavailable,
                         has_slices: !slices.is_empty(),
                     };
                     options::show(ui, &kit, options, &mut live, &mut asked)

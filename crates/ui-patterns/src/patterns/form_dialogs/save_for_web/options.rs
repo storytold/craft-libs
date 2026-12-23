@@ -113,6 +113,8 @@ pub(super) struct Kit<'k> {
     pub(super) optimize: bool,
     /// The table menu has Save Color Table… and Load Color Table….
     pub(super) table_files: bool,
+    /// Embed Color Profile is greyed: the document has no profile the host writes.
+    pub(super) profile_unavailable: bool,
     /// The document has slices: the Slices choice shows.
     pub(super) has_slices: bool,
 }
@@ -327,6 +329,10 @@ fn format_options(ui: &mut Ui, kit: &Kit<'_>, options: &mut SaveForWebOptions) {
             {
                 options.lossy = lossy;
             }
+            // PNG-8 has Embed Color Profile where GIF has Lossy.
+            if options.format == WebFormat::Png8 {
+                embed_profile_row(ui, kit, options);
+            }
         }
         WebFormat::Jpeg => {
             quality_row(ui, words, options);
@@ -336,9 +342,7 @@ fn format_options(ui: &mut Ui, kit: &Kit<'_>, options: &mut SaveForWebOptions) {
             if let Some(on) = check(ui, &words.optimized_box, "optimized", options.optimized) {
                 options.optimized = on;
             }
-            if let Some(on) = check(ui, &words.embed_profile, "profile", options.embed_profile) {
-                options.embed_profile = on;
-            }
+            embed_profile_row(ui, kit, options);
         }
         WebFormat::WebP => {
             if let Some(on) = check(ui, &words.lossless, "lossless", options.lossless) {
@@ -350,9 +354,7 @@ fn format_options(ui: &mut Ui, kit: &Kit<'_>, options: &mut SaveForWebOptions) {
             if let Some(on) = check(ui, &words.transparency, "transparency", options.transparency) {
                 options.transparency = on;
             }
-            if let Some(on) = check(ui, &words.embed_profile, "profile", options.embed_profile) {
-                options.embed_profile = on;
-            }
+            embed_profile_row(ui, kit, options);
         }
         WebFormat::Wbmp => dither_row(ui, words, options, false),
         WebFormat::Png24 => {
@@ -362,7 +364,21 @@ fn format_options(ui: &mut Ui, kit: &Kit<'_>, options: &mut SaveForWebOptions) {
             if let Some(on) = check(ui, &words.interlaced, "interlaced", options.interlaced) {
                 options.interlaced = on;
             }
+            embed_profile_row(ui, kit, options);
         }
+    }
+}
+
+/// Embed Color Profile, greyed while the host has no profile to write for the document. Greyed, it shows unticked, as
+/// no profile is written, and the setting stays as it is.
+fn embed_profile_row(ui: &mut Ui, kit: &Kit<'_>, options: &mut SaveForWebOptions) {
+    let shown = Checkbox::new(Bind::given(options.embed_profile && !kit.profile_unavailable))
+        .label(kit.words.embed_profile.clone())
+        .id_salt("profile")
+        .enabled(!kit.profile_unavailable)
+        .show(ui);
+    if let Some(on) = shown.value().cloned() {
+        options.embed_profile = on;
     }
 }
 

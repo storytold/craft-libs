@@ -500,6 +500,52 @@ fn the_transparency_dither_rows_follow_the_format_and_the_method() {
     assert_eq!((read.transparency_dither, read.transparency_dither_amount), (Dither::None, 100), "older settings take the defaults");
 }
 
+/// PNG-8 and PNG-24 show Embed Color Profile as JPEG and WebP do; GIF and WBMP don't. A host with no profile to write
+/// greys it in every format that shows it, and a click there leaves the setting (photocraft#26488).
+#[trial]
+fn embed_color_profile_shows_for_png_and_greys_without_a_profile() {
+    let shows = [
+        (WebFormat::Png8, true),
+        (WebFormat::Png24, true),
+        (WebFormat::Jpeg, true),
+        (WebFormat::WebP, true),
+        (WebFormat::Gif, false),
+        (WebFormat::Wbmp, false),
+    ];
+    for (format, shown) in shows {
+        let mut options = SaveForWebOptions::default();
+        options.format = format;
+        let (host, mut fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()).options(options.clone()));
+        let check = fixture.by_label("Embed Color Profile");
+        assert_eq!(check.is_some(), shown, "{format:?}");
+        let Some(check) = check else { continue };
+        assert!(!fixture.tree().is_disabled_key(check.node), "{format:?}: enabled with a profile");
+        let before = current(&host).embed_profile;
+        fixture.click(&check).settle();
+        assert_ne!(current(&host).embed_profile, before, "{format:?}: a click changes the setting");
+
+        let (host, mut fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()).options(options).profile_unavailable());
+        let check = fixture.by_label("Embed Color Profile").unwrap_or_else(|| panic!("{format:?}: still shown"));
+        assert!(fixture.tree().is_disabled_key(check.node), "{format:?}: greyed without a profile");
+        let before = current(&host).embed_profile;
+        fixture.click(&check).settle();
+        assert_eq!(current(&host).embed_profile, before, "{format:?}: a click on the greyed box changes nothing");
+
+        let mut on = SaveForWebOptions::default();
+        on.format = format;
+        on.embed_profile = true;
+        let ticked = |fixture: &Fixture| {
+            let check = fixture.by_label("Embed Color Profile").unwrap_or_else(|| panic!("{format:?}: still shown"));
+            fixture.tree().toggled_of(check.node)
+        };
+        let (_, fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()).options(on.clone()));
+        let with_profile = ticked(&fixture);
+        let (host, fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()).options(on).profile_unavailable());
+        assert_ne!(ticked(&fixture), with_profile, "{format:?}: greyed, a setting that is on does not show ticked");
+        assert!(current(&host).embed_profile, "{format:?}: the setting stays on for a document with a profile");
+    }
+}
+
 #[trial]
 fn the_opted_in_vector_dialog_picks_artboard_fill_and_dither_from_the_preset() {
     use craft_ui::patterns::form_dialogs::WebDocument;
