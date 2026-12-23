@@ -241,8 +241,8 @@ pub struct WarpGrid<'a> {
     #[prop(flag)]
     lines_only: bool,
     /// The anchors and handles are the keyboard's alone: the pointer neither shows nor takes them, and an anchor draws
-    /// only while the keyboard is on it. A press on an anchor does nothing; elsewhere it pulls the surface. For a
-    /// preset style, whose one point is its bend handle (photocraft#29157).
+    /// only while the keyboard is on it. A press on an anchor or with Shift does nothing; elsewhere it pulls the
+    /// surface. For a preset style, whose one point is its bend handle (photocraft#29157).
     #[prop(flag)]
     points_by_keyboard: bool,
     /// The mesh is a preset fitted as one patch: a split cuts it as it is instead of making its
@@ -338,8 +338,8 @@ impl<'a> WarpGrid<'a> {
                     Some(Target::Split)
                 } else if let Some(index) = point {
                     Some(Target::Point(index))
-                } else if press.mods.shift && !self.points_by_keyboard {
-                    Some(Target::Marquee)
+                } else if press.mods.shift {
+                    (!self.points_by_keyboard).then_some(Target::Marquee)
                 } else if self.on_keyboard_anchor(cx, space, mesh, start.origin) {
                     None
                 } else {

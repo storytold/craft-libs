@@ -343,6 +343,11 @@ fn points_by_keyboard_neither_show_nor_drag_under_the_pointer() {
         assert_eq!(points_drawn(&mut h) == 0, by_keyboard, "under a hovering pointer");
         h.drag(at, at - shift(20.0, 20.0));
         assert_eq!(h.mesh() == before, by_keyboard, "a drag from the corner");
+        let held = h.mesh();
+        h.fixture.hold(Modifiers::SHIFT);
+        h.drag(h.at_fraction(0.5, 0.5), h.at_fraction(0.6, 0.6));
+        h.fixture.hold(Modifiers::NONE);
+        assert!(h.mesh() == held, "a Shift-drag in the middle pulls nothing");
         h.drag(h.at_fraction(0.5, 0.5), h.at_fraction(0.6, 0.6));
         assert!(h.mesh() != before, "a drag in the middle pulls the surface");
     }
