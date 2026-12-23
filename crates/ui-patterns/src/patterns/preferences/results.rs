@@ -1,7 +1,6 @@
 //! The search's results panel in the classic layout, and the highlight of the setting picked from it.
 
 use super::model::PreferencesModel;
-use super::rows::ShownRow;
 use super::search;
 use super::window::PreferencesState;
 use super::words::PreferencesWords;
@@ -11,7 +10,7 @@ use crate::contract::{Props as _, Show as _, ShowCollection as _, ShowContainer 
 use crate::display::{TargetMark, Text};
 use crate::list::{List, ListRow};
 use crate::popover::Popover;
-use crate::runtime::env::{Env, Label};
+use crate::runtime::env::{Env, EnvValue, Label, with_env};
 use crate::style::TypeRole;
 use craft_behavior::{DisplayOrder, ItemSource};
 use craft_i18n::matcher::Matcher;
@@ -42,6 +41,7 @@ impl Located {
 }
 
 /// The row to highlight in this pass.
+#[derive(Clone, Debug, PartialEq, crate::contract::MemoProps)]
 pub(super) struct Mark {
     key: String,
     /// The first pass of the highlight: the row scrolls into view.
@@ -83,23 +83,52 @@ pub(super) fn mark<H: PreferencesModel + ?Sized>(
         located.until = Some(now + HIGHLIGHT_SECONDS);
         let pages = host.pages();
         if let Some(page) = pages.iter().find(|page| page.id == located.page)
-            && let Some(row) = page.groups.iter().flat_map(|group| &group.rows).find(|row| row.key == located.key)
+            && let Some(label) = page.setting_label(&located.key)
         {
-            announce(ui.ctx(), words.page_shown.fill(&[("setting", row.label), ("page", page.title)]), Politeness::Polite);
+            announce(ui.ctx(), words.page_shown.fill(&[("setting", label), ("page", page.title)]), Politeness::Polite);
         }
     }
     Some(Mark { key: located.key.clone(), reveal })
 }
 
-/// Draws `row` through `draw`, with the highlight around all of it when `mark` names it.
-pub(super) fn show_marked(ui: &mut Ui, mark: Option<&Mark>, row: &ShownRow, draw: impl FnOnce(&mut Ui)) {
-    let Some(mark) = mark.filter(|mark| mark.key == row.key) else { return draw(ui) };
+/// The highlight as the rows of a page the host draws read it ([`setting_row`]).
+#[derive(Clone, Debug, Default, PartialEq, crate::contract::MemoProps)]
+struct HostMark(Option<Mark>);
+
+impl EnvValue for HostMark {
+    fn root() -> Self {
+        Self::default()
+    }
+}
+
+/// Runs `page`, which draws a custom page, with `mark` for the [`setting_row`]s in it.
+pub(super) fn mark_for_host<R>(ui: &mut Ui, mark: Option<&Mark>, page: impl FnOnce(&mut Ui) -> R) -> R {
+    let mark = HostMark(mark.cloned());
+    with_env(
+        ui,
+        |scope| {
+            scope.values.set(mark);
+        },
+        page,
+    )
+}
+
+/// Draws the setting `key` of a custom page through `draw`. After a pick from the search's results
+/// ([`PreferencesState::pick_result`]) it scrolls into view and has the highlight around it, as a row of any other page.
+pub fn setting_row<R>(ui: &mut Ui, key: &str, draw: impl FnOnce(&mut Ui) -> R) -> R {
+    let mark = Env::of(ui).get::<HostMark>();
+    show_marked(ui, mark.0.as_ref(), key, draw)
+}
+
+/// Draws the row `key` through `draw`, with the highlight around all of it when `mark` names it.
+pub(super) fn show_marked<R>(ui: &mut Ui, mark: Option<&Mark>, key: &str, draw: impl FnOnce(&mut Ui) -> R) -> R {
+    let Some(mark) = mark.filter(|mark| mark.key == key) else { return draw(ui) };
     // A contract scroll body ignores `scroll_to_rect`; a reveal mark at the row's top makes it glide there.
-    Lazy::new(("result", row.key.as_str()), 0.0).reveal(mark.reveal).mark(ui);
+    Lazy::new(("result", key), 0.0).reveal(mark.reveal).mark(ui);
     let top = ui.cursor().min.y;
-    draw(ui);
+    let drawn = draw(ui);
     if ui.is_sizing_pass() || !ui.is_visible() {
-        return;
+        return drawn;
     }
     let bottom = ui.min_rect().bottom().max(top);
     let rect = Rect::from_x_y_ranges(ui.max_rect().x_range(), top..=bottom).intersect(ui.clip_rect());
@@ -107,6 +136,7 @@ pub(super) fn show_marked(ui: &mut Ui, mark: Option<&Mark>, row: &ShownRow, draw
         let to_global = ui.ctx().layer_transform_to_global(ui.layer_id()).unwrap_or_default();
         TargetMark::new(to_global * rect).id_salt("result mark").show_mark(ui);
     }
+    drawn
 }
 
 /// The results by their labels, keyed by position.

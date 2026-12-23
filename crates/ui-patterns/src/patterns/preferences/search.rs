@@ -31,7 +31,7 @@ pub struct Listed {
 }
 
 /// The pages the list shows for the matcher's query: a page whose title or keywords match, or that has a matching
-/// visible row. Without a query every page is listed, the empty ones dimmed; with one an empty page is listed only
+/// visible row or setting. Without a query every page is listed, the empty ones dimmed; with one an empty page is listed only
 /// when its title matches.
 pub fn list_pages(pages: &[PageSpec<'_>], matcher: &Matcher) -> Vec<Listed> {
     pages
@@ -40,7 +40,8 @@ pub fn list_pages(pages: &[PageSpec<'_>], matcher: &Matcher) -> Vec<Listed> {
         .filter_map(|(index, page)| {
             let title = matches(matcher, page.title, page.keywords, "");
             let any_row = page.groups.iter().flat_map(|g| &g.rows).any(|r| r.visible && row_matches(matcher, r));
-            let listed = matcher.is_empty() || title || any_row;
+            let any_setting = page.settings.iter().any(|setting| matches(matcher, setting.label, "", setting.key));
+            let listed = matcher.is_empty() || title || any_row || any_setting;
             listed.then_some(Listed { index, dimmed: !page.has_content(), all_rows: title })
         })
         .collect()
@@ -75,7 +76,7 @@ pub struct Suggestion {
 }
 
 /// The settings the suggestion list offers for the matcher's query, at most [`SUGGESTIONS_MOST`]: the visible rows
-/// whose label matches. Labels that start with the query come first, sorted by `order`; the other matches follow in
+/// and custom pages' settings whose label matches. Labels that start with the query come first, sorted by `order`; the other matches follow in
 /// page order. An empty query offers none.
 pub fn suggestions(pages: &[PageSpec<'_>], matcher: &Matcher, order: impl Fn(&str, &str) -> std::cmp::Ordering) -> Vec<Suggestion> {
     let mut found = results(pages, matcher, order);
@@ -92,14 +93,13 @@ pub fn results(pages: &[PageSpec<'_>], matcher: &Matcher, order: impl Fn(&str, &
     let mut starts = Vec::new();
     let mut inside = Vec::new();
     for page in pages {
-        for row in page.groups.iter().flat_map(|g| &g.rows).filter(|row| row.visible && !row.label.is_empty()) {
-            let Some(found) = matcher.score(row.label) else { continue };
-            let suggestion = Suggestion {
-                page: page.id.to_owned(),
-                key: row.key.to_owned(),
-                label: row.label.to_owned(),
-                description: row.description.or(row.tooltip).or(row.help).map(str::to_owned),
-            };
+        let rows = page.groups.iter().flat_map(|g| &g.rows).filter(|row| row.visible && !row.label.is_empty());
+        let rows = rows.map(|row| (row.key, row.label, row.description.or(row.tooltip).or(row.help)));
+        let own = page.settings.iter().map(|setting| (setting.key, setting.label, setting.description));
+        for (key, label, description) in own.chain(rows) {
+            let Some(found) = matcher.score(label) else { continue };
+            let suggestion =
+                Suggestion { page: page.id.to_owned(), key: key.to_owned(), label: label.to_owned(), description: description.map(str::to_owned) };
             if matches!(found.rank, Rank::Whole | Rank::Prefix) { starts.push(suggestion) } else { inside.push(suggestion) }
         }
     }

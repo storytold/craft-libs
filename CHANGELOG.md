@@ -61,7 +61,7 @@ All crates share the workspace version. See [the versioning policy](docs/version
   `FontFileError::NotAFont`.
 - `Catalog::faces_with_versions` gives the listed faces first, then their other versions, from one catalog snapshot.
 
-### craft-ui-patterns: the preferences search lists every match in a results panel
+### craft-ui-patterns, craft-automation: the preferences search lists every match in a results panel
 
 - In the classic `PreferencesWindow`, Enter or a click on the suggestion list's see-all row opens a panel titled
   `Results for "<text>"` with every match and each setting's description under it. The row used to do nothing but
@@ -70,6 +70,9 @@ All crates share the workspace version. See [the versioning policy](docs/version
   seconds. No value changes. `PreferencesState::pick_result` does the same from code.
 - `patterns::preferences::results` gives every match, `suggestions` the first few of them, and `Suggestion` has the
   setting's `description`.
+- `PageInfo::settings` names the settings a custom page draws (`PageSetting`; `PageSpec::settings` and `SettingSpec` in a
+  hand-written model), so the suggestions and the results list them. The page draws each one inside `setting_row`, which
+  gives it the highlight after a pick. `AgentsPage::settings` lists that page's settings, and the page uses `setting_row`.
 
 ### craft-mcp-server: a JSON-RPC batch stops once its replies pass 64 MiB
 

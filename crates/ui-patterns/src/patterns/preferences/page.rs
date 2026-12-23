@@ -654,7 +654,7 @@ fn show_page<H: PreferencesModel + ?Sized>(ui: &mut Ui, host: &mut H, page: &Sho
         Text::new(page.title.clone()).role(TypeRole::Title).show(ui);
     }
     if page.custom {
-        Stack::new().show(ui, |ui, _| out.custom_changed |= host.custom_page(ui, &page.id));
+        Stack::new().show(ui, |ui, _| out.custom_changed |= results::mark_for_host(ui, out.mark.as_ref(), |ui| host.custom_page(ui, &page.id)));
     } else if page.groups.is_empty() && !searching {
         Notice::new(Tone::Info, words.empty_page.clone()).layout(NoticeLayout::Centred).show(ui);
     }
@@ -664,7 +664,7 @@ fn show_page<H: PreferencesModel + ?Sized>(ui: &mut Ui, host: &mut H, page: &Sho
                 let group = &page.groups[at];
                 let mut rows = |ui: &mut Ui| {
                     show_columns(ui, at, &group.rows, |ui, row| {
-                        results::show_marked(ui, out.mark.as_ref(), row, |ui| {
+                        results::show_marked(ui, out.mark.as_ref(), &row.key, |ui| {
                             show_row(ui, host, row, units, (PreferencesLayout::Paged, key), &mut out.rows);
                         });
                     });

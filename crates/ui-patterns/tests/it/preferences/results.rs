@@ -2,10 +2,11 @@
 //! the setting's page with the search cleared and highlights the setting's row for a moment.
 
 use super::suggestions::{key, listing, search};
-use craft_ui::contract::{Bind, Role};
+use craft_ui::choice::Checkbox;
+use craft_ui::contract::{Bind, Props as _, Role, Show as _};
 use craft_ui::patterns::preferences::{
     PageSpec, PrefValue, PreferencesDraft, PreferencesLayout, PreferencesModel, PreferencesState, PreferencesWindow, RowKind, RowSpec,
-    SUGGESTIONS_MOST,
+    SUGGESTIONS_MOST, SettingSpec, setting_row,
 };
 use craft_ui::runtime::frame::take_output;
 use craft_ui::testing::{Fixture, trial};
@@ -34,6 +35,10 @@ impl PreferencesModel for Model {
             PageSpec::new("general", "General", vec![RowSpec::new("tips", "Show Tips", RowKind::Bool(true))]),
             PageSpec::new("tools", "Tools", vec![RowSpec::new("snap", "Snap to Pixel Grid", RowKind::Bool(true)).tooltip(DESCRIPTION)]),
             PageSpec::new("guides", "Guides", grids),
+            PageSpec::custom("cursors", "Cursors").settings(vec![
+                SettingSpec::new("tip", "Brush Tip", None),
+                SettingSpec::new("outline", "Brush Outline", Some("How thick the outline is.")),
+            ]),
         ]
     }
     fn set(&mut self, _: &str, _: PrefValue) {
@@ -42,7 +47,12 @@ impl PreferencesModel for Model {
     fn custom_row(&mut self, _: &mut Ui, _: &str) -> bool {
         false
     }
-    fn custom_page(&mut self, _: &mut Ui, _: &str) -> bool {
+    fn custom_page(&mut self, ui: &mut Ui, _: &str) -> bool {
+        for (key, label) in [("tip", "Brush Tip"), ("outline", "Brush Outline")] {
+            setting_row(ui, key, |ui| {
+                Checkbox::new(Bind::given(true)).label(label).show(ui);
+            });
+        }
         false
     }
     fn reset_page(&mut self, _: &str) {}
@@ -224,4 +234,14 @@ fn the_panel_opens_on_its_first_result_after_an_earlier_pick() {
     fixture.key(Key::Enter, Modifiers::NONE).idle(3);
     assert_eq!(state.borrow().selected, "guides");
     assert!(highlighted(&mut fixture, "Grid 01"));
+}
+
+#[trial]
+fn a_setting_of_a_custom_page_is_a_result_and_gets_the_highlight() {
+    let (mut fixture, state, _) = results("outline");
+    assert!(fixture.texts().iter().any(|text| text.text.contains("How thick")), "with its description");
+    fixture.key(Key::Enter, Modifiers::NONE).idle(3);
+    assert_eq!(state.borrow().selected, "cursors");
+    assert!(highlighted(&mut fixture, "Brush Outline"));
+    assert!(!highlighted(&mut fixture, "Brush Tip"), "the picked setting alone");
 }
