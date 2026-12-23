@@ -172,9 +172,10 @@ Pen, text and source transfer modes are played by *Imaging With QuickDraw*
 
 `unplayed_raster_ops` counts the drawings named as counted, the ones in a mode QuickDraw does not
 have (drawn as a copy), and text whose mode also changes the cells behind the glyphs, other than a
-copy. A pattern of colors is drawn as it is in every pen mode. Lines and frames take a pattern's
-average color. `parse_pict` leaves the invert verbs out (`skipped_records`) and draws the other
-modes that need a blend opaque (`unplayed_raster_ops`).
+copy. Text of only spaces is kept where its cells or its underline show. A pattern of colors is
+drawn as it is in every pen mode. Lines and frames take a pattern's average color. `parse_pict`
+leaves the invert verbs out (`skipped_records`) and draws the other modes that need a blend opaque
+(`unplayed_raster_ops`).
 
 `CompressedQuickTime` images in JPEG, PNG, GIF, TIFF, `raw `, `rle `, `rpza` and `smc ` are read,
 with their transfer mode and mask region; other formats are counted in `dropped_images`. An image

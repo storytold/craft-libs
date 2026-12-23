@@ -505,6 +505,31 @@ fn text_that_only_paints_its_cells_is_counted() {
 }
 
 #[test]
+fn spaces_are_kept_where_they_show() {
+    let spaces = |mode: i16, face: u8| {
+        let string = [be(&[20, 10]), vec![2], b"  ".to_vec()].concat();
+        let ops = [color(0x1A, [-1, 0, 0]), color(0x1B, [0, -1, 0]), (0x05, be(&[mode])), (0x04, vec![face]), (0x28, string)];
+        let p = parse_pict(&v2([0, 0, 50, 50], &ops)).unwrap();
+        let drawn: Vec<_> = p
+            .items
+            .iter()
+            .map(|i| {
+                let Item::Text(t) = i else { panic!("expected text") };
+                (t.text.clone(), t.color, t.background)
+            })
+            .collect();
+        (drawn, p.unplayed_raster_ops)
+    };
+    let text = |color, cell| vec![("  ".to_string(), color, cell)];
+    assert_eq!(spaces(0, 0), (text(RED, Some([0, 255, 0, 255])), 0), "a copy paints the cells");
+    assert_eq!(spaces(4, 0), (text([0, 255, 0, 255], Some(RED)), 0), "the inverse copy paints them in the foreground color");
+    assert_eq!(spaces(1, 0), (vec![], 0), "nothing shows");
+    assert_eq!(spaces(1, 4), (text(RED, None), 0), "the underline shows");
+    assert_eq!(spaces(5, 0), (vec![], 1), "cells that are not drawn are counted");
+    assert_eq!(spaces(20, 0), (vec![], 1), "and so is a mode QuickDraw does not have");
+}
+
+#[test]
 fn lines_that_invert_stay_apart() {
     let lines = [(0x20, be(&[10, 10, 10, 40])), (0x20, be(&[10, 40, 10, 10]))];
     let count = |mode: i16| {

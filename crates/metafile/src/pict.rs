@@ -1308,7 +1308,16 @@ impl Pict {
         }
         let n = usize::from(r.u8()?);
         let s: String = r.bytes(n)?.iter().map(|&b| mac_roman(b)).filter(|c| !c.is_control() && *c != '\0').collect();
-        if s.trim().is_empty() {
+        if s.is_empty() {
+            return Some(());
+        }
+        // Spaces draw no glyphs, but their cells and their underline show.
+        let blank = s.trim().is_empty();
+        let (color, background, mix) = self.text_ink();
+        let inked = color[3] > 0 && (!blank || self.face & 4 != 0);
+        if !inked && background.is_none() {
+            let counted = if blank { self.leaves_cells_out() } else { mix.approximate };
+            self.unplayed_raster_ops = self.unplayed_raster_ops.saturating_add(counted.into());
             return Some(());
         }
         let size = if self.text_size > 0 { self.text_size as f32 } else { 12.0 };
@@ -1326,11 +1335,6 @@ impl Pict {
         let pt = self.xf() * self.text_loc;
         let c = self.xf().as_coeffs();
         let transform = [c[0], c[1], c[2], c[3], pt.x, pt.y];
-        let (color, background, mix) = self.text_ink();
-        if color[3] == 0 && background.is_none() {
-            self.unplayed_raster_ops = self.unplayed_raster_ops.saturating_add(mix.approximate.into());
-            return Some(());
-        }
         let text = Text {
             transform,
             text: s,
@@ -1355,9 +1359,14 @@ impl Pict {
         if matches!(mode, 0 | 4) {
             return (glyph, Some(cell), mix);
         }
-        // The other modes that paint the cells are drawn on the glyphs only.
-        mix.approximate |= matches!(mode, 5..=7 | 32..=35 | 37..=39);
+        mix.approximate |= self.leaves_cells_out();
         (glyph, None, mix)
+    }
+
+    /// Is text drawn on the glyphs only in a mode that can paint the cells behind them? The modes
+    /// QuickDraw does not have are taken for a copy.
+    fn leaves_cells_out(&self) -> bool {
+        !matches!(self.text_mode & !64, 0..=4 | 36 | 49 | 50)
     }
 
     fn font_name(&mut self, r: &mut Be) -> Option<()> {
