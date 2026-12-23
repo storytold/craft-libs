@@ -3073,6 +3073,8 @@ fn a_repair_in_a_shared_dictionary_is_listed_for_each_object_holding_it() {
         page.clone(),
         page.clone(),
         page,
+        // A clean object nothing reads before the control below (`open` reads the catalog).
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".into(),
     ];
     let doc = Document::open(Arc::new(build(&bodies.iter().map(String::as_str).collect::<Vec<_>>(), "/Root 1 0 R"))).unwrap();
     let pages: Vec<Arc<Object>> = (3..=5).map(|n| doc.get(ObjRef::new(n, 0))).collect();
@@ -3080,6 +3082,6 @@ fn a_repair_in_a_shared_dictionary_is_listed_for_each_object_holding_it() {
     assert!(shading(&pages[0]).shares(&shading(&pages[2])), "the copies share one parse");
     let reason = "was repaired: a dictionary key written with spaces was read as one key";
     assert_eq!(doc.repaired_objects(), (3..=5).map(|n| format!("object {n} 0 {reason}")).collect::<Vec<_>>());
-    assert!(doc.get(ObjRef::new(1, 0)).as_dict().is_some());
-    assert_eq!(doc.repaired_objects().len(), 3, "a clean object adds nothing");
+    assert!(doc.get(ObjRef::new(6, 0)).as_dict().is_some());
+    assert_eq!(doc.repaired_objects().len(), 3, "a clean object read fresh adds nothing");
 }
