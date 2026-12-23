@@ -352,13 +352,15 @@ fn decode_ifd(bytes: &[u8], tiff: &Tiff, pixels: &Ifd, main: &Ifd, mode: Mode, f
     // GoPro's GPR: the raw image is one VC-5 coded tile (`crate::vc5`), whose depth is the codec's, not the tag's
     let mut data = if info.compression == t::compression::VC5 {
         check_image(bytes, &info, limits)?;
-        check_vc5_declarations(pixels, &info)?;
-        let layout = vc5_layout(ifd0, pixels, &info);
-        if let Ok(layout) = &layout {
-            bits = layout.bits();
+        match check_vc5_declarations(pixels, &info).and_then(|()| vc5_layout(ifd0, pixels, &info)) {
+            Ok(layout) => {
+                bits = layout.bits();
+                RawData::U16(if mode == Mode::Full { vc5_image(bytes, &info, layout)? } else { Vec::new() })
+            }
+            // a sound image the codec doesn't read: the header probe still describes it, as declared
+            Err(RawError::Unsupported(_)) if mode == Mode::Header => read_image_in(mode, bytes, &info, tiff.order, Packing::Msb, limits)?,
+            Err(e) => return Err(e),
         }
-        // the header probe still describes a file whose layout the codec doesn't read
-        RawData::U16(if mode == Mode::Full { vc5_image(bytes, &info, layout?)? } else { Vec::new() })
     } else {
         read_image_in(mode, bytes, &info, tiff.order, Packing::Msb, limits)?
     };

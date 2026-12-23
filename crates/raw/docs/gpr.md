@@ -26,6 +26,9 @@ So is an IFD that declares another raster than the codec makes: several samples 
 under 12-bit samples, or interleaved rows or columns. `RawImage::bits` is the codec's depth, not `BitsPerSample` (16 in
 GoPro's files).
 
+Only the pixels are refused: `probe_info` still describes such a file from its headers, where it would any DNG. A
+`CFAPattern` that isn't a 2 × 2 cell is corrupt, and fails both.
+
 ## Checks on real files
 
 `docs/gpr-corpus.sha256` pins one CC0 file each from the HERO5 to HERO11 Black and the FUSION. Save them under the
