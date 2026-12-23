@@ -64,7 +64,8 @@ pub struct WarpStyleEntry {
     pub splits: bool,
     /// The icon before the name, in the list and on the closed field.
     pub icon: Option<craft_ui::primitives::IconSpec<'static>>,
-    /// The style starts a group: a separator stands before it in the list.
+    /// The style starts a group: a separator stands before the group's first style that is offered, never at the top
+    /// of the list and never twice.
     pub starts_group: bool,
 }
 
