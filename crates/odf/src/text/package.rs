@@ -1193,6 +1193,8 @@ fn export_as(doc: &Document, mime: &str) -> Result<Vec<u8>, String> {
             !inside && k > 0 && list_at(flow.blocks.get(range.start)) && list_at(range.start.checked_sub(1).and_then(|i| flow.blocks.get(i)));
         if wrapped {
             w.close_ins(&mut body);
+            // (An index that would end inside it ends before it: elements don't overlap.)
+            w.end_index(range.len(), &mut body);
             let n = format!("{}{}", w.prefix, w.section_styles.len() + 1);
             // Whether its columns end balanced, said so every reader does the same: as WordCraft
             // lays it out (balanced when text follows on the page, or when the section says).
@@ -1208,8 +1210,10 @@ fn export_as(doc: &Document, mime: &str) -> Result<Vec<u8>, String> {
             ));
             body.push_str(&format!("<text:section text:style-name=\"Sect{n}\" text:name=\"Section{n}\">"));
         }
+        // The entries of an index that this section starts in.
+        next += w.index_entries(flow.blocks.get(next..range.end).unwrap_or(&[]), &mut body);
         let len = range.end.saturating_sub(next);
-        next += len + w.section_blocks(flow.blocks.get(next..).unwrap_or(&[]), len, &mut body, 0);
+        next += len + w.section_blocks(flow.blocks.get(next..).unwrap_or(&[]), len, wrapped, &mut body, 0);
         // A kept section doesn't cross a page or column section's edge.
         w.close_sections(&mut body);
         w.pending_start = None;
@@ -1218,6 +1222,7 @@ fn export_as(doc: &Document, mime: &str) -> Result<Vec<u8>, String> {
             w.close_ins(&mut body);
             body.push_str("</text:section>\n");
         }
+        w.end_index(1, &mut body);
     }
     w.close_ins(&mut body);
     let tracked = if w.regions.is_empty() && !doc.settings.track_changes {

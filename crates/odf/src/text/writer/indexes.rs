@@ -112,8 +112,9 @@ pub(in crate::text) fn index_at(blocks: &[FBlock], i: usize) -> Option<(usize, I
 }
 
 impl Writer {
-    /// The index `blocks` of `kind` (its first block its title when `titled`).
-    pub(in crate::text) fn index(&mut self, blocks: &[FBlock], kind: &IndexKind, titled: bool, out: &mut String) {
+    /// The index of `kind` that `blocks` begin (its first block its title when `titled`), of `len` blocks. When those are
+    /// more, it goes on (see [`Self::index_entries`]).
+    pub(in crate::text) fn index(&mut self, blocks: &[FBlock], len: usize, kind: &IndexKind, titled: bool, out: &mut String) {
         self.indexes += 1;
         let n = self.indexes;
         let name = format!("{}Index{n}", self.prefix);
@@ -150,7 +151,30 @@ impl Writer {
         self.in_index = true;
         self.blocks(entries, out, 1);
         self.in_index = false;
-        self.close_ins(out);
-        out.push_str(&format!("</text:index-body></{element}>\n"));
+        self.index_open = Some((len.saturating_sub(blocks.len()), format!("</text:index-body></{element}>\n")));
+        self.end_index(1, out);
+    }
+
+    /// The first of `blocks` as entries of the index that goes on, if one does: how many.
+    pub(in crate::text) fn index_entries(&mut self, blocks: &[FBlock], out: &mut String) -> usize {
+        let Some((left, end)) = self.index_open.take() else { return 0 };
+        let entries = blocks.get(..left).unwrap_or(blocks);
+        // The start of a section is theirs: its page, and a list that goes on there.
+        self.master = self.pending_start.take().or(self.master.take());
+        self.continue_list = false;
+        self.in_index = true;
+        // (With the sections kept around them, as at the top.)
+        self.story_blocks(entries, out, 1);
+        self.in_index = false;
+        self.index_open = Some((left.saturating_sub(entries.len()), end));
+        entries.len()
+    }
+
+    /// The end of the index that goes on, if fewer than `n` of its blocks are still to come.
+    pub(in crate::text) fn end_index(&mut self, n: usize, out: &mut String) {
+        if let Some((_, end)) = self.index_open.take_if(|ix| ix.0 < n) {
+            self.close_ins(out);
+            out.push_str(&end);
+        }
     }
 }
