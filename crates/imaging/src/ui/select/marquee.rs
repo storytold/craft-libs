@@ -181,6 +181,10 @@ impl MarqueeTool {
         }
         let corners = press.corners.filter(|_| press.gesture.has_begun())?;
         let (a, b) = (corners.a, corners.b);
+        // A drag with no room inside the document has no area, which rounding out would make a pixel.
+        if self.stays_inside() && (a.x == b.x || a.y == b.y) {
+            return None;
+        }
         let mut rect = match self.constraint {
             Constraint::Size(w, h) => fixed_size_pixels(a, b, (w, h)),
             _ => marquee_pixels(a, b),
@@ -227,7 +231,13 @@ impl MarqueeTool {
                 let by = cx.snap_rect(corners.rect());
                 if by != Vec2::ZERO {
                     // A second Space step by the snap offset moves both corners by it.
+                    let shown = MarqueeRect::new(corners.a + by, corners.b + by);
                     corners = size_to(&mut press.gesture, at + by);
+                    // A box held at the document's edge moves onto the target at its size; fitting it again would
+                    // resize it off the target.
+                    if stays_inside && canvas.union(shown.rect()) == canvas {
+                        corners = shown;
+                    }
                 }
             }
             press.corners = Some(corners);

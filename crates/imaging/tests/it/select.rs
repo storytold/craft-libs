@@ -403,6 +403,31 @@ fn a_fixed_ratio_marquee_keeps_its_ratio_inside_the_document() {
     }
 }
 
+/// A Fixed Ratio drag along the document's edge that never gets inside selects nothing, as a click does.
+#[trial]
+fn a_fixed_ratio_drag_beside_the_document_selects_nothing() {
+    let mut marquee = rig("Marquee", MarqueeTool::new(MarqueeKind::Rectangle), Fake::empty());
+    marquee.tool_mut().tool().constraint(Constraint::Ratio(1.0, 1.0));
+    let events = stroke(&mut marquee, (0.0, 100.5), (-90.0, 200.5), NONE, NONE);
+    assert_eq!(events, [SelectEvent::Deselect]);
+}
+
+/// A Fixed Ratio box held at the document's edge and moved with Space snaps at its size.
+#[trial]
+fn a_fixed_ratio_box_at_the_edge_snaps_with_space_at_its_size() {
+    let mut targets = SnapTargets::new();
+    targets.add(SnapTarget::new(Axis::Y, 397.0, SnapKind::Guide));
+    let mut marquee = snapped_to("Marquee", MarqueeTool::new(MarqueeKind::Rectangle), Fake::empty(), targets);
+    marquee.tool_mut().tool().constraint(Constraint::Ratio(1.0, 1.0));
+    down(&mut marquee, (340.0, 100.0), NONE);
+    drag_to(&mut marquee, (480.0, 240.0), NONE);
+    assert_eq!(marquee.tool().phase(), SelectPhase::Marquee { rect: Some(Rect::new(340.0, 100.0, 400.0, 160.0)) });
+    let space = egui::Event::Key { key: Key::Space, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE };
+    marquee.fixture().frame(vec![space]);
+    drag_to(&mut marquee, (480.0, 241.0), NONE);
+    assert_eq!(marquee.tool().phase(), SelectPhase::Marquee { rect: Some(Rect::new(337.0, 101.0, 397.0, 161.0)) });
+}
+
 // Normal style: Shift pressed after the press squares, Alt pressed after it centres. With nothing selected Shift and
 // Alt held at the press square and centre from the first move; with a selection they pick the operation only. Fixed
 // Ratio and Fixed Size give whole-pixel rectangles, and a Shift square pressed between pixels has equal sides. The
