@@ -25,6 +25,14 @@ pub trait ActionsHost {
     /// catalogue.
     fn step_label(&self, step: &ActionStep) -> String;
 
+    /// Whether playback can show a dialog for step `step` of `action` (indices in the list): a step without one has no
+    /// dialog cell and does not count in the dialog cell of its action or set. Asked for every step of a shown row in
+    /// each pass, so an app with a costly answer keeps it until the list's revision moves. True by default.
+    fn has_dialog(&self, action: usize, step: usize) -> bool {
+        let _ = (action, step);
+        true
+    }
+
     /// The action's keyboard shortcut, if it has one (the app's `actions.play:<name>`
     /// override). None by default.
     fn shortcut(&self, action: &Action) -> Option<ShortcutChoice> {
@@ -208,6 +216,9 @@ pub enum StepCells {
     IncludeAndDialog,
     /// The include cell only: the dialog column is left out of the cells and the list's columns.
     Include,
+    /// The include cell and the dialog cell, with a dialog cell on action and set rows as well: on when every step below
+    /// that has a dialog shows it, mixed when some do. A row with no such step has no dialog cell.
+    IncludeAndGroupDialog,
 }
 
 /// A function-key shortcut chosen in the context menu (Photoshop's Action Options).
@@ -306,7 +317,10 @@ pub enum ActionsEvent {
     /// as they were before it. The host groups one sweep as one undo step. The cell's column
     /// [`INCLUDE_COLUMN`](super::INCLUDE_COLUMN) of a step row is
     /// [`ActionList::set_step`], of an action row [`ActionList::set_all`];
-    /// [`DIALOG_COLUMN`](super::DIALOG_COLUMN) of a step row is [`ActionList::set_dialog`].
+    /// [`DIALOG_COLUMN`](super::DIALOG_COLUMN) of a step row is [`ActionList::set_dialog`], of an action or set row
+    /// ([`StepCells::IncludeAndGroupDialog`]) the same for each step below that has a dialog ([`ActionsHost::has_dialog`]).
+    /// A mixed action or set cell counts as off, so its `Restore` carries `false`: the host keeps the flags of the steps
+    /// below from before the `Flip` and puts those back.
     Toggle(craft_ui::contract::SweepStep<ActionSelection>),
     /// The context menu's Color ([`ActionList::set_color`]).
     #[non_exhaustive]

@@ -150,7 +150,7 @@ fn show_tree(ui: &mut Ui, body: &Body<'_>, state: &mut ActionsPanelState, sessio
     let Body { list, host, words, list_id, .. } = *body;
     let editable = !host.is_some_and(|host| host.playing());
     let recording = host.and_then(|host| host.recording());
-    let rows = ActionRows::build(list, state, host);
+    let rows = ActionRows::build(body, state);
     let order = rows.keys();
     let items = if state.selected_sets.is_empty() {
         state.selected.iter().cloned().collect()
@@ -162,7 +162,7 @@ fn show_tree(ui: &mut Ui, body: &Body<'_>, state: &mut ActionsPanelState, sessio
         request_rename(ui.ctx(), list_id, &ActionSelection::Action(index));
     }
     let mut columns = vec![ColumnSpec::toggle(INCLUDE_COLUMN, Label::Empty, ToggleColumn::sweepable())];
-    if body.step_cells == StepCells::IncludeAndDialog {
+    if body.step_cells != StepCells::Include {
         columns.push(ColumnSpec::toggle(DIALOG_COLUMN, Label::Empty, ToggleColumn::sweepable()).icon(IconId::new("note")));
     }
     columns.push(ColumnSpec::new(NAME_COLUMN, Label::Empty, ColumnWidth::fill(1.0)));

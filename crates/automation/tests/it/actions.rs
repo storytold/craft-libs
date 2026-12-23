@@ -6,7 +6,7 @@ use std::rc::Rc;
 use craft_automation::actions::ActionList;
 use craft_automation::ui::actions::mock::{FakeActionsHost, action, list_of};
 use craft_automation::ui::actions::{
-    ActionMove, ActionPlace, ActionSelection, ActionsEvent, ActionsPanel, ActionsPanelState, INCLUDE_COLUMN, StepCells,
+    ActionMove, ActionPlace, ActionSelection, ActionsEvent, ActionsPanel, ActionsPanelState, DIALOG_COLUMN, INCLUDE_COLUMN, StepCells,
 };
 use craft_ui::testing::{Fixture, Target, pointer, trial};
 use egui::{Key, Modifiers, Pos2, Ui, Vec2};
@@ -281,6 +281,47 @@ fn a_set_row_has_an_include_cell_and_the_include_variant_has_no_dialog_column() 
             if edit.key == ActionSelection::Set("Alpha".into()) && edit.column == INCLUDE_COLUMN)
     });
     assert!(toggled, "a press on a set's include cell reports a toggle of the set");
+}
+
+/// With `StepCells::IncludeAndGroupDialog`, a step without a dialog has no dialog cell, and an action or set row has one
+/// only when a step below has a dialog. The cell is on when all of those steps show it, so a press then turns them off;
+/// from mixed or off it turns them on. The default variant has no dialog cell on an action or set row.
+#[trial]
+fn group_rows_have_a_dialog_cell_over_the_steps_that_have_a_dialog() {
+    let rig = |marked: &[usize], cells: StepCells| {
+        let mut first = action("First", Some("Alpha"), &["a", "plain", "b"]);
+        first.dialogs.extend(marked);
+        let mut shown = app(list_of(vec![first, action("Second", Some("Beta"), &["plain"])]));
+        shown.state.expanded.extend(["First".to_owned(), "Second".to_owned()]);
+        shown.host.without_dialog.extend([(0, 1), (1, 0)]);
+        rig_cells(shown, cells)
+    };
+    let name = |row: &str| format!("Show dialog during playback: {row}");
+
+    let (fixture, _) = rig(&[], StepCells::default());
+    for row in ["First", "Alpha", "Run plain"] {
+        assert!(fixture.by_label(&name(row)).is_none(), "{row} has no dialog cell");
+    }
+    assert!(fixture.by_label(&name("Run a")).is_some(), "a step has one in the default variant");
+
+    for (marked, on) in [(&[][..], true), (&[0], true), (&[0, 2], false)] {
+        for (row, key) in [("First", ActionSelection::Action(0)), ("Alpha", ActionSelection::Set("Alpha".into()))] {
+            let (mut fixture, shared) = rig(marked, StepCells::IncludeAndGroupDialog);
+            for without in ["Second", "Beta", "Run plain"] {
+                assert!(fixture.by_label(&name(without)).is_none(), "{without} has no dialog cell");
+            }
+            let cell = node(&fixture, &name(row)).center();
+            click(&mut fixture, cell);
+            let flips: Vec<_> = take(&shared)
+                .into_iter()
+                .filter_map(|event| match event {
+                    ActionsEvent::Toggle(craft_ui::contract::SweepStep::Flip(edit)) => Some((edit.key, edit.column, edit.on)),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(flips, [(key, DIALOG_COLUMN, on)], "{row} with steps {marked:?} marked");
+        }
+    }
 }
 
 /// Shift on a later set row selects the sets between, across an expanded set's action rows; Delete reports the range in
