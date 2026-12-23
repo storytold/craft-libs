@@ -1161,6 +1161,7 @@ webp-vp8 = ["webp", "craft-webp/vp8"]
 
 window = ["dep:craft-window"]
 window-appkit = ["window", "craft-window/appkit"]
+window-wayland = ["window", "craft-window/wayland"]
 
 wordmodel = ["dep:craft-wordmodel"]
 wordmodel-test-support = ["wordmodel", "craft-wordmodel/test-support"]
