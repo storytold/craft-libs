@@ -570,6 +570,9 @@ fn note_read(ctx: &Context, key: Option<BindKey>) {
 /// running pass; a surface that closes before its command runs (the palette) judges from the window under it.
 #[derive(Clone, Default, PartialEq)]
 struct Vantage {
+    /// The window the command comes from; `None` is the running pass's. An input hook reads the keys of a child window
+    /// while its parent's pass still runs.
+    viewport: Option<ViewportId>,
     /// A modal layer blocks a window.
     modal_open: bool,
     /// A system dialog blocks the whole app, including command surfaces with no component chain.
@@ -587,6 +590,13 @@ struct Vantage {
     edits: Option<EditSet>,
     /// Those of `edits` that do nothing now, read with them.
     inactive: Option<EditSet>,
+}
+
+impl Vantage {
+    /// The window whose own focus and instances come first.
+    fn origin(&self, ctx: &Context) -> ViewportId {
+        self.viewport.unwrap_or_else(|| pass::current_viewport(ctx))
+    }
 }
 
 fn with<R>(ctx: &Context, f: impl FnOnce(&mut Board) -> R) -> R {
@@ -832,7 +842,7 @@ impl Board {
 
     /// The instance a source with no component of its own delivers `scope`'s commands to.
     fn pick(&self, ctx: &Context, scope: &str, from: &Vantage) -> Option<Id> {
-        let viewport = pass::current_viewport(ctx);
+        let viewport = from.origin(ctx);
         // Other windows retain their focus chains. Use those only if the originating
         // window has no instance of this scope and no held-open canvas matches.
         let local = from.focused.iter().find(|(at, _)| *at == viewport).map_or(&[][..], |(_, chain)| chain.as_slice());
@@ -893,7 +903,7 @@ impl Board {
         if let Some(id) = published.and_then(|(_, id)| *id).filter(|_| dialog_open) {
             return Some(Declaration::Instance(id));
         }
-        let viewport = pass::current_viewport(ctx);
+        let viewport = from.origin(ctx);
         let around = || {
             let (_, chain) = from.focused.iter().find(|(at, _)| *at == viewport).filter(|_| !dialog_open)?;
             let published = |id: &&Id| self.published.contains_key(&(number, Some(**id)));
@@ -1579,7 +1589,7 @@ fn key_scopes_at_focus(ctx: &Context, viewport: ViewportId) -> Option<(KeyScopes
             recorded.unwrap_or_else(|| board.here.focused.iter().find(|(at, _)| *at == viewport).map(|(_, chain)| chain.clone()).unwrap_or_default())
         };
         let keys = board.key_scopes(&chain)?;
-        let mut from = board.here.clone();
+        let mut from = Vantage { viewport: Some(viewport), ..board.here.clone() };
         from.external_modal = external_modal;
         match from.focused.iter_mut().find(|(at, _)| *at == viewport) {
             Some((_, focused)) => focused.clone_from(&chain),
@@ -1839,6 +1849,7 @@ fn vantage_under(ctx: &Context, layer: Id, stop: Option<(focus::StopRec, Vec<Id>
         let chain = if chain.is_empty() && returns.is_none() { root.into_iter().collect() } else { chain };
         let inside_modal = Board::inside_modal_of(&chain, |id| Some(id) == root);
         Vantage {
+            viewport: None,
             modal_open,
             external_modal: board.here.external_modal,
             dialog_keys,
@@ -3096,8 +3107,8 @@ pub(crate) fn end(ctx: &Context) {
 #[cfg(feature = "suite")]
 pub(crate) mod raw_focus_tests {
     use super::{
-        AppCatalog, Chord, CommandChain, CommandDef, CommandInput, CommandRef, CommandScope, CommandState, Context, Dispatch, Layout, ModalRule,
-        Trigger, ViewportId, app_runs_now, chord_input, focus, hold_runs_now, install, register_instance, runs_now, set_input, with,
+        AppCatalog, Chord, CommandChain, CommandDef, CommandInput, CommandRef, CommandScope, CommandState, Context, Dispatch, Instance, Layout,
+        ModalRule, Trigger, ViewportId, app_runs_now, chord_input, focus, hold_runs_now, install, register_instance, runs_now, set_input, with,
     };
     use crate::testing::trial;
 
@@ -3195,6 +3206,24 @@ pub(crate) mod raw_focus_tests {
         assert!(!matches(), "an unfocused key belongs to the window, not the old panel, hold={hold}");
         with(&ctx, |board| board.page_roots.insert(ViewportId::ROOT, b));
         assert!(matches(), "unfocused keys reach an active page scope, hold={hold}");
+
+        // A child window's input hook runs while its parent's pass does: its own enabled instance answers, not the parent's.
+        let child = ViewportId::from_hash_of("child window");
+        let stop = unique("child focus");
+        focus::with_viewport(&ctx, child, |state| state.record.focused = Some(stop));
+        with(&ctx, |board| {
+            board.instances.upsert(Instance { id: b, scope, viewport: child, stamp: 0, layer: None });
+            board.chains.insert(child, (stop, CommandChain::default().pushed(scope, b)));
+            board.here.focused = vec![(child, vec![b]), (ViewportId::ROOT, vec![a])];
+        });
+        let runs = if hold {
+            hold_runs_now(&ctx, child, &Layout::default(), &chord_input(&chord))
+        } else if app {
+            app_runs_now(&ctx, child, &chord)
+        } else {
+            runs_now(&ctx, child, &chord)
+        };
+        assert!(runs, "a key in a child window reaches that window's instance, hold={hold}");
         Ok(())
     }
 }
