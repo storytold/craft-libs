@@ -4166,6 +4166,11 @@ fn a_floating_document_makes_way_for_a_dialog_that_cannot_show_above_it() {
         let hidden = frames.iter().flat_map(|out| visibility_commands(out, document)).last() == Some(false);
         let level = builder_titled(frames.last().expect("the dialog had time to settle"), "document").1.window_level;
         assert!(hidden || level != before, "{os:?}: the document makes way for the dialog");
+        let built = |out: &Out| out.builders.iter().any(|(id, _)| *id == dialog);
+        let opening = frames.iter().rposition(built).expect("the dialog's window was asked for");
+        let next = &frames[opening + 1];
+        let made_way = visibility_commands(next, document).last() == Some(false) || builder_titled(next, "document").1.window_level != before;
+        assert!(made_way, "{os:?}: at once in the frame after the window failed to open");
         bed.dialogs.set(0);
         let frames: Vec<Out> = (0..8).map(|_| bed.frame()).collect();
         let shown = frames.iter().flat_map(|out| visibility_commands(out, document)).last();

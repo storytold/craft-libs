@@ -557,7 +557,12 @@ fn show_lifted(ctx: &Context, waiting: &Waiting, palettes: &[PaletteAt]) {
         cursor::request(ui.ctx(), Cursor::System(pointed), CursorPriority::Part);
     });
     if take_close_request(ctx, id) {
-        shared(ctx, |shared| shared.lifts.failed.push((owner, open.id, frame)));
+        // The documents make way for the layer in the next frame.
+        shared(ctx, |shared| {
+            shared.lifts.stays_inline(owner, open.id);
+            shared.lifts.failed.push((owner, open.id, frame));
+        });
+        raw_input::request_repaint_of(ctx, ViewportId::ROOT);
         return;
     }
     // What one frame's output tells several windows reaches them in no set order. This window comes in front of another
