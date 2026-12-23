@@ -14,6 +14,7 @@ pub mod fixtures;
 pub mod limits;
 pub mod model;
 mod resolve;
+pub mod single_image;
 mod wire;
 
 pub use bundle::Decoded;

@@ -3,7 +3,7 @@
 use super::parts::{PartKeys, Toggle};
 use super::pointer::Pointer;
 use super::scroll::ScrollMove;
-use crate::contract::{Component, Resolved, Validity, ValueOf};
+use crate::contract::{Component, Hover, Resolved, Validity, ValueOf};
 use crate::primitives::sensing::PartResults;
 use crate::primitives::{PaintRecord, TextLayout};
 use crate::runtime::commands::{self, CommandRef, FireSource, ResolvedCommand};
@@ -41,6 +41,8 @@ pub(crate) trait TextResult {
     fn left_by_tab(&self) -> Option<bool>;
     /// Whether a `TabKey::Reports` part kept focus on Tab (`Some(true)`) or Shift+Tab (`Some(false)`) this pass.
     fn tab(&self) -> Option<bool>;
+    /// Whether an `up_down_reports` part took a plain Up (`Some(true)`) or Down (`Some(false)`) this pass.
+    fn up_down(&self) -> Option<bool>;
     /// The part's caret as a byte offset into its text after the pass; `None` while its widget has no caret.
     fn caret(&self) -> Option<usize>;
     /// Whether the part lost key focus this pass, edited or not.
@@ -55,6 +57,7 @@ pub(crate) struct RecordedText<V> {
     pub(crate) submit_mods: craft_keymap::Mods,
     pub(crate) left_by_tab: Option<bool>,
     pub(crate) tab: Option<bool>,
+    pub(crate) up_down: Option<bool>,
     pub(crate) caret: Option<usize>,
     pub(crate) text_lost_focus: bool,
     pub(crate) line_break: Option<crate::primitives::LineBreak>,
@@ -71,6 +74,10 @@ impl<V: 'static> TextResult for RecordedText<V> {
 
     fn tab(&self) -> Option<bool> {
         self.tab
+    }
+
+    fn up_down(&self) -> Option<bool> {
+        self.up_down
     }
 
     fn caret(&self) -> Option<usize> {
@@ -119,6 +126,8 @@ pub struct CxCore<'a> {
     pub(crate) state: StateSet,
     /// True once step 12 wrote `state` in this pass.
     pub(crate) stated: bool,
+    /// Step 12's report for this run. Only the hover and click history in `ShownState` crosses passes.
+    pub(crate) hover_report: Hover,
     /// `update` asked for the `on` look of the style ([`Cx::show_on_look`]); step 12 reads it.
     pub(crate) on_look: bool,
     /// True once the run reached step 7 with something to show. A measuring run, a sizing pass of the parent or host
@@ -159,7 +168,8 @@ pub struct CxCore<'a> {
     /// For an arena root: the member activated this pass.
     pub(crate) activated_member: Option<Id>,
     pub(crate) press: PressState,
-    /// The parent layout of a standalone control, used to keep a sweep within its siblings.
+    /// The group a sweep that starts on a standalone toggle stays in: the scope's (`Scoped::sweep_group`), else the
+    /// layout the control stands in.
     pub(crate) pointer_group: Option<Id>,
     pub(crate) cursor: Option<(Cursor, CursorPriority)>,
     /// The declared cursors of the parts hovered this pass, recorded at step 8 and written at step 16.
@@ -302,6 +312,13 @@ impl<C: Component> Cx<'_, C> {
         self.core.roving_member = true;
     }
 
+    /// The shape of the roving group this component joined in this pass (`Cx::join_roving`): a control that steps a
+    /// value leaves the arrows a spatial group moves by to it. `None` before it joins, or with no roving body around it.
+    pub fn roving_shape(&self) -> Option<craft_behavior::NavShape> {
+        let group = self.core.env.roving().filter(|_| self.core.roving_member)?;
+        focus::with(&self.core.ctx, |state| state.current_group(group)).map(|group| group.roving.shape)
+    }
+
     /// Makes this component's stop the owner of one row group, as a collection row owns the children it shows: the
     /// stops of the children `paint` shows through `PaintUi` join it, so Tab passes over them, Escape in one that
     /// does not claim Escape returns focus to this stop (the key route's `leave_row`), and
@@ -348,16 +365,18 @@ impl<C: Component> Cx<'_, C> {
 
     /// Where an activation of `part` came from this pass: `Key` for a keyboard activation while `part` is the
     /// active part, `Pointer` for a click on it, `Access` for an AccessKit click on its sub-node; `None` when
-    /// `part` was not activated. A part that is not declared is never activated.
+    /// `part` was not activated. A part that is not declared is never activated. An AccessKit click also activates the
+    /// part it focuses as a key would; it reads as `Access`, so a part that tells a press from Enter (a marker flag
+    /// seeks on a press and opens on Enter) takes it as the press it stands for.
     pub fn part_activated(&self, part: impl Into<PartRef>) -> Option<FireSource> {
         let part = part.into();
         let result = self.core.part_if_declared(part)?;
-        if self.core.activation.is_some_and(|activation| activation.by_key) && self.core.active_now() == Some(part) {
+        if self.core.intents.access_click(part) {
+            Some(FireSource::Access)
+        } else if self.core.activation.is_some_and(|activation| activation.by_key) && self.core.active_now() == Some(part) {
             Some(FireSource::Key)
         } else if result.press.phase.is_click() && !crate::contract::steps::scrub_press_blocked(self.core, result.press) {
             Some(FireSource::Pointer)
-        } else if self.core.intents.access_click(part) {
-            Some(FireSource::Access)
         } else {
             None
         }
@@ -392,15 +411,15 @@ impl<C: Component> Cx<'_, C> {
     /// it goes no further, and it is the component's context request of the pass, made at `part`, as a secondary click
     /// on the part is: a context opener on the component opens. A part that is not declared is never asked.
     ///
-    /// The component answers the part's request itself, so a menu opens: while enabled, the call declares it as a
-    /// `Trigger::Context` opener does (`overlay::offer_context_menu`), and the component's node and its parts that take
-    /// context requests offer the context menu action. Call it in each pass that shows the part.
+    /// While enabled, the component's node and its parts that take context requests offer the context menu action.
+    /// Only the parts sensing `Sense::CONTEXT_CLICK` take secondary presses. Gaps between them may belong to a
+    /// control underneath. Call this in each pass that shows the part.
     pub fn part_context_menu(&mut self, part: impl Into<PartRef>) -> Option<(egui::Pos2, bool)> {
         let part = part.into();
         let result = self.core.part_if_declared(part)?;
         let (press, rect) = (result.press, result.rect);
         if self.core.resolved.enabled {
-            crate::contract::overlay::offer_context_menu(&self.core.ctx, self.core.id);
+            crate::runtime::egui::access::offer_context_action(&self.core.ctx, self.core.id);
         }
         if let craft_behavior::PressPhase::Release { start, pos, .. } = press.phase
             && start.button == craft_behavior::PointerButton::Secondary
@@ -415,7 +434,7 @@ impl<C: Component> Cx<'_, C> {
         if !(by_key || self.core.intents.take_access_context(part)) {
             return None;
         }
-        crate::runtime::keys::request_context(&self.core.ctx, self.core.id, rect, Some(part));
+        crate::runtime::keys::request_context(&self.core.ctx, self.core.id, rect, Some(part), crate::runtime::keys::ContextSource::KeyOrAccess);
         Some((rect.left_bottom(), false))
     }
 

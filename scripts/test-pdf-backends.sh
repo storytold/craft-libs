@@ -31,9 +31,9 @@ test_backend() {
   shift
   list=$(patches_for "$backend")
   while IFS= read -r config; do
-    if [ -n "$config" ]; then used+=(--config "$config"); fi
+    if [[ -n "$config" ]]; then used+=(--config "$config"); fi
   done <<<"$list"
-  if [ "${#used[@]}" -eq 0 ]; then
+  if [[ "${#used[@]}" -eq 0 ]]; then
     echo "test-pdf-backends.sh: cargo metadata lists none of the vendored backends for $backend" >&2
     return 1
   fi

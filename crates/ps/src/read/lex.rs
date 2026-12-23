@@ -3,6 +3,8 @@
 
 use std::fmt;
 
+use craft_eps::ascii85::{decode, end_of_data};
+
 /// Deepest procedure nesting the scanner reads.
 const MAX_NESTING: usize = 256;
 
@@ -312,12 +314,12 @@ impl<'a> Lexer<'a> {
 
     /// An ASCII85 string after its `<~`.
     fn ascii85(&mut self) -> Result<Vec<u8>, LexError> {
-        let Some(end) = find(self.rest(), b"~>") else {
+        let Some(len) = end_of_data(self.rest()) else {
             return syntax("<~");
         };
-        let text = String::from_utf8_lossy(self.rest().get(..end + 2).unwrap_or_default()).into_owned();
-        self.advance(end + 2);
-        let Some(out) = craft_eps::ascii85::decode(text.as_bytes(), MAX_ASCII85) else {
+        let out = decode(self.rest().get(..len).unwrap_or_default(), MAX_ASCII85);
+        self.advance(len);
+        let Some(out) = out else {
             return syntax("<~");
         };
         Ok(out)
@@ -433,6 +435,20 @@ mod tests {
         assert_eq!(find(b"abcdef", b"xy"), None);
         assert_eq!(hex_decode(b"41 4"), Some(vec![0x41, 0x40]));
         assert_eq!(hex_decode(b"4g"), None);
+    }
+
+    #[test]
+    fn ascii85_string_ends_at_an_end_mark_split_over_two_lines() {
+        for end in ["~>", "~\n>", "~\0\r\n >"] {
+            let source = format!("<~9jqo^{end} pop <~z~>");
+            let mut lex = Lexer::new(source.as_bytes());
+            assert_eq!(lex.next(), Ok(Some(Token::Str(b"Man ".to_vec()))), "{end:?}");
+            assert_eq!(lex.next(), Ok(Some(Token::Exec("pop".into()))), "{end:?}");
+            assert_eq!(lex.next(), Ok(Some(Token::Str(vec![0; 4]))), "{end:?}");
+        }
+        for source in [&b"<~9jqo^"[..], b"<~9jqo^~\n", b"<~9jqo^~\n!>", b"<~9jqo^~!~>"] {
+            assert_eq!(Lexer::new(source).next(), Err(LexError::Syntax("<~".into())), "{:?}", String::from_utf8_lossy(source));
+        }
     }
 
     #[test]

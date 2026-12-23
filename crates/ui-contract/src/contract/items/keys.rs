@@ -3,9 +3,7 @@
 use super::lead::PickBy;
 use super::rows;
 use super::{ItemsHooks, Placement, Typing};
-use crate::contract::collection::{
-    CollectionEvent, CollectionProps, ContextMenuRequest, LeadSource, OpenChange, SelectMode, SpaceAction, ToggleColumn,
-};
+use crate::contract::collection::{CollectionEvent, CollectionProps, LeadSource, OpenChange, SelectMode, SpaceAction, ToggleColumn};
 use crate::contract::{Collection, Cx};
 use crate::runtime::frame;
 use crate::runtime::memory::sub;
@@ -20,7 +18,11 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         let mode = Self::select_mode(comp);
         let cells = layout.column_count() > 0 && Self::selects_cells(comp);
         let page = self.page_rows(layout, view);
-        while !header_held && let Some((mv, mods)) = cx.core.intents.take_move() {
+        // Under `ItemKeys::Cursor` the arrows are the collection's cursor's, which its `update` took before this step:
+        // the ones it left move no lead either.
+        let cursor = comp.items().item_keys == crate::contract::collection::ItemKeys::Cursor;
+        let leads = |mv: NavMove, _: MoveMods| !cursor || !matches!(mv, NavMove::Back | NavMove::Forward | NavMove::Up | NavMove::Down);
+        while !header_held && let Some((mv, mods)) = cx.core.intents.take_move_where(leads) {
             if len == 0 {
                 break;
             }
@@ -187,8 +189,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         self.events.push(CollectionEvent::Activate(key));
     }
 
-    /// The context-menu key at the lead: the event's request is at the row's bottom start corner, and the context
-    /// request a `Trigger::Context` opener reads (9.2 rule 3) is the row's rect. With no lead the intent stays
+    /// The context-menu key at the lead asks for the lead row's menu (`row_menu`). With no lead the intent stays
     /// untaken, so the collection's own context request covers it, as a secondary release on its empty area does.
     pub(super) fn context_key(&mut self, cx: &mut Cx<'_, C>, layout: &C::ItemLayout, at: Placement, lead_at: Option<usize>) {
         // Focus on a part of a row the lead never reached (an access focus straight onto a row's thumbnail button) asks
@@ -204,13 +205,24 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         if let Some(row) = lead_at
             && cx.core.intents.take(Intent::ContextMenu)
         {
-            let rect = self.screen(layout, at.rect, row, at.offset, at.rtl);
-            crate::runtime::keys::request_context(&cx.core.ctx, cx.core.id, rect, None);
-            let place = self.on_screen(rect.left_bottom());
             // A focused part of an item (a row's thumbnail that is a button) is where the key asks, as the part under the
             // pointer is for a secondary click.
             let part = crate::runtime::focus::focused_rec(&cx.core.ctx).filter(|rec| rec.stop.id != cx.core.id).and_then(|rec| rec.stop.part);
-            self.ask_menu(ContextMenuRequest { key: self.source.key(row), at: place, column: None, part, pointer: None });
+            self.row_menu(cx, layout, at, row, None, part);
+        }
+    }
+
+    /// Under `menu_on_click`, this pass's keyed activation of a row the source lets open its menu on a click
+    /// (`ItemSource::menu_on_click`) also asks for that row's menu, as a plain click on it does (`press.rs`); the
+    /// menu sits at the row (`row_menu`), as the context-menu key's does. Other rows only activate.
+    pub(super) fn menu_on_keyed_activation(&mut self, cx: &mut Cx<'_, C>, props: &CollectionProps, layout: &C::ItemLayout, at: Placement) {
+        if !props.menu_on_click {
+            return;
+        }
+        if let Some(row) = self.keyed_activation.as_ref().and_then(|key| self.index_of(key))
+            && self.source.menu_on_click(row)
+        {
+            self.row_menu(cx, layout, at, row, None, None);
         }
     }
 

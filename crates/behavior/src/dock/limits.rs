@@ -11,9 +11,11 @@ pub const MAX_PANELS: usize = 4096;
 pub(super) const MAX_NODES: usize = MAX_PANELS * 2;
 const MAX_EXTENT: f32 = 1_000_000.0;
 
+/// A floating window's rect: finite, within the largest extent, and not inverted. A zero size is a place only: a window
+/// whose panels fit their content takes its size from its body, and any other shows within its panels' limits.
 pub(super) fn valid_rect(rect: Rect) -> bool {
     let (position, size) = (rect.min, rect.size());
-    [position.x, position.y, size.x, size.y].iter().all(|v| v.is_finite() && v.abs() <= MAX_EXTENT) && size.x > 0.0 && size.y > 0.0
+    [position.x, position.y, size.x, size.y].iter().all(|v| v.is_finite() && v.abs() <= MAX_EXTENT) && size.x >= 0.0 && size.y >= 0.0
 }
 
 pub(super) fn valid_width(width: f32) -> bool {

@@ -260,6 +260,8 @@ struct Resolved<V> {
 #[derive(Clone, Copy)]
 struct RunEnd {
     submitted: bool,
+    /// The submitting Enter ended an edit: it committed the typed value of an open run.
+    ended_edit: bool,
     /// The modifiers of the submitting Enter; none unless `submitted`.
     submit_mods: Mods,
     escaped: bool,
@@ -312,6 +314,7 @@ fn resolver<K: Codec + Clone + 'static>(codec: K, options: &TextOptions, rect: R
         }
         let draft_text = run.draft.clone().unwrap_or_default();
         let (mut submitted, mut escaped, mut rejected, mut submit_rejected) = (false, false, false, false);
+        let mut ended_edit = false;
         let mut committed_note = None;
         let submit_mods = std::mem::take(&mut state.submit_mods);
         // The adapter says whether this pass's Escape restores (not in a dialog that Escape closes); a part that took
@@ -384,6 +387,7 @@ fn resolver<K: Codec + Clone + 'static>(codec: K, options: &TextOptions, rect: R
                     state.normalised = Some(typing.codec().normalise(&draft_text, &committed));
                     events.push(TextEvent::Commit(committed));
                     submitted = end == End::Submit;
+                    ended_edit = submitted;
                 }
                 (Ended::Rejected, _) if cancel_rejected && end == End::Submit => {
                     typing.cancel(&mut run);
@@ -422,7 +426,7 @@ fn resolver<K: Codec + Clone + 'static>(codec: K, options: &TextOptions, rect: R
         outcome.committed = committed_note;
         outcome.rejected = submit_rejected;
         let submit_mods = if submitted { submit_mods } else { Mods::NONE };
-        Resolved { events, outcome, end: RunEnd { submitted, submit_mods, escaped, rejected, rewritten, refused } }
+        Resolved { events, outcome, end: RunEnd { submitted, ended_edit, submit_mods, escaped, rejected, rewritten, refused } }
     })
 }
 
@@ -837,6 +841,11 @@ fn prepare(
     let mut drag_select = None;
     if takes_press {
         let before = core.memory.shown::<InEditBeforePress>(sub(id, "in_edit_before_press"));
+        // A split field declares text only in edit. Its stored flag can outlive the text on blur.
+        // A press that brought the text back is a fresh press, even when the field itself never left.
+        if before.0 && core.press.phase.button_down() && !crate::runtime::egui::focus::had_focus(&ctx, widget) {
+            before.0 = false;
+        }
         if !before.0 && !scrubs {
             drag_select = match core.press.phase {
                 PressPhase::Down { start, .. } | PressPhase::Held { start, .. } => Some((start, None)),
@@ -1254,6 +1263,7 @@ pub(crate) fn run<C: Component>(
         submit_mods: resolved.end.submit_mods,
         left_by_tab: done.left_by_tab,
         tab: done.tab,
+        up_down: done.up_down,
         caret: done.caret,
         text_lost_focus: done.text_lost_focus,
         line_break: done.line_break,
@@ -1376,6 +1386,7 @@ struct AfterResolve {
     clicked: bool,
     left_by_tab: Option<bool>,
     tab: Option<bool>,
+    up_down: Option<bool>,
     caret: Option<usize>,
     text_lost_focus: bool,
     /// A line break a host's line part left to its host this pass (`RecordedText::line_break`).
@@ -1471,6 +1482,7 @@ fn after_resolve(core: &mut CxCore<'_>, part: &TextPart, pass: TextPass, end: Ru
         clicked,
         left_by_tab,
         tab: out.tab,
+        up_down: out.up_down,
         caret,
         text_lost_focus,
         line_break: out.line_break,
@@ -1481,7 +1493,8 @@ fn after_resolve(core: &mut CxCore<'_>, part: &TextPart, pass: TextPass, end: Ru
 fn end_pass(core: &mut CxCore<'_>, part: &TextPart, keys: KeyUse, read_only: bool, end: RunEnd) {
     core.submitted |= end.submitted;
     // A read-only multi-line part makes no line break, so its Enter goes on to the default button.
-    if keys.submits && !(read_only && part.options.multiline()) {
+    let takes = keys.submits || (part.options.submits_edit && end.ended_edit);
+    if takes && !(read_only && part.options.multiline()) {
         core.intents.take(craft_behavior::Intent::Submit);
     }
     core.escaped |= end.escaped;

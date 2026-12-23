@@ -9,7 +9,7 @@ pull in heavier dependencies.
 | default | Typed dialog outcomes; `PlatformText`; `open` (see below); no backend or toolkit. |
 | always (not wasm) | `dialogs`: reserve waiting workers before eager UI-thread native picker creation; serial requests, failure delivery and completion wakeups. The backend factory belongs to the app. |
 | `appearance` | `From<appearance::Reading> for craft_theme::SystemAppearance`, so a host hands the OS answer to `Base::resolve`. |
-| `appearance` | Linux/BSD XDG desktop preference observation (colour scheme, contrast, reduced motion, GNOME's text scale, button layout); reduced motion on Windows and macOS; browser contrast and motion media queries; owned cancellable subscriptions, bounded reads/helper capture, legacy compatibility and reconnect. |
+| `appearance` | Linux/BSD XDG desktop preference observation (colour scheme, contrast, reduced motion, GNOME's text scale, button layout, caret blink); reduced motion and caret blink on Windows and macOS; browser contrast and motion media queries; owned cancellable subscriptions, bounded reads/helper capture, legacy compatibility and reconnect. |
 | `browser` | Wasm download pacing, link/object URL ownership, cleanup on setup failure or abandonment, and cleanup timer registration before clicking; the file picker and save. |
 | always | `clock::Clock`: monotonic seconds (in a browser, enable `js` or `browser`) for animation, autosave and deadlines, with a manual mode tests set and advance; `monotonic_ms`, `unix_ms`. |
 | `js` | On `wasm32-unknown-unknown`, use the page clock for timers and logs, and the browser locale and time zone through `craft-host/js`. The `browser` feature enables this automatically. Without `js`, these services add no JavaScript bindings. Other features such as `appearance` can still require JavaScript. The real `Clock`, `monotonic_ms` and `unix_ms` stay at zero, so a `WorkSlice` with a positive time budget never expires, so bound the work separately. A manual clock can still advance. |
@@ -24,7 +24,7 @@ pull in heavier dependencies.
 | always | `watch::FileWatch` and `Changed`: open files and folder listings that changed on disk. One worker thread (`craft-file-watch`) compares each file's metadata (`FileStamp`) and folder entry names and sleeps while nothing is watched. With `watch-events` (on by default; `notify`: ReadDirectoryChangesW, inotify, FSEvents, kqueue) it looks when the system reports a change in a watched file's folder and every 2 s besides (`BACKSTOP`, for network drives and dropped events); a folder it can't watch, and a build without the feature, are looked at every 250 ms; a changed file is reported once it has settled and, with `ReadPolicy::Whole`, looks complete. The app's own saves are recognised by `known_now`, which also takes a SHA-256 digest of the version's bytes on a thread (`craft-file-digest`), and `wait_for_digest` waits for that digest; `known_stamp_only` records a save's stamp without reading the file (a write-only grant), so without the saved bytes any later change of stamp is a difference; `check_disk` answers at Save time (`DiskCheck`), comparing a file whose stamp changed with those bytes on a thread (`craft-file-compare`), so the same bytes put back by a sync client are no change; `disk_differs` is the synchronous answer; `take_changes` runs on the frame the worker's `Wake` asks for. |
 | always (native) | `default_app::make_default`: the Preferences button that makes the app the system default for its file types. Windows opens Settings › Default apps (`SettingsOpened`), Linux and BSD run `xdg-mime default` (`MadeDefault`, refused inside Flatpak or without an installed desktop entry), macOS answers `Unsupported`. `path_from_arg` and `rejoin_split_paths` read the paths a launcher hands the app. Only a button may call it. |
 | always (native) | `temp::TempDir` and `TempFiles`: private temporary folders created exclusively with owner-only permissions (`0700`, files `0600`, `create_new`), named with the process id and a counter, removed on drop. |
-| always (native) | `owner_only`: files only their user can read on Windows, as mode `0600` makes them on Unix. `restrict_to_owner` gives a file an access list of the user and SYSTEM only, `create_private_dir` and `create_private_file` create a folder or file with that access list from the start, `read_with_sddl` reads a file with its security descriptor through one handle, and `foreign_access` says why a descriptor is not the user's alone. They run the tools Windows ships (`whoami`, PowerShell, `icacls`, from System32) because the security API would need `unsafe`. A run of a tool that takes longer than `TOOL_LIMIT` (10 s) is ended, and the call fails with `ErrorKind::TimedOut`. |
+| always (native) | `owner_only`: files only their user can read on Windows, as mode `0600` makes them on Unix. `restrict_to_owner` gives a file an access list of the user and SYSTEM only, `create_private_dir` and `create_private_file` create a folder or file with that access list from the start, `read_with_sddl` reads a file with its security descriptor through one handle, and `foreign_access` says why a descriptor is not the user's alone. They call the Windows security functions in this process through `craft-win32` and start no other program. `runs_at_high_integrity` reads the integrity level from the process's access token the same way. |
 | always | `PlatformText`: a user-visible message of a platform service (id, English text with `{name}` placeholders) that the app looks up in its own catalog. The open, clipboard, watch, default-app and temp services and craft-dialogs' save flow use it. No words table lists them yet, so the missing-translation list does not show them. |
 | `screen` | Screen capture for the screen colour picker (`craft_platform::screen`). |
 | `apple-events` | Apple Events requests on macOS (`open::apple_events`), through `fmv-macos-events`. |
@@ -92,6 +92,24 @@ On macOS and Windows a worker polls the system's reduced-motion setting once a s
 (`NSWorkspace`, `UISettings`) and runs the wake callback when it changes. On the web, `browser_contrast()` and `browser_reduced_motion()` evaluate the
 `prefers-contrast: more` and `prefers-reduced-motion: reduce` media queries on each call, with
 no change notification.
+
+### Caret blink
+
+`Watcher::caret_blink()` and `SystemReader::caret_blink()` give a `CaretBlink`: how long a text caret shows, then
+hides, or a steady caret where the user turned blinking off.
+
+- Windows: `GetCaretBlinkTime`, once a second. `INFINITE` is a steady caret.
+- macOS: the accessibility setting for a caret that doesn't blink (macOS 15 and later), then the user defaults
+  `NSTextInsertionPointBlinkPeriodOn` and `NSTextInsertionPointBlinkPeriodOff`, once a second.
+- GNOME: `org.gnome.desktop.interface` `cursor-blink` and `cursor-blink-time`, through the portal with its change
+  signal. For a key the portal has no value for, `gsettings`, at the start and on each `set_active(true)`.
+- Other Linux desktops and the BSDs: `gtk-cursor-blink` and `gtk-cursor-blink-time` in the user's
+  `gtk-4.0/settings.ini` and `gtk-3.0/settings.ini`, at the start and on each `set_active(true)`. A file that
+  can't be read keeps the values it last had; a removed file or key clears them.
+
+`None` means no answer or a time no caret can blink at. craft-ui then uses `CaretBlink::DEFAULT`, 530 ms shown and
+530 ms hidden. `CaretBlink::from_millis` lists the limits. A change updates the cache even while the watcher is
+inactive and runs the wake callback only while active. It leaves `generation()` unchanged.
 
 ## Browser downloads
 
