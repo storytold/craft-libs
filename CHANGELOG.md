@@ -26,6 +26,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - The second press of a double click stays a click on a part with `HOLD_DRAGS`, however long it is held.
 - `testing::Fixture::drag_slowly_at` presses, holds past the longest click, moves and releases.
 
+### craft-timeline: a handle or line drag commits where the button came up
+
+- Gain and fade handles, line keys, bends, levels and strokes commit the edit at the release. A drag of a single move,
+  or a last move in the release's own frame, used to be left out of the committed edit.
+
 ### craft-audio: a key, pad or clip slot releases what it struck
 
 - `PianoKeys`, `PadGrid` and `ClipLauncher` release the key the pointer struck. A press on a piano key that came up over

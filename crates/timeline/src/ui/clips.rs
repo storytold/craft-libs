@@ -1889,9 +1889,11 @@ impl<'a> ClipLane<'a> {
                 }
                 Some(EditEvent::update(drag.id, now))
             }
-            PressPhase::Release { click: false, .. } => {
+            // The edit where the button came up: a drag of one move is begun by it and has no update.
+            PressPhase::Release { pos, click: false, .. } => {
                 *cx.press_slot::<HandleDrag>() = None;
-                Some(EditEvent::commit(drag.id, Mixed::Same(drag.rest), drag.now))
+                let (last, _) = geometry.handle_edit(clip, &drag, pos, press.mods.alt);
+                Some(EditEvent::commit(drag.id, Mixed::Same(drag.rest), last))
             }
             PressPhase::Cancel { reason, .. } => {
                 *cx.press_slot::<HandleDrag>() = None;

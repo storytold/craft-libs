@@ -379,8 +379,11 @@ fn a_slow_small_drag_moves_the_gain_and_the_fades() {
     fixture.drag_at(gain, vec2(0.0, -2.0)).settle();
     assert!(seen.borrow().handles.is_empty(), "a click changes nothing");
     fixture.advance(1.0).drag_slowly_at(gain, vec2(0.0, -2.0)).settle();
-    let updates = seen.borrow().handles.iter().filter(|(_, event)| matches!(event, EditEvent::Update { .. })).count();
-    assert!(updates > 0, "{:?}", seen.borrow().handles);
+    let edits = seen.borrow().handles.iter().map(|(_, event)| event.clone()).collect::<Vec<_>>();
+    assert!(
+        matches!(edits.as_slice(), [EditEvent::Begin { .. }, .., EditEvent::Commit { before, after, .. }] if *before != Mixed::Same(after.clone())),
+        "one move is one edit: {edits:?}"
+    );
 
     let beside = vec2(2.5, 2.5);
     for (handle, by) in [("gain", vec2(0.0, -2.0)), ("fadeIn", vec2(2.0, 0.0)), ("fadeOut", vec2(-2.0, 0.0))] {
