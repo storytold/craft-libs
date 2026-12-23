@@ -614,12 +614,14 @@ fn thumbnail_shell(t: &Tiff, len: usize) -> Option<ThumbnailShell> {
 /// image (`NewSubfileType` 0) and holds ordinary RGB: three samples of 8 or 16 bits (TIFF 6.0; the
 /// TIFF/EP layout of a thumbnail in IFD0). Film scanners write this (Nikon Scan's NEF,
 /// storytold/craft-libs#3134): a rendered picture any TIFF reader opens, not a raw image in a private
-/// block. A smaller RGB child beside a grey mosaic is only a preview, so it does not count.
+/// block. A smaller RGB child beside a grey mosaic is only a preview, so it does not count, even where
+/// the mosaic is marked as a reduced copy and a TIFF reader would not open it.
 fn primary_rgb_sub_ifd(ifd0: &craft_tiff::Ifd) -> Option<(u32, u32)> {
     use craft_tiff::tags::{BITS_PER_SAMPLE, IMAGE_LENGTH, IMAGE_WIDTH, NEW_SUBFILE_TYPE, PHOTOMETRIC, SAMPLES_PER_PIXEL, SUBFILE_TYPE, photometric};
     if ifd0.u32(NEW_SUBFILE_TYPE)? & 1 == 0 {
         return None;
     }
+    let area = |(w, h): (u32, u32)| u64::from(w) * u64::from(h);
     let (s, size) = ifd0
         .sub_ifds
         .iter()
@@ -627,12 +629,17 @@ fn primary_rgb_sub_ifd(ifd0: &craft_tiff::Ifd) -> Option<(u32, u32)> {
         .filter_map(|s| Some((s, (s.u32(IMAGE_WIDTH)?, s.u32(IMAGE_LENGTH)?))))
         .filter(|(_, (w, h))| *w > 0 && *h > 0)
         .rev() // `max_by_key` keeps the last of equals
-        .max_by_key(|(_, (w, h))| u64::from(*w) * u64::from(*h))?;
+        .max_by_key(|(_, size)| area(*size))?;
     let rgb = s.u32(NEW_SUBFILE_TYPE) == Some(0)
         && s.u16(PHOTOMETRIC) == Some(photometric::RGB)
         && s.u16(SAMPLES_PER_PIXEL) == Some(3)
         && s.u64s(BITS_PER_SAMPLE).is_some_and(|b| b.len() == 3 && b.iter().all(|&v| v == b[0] && matches!(v, 8 | 16)));
-    rgb.then_some(size)
+    let bigger_mosaic = ifd0.sub_ifds.iter().any(|s| {
+        s.u32(NEW_SUBFILE_TYPE).unwrap_or(0) & 0b100 == 0
+            && s.u16(SAMPLES_PER_PIXEL).unwrap_or(1) == 1
+            && s.u32(IMAGE_WIDTH).zip(s.u32(IMAGE_LENGTH)).is_some_and(|other| area(other) > area(size))
+    });
+    (rgb && !bigger_mosaic).then_some(size)
 }
 
 /// Why [`decode`] gives up on a file [`probe`] called [`RawFormat::OtherTiff`].

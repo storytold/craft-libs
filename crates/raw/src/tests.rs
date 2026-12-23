@@ -156,6 +156,10 @@ fn a_primary_rgb_sub_ifd_does_not_hide_a_bigger_raw_image() {
             assert_eq!(probe(&write(&[ifd0])), Some(RawFormat::OtherTiff), "{w}x{h} RGB beside the mosaic");
         }
     }
+    // a mosaic marked as a reduced copy still counts: it is bigger than the picture it would be a copy of
+    let mut ifd0 = reduced();
+    ifd0.add_sub_ifd(primary(60, 45)).add_sub_ifd(mosaic.with(t::NEW_SUBFILE_TYPE, Value::Long(vec![1])));
+    assert_eq!(probe(&write(&[ifd0])), Some(RawFormat::OtherTiff), "a mosaic marked as a reduced copy");
 
     let mut ifd0 = reduced();
     ifd0.add_sub_ifd(primary(64, 48)).set_child(t::EXIF_IFD, exif_size(400, 300));
