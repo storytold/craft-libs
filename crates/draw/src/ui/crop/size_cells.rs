@@ -327,6 +327,8 @@ impl LengthCell<'_> {
                 let high = *range.end();
                 (refused.typed, refused.kept, refused.unit_kind) = (entered, high, Some(to));
                 (refused.range, refused.decimals) = (range, to.decimals());
+                // A pixel field asks for whole numbers; the unit taken over may not.
+                refused.whole = *to.decimals().end() == 0;
                 held = Some(CropLength::new(high, to));
                 *out_of_range = Some(refused);
             } else {

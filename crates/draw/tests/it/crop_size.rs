@@ -356,6 +356,9 @@ fn w_and_h_limits_follow_the_resolution_field() {
                 both => panic!("{what}: one alert, {both:?}"),
             };
             assert_eq!(got, told, "{what}");
+            if let ([Some(range), _], Clamped(Inches)) = (&*alerts.borrow(), told) {
+                assert!(!range.whole, "{what}: an alert in inches asks for no whole number");
+            }
         }
     }
 }
