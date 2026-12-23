@@ -57,7 +57,8 @@ real EPS files use at most a few million steps and tens of megabytes, and a prog
 into the limits ends within seconds. The TrueType instructions that some Type 42 fonts need
 have limits of their own, one for each glyph and one for the file in proportion to `steps`; at the
 default a hostile font can run for some minutes. Past a limit of the instructions, glyphs are
-drawn without them, with a warning, and the program goes on. By default a program that fails or
+drawn without them, with a warning, and the program goes on. The instructions of a font with more
+than 1 MiB of instruction tables are not run, and there is no warning about that. By default a program that fails or
 exceeds `steps` or `memory` before painting anything gives `Err`; setting `keep_unpainted` returns a blank page with the warning.
 One that fails later keeps what it painted (with a warning).
 

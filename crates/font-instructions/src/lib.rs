@@ -140,7 +140,18 @@ impl<'a> FaceOutlines<'a> {
     }
 
     fn interpreter(&self) -> Option<&HintingInstance> {
-        self.programs().0.as_ref()?.get_or_init(|| start(&self.font, &self.location)).as_ref()
+        self.started()?.as_ref().ok()
+    }
+
+    /// The font's programs once they have run. `None` when the font does not need them.
+    fn started(&self) -> Option<&Result<HintingInstance, NotInstructed>> {
+        Some(self.programs().0.as_ref()?.get_or_init(|| start(&self.font, &self.location)))
+    }
+
+    /// Whether the font needs its instructions but every glyph is drawn without them, because the font's own programs
+    /// fail or go over a limit. False for a font whose programs turn the instructions off.
+    pub fn programs_failed(&self) -> bool {
+        matches!(self.started(), Some(Err(NotInstructed::Failed)))
     }
 
     /// How long drawing `glyph` may take, for a caller that limits what a document may cost: the points that each of
@@ -274,20 +285,27 @@ const MAX_TABLE_BYTES: usize = 1 << 20;
 /// Fonts whose interpreter state is kept.
 const MAX_INTERPRETERS: usize = 16;
 
-/// Run the font program and the control value program of `font` at one pixel per font unit. `None` when they fail or
-/// turn instructions off.
-fn start(font: &FontRef<'_>, location: &Location) -> Option<HintingInstance> {
-    let units_per_em = font.head().ok()?.units_per_em();
-    let twilight_points = font.maxp().ok()?.max_twilight_points().unwrap_or_default();
+/// Why a font that needs its instructions is drawn without them.
+enum NotInstructed {
+    /// Its own programs turn them off.
+    TurnedOff,
+    /// Its own programs fail or go over a limit.
+    Failed,
+}
+
+/// Run the font program and the control value program of `font` at one pixel per font unit.
+fn start(font: &FontRef<'_>, location: &Location) -> Result<HintingInstance, NotInstructed> {
+    let units_per_em = font.head().map_err(|_| NotInstructed::Failed)?.units_per_em();
+    let twilight_points = font.maxp().map_err(|_| NotInstructed::Failed)?.max_twilight_points().unwrap_or_default();
     if units_per_em == 0 || twilight_points > MAX_TWILIGHT_POINTS {
-        return None;
+        return Err(NotInstructed::Failed);
     }
     // The engine and target skrifa's `require_interpreter` asks for.
     let options = HintingOptions { engine: Engine::Interpreter, target: Target::Mono };
     let outlines = craft_skrifa::MetadataProvider::outline_glyphs(font);
-    let instance =
-        HintingInstance::new(&outlines, InterpreterSize::new(f32::from(units_per_em)), LocationRef::new(location.coords()), options).ok()?;
-    instance.is_enabled().then_some(instance)
+    let instance = HintingInstance::new(&outlines, InterpreterSize::new(f32::from(units_per_em)), LocationRef::new(location.coords()), options)
+        .map_err(|_| NotInstructed::Failed)?;
+    if instance.is_enabled() { Ok(instance) } else { Err(NotInstructed::TurnedOff) }
 }
 
 /// Draw `glyph` with its instructions. An error in them ends them and is not an error here.
@@ -331,7 +349,7 @@ impl<'a> Key<'a> {
 }
 
 /// The interpreter state of one font, started by the first caller that draws with it.
-type Shared = Arc<OnceLock<Option<HintingInstance>>>;
+type Shared = Arc<OnceLock<Result<HintingInstance, NotInstructed>>>;
 
 struct Entry {
     tables: [Box<[u8]>; 7],

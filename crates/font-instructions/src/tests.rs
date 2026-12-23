@@ -80,6 +80,13 @@ fn stored_points_are_drawn_when_the_font_programs_fail_or_turn_instructions_off(
     assert!(!is_instructed(&turned_off)?);
     assert!(!is_instructed(&stroke_font("Ordinary"))?);
     assert!(is_instructed(&stroke_font(INSTRUCTED_FAMILY))?);
+
+    let failed = |bytes: &[u8]| Ok::<_, ReadError>(FaceOutlines::new(FontRef::new(bytes)?, Location::default()).programs_failed());
+    assert!(failed(&instructed(&endless(), &move_second_square()))?);
+    assert!(failed(&with_value(b"maxp", 16, MAX_TWILIGHT_POINTS + 1)?)?);
+    assert!(!failed(&turned_off)?, "the font asks for its stored points");
+    assert!(!failed(&stroke_font("Ordinary"))?);
+    assert!(!failed(&stroke_font(INSTRUCTED_FAMILY))?);
     Ok(())
 }
 

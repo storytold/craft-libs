@@ -193,7 +193,7 @@ fn a_loop_count_over_the_stack_is_an_error_in_pedantic_mode() -> Result<(), Read
             let bytes = Programs { glyph: &program, ..Programs::default() }.build()?;
             let font = FontRef::new(&bytes)?;
             let outline = craft_skrifa::MetadataProvider::outline_glyphs(&font).get(GlyphId::new(2));
-            let (Some(outline), Some(instance)) = (outline, start(&font, &Location::default())) else {
+            let (Some(outline), Ok(instance)) = (outline, start(&font, &Location::default())) else {
                 panic!("the font has a glyph and instructions")
             };
             let drawn = outline.draw(InterpreterSettings::hinted(&instance, true), &mut SvgPen::new());

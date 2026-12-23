@@ -13,14 +13,15 @@ use skrifa::{GlyphId, MetadataProvider};
 
 use crate::read::gstate::Seg;
 use crate::read::interp::Interp;
-use crate::read::obj::{Key, Obj, PDict, PStr, name};
+use crate::read::obj::{Key, Obj, PArr, PDict, PStr, name};
 use crate::read::type1::Glyph;
 
-/// The strings that hold the TrueType data of a Type 42 font. Each one is a step of work.
-fn sfnts(ip: &mut Interp, font: &PDict) -> Option<Vec<PStr>> {
-    let Some(Obj::Array(a, _)) = font.get_name(b"sfnts") else { return None };
-    ip.charge(a.len as u64).ok()?;
-    a.items().into_iter().map(|s| if let Obj::Str(s, _) = s { Some(s) } else { None }).collect()
+/// The array of a Type 42 font's TrueType data and the strings in it. Each one is a step of work.
+fn sfnts(ip: &mut Interp, font: &PDict) -> Option<(PArr, Vec<PStr>)> {
+    let Some(Obj::Array(array, _)) = font.get_name(b"sfnts") else { return None };
+    ip.charge(array.len as u64).ok()?;
+    let strings = array.items().into_iter().map(|s| if let Obj::Str(s, _) = s { Some(s) } else { None }).collect::<Option<_>>()?;
+    Some((array, strings))
 }
 
 /// Give `read` the font data that each string holds, up to the first false. An odd string's last byte is padding.
@@ -98,6 +99,8 @@ pub fn glyph_index(font: &PDict, glyph: &[u8]) -> u32 {
 /// A Type 42 font's TrueType data, and the programs that its glyphs are drawn with.
 pub struct Face {
     data: Vec<u8>,
+    /// The `sfnts` array the data was read from, which the file can change afterwards.
+    array: PArr,
     programs: FontPrograms,
     /// The glyphs drawn from a font that needs its programs, so that another size of it runs and reads nothing again.
     glyphs: RefCell<HashMap<GlyphId, Rc<Glyph>>>,
@@ -168,11 +171,13 @@ pub fn face_by_fid(ip: &mut Interp, font: &PDict, fid: usize) -> Option<Rc<Face>
 }
 
 /// The TrueType data that `font`, a Type 42 font or a CIDFont, holds now. Fonts with the same data share it: a scaled
-/// copy of a font has an FID of its own.
+/// copy of a font has an FID of its own. A file can also write more glyphs into the strings of a CIDFont between runs of
+/// text, and the data read before is then dropped.
 pub fn face(ip: &mut Interp, font: &PDict) -> Option<Rc<Face>> {
-    let strings = sfnts(ip, font)?;
+    let (array, strings) = sfnts(ip, font)?;
     let len = strings.iter().fold(0usize, |len, s| len.saturating_add(s.len & !1));
     let steps = len.div_ceil(DATA_BYTES_PER_STEP) as u64;
+    let mut changed = None;
     // A kept font is compared with the strings as they are, so finding it again takes no memory.
     for at in (0..ip.faces.read.get(&len).map_or(0, Vec::len)).rev() {
         let Some(face) = ip.faces.read.get(&len).and_then(|faces| faces.get(at)).cloned() else { continue };
@@ -181,6 +186,16 @@ pub fn face(ip: &mut Interp, font: &PDict) -> Option<Rc<Face>> {
         if is_joined(&face.data, &strings) {
             return Some(face);
         }
+        if Rc::ptr_eq(&face.array.buf, &array.buf) && face.array.off == array.off {
+            changed = Some(at);
+        }
+    }
+    if let Some(at) = changed
+        && let Some(faces) = ip.faces.read.get_mut(&len)
+        && Rc::into_inner(faces.remove(at)).is_some()
+    {
+        // No font with an FID holds the old data, so its memory is free again.
+        ip.memory = ip.memory.saturating_sub(len.saturating_add(KEPT_FACE_BYTES));
     }
     // One string can be in the array many times, so the data is charged before it is joined.
     ip.alloc(len.saturating_add(KEPT_FACE_BYTES)).ok()?;
@@ -197,7 +212,7 @@ pub fn face(ip: &mut Interp, font: &PDict) -> Option<Rc<Face>> {
             programs = FontPrograms::default();
         }
     }
-    let face = Rc::new(Face { data, programs, glyphs: RefCell::default() });
+    let face = Rc::new(Face { data, array, programs, glyphs: RefCell::default() });
     ip.faces.read.entry(len).or_default().push(face.clone());
     Some(face)
 }
@@ -218,6 +233,8 @@ pub fn glyph(ip: &mut Interp, face: &Face, gid: u32) -> Option<Rc<Glyph>> {
         if outlines.is_over_limit(gid) {
             warn_once(ip, "some characters were drawn without their font's instructions, because they have too many parts or points");
         }
+    } else if outlines.programs_failed() {
+        warn_once(ip, "some characters were drawn without their font's instructions, which failed");
     }
     let points = points.unwrap_or(0);
     if points > 0 && !pay(ip, points) {
@@ -240,7 +257,6 @@ mod tests {
     use super::*;
     use crate::read::font::add_fid;
     use crate::read::interp::PsErr;
-    use crate::read::obj::PArr;
 
     fn interp() -> Interp {
         Interp::new(Vec::new(), (0.0, 0.0), crate::read::Limits::default())
@@ -384,7 +400,33 @@ mod tests {
         // The font's own program fails, so no glyph is over a limit.
         let mut ip = interp();
         moved_glyph(&mut ip, &with_data(test_support::font(INSTRUCTED_FAMILY, &test_support::endless(), &glyphs[..2])));
-        assert!(ip.steps < OVER_LIMIT_STEPS && ip.warnings.is_empty());
+        assert!(ip.steps < OVER_LIMIT_STEPS);
+        assert_eq!(ip.warnings, ["some characters were drawn without their font's instructions, which failed"]);
+    }
+
+    #[test]
+    fn data_written_into_a_font_replaces_what_was_read_from_it() {
+        let mut ip = interp();
+        assert!(face(&mut ip, &with_data(vec![200; 1000])).is_some(), "another font of the same length");
+        let string = PStr::new(vec![0; 1000]);
+        let font = PDict::new(1);
+        font.put_name(b"sfnts", Obj::Array(PArr::new(vec![Obj::Str(string.clone(), false)]), false));
+        assert!(face(&mut ip, &font).is_some());
+        let (memory, steps) = (ip.memory, ip.steps);
+        for version in 1..=100 {
+            string.buf.borrow_mut()[0] = version;
+            assert_eq!(face(&mut ip, &font).expect("the font has data").data[0], version);
+        }
+        assert_eq!(ip.memory, memory, "one version is kept");
+        assert_eq!(ip.steps - steps, 100 * 6, "the list, two comparisons and a copy");
+
+        // A font with an FID keeps the data it was first drawn with.
+        let first = face_by_fid(&mut ip, &font, 1).expect("the font has data");
+        let memory = ip.memory;
+        string.buf.borrow_mut()[0] = 101;
+        assert_eq!(face(&mut ip, &font).expect("the font has data").data[0], 101);
+        assert_eq!(first.data[0], 100);
+        assert_eq!(ip.memory - memory, 1000 + KEPT_FACE_BYTES);
     }
 
     #[test]
