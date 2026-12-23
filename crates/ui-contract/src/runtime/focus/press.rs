@@ -138,6 +138,11 @@ impl State {
         self.press.plan = Some(Plan { kind, owner, root: at.root, part, pane, was_text });
     }
 
+    /// Whether this pass has a press that is not on the window's menu bar: on a tool button, a panel, empty room.
+    pub(super) fn pressed_beside_bar(&self) -> bool {
+        self.press.plan.as_ref().is_some_and(|plan| !plan.owner.is_some_and(|owner| self.is_menu_bar(owner)))
+    }
+
     /// The stop this pass's press takes focus for, which the end hook moves focus to.
     pub(super) fn pressed_stop(&self) -> Option<StopKey> {
         let plan = self.press.plan.as_ref().filter(|plan| plan.kind == PressFocus::Take)?;
