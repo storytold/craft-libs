@@ -37,7 +37,16 @@ fn working_copy(img: &Raster, at_least: usize) -> (Vec<Px>, usize, usize, usize)
     let (w, h) = (img.width as usize, img.height as usize);
     let factor = w.max(h).div_ceil(WORK_MAX_SIDE).max(at_least).max(1);
     let (ow, oh) = (w.div_ceil(factor), h.div_ceil(factor));
+    let premultiplied = |p: &[u8]| {
+        let a = f32::from(p[3]) / 255.0;
+        [f32::from(p[0]) / 255.0 * a, f32::from(p[1]) / 255.0 * a, f32::from(p[2]) / 255.0 * a, a]
+    };
     let mut out = Vec::with_capacity(ow * oh);
+    if factor == 1 {
+        out.extend(img.rgba.as_chunks::<4>().0.iter().take(ow * oh).map(|p| premultiplied(p)));
+        out.resize(ow * oh, [0.0; 4]);
+        return (out, ow, oh, factor);
+    }
     for oy in 0..oh {
         for ox in 0..ow {
             let mut acc = [0.0f32; 4];
@@ -46,11 +55,9 @@ fn working_copy(img: &Raster, at_least: usize) -> (Vec<Px>, usize, usize, usize)
                 for x in ox * factor..((ox + 1) * factor).min(w) {
                     let i = (y * w + x) * 4;
                     if let Some(p) = img.rgba.get(i..i + 4) {
-                        let a = f32::from(p[3]) / 255.0;
-                        acc[0] += f32::from(p[0]) / 255.0 * a;
-                        acc[1] += f32::from(p[1]) / 255.0 * a;
-                        acc[2] += f32::from(p[2]) / 255.0 * a;
-                        acc[3] += a;
+                        for (sum, value) in acc.iter_mut().zip(premultiplied(p)) {
+                            *sum += value;
+                        }
                         n += 1.0;
                     }
                 }
@@ -634,6 +641,15 @@ pub(crate) fn trace_logo(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn original_resolution_working_copy_preserves_premultiplied_pixels() {
+        let img = Raster { width: 3, height: 1, rgba: vec![255, 0, 120, 128, 50, 200, 100, 0] };
+        let (pixels, w, h, factor) = working_copy(&img, 1);
+        let a = 128.0f32 / 255.0;
+        assert_eq!((w, h, factor), (3, 1, 1));
+        assert_eq!(pixels, [[a, 0.0, 120.0 / 255.0 * a, a], [0.0; 4], [0.0; 4]]);
+    }
 
     /// A closed outline of straight cubics through `pts`.
     fn polygon(pts: &[(f64, f64)]) -> Vec<Cubic> {

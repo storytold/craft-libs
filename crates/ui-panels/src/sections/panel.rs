@@ -16,7 +16,7 @@ use crate::runtime::focus::FocusPolicy;
 use crate::runtime::overlay::CloseReason;
 use crate::style::{ComponentStyle, Stateful, StyleColor, StyleCx, SurfaceKind, SurfaceLook, UiTokens};
 use craft_behavior::{Metrics, Sense};
-use egui::{CornerRadius, Id, Response, Ui};
+use egui::{CornerRadius, Id, Rect, Response, Ui};
 
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
@@ -57,6 +57,9 @@ impl Outcome for PanelOutput {
 /// The closure that fills the footer bar.
 type FooterFn<'a> = Box<dyn FnMut(&mut Ui, &mut BodyCx<'_>) + 'a>;
 
+/// The closure that shows a control in the room the title row keeps, at the rect it is given.
+type TitleRoomFn<'a> = Box<dyn FnMut(&mut Ui, &mut BodyCx<'_>, Rect) + 'a>;
+
 /// A panel of a workspace: scrolling body, optional footer, optional title row.
 ///
 /// - Title: names the panel for assistive technology. A docked panel shows no header, since its dock tab names it.
@@ -65,6 +68,8 @@ type FooterFn<'a> = Box<dyn FnMut(&mut Ui, &mut BodyCx<'_>) + 'a>;
 ///   action opens the rows given to `menu` under the title row; Close asks the panel to close, which hides its body
 ///   until the host stops showing it (bind the state with `opened` to keep it); Float is reported in
 ///   `PanelOutput::action` for the host.
+/// - Title room: [`title_room`](Panel::title_room) keeps room in the title row, before the commands and actions, for
+///   one control the caller shows there with `show_at` (a strip of tabs); the title elides before the room narrows.
 /// - Strip: the closure given to `strip` fills a band under the title row (or at the top edge) that stays put while
 ///   the body scrolls.
 /// - Body: scrolls vertically; the panel fills the width and height offered. `past_end` adds room after its content.
@@ -100,6 +105,18 @@ pub struct Panel<'a> {
     footer: Option<FooterFn<'a>>,
     /// A band between the title row (or the top edge) and the scrolling body, outside the scroll view.
     strip: Option<FooterFn<'a>>,
+    /// Keeps room this many points wide in the header's title row, a gap before its commands and actions, for one
+    /// control of the panel that stands beside its title (a strip of tabs), which
+    /// [`title_control`](Panel::title_control) shows. The room is as high as the title row, and the title elides
+    /// before the room narrows. Without `titled` or `band` there is no title row and no room; zero or less keeps none.
+    #[prop(quantity = "points, the room's width")]
+    title_room: f32,
+    /// Shows the control in the room [`title_room`](Panel::title_room) keeps. It runs after the title row with the
+    /// room's rect, in the row's layer space, and shows the control there with `show_at`, which takes no room in the
+    /// header's flow; what it shows is clipped to the room. The control's Tab stops come before those of the commands
+    /// and actions. It does not run while the row keeps no room.
+    #[prop(boxed = "FnMut(&mut Ui, &mut BodyCx<'_>, Rect) + 'a")]
+    title_control: Option<TitleRoomFn<'a>>,
     /// Whether the header draws its title row: set by `titled` and `band`.
     title_row: bool,
     /// What separates the footer from the body.
@@ -137,6 +154,8 @@ impl<'a> Panel<'a> {
             commands: Vec::new(),
             footer: None,
             strip: None,
+            title_room: 0.0,
+            title_control: None,
             title_row: false,
             footer_edge: FooterEdge::Open,
             taken: None,
@@ -344,14 +363,26 @@ impl Panel<'_> {
         if let Some(icon) = self.icon.clone() {
             row = row.icon(icon);
         }
+        // The control in the title row's room is shown after the row, but its stops stand here, before the row's.
+        let slot = ui.scope_id().with("title room");
+        if self.title_room > 0.0 {
+            row = row.end_room(self.title_room);
+            crate::runtime::focus::reserve_slot(ui.ctx(), slot);
+        }
         let shown = row.show(ui);
+        if let (Some(content), Some(room)) = (self.title_control.as_mut(), shown.room) {
+            let (ctx, clip) = (ui.ctx().clone(), ui.clip_rect());
+            ui.set_clip_rect(room.intersect(clip));
+            crate::runtime::focus::fill_slot(&ctx, slot, || content(ui, cx, room));
+            ui.set_clip_rect(clip);
+        }
         if shown.action == Some(HeaderAction::Close) {
             cx.request_close();
         }
         self.taken = shown.action.or(self.taken);
         if let Some(rows) = self.menu.as_mut() {
             let title = cx.env.resolve(&cx.label());
-            self.menu_opener = rows.hang(ui, &shown, cx.words::<SectionWords>().menu_of(title.as_str()));
+            self.menu_opener = rows.hang(ui, &shown, cx.words::<SectionWords>().menu_of(title.as_str()), None);
         }
     }
 }
