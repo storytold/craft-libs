@@ -9,8 +9,8 @@
 //! through one handle. [`foreign_access`] reads the descriptor in SDDL form, which names accounts
 //! by SID and so reads the same in every Windows language, and says why another user could have
 //! written or could read the file. They call the Windows security functions in this process, through
-//! `craft_win32::security`, and start no other program. Only `runs_at_high_integrity` runs a tool
-//! (`whoami`), which is ended after `TOOL_LIMIT` (10 s).
+//! `craft_win32::security`, and start no other program. `runs_at_high_integrity` reads the
+//! integrity level from the process's access token the same way.
 
 #[cfg(windows)]
 use craft_win32::security::{self, SecurityDescriptor};
@@ -139,9 +139,8 @@ fn same_account(a: &str, me: &str) -> bool {
     a.eq_ignore_ascii_case(me)
 }
 
-/// The tool Windows ships that [`runs_at_high_integrity`] runs, by its path under
-/// `%SystemRoot%\System32`, and the two more the tests run.
-#[cfg(windows)]
+/// The tools Windows ships that the tests run, by their paths under `%SystemRoot%\System32`.
+#[cfg(all(test, windows))]
 const WHOAMI: &str = "whoami.exe";
 #[cfg(all(test, windows))]
 const POWERSHELL: &str = r"WindowsPowerShell\v1.0\powershell.exe";
@@ -159,10 +158,9 @@ thread_local! {
 ///
 /// Each tool is a console program and the app is not, so without `CREATE_NO_WINDOW` Windows gives
 /// every one of them a console window of its own, which flashes up. The flag doesn't touch the pipes `output()` reads the answer through.
-#[cfg(windows)]
+#[cfg(all(test, windows))]
 fn system_tool(relative: &str) -> std::process::Command {
     use std::os::windows::process::CommandExt as _;
-    #[cfg(test)]
     TOOL_STARTS.set(TOOL_STARTS.get() + 1);
     /// `CREATE_NO_WINDOW`, from the Windows process creation flags.
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -170,123 +168,6 @@ fn system_tool(relative: &str) -> std::process::Command {
     let mut command = std::process::Command::new(root.join("System32").join(relative));
     command.creation_flags(CREATE_NO_WINDOW);
     command
-}
-
-/// How long one run of a tool may take before it is ended. Each tool finishes in a second or two.
-/// On some computers a new process is left suspended (security software holding it), and without
-/// a limit the caller would wait on it for as long as it stays that way.
-#[cfg(windows)]
-pub const TOOL_LIMIT: std::time::Duration = std::time::Duration::from_secs(10);
-
-/// How often [`run_until`] checks whether the tool has exited.
-#[cfg(any(test, windows))]
-const POLL: std::time::Duration = std::time::Duration::from_millis(20);
-
-/// How many more checks [`run_until`] makes for a tool it has ended to exit before it stops
-/// waiting on it.
-#[cfg(any(test, windows))]
-const EXIT_POLLS: u32 = 50;
-
-/// How a run of [`run_until`] ended.
-#[cfg(any(test, windows))]
-enum Ran {
-    /// The tool exited by itself: its status and output, and how writing its standard input went.
-    Exited(std::process::Output, std::io::Result<()>),
-    /// The time was up first and the tool was ended. `exited` is whether it was then seen to exit.
-    Ended { exited: bool },
-}
-
-/// Start `command` with its standard input, output and error piped, hand its standard input to
-/// `feed` on a thread of its own, and wait for it to exit. Between checks, `expired` gets what
-/// the tool has written to its standard output so far; when it answers `true` first, the tool is
-/// ended ([`std::process::Child::kill`]). Standard output and error are read on threads of their
-/// own, so a tool that writes more than a pipe holds is not stopped by it.
-#[cfg(any(test, windows))]
-fn run_until(
-    mut command: std::process::Command,
-    feed: impl FnOnce(std::process::ChildStdin) -> std::io::Result<()> + Send + 'static,
-    mut expired: impl FnMut(&[u8]) -> bool,
-) -> std::io::Result<Ran> {
-    use std::io::Read as _;
-    use std::process::Stdio;
-    let mut child = command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
-    let fed = child.stdin.take().map(|stdin| std::thread::spawn(move || feed(stdin)));
-    let (chunks, received) = std::sync::mpsc::channel::<Vec<u8>>();
-    if let Some(mut out) = child.stdout.take() {
-        std::thread::spawn(move || {
-            let mut buf = [0u8; 4096];
-            while let Ok(n @ 1..) = out.read(&mut buf) {
-                if chunks.send(buf.get(..n).unwrap_or_default().to_vec()).is_err() {
-                    break;
-                }
-            }
-        });
-    }
-    let errors = child.stderr.take().map(|mut err| {
-        std::thread::spawn(move || {
-            let mut text = Vec::new();
-            let _ = err.read_to_end(&mut text);
-            text
-        })
-    });
-    let mut stdout = Vec::new();
-    loop {
-        stdout.extend(received.try_iter().flatten());
-        if let Some(status) = child.try_wait()? {
-            // The pipes close when the tool exits, which ends both readers.
-            stdout.extend(received.iter().flatten());
-            let stderr = errors.and_then(|e| e.join().ok()).unwrap_or_default();
-            let sent = match fed.map(std::thread::JoinHandle::join) {
-                Some(Ok(sent)) => sent,
-                Some(Err(_)) => Err(std::io::Error::other("the thread writing the standard input stopped")),
-                None => Err(std::io::Error::other("the standard input could not be opened")),
-            };
-            return Ok(Ran::Exited(std::process::Output { status, stdout, stderr }, sent));
-        }
-        if expired(&stdout) {
-            let _ = child.kill();
-            let mut exited = false;
-            for _ in 0..EXIT_POLLS {
-                if child.try_wait().ok().flatten().is_some() {
-                    exited = true;
-                    break;
-                }
-                std::thread::sleep(POLL);
-            }
-            return Ok(Ran::Ended { exited });
-        }
-        std::thread::sleep(POLL);
-    }
-}
-
-/// Run `command`, with nothing on its standard input, for at most [`TOOL_LIMIT`]: its status and
-/// output, or an error of kind [`std::io::ErrorKind::TimedOut`] when it was ended.
-#[cfg(windows)]
-fn run(command: std::process::Command) -> std::io::Result<std::process::Output> {
-    let deadline = std::time::Instant::now() + TOOL_LIMIT;
-    let program = tool_name(&command);
-    let close = |stdin: std::process::ChildStdin| {
-        drop(stdin);
-        Ok(())
-    };
-    match run_until(command, close, |_| std::time::Instant::now() >= deadline)? {
-        Ran::Exited(out, sent) => sent.map(|()| out),
-        Ran::Ended { exited } => Err(timed_out(&program, exited)),
-    }
-}
-
-/// The file name of the program `command` starts, for messages.
-#[cfg(windows)]
-fn tool_name(command: &std::process::Command) -> String {
-    let program = std::path::Path::new(command.get_program());
-    program.file_name().unwrap_or(program.as_os_str()).to_string_lossy().into_owned()
-}
-
-/// The error for a run of `program` that [`run_until`] ended, and whether it was then seen to exit.
-#[cfg(windows)]
-fn timed_out(program: &str, exited: bool) -> std::io::Error {
-    let end = if exited { "and was ended" } else { "and could not be ended" };
-    std::io::Error::new(std::io::ErrorKind::TimedOut, format!("{program} did not finish within {} s {end}", TOOL_LIMIT.as_secs()))
 }
 
 /// The SID of the user this process runs as, from the process's access token.
@@ -316,38 +197,27 @@ fn owner_descriptor(me: &str, inherit: bool) -> std::io::Result<SecurityDescript
     SecurityDescriptor::from_sddl(&format!("O:{me}D:P(A;{flags};FA;;;{me})(A;{flags};FA;;;SY)"))
 }
 
-/// Whether this process runs at high or system integrity: `whoami /groups` lists the high
-/// (`S-1-16-12288`) or system (`S-1-16-16384`) mandatory label for it, as it does for an app
-/// started with "Run as administrator". Windows then blocks drag and drop and other window
-/// messages from apps at a lower integrity level, such as File Explorer. This is the integrity
-/// level only, not a check for administrator rights: a service account can run at system
-/// integrity without them. It starts a process that can take up to [`TOOL_LIMIT`], so call it off
-/// the UI thread. When `whoami` can't be started, fails, is ended or prints something else, the
+/// Whether this process runs at high or system integrity: its access token has the high
+/// (`S-1-16-12288`) or system (`S-1-16-16384`) mandatory label, as it does for an app started with
+/// "Run as administrator". Windows then blocks drag and drop and other window messages from apps
+/// at a lower integrity level, such as File Explorer. This is the integrity level only, not a
+/// check for administrator rights: a service account can run at system integrity without them. The
+/// label is read in this process and no other program is started. When it can't be read, the
 /// answer is `false`.
 #[cfg(windows)]
 pub fn runs_at_high_integrity() -> bool {
-    let mut whoami = system_tool(WHOAMI);
-    whoami.args(["/groups", "/fo", "csv", "/nh"]);
-    match run(whoami) {
-        Ok(out) if out.status.success() => elevated_in_whoami_groups(&String::from_utf8_lossy(&out.stdout)),
-        _ => false,
-    }
+    security::current_integrity_sid().is_ok_and(|label| is_high_label(&label))
 }
 
+/// Whether the SID `label` is a mandatory label, `S-1-16-<level>`, at the high level (12288) or
+/// above. Anything else gives `false`.
 #[cfg(any(test, windows))]
-/// Whether `whoami /groups /fo csv /nh` output, one group per line as
-/// `"Mandatory Label\High Mandatory Level","Label","S-1-16-12288",""`, has a line whose SID field
-/// (the third) is a mandatory label `S-1-16-<level>` at the high level (12288) or above. Anything
-/// else gives `false`.
-fn elevated_in_whoami_groups(text: &str) -> bool {
-    text.lines().any(|line| {
-        let sid = line.trim().split("\",\"").nth(2).map(|field| field.trim_matches('"'));
-        let level = sid.and_then(|sid| sid.strip_prefix("S-1-16-"));
-        level
-            .filter(|level| !level.is_empty() && level.bytes().all(|b| b.is_ascii_digit()))
-            .and_then(|level| level.parse::<u64>().ok())
-            .is_some_and(|level| level >= 12288)
-    })
+fn is_high_label(label: &str) -> bool {
+    label
+        .strip_prefix("S-1-16-")
+        .filter(|level| !level.is_empty() && level.bytes().all(|b| b.is_ascii_digit()))
+        .and_then(|level| level.parse::<u32>().ok())
+        .is_some_and(|level| level >= 12288)
 }
 
 /// Replace `path`'s access list with one that only user `me` (the current user's SID, from
@@ -533,7 +403,7 @@ mod tests {
     /// The app calls these on its UI thread, where a program that is slow to start would stop it.
     #[cfg(windows)]
     #[test]
-    fn creating_checking_and_reading_private_files_starts_no_tool() {
+    fn private_files_and_the_integrity_level_start_no_tool() {
         let dir = crate::temp::TempDir::new("craft-owner-only-start").unwrap();
         let before = TOOL_STARTS.get();
         let me = user();
@@ -550,6 +420,7 @@ mod tests {
             restrict_to_owner(&path, &me).unwrap();
         }
         create_private_dir(&dir.path().join("private"), &me).unwrap();
+        runs_at_high_integrity();
         assert_eq!(TOOL_STARTS.get() - before, 0);
     }
 
@@ -758,34 +629,28 @@ $n = [CraftProbe.Console]::GetConsoleProcessList($ids, 256)
     }
 
     #[test]
-    fn elevation_is_read_from_the_mandatory_label_in_whoamis_groups() {
-        let group = |name: &str, sid: &str| format!("\"{name}\",\"Well-known group\",\"{sid}\",\"Mandatory group, Enabled by default\"\r\n");
-        let everyone = group("Everyone", "S-1-1-0");
-        let admins = group("BUILTIN\\Administrators", "S-1-5-32-544");
-        let high = group("Mandatory Label\\High Mandatory Level", "S-1-16-12288");
-        let system = group("Mandatory Label\\System Mandatory Level", "S-1-16-16384");
-        let medium = group("Mandatory Label\\Medium Mandatory Level", "S-1-16-8192");
-        assert!(elevated_in_whoami_groups(&format!("{everyone}{admins}{high}")), "high label");
-        assert!(elevated_in_whoami_groups(&format!("{everyone}{system}")), "system label");
-        let high_plus = group("Mandatory Label\\High Plus Mandatory Level", "S-1-16-12544");
-        assert!(elevated_in_whoami_groups(&high_plus), "a level above high");
-        let medium_plus = group("Mandatory Label\\Medium Plus Mandatory Level", "S-1-16-8448");
-        assert!(!elevated_in_whoami_groups(&medium_plus), "medium plus label");
-        // An administrator's token that is not elevated still lists Administrators (deny-only), at the medium label.
-        assert!(!elevated_in_whoami_groups(&format!("{everyone}{admins}{medium}")), "medium label");
-        for bad in [
-            String::new(),
-            "ERROR: Access is denied.".to_string(),
-            "S-1-16-12288".to_string(),
-            "\"S-1-16-12288\"".to_string(),
-            group("S-1-16-12288", "S-1-5-32-544"),
-            group("Mandatory Label\\High Mandatory Level", "S-1-16-12x88"),
-            group("Mandatory Label\\High Mandatory Level", "S-1-16-"),
-            group("Mandatory Label\\High Mandatory Level", "S-1-16-+12288"),
-            "\u{fffd}\u{fffd}\",\"\u{fffd}".to_string(),
-        ] {
-            assert!(!elevated_in_whoami_groups(&bad), "{bad:?}");
+    fn only_a_mandatory_label_at_the_high_level_or_above_is_high() {
+        for high in ["S-1-16-12288", "S-1-16-12544", "S-1-16-16384", "S-1-16-20480"] {
+            assert!(is_high_label(high), "{high}");
         }
+        // Untrusted, low, medium, medium plus, and the last level below high.
+        for lower in ["S-1-16-0", "S-1-16-4096", "S-1-16-8192", "S-1-16-8448", "S-1-16-12287"] {
+            assert!(!is_high_label(lower), "{lower}");
+        }
+        for bad in ["", "S-1-16-", "S-1-16-12x88", "S-1-16-+12288", "S-1-16-12288-1", "S-1-16-4294967296", "S-1-5-32-544", "S-1-5-12288", "12288"] {
+            assert!(!is_high_label(bad), "{bad:?}");
+        }
+    }
+
+    /// The label is the one `whoami` lists for the process it starts, which gets this process's token.
+    #[cfg(windows)]
+    #[test]
+    fn the_integrity_label_is_the_one_whoami_reads() {
+        let label = security::current_integrity_sid().unwrap();
+        assert!(label.starts_with("S-1-16-"), "{label}");
+        let groups = whoami_groups();
+        assert!(groups.contains(&format!("\"{label}\"")), "{label} is not in {groups}");
+        assert_eq!(runs_at_high_integrity(), is_high_label(&label), "{label}");
     }
 
     /// The real tools: a file created in a folder that lets Users read what's in it inherits that
@@ -919,56 +784,6 @@ $n = [CraftProbe.Console]::GetConsoleProcessList($ids, 256)
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// A command that writes `ready` to its standard output and then reads its standard input until
-    /// it closes.
-    fn waiting_reader() -> std::process::Command {
-        #[cfg(windows)]
-        let command = {
-            let mut powershell = system_tool(POWERSHELL);
-            powershell.args([
-                "-NoProfile",
-                "-NonInteractive",
-                "-Command",
-                "[Console]::Out.Write('ready'); [Console]::Out.Flush(); $null = [Console]::In.ReadToEnd()",
-            ]);
-            powershell
-        };
-        #[cfg(not(windows))]
-        let command = {
-            let mut sh = std::process::Command::new("sh");
-            sh.args(["-c", "printf ready; cat >/dev/null"]);
-            sh
-        };
-        command
-    }
-
-    /// A tool still running when the time is up is ended and exits. The time is up once the tool
-    /// has said it is waiting (a handshake, not a clock).
-    /// The same tool, given its input, exits by itself and nothing ends it.
-    #[test]
-    fn a_tool_that_does_not_finish_in_time_is_ended() {
-        let (keep, kept) = std::sync::mpsc::channel();
-        // The standard input stays open, so the tool waits until it is ended.
-        let hold = move |stdin: std::process::ChildStdin| keep.send(stdin).map_err(std::io::Error::other);
-        match run_until(waiting_reader(), hold, |out| out == b"ready").unwrap() {
-            Ran::Ended { exited } => assert!(exited, "the tool was ended but is still running"),
-            Ran::Exited(out, _) => panic!("the tool exited by itself: {out:?}"),
-        }
-        drop(kept);
-        let close = |stdin: std::process::ChildStdin| {
-            drop(stdin);
-            Ok(())
-        };
-        match run_until(waiting_reader(), close, |_| false).unwrap() {
-            Ran::Exited(out, sent) => {
-                assert!(out.status.success(), "{out:?}");
-                assert_eq!(out.stdout, b"ready");
-                sent.unwrap();
-            }
-            Ran::Ended { .. } => panic!("the tool was ended"),
-        }
-    }
-
     /// A write that fails after the file was created (a network drive that ran out of time) fails the
     /// call with its error, and the file it created is removed; nothing took the name. A file that is
     /// at the name, before the call or since, is another's, and it is left as it is.
@@ -1095,9 +910,16 @@ $n = [CraftProbe.Console]::GetConsoleProcessList($ids, 256)
     /// Whether the tests run elevated: `whoami /groups` lists the high (or system) mandatory label.
     #[cfg(windows)]
     fn elevated() -> bool {
+        let groups = whoami_groups();
+        groups.contains("\"S-1-16-12288\"") || groups.contains("\"S-1-16-16384\"")
+    }
+
+    /// `whoami /groups` output, one group per line with its SID in quotes.
+    #[cfg(windows)]
+    fn whoami_groups() -> String {
         let out = system_tool(WHOAMI).args(["/groups", "/fo", "csv", "/nh"]).output().unwrap();
-        let text = String::from_utf8_lossy(&out.stdout);
-        text.contains("\"S-1-16-12288\"") || text.contains("\"S-1-16-16384\"")
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8_lossy(&out.stdout).into_owned()
     }
 
     /// When the tools fail, the functions say so: nothing is taken as restricted or as checked.
