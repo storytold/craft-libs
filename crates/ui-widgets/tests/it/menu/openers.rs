@@ -695,6 +695,28 @@ fn an_area_cut_by_its_scroll_view_opens_its_menu_only_where_it_shows() {
     assert!(wrong.is_empty(), "the menus that opened:\n{}", wrong.join("\n"));
 }
 
+/// A press cancelled under the pointer ends in a release and a leave in one pass, and opens no press menu.
+#[trial]
+fn a_right_click_whose_pointer_leaves_with_the_release_opens_no_press_menu() {
+    for leaves in [false, true] {
+        let mut fixture = Fixture::new(|ui| {
+            let opener = Button::new("Layers").show(ui);
+            Menu::new("Layers menu").opened_by(&opener, Trigger::Press).show(ui, |ui, _| {
+                MenuItem::new("New layer").show(ui);
+            });
+        });
+        fixture.settle();
+        let at = fixture.by_label("Layers").expect("the button").center();
+        fixture.frame(vec![pointer::moved(at)]);
+        fixture.frame(vec![pointer::secondary(at, true)]);
+        let mut release = vec![pointer::secondary(at, false)];
+        release.extend(leaves.then_some(egui::Event::PointerGone));
+        fixture.frame(release);
+        fixture.settle();
+        assert_eq!(fixture.by_label("New layer").is_some(), !leaves, "the pointer leaves: {leaves}");
+    }
+}
+
 /// The menu key opens a cut area's menu: a key request has no pointer position to hide.
 #[trial]
 fn the_menu_key_opens_the_menu_of_an_area_its_scroll_view_cuts() {
