@@ -62,8 +62,8 @@ pub struct FlattenSettings {
     /// under it that lie wholly inside the rectangle are left out. Art painted later, such as text
     /// above the transparency, stays as it is over the picture.
     ///
-    /// Art that one opaque shape hides in the rectangle doesn't count for the picture's
-    /// resolution and inks. On a page with too much art to compare it does.
+    /// Art that one opaque shape outside any clip hides in the rectangle doesn't count for the
+    /// picture's resolution and inks. On a page with too much art to compare it does.
     pub clip_regions: bool,
     /// Text is written as its outlines, keeping its Unicode text as replacement text, on a page
     /// where something was flattened.
@@ -124,7 +124,9 @@ pub enum OverLimit {
     /// The spot inks of that color or picture become process color, in kept items too. A picture
     /// counts the inks of the art that shows in it. Where that art is in a group that blends with
     /// Difference or Exclusion, the four process inks and every spot its items name count too,
-    /// because these modes make ink where neither side has any.
+    /// because these modes can make ink where neither side has any. They count also where nothing is
+    /// under the group. A group that becomes a picture whole because it has too much art, or art
+    /// that can't be cut, can count art that doesn't show too.
     ///
     /// A picture that converts and whose items name more than
     /// [`MAX_SPOT_INKS`](crate::MAX_SPOT_INKS) spots is painted in process color from the start,
@@ -1040,8 +1042,8 @@ mod tests {
     }
 
     /// The work of [`shown_in`] and the inks it finds for a row of `count` squares under one bar,
-    /// for a picture as large as the bar. `ink` gives each square's.
-    fn work(count: u16, ink: &dyn Fn(u16) -> InkId) -> (usize, usize) {
+    /// for a picture as large as the bar, with work for `most`. `ink` gives each square's.
+    fn work(count: u16, ink: &dyn Fn(u16) -> InkId, most: usize) -> (usize, usize) {
         let part = |rect: Rect, id| {
             let paint = Paint::Solid(InkColor::Tints(vec![(id, 1.0)]));
             let leaf = Leaf::paint(&paint, Overprint::default(), Around::default(), &InkSet::new());
@@ -1051,21 +1053,22 @@ mod tests {
         let all = Rect::new(0.0, 0.0, f64::from(count) * 10.0, 10.0);
         let mut parts: Vec<Part> = (0..count).map(|i| part(square(i), ink(i))).collect();
         parts.push(part(all, InkId::process(Process::Black)));
-        // What hides each square comes after everything else that could.
+        // On top, a black square over each square. The search starts at the top, so the one that hides
+        // the last square in line comes first, and the bar comes after all of them.
         parts.extend((0..count).map(|i| part(square(i), InkId::process(Process::Black))));
-        let mut left = MAX_HIDDEN_WORK;
+        let mut left = most;
         let piece = shown_in(&parts, all, 0, 0, &mut left);
-        (MAX_HIDDEN_WORK - left, piece.leaf.inks.len())
+        (most - left, piece.leaf.inks.len())
     }
 
     #[test]
     fn the_work_of_finding_hidden_art_is_bounded_and_even_for_art_of_one_ink() {
         let black = |_| InkId::process(Process::Black);
-        let (few, many) = (work(1000, &black).0, work(4000, &black).0);
+        let (few, many) = (work(1000, &black, MAX_HIDDEN_WORK).0, work(4000, &black, MAX_HIDDEN_WORK).0);
         assert!(many <= 5 * few, "{few} for 1000 squares, {many} for 4000");
         // Art of another ink is compared until the work is used up. It is hidden until then.
         let cyan = |_| InkId::process(Process::Cyan);
-        assert_eq!(work(100, &cyan).1, 1);
-        assert_eq!(work(20_000, &cyan), (MAX_HIDDEN_WORK, 2));
+        assert_eq!(work(100, &cyan, MAX_HIDDEN_WORK).1, 1);
+        assert_eq!(work(1000, &cyan, 100_000), (100_000, 2));
     }
 }
