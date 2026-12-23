@@ -551,8 +551,9 @@ impl BlendingGroup {
 ///
 /// Read it with [`EffectAttributes::from_el`] from the element `TransparencySetting` was read from,
 /// and write it with [`EffectAttributes::write`] onto the element `TransparencySetting` returns.
-/// Names (blend modes, techniques, directions) and out-of-range numbers are kept as read. A number
-/// that is not finite, or a flag other than `true` or `false`, counts as absent.
+/// Names (blend modes, techniques, directions) and out-of-range numbers are kept as read; numbers
+/// are written with at most nine decimals. A number that is not finite, or a flag other than `true`
+/// or `false`, counts as absent.
 #[non_exhaustive]
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct EffectAttributes {
@@ -690,7 +691,8 @@ impl EffectAttributes {
 
     /// Writes the attributes that are set onto the effect elements of `transparency`, replacing the
     /// ones there. Adds no element: an effect `transparency` lacks is skipped, so set it in
-    /// [`TransparencySetting`] as well.
+    /// [`TransparencySetting`] as well. An element read from a file may also hold a value in its
+    /// `<Properties>`; that one is left as it is.
     pub fn write(&self, transparency: &mut El) {
         if let (Some(part), Some(element)) = (&self.drop_shadow, transparency.child_mut(Local("DropShadowSetting"))) {
             set_nums(element, [("Noise", part.noise)]);

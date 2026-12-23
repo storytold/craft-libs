@@ -1243,6 +1243,8 @@ Breaking (migrate as shown):
   knockout, honoring of other effects and global light, a bevel's technique, direction, soften, altitude and blend modes,
   a directional feather's choke, angle and shape mode, and the gradient feather's highlight angle, highlight length and
   midpoints. It is written onto the element `TransparencySetting` returns, whose own output does not change.
+- `value::num`, which writes every number, writes a finite number above about 1.8e299 as its digits. Before, it wrote
+  `inf`, which no reader takes.
 
 ### craft-cdr
 

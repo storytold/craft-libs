@@ -664,11 +664,18 @@ fn effect_attributes_change_only_what_is_set() {
     let odd = r#"<TransparencySetting>
         <DropShadowSetting Noise="NaN" KnockedOut="maybe"/>
         <BevelAndEmbossSetting Technique="Unheard" Altitude="-900" Soften="soft"/>
+        <DirectionalFeatherSetting Noise="1e400"><Properties><Angle type="double">26.5</Angle></Properties></DirectionalFeatherSetting>
+        <GradientFeatherSetting>
+            <OpacityGradientStop/><OpacityGradientStop Midpoint="half"/><OpacityGradientStop Midpoint="64.5"/>
+        </GradientFeatherSetting>
     </TransparencySetting>"#;
     let odd = EffectAttributes::from_el(&parse_part(odd.as_bytes()).unwrap());
     assert_eq!(odd.drop_shadow, None);
     let bevel = odd.bevel_and_emboss.unwrap();
     assert_eq!((bevel.technique.as_deref(), bevel.altitude, bevel.soften), (Some("Unheard"), Some(-900.0), None));
+    let directional = odd.directional_feather.unwrap();
+    assert_eq!((directional.noise, directional.angle), (None, Some(26.5)), "an angle in <Properties> is read");
+    assert_eq!(odd.gradient_feather.unwrap().midpoints, [None, None, Some(64.5)]);
 
     // An effect the element lacks is not added.
     let mut empty = TransparencySetting::default().to_el("u1");
