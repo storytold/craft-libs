@@ -582,6 +582,13 @@ pub(super) fn ran_in_pass(ctx: &Context, canvas: Id) -> bool {
     with_session(ctx, state_id(canvas), |slot: &mut HostState| slot.last_pass == Some((pass.viewport, pass.pass_nr)))
 }
 
+/// Whether `canvas` stopped running while its window went on: the window has had more than one pass since the last one
+/// the canvas's host ran in. A canvas that never ran, or whose window stands still, has not stopped.
+fn stopped_running(ctx: &Context, canvas: Id) -> bool {
+    let last = with_session(ctx, state_id(canvas), |slot: &mut HostState| slot.last_pass);
+    last.is_some_and(|(viewport, pass_nr)| ctx.cumulative_pass_nr_for(viewport) > pass_nr + 1)
+}
+
 /// Whether the key of a stand-in is held in `mods`.
 fn held_at(key: StandInKey, mods: Mods) -> bool {
     match key {
@@ -720,10 +727,11 @@ fn follow_held_keys(
     commands::follow_held::<MomentaryCommands>(ctx, canvas, around, Some(held_runs));
     // `mods` are this window's: what the modifiers make of a hold in another window is for the canvases there to say,
     // except for the canvas that took the press, which follows the modifiers of the window the key is down in. That
-    // window may show no canvas to say it, and no other canvas reads them.
+    // window may show no canvas to say it, and no other canvas reads them. Once the canvas that took the press has
+    // stopped running, every canvas reads them, as nothing else would.
     let mods_of_hold = match momentary.held_elsewhere(viewport) {
         None => Some(mods),
-        Some(place) if place.canvas == canvas => Some(pointer::mods_in(ctx, place.viewport)),
+        Some(place) if place.canvas == canvas || stopped_running(ctx, place.canvas) => Some(pointer::mods_in(ctx, place.viewport)),
         Some(_) => None,
     };
     if let Some(mods) = mods_of_hold {
