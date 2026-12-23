@@ -62,6 +62,15 @@ impl Device {
         self.ordinals.get(&usage).and_then(|ordinal| self.durations.get(ordinal)).copied()
     }
 
+    /// Wakes a mouse behind a Logitech receiver for `usage`, when it lists it. This can take a moment, so it
+    /// comes before the caller reads whether to play.
+    pub fn wake_for(&self, usage: u16) {
+        if self.ordinals.contains_key(&usage) {
+            self.wake();
+        }
+    }
+
+    /// Writes the pulse at once; [`Device::wake_for`] goes first.
     pub fn play(&self, usage: u16, strength: f64, repeats: u32, period_ms: u32) -> Played {
         let Some(ordinal) = self.ordinals.get(&usage).copied() else { return Played::Unsupported };
         let length_ms = self.durations.get(&ordinal).copied().unwrap_or(0);
@@ -73,6 +82,7 @@ impl Device {
 
     pub fn stop(&self) -> Played {
         let Some(report) = build_stop_report(&self.layout) else { return Played::Unsupported };
+        self.wake();
         self.send(&report)
     }
 
@@ -99,10 +109,13 @@ impl Device {
         Capabilities { waveforms, max_repeats, max_period, intensity_levels }
     }
 
-    fn send(&self, report: &[u8]) -> Played {
+    fn wake(&self) {
         if let Some(wake) = &self.wake {
             wake.ping();
         }
+    }
+
+    fn send(&self, report: &[u8]) -> Played {
         match self.device.write(report) {
             Ok(_) => Played::Sent,
             Err(_) => Played::Gone,

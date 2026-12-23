@@ -90,7 +90,9 @@ impl Sink for Mouse {
         let usage = pulse.waveform.usage();
         let period_ms = u32::try_from(pulse.period.as_millis()).unwrap_or(u32::MAX);
         let sent = self.with_device(|device| {
-            // Read for each try: looking the mouse up again takes a moment, and the settings may change meanwhile.
+            device.wake_for(usage);
+            // Read last, for each try: looking the mouse up and waking it take a moment, and the settings may
+            // change meanwhile.
             let Some(strength) = strength(&enabled, pulse) else { return Played::Off };
             let repeats = if device.repeats_by_itself() { u32::from(pulse.repeats) } else { 0 };
             device.play(usage, strength, repeats, period_ms)
@@ -105,9 +107,9 @@ impl Sink for Mouse {
         }
         let enabled = Arc::clone(&self.enabled);
         let usage = pulse.waveform.usage();
-        self.with_device(|device| match strength(&enabled, pulse) {
-            Some(strength) => device.play(usage, strength, 0, 0),
-            None => Played::Off,
+        self.with_device(|device| {
+            device.wake_for(usage);
+            strength(&enabled, pulse).map_or(Played::Off, |strength| device.play(usage, strength, 0, 0))
         })
     }
 }
