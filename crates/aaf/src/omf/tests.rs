@@ -148,8 +148,12 @@ fn replaced(bytes: &[u8], from: &[u8], to: &[u8]) -> Vec<u8> {
 
 /// `bytes` without the WAVE format chunks that state `rate`.
 fn headless(bytes: &[u8], rate: u32) -> Vec<u8> {
-    let header = [&b"fmt "[..], &16u32.to_le_bytes(), &1u16.to_le_bytes(), &2u16.to_le_bytes(), &rate.to_le_bytes()].concat();
-    replaced(bytes, &header, &[0; 16])
+    replaced(bytes, &wave_format(rate), &[0; 16])
+}
+
+/// The start of a stereo WAVE format chunk, up to its sample rate.
+fn wave_format(rate: u32) -> Vec<u8> {
+    [&b"fmt "[..], &16u32.to_le_bytes(), &1u16.to_le_bytes(), &2u16.to_le_bytes(), &rate.to_le_bytes()].concat()
 }
 
 /// The sample rate read for "S", and whether the report calls it assumed.
@@ -194,6 +198,25 @@ fn media_that_states_no_rate_is_left_out_of_the_sample_rate() {
     let bytes = picture_clocked_sound([44_100, 96_000]);
     let unrated = replaced(&headless(&bytes, 96_000), &rational(96_000, 1), &rational(0, 1));
     assert_eq!(sample_rate_read(&unrated), (44_100, false));
+}
+
+#[test]
+fn an_audio_rate_counts_from_the_descriptor_or_the_slot_of_the_source() {
+    let bytes = headless(&picture_clocked_sound([44_100, 96_000]), 96_000);
+    let (audio, picture) = (rational(96_000, 1), rational(25, 1));
+    let stated: Vec<usize> = bytes.windows(audio.len()).enumerate().filter(|(_, w)| *w == audio).map(|(at, _)| at).collect();
+    assert!(stated.len() > 1);
+    for at in stated {
+        let mut bytes = bytes.clone();
+        bytes[at..at + picture.len()].copy_from_slice(&picture);
+        assert_eq!(sample_rate_read(&bytes), (48_000, true));
+    }
+}
+
+#[test]
+fn a_header_with_a_picture_rate_is_left_out_of_the_sample_rate() {
+    let bytes = picture_clocked_sound([44_100, 96_000]);
+    assert_eq!(sample_rate_read(&replaced(&bytes, &wave_format(96_000), &wave_format(25))), (44_100, false));
 }
 
 #[test]

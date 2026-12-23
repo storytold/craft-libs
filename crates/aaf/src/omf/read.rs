@@ -455,8 +455,8 @@ impl R<'_, '_> {
             return None;
         };
         let slot = self.slot_of(mob, track)?;
-        let stated_rate = self.rational(slot, "OMFI:MSLT:EditRate").filter(|r| r.0 > 0 && r.1 > 0);
-        let rate = stated_rate.unwrap_or((48_000, 1));
+        let slot_rate = self.rational(slot, "OMFI:MSLT:EditRate").filter(|r| r.0 > 0 && r.1 > 0);
+        let rate = slot_rate.unwrap_or((48_000, 1));
         let seg = self.r#ref(slot, "OMFI:MSLT:Segment")?;
         match &self.class(mob) {
             b"MMOB" => {
@@ -489,8 +489,8 @@ impl R<'_, '_> {
                 if let Some(&i) = self.sources.get(&skey) {
                     return Some((i, start));
                 }
-                let stated_rate = sr.filter(|r| r.0 > 0 && r.1 > 0).or(stated_rate);
-                let file_rate = stated_rate.unwrap_or(rate);
+                let descriptor_rate = sr.filter(|r| r.0 > 0 && r.1 > 0);
+                let file_rate = descriptor_rate.unwrap_or(rate);
                 let length = units_to_ticks(self.i32(desc, "OMFI:MDFL:Length").unwrap_or(0), file_rate.0, file_rate.1);
                 let summary = self.c.get(desc, "OMFI:WAVD:Summary").or_else(|| self.c.get(desc, "OMFI:AIFD:Summary")).unwrap_or_default();
                 let fmt = craft_audio::essence_pcm::parse_wav(&summary)
@@ -512,7 +512,10 @@ impl R<'_, '_> {
                     }
                 }
                 let sound_slots = self.refs(mob, "OMFI:MOBJ:Slots").len();
-                let known_rate = wave_rate(&summary).or_else(|| aiff_rate(&summary)).or_else(|| stated_rate.and_then(audio_rate));
+                let known_rate = wave_rate(&summary)
+                    .or_else(|| aiff_rate(&summary))
+                    .or_else(|| descriptor_rate.and_then(audio_rate))
+                    .or_else(|| slot_rate.and_then(audio_rate));
                 let (file_channels, sample_rate, bits) = fmt.unwrap_or((1, known_rate.unwrap_or(file_rate.0 as u32), 16));
                 let channel = (file_channels > 1 && sound_slots > 1).then(|| track.saturating_sub(1).min(file_channels - 1));
                 // timecode of the physical source
@@ -596,10 +599,10 @@ fn audio_rate((numerator, denominator): (i64, i64)) -> Option<u32> {
 /// Sources in `unknown_rated` don't count.
 fn common_media_rate(comp: &Composition, sources: &[Source], unknown_rated: &HashSet<usize>) -> Option<u32> {
     let mut rates = comp.tracks.iter().flat_map(|t| &t.items).filter_map(|item| match item {
-        CItem::Clip(c) if !unknown_rated.contains(&c.source) => sources.get(c.source).map(|s| s.sample_rate),
+        CItem::Clip(c) if !unknown_rated.contains(&c.source) => sources.get(c.source).map(|s| s.sample_rate).filter(|&rate| rate >= MIN_AUDIO_RATE),
         _ => None,
     });
-    let first = rates.next().filter(|&rate| rate >= MIN_AUDIO_RATE)?;
+    let first = rates.next()?;
     rates.all(|rate| rate == first).then_some(first)
 }
 
