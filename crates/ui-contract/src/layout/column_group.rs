@@ -57,6 +57,10 @@ impl layout_memory::Contribution for Reported {
         }
     }
 
+    fn is_open(&self, ctx: &Context) -> bool {
+        with_frame(ctx, self.group, |_, _| ()).is_some()
+    }
+
     fn undo(&self, ctx: &Context) -> layout_memory::TakeBack {
         let (group, report) = (self.group, self.report.clone());
         let was = with_frame(ctx, group, |widest, beyond| match &report {

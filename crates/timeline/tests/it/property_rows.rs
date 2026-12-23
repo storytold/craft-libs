@@ -7,10 +7,12 @@ use craft_behavior::{ColumnKey, EditEvent, Selection, SelectionModel};
 use craft_timeline::ui::property_rows::{LANE, LIST};
 use craft_timeline::ui::{Cell, KeyframeId, KeyframeInterpolation, KeyframeMark, PropertyRowInfo, PropertyRows, RowEvent, RowKey, RowKind};
 use craft_timeline::{FrameRate, Tick, TimeFormat, TimeRange, TimeView};
-use craft_ui::contract::{Bind, CollectionEvent, Props as _, Role, Show as _, ShowContainer as _};
+use craft_ui::choice::Checkbox;
+use craft_ui::contract::{Bind, CollectionEvent, LabelKind, Props as _, Role, Show as _, ShowContainer as _, SideLabel, Sizing};
+use craft_ui::form::Field;
 use craft_ui::menu::{Menu, MenuItem};
 use craft_ui::testing::{Fixture, Target, pointer, trial};
-use craft_ui::text::NumberField;
+use craft_ui::text::{NumberField, TextField};
 use egui::{Key, Modifiers, Pos2, Rect, pos2, vec2};
 
 const POINTS_PER_SECOND: f64 = 50.0;
@@ -657,4 +659,50 @@ fn the_effect_switch_shows_the_suites_fx_unless_the_app_asks_for_the_large_one()
     assert_eq!(GateGlyph::default(), GateGlyph::Standard, "the standard glyph is the default");
     assert_eq!(GateGlyph::Standard.on_icon(), IconId::new("fx"));
     assert_eq!(GateGlyph::Large.on_icon(), IconId::new("fx_large"));
+}
+
+/// Settled rows run one pass a frame whatever their value cells show, in a panel as on their own. Each value is measured
+/// before the rows show, and what a check box reports to the label of its own field stays inside that measure: it is no
+/// change of the rows around it.
+#[trial]
+fn settled_rows_run_one_pass_a_frame_whatever_their_values_show() {
+    for panel in [false, true] {
+        for kind in ["number", "check box", "text"] {
+            let mut fixture = Fixture::new(move |ui| {
+                let mut drag = Tick::ZERO;
+                let view = TimeView::new(Tick::ZERO, POINTS_PER_SECOND);
+                let rows: Vec<PropertyRowInfo<'_>> = (1..=4)
+                    .map(|key| PropertyRowInfo::new(RowKey::new(key), RowKind::property(Some(false), None, None, true), format!("Row {key}")))
+                    .collect();
+                let selection = Selection::default();
+                let mut show = |ui: &mut egui::Ui| {
+                    let _ = PropertyRows::new("Rows", &rows, &selection, Bind::bound(&mut drag), Bind::given(view), format(), seconds(10.0))
+                        .list_width(LIST_WIDTH)
+                        .show(ui, |ui, _, cell| match kind {
+                            _ if cell != Cell::Value => {}
+                            "number" => {
+                                NumberField::new("Scale", Bind::given(Some(100.0))).show(ui);
+                            }
+                            "check box" => {
+                                Field::new("On").side(SideLabel::new().kind(LabelKind::Hidden)).sizing(Sizing::Content).show(ui, |ui, _| {
+                                    Checkbox::new(Bind::given(true)).show(ui);
+                                });
+                            }
+                            _ => {
+                                TextField::new("Name", Bind::given("Clip".to_owned())).show(ui);
+                            }
+                        });
+                };
+                if panel {
+                    let rect = ui.max_rect();
+                    craft_ui::sections::Panel::new("Effects").collection_body().show_at(ui, rect, |ui, _| show(ui));
+                } else {
+                    show(ui);
+                }
+            });
+            fixture.room(ROOM).settle();
+            let passes: Vec<usize> = (0..6).map(|_| fixture.idle(1).passes()).collect();
+            assert_eq!(passes, [1; 6], "{kind}, in a panel {panel}: each settled frame runs one pass");
+        }
+    }
 }
