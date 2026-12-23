@@ -1755,6 +1755,8 @@ impl PaletteLayer {
             palette: ViewportId::ROOT,
             popup: ViewportId::ROOT,
         };
+        // `focus` gives each window its own focus. These facts place the palette on the screen.
+        bed.windows.child_info(focus(false));
         bed.focus(ViewportId::ROOT);
         bed.palette = builder_titled(&bed.frames(3), "tool").0;
         bed.focus(bed.palette);
@@ -3644,7 +3646,7 @@ fn a_windows_palettes_popup_hides_while_the_palettes_document_owner_is_minimized
         windows.frame(root_events, vec![], |ui| {
             Palette::new("document", Some(WindowSpec::document())).show(ui, |ui, _| {
                 Palette::new("tool", Some(WindowSpec::tool())).show(ui, |ui, _| {
-                    let overlay = layer_at_the_menu(Overlay::menu().dismiss(Dismiss::new().outside(Outside::Keep).modal(false)));
+                    let overlay = layer_at_the_menu(Overlay::menu().dismiss(Dismiss::new().modal(false)));
                     let props = ContainerProps::new().mount(Mount::Layer(overlay));
                     Modal { common: Common::new(), props }.id_salt("menu").show(ui, |ui, _| {
                         ui.label("Palette menu");
