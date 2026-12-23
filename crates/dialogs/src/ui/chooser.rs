@@ -251,6 +251,7 @@ impl FileChooser {
         self.folder = Some(folder);
         self.selection = Selection::default();
         self.chosen = None;
+        self.pending = None;
         self.note = None;
     }
 
@@ -283,6 +284,16 @@ impl FileChooser {
         if shown.is_empty() { self.chosen.iter().filter(|file| file.name == typed).cloned().collect() } else { shown }
     }
 
+    /// Opens the Replace child prompt for `path`.
+    fn ask_replace(&mut self, path: PathBuf) {
+        self.asks += 1;
+        let name = path.file_name().map_or_else(|| path.to_string_lossy(), |n| n.to_string_lossy()).into_owned();
+        let answer = Arc::new(Mutex::new(None));
+        let prompt = StandardPrompt::replace_file(name, None).instance(("craft-dialogs.chooser", self.asks));
+        self.child = Some(ChildDialog::new(ReplaceAsk { prompt, answer: answer.clone() }));
+        self.replacing = Some((path, answer));
+    }
+
     /// Accepts `typed`: the answer when the chooser finishes, else `None` (it moved, asks Replace, or says why not).
     /// Waits for the listing, and for the home folder when the text starts from it.
     fn accept_typed(&mut self, typed: String) -> Option<DialogResult<Answer>> {
@@ -298,15 +309,12 @@ impl FileChooser {
         let picked_folder = matches!(selected.as_slice(), [one] if one.folder);
         match accept(&self.request, &typed, &folder, &rows, &selected, home.flatten().as_deref()) {
             Accept::Open(paths) => return Some(DialogResult::Ok(Answer::Paths(paths))),
-            Accept::Save(path) => return Some(DialogResult::Ok(self.saved(path))),
-            Accept::Replace(path) => {
-                self.asks += 1;
-                let name = path.file_name().map_or_else(|| path.to_string_lossy(), |n| n.to_string_lossy()).into_owned();
-                let answer = Arc::new(Mutex::new(None));
-                let prompt = StandardPrompt::replace_file(name, None).instance(("craft-dialogs.chooser", self.asks));
-                self.child = Some(ChildDialog::new(ReplaceAsk { prompt, answer: answer.clone() }));
-                self.replacing = Some((path, answer));
-            }
+            Accept::Save(path) => match self.folders.is_file(&path) {
+                None => self.pending = Some(typed),
+                Some(true) => self.ask_replace(path),
+                Some(false) => return Some(DialogResult::Ok(self.saved(path))),
+            },
+            Accept::Replace(path) => self.ask_replace(path),
             Accept::Enter(path) => {
                 // A typed folder name is used up by entering it; the name a selected folder leaves alone stays.
                 if !picked_folder {
@@ -503,6 +511,7 @@ impl FileChooser {
         if seen.name_edited {
             self.selection = Selection::default();
             self.chosen = None;
+            self.pending = None;
             self.note = None;
         }
         for change in seen.selection {
