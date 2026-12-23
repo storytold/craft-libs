@@ -280,13 +280,12 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         reveal
     }
 
-    /// A press on row `at` at `column`: the lead cell goes there and the selection follows the modifiers. A press
+    /// A press on row `at` at `column`: the selection follows the modifiers, and the caller moves the lead. A press
     /// selects the cell, Shift extends from the anchor cell, and Cmd/Ctrl adds a range at an unselected cell or
     /// takes a selected one out.
     pub(super) fn cell_press(&mut self, comp: &C, layout: &C::ItemLayout, at: usize, column: usize, mods: craft_keymap::Mods) {
         let (extend, toggle) = (mods.shift, mods.cmd);
         let by = PickBy::Pointer(mods);
-        self.lead.column = column;
         let key = self.source.key(at);
         let Some(mut cells) = self.selection.cells().cloned() else {
             if toggle {

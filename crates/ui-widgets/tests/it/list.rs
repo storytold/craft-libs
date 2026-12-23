@@ -1055,6 +1055,31 @@ fn picks_in(seen: &Events) -> usize {
     seen.borrow().iter().filter(|event| matches!(event, CollectionEvent::Selection { .. })).count()
 }
 
+/// With `menu_moves_lead(false)` neither a secondary nor a middle press on a row moves the lead, also where they pick.
+#[trial]
+fn only_a_primary_press_moves_the_lead_where_a_menu_does_not() {
+    use craft_ui::testing::pointer;
+    for moves in [true, false] {
+        let seen: Events = Rc::new(RefCell::new(Vec::new()));
+        let held = seen.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let keys = [0_usize, 1, 2];
+            let source = keyed(&keys, |key: &usize| *key);
+            let out = List::new("Brushes").menu_moves_lead(moves).show_items(ui, &source, &mut |key, _| ListRow::new(NAMES[*key]));
+            held.borrow_mut().extend(out.events);
+        });
+        fixture.room(Vec2::new(300.0, 200.0)).settle();
+        let leads = |fixture: &mut Fixture, row: usize, button: fn(egui::Pos2, bool) -> egui::Event| {
+            let at = fixture.by_label(NAMES[row]).expect("the row").rect.center();
+            seen.borrow_mut().clear();
+            fixture.frame(vec![pointer::moved(at), button(at, true)]).frame(vec![button(at, false)]).idle(1);
+            seen.borrow().iter().any(|event| matches!(event, CollectionEvent::LeadMoved { key, .. } if *key == row))
+        };
+        assert_eq!(leads(&mut fixture, 1, pointer::middle), moves, "a middle press");
+        assert_eq!(leads(&mut fixture, 2, pointer::secondary), moves, "a secondary press");
+    }
+}
+
 /// A list with `primary_picks` picks a row on a primary press only: a secondary press asks for the row's menu and
 /// leaves the selection, and a middle press picks nothing. Without it, the secondary press picks the row it lands on.
 #[trial]

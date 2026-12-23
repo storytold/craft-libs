@@ -176,7 +176,12 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                     // A secondary press on a row of the selection leaves the selection whole: its menu acts on all of it.
                     let keep = !primary && matches!(Self::select_mode(comp), SelectMode::Multi) && self.holds(at);
                     match column {
-                        Some(column) => self.cell_press(comp, layout, at, column, mods),
+                        Some(column) => {
+                            if primary || props.menu_moves_lead {
+                                self.lead.column = column;
+                            }
+                            self.cell_press(comp, layout, at, column, mods);
+                        }
                         None if again => {}
                         None if hold => self.drags.collapse = Some(key.clone()),
                         None if keep => {}
@@ -186,7 +191,8 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                     }
                     // A modified click on a pick kept beside the current item changes the pick only: the lead, which the
                     // host follows to the current item, stays.
-                    if !(props.picks_beside_current && primary && (mods.shift || mods.cmd)) {
+                    let beside = props.picks_beside_current && primary && (mods.shift || mods.cmd);
+                    if (primary || props.menu_moves_lead) && !beside {
                         self.move_lead(at, LeadSource::Pointer);
                     }
                     // A secondary press takes focus the way a primary press does: egui and the press classification only move it for the primary button.
@@ -239,7 +245,9 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             if let Some(at) = row {
                 let key = self.source.key(at);
                 self.drags.part_press = Some((key.clone(), self.lead.key.as_ref() == Some(&key)));
-                self.move_lead(at, LeadSource::Pointer);
+                if start.button == PointerButton::Primary || props.menu_moves_lead {
+                    self.move_lead(at, LeadSource::Pointer);
+                }
             }
             if (row.is_some() || target.owner == cx.core.id)
                 && props.focus_on_press
@@ -434,11 +442,18 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             if !props.primary_picks && !self.holds(at) && self.toggle_cell(props, layout, at, offset, local(pos)).is_none() {
                 let column = if Self::selects_cells(comp) { layout.column_at(local(pos), offset) } else { None };
                 match column {
-                    Some(column) => self.cell_press(comp, layout, at, column, released.pick_mods),
+                    Some(column) => {
+                        if props.menu_moves_lead {
+                            self.lead.column = column;
+                        }
+                        self.cell_press(comp, layout, at, column, released.pick_mods);
+                    }
                     None => self.pick_by(comp, at, false, false, PickBy::Pointer(released.pick_mods)),
                 }
             }
-            self.move_lead(at, LeadSource::Pointer);
+            if props.menu_moves_lead {
+                self.move_lead(at, LeadSource::Pointer);
+            }
             let mut request = self.menu_request(layout, Placement { rect, offset, rtl }, at, pos, local(pos));
             request.part = hover.find(|hit| hit.owner != cx.core.id).and_then(|hit| hit.part);
             self.ask_menu(request);

@@ -158,6 +158,8 @@ pub(super) struct PanelContext<'a, T: LayerTree> {
     pub(super) drag_scope: DragScope,
     /// Alt copies the dragged rows.
     pub(super) drag_copies: bool,
+    /// Only a primary press selects; a right-click leaves the selection.
+    pub(super) primary_picks: bool,
     /// The label colours the eye's menu and the row menu's Label Color submenu offer after "None".
     pub(super) label_colors: &'a [LabelColor],
     /// The modifiers held this pass: the thumbnails' load cursor follows them.

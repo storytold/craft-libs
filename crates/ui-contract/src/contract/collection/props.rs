@@ -406,6 +406,9 @@ pub struct CollectionProps {
     /// Only a primary press picks an item: a secondary click asks for the item's menu and leaves the selection, and a
     /// middle press picks nothing. Off, every button's press picks the item under it.
     pub primary_picks: bool,
+    /// A secondary click moves the lead to the item whose menu it opens, so keys pressed afterwards act on that item. Off,
+    /// only a primary press moves the lead, so after a secondary or middle one they act from where it was.
+    pub menu_moves_lead: bool,
     /// Flip the direction of middle-button pan and auto-scroll.
     pub invert_middle: bool,
     /// The axis the rows overflow along. A collection owns the scroll along it, so it sits only in a scrolling body
@@ -590,6 +593,7 @@ impl CollectionProps {
             notch: None,
             middle_button: MiddleButton::Pan,
             primary_picks: false,
+            menu_moves_lead: true,
             invert_middle: false,
             overflow: Axis::Y,
             pages: false,
@@ -932,6 +936,14 @@ impl CollectionProps {
     #[must_use]
     pub const fn middle_button(mut self, button: MiddleButton) -> Self {
         self.middle_button = button;
+        self
+    }
+
+    /// Whether a secondary click moves the lead to the item whose menu it opens (see
+    /// [`CollectionProps::menu_moves_lead`]).
+    #[must_use]
+    pub const fn menu_moves_lead(mut self, on: bool) -> Self {
+        self.menu_moves_lead = on;
         self
     }
 

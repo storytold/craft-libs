@@ -6,8 +6,9 @@ use craft_layers::ui::mock::{FakeLayers, effects};
 use craft_layers::ui::options::{LayersOptions, LayersSettings};
 use craft_layers::ui::panel::{LayerDrop, LayerMove, LayerPosition, LayersEvent, LayersPanel, RenameOn};
 use craft_layers::ui::tree::{LayerInfo, LayerKind, LayerPart, LayerRowKey, LayerSelection, MaskInfo};
-use craft_ui::contract::{Bind, DragScope, MemoProps, MemoView, Outbox, Tracked};
+use craft_ui::contract::{Bind, DragScope, Entry, MemoProps, MemoView, Outbox, Tracked};
 use craft_ui::list::ThumbSize;
+use craft_ui::menu::MenuRow;
 use craft_ui::runtime::access::Role;
 use craft_ui::testing::{Fixture, pointer, trial};
 use egui::{Key, Modifiers, Pos2, Ui, Vec2};
@@ -466,5 +467,68 @@ fn an_unedited_draft_with_outer_spaces_renames_nothing() {
         }
         fixture.key(Key::Enter, Modifiers::NONE).settle();
         assert_eq!(renames(&events), renamed, "typed {typed:?}");
+    }
+}
+
+/// A right-click outside the selection selects its row, unless only primary presses pick.
+#[trial]
+fn a_right_click_selects_unless_only_primary_presses_pick() {
+    for primary_only in [true, false] {
+        let (mut tree, [_, a, ..]) = groups();
+        select(&mut tree, &[a]);
+        let (mut fixture, events) = rig(tree, move |panel| panel.primary_picks(primary_only));
+        let at = name(&fixture, "e");
+        fixture.frame(vec![pointer::moved(at)]).frame(vec![pointer::secondary(at, true)]).frame(vec![pointer::secondary(at, false)]).idle(2);
+        let selects = events.borrow().iter().any(|event| matches!(event, LayersEvent::Select(_)));
+        assert_eq!(selects, !primary_only);
+    }
+}
+
+/// Where a right-click leaves the selection, Delete and the stacking keys pressed after its menu still act on the
+/// selection, not on the row the menu was for.
+#[trial]
+fn the_keys_stay_on_the_selection_after_a_right_click_that_picks_nothing() {
+    for key in [Key::Delete, Key::OpenBracket] {
+        let (mut tree, [_, a, .., e]) = groups();
+        select(&mut tree, &[a]);
+        let (mut fixture, events) =
+            rig(tree, |panel| panel.primary_picks(true).deletable(true).row_menu(|_| vec![MenuRow::Entry(Entry::new(String::from("menu"), "Menu"))]));
+        let at = name(&fixture, "a");
+        fixture.click_at(at).idle(40);
+        let at = name(&fixture, "e");
+        fixture.frame(vec![pointer::moved(at)]).frame(vec![pointer::secondary(at, true)]).frame(vec![pointer::secondary(at, false)]).idle(3);
+        assert!(fixture.by_label("Menu").is_some());
+        fixture.key(Key::Escape, Modifiers::NONE).settle();
+        events.borrow_mut().clear();
+        fixture.key(key, if key == Key::Delete { Modifiers::NONE } else { Modifiers::COMMAND }).idle(3);
+        let deleted: Vec<_> =
+            events.borrow().iter().filter_map(|event| if let LayersEvent::Delete(rows) = event { Some(rows.clone()) } else { None }).collect();
+        let moved: Vec<_> = moves(&events).into_iter().map(|mv| mv.layers).collect();
+        if key == Key::Delete {
+            assert_eq!(deleted, [vec![LayerRowKey::Layer(a)]], "{e} only had its menu open");
+        } else {
+            assert_eq!(moved, [vec![a]], "{e} only had its menu open");
+        }
+    }
+}
+
+/// With only primary presses picking, a middle click on a part of another row leaves the keys on the selection too.
+#[trial]
+fn the_keys_stay_on_the_selection_after_a_middle_click_on_a_thumbnail() {
+    for primary_only in [true, false] {
+        let (mut tree, [_, a, .., e]) = groups();
+        tree.layer_mut(e).info.masks.push(MaskInfo::new(LayerPart::LayerMask, true, true));
+        select(&mut tree, &[a]);
+        let (mut fixture, events) = rig(tree, move |panel| panel.primary_picks(primary_only).deletable(true));
+        let at = name(&fixture, "a");
+        fixture.click_at(at).idle(40);
+        let (row, text) = (fixture.by_label("e").expect("the row has a node").rect, name(&fixture, "e"));
+        // The mask's thumbnail is the last thing before the name.
+        let at = Pos2::new(text.x - 24.0, row.center().y);
+        fixture.frame(vec![pointer::moved(at)]).frame(vec![pointer::middle(at, true)]).frame(vec![pointer::middle(at, false)]).idle(3);
+        events.borrow_mut().clear();
+        fixture.key(Key::Delete, Modifiers::NONE).idle(3);
+        let deleted = events.borrow().iter().find_map(|event| if let LayersEvent::Delete(rows) = event { Some(rows.clone()) } else { None });
+        assert_eq!(deleted, Some(vec![LayerRowKey::Layer(if primary_only { a } else { e })]));
     }
 }
