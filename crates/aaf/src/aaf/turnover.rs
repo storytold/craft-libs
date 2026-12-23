@@ -4,9 +4,11 @@
 use super::FileReference;
 use super::ids::{cls, def, pid};
 use super::linked_audio::DescriptorKind;
-use super::read::{DataKind, amplitude, compose_gain, data_kind, follows_gain, is_gain, markers_of, package_umid, stored_effect};
+use super::read::{
+    DataKind, amplitude, compose_gain, data_kind, follows_lines, is_gain, is_pan, markers_of, package_umid, pan, stored_effect, usable, wraps_track,
+};
 use super::store::{self, Obj};
-use crate::model::{CMarker, Gain, units_to_ticks};
+use crate::model::{CMarker, Gain, TrackMix, units_to_ticks};
 use crate::{Error, Result};
 use craft_cfb::{CompoundFile, Limits};
 use craft_timeline::time::Tick;
@@ -99,12 +101,20 @@ pub struct Options {
     /// Return each cut's gain and dissolves and the composition's markers. The warnings then name
     /// only what is still left out. Without it they count these as bypassed.
     pub mix: bool,
+    /// Return each track's own gain and pan too, and each cut's own gain alone.
+    pub tracks: bool,
 }
 impl Options {
+    /// Asks for the gain, dissolves and markers, and for each track's own gain and pan.
+    #[must_use]
+    pub fn with_track_mix() -> Self {
+        Self { mix: true, tracks: true }
+    }
+
     /// Asks for the gain, dissolves and markers.
     #[must_use]
     pub fn with_mix() -> Self {
-        Self { mix: true }
+        Self { mix: true, tracks: false }
     }
 }
 /// A cut with exact times in seconds.
@@ -124,6 +134,7 @@ pub struct Cut {
     pub mix: CutMix,
 }
 /// Ordered audio edits from one timeline slot.
+#[non_exhaustive]
 pub struct AudioTrack {
     /// Track name.
     pub name: String,
@@ -131,6 +142,8 @@ pub struct AudioTrack {
     pub cuts: Vec<Cut>,
     /// Exact length of the slot, including filler after the last cut.
     pub duration: Ratio,
+    /// The track's own gain and pan. Empty unless [`Options::tracks`] asks for them.
+    pub mix: TrackMix,
 }
 /// Selected composition ready for host media resolution.
 #[non_exhaustive]
@@ -169,6 +182,10 @@ fn components(seg: &Obj) -> &[Obj] {
 fn length(item: &Obj) -> Result<i64> {
     item.i64(pid::LENGTH).filter(|n| *n >= 0).ok_or_else(|| bad("Invalid component length"))
 }
+/// Whether a sequence holds one operation that is around the whole track too.
+fn nested(seq: &Obj) -> bool {
+    matches!(components(seq), [one] if one.class == cls::OPERATION_GROUP) && wraps_track(seq)
+}
 fn same_span(parent: &Obj, child: &Obj) -> bool {
     data_kind(child) == DataKind::Sound && child.i64(pid::LENGTH) == parent.i64(pid::LENGTH)
 }
@@ -187,27 +204,20 @@ fn insert(item: &Obj) -> bool {
         && scope.u32(pid::RELATIVE_SLOT) == Some(1)
 }
 
-/// One gain, or `None` when no level can be read from it.
-fn usable(gain: Gain) -> Option<Gain> {
-    let level = |g: f64| g.is_finite() && g >= 0.0;
-    match &gain {
-        Gain::Constant(g) => level(*g),
-        Gain::Varying { points, .. } => points.iter().all(|p| level(p.1)),
-    }
-    .then_some(gain)
-}
-
 #[derive(Default)]
 struct Mix {
     /// Return gain and dissolves instead of only noting them.
     keep: bool,
+    /// Around a whole track: stop at its sequence, and read its pan.
+    track: bool,
+    pan: Option<Gain>,
     /// The gains [`Mix::dry`] went through since they were last taken, outermost first.
     gains: Vec<Gain>,
     /// Within a recording's own chain, which many cuts can share: a gain line there is left out unread.
     recorded: bool,
     lost_gain: bool,
-    /// A gain line came back close to what is stored, not the same.
-    rough_gain: bool,
+    /// A gain or pan line came back close to what is stored, not the same.
+    rough_line: bool,
     bypassed: bool,
     dissolve: bool,
     muted: bool,
@@ -249,15 +259,20 @@ impl Mix {
                 let gain = if self.recorded && line { None } else { amplitude(item, units_to_ticks(length(item)?, rate.0, rate.1)) };
                 match gain.and_then(usable) {
                     Some(gain) => {
-                        self.rough_gain |= !follows_gain(item);
+                        self.rough_line |= !follows_lines(item);
                         self.gains.push(gain);
                     }
                     None => self.lost_gain = true,
                 }
+            } else if self.track && self.pan.is_none() && is_pan(item) {
+                // Pans aren't nested: the outer one applies, and any under it is bypassed.
+                self.pan = pan(item, units_to_ticks(length(item)?, rate.0, rate.1));
+                self.bypassed |= self.pan.is_none();
+                self.rough_line |= self.pan.is_some() && !follows_lines(item);
             } else {
                 self.bypassed = true;
             }
-            item = dry;
+            item = inputs.first().filter(|seq| self.track && seq.class == cls::SEQUENCE && !nested(seq)).unwrap_or(dry);
         }
         Err(bad("Too many nested audio operations"))
     }
@@ -529,10 +544,14 @@ fn from_compound(cf: &CompoundFile<'_>, selection: Option<&str>, options: Option
             Error::Parse { format, message } => Error::Parse { format, message: format!("{message} in {track}") },
             other => other,
         };
-        let mut mix = Mix { keep: options.mix, ..Default::default() };
+        let mut mix = Mix { keep: options.mix || options.tracks, track: options.tracks, ..Default::default() };
         let seg = mix.dry(seg, er).map_err(&at)?;
         let items = components(seg);
-        let track_gain = mix.gain(items.len() > 1);
+        // A track's own gain can be a line over all its clips; otherwise it goes to each clip.
+        let track_gain = mix.gain(items.len() > 1 && !options.tracks);
+        let (track_mix, track_gain) =
+            if options.tracks { (TrackMix::new(track_gain, mix.pan.take()), None) } else { (TrackMix::default(), track_gain) };
+        mix.track = false;
         let mut lanes: [Vec<Cut>; 2] = Default::default();
         let mut width = None;
         let mut cursor = 0i64;
@@ -637,8 +656,9 @@ fn from_compound(cf: &CompoundFile<'_>, selection: Option<&str>, options: Option
         if mix.lost_gain {
             out.warnings.push(format!("{name}: bypassed gain that isn't one level or one line for a clip"))
         }
-        if mix.rough_gain {
-            out.warnings.push(format!("{name}: read a gain line as straight between the points that could be read"));
+        if mix.rough_line {
+            let what = if options.tracks { "gain or pan" } else { "gain" };
+            out.warnings.push(format!("{name}: read a {what} line as straight between the points that could be read"));
         }
         if mix.muted {
             out.warnings.push(format!("{name}: kept selected silence, omitted inactive alternatives"))
@@ -652,7 +672,7 @@ fn from_compound(cf: &CompoundFile<'_>, selection: Option<&str>, options: Option
         }
         for (i, cuts) in lanes.into_iter().take(width).enumerate() {
             let name = if width == 2 { format!("{name} [{}]", i + 1) } else { name.clone() };
-            out.tracks.push(AudioTrack { name, cuts, duration: er.units(cursor)? });
+            out.tracks.push(AudioTrack { name, cuts, duration: er.units(cursor)?, mix: track_mix.clone() });
         }
     }
     out.sources = files.sources;

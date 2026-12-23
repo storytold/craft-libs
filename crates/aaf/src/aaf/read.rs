@@ -6,7 +6,7 @@ use craft_timeline::{FrameRate, Tick};
 
 use super::ids::{cls, ddef, def, pid};
 use super::store::{self, Auid, Obj, Value, rational_of, utf16_of};
-use crate::model::{CClip, CItem, CKind, CMarker, CTrack, CTransition, Composition, Document, Gain, Source, units_to_ticks};
+use crate::model::{CClip, CItem, CKind, CMarker, CTrack, CTransition, Composition, Document, Gain, Source, TrackMix, units_to_ticks};
 use crate::{Error, Report, Result};
 
 type MobId = [u8; 32];
@@ -87,7 +87,20 @@ pub(super) fn compose_gain(inner: &Gain, outer: &Gain) -> Option<Gain> {
 
 /// The gain an audio gain operation `len` long applies, when it can be read.
 pub(super) fn amplitude(og: &Obj, len: Tick) -> Option<Gain> {
-    let p = og.objs(pid::PARAMETERS).iter().find(|p| p.auid(pid::PARAMETER_DEFINITION) == Some(def::PARAM_AMPLITUDE))?;
+    parameter(og, len, def::PARAM_AMPLITUDE)
+}
+
+/// The position a pan operation `len` long gives, when it can be read and lies between left and right.
+pub(super) fn pan(og: &Obj, len: Tick) -> Option<Gain> {
+    let inside = |v: f64| (0.0..=1.0).contains(&v);
+    parameter(og, len, def::PARAM_PAN).filter(|pan| match pan {
+        Gain::Constant(v) => inside(*v),
+        Gain::Varying { points, .. } => points.iter().all(|p| inside(p.1)),
+    })
+}
+
+fn parameter(og: &Obj, len: Tick, id: Auid) -> Option<Gain> {
+    let p = og.objs(pid::PARAMETERS).iter().find(|p| p.auid(pid::PARAMETER_DEFINITION) == Some(id))?;
     if p.class == cls::CONSTANT_VALUE {
         return p.data(pid::CONSTANT_VALUE).and_then(indirect_f64).map(Gain::Constant);
     }
@@ -106,11 +119,11 @@ pub(super) fn amplitude(og: &Obj, len: Tick) -> Option<Gain> {
     None
 }
 
-/// Whether [`amplitude`] follows the gain as stored: each point can be read, and the shape between
+/// Whether [`amplitude`] or [`pan`] follows an operation as stored: each point can be read, and the shape between
 /// them is one that [`Gain`] has.
-pub(super) fn follows_gain(og: &Obj) -> bool {
+pub(super) fn follows_lines(og: &Obj) -> bool {
     let lines = og.objs(pid::PARAMETERS).iter().filter(|p| p.class == cls::VARYING_VALUE);
-    lines.filter(|p| p.auid(pid::PARAMETER_DEFINITION) == Some(def::PARAM_AMPLITUDE)).all(|p| {
+    lines.filter(|p| matches!(p.auid(pid::PARAMETER_DEFINITION), Some(def::PARAM_AMPLITUDE | def::PARAM_PAN))).all(|p| {
         let shape = p.weak_key(pid::INTERPOLATION).and_then(|k| <Auid>::try_from(k).ok());
         matches!(shape, Some(def::INTERP_LINEAR | def::INTERP_CONSTANT)) && p.objs(pid::POINT_LIST).iter().all(|cp| control_point(cp).is_some())
     })
@@ -135,7 +148,46 @@ pub(super) fn is_gain(og: &Obj) -> bool {
     op == Some(def::MONO_AUDIO_GAIN) || (op == Some(def::MONO_AUDIO_PAN) && legacy)
 }
 
+/// Whether an operation pans.
+pub(super) fn is_pan(og: &Obj) -> bool {
+    og.weak_key(pid::OPERATION).and_then(|k| <Auid>::try_from(k).ok()) == Some(def::MONO_AUDIO_PAN) && !is_gain(og)
+}
+
+/// Whether a sequence of one operation holds, further in, a sequence of several components. The
+/// operations between are then around the whole track too.
+pub(super) fn wraps_track(seq: &Obj) -> bool {
+    let mut item = seq;
+    for _ in 0..32 {
+        let inner = if item.class == cls::SEQUENCE { item.objs(pid::COMPONENTS) } else { item.objs(pid::INPUT_SEGMENTS) };
+        item = match inner {
+            [one] if item.class == cls::SEQUENCE && one.class != cls::OPERATION_GROUP => return false,
+            _ if item.class == cls::SEQUENCE && inner.len() != 1 => return true,
+            [first, ..] => first,
+            [] => return false,
+        };
+        if item.class != cls::SEQUENCE && item.class != cls::OPERATION_GROUP {
+            return false;
+        }
+    }
+    false
+}
+
+/// A gain with every level a number of 0 or more.
+pub(super) fn usable(gain: Gain) -> Option<Gain> {
+    let level = |g: f64| g.is_finite() && g >= 0.0;
+    match &gain {
+        Gain::Constant(g) => level(*g),
+        Gain::Varying { points, .. } => points.iter().all(|p| level(p.1)),
+    }
+    .then_some(gain)
+}
+
+/// Each sound track's own gain and pan, by its composition and its place in it.
+pub(super) type TrackMixes = HashMap<(usize, usize), TrackMix>;
+
 struct R<'a> {
+    /// Set to read the tracks' own gain and pan apart from their clips'.
+    track_mixes: Option<&'a mut TrackMixes>,
     report: &'a mut Report,
     options: super::ReadOptions,
     mobs: HashMap<MobId, &'a Obj>,
@@ -192,7 +244,13 @@ pub(crate) fn read(
 ) -> Result<Document> {
     let mut root = store::read(bytes).map_err(|e| Error::Parse { format: "AAF", message: e })?;
     super::classes::resolve(&mut root);
-    document(&root, options, report, None, &|_| None, references, |_, _, _| {})
+    document(&root, options, report, None, &|_| None, Extras { references, track_mixes: None }, |_, _, _| {})
+}
+
+/// What [`document`] fills in beside the document, when it is given.
+pub(super) struct Extras<'a> {
+    pub references: Option<&'a mut BTreeMap<usize, super::FileReference>>,
+    pub track_mixes: Option<&'a mut TrackMixes>,
 }
 
 /// Visit the concrete file source behind each model source index, including nested edits.
@@ -202,7 +260,7 @@ pub(super) fn document(
     report: &mut Report,
     deferred: Option<&HashMap<MobId, usize>>,
     deferred_rate: &dyn Fn(&MobId) -> Option<u32>,
-    references: Option<&mut BTreeMap<usize, super::FileReference>>,
+    extras: Extras<'_>,
     mut file: impl FnMut(usize, MobId, &Obj),
 ) -> Result<Document> {
     let header = root.strong(pid::ROOT_HEADER).ok_or_else(|| Error::Parse { format: "AAF", message: "no header object".into() })?;
@@ -220,13 +278,14 @@ pub(super) fn document(
         }
     }
     let mut r = R {
+        track_mixes: extras.track_mixes,
         report,
         deferred,
         deferred_rate,
         options: *options,
         mobs,
         essence,
-        references,
+        references: extras.references,
         doc: Document::default(),
         sources: HashMap::new(),
         nests: HashMap::new(),
@@ -366,6 +425,12 @@ impl R<'_> {
                     };
                     let layered = !layers.is_empty();
                     let whole = units_to_ticks(len_of(seg), er.0, er.1);
+                    // A nested composition's tracks are read as its clips play them.
+                    let seg = if ckind == CKind::Sound && slot.is_none() && self.open.len() <= 1 {
+                        self.track_mix(seg, whole, units_to_ticks(origin.max(0), er.0, er.1), comp.tracks.len())
+                    } else {
+                        seg
+                    };
                     for layer in if layered { layers } else { vec![seg] } {
                         let mut items = self.segment(layer, er, ckind, 0);
                         if layered {
@@ -528,6 +593,59 @@ impl R<'_> {
                 vec![CItem::Filler(len)]
             }
         }
+    }
+
+    /// The track under the gain and pan operations around the whole of it, which are kept apart.
+    /// `track` is its place in the composition, and what lies before `origin` isn't shown.
+    fn track_mix<'o>(&mut self, mut seg: &'o Obj, whole: Tick, origin: Tick, track: usize) -> &'o Obj {
+        if self.track_mixes.is_none() {
+            return seg;
+        }
+        let mut mix = TrackMix::default();
+        while seg.class == cls::OPERATION_GROUP
+            && (is_gain(seg) || is_pan(seg))
+            && let [input] = seg.objs(pid::INPUT_SEGMENTS)
+            && len_of(input) == len_of(seg)
+        {
+            if !follows_lines(seg) {
+                self.report.warn("a track's gain or pan line was read as straight between the points that could be read");
+            }
+            if is_gain(seg) {
+                match (amplitude(seg, whole).and_then(usable), &mix.gain) {
+                    (None, _) => self.report.warn("track gain with an unreadable or missing amplitude was bypassed"),
+                    (gain, None) => mix.gain = gain,
+                    (Some(inner), Some(outer)) => match compose_gain(&inner, outer) {
+                        Some(both) => mix.gain = Some(both),
+                        None => {
+                            self.report.warn("nested track gains could not be combined; the inner gain was kept");
+                            mix.gain = Some(inner);
+                        }
+                    },
+                }
+            } else {
+                match pan(seg, whole) {
+                    None => self.report.warn("track pan with an unreadable or missing position was bypassed"),
+                    pan if mix.pan.is_none() => mix.pan = pan,
+                    // The Edit Protocol: pans aren't nested, and the top-level one applies.
+                    Some(_) => self.report.warn("a track pan inside another was bypassed"),
+                }
+            }
+            seg = match input.objs(pid::COMPONENTS) {
+                [one] if input.class == cls::SEQUENCE && len_of(one) == len_of(input) && wraps_track(input) => one,
+                _ => input,
+            };
+        }
+        for line in [&mut mix.gain, &mut mix.pan] {
+            if let Some(Gain::Varying { points, .. }) = line {
+                points.iter_mut().for_each(|p| p.0 = Tick(p.0.0.saturating_sub(origin.0)));
+            }
+        }
+        if mix != TrackMix::default()
+            && let Some(mixes) = self.track_mixes.as_deref_mut()
+        {
+            mixes.insert((self.doc.compositions.len(), track), mix);
+        }
+        seg
     }
 
     fn clip(&mut self, c: &Obj, rate: (i64, i64), kind: CKind, master_key: Option<String>) -> CItem {

@@ -4,6 +4,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-aaf: a track's own gain and pan
+
+- `Preview::open_with_track_mix` with `Preview::track_mix`, and `turnover::read_with` with `Options::with_track_mix()`
+  (`AudioTrack::mix`), return the gain and pan an editor put on a whole sound track, one value or a line, as the new
+  `model::TrackMix`. Clip gain is then the clip's own alone. `aaf::write_with_track_mix` writes them.
+- What the other functions return is unchanged. `turnover::AudioTrack` is now `#[non_exhaustive]`.
+
 ### craft-aaf: a turnover can return clip gain, dissolves and markers
 
 - `turnover::read_with` and `read_from_with` with `Options::with_mix()` return each cut's gain, static or a line, and

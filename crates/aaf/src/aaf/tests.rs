@@ -1690,6 +1690,8 @@ fn damaged_turnovers_never_panic() {
         }
         let _ = turnover::read(&g, None);
         let _ = turnover::read_with(&g, None, turnover::Options::with_mix());
+        let _ = turnover::read_with(&g, None, turnover::Options::with_track_mix());
+        let _ = preview::Preview::open_with_track_mix(std::io::Cursor::new(g), &ReadOptions::default(), &mut Report::default());
     }
     // A gain as long as a length can be, in a slot with the slowest rate there is.
     let mut root = turnover_root();
@@ -1924,6 +1926,220 @@ fn a_turnover_returns_gain_dissolves_and_markers_when_asked() {
     // `b` is silent where its dissolve begins, two frames before its cut point.
     let Some(Gain::Varying { linear: true, points }) = &b.mix.gain else { panic!("expected a gain line") };
     assert_eq!(points[0], (Tick(-rate.tick_of(2).0), 0.0));
+}
+
+/// A track's fader and pan come back apart from its clips' gain, from the same file through both
+/// readers, and callers that don't ask for them read what they did.
+#[test]
+fn a_track_keeps_its_own_gain_and_pan() {
+    use crate::model::TrackMix;
+    use turnover::Options;
+    let rate = FrameRate::FPS_24;
+    let mut doc = Document::default();
+    doc.sources.push(source("dialogue", "take.wav", CKind::Sound, rate, 48, None));
+    let gained = |start: i64| match clip(rate, 0, start, 12, "a") {
+        CItem::Clip(c) => CItem::Clip(CClip { gain: Some(Gain::Constant(0.5)), ..c }),
+        other => other,
+    };
+    let two = track(CKind::Sound, "Ride", 1, vec![gained(0), clip(rate, 0, 12, 12, "b")]);
+    let one = track(CKind::Sound, "Fader", 2, vec![gained(0)]);
+    let plain = track(CKind::Sound, "Plain", 3, vec![gained(0)]);
+    doc.compositions.push(composition("Cut", rate, vec![two, one, plain]));
+    let ride = |from: f64, to: f64| Some(Gain::Varying { linear: true, points: vec![(Tick::ZERO, from), (rate.tick_of(24), to)] });
+    let mixes = [TrackMix::new(ride(1.0, 0.25), ride(0.0, 1.0)), TrackMix::new(Some(Gain::Constant(0.25)), Some(Gain::Constant(0.75)))];
+    let mut report = Report::default();
+    let bytes = write_with_track_mix(&doc, &WriteOptions { identity: IDENTITY, small_sectors: false }, &mixes, &mut report).unwrap();
+    assert!(!report.has_warnings(), "{report}");
+
+    let half = Some(Gain::Constant(0.5));
+    let t = turnover::read_with(&bytes, None, Options::with_track_mix()).unwrap();
+    let read: Vec<_> = t.tracks.iter().map(|t| t.mix.clone()).collect();
+    assert_eq!(read, [mixes[0].clone(), mixes[1].clone(), TrackMix::default()]);
+    let gains: Vec<Vec<_>> = t.tracks.iter().map(|t| t.cuts.iter().map(|c| c.mix.gain.clone()).collect()).collect();
+    assert_eq!(gains, [vec![half.clone(), None], vec![half.clone()], vec![half.clone()]]);
+    assert!(!t.warnings.iter().any(|w| w.contains("bypassed")), "{:?}", t.warnings);
+    // Without the option, a level goes to the clips and the rest is named.
+    let t = turnover::read_with(&bytes, None, Options::with_mix()).unwrap();
+    assert!(t.tracks.iter().all(|t| t.mix == TrackMix::default()));
+    assert_eq!(t.tracks[1].cuts[0].mix.gain, Some(Gain::Constant(0.125)));
+    assert!(t.warnings.iter().any(|w| w.contains("Ride: bypassed gain")) && t.warnings.iter().any(|w| w.contains("(pan or plug-ins)")));
+
+    let clips = |doc: &Document| -> Vec<Vec<Option<Gain>>> {
+        let gain = |i: &CItem| if let CItem::Clip(c) = i { c.gain.clone() } else { None };
+        doc.compositions[0].tracks.iter().map(|t| t.items.iter().map(gain).collect()).collect()
+    };
+    let mut report = Report::default();
+    let p = preview::Preview::open_with_track_mix(std::io::Cursor::new(bytes.clone()), &ReadOptions::default(), &mut report).unwrap();
+    assert!(!report.has_warnings(), "{report}");
+    assert_eq!([p.track_mix(0, 0), p.track_mix(0, 1), p.track_mix(0, 2)], [Some(&mixes[0]), Some(&mixes[1]), None]);
+    assert_eq!(clips(p.document()), [vec![half.clone(), None], vec![half.clone()], vec![half.clone()]]);
+    let mut report = Report::default();
+    let p = preview::Preview::open(std::io::Cursor::new(bytes), &ReadOptions::default(), &mut report).unwrap();
+    assert_eq!(p.track_mix(0, 0), None);
+    assert_eq!(clips(p.document())[1], [Some(Gain::Constant(0.125))]);
+    assert!(report.to_string().contains("audio gain around several clips was not imported"), "{report}");
+}
+
+/// A track's line of another shape comes back as straight lines, and both readers say so.
+#[test]
+fn a_track_line_that_is_not_followed_exactly_is_named() {
+    let point = |time: i64| {
+        let value = write::indirect(def::TYPE_RATIONAL, &store::rational(time, 1));
+        Obj::new(cls::CONTROL_POINT).data_prop(pid::CP_TIME, store::rational(time, 1)).data_prop(pid::CP_VALUE, value)
+    };
+    let mut other = def::INTERP_LINEAR;
+    other[0] ^= 0xFF;
+    for (op, parameter) in [(def::MONO_AUDIO_PAN, def::PARAM_PAN), (def::MONO_AUDIO_GAIN, def::PARAM_AMPLITUDE)] {
+        for (shape, rough) in [(def::INTERP_LINEAR, false), (other, true)] {
+            let mut root = turnover_root();
+            let track = turnover_track(&mut root);
+            let line = Obj::new(cls::VARYING_VALUE)
+                .data_prop(pid::PARAMETER_DEFINITION, parameter.to_vec())
+                .with(pid::INTERPOLATION, Value::Weak(path::INTERPOLATION_DEFS.to_vec(), pid::IDENTIFICATION, shape.to_vec()))
+                .with(pid::POINT_LIST, Value::StrongVec(vec![point(0), point(1)]));
+            *track = audio_group(op, track.i64(pid::LENGTH).unwrap(), vec![track.clone()]).with(pid::PARAMETERS, Value::StrongVec(vec![line]));
+            let bytes = store::write(&root, craft_cfb::Version::V4).unwrap();
+            let t = turnover::read_with(&bytes, None, turnover::Options::with_track_mix()).unwrap();
+            let mut report = Report::default();
+            let p = preview::Preview::open_with_track_mix(std::io::Cursor::new(bytes), &ReadOptions::default(), &mut report).unwrap();
+            assert_eq!(p.track_mix(0, 0), Some(&t.tracks[0].mix));
+            assert!(matches!([&t.tracks[0].mix.gain, &t.tracks[0].mix.pan], [Some(Gain::Varying { .. }), None] | [None, Some(Gain::Varying { .. })]));
+            assert_eq!(t.warnings.iter().any(|w| w.contains("as straight between")), rough, "{:?}", t.warnings);
+            assert_eq!(report.to_string().contains("as straight between"), rough, "{report}");
+        }
+    }
+}
+
+/// Operations around a track can each hold a sequence of their own, and a length that doesn't fit
+/// its input's is left to the general reading.
+#[test]
+fn a_track_mix_is_read_through_sequences_of_one() {
+    let level = |op, parameter: store::Auid, n: i64, quarters: i64, input: Obj| {
+        let value = Obj::new(cls::CONSTANT_VALUE)
+            .data_prop(pid::PARAMETER_DEFINITION, parameter.to_vec())
+            .data_prop(pid::CONSTANT_VALUE, write::indirect(def::TYPE_RATIONAL, &store::rational(quarters, 4)));
+        audio_group(op, n, vec![input]).with(pid::PARAMETERS, Value::StrongVec(vec![value]))
+    };
+    let gain = |n, quarters, input| level(def::MONO_AUDIO_GAIN, def::PARAM_AMPLITUDE, n, quarters, input);
+    let pan = |n, input| level(def::MONO_AUDIO_PAN, def::PARAM_PAN, n, 1, input);
+    let one = |n, item| sound_component(cls::SEQUENCE, n).with(pid::COMPONENTS, Value::StrongVec(vec![item]));
+    let open = |root: &Obj| {
+        let bytes = store::write(root, craft_cfb::Version::V4).unwrap();
+        let mut report = Report::default();
+        let p = preview::Preview::open_with_track_mix(std::io::Cursor::new(bytes.clone()), &ReadOptions::default(), &mut report).unwrap();
+        (bytes, p, report)
+    };
+    let mut root = turnover_root();
+    let track = turnover_track(&mut root);
+    let n = track.i64(pid::LENGTH).unwrap();
+    let half = |c: &Obj| {
+        let mut c = c.clone();
+        c.set(pid::LENGTH, Value::Data((n / 2).to_le_bytes().to_vec()));
+        c
+    };
+    let clip = half(&track.objs(pid::COMPONENTS)[0]);
+    let two = sound_component(cls::SEQUENCE, n).with(pid::COMPONENTS, Value::StrongVec(vec![clip.clone(), clip.clone()]));
+    *track = pan(n, one(n, gain(n, 2, two.clone())));
+    let (bytes, p, report) = open(&root);
+    assert!(!report.has_warnings(), "{report}");
+    let t = turnover::read_with(&bytes, None, turnover::Options::with_track_mix()).unwrap();
+    assert_eq!(t.tracks[0].cuts.len(), 2);
+    assert_eq!((&t.tracks[0].mix.gain, &t.tracks[0].mix.pan), (&Some(Gain::Constant(0.5)), &Some(Gain::Constant(0.25))));
+    assert_eq!(p.track_mix(0, 0), Some(&t.tracks[0].mix));
+    let tracks_only = turnover::read_with(&bytes, None, turnover::Options { tracks: true, ..Default::default() }).unwrap();
+    assert_eq!(tracks_only.tracks[0].mix, t.tracks[0].mix);
+    // One clip with a gain of its own under the track's pan keeps it.
+    let mut root = turnover_root();
+    let clip = turnover_track(&mut root).objs(pid::COMPONENTS)[0].clone();
+    let n = clip.i64(pid::LENGTH).unwrap();
+    *turnover_track(&mut root) = pan(n, one(n, gain(n, 2, clip)));
+    let (bytes, p, _) = open(&root);
+    let t = turnover::read_with(&bytes, None, turnover::Options::with_track_mix()).unwrap();
+    assert_eq!((&t.tracks[0].mix.gain, &t.tracks[0].cuts[0].mix.gain), (&None, &Some(Gain::Constant(0.5))));
+    assert_eq!(p.track_mix(0, 0), Some(&t.tracks[0].mix));
+    // The operation is half as long as what it is around: the track is as long as without the option.
+    let mut root = turnover_root();
+    let track = turnover_track(&mut root);
+    let n = track.i64(pid::LENGTH).unwrap();
+    *track = gain(n / 2, 2, track.clone());
+    let (bytes, p, _) = open(&root);
+    let plain = read(&bytes, &mut Report::default()).unwrap();
+    assert_eq!(p.track_mix(0, 0), None);
+    assert_eq!(format!("{:?}", p.document().compositions[0].tracks[0].items), format!("{:?}", plain.compositions[0].tracks[0].items));
+}
+
+/// A day at a high sample rate has more samples than a point's time has bits for.
+#[test]
+fn a_line_over_a_very_long_track_keeps_its_times() {
+    use crate::model::TrackMix;
+    let rate = FrameRate::FPS_24;
+    let hour = |h: i64| rate.tick_of(h * 3600 * 24);
+    let mut doc = Document::default();
+    doc.sources.push(source("dialogue", "take.wav", CKind::Sound, rate, 48, None));
+    doc.compositions.push(composition("Cut", rate, vec![track(CKind::Sound, "A1", 1, vec![CItem::Filler(hour(20)), clip(rate, 0, 0, 24, "a")])]));
+    let line = Some(Gain::Varying { linear: true, points: vec![(Tick::ZERO, 1.0), (hour(16), 0.5), (hour(20), 0.0)] });
+    let options = WriteOptions { identity: IDENTITY, small_sectors: false };
+    let bytes = write_with_track_mix(&doc, &options, &[TrackMix::new(line, Some(Gain::Constant(3.0)))], &mut Report::default()).unwrap();
+    let p = preview::Preview::open_with_track_mix(std::io::Cursor::new(bytes), &ReadOptions::default(), &mut Report::default()).unwrap();
+    let mix = p.track_mix(0, 0).unwrap();
+    assert_eq!(mix.pan, Some(Gain::Constant(1.0)), "a pan stays between the sides");
+    let Some(Gain::Varying { points, .. }) = &mix.gain else { panic!("a line") };
+    for (point, want) in points.iter().zip([0, 16, 20]) {
+        assert!((point.0.0 - hour(want).0).abs() < rate.tick_of(1).0 / 100, "{point:?}");
+    }
+}
+
+/// The operations around a track refer to definitions the file has.
+#[test]
+fn a_written_track_mix_has_its_definitions() {
+    use crate::model::TrackMix;
+    let options = WriteOptions { identity: IDENTITY, small_sectors: false };
+    let mix = [TrackMix::default(), TrackMix::new(Some(Gain::Constant(0.5)), Some(Gain::Constant(0.25)))];
+    let bytes = write_with_track_mix(&document(), &options, &mix, &mut Report::default()).unwrap();
+    let mut root = store::read(&bytes).unwrap();
+    let dict = root.strong(pid::ROOT_HEADER).unwrap().strong(pid::DICTIONARY).unwrap();
+    let definitions = Definitions {
+        data: keys(dict, pid::DATA_DEFINITIONS),
+        operations: keys(dict, pid::OPERATION_DEFINITIONS),
+        interpolation: keys(dict, pid::INTERPOLATION_DEFINITIONS),
+        containers: keys(dict, pid::CONTAINER_DEFINITIONS),
+        parameters: keys(dict, pid::PARAMETER_DEFINITIONS),
+    };
+    assert!(definitions.parameters.contains(&def::PARAM_PAN[..]));
+    let mobs = turnover_mobs(&mut root).clone();
+    for mob in &mobs {
+        assert_mob(mob, &mobs, &definitions);
+    }
+    let pans = mobs.iter().flat_map(|m| m.objs(pid::SLOTS)).filter_map(|s| s.strong(pid::SEGMENT));
+    assert_eq!(pans.filter(|s| s.weak_key(pid::OPERATION) == Some(&def::MONO_AUDIO_PAN)).count(), 1);
+}
+
+/// Of a pan inside another the outer one applies, and a position off either side isn't one.
+#[test]
+fn a_nested_or_impossible_track_pan_is_bypassed() {
+    let mut root = turnover_root();
+    let track = turnover_track(&mut root).clone();
+    let n = track.i64(pid::LENGTH).unwrap();
+    let pan = |position: i64, input: Obj| {
+        let value = Obj::new(cls::CONSTANT_VALUE)
+            .data_prop(pid::PARAMETER_DEFINITION, def::PARAM_PAN.to_vec())
+            .data_prop(pid::CONSTANT_VALUE, write::indirect(def::TYPE_RATIONAL, &store::rational(position, 4)));
+        audio_group(def::MONO_AUDIO_PAN, n, vec![input]).with(pid::PARAMETERS, Value::StrongVec(vec![value]))
+    };
+    for (segment, want) in
+        [(pan(1, pan(3, track.clone())), Some(Gain::Constant(0.25))), (pan(5, track.clone()), None), (pan(-1, track.clone()), None)]
+    {
+        let mut root = turnover_root();
+        *turnover_track(&mut root) = segment;
+        let bytes = store::write(&root, craft_cfb::Version::V4).unwrap();
+        let t = turnover::read_with(&bytes, None, turnover::Options::with_track_mix()).unwrap();
+        assert_eq!(t.tracks[0].mix.pan, want);
+        assert!(t.warnings.iter().any(|w| w.contains("bypassed")), "{:?}", t.warnings);
+        let mut report = Report::default();
+        let p = preview::Preview::open_with_track_mix(std::io::Cursor::new(bytes), &ReadOptions::default(), &mut report).unwrap();
+        assert_eq!(p.track_mix(0, 0).and_then(|m| m.pan.clone()), want);
+        assert!(report.to_string().contains("bypassed"), "{report}");
+    }
 }
 
 /// Operations around a whole track or inside the recording's own chain: static gain multiplies in,
