@@ -89,6 +89,11 @@ pub struct DockSizes {
     pub dense_rail_first: f32,
     /// [`rail_step`](Self::rail_step) with the buttons of a dense rail ([`RailDensity::Dense`]).
     pub dense_rail_step: f32,
+    /// The side of the button in [`rail_first`](Self::rail_first) and [`rail_step`](Self::rail_step), which a scaled rail
+    /// ([`RailDensity::scaled`]) enlarges.
+    pub rail_button: f32,
+    /// [`rail_button`](Self::rail_button) of a dense rail ([`RailDensity::Dense`]).
+    pub dense_rail_button: f32,
     /// The inset of a docked column shown as a card ([`column_cards`](Self::column_cards)) on its top and bottom, and
     /// on its outer side at the dock's window edge: `space.gap.stack`.
     pub card: f32,
@@ -147,9 +152,10 @@ impl DockSizes {
         let size = &cx.tokens.size;
         let rail = |density: RailDensity| {
             let button = density.button(cx.tokens);
-            (button + 2.0 * cx.tokens.space.pad.control, button + cx.tokens.space.gap.tight)
+            (button, button + 2.0 * cx.tokens.space.pad.control, button + cx.tokens.space.gap.tight)
         };
-        let ((rail_first, rail_step), (dense_rail_first, dense_rail_step)) = (rail(RailDensity::Regular), rail(RailDensity::Dense));
+        let (rail_button, rail_first, rail_step) = rail(RailDensity::Regular);
+        let (dense_rail_button, dense_rail_first, dense_rail_step) = rail(RailDensity::Dense);
         DockSizes {
             zone_depth: size.rail.width,
             edge_band: size.control.md,
@@ -179,6 +185,8 @@ impl DockSizes {
             rail_step,
             dense_rail_first,
             dense_rail_step,
+            rail_button,
+            dense_rail_button,
             card: cx.tokens.space.gap.stack,
             card_gutter: cx.tokens.space.gap.tight,
             column_cards: ColumnCards::None,
@@ -193,7 +201,7 @@ impl DockSizes {
     }
 
     /// The height above a floating window's body with or without the rule under its title row: a grip title row
-    /// (`FloatingGroup::grip`) draws no rule and keeps no band for one.
+    /// (`FloatingGroup::grip`) and a compact one (`FloatingGroup::compact`) draw no rule and keep no band for one.
     pub fn window_chrome_ruled(&self, in_app: bool, ruled: bool) -> f32 {
         let rule = if ruled { self.title_rule.points(self.pixels_per_point) } else { 0.0 };
         self.title_row + rule + if in_app { self.top_band } else { 0.0 }

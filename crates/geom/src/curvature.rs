@@ -274,58 +274,79 @@ fn turns_back(previous: Vec2, next: Vec2) -> bool {
 /// at most [`STOP_SHARE`] of `size`, the length of its control polygon? A turn alone does not
 /// count as a stop. A tooth that falls on a stop has no line to either side.
 fn stops_between(c: CubicBez, t0: f64, t1: f64, size: f64) -> bool {
-    let d = c.deriv();
-    // The caller has a finite tooth with nonzero speed, so `size` is positive and finite.
-    // Divide before forming coefficients or dot products to avoid overflow and underflow.
-    // In these units the speed threshold is STOP_SHARE, independent of coordinate scale.
-    let d = kurbo::QuadBez::new(
-        divide(d.p0.to_vec2(), size).to_point(),
-        divide(d.p1.to_vec2(), size).to_point(),
-        divide(d.p2.to_vec2(), size).to_point(),
-    );
-    let slow = |t: f64| d.eval(t).to_vec2().hypot() <= STOP_SHARE;
-    if slow(t0) || slow(t1) {
-        return true;
+    StopSearch::new(c.deriv(), size).between(t0, t1)
+}
+
+/// The derivative and stationary-speed interval partitions of one segment, shared by its teeth.
+struct StopSearch {
+    d: kurbo::QuadBez,
+    coefficients: [f64; 4],
+    cuts: [Option<f64>; 2],
+}
+
+impl StopSearch {
+    fn new(d: kurbo::QuadBez, size: f64) -> Self {
+        // The caller has a finite tooth with nonzero speed, so `size` is positive and finite.
+        // Divide before forming coefficients or dot products to avoid overflow and underflow.
+        // In these units the speed threshold is STOP_SHARE, independent of coordinate scale.
+        let d = kurbo::QuadBez::new(
+            divide(d.p0.to_vec2(), size).to_point(),
+            divide(d.p1.to_vec2(), size).to_point(),
+            divide(d.p2.to_vec2(), size).to_point(),
+        );
+        // The derivative in powers of t: a·t² + b·t + q0.
+        let (q0, q1, q2) = (d.p0.to_vec2(), d.p1.to_vec2(), d.p2.to_vec2());
+        let (a, b) = (q0 - q1 * 2.0 + q2, (q1 - q0) * 2.0);
+        // Stationary speeds occur where the derivative is perpendicular to its derivative, 2a·t + b:
+        // at the roots of g(t) = g0 + g1·t + g2·t² + g3·t³.
+        let (g0, g1, g2, g3) = (b.dot(q0), b.hypot2() + 2.0 * a.dot(q0), 3.0 * a.dot(b), 2.0 * a.hypot2());
+        // g is monotonic between the roots of its derivative, so each piece of the interval between
+        // them holds at most one root of g. Bisection finds it even when g is nearly of lower degree,
+        // where a closed-form cubic solve can return a root far from the true one.
+        let mut cuts = kurbo::common::solve_quadratic(g1, 2.0 * g2, 3.0 * g3);
+        cuts.sort_by(f64::total_cmp);
+        let mut partition = [None; 2];
+        for (slot, root) in partition.iter_mut().zip(cuts) {
+            *slot = Some(root);
+        }
+        Self { d, coefficients: [g0, g1, g2, g3], cuts: partition }
     }
-    // The derivative in powers of t: a·t² + b·t + q0.
-    let (q0, q1, q2) = (d.p0.to_vec2(), d.p1.to_vec2(), d.p2.to_vec2());
-    let (a, b) = (q0 - q1 * 2.0 + q2, (q1 - q0) * 2.0);
-    // Stationary speeds occur where the derivative is perpendicular to its derivative, 2a·t + b:
-    // at the roots of g(t) = g0 + g1·t + g2·t² + g3·t³.
-    let (g0, g1, g2, g3) = (b.dot(q0), b.hypot2() + 2.0 * a.dot(q0), 3.0 * a.dot(b), 2.0 * a.hypot2());
-    let g = |t: f64| ((g3 * t + g2) * t + g1) * t + g0;
-    // g is monotonic between the roots of its derivative, so each piece of the interval between
-    // them holds at most one root of g. Bisection finds it even when g is nearly of lower degree,
-    // where a closed-form cubic solve can return a root far from the true one.
-    let mut cuts = kurbo::common::solve_quadratic(g1, 2.0 * g2, 3.0 * g3);
-    cuts.retain(|t| *t > t0 && *t < t1);
-    cuts.sort_by(f64::total_cmp);
-    let mut lo = t0;
-    for hi in cuts.into_iter().chain([t1]) {
-        if slow(hi) {
+
+    fn between(&self, t0: f64, t1: f64) -> bool {
+        let slow = |t: f64| self.d.eval(t).to_vec2().hypot() <= STOP_SHARE;
+        if slow(t0) || slow(t1) {
             return true;
         }
-        let (mut l, mut h) = (lo, hi);
-        let rising = g(l) < 0.0;
-        if rising != (g(h) < 0.0) {
-            for _ in 0..64 {
-                let m = 0.5 * (l + h);
-                if m <= l || m >= h {
-                    break;
-                }
-                if (g(m) < 0.0) == rising {
-                    l = m;
-                } else {
-                    h = m;
-                }
-            }
-            if slow(l) || slow(h) {
+        let [g0, g1, g2, g3] = self.coefficients;
+        let g = |t: f64| ((g3 * t + g2) * t + g1) * t + g0;
+        let cuts = self.cuts.iter().flatten().copied().filter(|t| *t > t0 && *t < t1);
+        let mut lo = t0;
+        for hi in cuts.chain([t1]) {
+            if slow(hi) {
                 return true;
             }
+            let (mut l, mut h) = (lo, hi);
+            let rising = g(l) < 0.0;
+            if rising != (g(h) < 0.0) {
+                for _ in 0..64 {
+                    let m = 0.5 * (l + h);
+                    if m <= l || m >= h {
+                        break;
+                    }
+                    if (g(m) < 0.0) == rising {
+                        l = m;
+                    } else {
+                        h = m;
+                    }
+                }
+                if slow(l) || slow(h) {
+                    return true;
+                }
+            }
+            lo = hi;
         }
-        lo = hi;
+        false
     }
-    false
 }
 
 /// The curvature comb of `sp`: `samples` teeth on each segment (at least 2), evenly spaced in `t`
@@ -370,6 +391,7 @@ pub fn curvature_comb(sp: &SubPath, samples: usize, scale: f64, max_teeth: usize
         // The `t` of the segment's last curved tooth: a cusp between it and the next one starts a
         // new line through the tips.
         let mut previous_t: Option<f64> = None;
+        let mut stops = None;
         for i in 0..per {
             if teeth.len() >= max_teeth {
                 return teeth;
@@ -405,7 +427,7 @@ pub fn curvature_comb(sp: &SubPath, samples: usize, scale: f64, max_teeth: usize
             // cross(v, a) / speed³ without overflowing the cross product or cubing speed.
             let k = direction.cross(divide(a, speed)) / speed;
             start |= match previous_t {
-                Some(t0) => stops_between(c, t0, t, size),
+                Some(t0) => stops.get_or_insert_with(|| StopSearch::new(d1, size)).between(t0, t),
                 None => previous_direction.is_some_and(|previous| turns_back(previous, direction)),
             };
             previous_direction = Some(direction);

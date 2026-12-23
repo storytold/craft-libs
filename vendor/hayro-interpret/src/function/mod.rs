@@ -49,6 +49,17 @@ enum FunctionType {
 #[derive(Debug, Clone)]
 pub struct Function(Arc<FunctionType>);
 
+/// The input domain and output ranges used to clamp a Type 3 stitching function.
+#[derive(Debug, Clone, Copy)]
+#[non_exhaustive]
+pub struct StitchingLimits<'a> {
+    /// The lower and upper bounds of the function's single input.
+    pub domain: (f32, f32),
+    /// The parsed lower and upper bounds in output order, when an output range was read.
+    /// A malformed array can contain fewer bounds than the function has outputs.
+    pub ranges: Option<&'a [(f32, f32)]>,
+}
+
 impl Function {
     /// Create a new function.
     pub fn new(obj: &Object<'_>) -> Option<Self> {
@@ -100,6 +111,14 @@ impl Function {
             FunctionType::Type2(t2) => Some(t2.eval(*input.first()?)),
             FunctionType::Type3(t3) => t3.eval(*input.first()?),
             FunctionType::Type4(t4) => Some(t4.eval(input)?),
+        }
+    }
+
+    /// Read a Type 3 function's limits without evaluating any of its sub-functions.
+    pub fn stitching_limits(&self) -> Option<StitchingLimits<'_>> {
+        match self.0.as_ref() {
+            FunctionType::Type3(function) => function.limits(),
+            _ => None,
         }
     }
 

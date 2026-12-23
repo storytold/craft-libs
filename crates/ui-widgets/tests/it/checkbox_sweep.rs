@@ -3,10 +3,12 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
+use craft_ui::buttons::Button;
 use craft_ui::choice::Checkbox;
-use craft_ui::contract::{Bind, Props as _, Role, Show as _, ShowContainer as _};
-use craft_ui::layout_components::Stack;
-use craft_ui::testing::{Fixture, pointer, trial};
+use craft_ui::contract::{Bind, MemoProps, MemoView, Props as _, Role, Show as _, ShowContainer as _, Tracked, bind_tracked};
+use craft_ui::form::Field;
+use craft_ui::layout_components::{Row, Stack};
+use craft_ui::testing::{Fixture, in_audit_run, pointer, trial};
 use egui::{Area, Id, LayerId, Order, Pos2, Rect, emath::TSTransform};
 
 /// How a sibling leaves a sweep in the pass a drag crosses it.
@@ -46,6 +48,281 @@ fn a_checkbox_sweep_keeps_its_group_and_skips_disabled_boxes() {
     fixture.release(&other);
     fixture.idle(2);
     assert_eq!(*values.borrow(), [false, false, true, false, true]);
+}
+
+/// Check boxes that each stand in a labeled row of their own belong with the rows beside them, whether the box is the
+/// row's control or stands in a stack or a line inside it. A row in another layout and a disabled row take nothing.
+#[trial]
+fn a_checkbox_sweep_crosses_the_labeled_rows_of_one_layout() {
+    let values = Rc::new(RefCell::new([false; 7]));
+    let shown = values.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let [start, disabled, direct, stacked, lined, plain, other] = &mut *shown.borrow_mut();
+        Stack::new().show(ui, |ui, _| {
+            Field::new("Start").show(ui, |ui, _| {
+                Checkbox::new(Bind::bound(start)).show(ui);
+            });
+            Field::new("Disabled").enabled(false).show(ui, |ui, _| {
+                Checkbox::new(Bind::bound(disabled)).show(ui);
+            });
+            Checkbox::new(Bind::bound(direct)).label("Direct").show(ui);
+            Field::new("Stacked").show(ui, |ui, _| {
+                Stack::new().show(ui, |ui, _| {
+                    Checkbox::new(Bind::bound(stacked)).show(ui);
+                });
+            });
+            Field::new("In a row").show(ui, |ui, _| {
+                Row::new().show(ui, |ui, _| {
+                    Checkbox::new(Bind::bound(lined)).show(ui);
+                });
+            });
+            Field::new("Plain").show(ui, |ui, _| {
+                Checkbox::new(Bind::bound(plain)).show(ui);
+            });
+        });
+        Stack::new().show(ui, |ui, _| {
+            Field::new("Other layout").show(ui, |ui, _| {
+                Checkbox::new(Bind::bound(other)).show(ui);
+            });
+        });
+    });
+    fixture.settle();
+    let boxes = fixture.by_role(Role::CHECK_BOX);
+    let (start, other) = (boxes.first().expect("the first row's box"), boxes.last().expect("the other layout's box"));
+    fixture.press(start);
+    // The boxes stand after labels of their own widths, so the drag goes through each.
+    for target in &boxes[1..] {
+        fixture.frame(vec![pointer::moved(target.center())]);
+    }
+    fixture.release(other);
+    fixture.idle(2);
+    assert_eq!(*values.borrow(), [true, false, true, true, true, true, false], "the enabled rows of the first layout take the first box's value");
+}
+
+/// With `toggle_sweep`, the check boxes of the container's nested stacks take one drag; without it each stack keeps
+/// its own.
+#[trial]
+fn a_checkbox_sweep_crosses_nested_stacks_only_under_a_container_that_asks() {
+    for asks in [false, true] {
+        let values = Rc::new(RefCell::new([false; 2]));
+        let shown = values.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let mut values = shown.borrow_mut();
+            let group = Stack::new();
+            let group = if asks { group.toggle_sweep() } else { group };
+            group.show(ui, |ui, _| {
+                for (value, label) in values.iter_mut().zip(["First", "Second"]) {
+                    Stack::new().id_salt(label).show(ui, |ui, _| {
+                        Checkbox::new(Bind::bound(value)).label(label).show(ui);
+                    });
+                }
+            });
+        });
+        fixture.settle();
+        let first = fixture.by_label("First").expect("first");
+        let second = fixture.by_label("Second").expect("second");
+        fixture.press(&first);
+        fixture.frame(vec![pointer::moved(second.center())]);
+        fixture.release(&second);
+        fixture.idle(2);
+        assert_eq!(*values.borrow(), [asks; 2], "a drag between two nested stacks (toggle_sweep: {asks})");
+    }
+}
+
+thread_local! {
+    static MIDDLE_RUNS: Cell<usize> = const { Cell::new(0) };
+    static OUTER_RUNS: Cell<usize> = const { Cell::new(0) };
+}
+
+#[derive(MemoProps)]
+struct MemoCheckbox<'a> {
+    value: Bind<'a, bool>,
+    label: &'static str,
+}
+
+fn memo_checkbox(props: &mut MemoCheckbox<'_>, ui: &mut egui::Ui) {
+    // An audit run is the replay audit's, not the pass's: the trials count none.
+    if props.label == "Middle" && !in_audit_run(ui.ctx()) {
+        MIDDLE_RUNS.with(|runs| runs.set(runs.get() + 1));
+    }
+    Checkbox::new(props.value.reborrowed()).label(props.label).show(ui);
+}
+
+#[trial]
+fn a_checkbox_sweep_crosses_memoized_views_in_one_move() {
+    let values = Rc::new(RefCell::new([false; 3].map(Tracked::new)));
+    let shown = values.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        Stack::new().toggle_sweep().show(ui, |ui, _| {
+            for (value, label) in shown.borrow_mut().iter_mut().zip(["First", "Middle", "Last"]) {
+                MemoView::new(label, MemoCheckbox { value: bind_tracked!(value), label }, memo_checkbox).show(ui);
+            }
+        });
+    });
+    MIDDLE_RUNS.with(|runs| runs.set(0));
+    fixture.settle();
+    let runs = MIDDLE_RUNS.with(Cell::get);
+    assert!(runs > 0, "the middle view ran to show its checkbox");
+    fixture.idle(2);
+    assert_eq!(MIDDLE_RUNS.with(Cell::get), runs, "the middle view replays while idle");
+
+    let first = fixture.by_label("First").expect("first");
+    let middle = fixture.by_label("Middle").expect("middle");
+    let last = fixture.by_label("Last").expect("last");
+    assert!(!middle.rect.contains(first.center()) && !middle.rect.contains(last.center()));
+    fixture.press(&first);
+    fixture.frame(vec![pointer::moved(last.center())]);
+    assert!(*values.borrow()[1], "the middle checkbox is set during the move");
+    fixture.release(&last);
+    fixture.idle(2);
+    assert!(values.borrow().iter().all(|value| **value), "the sweep sets all three checkboxes, including the middle one");
+}
+
+/// A sweep runs the memoized views that hold a check box of its group, and leaves one of another group to its replay.
+#[trial]
+fn a_checkbox_sweep_leaves_a_memoized_view_of_another_group_to_its_replay() {
+    let values = Rc::new(RefCell::new([false; 3].map(Tracked::new)));
+    let shown = values.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let [first, last, other] = &mut *shown.borrow_mut();
+        Stack::new().toggle_sweep().show(ui, |ui, _| {
+            Checkbox::new(bind_tracked!(first)).label("First").show(ui);
+            Checkbox::new(bind_tracked!(last)).label("Last").show(ui);
+        });
+        Stack::new().id_salt("other").toggle_sweep().show(ui, |ui, _| {
+            MemoView::new("other", MemoCheckbox { value: bind_tracked!(other), label: "Middle" }, memo_checkbox).show(ui);
+        });
+    });
+    MIDDLE_RUNS.with(|runs| runs.set(0));
+    fixture.settle();
+    fixture.idle(2);
+    let first = fixture.by_label("First").expect("first");
+    let last = fixture.by_label("Last").expect("last");
+    fixture.press(&first);
+    fixture.idle(2);
+    let runs = MIDDLE_RUNS.with(Cell::get);
+    assert!(runs > 0, "the view of the other group ran to show its checkbox");
+    fixture.frame(vec![pointer::moved(last.center())]);
+    fixture.idle(2);
+    assert_eq!(MIDDLE_RUNS.with(Cell::get), runs, "the view of the other group replays during the sweep");
+    fixture.release(&last);
+    fixture.idle(2);
+    assert_eq!(values.borrow().each_ref().map(|value| **value), [true, true, false], "the sweep sets its own group");
+}
+
+/// A memoized view shown under a stack that starts to ask for one sweep takes that sweep, though nothing else of the
+/// view changed.
+#[trial]
+fn a_memoized_checkbox_joins_the_sweep_its_container_starts_to_ask_for() {
+    let values = Rc::new(RefCell::new([false; 3].map(Tracked::new)));
+    let asks = Rc::new(Cell::new(false));
+    let (shown, asked) = (values.clone(), asks.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let [first, middle, last] = &mut *shown.borrow_mut();
+        let group = Stack::new();
+        let group = if asked.get() { group.toggle_sweep() } else { group };
+        group.show(ui, |ui, _| {
+            Checkbox::new(bind_tracked!(first)).label("First").show(ui);
+            Stack::new().show(ui, |ui, _| {
+                MemoView::new("middle", MemoCheckbox { value: bind_tracked!(middle), label: "Middle" }, memo_checkbox).show(ui);
+            });
+            Checkbox::new(bind_tracked!(last)).label("Last").show(ui);
+        });
+    });
+    fixture.settle();
+    asks.set(true);
+    fixture.idle(2);
+    let first = fixture.by_label("First").expect("first");
+    let last = fixture.by_label("Last").expect("last");
+    fixture.press(&first);
+    fixture.frame(vec![pointer::moved(last.center())]);
+    assert!(*values.borrow()[1], "the view's checkbox takes the sweep that crosses it");
+    fixture.release(&last);
+    fixture.idle(2);
+    assert!(values.borrow().iter().all(|value| **value), "the sweep sets all three checkboxes");
+}
+
+#[derive(MemoProps)]
+struct NestedMemoCheckbox<'a> {
+    value: Bind<'a, bool>,
+    version: u32,
+}
+
+fn nested_memo_checkbox(props: &mut NestedMemoCheckbox<'_>, ui: &mut egui::Ui) {
+    if !in_audit_run(ui.ctx()) {
+        OUTER_RUNS.with(|runs| runs.set(runs.get() + 1));
+    }
+    let _ = props.version;
+    MemoView::new("inner", MemoCheckbox { value: props.value.reborrowed(), label: "Middle" }, memo_checkbox).show(ui);
+}
+
+#[trial]
+fn a_checkbox_sweep_crosses_a_nested_memoized_view_in_one_move() {
+    // The outer view must remember the inner toggle both when the inner view runs and when it replays.
+    for rerun_outer in [false, true] {
+        let values = Rc::new(RefCell::new([false; 3].map(Tracked::new)));
+        let version = Rc::new(Cell::new(0_u32));
+        let (shown, outer_version) = (values.clone(), version.clone());
+        let mut fixture = Fixture::new(move |ui| {
+            let [first, middle, last] = &mut *shown.borrow_mut();
+            Stack::new().toggle_sweep().show(ui, |ui, _| {
+                Checkbox::new(bind_tracked!(first)).label("First").show(ui);
+                MemoView::new("outer", NestedMemoCheckbox { value: bind_tracked!(middle), version: outer_version.get() }, nested_memo_checkbox)
+                    .show(ui);
+                Checkbox::new(bind_tracked!(last)).label("Last").show(ui);
+            });
+        });
+        MIDDLE_RUNS.with(|runs| runs.set(0));
+        OUTER_RUNS.with(|runs| runs.set(0));
+        fixture.settle();
+        let runs = MIDDLE_RUNS.with(Cell::get);
+        let outer_runs = OUTER_RUNS.with(Cell::get);
+        assert!(runs > 0 && outer_runs > 0, "both views ran to show the checkbox");
+        if rerun_outer {
+            version.set(1);
+            fixture.idle(2);
+            assert!(OUTER_RUNS.with(Cell::get) > outer_runs, "the outer view ran again after its version changed");
+            assert_eq!(MIDDLE_RUNS.with(Cell::get), runs, "the inner view replays when the outer view runs again");
+        }
+        let first = fixture.by_label("First").expect("first");
+        let last = fixture.by_label("Last").expect("last");
+        fixture.press(&first);
+        fixture.frame(vec![pointer::moved(last.center())]);
+        assert!(*values.borrow()[1], "the one move sets the nested checkbox (outer rerun: {rerun_outer})");
+        fixture.release(&last);
+        fixture.idle(2);
+        assert!(values.borrow().iter().all(|value| **value), "the nested checkbox takes the sweep (outer rerun: {rerun_outer})");
+    }
+}
+
+#[trial]
+fn a_completed_checkbox_sweep_crosses_a_memoized_checkbox_before_the_next_press() {
+    let values = Rc::new(RefCell::new([false; 3].map(Tracked::new)));
+    let shown = values.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let [middle, owner, next] = &mut *shown.borrow_mut();
+        Stack::new().toggle_sweep().show(ui, |ui, _| {
+            Button::new("Above").show(ui);
+            MemoView::new("middle", MemoCheckbox { value: bind_tracked!(middle), label: "Middle" }, memo_checkbox).show(ui);
+            Checkbox::new(bind_tracked!(owner)).label("Owner").show(ui);
+            Checkbox::new(bind_tracked!(next)).label("Next").show(ui);
+        });
+    });
+    fixture.settle();
+    let above = fixture.by_label("Above").expect("above");
+    let middle = fixture.by_label("Middle").expect("middle");
+    let owner = fixture.by_label("Owner").expect("owner");
+    let next = fixture.by_label("Next").expect("next");
+    // Cross the memoized box without ending the move or the next press inside its view.
+    let end = egui::pos2(middle.center().x, above.center().y);
+    fixture.press(&owner);
+    fixture.frame(vec![pointer::moved(end), pointer::release(end), pointer::moved(next.center()), pointer::press(next.center())]);
+    assert!(*values.borrow()[0], "the finished sweep sets the memoized box before the next press");
+    assert!(*values.borrow()[1], "the finished sweep sets its owner");
+    assert!(!*values.borrow()[2], "the next press has not set its box");
+    fixture.release(&next);
+    fixture.idle(2);
+    assert!(values.borrow().iter().all(|value| **value), "the next click still sets its checkbox");
 }
 
 #[trial]

@@ -2,11 +2,31 @@
 //! further lines, a control high and `space.gap.item` apart, inside the room it is offered; `SegmentedLayout::Fold`
 //! folds into one button whose menu lists the entries. An optional row clears when its picked segment is picked again.
 
-use craft_ui::choice::{ChoiceWords, Segmented, SegmentedLayout};
+use craft_theme::Size;
+use craft_ui::choice::{ChoiceWords, Segmented, SegmentedLayout, SegmentedLook};
 use craft_ui::contract::tooltip::DELAY;
-use craft_ui::contract::{Bind, Entry, Props as _, Show as _};
+use craft_ui::contract::{Bind, Entry, Props as _, Show as _, Sizing};
 use craft_ui::testing::{Fixture, pointer, trial};
 use egui::{Id, Rect, Vec2};
+
+/// Equal shares can leave square buttons. The painted labels must still distinguish the choices,
+/// even when their accessible names would pass on their own.
+#[trial]
+fn short_labels_fit_square_segments_of_a_filled_row() {
+    let names = ["C", "C#", "D", "D#", "E"];
+    let mut fixture = Fixture::new(move |ui| {
+        let entries: Vec<Entry<u8>> = (0..).zip(names).map(|(at, name)| Entry::new(at, name)).collect();
+        let _ = Segmented::new("Key", Bind::given(0u8), &entries).look(SegmentedLook::Buttons).sizing(Sizing::FillWidth).show(ui);
+    });
+    fixture.density(Size::Compact).room(Vec2::new(154.0, 80.0)).settle();
+    for name in names {
+        let button = fixture.by_label(name).expect("a named segment");
+        assert!(
+            fixture.texts().iter().any(|run| run.text == name && !run.elided && button.rect.contains(run.rect.center())),
+            "{name} should paint whole inside its button"
+        );
+    }
+}
 
 const NAMES: [&str; 5] = ["New", "Add", "Subtract", "Intersect", "Exclude"];
 

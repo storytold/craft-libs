@@ -34,6 +34,8 @@ pub enum GlyphRole {
     /// A command strip of tool icons (align and distribute) or a panel footer's actions: `size.icon.md`, in the
     /// variant's ink.
     Tool,
+    /// A primary toolbar command in a normal control square, with the larger glyph in the variant's ink.
+    LargeTool,
     /// A tool rail: `size.icon.lg`, resting in `text.muted` and in the variant's ink under the pointer.
     ToolRail,
     /// A list row's trailing icon button: the control glyph, resting in `text.faint` and in the variant's ink under the pointer.
@@ -53,6 +55,8 @@ pub enum GlyphRole {
     /// resting in `text.faint` and in the variant's ink under the pointer, on a button of a header's quick action's
     /// square (`size.icon.md` with `space.pad.control` round it).
     Transport,
+    /// The same size as [`Self::Transport`], with normal text contrast at rest for primary playback controls.
+    PrimaryTransport,
 }
 
 /// What `fn style` gets. Tokens are read here and nowhere else.
@@ -230,6 +234,14 @@ impl<'a> StyleCx<'a> {
         Self::with_root_scoped(ctx, &crate::runtime::env::ThemeScope::new(), f)
     }
 
+    /// Runs `f` with the style context `scope` makes inside the scope `ui` is in: for code that works out the size of a
+    /// container with a `ThemeScope` of its own before it shows it.
+    pub fn with_scoped<R>(ui: &egui::Ui, scope: &crate::runtime::env::ThemeScope, f: impl FnOnce(&StyleCx<'_>) -> R) -> R {
+        let ctx = ui.ctx();
+        let env = crate::runtime::env::Env::of(ui).derive(|scoped| scope.apply(ctx, scoped));
+        f(&StyleCx::of_env(ctx, &env))
+    }
+
     /// Runs `f` with the root style at the tokens `scope` resolves, for code that has a context and no `Ui`.
     pub fn with_root_scoped<R>(ctx: &Context, scope: &crate::runtime::env::ThemeScope, f: impl FnOnce(&StyleCx<'_>) -> R) -> R {
         let env = crate::runtime::env::Env::of_root(ctx).derive_local(|scoped| scope.apply(ctx, scoped));
@@ -257,6 +269,12 @@ impl<'a> StyleCx<'a> {
     /// The same context scoped to the component `id`, whose keyed presences `exiting` reads under `policy`.
     pub(crate) fn owned_by(&self, id: Id, policy: MotionPolicy) -> StyleCx<'a> {
         StyleCx { owner: Some((id, policy)), ..*self }
+    }
+
+    /// The same context in the direction of `env`. The key of `env` is folded in, so a style cached for one direction
+    /// does not serve the other.
+    pub(crate) fn directed_by(&self, env: &crate::runtime::env::Env) -> StyleCx<'a> {
+        StyleCx { direction: env.direction, key: self.key.with_env(env.key), ..*self }
     }
 
     /// The keyed presences of `name` in the motion memory of the component this context is scoped to, for the keys
