@@ -513,6 +513,37 @@ fn a_rescan_with_no_changes_keeps_the_generation() {
     assert!(cat.generation() > generation, "a new font file publishes a new generation");
 }
 
+/// A scan of many files reads them on several threads: each face still belongs to the file it was read from, with files
+/// that aren't fonts between them, and a rescan reads only what changed.
+#[test]
+fn a_scan_of_many_files_gives_each_file_its_own_faces() {
+    let root = temp("many");
+    let dir = root.join("home/.local/share/fonts");
+    let file = |i: usize| dir.join(format!("F{i:03}.ttf"));
+    for i in 0..300 {
+        match i % 10 {
+            3 => write(&file(i), b"not a font"),
+            7 => write(&dir.join(format!("F{i:03}.txt")), font(&spec("Text", "Regular", 400))),
+            _ => write(&file(i), font(&spec(format!("Family {i:03}").leak(), "Regular", 400))),
+        }
+    }
+    let cat = Catalog::new(linux_env(&root)).with_font_service(false);
+    cat.rescan();
+    let faces = cat.scanned_faces();
+    assert_eq!(faces.len(), 240);
+    for face in &faces {
+        let number = face.family.strip_prefix("Family ").unwrap();
+        assert_eq!(face.path.as_deref(), Some(dir.join(format!("F{number}.ttf")).as_path()));
+    }
+
+    write(&file(5), font(&spec("Changed", "Regular", 400)));
+    std::fs::remove_file(file(6)).unwrap();
+    cat.rescan();
+    let families: HashSet<String> = cat.scanned_faces().into_iter().map(|f| f.family).collect();
+    assert_eq!(families.len(), 239);
+    assert!(families.contains("Changed") && !families.contains("Family 005") && !families.contains("Family 006"));
+}
+
 /// Overwrites the file at `path` in place (same file, no rename), as a font editor exporting over the same name does,
 /// and moves its modification time `later` past the old one.
 fn rewrite_in_place(path: &Path, data: &[u8], later: Duration) {

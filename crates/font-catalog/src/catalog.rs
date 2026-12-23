@@ -4,7 +4,7 @@ use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, RwLock, Weak};
 use std::time::{Duration, SystemTime};
 
@@ -1736,46 +1736,31 @@ impl Catalog {
         let walked = std::mem::take(&mut walk.files);
         #[cfg(test)]
         crate::confined::walked();
-        for WalkedFile { path, key, source, first, confined } in walked {
-            let confinement = walk.confinement.as_ref().filter(|_| confined);
-            let Ok(meta) = std::fs::metadata(&path) else { continue };
-            // Only regular files: opening a FIFO named like a font blocks until something writes to it.
-            if !meta.is_file() {
-                continue;
-            }
-            let hidden = hide_unnamed && source == Source::System && !walk.is_named(&key);
-            let stamp = FileStamp::of(&meta);
-            let (len, mtime) = (stamp.len, stamp.modified);
-            let cached = state.files.remove(&path).filter(|c| {
-                c.len == len
-                    && c.modified == mtime
-                    && c.faces.first().is_none_or(|face| face.info.indexed_stamp.for_fallback().is_some() && face.info.confinement() == confinement)
-                    // A confined file is opened again too: its path can lead elsewhere since the walk.
-                    && (confinement.is_none() || open_font(&path, confinement).is_ok())
-            });
-            read |= cached.is_none();
-            let mut faces = match cached {
-                Some(c) => {
+        let looks = in_parallel(&walked, |file| walk.look_at(file, state.files.get(&file.path), hide_unnamed));
+        for (WalkedFile { path, source, first, confined, .. }, look) in walked.into_iter().zip(looks) {
+            let Some(Look { stamp, hidden, found }) = look else { continue };
+            let cached = state.files.remove(&path);
+            let mut faces = match (found, cached) {
+                (Faces::Unchanged, Some(c)) => {
                     relisted |= c.faces.iter().any(|f| f.info.hidden != hidden);
                     c.faces
                 }
-                None if walk.explicitly_named_files.contains(&key) || scan::is_font_file(&path) || crate::suitcase::is_suitcase(&path) => {
-                    let mut faces = match scan::confined_faces(&path, MAX_SCAN_READ, source, confinement) {
-                        Ok(faces) => faces,
-                        // Not remembered: the next scan looks at the file that is there then.
-                        Err(error) if is_refused(&error) => continue,
-                        Err(_) => vec![],
-                    };
-                    stamp.record_parse(&path, &mut faces);
+                (Faces::Read(faces), _) => {
+                    read = true;
                     faces
                 }
-                None => continue,
+                _ => {
+                    read = true;
+                    continue;
+                }
             };
+            let confinement = walk.confinement.as_ref().filter(|_| confined);
             for f in &mut faces {
                 f.info.source = source;
                 f.info.hidden = hidden;
                 f.info.found_in = FoundIn(confinement.cloned());
             }
+            let (len, mtime) = (stamp.len, stamp.modified);
             // Also a file with no faces: one read while it was being written is read again once it changes.
             stamped.push((source == Source::System && !first, path.clone(), stamp));
             files.insert(path, Cached { len, modified: mtime, faces });
@@ -1843,6 +1828,53 @@ pub(crate) struct WalkedFile {
     first: bool,
     /// It is in a confined folder.
     confined: bool,
+}
+
+/// What a scan sees of a file the walk found.
+struct Look {
+    stamp: FileStamp,
+    hidden: bool,
+    found: Faces,
+}
+
+enum Faces {
+    /// The file is the one the last scan read.
+    Unchanged,
+    Read(Vec<Face>),
+    /// Not a font file, or one that may not be opened. Not remembered: the next scan looks at the file that is there
+    /// then.
+    None,
+}
+
+/// The most threads that read font files in one scan. Opening files is most of the work, and more threads than this
+/// gain little on it.
+const SCAN_THREADS: usize = 8;
+/// Fewer files than this for a thread cost less to read than starting it.
+const FILES_PER_THREAD: usize = 32;
+
+/// `f` of each of `items`, in their order, worked out on up to [`SCAN_THREADS`] threads. The calling thread is one of
+/// them and does all the work where no other can be started.
+fn in_parallel<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> {
+    let threads = std::thread::available_parallelism().map_or(1, usize::from).min(SCAN_THREADS).min(items.len() / FILES_PER_THREAD);
+    let next = AtomicUsize::new(0);
+    let work = || {
+        let mut done = Vec::new();
+        while let Some(i) = Some(next.fetch_add(1, Ordering::Relaxed)).filter(|i| *i < items.len()) {
+            done.extend(items.get(i).map(|item| (i, f(item))));
+        }
+        done
+    };
+    let mut done = std::thread::scope(|scope| {
+        let spawn = || std::thread::Builder::new().name("font-catalog-read".into()).spawn_scoped(scope, work).ok();
+        let others: Vec<_> = (1..threads).map_while(|_| spawn()).collect();
+        let mut done = work();
+        for other in others {
+            done.extend(other.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic)));
+        }
+        done
+    });
+    done.sort_unstable_by_key(|(i, _)| *i);
+    done.into_iter().map(|(_, r)| r).collect()
 }
 
 /// The files of one scan: each folder and file once, however links lead back to it.
@@ -2003,6 +2035,39 @@ impl Walk {
         if self.seen_files.insert(key.clone()) {
             self.files.push(WalkedFile { path, key, source, first, confined });
         }
+    }
+
+    /// What is at `file`'s path now: its faces, read unless `cached` (what the last scan remembers of it) still holds.
+    /// `None` when nothing or no regular file is there. With `hide_unnamed`, a system file no lister named is hidden.
+    fn look_at(&self, file: &WalkedFile, cached: Option<&Cached>, hide_unnamed: bool) -> Option<Look> {
+        let WalkedFile { path, key, source, confined, .. } = file;
+        let confinement = self.confinement.as_ref().filter(|_| *confined);
+        // Only regular files: opening a FIFO named like a font blocks until something writes to it.
+        let meta = std::fs::metadata(path).ok().filter(std::fs::Metadata::is_file)?;
+        let stamp = FileStamp::of(&meta);
+        let hidden = hide_unnamed && *source == Source::System && !self.is_named(key);
+        let unchanged = cached.is_some_and(|c| {
+            c.len == stamp.len
+                && c.modified == stamp.modified
+                && c.faces.first().is_none_or(|face| face.info.indexed_stamp.for_fallback().is_some() && face.info.confinement() == confinement)
+                // A confined file is opened again too: its path can lead elsewhere since the walk.
+                && (confinement.is_none() || open_font(path, confinement).is_ok())
+        });
+        let found = if unchanged {
+            Faces::Unchanged
+        } else if self.explicitly_named_files.contains(key) || scan::is_font_file(path) || crate::suitcase::is_suitcase(path) {
+            match scan::confined_faces(path, MAX_SCAN_READ, *source, confinement) {
+                Err(error) if is_refused(&error) => Faces::None,
+                faces => {
+                    let mut faces = faces.unwrap_or_default();
+                    stamp.record_parse(path, &mut faces);
+                    Faces::Read(faces)
+                }
+            }
+        } else {
+            Faces::None
+        };
+        Some(Look { stamp, hidden, found })
     }
 
     /// Whether a lister or the font service named the file with `key`, a folder it was found in or a folder holding it.
