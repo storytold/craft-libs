@@ -45,8 +45,12 @@ impl CanvasTool for Outline {
     fn cancel(&mut self, _: CancelReason, _: &mut ToolContext<'_>) {}
 
     fn key(&mut self, key: &ToolKey, _: &mut ToolContext<'_>) -> bool {
-        let ToolKey::Kept(chord) = key else { return false };
-        self.0.borrow_mut().keys.push(chord.key);
+        let key = match key {
+            ToolKey::Kept(chord) => chord.key,
+            ToolKey::Delete { forward: false, .. } => ChordKey::Backspace,
+            _ => return false,
+        };
+        self.0.borrow_mut().keys.push(key);
         true
     }
 
@@ -104,6 +108,19 @@ fn space_between_the_presses_of_an_open_outline_is_the_hand() {
     assert_eq!(seen.borrow().presses, 1);
     assert_eq!(seen.borrow().keys, [ChordKey::B]);
     assert_eq!(center(), panned, "the outline's press moves no view");
+}
+
+/// Backspace while Space is down reaches neither the outline nor the app; one that comes with Space's release is the
+/// outline's again.
+#[trial]
+fn backspace_in_the_frame_that_lets_go_of_space_is_the_outlines() {
+    let (mut fixture, _, seen) = outline_canvas();
+    let at = fixture.by_role(Role::CANVAS)[0].rect.center();
+    fixture.frame(vec![pointer::moved(at)]).frame(vec![key_press(Key::Space, Modifiers::NONE)]).settle();
+    fixture.frame(vec![key_press(Key::Backspace, Modifiers::NONE)]).frame(vec![key_release(Key::Backspace, Modifiers::NONE)]);
+    assert!(seen.borrow().keys.is_empty(), "the Hand is in the outline's place");
+    fixture.frame(vec![key_release(Key::Space, Modifiers::NONE), key_press(Key::Backspace, Modifiers::NONE)]).settle();
+    assert_eq!(seen.borrow().keys, [ChordKey::Backspace]);
 }
 
 #[trial]

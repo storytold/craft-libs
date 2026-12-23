@@ -440,6 +440,9 @@ struct HostState {
     spent: bool,
     /// The keys the tool claimed at the end of the last pass.
     claims: ToolClaims,
+    /// The keys held at the end of the last pass for the tool a momentary one stood in for. The tool gets them when the
+    /// momentary tool ends in the pass that brings them.
+    kept_claims: ToolClaims,
     /// The canvas of the last pass, for [`ToolHost::cancel`] outside a pass.
     rect: Option<Rect>,
     space: Option<CanvasSpace>,
@@ -1092,7 +1095,8 @@ impl<'m> ToolHost<'m> {
         // Requests belong to this run; a rerun starts with an empty queue and receives no frame events.
         response.urls = requests.urls;
         response.held = down.clone();
-        hold_keys(&ctx, pass.id, [state.claims, kept_claims], runs_momentary, state.gesture.is_some());
+        state.kept_claims = kept_claims;
+        hold_keys(&ctx, pass.id, [state.claims, state.kept_claims], runs_momentary, state.gesture.is_some());
         state.rect = Some(rect);
         state.space = space;
         state.around = env.view().command_chain().clone();
@@ -2234,7 +2238,19 @@ impl<'a, 't: 'a> Run<'a, 't> {
         if taken {
             keys::settle(ctx, Some(canvas), &intents);
         }
-        let claims = self.state.claims;
+        for claims in [self.state.claims, self.state.kept_claims] {
+            self.claimed_keys(ctx, canvas, claims);
+        }
+        if self.state.claims.alt_tap && keys::take_alt_tap(ctx, canvas) {
+            let tap = ToolKey::AltTap;
+            if self.call(None, |tool, cx| tool.key(&tap, cx)) {
+                self.response.took_key = Some(tap);
+            }
+        }
+    }
+
+    /// Hands the tool of the pass the chords of `claims`, held since the last pass, that were pressed.
+    fn claimed_keys(&mut self, ctx: &Context, canvas: Id, claims: ToolClaims) {
         for chord in delete_chords(claims).filter(|chord| keys::take_claimed(ctx, canvas, *chord)) {
             let delete = ToolKey::delete(chord.key == Key::Delete);
             if self.call(None, |tool, cx| tool.key(&delete, cx)) {
@@ -2253,12 +2269,6 @@ impl<'a, 't: 'a> Run<'a, 't> {
             let kept = ToolKey::Kept(chord);
             if self.call(None, |tool, cx| tool.key(&kept, cx)) {
                 self.response.took_key = Some(kept);
-            }
-        }
-        if claims.alt_tap && keys::take_alt_tap(ctx, canvas) {
-            let tap = ToolKey::AltTap;
-            if self.call(None, |tool, cx| tool.key(&tap, cx)) {
-                self.response.took_key = Some(tap);
             }
         }
     }
