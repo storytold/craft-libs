@@ -89,6 +89,54 @@ impl Default for Options {
     }
 }
 
+/// What a page's transparent art blends with, on plates and in the flattener. Use the same one for
+/// both, so that a flattened page separates as the live page does. Known differences, with either
+/// value unless it says otherwise, beside what the plates leave out of [`Self::PageGroup`]:
+///
+/// - Hue, Saturation, Color and Luminosity. On plates each process ink blends by itself, and with
+///   [`Self::OnPaper`] each spot ink too. In vector regions cyan, magenta and yellow blend together
+///   and spot inks as Normal (ISO 32000-1, 11.3.5.3).
+/// - Art with a blend mode in a group that isn't isolated but has an opacity, a blend mode or a
+///   soft mask, or is itself an element of a knockout group. On plates it blends only with the art
+///   of that group, in vector regions also with what is under the group.
+/// - An overprinting paint with a blend mode of its own, or in a group that has one and isn't
+///   isolated. Plates leave the inks it doesn't name as they are; vector regions blend them with
+///   themselves.
+/// - With [`Self::OnPaper`], an overprinting paint in an isolated group. Plates leave the inks it
+///   doesn't name as they are under the group; in vector regions it counts there as a paint without
+///   those inks, so a Normal group knocks them out.
+/// - With [`Self::OnPaper`], an isolated group whose blending space is DeviceCMYK. The live page's
+///   plates draw it through a CMYK profile, so its tints shift; the flattened page keeps them.
+/// - With [`Self::OnPaper`], Difference and Exclusion on a spot ink used elsewhere on the page. The
+///   live page's plates and vector regions get ink of it. A picture has only the spot inks its own
+///   items name.
+///
+/// The flattener's pictures are made from plates and differ from vector regions mostly as plates do.
+/// With [`Self::PageGroup`], art with a soft mask and images with an opacity or a blend mode count
+/// in them as groups that aren't isolated (see there).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Blending {
+    /// Objects blend with the paper as an opaque color without ink, and every separable blend mode
+    /// applies to every ink. A Screen object over bare paper vanishes.
+    #[default]
+    OnPaper,
+    /// As ISO 32000-1 has it. The page is an isolated group: objects blend with each other only,
+    /// and the finished page goes onto the paper (11.4.7). Difference and Exclusion act as Normal
+    /// on spot inks (11.7.4.2), as the non-separable modes do. An ink that an overprinting paint
+    /// leaves alone keeps its amount while the paint covers the page (11.7.4.3).
+    ///
+    /// Plates, and the flattener's pictures, leave some of this out:
+    ///
+    /// - The cells of tiling patterns and soft masks blend as with [`Self::OnPaper`].
+    /// - An overprinting paint doesn't count as covering the page for the inks it doesn't name in a
+    ///   knockout group; in a path or text that is filled and stroked at once and is transparent or
+    ///   has a gradient or pattern, which makes it a knockout group; and in a group that isn't
+    ///   isolated but has an opacity, a blend mode or a soft mask. An isolated group around it then
+    ///   knocks out too little of those inks, and a later blend mode finds less to blend with.
+    PageGroup,
+}
+
 /// How process color that isn't CMYK already became CMYK.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
@@ -169,9 +217,14 @@ pub enum Error {
 /// [`MAX_SPOT_INKS`] spot inks the page paints. Spot inks only soft masks use are left out
 /// (masks don't print). [`plates_in_bands`] separates at higher resolutions. Never panics.
 pub fn plates(pdf: &[u8], page: usize, dpi: f32, opts: &Options) -> Result<Plates, Error> {
+    plates_with(pdf, page, dpi, opts, Blending::default())
+}
+
+/// [`plates`] with a choice of `blending`.
+pub fn plates_with(pdf: &[u8], page: usize, dpi: f32, opts: &Options, blending: Blending) -> Result<Plates, Error> {
     let mut whole = None;
     // One band of the whole page: `plate_scale` keeps it within `MAX_PLATE_PIXELS`.
-    separate(pdf, page, dpi, opts, plate_scale, BandLimit { pixels: MAX_PLATE_PIXELS, rows: Some(u32::MAX) }, &mut |band: Band| {
+    separate(pdf, page, dpi, (opts, blending), plate_scale, BandLimit { pixels: MAX_PLATE_PIXELS, rows: Some(u32::MAX) }, &mut |band: Band| {
         whole = Some(band.plates);
         ControlFlow::Break(())
     })?;
@@ -197,8 +250,20 @@ pub struct Band {
 ///
 /// `each` gets the bands in order and returns [`ControlFlow::Break`] to stop. Each band renders
 /// the page again, clipped to its rows. Never panics.
-pub fn plates_in_bands(pdf: &[u8], page: usize, dpi: f32, opts: &Options, mut each: impl FnMut(Band) -> ControlFlow<()>) -> Result<(), Error> {
-    separate(pdf, page, dpi, opts, banded_scale, BandLimit { pixels: MAX_PLATE_PIXELS, rows: None }, &mut each)
+pub fn plates_in_bands(pdf: &[u8], page: usize, dpi: f32, opts: &Options, each: impl FnMut(Band) -> ControlFlow<()>) -> Result<(), Error> {
+    plates_in_bands_with(pdf, page, dpi, opts, Blending::default(), each)
+}
+
+/// [`plates_in_bands`] with a choice of `blending`.
+pub fn plates_in_bands_with(
+    pdf: &[u8],
+    page: usize,
+    dpi: f32,
+    opts: &Options,
+    blending: Blending,
+    mut each: impl FnMut(Band) -> ControlFlow<()>,
+) -> Result<(), Error> {
+    separate(pdf, page, dpi, (opts, blending), banded_scale, BandLimit { pixels: MAX_PLATE_PIXELS, rows: None }, &mut each)
 }
 
 /// The printing condition page `page` (from 0) of `pdf` separates through with `opts`: the CMYK
@@ -231,7 +296,7 @@ fn separate(
     pdf: &[u8],
     page: usize,
     dpi: f32,
-    opts: &Options,
+    (opts, blending): (&Options, Blending),
     scale_of: impl Fn(f32, f32, f32) -> f32,
     limit: BandLimit,
     each: &mut dyn FnMut(Band) -> ControlFlow<()>,
@@ -269,7 +334,7 @@ fn separate(
         let mut planes = Vec::with_capacity(separated.len());
         for ink in &separated {
             let plate = Plate { ink: ink.clone(), overprint: opts.overprint, simulation: simulation.clone(), spots_as_process: false };
-            let settings = InterpreterSettings { plate: Some(plate), ..Default::default() };
+            let settings = InterpreterSettings { plate: Some(plate), plate_page_group: blending == Blending::PageGroup, ..Default::default() };
             let viewport = raster::Options { size: Some([width, height]), offset: [0.0, top as f32], ..film(scale) };
             let film = raster::render(p, &cache, &settings, &viewport)?;
             // The film is gray on white: its red channel is the paper left uncovered.
@@ -521,14 +586,22 @@ endstream endobj
         assert_eq!((whole.width, whole.height, whole.planes.len()), (120, 120, 5));
         let mut joined = vec![Vec::new(); 5];
         let mut tops = Vec::new();
-        separate(&pdf, 0, 216.0, &Options::default(), plate_scale, BandLimit { pixels: MAX_PLATE_PIXELS, rows: Some(7) }, &mut |band: Band| {
-            assert_eq!((band.plates.width, band.page_height, band.plates.inks.len()), (120, 120, 5));
-            tops.push((band.top, band.plates.height));
-            for (plane, part) in joined.iter_mut().zip(&band.plates.planes) {
-                plane.extend_from_slice(part);
-            }
-            ControlFlow::Continue(())
-        })
+        separate(
+            &pdf,
+            0,
+            216.0,
+            (&Options::default(), Blending::OnPaper),
+            plate_scale,
+            BandLimit { pixels: MAX_PLATE_PIXELS, rows: Some(7) },
+            &mut |band: Band| {
+                assert_eq!((band.plates.width, band.page_height, band.plates.inks.len()), (120, 120, 5));
+                tops.push((band.top, band.plates.height));
+                for (plane, part) in joined.iter_mut().zip(&band.plates.planes) {
+                    plane.extend_from_slice(part);
+                }
+                ControlFlow::Continue(())
+            },
+        )
         .unwrap();
         assert_eq!(tops.len(), 18, "17 bands of 7 rows and one of 1: {tops:?}");
         assert_eq!(tops.last(), Some(&(119, 1)));
@@ -553,7 +626,7 @@ endstream endobj
             &pdf,
             0,
             370.0,
-            &Options::default(),
+            (&Options::default(), Blending::OnPaper),
             |w, h, scale| plate_scale_within(w, h, scale, cap),
             BandLimit { pixels: cap, rows: Some(u32::MAX) },
             &mut |band: Band| {
@@ -567,7 +640,7 @@ endstream endobj
         assert!((whole.dpi - 360.0).abs() < 0.01);
         assert_eq!((whole.width, whole.height), (200, 200));
         let mut bands = Vec::new();
-        separate(&pdf, 0, 370.0, &Options::default(), banded_scale, BandLimit { pixels: cap, rows: None }, &mut |band| {
+        separate(&pdf, 0, 370.0, (&Options::default(), Blending::OnPaper), banded_scale, BandLimit { pixels: cap, rows: None }, &mut |band| {
             let p = &band.plates;
             assert!((p.width * p.height) as f32 <= cap);
             bands.push((band.top, p.height, p.width, p.dpi, band.page_height));
@@ -581,14 +654,16 @@ endstream endobj
         assert_eq!(bands.iter().map(|b| (b.0, b.1)).collect::<Vec<_>>(), [(0, 195), (195, 10)]);
 
         let mut seen = 0;
-        separate(&pdf, 0, 370.0, &Options::default(), banded_scale, BandLimit { pixels: cap, rows: None }, &mut |_| {
+        separate(&pdf, 0, 370.0, (&Options::default(), Blending::OnPaper), banded_scale, BandLimit { pixels: cap, rows: None }, &mut |_| {
             seen += 1;
             ControlFlow::Break(())
         })
         .unwrap();
         assert_eq!(seen, 1);
         assert!(matches!(
-            separate(&pdf, 0, f32::NAN, &Options::default(), banded_scale, BandLimit { pixels: cap, rows: None }, &mut |_| ControlFlow::Continue(()),),
+            separate(&pdf, 0, f32::NAN, (&Options::default(), Blending::OnPaper), banded_scale, BandLimit { pixels: cap, rows: None }, &mut |_| {
+                ControlFlow::Continue(())
+            },),
             Err(Error::InvalidDpi)
         ));
     }

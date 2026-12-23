@@ -149,6 +149,13 @@ pub struct InterpreterSettings {
     /// mask's from its own process plates, see `SoftMask::plate`). Patch 36: the plate's
     /// `simulation` converts process colour to an output intent's CMYK.
     pub plate: Option<crate::color::Plate>,
+    /// Craft patch (plate page group): a plate blends as ISO 32000-1 has it. The page is an
+    /// isolated group that goes onto the paper when it is finished (11.4.7); Difference,
+    /// Exclusion and the non-separable modes act as Normal on a spot ink (11.7.4.2); and a
+    /// paint that overprints without specifying the ink covers the page there, as paper under
+    /// what the plate holds (11.7.4.3). When `false`, objects blend with the paper, every mode
+    /// applies to every ink, and such a paint leaves no trace. Without a `plate` it does nothing.
+    pub plate_page_group: bool,
     /// PdfCraft patch (35): told about each spot ink a paint uses (colours, images, shadings
     /// and uncoloured patterns), whether or not `plate` is set. Patch 107: while it is set, no
     /// form or image is skipped for lying outside the device's view, so the report covers them all.
@@ -184,6 +191,7 @@ impl Default for InterpreterSettings {
             cancelled: None,
             preview: false,
             plate: None,
+            plate_page_group: false,
             ink_sink: None,
             jbig2_work: hayro_syntax::MAX_PAGE_JBIG2_WORK,
         }
@@ -1173,6 +1181,7 @@ fn interpret_window<'a>(
                             matrix: Affine::IDENTITY,
                             opacity: context.get().graphics_state.non_stroke_alpha,
                             transfer_function: transfer_function.clone(),
+                            under: false,
                         })
                     })
                 {

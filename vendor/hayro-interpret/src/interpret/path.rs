@@ -526,7 +526,15 @@ fn plate_paint<'a>(
                 .ink_use(&plate.ink, plate.spots_as_process)
             {
                 InkUse::Nothing => return untouched(),
-                InkUse::Unspecified if plate.overprint && overprint => return untouched(),
+                InkUse::Unspecified if plate.overprint && overprint => {
+                    // Craft patch (plate page group): it still covers the page where it paints.
+                    if !context.settings.plate_page_group {
+                        return untouched();
+                    }
+                    s.under = true;
+                    // `sh` sets the pattern's: applied to the film of no ink, it would print.
+                    s.transfer_function = None;
+                }
                 InkUse::Paints | InkUse::Unspecified => {}
             }
             std::sync::Arc::make_mut(&mut s.shading).for_plate(plate);

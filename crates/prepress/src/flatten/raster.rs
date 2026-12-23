@@ -2,7 +2,7 @@
 //! flattens one page of a PDF.
 //!
 //! A region's image is its items written alone as a small PDF ([`page_pdf`]) and separated with
-//! [`plates`], overprint on: one plane per ink, so spot inks stay spot inks and overprint applies
+//! [`plates_with`], overprint on: one plane per ink, so spot inks stay spot inks and overprint applies
 //! per plate as on press. The planes map to the list's inks by name and come back as an
 //! [`ImageSpace::Inks`] image, which the writer clips to the region and writes as DeviceN.
 //!
@@ -49,7 +49,7 @@ use super::{
     Mask, MaskKind, Paint,
 };
 use crate::ink::{Ink, InkColor, InkId, Overprint, Process};
-use crate::plates::{Fallback, MAX_SPOT_INKS, Options, plates};
+use crate::plates::{Blending, Fallback, MAX_SPOT_INKS, Options, plates_with};
 
 /// Pixels per complex region's image. A larger region rasterizes at a lower resolution;
 /// [`RasterReport::lowest_dpi`] says how low.
@@ -80,6 +80,7 @@ pub struct Rasterizer<'a> {
     printing: Fallback,
     cms: &'a dyn CmykConversion,
     dpi: f32,
+    blending: Blending,
     report: RasterReport,
 }
 
@@ -89,7 +90,12 @@ impl<'a> Rasterizer<'a> {
     /// for every region, and separated with `printing` as the fallback.
     pub fn new(list: &'a DisplayList, settings: SerializeSettings, printing: Fallback, cms: &'a dyn CmykConversion, dpi: f32) -> Self {
         let settings = SerializeSettings { output_intent: None, ..settings };
-        Self { list, settings, printing, cms, dpi, report: RasterReport::default() }
+        Self { list, settings, printing, cms, dpi, blending: Blending::default(), report: RasterReport::default() }
+    }
+
+    /// This rasterizer with pictures that blend by `blending`.
+    pub fn with_blending(self, blending: Blending) -> Self {
+        Self { blending, ..self }
     }
 
     /// What the rasterizer has produced so far.
@@ -100,13 +106,12 @@ impl<'a> Rasterizer<'a> {
     /// The image of `region`, or `None` when it prints no ink (nothing is under a complex
     /// region to knock out).
     pub fn region(&mut self, region: &ComplexRegion) -> Result<Option<ImageItem>, WriteError> {
-        let page = self.list.page;
-        let bounds = region.path.bounding_box();
-        if !(bounds.is_finite() && page.is_finite() && self.dpi.is_finite() && self.dpi > 0.0) {
-            return Ok(None);
-        }
-        let scale = f64::from(self.dpi) / 72.0;
-        let Some((grid, lowered)) = Grid::within_budget(bounds, page, scale) else { return Ok(None) };
+        self.region_at(region, self.dpi)
+    }
+
+    /// [`Self::region`] at `dpi`.
+    pub(super) fn region_at(&mut self, region: &ComplexRegion, dpi: f32) -> Result<Option<ImageItem>, WriteError> {
+        let Some((grid, lowered)) = picture_grid(region.path.bounding_box(), self.list.page, dpi) else { return Ok(None) };
         if lowered {
             let dpi = (grid.scale * 72.0) as f32;
             self.report.lowest_dpi = Some(self.report.lowest_dpi.map_or(dpi, |d| d.min(dpi)));
@@ -117,7 +122,7 @@ impl<'a> Rasterizer<'a> {
 
         let items: Vec<Item> =
             region.items.iter().filter_map(|&i| self.list.items.get(i)).map(|i| self.alpha_masks(i, &grid)).collect::<Result<_, _>>()?;
-        let planes = self.separate(&items, &grid, true)?;
+        let planes = self.separate(&items, &grid, true, self.blending)?;
 
         let mut ids = Vec::new();
         let mut used = Vec::new();
@@ -147,6 +152,15 @@ impl<'a> Rasterizer<'a> {
             overprint: Overprint::default(),
             jpeg: None,
         }))
+    }
+
+    /// [`Self::region_at`] for a region of `list` instead of the rasterizer's list.
+    pub(super) fn region_of(&mut self, list: &DisplayList, region: &ComplexRegion, dpi: f32) -> Result<Option<ImageItem>, WriteError> {
+        let (settings, printing) = (self.settings.clone(), self.printing.clone());
+        let mut other = Rasterizer { list, settings, printing, cms: self.cms, dpi, blending: self.blending, report: self.report.clone() };
+        let image = other.region_at(region, dpi)?;
+        self.report = other.report;
+        Ok(image)
     }
 
     /// `item` with its luminosity masks, and those of the groups in it, made alpha masks over
@@ -187,7 +201,8 @@ impl<'a> Rasterizer<'a> {
             Item::Fill(FillItem { path: r.to_path(0.1), rule: FillRule::NonZero, paint: Paint::Solid(backdrop), overprint: Overprint::default() }),
             self.alpha_masks(&Item::Group(m.group.clone()), grid)?,
         ];
-        let planes = self.separate(&content, grid, false)?;
+        // Soft masks blend as on the plates of a live page: with the paper.
+        let planes = self.separate(&content, grid, false, Blending::OnPaper)?;
         let weights: Vec<[f32; 4]> = self
             .list
             .inks
@@ -243,7 +258,7 @@ impl<'a> Rasterizer<'a> {
 
     /// `items` separated over `grid`, tile by tile: per ink of the list, its plane, `None` for
     /// inks the items don't print.
-    fn separate(&self, items: &[Item], grid: &Grid, overprint: bool) -> Result<Vec<Option<Vec<u8>>>, WriteError> {
+    fn separate(&self, items: &[Item], grid: &Grid, overprint: bool, blending: Blending) -> Result<Vec<Option<Vec<u8>>>, WriteError> {
         let (w, h) = (grid.width() as usize, grid.height() as usize);
         let mut planes: Vec<Option<Vec<u8>>> = vec![None; self.list.inks.len()];
         let dpi = (grid.scale * 72.0) as f32;
@@ -263,7 +278,7 @@ impl<'a> Rasterizer<'a> {
                 let tile = Rect::new(x0, y0, x0 + rw as f64 / grid.scale + extra, y0 + rh as f64 / grid.scale + extra);
                 let sub = DisplayList { page: tile, inks: self.list.inks.clone(), items: items.to_vec() };
                 let pdf = page_pdf(&sub, self.settings.clone(), self.cms)?;
-                let p = plates(&pdf, 0, dpi, &Options { overprint, fallback: self.printing.clone() })
+                let p = plates_with(&pdf, 0, dpi, &Options { overprint, fallback: self.printing.clone() }, blending)
                     .map_err(|e| WriteError::Region(format!("separating a complex region: {e}")))?;
                 if !p.unseparated.is_empty() {
                     let spots = p.inks.iter().filter(|(_, ink)| matches!(ink, Ink::Spot(_))).count();
@@ -290,6 +305,20 @@ impl<'a> Rasterizer<'a> {
         }
         Ok(planes)
     }
+}
+
+/// The grid of a picture of `bounds` at `dpi`, and whether its resolution is lower; `None` when
+/// none can be made.
+fn picture_grid(bounds: Rect, page: Rect, dpi: f32) -> Option<(Grid, bool)> {
+    if !(bounds.is_finite() && page.is_finite() && dpi.is_finite() && dpi > 0.0) {
+        return None;
+    }
+    Grid::within_budget(bounds, page, f64::from(dpi) / 72.0)
+}
+
+/// The resolution [`Rasterizer`] makes a picture of `bounds` at when asked for `dpi`.
+pub(super) fn picture_ppi(bounds: Rect, page: Rect, dpi: f32) -> Option<f32> {
+    picture_grid(bounds, page, dpi).map(|(grid, lowered)| if lowered { (grid.scale * 72.0) as f32 } else { dpi })
 }
 
 /// A region's pixels on the device grid of the page: `x0..x1` and `y0..y1` count device pixels

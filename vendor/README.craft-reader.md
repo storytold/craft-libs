@@ -127,6 +127,24 @@ that reduces the render, in soft masks as on the page. Both default to the unpat
 behaviour. `craft_pdf::raster::render_supersampled_into` uses them; its tests are in
 `crates/pdf/tests/hard_edges.rs`.
 
+A craft-libs patch, labeled `Craft patch (plate page group)` in code comments, adds
+`InterpreterSettings::plate_page_group`, off by default. With it, a plate render blends as ISO
+32000-1 has it: the page is an isolated group put on the paper when it is finished (11.4.7), as
+patch (18) has it on screen; Difference, Exclusion and the non-separable modes act as Normal on a
+spot ink (11.7.4.2); and a paint that overprints without the plate's ink raises the coverage under
+what the plate holds (`Compose::DestOver`, `Color::paper_under`, `Device::next_group_goes_under`)
+instead of being skipped, which is 11.7.4.3 for a tint of 0. An isolated `DeviceCMYK` group is
+drawn like any other group then (patch 27 declines it): a plate has nothing to convert. Not
+covered: the cells of tiling patterns and soft masks are drawn as without it, and an overprinting
+paint with a blend mode of its own leaves the ink's amount as it is. A paint that overprints without
+the ink adds no coverage in a knockout group (also the implicit one of an operator that fills and
+strokes) and in a group that isn't isolated and has a layer of its own: the ink under it keeps its
+amount, but an isolated group around both covers less of what is under it than it should, and a
+later blend mode sees less of a backdrop. These approximations of every plate render stay with it: Hue,
+Saturation, Color and Luminosity blend each process ink by itself, and art with a blend mode in a group
+that isn't isolated and has a layer of its own doesn't blend with what is under that group. Tests:
+`tests/flatten_blending.rs` in craft-prepress.
+
 The self-draw check of hayro-interpret patch 89 runs a soft mask's group, a tiling pattern's
 cell and a Type 3 glyph's procedure inside the forms being drawn where the mask or pattern was
 set or the glyph was shown (`context::forms_drawing`, `context::drawing_within`), not inside the

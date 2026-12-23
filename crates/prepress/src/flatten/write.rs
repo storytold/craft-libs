@@ -38,6 +38,10 @@ use super::{
 };
 use crate::ink::{Ink, InkColor, InkId, InkSet, Overprint, Process, to_pdf_color};
 
+use super::notes::{PageNotes, StrokeNote};
+use craft_pdf::write::backend::paint::{LineCap, LineJoin, Stroke, StrokeDash};
+use kurbo::{Cap, Join};
+
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 /// Why writing a flattened page failed.
@@ -135,6 +139,23 @@ pub fn write_flattened_with_fonts(
 ) -> Result<(), WriteError> {
     let mut painter = Painter::new(&list.inks, cms, version);
     painter.shared = Some(fonts);
+    painter.flattened(surface, flat, raster)
+}
+
+/// [`write_flattened_with_fonts`], drawing the fills that the page's notes know as strokes as
+/// strokes.
+pub(super) fn write_flattened_with_strokes(
+    surface: &mut Surface<'_>,
+    (list, notes): (&DisplayList, &PageNotes),
+    flat: &Flattened,
+    cms: &dyn CmykConversion,
+    version: PdfVersion,
+    fonts: &mut FontMap,
+    raster: &mut dyn FnMut(&ComplexRegion) -> Result<Option<ImageItem>, WriteError>,
+) -> Result<(), WriteError> {
+    let mut painter = Painter::new(&list.inks, cms, version);
+    painter.shared = Some(fonts);
+    painter.strokes = Some(notes);
     painter.flattened(surface, flat, raster)
 }
 
@@ -242,11 +263,13 @@ struct Painter<'a, 'f> {
     fonts: HashMap<(u128, u32), Option<Font>>,
     /// Inside an `/ActualText` span, which can't nest.
     tagged: bool,
+    /// The strokes to draw as strokes.
+    strokes: Option<&'a PageNotes>,
 }
 
 impl<'a> Painter<'a, '_> {
     fn new(inks: &'a InkSet, cms: &'a dyn CmykConversion, version: PdfVersion) -> Self {
-        Self { inks, cms, max_colorants: max_colorants(version), shared: None, fonts: HashMap::new(), tagged: false }
+        Self { inks, cms, max_colorants: max_colorants(version), shared: None, fonts: HashMap::new(), tagged: false, strokes: None }
     }
 
     /// An error when a DeviceN space of `colorants` is more than the output takes.
@@ -272,12 +295,51 @@ impl<'a> Painter<'a, '_> {
     }
 
     fn fill(&mut self, s: &mut Surface<'_>, f: &FillItem, opacity: f32) -> Result<(), WriteError> {
+        if f.rule == FillRule::NonZero
+            && let Some(stroke) = self.strokes.and_then(|notes| notes.stroke(&f.path))
+        {
+            return self.stroke(s, f, stroke, opacity);
+        }
         let Some(path) = to_path(&f.path) else { return Ok(()) };
         let rule = k_fill_rule(f.rule);
         let (paint, overprint) = self.paint(&f.paint, f.overprint, Affine::IDENTITY)?;
         with_overprint(s, overprint, |s| {
             s.set_fill(Some(Fill { paint, opacity: normalized(opacity), rule }));
             s.draw_path(&path);
+        });
+        Ok(())
+    }
+
+    /// `f` as the stroke it is the outline of.
+    fn stroke(&mut self, s: &mut Surface<'_>, f: &FillItem, stroke: &StrokeNote, opacity: f32) -> Result<(), WriteError> {
+        let Some(path) = to_path(&stroke.path) else { return Ok(()) };
+        let (paint, overprint) = self.paint(&f.paint, f.overprint, stroke.transform)?;
+        let style = &stroke.style;
+        let dashes: Vec<f32> = style.dash_pattern.iter().map(|d| *d as f32).collect();
+        let stroke_with = Stroke {
+            paint,
+            width: style.width as f32,
+            miter_limit: style.miter_limit as f32,
+            line_cap: match style.start_cap {
+                Cap::Butt => LineCap::Butt,
+                Cap::Round => LineCap::Round,
+                Cap::Square => LineCap::Square,
+            },
+            line_join: match style.join {
+                Join::Miter => LineJoin::Miter,
+                Join::Round => LineJoin::Round,
+                Join::Bevel => LineJoin::Bevel,
+            },
+            opacity: normalized(opacity),
+            dash: (!dashes.is_empty()).then_some(StrokeDash { array: dashes, offset: style.dash_offset as f32 }),
+        };
+        with_overprint(s, overprint, |s| {
+            s.push_transform(&to_transform(stroke.transform));
+            s.set_fill(None);
+            s.set_stroke(Some(stroke_with));
+            s.draw_path(&path);
+            s.set_stroke(None);
+            s.pop();
         });
         Ok(())
     }

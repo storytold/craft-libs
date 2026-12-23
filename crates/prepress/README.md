@@ -122,6 +122,32 @@ The renderer's side limit (`craft_pdf::raster::MAX_SIDE`) also lowers the resolu
 - The graphics state's rendering intent is not read; transfer functions and halftones are not
   applied.
 
+## Flattener settings per page
+
+`flatten::flatten_pages` is `flatten_document` for a list of pages, each with its own
+`FlattenSettings`. Beyond the cutting options these set a resolution for pictures a gradient or
+shading reaches or a soft mask fades (shadows, glows, feathered edges), keep strokes no region cuts
+as strokes, let a picture fill its region's rectangle, write a flattened page's text as outlines,
+and turn spot inks into process color where paints overlap or where a color has more inks than the
+PDF version takes. The report lists each page's
+regions: rectangle, vector or picture, why, and the resolution. `analyze_pages` gives the same
+report without making pictures, for a preview. `pdfx1a::flatten_x1a_pages` makes a PDF/X-1a file
+with the same options.
+
+## What transparent art blends with
+
+By default objects blend with the paper, so a Screen object over bare paper vanishes from the plates.
+`Blending::PageGroup` blends as ISO 32000-1 has it: the page is an isolated group that goes onto the
+paper when it is finished (11.4.7), Difference and Exclusion act as Normal on spot inks (11.7.4.2), and
+an ink that an overprinting paint leaves alone keeps its amount (11.7.4.3). Take it in `plates_with`
+and in `FlattenSettings::blending` together, so that a flattened page separates as the live one does.
+Plates and the flattener's pictures leave some cases out, such as tiling pattern cells, soft masks and
+knockout groups: the docs of `Blending::PageGroup` list them.
+
+With either value a flattened page can still separate otherwise than the live one, for example under Hue,
+Saturation, Color and Luminosity, which blend each process ink by itself on plates and cyan, magenta and
+yellow together in vector regions. The docs of `Blending` list the known differences.
+
 ## Coverage and TAC
 
 Every reading takes `enabled`, indexed by `InkId::index` like a Separations Preview's

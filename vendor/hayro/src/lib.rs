@@ -33,7 +33,7 @@ This crate has one optional feature:
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
 
-use crate::renderer::{Edges, Renderer};
+use crate::renderer::{Edges, PlateGroup, Renderer};
 use hayro_interpret::Device;
 use hayro_interpret::FillRule;
 use hayro_interpret::InterpreterCache;
@@ -292,8 +292,14 @@ pub fn render_into<'a>(
     // background stays outside, or every separable mode but Normal, Multiply, Darken and
     // HardLight would blend with the white paper. Craft patch: a plate render keeps the
     // background inside as well, so blend modes on a separation's film blend with the paper.
-    let backdrop_inside =
-        render_settings.color_replacement.is_some() || interpreter_settings.plate.is_some();
+    // Craft patch (plate page group): unless the plate blends as the page group does.
+    device.plate_group = interpreter_settings
+        .plate
+        .as_ref()
+        .filter(|_| interpreter_settings.plate_page_group)
+        .map(PlateGroup::new);
+    let backdrop_inside = render_settings.color_replacement.is_some()
+        || (interpreter_settings.plate.is_some() && device.plate_group.is_none());
     if backdrop_inside {
         device.push_transparency_group(1.0, None, BlendMode::Normal);
     }
@@ -310,6 +316,8 @@ pub fn render_into<'a>(
     });
     if !backdrop_inside {
         device.push_transparency_group(1.0, None, BlendMode::Normal);
+        // Craft patch (plate page group): the page group is isolated.
+        device.set_isolated();
     }
 
     interpret_page(page, &mut state, &mut device);

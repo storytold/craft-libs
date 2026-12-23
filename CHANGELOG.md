@@ -69,6 +69,31 @@ All crates share the workspace version. See [the versioning policy](docs/version
   scrolls back; they were swapped. When the bars take lanes of their own, the horizontal bar leaves the corner under
   the vertical bar, at the left. With overlay bars, the horizontal track spans the full width.
 
+### craft-prepress: flattener settings per page
+
+- `flatten::flatten_pages` flattens a list of pages, each with its own `FlattenSettings`:
+  - `gradient_dpi`: the resolution of pictures a gradient, mesh or function-based shading reaches, or a
+    soft mask fades (shadows, glows, feathered edges);
+  - `keep_strokes`: a stroke no region cuts stays a stroke with its width, caps, joins and dashes;
+  - `clip_regions: false`: a picture fills its region's rectangle and replaces the art under it;
+  - `outline_text`: text on a page where something was flattened becomes outlines;
+  - `spot_overlaps` and `over_limit`: spot inks become process color where paints overlap, or where a
+    color has more inks than the PDF version takes. The report gives the count and the ink names.
+    An overprinting object over such art can then print another amount of ink: `PageRegions::overprints`
+    lists them.
+- `FlattenDocumentReport::regions` lists each page's regions: rectangle, vector or picture, what made it
+  a picture, and its resolution. `flatten::analyze_pages` returns the same report without making
+  pictures.
+- `pdfx1a::flatten_x1a_pages` is `flatten_x1a` with these options.
+- `flatten_document`, `flatten_page` and `flatten_x1a` write the same files as before.
+
+### craft-prepress: transparent art can blend as the PDF standard has it
+
+- `Blending::PageGroup`, for `plates_with`, `plates_in_bands_with` and `FlattenSettings::blending`: objects blend with
+  each other and not with the paper, so a Screen or Difference object over bare paper keeps its color; Difference and
+  Exclusion act as Normal on spot inks; and an ink that an overprinting paint leaves alone keeps its amount over
+  partly transparent art. The default, `Blending::OnPaper`, is the output of before.
+
 ### craft-ui, craft-platform: a text caret follows the system's blink setting
 
 - Text fields, the notes view and the canvas text editor blink their caret for the times the system gives, and keep it
