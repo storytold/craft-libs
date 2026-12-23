@@ -434,12 +434,13 @@ impl<C: Component> PartsCx<'_, C> {
     /// Declares `run` as a selection part: read-only text that a press focuses, drag and double click select and Copy
     /// copies, and that Tab and F6 pass over. `paint` shows it with `PaintUi::selectable_text` and the same run in
     /// the state's colours. Its text is the component's own: it has no node of its own, so the component's node
-    /// names it. An elided run cannot be one, since the selection counts the characters shown.
+    /// names it. It shows without the capitals its look sets. An elided run cannot be one, since the selection counts the
+    /// characters shown.
     pub fn selectable_text(&mut self, part: impl Into<PartRef>, run: &TextRun<'_>) {
         debug_assert!(!(run.wrap.cuts() || matches!(run.wrap, Wrap::Clamp(_))), "a selection part shows its whole text");
         let part = part.into();
         debug_assert!(self.text.selections.iter().all(|decl| decl.part != part), "selection part {part:?} declared twice");
-        self.text.selections.push(SelectDecl { part, text: run.full_text(), multiline: run.wrap == Wrap::Wrap });
+        self.text.selections.push(SelectDecl { part, text: run.as_written().full_text(), multiline: run.wrap == Wrap::Wrap });
     }
 
     /// Sets whether an Escape in the already registered text part leaves its key focus.
@@ -883,6 +884,7 @@ fn prepare(
     let read_only = core.resolved.read_only || !enabled;
     // The tokens of the place the field is shown in, read only for an ink of its own or a disabled field.
     let place = (decl.options.ink.is_some() || !enabled).then(|| crate::runtime::env::Env::of(ui));
+    let ink = decl.options.color.as_ref().map_or(ink, |color| core.state.resolve(color).egui());
     let ink = match (decl.options.ink, &place) {
         (Some(own), Some(place)) => crate::style::ink_color(&place.tokens, own),
         _ => ink,
@@ -957,6 +959,7 @@ fn prepare(
         state.select_on_click = false;
     }
     let inline_underline = decl.options.inline && scrubs && !focused && (core.response.hovered() || core.press.phase.is_drag());
+    let placeholder = decl.options.placeholder_shown();
     let mut out = adapter::run(
         state,
         adapter::AdapterIn {
@@ -987,7 +990,7 @@ fn prepare(
             ink,
             intents: &mut core.intents,
             list_open,
-            placeholder: decl.options.placeholder.as_ref().map(|label| label.as_str()),
+            placeholder: placeholder.as_deref(),
             caret_visible,
             underline,
             inline_underline,

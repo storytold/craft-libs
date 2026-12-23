@@ -2,10 +2,11 @@
 
 use crate::primitives::{ColorRanges, TextLayout, Wrap};
 use crate::runtime::env::{Label, Message};
-use crate::style::Ink;
+use crate::style::{Ink, LetterCase, Stateful, StyleColor, TextLook};
 use craft_behavior::{PartKey, TextPos};
 use craft_theme::TypeRole;
 use egui::Rect;
+use std::borrow::Cow;
 use std::marker::PhantomData;
 use std::ops::Range;
 use std::sync::Arc;
@@ -99,6 +100,16 @@ pub struct TextOptions {
     /// it, since a role's line height no longer measures the text: a single-line part centres that row on the part
     /// rather than on the role's baseline, which a row taller than the role's would leave.
     pub size: Option<f32>,
+    /// The text is set in the role's semibold face; a monospace text has one weight.
+    pub strong: bool,
+    /// A factor on the text's size, the role's or [`size`](Self::size).
+    pub scale: f32,
+    /// The text's colour per state; `None` takes the surface's ink. [`ink`](Self::ink) and a disabled part's colour come
+    /// before it. Boxed: every component's run holds its text options on the stack, nested containers' too.
+    pub color: Option<Box<Stateful<StyleColor>>>,
+    /// How the placeholder's letters are set; `None` shows them as written. The text itself always shows as written: its
+    /// letters are the value.
+    pub placeholder_case: Option<LetterCase>,
     /// A multi-line text starts at the top of its part; unset, it is centred on the part's height, as a single line is.
     pub top: bool,
     /// The text colour; `None` takes the surface's ink. A disabled part shows the disabled text colour whatever this is.
@@ -300,6 +311,10 @@ impl Default for TextOptions {
             mono: false,
             role: TypeRole::Body,
             size: None,
+            strong: false,
+            scale: 1.0,
+            color: None,
+            placeholder_case: None,
             top: false,
             ink: None,
             tab: TabKey::default(),
@@ -352,6 +367,30 @@ impl TextOptions {
     /// Options with every default.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Sets the text in `look`: its role (the monospace role as [`mono`](Self::mono) text on the line of the role set
+    /// before), weight, size and colour. Its letter case goes to the placeholder alone.
+    #[must_use]
+    pub fn set_in(mut self, look: &TextLook) -> Self {
+        // design: allow[style/text-role](the editor takes the look apart, as `TextRun::look` does for a run)
+        match look.role {
+            TypeRole::Mono => self.mono = true,
+            role => self.role = role,
+        }
+        self.strong = look.strong;
+        self.scale = look.scale;
+        self.color = Some(Box::new(look.color.clone()));
+        self.placeholder_case = Some(look.letter_case());
+        self
+    }
+
+    /// The placeholder in its letter case.
+    pub(crate) fn placeholder_shown(&self) -> Option<Cow<'_, str>> {
+        self.placeholder.as_ref().map(|text| match self.placeholder_case {
+            Some(LetterCase::Upper) => Cow::Owned(craft_i18n::to_display_upper(text.as_str())),
+            _ => Cow::Borrowed(text.as_str()),
+        })
     }
 
     #[doc(hidden)]

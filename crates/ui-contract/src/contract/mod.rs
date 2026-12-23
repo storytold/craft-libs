@@ -956,13 +956,13 @@ pub trait Collection: Component + HasProps + Meta<Shape = shape::Items> {
     /// default is the height of `CollectionProps::empty` laid out at `width`; an override replaces the empty text, so
     /// it replaces `empty` as well.
     fn empty_height(&self, width: f32, ui: &Ui, cx: &StyleCx<'_>) -> f32 {
-        self.items().empty.as_ref().map_or(0.0, |text| items::empty_text::height(ui, cx.tokens, text, width))
+        self.items().empty.as_ref().map_or(0.0, |text| items::empty_text::height(ui, cx, text, width))
     }
 
     /// The width the empty state asks for where the collection takes its width from its content. The default is
     /// `CollectionProps::empty` on one line.
     fn empty_width(&self, ui: &Ui, cx: &StyleCx<'_>) -> f32 {
-        self.items().empty.as_ref().map_or(0.0, |text| items::empty_text::width(ui, cx.tokens, text))
+        self.items().empty.as_ref().map_or(0.0, |text| items::empty_text::width(ui, cx, text))
     }
 
     /// Whether the `PartsCx::in_body` parts are document content, whose places are data (a graph's wires and notes, as

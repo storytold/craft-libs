@@ -53,8 +53,14 @@ pub struct TextRun<'a> {
     pub rotation: f32,
     /// The colour of the link spans; `None` takes the link look's.
     pub link_color: Option<Color32>,
-    /// The factor on the role's size the run is set at: 1 but in a zoomed view that holds a text's size on screen.
+    /// The factor on the role's size the run is set at: 1 but in a zoomed view that holds a text's size on screen. The
+    /// factor of the run's look multiplies with it.
     pub size_scale: f32,
+    /// The look's own factor on the role's size ([`look`](Self::look)).
+    pub(super) look_scale: f32,
+    /// Each span's text as it is written, where the look set capitals that its role does not: what a tooltip and assistive
+    /// technology get of a run that is cut, and what a selection copies.
+    pub(super) written: Option<Vec<String>>,
 }
 
 impl<'a> TextRun<'a> {
@@ -75,6 +81,8 @@ impl<'a> TextRun<'a> {
             rotation: 0.0,
             link_color: None,
             size_scale: 1.0,
+            look_scale: 1.0,
+            written: None,
         }
     }
 
@@ -96,11 +104,46 @@ impl<'a> TextRun<'a> {
     pub fn role(mut self, role: TypeRole) -> Self {
         self.role = role;
         if role.letter_case() == LetterCase::Upper {
-            for span in &mut self.spans {
-                span.text = Cow::Owned(craft_i18n::to_display_upper(&span.text));
-            }
+            self.capitalize();
         }
         self
+    }
+
+    /// Sets the role, the letter case, the weight and the size of `look`: everything a style says about a text but its
+    /// colour, which depends on the state (`cx.resolve(&look.color)`). The look's factor on the size multiplies with the
+    /// run's own ([`size_scale`](Self::size_scale)), whichever is set first.
+    pub fn look(mut self, look: &crate::style::TextLook) -> Self {
+        // design: allow[style/text-role](the one place a run takes a look apart)
+        self.role = look.role;
+        self.look_scale = look.scale;
+        for span in &mut self.spans {
+            span.strong |= look.strong;
+        }
+        self = self.as_written().into_owned();
+        if look.letter_case() == LetterCase::Upper {
+            let written = (self.role.letter_case() != LetterCase::Upper).then(|| self.spans.iter().map(|span| span.text.to_string()).collect());
+            self.capitalize();
+            self.written = written;
+        }
+        self
+    }
+
+    fn capitalize(&mut self) {
+        for span in &mut self.spans {
+            span.text = Cow::Owned(craft_i18n::to_display_upper(&span.text));
+        }
+    }
+
+    /// This run without the capitals its look set: a text the user selects and copies is its letters. The capitals of its
+    /// role stay.
+    pub(crate) fn as_written(&self) -> Cow<'_, TextRun<'a>> {
+        let Some(written) = &self.written else { return Cow::Borrowed(self) };
+        let mut run = self.clone();
+        for (span, written) in run.spans.iter_mut().zip(written) {
+            span.text = Cow::Owned(written.clone());
+        }
+        run.written = None;
+        Cow::Owned(run)
     }
 
     /// Sets the colour of the run's link spans.
@@ -142,10 +185,16 @@ impl<'a> TextRun<'a> {
     }
 
     /// Sets the run at `scale` times its role's size: a zoomed view's text that keeps a readable size on screen
-    /// draws at the zoom's inverse within its bounds.
+    /// draws at the zoom's inverse within its bounds. It multiplies with the factor of the run's look
+    /// ([`look`](Self::look)), whichever is set first; a second `size_scale` replaces the first.
     pub fn size_scale(mut self, scale: f32) -> Self {
         self.size_scale = scale;
         self
+    }
+
+    /// The factor on the role's size the run is laid out at: its own and its look's.
+    pub(super) fn scale(&self) -> f32 {
+        self.size_scale * self.look_scale
     }
 
     /// Cuts the run with an ellipsis at the end.
@@ -306,13 +355,14 @@ pub(crate) struct TextEnv<'a> {
     pub fonts: StackFacts,
 }
 
-/// The baseline of a control's line of `role` whose centre line lies at `centre`: where a one-line text of `role` in
-/// its own face sits with its row centred on the centre line, as `Draw::text` centres a line in a taller rect. Every
-/// text in the line sits on it, whatever its face or size: a select's face, a field's mono digits and the smaller unit
-/// after them. A text part set at a size of the caller's own is the one text that centres its own row on its part
-/// instead, since a row taller than the role's would carry the part's text out of it (`TextOptions::size`).
-pub(crate) fn line_baseline(ctx: &Context, env: &TextEnv<'_>, role: TypeRole, centre: f32) -> f32 {
-    let line = TextRun::new("x").role(role).layout(ctx, env, f32::INFINITY);
+/// The baseline of a control's line of `role` at `scale` times its size whose centre line lies at `centre`: where a
+/// one-line text of `role` in its own face sits with its row centred on the centre line, as `Draw::text` centres a line
+/// in a taller rect. Every text in the line sits on it, whatever its face or size: a select's face, a field's mono
+/// digits and the smaller unit after them. A text part set at a size of the caller's own is the one text that centres
+/// its own row on its part instead, since a row taller than the role's would carry the part's text out of it
+/// (`TextOptions::size`).
+pub(crate) fn line_baseline(ctx: &Context, env: &TextEnv<'_>, role: TypeRole, scale: f32, centre: f32) -> f32 {
+    let line = TextRun::new("x").role(role).size_scale(scale).layout(ctx, env, f32::INFINITY);
     centre - line.size().y / 2.0 + line.first_baseline
 }
 
@@ -477,6 +527,8 @@ impl LayoutQuery<'_> {
                 rotation: self.run.rotation,
                 link_color: self.run.link_color,
                 size_scale: self.run.size_scale,
+                look_scale: self.run.look_scale,
+                written: self.run.written.clone(),
             },
             tokens: self.tokens,
             token_values: self.token_values.clone(),
@@ -628,11 +680,21 @@ impl TextRun<'_> {
         };
         let changed = full.as_ref().is_some_and(|full| galley.job.text != *full);
         let elided = galley.elided || changed;
-        let original = full.filter(|_| changed).map(|full| Arc::<str>::from(full.as_ref()));
+        let original = match &self.written {
+            Some(written) => Some(Arc::from(written.concat())),
+            None => full.filter(|_| changed).map(|full| Arc::<str>::from(full.as_ref())),
+        };
         let mut layout = TextLayout::from_job(aligned_rows(galley, self.align, self.is_rtl(env), ctx.pixels_per_point()), elided, original);
         layout.rotation = self.rotation;
         layout.flags = flags;
         layout
+    }
+
+    /// The run's width on one line in the scope of `cx`: a host keeps the room for a text another component draws.
+    pub fn width_in(&self, cx: &crate::style::StyleCx<'_>) -> f32 {
+        let fonts = crate::fonts::stack_facts(cx.frame_ctx());
+        let env = TextEnv { tokens: cx.tokens, direction: cx.direction, ink: Color32::PLACEHOLDER, fonts };
+        self.layout(cx.frame_ctx(), &env, f32::INFINITY).size().x
     }
 
     /// The whole layout and the width at its readable least, sharing the cached unbounded layout.
@@ -713,7 +775,7 @@ impl TextRun<'_> {
             };
             let background = if span.highlight { to_color(env.tokens.color.state.r#match) } else { Color32::TRANSPARENT };
             let mut format = span_format(env.tokens, env.fonts, self.role, span, color, background);
-            format.font_id.size *= self.size_scale;
+            format.font_id.size *= self.scale();
             if span.underline {
                 format.underline = egui::Stroke::new(env.tokens.stroke.thin, color);
             }
@@ -1008,7 +1070,7 @@ impl TextLayout {
         Self::from_job(galley, elided, full)
     }
 
-    /// The layout of `galley`; `full` is the full text when it differs from the galley's.
+    /// The layout of `galley`; `full` is the full text as it is written when it differs from the galley's.
     pub(super) fn from_job(galley: Arc<Galley>, elided: bool, full: Option<Arc<str>>) -> TextLayout {
         let first_baseline = galley.rows.first().map_or(0.0, |placed| match placed.row.glyphs.first() {
             Some(glyph) => placed.pos.y + glyph.pos.y,
@@ -1022,7 +1084,7 @@ impl TextLayout {
         TextLayout { galley, runs: Arc::default(), ..self }
     }
 
-    /// The full text, as the tooltip and accessible name of an elided run.
+    /// The full text as it is written, whatever letters it is painted in: the tooltip and accessible name of an elided run.
     pub fn full(&self) -> &str {
         self.full.as_deref().unwrap_or(&self.galley.job.text)
     }
@@ -1171,6 +1233,42 @@ pub(crate) mod memo_tests {
 
     fn entries(ctx: &Context) -> usize {
         with_memo(ctx, |memo| memo.len())
+    }
+
+    /// A look for body text in no colour of its own.
+    fn body_look() -> crate::style::TextLook {
+        crate::style::TextLook::new(TypeRole::Body, craft_theme::Stateful::new(StyleColor(egui::Color32::PLACEHOLDER)))
+    }
+
+    #[trial]
+    fn a_runs_own_size_and_its_looks_multiply_in_either_order() {
+        let tokens = tokens();
+        let env = env(&tokens);
+        let plain = || TextRun::new("a line of text").role(TypeRole::Body);
+        let (mut larger, same) = (body_look(), body_look());
+        larger.scale = 1.5;
+        pass(&Context::default(), |ctx| {
+            let width = |run: TextRun<'_>| run.layout(ctx, &env, f32::INFINITY).size().x;
+            let (double, triple) = (width(plain().size_scale(2.0)), width(plain().size_scale(3.0)));
+            let before = width(plain().size_scale(2.0).look(&larger));
+            let after = width(plain().look(&larger).size_scale(2.0));
+            // As in a run without a look, the last factor of its own stands.
+            let last = width(plain().look(&same).size_scale(2.0).size_scale(3.0));
+            assert!(triple > double);
+            assert_eq!([before, after, last], [triple; 3]);
+        });
+    }
+
+    #[trial]
+    fn a_selection_takes_the_capitals_of_a_role_and_not_those_of_a_look() {
+        let texts = |run: TextRun<'_>| (run.full_text(), run.as_written().full_text());
+        let mut capitals = body_look();
+        capitals.case = Some(craft_theme::LetterCase::Upper);
+        assert_eq!(texts(TextRun::new("Straße").look(&capitals)), ("STRASSE".to_owned(), "Straße".to_owned()));
+        let caption = body_look().in_role(TypeRole::SectionCaption);
+        for run in [TextRun::new("Layers").role(TypeRole::SectionCaption), TextRun::new("Layers").look(&caption)] {
+            assert_eq!(texts(run), ("LAYERS".to_owned(), "LAYERS".to_owned()));
+        }
     }
 
     #[trial]

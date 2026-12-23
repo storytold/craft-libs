@@ -449,7 +449,8 @@ impl SurfaceLook {
     }
 }
 
-/// A component's text.
+/// A component's text. The component lays it out and draws it with `TextRun::look`, which applies all of it but the
+/// colour.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct TextLook {
@@ -459,12 +460,82 @@ pub struct TextLook {
     pub color: Stateful<StyleColor>,
     /// The fill the text is painted on when that is not the component's surface fill.
     pub ground: Option<Stateful<StyleColor>>,
+    /// How the letters are set; `None` sets them as the role does. The accessible name stays as written. Text the user edits
+    /// or copies (a text or number field's value, a selectable text) takes no capitals from here, as its letters are the
+    /// value; a field's placeholder, unit and other fixed text do.
+    pub case: Option<craft_theme::LetterCase>,
+    /// Set in the role's semibold face. A monospace text has one weight and stays as it is.
+    pub strong: bool,
+    /// A factor on the role's size.
+    pub scale: f32,
 }
 
 impl TextLook {
     /// A text look.
     pub fn new(role: TypeRole, color: Stateful<StyleColor>) -> Self {
-        TextLook { role, color, ground: None }
+        TextLook { role, color, ground: None, case: None, strong: false, scale: 1.0 }
+    }
+
+    /// This look in `role`: its colour, case, weight and factor on the size stay.
+    #[must_use]
+    pub fn in_role(&self, role: TypeRole) -> Self {
+        TextLook { role, ..self.clone() }
+    }
+
+    /// This look in the role of `other`, a text it stands beside.
+    #[must_use]
+    pub fn in_role_of(&self, other: &TextLook) -> Self {
+        self.in_role(other.role)
+    }
+
+    /// This look for a value the user edits or copies, whose letters are the value: without the capitals the look sets.
+    /// The capitals of its role stay.
+    #[must_use]
+    pub fn as_written(&self) -> Self {
+        TextLook { case: self.case.filter(|case| *case != craft_theme::LetterCase::Upper), ..self.clone() }
+    }
+
+    /// This look for a text that a component shows among a host's own, set in `host`: the host's case where this look
+    /// names none, its weight, and its size on top of this look's. The role and the colour stay this look's.
+    #[must_use]
+    pub fn set_in(&self, host: &TextLook) -> Self {
+        TextLook { case: self.case.or(host.case), strong: self.strong || host.strong, scale: self.scale * host.scale, ..self.clone() }
+    }
+
+    /// The height of a line of the text: the role's line height at the look's size.
+    pub fn line_height(&self, sizes: &craft_theme::TypeTokens) -> f32 {
+        sizes.get(self.role).line_height * self.scale
+    }
+
+    /// The height of a line of the text where a change made it higher than a line of `own`, the role the component sets the
+    /// text in, else 0: what a measure that makes no room for the line of `own` takes the largest of ([`grown`](super::grown)).
+    pub fn grown_line(&self, own: TypeRole, sizes: &craft_theme::TypeTokens) -> f32 {
+        super::grown(self.line_height(sizes), sizes.get(own).line_height)
+    }
+
+    /// The size of the text in points: the role's at the look's scale.
+    pub fn size(&self, sizes: &craft_theme::TypeTokens) -> f32 {
+        sizes.get(self.role).size * self.scale
+    }
+
+    /// What the size of a laid-out text depends on, as the key of a size a component keeps: all of the look but its
+    /// colours.
+    pub fn layout_key(&self) -> impl std::hash::Hash + Eq + 'static {
+        (self.role, self.case, self.strong, self.scale.to_bits())
+    }
+
+    /// How the letters are set: the look's own case, or the role's.
+    pub fn letter_case(&self) -> craft_theme::LetterCase {
+        self.case.unwrap_or(self.role.letter_case())
+    }
+
+    /// `text` in the look's letter case, for fixed text a component hands on as a string (a field's placeholder);
+    /// `TextRun::look` sets the case of what it draws.
+    pub fn cased<'t>(&self, text: &'t str) -> std::borrow::Cow<'t, str> {
+        match self.letter_case() {
+            craft_theme::LetterCase::Upper => std::borrow::Cow::Owned(craft_i18n::to_display_upper(text)),
+            _ => std::borrow::Cow::Borrowed(text),
+        }
     }
 
     /// Declares the fill the text is painted on, for a text that sits on a part's own fill.

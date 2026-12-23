@@ -424,9 +424,15 @@ impl<'a> Draw<'a> {
     /// height ([`line_baseline`](Self::line_baseline)): a field's unit, in a smaller role than the field's text, sits
     /// on the text's baseline.
     pub fn text_on_line(&self, rect: Rect, run: &TextRun<'_>, line: TypeRole) -> TextLayout {
+        self.text_on_line_at(rect, run, line, 1.0)
+    }
+
+    /// [`text_on_line`](Self::text_on_line) for a line whose text is set at `scale` times its role's size, as a text
+    /// look's `scale` sets it.
+    pub fn text_on_line_at(&self, rect: Rect, run: &TextRun<'_>, line: TypeRole, scale: f32) -> TextLayout {
         let layout = run.layout(self.painter.ctx(), &self.text_env(), rect.width());
         let x = self.text_x(rect, run, &layout);
-        let baseline = self.line_baseline(rect.center().y, line);
+        let baseline = super::text::line_baseline(self.painter.ctx(), &self.text_env(), line, scale, rect.center().y);
         self.galley(Pos2::new(x, baseline - layout.first_baseline), &layout);
         layout
     }
@@ -434,7 +440,13 @@ impl<'a> Draw<'a> {
     /// The baseline of a control's line of `role` whose centre line lies at `centre`: every text in the line sits on
     /// it, whatever its face or size (`text::line_baseline`).
     pub fn line_baseline(&self, centre: f32, role: TypeRole) -> f32 {
-        super::text::line_baseline(self.painter.ctx(), &self.text_env(), role, centre)
+        super::text::line_baseline(self.painter.ctx(), &self.text_env(), role, 1.0, centre)
+    }
+
+    /// [`line_baseline`](Self::line_baseline) for a line of text set in `look`.
+    pub fn look_baseline(&self, centre: f32, look: &crate::style::TextLook) -> f32 {
+        let line = self.layout(&TextRun::new("x").look(look), f32::INFINITY);
+        centre - line.size().y / 2.0 + line.first_baseline
     }
 
     /// Records the screen y `center` as the component's line, which a row label beside it lines up with. The text the

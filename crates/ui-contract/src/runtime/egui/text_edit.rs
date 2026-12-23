@@ -36,6 +36,10 @@ pub(crate) struct Edit<'a> {
     pub role: TypeRole,
     /// The text size in points in place of the role's (`TextOptions::size`).
     pub size: Option<f32>,
+    /// The text is set in the role's semibold face (`TextOptions::strong`).
+    pub strong: bool,
+    /// A factor on the size (`TextOptions::scale`).
+    pub scale: f32,
     /// A multi-line text starts at the top of the rect (`TextOptions::top`).
     pub top: bool,
     pub ink: Color32,
@@ -57,8 +61,7 @@ pub(crate) struct Edit<'a> {
     /// is not clipped to `rect`.
     pub galley: Option<std::sync::Arc<egui::Galley>>,
     /// The screen y of the baseline a single line without a laid-out galley sits on: its control's line's, which a
-    /// text in another face (mono digits) shares. `None` centres the line's row on the rect's centre line, and a text
-    /// whose size is the caller's own is centred there whatever this says.
+    /// text in another face (mono digits) shares. `None` centres the line's row on the rect's centre line.
     pub baseline: Option<f32>,
     /// How far a multi-line text taller than `rect` is scrolled up inside it, in points; the text part owns the offset
     /// (`text_adapter`), and a single line or a laid-out galley ignores it.
@@ -123,6 +126,8 @@ pub(crate) fn show(ui: &mut Ui, env: &crate::runtime::env::Env, edit: Edit<'_>) 
         inline_underline,
         role,
         size,
+        strong,
+        scale,
         top,
         ink,
         filter,
@@ -148,12 +153,11 @@ pub(crate) fn show(ui: &mut Ui, env: &crate::runtime::env::Env, edit: Edit<'_>) 
     // Behind selected text and the selected text itself: the selected-text roles every text surface reads.
     let selection = (tokens.color.state.text_selection, tokens.color.state.text_selection_ink);
     let facts = crate::fonts::stack_facts(ui.ctx());
-    let mut font_id = tokens.font(facts, role, mono);
-    // A size of the caller's own keeps the role's face; the optical size follows the size the text is set at.
+    let mut font_id = tokens.font_weighted(facts, role, mono, strong);
+    // A size of the caller's own keeps the role's face, and the optical size follows it. A look's factor on the size
+    // leaves the optical size alone, as it does in a label.
     let optical_size = tokens.optical_size(facts, role, mono).map(|role_size| size.unwrap_or(role_size));
-    if let Some(size) = size {
-        font_id.size = size;
-    }
+    font_id.size = size.unwrap_or(font_id.size) * scale;
     let had_focus = ui.memory(|memory| memory.has_focus(id));
     // Tab, Shift+Tab or F6 moved the focus in this pass, to this widget's `holder` or away from every stop.
     let keyed_to = (!had_focus && crate::runtime::focus::move_this_pass(ui.ctx()) == crate::runtime::focus::FocusMove::Keys)
@@ -223,11 +227,11 @@ pub(crate) fn show(ui: &mut Ui, env: &crate::runtime::env::Env, edit: Edit<'_>) 
         elided.set(cut);
         galley
     };
-    let hint_text = hint.map(|hint| egui::RichText::new(hint).font(FontId::proportional(font_id.size)));
+    let hint_family = if mono || !strong { egui::FontFamily::Proportional } else { font_id.family.clone() };
+    let hint_text = hint.map(|hint| egui::RichText::new(hint).font(FontId::new(font_id.size, hint_family)));
     // A single-line edit runs in a rect one text row tall, or the part's height when that is taller, placed so the
     // text's baseline is `baseline`, else centred on the part's centre line. egui centres the row in the rect, whatever
-    // row it allocates from the rect's top. A text whose size is the caller's own is centred on the part too: its row is
-    // taller than the role's, so the role's baseline would lift the row and its clip out of the top of the part.
+    // row it allocates from the rect's top.
     let rect = if multiline || galley.is_some() {
         rect
     } else {
@@ -245,10 +249,8 @@ pub(crate) fn show(ui: &mut Ui, env: &crate::runtime::env::Env, edit: Edit<'_>) 
         };
         let row = probe.size().y;
         let first_baseline = probe.rows.first().and_then(|placed| placed.row.glyphs.first().map(|glyph| placed.pos.y + glyph.pos.y));
-        // The row sits on the control's baseline, which every text of the line shares. A size of the caller's own sets
-        // a row taller than the role's that this baseline would carry out of the part's top, so that row is centred on
-        // the part's centre line instead, where the role's own row sits.
-        let centre = match baseline.zip(first_baseline).filter(|_| size.is_none()) {
+        // The row sits on the control's baseline, which every text of the line shares.
+        let centre = match baseline.zip(first_baseline) {
             Some((baseline, first)) => baseline - first + row / 2.0,
             None => rect.center().y,
         };

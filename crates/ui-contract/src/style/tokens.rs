@@ -164,6 +164,7 @@ impl UiTokens {
     /// stack of `facts` has one, and in the proportional family otherwise, so text never lands in a family with no
     /// faces. The condensed slot draws in the [`TAB_TITLE`] family when the stack has one, and as the semibold slot
     /// otherwise.
+    #[cfg(all(feature = "testing", any(test, feature = "suite")))]
     pub(crate) fn font(&self, facts: StackFacts, role: TypeRole, mono: bool) -> FontId {
         self.font_weighted(facts, role, mono, false)
     }

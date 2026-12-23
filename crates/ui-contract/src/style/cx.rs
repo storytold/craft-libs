@@ -521,6 +521,13 @@ impl<'a> StyleCx<'a> {
         })
     }
 
+    /// The colour of text on `surface`: the ink of its kind, or of the surface around the component where it has none, and
+    /// `text.disabled` when disabled.
+    pub fn text_on(&self, surface: &SurfaceLook) -> Stateful<StyleColor> {
+        let ink = self.ink(surface.kind.map_or(self.surface_ink, |kind| kind.ink()));
+        Stateful::new(ink).off(States::new(ink, ink, ink, self.color(self.tokens.color.text.disabled)))
+    }
+
     /// The height, icon side, padding, gap and field widths of a control at the ambient size.
     pub fn control(&self) -> ControlMetrics {
         self.control_of(self.size)

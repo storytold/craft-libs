@@ -1284,10 +1284,11 @@ pub(crate) fn run(state: &mut TextState, mut input: AdapterIn<'_>) -> AdapterOut
     // the widget's single line would take Up and Down to its start and end.
     filter.vertical_arrows &= !reports_up_down(input.options);
     // A single line sits on the baseline of its control's line, whatever its face: a number field's mono digits on
-    // the body text's.
-    let baseline = (!input.options.multiline()).then(|| {
+    // the body text's. A text whose size is the caller's own is centred on the part instead: its row is taller than the
+    // role's, so the role's baseline would lift the row and its clip out of the top of the part.
+    let baseline = (!input.options.multiline() && input.options.size.is_none()).then(|| {
         let text_env = super::text::TextEnv { tokens: &env.tokens, direction: env.direction, ink: input.ink, fonts: crate::fonts::stack_facts(ctx) };
-        super::text::line_baseline(ctx, &text_env, input.options.role, input.rect.center().y)
+        super::text::line_baseline(ctx, &text_env, input.options.role, input.options.scale, input.rect.center().y)
     });
     let before_widget = display.clone();
     // A single line no one was editing: no focus last pass, no draft, composition, edit or selection set this pass.
@@ -1332,6 +1333,8 @@ pub(crate) fn run(state: &mut TextState, mut input: AdapterIn<'_>) -> AdapterOut
         inline_underline: input.inline_underline,
         role: input.options.role,
         size: input.options.size,
+        strong: input.options.strong,
+        scale: input.options.scale,
         top: input.options.top,
         ink: input.ink,
         filter,
@@ -1544,6 +1547,8 @@ pub(crate) fn show_selectable(ui: &mut Ui, text: Selectable<'_>) -> Option<crate
             inline_underline: false,
             role: run.role,
             size: None,
+            strong: false,
+            scale: run.scale(),
             top: false,
             ink,
             filter: egui_focus::event_filter(keep, false),
