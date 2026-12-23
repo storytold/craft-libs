@@ -4,6 +4,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-bizchart: new crate, layout for business charts
+
+- `layout` turns a `ChartSpec` (stacked, 100% and clustered charts, as columns and as bars) into a `DisplayList` of
+  rectangles, lines, paths and text anchors in points. The app measures the text and draws the list.
+- `NumberFormat` and `round_preserving_total` write a chart's numbers the same way in every app.
+- Other chart kinds are read and written, and `layout` returns `LayoutError::UnsupportedKind` for them.
+
 ### craft-ui-patterns: Save for Web lists its formats as GIF, JPEG, PNG-8, PNG-24, WBMP, WebP
 
 - `WebFormat::ALL`, the order of Save for Web's format list, is GIF, JPEG, PNG-8, PNG-24, WBMP, then WebP. It was GIF,
