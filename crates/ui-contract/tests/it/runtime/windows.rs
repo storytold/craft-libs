@@ -5595,6 +5595,147 @@ fn a_hidden_or_minimized_window_is_under_no_point() {
     assert_eq!(under(false), (Some(ViewportId::ROOT), false), "the palette minimized: the main window is under the point");
 }
 
+/// A window that passes the pointer to the windows behind it (a tooltip's) is under no point: the main window's points
+/// behind it are not covered. The same window that takes the pointer covers them.
+#[trial]
+fn a_window_that_passes_the_pointer_covers_nothing() {
+    for passes_pointer in [true, false] {
+        let windows = Windows::new();
+        let main = Rect::from_min_size(Pos2::ZERO, Vec2::new(1200.0, 800.0));
+        let placed = Rect::from_min_size(Pos2::new(200.0, 100.0), Vec2::new(300.0, 200.0));
+        windows.root_info(ViewportInfo { inner_rect: Some(main), outer_rect: Some(main), ..ViewportInfo::default() });
+        let frame = || {
+            windows.frame(vec![], vec![], |ui| {
+                Palette::new("tool", Some(WindowSpec::tool().passes_pointer(passes_pointer))).show(ui, |ui, _| {
+                    ui.allocate_exact_size(placed.size(), egui::Sense::hover());
+                });
+            })
+        };
+        let (id, _) = builder_titled(&frame(), "tool");
+        windows.child_info(ViewportInfo { inner_rect: Some(placed), outer_rect: Some(placed), ..ViewportInfo::default() });
+        for _ in 0..3 {
+            frame();
+        }
+        let shown = windows.facts(id).outer_rect.expect("the palette's window has a place");
+        let host = WindowHost::of(&windows.ctx);
+        assert_eq!(host.viewports_at(shown.center()).contains(&id), !passes_pointer, "listed (passes the pointer: {passes_pointer})");
+        assert_eq!(host.covered_at(ViewportId::ROOT, shown.center()), !passes_pointer, "covered (passes the pointer: {passes_pointer})");
+    }
+}
+
+/// The windows under a point of a window are found at each window's own scale: outside macOS a window's points are its
+/// physical pixels over that scale. A window that reports no place on the desktop has none under its points.
+#[trial]
+fn the_windows_under_a_point_of_a_window_are_found_at_their_own_scales() {
+    let windows = Windows::with(InstallSpec::new(ShellInfo::default().os(Os::Windows), Arc::new(FakeSystem::new())));
+    let at = |rect: Rect, scale: f32, focused: bool| ViewportInfo {
+        inner_rect: Some(rect),
+        outer_rect: Some(rect),
+        native_pixels_per_point: Some(scale),
+        focused: Some(focused),
+        ..ViewportInfo::default()
+    };
+    let main = Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0));
+    // At 2 pixels per point the window covers the pixels from (500, 200) to (900, 500).
+    let child = Rect::from_min_size(Pos2::new(250.0, 100.0), Vec2::new(200.0, 150.0));
+    let other = ViewportId::from_hash_of("other");
+    let frame = || {
+        windows.frame(vec![], vec![], |ui| {
+            ui.ctx().show_viewport_immediate(other, ViewportBuilder::default(), |_, _| {});
+        })
+    };
+    windows.root_info(at(main, 1.0, false));
+    windows.child_info(at(child, 2.0, true));
+    for _ in 0..3 {
+        frame();
+    }
+    let host = WindowHost::of(&windows.ctx);
+    assert_eq!(host.viewports_under(ViewportId::ROOT, Pos2::new(700.0, 400.0)), [other, ViewportId::ROOT], "the focused window lies in front");
+    assert_eq!(host.viewports_under(ViewportId::ROOT, Pos2::new(300.0, 150.0)), [ViewportId::ROOT], "the other window's pixels start further right");
+    assert_eq!(host.viewports_under(other, Pos2::new(100.0, 100.0)), [other, ViewportId::ROOT], "a point of the other window lies over the main one");
+    assert_eq!(host.viewports_under(other, Pos2::new(180.0, 20.0)), [other], "past the main window's right edge only the other window lies there");
+    windows.root_info(ViewportInfo { focused: Some(false), ..ViewportInfo::default() });
+    frame();
+    assert!(host.viewports_under(ViewportId::ROOT, Pos2::new(700.0, 400.0)).is_empty(), "the main window reports no place");
+}
+
+/// Of overlapping windows none of which had the focus, the smallest on the desktop lies in front. A window's size in its
+/// own points does not tell: the main window has fewer points here and covers more pixels.
+#[trial]
+fn the_smallest_of_overlapping_windows_is_found_in_pixels() {
+    let windows = Windows::with(InstallSpec::new(ShellInfo::default().os(Os::Windows), Arc::new(FakeSystem::new())));
+    let at = |size: Vec2, scale: f32| {
+        let rect = Some(Rect::from_min_size(Pos2::ZERO, size));
+        ViewportInfo { inner_rect: rect, outer_rect: rect, native_pixels_per_point: Some(scale), focused: Some(false), ..ViewportInfo::default() }
+    };
+    windows.root_info(at(Vec2::splat(300.0), 2.0));
+    windows.child_info(at(Vec2::splat(500.0), 1.0));
+    let other = ViewportId::from_hash_of("other");
+    for _ in 0..3 {
+        windows.frame(vec![], vec![], |ui| {
+            ui.ctx().show_viewport_immediate(other, ViewportBuilder::default(), |_, _| {});
+        });
+    }
+    let under = WindowHost::of(&windows.ctx).viewports_under(ViewportId::ROOT, Pos2::new(100.0, 100.0));
+    assert_eq!(under, [other, ViewportId::ROOT], "500 pixels wide lies in front of 600 pixels wide");
+}
+
+/// On Windows a tool palette's window comes to the front with the main window that owns it, and lies over the main
+/// window that has the focus, so a document window that had the focus before lies behind both; one that has the focus
+/// lies over both. On Linux a palette stays on top and the other windows come to the front alone.
+#[trial]
+fn a_window_comes_to_the_front_with_its_owner_on_windows() {
+    let (main_window, palette_window, document_window) = ("main", "palette", "document");
+    for (os, focused_palette, focused_document) in [
+        (Os::Windows, [palette_window, main_window, document_window], [document_window, palette_window, main_window]),
+        (Os::Linux, [palette_window, document_window, main_window], [palette_window, document_window, main_window]),
+    ] {
+        let windows = Windows::with(InstallSpec::new(ShellInfo::default().os(os).caps(Caps::native(os)), Arc::new(FakeSystem::new())));
+        let size = Vec2::new(400.0, 300.0);
+        let info = |min: Pos2, size: Vec2, focused: bool| {
+            let rect = Some(Rect::from_min_size(min, size));
+            ViewportInfo { inner_rect: rect, outer_rect: rect, focused: Some(focused), ..ViewportInfo::default() }
+        };
+        let main = |focused: bool| windows.root_info(info(Pos2::ZERO, Vec2::new(1200.0, 800.0), focused));
+        main(false);
+        let frame = || {
+            windows.frame(vec![], vec![], |ui| {
+                for (title, spec) in [(palette_window, WindowSpec::tool()), (document_window, WindowSpec::document())] {
+                    Palette::new(title, Some(spec)).show(ui, |ui, _| {
+                        ui.allocate_exact_size(size, egui::Sense::hover());
+                    });
+                }
+            })
+        };
+        let first = frame();
+        let (palette, document) = (builder_titled(&first, palette_window).0, builder_titled(&first, document_window).0);
+        windows.child_info(info(Pos2::new(200.0, 100.0), size, false));
+        let under = || {
+            for _ in 0..3 {
+                frame();
+            }
+            let shared = windows.facts(palette).outer_rect.expect("the child windows report one place");
+            let host = WindowHost::of(&windows.ctx);
+            let name = |viewport: ViewportId| match viewport {
+                ViewportId::ROOT => main_window,
+                viewport if viewport == palette => palette_window,
+                viewport => {
+                    assert_eq!(viewport, document, "one of the three windows");
+                    document_window
+                }
+            };
+            host.viewports_at(shared.center()).into_iter().map(name).collect::<Vec<_>>()
+        };
+        windows.focus(document);
+        assert_eq!(under(), focused_document, "with the focus in the document window on {os:?}");
+        windows.focus(palette);
+        assert_eq!(under(), focused_palette, "with the focus in the palette on {os:?}");
+        windows.focus(ViewportId::ROOT);
+        main(true);
+        assert_eq!(under(), [palette_window, main_window, document_window], "with the focus in the main window on {os:?}");
+    }
+}
+
 /// The OS windows the runtime opens carry the app id the app installed, as its main window does: docks and Wayland
 /// compositors find the app's icon and rules by it.
 #[trial]

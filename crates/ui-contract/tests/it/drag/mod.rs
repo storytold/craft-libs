@@ -1,7 +1,7 @@
 //! Drag and drop (8.4): the session, drop targets, the operation, cancel and the ghost layer's preview.
 
 use craft_behavior::{DropOperation, PartKey, PressCancel, PressPhase};
-use craft_host::target::ShellInfo;
+use craft_host::target::{Os, ShellInfo};
 use craft_ui::contract::{
     Common, Component, Container, ContainerProps, Cx, DragPreview, DropMark, DropTarget, MeasureCx, MemoProps, MemoView, Mount, NameBeside, OsFiles,
     Overlay, PartsCx, Pointer as _, Props as _, Role, Show as _, ShowContainer as _, WindowDropTarget,
@@ -16,6 +16,7 @@ use craft_ui::testing::pointer::{gone, moved, press, release};
 use craft_ui::testing::windows::FakeSystem;
 use craft_ui::testing::{Frames, MemoRun, last_frame_memo_runs, trial};
 use craft_ui_test_kit::windows::{FilesOver, Windows};
+use craft_window::system::DesktopPointer;
 use egui::{Pos2, Rect, Response, Shape, Ui, Vec2, ViewportBuilder, ViewportId, ViewportInfo};
 use std::cell::{Cell, RefCell};
 use std::sync::Arc;
@@ -1608,6 +1609,145 @@ fn a_drop_in_another_window_without_a_desktop_place_has_no_pointer() {
         frame(vec![], vec![moved(SLOT.center())]);
     }
     assert_eq!(seen.borrow().dropped, Vec::new(), "the other window's target does not take the drop at its own pointer");
+}
+
+/// A drag between windows on displays of different density: outside macOS a window's points are its physical pixels
+/// over its own scale, so the pointer of the source window is taken to the target's window at that window's scale. The
+/// target in the other window takes the drop under the pointer, whether the system tells the pointer's pixels or only
+/// the source window sees it, and the source reads the drop where the button went up in its own window.
+#[trial]
+fn a_drag_between_windows_of_different_density_drops_under_the_pointer() {
+    for (root_scale, child_scale, child_at) in [(1.0, 2.0, Pos2::new(100.0, 100.0)), (2.0, 1.0, Pos2::new(400.0, 300.0))] {
+        for system_pointer in [false, true] {
+            let case = format!("scales {root_scale} and {child_scale}, system pointer: {system_pointer}");
+            let seen = RefCell::new(Seen::default());
+            let system = Arc::new(FakeSystem::new());
+            let windows = Windows::with(InstallSpec::new(ShellInfo::default().os(Os::Windows), system.clone()));
+            let other = ViewportId::from_hash_of("other");
+            let at = |min: Pos2, size: Vec2, scale: f32| {
+                let rect = Some(Rect::from_min_size(min, size));
+                ViewportInfo { inner_rect: rect, native_pixels_per_point: Some(scale), ..ViewportInfo::default() }
+            };
+            windows.root_info(at(Pos2::ZERO, Vec2::new(800.0, 600.0), root_scale));
+            windows.child_info(at(child_at, Vec2::new(400.0, 300.0), child_scale));
+            // The slot's centre in the other window, in physical pixels and in the source window's points.
+            let pixels = (child_at + SLOT.center().to_vec2()) * child_scale;
+            let over = pixels / root_scale;
+            let frame = |events: Vec<egui::Event>| {
+                windows.frame(events, vec![], |ui| {
+                    Chip { common: Common::new(), seen: &seen, preview: DragPreview::None }.id_salt("chip").show_at(ui, CHIP);
+                    ui.ctx().show_viewport_immediate(other, ViewportBuilder::default(), |other_ui, _| {
+                        Slot { common: Common::new(), seen: &seen, mark: DropMark::Into(SLOT) }.id_salt("slot").show_at(other_ui, SLOT);
+                    });
+                });
+            };
+            let from = CHIP.center();
+            for _ in 0..2 {
+                frame(vec![]);
+            }
+            frame(vec![moved(from)]);
+            frame(vec![press(from)]);
+            frame(vec![moved(from + Vec2::new(30.0, 0.0))]);
+            if system_pointer {
+                // The points are those of a display at 1 pixel per point.
+                system.set_pointer_sample(DesktopPointer { points: Some([pixels.x, pixels.y]), pixels: Some([pixels.x, pixels.y]) });
+            }
+            frame(vec![moved(over)]);
+            frame(vec![]);
+            assert!(drag::mark(&windows.ctx).is_some(), "the slot marks the drag over it ({case})");
+            frame(vec![release(over)]);
+            for _ in 0..3 {
+                frame(vec![]);
+            }
+            let seen = seen.borrow();
+            assert_eq!(seen.dropped, vec![(7, DropOperation::Move)], "the slot under the pointer took the drop once ({case})");
+            assert_eq!(seen.ended.len(), 1, "the source saw the end once ({case}): {:?}", seen.ended);
+            let (_, at) = seen.ended[0];
+            assert!((at - over).length() < 0.5, "the source reads the drop where the button went up ({case}): {at:?}, not {over:?}");
+        }
+    }
+}
+
+/// After `drag::front_window_only` a target that lies behind another window under the pointer takes nothing, and one
+/// in front of that window takes the drop. Without it the target behind takes the drop.
+#[trial]
+fn a_drag_for_the_front_window_drops_on_no_target_behind_another_window() {
+    for (front_window, covered, takes) in [(false, true, true), (true, true, false), (true, false, true)] {
+        let case = format!("for the front window: {front_window}, covered: {covered}");
+        let seen = RefCell::new(Seen::default());
+        let windows = Windows::new();
+        let other = ViewportId::from_hash_of("other");
+        let at = |rect: Rect, focused: bool| ViewportInfo { inner_rect: Some(rect), focused: Some(focused), ..ViewportInfo::default() };
+        windows.root_info(at(Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0)), !covered));
+        // The other window lies over the slot of the main window and shows nothing there.
+        windows.child_info(at(SLOT.expand(5.0), covered));
+        let frame = |events: Vec<egui::Event>| {
+            windows.frame(events, vec![], |ui| {
+                Chip { common: Common::new(), seen: &seen, preview: DragPreview::None }.id_salt("chip").show_at(ui, CHIP);
+                Slot { common: Common::new(), seen: &seen, mark: DropMark::Into(SLOT) }.id_salt("slot").show_at(ui, SLOT);
+                ui.ctx().show_viewport_immediate(other, ViewportBuilder::default(), |_, _| {});
+            });
+        };
+        let from = CHIP.center();
+        for events in [vec![], vec![], vec![moved(from)], vec![press(from)], vec![moved(from + Vec2::new(30.0, 0.0))]] {
+            frame(events);
+        }
+        assert!(drag::active::<Payload>(&windows.ctx).is_some(), "the drag runs ({case})");
+        if front_window {
+            drag::front_window_only(&windows.ctx);
+        }
+        for events in [vec![moved(SLOT.center())], vec![], vec![release(SLOT.center())], vec![], vec![], vec![]] {
+            frame(events);
+        }
+        let expected = if takes { vec![(7, DropOperation::Move)] } else { Vec::new() };
+        assert_eq!(seen.borrow().dropped, expected, "the slot's drops ({case})");
+        assert_eq!(seen.borrow().ended.len(), 1, "the source saw the end once ({case})");
+    }
+}
+
+/// A window that closes while a drag that started in it runs has no pass left to see the release: its session ends
+/// without a drop, and a drag in another window starts after it.
+#[trial]
+fn a_drag_whose_window_closed_ends_without_a_drop() {
+    let seen = RefCell::new(Seen::default());
+    let windows = Windows::new();
+    let other = ViewportId::from_hash_of("other");
+    let at = |min: Pos2, size: Vec2| ViewportInfo { inner_rect: Some(Rect::from_min_size(min, size)), ..ViewportInfo::default() };
+    windows.root_info(at(Pos2::ZERO, Vec2::new(800.0, 600.0)));
+    windows.child_info(at(Pos2::new(100.0, 100.0), Vec2::new(400.0, 300.0)));
+    let open = Cell::new(true);
+    let frame = |root: Vec<egui::Event>, child: Vec<egui::Event>| {
+        windows.frame(root, child, |ui| {
+            Chip { common: Common::new(), seen: &seen, preview: DragPreview::None }.id_salt("chip").show_at(ui, CHIP);
+            Slot { common: Common::new(), seen: &seen, mark: DropMark::Into(SLOT) }.id_salt("slot").show_at(ui, SLOT);
+            if open.get() {
+                ui.ctx().show_viewport_immediate(other, ViewportBuilder::default(), |other_ui, _| {
+                    Chip { common: Common::new(), seen: &seen, preview: DragPreview::None }.id_salt("other chip").show_at(other_ui, CHIP);
+                });
+            }
+        });
+    };
+    let from = CHIP.center();
+    let further = from + Vec2::new(30.0, 0.0);
+    for _ in 0..2 {
+        frame(vec![], vec![]);
+    }
+    for events in [vec![moved(from)], vec![press(from)], vec![moved(further)]] {
+        frame(vec![], events);
+    }
+    assert!(drag::active::<Payload>(&windows.ctx).is_some(), "the drag in the other window runs");
+    open.set(false);
+    for _ in 0..2 {
+        frame(vec![], vec![]);
+    }
+    assert!(drag::active::<Payload>(&windows.ctx).is_none(), "the drag ended with its window");
+    for events in [vec![moved(from)], vec![press(from)], vec![moved(further)], vec![moved(SLOT.center())], vec![release(SLOT.center())]] {
+        frame(events, vec![]);
+    }
+    for _ in 0..2 {
+        frame(vec![], vec![]);
+    }
+    assert_eq!(seen.borrow().dropped, vec![(7, DropOperation::Move)], "only the drag started after it dropped");
 }
 
 /// The chip and the slot, the chip dragged from its centre to `to` over four frames.

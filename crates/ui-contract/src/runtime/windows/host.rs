@@ -5,6 +5,7 @@ use super::native::{WindowAction, act};
 use super::placement::{StandardRestart, placement_of};
 use super::shell::{base_shell, shell_of, window_info};
 use super::spec::frame_of;
+use super::viewport::{os_owners, shown_palette_level};
 use super::{Record, keep_root_frame, shared};
 use crate::runtime::egui::access::{AccessTree, Declared, NodeKey};
 use crate::runtime::egui::injected::{self, InjectedPointer, Released};
@@ -14,7 +15,7 @@ use crate::runtime::egui::{pass, screenshot, viewports};
 use crate::runtime::frame::PerViewport;
 use craft_behavior::placement::Placement;
 use craft_behavior::{Monitor, PointerButton};
-use craft_host::target::{Caps, ShellInfo, WindowKind, WindowState};
+use craft_host::target::{Caps, Os, ShellInfo, WindowKind, WindowState};
 use craft_keymap::{Chord, Key, Mods};
 use craft_window::desktop::Desktop;
 use craft_window::policy::{Decision, Frame, LayoutWatch};
@@ -36,6 +37,49 @@ pub struct WindowFacts {
     pub state: WindowState,
     /// Whether the window has OS focus.
     pub focused: bool,
+}
+
+/// A point on the desktop. Outside macOS a window's points are its physical pixels over its own scale, so windows on
+/// displays of different density number the same place differently: the point carries the scale it is given in.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct DesktopPoint {
+    at: Pos2,
+    /// Shared desktop units per unit of `at`. `None` where it is not known, and for the system's own points: such a
+    /// point is taken to be in the points of the window that reads it.
+    scale: Option<f32>,
+}
+
+impl DesktopPoint {
+    /// The point in the points of a window with the scale `to`.
+    fn at_scale(self, to: Option<f32>) -> Pos2 {
+        self.scale.zip(to).map_or(self.at, |(from, to)| self.at * (from / to))
+    }
+}
+
+/// Where a window's content lies on the desktop, in the window's own points, as the window last reported it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct WindowPlace {
+    inner: Rect,
+    /// Shared desktop units per point of the window ([`desktop_scale_of`]) with its interface zoom; `None` before the
+    /// scale is known.
+    scale: Option<f32>,
+}
+
+impl WindowPlace {
+    /// `at` in the window as a point on the desktop.
+    pub(crate) fn to_desktop(self, at: Pos2) -> DesktopPoint {
+        DesktopPoint { at: self.inner.min + at.to_vec2(), scale: self.scale }
+    }
+
+    /// `point` in the window's coordinates, wherever it lies.
+    pub(crate) fn local(self, point: DesktopPoint) -> Pos2 {
+        Pos2::ZERO + (point.at_scale(self.scale) - self.inner.min)
+    }
+
+    /// `point` in the window's coordinates, when it lies inside the window.
+    pub(crate) fn inside(self, point: DesktopPoint) -> Option<Pos2> {
+        self.inner.contains(point.at_scale(self.scale)).then(|| self.local(point))
+    }
 }
 
 /// A key equivalent the platform's menu took from the window.
@@ -376,7 +420,7 @@ impl WindowHost {
     /// The system pointer in desktop points, as the platform tells it or, failing that, as the window a drag
     /// started in saw it.
     pub fn desktop_pointer(&self) -> Option<Pos2> {
-        shared(&self.ctx, |shared| shared.system_pointer.or(shared.source_pointer))
+        shared(&self.ctx, |shared| shared.system_pointer.or(shared.source_pointer.map(|pointer| pointer.at)))
     }
 
     /// The main window's native handle (the Win32 `HWND` value, read through the safe `HasWindowHandle` API), `None` on
@@ -515,34 +559,69 @@ impl WindowHost {
         PerViewport::<Record>::with(&self.ctx, viewport, |record| record.kind.is_some()).then_some(viewport)
     }
 
-    /// The shown window under the desktop point `at`: where windows overlap, the focused one, else the one focused
-    /// last, else the smallest.
+    /// The shown window under the desktop point `at`: where windows overlap, a palette that stays on top, else the
+    /// focused one, else the one focused last, else the smallest. On Windows a palette comes to the front with the
+    /// window that owns it and lies over it.
     pub fn viewport_at(&self, at: Pos2) -> Option<ViewportId> {
         self.viewports_at(at).first().copied()
     }
 
     /// The shown windows under the desktop point `at`, the topmost first (the order of [`Self::viewport_at`]). A
     /// minimized window, a window the app's state hides and a window waiting for its first pass are not listed, and
-    /// neither is one that only shows a layer of another window above the palettes.
+    /// neither is one that only shows a layer of another window above the palettes, nor one that passes the pointer to
+    /// the windows behind it (a tooltip's).
     pub fn viewports_at(&self, at: Pos2) -> Vec<ViewportId> {
+        self.stacked_at(DesktopPoint { at, scale: None })
+    }
+
+    /// The shown windows under the point `at` of `viewport`'s window, the topmost first, as [`Self::viewports_at`]
+    /// lists them. The point is found in each window at that window's own scale, so windows on displays of different
+    /// density are listed where they lie. Empty while `viewport`'s window reports no place on the desktop (Wayland).
+    pub fn viewports_under(&self, viewport: ViewportId, at: Pos2) -> Vec<ViewportId> {
+        self.place(viewport).map(|place| self.stacked_at(place.to_desktop(at))).unwrap_or_default()
+    }
+
+    /// Whether the point `at` of `viewport`'s window does not show on the desktop: another window of the app lies in
+    /// front of it there, or the window is minimized or hidden. `false` while the window reports no place on the
+    /// desktop (Wayland). A point outside every window counts as covered.
+    pub fn covered_at(&self, viewport: ViewportId, at: Pos2) -> bool {
+        self.facts(viewport).is_some() && self.viewports_under(viewport, at).first() != Some(&viewport)
+    }
+
+    /// The shown windows under `point`, the topmost first.
+    fn stacked_at(&self, point: DesktopPoint) -> Vec<ViewportId> {
         let stacking = shared(&self.ctx, |shared| shared.stacking.clone());
         let mut under: Vec<(ViewportId, WindowFacts)> = viewports::reported(&self.ctx)
             .into_iter()
             .filter(|(viewport, _)| {
                 !PerViewport::<Record>::with_existing(&self.ctx, *viewport, |record| {
-                    record.is_hidden() || record.awaiting_first_paint || record.lifted
+                    record.is_hidden() || record.awaiting_first_paint || record.lifted || record.passes_pointer
                 })
                 .unwrap_or(false)
             })
             .filter_map(|(viewport, _)| self.facts(viewport).map(|facts| (viewport, facts)))
-            .filter(|(_, facts)| facts.state != WindowState::Minimized && facts.outer.unwrap_or(facts.inner).contains(at))
+            .filter(|(viewport, facts)| {
+                let at = point.at_scale(self.place(*viewport).and_then(|place| place.scale));
+                facts.state != WindowState::Minimized && facts.outer.unwrap_or(facts.inner).contains(at)
+            })
             .collect();
-        let area = |facts: &WindowFacts| {
-            let rect = facts.outer.unwrap_or(facts.inner);
-            rect.width() * rect.height()
+        // Sizes compare in shared desktop units, as the windows' points may differ in size.
+        let area = |viewport: &ViewportId, facts: &WindowFacts| {
+            let size = facts.outer.unwrap_or(facts.inner).size() * self.place(*viewport).and_then(|place| place.scale).unwrap_or(1.0);
+            size.x * size.y
         };
-        let height = |viewport: &ViewportId| stacking.iter().position(|stacked| stacked == viewport).map_or(0, |at| at + 1);
-        under.sort_by(|(a_id, a), (b_id, b)| b.focused.cmp(&a.focused).then(height(b_id).cmp(&height(a_id))).then(area(a).total_cmp(&area(b))));
+        // A palette at the topmost level lies over the ordinary windows, whichever has the focus.
+        let topmost = |viewport: &ViewportId| shown_palette_level(&self.ctx, *viewport) == Some(egui::WindowLevel::AlwaysOnTop);
+        // On Windows a window lies over its focused owner.
+        let owner_focused = |viewport: &ViewportId| {
+            super::os_of(&self.ctx) == Os::Windows
+                && os_owners(&self.ctx, *viewport).into_iter().any(|owner| self.facts(owner).is_some_and(|facts| facts.focused))
+        };
+        let height = |viewport: &ViewportId| {
+            let raised = stacking.iter().position(|stacked| stacked == viewport).map_or(0, |at| at + 1);
+            (topmost(viewport), self.facts(*viewport).is_some_and(|facts| facts.focused) || owner_focused(viewport), raised)
+        };
+        under.sort_by(|(a_id, a), (b_id, b)| height(b_id).cmp(&height(a_id)).then(area(a_id, a).total_cmp(&area(b_id, b))));
         under.into_iter().map(|(viewport, _)| viewport).collect()
     }
 
@@ -602,36 +681,28 @@ impl WindowHost {
 
     /// The desktop pointer in the coordinates of `viewport`, when it lies inside that window.
     pub fn pointer_in(&self, viewport: ViewportId) -> Option<Pos2> {
-        let desktop = self.desktop_pointer()?;
-        let inner = self.inner_on_desktop(viewport)?;
-        inner.contains(desktop).then(|| Pos2::ZERO + (desktop - inner.min))
+        if self.has_system_pointer() {
+            return self.system_pointer_in(viewport);
+        }
+        self.place(viewport)?.inside(shared(&self.ctx, |shared| shared.source_pointer)?)
     }
 
-    /// What a point of `from`'s window adds to land at the same desktop place in `to`'s window, by the inner rects
-    /// the windows last reported, as [`Self::pointer_in`] maps the desktop pointer.
-    pub(crate) fn offset_between(&self, from: ViewportId, to: ViewportId) -> Option<Vec2> {
-        Some(self.inner_on_desktop(from)?.min - self.inner_on_desktop(to)?.min)
-    }
-
-    /// `at` in `viewport`'s window as a desktop point, by the inner rect the window last reported.
-    pub(crate) fn to_desktop(&self, viewport: ViewportId, at: Pos2) -> Option<Pos2> {
-        Some(self.inner_on_desktop(viewport)?.min + at.to_vec2())
-    }
-
-    /// The desktop point `desktop` in the coordinates of `viewport`'s window, when it lies inside that window, as
-    /// [`Self::pointer_in`] maps the desktop pointer.
-    pub(crate) fn desktop_in(&self, viewport: ViewportId, desktop: Pos2) -> Option<Pos2> {
-        let inner = self.inner_on_desktop(viewport)?;
-        inner.contains(desktop).then(|| Pos2::ZERO + (desktop - inner.min))
+    /// Where `viewport`'s window lies on the desktop, as it last reported itself; `None` before it did, and where the
+    /// platform tells no window position.
+    pub(crate) fn place(&self, viewport: ViewportId) -> Option<WindowPlace> {
+        let facts = PerViewport::<Record>::with(&self.ctx, viewport, |record| record.facts)?;
+        let zoom = facts.zoom.unwrap_or_else(|| self.ctx.zoom_factor());
+        let scale = shared_scale_of(&self.ctx, &facts).map(|scale| scale * zoom);
+        Some(WindowPlace { inner: facts.inner?, scale })
     }
 
     /// The native pointer in this window's coordinates, using the window's scale when the system gave pixels.
     pub(crate) fn system_pointer_in(&self, viewport: ViewportId) -> Option<Pos2> {
-        let desktop = match shared(&self.ctx, |shared| shared.system_pointer_pixels) {
+        let at = match shared(&self.ctx, |shared| shared.system_pointer_pixels) {
             Some(pixels) => pixels / self.pixels_per_point_of(viewport)?.0,
             None => system_pointer(&self.ctx)?,
         };
-        self.desktop_in(viewport, desktop)
+        self.place(viewport)?.inside(DesktopPoint { at, scale: None })
     }
 
     /// The desktop pixels of one point of `viewport`'s window, and the interface zoom of its rects. The zoom comes
@@ -661,11 +732,6 @@ impl WindowHost {
     /// Whether the system sampled the pointer, including when only its physical pixels are available.
     pub(crate) fn has_system_pointer(&self) -> bool {
         shared(&self.ctx, |shared| shared.system_pointer.is_some() || shared.system_pointer_pixels.is_some())
-    }
-
-    /// The inner rect of `viewport`'s window on the desktop, as the window last reported it.
-    fn inner_on_desktop(&self, viewport: ViewportId) -> Option<Rect> {
-        PerViewport::<Record>::with(&self.ctx, viewport, |record| record.facts.and_then(|facts| facts.inner))
     }
 }
 
@@ -707,17 +773,31 @@ pub(super) fn scale_of(ctx: &Context, facts: &viewports::Facts) -> Option<f32> {
 /// a window's points are already the shared desktop points, whatever the backing scale of its display; elsewhere the
 /// shared space is physical pixels, at the window's own scale.
 pub(super) fn desktop_scale_of(ctx: &Context, facts: &viewports::Facts) -> f32 {
-    if super::shell::os_of(ctx) == craft_host::target::Os::Mac { 1.0 } else { scale_of(ctx, facts).unwrap_or(1.0) }
+    shared_scale_of(ctx, facts).unwrap_or(1.0)
+}
+
+/// [`desktop_scale_of`], `None` where the window's scale is not known.
+fn shared_scale_of(ctx: &Context, facts: &viewports::Facts) -> Option<f32> {
+    if super::shell::os_of(ctx) == craft_host::target::Os::Mac { Some(1.0) } else { scale_of(ctx, facts) }
 }
 
 /// Records the pointer of the viewport a drag runs in, `local` in that viewport's coordinates, as a desktop
 /// position: the fallback where the platform tells no system pointer. While the app moves that viewport's window the
 /// move's own pointer counts ([`note_moved_pointer`]). `None` keeps the last position.
 pub(crate) fn note_source_pointer(ctx: &Context, viewport: ViewportId, local: Option<Pos2>) {
-    let (inner, moved) = PerViewport::<Record>::with(ctx, viewport, |record| (record.facts.and_then(|facts| facts.inner), record.moved_pointer));
-    if let Some(desktop) = moved.or_else(|| local.zip(inner).map(|(local, inner)| inner.min + local.to_vec2())) {
+    let moved = PerViewport::<Record>::with(ctx, viewport, |record| record.moved_pointer);
+    let place = WindowHost::of(ctx).place(viewport);
+    if let Some(desktop) = moved.or_else(|| place.zip(local).map(|(place, local)| place.to_desktop(local))) {
         shared(ctx, |shared| shared.source_pointer = Some(desktop));
     }
+}
+
+/// The system's pointer as the pass began, as a point on the desktop: its physical pixels where the system gives them
+/// outside macOS, else its points. `None` where the platform does not tell it.
+pub(crate) fn system_point(ctx: &Context) -> Option<DesktopPoint> {
+    let (pixels, points) = shared(ctx, |shared| (shared.system_pointer_pixels, shared.system_pointer));
+    let pixels = pixels.map(|at| DesktopPoint { at, scale: Some(1.0) });
+    pixels.or_else(|| points.map(|at| DesktopPoint { at, scale: None }))
 }
 
 /// The system's pointer in desktop points as the pass began, `None` where the platform does not tell it. Unlike
@@ -735,7 +815,9 @@ pub(crate) fn system_primary_held(ctx: &Context) -> bool {
 /// Records the desktop pointer of a move the app runs of `viewport`'s window: the pressed point of the window where the
 /// move last put it. `None` once the move ends.
 pub(crate) fn note_moved_pointer(ctx: &Context, viewport: ViewportId, desktop: Option<Pos2>) {
-    PerViewport::<Record>::with(ctx, viewport, |record| record.moved_pointer = desktop);
+    // The window may report another scale before the pointer moves again: the point keeps the one it was worked out at.
+    let scale = WindowHost::of(ctx).place(viewport).and_then(|place| place.scale);
+    PerViewport::<Record>::with(ctx, viewport, |record| record.moved_pointer = desktop.map(|at| DesktopPoint { at, scale }));
 }
 
 /// Ends a tracked OS move of `viewport`'s window ([`Shared::tracked_move`](super::Shared::tracked_move)) when the

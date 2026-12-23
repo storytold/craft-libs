@@ -43,8 +43,11 @@ pub(crate) use hit::band_double_at;
 pub use hit::{CaptionRegions, HitSink, ResizeEdge, WindowHit};
 pub(crate) use hit::{hit_sink_installed, note_exclusive};
 use hit::{publish_regions, replay_caption_events};
+pub(crate) use host::{
+    DesktopPoint, WindowPlace, clear_source_pointer, end_tracked_move, note_moved_pointer, note_source_pointer, system_point, system_pointer,
+    system_primary_held,
+};
 pub use host::{KeyEquivalent, WindowFacts, WindowHost};
-pub(crate) use host::{clear_source_pointer, end_tracked_move, note_moved_pointer, note_source_pointer, system_pointer, system_primary_held};
 #[cfg(feature = "testing")]
 pub(crate) use lift::has_lift_state;
 pub(crate) use lift::{LiftOpen, LiftedButtons, begin_liftable, finish_lifted_input, keep_lifted_ghost, lift_layer, lifted_input};
@@ -126,8 +129,8 @@ pub(crate) struct Shared {
     /// The window the OS moves for a drag it was handed where the platform tracks such moves
     /// ([`Caps::OS_MOVES_TRACKED`]), until the move ends.
     tracked_move: Option<ViewportId>,
-    /// The pointer of the viewport a drag started in, in desktop points, for platforms that tell no system pointer.
-    source_pointer: Option<Pos2>,
+    /// The pointer of the viewport a drag started in, on the desktop, for platforms that tell no system pointer.
+    source_pointer: Option<host::DesktopPoint>,
     /// Containers whose viewport the OS asked to close in this root frame.
     close_requests: Vec<Id>,
     /// Where a root close that found a text field in focus stands.
@@ -177,8 +180,8 @@ pub(crate) struct Shared {
     document_popups: Vec<(ViewportId, Vec<Rect>)>,
     /// The layers shown in windows above the palettes ([`lift_layer`]).
     lifts: lift::Lifts,
-    /// The app's windows from the one focused longest ago to the one focused last: the stacking order of
-    /// overlapping windows.
+    /// The app's windows from the one that came to the front longest ago to the one that came last ([`restacked`]): the
+    /// stacking order of overlapping windows.
     stacking: Vec<ViewportId>,
     /// The windows that receive a press, with its button, root frame and root pass, in this root frame and the last.
     presses: Vec<(ViewportId, egui::PointerButton, (u64, u64))>,
@@ -303,7 +306,7 @@ pub(crate) struct Record {
     moved_by_app: bool,
     /// While the app moves the window: the desktop pointer, at the pressed point of the window where the move last put
     /// it. The window's reported place lags the move.
-    moved_pointer: Option<Pos2>,
+    moved_pointer: Option<host::DesktopPoint>,
     /// The `movable` flag last set on the OS window.
     movable_applied: Option<bool>,
     /// The window's normal inner size and corner, from reports and geometry commands. Without an outer rect,
@@ -1550,6 +1553,30 @@ pub fn finish_placement_writes(_ctx: &Context) {}
 #[cfg(target_arch = "wasm32")]
 fn flush_store(_ctx: &Context) {}
 
+/// The stacking order ([`Shared::stacking`]) of `windows`, back to front, once the `focused` ones came to the front. On
+/// Windows a window that comes to the front brings its OS owners and every window they own with it, and an owned window
+/// stays above its owner.
+fn restacked(ctx: &Context, windows: &[ViewportId], focused: &[ViewportId]) -> Vec<ViewportId> {
+    let mut stacking = shared(ctx, |shared| shared.stacking.clone());
+    stacking.retain(|viewport| windows.contains(viewport));
+    let owners = |viewport: ViewportId| if os_of(ctx) == Os::Windows { viewport::os_owners(ctx, viewport) } else { Vec::new() };
+    for front in focused {
+        let top = owners(*front).last().copied().unwrap_or(*front);
+        // The windows that never had the focus stand behind the ones that had it.
+        let known = windows.iter().filter(|viewport| !stacking.contains(viewport)).chain(&stacking);
+        let mut group: Vec<(usize, ViewportId)> = known
+            .filter_map(|viewport| {
+                let owners = owners(*viewport);
+                (*viewport == *front || *viewport == top || owners.contains(&top)).then_some((owners.len(), *viewport))
+            })
+            .collect();
+        group.sort_by_key(|(depth, viewport)| (*depth, viewport == front));
+        stacking.retain(|viewport| group.iter().all(|(_, raised)| raised != viewport));
+        stacking.extend(group.into_iter().map(|(_, viewport)| viewport));
+    }
+    stacking
+}
+
 /// Keeps the app's state and the stacking order of its windows current from the windows' facts. A palette's window
 /// level and visibility follow the state: the mounts build their viewports with the state of the moment, and a change
 /// asks for the next frame. Runs at the end of the root pass, inside which every child window's pass of the frame
@@ -1649,9 +1676,9 @@ fn follow_activity(ctx: &Context) -> bool {
         repaint::request_after(ctx, ViewportId::ROOT, ACTIVE_POLL_SECONDS);
     }
     let frame = pass::root_frame_nr(ctx);
+    let stacking = restacked(ctx, &windows, &focused);
     let (repaint, raise) = shared(ctx, |shared| {
-        shared.stacking.retain(|viewport| windows.contains(viewport) && !focused.contains(viewport));
-        shared.stacking.extend(&focused);
+        shared.stacking = stacking;
         let app = AppState { away, modal, minimized };
         let lowered = std::mem::take(&mut shared.lowered);
         let anew = std::mem::take(&mut shared.lowered_anew) || lowered.iter().any(|viewport| !shared.stood_lowered.contains(viewport));

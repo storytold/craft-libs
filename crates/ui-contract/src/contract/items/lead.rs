@@ -301,13 +301,13 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
     /// pointer has rested on it for the tooltip delay. The drag holds the pointer, so the row comes from the session's
     /// pointer, not the collection's hover. Leaving the row restarts the wait; so does a part of the row that presses
     /// (a tab's close button) under the pointer. A row that comes under a still pointer because the rows scrolled
-    /// starts no wait until the pointer moves.
+    /// starts no wait until the pointer moves. A drag for the front window only selects no row behind another window.
     pub(super) fn drag_select(&mut self, comp: &C, cx: &mut Cx<'_, C>, layout: &C::ItemLayout, at: Placement) {
         let (ctx, id) = (cx.core.ctx.clone(), cx.core.id);
         let foreign = drag::running(&ctx)
             && drag::active_of(&ctx, TypeId::of::<ListDrag<C::Key>>()).is_none()
             && !comp.drops().iter().any(|kind| drag::active_of(&ctx, kind.payload()).is_some());
-        let pos = drag::session_pointer(&ctx).filter(|_| foreign);
+        let pos = drag::session_pointer(&ctx).filter(|&pos| foreign && drag::reaches(&ctx, pos));
         let slot = sub(id, "drag rest row");
         let before = *cx.core.memory.shown::<DragRest>(slot);
         let target = pos
