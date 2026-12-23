@@ -89,13 +89,14 @@ fn a_switch_enabled_while_mixed_slides_from_the_middle() {
     };
     frames.idle(3, &mut ui);
     at.set((true, Mixed::Mixed));
-    let mut last = thumb(&frames.frame_shapes(&mut ui));
-    let middle = last;
+    let middle = thumb(&frames.frame_shapes(&mut ui));
     at.set((true, Mixed::Same(true)));
-    for frame in 0..30 {
-        let now = thumb(&frames.frame_shapes(&mut ui));
-        assert!(now >= last, "frame {frame}: the thumb went back from {last} to {now}");
-        last = now;
-    }
-    assert!(last > middle, "it ends at the on end");
+    let path: Vec<f32> = (0..30).map(|_| thumb(&frames.frame_shapes(&mut ui))).collect();
+    // Longer than any fade.
+    frames.advance(5.0);
+    frames.idle(2, &mut ui);
+    let end = thumb(&frames.frame_shapes(&mut ui));
+    assert!(end > middle, "it rests at the on end: {middle} to {end}");
+    assert!(path.iter().all(|x| *x >= middle) && path.is_sorted(), "from the middle at {middle} it does not go back: {path:?}");
+    assert!(path.iter().any(|x| *x > middle && *x < end), "it passes through places between {middle} and {end}: {path:?}");
 }
