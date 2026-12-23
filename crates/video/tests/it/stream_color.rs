@@ -327,10 +327,15 @@ fn an_av1_frame_shown_again_has_the_colour_it_was_decoded_with() {
     let separate = |header: &[u8], copy: &[u8]| [&obu(3, header), copy, &obu(4, tiles)].concat();
     let (hidden_with_copy, hidden_without_tiles) = (separate(&hidden, &obu(7, &[0x88])), obu(3, &hidden));
     let hidden = [bt709_header.as_slice(), &obu(6, &[hidden.as_slice(), tiles].concat())].concat();
-    // A sequence header whose operating point is temporal layer 0, and shown(0) in temporal layer 1.
-    let bits = unpacked(payload(&bt709_header, 1));
-    let layered = obu(1, &packed(&[&bits[..12], &[0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1], &bits[24..]]));
-    let layered = [&layered, &[(3 << 3) | 6, 1 << 5, 1, 0x88][..], &without_header(&bt709, &bt709_header)].concat();
+    // A sequence header whose operating point is temporal layer 0 of spatial layer 0, and an OBU in
+    // another layer.
+    let layered = |header: &[u8]| {
+        let bits = unpacked(payload(header, 1));
+        obu(1, &packed(&[&bits[..12], &[0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1], &bits[24..]]))
+    };
+    let (temporal, spatial) = (1 << 5, 1 << 3);
+    let in_layer = |obu: &[u8], layer: u8| [&[obu[0] | 4, layer], &obu[1..]].concat();
+    let beside = |layer: u8| [layered(&bt709_header), in_layer(&shown(0), layer), without_header(&bt709, &bt709_header)].concat();
     let track = params(CodecId::Av1, &[]);
     for (case, run, decoded_color, stated) in [
         ("under its own header", vec![hlg.clone(), shown(0)], HLG, Some(HLG)),
@@ -338,7 +343,7 @@ fn an_av1_frame_shown_again_has_the_colour_it_was_decoded_with() {
         ("again", vec![hlg.clone(), shown(0), [bt709_header.as_slice(), &shown(0)].concat()], HLG, Some(HLG)),
         (
             "whose tiles had an OBU of their own",
-            vec![[hlg_header, separate(header, &[])].concat(), [bt709_header.as_slice(), &shown(0)].concat()],
+            vec![[hlg_header.clone(), separate(header, &[])].concat(), [bt709_header.as_slice(), &shown(0)].concat()],
             HLG,
             Some(HLG),
         ),
@@ -349,7 +354,14 @@ fn an_av1_frame_shown_again_has_the_colour_it_was_decoded_with() {
             Some(HLG),
         ),
         ("only by a copy of a hidden frame's header", vec![hlg.clone(), [hidden_with_copy.as_slice(), &bt709].concat()], BT709, Some(BT709)),
-        ("only in a layer that is not decoded", vec![hlg.clone(), layered], BT709, Some(BT709)),
+        ("only in a temporal layer that is not decoded", vec![hlg.clone(), beside(temporal)], BT709, Some(BT709)),
+        ("only in a spatial layer that is not decoded", vec![hlg.clone(), beside(spatial)], BT709, Some(BT709)),
+        (
+            "not at all, and a layer that is not decoded has the sequence header",
+            vec![[layered(&hlg_header), in_layer(&bt709_header, temporal), without_header(&bt709, &bt709_header)].concat()],
+            BT709,
+            Some(BT709),
+        ),
         ("in a redundant header", vec![hlg.clone(), [bt709_header.as_slice(), &obu(7, &[0x88])].concat()], HLG, Some(HLG)),
         ("of two colours, the later", vec![hlg.clone(), retagged.clone(), shown(0)], BT709, None),
         ("of two colours, the earlier", vec![hlg.clone(), retagged.clone(), shown(1)], HLG, None),
