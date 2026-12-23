@@ -7,7 +7,7 @@ pub(crate) mod stories;
 use super::words::WorkspaceDialogWords;
 use crate::choice::Checkbox;
 use crate::contract::{Bind, Entry, NoValue, Outcome, Props as _, Show as _, ShowContainer as _};
-use crate::dialog::{DialogId, DialogResult, DialogStack, FieldRefusal, StackDialog, dialog_id};
+use crate::dialog::{ButtonPlace, DialogId, DialogResult, DialogStack, FieldRefusal, StackDialog, dialog_id};
 use crate::display::{Shade, Text};
 use crate::form::{Field, Help};
 use crate::patterns::form_dialogs::form::{read_bind, write_bind};
@@ -48,7 +48,7 @@ pub struct NewWorkspaceDialogOutput {
     pub response: Response,
     /// How the dialog closed in this pass; `None` while it stays open.
     pub closed: Option<CloseReason>,
-    /// The name and captures, the pass the dialog closed as OK.
+    /// The name and captures, the pass the dialog closed as Save.
     pub accepted: Option<NewWorkspace>,
 }
 
@@ -63,9 +63,9 @@ impl Outcome for NewWorkspaceDialogOutput {
 /// Window › Workspace › New Workspace…: a name for the live layout and the Capture boxes (Keyboard Shortcuts,
 /// Menus, Toolbar).
 ///
-/// - The name is checked with `WorkspaceSet::check_name`: OK is refused while it is empty, and a built-in's name
-///   says why under the field. A saved workspace's name says that OK replaces it.
-/// - The value starts empty, with every box off, each time the dialog opens. Enter is OK and Escape cancels.
+/// - The name is checked with `WorkspaceSet::check_name`: Save is refused while it is empty, and a built-in's name
+///   says why under the field. A saved workspace's name says that Save replaces it.
+/// - The value starts empty, with every box off, each time the dialog opens. Enter is Save and Escape cancels.
 /// - The host saves the answer with `WorkspaceSet::save`.
 #[must_use = "show the dialog with `show`"]
 #[derive(crate::contract::Pattern, crate::contract::Props)]
@@ -101,7 +101,9 @@ impl<'a, P: Clone + Eq + Hash> NewWorkspaceDialog<'a, P> {
         let mut form = match bound {
             Some(bound) => FormDialog::new(words.new_title.clone(), bound),
             None => FormDialog::<NewWorkspace>::own(words.new_title.clone()),
-        };
+        }
+        .ok_label(words.save.clone())
+        .button_place(ButtonPlace::Side);
         if let Some(open) = open {
             form = form.opened(open);
         }
@@ -240,7 +242,7 @@ impl<'a, P: Clone + Eq + Hash> DeleteWorkspaceDialog<'a, P> {
 }
 
 /// A [`NewWorkspaceDialog`] the [`DialogHost`](crate::dialog::DialogHost) owns, over a copy of the workspace set. It
-/// answers with the [`NewWorkspace`] at OK. It opens with its [`value`](HostedNewWorkspace::value): an empty name with
+/// answers with the [`NewWorkspace`] at Save. It opens with its [`value`](HostedNewWorkspace::value): an empty name with
 /// every box off unless the app gives one.
 pub struct HostedNewWorkspace<P> {
     id: DialogId,
