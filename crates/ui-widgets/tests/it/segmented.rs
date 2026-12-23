@@ -388,6 +388,16 @@ struct Edges {
     accent: Color32,
     control: Color32,
     panel: Color32,
+    /// Whether the picked segment has a bevel, and whether every outline of it is painted after that bevel.
+    bevel: Option<bool>,
+}
+
+/// Whether the outlines `shapes` paint inside `within` all come after the bevel they paint around it; `None` without a
+/// bevel. A bevel is a mesh that runs along the edge.
+fn outlined_over_bevel(shapes: &[Shape], within: Rect) -> Option<bool> {
+    let around = |bounds: Rect| within.expand(1.0).contains_rect(bounds) && bounds.contains(within.center());
+    let bevel = shapes.iter().rposition(|shape| matches!(shape, Shape::Mesh(mesh) if around(mesh.calc_bounds())))?;
+    Some(outlines_in(&shapes[..bevel], within).is_empty())
 }
 
 /// A row of text segments, or of icon segments with `icons`, with the first one picked, where the place's look is `look`
@@ -431,7 +441,8 @@ fn edges(mut fixture: Fixture, mode: Mode, contrast: Contrast) -> Edges {
         (cx.color(colors.accent.border).egui(), cx.color(colors.line.control_edge).egui(), cx.color(colors.surface.panel).egui())
     });
     assert_ne!(accent, control, "premise: the theme's two edges differ");
-    Edges { picked: outlines_in(&shapes, picked), other: outlines_in(&shapes, other), accent, control, panel }
+    let bevel = outlined_over_bevel(&shapes, picked);
+    Edges { picked: outlines_in(&shapes, picked), other: outlines_in(&shapes, other), accent, control, panel, bevel }
 }
 
 /// At high contrast a picked segment in the accent look, with a word or an icon, has the accent edge, which stands out
@@ -460,10 +471,13 @@ fn a_picked_segment_has_the_accent_edge_over_a_bevel_at_high_contrast() {
     };
     let high = edges(classic(true), Mode::Light, Contrast::High);
     assert_eq!(high.picked, [high.accent], "high contrast");
+    assert_eq!(high.bevel, Some(true), "the bevel is painted, and the accent edge after it");
     let standard = edges(classic(true), Mode::Light, Contrast::Standard);
     assert!(standard.picked.is_empty(), "standard contrast: {:?}", standard.picked);
+    assert!(standard.bevel.is_some(), "the bevel is painted at standard contrast");
     let disabled = edges(classic(false), Mode::Light, Contrast::High);
     assert!(disabled.picked.is_empty(), "a disabled row at high contrast: {:?}", disabled.picked);
+    assert!(disabled.bevel.is_some(), "the bevel is painted in a disabled row");
 }
 
 /// A picked segment keeps the control edge at standard contrast, and at high contrast in a look other than the accent's.
