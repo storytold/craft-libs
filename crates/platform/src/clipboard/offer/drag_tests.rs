@@ -230,4 +230,8 @@ fn files_keep_their_place_among_the_types() {
     assert_eq!((drag.files(), drag.types()), (Some((resolved, true)), Vec::new()));
     let (drag, _) = drag_of(&[Flavor::files(&[dir.path().join("gone.svg")]), Flavor::text("x")], None);
     assert_eq!(drag.files(), None);
+    // The tests run in the crate's folder.
+    let relative = std::path::PathBuf::from("Cargo.toml");
+    let (drag, _) = drag_of(&[Flavor::files(std::slice::from_ref(&relative))], None);
+    assert_eq!(drag.files(), Some((vec![std::path::absolute(relative).unwrap()], true)), "a relative path is offered as its absolute one");
 }

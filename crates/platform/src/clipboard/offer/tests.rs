@@ -130,6 +130,23 @@ fn a_file_list_is_written_as_files() {
     assert_eq!(parts(&Plan::new(&flavors, None)), [(0, TEXT), (1, "files")]);
 }
 
+// Cargo runs the tests in the crate's folder, so both names are files there. An empty path names no file and leaves the
+// others in the list.
+#[test]
+fn a_relative_path_is_the_same_file_as_its_absolute_one() {
+    let relative = ["Cargo.toml", "src/lib.rs"].map(std::path::PathBuf::from);
+    let absolute = relative.clone().map(|path| std::path::absolute(path).unwrap());
+    let mixed = [relative[0].clone(), std::path::PathBuf::new(), absolute[1].clone()];
+    let expected = Flavor::files(&absolute);
+    for paths in [&relative[..], &mixed] {
+        let list = Flavor::files(paths);
+        assert_eq!(list, expected, "{paths:?}");
+        let flavors = [list];
+        let plan = Plan::new(&flavors, None);
+        assert!(matches!(&plan.parts[..], [part] if matches!(&part.content, Content::Files(files) if files[..] == absolute)), "{paths:?}");
+    }
+}
+
 // A write keeps every flavour the platforms carry, in the caller's order, whichever comes first: text and a bitmap
 // both stay, as do the SVG and PDF beside them and an app's own type. Only the first flavour of each type is taken (an
 // app type's in any letter case), and a type the crate only reads (EPS) is left out without stopping the write. App

@@ -235,9 +235,19 @@ pub struct Flavor {
 impl Flavor {
     /// A [`URI_LIST`] flavor (RFC 2483) of the files `paths`, which a write puts on the system
     /// clipboard as copied files, the way a file manager's Copy does, and a drag to another app offers as files.
+    /// A relative path is read from the current directory of this call. One that can't be made absolute, such as an
+    /// empty path, is left out.
     #[cfg(all(any(feature = "clipboard-system", feature = "drag-out-system"), not(target_arch = "wasm32")))]
     pub fn files(paths: &[std::path::PathBuf]) -> Flavor {
-        Self::new(URI_LIST, super::convert::uri_list(paths, cfg!(windows)).into_bytes())
+        // A `file:` URI can't hold a relative path: its first folder would be read as a host.
+        let absolute = |path: &std::path::PathBuf| {
+            if path.is_absolute() {
+                return Some(path.clone());
+            }
+            std::path::absolute(path).inspect_err(|error| log::warn!("clipboard: a relative path is left out of a file list: {error}")).ok()
+        };
+        let paths: Vec<_> = paths.iter().filter_map(absolute).collect();
+        Self::new(URI_LIST, super::convert::uri_list(&paths, cfg!(windows)).into_bytes())
     }
 
     /// A flavor of `data` with the given MIME type.
