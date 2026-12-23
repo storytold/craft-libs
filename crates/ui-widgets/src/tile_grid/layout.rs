@@ -274,6 +274,8 @@ pub struct TileArrangement {
     pub height: f32,
     /// Whether a header pins at the top while its group scrolls.
     pub header_scroll: HeaderScroll,
+    /// Whether the cards lie in one column.
+    one_column: bool,
 }
 
 /// How a group header scrolls.
@@ -520,6 +522,7 @@ pub fn arrange<K>(aspects: &[f32], groups: &[TileGroup<K>], width: f32, tiling: 
                 let aspect = if aspect.is_finite() && aspect > 0.0 { aspect } else { 1.0 };
                 let card = side + around.width();
                 let columns = columns.unwrap_or_else(|| columns_in(content, card, gap));
+                out.one_column = columns == 1;
                 let picture = vec2(side, side / aspect);
                 let height = picture.y + around.height();
                 let mut i = range.start;
@@ -574,7 +577,7 @@ enum Kind {
     /// Equal cards in no group, `inset` from every edge.
     Equal { tiles: EqualTiles, inset: f32 },
     /// An arrangement; each card is its picture and `around`.
-    Arranged { arrangement: Arc<TileArrangement>, rows: Arc<[usize]>, starts: Arc<[usize]>, width: f32, around: Around, nav: NavShape },
+    Arranged { arrangement: Arc<TileArrangement>, rows: Arc<[usize]>, starts: Arc<[usize]>, width: f32, around: Around },
 }
 
 impl GridLayout {
@@ -588,12 +591,9 @@ impl GridLayout {
     /// those of the grid's outline: the header of every group stands just before the group's first tile, and the tail
     /// rows follow every tile and header.
     pub fn arranged(arrangement: TileArrangement, width: f32, around: Around) -> Self {
-        let rows: Arc<[usize]> = arrangement.outline_rows().into();
-        // Ungrouped tiles one below another are the plain grid's one column: arrows and drops go up and down.
-        let one_column = arrangement.starts.is_empty() && arrangement.tails.is_empty() && rows.len() > 1 && rows.iter().all(|&row| row == 1);
-        let nav = if one_column { NavShape::wrapped_grid(1) } else { NavShape::RaggedGrid };
+        let rows = arrangement.outline_rows().into();
         let starts = arrangement.starts.as_slice().into();
-        GridLayout { kind: Kind::Arranged { arrangement: Arc::new(arrangement), rows, starts, width, around, nav } }
+        GridLayout { kind: Kind::Arranged { arrangement: Arc::new(arrangement), rows, starts, width, around } }
     }
 
     /// The arrangement behind the layout, when it is not a plain equal grid.
@@ -747,7 +747,14 @@ impl ItemLayout for GridLayout {
     fn nav(&self) -> NavShape {
         match &self.kind {
             Kind::Equal { tiles, .. } => tiles.nav(),
-            Kind::Arranged { nav, .. } => *nav,
+            Kind::Arranged { .. } => NavShape::RaggedGrid,
+        }
+    }
+
+    fn inserts_across(&self) -> bool {
+        match &self.kind {
+            Kind::Equal { tiles, .. } => tiles.inserts_across(),
+            Kind::Arranged { arrangement, .. } => !arrangement.one_column,
         }
     }
 

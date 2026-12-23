@@ -82,10 +82,6 @@ struct TreeDrop {
     below_rows_at_top_level: bool,
 }
 
-fn inserts_across(nav: NavShape) -> bool {
-    !matches!(nav, NavShape::Flat | NavShape::Tree | NavShape::WrappedGrid { columns: 1, .. } | NavShape::BoundedGrid { columns: 1, .. })
-}
-
 /// Resolves a row drop's geometry independently of the collection and its key type.
 fn drop_spot(
     layout: &dyn ItemLayout,
@@ -99,13 +95,15 @@ fn drop_spot(
     let to_screen = |point: Pos2| xf.map_or(point, |map| map.to_screen(point));
     let nav = layout.nav();
     let hit = layout.drop_hit(logical_point(layout, rect, rtl, at), offset);
-    let across = inserts_across(nav);
+    let across = layout.inserts_across();
+    // A grid of rows keeps the gaps between them and its group headers also in one column.
+    let in_rows = across || matches!(nav, NavShape::RaggedGrid);
     // With no item under the pointer, a point after the last item in reading order is over the last item. Across a
     // row-wise layout that is beyond the last item's end edge on its row, or below its row.
     let past = hit.is_none() && {
         let last = screen_row(layout, rect, outline.len() - 1, offset, rtl);
         let beyond = if rtl { at.x < last.min.x } else { at.x > last.max.x };
-        !across || at.y > last.max.y || (at.y >= last.min.y && beyond)
+        !in_rows || at.y > last.max.y || (at.y >= last.min.y && beyond)
     };
     let over = hit.or_else(|| past.then(|| outline.len() - 1))?;
     let row = screen_row(layout, rect, over, offset, rtl);
@@ -126,7 +124,7 @@ fn drop_spot(
     }
     // A section row across a row-wise layout (a grid's group header) starts its group: a drop on it lands first in
     // the group.
-    if across && section_stop(over) {
+    if in_rows && section_stop(over) {
         return Some(Spot { over, insert: over + 1, parent: None, mark: DropMark::Into(Rect::from_min_max(to_screen(row.min), to_screen(row.max))) });
     }
     // The gap around the one row the layout hit. `gap_at` works in physical coordinates, so across a row under
@@ -785,7 +783,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             && comp.drops().iter().any(|kind| matches!(kind.place(), DropPlace::Onto) && kind.payload() == std::any::TypeId::of::<ListDrag<C::Key>>())
         {
             let row = self.screen(layout, rect, spot.over, offset, rtl);
-            let (axis, point) = if inserts_across(layout.nav()) { (row.x_range(), at.x) } else { (row.y_range(), at.y) };
+            let (axis, point) = if layout.inserts_across() { (row.x_range(), at.x) } else { (row.y_range(), at.y) };
             if row.contains(at) && axis.shrink(axis.span() * reorder::GROUP_EDGE).contains(point) {
                 return None;
             }

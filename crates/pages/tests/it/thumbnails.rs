@@ -4,7 +4,7 @@
 use craft_behavior::{Selection, SelectionChange};
 use craft_pages::ui::PageSource;
 use craft_pages::ui::fixtures::{DemoPages, PAPER};
-use craft_pages::ui::{PageThumbnails, ThumbnailArrangement, ThumbnailEvent, moved_page};
+use craft_pages::ui::{PageThumbnails, ThumbnailArrangement, ThumbnailEvent, ThumbnailSection, moved_page};
 use craft_ui::contract::{ReorderMove, Role, Show as _};
 use craft_ui::primitives::textures::{FakeThumbSource, Revision, ThumbRender, ThumbRequest, ThumbSource};
 use craft_ui::testing::{Fixture, trial};
@@ -263,34 +263,88 @@ fn delete_over_unfocused_thumbnails_uses_the_current_page_when_unpicked() {
     );
 }
 
-#[trial]
-fn strip_drag_inserts_after_the_lower_half_of_a_page() {
-    strip_drag_goes_by_halves(false);
+/// What besides pages a dragged strip shows, and how wide its pages are.
+#[derive(Clone, Copy, Debug, Default)]
+struct Dragged {
+    fill_width: bool,
+    sections: bool,
+    new_page_row: bool,
 }
 
-/// One column that fills its width takes a drop by the page's upper and lower halves too.
-#[trial]
-fn a_filled_strip_of_one_column_drags_as_the_strip_does() {
-    strip_drag_goes_by_halves(true);
-}
-
-fn strip_drag_goes_by_halves(fill_width: bool) {
+/// A strip of four pages in one column, shown as `with` says, and the drags' landings: the place of the dragged page.
+fn dragged_strip(with: Dragged) -> (Fixture, impl Fn() -> Vec<usize>) {
     let events: Rc<RefCell<Vec<ThumbnailEvent>>> = Rc::default();
     let seen = Rc::clone(&events);
     let pages = DemoPages::new(4);
     let mut picked = Selection::default();
     let mut fixture = Fixture::new(move |ui| {
-        let out = PageThumbnails::new("Pages", &pages, &mut picked, 0, PAPER).fill_width(fill_width).show(ui);
+        let sections = [("First", 0), ("Second", 2)].map(|(name, first)| ThumbnailSection { name: name.to_owned(), first, count: 2, open: true });
+        let out = PageThumbnails::new("Pages", &pages, &mut picked, 0, PAPER)
+            .fill_width(with.fill_width)
+            .sections(if with.sections { &sections } else { &[] })
+            .new_page_row(with.new_page_row)
+            .show(ui);
         seen.borrow_mut().extend(out.events);
     });
-    fixture.room(vec2(220.0, 800.0));
-    fixture.settle();
+    fixture.room(vec2(220.0, 1600.0)).settle();
+    let landed = move || {
+        let landed = events
+            .borrow()
+            .iter()
+            .filter_map(|event| match event {
+                ThumbnailEvent::Reorder(craft_behavior::EditEvent::Set { after, .. } | craft_behavior::EditEvent::Commit { after, .. }) => {
+                    Some(after.to)
+                }
+                _ => None,
+            })
+            .collect();
+        events.borrow_mut().clear();
+        landed
+    };
+    (fixture, landed)
+}
+
+/// One column takes a drop by a page's upper and lower halves, whatever else the strip shows; between two pages there is
+/// no drop.
+#[trial]
+fn strip_drag_inserts_after_the_lower_half_of_a_page() {
+    for fill_width in [false, true] {
+        for (sections, new_page_row) in [(false, false), (true, false), (false, true)] {
+            let with = Dragged { fill_width, sections, new_page_row };
+            let (mut fixture, landed) = dragged_strip(with);
+            let from = tile(&fixture, 1);
+            let rect = fixture.by_label("Page 2").expect("second page").rect;
+            let mut drop = |down: f32| {
+                let to = egui::pos2(rect.left() + rect.width() * 0.25, rect.top() + rect.height() * down);
+                fixture.drag_at(from, to - from).settle();
+                landed()
+            };
+            assert_eq!(drop(0.25), Vec::<usize>::new(), "{with:?}: before the next page, where it is");
+            assert!(!drop(0.75).is_empty(), "{with:?}: after the next page");
+        }
+    }
+}
+
+/// In one column a page dropped anywhere on a section's header lands first in the section, and one dropped between two
+/// pages stays.
+#[trial]
+fn a_one_column_strip_keeps_its_headers_and_gaps() {
+    let (mut fixture, landed) = dragged_strip(Dragged { fill_width: true, sections: true, ..Dragged::default() });
     let from = tile(&fixture, 1);
-    let rect = fixture.by_label("Page 3").expect("third page").rect;
-    let to = egui::pos2(rect.left() + rect.width() * 0.25, rect.top() + rect.height() * 0.75);
-    fixture.drag_at(from, to - from).settle();
-    let events = events.borrow();
-    assert!(events.iter().any(|event| matches!(event, ThumbnailEvent::Reorder(craft_behavior::EditEvent::Set { after, .. } | craft_behavior::EditEvent::Commit { after, .. }) if after.to == 2)), "{events:?}");
+    let (above, below) = (fixture.by_label("Page 2").expect("second page").rect, fixture.by_label("Page 3").expect("third page").rect);
+    let header = (above.bottom() + below.top()) / 2.0;
+    let mut drop = |y: f32| {
+        fixture.drag_at(from, egui::pos2(above.center().x, y) - from).settle();
+        landed()
+    };
+    let (upper, lower) = (drop(header - 5.0), drop(header + 5.0));
+    assert!(!upper.is_empty() && upper == lower, "either half of the header: {upper:?}, {lower:?}");
+    let (mut fixture, landed) = dragged_strip(Dragged { fill_width: true, ..Dragged::default() });
+    let from = tile(&fixture, 1);
+    let (above, below) = (fixture.by_label("Page 2").expect("second page").rect, fixture.by_label("Page 3").expect("third page").rect);
+    assert!(below.top() - above.bottom() > 1.0, "a gap: {above:?}, {below:?}");
+    fixture.drag_at(from, egui::pos2(above.center().x, (above.bottom() + below.top()) / 2.0) - from).settle();
+    assert_eq!(landed(), Vec::<usize>::new(), "between two pages");
 }
 
 /// A drag the host ends with `cancel_press` (its pages changed under it) lands nothing on its release, and the next
