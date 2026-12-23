@@ -3,12 +3,12 @@
 //! Clear Override and Redefine, then Style Options, Duplicate, New and Delete. The styles, their attributes and the
 //! commands are the app's; the panel reports what the user asked for.
 
-use craft_behavior::{IconId, Selection, keyed};
+use craft_behavior::{IconId, Mixed, Selection, SelectionChange, keyed};
 use craft_theme::variant::Tone;
 use craft_ui::bars::StatusMessage;
 use craft_ui::contract::{
-    ActivateOn, Bind, CollectionEvent, CommandSet, Commands as _, ListDrag, NoValue, Outcome, Pad, Props as _, Remember as _, SelectMode, Show as _,
-    ShowCollection as _, ShowContainer as _,
+    ActivateOn, Bind, CollectionEvent, CommandSet, Commands as _, EditEvent, ListDrag, NoValue, Outcome, Pad, Props as _, Remember as _, SelectMode,
+    Show as _, ShowCollection as _, ShowContainer as _,
 };
 use craft_ui::display::Divider;
 use craft_ui::list::{List, ListRow, RowInk};
@@ -195,14 +195,30 @@ struct Facts {
     picked: Option<u64>,
     /// The selected rows; Duplicate and Delete act on all of them from the second on.
     selected: Vec<u64>,
+    /// [`TextStylesPanel::pick_several`]: of the commands on a style, several selected rows leave only Delete.
+    pick_several: bool,
 }
 
 impl Facts {
+    /// Whether several rows are selected in a panel whose only command on several styles is Delete.
+    fn only_deletes(&self) -> bool {
+        self.pick_several && self.selected.len() > 1
+    }
+
     /// The action of a footer button or menu command, `None` when its condition doesn't hold.
     fn action(&self, command: TextStyleCommand) -> Option<TextStyleAction> {
         let editable = self.picked.filter(|id| *id != 0 || self.base);
         let several = self.selected.len() > 1;
         match command {
+            TextStyleCommand::ClearOverride
+            | TextStyleCommand::Redefine
+            | TextStyleCommand::New
+            | TextStyleCommand::Duplicate
+            | TextStyleCommand::Options
+                if self.only_deletes() =>
+            {
+                None
+            }
             TextStyleCommand::ClearOverride => (self.target && self.overridden).then_some(TextStyleAction::ClearOverride),
             TextStyleCommand::Redefine => self.current.filter(|id| self.target && (*id != 0 || self.base)).map(TextStyleAction::Redefine),
             TextStyleCommand::New => Some(TextStyleAction::new_style(self.target, false)),
@@ -228,10 +244,28 @@ impl Facts {
     /// the overrides where a click would apply it (`applies`); the rest act as the footer's.
     fn row_action(&self, row: u64, command: TextStyleCommand, applies: bool) -> Option<TextStyleAction> {
         match command {
-            TextStyleCommand::ClearOverride => applies.then_some(TextStyleAction::apply(row, true)),
+            TextStyleCommand::ClearOverride => (applies && !self.only_deletes()).then_some(TextStyleAction::apply(row, true)),
             command => Facts { current: Some(row), picked: Some(row), ..self.clone() }.action(command),
         }
     }
+}
+
+/// The selection a Ctrl or Cmd-click (or Ctrl+Space) on `row` leaves of `held` with [`TextStylesPanel::pick_several`]:
+/// the row joins or leaves it, the only selected row stays, and with nothing picked the style `in_use` counts as picked.
+fn toggled(held: &Selection<u64>, row: u64, in_use: Option<u64>) -> Selection<u64> {
+    let mut items = held.items.clone();
+    if items.is_empty() {
+        items.extend(in_use);
+    }
+    match items.iter().position(|id| *id == row) {
+        Some(at) if items.len() > 1 => {
+            items.remove(at);
+        }
+        Some(_) => {}
+        None => items.push(row),
+    }
+    let lead = if items.contains(&row) { Some(row) } else { items.last().copied() };
+    Selection::new(items, lead, lead)
 }
 
 /// The row whose menu the last context request opened.
@@ -269,6 +303,9 @@ const START_ACTIONS: usize = 2;
 /// - With [`highlighting`](Self::highlighting), Shift-click selects a range and Ctrl or Cmd-click adds or removes a
 ///   row without applying. A row dragged onto New or Delete carries every selected style when it is one of them,
 ///   else itself.
+/// - With [`pick_several`](Self::pick_several), Ctrl or Cmd-click (Ctrl+Space at the keyboard, after Ctrl or
+///   Cmd+arrow) adds or removes a row without applying. Shift selects no range and rows do not drag. While several rows
+///   are selected, Delete is the only command on a style that is enabled.
 /// - Right-click: selects the row (unless it is selected) and opens its menu: Style Options…, Duplicate Style and Delete
 ///   Style act as the footer's with that row as the lead; Redefine Style redefines the row's style, and Clear Override
 ///   applies it without the overrides.
@@ -294,6 +331,11 @@ pub struct TextStylesPanel<'a> {
     /// Several rows select together: the footer's Duplicate and Delete act on all of them.
     #[prop]
     highlighting: bool,
+    /// Ctrl or Cmd-click selects several rows, and only Delete acts on several: the other commands on a style are
+    /// disabled meanwhile. Unlike [`highlighting`](Self::highlighting), which wins when both are on, there are no ranges
+    /// and no row drags.
+    #[prop]
+    pick_several: bool,
     /// Character style 0 is a base style the user edits instead of "No character style": it takes Style Options,
     /// Duplicate and Redefine as paragraph style 0 does, is drawn like the other rows, and is still never deleted.
     #[prop]
@@ -339,6 +381,7 @@ impl<'a> TextStylesPanel<'a> {
             target: false,
             text_selected: true,
             highlighting: false,
+            pick_several: false,
             base_character_style: false,
             empty: None,
             reveal: None,
@@ -364,10 +407,12 @@ impl<'a> TextStylesPanel<'a> {
             target,
             text_selected,
             highlighting,
+            pick_several,
             base_character_style,
             empty,
             reveal,
         } = self;
+        let pick_several = pick_several && !highlighting;
 
         let words = Env::of(ui).words::<TextStylesWords>();
         let paragraph = kind == TextStyleKind::Paragraph;
@@ -437,7 +482,7 @@ impl<'a> TextStylesPanel<'a> {
                     }
                 }
                 let held = selection.reborrow().read(cx).and_then(|held| held.same().cloned()).unwrap_or_default();
-                let facts = Facts { base, target, overridden, current, picked: held.lead.or(current), selected: held.items.clone() };
+                let facts = Facts { base, target, overridden, current, picked: held.lead.or(current), selected: held.items.clone(), pick_several };
                 for command in [
                     TextStyleCommand::ClearOverride,
                     TextStyleCommand::Redefine,
@@ -453,13 +498,18 @@ impl<'a> TextStylesPanel<'a> {
                 *cx.memory::<Facts>() = facts;
 
                 let source = keyed(rows, |row: &TextStyleRow| row.id);
-                let mode = if highlighting { SelectMode::Multi } else { SelectMode::Single };
+                let mods = craft_ui::runtime::pointer::mods(ui.ctx());
+                // `pick_several` toggles rows and selects no ranges. The list is a multiple selection only while Ctrl or Cmd
+                // is held or several rows are selected, so every other click and key does what it does in a single selection.
+                let toggles = pick_several && !mods.shift && (mods.cmd || mods.ctrl || held.items.len() > 1);
+                let mode = if highlighting || toggles { SelectMode::Multi } else { SelectMode::Single };
                 let list = List::new(label.clone())
                     .id(list_id)
                     .select(mode)
                     .activate(ActivateOn::Click)
                     .allow_empty(true)
                     .deletable(true)
+                    .select_all(highlighting)
                     .max_rows(8)
                     .can_drag(move |_| highlighting)
                     .drag_payload(|drag: &ListDrag<u64>| Some(drag.clone()))
@@ -491,11 +541,26 @@ impl<'a> TextStylesPanel<'a> {
                     cx.memory::<RowMenu>().0 = Some(row);
                 }
 
-                let mods = craft_ui::runtime::pointer::mods(ui.ctx());
+                if pick_several
+                    && let Some(row) = events.iter().rev().find_map(|event| match event {
+                        CollectionEvent::Selection { change: SelectionChange::Toggle(row), .. } => Some(*row),
+                        _ => None,
+                    })
+                {
+                    let in_use = current.filter(|id| target && (*id != 0 || base));
+                    let after = toggled(&held, row, in_use);
+                    let set = EditEvent::set(Mixed::Same(held), after, label.as_str().into(), None);
+                    selection.reborrow().write(cx, &set);
+                    ui.ctx().request_repaint();
+                }
+                let several = pick_several && selection.reborrow().read(cx).is_some_and(|held| held.same().is_some_and(|held| held.items.len() > 1));
+
                 let alt = mods.alt;
                 let plain = !mods.shift && !mods.cmd;
                 for event in events {
                     match event {
+                        // Neither Enter on several rows nor a double click that toggled a row acts on that row's style.
+                        CollectionEvent::Activate(_) if several || (pick_several && mods.cmd) => {}
                         CollectionEvent::Activate(id) if second && (id != 0 || base) => action.set(Some(TextStyleAction::Options(id))),
                         CollectionEvent::Activate(id) if target && (paragraph || text_selected) && plain => {
                             action.set(Some(TextStyleAction::apply(id, alt)));

@@ -262,3 +262,115 @@ fn a_moved_right_click_never_opens_the_previous_rows_menu() {
     }
     assert!(!state.borrow().1.contains(&TextStyleAction::Options(1)), "the style right-clicked before gets no action");
 }
+
+/// A Character Styles panel with [`TextStylesPanel::pick_several`]: None, Emphasis (in use, overridden), Strong and Code.
+fn picking_panel() -> (Fixture, Actions) {
+    let state = Rc::new(RefCell::new((Selection::<u64>::default(), Vec::<TextStyleAction>::new())));
+    let shared = state.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let rows = [TextStyleRow::new(0, "None"), TextStyleRow::new(1, "Emphasis"), TextStyleRow::new(2, "Strong"), TextStyleRow::new(3, "Code")];
+        let mut guard = shared.borrow_mut();
+        let (selection, actions) = &mut *guard;
+        let out = TextStylesPanel::new("Character Styles", TextStyleKind::Character, &rows, Bind::bound(selection))
+            .current(Some(1), true)
+            .target(true)
+            .pick_several(true)
+            .show(ui);
+        actions.extend(out.action);
+    });
+    fixture.idle(10);
+    (fixture, state)
+}
+
+/// Clicks the row named `row` with `mods` held, apart from earlier clicks, and returns the actions it reported.
+fn click_row(fixture: &mut Fixture, state: &Actions, row: &str, mods: Modifiers) -> Vec<TextStyleAction> {
+    let at = fixture.by_label(row).expect("the row is shown");
+    fixture.advance(1.0).hold(mods);
+    fixture.click(&at).idle(4);
+    fixture.hold(Modifiers::NONE);
+    std::mem::take(&mut state.borrow_mut().1)
+}
+
+/// The selected styles, in ascending order.
+fn picked(state: &Actions) -> Vec<u64> {
+    let mut ids = state.borrow().0.items.clone();
+    ids.sort_unstable();
+    ids
+}
+
+/// With `pick_several`, a Cmd-click adds and removes rows and applies nothing, Shift selects no range, and a plain
+/// click goes back to one row and applies it.
+#[trial]
+fn picking_several_toggles_rows_without_applying_and_selects_no_range() {
+    let (mut fixture, state) = picking_panel();
+    assert_eq!(click_row(&mut fixture, &state, "Code", Modifiers::COMMAND), vec![], "a Cmd-click applies nothing");
+    assert_eq!(picked(&state), [1, 3], "with nothing picked, the style in use counts as picked");
+    click_row(&mut fixture, &state, "Strong", Modifiers::COMMAND);
+    assert_eq!(picked(&state), [1, 2, 3]);
+    click_row(&mut fixture, &state, "Code", Modifiers::COMMAND);
+    assert_eq!(picked(&state), [1, 2], "a Cmd-click on a selected row takes it out");
+    fixture.advance(1.0).key(Key::Enter, Modifiers::NONE).idle(4);
+    assert_eq!(std::mem::take(&mut state.borrow_mut().1), vec![], "Enter applies no style while several are selected");
+
+    assert_eq!(click_row(&mut fixture, &state, "Strong", Modifiers::NONE), vec![TextStyleAction::apply(2, false)]);
+    assert_eq!(picked(&state), [2], "a plain click on one of several leaves that one");
+    click_row(&mut fixture, &state, "Strong", Modifiers::COMMAND);
+    assert_eq!(picked(&state), [2], "a Cmd-click on the only selected row keeps it");
+
+    for mods in [Modifiers::SHIFT, Modifiers::COMMAND | Modifiers::SHIFT] {
+        click_row(&mut fixture, &state, "Strong", Modifiers::NONE);
+        state.borrow_mut().0 = Selection::single(1);
+        click_row(&mut fixture, &state, "Code", mods);
+        assert_eq!(picked(&state), [3], "no range from one row: {mods:?}");
+        state.borrow_mut().0 = Selection::new(vec![1, 2], Some(1), Some(1));
+        click_row(&mut fixture, &state, "Code", mods);
+        assert_eq!(picked(&state), [3], "no range from several rows: {mods:?}");
+    }
+}
+
+/// The keyboard picks several rows too: Cmd+arrow moves without picking, Ctrl+Space adds the row.
+#[trial]
+fn picking_several_works_from_the_keyboard() {
+    let (mut fixture, state) = picking_panel();
+    click_row(&mut fixture, &state, "Emphasis", Modifiers::NONE);
+    assert_eq!(picked(&state), [1]);
+    fixture.hold(Modifiers::COMMAND).idle(2);
+    fixture.key(Key::ArrowDown, Modifiers::COMMAND).idle(2);
+    fixture.key(Key::ArrowDown, Modifiers::COMMAND).idle(2);
+    assert_eq!(picked(&state), [1], "the arrows picked nothing");
+    fixture.chord(craft_behavior::keys::COLLECTION_TOGGLE_CHORD).idle(2);
+    fixture.hold(Modifiers::NONE).idle(2);
+    assert_eq!(picked(&state), [1, 3]);
+    assert_eq!(std::mem::take(&mut state.borrow_mut().1), vec![], "and applied nothing");
+    fixture.key(Key::Delete, Modifiers::NONE).idle(4);
+    assert_eq!(std::mem::take(&mut state.borrow_mut().1), vec![TextStyleAction::DeleteHighlighted]);
+}
+
+/// While several rows are selected, Delete is the only footer button and row menu entry on a style that is enabled.
+#[trial]
+fn several_picked_rows_leave_only_delete() {
+    const FOOTER: [&str; 5] =
+        ["Clear Override", "Redefine style by current selection", "Create new style (from the selected type)", "Duplicate style", "Style Options…"];
+    let (mut fixture, state) = picking_panel();
+    let ran = |fixture: &mut Fixture, state: &Actions, name: &str| {
+        let button = fixture.by_label(name).expect("the footer button is shown");
+        fixture.advance(1.0).click(&button).idle(4);
+        std::mem::take(&mut state.borrow_mut().1)
+    };
+    for several in [false, true] {
+        let rows = if several { vec![1, 2] } else { vec![1] };
+        state.borrow_mut().0 = Selection::new(rows, Some(1), Some(1));
+        fixture.idle(4);
+        for name in FOOTER {
+            assert_eq!(ran(&mut fixture, &state, name).is_empty(), several, "{name}, several {several}");
+        }
+    }
+    assert_eq!(ran(&mut fixture, &state, "Delete style"), vec![TextStyleAction::DeleteHighlighted]);
+    for item in ["Style Options…", "Duplicate Style", "Redefine Style", "Clear Override"] {
+        assert_eq!(menu_ran(&mut fixture, &state, "Strong", item), vec![], "{item}");
+        fixture.key(Key::Escape, Modifiers::NONE).settle();
+        state.borrow_mut().0 = Selection::new(vec![1, 2], Some(1), Some(1));
+        fixture.idle(4);
+    }
+    assert_eq!(menu_ran(&mut fixture, &state, "Strong", "Delete Style"), vec![TextStyleAction::DeleteHighlighted]);
+}
