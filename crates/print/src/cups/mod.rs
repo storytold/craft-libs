@@ -356,7 +356,7 @@ pub(crate) fn print_job_at(endpoints: &[Server], pdf: &[u8], job: &Job) -> Resul
     }
     if finishing_not_as_asked(parsed.status, job) {
         let which = parsed.job_id.map_or_else(String::new, |id| format!(" as {queue}-{id}"));
-        return Err(Error::Spool(format!("{}; the job was accepted{which} and is not resubmitted", substituted_message(parsed.status))));
+        return Err(Error::Queued(format!("{}; the job was accepted{which}", substituted_message(parsed.status))));
     }
     Ok(match parsed.job_id {
         Some(id) => format!("request id is {queue}-{id}"),
@@ -468,10 +468,10 @@ pub fn submit_at(endpoints: &[Server], destination: &Destination, pdf: &[u8], jo
 /// As [`submit_at`], with the user name supplied by the application, never inferred from
 /// process credentials. Once any request bytes may have been sent, no other endpoint is tried.
 pub fn submit_as_at(endpoints: &[Server], destination: &Destination, pdf: &[u8], job: &Job, user: &str) -> Result<u32, Error> {
-    let receipt = submit_with_receipt_at(endpoints, destination, pdf, job, user).map_err(|e| Error::Spool(e.to_string()))?;
+    let receipt = submit_with_receipt_at(endpoints, destination, pdf, job, user).map_err(Error::from)?;
     match receipt.job_id {
         Some(crate::submission::JobId::Ipp(id)) => Ok(id),
-        _ => Err(Error::Spool("CUPS accepted the job without a usable job id; do not resubmit".into())),
+        _ => Err(Error::Queued("CUPS accepted the job without a usable job id".into())),
     }
 }
 
@@ -516,7 +516,7 @@ pub fn submit_with_receipt_at(endpoints: &[Server], destination: &Destination, p
         };
         if finishing_not_as_asked(parsed.status, job) {
             // Accepted, so it must not be sent again; but not what was asked for either.
-            let message = format!("{}; the job was accepted and is not resubmitted", substituted_message(parsed.status));
+            let message = format!("{}; the job was accepted", substituted_message(parsed.status));
             return Err(Failure::OutcomeUnknown { message, status, receipt: Some(receipt) });
         }
         if !status_ok(parsed.status) {

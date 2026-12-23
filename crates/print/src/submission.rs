@@ -131,7 +131,8 @@ impl Failure {
 #[cfg(windows)]
 impl From<crate::Error> for Failure {
     fn from(error: crate::Error) -> Self {
-        Self::not_submitted(error.to_string())
+        let message = error.message().to_owned();
+        if error.may_be_queued() { Self::unknown(message) } else { Self::not_submitted(message) }
     }
 }
 

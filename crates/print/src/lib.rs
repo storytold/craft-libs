@@ -72,13 +72,62 @@ pub mod testing {
 /// A system spooler failure. Document permissions belong to the caller.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Error {
-    /// The spooler failed or refused; the text is its message.
+    /// The spooler failed or refused; the text is its message. It does not say the job is queued:
+    /// [`Error::Queued`] is the only variant that says a retry is wrong. A transport failure
+    /// after `cups::print_job` has written its request is still reported here; only
+    /// `cups::submit_with_receipt_at` tells that apart from an unsent job.
     Spool(String),
+    /// The job reached the queue, or may have, so it must not be sent again: the queue accepted
+    /// it without what was asked for (a substituted staple or bin), or the attempt failed after
+    /// the request was on its way. The text is the spooler's message; [`Display`](std::fmt::Display)
+    /// adds that the job may already be queued.
+    Queued(String),
 }
+
+impl Error {
+    /// Whether the job may already be in the print queue, so a retry could print it twice.
+    pub fn may_be_queued(&self) -> bool {
+        matches!(self, Self::Queued(_))
+    }
+
+    /// The spooler's words alone, without the notice [`Display`](std::fmt::Display) adds.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub(crate) fn message(&self) -> &str {
+        match self {
+            Self::Spool(message) | Self::Queued(message) => message,
+        }
+    }
+}
+
+/// What the user is told after the spooler's own words when the job may be queued.
+const QUEUED_NOTICE: &str = "the job may already be in the print queue; do not send it again";
+
 impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Spool(message) => f.write_str(message),
+            Self::Queued(message) => write!(f, "{message} ({QUEUED_NOTICE})"),
+        }
+    }
+}
+
+impl From<submission::Failure> for Error {
+    /// A refusal before submission is [`Error::Spool`]; anything that may have reached the queue
+    /// is [`Error::Queued`].
+    fn from(failure: submission::Failure) -> Self {
+        match failure {
+            submission::Failure::NotSubmitted { .. } => Self::Spool(failure.to_string()),
+            // The notice is added once, by `Display for Error`, not by `Display for Failure` too.
+            submission::Failure::OutcomeUnknown { message, receipt, status } => {
+                let mut text = message;
+                if let Some(id) = receipt.and_then(|receipt| receipt.job_id) {
+                    text = format!("{text} (queue job {id})");
+                }
+                if let Some(status) = status {
+                    text = format!("{text} ({status})");
+                }
+                Self::Queued(text)
+            }
         }
     }
 }
@@ -397,6 +446,12 @@ pub const AUTO_SELECT: &str = "";
 /// whose default tray is empty or holds other paper keeps the job waiting while CUPS reports it
 /// completed (storytold/pdfcraft#3752). A tray the job does name wins: given both, CUPS uses the
 /// `InputSlot`.
+///
+/// Finishing (`finishings`, `output-bin`) goes out as plain job options with no fidelity request:
+/// `lp` reports only that the queue took the job, so an exit of zero does not show that the
+/// staple, punch or bin was honoured. A job that must have its finishing applied goes through
+/// [`cups::print_job`] or [`cups::submit_with_receipt_at`], which ask for attribute fidelity and
+/// report a substituted value.
 pub fn lp_args(job: &Job) -> Vec<String> {
     lp_args_for(job, cfg!(target_os = "macos"))
 }
@@ -1151,6 +1206,10 @@ impl Cancel {
 
 /// Send a print-ready PDF to the spooler. Returns the spooler's message: CUPS includes a job id;
 /// Windows confirms submission only ("spooled 3 sheet(s)").
+///
+/// On macOS and Linux the job goes through `lp`, so `Ok` means the queue accepted it and nothing
+/// more: not that a staple, punch or output bin was applied. An [`Error::Queued`] means the job
+/// is, or may be, in the queue; do not retry it. [`Error::Spool`] does not say that.
 pub fn submit(pdf: &[u8], job: &Job) -> Result<String, Error> {
     submit_with_progress(pdf, job, &mut |_, _| {})
 }
@@ -1173,9 +1232,7 @@ pub fn submit_to_windows_form_cancellable(
     cancel: &Cancel,
 ) -> Result<String, Error> {
     #[cfg(windows)]
-    return windows::submit_with_progress(pdf, job, Some(form), progress, cancel)
-        .map(|receipt| receipt.message)
-        .map_err(|error| Error::Spool(error.to_string()));
+    return windows::submit_with_progress(pdf, job, Some(form), progress, cancel).map(|receipt| receipt.message).map_err(Error::from);
     #[cfg(not(windows))]
     {
         let _ = (pdf, job, form, progress, cancel);
@@ -1203,7 +1260,7 @@ pub fn submit_with_progress(pdf: &[u8], job: &Job, progress: &mut dyn FnMut(usiz
 /// PrintTicket provider, on macOS and Linux before `lp` starts. A cancelled job returns an error
 /// and nothing is sent.
 pub fn submit_cancellable(pdf: &[u8], job: &Job, progress: &mut dyn FnMut(usize, usize), cancel: &Cancel) -> Result<String, Error> {
-    submit_cancellable_with_receipt(pdf, job, progress, cancel).map(|receipt| receipt.message).map_err(|error| Error::Spool(error.to_string()))
+    submit_cancellable_with_receipt(pdf, job, progress, cancel).map(|receipt| receipt.message).map_err(Error::from)
 }
 
 // Log where the application receives the terminal result. The isolated Windows helper runs
@@ -1243,7 +1300,7 @@ pub(crate) fn send_to_spooler(pdf: &[u8], job: &Job, progress: &mut dyn FnMut(us
 /// reads it.
 #[cfg(test)]
 pub(crate) fn submit_via(lp: std::process::Command, pdf: &[u8], job: &Job, cancel: &Cancel) -> Result<String, Error> {
-    submit_via_with_receipt(lp, pdf, job, cancel).map(|receipt| receipt.message).map_err(|error| Error::Spool(error.to_string()))
+    submit_via_with_receipt(lp, pdf, job, cancel).map(|receipt| receipt.message).map_err(Error::from)
 }
 
 #[cfg(any(test, all(unix, not(target_arch = "wasm32"))))]

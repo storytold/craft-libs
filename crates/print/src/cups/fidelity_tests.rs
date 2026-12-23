@@ -44,3 +44,52 @@ fn only_ignored_or_conflicting_statuses_on_a_finishing_job_count_as_not_as_asked
     assert!(!finishing_not_as_asked(0x0000, &stapled()));
     assert!(!status_ok(0x040B), "a refusal is not success");
 }
+
+/// The group (delimiter tag) each attribute name of an IPP request sits in.
+fn groups_of(request: &[u8]) -> Vec<(u8, String)> {
+    let mut out = Vec::new();
+    let mut at = 8;
+    let mut group = 0;
+    while let Some(&tag) = request.get(at) {
+        at += 1;
+        if tag == 0x03 {
+            break;
+        }
+        if tag < 0x10 {
+            group = tag;
+            continue;
+        }
+        let Some(len) = request.get(at..at + 2).map(|b| usize::from(u16::from_be_bytes([b[0], b[1]]))) else { break };
+        let name = request.get(at + 2..at + 2 + len).map(|b| String::from_utf8_lossy(b).into_owned()).unwrap_or_default();
+        let Some(vlen) = request.get(at + 2 + len..at + 4 + len).map(|b| usize::from(u16::from_be_bytes([b[0], b[1]]))) else { break };
+        at += 4 + len + vlen;
+        if !name.is_empty() {
+            out.push((group, name));
+        }
+    }
+    out
+}
+
+#[trial]
+fn attribute_fidelity_is_an_operation_attribute_not_a_job_attribute() {
+    let groups = groups_of(&print_job_request("Office", b"pdf", &stapled()));
+    assert!(groups.contains(&(GROUP_OPERATION, "ipp-attribute-fidelity".into())), "{groups:?}");
+    assert!(!groups.contains(&(GROUP_JOB, "ipp-attribute-fidelity".into())), "{groups:?}");
+    assert!(groups.contains(&(GROUP_JOB, "finishings".into())), "the finishing itself stays a job attribute: {groups:?}");
+}
+
+#[trial]
+fn a_queued_error_carries_the_do_not_resend_notice_once() {
+    use crate::submission::{Failure, JobId, Receipt};
+    let failure = Failure::OutcomeUnknown {
+        message: "accepted".into(),
+        status: None,
+        receipt: Some(Receipt { message: "m".into(), job_id: Some(JobId::Ipp(9)), status: None }),
+    };
+    let error = crate::Error::from(failure);
+    assert!(error.may_be_queued());
+    let text = error.to_string();
+    assert_eq!(text.matches("do not send it again").count(), 1, "{text}");
+    assert!(text.contains("accepted") && text.contains('9') && !text.contains("final outcome"), "{text}");
+    assert!(!crate::Error::from(Failure::not_submitted("nope")).may_be_queued());
+}

@@ -212,8 +212,20 @@ collating order to check.
 `Job::finishing` asks for a staple position, a hole punch edge and an output bin; a choice left
 `None` is the printer's own. With CUPS they are the IPP job attributes `finishings` (RFC 8011
 §5.2.6, values from PWG 5100.1: a punch with no hole count asks for two) and `output-bin`
-(PWG 5100.2), sent by `lp -o` and by `cups::print_job`. CUPS doesn't say whether a queue kept
-them: a driverless queue passes them to the printer, and a PPD queue needs its PPD to map them,
+(PWG 5100.2), sent by `lp -o` and by `cups::print_job`. The IPP routes (`cups::print_job`,
+`cups::submit_at`, `cups::submit_as_at`, `cups::submit_with_receipt_at`) also send
+`ipp-attribute-fidelity`, so a server that can't honour
+a value refuses the job, and report a job the server accepted with a substituted or conflicting
+value as `Error::Queued` (or `Failure::OutcomeUnknown` with its receipt): in the queue, not as
+asked, never to be resent. The `lp` route (`submit`, and `submit_cancellable` on macOS and Linux)
+sends no fidelity request, and an exit of zero shows only that the queue accepted the job: it is
+not evidence that the staple, punch or bin was applied.
+
+`Error::Queued` (see `Error::may_be_queued`) marks a job that is or may be queued, so a caller
+doesn't retry it; `Error::Spool` doesn't say that. `cups::print_job` reports only a job the
+server accepted with a substituted value as `Queued`; for the other failures after it has sent
+its request, `cups::submit_with_receipt_at` is the route that tells an unsent job from one that
+may be queued. CUPS doesn't say whether a queue kept them: a driverless queue passes them to the printer, and a PPD queue needs its PPD to map them,
 else its own option (a `StapleLocation` in `Job::options`) is the way. On Windows each is the
 Print Schema option of the first job, document or page feature the driver's PrintCapabilities
 list it in (`JobStapleAllDocuments`/`DocumentStaple`, `JobHolePunch`/`DocumentHolePunch`,

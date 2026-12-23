@@ -67,6 +67,8 @@ fn lp_carries_the_finishing_as_ipp_options() {
     let options: Vec<&str> = args.windows(2).filter(|w| w[0] == "-o").map(|w| w[1].as_str()).collect();
     assert!(options.contains(&"finishings=20,78"), "{args:?}");
     assert!(options.contains(&"output-bin=face-down"), "{args:?}");
+    // The lp route sends no fidelity request; the docs say so (`lp_args`), and this keeps them true.
+    assert!(!args.iter().any(|a| a.contains("fidelity")), "{args:?}");
     let plain = crate::lp_args(&Job::default());
     assert!(!plain.iter().any(|a| a.starts_with("finishings=") || a.starts_with("output-bin=")), "{plain:?}");
 }

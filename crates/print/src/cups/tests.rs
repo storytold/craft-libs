@@ -826,6 +826,23 @@ fn a_server_that_refuses_unsupported_finishing_leaves_the_job_not_submitted() {
 fn the_simple_print_path_does_not_report_substituted_finishing_as_success() {
     let server = FakeCups::on_tcp(vec![http_reply(&ipp_reply(0x0001, &[&group(1), &group(2), &attr(0x21, "job-id", &4u32.to_be_bytes())]))]).unwrap();
     let job = Job { printer: Some("Office".into()), ..stapled_job() };
-    let message = ipp::print_job_at(server.endpoint(), b"pdf", &job).unwrap_err().to_string();
-    assert!(message.contains("Office-4") && message.contains("not resubmitted"), "{message}");
+    let error = ipp::print_job_at(server.endpoint(), b"pdf", &job).unwrap_err();
+    assert!(error.may_be_queued(), "accepted but not as asked is not an unsent job: {error:?}");
+    let message = error.to_string();
+    assert!(message.contains("Office-4") && message.contains("do not send it again"), "{message}");
+}
+
+#[trial]
+fn a_refusal_stays_unqueued_so_the_caller_may_correct_and_retry() {
+    let server = FakeCups::on_tcp(vec![http_reply(&ipp_reply(0x040B, &[&group(1)]))]).unwrap();
+    let job = Job { printer: Some("Office".into()), ..stapled_job() };
+    assert!(!ipp::print_job_at(server.endpoint(), b"pdf", &job).unwrap_err().may_be_queued());
+}
+
+#[trial]
+fn the_destination_api_keeps_substituted_finishing_distinct_from_not_submitted() {
+    let destination = super::Destination { name: "Studio".into(), is_class: false };
+    let server = FakeCups::on_tcp(vec![http_reply(&ipp_reply(0x0001, &[&group(1), &group(2), &attr(0x21, "job-id", &9u32.to_be_bytes())]))]).unwrap();
+    let error = super::submit_as_at(server.endpoint(), &destination, b"pdf", &stapled_job(), "artist").unwrap_err();
+    assert!(matches!(error, spool::Error::Queued(_)), "{error:?}");
 }
