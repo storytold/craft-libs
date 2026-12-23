@@ -2367,7 +2367,14 @@ impl Renderer {
                 );
             }
             Glyph::Type3(s) => {
-                s.interpret(self, transform, glyph_transform, paint);
+                // PdfCraft patch: a glyph shown inside `show_invisible` keeps the requested
+                // colour in stroke modes too (see `fill_glyph`). The interpreter draws Type 3
+                // glyphs in fill mode only, so this keeps the two paths alike for other callers.
+                if self.showing_invisible {
+                    s.interpret_as_shape(self, transform, glyph_transform, paint);
+                } else {
+                    s.interpret(self, transform, glyph_transform, paint);
+                }
             }
         }
     }
