@@ -54,8 +54,9 @@ pub fn from_configuration(params: &CodecParams) -> Option<ColorTags> {
 /// it follows the decoder through parameter sets and framing, but not through slices or frames, of which
 /// it reads no more than the start of the header. So a sample before the picture's counts not at all when
 /// the framing of its NAL units is broken, and else up to a parameter set that is refused; a slice or
-/// frame that is refused goes unnoticed. The picture's own sample counts up to where it is cut short, and
-/// when that is before the picture, the last SPS or sequence header is the best guess.
+/// frame that is refused goes unnoticed. The picture's own sample counts up to where it is cut short or a
+/// parameter set is refused, and when that is before the picture, the last SPS or sequence header is the
+/// best guess.
 ///
 /// `None` when the picture leads to no parameter set, when the decoder refuses the configuration, and
 /// for the codecs [`from_configuration`] does not read. `None` also when the picture is an AV1 frame
@@ -152,7 +153,8 @@ mod nal {
                 let _ = nals.try_for_each(|nal| self.take(nal).map(drop));
             }
             for nal in leading_nal_units(picture.as_ref(), self.length_size) {
-                if let Some(Unit::Slice(header)) = self.take(nal)
+                let Some(unit) = self.take(nal) else { break };
+                if let Unit::Slice(header) = unit
                     && let Some(pps_id) = P::pps_id(nal, header)
                 {
                     return self.sets.color(pps_id);

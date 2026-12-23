@@ -464,7 +464,7 @@ fn a_picture_answers_with_the_sps_its_slice_names() {
             ("an SPS after the picture's first slice", vec![vec![slice(0), sps(pq)]], Some(HLG)),
             ("an SPS the decoder leaves out", vec![vec![left_out, slice(0)]], Some(HLG)),
             ("a PPS with an unusable id", vec![vec![unusable(), slice(0)]], Some(HLG)),
-            ("the same, and an SPS after it", vec![vec![unusable(), sps(pq), slice(0)]], Some(PQ_FULL)),
+            ("the same, and an SPS after it, where the decoder has stopped", vec![vec![unusable(), sps(pq), slice(0)]], Some(HLG)),
             ("a slice without a PPS id before it", vec![vec![header.clone(), slice(0)]], Some(HLG)),
             ("a slice whose PPS is nowhere", vec![vec![sps(pq), slice(5)]], None),
             ("no slice", vec![vec![sps(pq)]], Some(PQ_FULL)),
@@ -476,18 +476,32 @@ fn a_picture_answers_with_the_sps_its_slice_names() {
 }
 
 /// A sample states its colour whatever it holds around the parameter set: empty units before it, and
-/// after it one that is cut short, as in a file still being written.
+/// after it one that is cut short, as in a file still being written, or one that the decoder refuses, with
+/// a parameter set of another colour behind it that is never reached.
 #[test]
-fn a_sample_states_its_colour_before_where_it_is_cut_short() {
+fn a_sample_states_its_colour_before_where_decoding_it_stops() {
     for codec in NAL_CODECS {
-        let e = encode(codec, HLG);
-        let sample = [&[0; 8][..], &prefixed(&e.sets, 2), &[1, 0, 0x26]].concat();
-        assert_eq!(from_picture(&params(codec, &e.bare_record), &[sample]), Some(HLG), "{codec:?}");
+        let [hlg, pq] = [HLG, PQ_FULL].map(|color| encode(codec, color));
+        let track = params(codec, &hlg.bare_record);
+        let cut_short = [&[0; 8][..], &prefixed(&hlg.sets, 2), &[1, 0, 0x26]].concat();
+        assert_eq!(from_picture(&track, &[cut_short]), Some(HLG), "{codec:?}: cut short");
+        // the first bytes of the last PPS, which end after its ids
+        let damaged = vec![pq.sets.last().unwrap()[..if codec == CodecId::Hevc { 3 } else { 2 }].to_vec()];
+        let refused = [prefixed(&[hlg.sets, damaged, pq.sets, pq.pictures[0].clone()].concat(), 2)];
+        assert_eq!(decode(&track, &refused), (vec![0], vec![]), "{codec:?}: a damaged PPS: decoded");
+        assert_eq!(from_picture(&track, &refused), Some(HLG), "{codec:?}: a damaged PPS");
     }
-    let (_, header, _) = av1(HLG);
-    // empty temporal delimiters, the sequence header, then a padding OBU that says it is 127 bytes long
-    let sample = [&[(2 << 3) | 2, 0, (2 << 3) | 2, 0], header.as_slice(), &[(15 << 3) | 2, 127, 0]].concat();
-    assert_eq!(from_picture(&params(CodecId::Av1, &[]), &[sample]), Some(HLG), "AV1");
+    let [(_, header, _), (_, _, [other, _])] = [HLG, PQ_FULL].map(av1);
+    let track = params(CodecId::Av1, &[]);
+    for (case, sample) in [
+        // empty temporal delimiters, the sequence header, then a padding OBU that says it is 127 bytes long
+        ("cut short", [&[(2 << 3) | 2, 0, (2 << 3) | 2, 0], header.as_slice(), &[(15 << 3) | 2, 127, 0]].concat()),
+        ("a damaged sequence header", [header.as_slice(), &obu(1, &[0]), &other].concat()),
+    ] {
+        let run = [sample];
+        assert_eq!(decode(&track, &run), (vec![0], vec![]), "AV1: {case}: decoded");
+        assert_eq!(from_picture(&track, &run), Some(HLG), "AV1: {case}");
+    }
 }
 
 /// Damaged configurations and samples never panic, and empty ones state nothing.
