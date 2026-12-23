@@ -4,6 +4,39 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-bizchart: scatter and bubble charts
+
+- `layout` draws `Kind::Scatter` and `Kind::Bubble`: a marker for each point (`Prim::Marker`, `ChartSpec::markers`), with
+  its name beside it, or on its bubble when it fits. `DataTable::set_groups` puts points in groups that share a colour
+  and a marker shape, and `ChartSpec::styled_names` lists them.
+- `ChartSpec::axes` sets the two axes of these kinds: line, ticks, numbers, gridlines, title, side, ends and step.
+  `DisplayList::scale` and `DisplayList::x_scale` report the scales used.
+- `Warning::PointNotDrawn` and `Warning::TooManyPointLabels` report points and names left out. `LayoutError` has new
+  variants for missing series, groups, marker sizes and axis ranges a chart can't show.
+- `ChartSpec::unknown_keys` no longer lists a unit Mekko's widths row, which this build reads.
+
+### craft-bizchart: Mekko charts
+
+- `layout` draws `Kind::MekkoPercent` and `Kind::MekkoUnit`: stacked columns that touch and fill the plot, as wide as their
+  totals, or as the widths row says (`DataTable::widths`, `DataTable::set_widths`).
+- `Warning::NoColumnWidth` and `Warning::NoColumnWidths` report a unit Mekko's missing widths. `LayoutError::BadColumnWidth`
+  and `LayoutError::NegativeInMekko` refuse widths and values it can't show.
+
+### craft-bizchart: waterfall charts
+
+- `layout` draws `Kind::WaterfallBuildUp` and `Kind::WaterfallBuildDown`: floating steps, computed totals, connectors,
+  breaks and grounds (`ChartSpec::waterfall`), as columns or bars (`ChartSpec::orientation`), upright or flipped
+  (`ChartSpec::flip`). The steps as shown add up to the totals as shown (`StepRounding`).
+- `DisplayList::warnings` lists what a chart asks for that can't be drawn as asked, such as grounds that disagree.
+- `StyleRef::waterfall` colours rises, falls and totals.
+
+### craft-bizchart: new crate, layout for business charts
+
+- `layout` turns a `ChartSpec` (stacked, 100% and clustered charts, as columns and as bars) into a `DisplayList` of
+  rectangles, lines, paths and text anchors in points. The app measures the text and draws the list.
+- `NumberFormat` and `round_preserving_total` write a chart's numbers the same way in every app.
+- Other chart kinds are read and written, and `layout` returns `LayoutError::UnsupportedKind` for them.
+
 ### craft-ui-patterns: Save for Web lists its formats as GIF, JPEG, PNG-8, PNG-24, WBMP, WebP
 
 - `WebFormat::ALL`, the order of Save for Web's format list, is GIF, JPEG, PNG-8, PNG-24, WBMP, then WebP. It was GIF,
