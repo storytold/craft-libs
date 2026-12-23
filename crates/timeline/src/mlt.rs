@@ -66,6 +66,8 @@ const MAX_SECONDS: i128 = 30 * 86_400;
 const MIN_TRACK_ELEMENTS: usize = 100_000;
 /// Longest clip name kept, in characters: every clip of a producer has a copy.
 const MAX_NAME: usize = 255;
+/// Longest `<mlt root>` used, in bytes (Linux's longest path): every media path has a copy.
+const MAX_ROOT: usize = 4096;
 
 /// What a `<property>` holds: its `value` attribute, else its text.
 fn value<'a>(property: Node<'a>) -> &'a str {
@@ -348,6 +350,10 @@ pub fn import_with_report_limit(text: &str, opts: &ImportOptions, report: &mut R
     let r = rate.sane();
     let max_frames = i64::try_from(MAX_SECONDS * i128::from(r.num) / i128::from(r.den)).unwrap_or(i64::MAX);
     let base_dir = match root.attribute("root").map(str::trim).filter(|d| !d.is_empty()) {
+        Some(d) if d.len() > MAX_ROOT => {
+            report.warn_limited(report_limit, "the document's root folder is too long to be a path and was ignored");
+            opts.base_dir.map(str::to_string)
+        }
         Some(d) => Some(resolve_path(d, opts.base_dir)),
         None => opts.base_dir.map(str::to_string),
     };

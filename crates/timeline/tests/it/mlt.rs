@@ -625,6 +625,16 @@ fn a_playlist_played_by_many_tracks_is_bounded() {
     let (imp, report) = import_mlt(&long);
     assert_eq!(only_sequence(&imp).video_tracks[0].items.len(), clips, "{report}");
 
+    // every media path has a copy of the document's root: one no folder can have is not used
+    let rooted = format!(
+        r#"<mlt root="/{}"><producer id="p"><property name="resource">a.mp4</property></producer><playlist id="pl"><entry producer="p" in="0" out="1"/></playlist></mlt>"#,
+        "r".repeat(100_000)
+    );
+    let (imp, report) = import_mlt(&rooted);
+    let media = imp.project.items.values().find_map(|i| i.as_media()).unwrap();
+    assert!(matches!(&media.media, MediaRef::File { path } if path.ends_with("a.mp4") && path.len() < 1_000), "{:?}", media.media);
+    assert!(report.mentions("root folder is too long"), "{report}");
+
     // every clip has a copy of its producer's name
     let named = format!(
         r#"<mlt><producer id="p"><property name="resource">/m/{}.mp4</property></producer><playlist id="pl"><entry producer="p" in="0" out="1"/></playlist></mlt>"#,
