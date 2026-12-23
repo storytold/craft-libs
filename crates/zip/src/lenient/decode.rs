@@ -144,10 +144,14 @@ fn xz_unsupported(stream: &[u8], reason: &str) -> Option<&'static str> {
             xz_vli(&mut rest).ok()?;
         }
     }
+    let mut found = None;
     for _ in 0..=(flags & 0x03) {
         let id = xz_vli(&mut rest).ok()?;
         let properties = usize::try_from(xz_vli(&mut rest).ok()?).ok()?;
         rest = rest.get(properties..)?;
+        if found.is_some() {
+            continue; // the decoder stops at the first filter it lacks
+        }
         let name = match id {
             0x21 => continue, // LZMA2, the one filter lzma-rs has
             0x03 => "the delta filter",
@@ -161,9 +165,13 @@ fn xz_unsupported(stream: &[u8], reason: &str) -> Option<&'static str> {
             0x0b => "the RISC-V executable filter",
             _ => return None,
         };
-        return (reason == format!("Unknown filter id {id}")).then_some(name);
+        if reason != format!("Unknown filter id {id}") {
+            return None;
+        }
+        found = Some(name);
     }
-    None
+    // Only zeros may follow the filters. The decoder stops before it looks at them.
+    found.filter(|_| rest.iter().all(|&byte| byte == 0))
 }
 
 #[cfg(feature = "lenient-lzma")]
@@ -352,6 +360,14 @@ mod tests {
         for (stream, at, value) in [(fx::XZ_X86, 7, 0x0a), (fx::XZ_X86, 14, 0x05), (fx::XZ_SHA256, 24, 0x03)] {
             let mut damaged = stream.to_vec();
             damaged[at] = value;
+            assert_eq!(xz(&damaged, 100), Err(DecompressError::Corrupt.into()), "byte {at}");
+        }
+        // Header padding that isn't zero, or a later filter cut short, under a CRC-32 that fits.
+        for (at, value) in [(19, 0x01), (17, 0x7f)] {
+            let mut damaged = fx::XZ_X86.to_vec();
+            damaged[at] = value;
+            let crc = crate::lenient::crc32(&damaged[12..20]);
+            damaged[20..24].copy_from_slice(&crc.to_le_bytes());
             assert_eq!(xz(&damaged, 100), Err(DecompressError::Corrupt.into()), "byte {at}");
         }
         // A later stream is judged by its own headers.
