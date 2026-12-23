@@ -237,7 +237,16 @@ fn a_timecode_is_found_inside_sequences() {
 }
 
 #[test]
-fn a_repeated_timecode_search_ends_with_the_budget() {
+fn a_gap_before_the_timecode_moves_the_start_back() {
+    let mut f = File::new();
+    let (clip, gap, timecode) = (f.clip(), f.component(b"FILL", f.timecode), f.timecode(86_400));
+    let segment = f.sequence(f.timecode, &[gap, timecode]);
+    let (composition, _) = f.read(clip, Some(segment), 0);
+    assert_eq!(composition.start_tc, 86_400 - i64::from(LEN));
+}
+
+#[test]
+fn a_timecode_search_has_a_limit_and_keeps_the_sound() {
     let deep = |f: &mut File| {
         let fill = f.component(b"FILL", f.timecode);
         (0..40).fold(fill, |segment, _| f.sequence(f.timecode, &[segment; 50]))
@@ -248,20 +257,24 @@ fn a_repeated_timecode_search_ends_with_the_budget() {
     };
     for (search, slots) in [(deep as fn(&mut File) -> u32, 1), (wide, 60_000)] {
         let mut f = File::new();
-        let segment = search(&mut f);
-        let slot = f.slot((24, 1), segment);
-        let (_, report) = f.read_slots(&vec![slot; slots], 0);
-        assert!(report.has_warnings() && !report.mentions(NO_TIMECODE), "{report}");
+        let (clip, segment) = (f.clip(), search(&mut f));
+        let mut slots = vec![f.slot((24, 1), segment); slots];
+        slots.push(f.slot((48_000, 1), clip));
+        let (composition, report) = f.read_slots(&slots, 0);
+        assert_eq!(composition.tracks.len(), 1);
+        assert!(report.mentions("too large to search") && !report.mentions(NO_TIMECODE), "{report}");
     }
 }
 
 #[test]
 fn a_composition_without_timecode_is_reported() {
-    let mut f = File::new();
-    let clip = f.clip();
-    let (composition, report) = f.read(clip, None, 0);
-    assert_eq!((composition.rate, composition.start_tc), (FrameRate::FPS_25, 0));
-    assert!(report.mentions(NO_TIMECODE) && !report.has_warnings(), "{report}");
+    for with_empty_slot in [false, true] {
+        let mut f = File::new();
+        let (clip, gap) = (f.clip(), f.component(b"FILL", f.timecode));
+        let (composition, report) = f.read(clip, with_empty_slot.then_some(gap), 0);
+        assert_eq!((composition.rate, composition.start_tc), (FrameRate::FPS_25, 0));
+        assert!(report.mentions(NO_TIMECODE) && !report.has_warnings(), "{report}");
+    }
 
     let mut report = Report::default();
     read(&write(&testdoc::sound_only(None), &testdoc::IDENTITY, &mut report).unwrap(), &mut report).unwrap();

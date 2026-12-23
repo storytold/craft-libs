@@ -29,7 +29,7 @@ struct R<'a, 'b> {
     budget: usize,
     /// Outcome of the source-clip search under each segment: deterministic, so it is made once.
     clip_search: HashMap<u32, std::result::Result<Option<u32>, SearchLimit>>,
-    /// Visits and queued references left for source-clip searches over the whole document:
+    /// Visits and queued references left for source-clip and timecode searches over the whole document:
     /// distinct roots over one shared graph would otherwise each search it in full.
     search_budget: usize,
 }
@@ -230,10 +230,10 @@ impl R<'_, '_> {
             let rate = self.rational(s, "OMFI:MSLT:EditRate").filter(|r| r.0 > 0 && r.1 > 0).unwrap_or((25, 1));
             let kind = self.data_kind(seg);
             if self.class(seg) == *b"TCCP" || kind == "omfi:data:Timecode" {
-                has_timecode = true;
-                comp.rate = FrameRate::new(rate.0, rate.1);
-                if let Some(tc) = self.first_timecode(seg, 0) {
-                    comp.start_tc = self.i32(tc, "OMFI:TCCP:Start").unwrap_or(0);
+                if let Some((offset, tc)) = self.first_timecode(seg, 0) {
+                    has_timecode = true;
+                    comp.rate = FrameRate::new(rate.0, rate.1);
+                    comp.start_tc = self.i32(tc, "OMFI:TCCP:Start").unwrap_or(0).saturating_sub(offset);
                     comp.drop = self.is_set(tc, "OMFI:TCCP:Drop");
                 }
                 continue;
@@ -269,26 +269,33 @@ impl R<'_, '_> {
                 .min(6);
             comp.tracks.push(CTrack { kind: CKind::Sound, name: tname, number, channels, items });
         }
-        if !has_timecode && self.budget > 0 {
+        if !has_timecode && self.budget > 0 && self.search_budget > 0 {
             self.report.info(super::NO_TIMECODE);
         }
         comp
     }
 
-    /// The first timecode at or under `seg`, which is one or a sequence of them.
-    fn first_timecode(&mut self, seg: u32, depth: usize) -> Option<u32> {
-        // As in `segment`: a sequence can be repeated at every level.
-        if self.budget == 0 {
-            self.report.warn(BUDGET_WARNING);
+    /// The first timecode at or under `seg`, which is one or a sequence of them, and its offset there
+    /// in edit units.
+    fn first_timecode(&mut self, seg: u32, depth: usize) -> Option<(i64, u32)> {
+        if self.search_budget == 0 {
+            self.report.warn("an OMF composition's timecode is too large to search (it may be missing)");
             return None;
         }
-        self.budget -= 1;
+        self.search_budget -= 1;
         match &self.class(seg) {
-            b"TCCP" => Some(seg),
+            b"TCCP" => Some((0, seg)),
             b"SEQU" if depth < 32 => {
                 let components = self.refs(seg, "OMFI:SEQU:Components");
-                self.budget = self.budget.saturating_sub(components.len());
-                components.into_iter().find_map(|c| self.first_timecode(c, depth + 1))
+                self.search_budget = self.search_budget.saturating_sub(components.len());
+                let mut offset = 0i64;
+                for c in components {
+                    if let Some((inner, tc)) = self.first_timecode(c, depth + 1) {
+                        return Some((offset.saturating_add(inner), tc));
+                    }
+                    offset = offset.saturating_add(self.len(c));
+                }
+                None
             }
             _ => None,
         }
@@ -417,12 +424,16 @@ impl R<'_, '_> {
         if id == [0; 12] {
             return CItem::Filler(len);
         }
-        if self.is_set(c, "OMFI:SCLP:FadeInLength") || self.is_set(c, "OMFI:SCLP:FadeOutLength") {
-            self.report.warn(FADES_WARNING);
-        }
+        self.report_fades(c);
         match self.resolve(id, track, start, None, 0) {
             Some((source, t)) => CItem::Clip(CClip { len, source, start: t, gain: None, name }),
             None => CItem::Filler(len),
+        }
+    }
+
+    fn report_fades(&mut self, clip: u32) {
+        if self.is_set(clip, "OMFI:SCLP:FadeInLength") || self.is_set(clip, "OMFI:SCLP:FadeOutLength") {
+            self.report.warn(FADES_WARNING);
         }
     }
 
@@ -515,6 +526,7 @@ impl R<'_, '_> {
                         return None;
                     }
                 };
+                self.report_fades(clip);
                 let inner = units_to_ticks(self.i32(clip, "OMFI:SCLP:StartTime").unwrap_or(0), rate.0, rate.1);
                 let next = self.uid(clip, "OMFI:SCLP:SourceID")?;
                 let next_track = self.u32(clip, "OMFI:SCLP:SourceTrackID")?;
