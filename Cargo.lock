@@ -1445,11 +1445,7 @@ version = "0.4.45"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1aa79e62e7697b8e29b513a68abacf485adcd1fe8284a4316c5ae868e6633327"
 dependencies = [
- "iana-time-zone",
- "js-sys",
  "num-traits",
- "wasm-bindgen",
- "windows-link",
 ]
 
 [[package]]
@@ -1888,6 +1884,7 @@ dependencies = [
  "craft-font-features",
  "craft-font-info",
  "craft-font-manager",
+ "craft-font-marks",
  "craft-font-metrics",
  "craft-font-os-fontconfig",
  "craft-font-os-windows",
@@ -2169,6 +2166,7 @@ name = "craft-appkit"
 version = "0.1.0"
 dependencies = [
  "block2 0.6.2",
+ "libc",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
  "objc2-core-foundation",
@@ -2215,9 +2213,11 @@ name = "craft-audio"
 version = "0.1.0"
 dependencies = [
  "craft-behavior",
+ "craft-keymap",
  "craft-media",
  "craft-media-testkit",
  "craft-theme",
+ "craft-timeline",
  "craft-ui",
  "craft-xml",
  "egui",
@@ -2960,17 +2960,20 @@ dependencies = [
 name = "craft-font-catalog"
 version = "0.1.0"
 dependencies = [
+ "craft-font-cmap",
  "craft-font-os-fontconfig",
  "craft-font-os-windows",
  "encoding_rs",
  "fontique",
  "harfrust 0.13.3",
  "kurbo",
+ "rustix 1.1.6",
  "skrifa 0.47.0",
  "thiserror 2.0.21",
  "unicode-bidi",
  "unicode-segmentation",
  "windows-registry",
+ "winx",
  "write-fonts 0.54.1",
  "yeslogic-fontconfig-sys",
 ]
@@ -2988,7 +2991,9 @@ dependencies = [
 name = "craft-font-cmap"
 version = "0.1.0"
 dependencies = [
+ "skrifa 0.47.0",
  "thiserror 2.0.21",
+ "write-fonts 0.54.1",
 ]
 
 [[package]]
@@ -3007,6 +3012,8 @@ version = "0.1.0"
 name = "craft-font-info"
 version = "0.1.0"
 dependencies = [
+ "craft-font-cmap",
+ "icu_locale_core",
  "skrifa 0.47.0",
  "write-fonts 0.54.1",
 ]
@@ -3018,6 +3025,7 @@ dependencies = [
  "chrono",
  "craft-behavior",
  "craft-font-catalog",
+ "craft-font-cmap",
  "craft-font-info",
  "craft-font-manager",
  "craft-font-store",
@@ -3035,6 +3043,19 @@ dependencies = [
  "skrifa 0.47.0",
  "tempfile",
  "write-fonts 0.54.1",
+]
+
+[[package]]
+name = "craft-font-marks"
+version = "0.1.0"
+dependencies = [
+ "craft-font-catalog",
+ "craft-settings",
+ "serde",
+ "skrifa 0.47.0",
+ "tempfile",
+ "write-fonts 0.54.1",
+ "xxhash-rust",
 ]
 
 [[package]]
@@ -3082,6 +3103,7 @@ dependencies = [
  "cap-primitives",
  "craft-atomic",
  "craft-font-catalog",
+ "craft-font-cmap",
  "craft-font-info",
  "craft-font-os-windows",
  "craft-zip",
@@ -3333,9 +3355,9 @@ version = "0.1.0"
 dependencies = [
  "brotli 9.1.1",
  "brotli-decompressor 6.3.1",
- "chrono",
  "craft-testkit",
  "fixed_decimal",
+ "iana-time-zone",
  "icu_calendar",
  "icu_collator",
  "icu_datetime",
@@ -3349,9 +3371,12 @@ dependencies = [
  "icu_provider_adapters",
  "icu_provider_blob",
  "icu_time",
+ "jiff",
+ "js-sys",
  "log",
  "objc2-foundation 0.3.2",
  "sys-locale",
+ "time",
  "unicode-bidi",
  "wasmi",
  "windows-registry",
@@ -4193,6 +4218,7 @@ dependencies = [
  "async-channel",
  "async-io",
  "async-process",
+ "blocking",
  "clipboard-win",
  "craft-appkit",
  "craft-atomic",
@@ -4220,6 +4246,7 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "raw-window-handle",
  "rfd",
+ "rustix 1.1.6",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -4603,6 +4630,7 @@ dependencies = [
  "craft-settings",
  "dirs",
  "log",
+ "rustix 1.1.6",
  "serde",
  "serde_json",
  "tempfile",
@@ -4991,12 +5019,14 @@ name = "craft-theme-store"
 version = "0.1.0"
 dependencies = [
  "craft-atomic",
+ "craft-behavior",
  "craft-settings",
  "craft-theme",
  "craft-tracked",
- "craft-ui",
  "craft-ui-macros",
+ "craft-ui-widgets",
  "dirs",
+ "egui",
  "serde",
  "serde_json",
  "tempfile",
@@ -5030,6 +5060,7 @@ name = "craft-timeline"
 version = "0.1.0"
 dependencies = [
  "craft-behavior",
+ "craft-host",
  "craft-keymap",
  "craft-theme",
  "craft-time",
@@ -5424,6 +5455,7 @@ dependencies = [
  "wayland-backend",
  "wayland-client",
  "wayland-protocols",
+ "wayland-protocols-wlr",
  "wayland-server",
 ]
 
@@ -8646,9 +8678,9 @@ checksum = "8f42a60cbdf9a97f5d2305f08a87dc4e09308d1276d28c869c684d7777685682"
 
 [[package]]
 name = "jiff"
-version = "1.1.0"
+version = "1.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "379ed44bd4e16d3926160e2b3a78b79ca0952ef5c037f124f554842ba272ef92"
+checksum = "9d5393684dfd5427b4d4082e58d89fcbf1d7ed781ccb099fa4abd2274a77c2ec"
 dependencies = [
  "jiff-core",
  "jiff-static",
@@ -8661,18 +8693,18 @@ dependencies = [
 
 [[package]]
 name = "jiff-core"
-version = "1.1.0"
+version = "1.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0df46fc314b4f458aee614afcd8676ed6cb3637413aa359d47d2646cbc038b79"
+checksum = "b1f918f02a7e79250969f68b51dd20caaf737427f9d48d66067690338cbce62c"
 dependencies = [
  "log",
 ]
 
 [[package]]
 name = "jiff-static"
-version = "1.1.0"
+version = "1.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "27b729c549d3efb5855b3c80b0ee8ee1850d56330a127382fe2760965741c1f3"
+checksum = "b59343d353d716f83000dd6cb7aad197cdb44001e4ada78d71f93d4e57bb851b"
 dependencies = [
  "jiff-core",
  "proc-macro2",
@@ -10001,6 +10033,15 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.119",
+]
+
+[[package]]
+name = "num_threads"
+version = "0.1.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cabcc654086861f9e1bc5115258de62ef92c79b20f4615a1b0cc57c4e82027d4"
+dependencies = [
+ "libc",
 ]
 
 [[package]]
@@ -13670,7 +13711,9 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cdb87b95ec50ddfa440816d227a17b2ccbdda963a316a727fda0fc4334f7d134"
 dependencies = [
  "deranged",
+ "libc",
  "num-conv",
+ "num_threads",
  "powerfmt",
  "serde_core",
  "time-core",

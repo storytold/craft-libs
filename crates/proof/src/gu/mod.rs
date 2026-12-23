@@ -81,8 +81,24 @@ fn check(d: &AffixDict, word: &str, opts: &crate::Options) -> bool {
 
 /// Gujarati for the shared checks: the whole block is kept in words, its letters are everything
 /// in it but the digits, and a word with a nukta is also tried without it ([`without_nukta`]).
-pub(crate) const SCRIPT: Script =
-    Script { in_words: is_gujarati_char, is_letter, is_digit: is_gujarati_digit, variant: Some(without_nukta as fn(&str) -> Option<String>) };
+pub(crate) const SCRIPT: Script = Script {
+    in_words: is_gujarati_char,
+    is_letter,
+    is_digit: is_gujarati_digit,
+    variants: nukta_spellings,
+    same_spelling: no_other_form,
+    is_slip: |_| false,
+};
+
+/// Gujarati has no precomposed nukta letters: a word is written in one set of characters.
+fn no_other_form(_: &str) -> Vec<String> {
+    Vec::new()
+}
+
+/// [`without_nukta`] as the shared checks take it.
+fn nukta_spellings(w: &str) -> Vec<String> {
+    without_nukta(w).into_iter().collect()
+}
 
 /// The nukta sign (U+0ABC).
 const NUKTA: char = '\u{0ABC}';
@@ -221,6 +237,14 @@ mod tests {
             assert_eq!(is_correct_with(&d, typed), is_correct_with(&d, right), "{typed:?}");
         }
         assert!(!is_correct_with(&d, "ઘરઅો-ફ\u{0ABC}ળ"));
+        // An IGNORE character that ICONV converts first is no ignored character: ફ, nukta, x, ળ
+        // reads as ફ઼તળ, not as ફળ without its nukta.
+        let d = AffixDict::from_hunspell("SET UTF-8\nIGNORE x\nICONV 1\nICONV x ત\n", "1\nફળ\n", &[]).unwrap();
+        assert!(!is_correct_with(&d, "ફ\u{0ABC}xળ"));
+        // A part with a quote is trimmed, as the whole word is.
+        let d = AffixDict::from_hunspell("SET UTF-8\n", "3\nઘર\nગામ\nઆજ\n", &[]).unwrap();
+        assert!(is_correct_with(&d, "ઘર-'ગામ"));
+        assert!(is_correct_with(&d, "અાજ-'ઘર"));
     }
 
     #[test]
@@ -281,6 +305,9 @@ mod tests {
         assert!(!is_correct_with(&d, "ફ\u{0ABC}\u{200C}ળ"));
         let d = AffixDict::from_hunspell("SET UTF-8\nFORBIDDENWORD F\nIGNORE x\n", "2\nફળ\nફ\u{0ABC}ળ/F\n", &[]).unwrap();
         assert!(!is_correct_with(&d, "ફ\u{0ABC}xળ"));
+        // A conversion that matches the word without its nukta applies to that spelling.
+        let d = AffixDict::from_hunspell("SET UTF-8\nICONV 1\nICONV ફળ તળ\n", "1\nતળ\n", &[]).unwrap();
+        assert!(is_correct_with(&d, "ફ\u{0ABC}ળ"));
         // A forbidden form typed with a joiner, when the dictionary lists the joined plain form.
         let d = AffixDict::from_hunspell("SET UTF-8\nFORBIDDENWORD F\n", "2\nફ\u{200C}ળ\nફ\u{0ABC}ળ/F\n", &[]).unwrap();
         assert!(!is_correct_with(&d, "ફ\u{0ABC}\u{200C}ળ"));

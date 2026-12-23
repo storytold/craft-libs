@@ -23,7 +23,7 @@ pub(crate) use text::{
     NodeEnd, RunNode, TextNode, fold_widget, from_leading_edge, is_text_request, requested_insert, requested_selection, requested_value, write_run,
     write_selection, write_text,
 };
-pub use tree::{AccessTree, Declared, NodeKey, is_interactive, name};
+pub use tree::{AccessTree, Declared, NodeKey, is_control, is_interactive, name};
 
 /// The rect `id`'s response had in the last finished pass, converted as the node's bounds are; `None` when absent,
 /// without area, or behind the open modal. The ids it answers are component and item widget ids; parts have none.
@@ -83,14 +83,25 @@ struct Settled {
     /// recorded. A nested viewport's pass ends, hook included, inside its parent's, which keeps the order a stack.
     ending: Vec<ViewportId>,
     /// One update per viewport, replaced by each of its passes, with each node's bounds as the runtime laid it out.
+    /// Each settled tree carries the hinted nodes and the clips of the same pass ([`note_hinted`], [`note_clip`]), so
+    /// they never outlive the update they describe; the update itself no longer shows the clips once its bounds are cut.
     trees: HashMap<ViewportId, std::sync::Arc<AccessTree>>,
     /// The clip each node of a viewport's last pass shows under ([`note_clip`]), taken when the pass settles.
     clips: HashMap<ViewportId, HashMap<accesskit::NodeId, egui::Rect>>,
+    /// The hinted nodes of a viewport's last pass ([`note_hinted`]), taken when the pass settles.
+    hinted: HashMap<ViewportId, HashSet<accesskit::NodeId>>,
     /// The nodes of a viewport's last pass that [`hide_behind_modal`] made inert, taken when the pass settles: their
     /// descendants are behind the modal too ([`disable_inert_subtrees`]).
     inert: HashMap<ViewportId, Vec<accesskit::NodeId>>,
     /// Layout-only body Uis to check before delivering an accessibility update.
     layout_bodies: HashMap<ViewportId, HashSet<accesskit::NodeId>>,
+}
+
+/// Records that the node of `id` has a tooltip or a command hint in the running pass. A replay of the run that wrote
+/// the node records it again.
+pub(crate) fn note_hinted(ctx: &Context, id: Id) {
+    crate::runtime::replay::journal(ctx, || id, |ctx, &id| note_hinted(ctx, id));
+    with_emitted(ctx, |emitted| emitted.hinted.insert(id.accesskit_id()));
 }
 
 /// Records that the running viewport's pass is ending, for the output hook that follows it ([`settle_output`]).
@@ -139,15 +150,17 @@ pub(crate) fn settle_output(ctx: &Context, output: &mut egui::FullOutput) {
     let update = output.platform_output.accesskit_update.clone();
     let clips = memory::with::<Settled, _>(ctx, |settled| {
         let viewport = settled.ending.pop()?;
+        let hinted = settled.hinted.remove(&viewport).unwrap_or_default();
+        let clips = settled.clips.remove(&viewport);
         match update {
             Some(update) => {
-                settled.trees.insert(viewport, std::sync::Arc::new(AccessTree::new(update)));
+                settled.trees.insert(viewport, std::sync::Arc::new(AccessTree::new(update, hinted, clips.clone().unwrap_or_default())));
             }
             None => {
                 settled.trees.remove(&viewport);
             }
         }
-        settled.clips.remove(&viewport)
+        clips
     });
     if let (Some(clips), Some(update)) = (clips, output.platform_output.accesskit_update.as_mut()) {
         clip_bounds(update, &clips);
@@ -197,6 +210,7 @@ fn prune_settled(ctx: &Context, live: &[ViewportId]) {
     memory::with::<Settled, _>(ctx, |settled| {
         settled.trees.retain(|viewport, _| live.contains(viewport));
         settled.clips.retain(|viewport, _| live.contains(viewport));
+        settled.hinted.retain(|viewport, _| live.contains(viewport));
         settled.layout_bodies.retain(|viewport, _| live.contains(viewport));
     });
 }
@@ -232,6 +246,11 @@ pub(crate) fn with_parent(builder: egui::UiBuilder, parent: Id) -> egui::UiBuild
 /// Creates the node of `id` empty if it has none. False while AccessKit is off or the widget is invisible (a
 /// popup in its first-show sizing pass).
 pub(crate) fn create_node(ctx: &Context, id: Id) -> bool {
+    // Only the pass's AccessKit child sort uses emission order. A memoized view
+    // records whether the pass builds nodes, so attaching a listener reruns it.
+    if !builds_nodes(ctx) {
+        return false;
+    }
     emit(ctx, id);
     ctx.accesskit_node_builder(id, |_| ()).is_some()
 }
@@ -317,6 +336,8 @@ struct Emitted {
     layout_bodies: HashSet<accesskit::NodeId>,
     /// The sub-nodes of each component whose parts take context requests: they offer the component's context menu.
     context_parts: IdMap<Vec<Id>>,
+    /// The nodes with a tooltip or a command hint this pass ([`note_hinted`]).
+    hinted: HashSet<accesskit::NodeId>,
 }
 
 impl Emitted {
@@ -343,6 +364,10 @@ fn with_emitted<R>(ctx: &Context, f: impl FnOnce(&mut Emitted) -> R) -> R {
 
 /// Makes `parent` the node `id` attaches to. Call it before the node of `id` is created.
 pub(crate) fn register_parent(ctx: &Context, id: Id, parent: Id) {
+    // The parent map and emission order belong to the same viewport pass.
+    if !builds_nodes(ctx) {
+        return;
+    }
     ctx.register_accesskit_parent(id, parent);
     emit(ctx, id);
 }
@@ -415,6 +440,7 @@ pub(crate) fn order_children(ctx: &Context) -> IdSet {
     // The pass's clips replace an earlier pass's of the same run: the update the run settles holds this pass's nodes.
     memory::with::<Settled, _>(ctx, |settled| {
         settled.clips.insert(viewport, emitted.clips);
+        settled.hinted.insert(viewport, emitted.hinted);
         if emitted.layout_bodies.is_empty() {
             settled.layout_bodies.remove(&viewport);
         } else {
@@ -496,7 +522,7 @@ fn disable_inert_subtrees(ctx: &Context, output: &mut egui::FullOutput) {
         }
         let Some(&place) = places.get(&id) else { continue };
         let node = &mut update.nodes[place].1;
-        if is_control(node) && !node.is_disabled() {
+        if node_is_control(node) && !node.is_disabled() {
             node.set_disabled();
             disabled.push(id.0);
         }
@@ -545,8 +571,9 @@ const CONTROL_ROLES: [accesskit::Role; 22] = [
     accesskit::Role::DisclosureTriangle,
 ];
 
-/// Whether `node` is a control: a control's role, or an action a user operates it by.
-fn is_control(node: &accesskit::Node) -> bool {
+/// Whether the raw `node` is a control: a control's role, or an action a user operates it by. [`is_control`] asks
+/// the same of a node of a settled tree.
+fn node_is_control(node: &accesskit::Node) -> bool {
     CONTROL_ROLES.contains(&node.role()) || OPERATED_BY.into_iter().any(|action| node.supports_action(action))
 }
 
@@ -556,7 +583,7 @@ fn is_control(node: &accesskit::Node) -> bool {
 fn make_inert(ctx: &Context, id: Id) {
     crate::runtime::egui::widgets::note_node(ctx, id);
     ctx.accesskit_node_builder(id, |node| {
-        if is_control(node) {
+        if node_is_control(node) {
             node.set_disabled();
         }
         node.set_hidden();
@@ -639,10 +666,11 @@ pub(crate) fn kept_tree(ctx: &Context, viewport: ViewportId) -> Option<AccessTre
     settled_tree(ctx, viewport).map(|tree| tree.as_ref().clone())
 }
 
-/// The tree update of a finished frame.
+/// The tree update of a finished frame. A frame's output carries no hinted set (only the runtime's settled tree
+/// does, [`kept_tree`]), so this tree reports no node hinted.
 #[cfg(feature = "testing")]
 pub(crate) fn tree_of(output: &mut FullOutput) -> Option<AccessTree> {
-    output.platform_output.accesskit_update.take().map(AccessTree::new)
+    output.platform_output.accesskit_update.take().map(|update| AccessTree::new(update, HashSet::new(), HashMap::new()))
 }
 
 /// Drops relations that name a node this update does not carry.

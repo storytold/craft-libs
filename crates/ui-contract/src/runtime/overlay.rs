@@ -511,6 +511,13 @@ pub(crate) fn take_close(ctx: &Context, id: Id) -> Option<CloseReason> {
     })
 }
 
+/// Forgets the closes of `id` queued before the root frame `frame`: the layer opened anew in `frame`, and a close is
+/// for the showing it was queued against. A carried close of a layer whose owner did not run until the layer opened
+/// again would otherwise close the new showing in the pass it opens.
+pub(crate) fn forget_closes_before(ctx: &Context, id: Id, frame: u64) {
+    pass_state::with::<Closes, _>(ctx, |closes| closes.0.retain(|(closed, _, queued, _)| *closed != id || *queued >= frame));
+}
+
 /// The queued close of `id`, left queued.
 pub(crate) fn peek_close(ctx: &Context, id: Id) -> Option<CloseReason> {
     pass_state::with::<Closes, _>(ctx, |closes| closes.0.iter().find(|(closed, ..)| *closed == id).map(|entry| entry.1))
@@ -911,6 +918,21 @@ pub(crate) fn note_activated(ctx: &Context, id: Id) {
     };
     let closes = crate::runtime::focus::menus_closed_from(ctx, layer);
     with_pass(ctx, |pass| pass.activated.push((id, closes)));
+}
+
+/// Records a pick made in the body of the innermost running layer by a control that does not activate as a menu row
+/// does (a swatch picked in a submenu): the layer and the menus the walk out of it crosses close on it as on a row's
+/// run (`Dismiss.on_activate`). Nothing in a measuring run.
+#[doc(hidden)]
+pub fn note_pick(ctx: &Context) {
+    if !crate::runtime::measure::effect(ctx, "overlay::note_pick") {
+        return;
+    }
+    let Some(layer) = with_pass(ctx, |pass| pass.drawing.last().map(|(layer, _)| *layer)) else {
+        return;
+    };
+    let closes = crate::runtime::focus::menus_closed_from(ctx, layer);
+    with_pass(ctx, |pass| pass.activated.push((layer, closes)));
 }
 
 /// Records that the activation of `component` in this pass toggled a popup it opens: an opener's activation opens
