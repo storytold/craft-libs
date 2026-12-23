@@ -77,6 +77,30 @@ fn header(d: &Document) -> Vec<&Paragraph> {
     d.parts.values().filter(|p| p.kind == PartKind::Header).flat_map(|p| p.blocks.iter().filter_map(|b| b.as_para())).collect()
 }
 
+/// Two shapes with these ids in a paragraph, and the connector between them in the next.
+fn connected(a: &str, b: &str) -> [String; 2] {
+    let shape = |id: &str| format!(r#"<draw:rect text:anchor-type="paragraph" xml:id="{id}" draw:id="{id}" svg:width="1in" svg:height="1in"/>"#);
+    let connector = format!(
+        r#"<draw:connector text:anchor-type="paragraph" draw:start-shape="{a}" draw:start-glue-point="2" draw:end-shape="{b}" draw:end-glue-point="0"/>"#
+    );
+    [shape(a) + &shape(b) + "Shapes.", connector + "Text."].map(|p| format!("<text:p>{p}</text:p>"))
+}
+
+/// For each end of each connector in the text that is on a shape, where the shapes of its id are: the
+/// paragraph, and which of its objects.
+fn glued(d: &Document) -> Vec<Vec<(usize, usize)>> {
+    let mut all = Vec::new();
+    for (i, p) in paras(d).iter().enumerate() {
+        for (k, o) in p.objects.iter().enumerate() {
+            if let InlineObject::Shape { extra, .. } = o {
+                all.push(((i, k), extra.clone()));
+            }
+        }
+    }
+    let places = |id: u32| all.iter().filter(|(_, x)| x.id == id).map(|(at, _)| *at).collect::<Vec<_>>();
+    all.iter().flat_map(|(_, x)| [x.start, x.end]).flatten().map(|end| places(end.id)).filter(|at| !at.is_empty()).collect()
+}
+
 #[test]
 fn a_paragraph_keeps_its_formatting_when_another_is_formatted_later() {
     let d = open("", "", "<text:p>One.</text:p><text:p>Two.</text:p>");
@@ -273,28 +297,15 @@ fn a_connector_stays_on_its_shapes_whatever_is_edited_later() {
     let read = open("", "", &body.map(|b| format!("<text:p>{b}Text.</text:p>")).concat());
     let mut new = read.clone();
     new.kept.clear();
-    // For each end of each connector that is on a shape, where the shapes of its id are.
-    let look = |d: &Document| {
-        let mut all = Vec::new();
-        for (i, p) in paras(d).iter().enumerate() {
-            for (k, o) in p.objects.iter().enumerate() {
-                if let InlineObject::Shape { extra, .. } = o {
-                    all.push(((i, k), extra.clone()));
-                }
-            }
-        }
-        let places = |id: u32| all.iter().filter(|(_, x)| x.id == id).map(|(at, _)| *at).collect::<Vec<_>>();
-        all.iter().flat_map(|(_, x)| [x.start, x.end]).flatten().map(|end| places(end.id)).filter(|at| !at.is_empty()).collect::<Vec<_>>()
-    };
-    assert_eq!(look(&read), [[(0, 0)], [(0, 1)], [(2, 0)], [(2, 1)]]);
+    assert_eq!(glued(&read), [[(0, 0)], [(0, 1)], [(2, 0)], [(2, 1)]]);
     // The first two shapes are edited, and again when they are below the others; then their connector.
     let below = |d: &mut Document| {
         d.body.rotate_right(1);
         typed(d, 1);
     };
     let edits: [Edit; 3] = [&|d| typed(d, 0), &below, &|d| typed(d, 2)];
-    sessions(read, &edits, look);
-    let d = sessions(new, &edits, look);
+    sessions(read, &edits, glued);
+    let d = sessions(new, &edits, glued);
     // They are deleted, but not their connector, and another shape is drawn: the connector isn't on it.
     let drawn = |d: &mut Document| {
         d.body.remove(1);
@@ -303,48 +314,32 @@ fn a_connector_stays_on_its_shapes_whatever_is_edited_later() {
         extra.id = d.next_shape_id();
         para(d, 0).push_object(shape, &Default::default());
     };
-    let mut d = sessions(d, &[&drawn], look);
-    assert_eq!(look(&d), [[(0, 0)], [(0, 1)]]);
+    let mut d = sessions(d, &[&drawn], glued);
+    assert_eq!(glued(&d), [[(0, 0)], [(0, 1)]]);
     // The others are copied with theirs, and the copy is edited: it has a connector of its own.
     d.body[1] = d.body[0].clone();
     typed(&mut d, 1);
-    assert_eq!(look(&import(&export(&d).unwrap()).unwrap()), [[(0, 0)], [(0, 1)], [(1, 0)], [(1, 1)]]);
+    assert_eq!(glued(&import(&export(&d).unwrap()).unwrap()), [[(0, 0)], [(0, 1)], [(1, 0)], [(1, 1)]]);
 }
 
 #[test]
 fn a_connector_is_on_no_other_shape_when_a_header_has_shapes_too() {
-    // Two shapes, and a connector between them in the next paragraph: in the header and in the text, with
-    // the same ids, as each part of a package has its own.
-    let shape = |id: &str| format!(r#"<draw:rect text:anchor-type="paragraph" xml:id="{id}" draw:id="{id}" svg:width="1in" svg:height="1in"/>"#);
-    let connector =
-        r#"<draw:connector text:anchor-type="paragraph" draw:start-shape="a" draw:start-glue-point="2" draw:end-shape="b" draw:end-glue-point="0"/>"#;
-    let body = format!("<text:p>{}{}Shapes.</text:p><text:p>{connector}Text.</text:p>", shape("a"), shape("b"));
-    // The drawing ids of the shapes in some paragraphs, and those that the connectors there name.
-    let ids = |paras: Vec<&Paragraph>| {
-        let (mut shapes, mut named) = (Vec::new(), Vec::new());
-        for o in paras.into_iter().flat_map(|p| &p.objects) {
-            if let InlineObject::Shape { extra, .. } = o {
-                shapes.push(extra.id);
-                named.extend([extra.start, extra.end].into_iter().flatten().map(|end| end.id));
-            }
-        }
-        (shapes, named)
-    };
+    // In the header and in the text, with the same ids, as each part of a package has its own.
+    let body = connected("a", "b").concat();
     // The text's second shape is deleted, but not its connector, and the header's is copied there: the
-    // connector isn't on that one.
+    // connector is on the first one only.
     let mut d = open_on(&headed("", &body), "", "", &body);
     let copy = header(&d)[0].objects[1].clone();
     para(&mut d, 0).objects[1] = copy;
     for d in [&import(&export(&d).unwrap()).unwrap(), &d] {
-        let (shapes, named) = ids(paras(d));
-        assert_eq!(named.iter().filter(|id| shapes.contains(id)).count(), 1);
+        assert_eq!(glued(d), [[(0, 0)]]);
     }
     // The header's shapes are deleted, but not their connector, and there are none in the text: the next
     // one drawn gets no id that the connector names.
     let mut d = open_on(&headed("", &body), "", "", "<text:p>Text.</text:p>");
     d.parts.values_mut().for_each(|p| drop(p.blocks.remove(0)));
-    let (shapes, named) = ids(header(&d));
-    assert_eq!((shapes.len(), named.len()), (1, 2));
+    let InlineObject::Shape { extra, .. } = &header(&d)[0].objects[0] else { panic!("the connector") };
+    let named = [extra.start, extra.end].map(|end| end.expect("an end on a shape").id);
     assert!(!named.contains(&d.next_shape_id()));
 }
 
