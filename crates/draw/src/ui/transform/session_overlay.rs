@@ -80,6 +80,7 @@ pub struct TransformOverlay<'a, W> {
     reach: TransformReach,
     rotate_zone: RotateZone,
     reference_point_pointer: bool,
+    inside_arrow_pointer: bool,
     context_menu_reach: Option<f32>,
     rotate_pointer_reach: Option<BoundsReach>,
     id: IdSource,
@@ -98,6 +99,7 @@ impl<'a, W: TransformWarp> TransformOverlay<'a, W> {
             reach: TransformReach::Box,
             rotate_zone: RotateZone::Outside,
             reference_point_pointer: false,
+            inside_arrow_pointer: false,
             context_menu_reach: None,
             rotate_pointer_reach: None,
             id: IdSource::Auto,
@@ -111,6 +113,15 @@ impl<'a, W: TransformWarp> TransformOverlay<'a, W> {
     #[must_use]
     pub fn reference_point_pointer(mut self, on: bool) -> Self {
         self.reference_point_pointer = on;
+        self
+    }
+
+    /// Free Transform's pointer inside the box: on, with no modifier held and no drag running, it is the black arrow
+    /// with its tip on the pointer, the same in every theme. Off (the default) it is the move pointer. A drag that
+    /// moves the box and a held modifier keep their pointers either way.
+    #[must_use]
+    pub fn inside_arrow_pointer(mut self, on: bool) -> Self {
+        self.inside_arrow_pointer = on;
         self
     }
 
@@ -207,6 +218,7 @@ impl<'a, W: TransformWarp> TransformOverlay<'a, W> {
             .reach(self.reach)
             .rotate_zone(self.rotate_zone)
             .reference_point_pointer(self.reference_point_pointer)
+            .inside_arrow_pointer(self.inside_arrow_pointer)
             .own_context_menu(self.reach == TransformReach::Box)
             .snapped_by_tool()
             .id_source(self.id);
