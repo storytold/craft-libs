@@ -53,6 +53,9 @@ pub(crate) mod press_focus;
 
 pub(crate) mod pasteboard;
 
+#[path = "../../../src/canvas/pasteboard/selected_name_bold_tests.rs"]
+pub(crate) mod selected_name_bold_tests;
+
 pub(crate) mod raster;
 
 pub(crate) mod rotate_angle_field;

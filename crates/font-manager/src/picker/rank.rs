@@ -1044,10 +1044,17 @@ pub(super) fn emoji_family(family: &str) -> bool {
     family.as_bytes().windows(5).any(|word| word.eq_ignore_ascii_case(b"emoji"))
 }
 
-/// The sets that filter: their key is in `filters.sets` and they are enabled. A key naming a disabled set or no set
-/// filters nothing, so a toggle the user cannot turn off never hides families.
-fn active<'s, 'a>(sets: &'s [FamilySet<'a>], filters: &FontFilters) -> Vec<&'s FamilySet<'a>> {
-    sets.iter().filter(|set| set.enabled && filters.sets.iter().any(|key| key == set.key)).collect()
+/// The sets that filter: their key is in `keys` ([`FontFilters::sets`]) and they are enabled, and of a menu's sets the
+/// first such one, the one its dropdown shows. A key naming a disabled set or no set filters nothing, so a toggle the
+/// user cannot turn off never hides families.
+pub(super) fn active<'s, 'a>(sets: &'s [FamilySet<'a>], keys: &[String]) -> Vec<&'s FamilySet<'a>> {
+    let mut on: Vec<&FamilySet<'a>> = Vec::new();
+    for set in sets.iter().filter(|set| set.enabled && keys.iter().any(|key| key == set.key)) {
+        if set.menu_name().is_none_or(|menu| on.iter().all(|other| other.menu_name() != Some(menu))) {
+            on.push(set);
+        }
+    }
+    on
 }
 
 /// How the interface language folds and orders text.
@@ -1176,9 +1183,10 @@ fn list_with_read(
         rows.retain(|r| r.class == Some(class));
     }
     // The sets narrow the rows before the script and property filters, so families outside them queue no reads.
-    let on = active(listing.sets, filters);
-    for set in &on {
-        rows.retain(|r| set.position(&r.family).is_some());
+    // Each set is read once, so a library of thousands of families costs one lookup a row.
+    let on: Vec<_> = active(listing.sets, &filters.sets).into_iter().map(|set| (set.ordered, set.places())).collect();
+    for (_, places) in &on {
+        rows.retain(|r| places.contains_key(&r.family.to_ascii_lowercase()));
     }
     // Weight and width come from the scan, so they narrow the rows before the script read.
     if filters.properties.weight.is_some() || filters.properties.width.is_some() {
@@ -1207,8 +1215,8 @@ fn list_with_read(
         rows.retain(|r| infos.has(&r.family, &filters.properties, read));
     }
     // The first set that is on and ordered gives the order; the others only filter.
-    if let Some(set) = on.iter().find(|set| set.ordered) {
-        rows.sort_by_cached_key(|r| set.position(&r.family));
+    if let Some((_, places)) = on.iter().find(|(ordered, _)| *ordered) {
+        rows.sort_by_cached_key(|r| places.get(&r.family.to_ascii_lowercase()).copied());
     }
     let mut comparable = true;
     if let Some(reference_family) = filters.similar.as_deref() {
