@@ -205,6 +205,9 @@ impl Source {
     }
 }
 
+/// The lowest rate read as an audio sample rate rather than a picture edit rate.
+pub(crate) const MIN_AUDIO_RATE: u32 = 8000;
+
 /// The largest time read from a document (about 3.3 days).
 pub const MAX_TIME: Tick = Tick(1 << 56);
 

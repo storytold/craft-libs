@@ -46,6 +46,7 @@ mod meta;
 pub mod preview;
 pub mod properties;
 mod read;
+pub(crate) use read::{aiff_rate, wave_rate};
 pub(crate) mod store;
 pub mod turnover;
 mod write;

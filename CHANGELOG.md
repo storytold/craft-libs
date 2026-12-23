@@ -1519,6 +1519,11 @@ Breaking (migrate as shown):
   `WindowSpec::popup` sets it, so a popup's rounded corners show the windows behind it. On X11 without a compositing
   window manager the corners stay opaque.
 
+### craft-aaf: an OMF composition takes the sample rate of its audio
+
+- `omf::read` gives a composition whose sound slots run at the picture rate the sample rate its audio shares. When the
+  rates differ or none is known it stays at 48 kHz, and the report says that is assumed.
+
 ### macOS live resize of immediate viewports
 
 - Repinned egui at `c81dc5608eb54a4c3ab3894ac1bc4401a1c1befe`, the head of egui's `next` branch and
