@@ -42,6 +42,8 @@ pub struct Spec<'a> {
     pub props: Vec<Prop>,
     /// EXIF as a TIFF structure (written with HEIF's 4-byte offset header).
     pub exif: Option<Vec<u8>>,
+    /// An XMP packet: a `mime` item of type `application/rdf+xml`, written after the EXIF item.
+    pub xmp: Option<Vec<u8>>,
     /// An alpha auxiliary image (monochrome, full range).
     pub alpha: Option<&'a dyn Fn(u32, u32) -> u16>,
     /// A thumbnail item of half the size with these samples (in its own coordinates).
@@ -68,6 +70,7 @@ impl<'a> Spec<'a> {
             sample,
             props: Vec::new(),
             exif: None,
+            xmp: None,
             alpha: None,
             thumbnail: None,
             ignored_aux: Vec::new(),
@@ -464,6 +467,9 @@ impl File {
             e.extend_from_slice(&[0, 0]);
             e.extend_from_slice(it.kind);
             e.push(0);
+            if it.kind == b"mime" {
+                e.extend_from_slice(b"application/rdf+xml\0");
+            }
             iinf.extend_from_slice(&bx(b"infe", &e));
         }
         let iinf = full_box(b"iinf", 0, &iinf);
@@ -549,6 +555,10 @@ pub fn build(spec: &Spec<'_>) -> Vec<u8> {
     }
     if let Some(exif) = &spec.exif {
         let id = f.add(b"Exif", [&[0u8, 0, 0, 0][..], exif].concat(), Vec::new());
+        f.refs.push((b"cdsc", id, vec![primary]));
+    }
+    if let Some(xmp) = &spec.xmp {
+        let id = f.add(b"mime", xmp.clone(), Vec::new());
         f.refs.push((b"cdsc", id, vec![primary]));
     }
     let bd = spec.bit_depth;
