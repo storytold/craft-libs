@@ -284,6 +284,15 @@ All crates share the workspace version. See [the versioning policy](docs/version
   whose Tab hides the panels from a clicked control (`RootEnv::tab_toggles_chrome`). `Select::tab_moves_on` and
   `KeyUse::tab_moves_on` are the opt-ins; other controls are unchanged.
 
+### craft-cdr: two-color pattern, color bitmap and texture fills read as tiles
+
+- `Shape::tiles` (`Tiles`) holds such a fill of a `.cdr` drawing from version 6: the picture, the matrix of the first tile
+  and, for a two-color pattern, its two colors. `Shape::fill` stays `None` for it. These shapes read unfilled with
+  `Warning::UnsupportedFills`; the warning is now given only for what of a tile fill is not read, so a caller that does
+  not draw tiles checks the field.
+- Breaking: `Shape` gains a public field, so a struct literal adds `tiles: None` or starts from `Shape::new`.
+- `write` refuses a drawing with tiles, and `write_cmx` leaves them out and sets `Written::left_out`.
+
 ### craft-pathops: gap bridges between closed contours that touch elsewhere
 
 - `find_gaps`, `try_find_gaps` and the gap-aware Live Paint and Shape Builder maps bridge a near approach of two closed

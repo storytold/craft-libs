@@ -24,6 +24,7 @@ with each object's transform. `write` writes a drawing back out as a `.cdr` file
 | Ellipses, arcs and pies | ellipses, and paths for arcs and pies |
 | Polygons and stars (a base side copied for each side) | paths |
 | Uniform fills: CMYK, CMY, RGB, gray, registration, library colors | colors, spot colors with their tints |
+| Two-color pattern, color bitmap and texture fills of shapes from version 6 | tiles: the pattern's 1-bit picture with its two colors, or the `bmp ` bitmap, and the matrix that places the first tile, from the bottom left corner of the shape's box in the drawing. A picture that several shapes use is read once |
 | The fill's winding flag | the nonzero fill rule, or even-odd |
 | Outlines: width, caps, joins, dashes, the no-outline and behind-the-fill flags, and from version 13 a library color named in their property list | outlines |
 | Uniform transparency (version 13 on) and its merge mode | the shape's opacity and blend mode |
@@ -43,11 +44,19 @@ as straight text, and characters that their style turns or shifts are read in pl
 unsupported-objects warning; a text object whose list holds no `txsm` chunk is left out with that
 warning.
 
+Tiles keep their size and stay upright on a shape that is turned or scaled. A fill whose tiles
+start elsewhere, whose next row or column is moved along, that is mirrored, or that is set to
+change with its shape on one that is turned or scaled, reads as plain tiles with the
+unsupported-fills warning. A texture whose bitmap the file does not hold, and tiles on text or on
+a bitmap, are left out with that warning. The `.cdr` writer refuses a drawing with tiles, and the
+`.cmx` writer leaves them out and reports it.
+
 Text before version 7 and from version 16, bitmaps before version 6 and in other color models,
-linked groups (blends, contours, brush strokes), B-spline curves, fountain, pattern, texture and
-PostScript fills, outline arrowheads, lenses, transparency other than uniform transparency of
-version 13 and later, merge modes without a VectorCraft blend mode, and groups that a bitmap or a
-text object would clip are not read; the drawing's
+linked groups (blends, contours, brush strokes), B-spline curves, fountain, vector pattern and
+PostScript fills, pattern and texture fills before version 6, outline arrowheads, lenses,
+transparency other than uniform transparency of version 13 and later, merge modes without a
+VectorCraft blend mode, and groups that a bitmap or a text object would clip are not read; the
+drawing's
 `warnings` name each kind it held. Its `left_out` counts the text, bitmaps, linked groups and
 objects of other types left out, and the clipping containers, bitmaps and text objects that lost
 what they clip: a bitmap or text object counts there when it names a group to clip that holds
