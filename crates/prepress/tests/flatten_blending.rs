@@ -4,10 +4,11 @@
 //! The model composites each cell by itself with the formula of 11.3.6. It starts from nothing, not
 //! from paper (11.4.7), gives spot inks the source's value in Difference and Exclusion (11.7.4.2)
 //! and an ink that an overprinting paint doesn't name the backdrop's (11.7.4.3). A failure prints
-//! the seed and what covers the cell. Two cases that a plate render approximates are left out of the
+//! the seed and what covers the cell. Four cases that a plate render approximates are left out of the
 //! pages: an overprinting paint with a blend mode of its own, whose other inks blend with themselves
-//! then, and an overprinting picture below full opacity, which is written as a group that isn't
-//! isolated.
+//! then; an overprinting picture below full opacity, which is written as a group that isn't isolated;
+//! Hue, Saturation, Color and Luminosity; and a blend mode in a group that isn't isolated but has an
+//! opacity, a blend mode or a soft mask.
 #![cfg(feature = "flatten")]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -300,7 +301,9 @@ fn a_picture_in_difference_counts_no_spot_it_puts_no_ink_of() {
     let tint = |i, t| InkColor::Tints(vec![(id(i), t)]);
     let geometry =
         GradientGeometry::Axial { start: Point::new(10.0, 0.0), end: Point::new(90.0, 0.0), extend: [true, true], transform: Affine::IDENTITY };
-    let shade = Paint::Gradient { stops: vec![(0.0, tint(1, 1.0)), (1.0, tint(1, 0.5))], geometry };
+    // It names the five spots at no tint.
+    let color = |t| InkColor::Tints(std::iter::once((id(1), t)).chain((4..9).map(|i| (id(i), 0.0))).collect());
+    let shade = Paint::Gradient { stops: vec![(0.0, color(1.0)), (1.0, color(0.5))], geometry };
     let veil = GroupItem {
         opacity: 1.0,
         blend: BlendMode::Difference,
@@ -312,7 +315,7 @@ fn a_picture_in_difference_counts_no_spot_it_puts_no_ink_of() {
         actual_text: None,
         children: vec![fill(square(10.0, 10.0, 80.0), shade)],
     };
-    // The page has nine inks, the picture four.
+    // The page has nine inks, the picture has ink of four.
     let beside = (0..5).map(|i| fill(square(120.0, 10.0 + 20.0 * i as f64, 10.0), Paint::Solid(tint(4 + i, 1.0))));
     let items: Vec<Item> = [fill(square(10.0, 10.0, 80.0), Paint::Solid(tint(0, 1.0))), Item::Group(veil)].into_iter().chain(beside).collect();
     let source = pdf(&items, &inks);
