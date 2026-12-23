@@ -29,6 +29,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
   scale can install a `SystemReader`, for reduced motion and the caret's blink, and keep its size.
 - `RootEnv::scale` is unchanged: it takes that text size out, so a set 100% is 100% of the display.
 
+### craft-ui-contract: a tooltip with more than one line has space above and below its text
+
+- The card of a plain text tooltip keeps the space of a one-line card above and below its text, however many lines it
+  has. A second line used to take that space up. A one-line card is as high as before.
+
 ### craft-ui-contract: a tooltip no longer flashes as the pointer goes from one part of a control to the next
 
 - The pointer that goes from a part whose tooltip shows to another part, such as the next segment of a `Segmented`, gets
