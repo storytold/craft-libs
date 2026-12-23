@@ -370,6 +370,8 @@ pub(crate) struct State {
     host_canvases: SmallVec<[Id; 1]>,
     /// Whether the running pass declared its document area empty (`host_empty_canvas`).
     empty_canvas: bool,
+    /// `empty_canvas` of the last pass.
+    last_empty_canvas: bool,
     /// A text widget that gave its Escape on to the enclosing scopes and lets focus go at the end of the pass.
     surrender_after_scopes: Option<Id>,
     /// A text widget in a scope that gives focus back to its opener, held one more pass: the scope the Escape closes is
@@ -702,10 +704,12 @@ pub fn host_canvas(ctx: &Context, id: Id, keys: KeyUse) {
 /// Declares that the running pass shows its window's document area with no document in it, so the window has no canvas
 /// to register. With `RootEnv::tab_toggles_chrome` a bare Tab then toggles the window's panels as it does over a canvas:
 /// with nothing focused, or on a control a press focused. It moves the focus from a text field and from a control the
-/// keyboard focused. Shift+Tab moves the focus, as in any window with no canvas. Nothing joins the Tab order.
+/// keyboard focused. Shift+Tab moves the focus, as in any window with no canvas. Nothing joins the Tab order. Escape on a
+/// menu bar that took the keyboard with nothing focused lets go of it, as over a canvas it goes back to the canvas.
 ///
 /// Call it in each pass that shows the empty area. A pass that shows something else there (a start page) makes no call.
 pub fn host_empty_canvas(ctx: &Context) {
+    crate::runtime::replay::journal(ctx, || (), |ctx, &()| host_empty_canvas(ctx));
     if !crate::runtime::measure::active(ctx) {
         with(ctx, |state| state.empty_canvas = true);
     }
@@ -1236,10 +1240,16 @@ pub fn take_for_bar(ctx: &Context, bar: Id, target: FocusTarget) {
     request(ctx, target);
 }
 
-/// Returns focus to the stop a menu bar took it from, in this pass. `false` when there is none.
+/// Returns focus to the stop a menu bar took it from, in this pass. `false` when there is none; over an empty document
+/// area (`host_empty_canvas`) the bar then lets go of the keyboard, so Tab toggles the panels again.
 #[doc(hidden)]
 pub fn give_back_bar(ctx: &Context) -> bool {
-    let Some((_, (id, part))) = with(ctx, |state| state.bar_return.take()) else { return false };
+    let Some((_, (id, part))) = with(ctx, |state| state.bar_return.take()) else {
+        if with(ctx, |state| state.empty_canvas || state.last_empty_canvas) {
+            release_keyboard(ctx);
+        }
+        return false;
+    };
     request(ctx, part.map_or(FocusTarget::Id(id), |part| FocusTarget::Part(id, part)));
     true
 }

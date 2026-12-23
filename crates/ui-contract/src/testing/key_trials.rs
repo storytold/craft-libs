@@ -1,10 +1,12 @@
 //! Trials of the bare-Tab chrome toggle: when a Tab press toggles a window's panels and when it moves focus.
 
 use crate::runtime::commands::{AppCatalog, ChromeCommand, CommandInput, CommandSet as _, EditCommands, TypingRule};
+use crate::runtime::egui::fixture::layer_of;
 use crate::runtime::env::RootEnv;
 use crate::runtime::focus::{FocusTarget, KeyUse, host_empty_canvas, request};
 use crate::runtime::frame::{ChromeToggle, take_output};
 use crate::runtime::keys::{focus_holds, intents_of, take_shortcuts};
+use crate::runtime::replay;
 use crate::testing::focus::{Stop, egui_focused, key_release, named_id, press_shape, register_stop, widget};
 use crate::testing::input::{key_press, key_repeat};
 use crate::testing::pointer::click;
@@ -209,6 +211,49 @@ fn tab_in_a_window_with_an_empty_document_area_toggles_the_panels() {
     let mut frames = shown(true, &mut show);
     assert!(press(&mut frames, &mut show, Key::Tab, Modifiers::NONE).is_empty(), "no empty document area");
     assert_eq!(egui_focused(&frames.ctx), Some(id("button")), "Tab moves the focus into the window");
+}
+
+/// With the menu bar outside the window (macOS), hiding the panels can leave a window with no stop: Tab still brings the
+/// panels back, and Shift+Tab, or Tab in an app that turned the toggle off, stays the app's own.
+#[trial]
+fn tab_in_an_empty_document_area_with_no_stop_toggles_the_panels() {
+    let reached = Rc::new(Cell::new(false));
+    let sink = Rc::clone(&reached);
+    let mut show = move |ui: &mut Ui| {
+        host_empty_canvas(ui.ctx());
+        sink.set(ui.input(|input| input.key_pressed(Key::Tab)));
+    };
+    let mut frames = shown(true, &mut show);
+    assert_eq!(press(&mut frames, &mut show, Key::Tab, Modifiers::NONE), [(ViewportId::ROOT, ChromeToggle::Panels)]);
+    assert!(!reached.get(), "the toggling Tab does not reach the app");
+    assert!(press(&mut frames, &mut show, Key::Tab, Modifiers::SHIFT).is_empty());
+    assert!(reached.get(), "Shift+Tab reaches the app");
+
+    let mut frames = shown(false, &mut show);
+    assert!(press(&mut frames, &mut show, Key::Tab, Modifiers::NONE).is_empty());
+    assert!(reached.get(), "with the toggle off, Tab reaches the app");
+}
+
+/// A settled view that declared the empty document area declares it again when it replays.
+#[trial]
+fn a_replayed_view_declares_its_empty_document_area_again() {
+    let mut frames = shown(true, &mut without_canvas);
+    let mut record = None;
+    frames.frame(Vec::new(), |ui| {
+        without_canvas(ui);
+        replay::open(ui.ctx());
+        host_empty_canvas(ui.ctx());
+        record = Some(replay::close(ui.ctx(), layer_of(ui)));
+    });
+    let mut show = move |ui: &mut Ui| {
+        without_canvas(ui);
+        if let Some(record) = &record {
+            replay::replay(ui.ctx(), record, &egui::RecordShift::none(Rect::EVERYTHING));
+        }
+    };
+    frames.frame(Vec::new(), &mut show);
+    take_output(&frames.ctx);
+    assert_eq!(press(&mut frames, &mut show, Key::Tab, Modifiers::NONE), [(ViewportId::ROOT, ChromeToggle::Panels)]);
 }
 
 #[trial]
