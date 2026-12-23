@@ -48,7 +48,7 @@ pub(crate) use host::{clear_source_pointer, end_tracked_move, note_moved_pointer
 #[cfg(feature = "testing")]
 pub(crate) use lift::has_lift_state;
 pub(crate) use lift::{LiftOpen, LiftedButtons, begin_liftable, finish_lifted_input, keep_lifted_ghost, lift_layer, lifted_input};
-#[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd"))]
+#[doc(hidden)]
 pub use native::note_x11_root;
 #[cfg(windows)]
 #[doc(hidden)]
@@ -173,7 +173,6 @@ pub(crate) struct Shared {
     /// The frame when the last root pass's top modal opened.
     modal_opened: Option<u64>,
     /// The root window's X11 window, which owns the floating document windows there.
-    #[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd"))]
     x11_root: Option<craft_window::native::X11Window>,
     /// The app-modal and popup layers the root window showed in the last root pass, which the palette windows yield to
     /// ([`PalettesYield`]).
@@ -226,7 +225,6 @@ pub(crate) struct Record {
     /// Whether the X11 window was marked as belonging to the root window ([`native::own_on_x11`]).
     x11_owned: bool,
     /// How often the X11 window was looked for in vain, and the pass time of the next search.
-    #[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd"))]
     x11_search: (i32, f64),
     /// How many times this viewport's OS window has counted as recreated. The root window's count stays zero.
     recreations: u64,

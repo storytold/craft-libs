@@ -281,7 +281,6 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
         });
         return;
     }
-    #[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd"))]
     super::native::own_on_x11(ctx, viewport);
     if transparent {
         // A changed native window style can drop the layered style while the viewport is drawn.

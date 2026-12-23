@@ -7,9 +7,7 @@ use super::logic;
 use super::shell::{base_shell, os_of, window_info};
 use super::spec::{Standing, WindowLevel};
 use super::{HandOff, Record, SEARCH_EVERY, shared};
-#[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd"))]
-use crate::runtime::egui::repaint;
-use crate::runtime::egui::{pass, viewports};
+use crate::runtime::egui::{pass, repaint, viewports};
 use crate::runtime::frame::{PerViewport, Stored};
 use craft_host::target::{Caps, DoubleClick, Os, WindowState};
 use craft_window::native::NativeWindow;
@@ -303,7 +301,6 @@ pub fn route_root(ctx: &Context, handle: impl FnOnce() -> Option<NativeWindow>) 
 }
 
 /// Keeps the X11 window that owns the app's floating windows, the root window `window` names.
-#[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd"))]
 #[doc(hidden)]
 pub fn note_x11_root(ctx: &Context, window: impl FnOnce() -> Option<craft_window::native::X11Window>) {
     if shared(ctx, |shared| shared.x11_root.is_none()) {
@@ -315,7 +312,6 @@ pub fn note_x11_root(ctx: &Context, window: impl FnOnce() -> Option<craft_window
 /// Marks the owned document window or lifted modal `viewport` as belonging to the root window on X11, where egui's owner
 /// does nothing, so the window manager keeps it above the root. Runs after the window's pass until it succeeds: the
 /// window manager lists a new window some time after it opened, and it is found by its title, which may just have changed.
-#[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd"))]
 pub(super) fn own_on_x11(ctx: &Context, viewport: ViewportId) {
     /// The searches before the window counts as one the window manager does not list, and the seconds after the first
     /// of them, which double with each.

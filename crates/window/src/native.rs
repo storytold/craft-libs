@@ -142,7 +142,6 @@ pub(crate) fn near_origin(origin: [i32; 2], reported: [i32; 2], slop: u32) -> bo
     origin[0].abs_diff(reported[0]) <= slop && origin[1].abs_diff(reported[1]) <= slop
 }
 
-#[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd"))]
 pub use crate::x11::X11Window;
 
 /// The operating system window of an app window.
