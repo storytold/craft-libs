@@ -98,6 +98,17 @@ pub(crate) struct Given {
     pub(crate) passing: Option<String>,
 }
 
+impl Given {
+    /// Whether the panel took the passing name and not the one after it: `returned`, the name it returned, is the
+    /// passing one, as it is or with an extension the panel added. No file may be written under it. `field` is the text
+    /// the panel's name field reads: it reads the last name given, taken or not, until the user edits it, and a name the
+    /// user typed is one to write.
+    pub(crate) fn stopped_half_way(&self, returned: &str, field: &str) -> bool {
+        let rest = self.passing.as_deref().and_then(|passing| returned.strip_prefix(passing));
+        field == self.name && rest.is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
+    }
+}
+
 /// Gives the panel menu position `selected`: `set` puts the allowed extensions and the name in it. Returns the names
 /// given, or `None` for a position the menu doesn't have.
 ///
@@ -123,13 +134,6 @@ pub(crate) fn choose(
     }
     set(&allowed(filters, entries, selected), &new_name);
     Some(Given { name: new_name, passing })
-}
-
-/// Whether `returned`, the name the panel returned, is `passing`, the last one [`choose`] gave this panel on the way to
-/// another: the panel did not take the name after it, and no file may be written under it. The panel may have added an
-/// allowed extension. A name the user typed with the same extension is one to write.
-pub(crate) fn is_passing(returned: &str, passing: Option<&str>) -> bool {
-    passing.and_then(|passing| returned.strip_prefix(passing)).is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
 }
 
 /// The extensions the panel allows with menu position `selected` chosen: that type's first, so that AppKit adds it

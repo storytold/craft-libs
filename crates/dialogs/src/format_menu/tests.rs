@@ -178,11 +178,16 @@ fn a_name_passes_through_another_only_within_a_system_type() {
 fn only_a_name_the_menu_passed_through_is_refused() {
     let all = [Filter::new("SVG", &["svg"]), Filter::new("SVG Compressed", &["svgz"])];
     let given = |name: &str, at: usize| choose(name, &all, &entries(&all), at, share_a_type, |_, _| {}).expect("a position of the menu");
-    let passing = given("art.svg", 1).passing.expect("a name passed through");
-    let returned = |name: &str| is_passing(name, Some(&passing));
-    assert!(returned(&passing) && returned(&format!("{passing}.svgz")));
-    assert!(!returned("art.svgz") && !returned(&format!("other-{passing}")) && !returned(&format!("{passing}s.svgz")));
-    assert!(!is_passing(&format!("{passing}.svg"), None), "typed, with no choice made");
+    let choice = given("art.svg", 1);
+    let passing = choice.passing.clone().expect("a name passed through");
+    let added = format!("{passing}.svgz");
+    assert!(choice.stopped_half_way(&passing, "art.svgz") && choice.stopped_half_way(&added, "art.svgz"));
+    assert!(!choice.stopped_half_way("art.svgz", "art.svgz"));
+    // Typed after the choice: the field reads what the user typed.
+    let typed = format!("{passing}.final.svg");
+    assert!(!choice.stopped_half_way(&typed, &typed) && !choice.stopped_half_way(&added, &passing));
+    // A choice that renames nothing passes through no name.
+    assert!(!given(&added, 1).stopped_half_way(&added, &added));
     assert_eq!(given(&passing, 0).name, format!("{passing}.svg"));
 }
 
