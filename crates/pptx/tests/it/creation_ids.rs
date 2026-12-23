@@ -59,6 +59,39 @@ fn a_copied_shape_is_written_without_the_creation_id_of_its_original() {
 }
 
 #[test]
+fn kept_xml_and_a_shape_do_not_share_a_creation_id() {
+    let kept = |id: u32| {
+        let ext = format!(
+            r#"<a:ext uri="{{FF2B5EF4-FFF2-40B4-BE49-F238E27FC236}}"><a16:creationId xmlns:a16="http://schemas.microsoft.com/office/drawing/2014/main" id="{BOX}"/></a:ext>"#
+        );
+        let xml = format!(
+            r#"<p:graphicFrame xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><p:nvGraphicFramePr><p:cNvPr id="{id}" name="Kept"><a:extLst>{ext}</a:extLst></p:cNvPr><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr><p:xfrm><a:off x="0" y="0"/><a:ext cx="9" cy="9"/></p:xfrm><a:graphic><a:graphicData uri="urn:test"/></a:graphic></p:graphicFrame>"#
+        );
+        let kind = ShapeKind::Opaque { xml, label: "Kept".into(), preview: None, parts: vec![] };
+        Shape { id: ShapeId(id), name: "Kept".into(), kind, creation_id: Some(BOX.into()), ..Default::default() }
+    };
+    let ids_with = |at: usize| {
+        let mut p = deck_with_ids();
+        let shapes = &mut Arc::make_mut(&mut p.slides[0]).shapes;
+        shapes.insert(at, kept(30));
+        shapes.push(kept(31));
+        let xml = part(&export(&p), SLIDE);
+        assert_eq!(xml.matches(BOX).count(), 1);
+        assert_eq!(xml.matches(r#"uri="urn:test""#).count(), 2);
+        xml.find(BOX) < xml.find(r#"name="Kept""#)
+    };
+    assert!(!ids_with(0), "the kept XML comes first");
+    assert!(ids_with(1), "the box comes first");
+}
+
+#[test]
+fn a_malformed_creation_id_is_not_written() {
+    let mut p = deck_with_ids();
+    Arc::make_mut(&mut p.slides[0]).shapes[0].creation_id = Some("x".into());
+    assert!(!part(&export(&p), SLIDE).contains(r#"id="x""#));
+}
+
+#[test]
 fn a_malformed_creation_id_is_not_kept() {
     let bytes = export(&deck_with_ids());
     let xml = part(&bytes, SLIDE).replace(BOX, "{not-a-guid}").replace("4109201566", "-1");

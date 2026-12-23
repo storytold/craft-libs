@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 
 use crate::style::Fill;
 use crate::table::Table;
-use crate::{AspectLock, Geom, PhType, Shape, ShapeId, ShapeKind, ShapeStyle, walk};
+use crate::{AspectLock, Geom, PhType, Shape, ShapeId, ShapeKind, ShapeStyle, package, walk};
 use craft_drawingml::Xfrm;
 
 use craft_drawingml::write::{self as dml, emu, emu_pos};
@@ -138,7 +138,7 @@ fn cnvpr(w: &mut Writer, x: &mut Exp, o: &mut Out, id: u32, s: &Shape) {
         .o("descr", (!s.descr.is_empty()).then_some(s.descr.as_str()))
         .t("hidden", s.hidden)
         .o("title", (!s.title.is_empty()).then_some(s.title.as_str()));
-    let creation_id = s.creation_id.as_deref().filter(|guid| o.claims_creation_id(guid, id));
+    let creation_id = s.creation_id.as_deref().filter(|guid| package::is_guid(guid) && o.claims_creation_id(guid, id));
     if s.click.is_none() && s.hover.is_none() && !s.decorative && creation_id.is_none() {
         w.tag("p:cNvPr").list(a).empty();
         return;
@@ -926,6 +926,7 @@ fn opaque(
             ole_fallback(&mut root, x, o, preview);
             let id = cx.id_for(s);
             set_cnvpr_id(&mut root, id);
+            drop_claimed_creation_ids(&mut root, o, id, 0);
             w.raw(&root.to_xml());
             return;
         }
@@ -1038,6 +1039,22 @@ fn set_cnvpr_id(el: &mut craft_xml::El, id: u32) {
         e.elements_mut().any(|c| rec(c, id, depth + 1))
     }
     rec(el, id, 0);
+}
+
+/// Takes out of kept XML the creation ids that another shape of the part was written with.
+fn drop_claimed_creation_ids(e: &mut craft_xml::El, o: &mut Out, id: u32, depth: usize) {
+    if depth > xmlx::MAX_DEPTH {
+        return;
+    }
+    e.children.retain(|node| !matches!(node, craft_xml::Node::El(c) if has_claimed_creation_id(c, o, id)));
+    for c in e.elements_mut() {
+        drop_claimed_creation_ids(c, o, id, depth + 1);
+    }
+}
+
+/// Whether `ext` is the extension with a creation id that another shape was written with.
+fn has_claimed_creation_id(ext: &craft_xml::El, o: &mut Out, id: u32) -> bool {
+    ext.is(Local("ext")) && ext.child_attr(Local("creationId"), "id").is_some_and(|guid| !o.claims_creation_id(guid, id))
 }
 
 /// The fixed group header every shape tree starts with.
