@@ -383,8 +383,9 @@ pub trait Component: Meta + Sized {
     /// hook, the measure view it reads and the memory of the last state) and leaves the sense step with no part
     /// regions. A shape that declares parts of its own (a body's scroll parts, an item layout) still runs its hook.
     const PARTS: bool = true;
-    /// Whether the component or its parts can take key focus: `false` skips the stop registration of step 7, except
-    /// for the roving group of a body the shape declares.
+    /// Whether the component or its parts register stops for key focus: `false` skips the stop registration of step 7,
+    /// except for the roving group of a body the shape declares. A menu container (`Role::MENU`) with `false` still takes
+    /// the focus where its menu layer has no other stop: the layer registers it.
     const STOPS: bool = true;
     /// The focus scope a leaf runs in, as `ContainerProps::focus` gives a container's: the leaf's own stop and its
     /// parts lie inside it, and `FocusPolicy::NONE` (the default) opens none. A scope that restores

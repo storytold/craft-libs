@@ -4,6 +4,23 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-contract, craft-ui-widgets: a menu of disabled rows takes the keys while it is open
+
+- A `Menu` on a menu layer, its own or that of the popup its owner shows it in (a menu bar's menu, a split button's),
+  takes the focus as it opens when none of its rows can, and its keys then do what they do in a menu with an enabled row,
+  except that Enter in a submenu the pointer opened closes all the menus.
+  The focus used to stay on the control below, so over a dialog, a popover, a panel or the app's own canvas the menu
+  stayed open on Escape and the Escape went to that control or to the app, which could close the dialog. Escape now
+  closes the menu, also a submenu of such rows that the pointer opened, and the arrows, letters, Tab and clipboard events
+  no longer reach the control below or the app.
+- A menu whose focused row was the last that could take the focus, and is disabled or goes away while the menu is open,
+  takes the focus too. It used to go nowhere.
+- As with every menu, a text field's typing is committed when the menu takes the focus, and the focus goes to the
+  control the menu was opened on when it closes.
+- A screen reader reads the menu's name when it opens. A `Menu::inline` in a page, a dialog or a `Popover`, a menu in a
+  popup window of its own, a menu whose companion bar has a control to focus, a menu layer that shows no `Menu`, dropdown
+  lists and menus with a row that can take the focus are as before. No public item changes.
+
 ### craft-ui-contract: a solid scroll bar's thumb can be seen without the pointer on it
 
 - Under `ScrollBarRest::Solid` the thumb of a scroll area's bar and of a docked bar reaches the non-text contrast

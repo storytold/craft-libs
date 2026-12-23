@@ -42,6 +42,8 @@ pub struct Stop {
     /// The app's own egui widget (`focus::host_canvas`, or any focusable egui widget the app draws), which reads its
     /// keys from egui's input: the key stage leaves the presses it routes to the stop there.
     pub host: bool,
+    /// The stop is a menu itself, in place of its rows, none of which can take the focus (`focus::register_menu`).
+    pub(crate) menu: bool,
 }
 
 impl Stop {
@@ -62,6 +64,7 @@ impl Stop {
             body: None,
             arena: None,
             host: false,
+            menu: false,
         }
     }
 
@@ -134,6 +137,13 @@ impl Stop {
     /// Marks the stop as the app's own egui widget.
     pub fn host(mut self) -> Self {
         self.host = true;
+        self
+    }
+
+    /// Marks the stop as a menu itself, which acts on moves as its rows do.
+    pub(crate) fn menu(mut self) -> Self {
+        self.menu = true;
+        self.role = self.role.moves(true);
         self
     }
 

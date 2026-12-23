@@ -1,6 +1,6 @@
 //! `Menu` (11.4, 15.4): the container of menu rows, on a menu layer, inline, or as a submenu.
 
-use super::item::{MenuItem, MenuItemOutput, RowInput, close_on_pick, label_start, leave_level, register_row, row_metrics};
+use super::item::{MenuItem, MenuItemOutput, RowInput, close_on_pick, label_start, leave_level, register_row, row_metrics, run_lit};
 use super::level::{LevelMemory, MenuLevel, level_env};
 use super::words::MenuWords;
 use crate::contract::overlay::{Anchor, Dismiss, OpenerEscape, Outside, Place, Popup};
@@ -237,6 +237,12 @@ pub(crate) fn pick_values_from<T: Value + 'static>(ui: &mut Ui, label: impl Into
 /// - Opener: [`opened_by`](Menu::opened_by) names the control it hangs from and the trigger that opens it; focus
 ///   returns to it on a close by key. A context menu hangs from the pointer ([`context`](Menu::context)), a submenu
 ///   from its row ([`submenu`](Menu::submenu)), whose `MenuItemOutput::submenu_open` says when it shows.
+/// - Focus: a menu on a menu layer (its own, or that of the popup its owner shows an [`inline`](Menu::inline) menu in)
+///   opens with the focus on its first row that can take it, or on its checked entry in a value menu. When nothing in the
+///   layer can (every row is disabled with no reason to read, or there is none) the menu has the focus in their place,
+///   also when the focused row was the last that could. An inline menu in a page, a dialog or a popover never takes the
+///   focus itself, nor does a menu in a popup window of its own, or one whose [`companion`](Menu::companion) bar has a
+///   control to focus.
 /// - Every row of the body registers with the menu's level: the level gives each its mnemonic and runs the row a
 ///   typed letter names, with or without a focused row.
 /// - The body is one column group: the rows directly in it share the widest lead column (marks and icons), so their
@@ -559,6 +565,41 @@ impl<'a> Menu<'a> {
         self
     }
 
+    /// The moves and the Enter routed to the menu itself, from a field that drives it or while it has the focus in place of
+    /// its rows. With the focus on the menu, the moves that go to a row have moved the focus there already, as from a row.
+    fn take_keys(cx: &mut Cx<'_, Self>, level: &MenuLevel) {
+        let focused = cx.is_focused();
+        let (mut back, mut forward) = (false, false);
+        while let Some((mv, _)) = cx.intents().take_move() {
+            match mv {
+                NavMove::Back if focused => back = true,
+                NavMove::Forward if focused => forward = true,
+                _ if !focused && level.step_active(mv) => frame::request_repaint(&cx.core.ctx),
+                _ => {}
+            }
+        }
+        leave_level(&cx.core.ctx, level, cx.flow.is_rtl(), back, forward);
+        if cx.activation().is_none_or(|activation| !activation.by_key) {
+            return;
+        }
+        // Enter arrives as the menu's own activation by key: the row it names runs, and the run closes the menus, not the
+        // activation.
+        if focused {
+            cx.keep_open();
+            if level.is_submenu() && level.active_enabled().is_none() {
+                // Closing the submenu alone would leave the menus before it open without the focus.
+                close_on_pick(&cx.core.ctx);
+                crate::runtime::overlay::note_pick(&cx.core.ctx);
+            } else {
+                run_lit(&cx.core.ctx, level);
+            }
+        } else if let Some(row) = level.active_or_first() {
+            cx.keep_open();
+            level.run(row);
+            frame::request_repaint(&cx.core.ctx);
+        }
+    }
+
     /// Shows one row per entry (a rule for a separator) and reports the value of the entry that ran. In a value menu
     /// the checked entry carries the radio mark.
     pub fn pick<T: Value + 'static>(self, ui: &mut Ui, entries: &[Entry<T>]) -> MenuPick<T> {
@@ -594,25 +635,16 @@ impl Component for Menu<'_> {
     ///
     /// A field that drives the menu (Help's search) hands it Up, Down, Page keys, Home and End, which move the active
     /// row, and Enter, which runs the active row, or else the first enabled one; the focus stays in the field.
+    ///
+    /// A menu with no row to focus has the focus in their place: Left and Right leave the level as they do from a row, and
+    /// Enter closes the menu as in one with no row lit, a submenu with the menus before it. Once a row can take the focus,
+    /// the first other move goes to it.
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
         let level = MenuLevel::of(cx.memory::<LevelMemory>());
         // A menu in a layer opens when its layer shows first; an inline menu never closes.
         let opening = matches!(self.props.mount, Mount::Layer(_)) && crate::runtime::overlay::opening(&cx.core.ctx, cx.core.id);
         level.resume(opening);
-        while let Some((mv, _)) = cx.intents().take_move() {
-            if level.step_active(mv) {
-                frame::request_repaint(&cx.core.ctx);
-            }
-        }
-        // Enter routed from the field arrives as the menu's own activation by key: the row it names runs, and the run
-        // closes the menus, not the activation.
-        if cx.activation().is_some_and(|activation| activation.by_key)
-            && let Some(row) = level.active_or_first()
-        {
-            cx.keep_open();
-            level.run(row);
-            frame::request_repaint(&cx.core.ctx);
-        }
+        Self::take_keys(cx, &level);
         // The rows run after this. Follow entry and changed positions, preserving keyboard selection on repeated moves.
         if crate::runtime::pointer::position_changed(&cx.core.ctx) {
             let ctx = cx.core.ctx.clone();

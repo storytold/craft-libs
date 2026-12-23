@@ -814,6 +814,9 @@ impl BodyHooks<'_> {
             self.after_body(ui, env, &mut plan);
             if plan.real {
                 crate::runtime::focus::end_body(&plan.ctx, plan.id);
+                if pass.is_menu() {
+                    crate::runtime::focus::name_menu(&plan.ctx, plan.id, crate::contract::steps::body_group(plan.id));
+                }
             }
         } else {
             // A collapsed body keeps its last full size in layout memory, so opening it again places by that size

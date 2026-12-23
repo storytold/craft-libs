@@ -303,6 +303,9 @@ pub(crate) struct State {
     pub(super) body_from: FastMap<Id, (usize, Id)>,
     /// Where the body of the container that marked a scope's body ends in `stops`: its end region and footer follow.
     pub(super) body_end: FastMap<Id, usize>,
+    /// The menu each menu layer of the pass shows and the roving group of its rows, by the layer's scope (`name_menu`):
+    /// the innermost menu container, whatever wraps it, and the first to end its body where there are several.
+    pub(super) menus: FastMap<Id, (Id, Id)>,
     pub(crate) groups: FastMap<Id, Group>,
     pub(crate) last_groups: FastMap<Id, Group>,
     /// The member each row of a roving group with `Roving::row_stops` last held the focus at, by (group, row), and a
@@ -1445,10 +1448,37 @@ pub(crate) fn request_now(ctx: &Context, target: FocusTarget) {
     apply(ctx, acts);
 }
 
-/// Whether egui key focus is on the widget `root` for another component's stop: an arena member, whose stop's widget
-/// is its root's (`Stop::root`).
-pub(crate) fn held_for_member(ctx: &Context, root: Id) -> bool {
-    egui_focus::focused(ctx) == Some(root) && focused_stop(ctx).is_some_and(|(id, _)| id != root)
+/// Whether egui key focus is on the widget `root` for a stop its component's own sense does not tell of: an arena
+/// member's, whose widget is its root's (`Stop::root`), or that of a menu with no row to focus (`register_menu`).
+pub(crate) fn held_by_root(ctx: &Context, root: Id) -> bool {
+    egui_focus::focused(ctx) == Some(root)
+        && (focused_stop(ctx).is_some_and(|(id, _)| id != root)
+            || with(ctx, |state| state.last_stops.iter().any(|rec| rec.stop.menu && rec.stop.id == root)))
+}
+
+/// Names the component `menu`, a menu container whose body has just run and whose rows are the roving group `group`, as
+/// the menu of the layer it is shown in (`State::menus`). It does nothing outside a menu's layer: an inline menu in a
+/// page, a dialog or a popover holds no keys of that layer.
+pub(crate) fn name_menu(ctx: &Context, menu: Id, group: Id) {
+    if let Some(layer) = with(ctx, |state| state.open_menu_layer()) {
+        name_menu_of(ctx, layer, menu, group);
+    }
+}
+
+fn name_menu_of(ctx: &Context, layer: Id, menu: Id, group: Id) {
+    crate::runtime::replay::journal(ctx, || (layer, menu, group), |ctx, &(layer, menu, group)| name_menu_of(ctx, layer, menu, group));
+    with(ctx, |state| {
+        state.menus.entry(layer).or_insert((menu, group));
+    });
+}
+
+/// Registers the menu of the innermost open scope, a menu's layer whose body has run, as a stop in place of its rows when
+/// none of them can take the focus (`State::register_menu`).
+pub(crate) fn register_menu(ctx: &Context) {
+    take_app_widgets(ctx, None);
+    let focused = egui_focus::focused(ctx);
+    let acts = with(ctx, |state| state.register_menu(focused));
+    apply(ctx, acts);
 }
 
 /// Whether `at` (screen points) lies in a popup layer opened above the layer of the widget that holds egui focus: a
@@ -1561,8 +1591,9 @@ pub(crate) enum FocusOrigin {
     /// A scope shown for the first time moved focus to its initial stop (a dialog's first field): a request too, so
     /// it counts as an arrival by key, and a text part selects its whole text so typing replaces it.
     Open,
-    /// The focused child of a collection row went away and handed focus back to its row: neither the keyboard nor a
-    /// request chose it, so it is no arrival by key and no scroll owner reveals it.
+    /// The focused child of a collection row went away and handed focus back to its row, or the last row of a menu that
+    /// could take the focus handed it to the menu: neither the keyboard nor a request chose it, so it is no arrival by
+    /// key and no scroll owner reveals it.
     Removal,
 }
 

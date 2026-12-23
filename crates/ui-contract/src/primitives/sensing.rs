@@ -878,9 +878,10 @@ pub(crate) fn sense_root(ui: &Ui, spec: RootSpec<'_>) -> RootResult {
     // A disabled root only hovers, whatever its parts and members sense; it keeps the focus stop its own sense or a part's grants.
     let own = spec.own.iter().fold(spec.own_sense, |sense, part| sense | part.sense);
     let sense = if spec.enabled { own } else { Sense::HOVER | own.intersection(Sense::FOCUS) };
-    // A root that holds key focus for a member's stop senses focus now: egui drops the focus of a widget registered
-    // without it, before the members, which read it, run and join their senses (`widen_root`).
-    let sense = if crate::runtime::focus::held_for_member(ctx, spec.id) { sense | Sense::FOCUS } else { sense };
+    // A root that holds key focus for a member's stop, or a menu that has it in place of its rows, senses focus now:
+    // egui drops the focus of a widget registered without it, before the members, which read it, run and join their
+    // senses (`widen_root`).
+    let sense = if crate::runtime::focus::held_by_root(ctx, spec.id) { sense | Sense::FOCUS } else { sense };
     // The response rect is the root's whole rect and egui's hit test uses its part inside the clip (`interact_rect`),
     // as for any egui widget: a root the clip cuts reports and reveals where it is, not where it shows.
     let response = response::widget(ui, spec.id, spec.rect, sense);
@@ -1138,12 +1139,14 @@ pub(crate) fn widen_root(ctx: &Context, id: Id, hidden: bool) {
 }
 
 /// Step 8 for a root with no sense, no parts and no members: nothing can hit it, so it has no arena entry, shape
-/// record or press lifecycle, only its egui widget and its entry in the widget record.
+/// record or press lifecycle, only its egui widget and its entry in the widget record. A menu that has key focus in
+/// place of its rows senses focus, so egui keeps it there.
 pub(crate) fn sense_none(ui: &Ui, id: Id, rect: Rect) -> RootResult {
     let ctx = ui.ctx();
-    let response = response::widget(ui, id, rect, Sense::empty());
+    let sense = if crate::runtime::focus::held_by_root(ctx, id) { Sense::FOCUS } else { Sense::empty() };
+    let response = response::widget(ui, id, rect, sense);
     pointer::record_widgets(ctx, ui.layer_id(), id, &[id, sub(id, "transform")], false);
-    RootResult { response, parts: PartResults::new(), press: PressState::IDLE, activation: false, activated_member: None, sense: Sense::empty() }
+    RootResult { response, parts: PartResults::new(), press: PressState::IDLE, activation: false, activated_member: None, sense }
 }
 
 /// A member's step 8: it joins the arena and builds its `Response` and results from the arena's outcome.

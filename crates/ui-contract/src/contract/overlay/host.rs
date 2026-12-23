@@ -15,7 +15,7 @@ use crate::runtime::memory::{MemoryStage, sub};
 use crate::runtime::motion::{self, Driver};
 use crate::runtime::overlay::{self, Backdrop, CloseReason, OpenEntry, Rank};
 use crate::runtime::windows::{self, LiftOpen, PopupOpen, PopupRoom, WindowSpec};
-use craft_behavior::{MotionKind, Playback};
+use craft_behavior::{MotionKind, Playback, ScopeKind};
 use egui::{Context, Id, Pos2, Rect, Ui, Vec2};
 
 /// What the host reads for one layer.
@@ -336,6 +336,10 @@ pub(crate) fn host(ctx: &Context, layer: &Layer<'_>, body: &mut dyn FnMut(&mut U
             access::report_modal(ctx, layer.id);
         }
         if real {
+            // The rows of a layer that plays its exit or is passive take no focus, and neither does its menu.
+            if overlay.focus.kind == ScopeKind::Menu && !layer.exiting && !overlay.passive_input {
+                focus::register_menu(ctx);
+            }
             focus::pop_scope(ctx);
         }
         Env::restore(ctx, installed);
