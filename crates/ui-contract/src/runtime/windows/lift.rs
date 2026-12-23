@@ -104,17 +104,25 @@ pub(super) struct Lifts {
 #[derive(Clone, Debug, Default)]
 struct Kept {
     shapes: Vec<egui::epaint::ClippedShape>,
-    /// The last change asked for a pass, so this pass may be the one that shows it.
-    asked: bool,
+    /// The root frame of the last change that asked for a pass.
+    asked: Option<u64>,
 }
 
+/// The frames egui paints for one repaint request: the one asked for, and one more to let things settle.
+const FRAMES_PER_REQUEST: u64 = 2;
+
 impl Kept {
-    /// Keeps `shapes` and returns whether the lifted windows need another pass to show them. Content may make its paint
-    /// callback anew in each pass, so a new callback at the same place asks for one pass and not for one after another.
-    fn keep(&mut self, shapes: Vec<egui::epaint::ClippedShape>) -> bool {
-        self.asked = !same_paint(&self.shapes, &shapes) || (!self.asked && self.shapes != shapes);
+    /// Keeps `shapes`, painted in the root frame `frame`, and returns whether the lifted windows need another pass to
+    /// show them. Content may make its paint callback anew in each pass, so a new callback at the same place asks for
+    /// none in the frames an earlier change brought, and the owner comes to rest.
+    fn keep(&mut self, shapes: Vec<egui::epaint::ClippedShape>, frame: u64) -> bool {
+        let brought = self.asked.is_some_and(|asked| frame <= asked + FRAMES_PER_REQUEST);
+        let asks = !same_paint(&self.shapes, &shapes) || (!brought && self.shapes != shapes);
         self.shapes = shapes;
-        self.asked
+        if asks {
+            self.asked = Some(frame);
+        }
+        asks
     }
 }
 
@@ -368,7 +376,7 @@ fn keep_paint_above_modals(ctx: &Context, owner: ViewportId, frame: u64) {
         let shapes = areas::shapes_above(ctx, layer);
         let changed = shared(ctx, |shared| {
             let lift = shared.lifts.shown.iter_mut().find(|lift| lift.window == window);
-            lift.and_then(|lift| lift.modal.as_mut()).is_some_and(|(_, kept)| kept.keep(shapes))
+            lift.and_then(|lift| lift.modal.as_mut()).is_some_and(|(_, kept)| kept.keep(shapes, frame))
         });
         if changed {
             raw_input::request_repaint_of(ctx, owner);
@@ -390,10 +398,10 @@ pub(crate) fn keep_lifted_paint(ctx: &Context) {
     let changed = shared(ctx, |shared| {
         let ghosts = &mut shared.lifts.ghosts;
         if let Some((_, kept)) = ghosts.iter_mut().find(|(of, _)| *of == owner) {
-            return kept.keep(shapes);
+            return kept.keep(shapes, frame);
         }
         let mut kept = Kept::default();
-        let changed = kept.keep(shapes);
+        let changed = kept.keep(shapes, frame);
         if changed {
             ghosts.push((owner, kept));
         }
@@ -1004,9 +1012,9 @@ pub(crate) mod trials {
             assert!(!super::same_paint(&before, &[]), "case {case}: no paint");
             // The window shows a new callback in the pass after, and content that makes one in each pass comes to rest.
             let mut kept = super::Kept::default();
-            let asks: Vec<bool> = (0..3).map(|_| kept.keep(paint(square(9.0), nest(callback(square(4.0)))))).collect();
-            assert_eq!(asks, [true, false, true], "case {case}: every second new callback asks for a pass");
-            assert!(kept.keep(paint(square(9.0), nest(callback(square(5.0))))), "case {case}: a move always asks for one");
+            let asks: Vec<bool> = (0..4).map(|frame| kept.keep(paint(square(9.0), nest(callback(square(4.0)))), frame)).collect();
+            assert_eq!(asks, [true, false, false, true], "case {case}: a new callback asks once the frames of the last change are over");
+            assert!(kept.keep(paint(square(9.0), nest(callback(square(5.0)))), 4), "case {case}: a move always asks for a pass");
         }
     }
 

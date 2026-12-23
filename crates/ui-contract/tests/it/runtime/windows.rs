@@ -7052,6 +7052,8 @@ enum Within {
     Floating,
     /// The floating layer at another place in the window's points.
     FloatingAt(Rect),
+    /// The floating layer with a paint callback made anew in each pass.
+    Painted,
 }
 
 /// A dialog in a layer of a window that owns a palette window, on Windows unless a trial says otherwise.
@@ -7069,6 +7071,8 @@ struct DialogOverPalette {
     elsewhere: Cell<bool>,
     /// Whether a second palette, at the first one's place, shows.
     late: Cell<bool>,
+    /// Where a memoized view shows a dialog, which says "Dialog" too.
+    memo: Cell<Option<Pos2>>,
     focused: Cell<bool>,
     placed: Cell<bool>,
     /// What the main window gets in the next frame.
@@ -7107,6 +7111,7 @@ impl DialogOverPalette {
             popup: RefCell::new(None),
             elsewhere: Cell::new(false),
             late: Cell::new(false),
+            memo: Cell::new(None),
             focused: Cell::new(true),
             placed: Cell::new(true),
             events: RefCell::default(),
@@ -7162,6 +7167,9 @@ impl DialogOverPalette {
         if self.late.get() {
             Palette::new("late", Some(self.tool.clone())).show(ui, |_, _| {});
         }
+        if let Some(at) = self.memo.get() {
+            _ = craft_ui::contract::MemoView::new("dialog view", DialogAt { x: at.x, y: at.y }, dialog_at).show(ui);
+        }
         let Some(dialog) = self.dialog.borrow().clone() else { return };
         let second = |ui: &mut egui::Ui| {
             let props = ContainerProps::new().mount(Mount::Layer(self.over()));
@@ -7182,13 +7190,18 @@ impl DialogOverPalette {
                     menu.opacity = 0.5;
                     menu
                 }
-                Within::Floating | Within::FloatingAt(_) => Overlay::floating().modeless(),
+                Within::Floating | Within::FloatingAt(_) | Within::Painted => Overlay::floating().modeless(),
                 Within::Dialog => return second(ui),
                 Within::Nothing | Within::DialogBeside => return,
             };
             let overlay = if let Within::FloatingAt(rect) = within { overlay.placed(rect) } else { layer_at_the_menu(overlay) };
             let props = ContainerProps::new().mount(Mount::Layer(overlay));
-            Modal { common: Common::new(), props }.id_salt("menu").show(ui, |ui, _| _ = ui.label("Item"));
+            Modal { common: Common::new(), props }.id_salt("menu").show(ui, |ui, _| {
+                let rect = ui.label("Item").rect;
+                if within == Within::Painted {
+                    ui.painter().add(egui::PaintCallback { rect, callback: Arc::new(()) });
+                }
+            });
         });
     }
 
@@ -7378,7 +7391,8 @@ fn a_layer_over_a_windows_dialog_above_a_palette_shows_above_it() {
 /// shows in the dialog's window above the palette, at its place in the main window, and goes when it closes.
 #[trial]
 fn a_windows_dialog_above_a_palette_shows_the_layers_over_it() {
-    for (case, within) in [("translucent menu", Within::TranslucentMenu), ("floating layer", Within::Floating)] {
+    let cases = [("translucent menu", Within::TranslucentMenu), ("floating layer", Within::Floating), ("painted layer", Within::Painted)];
+    for (case, within) in cases {
         let bed = DialogOverPalette::new(false);
         let out = bed.open(Overlay::modal().placed(Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::new(250.0, 200.0))));
         let Some(window) = bed.lifted(&out, "Dialog") else { panic!("{case}: the dialog shows above the palette") };
@@ -7387,6 +7401,7 @@ fn a_windows_dialog_above_a_palette_shows_the_layers_over_it() {
         let at = |id: ViewportId| texts_of(&out, id).into_iter().find(|(text, _)| text == "Item").map(|(_, at)| at);
         let (Some(inside), Some(inline)) = (at(window), at(ViewportId::ROOT)) else { panic!("{case}: both windows paint the layer") };
         assert_eq!(inside + bed.place(window), inline + bed.origin(), "{case}: the layer has one place on the desktop");
+        assert!((0..8).any(|_| !bed.frame().root_repaint.is_zero()), "{case}: the main window comes to rest");
         assert_eq!(bed.lifted_all(&out, "Item"), [window], "{case}: only the dialog's window shows the layer above the palette");
         bed.within.set(Within::Nothing);
         let out = bed.settle();
@@ -7498,6 +7513,39 @@ fn a_palette_hides_for_a_dialog_that_cannot_show_in_front_of_it() {
         let out = newer.settle();
         assert!(newer.shown.get(), "{case}: the palette returns when that modal closes");
         assert_eq!(newer.lifted(&out, "Dialog").is_some(), across, "{case}: the dialog shows above a palette it covers");
+    }
+}
+
+/// The top left of a dialog that a memoized view shows, in its window's points.
+#[derive(craft_ui::contract::MemoProps)]
+struct DialogAt {
+    x: f32,
+    y: f32,
+}
+
+fn dialog_at(at: &mut DialogAt, ui: &mut egui::Ui) {
+    let place = Rect::from_min_size(Pos2::new(at.x, at.y), Vec2::new(200.0, 150.0));
+    let props = ContainerProps::new().mount(Mount::Layer(Overlay::modal().placed(place)));
+    Modal { common: Common::new(), props }.id_salt("dialog").show(ui, |ui, _| _ = ui.label("Dialog"));
+}
+
+/// A dialog in a memoized view that has nothing new to show comes in front of the palette again once a newer modal in
+/// another window closes, in the main window and in a document window.
+#[trial]
+fn a_settled_windows_dialog_shows_above_a_palette_that_comes_back() {
+    for in_document in [false, true] {
+        let bed = DialogOverPalette::new(in_document);
+        let Some(palette) = bed.tool_window.get().and_then(|tool| bed.windows.facts(tool).outer_rect) else { panic!("the palette has a place") };
+        bed.memo.set(Some(palette.center() - bed.origin()));
+        let out = bed.settle();
+        assert!(bed.lifted(&out, "Dialog").is_some(), "document window {in_document}: the dialog shows above the palette");
+        bed.elsewhere.set(true);
+        bed.settle();
+        assert!(!bed.shown.get(), "document window {in_document}: the palette hides for the newer modal");
+        bed.elsewhere.set(false);
+        let out = bed.settle();
+        assert!(bed.shown.get(), "document window {in_document}: the palette returns");
+        assert!(bed.lifted(&out, "Dialog").is_some(), "document window {in_document}: the dialog shows above the palette again");
     }
 }
 
