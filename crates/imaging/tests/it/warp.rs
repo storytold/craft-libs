@@ -332,17 +332,19 @@ fn points_drawn(h: &mut Harness) -> usize {
 /// A preset style's grid drew its four corners beside the bend handle, and the pointer took them (storytold/photocraft#29157).
 #[trial]
 fn points_by_keyboard_neither_show_nor_drag_under_the_pointer() {
-    for by_keyboard in [false, true] {
+    // Outside the mesh and on it, both within the corner's reach.
+    for (by_keyboard, off) in [(false, -3.0), (false, 3.0), (true, -3.0), (true, 3.0)] {
         let before = WarpMesh::identity(RECT, 1, 1);
         let mut h = harness_of(before.clone(), 0.0, false, None, by_keyboard);
         assert_eq!(points_drawn(&mut h) == 0, by_keyboard, "at rest");
-        // Off the surface but within a corner's reach, so only the corner could take the press.
-        let at = h.screen(before.points[0]) - shift(3.0, 3.0);
+        let at = h.screen(before.points[0]) + shift(off, off);
         h.fixture.frame(vec![pointer::moved(at)]);
         h.fixture.frame(Vec::new());
         assert_eq!(points_drawn(&mut h) == 0, by_keyboard, "under a hovering pointer");
         h.drag(at, at - shift(20.0, 20.0));
         assert_eq!(h.mesh() == before, by_keyboard, "a drag from the corner");
+        h.drag(h.at_fraction(0.5, 0.5), h.at_fraction(0.6, 0.6));
+        assert!(h.mesh() != before, "a drag in the middle pulls the surface");
     }
 }
 

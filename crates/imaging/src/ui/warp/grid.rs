@@ -241,7 +241,8 @@ pub struct WarpGrid<'a> {
     #[prop(flag)]
     lines_only: bool,
     /// The anchors and handles are the keyboard's alone: the pointer neither shows nor takes them, and an anchor draws
-    /// only while the keyboard is on it. For a preset style, whose one point is its bend handle (photocraft#29157).
+    /// only while the keyboard is on it. A press on an anchor does nothing; elsewhere it pulls the surface. For a
+    /// preset style, whose one point is its bend handle (photocraft#29157).
     #[prop(flag)]
     points_by_keyboard: bool,
     /// The mesh is a preset fitted as one patch: a split cuts it as it is instead of making its
@@ -315,6 +316,12 @@ impl<'a> WarpGrid<'a> {
         }
     }
 
+    /// Whether `at` is within reach of an anchor that is the keyboard's alone: a pull of the surface there would drag
+    /// that anchor along.
+    fn on_keyboard_anchor(&self, cx: &Cx<'_, Self>, space: &CanvasSpace, mesh: &WarpMesh, at: Pos2) -> bool {
+        self.points_by_keyboard && mesh.anchors().any(|anchor| space.view.to_screen(mesh.points[anchor]).distance(at) <= cx.style.reach)
+    }
+
     /// The anchors row by row, each followed by its handles.
     fn points(mesh: &WarpMesh) -> Vec<usize> {
         mesh.anchors().flat_map(|anchor| std::iter::once(anchor).chain(mesh.handles(anchor).into_iter().map(|(index, _)| index))).collect()
@@ -333,6 +340,8 @@ impl<'a> WarpGrid<'a> {
                     Some(Target::Point(index))
                 } else if press.mods.shift && !self.points_by_keyboard {
                     Some(Target::Marquee)
+                } else if self.on_keyboard_anchor(cx, space, mesh, start.origin) {
+                    None
                 } else {
                     self.surface_params(mesh, view.to_doc(start.origin)).map(|(s, t)| Target::Surface(s, t))
                 };
@@ -463,6 +472,7 @@ impl<'a> WarpGrid<'a> {
                 && self.split.is_none()
                 && let Some(at) = hover_at
                 && self.surface_params(mesh, space.view.to_doc(at)).is_some()
+                && !self.on_keyboard_anchor(cx, space, mesh, at)
             {
                 cx.cursor(CursorIcon::Grab, CursorPriority::Part);
             }
