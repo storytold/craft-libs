@@ -773,12 +773,22 @@ pub struct EndRegion {
     /// ideal widths, before any body unit narrows or leaves. Ranks of units nested in the region's units count with
     /// theirs, as `fit_rank` says.
     pub fit: bool,
+    /// Whether the region comes right after the body's content, `gap` from it, while both fit the line; the room left
+    /// over is then past the region. When they do not fit, the region keeps the line's end edge and the body scrolls or
+    /// narrows before it, as without this.
+    pub after_body: bool,
 }
 
 impl EndRegion {
     /// An end region as high as the line, `space.gap.tight` from the body, with no rule.
     pub const fn new() -> Self {
-        EndRegion { full_height: false, gap: Gap::Tight, rule: false, fit: false }
+        EndRegion { full_height: false, gap: Gap::Tight, rule: false, fit: false, after_body: false }
+    }
+
+    /// Whether the region comes right after the body's content while both fit the line.
+    pub const fn after_body(mut self, on: bool) -> Self {
+        self.after_body = on;
+        self
     }
 
     /// Whether the region joins the body's fit.
