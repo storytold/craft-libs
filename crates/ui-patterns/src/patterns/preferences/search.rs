@@ -3,7 +3,7 @@
 
 use craft_i18n::matcher::{Matcher, Rank};
 
-use super::model::{PageSpec, RowSpec};
+use super::model::{PageSpec, RowSpec, SettingSpec};
 
 /// Whether `label`, `keywords` or `key` contains the matcher's query. An empty query matches everything.
 pub fn matches(matcher: &Matcher, label: &str, keywords: &str, key: &str) -> bool {
@@ -16,6 +16,11 @@ pub fn row_matches(matcher: &Matcher, row: &RowSpec<'_>) -> bool {
         || row.help.is_some_and(|help| matches(matcher, help, "", ""))
         || row.description.is_some_and(|description| matches(matcher, description, "", ""))
         || row.tooltip.is_some_and(|tooltip| matches(matcher, tooltip, "", ""))
+}
+
+/// Whether a custom page's own `setting` matches the matcher's query: its label, key or description.
+pub(super) fn setting_matches(matcher: &Matcher, setting: &SettingSpec<'_>) -> bool {
+    matches(matcher, setting.label, "", setting.key) || setting.description.is_some_and(|description| matches(matcher, description, "", ""))
 }
 
 /// A page that the page list shows.
@@ -40,7 +45,7 @@ pub fn list_pages(pages: &[PageSpec<'_>], matcher: &Matcher) -> Vec<Listed> {
         .filter_map(|(index, page)| {
             let title = matches(matcher, page.title, page.keywords, "");
             let any_row = page.groups.iter().flat_map(|g| &g.rows).any(|r| r.visible && row_matches(matcher, r));
-            let any_setting = page.own_settings().iter().any(|setting| matches(matcher, setting.label, "", setting.key));
+            let any_setting = page.own_settings().iter().any(|setting| setting_matches(matcher, setting));
             let listed = matcher.is_empty() || title || any_row || any_setting;
             listed.then_some(Listed { index, dimmed: !page.has_content(), all_rows: title })
         })

@@ -396,7 +396,9 @@ fn cards_snapshot<H: PreferencesModel + ?Sized>(host: &H, matcher: &Matcher) -> 
             let page = &pages[l.index];
             if searching {
                 let rows = page.groups.iter().flat_map(|g| &g.rows).filter(|r| r.visible && search::row_matches(matcher, r)).count();
-                matches += rows.max(usize::from(!page.has_content() || l.all_rows && rows == 0));
+                let own = page.own_settings().iter().filter(|setting| search::setting_matches(matcher, setting)).count();
+                let found = rows + own;
+                matches += found.max(usize::from(!page.has_content() || l.all_rows && found == 0));
             }
             shown_page(matcher, l, page)
         })

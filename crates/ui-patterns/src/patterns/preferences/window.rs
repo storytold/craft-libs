@@ -105,9 +105,10 @@ impl PreferencesState {
     /// Shows the setting `key` of the page `page` as a pick from the search's results panel does: the panel closes, the
     /// search clears, the page shows and the setting's row is highlighted for about two seconds. No value changes. A
     /// host's automation picks a result ([`results`](fn@super::results)) through it. [`PreferencesLayout::Cards`]
-    /// brings the page's card into view and highlights no row.
+    /// brings the page's card into view, again when it was in view before, and highlights no row.
     pub fn pick_result(&mut self, page: &str, key: &str) {
         page.clone_into(&mut self.selected);
+        self.scrolled_to.clear();
         self.search.clear();
         self.results = None;
         self.located = Some(super::results::Located::new(page, key));

@@ -168,9 +168,9 @@ impl<'a> PageSpec<'a> {
         if self.custom { &self.settings } else { &[] }
     }
 
-    /// The label of the setting `key`, of a row or of a custom page's own.
+    /// The label of the setting `key`, of a visible row or of a custom page's own.
     pub(super) fn setting_label(&self, key: &str) -> Option<&'a str> {
-        let row = self.groups.iter().flat_map(|group| &group.rows).find(|row| row.key == key).map(|row| row.label);
+        let row = self.groups.iter().flat_map(|group| &group.rows).find(|row| row.visible && row.key == key).map(|row| row.label);
         row.or_else(|| self.own_settings().iter().find(|setting| setting.key == key).map(|setting| setting.label))
     }
 

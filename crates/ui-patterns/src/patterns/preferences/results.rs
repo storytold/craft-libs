@@ -80,13 +80,16 @@ pub(super) fn mark<H: PreferencesModel + ?Sized>(
     // A measuring run starts nothing.
     let reveal = located.until.is_none() && !ui.is_sizing_pass();
     if reveal {
-        located.until = Some(now + HIGHLIGHT_SECONDS);
+        // A setting the page does not show now (a hidden row) is neither scrolled to nor announced.
         let pages = host.pages();
-        if let Some(page) = pages.iter().find(|page| page.id == located.page)
-            && let Some(label) = page.setting_label(&located.key)
-        {
-            announce(ui.ctx(), words.page_shown.fill(&[("setting", label), ("page", page.title)]), Politeness::Polite);
-        }
+        let shown_setting =
+            pages.iter().find(|page| page.id == located.page).and_then(|page| page.setting_label(&located.key).map(|label| (label, page.title)));
+        let Some((label, title)) = shown_setting else {
+            state.located = None;
+            return None;
+        };
+        located.until = Some(now + HIGHLIGHT_SECONDS);
+        announce(ui.ctx(), words.page_shown.fill(&[("setting", label), ("page", title)]), Politeness::Polite);
     }
     Some(Mark { key: located.key.clone(), reveal })
 }
