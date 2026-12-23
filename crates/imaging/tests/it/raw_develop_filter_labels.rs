@@ -27,7 +27,8 @@ fn a_filter_list_reads_its_name_until_a_value_is_chosen() {
     };
     let open = RawDevelopOpen::new("a.NEF", PixelSize::new(400, 200), RawTarget::OpenRaw, RawDevelopSettings::default())
         .demosaic(Demosaic::Ahd)
-        .filmstrip(vec![item], 0);
+        // The strip and its Filter button show only with more than one raw.
+        .filmstrip(vec![item, RawFilmItem::new("b.NEF")], 0);
     let host = Rc::new(RefCell::new(DialogHost::new()));
     let mut fixture = fixture(&host, &Rc::new(Cell::new(false)));
     host.borrow_mut().open(HostedWorkspace::new(RawDevelopWorkspace::new(open), Source::new()));
