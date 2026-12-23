@@ -9,6 +9,7 @@ use craft_layers::ui::panel::{LayerColumn, LayerDrop, LayerPosition, LayerToggle
 use craft_layers::ui::tree::{LayerInfo, LayerKind, LayerPart, LayerProperties, LayerRowKey, LayerSelection, LayerTree, SubRowGroup, SubRows};
 use craft_ui::contract::{Bind, Entry, MemoProps, MemoView, Outbox, PlainData, ReorderMove, Tracked};
 use craft_ui::runtime::drag::{self, DropMark};
+use craft_ui::runtime::env::Direction;
 use craft_ui::testing::access::focused_key;
 use craft_ui::testing::focus::AccessActionKind;
 use craft_ui::testing::{Fixture, Target, pointer, trial};
@@ -430,6 +431,91 @@ fn a_row_kept_off_the_top_level_lands_in_the_row_under_the_pointer() {
     let (mark, landed) = marked_drop(&mut fixture, &app, from, to);
     assert!(matches!(mark, Some(DropMark::Line { .. })), "a layer lands above Upper: {mark:?}");
     assert_eq!(landed, Some((vec![lower], upper, LayerPosition::Before, false)));
+}
+
+/// Layers the tree keeps at the top level take the nearest gap between two top-level layers wherever they are held,
+/// with a line across the whole row, and never go into one. A drag that mixes them with other rows follows the other
+/// rules, and rows the top level refuses as well land nowhere.
+#[trial]
+fn layers_bound_to_the_top_level_drop_only_between_top_level_layers() {
+    for direction in [Direction::Ltr, Direction::Rtl] {
+        let (mut tree, [upper, middle, lower, first, _]) = empty_top_layers();
+        tree.layers_on_top = true;
+        tree.only_on_top = vec![upper, middle, lower, first];
+        let (mut fixture, app) = rig(tree);
+        fixture.direction(direction).settle();
+        let from = row(&fixture, "Upper").center();
+        let (before_lower, after_lower) =
+            (Some((vec![upper], lower, LayerPosition::Before, false)), Some((vec![upper], lower, LayerPosition::After, false)));
+        for (name, share, landed) in [
+            ("Upper", 0.9, None),
+            ("Middle", 0.1, None),
+            ("Middle", 0.6, before_lower.clone()),
+            ("Middle", 0.9, before_lower.clone()),
+            ("Lower", 0.5, before_lower.clone()),
+            ("Lower", 0.9, before_lower.clone()),
+            ("First", 0.1, before_lower.clone()),
+            ("First", 0.9, after_lower.clone()),
+            ("Last", 0.6, after_lower.clone()),
+            ("Last", 0.9, after_lower.clone()),
+            ("Last", 2.0, after_lower.clone()),
+        ] {
+            let target = row(&fixture, name);
+            let (mark, to) = marked_drop(&mut fixture, &app, from, at(&target, share));
+            assert_eq!(to, landed, "{direction:?}, {name} at {share}");
+            let Some(DropMark::Line { from, to, .. }) = mark else { panic!("{direction:?}, {name} at {share}: {mark:?}") };
+            assert!((from.x - to.x).abs() >= target.rect.width() - 1.0, "{direction:?}: the line spans the row at the top level");
+        }
+        let (path, middle_row) = (row(&fixture, "First").center(), at(&row(&fixture, "Middle"), 0.5));
+        assert_eq!(marked_drop(&mut fixture, &app, path, middle_row), (None, None), "{direction:?}: the top level refuses First");
+    }
+
+    let (mut tree, [upper, middle, _, _, last]) = empty_top_layers();
+    tree.layers_on_top = true;
+    tree.only_on_top = vec![upper, middle];
+    tree.selection = LayerSelection::new(vec![last, upper], Some(upper), LayerPart::Pixels);
+    let (mut fixture, app) = rig(tree);
+    let (from, to) = (row(&fixture, "Upper").center(), at(&row(&fixture, "Middle"), 0.5));
+    let (_, landed) = marked_drop(&mut fixture, &app, from, to);
+    assert_eq!(landed.map(|(_, target, position, _)| (target, position)), Some((middle, LayerPosition::Into)), "a mixed drag");
+}
+
+/// While a filter lists a row without the layer that holds it, a layer bound to the top level is refused beside that row
+/// instead of joining its layer.
+#[trial]
+fn a_layer_bound_to_the_top_level_stays_out_of_a_group_the_filter_left_out() {
+    let mut tree = FakeLayers::default();
+    let holder = tree.add(None, LayerInfo::new("Layer", LayerKind::Layer), true);
+    tree.add(Some(holder), LayerInfo::new("Kept art", LayerKind::Path), false);
+    let below = tree.add(None, LayerInfo::new("Kept empty", LayerKind::Layer), false);
+    tree.only_on_top = vec![holder, below];
+    let (mut fixture, app) = filtered_rig(tree, FilterBy::Name, "kept");
+    let (from, to) = (row(&fixture, "Kept empty").center(), at(&row(&fixture, "Kept art"), 0.1));
+    assert_eq!(marked_drop(&mut fixture, &app, from, to), (None, None));
+}
+
+/// A stacking key takes a layer bound to the top level past whole top-level layers, never into an open one.
+#[trial]
+fn stacking_keys_take_a_layer_bound_to_the_top_level_past_whole_layers() {
+    let all_the_way = Modifiers::COMMAND | Modifiers::SHIFT;
+    let (_, [upper, middle, lower, ..]) = empty_top_layers();
+    for (name, key, mods, landed) in [
+        ("Middle", Key::OpenBracket, Modifiers::COMMAND, Some((vec![middle], lower, LayerPosition::After, false))),
+        ("Upper", Key::OpenBracket, Modifiers::COMMAND, Some((vec![upper], lower, LayerPosition::Before, false))),
+        ("Upper", Key::OpenBracket, all_the_way, Some((vec![upper], lower, LayerPosition::After, false))),
+        ("Lower", Key::CloseBracket, Modifiers::COMMAND, Some((vec![lower], middle, LayerPosition::Before, false))),
+        ("Lower", Key::OpenBracket, Modifiers::COMMAND, None),
+        ("Upper", Key::CloseBracket, all_the_way, None),
+    ] {
+        let (mut tree, _) = empty_top_layers();
+        tree.only_on_top = vec![upper, middle, lower];
+        let (mut fixture, app) = rig(tree);
+        let at = row(&fixture, name).center();
+        fixture.click_at(at).settle();
+        take(&app);
+        fixture.key(key, mods).settle();
+        assert_eq!(layer_drop(&take(&app)), landed, "{name} with {key:?} and {mods:?}");
+    }
 }
 
 /// The host is asked about the layer the drop lands in: a layer that takes nothing shows no mark over its middle or

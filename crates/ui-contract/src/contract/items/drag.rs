@@ -734,10 +734,10 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         drop_spot(layout, &outline, &|at| self.source.section_stop(at), self.xf, (rect, offset, rtl), groups, at)
     }
 
+    /// The nearest gap between row `grabbed` and its siblings.
     /// Sibling restriction resolves before acceptance so every consumer uses the same legal mark and target.
-    fn sibling_spot(&self, layout: &C::ItemLayout, place: Placement, grabbed: &C::Key, step: f32, at: Pos2) -> Option<Spot> {
+    fn sibling_spot(&self, layout: &C::ItemLayout, place: Placement, grabbed: usize, step: f32, at: Pos2) -> Option<Spot> {
         let Placement { rect, offset, rtl } = place;
-        let grabbed = self.index_of(grabbed)?;
         let outline = Outline::new(&*self.source);
         let gap = reorder::sibling_gap_at(&outline, grabbed, |row| self.screen(layout, rect, row, offset, rtl), rtl, step, at)?;
         // Acceptance describes the resolved sibling rather than an unrelated row under the pointer.
@@ -761,7 +761,10 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             return self.empty_spot(rect, at).filter(|spot| comp.accepts(payload, None, spot.insert));
         }
         let spot = if rule.siblings_only {
-            self.sibling_spot(layout, place, &payload.grabbed, step.unwrap_or(0.0), at)
+            self.index_of(&payload.grabbed).and_then(|grabbed| self.sibling_spot(layout, place, grabbed, step.unwrap_or(0.0), at))
+        } else if let Some(step) = step.filter(|_| comp.top_level_only(payload)) {
+            // The first row is always a root, so its siblings are the roots.
+            if comp.top_level_takes(payload) { self.sibling_spot(layout, place, 0, step, at) } else { None }
         } else {
             let tree =
                 step.map(|step| TreeDrop { step, top_level: comp.top_level_takes(payload), below_rows_at_top_level: rule.below_rows_at_top_level });
@@ -1102,7 +1105,11 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
     }
 
     /// Redirects a stacking gap that cannot stay at the top level; only its first slot means a drop onto the root row.
+    /// Items that lie only at the top level take no gap inside a root row.
     fn key_drop_gap(&self, comp: &C, drag: &ListDrag<C::Key>, gap: reorder::KeyGap, groups: bool) -> Option<(reorder::KeyGap, Option<C::Key>)> {
+        if groups && comp.top_level_only(drag) {
+            return (gap.parent.is_none() && comp.top_level_takes(drag)).then_some((gap, None));
+        }
         if !groups || gap.parent.is_some() || comp.top_level_takes(drag) {
             return Some((gap, None));
         }
@@ -1112,7 +1119,8 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
     }
 
     /// A stacking key on the lead row `at`: the rows `acted_on` names move, as a row drag takes them
-    /// (`reorder::key_move`).
+    /// (`reorder::key_move`). Items that lie only at the top level go past whole root rows
+    /// (`reorder::key_move_among_siblings`).
     pub(super) fn key_reorder(&mut self, comp: &C, cx: &mut Cx<'_, C>, props: &CollectionProps, at: usize, mv: reorder::ItemMove) {
         let groups = props.reorder.is_some_and(|rule| rule.into_groups);
         let outline = Outline::new(&*self.source);
@@ -1137,7 +1145,11 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         let toward_end = mv.toward_end(self.overflow);
         let (keys, key) = (self.keys_at(&places), self.source.key(at));
         let drag = ListDrag::new(cx.core.id, keys.clone(), key.clone());
-        let gap = reorder::key_move(self.source.len(), tree, &places, toward_end, mv.all_the_way);
+        let gap = if groups && comp.top_level_only(&drag) {
+            reorder::key_move_among_siblings(&outline, &places, toward_end, mv.all_the_way)
+        } else {
+            reorder::key_move(self.source.len(), tree, &places, toward_end, mv.all_the_way)
+        };
         let gap = gap.and_then(|gap| self.key_drop_gap(comp, &drag, gap, groups));
         // The root row the gap moved into can be one of the moved rows.
         let Some((gap, over)) = gap.filter(|(gap, _)| !groups || !self.inside_dragged(&drag, gap.parent)) else { return };

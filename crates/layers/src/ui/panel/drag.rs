@@ -253,8 +253,8 @@ pub(super) fn accepts_drop<T: LayerTree>(
                 LayerPosition::Before | LayerPosition::After => tree.parent(&layers.target),
             };
             // Check the resolved parent even when a flattened view matches neighbors alone: a drop beside a top-level
-            // layer must still obey the tree's top-level restriction, as must a gap below its effects.
-            if parent.is_none() && !tree.top_level_takes(&mv.keys) {
+            // layer must still obey the tree's top-level restrictions, as must a gap below its effects.
+            if parent.is_none() && !tree.top_level_takes(&mv.keys) || parent.is_some() && tree.top_level_only(&mv.keys) {
                 return false;
             }
             tree.accepts_drop(&mv.clone().in_group(parent.map(LayerRowKey::Layer)), mods)

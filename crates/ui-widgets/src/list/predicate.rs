@@ -79,7 +79,7 @@ impl<K> MoveTest<'_, K> {
     }
 }
 
-/// Whether the items of a collection's own drag pass: `List::top_level_takes`.
+/// Whether the items of a collection's own drag pass: `List::top_level_takes` and `List::top_level_only`.
 pub struct DragTest<'a, K>(Box<DragFn<'a, K>>);
 
 type DragFn<'a, K> = dyn Fn(&ListDrag<K>) -> bool + 'a;
