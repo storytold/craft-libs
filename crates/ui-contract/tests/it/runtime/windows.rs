@@ -4180,7 +4180,8 @@ fn a_dialog_over_a_tool_palette_leaves_a_document_beside_it_shown_on_windows() {
         bed.focused.set(false);
     };
     let translucent = |bed: &DialogUnderDocument| bed.opacity.set(0.6);
-    let cases: [(&str, &dyn Fn(&DialogUnderDocument)); 2] = [("another app is active", &inactive), ("the dialog is translucent", &translucent)];
+    type Change<'a> = &'a dyn Fn(&DialogUnderDocument);
+    let cases: [(&str, Change); 2] = [("another app is active", &inactive), ("the dialog is translucent", &translucent)];
     for (case, change) in cases {
         let bed = DialogUnderDocument::on(Os::Windows);
         bed.beside.set(true);
