@@ -32,7 +32,12 @@ fn halves() -> Image {
     })
 }
 
-const ZERO: ToneControls = ToneControls { exposure: 0.0, contrast: 0.0, highlights: 0.0, shadows: 0.0, whites: 0.0, blacks: 0.0 };
+/// The controls at 0 but for what `set` changes.
+fn with(set: impl FnOnce(&mut ToneControls)) -> ToneControls {
+    let mut c = ToneControls::default();
+    set(&mut c);
+    c
+}
 
 fn every_control() -> Vec<ToneControls> {
     [-1.0f32, -0.3, 0.3, 1.0]
@@ -40,13 +45,20 @@ fn every_control() -> Vec<ToneControls> {
         .flat_map(|s| {
             let v = s * 100.0;
             [
-                ToneControls { exposure: s * 5.0, ..ZERO },
-                ToneControls { contrast: v, ..ZERO },
-                ToneControls { highlights: v, ..ZERO },
-                ToneControls { shadows: v, ..ZERO },
-                ToneControls { whites: v, ..ZERO },
-                ToneControls { blacks: v, ..ZERO },
-                ToneControls { exposure: *s, contrast: v, highlights: -v, shadows: v, whites: v, blacks: -v },
+                with(|c| c.exposure = s * 5.0),
+                with(|c| c.contrast = v),
+                with(|c| c.highlights = v),
+                with(|c| c.shadows = v),
+                with(|c| c.whites = v),
+                with(|c| c.blacks = v),
+                with(|c| {
+                    c.exposure = *s;
+                    c.contrast = v;
+                    c.highlights = -v;
+                    c.shadows = v;
+                    c.whites = v;
+                    c.blacks = -v;
+                }),
             ]
         })
         .collect()
@@ -60,19 +72,25 @@ type Measured = (ToneControls, f32, [(usize, f32); 4]);
 fn the_ramp_comes_out_as_measured() {
     let ramp = grey(256, 64, |x, _| x as f32);
     let rows: [Measured; 12] = [
-        (ToneControls { exposure: 1.0, ..ZERO }, 1.0, [(32, 55.0), (64, 102.0), (128, 181.0), (192, 229.0)]),
-        (ToneControls { exposure: 3.0, ..ZERO }, 1.0, [(32, 138.0), (64, 202.0), (128, 244.0), (192, 253.0)]),
-        (ToneControls { exposure: -1.0, ..ZERO }, 1.0, [(32, 18.0), (64, 38.0), (128, 83.0), (255, 255.0)]),
-        (ToneControls { exposure: -3.0, ..ZERO }, 1.0, [(64, 12.0), (128, 29.0), (192, 57.0), (255, 140.0)]),
-        (ToneControls { blacks: -100.0, ..ZERO }, 1.0, [(48, 0.0), (96, 48.0), (128, 91.0), (192, 178.0)]),
-        (ToneControls { blacks: 100.0, ..ZERO }, 1.0, [(8, 14.0), (32, 49.0), (128, 146.0), (192, 198.0)]),
-        (ToneControls { whites: -100.0, ..ZERO }, 1.0, [(64, 62.0), (128, 119.0), (192, 173.0), (255, 255.0)]),
-        (ToneControls { contrast: 100.0, ..ZERO }, 5.0, [(32, 8.0), (64, 35.0), (128, 119.0), (192, 213.0)]),
-        (ToneControls { contrast: -100.0, ..ZERO }, 5.0, [(32, 54.0), (64, 88.0), (128, 134.0), (192, 174.0)]),
-        (ToneControls { highlights: -50.0, ..ZERO }, 5.0, [(32, 31.0), (64, 61.0), (128, 122.0), (192, 170.0)]),
-        (ToneControls { shadows: -100.0, ..ZERO }, 11.0, [(32, 9.0), (64, 31.0), (128, 113.0), (192, 185.0)]),
+        (with(|c| c.exposure = 1.0), 1.0, [(32, 55.0), (64, 102.0), (128, 181.0), (192, 229.0)]),
+        (with(|c| c.exposure = 3.0), 1.0, [(32, 138.0), (64, 202.0), (128, 244.0), (192, 253.0)]),
+        (with(|c| c.exposure = -1.0), 1.0, [(32, 18.0), (64, 38.0), (128, 83.0), (255, 255.0)]),
+        (with(|c| c.exposure = -3.0), 1.0, [(64, 12.0), (128, 29.0), (192, 57.0), (255, 140.0)]),
+        (with(|c| c.blacks = -100.0), 1.0, [(48, 0.0), (96, 48.0), (128, 91.0), (192, 178.0)]),
+        (with(|c| c.blacks = 100.0), 1.0, [(8, 14.0), (32, 49.0), (128, 146.0), (192, 198.0)]),
+        (with(|c| c.whites = -100.0), 1.0, [(64, 62.0), (128, 119.0), (192, 173.0), (255, 255.0)]),
+        (with(|c| c.contrast = 100.0), 5.0, [(32, 8.0), (64, 35.0), (128, 119.0), (192, 213.0)]),
+        (with(|c| c.contrast = -100.0), 5.0, [(32, 54.0), (64, 88.0), (128, 134.0), (192, 174.0)]),
+        (with(|c| c.highlights = -50.0), 5.0, [(32, 31.0), (64, 61.0), (128, 122.0), (192, 170.0)]),
+        (with(|c| c.shadows = -100.0), 11.0, [(32, 9.0), (64, 31.0), (128, 113.0), (192, 185.0)]),
         (
-            ToneControls { contrast: 25.0, highlights: 15.0, shadows: 15.0, whites: 10.0, blacks: -10.0, ..ZERO },
+            with(|c| {
+                c.contrast = 25.0;
+                c.highlights = 15.0;
+                c.shadows = 15.0;
+                c.whites = 10.0;
+                c.blacks = -10.0;
+            }),
             6.0,
             [(32, 32.0), (64, 65.0), (128, 135.0), (192, 209.0)],
         ),
@@ -89,7 +107,7 @@ fn the_ramp_comes_out_as_measured() {
 /// Levels read from the reference application on grey ramps that leave out the brightest or the darkest levels.
 #[test]
 fn a_ramp_without_white_or_black_comes_out_as_measured() {
-    let (whites, blacks) = (|v| ToneControls { whites: v, ..ZERO }, |v| ToneControls { blacks: v, ..ZERO });
+    let (whites, blacks) = (|v| with(|c| c.whites = v), |v| with(|c| c.blacks = v));
     // (first level, last level, controls, [(level in, level out)])
     let rows = [
         (0, 128, whites(50.0), [(30, 34.0), (60, 74.0), (90, 122.0), (128, 183.0)]),
@@ -112,7 +130,14 @@ fn a_ramp_without_white_or_black_comes_out_as_measured() {
 fn a_flat_image_has_no_highlights_or_shadows_to_move() {
     let flat = grey(64, 48, |_, _| 128.0);
     for v in [-100.0, 100.0] {
-        let out = toned(&flat, 64, ToneControls { highlights: v, shadows: -v, ..ZERO });
+        let out = toned(
+            &flat,
+            64,
+            with(|c| {
+                c.highlights = v;
+                c.shadows = -v;
+            }),
+        );
         assert!(out.iter().zip(&flat).all(|(a, b)| (a[0] - b[0]).abs() < 1e-4));
     }
 }
@@ -120,7 +145,7 @@ fn a_flat_image_has_no_highlights_or_shadows_to_move() {
 #[test]
 fn contrast_whites_and_blacks_follow_the_image_but_not_the_place() {
     let (flat, halves) = (grey(400, 400, |_, _| 128.0), halves());
-    for c in [ToneControls { contrast: 100.0, ..ZERO }, ToneControls { whites: 100.0, ..ZERO }, ToneControls { blacks: -100.0, ..ZERO }] {
+    for c in [with(|c| c.contrast = 100.0), with(|c| c.whites = 100.0), with(|c| c.blacks = -100.0)] {
         let one = level(&toned(&flat, 400, c), 400, 200, 200);
         let two = toned(&halves, 800, c);
         let (left, right) = (level(&two, 800, 200, 200), level(&two, 800, 600, 200));
@@ -131,7 +156,7 @@ fn contrast_whites_and_blacks_follow_the_image_but_not_the_place() {
 
 #[test]
 fn highlights_and_shadows_follow_the_surroundings() {
-    let two = toned(&halves(), 800, ToneControls { shadows: 100.0, ..ZERO });
+    let two = toned(&halves(), 800, with(|c| c.shadows = 100.0));
     let (on_black, on_white) = (level(&two, 800, 200, 200), level(&two, 800, 600, 200));
     assert!(on_black > on_white + 10.0, "on black {on_black}, on white {on_white}");
 }
@@ -175,7 +200,12 @@ fn a_part_is_the_whole_images_part() {
 #[test]
 fn the_size_of_the_image_does_not_change_the_look() {
     let scene = |n: usize| grey(n, n, |x, y| if x < n / 3 || y < n / 4 { 40.0 } else { 180.0 });
-    let c = ToneControls { contrast: 40.0, highlights: -60.0, shadows: 70.0, whites: 30.0, ..ZERO };
+    let c = with(|c| {
+        c.contrast = 40.0;
+        c.highlights = -60.0;
+        c.shadows = 70.0;
+        c.whites = 30.0;
+    });
     let at = |n: usize| {
         let out = toned(&scene(n), n, c);
         [level(&out, n, n / 8, n / 8), level(&out, n, 3 * n / 4, 3 * n / 4)]
@@ -190,7 +220,10 @@ fn transparent_pixels_are_kept_and_do_not_count() {
     let opaque = grey(w, 30, |x, _| 60.0 + x as f32);
     let mut holed: Image = opaque.iter().flat_map(|p| [*p]).collect();
     holed.extend(vec![[0.9, 0.0, 0.3, 0.0]; w * 60]);
-    let c = ToneControls { contrast: 60.0, whites: 40.0, ..ZERO };
+    let c = with(|c| {
+        c.contrast = 60.0;
+        c.whites = 40.0;
+    });
     let (a, b) = (toned(&opaque, w, c), toned(&holed, w, c));
     assert!(a.iter().zip(&b).all(|(p, q)| (p[0] - q[0]).abs() < 1e-4));
     assert_eq!(b[w * 60], [0.9, 0.0, 0.3, 0.0]);
@@ -204,14 +237,14 @@ fn hostile_input_does_not_panic() {
     let odd = [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -3.0, 1e30, 0.0, 0.5];
     let px: Image = (0..70).map(|i| [odd[i % 7], odd[(i / 7) % 7], 0.4, odd[(i / 3) % 7]]).collect();
     let mut controls = every_control();
-    controls.push(ToneControls {
-        exposure: f32::NAN,
-        contrast: f32::INFINITY,
-        highlights: 1e30,
-        shadows: -1e30,
-        whites: f32::NEG_INFINITY,
-        blacks: 1e9,
-    });
+    controls.push(with(|c| {
+        c.exposure = f32::NAN;
+        c.contrast = f32::INFINITY;
+        c.highlights = 1e30;
+        c.shadows = -1e30;
+        c.whites = f32::NEG_INFINITY;
+        c.blacks = 1e9;
+    }));
     for c in controls {
         for (w, h) in [(70, 1), (1, 70), (10, 7), (1, 1)] {
             let mut p = px[..w * h].to_vec();

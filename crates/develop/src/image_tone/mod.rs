@@ -49,8 +49,9 @@ type Mat = [[f32; 3]; 3];
 const SRGB_TO_PROPHOTO: Mat = [[0.529_345, 0.330_072, 0.140_580], [0.098_374, 0.873_461, 0.028_167], [0.016_883, 0.117_672, 0.865_444]];
 const PROPHOTO_TO_SRGB: Mat = [[2.034_078, -0.727_334, -0.306_739], [-0.228_813, 1.231_731, -0.002_920], [-0.008_570, -0.153_286, 1.161_857]];
 
-/// The six controls; all 0 changes nothing.
+/// The six controls; all 0, the default, changes nothing. Start from the default and set the fields.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[non_exhaustive]
 pub struct ToneControls {
     /// Stops, -5 to 5.
     pub exposure: f32,
