@@ -688,17 +688,25 @@ impl Cells<'_> {
         let rounding = 0.5 * 10f64.powi(-places);
         // A one-step value that the field's rounding leaves where it was is no change, unless a step made it: a step to
         // the next multiple may be shorter than the rounding (7.0556, shown as 7.06, goes up to 7.06), and dropping it
-        // would leave every later press at the same value. A step the range cut short counts as the rest do, and so does
-        // one that would take a side too thin to show to 0, where the box collapses.
+        // would leave every later press at the same value. On a side too thin to show, a step to 0 would collapse the box
+        // and one to the end of the range would scale the linked side to its limit: neither applies.
         let size = matches!(field, TransformField::W | TransformField::H);
-        let steps_to = |value: f64| stepped && value.abs() < bound && !(size && value == 0.0);
-        let kept = |value: f64| value == current || ((value - current).abs() < rounding && !steps_to(value));
+        let steps_to = |value: f64| stepped && !(size && (value == 0.0 || value.abs() >= bound));
+        // Each value starts from the one before it: Up and Down in one pass end where they began.
+        let (mut held, mut row) = (current, pass.before);
         for event in events {
-            if matches!(event, EditEvent::Set { after: Some(value), .. } if kept(value)) {
-                continue;
+            if let EditEvent::Set { after: Some(value), .. } = event {
+                let least = if steps_to(value) { rounding * STEP_NOISE } else { rounding };
+                if (value - held).abs() < least {
+                    continue;
+                }
+                held = value;
             }
-            let lifted = lift(&mut pass.bases, &pass.before, conversion, field, event);
+            let lifted = lift(&mut pass.bases, &row, conversion, field, event);
             if let Some(lifted) = lifted {
+                if let EditEvent::Set { after, .. } = &lifted {
+                    row = *after;
+                }
                 self.report(cx, lifted, TransformSource::Field(field));
             }
         }
@@ -950,6 +958,9 @@ impl Cells<'_> {
         *cx.memory::<Bases>() = pass.bases;
     }
 }
+
+/// The share of a field's rounding under which a step is no change: the float noise of a skew read back at its limit.
+const STEP_NOISE: f64 = 1e-6;
 
 /// A field's event as an event of the row. Every value of a gesture is made from the row the gesture began from; a
 /// cancel restores that row only while the fields still hold the gesture's base and the field's cancel restores

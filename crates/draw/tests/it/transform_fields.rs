@@ -8,6 +8,7 @@ use craft_draw::ui::transform::{FieldArrangement, SizeUnit, TransformField, Tran
 use craft_ui::canvas::{CanvasRulers, RulerText};
 use craft_ui::contract::Bind;
 use craft_ui::runtime::env::UnitKind;
+use craft_ui::testing::input::key_press;
 use craft_ui::testing::pointer::{moved, wheel_lines};
 use craft_ui::testing::{Fixture, Target, trial};
 use egui::{Key, Modifiers};
@@ -884,6 +885,10 @@ fn a_length_step_too_small_to_show_or_not_positive_still_moves_the_field() {
     };
     let whole = step_with(Some(|_| 0), UnitKind::step);
     assert!(close(whole, 1.0), "a field of whole centimeters moves by one: {whole}");
+    // A number field rounds a stepped value to 12 decimals.
+    let config = Config { length_decimals: Some(|_| 13), ..centimeters_by_millimeters(false, Some(|_| 1e-13)) };
+    let finest = harness_of(TransformRow::new(BoxState::from_rect(START), 0.0), config).stepped("X position", "0", Key::ArrowUp, Modifiers::NONE);
+    assert!(finest > 0.0, "a step past the decimals of a stepped value still moves: {finest}");
     for rule in [(|_| 0.0) as fn(UnitKind) -> f64, |_| -0.1, |_| f64::NAN] {
         let kept = step_with(None, rule);
         assert!(close(kept, 1.0), "the field keeps its whole unit: {kept}");
@@ -911,6 +916,46 @@ fn a_step_shorter_than_the_fields_rounding_does_not_stop_the_field() {
     let shifted = Rect::new(0.7, 0.0, 200.7, 100.0);
     let (before, first, second) = pressed_twice(plain(), shifted, Modifiers::NONE);
     assert!(before < first && close(second - first, 1.0), "whole pixels: {before}, {first}, {second}");
+    // It stands less than half a pixel before the end of the range, which the first step reaches.
+    let (before, first, second) = pressed_twice(plain(), Rect::new(299_899.7, 0.0, 300_099.7, 100.0), Modifiers::NONE);
+    assert!(before < first && first == second, "the end of the range: {before}, {first}, {second}");
+}
+
+/// Presses at the end of the range report no edit, also where a turned box reads its skew back with float noise.
+#[trial]
+fn a_step_at_the_end_of_the_range_reports_no_edit() {
+    let mut h = harness();
+    h.type_into("Angle", "20");
+    h.type_into("Horizontal skew", "89");
+    let field = h.target("Horizontal skew");
+    h.fixture.click(&field);
+    h.host.borrow_mut().events.clear();
+    for _ in 0..4 {
+        h.fixture.key(Key::ArrowUp, Modifiers::NONE).idle(3);
+    }
+    assert!(h.host.borrow().events.is_empty(), "{:?}", h.host.borrow().events);
+}
+
+/// Up and Down that arrive in one pass both apply, so the field ends where it began.
+#[trial]
+fn up_and_down_in_one_pass_end_where_they_began() {
+    let mut h = harness();
+    let before = h.number("X position");
+    let field = h.target("X position");
+    h.fixture.click(&field);
+    h.fixture.frame(vec![key_press(Key::ArrowUp, Modifiers::NONE), key_press(Key::ArrowDown, Modifiers::NONE)]).idle(3);
+    let undone: Vec<bool> = h
+        .host
+        .borrow()
+        .events
+        .iter()
+        .filter_map(|event| match event {
+            EditEvent::Set { before: Mixed::Same(before), after, .. } => Some(before != after),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(undone, [true, true], "each press is an edit from the value the one before it left");
+    assert!(close(h.number("X position"), before), "{} from {before}", h.number("X position"));
 }
 
 /// A box too thin to show a width takes no step: up, the range of W ends below the field's rounding, and a step cut to
