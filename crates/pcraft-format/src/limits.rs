@@ -19,6 +19,9 @@ pub const fn manifest_depth(groups: usize) -> usize {
     3usize.saturating_mul(groups.saturating_add(1)).saturating_add(64)
 }
 
+/// Default [`Limits::max_total_bytes`].
+const MAX_TOTAL_BYTES: u64 = 16 << 30;
+
 /// Limits applied while reading a bundle from an untrusted source. The defaults are the ones
 /// PhotoCraft loads with. [`check_manifest`], [`parse_manifest`] and [`crate::read_manifest`]
 /// apply `max_manifest_bytes`, `max_depth` and `max_items`; the caller applies `max_blob_bytes`
@@ -31,8 +34,10 @@ pub const fn manifest_depth(groups: usize) -> usize {
 pub struct Limits {
     /// Largest `manifest.json`, in bytes (256 MiB).
     pub max_manifest_bytes: usize,
-    /// Largest decompressed blob, in bytes (1 GiB). The crate does not read blobs or apply this
-    /// limit: the caller that decompresses them enforces it.
+    /// Largest decompressed blob, in bytes. On 64-bit targets the default is the bundle's total,
+    /// because one blob can hold every embedded file of a document; on 32-bit targets, browsers
+    /// included, it is 1 GiB, a share of the address space. The crate does not read blobs or
+    /// apply this limit: the caller that decompresses them enforces it.
     pub max_blob_bytes: usize,
     /// Most decompressed tile and blob bytes in one bundle (16 GiB). The crate does not read
     /// tiles or blobs or apply this limit: the caller that decompresses them enforces it.
@@ -48,8 +53,8 @@ impl Default for Limits {
     fn default() -> Self {
         Limits {
             max_manifest_bytes: 256 << 20,
-            max_blob_bytes: 1 << 30,
-            max_total_bytes: 16 << 30,
+            max_blob_bytes: if usize::BITS < 64 { 1 << 30 } else { usize::try_from(MAX_TOTAL_BYTES).unwrap_or(usize::MAX) },
+            max_total_bytes: MAX_TOTAL_BYTES,
             max_depth: manifest_depth(MAX_GROUP_DEPTH),
             max_items: MAX_MANIFEST_ITEMS,
         }

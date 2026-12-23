@@ -38,6 +38,16 @@ All crates share the workspace version. See [the versioning policy](docs/version
   the container it crosses, in nested stacks and columns too. A nested container with its own `toggle_sweep`, a titled
   section, a list's rows and a popup inside keep their own check boxes apart.
 
+### craft-pcraft-bundle: a save applies the limits its reader applies
+
+- A bundle with an object over 1 GiB saves and opens on 64-bit targets. `ZipBundleWriter` carries `Limits`
+  (`ZipBundleWriter::with_limits`; the default writer uses `Limits::default`) in place of a fixed 1 GiB, and the default
+  `craft_pcraft_format::Limits::max_blob_bytes` there is the bundle's total, 16 GiB. 32-bit targets keep 1 GiB.
+- `finish` and `save_directory` refuse a manifest, an object or a total size past those limits with
+  `Error::LimitExceeded`, before the bundle is published. A bundle over the total used to save and then not open.
+- `decode_frame` and `decode_object` refuse a zstd frame that asks for a window over 128 MiB, however large the object
+  may be. `decode_object` reports it as `Error::LimitExceeded`, not `Error::Io`.
+
 ### craft-ui-contract: a solid scroll bar's thumb can be seen without the pointer on it
 
 - Under `ScrollBarRest::Solid` the thumb of a scroll area's bar and of a docked bar reaches the non-text contrast
