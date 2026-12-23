@@ -89,6 +89,7 @@ pub(super) fn show_body<T: LayerTree>(
         .deletable(cx.deletable)
         .focus_on_press(cx.focus_rows_on_press)
         .drag_scope(cx.drag_scope)
+        .primary_picks(cx.primary_picks)
         .rename(true)
         .columns(columns)
         .selection(Bind::bound(&mut selection))

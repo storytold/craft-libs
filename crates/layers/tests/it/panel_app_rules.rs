@@ -287,3 +287,17 @@ fn an_unedited_draft_with_outer_spaces_renames_nothing() {
         assert_eq!(renames(&events), renamed, "typed {typed:?}");
     }
 }
+
+/// A right-click outside the selection selects its row, unless only primary presses pick.
+#[trial]
+fn a_right_click_selects_unless_only_primary_presses_pick() {
+    for primary_only in [true, false] {
+        let (mut tree, [_, a, ..]) = groups();
+        select(&mut tree, &[a]);
+        let (mut fixture, events) = rig(tree, move |panel| panel.primary_picks(primary_only));
+        let at = name(&fixture, "e");
+        fixture.frame(vec![pointer::moved(at)]).frame(vec![pointer::secondary(at, true)]).frame(vec![pointer::secondary(at, false)]).idle(2);
+        let selects = events.borrow().iter().any(|event| matches!(event, LayersEvent::Select(_)));
+        assert_eq!(selects, !primary_only);
+    }
+}

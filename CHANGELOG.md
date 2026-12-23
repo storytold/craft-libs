@@ -23,6 +23,7 @@ Each is off, or as before, unless the app sets it.
 - `RenameOn::SlowClick`: a slow second click on the selected layer's name renames it, and a double click activates it.
 - `LayerInfo::rename_draft` is what the rename field opens with where that is not the shown name, and
   `LayerInfo::name_optional` lets an emptied field take the name off.
+- `primary_picks(true)`: a right-click opens the menu for its row and leaves the selection as it is.
 
 ### craft-layers, craft-ui-contract: four fixes for apps with rules of their own in the Layers panel
 
