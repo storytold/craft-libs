@@ -1752,13 +1752,15 @@ impl Catalog {
         for (file, look) in walked.into_iter().zip(looks) {
             let Some(mut look) = look else { continue };
             let cached = state.files.remove(&file.path);
-            // A path the walk found twice, by two keys (a link moved meanwhile): the first entry took what the last scan
-            // remembers, so the later one looks at the file again instead of relying on it.
-            if cached.is_none()
-                && matches!(look.found, Faces::Unchanged)
-                && let Some(again) = walk.look_at(&file, None, hide_unnamed)
-            {
-                look = again;
+            // Looked at again, now that no other thread has files open: a file that couldn't be opened (the process may
+            // have been out of file handles), and a path the walk found twice, by two keys (a link moved meanwhile). Of
+            // such a path, the first entry took what the last scan remembers, and the later one must be read after it.
+            let twice = files.contains_key(&file.path) || cached.is_none() && matches!(look.found, Faces::Unchanged);
+            if twice || matches!(look.found, Faces::Failed { .. }) {
+                match walk.look_at(&file, cached.as_ref(), hide_unnamed) {
+                    Some(again) => look = again,
+                    None => look.found = Faces::None,
+                }
             }
             let Look { stamp, hidden, found } = look;
             let WalkedFile { path, source, first, confined, .. } = file;
@@ -1771,6 +1773,12 @@ impl Catalog {
                 (Faces::Read(faces), _) => {
                     read = true;
                     faces
+                }
+                // Remembered without faces until the file changes, so one that can never be opened isn't news to every
+                // rescan.
+                (Faces::Failed { refused: false }, _) => {
+                    read = true;
+                    vec![]
                 }
                 _ => {
                     read = true;
@@ -1883,8 +1891,12 @@ enum Faces {
     /// The file is the one the last scan read.
     Unchanged,
     Read(Vec<Face>),
-    /// Not a font file, or one that may not be opened. Not remembered: the next scan looks at the file that is there
-    /// then.
+    /// The file couldn't be opened, or with `refused` is outside the confined folders. A refused one is not remembered:
+    /// the next scan looks at the file that is there then.
+    Failed {
+        refused: bool,
+    },
+    /// Not a font file. Not remembered either.
     None,
 }
 
@@ -2101,12 +2113,11 @@ impl Walk {
             Faces::Unchanged
         } else if self.explicitly_named_files.contains(key) || scan::is_font_file(path) || crate::suitcase::is_suitcase(path) {
             match scan::confined_faces(path, MAX_SCAN_READ, *source, confinement) {
-                Err(error) if is_refused(&error) => Faces::None,
-                faces => {
-                    let mut faces = faces.unwrap_or_default();
+                Ok(mut faces) => {
                     stamp.record_parse(path, &mut faces);
                     Faces::Read(faces)
                 }
+                Err(error) => Faces::Failed { refused: is_refused(&error) },
             }
         } else {
             Faces::None

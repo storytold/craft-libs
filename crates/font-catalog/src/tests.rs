@@ -565,6 +565,38 @@ fn a_scan_of_many_files_gives_each_file_its_own_faces() {
     assert!(families.contains("Changed") && !families.contains("Family 005") && !families.contains("Family 006"));
 }
 
+/// A scan with fewer file handles left than it has threads still reads every font. It runs in a process of its own,
+/// whose handles it can use up.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_scan_that_runs_out_of_file_handles_still_reads_every_font() {
+    const CHILD: &str = "CRAFT_FONT_CATALOG_FEW_HANDLES";
+    if std::env::var_os(CHILD).is_none() {
+        let name = "tests::a_scan_that_runs_out_of_file_handles_still_reads_every_font";
+        let child = std::process::Command::new("sh")
+            .args(["-c", "ulimit -n 128 && exec \"$0\" --exact \"$1\" --nocapture"])
+            .arg(std::env::current_exe().unwrap())
+            .arg(name)
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&child.stdout);
+        assert!(child.status.success() && said.contains("1 passed"), "{said}{}", String::from_utf8_lossy(&child.stderr));
+        return;
+    }
+    let root = temp("few-handles");
+    let _remove = RemoveOnDrop(root.clone());
+    for i in 0..600 {
+        write(&root.join(format!("home/.local/share/fonts/F{i:03}.ttf")), font(&spec(format!("Family {i:03}").leak(), "Regular", 400)));
+    }
+    let cat = Catalog::new(linux_env(&root)).with_font_service(false);
+    let mut held: Vec<_> = std::iter::from_fn(|| std::fs::File::open("/dev/null").ok()).collect();
+    held.truncate(held.len() - 3);
+    cat.rescan();
+    drop(held);
+    assert_eq!(cat.scanned_faces().len(), 600);
+}
+
 /// Overwrites the file at `path` in place (same file, no rename), as a font editor exporting over the same name does,
 /// and moves its modification time `later` past the old one.
 fn rewrite_in_place(path: &Path, data: &[u8], later: Duration) {
