@@ -818,15 +818,16 @@ pub trait Commands: CommandAccess {
 }
 
 /// Fires `command` from a surface that has no component of its own: a menu, the palette or automation. Scoped
-/// commands go to the live instance that contains key focus in the running viewport, else the canvas that holds a
-/// momentary tool open (the app has one such canvas, and it can be in any viewport: a dialog in its own window reaches
-/// the canvas it holds open), else the one that contained the focus of this viewport most recently, else the first live
-/// one of this viewport. Only when none of these is an instance of the scope does the command go to one in another
-/// viewport: the one around that viewport's focus first, and when no focus chain holds an instance, the first live
-/// instance of any viewport. A command that an instance inside the top modal layer declares (`ModalRule::Declared`)
-/// goes to that instance in place of all of these, in whichever viewport it is: the instance that answers for the
-/// command receives it. Returns whether the command was queued: a disabled command, or a scoped command with no
-/// live instance, is not.
+/// commands go to the window that has the keys (the running viewport when it is that window; a native menu's click
+/// runs from the root's pass, whichever window the user works in): the live instance that contains its key focus, else
+/// the canvas that holds a momentary tool open (the app has one such canvas, and it can be in any viewport: a dialog in
+/// its own window reaches the canvas it holds open), else the one that contained the focus of that window most
+/// recently, else the first live one of that window. Only when none of these is an instance of the scope does the
+/// command go to one in another viewport: the one around that viewport's focus first, and when no focus chain holds an
+/// instance, the first live instance of any viewport. A command that an instance inside the top modal layer declares
+/// (`ModalRule::Declared`) goes to that instance in place of all of these, in whichever viewport it is: the instance
+/// that answers for the command receives it. Returns whether the command was queued: a disabled command, or a scoped
+/// command with no live instance, is not.
 pub fn fire(ctx: &Context, command: impl Into<CommandRef>, source: FireSource) -> bool {
     if !crate::runtime::measure::effect(ctx, "commands::fire") {
         return false;

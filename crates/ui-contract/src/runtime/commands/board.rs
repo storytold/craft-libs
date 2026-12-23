@@ -578,7 +578,8 @@ fn note_read(ctx: &Context, key: Option<BindKey>) {
 #[derive(Clone, Default, PartialEq)]
 struct Vantage {
     /// The window the command comes from; `None` is the running pass's. An input hook reads the keys of a child window
-    /// while its parent's pass still runs.
+    /// while its parent's pass still runs, and a native menu's click or an automation command runs from the root's pass
+    /// for the window that has the keys.
     viewport: Option<ViewportId>,
     /// A modal layer blocks a window.
     modal_open: bool,
@@ -2266,7 +2267,31 @@ pub(crate) fn fire_resolved(ctx: &Context, command: &ResolvedCommand, source: Fi
 }
 
 pub(crate) fn fire_from(ctx: &Context, command: &CommandRef, source: FireSource) -> bool {
-    fire_in(ctx, command, source, None)
+    let from = key_vantage(ctx);
+    fire_in(ctx, command, source, from.as_ref())
+}
+
+/// Where a source with no component of its own (a native menu's click, the palette, automation) judges a command from
+/// while the running pass is not the window that has the keys: the click runs from the root's pass, the window the user
+/// works in is another. `None` when the running pass is that window, where the board's own vantage holds. The window's
+/// own dialog and modal facts are its own; the edits stay the running pass's, which is where an edit command is queued.
+fn key_vantage(ctx: &Context) -> Option<Vantage> {
+    let viewport = crate::runtime::windows::WindowHost::of(ctx).key_window();
+    if viewport == pass::current_viewport(ctx) {
+        return None;
+    }
+    let (edits, inactive) = focused_edits(ctx, pass::current_viewport(ctx)).unwrap_or((EditSet::NONE, EditSet::NONE));
+    with(ctx, |board| {
+        let view = board.views.get(&viewport);
+        Some(Vantage {
+            viewport: Some(viewport),
+            dialog_keys: view.is_some_and(|view| view.dialog_keys),
+            inside_modal: view.map(|view| view.inside_modal.clone()).unwrap_or_default(),
+            edits: board.here.edits.or(Some(edits)),
+            inactive: board.here.inactive.or(Some(inactive)),
+            ..board.here.clone()
+        })
+    })
 }
 
 pub(crate) fn request_paste_at(ctx: &Context, at: egui::Pos2) {
@@ -3170,6 +3195,46 @@ pub(crate) mod raw_focus_tests {
     fn a_scoped_command_a_modal_instance_declares_goes_to_that_instance() {
         let result = declared_in_another_window();
         assert!(result.is_ok(), "{result:?}");
+    }
+
+    #[trial]
+    fn a_command_fired_from_the_root_pass_goes_to_the_window_that_has_the_keys() {
+        let result = fired_from_the_root_pass();
+        assert!(result.is_ok(), "{result:?}");
+    }
+
+    fn fired_from_the_root_pass() -> Result<(), String> {
+        use crate::runtime::egui::memory::unique;
+
+        let command = CommandRef::new("keyWindow.command");
+        let scope = CommandScope::new("keyWindow.canvas");
+        let ctx = Context::default();
+        install(&ctx, false).map_err(|error| format!("{error:?}"))?;
+        let def = CommandDef::new(command.clone(), "Command", scope.scope().ok_or("invalid scope")?);
+        let catalog = AppCatalog::new(vec![def], 1).map_err(|error| format!("{error:?}"))?;
+        set_input(&ctx, &CommandInput::new().catalog(catalog));
+        // A native menu's click runs from the root's pass; the user works in the child window, whose canvas has the focus.
+        let [root_canvas, child_canvas] = [unique("root canvas"), unique("child canvas")];
+        let child = ViewportId::from_hash_of("child document");
+        register_instance(&ctx, scope, root_canvas);
+        with(&ctx, |board| {
+            board.instances.upsert(Instance { id: child_canvas, scope, viewport: child, stamp: 0, layer: None });
+            board.here.focused = vec![(ViewportId::ROOT, vec![root_canvas]), (child, vec![child_canvas])];
+        });
+        for (focused, expected) in [(child, child_canvas), (ViewportId::ROOT, root_canvas)] {
+            let mut input = egui::RawInput::default();
+            for viewport in [ViewportId::ROOT, child] {
+                input.viewports.insert(viewport, egui::ViewportInfo { focused: Some(viewport == focused), ..Default::default() });
+            }
+            with(&ctx, |board| board.out.clear());
+            let mut fired = false;
+            let mut output = ctx.run_ui(input, |ui| fired = fire_from(ui.ctx(), &command, FireSource::Menu));
+            output.textures_delta.clear();
+            assert!(fired, "the command is enabled");
+            let targets = with(&ctx, |board| board.out.iter().map(|(_, _, fired)| fired.target).collect::<Vec<_>>());
+            assert_eq!(targets, vec![Some(expected)], "the canvas in the window with the keys receives the command, focused={focused:?}");
+        }
+        Ok(())
     }
 
     fn declared_in_another_window() -> Result<(), String> {
