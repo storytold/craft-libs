@@ -168,7 +168,7 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> List<'a, K> {
         self
     }
 
-    /// Chooses the dragged rows independently of Delete and stacking actions; defaults to the selection.
+    /// Chooses the dragged rows, the selection by default. Only [`DragScope::Siblings`] also applies to the stacking keys.
     pub fn drag_scope(mut self, scope: DragScope) -> Self {
         self.items = self.items.drag_scope(scope);
         self

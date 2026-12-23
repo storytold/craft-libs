@@ -142,6 +142,27 @@ pub fn parent_of(outline: &dyn NavOutline, at: usize) -> Option<usize> {
     if depth == 0 { None } else { (0..at).rev().find(|&row| outline.depth(row) < depth) }
 }
 
+/// The `rows` (in order, `at` included or not) that have the same parent as row `at`, in one pass over that parent's run.
+pub(crate) fn siblings_among(outline: &dyn NavOutline, at: usize, rows: &[usize]) -> Vec<usize> {
+    let parent = parent_of(outline, at);
+    let (Some(&last), start) = (rows.last(), parent.map_or(0, |row| row + 1)) else { return Vec::new() };
+    let floor = parent.map(|row| outline.depth(row));
+    let (mut shallowest, mut wanted, mut kept) = (usize::MAX, rows.iter().copied().skip_while(|&row| row < start).peekable(), Vec::new());
+    for row in start..=last {
+        let depth = outline.depth(row);
+        if floor.is_some_and(|floor| depth <= floor) {
+            break;
+        }
+        // No row since the parent is shallower: nothing between the two holds this one.
+        let direct = depth <= shallowest;
+        shallowest = shallowest.min(depth);
+        if wanted.next_if_eq(&row).is_some() && direct {
+            kept.push(row);
+        }
+    }
+    kept
+}
+
 fn tree_line(row: Rect, rtl: bool, step: f32, depth: usize, y: f32) -> DropMark {
     let reach = depth as f32 * step;
     let (from, to) = if rtl { (row.min.x, row.max.x - reach) } else { (row.min.x + reach, row.max.x) };

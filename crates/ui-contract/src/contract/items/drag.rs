@@ -684,7 +684,11 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
     fn begin_row_drag(&mut self, cx: &mut Cx<'_, C>, props: &CollectionProps, at: usize) -> bool {
         let id = cx.core.id;
         let key = self.source.key(at);
-        let places = if props.drag_scope == DragScope::Grabbed { vec![at] } else { self.acted_on(at) };
+        let places = match props.drag_scope {
+            DragScope::Selection => self.acted_on(at),
+            DragScope::Grabbed => vec![at],
+            DragScope::Siblings => self.siblings_acted_on(at),
+        };
         let keys = self.keys_at(&places);
         let count = keys.len() as u64;
         let text = || match props.drag_count {
@@ -1113,7 +1117,8 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         let groups = props.reorder.is_some_and(|rule| rule.into_groups);
         let outline = Outline::new(&*self.source);
         let tree = groups.then_some(&outline as &dyn craft_behavior::NavOutline);
-        let mut places = self.acted_on(at);
+        // A tree whose moves stay within one group refuses rows of several, so the key takes what a drag of its row would.
+        let mut places = if props.drag_scope == DragScope::Siblings { self.siblings_acted_on(at) } else { self.acted_on(at) };
         places.sort_unstable();
         // A selected row inside another selected row moves with it.
         if groups {
