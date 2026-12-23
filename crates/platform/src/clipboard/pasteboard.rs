@@ -3,10 +3,14 @@
 
 use std::borrow::Cow;
 
-use super::{Content, Part, Picture, Plan};
+#[cfg(feature = "clipboard-system")]
+use super::plan::Plan;
+use super::plan::{Content, Part, Picture};
 #[cfg(feature = "drag-out-system")]
-use crate::clipboard::types::RGBA8;
-use crate::clipboard::types::{ClipFormat, ClipboardImage, EPS, HTML, MATHML, PDF, PNG, RTF, SVG, TEXT, URI_LIST, app_type_name};
+use super::types::RGBA8;
+#[cfg(feature = "clipboard-system")]
+use super::types::{ClipFormat, URI_LIST};
+use super::types::{ClipboardImage, EPS, HTML, MATHML, PDF, PNG, RTF, SVG, TEXT, app_type_name};
 
 /// RTF's pasteboard type (`NSPasteboardTypeRTF`, whose extern static needs `unsafe` to read,
 /// which this crate forbids). The other standard types are named the same way.
@@ -16,6 +20,7 @@ pub(super) const SVG_TYPE: &str = "public.svg-image";
 /// PDF's pasteboard type (`NSPasteboardTypePDF`).
 pub(super) const PDF_TYPE: &str = "com.adobe.pdf";
 /// The type some PDF-writing apps (Preview among them) put a PDF under. Read only.
+#[cfg(feature = "clipboard-system")]
 pub(super) const APPLE_PDF_TYPE: &str = "Apple PDF pasteboard type";
 /// PNG's pasteboard type (`NSPasteboardTypePNG`).
 pub(super) const PNG_TYPE: &str = "public.png";
@@ -32,7 +37,7 @@ pub(super) const EPS_TYPE: &str = "com.adobe.encapsulated-postscript";
 pub(super) const MATHML_TYPES: [&str; 2] = ["public.mathml.presentation", "public.mathml"];
 
 /// The pasteboard type the bytes of `mime` ([`SVG`], [`PDF`], [`PNG`], [`EPS`] or an app type) go under. An app type
-/// goes under its registered [`ClipFormat`]'s `macos` type.
+/// goes under its registered [`ClipFormat`](super::types::ClipFormat)'s `macos` type.
 pub(super) fn pasteboard_type(mime: &str) -> Option<&'static str> {
     match mime {
         SVG => Some(SVG_TYPE),
@@ -44,6 +49,7 @@ pub(super) fn pasteboard_type(mime: &str) -> Option<&'static str> {
 }
 
 /// The pasteboard types a read of `mime` takes its bytes from, the first one held first.
+#[cfg(feature = "clipboard-system")]
 pub(super) fn read_types(mime: &str) -> Vec<&str> {
     match mime {
         PDF => vec![PDF_TYPE, APPLE_PDF_TYPE],
@@ -53,6 +59,7 @@ pub(super) fn read_types(mime: &str) -> Vec<&str> {
 
 /// The MIME type a pasteboard type is read as, for `formats`; `None` for types nothing reads. A registered app type's
 /// pasteboard type is read as its MIME type.
+#[cfg(feature = "clipboard-system")]
 pub(super) fn mime(name: &str) -> Option<&'static str> {
     match name {
         TEXT_TYPE => Some(TEXT),
@@ -69,6 +76,7 @@ pub(super) fn mime(name: &str) -> Option<&'static str> {
 }
 
 /// Whether one of the pasteboard types `names` is read as the MIME type `wanted`, however long the list is.
+#[cfg(feature = "clipboard-system")]
 pub(super) fn any_read_as(mut names: impl Iterator<Item = String>, wanted: &str) -> bool {
     names.any(|name| mime(&name) == Some(wanted))
 }
@@ -84,6 +92,7 @@ pub(super) enum Item<'a> {
 
 /// The types of every part of a write, in the caller's order of the flavours they come from: a bitmap's PNG and TIFF
 /// can come from different flavours, and an app that takes the first type it knows must find the preferred one first.
+#[cfg(feature = "clipboard-system")]
 pub(super) fn plan_items<'a>(plan: &'a Plan<'_>) -> Vec<(usize, &'a str, Item<'a>)> {
     let mut all: Vec<_> = plan.parts.iter().flat_map(items).collect();
     all.sort_by_key(|&(index, ..)| index);
@@ -93,6 +102,7 @@ pub(super) fn plan_items<'a>(plan: &'a Plan<'_>) -> Vec<(usize, &'a str, Item<'a
 /// The pasteboard types one part of a write goes under, in the order they are set, each with its data and the index
 /// of the flavour it comes from. A bitmap goes as the caller's PNG and as a TIFF of its pixels; copied files go as
 /// file URL items of their own, so they give none.
+#[cfg(feature = "clipboard-system")]
 pub(super) fn items<'a>(part: &'a Part<'_>) -> Vec<(usize, &'a str, Item<'a>)> {
     let names = match &part.content {
         Content::Bytes { mime, .. } => byte_type_names(mime),

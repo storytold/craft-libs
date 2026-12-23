@@ -214,7 +214,10 @@ pub(crate) fn is_app_type(mime: &str) -> bool {
 
 /// The name the app type `mime` goes under where the platform's name comes from `name`: the registered format's.
 /// `None` for a type that isn't registered.
-#[cfg(all(feature = "clipboard-system", not(target_arch = "wasm32"), any(windows, target_os = "macos", test)))]
+#[cfg(any(
+    all(feature = "clipboard-system", not(target_arch = "wasm32"), any(windows, target_os = "macos", test)),
+    all(feature = "drag-out-system", target_os = "macos")
+))]
 pub(crate) fn app_type_name(mime: &str, name: impl Fn(&ClipFormat) -> &'static str) -> Option<&'static str> {
     ClipFormat::named(mime).map(name)
 }
@@ -231,8 +234,8 @@ pub struct Flavor {
 
 impl Flavor {
     /// A [`URI_LIST`] flavor (RFC 2483) of the files `paths`, which a write puts on the system
-    /// clipboard as copied files, the way a file manager's Copy does.
-    #[cfg(all(feature = "clipboard-system", not(target_arch = "wasm32")))]
+    /// clipboard as copied files, the way a file manager's Copy does, and a drag to another app offers as files.
+    #[cfg(all(any(feature = "clipboard-system", feature = "drag-out-system"), not(target_arch = "wasm32")))]
     pub fn files(paths: &[std::path::PathBuf]) -> Flavor {
         Self::new(URI_LIST, super::convert::uri_list(paths, cfg!(windows)).into_bytes())
     }

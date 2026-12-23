@@ -5,10 +5,10 @@
 use std::path::PathBuf;
 use std::sync::{Mutex, PoisonError};
 
-use super::Plan;
+use super::backend::Decode;
 use super::pasteboard::{Item, PNG_TYPE, item, type_names};
-use crate::clipboard::backend::Decode;
-use crate::clipboard::types::{Flavor, RGBA8, URI_LIST};
+use super::plan::Plan;
+use super::types::{Flavor, RGBA8, URI_LIST};
 use crate::drag_out::DragPart;
 
 /// What a drag offers on the pasteboard.
@@ -80,7 +80,7 @@ impl PasteboardDrag {
         None
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, feature = "clipboard-system"))]
     pub(super) fn decoder_is_unlocked(&self) -> bool {
         self.decode.as_ref().is_none_or(|decode| decode.try_lock().is_ok())
     }

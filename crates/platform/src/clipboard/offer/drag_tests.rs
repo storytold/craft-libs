@@ -2,10 +2,10 @@
 
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
 
-use super::drag::PasteboardDrag;
 use super::pasteboard::{Item, plan_items};
 use super::tests::{TEST_FRAGMENT, decode, files_in, pixels, png};
 use super::{Decode, Plan};
+use crate::clipboard::pasteboard_drag::PasteboardDrag;
 use crate::clipboard::types::{ClipCopy, ClipboardLimits, CopyPart, EPS, Flavor, HTML, MATHML, PDF, PNG, RTF, SVG, TEXT, URI_LIST};
 use crate::drag_out::DragPart;
 
