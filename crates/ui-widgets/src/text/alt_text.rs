@@ -10,7 +10,7 @@ use crate::contract::{
 };
 use crate::primitives::{TextOptions, TextRun};
 use crate::runtime::env::Label;
-use crate::style::{ComponentStyle, Flags, FocusLook, StyleCx, SurfaceLook};
+use crate::style::{ComponentStyle, Flags, FocusLook, StyleCx, SurfaceLook, TextLook};
 use craft_behavior::{Codec, Metrics, Mixed, NotAValue, PartKey, Proposal, Sense};
 use egui::{Rect, Vec2, pos2, vec2};
 use std::borrow::Cow;
@@ -109,6 +109,9 @@ pub struct AltTextFieldStyle {
     /// The focus ring.
     #[style(focus)]
     pub focus: FocusLook,
+    /// The description and its placeholder; the letter case sets the placeholder alone. It is no `#[style(text)]`: that
+    /// is the ink of the check, which reads in the surface's.
+    pub text: TextLook,
 }
 
 /// An alt text editor: a multi-line description box and a Mark as decorative check. While the check is on, the box
@@ -141,7 +144,7 @@ fn shown_of(shown: Option<&AltText>) -> AltText {
 /// The height of the description's lines, the space above and below them, and the size of the check.
 fn sizes(cx: &MeasureCx<'_, AltTextField<'_>>) -> (f32, f32, Vec2) {
     let words = cx.words::<AltTextWords>();
-    let line = cx.layout(&TextRun::new("M")).size().y;
+    let line = cx.layout(&TextRun::new("M").look(&FieldStyle::sample_text(&cx.style.text))).size().y;
     let check = cx.child("decorative", &mut check_face(Mixed::Same(false), &words), Proposal::Ideal);
     (line * LINES as f32, lines_inset(&cx.style.metrics, line), check)
 }
@@ -154,7 +157,7 @@ impl Component for AltTextField<'_> {
 
     fn style(cx: &StyleCx<'_>, _: AltTextFieldStyleKey) -> AltTextFieldStyle {
         let field = cx.adjusted_style(FieldStyle::at(cx));
-        AltTextFieldStyle { surface: field.surface, metrics: field.metrics, focus: cx.focus_look() }
+        AltTextFieldStyle { surface: field.surface, metrics: field.metrics, focus: cx.focus_look(), text: field.text }
     }
 
     fn sense(&self) -> Sense {
@@ -179,7 +182,8 @@ impl Component for AltTextField<'_> {
         let value = shown_of(cx.value());
         let placeholder = if value.text.same().is_some() { words.alt_text.clone() } else { words.mixed.clone() };
         let options =
-            TextOptions { lines: Some(LINES), placeholder: Some(placeholder), enabled: !value.all_decorative(), top: true, ..TextOptions::default() };
+            TextOptions { lines: Some(LINES), placeholder: Some(placeholder), enabled: !value.all_decorative(), top: true, ..TextOptions::default() }
+                .set_in(&cx.style.text);
         cx.text(text_part::<AltText>(), area, &AltCodec, &value, &options);
         let mut flags = Flags::empty();
         flags.set(Flags::CHECKED, value.all_decorative());

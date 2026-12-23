@@ -602,7 +602,7 @@ impl Component for RangeSlider<'_> {
                 let end = Rect::from_center_size(Pos2::new(xs[1], along.area.center().y), Vec2::new(style.thumb_width, style.bar_height));
                 draw.surface_styled(end, &handle);
             }
-            let ink = MarkInk { marks: cx.resolve(&style.track.mark_color), labels: cx.resolve(&style.mark_text.color), role: style.mark_text.role };
+            let ink = MarkInk { marks: cx.resolve(&style.track.mark_color), labels: cx.resolve(&style.mark_text.color), text: &style.mark_text };
             track::paint_marks(&draw, &style.track, &self.marks, &scale, along, cx.content_rect, &ink);
             return;
         }
@@ -622,7 +622,7 @@ impl Component for RangeSlider<'_> {
             let fill = (both && self.fill).then(|| Fill { color: cx.resolve(fill_color), from: reach(lower), to: reach(upper) });
             track::paint(&draw, &style.track, along, cx.resolve(&style.track.unfilled), fill);
         }
-        let ink = MarkInk { marks: cx.resolve(&style.track.mark_color), labels: cx.resolve(&style.mark_text.color), role: style.mark_text.role };
+        let ink = MarkInk { marks: cx.resolve(&style.track.mark_color), labels: cx.resolve(&style.mark_text.color), text: &style.mark_text };
         track::paint_marks(&draw, &style.track, &self.marks, &scale, along, cx.content_rect, &ink);
         let running = cx.gesture().and_then(|_| cx.recall::<Held>().drag.map(|(_, press)| press));
         let hovered = [LOWER, UPPER, TRACK]

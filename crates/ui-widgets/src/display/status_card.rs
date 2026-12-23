@@ -25,7 +25,7 @@ pub struct StatusCardStyle {
     /// Padding and the least size. The gap has no effect.
     #[style(metrics)]
     pub metrics: Metrics,
-    /// The text. The other texts the card keeps room for (`StatusCard::reserve`) have roles of their own.
+    /// The text. The texts the card keeps room for ([`StatusCard::reserve`]) take it in their own roles.
     #[style(text)]
     pub text: TextLook,
     /// The factor on the `Title` role's size the card sets its title words at ([`StatusCardTitleSize`]).
@@ -141,11 +141,11 @@ impl Component for StatusCard {
             }
             _ => cx.column_room().unwrap_or(f32::INFINITY),
         };
-        let scale = cx.style.title_scale;
-        let size = |text: &str, role| cx.layout_at(&run(text, role, scale), width).size();
+        let (look, scale) = (&cx.style.text, cx.style.title_scale);
+        let size = |text: &str, look: &TextLook| cx.layout_at(&run(text, look, scale), width).size();
         self.reserve
             .iter()
-            .fold(size(cx.resolved.label, cx.style.text.role), |most, (text, role)| most.max(size(cx.env.resolve(text).as_str(), *role)))
+            .fold(size(cx.resolved.label, look), |most, (text, role)| most.max(size(cx.env.resolve(text).as_str(), &look.in_role(*role))))
     }
 
     fn sense(&self) -> Sense {
@@ -159,8 +159,7 @@ impl Component for StatusCard {
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
-        let look = &cx.style.text;
-        ui.draw().text(cx.content_rect, &run(cx.resolved.label, look.role, cx.style.title_scale).color(cx.resolve(&look.color)));
+        ui.draw().text(cx.content_rect, &run(cx.resolved.label, &cx.style.text, cx.style.title_scale).color(cx.resolve(&cx.style.text.color)));
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> Response {
@@ -168,10 +167,11 @@ impl Component for StatusCard {
     }
 }
 
-/// The card's centred, wrapping run of `text` in `role`; words in the `Title` role at the card's title scale.
-fn run(text: &str, role: TypeRole, title_scale: f32) -> TextRun<'_> {
-    let run = TextRun::new(text).role(role).wrap(Wrap::Wrap).align(HAlign::Center);
-    if role == TypeRole::Title { run.size_scale(title_scale) } else { run }
+/// The card's centred, wrapping run of `text` in `look`; words in the `Title` role at the card's title scale too.
+fn run<'t>(text: &'t str, look: &TextLook, title_scale: f32) -> TextRun<'t> {
+    let run = TextRun::new(text).look(look).wrap(Wrap::Wrap).align(HAlign::Center);
+    // design: allow[style/text-role](the title scale is the `Title` role's; the run has the look)
+    if look.role == TypeRole::Title { run.size_scale(title_scale) } else { run }
 }
 
 /// The style of the layer a card shown over a body sits in.

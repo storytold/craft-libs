@@ -15,7 +15,7 @@ use crate::runtime::frame;
 use crate::runtime::keys::{ScalarKeyPolicy, ScalarRow, register_scalar};
 use crate::runtime::memory::with_shown;
 use crate::runtime::pointer::press_state;
-use crate::style::{ComponentStyle, StyleCx, TypeRole, grown};
+use crate::style::{ComponentStyle, StyleCx, TextLook, TypeRole, grown};
 use crate::text::number::OffsetPrecision;
 use crate::text::{NumberField, RangeAlert, UnitPlacement};
 use crate::value_drag::{Slider, SliderFill, SliderScale, SliderThumb, TrackFace, TrackPress};
@@ -91,9 +91,9 @@ pub struct SliderFieldStyle {
     pub row: f32,
     /// The width of a stacked row with no more room offered: the same for every row, so a column of rows lines up.
     pub width: f32,
-    /// The type role of the caption, which the least width of a stacked row holds.
+    /// The caption's text, which the least width of a stacked row holds.
     #[style(closed = "it is the label's; an `Adjust` of `LabelStyle` changes both")]
-    caption: TypeRole,
+    caption: TextLook,
     /// The room the caption keeps clear at its two sides, together.
     #[style(closed = "it is the label's; an `Adjust` of `LabelStyle` changes both")]
     caption_pad: f32,
@@ -108,9 +108,12 @@ pub struct SliderFieldStyle {
 /// The height of a caption in `label` where an adjustment made it higher than the tokens do, a line of the label role, else 0
 /// ([`grown`]).
 pub(crate) fn grown_caption(cx: &StyleCx<'_>, label: &LabelStyle) -> f32 {
-    let line = |role: TypeRole| cx.tokens.typography.get(role).line_height;
+    let sizes = &cx.tokens.typography;
     let metrics = &label.metrics;
-    grown((line(label.name.role) + metrics.padding.top + metrics.padding.bottom).max(metrics.min_size.y), line(TypeRole::Label))
+    grown(
+        (label.name.line_height(sizes) + metrics.padding.top + metrics.padding.bottom).max(metrics.min_size.y),
+        sizes.get(TypeRole::Label).line_height,
+    )
 }
 
 impl SliderFieldStyle {
@@ -789,7 +792,7 @@ impl Component for SliderField<'_> {
             inline_gap: cx.tokens.space.gap.section,
             row: control.height,
             width: control.field,
-            caption: label.name.role,
+            caption: label.name.clone(),
             caption_pad: label.metrics.padding.start + label.metrics.padding.end,
             caption_least: label.metrics.min_size.x,
             caption_height: grown_caption(cx, &label),
@@ -829,7 +832,7 @@ impl Component for SliderField<'_> {
                 // At its least the line holds the caption and the number field, over a slider at its least. Offered
                 // less room than its usual width (a popover sized narrower than its rows), it takes that room down to
                 // its least, so the slider ends inside its container instead of past its edge.
-                let caption = cx.layout(&TextRun::new(cx.resolved.label).role(cx.style.caption)).size().x;
+                let caption = cx.layout(&TextRun::new(cx.resolved.label).look(&cx.style.caption)).size().x;
                 let caption = (caption + cx.style.caption_pad).max(cx.style.caption_least);
                 let least_slider = cx.child("least", &mut look.slider(&name, look.on_track(shown), None, None), Proposal::Min);
                 let least = (caption + cx.style.inline_gap + field.x).max(least_slider.x);

@@ -21,7 +21,7 @@ use crate::runtime::env::WheelScope;
 use crate::runtime::env::{EnvView, Label, LengthUnits, UnitKind, Units};
 use crate::runtime::focus::FocusRequest;
 use crate::runtime::frame;
-use crate::style::{ComponentStyle, Ink, Span, StyleColor, StyleCx, SurfaceLook, TextInk, TextLook, TypeRole};
+use crate::style::{ComponentStyle, Span, StyleColor, StyleCx, SurfaceLook, TextInk, TextLook, TypeRole};
 use crate::value_drag::Slider;
 use craft_behavior::nav::{LARGE_STEPS, StepResult, ValueAxes, ValueSteps, WheelRule, wheel_notches, wheel_step_by};
 use craft_behavior::{
@@ -138,6 +138,20 @@ pub enum NumberLook {
     /// The run of [`Inline`](NumberLook::Inline) at the field's end with no box at rest: the frame and fill show only
     /// while the field has focus, as a value read beside a slider.
     Plain,
+}
+
+impl NumberLook {
+    /// The look of a field in a scope of look `scope`: a status bar's zoom well is centred and an inline field inline
+    /// whatever the scope says.
+    fn of(status_zoom: bool, field: super::FieldLook, scope: NumberLook) -> NumberLook {
+        if status_zoom {
+            NumberLook::Centred
+        } else if field == super::FieldLook::Inline {
+            NumberLook::Inline
+        } else {
+            scope
+        }
+    }
 }
 
 /// How a number field draws its value.
@@ -311,6 +325,12 @@ pub struct NumberStyle {
     /// The unit shown after the number, inside the box.
     #[style(text)]
     pub unit: TextLook,
+    /// The number: under a [face](NumberFace) of its own the whole part, or a readout's run. Its letter case has no
+    /// effect, as the value shows as written. It starts as the text of `FieldStyle`, in the number's own role and ink. It
+    /// is no `#[style(text)]`: that is the ink of the faces the field paints, which read in the surface's.
+    pub text: TextLook,
+    /// The fraction, with its point, of a split face ([`NumberFace::SplitFraction`]), and the text of a toolbar's in edit.
+    pub fraction: TextLook,
     /// The field look the adornments are placed by.
     #[style(
         closed = "`metrics` has the padding and the gap the adornments keep; their sizes are the field's, and an `Adjust` of `FieldStyle` changes both"
@@ -318,12 +338,6 @@ pub struct NumberStyle {
     field: FieldStyle,
     /// The colour of the inside label's glyph, a scrub handle.
     pub handle: Stateful<StyleColor>,
-    /// The ink of a split face's two runs ([`NumberFace::SplitFraction`]): `accent.text`.
-    #[style(closed = "the text has no `TextLook` yet, by which an app changes its type and ink together")]
-    face_ink: Stateful<StyleColor>,
-    /// The ink of a readout's run ([`NumberFace::Readout`]): `text.normal`.
-    #[style(closed = "the text has no `TextLook` yet, by which an app changes its type and ink together")]
-    readout_ink: Stateful<StyleColor>,
     /// The fill of a readout's well, where the field's surface has none of its own: `surface.sunken`.
     pub well: Stateful<StyleColor>,
     /// The width of one number cell at the control's size (`size.length.number`), the padding of the tokens included: more
@@ -335,6 +349,35 @@ pub struct NumberStyle {
     /// The popup slider track length between the centres of the end thumbs.
     #[style(closed = "the popup shows a `Slider`; an `Adjust` of its `SliderStyle` changes both")]
     popup_slider_travel: f32,
+}
+
+/// The number's look by the tokens in a field of `surface`: `face` in the role `readout` for a readout, `zoom` in a
+/// status bar's zoom well and `field` for the field's look.
+fn number_look(cx: &StyleCx<'_>, face: NumberFace, readout: TypeRole, (zoom, field): (bool, super::FieldLook), surface: &SurfaceLook) -> TextLook {
+    let ink = |ink| {
+        let ink = cx.color(ink);
+        Stateful::new(ink).off(States::new(ink, ink, ink, cx.color(cx.tokens.color.text.disabled)))
+    };
+    match face {
+        NumberFace::SplitFraction | NumberFace::ToolbarSplitFraction => TextLook::new(SPLIT_WHOLE, ink(cx.tokens.color.accent.text)),
+        NumberFace::Readout => TextLook::new(readout, ink(cx.tokens.color.text.normal)),
+        NumberFace::Plain => {
+            // The mono face, or the interface's label face in the inline and plain looks.
+            let role = match NumberLook::of(zoom, field, cx.env()) {
+                NumberLook::Centred => TypeRole::Mono,
+                NumberLook::Inline | NumberLook::Plain => TypeRole::Label,
+            };
+            if field == super::FieldLook::Inline {
+                return TextLook::new(role, ink(cx.tokens.color.accent.text));
+            }
+            // A zoom well and a plain field have no surface of a kind (`NumberField::style`).
+            let mut ground = surface.clone();
+            if zoom || cx.env::<NumberLook>() == NumberLook::Plain {
+                ground.kind = None;
+            }
+            TextLook::new(role, cx.text_on(&ground))
+        }
+    }
 }
 
 impl NumberStyle {
@@ -421,6 +464,7 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     #[prop]
     face: NumberFace,
     /// The text role for a readout, by default the label role.
+    #[style_key]
     #[prop]
     readout_role: TypeRole,
     /// The alignment of a readout in its well, centred by default.
@@ -996,9 +1040,14 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         rule
     }
 
-    /// Reads the scope's look and precision and a length field's scale from stored to shown from the env. The status bar's zoom
-    /// well keeps its own look.
-    fn settle(&mut self, env: &EnvView<'_>) {
+    /// The look of the text part: the number's, or the fraction's in a toolbar's split face.
+    fn edit_look<'s>(&self, style: &'s NumberStyle) -> &'s TextLook {
+        if self.face == NumberFace::ToolbarSplitFraction { &style.fraction } else { &style.text }
+    }
+
+    /// Reads the scope's look and precision and a length field's scale from stored to shown from the env, and the
+    /// text part's look from `style`.
+    fn settle(&mut self, env: &EnvView<'_>, style: &NumberStyle) {
         if let Some(lengths) = self.lengths {
             // A field shown in its stored unit asks for no conversion: it keeps its unit and codec, also in a unit
             // with no length per inch (Columns).
@@ -1006,42 +1055,27 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             self.scale = scale.unwrap_or(1.0);
             self.fallback_length_unit = scale.is_none().then_some(lengths.stored);
         }
-        self.look = if self.status_zoom {
-            NumberLook::Centred
-        } else if self.field_look == super::FieldLook::Inline {
-            NumberLook::Inline
-        } else {
-            env.get()
-        };
+        self.look = NumberLook::of(self.status_zoom, self.field_look, env.get());
         // A percentage reads "100.0%": the number stands against its sign, not in the middle of the room. The inline
         // run starts at the field's start, the plain run ends at its end.
         let centred = self.look == NumberLook::Centred;
         self.options.centred = centred && !self.is_percent();
         self.options.end_aligned = (centred && self.is_percent()) || self.look == NumberLook::Plain;
-        self.options.mono = centred;
-        if !centred {
-            self.options.role = self.value_role();
-        }
+        // A monospace number sits on the line of body text beside it, and a monospace readout on its own.
+        let line = if self.face == NumberFace::Readout { self.readout_role } else { TypeRole::Body };
+        self.options = TextOptions { mono: false, role: line, ..std::mem::take(&mut self.options) }.set_in(self.edit_look(style));
         let inline = self.field_look == super::FieldLook::Inline;
         self.options.tabular = inline;
-        self.options.ink = inline.then_some(Ink::Accent);
         self.options.inline = inline;
         self.options.arrows_from_end = inline;
         self.options.select_on_focus |= inline;
-        // The split faces edit at the end in accent ink. The toolbar fits the plain edit into the room
+        // The split faces edit at the end. The toolbar fits the plain edit into the room
         // the two runs share at rest. The readout has no edit text.
         if self.face != NumberFace::Plain {
             let split = matches!(self.face, NumberFace::SplitFraction | NumberFace::ToolbarSplitFraction);
             self.options.centred = !split;
             self.options.end_aligned = split;
-            self.options.mono = false;
-            self.options.role = match self.face {
-                NumberFace::SplitFraction => SPLIT_WHOLE,
-                NumberFace::ToolbarSplitFraction => SPLIT_FRACTION,
-                _ => self.readout_role,
-            };
             self.options.tabular = true;
-            self.options.ink = split.then_some(Ink::Accent);
             self.options.inline = false;
             self.options.arrows_from_end = false;
         }
@@ -1156,20 +1190,15 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
     /// The size of `sample` in the face the field paints it in at rest. A split face's two runs are laid side by side,
     /// and it holds the plain text it shows in edit too.
     fn sample_size(&self, cx: &MeasureCx<'_, Self>, sample: &str, decimal: char) -> Vec2 {
-        let run = |text: &str, role: TypeRole| {
-            let span = Span::new(text.to_owned());
-            let span = if self.options.tabular { span.tabular() } else { span };
-            TextRun::spans(vec![span]).role(role)
-        };
+        let style = cx.style;
         match self.face {
-            NumberFace::Plain => cx.field_text(&run(sample, self.value_role())),
-            NumberFace::Readout => cx.field_text(&run(sample, self.readout_role)),
+            NumberFace::Plain | NumberFace::Readout => cx.field_text(&self.value_run(&style.text, sample)),
             NumberFace::SplitFraction | NumberFace::ToolbarSplitFraction => {
                 let (whole, fraction) = split_fraction(sample, decimal);
-                let whole = cx.field_text(&run(whole, SPLIT_WHOLE));
-                let fraction = cx.layout(&run(fraction, SPLIT_FRACTION)).size();
+                let whole = cx.field_text(&self.value_run(&style.text, whole));
+                let fraction = cx.layout(&self.value_run(&style.fraction, fraction)).size();
                 let split = Vec2::new(whole.x + fraction.x, whole.y.max(fraction.y));
-                split.max(cx.field_text(&run(sample, self.options.role)))
+                split.max(cx.field_text(&self.value_run(self.edit_look(style), sample)))
             }
         }
     }
@@ -1187,14 +1216,13 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
     /// part's baseline at the end of `rect` (the start under right-to-left).
     fn paint_split(&self, ui: &PaintUi<'_>, cx: &Cx<'_, Self>, rect: Rect, text: &str, decimal: char) {
         let draw = ui.draw();
-        let ink = cx.resolve(&cx.style.face_ink);
-        let run = |text: &str, role: TypeRole| TextRun::spans(vec![Span::new(text.to_owned()).tabular()]).role(role).color(ink);
+        let style = cx.style;
+        let run = |look: &TextLook, text: &str| draw.layout(&self.value_run(look, text).color(cx.resolve(&look.color)), f32::INFINITY);
         let (whole, fraction) = split_fraction(text, decimal);
-        let whole = draw.layout(&run(whole, SPLIT_WHOLE), f32::INFINITY);
-        let fraction = draw.layout(&run(fraction, SPLIT_FRACTION), f32::INFINITY);
+        let (whole, fraction) = (run(&style.text, whole), run(&style.fraction, fraction));
         let width = whole.size().x + fraction.size().x;
         let start = if cx.flow.is_rtl() { rect.left() } else { rect.right() - width };
-        let baseline = draw.line_baseline(rect.center().y, SPLIT_WHOLE);
+        let baseline = draw.look_baseline(rect.center().y, &style.text);
         draw.galley(egui::pos2(start, baseline - whole.first_baseline), &whole);
         draw.galley(egui::pos2(start + whole.size().x, baseline - fraction.first_baseline), &fraction);
     }
@@ -1208,11 +1236,11 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         if cx.style.surface.kind != Some(crate::style::SurfaceKind::Well) {
             draw.fill(&PaintShape::Rect(rect, cx.style.surface.radius), cx.resolve(&cx.style.well));
         }
-        let run = TextRun::spans(vec![Span::new(text.to_owned()).tabular()])
-            .role(self.readout_role)
-            .align(self.readout_align)
-            .color(cx.resolve(&cx.style.readout_ink));
-        draw.text_on_line(rect, &run, self.readout_role);
+        let look = &cx.style.text;
+        let run = self.value_run(look, text).align(self.readout_align).color(cx.resolve(&look.color));
+        let shown = draw.layout(&run, rect.width());
+        let top = draw.look_baseline(rect.center().y, look) - shown.first_baseline;
+        draw.galley(egui::pos2(draw.text_x(rect, &run, &shown), top), &shown);
     }
 
     /// A derived value as it reads at rest: the [`derived_word`](Self::derived_word) in parentheses when there is one,
@@ -1244,12 +1272,10 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         }
     }
 
-    /// The face the number is set in: the mono face, or the interface's label face in the inline and plain looks.
-    fn value_role(&self) -> TypeRole {
-        match self.look {
-            NumberLook::Centred => TypeRole::Mono,
-            NumberLook::Inline | NumberLook::Plain => TypeRole::Label,
-        }
+    /// The number, or a word shown in its place, as the text part sets it.
+    fn value_run<'t>(&self, look: &TextLook, text: &'t str) -> TextRun<'t> {
+        let span = Span::new(text);
+        TextRun::spans(vec![if self.options.tabular { span.tabular() } else { span }]).look(&look.as_written())
     }
 
     /// The unit drawn this pass. A mixed value shows the dash alone: a unit beside it would claim a measure the
@@ -1493,7 +1519,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         // A mixed field that reads "Mixed" has no number for a unit to follow: the word takes the room.
         let worded = self.mixed_word && cx.value().is_none();
         let unit = self.shown_unit(&cx.env.units(), cx.value()).filter(|_| !worded).map(|unit| {
-            let unit = Adornment::text(unit, cx.style.unit.role).apart().measured(cx);
+            let unit = Adornment::text_in(unit, &cx.style.unit).apart().measured(cx);
             if shared { unit.in_column(cx.ui.ctx(), &UNITS) } else { unit }
         });
         let arrow = crate::controls::disclosure::DisclosureGlyph::dropdown_of(cx.env.get());
@@ -1922,6 +1948,7 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
             let height = cx.tokens.size.bar.options - cx.tokens.space.pad.control;
             field.metrics.min_size.y = field.metrics.min_size.y.max(height);
         }
+        field.text = number_look(cx, key.face, key.readout_role, (key.status_zoom, key.field_look), &field.surface);
         let field = cx.adjusted_style(field);
         let mut surface = field.surface.clone();
         if key.status_zoom {
@@ -1961,14 +1988,8 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
                 Stateful::new(faint).off(States::new(faint, faint, faint, cx.color(cx.tokens.color.text.disabled))),
             ),
             handle: Stateful::new(handle).off(States::new(handle, handle, handle, cx.color(cx.tokens.color.text.disabled))),
-            face_ink: {
-                let accent = cx.color(cx.tokens.color.accent.text);
-                Stateful::new(accent).off(States::new(accent, accent, accent, cx.color(cx.tokens.color.text.disabled)))
-            },
-            readout_ink: {
-                let normal = cx.color(cx.tokens.color.text.normal);
-                Stateful::new(normal).off(States::new(normal, normal, normal, cx.color(cx.tokens.color.text.disabled)))
-            },
+            text: field.text.clone(),
+            fraction: field.text.in_role(SPLIT_FRACTION),
             well: Stateful::new(cx.color(cx.tokens.color.surface.sunken)),
             cell: cx.control().number,
             popup_slider_length: slider.length,
@@ -1991,7 +2012,7 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
-        self.settle(&cx.env);
+        self.settle(&cx.env, cx.style);
         let codec = self.ruled(&cx.env, false, self.names(|row| cx.env.resolve(&row.label().clone())));
         let decimal = codec.inner.reader().decimal_separator();
         // The value area holds the widest value the field shows, shaped in the face it paints (the range's ends at the
@@ -2009,7 +2030,7 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         let no_zoom_value = self.status_zoom && self.shows_blank(shown);
         let mut text = if no_zoom_value {
             // Text editors draw their hint in the proportional face.
-            cx.field_text(&TextRun::new(BLANK).role(self.options.role))
+            cx.field_text(&TextRun::new(BLANK).look(&self.edit_look(cx.style).in_role(self.options.role)))
         } else {
             // Every value the field is sized for, shaped in the face it paints: a proportional face sets a shorter
             // value wider than a longer one ("100" beside "111"), so the widest of them takes the value area. A derived
@@ -2053,7 +2074,7 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
     }
 
     fn parts(&mut self, _: Rect, cx: &mut PartsCx<'_, Self>) {
-        self.settle(&cx.env);
+        self.settle(&cx.env, cx.style);
         self.track = cx.style.popup_slider_length;
         let rtl = cx.flow.is_rtl();
         let chevrons = self.chevrons(&cx.words::<TextWords>(), cx.resolved.label);
@@ -2064,11 +2085,7 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         // padding it needs as a longer number does.
         self.value_width = cx.value().map_or(0.0, |value| {
             let text = self.rest_text(value, &self.ruled(&cx.env, false, names), &cx.env);
-            // Measured in the role and face the text part paints it in.
-            let span = Span::new(text.as_str());
-            let span = if self.options.tabular { span.tabular() } else { span };
-            let span = if self.options.mono { span.mono() } else { span };
-            cx.field_text(&TextRun::spans(vec![span]).role(self.options.role)).x
+            cx.field_text(&self.value_run(self.edit_look(cx.style), text.as_str())).x
         });
         let placed = self.laid_out(cx.style, cx.content_rect, rtl);
         if let Some((_, slot)) = self.leading_at(&placed, false) {
@@ -2390,7 +2407,7 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         if self.painted_unit(cx).is_some()
             && let (Some(unit), Some(at)) = (self.trailing.first(), placed.trailing.first())
         {
-            unit.paint(ui, *at, cx.resolve(&cx.style.unit.color), self.options.role);
+            unit.paint_at(ui, *at, cx.resolve(&cx.style.unit.color), self.options.role, self.options.scale);
         }
         let handle = cx.resolve(&cx.style.handle);
         // An inside glyph with a hue takes its ink against the field's fill; a disabled field keeps the disabled handle.
@@ -2402,10 +2419,10 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
             None => handle,
         };
         if let Some((strip, at)) = self.steps_at(&placed) {
-            strip.paint(ui, at, handle, self.options.role);
+            strip.paint_at(ui, at, handle, self.options.role, self.options.scale);
         }
         if let Some((label, at)) = self.leading_at(&placed, false) {
-            label.paint(ui, at, glyph, self.options.role);
+            label.paint_at(ui, at, glyph, self.options.role, self.options.scale);
         }
         for (key, name) in chevrons {
             ui.face(key, IconButton::new(crate::controls::disclosure::DisclosureGlyph::dropdown_of(cx.env.get())).label(name));

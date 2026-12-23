@@ -102,7 +102,7 @@ impl Badge {
 }
 
 impl Badge {
-    /// The look of the label.
+    /// The look the label shows in.
     fn look<'s>(&self, style: &'s BadgeStyle) -> &'s TextLook {
         if self.muted { &style.muted } else { &style.text }
     }
@@ -144,7 +144,7 @@ impl Component for Badge {
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
-        let text = cx.layout(&TextRun::new(cx.resolved.label).role(self.look(cx.style).role)).size();
+        let text = cx.layout(&TextRun::new(cx.resolved.label).look(self.look(cx.style))).size();
         let metrics = &cx.style.metrics;
         let height = text.y.max(metrics.min_size.y - metrics.padding.top - metrics.padding.bottom);
         Vec2::new(text.x + self.mark_room(cx.style, height), text.y)
@@ -164,7 +164,7 @@ impl Component for Badge {
         } else {
             cx.resolve(&text.color)
         };
-        let run = TextRun::new(cx.resolved.label).role(text.role).color(ink).wrap(Wrap::Elide);
+        let run = TextRun::new(cx.resolved.label).look(text).color(ink).wrap(Wrap::Elide);
         let content = cx.content_rect;
         let room = self.mark_room(cx.style, content.height());
         let (label, _) = Flow::new(content, cx.flow.is_rtl()).take_start((content.width() - room).max(0.0));

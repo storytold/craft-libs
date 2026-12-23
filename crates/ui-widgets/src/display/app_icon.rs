@@ -2,13 +2,13 @@
 //! start-page tiles and the dialogs that name the app.
 
 use super::display_sense;
-use crate::contract::{Access, Common, Component, Cx, DisabledLook, MeasureCx, PaintUi, Props as _, Role};
+use crate::contract::{Access, Common, Component, Cx, DisabledLook, MeasureCx, PaintUi, Props as _, Role, Styled as _};
 use crate::list::ThumbSize;
 use crate::primitives::{
     HAlign, LoadedPicture, LoaderOptions, PaintShape, Priority, Revision, TextRun, TextureLoader, TextureState, TextureStoreOptions, fit_rect,
 };
 use crate::runtime::env::{EnvView, Label};
-use crate::style::{AppIconArt, ComponentStyle, StyleColor, StyleCx, TypeRole};
+use crate::style::{AppIconArt, ComponentStyle, Stateful, StyleColor, StyleCx, TextLook, TypeRole};
 use craft_behavior::{Metrics, Sense};
 use egui::{Id, Response, Vec2};
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -49,9 +49,8 @@ pub struct AppIconStyle {
     pub side: f32,
     /// The placeholder's tile: `accent.fill`.
     pub tile: StyleColor,
-    /// The placeholder's letter: `text.on_accent_fill`.
-    #[style(closed = "the text has no `TextLook` yet, by which an app changes its type and ink together")]
-    ink: StyleColor,
+    /// The placeholder's letter: `text.on_accent_fill`. Its size is a share of the side, times the look's factor.
+    pub initial: TextLook,
 }
 
 /// Whose icon an `AppIcon` shows.
@@ -127,7 +126,7 @@ impl AppIcon {
             // The letter's size as a scale of its role's.
             let role_size = ui.with_style(cx.resolved.variant, |scx| scx.tokens.typography.get(INITIAL_ROLE).size);
             let scale = if role_size > 0.0 { style.side * INITIAL_SHARE / role_size } else { 1.0 };
-            let run = TextRun::new(initial).role(INITIAL_ROLE).size_scale(scale).color(style.ink).align(HAlign::Center);
+            let run = TextRun::new(initial).look(&style.initial).size_scale(scale).color(cx.resolve(&style.initial.color)).align(HAlign::Center);
             draw.text(tile, &run);
         }
     }
@@ -158,7 +157,8 @@ impl Component for AppIcon {
             AppIconSize::Real(points) => f32::from(points),
         };
         let color = &cx.tokens.color;
-        AppIconStyle { metrics: Metrics::new(), side, tile: cx.color(color.accent.fill), ink: cx.color(color.text.on_accent_fill) }
+        let initial = TextLook::new(INITIAL_ROLE, Stateful::new(cx.color(color.text.on_accent_fill)));
+        AppIconStyle { metrics: Metrics::new(), side, tile: cx.color(color.accent.fill), initial }
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {

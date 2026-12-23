@@ -1228,7 +1228,12 @@ impl<const N: usize> Component for ThumbRow<'_, N> {
         let size = &cx.tokens.size;
         let drop = self.tip_drop(cx.style, cx.ui.ctx().pixels_per_point());
         let parts = (grown(cx.style.thumb.y, cx.style.own_thumb) + drop).max(grown(cx.style.span, size.ramp.groove));
-        let height = cx.icon().max(caption_height).max(parts);
+        let row = if self.value_texts.is_some() {
+            crate::display::row_for(cx.icon(), &cx.style.caption, track::MARK_TEXT, &cx.tokens.typography)
+        } else {
+            cx.icon()
+        };
+        let height = row.max(caption_height).max(parts);
         let height = if self.span_face == SpanFace::Blocks { height.max(cx.style.block) } else { height };
         Vec2::new(cx.style.length, height + groove)
     }

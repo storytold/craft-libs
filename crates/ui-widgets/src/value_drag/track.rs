@@ -194,9 +194,12 @@ pub(crate) fn paint_pointer(draw: &Draw<'_>, points: Vec<Pos2>, face: &SurfaceSt
     draw.stroke(&shape, StrokeWidth::Thin, StyleColor(edge));
 }
 
+/// The type role of the labels under labelled marks.
+pub(crate) const MARK_TEXT: TypeRole = TypeRole::Caption;
+
 /// The look of the labels under labelled marks: caption type in the muted text colour.
 pub(crate) fn mark_text(cx: &StyleCx<'_>) -> TextLook {
-    TextLook::new(TypeRole::Caption, Stateful::new(cx.color(cx.tokens.color.text.muted)))
+    TextLook::new(MARK_TEXT, Stateful::new(cx.color(cx.tokens.color.text.muted)))
 }
 
 /// The groove across the middle of `rect`.
@@ -297,7 +300,7 @@ impl Marks {
         self.values = self.labels.iter().map(|(value, _)| *value).collect();
     }
 
-    /// Resolves and measures the labels in the caption role; `measure` gives a label's size and its glyphs' extent down
+    /// Resolves and measures the labels in `look`; `measure` gives a label's size and its glyphs' extent down
     /// it ([`label_measure`]).
     pub fn lay_out(
         &mut self,
@@ -312,7 +315,7 @@ impl Marks {
             .iter()
             .map(|(value, label)| {
                 let text = resolve(label).as_str().to_owned();
-                let (size, ink) = measure(&TextRun::new(text.clone()).role(look.role));
+                let (size, ink) = measure(&TextRun::new(text.as_str()).look(look));
                 (*value, text, size, ink)
             })
             .collect();
@@ -506,17 +509,17 @@ impl Along {
     }
 }
 
-/// The colours of marks and their labels.
-pub(crate) struct MarkInk {
+/// The colours of marks and their labels, and the look the labels were laid out in ([`Marks::lay_out`]).
+pub(crate) struct MarkInk<'a> {
     pub marks: StyleColor,
     pub labels: StyleColor,
-    pub role: TypeRole,
+    pub text: &'a TextLook,
 }
 
 /// Paints the ticks, the marks and the labels under the groove of `along`, the labels kept inside `whole`; beside the
 /// groove of a vertical track. The groove is the slider's line: a row label beside it lines up with the groove, not
 /// with a mark's label.
-pub(crate) fn paint_marks(draw: &Draw<'_>, look: &TrackLook, marks: &Marks, scale: &Scale, along: Along, whole: Rect, ink: &MarkInk) {
+pub(crate) fn paint_marks(draw: &Draw<'_>, look: &TrackLook, marks: &Marks, scale: &Scale, along: Along, whole: Rect, ink: &MarkInk<'_>) {
     draw.line_center(along.area.center().y);
     if along.axis == Axis::Y {
         // The ticks and labels stand beside the track, clear of the thumb that rides across it (a fader's cap), so the
@@ -543,7 +546,7 @@ pub(crate) fn paint_marks(draw: &Draw<'_>, look: &TrackLook, marks: &Marks, scal
                 edge - look.mark_length - marks.space.label_gap - size.x
             };
             let y = (along.at(scale.position(*value)) - size.y / 2.0).clamp(whole.top(), (whole.bottom() - size.y).max(whole.top()));
-            draw.text(Rect::from_min_size(Pos2::new(x, y), *size), &TextRun::new(text.as_str()).role(ink.role).color(ink.labels));
+            draw.text(Rect::from_min_size(Pos2::new(x, y), *size), &TextRun::new(text.as_str()).look(ink.text).color(ink.labels));
         }
         return;
     }
@@ -559,7 +562,7 @@ pub(crate) fn paint_marks(draw: &Draw<'_>, look: &TrackLook, marks: &Marks, scal
     }
     let label_top = top + look.mark_length + marks.space.label_gap;
     for (start, text, size) in label_starts(marks, scale, along, whole) {
-        draw.text(Rect::from_min_size(Pos2::new(start, label_top), size), &TextRun::new(text).role(ink.role).color(ink.labels));
+        draw.text(Rect::from_min_size(Pos2::new(start, label_top), size), &TextRun::new(text).look(ink.text).color(ink.labels));
     }
 }
 

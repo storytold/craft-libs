@@ -959,7 +959,7 @@ impl Component for Slider<'_> {
             }
             track::paint(&draw, &style.track, along, unfilled, fill);
         }
-        let ink = MarkInk { marks: cx.resolve(&style.track.mark_color), labels: cx.resolve(&style.mark_text.color), role: style.mark_text.role };
+        let ink = MarkInk { marks: cx.resolve(&style.track.mark_color), labels: cx.resolve(&style.mark_text.color), text: &style.mark_text };
         track::paint_marks(&draw, &style.track, self.active_marks(), &scale, along, cx.content_rect, &ink);
         let thumb_cross = self.thumb_extent(style).1;
         if let SliderFill::From(origin) = self.fill

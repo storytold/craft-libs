@@ -7,7 +7,7 @@ use crate::contract::{MeasureCx, PaintUi, Props as _};
 use crate::controls::disclosure::DisclosureGlyph;
 use crate::primitives::{IconSpec, Span, TextRun};
 use crate::runtime::env::Label;
-use crate::style::{StyleColor, TypeRole, grown};
+use crate::style::{StyleColor, TextLook, TypeRole, grown};
 use craft_behavior::{ColumnKey, Flow, Metrics, PartKey};
 use craft_theme::ControlSize;
 use egui::{Rect, Vec2, vec2};
@@ -37,6 +37,8 @@ enum Kind {
         apart: bool,
         /// The scale of a monospace run's size, `1.0` unless set ([`Adornment::scaled`]).
         scale: f32,
+        /// The case, weight and size the text is set in ([`Adornment::set_in`]); its role is `role`.
+        look: Option<TextLook>,
         size: Vec2,
     },
 }
@@ -74,7 +76,12 @@ impl Adornment {
     /// its run, which the field measures with [`Adornment::measured`] before placing it, and sits against the text
     /// with no gap between them.
     pub fn text(label: impl Into<Label>, role: TypeRole) -> Adornment {
-        Adornment { kind: Kind::Text { label: label.into(), role, mono: false, apart: false, scale: 1.0, size: Vec2::ZERO } }
+        Adornment { kind: Kind::Text { label: label.into(), role, mono: false, apart: false, scale: 1.0, look: None, size: Vec2::ZERO } }
+    }
+
+    /// [`text`](Self::text) set in `look`: its role, case, weight and size.
+    pub(crate) fn text_in(label: impl Into<Label>, look: &TextLook) -> Adornment {
+        Adornment::text(label, TypeRole::Body).set_in(look, TypeRole::Body)
     }
 
     /// A text adornment in the monospace face, as the text of a monospace field; a glyph or a button is returned as it
@@ -91,6 +98,20 @@ impl Adornment {
     pub fn in_role(mut self, role: TypeRole) -> Adornment {
         if let Kind::Text { role: own, apart: false, .. } = &mut self.kind {
             *own = role;
+        }
+        self
+    }
+
+    /// A text adornment in the letter case, weight and size of `look`, and in its role where the adornment is in `role`:
+    /// a field's prefix follows the field's text, and one given a role of its own keeps it. A glyph or a button is
+    /// returned as it is.
+    pub(crate) fn set_in(mut self, look: &TextLook, role: TypeRole) -> Adornment {
+        if let Kind::Text { role: own, look: set, .. } = &mut self.kind {
+            if *own == role {
+                // design: allow[style/text-role](an adornment that keeps a role of its own takes the rest of the look)
+                *own = look.role;
+            }
+            *set = Some(look.clone());
         }
         self
     }
@@ -129,16 +150,22 @@ impl Adornment {
         self
     }
 
-    /// The run of a text adornment.
-    fn run(label: &Label, role: TypeRole, mono: bool, scale: f32) -> TextRun<'_> {
+    /// The run of a text adornment; `None` for a glyph or a button.
+    fn run(&self) -> Option<TextRun<'_>> {
+        let Kind::Text { label, role, mono, scale, look, .. } = &self.kind else { return None };
         let span = Span::new(label.as_str());
-        TextRun::spans(vec![if mono { span.mono() } else { span }]).role(role).size_scale(scale)
+        let run = TextRun::spans(vec![if *mono { span.mono() } else { span }]).size_scale(*scale);
+        Some(match look {
+            Some(look) => run.look(&look.in_role(*role)),
+            None => run.role(*role),
+        })
     }
 
     /// The adornment with a text adornment's run measured in `cx`; a glyph or a button is returned as it is.
     pub fn measured<C: crate::contract::Component>(mut self, cx: &MeasureCx<'_, C>) -> Adornment {
-        if let Kind::Text { label, role, mono, scale, size, .. } = &mut self.kind {
-            *size = cx.layout(&Self::run(label, *role, *mono, *scale)).size();
+        let measured = self.run().map(|run| cx.layout(&run).size());
+        if let (Kind::Text { size, .. }, Some(measured)) = (&mut self.kind, measured) {
+            *size = measured;
         }
         self
     }
@@ -176,6 +203,11 @@ impl Adornment {
     /// face over its part. Text sits on the baseline of the field's line, whose text is in `line`
     /// (`Draw::text_on_line`): a unit in a smaller role than the number shares the number's baseline.
     pub fn paint(&self, ui: &mut PaintUi<'_>, rect: Rect, color: StyleColor, line: TypeRole) {
+        self.paint_at(ui, rect, color, line, 1.0);
+    }
+
+    /// [`paint`](Self::paint) beside a text set at `scale` times its role's size, whose baseline a text adornment shares.
+    pub(crate) fn paint_at(&self, ui: &mut PaintUi<'_>, rect: Rect, color: StyleColor, line: TypeRole, scale: f32) {
         match &self.kind {
             Kind::Glyph(icon) => ui.draw().icon(rect, &Self::spec(icon, Some(color))),
             Kind::Button(part, icon, name) => {
@@ -186,8 +218,10 @@ impl Adornment {
                     ui.draw().icon(half, &Self::spec(&IconSpec::glyph(glyph), Some(color)));
                 }
             }
-            Kind::Text { label, role, mono, scale, .. } => {
-                ui.draw().text_on_line(rect, &Self::run(label, *role, *mono, *scale).color(color), line);
+            Kind::Text { .. } => {
+                if let Some(run) = self.run() {
+                    ui.draw().text_on_line_at(rect, &run.color(color), line, scale);
+                }
             }
         }
     }
