@@ -5,7 +5,7 @@ use crate::theme::EdgeSeed;
 use crate::color::Rgba;
 
 /// Corner radii in logical pixels.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, craft_ui_macros::PlainData)]
 pub struct RadiusSet {
     /// Small parts: half of `control`, rounded; resolved after a theme's own shape applies, so it
     /// is not in a size set file.
@@ -31,13 +31,18 @@ pub enum Edge {
     /// No edge effect.
     #[default]
     Flat,
-    /// A two-tone bevel: `light` on the lit sides, `dark` on the shaded ones.
+    /// A bevel of two rings, each `width` wide, drawn in four tones as Windows draws its 3D edges. Which tone goes
+    /// on which ring and side depends on the surface kind (raised, window, sunken, pressed, etched).
     Bevel {
-        /// The lit edge colour.
+        /// The brightest tone (Windows' 3DHILIGHT).
         light: Rgba,
-        /// The shaded edge colour.
+        /// The tone between the face and `light` (Windows' 3DLIGHT).
+        midlight: Rgba,
+        /// The tone between the face and `dark` (Windows' 3DSHADOW).
+        shadow: Rgba,
+        /// The darkest tone (Windows' 3DDKSHADOW).
         dark: Rgba,
-        /// Line width in logical pixels.
+        /// The width of each ring in logical pixels.
         width: f32,
     },
 }
@@ -53,7 +58,7 @@ impl Edge {
 }
 
 /// The shape of the knob a value track's thumb is drawn as (a slider's, a range slider's).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, craft_ui_macros::PlainData)]
 pub enum KnobShape {
     /// A round knob as wide as it is tall.
     #[default]
@@ -63,7 +68,7 @@ pub enum KnobShape {
 }
 
 /// The shape of a colour well that stands on its own: the wells of a foreground and background pair.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, craft_ui_macros::PlainData)]
 pub enum WellShape {
     /// A square with the small corner radius.
     #[default]
@@ -210,6 +215,8 @@ pub struct BarSizes {
     pub options_narrow: f32,
     /// A dock column's bar, with its collapse chevron: a small control's height in the built-in sets.
     pub column: f32,
+    /// A timeline's overview strip: the whole timeline in miniature, with the shown window on it.
+    pub overview: f32,
 }
 
 /// Fixed sizes of controls and chrome.
@@ -274,6 +281,15 @@ pub struct SizeTokens {
     pub page: PageSizes,
     /// The small labels a canvas draws on its marks: a smart guide's distance.
     pub tag: TagSizes,
+    /// The cards that stand over the content at a corner: toasts and a job strip.
+    pub card: CardSizes,
+}
+
+/// The cards that stand over the content at a corner (a toast stack, a job strip), one width for all of them.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct CardSizes {
+    /// The width of a card, padding included, where the room allows.
+    pub width: f32,
 }
 
 /// The small labels a canvas draws on its marks (a smart guide's distance), constant on screen at every zoom.
@@ -458,6 +474,20 @@ pub struct LengthSizes {
     pub number: ControlSizes,
     /// The width of a mixer's channel strip.
     pub strip: f32,
+    /// The width of a mixer desk's narrow channel strip.
+    pub strip_narrow: f32,
+    /// The width of a mixer desk's wide channel strip.
+    pub strip_wide: f32,
+    /// The width of a mixer desk's large channel strip.
+    pub strip_large: f32,
+    /// The width of the master's strip beside narrow strips.
+    pub strip_master_narrow: f32,
+    /// The width of the master's strip beside wide strips.
+    pub strip_master_wide: f32,
+    /// The width of the master's strip beside large strips.
+    pub strip_master_large: f32,
+    /// The longest run of a channel strip's name turned to read upward, before it elides.
+    pub strip_name: f32,
 }
 
 impl LengthSizes {
@@ -509,6 +539,14 @@ pub struct PlotSizes {
     pub editor: f32,
     /// The greatest height of a plot that grows with the width it is given (a curve as wide as its panel).
     pub grown: f32,
+    /// The height of a level lane docked under a note grid (a piano roll's velocity lane).
+    pub lane: f32,
+    /// The height of a note grid's key row (a piano roll's) unless its host zooms the rows.
+    pub key_row: f32,
+    /// The least height a note grid's zoom gives its key rows.
+    pub key_row_least: f32,
+    /// The greatest height a note grid's zoom gives its key rows.
+    pub key_row_most: f32,
 }
 
 /// How tall a plot is, in control heights: the one plot-height measure, so a histogram and a property row's graph

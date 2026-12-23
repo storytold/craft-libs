@@ -3,7 +3,7 @@
 use super::BodyHooks;
 use super::placement::overlay_of;
 use super::regions::{RegionSizes, end_full_height, footer_in_body, footer_in_end, least_of};
-use super::scroll::{overflow_inset, past_end_start, scroll_of};
+use super::scroll::{Thickness, overflow_inset, past_end_start, scroll_of, scroll_strip_height};
 use crate::contract::run::ShowAt;
 use crate::contract::{ContainerProps, Mount, PadEdges, PaneEdge, ShellPane, Sizing};
 use crate::layout;
@@ -59,6 +59,22 @@ impl MeasureKey {
     pub(super) fn same_layout(&self, other: &Self) -> bool {
         self.props == other.props && self.wide == other.wide && self.squeezed == other.squeezed && self.env.measure == other.env.measure
     }
+
+    /// Where the body is placed among these inputs (`layout_memory::end_measure`).
+    pub(super) fn placement(&self) -> Placement {
+        Placement { room: self.room, given: self.given, wide: self.wide, width: self.width }
+    }
+}
+
+/// Where a body was measured: its room, whether it was given the room on each axis or sized to its content, and the
+/// line width it laid out at. A content-sized measure and one across the given room report other widths to the shared
+/// columns around by design, so only measures in one placement compare their reports.
+#[derive(PartialEq)]
+pub(super) struct Placement {
+    room: Vec2,
+    given: (bool, bool),
+    wide: bool,
+    width: Option<f32>,
 }
 
 /// The props a body was measured under, compared on the fields its measure reads.
@@ -230,10 +246,13 @@ impl<'b> BodyHooks<'b> {
     }
 
     /// Whether the container centres its body's line in the height it is given: its body is a row that does not scroll
-    /// along the height, and that height is a fixed extent (`fixed_height`). Its padding then keeps the members off the
+    /// along the height and has a fixed extent or asks to centre in its share. Padding then keeps the members off the
     /// start and end edges only (`pad_edges`).
     pub(super) fn centres_line(&self, props: &ContainerProps) -> bool {
-        self.given.1 && self.fixed_height && unwrapped_row(props) && !scroll_of(props).is_some_and(|scroll| scroll.vertical_on())
+        self.given.1
+            && (self.fixed_height || props.center_line)
+            && unwrapped_row(props)
+            && !scroll_of(props).is_some_and(|scroll| scroll.vertical_on())
     }
 
     /// The edges the container's padding tier applies to: `ContainerProps::pad_edges`, or the start and end edges where
@@ -409,10 +428,12 @@ impl<'b> BodyHooks<'b> {
         } else if let Some(scroll) = scroll_of(props) {
             // The measured body includes its horizontal bar. The extent does not: reserve the lane too before
             // capping growth, or the real view will take that height away from otherwise-fitting content.
-            let extent = Vec2::new(self.last_extent.0, self.last_extent.1);
+            let (width, height) = self.last_extent;
             let measured = self.measured_body.unwrap_or(Vec2::ZERO);
-            let lane = overflow_inset(scroll, extent, measured, scroll_bar_thickness(tokens)).y;
-            content.max(extent.y + lane)
+            // At that height the content fits along y: the vertical bar's lane is gone and causes no overflow along x.
+            let thick = Thickness { strip: scroll_strip_height(tokens), bar: scroll_bar_thickness(tokens) };
+            let lane = overflow_inset(scroll, Vec2::new(width, 0.0), measured, thick).y;
+            content.max(height + lane)
         } else {
             content
         };
@@ -538,6 +559,13 @@ impl<'b> BodyHooks<'b> {
             let placement = super::placement::shown_placement(ctx, id, props.save.as_ref(), &overlay, None, screen, tokens);
             if let (Some(_), Some(size)) = (placement.pos, placement.size) {
                 return Vec2::from(size);
+            }
+            // A sized layer hung from its anchor (the user's size, or the size it opens at) shows at that size within
+            // the room the anchor leaves (`LayerHost`); the opener's flow may offer no bounded room at all (an options
+            // bar's row is unbounded along x), where a body that fills it would take an infinite width.
+            let opening = overlay.opens_at_size.then_some(overlay.size).flatten().map(|size| size.max(overlay.size_limits.min));
+            if let Some(size) = placement.size.map(Vec2::from).or(opening) {
+                return size.min(Self::layer_room(ctx, env, &overlay).size());
             }
         }
         match (overlay_of(props), self.fixed) {

@@ -56,17 +56,18 @@ use std::sync::Arc;
 #[command(prefix = "presetItem")]
 #[non_exhaustive]
 pub enum PresetItemCommands {
+    // The rows also run inside a modal dialog: a preset picker in a dialog renames and deletes its presets there.
     /// Delete the preset.
-    #[command(label = "Delete")]
+    #[command(modal = "in_dialogs", label = "Delete")]
     Delete,
     /// Delete the group and the presets in it.
-    #[command(label = "Delete Group")]
+    #[command(modal = "in_dialogs", label = "Delete Group")]
     DeleteGroup,
     /// Rename the preset.
-    #[command(label = "Rename…")]
+    #[command(modal = "in_dialogs", label = "Rename…")]
     Rename,
     /// Rename the group.
-    #[command(label = "Rename Group…")]
+    #[command(modal = "in_dialogs", label = "Rename Group…")]
     RenameGroup,
 }
 
@@ -1259,6 +1260,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser<'_,
                 }),
                 empty: empty_text.clone(),
                 no_match: no_match.clone(),
+                footed: has_footer,
                 mark: mark.clone(),
                 sent: Outbox::new(&mut sent),
             };
@@ -1422,6 +1424,9 @@ struct ListProps<'p, 'a, K: 'static> {
     host: Option<Host<'p, 'a, K>>,
     empty: Option<Label>,
     no_match: Option<Label>,
+    /// A footer shares the browser's room: the empty message then shows inside the list, which keeps to the room the
+    /// footer leaves, instead of as a notice as tall as its wrapped text.
+    footed: bool,
     mark: Option<PresetMark>,
     sent: Outbox<'p, ListRun<K>>,
 }
@@ -1535,6 +1540,7 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
     };
     let list_accepts = |drag: &ListDrag<BrowserKey>, over: Option<&BrowserKey>, insert: usize| insert <= shown.len() && accepts(drag, over, insert);
     let rename_row = |key: &BrowserKey| key.preset::<K>().is_some_and(|key| source.can_rename(key));
+    let rename_problem = |key: &BrowserKey, name: &str| source.rename_problem(key.preset::<K>()?, name);
     let paint = |row: &PresetRow<K>, selected: bool| {
         let key = row.key.clone();
         let preview = row.preview.clone();
@@ -1547,8 +1553,9 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
         }
     };
 
-    // An empty browser with a body after it shows its message as the list's empty state, so the body follows it. A
-    // group search that matches nothing leaves the presets blank, with no message.
+    // An empty browser with a body after it or a footer under it shows its message as the list's empty state, so the
+    // body follows it and the message keeps above the footer. A group search that matches nothing leaves the presets
+    // blank, with no message.
     let nothing = shown.is_empty() && actions.is_empty();
     let blank = nothing && !query.is_empty() && props.group_search;
     let message = || {
@@ -1558,7 +1565,7 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
             props.no_match.clone().unwrap_or_else(|| words.no_match.clone())
         }
     };
-    let (response, map, pass) = if nothing && !blank && after.is_none() {
+    let (response, map, pass) = if nothing && !blank && after.is_none() && !props.footed {
         let response = Notice::new(Tone::Neutral, message()).layout(NoticeLayout::Centred).show(ui).response;
         (response, Rc::new(RowMap { rows, displayed: Vec::new() }), Pass { seen: Vec::new(), grid: Vec::new() })
     } else if view == PresetView::Grid && (!nothing || blank) {
@@ -1599,6 +1606,7 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
             .deletable(delete_keys)
             .rows_stamp(stamp)
             .can_rename(rename_row)
+            .rename_check(rename_problem)
             .can_drag(can_drag)
             .accepts(accepts)
             .card_columns(usize::from(columns));
@@ -1685,6 +1693,7 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
             .deletable(delete_keys)
             .rows_stamp(stamp)
             .can_rename(rename_row)
+            .rename_check(rename_problem)
             .can_drag(can_drag)
             .accepts(list_accepts);
         if props.mark.is_some() {
@@ -1956,11 +1965,12 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
                     }
                 }
                 Seen::Rename(edit) => {
-                    let ended = matches!(edit.phase(), Some(GesturePhase::Commit) | None);
-                    if let (true, Some(rename)) = (ended, edit.value())
+                    if let EditEvent::Commit { before, after: rename, .. } | EditEvent::Set { before, after: rename, .. } = &edit
                         && let Some(key) = rename.key.preset::<K>()
-                        && let Some(text) = row_of(key)
-                            .and_then(|at| inline_name(&rows[at].label, &rename.name, props.allow_empty_inline_rename && !rows[at].is_group()))
+                        && let Some(text) = row_of(key).and_then(|at| {
+                            let previous = before.same().map_or(rows[at].label.as_str(), |rename| rename.name.as_str());
+                            inline_name(previous, &rename.name, props.allow_empty_inline_rename && !rows[at].is_group())
+                        })
                     {
                         events.push(PresetEvent::Rename { key: key.clone(), text: text.to_owned() });
                     }

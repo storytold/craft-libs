@@ -30,7 +30,11 @@ fn with_item_facts<R>(ui: &mut Ui, at: crate::runtime::access::SetPosition, body
         menu_open: false,
         view: egui::Rect::EVERYTHING,
     };
-    let installed = Env::install_for(ui, Env::of(ui).derive_local(|scoped| scoped.item_facts = Some(Arc::new(facts))));
+    let env = Env::of(ui).derive_local(|scoped| {
+        scoped.item_facts = Some(Arc::new(facts));
+        scoped.sweep_group = None;
+    });
+    let installed = Env::install_for(ui, env);
     let shown = body(ui, id);
     Env::restore(ui.ctx(), installed);
     shown
@@ -167,6 +171,8 @@ impl<K> Default for Lead<K> {
 struct Renaming<K> {
     key: Option<K>,
     draft: String,
+    /// The item's text when the editor opened, even if its displayed text changes during the edit.
+    original: Option<String>,
     gesture: GestureId,
     focused: bool,
     /// The field has held the focus: losing it afterwards ends the rename.
@@ -177,7 +183,7 @@ struct Renaming<K> {
 
 impl<K> Default for Renaming<K> {
     fn default() -> Self {
-        Renaming { key: None, draft: String::new(), gesture: GestureId::default(), focused: false, held: false, proposed: false }
+        Renaming { key: None, draft: String::new(), original: None, gesture: GestureId::default(), focused: false, held: false, proposed: false }
     }
 }
 
@@ -246,6 +252,8 @@ pub(super) struct ItemsHooks<'s, 'r, C: Collection> {
     in_view: bool,
     /// The collection shows at most `max_rows` rows: its height is bounded by its rows, whatever its sizing.
     capped: bool,
+    /// The least height of a collection that fills along its rows: its header and `min_rows` rows, with its padding.
+    least_height: f32,
     /// The distance one wheel notch scrolls the rows, from `CollectionProps::notch`.
     notch: craft_behavior::WheelNotch,
     /// The axis the rows overflow along.
@@ -368,6 +376,7 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
             own_wheel: false,
             in_view: false,
             capped: false,
+            least_height: 0.0,
             notch: craft_behavior::WheelNotch::DEFAULT,
             overflow: Axis::Y,
             selection: C::Selection::default(),

@@ -10,7 +10,7 @@ use crate::runtime::access::scope::{self};
 use crate::runtime::egui::{alloc, child};
 use crate::runtime::env::Env;
 use crate::runtime::memory::sub;
-use craft_behavior::{ColumnWidth, Flow, LabelColumn};
+use craft_behavior::{ColumnKey, ColumnWidth, Flow, LabelColumn};
 use egui::{Align, Rect, Ui, UiBuilder, Vec2};
 
 /// Where the label step put the label and the control.
@@ -24,6 +24,9 @@ pub(crate) struct Placed {
     /// The width a caption above its control takes whole (its own width, at most its cell's); the field is never
     /// narrower, so the caption shows whole. 0 for a label beside or after its control.
     pub caption: f32,
+    /// The group's label column the control starts past and the width it read, for a control placed after the
+    /// column (beside its label, under a hidden label, or a row after its control indented past the column).
+    pub column: Option<(ColumnKey, f32)>,
 }
 
 /// The `After` placement: the control's cell first, then the gap, then the label. A leaf control (a box, circle or
@@ -41,7 +44,7 @@ fn place_after(ctx: &egui::Context, input: &LabelIn<'_>, flow: Flow, gap: f32, l
         let label_drop = (line - first_line) / 2.0;
         let label = Flow::new(rest.rect(), rtl).align(Vec2::new(label_width, label.y), Align::Min, Align::Min).translate(Vec2::new(0.0, label_drop));
         let control = control_cell.translate(Vec2::new(0.0, (line - control_cell.height()) / 2.0));
-        return Placed { label, control, trailing: Rect::NOTHING, caption: 0.0 };
+        return Placed { label, control, trailing: Rect::NOTHING, caption: 0.0, column: None };
     }
     let control_baseline = crate::layout::control_baseline(ctx, input.scope, input.size, label, label_baseline);
     let drop = control_baseline.map_or(0.0, |control| control - label_baseline);
@@ -49,17 +52,17 @@ fn place_after(ctx: &egui::Context, input: &LabelIn<'_>, flow: Flow, gap: f32, l
     let label_size = Vec2::new(label_width, label.y);
     let label = Flow::new(rest.rect(), rtl).align(label_size, Align::Min, Align::Min).translate(Vec2::new(0.0, label_drop));
     let control = Rect::from_min_max(egui::pos2(control_cell.left(), control_cell.top() + control_drop), control_cell.max);
-    Placed { label, control, trailing: Rect::NOTHING, caption: 0.0 }
+    Placed { label, control, trailing: Rect::NOTHING, caption: 0.0, column: None }
 }
 
 /// The rect a hidden label leaves for its control. In a body whose labelled rows share a label column the label
 /// still takes the column, so the control starts in the control column, unless the app starts a form's such rows at
 /// the row's start ([`UncaptionedRows::Start`]; an inspector's stay in its value column); elsewhere, or where the row
-/// is too narrow for the column, the control takes the row.
-pub(super) fn hidden_control(ctx: &egui::Context, env: &Env, input: &LabelIn<'_>, flow: Flow, gap: f32) -> Rect {
+/// is too narrow for the column, the control takes the row. With the column it starts past.
+pub(super) fn hidden_control(ctx: &egui::Context, env: &Env, input: &LabelIn<'_>, flow: Flow, gap: f32) -> (Rect, Option<f32>) {
     let starts = env.values.get::<UncaptionedRows>() == UncaptionedRows::Start && env.values.get::<LabelScheme>() == LabelScheme::Form;
     if input.side.layout != FieldLayout::Beside || starts {
-        return input.row;
+        return (input.row, None);
     }
     match shared_labels(ctx, input, gap, 0.0).filter(|column| *column > 0.0) {
         Some(column) if input.room >= column + gap + input.control_min => {
@@ -69,15 +72,15 @@ pub(super) fn hidden_control(ctx: &egui::Context, env: &Env, input: &LabelIn<'_>
                 crate::layout::note_beside(ctx, &crate::layout::LABELS, column);
             }
             let (_, rest) = flow.take_start(column);
-            rest.take_start(gap).1.rect()
+            (rest.take_start(gap).1.rect(), Some(column))
         }
-        Some(_) => input.row,
+        Some(_) => (input.row, None),
         None => {
             // No row has reported the column yet: the control takes the row only until one does.
             if input.help.is_some() {
                 crate::layout::note_beside(ctx, &crate::layout::LABELS, 0.0);
             }
-            input.row
+            (input.row, None)
         }
     }
 }
@@ -140,7 +143,8 @@ pub(super) fn shared_column(ctx: &egui::Context, gap: f32, own: f32, row: Column
         return Some(width);
     }
     let least = crate::layout::ambient_width(ctx, &crate::layout::LABEL_CONTROL, row.control_min)?;
-    // A field that cannot fit its natural shared column makes the whole group use the stacked layout.
+    // A field that cannot fit its control beside the natural column stacks under its label. The column then keeps its
+    // natural width rather than shrink for that field, and every other row decides from its own control's least.
     let stack = if !row.leaf && width + gap + row.control_min > room {
         crate::layout::ambient_width(ctx, &crate::layout::LABEL_STACK, row.control_min).unwrap_or(stack)
     } else {
@@ -206,7 +210,7 @@ fn beside_column(
 }
 
 /// Decides where the label and the control of `input` sit, from `input.control_min`, `input.room` and the group's
-/// label column. Shows and records nothing.
+/// label column. Shows nothing. It reports the row's own width to that column, the same each time it is asked in a pass.
 pub(super) fn decide(ctx: &egui::Context, env: &Env, input: &LabelIn<'_>, kids: &Ui, leaf: &mut LabelLeaf, glyph: bool, flow: Flow) -> Placed {
     let rtl = env.direction.is_rtl();
     let gap = label_gap(env);
@@ -248,7 +252,7 @@ pub(super) fn decide(ctx: &egui::Context, env: &Env, input: &LabelIn<'_>, kids: 
         // room.
         let drop = (metrics.height.min(cell.height()) - natural.y).max(0.0) / 2.0;
         let label = Flow::new(rest.rect(), rtl).align(Vec2::new(width, natural.y), Align::Min, Align::Min).translate(Vec2::new(0.0, drop));
-        return Placed { label, control: cell, trailing: Rect::NOTHING, caption: 0.0 };
+        return Placed { label, control: cell, trailing: Rect::NOTHING, caption: 0.0, column: None };
     }
     let key = if glyph { crate::layout::GLYPHS } else { crate::layout::LABELS };
     let mut read = false;
@@ -309,7 +313,8 @@ pub(super) fn decide(ctx: &egui::Context, env: &Env, input: &LabelIn<'_>, kids: 
 
     if input.side.layout == FieldLayout::After {
         let flow = if indent > 0.0 { flow.take_start(indent).1 } else { flow };
-        place_after(ctx, input, flow, gap, label_natural, baseline, leaf.first_line.get())
+        let read = after_column.filter(|column| *column > 0.0).map(|column| (key, column));
+        Placed { column: read, ..place_after(ctx, input, flow, gap, label_natural, baseline, leaf.first_line.get()) }
     } else {
         let placed = crate::layout::place_label(
             kids,
@@ -339,7 +344,8 @@ pub(super) fn decide(ctx: &egui::Context, env: &Env, input: &LabelIn<'_>, kids: 
         } else {
             label.min.x += step;
         }
-        Placed { label, control: placed.control, trailing: Rect::NOTHING, caption }
+        let read = (read && !stacks && !pinned).then_some((key, column));
+        Placed { label, control: placed.control, trailing: Rect::NOTHING, caption, column: read }
     }
 }
 
@@ -382,17 +388,37 @@ pub(crate) fn label_gap(env: &Env) -> f32 {
 /// measuring run calls it after the body ran, with the control minimum that run recorded.
 pub(crate) fn control_after(ui: &mut Ui, env: &Env, input: &LabelIn<'_>) -> Placed {
     let ctx = ui.ctx().clone();
+    control_in(&ctx, env, input, |builder| alloc::child(ui, builder.scope_id(sub(input.scope, "label_ui"))))
+}
+
+/// Where `run` puts the control, asked in `ui` before the body step runs it. The label is measured apart from `ui`, and
+/// no transcript around keeps the question: the label step reads the same facts again.
+pub(crate) fn control_ahead(ui: &Ui, env: &Env, input: &LabelIn<'_>) -> Placed {
+    let ctx = ui.ctx().clone();
+    crate::runtime::layout_memory::boundary(&ctx, true, || {
+        control_in(&ctx, env, input, |builder| {
+            let builder = builder.layer_id(ui.layer_id()).sizing_pass().invisible();
+            Ui::new(ctx.clone(), sub(input.scope, "label_ahead"), builder)
+        })
+    })
+}
+
+/// The label step's decision without the label: `open` opens the `Ui` the label is measured in, for a label that shows
+/// a leaf.
+fn control_in(ctx: &egui::Context, env: &Env, input: &LabelIn<'_>, open: impl FnOnce(UiBuilder) -> Ui) -> Placed {
     let flow = Flow::new(input.row, env.direction.is_rtl());
     let content = input.trailing.x > 0.0;
     if input.side.shows_no_leaf(content) {
+        let (control, column) = hidden_control(ctx, env, input, flow, label_gap(env));
         return Placed {
             label: Rect::NOTHING,
-            control: hidden_control(&ctx, env, input, flow, label_gap(env)),
+            control,
+            column: column.map(|column| (crate::layout::LABELS, column)),
             trailing: Rect::NOTHING,
             caption: 0.0,
         };
     }
-    let reset = scope::last_reset(&ctx, input.scope);
+    let reset = scope::last_reset(ctx, input.scope);
     let slot = reset_slot(env, input.side, reset.is_some());
     let mut leaf = LabelLeaf::new(input.side.kind.shown(input.text).clone(), slot);
     leaf.resettable = reset.is_some();
@@ -408,10 +434,9 @@ pub(crate) fn control_after(ui: &mut Ui, env: &Env, input: &LabelIn<'_>) -> Plac
         }
     }
     let glyph = leaf.glyph.is_some();
-    let builder = UiBuilder::new().max_rect(input.row).layout(child::pinned_layout()).scope_id(sub(input.scope, "label_ui"));
-    let kids = alloc::child(ui, builder);
+    let kids = open(UiBuilder::new().max_rect(input.row).layout(child::pinned_layout()));
     let installed = Env::install_for(&kids, crate::contract::cx::child_env(env, &crate::contract::cx::Under::new(input.enabled, input.size)));
-    let placed = decide(&ctx, env, input, &kids, &mut leaf, glyph, flow);
-    Env::restore(&ctx, installed);
+    let placed = decide(ctx, env, input, &kids, &mut leaf, glyph, flow);
+    Env::restore(ctx, installed);
     placed
 }

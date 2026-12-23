@@ -110,6 +110,7 @@ mod codec;
 mod hosted;
 mod import_offer;
 pub(crate) mod keyboard;
+pub(crate) mod page;
 mod pages;
 pub(crate) mod recorder;
 mod review;
@@ -125,6 +126,7 @@ mod words;
 pub use codec::ChordCodec;
 pub use hosted::{HostedShortcuts, ShortcutsAnswer};
 pub use import_offer::{ImportOffer, ImportOfferWords, NoOffer, OfferAnswer, OfferRecord};
+pub use page::{BindingEdit, ShortcutEdit, ShortcutsPage, ShortcutsPageOutput};
 pub use pages::{DialogSnapshot, DialogTab, ReviewCode, ReviewEntry, ReviewSnapshot};
 pub use recorder::{ChordRecorder, RecorderOutput};
 pub use state::DialogState;
@@ -265,12 +267,55 @@ pub struct Area {
     pub heading: Option<&'static str>,
     /// The search field's placeholder while this entry is shown. `None`: no placeholder.
     pub search_hint: Option<&'static str>,
+    /// The entry lists its commands as their menus' tree: each top-level menu and each submenu is a row that opens and
+    /// closes, the top-level menus closed while no search is typed, a submenu's name ending in ">", every level
+    /// indented one step more, and a search opens the parents of every hit.
+    pub tree: bool,
+    /// The top-level menus of a tree in the order the app's menu bar shows them; a menu it leaves out follows them in
+    /// catalog order. Empty: catalog order.
+    pub tree_order: &'static [&'static str],
+    /// A command's place in the app's menus, smaller first: a tree lists its commands in this order, each menu where
+    /// its first command comes, so menus and commands read as the menu bar shows them. `None`: catalog order.
+    pub tree_rank: Option<fn(&CommandDef) -> usize>,
+    /// A command's second and later shortcuts show on rows of their own below its row, with an empty command cell.
+    pub key_rows: bool,
+    /// Optional display rank for this area's rows. Unranked rows follow ranked rows in catalog order.
+    pub order: Option<fn(&CommandDef) -> Option<usize>>,
+    /// Whether command icons are shown beside labels in this area.
+    pub show_icons: bool,
 }
 
 impl Area {
     /// An entry with the id `id`, shown as `label`, listing the catalog entries `rows` returns true for.
     pub const fn new(id: &'static str, label: &'static str, rows: fn(&CommandDef) -> bool) -> Self {
-        Area { id, label, rows, heading: None, search_hint: None }
+        Area {
+            id,
+            label,
+            rows,
+            heading: None,
+            search_hint: None,
+            tree: false,
+            tree_order: &[],
+            tree_rank: None,
+            key_rows: false,
+            order: None,
+            show_icons: false,
+        }
+    }
+
+    /// Show the catalog's optional command icons beside labels in this area.
+    #[must_use]
+    pub const fn with_icons(mut self) -> Self {
+        self.show_icons = true;
+        self
+    }
+
+    /// Show this area as a flat list sorted by a display-only rank. Equal and unranked rows retain catalog order.
+    /// This does not change the keymap or other areas.
+    #[must_use]
+    pub const fn order_by(mut self, order: fn(&CommandDef) -> Option<usize>) -> Self {
+        self.order = Some(order);
+        self
     }
 
     /// The entry with `heading` over the command column while it is shown.
@@ -284,6 +329,36 @@ impl Area {
     #[must_use]
     pub const fn search_hint(mut self, hint: &'static str) -> Self {
         self.search_hint = Some(hint);
+        self
+    }
+
+    /// The entry listed as its menus' tree ([`Area::tree`]).
+    #[must_use]
+    pub const fn tree(mut self) -> Self {
+        self.tree = true;
+        self
+    }
+
+    /// The entry listed as its menus' tree, its top-level menus in the order `menus` gives ([`Area::tree_order`]).
+    #[must_use]
+    pub const fn tree_order(mut self, menus: &'static [&'static str]) -> Self {
+        self.tree = true;
+        self.tree_order = menus;
+        self
+    }
+
+    /// The entry listed as its menus' tree, its commands in the order `rank` gives ([`Area::tree_rank`]).
+    #[must_use]
+    pub const fn tree_rank(mut self, rank: fn(&CommandDef) -> usize) -> Self {
+        self.tree = true;
+        self.tree_rank = Some(rank);
+        self
+    }
+
+    /// The entry with each shortcut after a command's first on a row of its own ([`Area::key_rows`]).
+    #[must_use]
+    pub const fn key_rows(mut self) -> Self {
+        self.key_rows = true;
         self
     }
 }
@@ -416,6 +491,9 @@ pub struct Options {
     /// The name, already translated, that edits of a built-in set are saved under. `None`: the dialog's own
     /// "Custom".
     pub custom_set_name: Option<String>,
+    /// Display labels for built-in shortcut sets, keyed by their stored names. Unlisted built-ins and
+    /// user-created sets are displayed by name. The labels do not change profile keys or exports.
+    pub builtin_set_labels: BTreeMap<String, String>,
     /// Ask.
     pub conflicts: ConflictMode,
     /// true: Keep Both is offered.
@@ -515,6 +593,7 @@ impl Default for Options {
             size: None,
             editable: true,
             custom_set_name: None,
+            builtin_set_labels: BTreeMap::new(),
             conflicts: ConflictMode::Ask,
             allow_keep: true,
             double_press: false,

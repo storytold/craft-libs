@@ -305,6 +305,35 @@ fn a_press_whose_root_was_not_shown_ends_with_one_removed_cancel() {
     assert_eq!(activations, 0);
 }
 
+/// An idle arena has no reason to find each member in the previous list. When the
+/// pointer enters and presses in one frame the part under it must still receive the click.
+#[trial]
+fn idle_members_skip_previous_list_searches_and_the_first_press_finds_its_part() {
+    use craft_ui::testing::known_member_lookups;
+
+    let names = ["A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L", "M", "N", "O", "P"];
+    let tile = |index: usize| rect(20.0 + 32.0 * index as f32, 40.0, 30.0, 30.0);
+    let id = ProbeRoot::id("tiles");
+    let mut root = ProbeRoot::new("tiles", rect(10.0, 20.0, 540.0, 80.0), Sense::empty()).arena();
+    for (index, name) in names.into_iter().enumerate() {
+        let area = tile(index);
+        root = root.member(ProbeMember::new(name, area, Sense::empty()).part(ProbePart::new(BACKGROUND, area, Sense::CLICK)));
+    }
+    let (mut show, log) = scene(vec![root]);
+    let mut frames = Frames::new();
+    frames.idle(2, &mut show);
+    let before = known_member_lookups(&frames.ctx, id);
+    frames.idle(3, &mut show);
+    assert_eq!(known_member_lookups(&frames.ctx, id), before, "no previous member searches while idle");
+    enter_and_click(&mut frames, tile(names.len() - 1).center(), &mut show);
+    let searches = known_member_lookups(&frames.ctx, id) - before;
+    assert!(searches < names.len() as u64, "one hit caused {searches} previous member searches");
+    let log = log.borrow();
+    let hits: Vec<_> = names.into_iter().filter(|name| downs(&log.member_phases(0, name, Some(BACKGROUND))) != 0).collect();
+    assert_eq!(hits, ["P"]);
+    assert!(log.member_phases(0, "P", Some(BACKGROUND)).iter().any(PressPhase::is_click));
+}
+
 /// A root with many parts reads them without searching its last-pass parts for each one: only a part that a hit of
 /// the pass names is looked up, and the hovered part still reads hover.
 #[trial]

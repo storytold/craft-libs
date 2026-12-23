@@ -674,6 +674,150 @@ fn a_pointer_autoscroll_release_replaces_the_move_snap_lines_in_the_same_pass() 
     assert_eq!(committed_lines.get(), Some(1), "only the final sample's snap line remains");
 }
 
+#[derive(Default)]
+struct DragScrollProbe {
+    hovered: Option<Pos2>,
+    pressed: Option<Pos2>,
+    drags: Vec<(Pos2, bool)>,
+    released: Option<Pos2>,
+    carrying: bool,
+}
+
+impl CanvasTool for DragScrollProbe {
+    fn hover(&mut self, pointer: &ToolPointer, _: &mut ToolContext<'_>) {
+        self.hovered = Some(pointer.pos);
+    }
+
+    fn press(&mut self, pointer: &ToolPointer, _: &mut ToolContext<'_>) -> ToolAction {
+        self.pressed = Some(pointer.pos);
+        ToolAction::Claimed
+    }
+
+    fn drag(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
+        self.carrying = !cx.space().expect("the document view").view.rect.contains(pointer.pos);
+        self.drags.push((pointer.pos, self.autoscrolls()));
+    }
+
+    fn release(&mut self, pointer: &ToolPointer, _: &mut ToolContext<'_>) {
+        self.released = Some(pointer.pos);
+    }
+
+    fn cancel(&mut self, _: CancelReason, _: &mut ToolContext<'_>) {}
+
+    fn paint(&self, _: &Draw<'_>, _: &ToolContext<'_>) {}
+
+    fn takes_every_move(&self) -> bool {
+        true
+    }
+
+    fn autoscrolls(&self) -> bool {
+        !self.carrying
+    }
+
+    fn command_form(&self) -> ToolPath {
+        ToolPath::Command("the Move tool")
+    }
+}
+
+struct DragScrollFixture {
+    fixture: Fixture,
+    tool: Rc<RefCell<DragScrollProbe>>,
+    view: Rc<Cell<Option<CanvasView>>>,
+    reply: Rc<RefCell<ToolHostResponse>>,
+}
+
+impl DragScrollFixture {
+    fn dragging() -> Self {
+        let tool = Rc::new(RefCell::new(DragScrollProbe::default()));
+        let reply = Rc::new(RefCell::new(ToolHostResponse::default()));
+        let observed = Rc::clone(&reply);
+        let (mut fixture, view) = scroll_canvas_observing(Rc::clone(&tool), 0.0, move |reply| {
+            *observed.borrow_mut() = reply.clone();
+        });
+        fixture.pixels_per_point(1.0).settle();
+        let initial = view.get().expect("the canvas ran");
+        let center = initial.rect.center();
+        fixture.frame(vec![pointer::moved(center)]);
+        assert_eq!(tool.borrow().hovered, Some(center));
+        fixture.frame(vec![pointer::press(center)]);
+        assert_eq!(tool.borrow().pressed, Some(center));
+        assert_eq!(reply.borrow().gesture, Some(GesturePhase::Begin));
+
+        let held = center + BY;
+        fixture.frame(vec![pointer::moved(held)]);
+        assert_eq!(reply.borrow().gesture, Some(GesturePhase::Update));
+        assert_eq!(tool.borrow().drags, [(held, true)], "the interior drag reached the tool and can autoscroll");
+        let rig = Self { fixture, tool, view, reply };
+        rig.assert_no_scroll(initial);
+        rig
+    }
+
+    fn assert_no_scroll(&self, before: CanvasView) {
+        let reply = self.reply.borrow();
+        assert_eq!(
+            (reply.past_edge, reply.scroll, self.view.get()),
+            (None, None, Some(before)),
+            "the frame must leave no edge request, scroll, or view movement"
+        );
+    }
+
+    fn check_moves(&mut self, first: Pos2, last: Pos2, last_autoscrolls: bool) {
+        let before = self.tool.borrow().drags.len();
+        self.fixture.frame(vec![pointer::moved(first), pointer::moved(last)]);
+        let tool = self.tool.borrow();
+        assert_eq!(tool.drags[before..], [(first, true), (last, last_autoscrolls)], "check each delivered drag and its autoscroll eligibility");
+        assert_eq!(self.reply.borrow().gesture, Some(GesturePhase::Update), "the gesture is still dragging");
+    }
+
+    fn release_without_scrolling(&mut self, at: Pos2, before: CanvasView) {
+        self.fixture.frame(vec![pointer::release(at)]);
+        assert_eq!(self.tool.borrow().released, Some(at));
+        assert_eq!(self.reply.borrow().gesture, Some(GesturePhase::Commit));
+        self.assert_no_scroll(before);
+        self.fixture.idle(1);
+        assert_eq!(self.reply.borrow().gesture, None);
+        self.assert_no_scroll(before);
+    }
+}
+
+#[trial]
+fn a_drag_returning_from_the_edge_to_the_center_in_one_frame_does_not_autoscroll() {
+    let mut control = DragScrollFixture::dragging();
+    let before = control.view.get().unwrap();
+    let center = before.rect.center();
+    let edge = Pos2::new(before.rect.right() - 1.0, center.y);
+    control.check_moves(center, edge, true);
+    {
+        let reply = control.reply.borrow();
+        let past = reply.past_edge.expect("the last drag in the edge band reports edge depth");
+        let scroll = reply.scroll.expect("the last drag in the edge band requests scroll");
+        assert!(past.x > 0.0 && scroll.x > 0.0, "the edge request and scroll point right");
+    }
+    let moved = control.view.get().unwrap();
+    assert!(moved.center.x > before.center.x, "the app's view moves toward the right edge");
+    assert_eq!(moved.center.y, before.center.y);
+
+    let mut rig = DragScrollFixture::dragging();
+    let before = rig.view.get().unwrap();
+    let center = before.rect.center();
+    let edge = Pos2::new(before.rect.right() - 1.0, center.y);
+    rig.check_moves(edge, center, true);
+    rig.assert_no_scroll(before);
+    rig.release_without_scrolling(center, before);
+}
+
+#[trial]
+fn a_drag_that_starts_carrying_after_an_edge_move_in_one_frame_does_not_autoscroll() {
+    let mut rig = DragScrollFixture::dragging();
+    let before = rig.view.get().unwrap();
+    let y = before.rect.center().y;
+    let edge = Pos2::new(before.rect.right() - 1.0, y);
+    let outside = Pos2::new(before.rect.right() + 24.0, y);
+    rig.check_moves(edge, outside, false);
+    rig.assert_no_scroll(before);
+    rig.release_without_scrolling(outside, before);
+}
+
 type BandCanvas = (Fixture, Rc<RefCell<Band>>, Rc<Cell<Option<CanvasView>>>);
 
 /// A canvas inset in the room, so the window has room outside it, shown as an app runs it: the document is zoomed in
@@ -1080,6 +1224,8 @@ impl CanvasTool for Probe {
 struct Setup {
     momentary: Option<Momentary>,
     smart_color: Option<DataColor>,
+    /// `Canvas::whole_pixel_smart_lines`.
+    whole_pixel_lines: bool,
     /// Set by a trial: the next pass is discarded after the host ran, so egui runs it again in the same frame.
     rerun: Rc<Cell<bool>>,
     /// Requests explicit cancellation through the host on the next canvas body pass.
@@ -1116,7 +1262,10 @@ impl Rig {
         let (shown_command, shown_alt) = (Rc::clone(&command), Rc::clone(&alt));
         let mut fixture = Fixture::new(move |ui| {
             let room = ui.available_rect_before_wrap();
-            let mut shown = Canvas::new("Document").document(DOCUMENT).view(CanvasView::new(room, Point::new(600.0, 450.0), 1.0));
+            let mut shown = Canvas::new("Document")
+                .document(DOCUMENT)
+                .view(CanvasView::new(room, Point::new(600.0, 450.0), 1.0))
+                .whole_pixel_smart_lines(setup.whole_pixel_lines);
             if let Some(snap) = &snap {
                 shown = shown.snap(snap.clone());
             }
@@ -3365,7 +3514,7 @@ fn a_keyless_momentary_hand_lasts_until_its_release() {
 
 #[trial]
 fn matched_smart_lines_are_drawn_and_reported() {
-    let shapes = |smart: bool, color: Option<DataColor>| {
+    let shapes = |smart: bool, color: Option<DataColor>, whole: bool| {
         let log = Log::default();
         let mut targets = SnapTargets::new();
         targets.add(SnapTarget::new(Axis::Y, 100.0, SnapKind::LayerEdge));
@@ -3373,22 +3522,30 @@ fn matched_smart_lines_are_drawn_and_reported() {
         options.smart_guides = smart;
         let mut main = Probe::new("main", &log);
         main.snaps = true;
-        let mut rig = Rig::with(main, &log, Some(Snap::new(Arc::new(targets), options)), Setup { smart_color: color, ..Setup::default() });
+        let setup = Setup { smart_color: color, whole_pixel_lines: whole, ..Setup::default() };
+        let mut rig = Rig::with(main, &log, Some(Snap::new(Arc::new(targets), options)), setup);
         rig.fixture.idle(2);
         let reported = rig.snapped.borrow().len();
         (rig.fixture.frame_shapes(), reported)
     };
-    let (on, reported_on) = shapes(true, None);
-    let (off, reported_off) = shapes(false, None);
+    let (on, reported_on) = shapes(true, None, false);
+    let (off, reported_off) = shapes(false, None, false);
     let (on, off) = (on.len(), off.len());
     assert!(reported_on > 0 && reported_off > 0, "the lines reach the response whatever the option: {reported_on}, {reported_off}");
     assert!(on > off, "smart kinds are painted only with Smart Guides on: {on} shapes vs {off}");
 
     let color = Color32::from_rgb(12, 200, 34);
-    let (coloured, _) = shapes(true, Some(DataColor(color)));
-    assert!(coloured.iter().any(|shape| strokes_in(shape, color)), "a smart line is drawn in `smart_guide_color` when it is set");
-    let (plain, _) = shapes(true, None);
-    assert!(!plain.iter().any(|shape| strokes_in(shape, color)), "and not otherwise");
+    let (coloured, _) = shapes(true, Some(DataColor(color)), false);
+    // A line on a pixel boundary is drawn at half strength on the pixel on each side of it.
+    let drawn = color.gamma_multiply(0.5);
+    assert!(coloured.iter().any(|shape| strokes_in(shape, drawn)), "a smart line is drawn in `smart_guide_color` when it is set");
+    let (plain, _) = shapes(true, None, false);
+    assert!(!plain.iter().any(|shape| strokes_in(shape, drawn)), "and not otherwise");
+
+    let (whole, _) = shapes(true, Some(DataColor(color)), true);
+    assert!(whole.iter().any(|shape| strokes_in(shape, color)), "a canvas of whole pixel lines draws it opaque");
+    assert!(!whole.iter().any(|shape| strokes_in(shape, drawn)), "with no half of it beside the edge");
+    assert!(!coloured.iter().any(|shape| strokes_in(shape, color)), "and only such a canvas");
 }
 
 /// The shapes a frame paints with the probe's equal gaps in a row or a `column`, Smart Guides on or off, in `color`.

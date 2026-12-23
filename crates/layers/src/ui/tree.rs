@@ -246,7 +246,8 @@ pub struct LayerInfo {
     pub smart: Option<SmartSource>,
     /// The layer's masks, pixel mask first, then the vector mask; at most one of each.
     pub masks: Vec<MaskInfo>,
-    /// The layer has effects: the `fx` indicator and the effects triangle.
+    /// The layer has effects: the `fx` indicator and the effects triangle, unless the panel leaves them out
+    /// ([`LayersPanel::effects_parts`](crate::ui::panel::LayersPanel::effects_parts)), and the Effects filter.
     pub has_effects: bool,
     /// The layer is a smart object with Smart Filters: their badge.
     pub has_smart_filters: bool,
@@ -798,6 +799,8 @@ impl LayerProperties {
 #[derive(Clone, Debug, PartialEq, craft_ui::contract::MemoProps)]
 #[non_exhaustive]
 pub struct LayersFooterState {
+    /// The New Layer button is enabled.
+    pub new_layer_enabled: bool,
     /// Link Layers is enabled (two or more layers selected, PhotoCraft).
     pub link_enabled: bool,
     /// The mask button's tooltip and name: "Add layer mask" or "Add vector mask"; `None` greys
@@ -818,10 +821,11 @@ pub struct LayersFooterState {
 }
 
 impl LayersFooterState {
-    /// A footer whose Delete button reads `delete_label`: Link Layers disabled, the mask button
+    /// A footer whose Delete button reads `delete_label`: New Layer enabled, Link Layers disabled, the mask button
     /// greyed, Delete disabled, both menus empty.
     pub fn new(delete_label: impl Into<String>) -> Self {
         Self {
+            new_layer_enabled: true,
             link_enabled: false,
             mask_label: None,
             delete_label: delete_label.into(),

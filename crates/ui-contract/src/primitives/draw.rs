@@ -4,7 +4,7 @@ use super::FlagMark;
 use super::content::{DocRun, DocText, FaceRun};
 use super::record::PaintRecord;
 use super::rule::{RectSide, RuleKind};
-use super::surface::Surface;
+use super::surface::{Surface, shrink_radius};
 use super::text::{TextEnv, TextLayout, TextRun};
 use crate::fonts::document::DocumentFaces;
 use crate::fonts::stack_facts;
@@ -13,6 +13,7 @@ use crate::runtime::egui::{areas, memory};
 use crate::style::{Corners, DataColor, Ink, StyleColor, SurfaceKind, SurfaceStyle, TypeRole, UiTokens, ink_color, rule_look, surface_style};
 use craft_i18n::Direction;
 use craft_theme::Srgba;
+use egui::emath::GuiRounding as _;
 use egui::epaint::{CircleShape, RectShape};
 use egui::{Color32, CornerRadius, Painter, Pos2, Rect, Shape, Stroke, StrokeKind, TextureId, Vec2};
 use std::cell::RefCell;
@@ -585,15 +586,9 @@ impl<'a> Draw<'a> {
                 return;
             }
             super::IconSource::Glyph(glyph) => glyph.paint_draw(self, square, color, super::icon::glyph_mirrored(glyph, icon, self.env.direction)),
-            _ => super::icon::paint(
-                self.painter,
-                self.env.tokens,
-                self.env.direction,
-                rect,
-                icon,
-                self.data != DataMode::Full,
-                self.env.ink == Ink::OnDark,
-            ),
+            _ => {
+                super::icon::paint(self.painter, self.env.tokens, self.env.direction, rect, icon, self.data != DataMode::Full, self.env.ink.on_fill())
+            }
         }
         match icon.badge {
             Some(super::IconMark::Dot(badge)) => {
@@ -737,9 +732,12 @@ impl<'a> Draw<'a> {
     }
 
     /// Paints `look` over `rect` in `state`, as the paint step paints a component's surface: a part's own surface (an
-    /// indicator's well) keeps the kind's edge and bevel.
-    pub fn surface_look(&self, rect: Rect, look: &crate::style::SurfaceLook, state: &crate::style::StateSet) {
-        self.painter.extend(surface_look_shapes(self.env.tokens, look, state, rect, self.env.direction, self.painter.pixels_per_point()));
+    /// indicator's well) keeps the kind's edge and bevel. Returns the rect inside the edge, where content painted over
+    /// the surface (a bar's fill) starts, so it never covers the edge.
+    pub fn surface_look(&self, rect: Rect, look: &crate::style::SurfaceLook, state: &crate::style::StateSet) -> Rect {
+        let ppp = self.painter.pixels_per_point();
+        self.painter.extend(surface_look_shapes(self.env.tokens, look, state, rect, self.env.direction, ppp));
+        look.content_rect(self.env.tokens, state, rect, ppp)
     }
 
     /// Fills `shape`.
@@ -783,6 +781,16 @@ impl<'a> Draw<'a> {
         for piece in pieces {
             mesh.append(super::kit::fill_polygon(piece, fill, 0.0));
         }
+        if !mesh.is_empty() {
+            self.painter.add(Shape::mesh(mesh));
+        }
+    }
+
+    /// Fills the area a disc of `radius` swept along `points` covers (a brush stroke's footprint), with round joins
+    /// and ends and each point painted once, so a translucent stroke shows no darker spots where its parts meet
+    /// ([`fill_swept_disc`](super::kit::fill_swept_disc)).
+    pub fn fill_swept_disc(&self, points: &[Pos2], radius: f32, color: StyleColor) {
+        let mesh = super::kit::fill_swept_disc(points, radius, color.egui(), self.feather_reach());
         if !mesh.is_empty() {
             self.painter.add(Shape::mesh(mesh));
         }
@@ -1278,7 +1286,8 @@ pub(super) fn faded_painter(painter: &Painter, share: f32) -> Painter {
 }
 
 /// The shapes of `look` over `rect` in `state`: the kind's surface (its edge and bevel) with the state fill, or the
-/// fill alone without a kind, then the state border.
+/// fill alone without a kind, then the state border and the inner line. A ring that shows in `state` takes the outer
+/// edge, and the rest stands inside it ([`SurfaceLook::edges`](crate::style::SurfaceLook::edges)).
 pub(crate) fn surface_look_shapes(
     tokens: &UiTokens,
     look: &crate::style::SurfaceLook,
@@ -1288,29 +1297,33 @@ pub(crate) fn surface_look_shapes(
     ppp: f32,
 ) -> Vec<egui::Shape> {
     let fill = state.resolve(&look.fill);
-    let radius = look.corners.apply(look.radius, direction);
-    let mut shapes = match look.kind_in(state) {
-        Some(kind) => {
-            let mut style = surface_style(tokens, kind);
-            // A look that names its own radius (a capsule button) shapes the kind's fill and edge too, so no plate with the kind's corners shows outside it.
-            if look.radius != egui::CornerRadius::ZERO {
-                style.radius = look.radius;
-            }
-            if look.border_replaces_edge && matches!(style.edge, crate::style::SurfaceEdge::Border(_)) {
-                style.edge = crate::style::SurfaceEdge::None;
-            }
+    let (style, ring, border_width) = look.edges(tokens, state, ppp);
+    // A kind's surface lies on the pixel grid, so the lines over it do too and a state line covers a bevel ring exactly.
+    let outer = if style.is_some() { rect.round_to_pixels(ppp) } else { rect };
+    let outer_radius = look.corners.apply(look.radius, direction);
+    let inset = if ring.is_some() { look.ring_width } else { 0.0 };
+    let (rect, radius) = (outer.shrink(inset), shrink_radius(outer_radius, inset));
+    let mut shapes = match style {
+        Some(mut style) => {
+            style.radius = shrink_radius(style.radius, inset);
             Surface::shapes(&style, Some(fill.egui()), rect, look.corners, direction, ppp)
         }
         None => super::StateLayer::shapes(super::StateLayerKind::Fill, fill, rect, radius, 0.0),
     };
     if let Some(border) = &look.border {
-        shapes.extend(super::StateLayer::shapes(super::StateLayerKind::Outline, state.resolve(border), rect, radius, look.border_width));
+        shapes.extend(super::StateLayer::shapes(super::StateLayerKind::Outline, state.resolve(border), rect, radius, border_width));
     }
     if let Some(inner) = look.inner.as_ref().map(|inner| state.resolve(inner)).filter(|inner| inner.egui().a() > 0) {
-        let inset = look.border_width;
-        let shrink = |r: u8| (f32::from(r) - inset).max(0.0).round() as u8;
-        let radius = CornerRadius { nw: shrink(radius.nw), ne: shrink(radius.ne), sw: shrink(radius.sw), se: shrink(radius.se) };
-        shapes.extend(super::StateLayer::shapes(super::StateLayerKind::Outline, inner, rect.shrink(inset), radius, look.border_width));
+        shapes.extend(super::StateLayer::shapes(
+            super::StateLayerKind::Outline,
+            inner,
+            rect.shrink(border_width),
+            shrink_radius(radius, border_width),
+            border_width,
+        ));
+    }
+    if let Some(ring) = ring {
+        shapes.extend(super::StateLayer::shapes(super::StateLayerKind::Outline, ring, outer, outer_radius, look.ring_width));
     }
     shapes
 }

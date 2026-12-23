@@ -30,12 +30,12 @@ use std::time::SystemTime;
 use craft_font_catalog::{Catalog, FaceInfo, FontEnv, Os, Source, read_faces};
 use serde::{Deserialize, Serialize};
 
-use super::{Caller, Error, FontStore, InstalledFamily, io};
+use super::{Caller, Cancel, Error, FontStore, InstalledFamily, io};
 use crate::Conflict;
 use crate::source::{safe_dir, safe_file_name};
 use crate::verify::VerifyError;
 
-const LEDGER: &str = "os-fonts.json";
+pub(super) const LEDGER: &str = "os-fonts.json";
 const LEDGER_VERSION: u32 = 1;
 const MAX_LEDGER_BYTES: u64 = 16 << 20;
 
@@ -333,9 +333,13 @@ impl LedgerFamily {
     fn copies(&self) -> impl Iterator<Item = &LedgerFile> {
         self.files.iter().filter(|f| f.mechanism == Mechanism::Copy)
     }
+
+    fn has_copies_for_removal(&self, files: Option<&[String]>) -> bool {
+        self.copies().any(|f| files.is_none_or(|names| names.contains(&f.store_file)))
+    }
 }
 
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 pub(super) struct Ledger {
     version: u32,
     families: Vec<LedgerFamily>,
@@ -538,7 +542,7 @@ impl FontStore {
         if self.caller != Caller::User {
             return Err(Error::NotAllowed);
         }
-        self.share(source, name)
+        self.share(source, name, None)
     }
 
     /// Takes the family's copies out of the OS user font folder, from the user's own action. Only
@@ -561,11 +565,22 @@ impl FontStore {
 
     /// After the user's install: copies new styles of an available family and brings its copies
     /// up to date. A failure leaves the earlier copies listed and the new files in
-    /// [`FontStore::pending_files`], as an agent's install does.
-    pub(super) fn reshare(&self, source: &str, name: &str) {
+    /// [`FontStore::pending_files`], as an agent's install does. Only cancellation is returned.
+    pub(super) fn reshare(&self, source: &str, name: &str, cancel: Option<&Cancel>) -> Result<(), Error> {
         if self.caller == Caller::User && self.is_available(source, name) {
-            let _ = self.share(source, name);
+            if matches!(self.share(source, name, cancel), Err(Error::Cancelled)) {
+                return Err(Error::Cancelled);
+            }
+        } else if cancel.is_some_and(|cancel| !cancel.begin_commit()) {
+            return Err(Error::Cancelled);
         }
+        Ok(())
+    }
+
+    /// Whether the ledger records a store-owned OS font copy for this removal.
+    /// Pass the store file names, or `None` for the whole family.
+    pub fn has_copies_for_removal(&self, source: &str, name: &str, files: Option<&[String]>) -> Result<bool, Error> {
+        Ok(self.read_ledger()?.family(source, name).is_some_and(|family| family.has_copies_for_removal(files)))
     }
 
     /// While the store is locked, before the family (`files` only, by their store names, when
@@ -573,27 +588,40 @@ impl FontStore {
     /// copies would have to go but an agent asks ([`Error::NotAllowed`]) or the ledger can't be
     /// used ([`Error::Ledger`]). Where this build can't change the OS folder, the copies stay
     /// there and in the ledger ([`FontStore::copies_out_of_reach`]), so a build that can still
-    /// removes them, and a reinstall finds them the store's.
-    pub(super) fn withdraw_for_removal(&self, source: &str, name: &str, files: Option<&[String]>) -> Result<(), Error> {
-        let ledger = self.read_ledger()?;
-        let Some(family) = ledger.family(source, name) else { return Ok(()) };
+    /// removes them, and a reinstall finds them the store's. For an agent, returns the updated
+    /// ledger to save after staging the files.
+    pub(super) fn withdraw_for_removal(&self, source: &str, name: &str, files: Option<&[String]>) -> Result<Option<Ledger>, Error> {
+        let mut ledger = self.read_ledger()?;
+        let Some(pos) = ledger.families.iter().position(|f| f.is(source, name)) else { return Ok(None) };
+        let family = &ledger.families[pos];
         let touched = |f: &LedgerFile| files.is_none_or(|o| o.contains(&f.store_file));
         if !family.files.iter().any(touched) {
-            return Ok(());
+            return Ok(None);
         }
-        if self.caller != Caller::User && family.copies().any(touched) {
-            return Err(Error::NotAllowed);
+        if self.caller != Caller::User {
+            if family.has_copies_for_removal(files) {
+                return Err(Error::NotAllowed);
+            }
+            // Drop references to system files without settling any pending OS folder operations.
+            ledger.families[pos].files.retain(|f| !touched(f));
+            ledger.families.retain(|f| !f.files.is_empty());
+            return Ok(Some(ledger));
         }
-        let Ok(folder) = self.os_fonts.as_ref() else { return Ok(()) };
+        let Ok(folder) = self.os_fonts.as_ref() else { return Ok(None) };
         self.unshare_locked(folder, source, name, files)?;
         folder.refresh();
-        Ok(())
+        Ok(None)
     }
 
-    fn share(&self, source: &str, name: &str) -> Result<Vec<PathBuf>, Error> {
-        let folder = self.os_fonts.as_ref().map_err(|reason| Error::Unsupported(reason.clone()))?;
-        let (copies, registered) = {
-            let _lock = self.lock()?;
+    fn share(&self, source: &str, name: &str, cancel: Option<&Cancel>) -> Result<Vec<PathBuf>, Error> {
+        let folder = self.os_fonts.as_ref().map_err(|reason| Error::Unsupported(reason.clone()));
+        let ready = folder.and_then(|folder| self.lock_with_cancel(cancel).map(|lock| (folder, lock)));
+        let (folder, copies, registered) = {
+            // Close cancellation even when sharing cannot proceed and the install can still succeed.
+            if matches!(ready, Err(Error::Cancelled)) || cancel.is_some_and(|cancel| !cancel.begin_commit()) {
+                return Err(Error::Cancelled);
+            }
+            let (folder, _lock) = ready?;
             let mut ledger = self.read_ledger()?;
             ledger.settle(folder);
             let family = self.installed_family(source, name).ok_or_else(|| Error::NotInstalled(name.to_string()))?;
@@ -704,10 +732,14 @@ impl FontStore {
             self.write_ledger(&ledger)?;
             prune_dirs(folder, stale.iter().map(|s| s.path.as_path()));
             let copies = ledger.family(source, name).map(|f| f.copies().map(|x| x.path.clone()).collect()).unwrap_or_default();
-            (copies, registered)
+            (folder, copies, registered)
         };
         folder.refresh();
         self.rescan();
+        #[cfg(test)]
+        if let (Some(after_share), Some(cancel)) = (self.after_share, cancel) {
+            after_share(cancel);
+        }
         registered.map(|()| copies)
     }
 
@@ -848,11 +880,15 @@ impl FontStore {
         Some(ledger)
     }
 
-    fn write_ledger(&self, ledger: &Ledger) -> Result<(), Error> {
+    pub(super) fn write_ledger(&self, ledger: &Ledger) -> Result<(), Error> {
         let ledger = Ledger { version: LEDGER_VERSION, families: ledger.families.clone() };
         let bytes = serde_json::to_vec_pretty(&ledger).map_err(|e| io("saving the OS font ledger")(std::io::Error::other(e)))?;
-        *self.ledger_cache.0.lock().unwrap_or_else(PoisonError::into_inner) = None;
+        self.clear_ledger_cache();
         self.write_file(LEDGER, &bytes)
+    }
+
+    pub(super) fn clear_ledger_cache(&self) {
+        *self.ledger_cache.0.lock().unwrap_or_else(PoisonError::into_inner) = None;
     }
 }
 
