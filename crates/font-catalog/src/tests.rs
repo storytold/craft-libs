@@ -2618,3 +2618,38 @@ fn a_damaged_collection_gives_a_whole_face_or_an_error() {
     let limited = crate::single_face::read(&mut std::io::Cursor::new(&ttc), ttc.len() as u64, 1, 64);
     assert!(matches!(limited, Err(FontFileError::TooLarge { .. })), "the font is held to the limit");
 }
+
+#[test]
+fn readers_never_hold_more_than_the_budget_together() {
+    use crate::catalog::ReadBudget;
+    use std::sync::atomic::AtomicU64;
+    let budget = ReadBudget::with_limit(100);
+    let (now, most) = (AtomicU64::new(0), AtomicU64::new(0));
+    std::thread::scope(|scope| {
+        for bytes in [60, 60, 40, 30, 100, 500, 0, 10] {
+            let (budget, now, most) = (&budget, &now, &most);
+            scope.spawn(move || {
+                let grant = budget.take(bytes);
+                let held = now.fetch_add(grant.bytes, Ordering::SeqCst) + grant.bytes;
+                most.fetch_max(held, Ordering::SeqCst);
+                std::thread::sleep(Duration::from_millis(5));
+                now.fetch_sub(grant.bytes, Ordering::SeqCst);
+            });
+        }
+    });
+    assert!(most.load(Ordering::SeqCst) <= 100);
+    assert_eq!(*budget.held.lock().unwrap(), 0);
+}
+
+#[test]
+fn a_read_larger_than_the_budget_goes_ahead_alone() {
+    use crate::catalog::ReadBudget;
+    let budget = ReadBudget::with_limit(100);
+    let big = budget.take(1000);
+    assert_eq!(big.bytes, 100);
+    drop(big);
+    let small = budget.take(10);
+    assert_eq!(*budget.held.lock().unwrap(), 10);
+    drop(small);
+    assert_eq!(*budget.held.lock().unwrap(), 0);
+}

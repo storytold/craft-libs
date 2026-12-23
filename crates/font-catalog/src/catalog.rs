@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, RwLock, Weak};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError, RwLock, Weak};
 use std::time::{Duration, SystemTime};
 
 use crate::confined::{Confinement, FoundIn, is_refused, open_font};
@@ -1933,9 +1933,61 @@ fn in_parallel<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec
     done.into_iter().map(|(_, r)| r).collect()
 }
 
+/// The most bytes the readers of one scan hold at once: what reading one suitcase font at the cap takes (its fork and
+/// the fonts copied out of it), as a scan on one thread held at most.
+const MAX_READ_HELD: u64 = 2 * MAX_SCAN_READ;
+
+/// The bytes the threads of one scan may hold in memory at once while they read files, so that several large files
+/// read together stay within what one read at a time held.
+pub(crate) struct ReadBudget {
+    limit: u64,
+    pub(crate) held: Mutex<u64>,
+    freed: Condvar,
+}
+
+impl Default for ReadBudget {
+    fn default() -> ReadBudget {
+        ReadBudget::with_limit(MAX_READ_HELD)
+    }
+}
+
+impl ReadBudget {
+    pub(crate) fn with_limit(limit: u64) -> ReadBudget {
+        ReadBudget { limit, held: Mutex::new(0), freed: Condvar::new() }
+    }
+
+    /// Waits until `bytes` more fit within the limit, then holds them until the grant is dropped. A read holding
+    /// nothing else always goes ahead, whatever it takes, so that no read waits forever; `bytes` past the limit count
+    /// as the limit.
+    pub(crate) fn take(&self, bytes: u64) -> ReadGrant<'_> {
+        let bytes = bytes.min(self.limit);
+        let mut held = lock(&self.held);
+        while *held > 0 && *held + bytes > self.limit {
+            held = self.freed.wait(held).unwrap_or_else(PoisonError::into_inner);
+        }
+        *held += bytes;
+        ReadGrant { budget: self, bytes }
+    }
+}
+
+/// Bytes held from a [`ReadBudget`], given back when dropped (a panic of the read included).
+pub(crate) struct ReadGrant<'a> {
+    budget: &'a ReadBudget,
+    pub(crate) bytes: u64,
+}
+
+impl Drop for ReadGrant<'_> {
+    fn drop(&mut self) {
+        *lock(&self.budget.held) -= self.bytes;
+        self.budget.freed.notify_all();
+    }
+}
+
 /// The files of one scan: each folder and file once, however links lead back to it.
 #[derive(Default)]
 pub(crate) struct Walk {
+    /// What the threads reading files may hold together.
+    reads: ReadBudget,
     ignore_case: bool,
     /// The confined folders ([`Catalog::set_confined_dirs`]).
     confinement: Option<Confinement>,
@@ -2115,6 +2167,9 @@ impl Walk {
         let found = if unchanged {
             Faces::Unchanged
         } else if self.explicitly_named_files.contains(key) || scan::is_font_file(path) || crate::suitcase::is_suitcase(path) {
+            // Held while the file is read: a suitcase font's fork is read whole, so a few large ones read at the same
+            // time could hold more than the scan had on one thread. Other files are read in parts, a few tables each.
+            let _held = self.reads.take(crate::suitcase::read_cost(path));
             match scan::confined_faces(path, MAX_SCAN_READ, *source, confinement) {
                 Ok(mut faces) => {
                     stamp.record_parse(path, &mut faces);
