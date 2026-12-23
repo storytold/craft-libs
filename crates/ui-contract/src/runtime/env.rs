@@ -1418,7 +1418,7 @@ pub(crate) mod trials {
     fn a_rebased_env_drops_the_openers_popup_region() {
         Frames::new().frame(vec![], |ui| {
             let root = Env::of(ui);
-            let region = egui::Rect::from_min_size(egui::pos2(0.0, 68.0), egui::vec2(200.0, 100.0));
+            let region = ui.max_rect();
             let opener = root.derive(|s| {
                 s.inherited_mut().values.set(PopupRegion(Some(region)));
             });
