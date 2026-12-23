@@ -199,6 +199,33 @@ pub trait DockPanels<P> {
     fn show_dock_menu_command(&self, _panel: &P, _command: super::DockCommands) -> bool {
         true
     }
+
+    /// Whether `command` may run on `panel` now, besides what the panel's permissions and place allow (the default lets
+    /// every command run): `false` greys the command's row in the panel's menu, its tab menu and its docked icon's menu,
+    /// and turns its shortcut off, while the panel is the shown one. The answer may change from pass to pass with the
+    /// host's state (a modal edit that holds the panel open), so a host that versions its panels
+    /// ([`content`](Self::content)) counts it in the version.
+    ///
+    /// It stops the command, whatever asks for it: a menu row, a shortcut, a double click on a titled header that
+    /// floats or docks the panel, a double click on a group's grip or empty tab strip that minimizes it, or a flyout's
+    /// Float button, which does not show while `FloatPanel` is held. It does not stop what runs no command of this
+    /// panel: close buttons, drags, the menu, arrow and double click of a column's own bar (a floating window's title
+    /// row is that bar, so while `DockPanel` is held a double click there collapses or expands the column instead), and
+    /// the commands of the group's other panels, whose Close Tab Group closes this one too. A host that holds a whole
+    /// group answers `false` for each of its panels, and what the panel may do in the workspace stays its
+    /// permissions'.
+    fn dock_command_enabled(&self, _panel: &P, _command: super::DockCommands) -> bool {
+        true
+    }
+
+    /// Whether the group that shows `panel` shows its panel menu button though the host gives `panel` no rows
+    /// ([`panel_rows`](Self::panel_rows)): its menu then holds the dock's own rows. The default is `false`;
+    /// [`DockConfig::panel_menu_always`](super::DockConfig::panel_menu_always) shows the button on every group. A menu
+    /// that would have no rows at all shows no button either way. A host that versions its panels
+    /// ([`content`](Self::content)) counts the answer in the version.
+    fn panel_menu_button(&self, _panel: &P) -> bool {
+        false
+    }
 }
 
 /// Where the host's header items sit in a group's header.
