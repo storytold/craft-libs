@@ -4,6 +4,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ipc: the date check of a link record uses jiff instead of chrono
+
+- `LinkRecord::validate` checks the day in `created` with jiff, because chrono is unmaintained (RUSTSEC-2026-0543). It
+  accepts and rejects the same texts as before, a record is written as the same bytes, and the public API is the same.
+
 ### craft-ui-contract: a right-click opens a component's menu only where the component shows
 
 - Openers with `Trigger::Context` or `Trigger::Press`, and `Opener::context_release_at`, take a right-click on the part
@@ -53,6 +58,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
   more under the pointer. At rest it used to be nearly the track's colour in most themes. A canvas bar with document
   chrome has another track, where Tokyo Night light stays a little under the minimum. Apps that leave `ScrollBarRest` at
   `Thin` see no change.
+
+### craft-table: a delete in an open cell no longer leaves a selection behind
+
+- In an open `CellGrid` cell, Shift+arrows that ended where they began, then Backspace, used to leave the deleted stretch
+  marked as selected. The next delete or typed character stopped the app, or in the middle of a text took the wrong
+  character.
 
 ### craft-font-catalog: a link put in a confined folder after the scan gives no font from outside it
 
@@ -353,6 +364,15 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - The room takes the size the content took in its last run. Before the content ran, `reserve` measures it, so the first
   frame that shows the room runs no extra pass. When a run of the content takes another size, the frame
   gets a discard pass and the view runs in it at the new size.
+
+### craft-automation: actions and sets in the Actions panel can have a dialog cell
+
+- `StepCells::IncludeAndGroupDialog` gives action and set rows a dialog cell beside the one of their steps: on when every
+  step below that has a dialog shows it, off when none does, and mixed otherwise. The other two choices are unchanged.
+- `ActionsHost::has_dialog(action, step)` tells the panel which steps have a dialog. A step without one has no dialog cell
+  and does not count in the cell of its action or set. It answers `true` unless the app overrides it.
+- Escape during a press on the include or dialog cells puts the cells back also when the app began to play after the
+  press. The panel used to drop the cancel, and the cells kept the state of the press.
 
 ### craft-stencilcraft-format, craft-stencilcraft-document: the newest format version is written only when the content needs it
 
