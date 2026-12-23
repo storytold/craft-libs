@@ -7,6 +7,8 @@
 use std::io;
 use std::path::Path;
 
+use crate::confined::Confinement;
+
 /// Caps on what a (possibly damaged) fork can make the scan read.
 const MAX_FORK: u64 = 256 << 20;
 const MAX_TYPES: usize = 1 << 12;
@@ -62,16 +64,16 @@ fn collect<'a>(fork: &'a [u8], fonts: &mut Vec<&'a [u8]>) -> Option<()> {
 /// The fonts of the suitcase font at `path` ([`check_suitcase`]), read from its resource fork; none off macOS,
 /// the only place such a fork is a part of a file.
 /// A fork past the cap gives the fonts of its first [`MAX_FORK`] bytes, as it always has.
-/// An error when the fork can't be read now, or is gone.
-pub(crate) fn read_fonts(path: &Path) -> io::Result<Vec<Vec<u8>>> {
-    Ok(fonts_of(&read_fork(path, MAX_FORK)?))
+/// An error when the fork can't be read now, is gone, or was opened outside `confinement`.
+pub(crate) fn read_fonts(path: &Path, confinement: Option<&Confinement>) -> io::Result<Vec<Vec<u8>>> {
+    Ok(fonts_of(&read_fork(path, MAX_FORK, confinement)?))
 }
 
 /// [`read_fonts`], refusing a whole resource fork (whose size the catalog reports for each face) of more than `max`
 /// bytes, or of more than [`MAX_FORK`], in place of reading its prefix.
-pub(crate) fn read_fonts_within(path: &Path, max: u64) -> Result<Vec<Vec<u8>>, crate::FontFileError> {
+pub(crate) fn read_fonts_within(path: &Path, max: u64, confinement: Option<&Confinement>) -> Result<Vec<Vec<u8>>, crate::FontFileError> {
     let (max, limit) = fork_limits(max);
-    fonts_within(&read_fork(path, limit)?, max)
+    fonts_within(&read_fork(path, limit, confinement)?, max)
 }
 
 fn fonts_within(fork: &[u8], max: u64) -> Result<Vec<Vec<u8>>, crate::FontFileError> {
@@ -136,10 +138,14 @@ fn fork_size(path: &Path) -> io::Result<u64> {
 }
 
 #[cfg(target_os = "macos")]
-fn read_fork(path: &Path, limit: u64) -> io::Result<Vec<u8>> {
+fn read_fork(path: &Path, limit: u64, confinement: Option<&Confinement>) -> io::Result<Vec<u8>> {
     use std::io::Read;
+    let file = std::fs::File::open(fork_path(path))?;
+    if let Some(confinement) = confinement {
+        confinement.check(&file, path)?;
+    }
     let mut fork = Vec::new();
-    std::fs::File::open(fork_path(path))?.take(limit).read_to_end(&mut fork)?;
+    file.take(limit).read_to_end(&mut fork)?;
     Ok(fork)
 }
 
@@ -149,12 +155,12 @@ fn fork_size(_: &Path) -> io::Result<u64> {
 }
 
 #[cfg(not(target_os = "macos"))]
-fn read_fork(_: &Path, _: u64) -> io::Result<Vec<u8>> {
+fn read_fork(_: &Path, _: u64, _: Option<&Confinement>) -> io::Result<Vec<u8>> {
     Ok(Vec::new())
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -166,7 +172,7 @@ mod tests {
 
     /// A resource fork holding `fonts` as `sfnt` resources and one other resource (a `vers`), as
     /// a font utility writes them.
-    fn fork_of(fonts: &[Vec<u8>]) -> Vec<u8> {
+    pub(crate) fn fork_of(fonts: &[Vec<u8>]) -> Vec<u8> {
         let mut data = Vec::new();
         let mut offsets = Vec::new();
         for body in fonts.iter().map(Vec::as_slice).chain([&b"1.0"[..]]) {
