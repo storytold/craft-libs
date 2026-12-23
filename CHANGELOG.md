@@ -352,6 +352,15 @@ All crates share the workspace version. See [the versioning policy](docs/version
   frame that shows the room runs no extra pass. When a run of the content takes another size, the frame
   gets a discard pass and the view runs in it at the new size.
 
+### craft-automation: actions and sets in the Actions panel can have a dialog cell
+
+- `StepCells::IncludeAndGroupDialog` gives action and set rows a dialog cell beside the one of their steps: on when every
+  step below that has a dialog shows it, off when none does, and mixed otherwise. The other two choices are unchanged.
+- `ActionsHost::has_dialog(action, step)` tells the panel which steps have a dialog. A step without one has no dialog cell
+  and does not count in the cell of its action or set. It answers `true` unless the app overrides it.
+- Escape during a press on the include or dialog cells puts the cells back also when the app began to play after the
+  press. The panel used to drop the cancel, and the cells kept the state of the press.
+
 ### craft-stencilcraft-format, craft-stencilcraft-document: the newest format version is written only when the content needs it
 
 - New `NEWEST_FORMAT_VERSION` (3). The readers (`File::read`, `read_from`, `read_typed`, `read_typed_from`) now
