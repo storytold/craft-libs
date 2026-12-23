@@ -182,6 +182,9 @@ pub struct GradientBar<'a, P: Clone + Send + Sync + 'static = ()> {
     /// Samples the gradient for the ramp and new stops instead of [`default_sampler`].
     #[prop]
     sampler: Option<&'a Sampler>,
+    /// Whether an opacity marker fills black when opaque and white when clear.
+    #[prop]
+    opaque_in_black: bool,
     /// Decimals of a location in percent, for the accessible values.
     #[prop]
     location_decimals: usize,
@@ -211,6 +214,7 @@ impl<'a, P: Clone + Send + Sync + 'static> GradientBar<'a, P> {
             midpoints: true,
             opacity_midpoints: true,
             sampler: None,
+            opaque_in_black: false,
             location_decimals: 0,
             drop_filter: None,
             selected_marker: None,
@@ -874,7 +878,11 @@ impl<P: Clone + Send + Sync + 'static> Component for GradientBar<'_, P> {
                     let (row, at) = (m.row(), location(stops, m.row(), m.index()));
                     let content = match row {
                         StopRow::Color => Color32::from(Srgba { a: 1.0, ..stops.color[m.index()].color }),
-                        StopRow::Opacity => Color32::from_gray((stops.opacity_stops()[m.index()].opacity.clamp(0.0, 1.0) * 255.0).round() as u8),
+                        StopRow::Opacity => {
+                            let opacity = stops.opacity_stops()[m.index()].opacity.clamp(0.0, 1.0);
+                            let white = if self.opaque_in_black { 1.0 - opacity } else { opacity };
+                            Color32::from_gray((white * 255.0).round() as u8)
+                        }
                     };
                     let (body, x, half) = (geo.body(row, at), geo.x(at), geo.marker / 2.0);
                     let (tip, base) = match row {

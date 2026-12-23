@@ -15,6 +15,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `PaintUi::face_on_fill` paints a part's face that way in any composite, and `StyleCx::on_fill` tells a style that its
   component is such a face.
 
+### craft-color-ui: a gradient editor can fill the marker of an opaque stop black
+
+- `GradientEditor::opaque_in_black(true)` fills an opacity marker black when its stop is opaque and white when it is
+  clear, lighter as the opacity falls. It is off by default, when an opaque stop is white and a clear one black.
+
 ### craft-ui-patterns: Save for Web lists its formats as GIF, JPEG, PNG-8, PNG-24, WBMP, WebP
 
 - `WebFormat::ALL`, the order of Save for Web's format list, is GIF, JPEG, PNG-8, PNG-24, WBMP, then WebP. It was GIF,
