@@ -20,7 +20,7 @@ every call is a no-op.
 
 `Haptics::play` never blocks and never fails: the HID writes run on a thread of their own, and a
 missing or sleeping device, or a waveform it doesn't list, just means no pulse. `set_enabled` is the
-app's own on/off switch.
+app's own on/off switch; `start_enabled(false)` starts with it off and leaves the mouse alone.
 
 ```no_run
 use craft_haptics::{Haptics, Pulse, Waveform};

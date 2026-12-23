@@ -3,6 +3,7 @@
 
 /// Whether to play haptics, and how strong (0..=1).
 #[derive(Copy, Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct Setting {
     pub enabled: bool,
     pub strength: f64,

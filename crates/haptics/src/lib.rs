@@ -41,6 +41,7 @@ mod worker;
 
 /// A haptic waveform from the HID Haptics page.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum Waveform {
     /// A medium tap, as when a button is clicked. Optional on mice: under the left button it would
     /// feel like the button itself.
@@ -157,6 +158,7 @@ impl From<Waveform> for Pulse {
 
 /// What the haptic mouse can play.
 #[derive(Clone, Debug, Default, PartialEq)]
+#[non_exhaustive]
 pub struct Capabilities {
     /// The waveforms it lists, in its own order, each with its length when the mouse reports one.
     pub waveforms: Vec<(Waveform, Option<Duration>)>,
@@ -191,15 +193,23 @@ pub struct Haptics {
 impl Haptics {
     /// Starts the haptics thread (Windows), which looks for a haptic mouse right away.
     pub fn start() -> Self {
+        Self::start_enabled(true)
+    }
+
+    /// [`Haptics::start`] with the app's own switch as its preferences have it. Started off, no device is touched:
+    /// the mouse is looked up by the first pulse after [`Haptics::set_enabled`] turns pulses on.
+    pub fn start_enabled(on: bool) -> Self {
         #[cfg(target_os = "windows")]
         {
             let (tx, rx) = std::sync::mpsc::channel();
             let capabilities = std::sync::Arc::new(std::sync::Mutex::new(None));
-            let enabled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+            let enabled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(on));
             let mut mouse = worker::Mouse::new(enabled.clone(), capabilities.clone());
             // The lookup comes before any command, so no pulse or stop sent meanwhile can skip it.
             let spawned = std::thread::Builder::new().name("craft-haptics".into()).spawn(move || {
-                mouse.probe();
+                if on {
+                    mouse.probe();
+                }
                 schedule::run(&rx, &mut mouse);
             });
             if let Err(e) = spawned {
@@ -208,7 +218,10 @@ impl Haptics {
             Self { tx, enabled, capabilities }
         }
         #[cfg(not(target_os = "windows"))]
-        Self {}
+        {
+            let _ = on;
+            Self {}
+        }
     }
 
     /// Plays a pulse: a [`Waveform`] once, or a [`Pulse`] with its own strength and repeats.
@@ -246,8 +259,8 @@ impl Haptics {
     }
 
     /// What the haptic mouse can play: `None` outside Windows, without a haptic mouse, or until
-    /// the background thread has found it (moments after [`Haptics::start`]). A mouse unplugged since
-    /// stays listed until the next pulse or stop fails to reach it.
+    /// the background thread has found it (moments after [`Haptics::start`], or at the first pulse when started
+    /// off). A mouse unplugged since stays listed until the next pulse or stop fails to reach it.
     pub fn capabilities(&self) -> Option<Capabilities> {
         #[cfg(target_os = "windows")]
         return lock(&self.capabilities).clone();

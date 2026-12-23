@@ -43,6 +43,7 @@ const MAX_LOCAL_USAGES: usize = 256;
 
 /// Where a value lives inside a report, in bits after the report ID byte.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct BitField {
     pub offset: u32,
     pub size: u32,
@@ -50,6 +51,7 @@ pub struct BitField {
 
 /// Everything needed to fire a waveform on one Simple Haptic Controller.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct HapticsLayout {
     /// Output report that carries Manual Trigger.
     pub trigger_report_id: u8,
@@ -86,6 +88,7 @@ pub struct HapticsLayout {
 
 /// One trigger of a waveform, as the output report carries it.
 #[derive(Copy, Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct Trigger {
     pub ordinal: u32,
     /// 0..=1 of the device's maximum intensity.
