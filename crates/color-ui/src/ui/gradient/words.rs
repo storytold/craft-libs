@@ -20,7 +20,7 @@ craft_ui::words! {
         opacity_midpoint: template "gradient.opacityMidpoint" = "Opacity midpoint {i}";
         /// The count of colour stops in the bar's value under `StopRows::Split`.
         color_stops: count "gradient.colorStops" = "{n} color stop" | "{n} color stops";
-        /// The count of opacity stops in the bar's value under `StopRows::Split`.
+        /// The count of opacity stops in the bar's value under `StopRows::Split` and `StopRows::OpacityOnly`.
         opacity_stops: count "gradient.opacityStops" = "{n} opacity stop" | "{n} opacity stops";
         /// The bar's value under `StopRows::Split`: "{colors}, {opacities}".
         split_value: template "gradient.splitValue" = "{colors}, {opacities}";

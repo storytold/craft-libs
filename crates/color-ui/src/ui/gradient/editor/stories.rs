@@ -95,6 +95,14 @@ fn gradient_editor_color_only(ui: &mut Ui, data: &mut StoryData) -> StoryOutput 
     GradientEditor::new("Gradient map", stops_at.bind(stops)).rules(StopRules::new(StopRows::ColorOnly).stops(2, 64)).show(ui).into()
 }
 
+/// Opacity stops alone over a black ramp, as a gradient feather has them.
+#[story(GradientEditor<'static, u8>, covers = [], drive = Drive::Never)]
+fn gradient_editor_opacity_only(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let fade = vec![OpacityStop::new(0.0, 1.0), OpacityStop::new(0.6, 0.7).with_midpoint(0.3), OpacityStop::new(1.0, 0.0)];
+    let (stops, stops_at) = data.value_at("stops", GradientStops::with_opacity(Vec::new(), fade));
+    GradientEditor::new("Gradient feather", stops_at.bind(stops)).rules(StopRules::new(StopRows::OpacityOnly).stops(2, 32)).show(ui).into()
+}
+
 /// The colour popover on, a colour stop selected.
 #[story(GradientEditor<'static, u8>, covers = [], drive = Drive::Never)]
 fn gradient_editor_popover(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {

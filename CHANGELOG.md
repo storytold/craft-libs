@@ -477,6 +477,19 @@ All crates share the workspace version. See [the versioning policy](docs/version
   above that window, minimizes with it and has no taskbar or Alt-Tab entry of its own, and an app-modal
   dialog disables the window while it is shown. Other platforms are unchanged.
 
+### craft-color-ui: a gradient editor of opacity stops alone
+
+- `StopRows::OpacityOnly` gives `GradientEditor` one row of opacity stops and no colour: the stops hang below the ramp
+  with their midpoints above it, the ramp is black at the stops' opacity over the checkerboard, and the selected stop has
+  Opacity, Location and Delete but no Color. The pointer, the keys and the accessible names are those of the opacity row
+  under `Split`. `GradientStops::color` may be empty; nothing shows or edits it. The other
+  layouts are unchanged, except that a selection the editor keeps itself falls back to the first stop when a change of
+  rows hides the selected one.
+- `GradientEditorOutput::removal_refused` is true, in every layout, in the pass where a stop released past the tear-off
+  distance or a Delete or Backspace press on a stop was refused because the row is at `StopRules::min`, so the host can
+  say why. The Delete button is disabled there, as before.
+- `stops::remove` no longer underflows when `StopRules::min` is 0 and the row's only stop is removed.
+
 ### craft-draw: Pulled String Mode disables the catch-up options
 
 - In `PaintBar`'s smoothing options, Stroke Catch-up and Catch-up on Stroke End are disabled while Pulled String Mode is

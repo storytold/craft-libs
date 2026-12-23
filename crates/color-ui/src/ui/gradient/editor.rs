@@ -39,15 +39,10 @@ pub enum StopFields {
 /// The key of the colour request a stop's colour well files.
 const REQUEST_KEY: &str = "gradient-stop";
 
-/// The selection the editor keeps when the host gives none: the first colour stop until set.
-#[derive(Clone, Copy, Debug)]
-struct Selection(Option<StopRef>);
-
-impl Default for Selection {
-    fn default() -> Self {
-        Selection(Some(StopRef::Color(0)))
-    }
-}
+/// The selection the editor keeps when the host gives none; `None` until set, which stands for the first stop of the
+/// row below the ramp.
+#[derive(Clone, Copy, Debug, Default)]
+struct Selection(Option<Option<StopRef>>);
 
 /// What [`GradientEditor::show`] reports.
 #[derive(Debug)]
@@ -68,6 +63,10 @@ pub struct GradientEditorOutput<P = ()> {
     pub space: Option<ShownSpace>,
     /// The model the user switched the popover picker to this pass.
     pub model: Option<&'static str>,
+    /// Whether this pass refused to remove a stop because its row is at `StopRules::min`: a stop was released past the
+    /// tear-off distance, or Delete or Backspace was pressed on it. The host says why. The Delete button is disabled at
+    /// the minimum, so it has no press to refuse.
+    pub removal_refused: bool,
 }
 
 impl<P> Outcome for GradientEditorOutput<P> {
@@ -82,7 +81,9 @@ impl<P> Outcome for GradientEditorOutput<P> {
 ///
 /// The bar fills the width offered. [`StopRows::Split`](crate::gradient::StopRows::Split) rows, top to bottom: opacity markers (their midpoints just
 /// above the ramp), the ramp, the colour midpoints, colour markers; [`StopRows::Combined`](crate::gradient::StopRows::Combined): the midpoints, the ramp,
-/// colour markers. The bar keeps its geometry right to left: the ramp is the gradient, not reading order.
+/// colour markers; [`StopRows::OpacityOnly`](crate::gradient::StopRows::OpacityOnly): the same with opacity markers, under
+/// a black ramp at the stops' opacity. The bar keeps its geometry right to left: the ramp is the gradient, not reading
+/// order.
 ///
 /// Pointer: a press on a marker or diamond selects and grabs it without a jump; a drag moves it (stops pass their
 /// neighbours and the selection follows) and is one gesture. A stop dragged more than the tear-off distance above or
@@ -107,7 +108,7 @@ impl<P> Outcome for GradientEditorOutput<P> {
 /// then a "Transparency" slider in place of the Opacity field, and a "Remove stop" text button.
 ///
 /// The selection is the host's `shared_selection` binding when given (the canvas gradient line shares it), else the editor's
-/// own: the first colour stop until set.
+/// own: the first colour stop until set, under `OpacityOnly` the first opacity stop.
 #[must_use = "show the editor with `show`"]
 #[derive(Pattern)]
 #[pattern(probe(GradientEditor<'static, u8>))]
@@ -168,8 +169,7 @@ impl<'a, P: Clone + Send + Sync + 'static> GradientEditor<'a, P> {
         self
     }
 
-    /// Whether the opacity row of a split bar has midpoint diamonds, for a host whose opacity stops carry none; on by
-    /// default.
+    /// Whether the opacity row has midpoint diamonds, for a host whose opacity stops carry none; on by default.
     pub fn opacity_midpoints(mut self, opacity_midpoints: bool) -> Self {
         self.opacity_midpoints = opacity_midpoints;
         self
@@ -300,7 +300,11 @@ impl<'a, P: Clone + Send + Sync + 'static> GradientEditor<'a, P> {
         let shown = Stack::new().fill_width().show(ui, |ui, cx| {
             let held = match selected.as_mut() {
                 Some(bind) => bind.reborrow().read(cx).and_then(|held| held.same().copied()).unwrap_or(None),
-                None => cx.memory::<Selection>().0,
+                None => {
+                    // A marker of a row the rules no longer show counts as no choice yet.
+                    let kept = cx.memory::<Selection>().0.filter(|held| held.is_none_or(|marker| rules.rows.has(marker.row())));
+                    kept.unwrap_or(Some(StopRef::stop(rules.rows.lower(), 0)))
+                }
             };
             let mut bar = GradientBar::<P>::new(label.clone(), stops.reborrowed())
                 .rules(rules.clone())
@@ -362,14 +366,14 @@ impl<'a, P: Clone + Send + Sync + 'static> GradientEditor<'a, P> {
                         let event = EditEvent::set(Mixed::Same(held), now_selected, Arc::from("Select stop"), None);
                         bind.reborrow().write(cx, &event);
                     }
-                    None => cx.memory::<Selection>().0 = now_selected,
+                    None => cx.memory::<Selection>().0 = Some(now_selected),
                 }
             }
-            (edit, bar.dropped, screen_pick, now_selected, space, model)
+            (edit, bar.dropped, screen_pick, now_selected, space, model, bar.removal_refused)
         });
         match shown.inner {
-            Some((edit, dropped, screen_pick, selected, space, model)) => {
-                GradientEditorOutput { edit, color_requested: output, dropped, screen_pick, selected, space, model }
+            Some((edit, dropped, screen_pick, selected, space, model, removal_refused)) => {
+                GradientEditorOutput { edit, color_requested: output, dropped, screen_pick, selected, space, model, removal_refused }
             }
             None => GradientEditorOutput {
                 edit: EditResponse::lifted(shown.output, EditEvents::new(), None),
@@ -379,6 +383,7 @@ impl<'a, P: Clone + Send + Sync + 'static> GradientEditor<'a, P> {
                 selected: None,
                 space: None,
                 model: None,
+                removal_refused: false,
             },
         }
     }

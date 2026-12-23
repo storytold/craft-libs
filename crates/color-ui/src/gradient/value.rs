@@ -22,10 +22,43 @@ pub enum StopRows {
     /// editor shows no Opacity field (PhotoCraft's Gradient Map). [`GradientStops::opacity`]
     /// stays empty.
     ColorOnly,
+    /// One row of opacity stops and no colour at all: the ramp is black at the stops' opacity
+    /// (DesignCraft's gradient feather). [`GradientStops::color`] never shows and no edit changes it;
+    /// it may be empty. An empty [`GradientStops::opacity`] is the two 100 % stops of `Split`.
+    OpacityOnly,
+}
+
+impl StopRows {
+    /// The rows of the stop bar, top first.
+    #[cfg(feature = "ui")]
+    pub(crate) fn rows(self) -> &'static [StopRow] {
+        match self {
+            StopRows::Split => &[StopRow::Opacity, StopRow::Color],
+            StopRows::Combined | StopRows::ColorOnly => &[StopRow::Color],
+            StopRows::OpacityOnly => &[StopRow::Opacity],
+        }
+    }
+
+    /// The row whose stops hang below the ramp, which the keys edit with nothing selected.
+    #[cfg(feature = "ui")]
+    pub(crate) fn lower(self) -> StopRow {
+        match self {
+            StopRows::Split | StopRows::Combined | StopRows::ColorOnly => StopRow::Color,
+            StopRows::OpacityOnly => StopRow::Opacity,
+        }
+    }
+
+    /// Whether the bar shows `row`.
+    pub(crate) fn has(self, row: StopRow) -> bool {
+        match row {
+            StopRow::Color => self != StopRows::OpacityOnly,
+            StopRow::Opacity => matches!(self, StopRows::Split | StopRows::OpacityOnly),
+        }
+    }
 }
 
 /// One of the two rows of a [`StopRows::Split`] bar. [`StopRows::Combined`] and
-/// [`StopRows::ColorOnly`] have only `Color`.
+/// [`StopRows::ColorOnly`] have only `Color`, [`StopRows::OpacityOnly`] only `Opacity`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum StopRow {
@@ -56,7 +89,7 @@ pub struct ColorStop {
     pub tag: u64,
 }
 
-/// An opacity stop of a [`StopRows::Split`] gradient.
+/// An opacity stop of a [`StopRows::Split`] or [`StopRows::OpacityOnly`] gradient.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ui", derive(craft_ui::contract::MemoProps))]
 #[serde(rename_all = "camelCase")]
@@ -127,7 +160,7 @@ impl OpacityStop {
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct GradientStops {
-    /// The colour stops.
+    /// The colour stops; unused under [`StopRows::OpacityOnly`].
     pub color: Vec<ColorStop>,
     /// The opacity stops; empty under [`StopRows::Combined`], and for an opaque
     /// [`StopRows::Split`] gradient.
@@ -141,7 +174,8 @@ impl GradientStops {
         Self { color, opacity: Vec::new() }
     }
 
-    /// Colour stops and the opacity stops of a [`StopRows::Split`] gradient.
+    /// Colour stops and the opacity stops of a [`StopRows::Split`] gradient; no colour stops for a
+    /// [`StopRows::OpacityOnly`] one.
     pub fn with_opacity(color: Vec<ColorStop>, opacity: Vec<OpacityStop>) -> Self {
         Self { color, opacity }
     }
