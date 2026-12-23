@@ -3,16 +3,19 @@
 use super::Numbered;
 use craft_behavior::Axis;
 use craft_behavior::dock::{Action, Column, DockEdge, Floating, Group, Layout, Node, Permissions, SplitSize, Workspace};
+use craft_theme::Size;
 use craft_ui::contract::{Bind, BodyCx, Role, Show as _, ShowContainer as _, SizeLimits, Tracked};
 use craft_ui::display::Text;
 use craft_ui::docking::{DockConfig, DockPanels, DockSizes, GroupDrag, IconicSizes, PanelSpec, PanelSpecs, SourceKind, request_actions};
 use craft_ui::layout_components::Stack;
 use craft_ui::patterns::dock::DockArea;
 use craft_ui::runtime::drag::{self, DropMark};
+use craft_ui::runtime::env::ThemeScope;
+use craft_ui::style::StyleCx;
 use craft_ui::testing::pointer::{moved, press, release, secondary};
 use craft_ui::testing::snapshot::layer_rects;
 use craft_ui::testing::{Fixture, trial};
-use egui::{Modifiers, Pos2, Rect, Ui, UiBuilder, Vec2};
+use egui::{Event, Modifiers, MouseWheelSource, MouseWheelUnit, Pos2, Rect, TouchPhase, Ui, UiBuilder, Vec2};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -714,8 +717,13 @@ fn button_rect(bed: &Bed, name: &str) -> Option<Rect> {
 
 /// The rect of the node of `role` named `name`.
 fn named_rect(bed: &Bed, role: Role, name: &str) -> Option<Rect> {
-    let tree = bed.fixture.tree();
-    bed.fixture.by_role(role).into_iter().find(|node| craft_ui::testing::access::name(tree, node.node) == Some(name)).map(|node| node.rect)
+    rect_in(&bed.fixture, role, name)
+}
+
+/// The rect of the node of `role` named `name` in `fixture`.
+fn rect_in(fixture: &Fixture, role: Role, name: &str) -> Option<Rect> {
+    let tree = fixture.tree();
+    fixture.by_role(role).into_iter().find(|node| craft_ui::testing::access::name(tree, node.node) == Some(name)).map(|node| node.rect)
 }
 
 /// A collapsed window keeps to the edge it kept when its move began: dragged across the middle of the float area,
@@ -833,6 +841,66 @@ fn a_collapsed_windows_sides_resize_its_width_and_show_names_from_the_docked_col
     let again = strip_window(&bed);
     assert!((again.width() - resized.width()).abs() <= SLACK, "collapsed again, the strip keeps its width: {resized:?}, then {again:?}");
     assert_eq!(bed.workspace.borrow().layout().floating[0].rect, WINDOW_AT, "the expanded rect is unchanged");
+}
+
+/// A dock of `layout` in an area of density `area`, in a window of density `window` with `room`.
+fn dock_in_area(layout: Layout<usize>, area: Size, window: Size, room: Vec2) -> Fixture {
+    let (mut workspace, specs) = (Arc::new(Workspace::new(layout)), Tracked::new(Numbered));
+    let mut fixture = Fixture::new(move |ui| {
+        Stack::new().theme(ThemeScope::new().density(area)).fill().show(ui, |ui, _| {
+            DockArea::new("Dock", Bind::bound(&mut workspace), &specs, &mut Panels, DockConfig::default()).show(ui);
+        });
+    });
+    fixture.density(window).room(room).settle();
+    fixture
+}
+
+/// A collapsed window of a dock in an area is as tall as in a window that has the area's density everywhere.
+#[trial]
+fn a_collapsed_window_takes_its_height_from_the_area_its_dock_is_in() {
+    let height = |area, window| {
+        let fixture = dock_in_area(collapsed_at(WINDOW_AT), area, window, Vec2::new(800.0, 600.0));
+        let icon = rect_in(&fixture, Role::BUTTON, &title(WINDOW)).expect("the collapsed window shows its icon");
+        let layers = layer_rects(fixture.ctx()).into_iter().filter(|rect| rect.contains(icon.center()));
+        layers.map(|rect| rect.height()).min_by(f32::total_cmp).expect("the window's layer holds its icon")
+    };
+    let (compact, comfortable) = (height(Size::Compact, Size::Compact), height(Size::Comfortable, Size::Comfortable));
+    assert!(compact + SLACK < comfortable, "the densities differ: {compact} and {comfortable}");
+    for (area, window, wanted) in [(Size::Compact, Size::Comfortable, compact), (Size::Comfortable, Size::Compact, comfortable)] {
+        let shown = height(area, window);
+        assert!((shown - wanted).abs() <= SLACK, "{area:?} in a {window:?} window: {shown}, not {wanted}");
+    }
+}
+
+/// A docked collapsed column whose icons fit at the window's density but not at its area's scrolls to its last icon.
+#[trial]
+fn a_collapsed_column_taller_than_the_room_only_in_its_area_scrolls_to_its_last_icon() {
+    const LAST: usize = 16;
+    let mut column = Column::new(vec![Group::new((2..=LAST).collect(), 0)]);
+    column.iconic = true;
+    let probe = Fixture::new(|_| {});
+    let icons = |density| {
+        let sizes = StyleCx::with_root_scoped(probe.ctx(), &ThemeScope::new().density(density), IconicSizes::style);
+        sizes.icons_height(&column)
+    };
+    let (compact, comfortable) = (icons(Size::Compact), icons(Size::Comfortable));
+    // Between the two heights, past the bar and the card's insets around the icons.
+    let room = Vec2::new(800.0, comfortable - 4.0);
+    assert!(compact + 60.0 < room.y, "the icons and the bar fit at the window's density: {compact} in {room:?}");
+    let root = Node::split(Axis::X, SplitSize::FixedFirst(60.0), Node::dock(DockEdge::Start, vec![column.clone()]), Node::tabs(vec![1], 0));
+    let mut fixture = dock_in_area(Layout::new(Some(root), Vec::new()), Size::Comfortable, Size::Compact, room);
+    let first = rect_in(&fixture, Role::BUTTON, &title(2)).expect("the column shows its first icon");
+    fixture.frame(vec![moved(first.center())]);
+    fixture.frame(vec![Event::MouseWheel {
+        unit: MouseWheelUnit::Point,
+        delta: Vec2::new(0.0, -2000.0),
+        modifiers: Modifiers::NONE,
+        phase: TouchPhase::Move,
+        source: MouseWheelSource::Wheel,
+    }]);
+    fixture.settle();
+    let last = rect_in(&fixture, Role::BUTTON, &title(LAST)).expect("the column shows its last icon");
+    assert!(last.bottom() <= room.y, "the last icon {last:?} is inside {room:?} once scrolled");
 }
 
 /// The same side drag that widens a default collapsed column leaves an opted-out column unchanged.

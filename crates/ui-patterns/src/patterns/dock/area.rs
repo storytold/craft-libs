@@ -3386,11 +3386,11 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
 
     /// The shape of a window's `column` kept to `edge`, with its double arrow: collapsed to its icons, as wide as its
     /// steps (`width`) and as tall as their `content`, its minimized groups' strips, or expanded.
-    fn window_shape(&self, ctx: &Context, column: &Column<P>, edge: DockEdge, width: f32, content: Option<f32>) -> WindowColumn {
+    fn window_shape(&self, ui: &Ui, column: &Column<P>, edge: DockEdge, width: f32, content: Option<f32>) -> WindowColumn {
         let scene = self.scene;
         let spec_of = |panel: &P| scene.spec(panel).clone();
         let shape = if column.iconic {
-            let size = Vec2::new(scene.sizes.width(column, &spec_of), IconicSizes::of(ctx).icons_height(column));
+            let size = Vec2::new(scene.sizes.width(column, &spec_of), IconicSizes::of_scope(ui).icons_height(column));
             WindowColumn::collapsed(edge, size, scene.sizes.iconic_bounds(column, &spec_of))
         } else if let Some(content) = content {
             WindowColumn::fitted(edge, Vec2::new(width, content))
@@ -3465,7 +3465,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                 };
                 shown.show_flyouts_at(ui, rect, |group, at, ui, body| pass.borrow_mut().group_of(ui, body, group, at, in_window, true))
             };
-            let icons = IconicSizes::of(ui.ctx()).icons_height(column);
+            let icons = IconicSizes::of_scope(ui).icons_height(column);
             let shown = match footer {
                 Some(panel) => {
                     let shown = Panel::new(name.clone()).id(dock.with(("rail footer", panel))).pad(Pad::None).footer(|ui, _| {
@@ -3799,7 +3799,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             let in_app = opening.spec.as_ref().and_then(|_| native::in_app(&ctx, opening.rect)).unwrap_or(opening.rect);
             let (began_rect, began_edge) = began.map_or((in_app, window.edge), |began| (scene.origin.shown_rect(began.rect), began.edge));
             let edge = began_edge.unwrap_or_else(|| WindowColumn::nearer_edge(began_rect, scene.bounds, scene.rtl));
-            let shape = self.window_shape(&ctx, &window.column, edge, width, content);
+            let shape = self.window_shape(ui, &window.column, edge, width, content);
             // The host's keys of the window's move band and resize grips, resolved here: the window's body step, which
             // emits their nodes, takes them as keys.
             let window_keys = {
