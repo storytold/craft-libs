@@ -328,20 +328,23 @@ fn shift_pressed_during_a_label_drag_keeps_the_board_on_one_axis() {
     let id = rig.id.get().expect("the overlay's id");
     let label = rig.fixture.fixture().part_rect(id, craft_behavior::PartKey::new("label").at(0)).expect("a label area").center();
     let (wide, tall) = (Vec2::new(60.0, 15.0), Vec2::new(15.0, 60.0));
+    let offset = craft_behavior::kurbo::Vec2::new;
 
     let by = drag_with_shift(&mut rig, label, false, &[(wide * 0.5, false), (wide, true)]);
-    assert!(by.x > 0.0 && by.y == 0.0, "a mostly horizontal drag stays on the horizontal axis: {by:?}");
+    assert_eq!(by, offset(60.0, 0.0), "a mostly horizontal drag stays on the horizontal axis");
     let by = drag_with_shift(&mut rig, label, false, &[(tall * 0.5, false), (tall, true)]);
-    assert!(by.x == 0.0 && by.y > 0.0, "a mostly vertical drag stays on the vertical axis: {by:?}");
+    assert_eq!(by, offset(0.0, 60.0), "a mostly vertical drag stays on the vertical axis");
     let by = drag_with_shift(&mut rig, label, false, &[(wide * 0.5, true), (wide, true)]);
-    assert!(by.x > 0.0 && by.y == 0.0, "a Shift pressed before the first move locks too: {by:?}");
+    assert_eq!(by, offset(60.0, 0.0), "a Shift pressed before the first move locks too");
+    let by = drag_with_shift(&mut rig, label, true, &[(Vec2::ZERO, false), (wide * 0.5, true), (wide, true)]);
+    assert_eq!(by, offset(60.0, 0.0), "a Shift held at the press locks once it was released and pressed again");
 
-    let free = |by: craft_behavior::kurbo::Vec2| by.x > 0.0 && by.y > 0.0;
+    let free = offset(60.0, 15.0);
     let by = drag_with_shift(&mut rig, label, false, &[(wide * 0.5, false), (wide, true), (wide, false)]);
-    assert!(free(by), "the move is free again without Shift: {by:?}");
+    assert_eq!(by, free, "the move is free again without Shift");
     let by = drag_with_shift(&mut rig, label, true, &[(wide * 0.5, true), (wide, true)]);
-    assert!(free(by), "a Shift held since the press does not lock: {by:?}");
+    assert_eq!(by, free, "a Shift held since the press does not lock");
     let content = rig.screen(CONTENT.center());
     let by = drag_with_shift(&mut rig, content, false, &[(wide * 0.5, false), (wide, true)]);
-    assert!(free(by), "a drag of the content is not the label's: {by:?}");
+    assert_eq!(by, free, "a drag of the content is not the label's");
 }

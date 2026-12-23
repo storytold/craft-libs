@@ -308,6 +308,11 @@ impl<'a> ArtboardOverlay<'a> {
                         };
                     }
                 }
+                PressPhase::Held { .. } if part.key == LABEL && !press.mods.shift => {
+                    if let Held::Move { lock, .. } = &mut held {
+                        lock.armed = true;
+                    }
+                }
                 PressPhase::DragStart { pos, .. } | PressPhase::Drag { pos, .. } => {
                     // A drag is no click: the next press on the label starts no double click.
                     *cx.memory::<LabelPressed>() = LabelPressed::default();
