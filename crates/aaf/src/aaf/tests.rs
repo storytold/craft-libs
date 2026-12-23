@@ -2233,6 +2233,7 @@ fn a_turnover_dissolve_too_long_for_its_clips_stays_a_hard_cut() {
     assert_eq!(fades(&[12, 3, 12], &[(6, 0)]), (vec![(false, false); 3], true), "longer than the clip after it");
     assert_eq!(fades(&[4, 12], &[(6, 6)]), (vec![(false, false); 2], true), "longer than the clip before it");
     assert_eq!(fades(&[12, 12, 12], &[(10, 5), (10, 5)]), (vec![(false, true), (true, false), (false, false)], true), "overlapping");
+    assert_eq!(fades(&[4, 10, 12], &[(6, 4), (8, 4)]), (vec![(false, false); 3], true), "running into what a hard cut took off the clip");
 }
 
 #[test]
@@ -2288,6 +2289,27 @@ fn turnover_preserves_channel_order_and_refuses_ambiguous_inputs() {
     assert_eq!(result.tracks.len(), 3);
     for (i, t) in result.tracks[..2].iter().enumerate() {
         assert_eq!(result.sources[t.cuts[0].source].reference.file_package_umid, turnover_audio_id(i as u8 + 1).1);
+    }
+    // The pair keeps the track's gain, but one pan doesn't fit both of its channels.
+    for (place, warned) in [(1, true), (2, false)] {
+        let mut root = root.clone();
+        let track = objs_mut(turnover_mobs(&mut root).iter_mut().find(|m| m.class == cls::COMPOSITION_MOB).unwrap(), pid::SLOTS)
+            .iter_mut()
+            .map(|s| strong_mut(s, pid::SEGMENT))
+            .find(|s| s.objs(pid::COMPONENTS).iter().any(|x| x.class == cls::OPERATION_GROUP))
+            .unwrap();
+        for (op, param, quarters) in [(def::MONO_AUDIO_GAIN, def::PARAM_AMPLITUDE, 3), (def::MONO_AUDIO_PAN, def::PARAM_PAN, place)] {
+            let value = Obj::new(cls::CONSTANT_VALUE)
+                .data_prop(pid::PARAMETER_DEFINITION, param.to_vec())
+                .data_prop(pid::CONSTANT_VALUE, write::indirect(def::TYPE_RATIONAL, &store::rational(quarters, 4)));
+            *track = audio_group(op, track.i64(pid::LENGTH).unwrap(), vec![track.clone()]).with(pid::PARAMETERS, Value::StrongVec(vec![value]));
+        }
+        let bytes = store::write(&root, craft_cfb::Version::V4).unwrap();
+        let t = turnover::read_with(&bytes, None, turnover::Options::with_track_mix()).unwrap();
+        for half in &t.tracks[..2] {
+            assert_eq!((&half.mix.gain, &half.mix.pan), (&Some(Gain::Constant(0.75)), &None));
+        }
+        assert_eq!(t.warnings.iter().any(|w| w.contains("bypassed the pan of a split channel pair")), warned, "{:?}", t.warnings);
     }
     let comp = turnover_mobs(&mut root).iter_mut().find(|m| m.class == cls::COMPOSITION_MOB).unwrap();
     let seq = objs_mut(comp, pid::SLOTS)
