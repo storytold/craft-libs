@@ -10,8 +10,8 @@ use egui::vec2;
 
 use crate::ui::{ColorPanel, ColorPanelLayout, ColorPanelMode, ColorPanelState};
 
-const GAMUT_ICON: &str = "Out of gamut: this color cannot be printed";
-const WEB_ICON: &str = "This color is not web safe";
+const GAMUT_HINT: &str = "Out of gamut: this color cannot be printed";
+const WEB_HINT: &str = "This color is not web safe";
 
 #[trial]
 fn each_warning_icon_has_its_own_tooltip() {
@@ -25,7 +25,7 @@ fn each_warning_icon_has_its_own_tooltip() {
         *seen.borrow_mut() = craft_ui::contract::tooltip::hovered_hint(ui.ctx());
     });
     fixture.room(vec2(320.0, 600.0)).settle();
-    for wanted in [GAMUT_ICON, WEB_ICON] {
+    for wanted in [GAMUT_HINT, WEB_HINT] {
         let at = fixture.by_label(wanted).expect("the warning icon").rect.center();
         fixture.frame(vec![craft_ui::testing::pointer::moved(at)]).idle(1);
         assert_eq!(hint.borrow().as_deref(), Some(wanted));
