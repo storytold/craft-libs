@@ -4,13 +4,13 @@
 use super::{
     ColorTable, ColorTableEdit, ColorTableEvent, Dither, Live, MATTE_COLOR_KEY, MAX_PERCENT, OptimizeRequest, OptimizeScope, OptimizeStart,
     PALETTE_COLOR_KEY, RESAMPLE_METHODS, SaveForWebOptions, SaveForWebWords, SizingWords, TableMarks, TableOrder, WebAntiAlias, WebDocument,
-    WebFormat, WebMetadata, WebPreset, WebPresetEvent, WebSlices, hex, percent_of,
+    WebFormat, WebMetadata, WebPreset, WebPresetEvent, WebResampleWords, WebSlices, hex, percent_of,
 };
 use crate::runtime::requests::ColorRequest;
 
 use crate::buttons::{Button, IconButton};
 use crate::choice::{CellMarks, Checkbox, Swatch, SwatchTable};
-use crate::contract::{Bind, Entry, Gap, Props as _, Show as _, ShowContainer as _, Sizing, Trigger, clicked};
+use crate::contract::{Bind, Bracket, Entry, Gap, Props as _, Show as _, ShowContainer as _, Sizing, Trigger, clicked};
 
 use crate::display::{Shade, Text};
 use crate::form::{Field, FieldGroup, SliderField, SliderFieldLayout};
@@ -29,7 +29,7 @@ use crate::runtime::focus::{self, FocusTarget};
 
 use crate::sections::Section;
 use crate::style::TypeRole;
-use crate::text::{HexField, NumberField};
+use crate::text::{HexField, NumberField, link_toggle};
 
 use craft_behavior::{IconId, NumberCodec};
 use craft_theme::{Rgba, Srgba};
@@ -56,6 +56,8 @@ const COLORS: RangeInclusive<f64> = 2.0..=256.0;
 const DESIRED_K: RangeInclusive<f64> = 1.0..=100_000.0;
 /// The least the Percent row takes.
 const LEAST_PERCENT: f64 = 1.0;
+/// What the Percent row reads while Width and Height are unlinked.
+const UNLINKED_PERCENT: f64 = 100.0;
 /// Opaque alpha of the matte colour.
 const OPAQUE: u8 = 255;
 /// The spacing of the web-safe palette's channel values.
@@ -635,8 +637,9 @@ fn metadata_row(ui: &mut Ui, words: &SaveForWebWords, options: &mut SaveForWebOp
     });
 }
 
-/// Image Size: Width and Height in pixels or percent, the Percent row and, for a raster document, the Resample method
-/// or, for a vector one, Anti-aliasing, Clip to Artboard and the Artboard.
+/// Image Size: Width and Height in pixels or percent with the link toggle beside them, the Percent row (greyed at
+/// 100.00 % while unlinked) and, for a raster document, the Quality (resample) list or, for a vector one,
+/// Anti-aliasing, Clip to Artboard and the Artboard.
 fn size_section(
     ui: &mut Ui,
     words: &SaveForWebWords,
@@ -648,39 +651,24 @@ fn size_section(
 ) {
     let kinds = [Entry::new(UnitKind::Pixels, units.name(UnitKind::Pixels)), Entry::new(UnitKind::Percent, units.name(UnitKind::Percent))];
     Section::fixed(words.image_size.clone()).id_salt("size").show(ui, |ui, _| {
-        row(ui, &words.width, "width", |ui| {
-            let range = link.width_range();
-            let field = UnitSelect::new(words.width.clone(), Bind::given(Some(link.width())), Bind::given(link.unit()), &kinds)
-                .unit_label(words.size_unit.clone())
-                .range(range)
-                .show(ui);
-            if let Some(v) = field.edit.value().cloned().flatten() {
-                link.set_width(v);
-                options.set_exact_size(link);
-            }
-            if let Some(unit) = field.unit.value().copied() {
-                link.set_unit(unit);
-            }
-        });
-        row(ui, &words.height, "height", |ui| {
-            let range = link.height_range();
-            let field = UnitSelect::new(words.height.clone(), Bind::given(Some(link.height())), Bind::given(link.unit()), &kinds)
-                .unit_label(words.size_unit.clone())
-                .range(range)
-                .show(ui);
-            if let Some(v) = field.edit.value().cloned().flatten() {
-                link.set_height(v);
-                options.set_exact_size(link);
-            }
-            if let Some(unit) = field.unit.value().copied() {
-                link.set_unit(unit);
+        let linked = link.is_linked();
+        let bracket = if linked { Bracket::Linked } else { Bracket::Unlinked };
+        Row::new().bracket(bracket).id_salt("sides").show(ui, |ui, _| {
+            Stack::new().show(ui, |ui, _| side_rows(ui, words, link, options, &kinds));
+            let toggle = link_toggle(words.constrain.clone(), Bind::given(linked)).id_salt("constrain").show(ui);
+            if let Some(on) = toggle.value().copied() {
+                options.constrain(link, on);
             }
         });
         row(ui, &words.percent, "percent", |ui| {
-            let percent = percent_of(link.pixels(), link.original());
+            // Unlinked, the sides are set one by one: Percent reads 100.00 % and takes no input.
+            let linked = link.is_linked();
+            let percent = if linked { percent_of(link.pixels(), link.original()) } else { UNLINKED_PERCENT };
+            let codec = NumberCodec::new(units.reader(Some(UnitKind::Percent)), 2);
             let field = NumberField::new(words.percent.clone(), Bind::given(Some(percent)))
-                .codec(NumberCodec::new(units.reader(Some(UnitKind::Percent)), 2))
-                .range(LEAST_PERCENT..=MAX_PERCENT);
+                .codec(if linked { codec } else { codec.fixed() })
+                .range(LEAST_PERCENT..=MAX_PERCENT)
+                .enabled(linked);
             if let Some(v) = field.show(ui).edit.value().cloned().flatten()
                 && let Ok(size) = resize_from_scale(link.original(), v)
             {
@@ -689,16 +677,12 @@ fn size_section(
                 options.size = None;
             }
         });
-        if let Some(on) = check(ui, &words.constrain, "constrain", link.is_linked()) {
-            options.constrain(link, on);
-        }
         match document {
             WebDocument::Raster => {
-                let methods = Resample::entries(sizing, &RESAMPLE_METHODS);
-                row(ui, &sizing.resample_method, "resample", |ui| {
-                    if let Some(method) =
-                        Select::new(sizing.resample_method.clone(), Bind::given(options.resample), &methods).show(ui).value().copied()
-                    {
+                let resample = Env::of(ui).words::<WebResampleWords>();
+                let methods = quality_entries(&resample, sizing);
+                row(ui, &resample.quality, "resample", |ui| {
+                    if let Some(method) = Select::new(resample.quality.clone(), Bind::given(options.resample), &methods).show(ui).value().copied() {
                         options.resample = method;
                     }
                 });
@@ -706,6 +690,59 @@ fn size_section(
             WebDocument::Vector { artboards, artboard_fill_control } => vector_rows(ui, words, options, artboards, *artboard_fill_control),
         }
     });
+}
+
+/// The Width and Height rows of Image Size, which the link toggle brackets. Each is one number cell and its unit, as
+/// the Image Size dialog's sides are, so the toggle beside them does not widen the settings column.
+fn side_rows(ui: &mut Ui, words: &SaveForWebWords, link: &mut LinkedSize, options: &mut SaveForWebOptions, kinds: &[Entry<UnitKind>]) {
+    row(ui, &words.width, "width", |ui| {
+        let range = link.width_range();
+        let field = UnitSelect::new(words.width.clone(), Bind::given(Some(link.width())), Bind::given(link.unit()), kinds)
+            .unit_label(words.size_unit.clone())
+            .range(range)
+            .sizing(Sizing::Content)
+            .show(ui);
+        if let Some(v) = field.edit.value().cloned().flatten() {
+            link.set_width(v);
+            options.set_exact_size(link);
+        }
+        if let Some(unit) = field.unit.value().copied() {
+            link.set_unit(unit);
+        }
+    });
+    row(ui, &words.height, "height", |ui| {
+        let range = link.height_range();
+        let field = UnitSelect::new(words.height.clone(), Bind::given(Some(link.height())), Bind::given(link.unit()), kinds)
+            .unit_label(words.size_unit.clone())
+            .range(range)
+            .sizing(Sizing::Content)
+            .show(ui);
+        if let Some(v) = field.edit.value().cloned().flatten() {
+            link.set_height(v);
+            options.set_exact_size(link);
+        }
+        if let Some(unit) = field.unit.value().copied() {
+            link.set_unit(unit);
+        }
+    });
+}
+
+/// The entries of the Quality list: `RESAMPLE_METHODS` under their plain names.
+fn quality_entries(words: &WebResampleWords, sizing: &SizingWords) -> Vec<Entry<Resample>> {
+    RESAMPLE_METHODS
+        .iter()
+        .map(|&method| {
+            let name = match method {
+                Resample::NearestNeighbor => words.nearest_neighbor.clone(),
+                Resample::Bilinear => words.bilinear.clone(),
+                Resample::Bicubic => words.bicubic.clone(),
+                Resample::BicubicSmoother => words.bicubic_smoother.clone(),
+                Resample::BicubicSharper => words.bicubic_sharper.clone(),
+                Resample::Automatic | Resample::PreserveDetails | Resample::Lanczos => method.label(sizing),
+            };
+            Entry::new(method, name)
+        })
+        .collect()
 }
 
 /// A vector document's rows of Image Size: Anti-aliasing, Clip to Artboard and, while clipped with more than one

@@ -237,6 +237,20 @@ craft_ui::words! {
     }
 }
 
+// Kept apart from `SaveForWebWords` so existing exhaustive `SaveForWebWords` literals stay valid, and from
+// `SizingWords` so Image Size and Export As keep their resample words.
+craft_ui::words! {
+    /// The resample list of Save for Web's Image Size: its label and the plain names of its five methods.
+    struct WebResampleWords {
+        quality: "saveForWeb.resampleQuality" = "Quality";
+        nearest_neighbor: "saveForWeb.nearestNeighbor" = "Nearest Neighbor";
+        bilinear: "saveForWeb.bilinear" = "Bilinear";
+        bicubic: "saveForWeb.bicubic" = "Bicubic";
+        bicubic_smoother: "saveForWeb.bicubicSmoother" = "Bicubic Smoother";
+        bicubic_sharper: "saveForWeb.bicubicSharper" = "Bicubic Sharper";
+    }
+}
+
 /// What the dialog remembers under its key: the last view and the last confirmed settings.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 struct Last {
