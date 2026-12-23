@@ -265,8 +265,22 @@ pub fn pred16x16<T: Pixel>(plane: &mut [T], stride: usize, (x, y): (usize, usize
 
 /// Chroma intra prediction for the 8 x `H` chroma block of a macroblock at chroma (x, y), 8.3.4:
 /// `H` = 8 for 4:2:0, 16 for 4:2:2. Modes: 0 DC, 1 horizontal, 2 vertical, 3 plane.
-pub fn pred_chroma<T: Pixel, const H: usize>(plane: &mut [T], stride: usize, (x, y): (usize, usize), mode: u8, a: Avail, half: i32, max: i32) {
+///
+/// `a.left` covers the left samples of the upper half of the rows (luma rows 0..7) and
+/// `left_lower` those of the lower half: in an MBAFF frame with constrained_intra_pred the two
+/// halves can come from different macroblocks (6.4.12), and DC prediction decides per 4x4 block
+/// (8.3.4.1 to 8.3.4.3).
+pub fn pred_chroma<T: Pixel, const H: usize>(
+    plane: &mut [T],
+    stride: usize,
+    (x, y): (usize, usize),
+    mode: u8,
+    (a, left_lower): (Avail, bool),
+    half: i32,
+    max: i32,
+) {
     const W: usize = 8;
+    let left_ok = [a.left, left_lower];
     let mut top = [0i32; W];
     let mut left = [0i32; H];
     if a.top {
@@ -274,8 +288,8 @@ pub fn pred_chroma<T: Pixel, const H: usize>(plane: &mut [T], stride: usize, (x,
             top[i] = plane[(y - 1) * stride + x + i].into();
         }
     }
-    if a.left {
-        for i in 0..H {
+    for i in 0..H {
+        if left_ok[i / (H / 2)] {
             left[i] = plane[(y + i) * stride + x - 1].into();
         }
     }
@@ -286,8 +300,11 @@ pub fn pred_chroma<T: Pixel, const H: usize>(plane: &mut [T], stride: usize, (x,
                 for bx in 0..W / 4 {
                     let st: i32 = top[bx * 4..bx * 4 + 4].iter().sum();
                     let sl: i32 = left[by * 4..by * 4 + 4].iter().sum();
+                    let a_left = left_ok[by * 4 / (H / 2)];
+                    // (xO, yO) = (0, 0) or both > 0: both edges; xO > 0, yO = 0: the top one
+                    // first; xO = 0, yO > 0: the left one first (8-138 to 8-140)
                     let dc = if (bx == 0 && by == 0) || (bx > 0 && by > 0) {
-                        match (a.top, a.left) {
+                        match (a.top, a_left) {
                             (true, true) => (st + sl + 4) >> 3,
                             (false, true) => (sl + 2) >> 2,
                             (true, false) => (st + 2) >> 2,
@@ -296,12 +313,12 @@ pub fn pred_chroma<T: Pixel, const H: usize>(plane: &mut [T], stride: usize, (x,
                     } else if bx > 0 {
                         if a.top {
                             (st + 2) >> 2
-                        } else if a.left {
+                        } else if a_left {
                             (sl + 2) >> 2
                         } else {
                             half
                         }
-                    } else if a.left {
+                    } else if a_left {
                         (sl + 2) >> 2
                     } else if a.top {
                         (st + 2) >> 2
@@ -663,10 +680,34 @@ mod tests {
             p[3 * s + 4 + i] = if i < 4 { 40 } else { 80 };
             p[(4 + i) * s + 3] = if i < 4 { 8 } else { 16 };
         }
-        pred_chroma::<u8, 8>(&mut p, s, (4, 4), 0, ALL, 128, 255);
+        pred_chroma::<u8, 8>(&mut p, s, (4, 4), 0, (ALL, true), 128, 255);
         assert_eq!(p[4 * s + 4], (160 + 32 + 4) >> 3); // top-left block: both
         assert_eq!(p[4 * s + 8], 80); // top-right block: top only
         assert_eq!(p[8 * s + 4], 16); // bottom-left: left only
         assert_eq!(p[8 * s + 8], ((320 + 64 + 4) >> 3) as u8); // bottom-right: both
+    }
+
+    /// Only the upper half of the left column available (an MBAFF field macroblock next to a
+    /// frame pair whose bottom macroblock is inter, with constrained_intra_pred): the lower
+    /// blocks fall back to the top samples, the upper left block still uses both.
+    #[test]
+    fn chroma_dc_with_half_the_left_column() {
+        let s = 16;
+        let mut p = vec![0u8; s * 16];
+        for i in 0..8 {
+            p[3 * s + 4 + i] = if i < 4 { 40 } else { 80 };
+            p[(4 + i) * s + 3] = if i < 4 { 8 } else { 16 };
+        }
+        pred_chroma::<u8, 8>(&mut p, s, (4, 4), 0, (ALL, false), 128, 255);
+        assert_eq!(p[4 * s + 4], (160 + 32 + 4) >> 3); // top-left block: both
+        assert_eq!(p[4 * s + 8], 80); // top-right block: top
+        assert_eq!(p[8 * s + 4], 40); // bottom-left: no left samples, so top
+        assert_eq!(p[8 * s + 8], 80); // bottom-right: top only
+        // and the other way round: the lower half available, the upper not
+        let mut p2 = p.clone();
+        pred_chroma::<u8, 8>(&mut p2, s, (4, 4), 0, (Avail { left: false, ..ALL }, true), 128, 255);
+        assert_eq!(p2[4 * s + 4], 40); // top-left: top only
+        assert_eq!(p2[8 * s + 4], 16); // bottom-left: left
+        assert_eq!(p2[8 * s + 8], ((320 + 64 + 4) >> 3) as u8); // bottom-right: both
     }
 }
