@@ -21,11 +21,15 @@ pub(super) fn from_macos(style: Option<&str>, aqua_default: Option<bool>, aqua_b
 
 /// Windows' mode for apps, from the red, green and blue of the system's text color: light text is the dark mode
 /// (<https://learn.microsoft.com/en-us/windows/apps/desktop/modernize/ui/apply-windows-themes>). A contrast
-/// theme is light, as the windowing integration reports it. `None` when the color could not be read, or whether a
-/// contrast theme is on: its text can be light too.
+/// theme is light, as the windowing integration reports it: its text can be light too. `contrast_before` and
+/// `contrast_after` are whether one is on, asked before and after the color. `None` when the color or either of them
+/// could not be read, or when a contrast theme came or went between them.
 #[cfg(any(windows, test))]
-pub(super) fn from_windows(text: Option<[u8; 3]>, contrast_theme: Option<bool>) -> Option<Theme> {
-    if contrast_theme? {
+pub(super) fn from_windows(text: Option<[u8; 3]>, contrast_before: Option<bool>, contrast_after: Option<bool>) -> Option<Theme> {
+    if contrast_before? != contrast_after? {
+        return None;
+    }
+    if contrast_after? {
         return Some(Theme::Light);
     }
     let [red, green, blue] = text?.map(u32::from);
@@ -53,14 +57,22 @@ mod tests {
 
     #[test]
     fn windows_is_dark_where_the_text_is_light() {
-        let follows = Some(false);
-        assert_eq!(from_windows(Some([255, 255, 255]), follows), Some(Theme::Dark));
-        assert_eq!(from_windows(Some([0, 0, 0]), follows), Some(Theme::Light));
+        let mode = |text| from_windows(Some(text), Some(false), Some(false));
+        assert_eq!(mode([255, 255, 255]), Some(Theme::Dark));
+        assert_eq!(mode([0, 0, 0]), Some(Theme::Light));
         // Green weighs most and blue least.
-        assert_eq!(from_windows(Some([0, 255, 0]), follows), Some(Theme::Dark));
-        assert_eq!(from_windows(Some([255, 0, 255]), follows), Some(Theme::Light));
-        assert_eq!(from_windows(None, follows), None, "a failed read is no answer");
-        assert_eq!(from_windows(Some([255, 255, 255]), Some(true)), Some(Theme::Light), "a contrast theme is light");
-        assert_eq!(from_windows(Some([255, 255, 255]), None), None, "light text can be a contrast theme's");
+        assert_eq!(mode([0, 255, 0]), Some(Theme::Dark));
+        assert_eq!(mode([255, 0, 255]), Some(Theme::Light));
+        assert_eq!(from_windows(None, Some(false), Some(false)), None, "a failed read is no answer");
+    }
+
+    #[test]
+    fn light_text_of_a_windows_contrast_theme_is_not_the_dark_mode() {
+        let light_text = Some([255, 255, 255]);
+        assert_eq!(from_windows(light_text, Some(true), Some(true)), Some(Theme::Light));
+        assert_eq!(from_windows(light_text, None, Some(false)), None);
+        assert_eq!(from_windows(light_text, Some(false), None), None);
+        assert_eq!(from_windows(light_text, Some(false), Some(true)), None, "it came on around the read of the text");
+        assert_eq!(from_windows(light_text, Some(true), Some(false)), None, "it went off around the read of the text");
     }
 }

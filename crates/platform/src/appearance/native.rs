@@ -91,10 +91,12 @@ fn publish(shared: &Shared, theme: u8, settings: Settings) {
 fn read() -> Settings {
     use windows::UI::ViewManagement::{AccessibilitySettings, UIColorType, UISettings};
     let view = UISettings::new().map_err(|e| log::debug!("system view settings: {e}")).ok();
-    let contrast_theme = AccessibilitySettings::new().and_then(|settings| settings.HighContrast()).ok();
+    let contrast_theme = || AccessibilitySettings::new().and_then(|settings| settings.HighContrast()).ok();
+    let contrast_before = contrast_theme();
     let text = view.as_ref().and_then(|view| view.GetColorValue(UIColorType::Foreground).ok());
+    let contrast_theme = contrast_theme();
     Settings {
-        theme: super::mode::from_windows(text.map(|color| [color.R, color.G, color.B]), contrast_theme),
+        theme: super::mode::from_windows(text.map(|color| [color.R, color.G, color.B]), contrast_before, contrast_theme),
         reduced_motion: view.as_ref().and_then(|view| view.AnimationsEnabled().ok()).map(|enabled| !enabled),
         contrast: contrast_theme.map(|high| if high { Contrast::High } else { Contrast::Standard }),
         text_scale: view.as_ref().and_then(|view| view.TextScaleFactor().ok()).map(|factor| factor as f32),
