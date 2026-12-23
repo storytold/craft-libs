@@ -626,8 +626,9 @@ even when the embedding binary disables defaults.
   the displayed rows, which counts open groups' layers and effects rows; an app that keeps a layer in place, such as a
   Background at the bottom, asks here instead. A refused move shows no marker and no canvas preview and reports no drop;
   the stacking commands (`LayersPanelCommands::event`) make none either (storytold/photocraft#27083).
-- The stacking commands name a place as a drag does (`LayerMove`): `Into` a group at its first slot, else `Before` the
-  next sibling, else `After` the last one. They used to report `After` the layer passed on the way down.
+- The stacking commands name a place as a drag does (`LayerMove`): `Into` a group at its first slot, `After` a
+  layer whose effects or Smart Filter rows show above the place, else `Before` the next sibling, else `After` the last
+  one. They used to report `After` the layer passed on the way down.
 - `LayerPosition` is `PlainData`.
 
 ### craft-layers: an app's hint on a layer row's lock

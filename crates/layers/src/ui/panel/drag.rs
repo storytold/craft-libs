@@ -384,6 +384,14 @@ pub(super) fn drop_event<T: LayerTree>(
     }
 }
 
+/// Whether the rows shown for `id` end in its own effects or Smart Filter rows: some show, and no layer it holds
+/// shows below them.
+fn ends_in_sub_rows<T: LayerTree>(tree: &T, id: &T::Id) -> bool {
+    let shows = |group| tree.sub_rows_open(id, group) && tree.sub_rows(id, group).is_some();
+    let holds_shown_layers = !tree.children(Some(id)).is_empty() && tree.is_open(id);
+    !holds_shown_layers && [SubRowGroup::SmartFilters, SubRowGroup::Effects, SubRowGroup::MaskEffects].into_iter().any(shows)
+}
+
 /// The drop a stacking command makes of the selected layers, `None` when they cannot move that way,
 /// the tree refuses the place or they do not share a parent. `label` names the undo step.
 pub(super) fn stacking_event<T: LayerTree>(tree: &T, command: LayersPanelCommands, label: Arc<str>) -> Option<LayersEvent<T::Id>> {
@@ -411,9 +419,12 @@ pub(super) fn stacking_event<T: LayerTree>(tree: &T, command: LayersPanelCommand
         return None;
     }
     // The one encoding of a place that a drag reports too ([`LayerMove`]).
-    let (target, position) = match (position, parent, siblings.get(at + 1)) {
-        (LayerPosition::Before, Some(group), _) if at == 0 => (group, LayerPosition::Into),
-        (LayerPosition::After, _, Some(next)) => (next.clone(), LayerPosition::Before),
+    let above = if position == LayerPosition::Before { at.checked_sub(1) } else { Some(at) };
+    let below = siblings.get(above.map_or(0, |above| above + 1));
+    let (target, position) = match (above.map(|above| &siblings[above]), below, parent) {
+        (None, _, Some(group)) => (group, LayerPosition::Into),
+        (Some(owner), _, _) if ends_in_sub_rows(tree, owner) => (owner.clone(), LayerPosition::After),
+        (_, Some(next), _) => (next.clone(), LayerPosition::Before),
         _ => (siblings[at].clone(), position),
     };
     let movement = LayerMove::new(layers, target, position, false);

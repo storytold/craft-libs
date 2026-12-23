@@ -231,23 +231,33 @@ fn a_host_rule_applies_to_the_stacking_commands() {
     assert!(LayersPanelCommands::MoveDown.event(&tree, "Move").is_none(), "right above the Background is refused");
 }
 
-/// A stacking command names a place as a drag there does: into a group at its first slot, else before the next
-/// sibling, else after the last one.
+/// A stacking command names a place as a drag there does: into a group at its first slot, after a layer whose effects or
+/// Smart Filter rows show above the place, else before the next sibling, else after the last one.
 #[trial]
 fn stacking_commands_name_a_place_as_a_drag_does() {
-    let mut tree = FakeLayers::sample();
-    let mut place = |layer: u32, command: LayersPanelCommands| {
+    let place = |sub_rows: bool, layer: u32, command: LayersPanelCommands| {
+        let mut tree = FakeLayers::sample();
+        for shown in &mut tree.layers {
+            shown.effects_open = sub_rows;
+        }
         tree.selection.layers = vec![layer];
         match command.event(&tree, "Move") {
             Some(LayersEvent::Drop(EditEvent::Set { after: LayerDrop::Layers(movement), .. })) => Some((movement.target, movement.position)),
             _ => None,
         }
     };
-    assert_eq!(place(3, LayersPanelCommands::MoveUp), Some((1, LayerPosition::Into)));
-    assert_eq!(place(3, LayersPanelCommands::MoveToTop), Some((1, LayerPosition::Into)));
-    assert_eq!(place(7, LayersPanelCommands::MoveDown), Some((9, LayerPosition::Before)));
-    assert_eq!(place(8, LayersPanelCommands::MoveDown), Some((9, LayerPosition::After)));
-    assert_eq!(place(8, LayersPanelCommands::MoveUp), Some((7, LayerPosition::Before)));
+    use LayersPanelCommands::{MoveDown, MoveToTop, MoveUp};
+    for sub_rows in [false, true] {
+        assert_eq!(place(sub_rows, 3, MoveUp), Some((1, LayerPosition::Into)));
+        assert_eq!(place(sub_rows, 3, MoveToTop), Some((1, LayerPosition::Into)));
+        assert_eq!(place(sub_rows, 7, MoveDown), Some((9, LayerPosition::Before)));
+        assert_eq!(place(sub_rows, 8, MoveDown), Some((9, LayerPosition::After)));
+    }
+    // Between "Smart Object" and "Styled", and between "Styled" and "Hidden", with and without their sub-rows.
+    assert_eq!(place(false, 8, MoveUp), Some((7, LayerPosition::Before)));
+    assert_eq!(place(true, 8, MoveUp), Some((6, LayerPosition::After)));
+    assert_eq!(place(false, 6, MoveDown), Some((8, LayerPosition::Before)));
+    assert_eq!(place(true, 6, MoveDown), Some((7, LayerPosition::After)));
 }
 
 #[trial]
