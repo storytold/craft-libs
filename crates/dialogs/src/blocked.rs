@@ -6,12 +6,49 @@
 //! No `unsafe` here: craft-win32 and winsafe wrap the calls.
 
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+use std::cell::RefCell;
 use winsafe::{self as w, co};
 
 /// How far a chain of owners is followed.
 const MOST_OWNERS: usize = 16;
 
-/// Windows that take no input until this is dropped.
+thread_local! {
+    /// The windows blocked here, each with how many dialogs block it: a dialog set aside stays open beside the next one,
+    /// and the windows wait for both.
+    static BLOCKED: RefCell<Vec<(isize, usize)>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Blocks `window` for one more dialog. Returns whether it did: not where something else disabled the window.
+fn block(window: isize) -> bool {
+    BLOCKED.with_borrow_mut(|blocked| {
+        if let Some((_, dialogs)) = blocked.iter_mut().find(|(known, _)| *known == window) {
+            *dialogs += 1;
+            return true;
+        }
+        let handle = craft_win32::handle(window);
+        let enabled = handle.IsWindowEnabled();
+        if enabled {
+            handle.EnableWindow(false);
+            blocked.push((window, 1));
+        }
+        enabled
+    })
+}
+
+/// Ends one dialog's block of `window`, which takes input again after the last.
+fn unblock(window: isize) {
+    BLOCKED.with_borrow_mut(|blocked| {
+        let Some(at) = blocked.iter().position(|(known, _)| *known == window) else { return };
+        blocked[at].1 -= 1;
+        if blocked[at].1 == 0 {
+            blocked.swap_remove(at);
+            // A window that closed meanwhile ignores this.
+            craft_win32::handle(window).EnableWindow(true);
+        }
+    });
+}
+
+/// Windows that take no input until this is dropped, nor until every other one that holds them is.
 #[derive(Debug, Default)]
 pub(crate) struct Blocked(Vec<isize>);
 
@@ -37,8 +74,7 @@ impl Blocked {
         // An error leaves the windows found so far, which are blocked and unblocked all the same.
         let _ = w::EnumThreadWindows(w::GetCurrentThreadId(), |window: w::HWND| {
             let raw = craft_win32::raw(&window);
-            if raw != parent && root(raw) == family && window.IsWindowEnabled() {
-                window.EnableWindow(false);
+            if raw != parent && root(raw) == family && block(raw) {
                 blocked.0.push(raw);
             }
             true
@@ -49,9 +85,8 @@ impl Blocked {
 
 impl Drop for Blocked {
     fn drop(&mut self) {
-        for raw in &self.0 {
-            // A window that closed meanwhile ignores this.
-            craft_win32::handle(*raw).EnableWindow(true);
+        for window in &self.0 {
+            unblock(*window);
         }
     }
 }
@@ -65,7 +100,8 @@ pub(crate) mod tests {
     use winsafe::{co, gui, prelude::*};
 
     /// A window owned by the dialog's parent takes no input while the dialog is open, so a click cannot bring it in front
-    /// of the dialog, and takes it again after. The parent is left to the dialog.
+    /// of the dialog, and takes it again after. The parent is left to the dialog. A second dialog beside the first keeps
+    /// the window blocked until both ended, and a window something else disabled stays disabled.
     #[trial]
     fn windows_beside_the_parent_take_no_input_while_a_dialog_is_open() {
         let main = gui::WindowMain::new(gui::WindowMainOpts { title: "main", ..Default::default() });
@@ -78,7 +114,16 @@ pub(crate) mod tests {
             let blocked = Blocked::beside_raw(craft_win32::raw(window.hwnd()));
             let during = enabled();
             drop(blocked);
-            seen.set(Some([before, during, enabled()]));
+            let after = enabled();
+            let beside = || Blocked::beside_raw(craft_win32::raw(window.hwnd()));
+            let (first, second) = (beside(), beside());
+            drop(first);
+            let one_left = enabled();
+            drop(second);
+            let none_left = enabled();
+            floating.hwnd().EnableWindow(false);
+            drop(beside());
+            seen.set(Some([before, during, after, one_left, none_left, enabled()]));
             window.close();
             Ok(())
         });
@@ -88,7 +133,7 @@ pub(crate) mod tests {
             Ok(0)
         });
         assert!(main.run_main(Some(co::SW::HIDE)).is_ok(), "the windows open");
-        let expected = Some([(true, true), (true, false), (true, true)]);
-        assert_eq!(checked.get(), expected, "the document is blocked during the dialog only, the main window not at all");
+        let expected = [(true, true), (true, false), (true, true), (true, false), (true, true), (true, false)];
+        assert_eq!(checked.get(), Some(expected), "before, during and after a dialog, after one of two, after both, disabled by another");
     }
 }
