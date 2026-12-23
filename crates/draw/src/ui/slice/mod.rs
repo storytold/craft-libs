@@ -362,4 +362,4 @@ pub(crate) fn snapped_move(rect: Rect, by: Vec2, snap: &EdgeSnap<'_>) -> Vec2 {
 }
 
 #[cfg(test)]
-mod snapped_handle_tests;
+pub(crate) mod snapped_handle_tests;
