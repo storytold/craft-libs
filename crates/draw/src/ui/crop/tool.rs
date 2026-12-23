@@ -80,7 +80,7 @@ pub enum CropEvent {
     /// Esc with no drag, the cancel button, or a frame of another document: the frame is gone. Names
     /// the document the frame was made for.
     Discard(CropDocKey),
-    /// O, Shift+O, H, P, X or I changed the options: the app stores the new settings.
+    /// O, Shift+O, H, P, X or I changed the options, or a crop of the selection's frame cleared the ratio or size: the app stores the new settings.
     Settings(CropSettings),
     /// A Straighten line set the frame's angle (degrees, clockwise on screen), as one box step:
     /// fitted to the canvas when armed, else turned in place. Straighten is disarmed.
@@ -188,6 +188,10 @@ impl<'a> CropInput<'a> {
 ///   the app's, as in Photoshop.
 /// - Ratio and size: choosing one starts the crop ([`refit`](Self::refit)). One that was set before the tool was
 ///   picked only fits the default frame: the first Enter starts that crop and the next one applies it.
+/// - Selection: with one, the default frame is its bounds, whatever ratio or size is stored; in image mode the bar then
+///   shows Selection with empty fields. Starting that crop clears the stored ratio or size
+///   ([`CropEvent::Settings`]). Escape on the untouched frame gives the selection up for the whole canvas, on an edited
+///   one it goes back to the selection's frame. Classic Mode fits the frame to the stored ratio and hides it on Escape.
 /// - Straighten: [`toggle_straighten`](Self::toggle_straighten) (the bar's button) arms one line;
 ///   Cmd (Ctrl) held is a temporary Straighten.
 /// - Box Undo and Redo: the app routes Edit > Undo and Redo to [`undo`](Self::undo) and
@@ -214,6 +218,9 @@ pub struct CropTool {
     view: Option<CanvasView>,
     /// The view the last pass saw, kept for a refused image-mode commit.
     seen_view: Option<CanvasView>,
+    /// The crop of the selection's untouched frame started, or was given up: the next [`CanvasTool::each_pass`] clears
+    /// the stored ratio or size ([`CropEvent::Settings`]).
+    clears_options: bool,
     /// The name of a box step made by a key, from the words of the last pass.
     step: Arc<str>,
 }
@@ -275,8 +282,10 @@ impl CropTool {
         if !self.dragging {
             self.session.straighten_mut().set_held(pointer::mods(ui.ctx()).cmd);
         }
-        let (ratio, default, straighten, dismissed) =
-            (settings.ratio_value(document, &units), self.session.is_default(), self.session.straighten().on(), self.session.dismissed());
+        let selects = self.selects(settings);
+        // The selection's frame is held to no stored ratio.
+        let ratio = if selects { None } else { settings.ratio_value(document, &units) };
+        let (default, straighten, dismissed) = (self.session.is_default(), self.session.straighten().on(), self.session.dismissed());
         let Some(frame) = self.session.frame_mut() else { return CropShown::default() };
         let mut overlay = CropOverlay::new(words.frame.clone(), Bind::bound(frame))
             .guide((settings.guide, settings.guide_orientation))
@@ -288,6 +297,9 @@ impl CropTool {
         }
         if default {
             overlay = overlay.default_frame();
+        }
+        if selects {
+            overlay = overlay.from_selection();
         }
         if straighten {
             overlay = overlay.straighten();
@@ -338,6 +350,9 @@ impl CropTool {
         self.dragging = dragging;
         if let Some(view) = view {
             self.view = Some(view);
+        }
+        if self.selects(input.settings) && (!edit.events.is_empty() || straightened.is_some() || discard) {
+            self.clears_options = true;
         }
         if !edit.events.is_empty() {
             // The first edit of a hidden default frame draws a new frame.
@@ -484,7 +499,7 @@ impl CropTool {
             return None;
         }
         self.end_nudges();
-        let (next, _) = default_box(document, settings.ratio_value(document, units))?;
+        let (next, _) = default_box(&self.session.framed(document), settings.ratio_value(document, units))?;
         let event = self.session.reset(next, &self.step);
         self.synced = None;
         Some(CropEvent::Frame(event))
@@ -501,9 +516,14 @@ impl CropTool {
     }
 
     /// The preset list's Selection entry is the chosen one: the untouched default frame is the
-    /// selection's bounds and the ratio is free.
+    /// selection's bounds. In Classic Mode, and while the frame is hidden, only with a free ratio.
     pub fn shows_selection_entry(&self, settings: &CropSettings) -> bool {
-        self.session.is_default() && self.session.from_selection() && settings.ratio == CropRatio::Free
+        self.selects(settings) || (self.session.is_default() && self.session.from_selection() && settings.ratio == CropRatio::Free)
+    }
+
+    /// The frame is the selection's untouched one, shown in image mode: the stored ratio and size do not count for it.
+    fn selects(&self, settings: &CropSettings) -> bool {
+        settings.image_mode() && self.session.is_default() && self.session.from_selection() && !self.session.dismissed()
     }
 
     /// The Selection entry was picked: the selection's frame is set as a drawn frame, one box step.
@@ -544,6 +564,13 @@ impl CropTool {
             return None;
         }
         let frame = self.session.frame()?;
+        // The selection's frame is cropped as it is, not resampled to a stored size.
+        let mut settings = settings.clone();
+        if self.selects(&settings) {
+            settings.clear();
+            self.clears_options = true;
+        }
+        let settings = &settings;
         // An upright document never commits a turn, even before a pass has levelled its frame.
         let frame = if document.upright { CropBox::upright(frame.rect) } else { frame };
         self.end_nudges();
@@ -559,16 +586,24 @@ impl CropTool {
         self.session.frame().map(CropEvent::CropTo)
     }
 
-    /// The cancel button: [`CropEvent::Discard`], the session cleared and Straighten disarmed; the next
-    /// pass makes a default frame that stays hidden ([`CropSession::dismiss`]). `None` without a frame
-    /// and while the default frame is already hidden.
+    /// Escape or the cancel button: [`CropEvent::Discard`], the session cleared and Straighten disarmed; the next
+    /// pass makes a default frame that stays hidden ([`CropSession::dismiss`]). In image mode a frame made from the
+    /// selection goes back to the selection's bounds and shows; the untouched one gives the selection up for the canvas.
+    /// `None` without a frame and while the default frame is already hidden.
     pub fn discard(&mut self) -> Option<CropEvent> {
         self.session.frame()?;
         if self.session.dismissed() {
             return None;
         }
         let document = self.session.frame_document()?;
-        self.dismiss();
+        if self.classic_seen != Some(false) || !self.session.selection_base() {
+            self.dismiss();
+        } else if self.session.is_default() {
+            self.session.release_selection();
+            self.forget();
+        } else {
+            self.reset();
+        }
         Some(CropEvent::Discard(document))
     }
 
@@ -578,6 +613,7 @@ impl CropTool {
     /// overlay is not shown after the tool changes, so its press ends with the tool.
     pub fn leave(&mut self, settings: &CropSettings, document: &CropDocument, units: &Units, keeps_pending: bool) -> Option<CropEvent> {
         self.end_nudges();
+        self.clears_options = false;
         if self.dragging {
             self.session.finish_drag();
             self.dragging = false;
@@ -738,7 +774,20 @@ impl CanvasTool for CropToolPass<'_> {
             self.push(CropEvent::Discard(dropped));
         }
         let dragging = self.tool.dragging;
-        let ratio = self.input.settings.ratio_value(document, &cx.units());
+        let mut settings = self.input.settings.clone();
+        if std::mem::take(&mut self.tool.clears_options) {
+            settings.clear();
+            if settings != *self.input.settings {
+                self.push(CropEvent::Settings(settings.clone()));
+            }
+        }
+        let classic = !self.image_mode();
+        if !dragging && self.tool.session.from_selection() && self.tool.classic_seen.is_some_and(|seen| seen != classic) {
+            // Only Classic Mode fits the selection's frame to the stored ratio.
+            self.tool.session.drop_default();
+        }
+        let selects = !classic && self.tool.session.frames_selection(document);
+        let ratio = if selects { None } else { settings.ratio_value(document, &cx.units()) };
         if self.tool.session.ensure_frame(document, dragging, ratio) {
             self.tool.synced = None;
         }
@@ -761,7 +810,6 @@ impl CanvasTool for CropToolPass<'_> {
             return;
         }
         let Some(frame) = self.tool.session.frame() else { return };
-        let classic = !self.image_mode();
         if self.tool.classic_seen != Some(classic) {
             self.tool.synced = None;
             self.tool.classic_seen = Some(classic);

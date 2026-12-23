@@ -123,7 +123,8 @@ pub struct CropBar<'a> {
     /// Offers Selection as the preset list's first entry.
     #[prop]
     selection_entry: bool,
-    /// Shows Selection as the chosen preset (`CropTool::shows_selection_entry`).
+    /// Shows Selection as the chosen preset (`CropTool::shows_selection_entry`). The ratio or size fields are then empty;
+    /// the stored ratio or size stays in the settings until one is chosen, typed or cleared.
     #[prop]
     selection_chosen: bool,
     /// The document always deletes cropped pixels: Delete Cropped Pixels shows greyed and checked.
@@ -176,6 +177,9 @@ impl<'a> CropBar<'a> {
         let units = env.units();
         let has_document = document.size.width > 0.0 && document.size.height > 0.0;
         let before = settings.clone();
+        if selection_chosen {
+            settings.clear();
+        }
         let mut report = Report::default();
         let (mut help_pressed, mut reset_pressed) = (false, false);
         let mut out_of_range = None;
@@ -248,6 +252,11 @@ impl<'a> CropBar<'a> {
             }
             reset_pressed = clicked(&IconButton::new(IconId::new("undo_2")).label(words.reset_tip.clone()).enabled(can_reset).show(ui));
         });
+        if selection_chosen && report.ratio.is_none() && !report.selection {
+            settings.ratio = before.ratio;
+            settings.ratio_fields = before.ratio_fields;
+            settings.size = before.size.clone();
+        }
         let changed = *settings != before;
         CropBarOutput {
             response: shown.output,
