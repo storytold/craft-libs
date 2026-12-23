@@ -364,8 +364,11 @@ pub struct SourceTransition {
     pub end: Option<Tick>,
     /// At the clip's head (otherwise its tail).
     pub head: bool,
-    /// Its `DisplayName`.
+    /// Its `DisplayName`, in the language of the interface that saved it.
     pub name: String,
+    /// Its `MatchName`, the same in every language; none in older files.
+    #[serde(default)]
+    pub match_name: Option<String>,
     /// End minus start: a legacy fade's length.
     pub duration: Tick,
 }
@@ -1375,6 +1378,7 @@ impl<'a, 'i> Reader<'a, 'i, '_> {
                     end: t.tag_name().name().ends_with("TransitionTrackItem").then_some(end),
                     head: key == "HeadTransition",
                     name,
+                    match_name: value(t, "MatchName").map(Cow::into_owned),
                     duration: end - start,
                 });
             }
