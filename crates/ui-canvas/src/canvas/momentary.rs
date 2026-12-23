@@ -110,7 +110,8 @@ impl From<MomentaryCommands> for MomentaryTool {
 }
 
 /// Where a key hold began: the window its key went down in, and the canvas that took the press, with the command chain
-/// around it.
+/// around it. The canvas can be in another window than the key: a window with nothing focused sends its keys to the
+/// canvas that held them last.
 #[derive(Clone, Debug)]
 pub(crate) struct HoldPlace {
     pub(crate) viewport: ViewportId,
@@ -233,6 +234,9 @@ impl Momentary {
     /// press of another key takes over: the key noted before is up.
     pub(crate) fn note_start(&mut self, start: HeldDown) {
         if self.key_held().is_some() && self.held_start.as_ref().is_none_or(|noted| noted.key != start.key) {
+            if let Some(place) = &mut self.held_place {
+                place.viewport = start.viewport;
+            }
             self.held_start = Some(start);
             self.rebound = None;
         }
@@ -245,7 +249,7 @@ impl Momentary {
         }
     }
 
-    /// Where the current key hold began, for a canvas in `viewport` when that is another window.
+    /// Where the current key hold began, for a canvas in `viewport` when its key went down in another window.
     pub(crate) fn held_elsewhere(&self, viewport: ViewportId) -> Option<&HoldPlace> {
         self.held_place.as_ref().filter(|place| self.key_held().is_some() && place.viewport != viewport)
     }

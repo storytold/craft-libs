@@ -130,8 +130,12 @@ impl Rig {
         }
     }
 
-    /// Moves the pointer over the canvas `at` and presses Space there with `mods` held.
+    /// Gives the window `at` the keyboard, moves the pointer over its canvas and presses Space there with `mods` held.
     fn hold(&self, at: At, mods: Modifiers) {
+        if at == At::Floating {
+            self.step(At::Main, vec![Event::WindowFocused(false)]);
+            self.windows.focus(floating());
+        }
         self.step(at, vec![pointer::moved(self.view(at).rect.center())]);
         self.modifiers(at, mods);
         self.step(at, vec![key_press(Key::Space, mods)]);
@@ -243,5 +247,7 @@ fn a_hold_ends_with_the_focus_or_the_window_it_began_in() {
     assert_eq!(rig.held(), Some(MomentaryCommands::Hand), "Space holds the Hand in the floating window");
     rig.open.set(false);
     rig.quiet(3);
+    rig.step(At::Main, vec![pointer::press(rig.view(At::Main).rect.center())]);
     assert_eq!(rig.held(), None, "the closed window's hold is over for the canvas that is left");
+    assert_eq!(rig.strokes.get(), 1, "its next press goes to the selected tool");
 }
