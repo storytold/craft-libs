@@ -793,6 +793,13 @@ impl<'a> TimelineRuler<'a> {
                 let t = time_at(axis, x, left);
                 let targets = self.targets(press.mods.shift, playhead, Moving::Playhead, axis);
                 let (to, hit) = self.settled(targets.as_deref(), t, tolerance, axis, SweepSnap::CellStart);
+                // Keep snapped scrubs on whole frames when no quantising grid is active, so a host that stores its
+                // playhead on frames does not trigger `CancelReason::HostChanged`. The snap line keeps the target time.
+                let to = if hit.is_some() && !self.snap.is_some_and(SnapTargets::quantises) {
+                    axis.format.rate.snap_nearest(to).max(Tick::ZERO)
+                } else {
+                    to
+                };
                 self.snapped = hit;
                 cx.propose(to);
             }
