@@ -747,13 +747,11 @@ pub(crate) fn confined_faces(path: &Path, max_read: u64, source: Source, confine
     Ok(reader_faces(confined::open_font(path, confinement)?, MAX_FACES, max_read, path, source))
 }
 
-/// Whether `path` is a regular file that starts as a TrueType or OpenType font or collection does.
-pub(crate) fn has_font_header(path: &Path) -> bool {
+/// Whether `path` is a regular file that starts as a TrueType or OpenType font or collection does. With a
+/// `confinement`, a file outside its folders is not read and is not one.
+pub(crate) fn has_font_header(path: &Path, confinement: Option<&Confinement>) -> bool {
     use std::io::Read;
-    let Ok(mut file) = open_nonblocking(path) else { return false };
-    if !file.metadata().is_ok_and(|m| m.is_file()) {
-        return false;
-    }
+    let Ok(mut file) = confined::open_font(path, confinement) else { return false };
     let mut tag = [0u8; 4];
     file.read_exact(&mut tag).is_ok() && matches!(&tag, [0, 1, 0, 0] | b"OTTO" | b"true" | b"ttcf")
 }

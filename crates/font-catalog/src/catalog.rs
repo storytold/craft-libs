@@ -1750,7 +1750,8 @@ impl Catalog {
             if !meta.is_file() {
                 continue;
             }
-            let hidden = hide_unnamed && source == Source::System && !walk.is_named(&key);
+            let in_store = walk.store_files.contains(&key);
+            let hidden = hide_unnamed && source == Source::System && !in_store && !walk.is_named(&key);
             let stamp = FileStamp::of(&meta);
             let (len, mtime) = (stamp.len, stamp.modified);
             let cached = state.files.remove(&path).filter(|c| {
@@ -1771,7 +1772,7 @@ impl Catalog {
                 None if walk.explicitly_named_files.contains(&key)
                     || scan::is_font_file(&path)
                     || crate::suitcase::is_suitcase(&path)
-                    || (source == Source::Store && path.extension().is_none_or(|e| e != "part") && scan::has_font_header(&path)) =>
+                    || (in_store && path.extension().is_none_or(|e| e != "part") && scan::has_font_header(&path, confinement)) =>
                 {
                     let mut faces = match scan::confined_faces(&path, MAX_SCAN_READ, source, confinement) {
                         Ok(faces) => faces,
@@ -1882,6 +1883,8 @@ pub(crate) struct Walk {
     /// The keys of the folders in `store_dirs`.
     seen_store_dirs: HashSet<PathBuf>,
     seen_files: HashSet<PathBuf>,
+    /// The keys of the files the store's walk reached, also those a walk of a system folder around the store found first.
+    store_files: HashSet<PathBuf>,
     /// The keys of the files a lister or the font service named or that were found in a folder one named, also those
     /// the folder walk found first.
     named_files: HashSet<PathBuf>,
@@ -2032,6 +2035,9 @@ impl Walk {
         }
         if by_name {
             self.explicitly_named_files.insert(key.clone());
+        }
+        if found.in_store {
+            self.store_files.insert(key.clone());
         }
         if self.seen_files.insert(key.clone()) {
             self.files.push(WalkedFile { path, key, source, first, confined });
