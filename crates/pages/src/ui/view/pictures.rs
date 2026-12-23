@@ -226,20 +226,14 @@ impl Component for PagePictures<'_> {
         for placed in self.pages {
             let (top, bottom) = placed.band;
             let eps = 1.0 / ppp;
-            // Untrimmed band sides take the placed rect's snapped edge, not the unsnapped band
-            // offset: with pixel-aligned gapless pages the snapped rect ends up to a device
-            // pixel past the unsnapped band height, and a clip built from the offset would
-            // leave that row painted by neither neighbour.
-            let band_top = if top == 0.0 { placed.rect.min.y } else { placed.rect.min.y + top };
-            let band_bottom = if bottom >= placed.rect.height() - eps { placed.rect.max.y } else { placed.rect.min.y + bottom };
-            let band = Rect::from_min_max(pos2(placed.rect.min.x, band_top), pos2(placed.rect.max.x, band_bottom)).intersect(inside);
+            let band = snapped_band(placed, ppp).intersect(inside);
             // Whole pixels, so the clip does not feather the picture's pixel-aligned edge back
             // over the paper behind it. Grow past the band only on outer edges: at a seam shared
             // with a neighbouring page (a trimmed band, or a page sharing the edge) the clip
             // keeps the seam, so this page's overscan cannot overwrite the neighbour. With
             // gutters the clip stays inside the placed rect, so no overscan crosses the border,
             // the shadow's near edge or the gutter.
-            let shares_y = |edge: f32, neighbour: fn(&PlacedPage) -> f32| {
+            let shares_vertical_edge = |edge: f32, neighbour: fn(&PlacedPage) -> f32| {
                 self.pages.iter().any(|other| {
                     other.page != placed.page
                         && (neighbour(other) - edge).abs() < eps
@@ -247,7 +241,7 @@ impl Component for PagePictures<'_> {
                         && other.rect.min.y < placed.rect.max.y
                 })
             };
-            let shares_x = |edge: f32, neighbour: fn(&PlacedPage) -> f32| {
+            let shares_horizontal_edge = |edge: f32, neighbour: fn(&PlacedPage) -> f32| {
                 self.pages.iter().any(|other| {
                     other.page != placed.page
                         && (neighbour(other) - edge).abs() < eps
@@ -256,10 +250,10 @@ impl Component for PagePictures<'_> {
                 })
             };
             let grow = [
-                top == 0.0 && !shares_x(placed.rect.min.y, |other| other.rect.max.y),
-                bottom >= placed.rect.height() - eps && !shares_x(placed.rect.max.y, |other| other.rect.min.y),
-                !shares_y(placed.rect.min.x, |other| other.rect.max.x),
-                !shares_y(placed.rect.max.x, |other| other.rect.min.x),
+                top == 0.0 && !shares_horizontal_edge(placed.rect.min.y, |other| other.rect.max.y),
+                bottom >= placed.rect.height() - eps && !shares_horizontal_edge(placed.rect.max.y, |other| other.rect.min.y),
+                !shares_vertical_edge(placed.rect.min.x, |other| other.rect.max.x),
+                !shares_vertical_edge(placed.rect.max.x, |other| other.rect.min.x),
             ];
             let band = if self.gaps { band } else { pixel_bounds(band, ppp, grow) };
             painter.painter = base.with_clip_rect(band);
@@ -295,6 +289,19 @@ impl Component for PagePictures<'_> {
 /// it visibly: a page picture and its place are the same page, so their aspects differ only by
 /// the renderer's rounding.
 const ASPECT_TOLERANCE: f32 = 0.01;
+
+/// The page's band on screen: the placed rect trimmed to its band, with untrimmed sides taking
+/// the placed rect's snapped edges instead of the unsnapped band offsets. With pixel-aligned
+/// gapless pages the snapped rect ends up to a device pixel past the unsnapped band height,
+/// and a clip built from the offset would leave that row painted by neither neighbour. Shared
+/// by painting and by detail retention, so both decide on the same rect.
+pub(super) fn snapped_band(placed: &PlacedPage, ppp: f32) -> Rect {
+    let (top, bottom) = placed.band;
+    let eps = if ppp.is_finite() && ppp > 0.0 { 1.0 / ppp } else { 0.0 };
+    let band_top = if top == 0.0 { placed.rect.min.y } else { placed.rect.min.y + top };
+    let band_bottom = if bottom >= placed.rect.height() - eps { placed.rect.max.y } else { placed.rect.min.y + bottom };
+    Rect::from_min_max(pos2(placed.rect.min.x, band_top), pos2(placed.rect.max.x, band_bottom))
+}
 
 /// `rect` bounded by whole device pixels, grown one pixel on each flagged side (`[top, bottom,
 /// left, right]`): the smallest pixel-aligned rect containing it and, on the flagged sides, the
