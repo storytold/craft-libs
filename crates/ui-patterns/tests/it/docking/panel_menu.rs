@@ -552,6 +552,68 @@ fn a_host_shows_one_panels_menu_button_and_greys_its_close_rows() {
     assert_eq!(panels_of(&workspace), vec![0, 1, 2, 5], "a greyed Close closes nothing");
 }
 
+/// A host that holds every dock command of its panels while `held` is on.
+struct HoldsAll {
+    held: Rc<std::cell::Cell<bool>>,
+}
+
+impl DockPanels<usize> for HoldsAll {
+    fn body(&mut self, _: &usize, _: &mut Ui, _: &mut BodyCx<'_>) {}
+
+    fn panel_menu_button(&self, _: &usize) -> bool {
+        true
+    }
+
+    fn dock_command_enabled(&self, _: &usize, _: craft_ui::docking::DockCommands) -> bool {
+        !self.held.get()
+    }
+}
+
+/// One group of panels 0 and 1 beside one of panel 2, or alone without `beside`, under a [`HoldsAll`] host.
+fn held_dock(beside: bool) -> (Fixture, Rc<RefCell<Arc<Workspace<usize>>>>, Rc<std::cell::Cell<bool>>) {
+    let group = Node::tabs(vec![0usize, 1], 0);
+    let root = if beside { Node::split(Axis::X, SplitSize::Ratio(0.5), group, Node::tabs(vec![2], 0)) } else { group };
+    let workspace = Rc::new(RefCell::new(Arc::new(Workspace::new(Layout::new(Some(root), Vec::new())))));
+    let hold = Rc::new(std::cell::Cell::new(false));
+    let (shown_in, specs, mut host) = (Rc::clone(&workspace), Tracked::new(Specs), HoldsAll { held: Rc::clone(&hold) });
+    let mut fixture = Fixture::new(move |ui| {
+        let mut shown = shown_in.borrow().clone();
+        DockArea::new("Dock", Bind::bound(&mut shown), &specs, &mut host, DockConfig::default().maximize_item(true)).show(ui);
+        *shown_in.borrow_mut() = shown;
+    });
+    fixture.room(Vec2::new(1200.0, 600.0)).settle();
+    (fixture, workspace, hold)
+}
+
+/// A hold greys the rows that are not command rows as well: the Move Panel To submenu and Maximize Frame.
+#[trial]
+fn a_held_panel_greys_move_panel_to_and_maximize_frame() {
+    for on in [false, true] {
+        let (mut fixture, _, hold) = held_dock(true);
+        hold.set(on);
+        fixture.idle(2);
+        let button = fixture.by_label("Panel Menu").expect("the panel menu button");
+        fixture.click(&button).idle(2);
+        for row in ["Move Panel To", "Maximize Frame", "Float", "Close"] {
+            assert_eq!(disabled(&fixture, row), on, "{row}, held: {on}");
+        }
+    }
+}
+
+/// A command fired before the host's hold began, but not yet run, does not run.
+#[trial]
+fn a_command_queued_before_the_hold_does_not_run() {
+    use craft_ui::docking::DockCommands;
+    use craft_ui::runtime::commands::{FireSource, fire};
+    for (on, left) in [(true, vec![0, 1]), (false, vec![1])] {
+        let (mut fixture, workspace, hold) = held_dock(false);
+        assert!(fire(fixture.ctx(), DockCommands::ClosePanel, FireSource::Key), "Close was enabled in the last pass");
+        hold.set(on);
+        fixture.idle(2);
+        assert_eq!(panels_of(&workspace), left, "held: {on}");
+    }
+}
+
 /// The commands a host holds on a panel are greyed in the menu of the panel's icon too, and only there.
 #[trial]
 fn the_icon_menu_greys_the_close_rows_the_host_holds() {

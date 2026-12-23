@@ -1902,7 +1902,9 @@ fn dock_menu_rows<P: Clone + Eq + Hash>(scene: &Scene<'_, P>, panels: &dyn DockP
             let rows =
                 targets.iter().enumerate().map(|(at, target)| PanelRow::Item(Entry::new(GroupItem::MoveTo(at), scene.spec(target).label.clone())));
             let name = Label::from(words.panel_move_to.as_str().to_owned());
-            group.push(PanelRow::keyed("moveTo", PanelRow::Submenu(name, rows.collect())));
+            // An item row outside the command scope, so the host's hold greys it here.
+            let runs = panels.dock_command_enabled(panel, DockCommands::MovePanelTo);
+            group.push(PanelRow::keyed("moveTo", PanelRow::SubmenuEnabled(name, runs, rows.collect())));
         }
     }
     if config.close_menu_items {
@@ -1926,7 +1928,8 @@ fn dock_menu_rows<P: Clone + Eq + Hash>(scene: &Scene<'_, P>, panels: &dyn DockP
     if config.maximize_item && shows(DockCommands::ToggleMaximize) {
         // The row names what it does now: Restore Frame on the maximized panel's menu. A floating frame never maximizes.
         let word = if scene.maximized == Some(panel) { &words.panel_restore_frame } else { &words.panel_maximize_frame };
-        let row = Entry::new(GroupItem::Maximize, Label::from(word.as_str().to_owned())).enabled(!floating);
+        let runs = !floating && panels.dock_command_enabled(panel, DockCommands::ToggleMaximize);
+        let row = Entry::new(GroupItem::Maximize, Label::from(word.as_str().to_owned())).enabled(runs);
         group.push(PanelRow::keyed(dock_row_part(DockCommands::ToggleMaximize), PanelRow::Item(row)));
     }
     group
@@ -2114,10 +2117,19 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
         }
     }
 
+    /// Whether the host holds `command` on `panel` now. A command queued before the host's answer changed (a shortcut
+    /// between two passes) was enabled by the last pass's states, so it is asked again before it runs.
+    fn held(&self, panel: &P, command: DockCommands) -> bool {
+        !self.panels.borrow().dock_command_enabled(panel, command)
+    }
+
     /// Runs the `commands` of the group that shows `shown` open, `source` its size. The Float rows of an open flyout's
     /// menu float the panel as it shows, not its column's icons.
     fn run_shown(&mut self, shown: &P, commands: Vec<DockCommands>, source: Vec2) {
         for command in commands {
+            if self.held(shown, command) {
+                continue;
+            }
             let planned = self.report.actions.len();
             self.run(shown, command, Some(source));
             if matches!(command, DockCommands::FloatPanel | DockCommands::FloatGroup) {
@@ -3849,6 +3861,9 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             // The window's commands run from its body, below the title row.
             let body = opening.rect.size() - Vec2::new(0.0, chrome);
             for command in commands {
+                if self.held(&active, command) {
+                    continue;
+                }
                 self.run(&active, command, Some(body));
             }
             // The title row is the column's bar: its double arrow collapses or expands the column.
