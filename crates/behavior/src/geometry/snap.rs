@@ -474,7 +474,8 @@ impl SnapTargets {
     /// [`add_object`](Self::add_object)), as Smart Guides mark them: in a row (along `Axis::X`) and in a column (along
     /// `Axis::Y`), three or more objects where each neighbouring pair overlaps across the run and the gaps between them
     /// are equal to the pixel, `moved` first, last or in between. Object sizes do not matter. Every gap of each such run,
-    /// which ends at the first gap that differs; none when the gaps beside `moved` differ or touch.
+    /// which ends at the first gap that differs or touches. The two sides of `moved` count on their own: a run on one
+    /// side is marked also where the gap on the other side differs.
     pub fn equal_gaps(&self, moved: Rect) -> Vec<EqualGap> {
         let mut out = self.equal_gaps_along(moved, Axis::X, usize::MAX);
         out.extend(self.equal_gaps_along(moved, Axis::Y, usize::MAX));
