@@ -1034,7 +1034,7 @@ fn a_grid_the_host_says_nothing_about_keeps_its_own_guides() {
 }
 
 /// How many of the handles of `mesh` have a round point drawn on them with no pointer over the canvas.
-fn handles_at_rest(mesh: WarpMesh, preset: bool) -> usize {
+fn handles_at_rest(mesh: WarpMesh, near_pointer: bool) -> usize {
     let view = Rc::new(Cell::new(None));
     let (shown_mesh, shown_view) = (mesh.clone(), Rc::clone(&view));
     let mut fixture = Fixture::new(move |ui| {
@@ -1042,8 +1042,9 @@ fn handles_at_rest(mesh: WarpMesh, preset: bool) -> usize {
         let canvas_view = CanvasView::new(room, RECT.center(), 1.0);
         shown_view.set(Some(canvas_view));
         let _ = Canvas::new("Document").view(canvas_view).show(ui, |ui, body| {
-            let grid = WarpGrid::new("Warp", Bind::given(shown_mesh.clone()), RECT);
-            if preset { grid.preset() } else { grid }.show_at(ui, body.rect)
+            // `preset` says how a split cuts the mesh, not which handles show.
+            let grid = WarpGrid::new("Warp", Bind::given(shown_mesh.clone()), RECT).preset();
+            if near_pointer { grid.handles_near_pointer() } else { grid }.show_at(ui, body.rect)
         });
     });
     fixture.settle();
@@ -1059,7 +1060,7 @@ fn handles_at_rest(mesh: WarpMesh, preset: bool) -> usize {
 fn an_uncut_mesh_shows_its_edge_handles_without_a_pointer() {
     let one = WarpMesh::identity(RECT, 1, 1);
     assert_eq!(handles_at_rest(one.clone(), false), 8, "both handles of all four corners");
-    assert_eq!(handles_at_rest(one, true), 0, "a preset style's mesh keeps its handles for a near pointer");
+    assert_eq!(handles_at_rest(one, true), 0, "the host can keep them for a near pointer");
     assert_eq!(handles_at_rest(WarpMesh::identity(RECT, 3, 3), false), 0, "and so does a cut mesh");
 }
 

@@ -22,7 +22,7 @@ use egui::{CornerRadius, Pos2, Rect, Response, Vec2};
 
 use super::model::{SplitAt, WarpEdit, WarpMesh, WarpSide, WarpSplit};
 
-/// How far from the pointer the handles of a cut or preset mesh show, in hit targets (`size.hit.target`; 56 at an 8 target).
+/// How far from the pointer the handles show that are not always drawn, in hit targets (`size.hit.target`; 56 at an 8 target).
 const REVEAL_IN_TARGETS: f32 = 7.0;
 
 /// An anchor or a handle end: `POINT.at(index)` with the index into [`WarpMesh::points`].
@@ -220,7 +220,8 @@ struct Report {
 /// - Look: patch boundaries `overlay.line` at `stroke.thin`, and the thin guide lines inside each cell
 ///   under them: the one-patch mesh's rule-of-thirds lines, or the colour, share, density and
 ///   show-mode of [`guides`](Self::guides). Anchors always show, and so do the handles and arms of an
-///   uncut mesh that is no [`preset`](Self::preset). Any other handle and its arm show only near the
+///   uncut mesh, unless [`handles_near_pointer`](Self::handles_near_pointer) is set. Any other handle
+///   and its arm show only near the
 ///   pointer, while its anchor or one of its handles is dragged, or while one of its anchor's parts is
 ///   picked and the grid has the keyboard.
 /// - Pointer: the nearest anchor or handle within the hit reach drags that point; elsewhere on the
@@ -250,6 +251,10 @@ pub struct WarpGrid<'a> {
     /// rule-of-thirds lines real first.
     #[prop(flag)]
     preset: bool,
+    /// The handles of an uncut mesh, too, show only near the pointer: a warp style shapes the mesh, and
+    /// its points are not what the user came to drag.
+    #[prop(flag)]
+    handles_near_pointer: bool,
     /// The split tool, when one is armed.
     #[prop]
     split: Option<WarpSplit>,
@@ -277,6 +282,7 @@ impl<'a> WarpGrid<'a> {
             bounds,
             lines_only: false,
             preset: false,
+            handles_near_pointer: false,
             split: None,
             guides: None,
             surface: None,
@@ -702,8 +708,8 @@ impl Component for WarpGrid<'_> {
         let screen = |index: usize| view.to_screen(mesh.points[index]);
         let near = |p: Pos2| slot.hover.is_some_and(|hover| hover.distance(p) <= cx.style.reveal);
         let kept = [slot.dragging, slot.picked.filter(|_| cx.focus_visible())].map(|index| index.and_then(|index| mesh.anchor_of(index)));
-        // The uncut mesh of a free warp has no other points to drag than its corners and their handles: they all show.
-        let all = !self.preset && mesh.columns() == 1 && mesh.rows() == 1;
+        // An uncut mesh has no other points to drag than its corners and their handles: they all show.
+        let all = !self.handles_near_pointer && mesh.columns() == 1 && mesh.rows() == 1;
         let mut ends = Vec::new();
         for anchor in mesh.anchors() {
             for (index, _) in mesh.handles(anchor) {
