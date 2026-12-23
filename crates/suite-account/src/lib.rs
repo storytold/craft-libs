@@ -31,15 +31,34 @@
 //!
 //! An application upgrading from its own session file calls [`migrate::adopt`] once at startup.
 //!
+//! ## One account in use per service
+//!
+//! A person can be signed in to several services at once, for example cloud storage and an image
+//! service, and each service has its own account in use. An application that works with one service
+//! calls [`Store::shared_for_service`], [`Store::sign_in_for_service`] and
+//! [`Store::set_active_for_service`]. Those calls, and [`Store::discard`], leave every other
+//! service on its account.
+//!
+//! [`Store::shared`], [`Store::sign_in`] and [`Store::set_active`] do not name a service. They share
+//! one current account, which a sign-in or a switch made with them moves to its own service. They
+//! also record that account as the one its service uses.
+//!
+//! The choices are an optional field of the accounts file. A build from before the field reads the
+//! file and drops the field when it writes. A service with no recorded choice then uses the
+//! current account when that is at the service, and its most recently used account otherwise. Every
+//! change here keeps the rows in an order and with times that lead to the same account.
+//!
 //! ## Concurrent mutations and partial-failure recovery
 //!
 //! Several apps run at once against one account list and one keychain (RFC-0025's "Cross-app
 //! lifecycle guarantees"). Every mutation of the accounts file ([`Store::sign_in`],
-//! [`Store::update_token`], [`Store::discard`], [`Store::set_active`], [`Store::touch`]) therefore
-//! reads, changes and writes it under one OS-level file lock (`lock::with_lock`), never an
-//! unlocked read-modify-write. A pure read ([`Store::accounts`], [`Store::shared`]) does not take
-//! the lock; [`accounts::write`] already replaces the file through a temporary file and a rename,
-//! so a reader never sees a half-written file, only one write older than the latest.
+//! [`Store::sign_in_for_service`], [`Store::update_token`], [`Store::discard`],
+//! [`Store::set_active`], [`Store::set_active_for_service`], [`Store::touch`]) therefore reads,
+//! changes and writes it under one OS-level file lock (`lock::with_lock`), never an unlocked
+//! read-modify-write. A pure read ([`Store::accounts`], [`Store::shared`],
+//! [`Store::shared_for_service`]) does not take the lock; [`accounts::write`] already replaces the
+//! file through a temporary file and a rename, so a reader never sees a half-written file, only
+//! one write older than the latest.
 //!
 //! The lock does not wrap an unconditional keychain call. A keychain write or removal happens
 //! either entirely before the lock is taken or, for [`Store::discard`], [`Store::sign_in`]'s
@@ -108,6 +127,8 @@ pub mod paths;
 #[cfg(test)]
 mod race_hook;
 mod secret;
+#[cfg(test)]
+mod service_tests;
 pub mod store;
 
 #[cfg(test)]
@@ -229,15 +250,31 @@ impl<S: TokenStore> Store<S> {
     /// This is the call an application makes at startup. The answer decides whether it offers its
     /// own sign-in.
     pub fn shared(&self) -> Shared {
-        let list = match self.accounts() {
-            Ok(list) => list,
-            Err(Error::Isolated) => return Shared::None,
+        match self.accounts() {
+            Ok(list) => self.offer(list.current()),
+            Err(Error::Isolated) => Shared::None,
             Err(e) => {
                 log::warn!("the suite account list could not be read: {e}");
-                return Shared::None;
+                Shared::None
             }
-        };
-        let Some(account) = list.current().cloned() else { return Shared::None };
+        }
+    }
+
+    /// What the suite has to offer for one service: the account that service uses (see
+    /// [`accounts::Accounts::current_for_service`]), never an account at another service.
+    ///
+    /// An account list that is there and cannot be read is an error here, where [`Store::shared`]
+    /// answers [`Shared::None`]. A user interface can then say so, since a sign-in would be refused
+    /// for the same reason. A service address no token may be sent to is
+    /// [`Error::InvalidAccount`]. An isolated store has nothing to offer.
+    pub fn shared_for_service(&self, service: &str) -> Result<Shared, Error> {
+        accounts::validate_service(service)?;
+        Ok(self.offer(self.accounts()?.current_for_service(service)))
+    }
+
+    /// The answer for one account on the list, with its token when this process may hand it back.
+    fn offer(&self, account: Option<&Account>) -> Shared {
+        let Some(account) = account.cloned() else { return Shared::None };
         // The row comes from a plain JSON file. Nothing in `accounts::read` checks the address or
         // that `id` still hashes from `service` and `user`. A caller that presents the token to
         // `account.service` would otherwise send it wherever that file names, including a plain
@@ -269,9 +306,39 @@ impl<S: TokenStore> Store<S> {
     /// keychain right before it commits the row. It writes the token again when something else
     /// has already changed it. An `Ok` from this call then never reports a session with no token
     /// behind it.
+    ///
+    /// The account becomes the one its service uses and also the one [`Store::shared`] answers
+    /// with, whichever service that was before. [`Store::sign_in_for_service`] leaves an
+    /// application that calls [`Store::shared`] at the service it was using.
     pub fn sign_in(&self, new: &NewAccount, token: &Secret, now: i64) -> Result<Account, Error> {
+        self.record_sign_in(new, token, now, Accounts::put)
+    }
+
+    /// Records a sign-in for one service only: [`Store::sign_in`], with every other service left
+    /// on its account.
+    ///
+    /// [`Store::shared`] answers with the new account only when it already answered with one at the
+    /// same service, or when its last answer was this account before a [`Store::discard`].
+    /// Otherwise, when nobody was signed in, [`Store::shared`] goes on saying so, and
+    /// [`Store::shared_for_service`] has the new account.
+    ///
+    /// Refuses a service address no token may be sent to, and an empty user, with
+    /// [`Error::InvalidAccount`].
+    pub fn sign_in_for_service(&self, new: &NewAccount, token: &Secret, now: i64) -> Result<Account, Error> {
+        accounts::validate_service(&new.service)?;
+        if new.user.trim().is_empty() {
+            return Err(Error::InvalidAccount("the sign-in does not say whose account it is".to_owned()));
+        }
+        self.record_sign_in(new, token, now, Accounts::put_for_service)
+    }
+
+    /// The shared part of the two sign-ins. `put` adds the row and picks what it becomes current for.
+    fn record_sign_in(&self, new: &NewAccount, token: &Secret, now: i64, put: fn(&mut Accounts, Account)) -> Result<Account, Error> {
         self.usable()?;
         let path = self.path().ok_or(Error::Isolated)?;
+        // A list that cannot be read refuses the sign-in before the keychain is touched. The entry
+        // an earlier sign-in left there then stays as it was.
+        let _ = accounts::read(&path)?;
         let service = accounts::normalise(&new.service);
         let id = accounts::handle(&service, &new.user);
         self.tokens.put(&id, token).map_err(Error::Keychain)?;
@@ -311,18 +378,18 @@ impl<S: TokenStore> Store<S> {
             if self.tokens.get(&id).map_err(Error::Keychain)?.as_ref() != Some(token) {
                 self.tokens.put(&id, token).map_err(Error::Keychain)?;
             }
-            list.put(account.clone());
+            put(&mut list, account);
             accounts::write(&path, &list)?;
-            Ok(account)
+            list.get(&id).cloned().ok_or(Error::Unknown(id))
         })
     }
 
     /// Writes a refreshed token back, honouring the account's generation.
     ///
-    /// Updates this account's row in place. It never changes which account is active. A refresh
-    /// runs in the background for whichever account needs one, including one the person did not
-    /// select. It must never steal the selection away from the account they actually picked.
-    /// [`Store::sign_in`] and [`Store::set_active`] are the only calls that change `active`.
+    /// Updates this account's row in place. It never changes which account is active, overall or
+    /// at its service. A refresh runs in the background for whichever account needs one, including
+    /// one the person did not select. It must never steal the selection away from the account they
+    /// actually picked.
     ///
     /// `expected_generation` is the generation the caller last read the account at. A sign-in or a
     /// removal bumps the generation (see [`Account::generation`]); a refresh that was already in
@@ -385,9 +452,9 @@ impl<S: TokenStore> Store<S> {
                     self.tokens.put(id, token).map_err(Error::Keychain)?;
                     // Not `list.put`: a refresh is maintenance, never a reason to make this the
                     // account a person selected. See [`accounts::Accounts::refresh_in_place`].
-                    list.refresh_in_place(id, updated.clone());
+                    list.refresh_in_place(id, updated);
                     accounts::write(&path, &list)?;
-                    Ok(updated)
+                    list.get(id).cloned().ok_or_else(|| Error::Unknown(id.to_owned()))
                 }
                 accounts::Located::Active(account) => {
                     Err(Error::StaleGeneration { id: id.to_owned(), expected: expected_generation, current: account.generation })
@@ -398,12 +465,13 @@ impl<S: TokenStore> Store<S> {
         })
     }
 
-    /// Makes an account the current one.
+    /// Makes an account the current one: the one its service uses, and the one [`Store::shared`]
+    /// answers with, whichever service that was before.
     pub fn set_active(&self, id: &str) -> Result<(), Error> {
         let path = self.path().ok_or(Error::Isolated)?;
         lock::with_lock(&path, || {
             let mut list = accounts::read(&path)?;
-            if list.get(id).is_none() {
+            if !list.select_for_service(id) {
                 return Err(Error::Unknown(id.to_owned()));
             }
             list.active = Some(id.to_owned());
@@ -411,20 +479,41 @@ impl<S: TokenStore> Store<S> {
         })
     }
 
+    /// Makes an account the one its service uses, and leaves every other service on its account.
+    ///
+    /// [`Store::shared`] answers with it only when it already answered with one at the same
+    /// service.
+    pub fn set_active_for_service(&self, id: &str) -> Result<(), Error> {
+        let path = self.path().ok_or(Error::Isolated)?;
+        lock::with_lock(&path, || {
+            let mut list = accounts::read(&path)?;
+            if !list.select_for_service(id) {
+                return Err(Error::Unknown(id.to_owned()));
+            }
+            accounts::write(&path, &list)
+        })
+    }
+
     /// Records that an application used the account, for a list that can show the most recent one.
+    /// It never changes which account is active, overall or at its service. An account its service
+    /// does not use is recorded no later than the one it does use; see
+    /// [`accounts::Accounts::refresh_in_place`].
     pub fn touch(&self, id: &str, now: i64) -> Result<(), Error> {
         let path = self.path().ok_or(Error::Isolated)?;
         lock::with_lock(&path, || {
             let mut list = accounts::read(&path)?;
-            let Some(account) = list.accounts.iter_mut().find(|a| a.id == id) else {
-                return Err(Error::Unknown(id.to_owned()));
-            };
+            let mut account = list.get(id).cloned().ok_or_else(|| Error::Unknown(id.to_owned()))?;
             account.last_used = now;
+            list.refresh_in_place(id, account);
             accounts::write(&path, &list)
         })
     }
 
     /// Clears an account here: the keychain entry and the row's tombstone, under one lock hold.
+    ///
+    /// Only the account's own service changes: its most recently used remaining account takes over,
+    /// if there is one. Every other service keeps its account. See
+    /// [`accounts::Accounts::remove_with_tombstone`].
     ///
     /// This is the local half of a sign-out only. Ending the session at the deployment, so every
     /// machine the person left one on drops it too, is a distinct call on the provider adapter; a

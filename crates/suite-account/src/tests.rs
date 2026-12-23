@@ -471,7 +471,7 @@ fn a_refresh_against_an_account_already_at_the_maximum_generation_is_refused() {
     let path = dir.path().join(paths::FILE);
     let id = accounts::handle(SERVICE, USER);
     let list =
-        accounts::Accounts { format: accounts::FORMAT, accounts: vec![account_at(&id, u32::MAX)], active: Some(id.clone()), tombstones: Vec::new() };
+        accounts::Accounts { format: accounts::FORMAT, accounts: vec![account_at(&id, u32::MAX)], active: Some(id.clone()), ..Default::default() };
     accounts::write(&path, &list).unwrap();
     let keychain = Memory::new();
     keychain.put(&id, &Secret::new(TOKEN)).unwrap();
@@ -489,8 +489,8 @@ fn signing_in_over_a_tombstone_at_the_maximum_generation_is_refused() {
     let list = accounts::Accounts {
         format: accounts::FORMAT,
         accounts: Vec::new(),
-        active: None,
         tombstones: vec![accounts::Tombstone { id: id.clone(), generation: u32::MAX }],
+        ..Default::default()
     };
     accounts::write(&path, &list).unwrap();
     let store = Store::at(Some(dir.path().to_path_buf()), Memory::new());
@@ -508,8 +508,7 @@ fn write_refuses_a_list_too_large_for_read_to_ever_open_again() {
     let oversized = accounts::Accounts {
         format: accounts::FORMAT,
         accounts: vec![Account { display: "x".repeat(2 << 20), ..account_at("huge", 0) }],
-        active: None,
-        tombstones: Vec::new(),
+        ..Default::default()
     };
 
     assert!(matches!(accounts::write(&path, &oversized), Err(Error::Malformed(_))));
@@ -521,14 +520,13 @@ fn write_leaves_a_previously_good_file_untouched_when_the_new_one_is_too_large()
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join(paths::FILE);
     let good =
-        accounts::Accounts { format: accounts::FORMAT, accounts: vec![account_at("a", 0)], active: Some("a".to_owned()), tombstones: Vec::new() };
+        accounts::Accounts { format: accounts::FORMAT, accounts: vec![account_at("a", 0)], active: Some("a".to_owned()), ..Default::default() };
     accounts::write(&path, &good).unwrap();
 
     let oversized = accounts::Accounts {
         format: accounts::FORMAT,
         accounts: vec![Account { display: "x".repeat(2 << 20), ..account_at("huge", 0) }],
-        active: None,
-        tombstones: Vec::new(),
+        ..Default::default()
     };
     assert!(accounts::write(&path, &oversized).is_err());
 
@@ -547,7 +545,7 @@ fn the_list_in_a_folder_users_can_read_is_still_this_users_alone() {
     assert!(granted.status.success(), "{}", String::from_utf8_lossy(&granted.stderr));
     let path = dir.path().join(paths::FILE);
     let list =
-        accounts::Accounts { format: accounts::FORMAT, accounts: vec![account_at("a", 0)], active: Some("a".to_owned()), tombstones: Vec::new() };
+        accounts::Accounts { format: accounts::FORMAT, accounts: vec![account_at("a", 0)], active: Some("a".to_owned()), ..Default::default() };
 
     accounts::write(&path, &list).unwrap();
 
@@ -583,7 +581,7 @@ fn a_change_to_the_folders_access_list_does_not_reach_the_list() {
                 format: accounts::FORMAT,
                 accounts: vec![account_at("a", 0)],
                 active: Some("a".to_owned()),
-                tombstones: Vec::new(),
+                ..Default::default()
             };
             accounts::write(&path, &list).unwrap();
         }
@@ -624,7 +622,7 @@ fn a_write_takes_only_the_copy_its_thread_prepared() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join(paths::FILE);
     let list =
-        accounts::Accounts { format: accounts::FORMAT, accounts: vec![account_at("a", 0)], active: Some("a".to_owned()), tombstones: Vec::new() };
+        accounts::Accounts { format: accounts::FORMAT, accounts: vec![account_at("a", 0)], active: Some("a".to_owned()), ..Default::default() };
     let copies = || std::fs::read_dir(dir.path()).unwrap().map(|e| e.unwrap().path()).filter(|p| p != &path).collect::<Vec<_>>();
     let prepared = std::sync::Barrier::new(2);
     // The other thread keeps its copy until `done` is dropped, which a failed assertion does too.
@@ -681,7 +679,7 @@ fn a_prepared_copy_is_private_and_cannot_be_swapped_before_the_write() {
     assert!(std::fs::rename(&dir, root.path().join("moved")).is_err(), "its folder must not be renamed away");
 
     let list =
-        accounts::Accounts { format: accounts::FORMAT, accounts: vec![account_at("a", 0)], active: Some("a".to_owned()), tombstones: Vec::new() };
+        accounts::Accounts { format: accounts::FORMAT, accounts: vec![account_at("a", 0)], active: Some("a".to_owned()), ..Default::default() };
     accounts::write(&path, &list).unwrap();
     assert!(!copy.exists(), "the write used the prepared copy");
     assert_eq!(accounts::read(&path).unwrap(), list);
@@ -743,7 +741,7 @@ fn store_holding(account: Account) -> (tempfile::TempDir, Store<Memory>) {
     let keychain = Memory::new();
     keychain.put(&account.id, &Secret::new(TOKEN)).unwrap();
     let list =
-        accounts::Accounts { format: accounts::FORMAT, accounts: vec![account.clone()], active: Some(account.id.clone()), tombstones: Vec::new() };
+        accounts::Accounts { format: accounts::FORMAT, accounts: vec![account.clone()], active: Some(account.id.clone()), ..Default::default() };
     accounts::write(&path.join(paths::FILE), &list).unwrap();
     (dir, Store::at(Some(path), keychain))
 }
@@ -825,7 +823,7 @@ fn an_account_whose_entry_is_gone_reads_as_nobody_signed_in() {
 fn an_active_account_that_is_no_longer_listed_reads_as_nobody_signed_in() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join(paths::FILE);
-    let list = accounts::Accounts { format: accounts::FORMAT, accounts: Vec::new(), active: Some("vanished".to_owned()), tombstones: Vec::new() };
+    let list = accounts::Accounts { format: accounts::FORMAT, accounts: Vec::new(), active: Some("vanished".to_owned()), ..Default::default() };
     accounts::write(&path, &list).unwrap();
     let store = Store::at(Some(dir.path().to_path_buf()), Memory::new());
     assert!(matches!(store.shared(), Shared::None));

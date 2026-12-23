@@ -4,6 +4,26 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-suite-account: each service keeps its own account in use
+
+- `Store::shared_for_service`, `Store::sign_in_for_service` and `Store::set_active_for_service` work with the account of
+  one service. Signing in to a service, switching accounts there or signing out leaves every other service on its
+  account.
+- `shared_for_service` returns an error when the account list is there and cannot be read. `shared` still answers
+  `Shared::None`.
+- `sign_in`, `set_active` and `shared` keep their one current account. `sign_in` and `set_active` also record it as the
+  one its service uses.
+- `Store::discard` of the current account now moves to another account at the same service, or leaves nobody signed in
+  until the same account signs in again. It used to move to the first account on the list, whichever service that was
+  for.
+- A sign-in refused because the account list cannot be read no longer replaces the token in the keychain.
+- `Accounts` has a new optional field, `active_by_service`. Code that builds an `Accounts` by hand adds it or
+  `..Default::default()`. An earlier build reads the file and drops the field when it writes; each service then uses the
+  current account when that is at the service, and its most recently used account otherwise.
+- The account a service uses comes before the service's other accounts on the list. Its `last_used` is never earlier than
+  theirs, so `touch` and `update_token` on another account at the service record that time at most.
+- `Error::InvalidAccount` is new: a service address no token may be sent to, or an empty user.
+
 ### craft-ui-patterns: Save for Web lists its formats as GIF, JPEG, PNG-8, PNG-24, WBMP, WebP
 
 - `WebFormat::ALL`, the order of Save for Web's format list, is GIF, JPEG, PNG-8, PNG-24, WBMP, then WebP. It was GIF,

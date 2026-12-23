@@ -3,6 +3,7 @@
 //! No token is in here. Every field is something a user interface shows, or something needed to
 //! find the token in the keychain. See [`crate::store`] for the token itself.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
@@ -36,7 +37,8 @@ pub struct Account {
     pub email: Option<String>,
     /// Unix seconds when this account was first stored here.
     pub added: i64,
-    /// Unix seconds when an application last used it.
+    /// Unix seconds when an application last used it. Never later than that of the account its
+    /// service uses; see [`Accounts::refresh_in_place`].
     pub last_used: i64,
     /// Whether cloud storage is linked, as recorded by [`crate::NewAccount::linked`] at sign-in.
     /// For a user interface only; the deployment is the authority and is asked again on each
@@ -91,9 +93,16 @@ pub struct Accounts {
     pub format: u32,
     #[serde(default)]
     pub accounts: Vec<Account>,
-    /// The account an application should use when it has no reason to prefer another.
+    /// The account an application should use when it does not ask for one service.
     #[serde(default)]
     pub active: Option<String>,
+    /// The account in use at each service: the service's base URL (see [`normalise`]) and the
+    /// account's handle.
+    ///
+    /// A build from before this field reads the file and drops the field when it writes.
+    /// [`Accounts::current_for_service`] says what a service without an entry answers.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub active_by_service: BTreeMap<String, String>,
     /// Removed accounts, holding the generation they reached. See [`Tombstone`].
     #[serde(default)]
     pub tombstones: Vec<Tombstone>,
@@ -101,7 +110,7 @@ pub struct Accounts {
 
 impl Default for Accounts {
     fn default() -> Accounts {
-        Accounts { format: FORMAT, accounts: Vec::new(), active: None, tombstones: Vec::new() }
+        Accounts { format: FORMAT, accounts: Vec::new(), active: None, active_by_service: BTreeMap::new(), tombstones: Vec::new() }
     }
 }
 
@@ -137,50 +146,160 @@ impl Accounts {
         self.active.as_deref().and_then(|id| self.get(id))
     }
 
-    /// Adds or replaces an account. The account then becomes the active one.
+    /// The account in use at one service, whatever the other services use.
+    ///
+    /// A service with no entry in [`Accounts::active_by_service`], or whose entry names an account
+    /// that is gone or belongs to another service, answers with `active` when that account is at
+    /// the service. Otherwise it answers with its most recently used account, the first on the
+    /// list among equals. That is the case after a build from before the field has written the
+    /// file. When that build itself used or refreshed another account at a service `active` is
+    /// not at, that account is the most recently used one.
+    pub fn current_for_service(&self, service: &str) -> Option<&Account> {
+        let service = base(service);
+        let here = |account: &&Account| base(&account.service) == service;
+        let chosen = self.active_by_service.get(service).and_then(|id| self.get(id)).filter(here);
+        chosen.or_else(|| self.current().filter(here)).or_else(|| self.accounts.iter().rev().filter(here).max_by_key(|a| a.last_used))
+    }
+
+    /// Records the account each service uses now, so that a change to one service's rows leaves
+    /// the answer for every other service as it was. Drops the entry of a service with no account.
+    ///
+    /// Every change to the list calls this first, because a build from before
+    /// [`Accounts::active_by_service`] may have written the file last.
+    fn settle_services(&mut self) {
+        let services: BTreeSet<String> = self.accounts.iter().map(|a| normalise(&a.service)).collect();
+        self.active_by_service = services
+            .into_iter()
+            .filter_map(|service| {
+                let id = self.current_for_service(&service)?.id.clone();
+                Some((service, id))
+            })
+            .collect();
+        let chosen: Vec<String> = self.active_by_service.values().cloned().collect();
+        for id in &chosen {
+            self.place_first(id);
+        }
+    }
+
+    /// Puts the account a service uses before that service's other rows, with a `last_used` no
+    /// lower than theirs.
+    ///
+    /// A build from before [`Accounts::active_by_service`] drops the field when it writes and
+    /// keeps the rows. The order and `last_used` then still say which account the service uses.
+    /// When such a build signs out of the current account, it makes the first row on the list
+    /// current, and that row is one its service uses.
+    fn place_first(&mut self, id: &str) {
+        let Some(at) = self.accounts.iter().position(|a| a.id == id) else { return };
+        let mut account = self.accounts.remove(at);
+        let here = |other: &&Account| base(&other.service) == base(&account.service);
+        let latest = self.accounts.iter().filter(here).map(|a| a.last_used).max();
+        let first = self.accounts.iter().position(|a| here(&a)).map_or(at, |first| first.min(at));
+        account.last_used = latest.map_or(account.last_used, |latest| latest.max(account.last_used));
+        self.accounts.insert(first, account);
+    }
+
+    /// Makes an account on the list the one its service uses. Answers whether it is on the list.
+    ///
+    /// `active` follows only when it already names an account at the same service. An application
+    /// that does not ask for a service then keeps the service it was using.
+    ///
+    /// The account moves before the other accounts at its service, and its `last_used` is raised
+    /// to the highest among them.
+    pub fn select_for_service(&mut self, id: &str) -> bool {
+        self.settle_services();
+        self.choose(id)
+    }
+
+    /// [`Accounts::select_for_service`] on a list whose earlier choices are settled.
+    fn choose(&mut self, id: &str) -> bool {
+        let Some(service) = self.get(id).map(|a| normalise(&a.service)) else { return false };
+        if self.current().is_some_and(|a| base(&a.service) == service) {
+            self.active = Some(id.to_owned());
+        }
+        self.active_by_service.insert(service, id.to_owned());
+        self.place_first(id);
+        true
+    }
+
+    /// Adds or replaces an account. The account then becomes the active one, and the one its
+    /// service uses.
     ///
     /// Clears any tombstone for this id: the account is current again, so nothing should still
     /// answer a write against it with "removed".
     ///
-    /// For a sign-in. [`Store::set_active`] is the other caller allowed to change `active`; a
-    /// background refresh never should. See [`Accounts::refresh_in_place`].
+    /// For a sign-in. [`Store::set_active`] is the other caller allowed to move `active` to
+    /// another service; a background refresh never should. See [`Accounts::refresh_in_place`].
     ///
     /// [`Store::set_active`]: crate::Store::set_active
     pub fn put(&mut self, account: Account) {
-        self.tombstones.retain(|t| t.id != account.id);
-        self.active = Some(account.id.clone());
-        match self.accounts.iter_mut().find(|a| a.id == account.id) {
+        let id = account.id.clone();
+        self.put_for_service(account);
+        self.active = Some(id);
+    }
+
+    /// Adds or replaces an account and makes it the one its service uses. Every other service
+    /// keeps its account. See [`Accounts::select_for_service`] for `active`.
+    ///
+    /// Clears any tombstone for this id, as [`Accounts::put`] does.
+    pub fn put_for_service(&mut self, account: Account) {
+        let id = account.id.clone();
+        // Before the row is added, so that the account it replaces is not given its `last_used`.
+        self.settle_services();
+        self.tombstones.retain(|t| t.id != id);
+        match self.accounts.iter_mut().find(|a| a.id == id) {
             Some(existing) => *existing = account,
             None => self.accounts.push(account),
         }
+        self.choose(&id);
     }
 
-    /// Replaces an active row's content without touching which account is current.
+    /// Replaces an active row's content without touching which account is current, overall or at
+    /// its service.
     ///
     /// For [`Store::update_token`]: a refresh is maintenance a person never asked for by name. It
     /// must not steal the selection away from whichever account they actually picked, the way
     /// [`Accounts::put`] would. Does nothing when `id` no longer names an active row; the caller
     /// has already confirmed it does, under the same lock, right before calling this.
     ///
+    /// The `last_used` of an account its service does not use is held at that of the account it
+    /// does use. A later one would make a build that finds no entry in
+    /// [`Accounts::active_by_service`] pick the wrong account.
+    ///
     /// [`Store::update_token`]: crate::Store::update_token
-    pub fn refresh_in_place(&mut self, id: &str, account: Account) {
+    pub fn refresh_in_place(&mut self, id: &str, mut account: Account) {
+        self.settle_services();
+        if let Some(in_use) = self.current_for_service(&account.service).filter(|in_use| in_use.id != id) {
+            account.last_used = account.last_used.min(in_use.last_used);
+        }
         if let Some(existing) = self.accounts.iter_mut().find(|a| a.id == id) {
             *existing = account;
         }
+        self.settle_services();
     }
 
     /// Drops an account and leaves a tombstone holding its generation, bumped once more by the
-    /// removal itself (RFC-0025 lifecycle guarantee 2). Whoever is left over, if anybody, becomes
-    /// active.
+    /// removal itself (RFC-0025 lifecycle guarantee 2).
+    ///
+    /// When the account was the one its service used, the remaining account there with the latest
+    /// `last_used` takes its place, if there is one: the first on the list among equals, which is
+    /// the one in use most recently. Every other service keeps its account.
+    ///
+    /// When the account was `active`, `active` becomes the account its service uses after the
+    /// removal. When no account at that service is left, `active` goes on naming the removed one,
+    /// so [`Accounts::current`] answers `None` until the same account signs in again.
     ///
     /// Refuses with [`Error::GenerationExhausted`] when `generation` is already `u32::MAX`.
     /// Wrapping past it would hand out a small number again. A stale caller's check against that
     /// small number would then pass. Monotonic generations exist to rule that out.
     pub fn remove_with_tombstone(&mut self, id: &str, generation: u32) -> Result<(), Error> {
         let bumped = generation.checked_add(1).ok_or_else(|| Error::GenerationExhausted(id.to_owned()))?;
+        self.settle_services();
+        let service = self.get(id).map(|a| a.service.clone());
         self.accounts.retain(|a| a.id != id);
+        self.settle_services();
         if self.active.as_deref() == Some(id) {
-            self.active = self.accounts.first().map(|a| a.id.clone());
+            let next = service.and_then(|service| self.current_for_service(&service)).map(|a| a.id.clone());
+            self.active = next.or_else(|| self.active.take());
         }
         match self.tombstones.iter_mut().find(|t| t.id == id) {
             Some(existing) => existing.generation = bumped,
@@ -208,7 +327,12 @@ pub fn handle(service: &str, user: &str) -> String {
 /// A deployment's base URL with any trailing slashes taken off. One deployment is then one account
 /// however the URL was typed.
 pub fn normalise(service: &str) -> String {
-    service.trim().trim_end_matches('/').to_owned()
+    base(service).to_owned()
+}
+
+/// [`normalise`] without a copy, for comparing two addresses.
+fn base(service: &str) -> &str {
+    service.trim().trim_end_matches('/')
 }
 
 /// Plain `http://` on loopback, with a numeric port. The host is exactly `127.0.0.1`, `localhost`
@@ -228,6 +352,16 @@ fn loopback_http(url: &str) -> bool {
 /// string; this is the gate that stops a caller sending the keychain token to it.
 pub fn allowed_service_base(service: &str) -> bool {
     service.starts_with("https://") || loopback_http(service)
+}
+
+/// Refuses a service a caller named that no token may be sent to. See [`allowed_service_base`].
+///
+/// The address is trimmed as [`normalise`] does first, since that is the form a row holds.
+pub(crate) fn validate_service(service: &str) -> Result<(), Error> {
+    if allowed_service_base(base(service)) {
+        return Ok(());
+    }
+    Err(Error::InvalidAccount("the service address is not one a Craft app may send a token to".to_owned()))
 }
 
 /// The checks [`crate::Store::shared`] applies before handing a token back.
