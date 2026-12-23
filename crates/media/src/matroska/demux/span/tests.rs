@@ -7,7 +7,9 @@ use std::io::Cursor;
 use crate::matroska::ebml::{write_id, write_unknown_size};
 use crate::matroska::ids::*;
 use crate::matroska::mux::{el, el_str, el_uint};
-use crate::matroska::{ByteSource, CueSpan, Error, LacingMode, MkvFile, MkvWriter, MuxOptions, OpenOptions, TrackKind, TrackSpec, open, open_with};
+use crate::matroska::{
+    ByteSource, CueSpan, Error, LacingMode, MkvFile, MkvWriter, MuxOptions, OpenOptions, Sample, TrackKind, TrackSpec, open, open_with,
+};
 
 const MS: i64 = 1_000_000;
 
@@ -196,41 +198,61 @@ fn cluster(t: u64, n: usize, unknown: bool, forged: &[u8]) -> Vec<u8> {
 }
 
 /// Eight Clusters 100 ticks apart, Tags and a Void among them, then the Cues that `cues` makes from
-/// each Cluster's (time, position), behind a SeekHead. With `unknown`, the Clusters and the Segment
-/// have unknown sizes, and a second file follows.
+/// each Cluster's (time, position), behind a SeekHead. With `unknown`, the Clusters have unknown sizes,
+/// and the Segment's size takes in a second file that follows.
 fn built(unknown: bool, forged: &[u8], cues: Cueing<'_>) -> Built {
-    let head = |cues_at: u64| {
+    let mut between = Vec::new();
+    el(&mut between, TAGS, &[]);
+    el(&mut between, VOID, &[0; 9]);
+    laid_out(unknown, forged, &between, cues)
+}
+
+/// A SeekHead of (element ID, position from the Segment's data) entries.
+fn seek_head(entries: &[(u32, u64)]) -> Vec<u8> {
+    let mut seeks = Vec::new();
+    for (id, at) in entries {
         let mut entry = Vec::new();
-        el_uint(&mut entry, SEEK_ID, u64::from(CUES));
-        el(&mut entry, SEEK_POSITION, &cues_at.to_be_bytes());
-        let mut seek_head = Vec::new();
-        el(&mut seek_head, SEEK, &entry);
-        let mut s = Vec::new();
-        el(&mut s, SEEK_HEAD, &seek_head);
+        el_uint(&mut entry, SEEK_ID, u64::from(*id));
+        el(&mut entry, SEEK_POSITION, &at.to_be_bytes());
+        el(&mut seeks, SEEK, &entry);
+    }
+    let mut out = Vec::new();
+    el(&mut out, SEEK_HEAD, &seeks);
+    out
+}
+
+/// [`built`] with `between` after the third Cluster. If that is an Info, only a second SeekHead, after
+/// the Cues, lists it.
+fn laid_out(unknown: bool, forged: &[u8], between: &[u8], cues: Cueing<'_>) -> Built {
+    let head = |cues_at: u64, second_at: u64| {
+        let mut s = seek_head(&[(CUES, cues_at), (SEEK_HEAD, second_at)]);
         let mut tracks = Vec::new();
         for (number, kind, codec) in [(1, 1, "V_MJPEG"), (2, 2, "A_PCM/INT/LIT")] {
             let mut t = Vec::new();
             el_uint(&mut t, TRACK_NUMBER, number);
             el_uint(&mut t, TRACK_TYPE, kind);
             el_str(&mut t, CODEC_ID, codec);
+            if number == 1 {
+                el_uint(&mut t, DEFAULT_DURATION, 40 * MS as u64);
+            }
             el(&mut tracks, TRACK_ENTRY, &t);
         }
         el(&mut s, TRACKS, &tracks);
         s
     };
-    let mut s = head(0);
+    let mut s = head(0, 0);
+    let mut between_at = 0;
     let mut clusters = Vec::new();
     for n in 0..8usize {
         let t = n as u64 * 100;
         clusters.push((t, s.len() as u64));
         s.extend(cluster(t, n, unknown, if n == 0 { forged } else { &[] }));
         if n == 2 {
-            el(&mut s, TAGS, &[]);
-            el(&mut s, VOID, &[0; 9]);
+            between_at = s.len() as u64;
+            s.extend_from_slice(between);
         }
     }
     let cues_at = s.len() as u64;
-    s.splice(..head(0).len(), head(cues_at));
     let mut points = Vec::new();
     for (time, track, position) in cues(&clusters) {
         let mut p = Vec::new();
@@ -242,15 +264,18 @@ fn built(unknown: bool, forged: &[u8], cues: Cueing<'_>) -> Built {
         el(&mut points, CUE_POINT, &point);
     }
     el(&mut s, CUES, &points);
+    s.splice(..head(0, 0).len(), head(cues_at, s.len() as u64));
+    let info = between.starts_with(&INFO.to_be_bytes()).then_some((INFO, between_at));
+    s.extend(seek_head(info.as_slice()));
     let mut bytes = Vec::new();
     let mut ebml = Vec::new();
     el_str(&mut ebml, DOC_TYPE, "matroska");
     el(&mut bytes, EBML, &ebml);
     if unknown {
-        write_id(&mut bytes, SEGMENT);
-        write_unknown_size(&mut bytes, 8);
-        bytes.extend_from_slice(&s);
-        el(&mut bytes, EBML, &ebml);
+        let mut second = Vec::new();
+        el(&mut second, EBML, &ebml);
+        el(&mut second, SEGMENT, &s);
+        s.extend(second);
     }
     el(&mut bytes, SEGMENT, &s);
     Built { bytes, clusters }
@@ -371,6 +396,55 @@ fn an_info_the_open_did_not_read_is_an_error() {
     file.bytes[end - info.len()..end].copy_from_slice(&info);
     assert_ne!(open(&file.bytes[..]).expect("full index").info, lazy.info);
     assert!(matches!(lazy.index_span(&file.bytes[..], &spans[2]), Err(Error::Invalid(_))));
+}
+
+/// Panics if a span, indexed without the others, gives other samples than the full index has there.
+/// Returns how many spans gave samples.
+fn assert_each_is_full_or_an_error(name: &str, bytes: &[u8], file: &MkvFile) -> usize {
+    let full = open(bytes).expect("full index");
+    let Ok(spans) = file.cue_spans(0) else { return 0 };
+    let indexed = spans.iter().filter_map(|span| Some((span, file.index_span(bytes, span).ok()?)));
+    indexed
+        .map(|(span, index)| {
+            for (i, (part, t)) in index.samples.iter().zip(&full.tracks).enumerate() {
+                let bare = |s: &Sample| Sample { cluster: 0, ..*s };
+                let want: Vec<_> = t.samples.iter().filter(|s| (span.start..span.end).contains(&s.block_offset)).map(bare).collect();
+                assert_eq!(part.iter().map(bare).collect::<Vec<_>>(), want, "{name}: track {i} of {span:?}");
+            }
+        })
+        .count()
+}
+
+#[test]
+fn an_info_between_clusters_never_gives_other_durations() {
+    let mut children = Vec::new();
+    el_uint(&mut children, TIMESTAMP_SCALE, 2 * MS as u64);
+    let mut info = Vec::new();
+    el(&mut info, INFO, &children);
+    let bytes = laid_out(false, &[], &info, &every).bytes;
+    let lazy = open_lazily(&bytes[..]);
+    assert!(lazy.seek_head.iter().any(|e| e.id == INFO), "the second SeekHead is read");
+    assert_eq!(assert_each_is_full_or_an_error("listed, not read", &bytes, &lazy), 0);
+    // read, but only after the Clusters before it were indexed with the other scale
+    let full = open(&bytes[..]).expect("full index");
+    assert_eq!(assert_each_is_full_or_an_error("read on the way", &bytes, &full), 0);
+}
+
+#[test]
+fn a_cue_into_a_file_that_follows_a_segment_of_unknown_size_gives_no_samples() {
+    let fourth = cluster(300, 3, true, &[]);
+    let with_cue_at = |at: u64| built(true, &[], &|c| every(&c[..3]).into_iter().chain([(300, 1, at)]).collect()).bytes;
+    let in_second = |bytes: &[u8]| bytes.windows(fourth.len()).rposition(|w| w == fourth).expect("second file") as u64;
+    let guess = with_cue_at(1 << 10);
+    let segment = open_lazily(&guess[..]).segment_data_start;
+    let mut bytes = with_cue_at(in_second(&guess) - segment);
+    assert_eq!(bytes.len(), guess.len(), "the cue did not move the second file");
+    // the Segment's two-byte size: unknown
+    let size = segment as usize - 2;
+    bytes[size..size + 2].copy_from_slice(&[0x7F, 0xFF]);
+    let lazy = open_lazily(&bytes[..]);
+    assert!(lazy.live && lazy.cues.len() == 4, "{:?}", lazy.cues);
+    assert_eq!(assert_each_is_full_or_an_error("chained", &bytes, &lazy), 0);
 }
 
 /// Whatever the bytes: no panic, no more read than a few times the span, and when every span of a
