@@ -8,10 +8,14 @@ use craft_ui::runtime::frame::{FrameInput, set_input};
 use craft_ui::testing::style::report_os_theme;
 use craft_ui::testing::windows::set_os;
 use craft_ui::testing::{Fixture, Frames, trial};
-use egui::{Color32, Context, Event, RawInput, Shape, SystemTheme, Theme, ThemePreference, ViewportCommand, Visuals};
+use egui::{
+    Color32, Context, Event, HoveredFile, Modifiers, PointerButton, Pos2, RawInput, Shape, SystemTheme, Theme, ThemePreference, ViewportBuilder,
+    ViewportCommand, ViewportId, Visuals,
+};
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Duration;
 
 /// A built-in theme with both modes, where egui's own label or weak text misses the text minimum on the panel.
 const MEDIUM: &str = "craft.vectorcraft-modern-medium";
@@ -364,8 +368,9 @@ fn context_on(os: Os) -> Context {
     ctx
 }
 
-/// Under a `System` mode choice egui follows each OS mode change that a macOS or Windows window reports, and the window
-/// is given no theme of its own: with one, a macOS window would no longer report the OS's mode.
+/// Under a `System` mode choice and a theme with both modes, egui follows each OS mode change that a macOS or Windows
+/// window reports, and the window is given no theme of its own: with one, a macOS window would no longer report the OS's
+/// mode, and a Windows window would lose the focus at each change.
 #[trial]
 fn a_system_choice_follows_the_os_and_gives_the_window_no_theme() {
     for system in [Os::Mac, Os::Windows] {
@@ -380,6 +385,161 @@ fn a_system_choice_follows_the_os_and_gives_the_window_no_theme() {
         }
         assert_eq!(sent, [SystemTheme::SystemDefault], "{system:?}: the window follows the OS");
     }
+}
+
+/// The input of a frame at `time` seconds in which the integration reports `os` as the OS's mode.
+fn at(time: f64, os: Option<Theme>) -> RawInput {
+    RawInput { time: Some(time), events: os.map(Event::SystemTheme).into_iter().collect(), ..RawInput::default() }
+}
+
+/// The themes a frame of `root` with `input` gave the native window, and the wait until the next frame it asked for.
+fn given(ctx: &Context, root: &RootEnv, input: RawInput) -> (Vec<SystemTheme>, Duration) {
+    set_input(ctx, FrameInput::new(root.clone()));
+    let mut output = ctx.run_ui(input, |_| {});
+    output.textures_delta.clear();
+    let window = &output.viewport_output[&ViewportId::ROOT];
+    let themes = window.commands.iter().filter_map(|command| if let ViewportCommand::SetTheme(theme) = command { Some(*theme) } else { None });
+    (themes.collect(), window.repaint_delay)
+}
+
+/// A Windows window paints its title bar in the OS's mode when that mode changes. Under a theme with one mode, or a fixed
+/// mode choice, a change to the other mode gives the window the theme's mode again, once and shortly after the report.
+/// Every other frame leaves the window alone.
+#[trial]
+fn an_os_mode_change_gives_a_windows_window_the_themes_mode_again() {
+    let one_mode = themed_root(ModeChoice::System).theme(theme_id("craft.solarized-dark"));
+    for (what, root) in [("a theme with one mode", one_mode), ("a fixed mode", themed_root(ModeChoice::Dark))] {
+        let ctx = context_on(Os::Windows);
+        for (step, time, os, sent) in [
+            ("the window opens under a light OS", 0.0, Some(Theme::Light), vec![SystemTheme::Dark]),
+            ("nothing is due", 10.0, None, Vec::new()),
+            ("the OS turns dark, as the theme is", 20.0, Some(Theme::Dark), Vec::new()),
+            ("nothing is due for that", 30.0, None, Vec::new()),
+            ("the OS turns light", 40.0, Some(Theme::Light), Vec::new()),
+            ("and dark again at once", 40.01, Some(Theme::Dark), Vec::new()),
+            ("nothing is due for both", 50.0, None, Vec::new()),
+        ] {
+            assert_eq!(given(&ctx, &root, at(time, os)).0, sent, "{what}: {step}");
+        }
+        let (sent, wait) = given(&ctx, &root, at(60.0, Some(Theme::Light)));
+        assert_eq!(sent, [], "{what}: the window can still hear of the same change");
+        assert!(wait < Duration::from_secs(5), "{what}: the window asks for the frame that gives the theme, in {wait:?}");
+        assert_eq!(given(&ctx, &root, at(60.01, None)).0, [], "{what}: too soon");
+        assert_eq!(given(&ctx, &root, at(70.0, None)).0, [SystemTheme::Dark], "{what}: the window gets the theme's mode again");
+        assert_eq!(given(&ctx, &root, at(80.0, None)).0, [], "{what}: once");
+    }
+}
+
+/// A Windows window loses the focus for a moment when it is given a theme, which ends a press and a drag: the theme waits
+/// for the release of the button, and for the end of a drag no button holds.
+#[trial]
+fn a_windows_window_gets_the_themes_mode_again_after_a_press_or_a_drag() {
+    let root = themed_root(ModeChoice::Dark);
+    let button = |pressed| Event::PointerButton { pos: Pos2::new(5.0, 5.0), button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+    let press = |time, pressed| RawInput { time: Some(time), events: vec![button(pressed)], ..RawInput::default() };
+    let hover = |time, os| RawInput { hovered_files: vec![HoveredFile::default()], ..at(time, os) };
+
+    let ctx = context_on(Os::Windows);
+    given(&ctx, &root, at(0.0, None));
+    given(&ctx, &root, press(10.0, true));
+    given(&ctx, &root, at(20.0, Some(Theme::Light)));
+    assert_eq!(given(&ctx, &root, at(30.0, None)).0, [], "the button is held");
+    assert_eq!(given(&ctx, &root, press(40.0, false)).0, [SystemTheme::Dark], "the button went up");
+
+    let ctx = context_on(Os::Windows);
+    given(&ctx, &root, at(0.0, None));
+    given(&ctx, &root, hover(10.0, None));
+    given(&ctx, &root, hover(20.0, Some(Theme::Light)));
+    let (sent, wait) = given(&ctx, &root, hover(30.0, None));
+    assert_eq!((sent, wait), (Vec::new(), Duration::ZERO), "files are dragged over the window, which looks again in the next frame");
+    assert_eq!(given(&ctx, &root, at(40.0, None)).0, [SystemTheme::Dark], "the files left");
+}
+
+/// An app that shows a light theme under a light OS and a dark one under a dark OS changes the theme a frame after the
+/// report: the window gets the new theme's mode, and not the old one's before it.
+#[trial]
+fn a_pair_of_themes_gives_a_windows_window_the_new_themes_mode_alone() {
+    let ctx = context_on(Os::Windows);
+    let [dark, light] = ["craft.solarized-dark", "craft.solarized-light"].map(|id| themed_root(ModeChoice::System).theme(theme_id(id)));
+    given(&ctx, &dark, at(0.0, Some(Theme::Dark)));
+    assert_eq!(given(&ctx, &dark, at(10.0, Some(Theme::Light))).0, [], "the root still has the dark theme");
+    assert_eq!(given(&ctx, &light, at(10.01, None)).0, [SystemTheme::Light]);
+    assert_eq!(given(&ctx, &light, at(20.0, None)).0, [], "nothing is due for the dark theme");
+}
+
+/// On Windows a change of the theme under a `System` mode choice gives the window the mode of a theme with one mode, and
+/// takes it away again under a theme with both, also in a frame that hears of a change of the OS's mode.
+#[trial]
+fn a_theme_change_under_a_system_choice_changes_what_a_windows_window_is_given() {
+    let ctx = context_on(Os::Windows);
+    let both = themed_root(ModeChoice::System);
+    let one_mode = themed_root(ModeChoice::System).theme(theme_id("craft.solarized-dark"));
+    assert_eq!(os_frame(&ctx, &both, Some(Theme::Dark)), (true, vec![SystemTheme::SystemDefault]));
+    assert_eq!(os_frame(&ctx, &one_mode, Some(Theme::Light)), (true, vec![SystemTheme::Dark]), "one mode, as the OS turns light");
+    assert_eq!(os_frame(&ctx, &both, None), (false, vec![SystemTheme::SystemDefault]), "both modes again, under the light OS");
+}
+
+/// A preference the app set to `System` between frames does not keep a Windows window from getting the theme's mode again.
+#[trial]
+fn a_reset_preference_still_gives_a_windows_window_the_themes_mode_again() {
+    let ctx = context_on(Os::Windows);
+    let root = themed_root(ModeChoice::Dark);
+    given(&ctx, &root, at(0.0, None));
+    ctx.set_theme(ThemePreference::System);
+    assert_eq!(given(&ctx, &root, at(10.0, Some(Theme::Light))).0, []);
+    ctx.set_theme(ThemePreference::System);
+    assert_eq!(given(&ctx, &root, at(20.0, None)).0, [SystemTheme::Dark]);
+}
+
+/// The window that reports the OS's mode change is the one that gets the theme's mode again: each window's title bar
+/// changes on its own. A theme change that another window's frame made first is sent once.
+#[trial]
+fn a_second_windows_window_gets_the_themes_mode_again_itself() {
+    let ctx = context_on(Os::Windows);
+    ctx.set_embed_viewports(false);
+    let second = ViewportId::from_hash_of("second window");
+    let frame = |mode: ModeChoice, viewport: ViewportId, time: f64, os: Option<Theme>| {
+        set_input(&ctx, FrameInput::new(themed_root(mode)));
+        let viewports = [ViewportId::ROOT, second].map(|open| (open, Default::default())).into_iter().collect();
+        let input = RawInput { viewport_id: viewport, viewports, ..at(time, os) };
+        let mut output = ctx.run_ui(input, |ui| {
+            if viewport == ViewportId::ROOT {
+                ui.ctx().show_viewport_deferred(second, ViewportBuilder::default(), |_, _| {});
+            }
+        });
+        output.textures_delta.clear();
+        let given = |id: ViewportId| {
+            let commands = output.viewport_output.get(&id).map(|viewport| viewport.commands.clone()).unwrap_or_default();
+            commands.into_iter().filter(|command| matches!(command, ViewportCommand::SetTheme(_))).collect::<Vec<_>>()
+        };
+        (given(ViewportId::ROOT), given(second))
+    };
+    let (first, none) = (ViewportId::ROOT, Vec::new);
+    let os = || vec![ViewportCommand::SetTheme(SystemTheme::SystemDefault)];
+    let dark = || vec![ViewportCommand::SetTheme(SystemTheme::Dark)];
+    let (follow, fixed) = (ModeChoice::System, ModeChoice::Dark);
+    assert_eq!(frame(follow, first, 0.0, Some(Theme::Dark)), (os(), none()), "the first window starts with the OS's mode");
+    assert_eq!(frame(follow, second, 0.0, Some(Theme::Dark)), (none(), os()), "the second window starts with the OS's mode");
+    assert_eq!(frame(fixed, first, 10.0, None), (dark(), none()), "the first window takes the fixed mode");
+    assert_eq!(frame(fixed, second, 10.0, Some(Theme::Light)), (none(), dark()), "the second takes it as the OS turns light");
+    assert_eq!(frame(fixed, second, 20.0, None), (none(), none()), "nothing is due after that");
+    assert_eq!(frame(fixed, second, 30.0, Some(Theme::Light)), (none(), none()), "the second window alone reports the OS's mode");
+    assert_eq!(frame(fixed, first, 40.0, None), (none(), none()), "nothing is due for the first");
+    assert_eq!(frame(fixed, second, 40.0, None), (none(), dark()), "the second gets the fixed mode again");
+}
+
+/// A window's theme stays the app's where the app keeps its own egui style, or turned off the theme egui gives a window.
+#[trial]
+fn an_os_mode_change_leaves_a_windows_window_the_app_themes_itself() {
+    let ctx = context_on(Os::Windows);
+    let later = |ctx: &Context, root: &RootEnv| {
+        given(ctx, root, at(0.0, None));
+        [given(ctx, root, at(10.0, Some(Theme::Light))).0, given(ctx, root, at(20.0, None)).0].concat()
+    };
+    assert_eq!(later(&ctx, &RootEnv::new().mode(ModeChoice::Dark)), [], "egui's style is the app's");
+    let ctx = context_on(Os::Windows);
+    ctx.options_mut(|options| options.sync_window_theme = false);
+    assert_eq!(later(&ctx, &themed_root(ModeChoice::Dark)), [], "the app themes its windows");
 }
 
 /// Under a `System` mode choice egui shows the mode the theme does, not the OS's, where the theme has only the other one,

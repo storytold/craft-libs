@@ -831,7 +831,8 @@ pub fn take_chrome_toggles(ctx: &Context, viewport: ViewportId, window: &WindowK
     })
 }
 
-/// The held input, the runtime's request to end the viewport's egui drag and the clock of its running pass.
+/// The held input, the runtime's request to end the viewport's egui drag, the clock of its running pass and the theme of
+/// its window.
 #[derive(Default)]
 struct ViewportRecord {
     held: HeldInput,
@@ -840,6 +841,7 @@ struct ViewportRecord {
     now: Option<f64>,
     /// The pass number of the viewport's latest pass the begin hook ran for.
     began: Option<u64>,
+    window_theme: style::WindowTheme,
 }
 
 impl Stored for ViewportRecord {}
@@ -977,12 +979,49 @@ fn frame_root(ctx: &Context) -> RootEnv {
     root.unwrap_or_else(|| RootEnv::fallback(ctx))
 }
 
-/// Whether the root's mode comes from what the native window reports under an egui style that follows the theme: the
-/// window is then given no theme of its own (`style::set_theme_visuals`). On Linux no window reports the OS's mode, which
-/// the desktop's settings give, and X11 shows a window that follows the system with a dark frame, so there the window
-/// takes the mode the root resolved.
+/// Whether egui's own style follows the theme under `root`.
+fn egui_follows_theme(root: &RootEnv) -> bool {
+    root.values.get::<style::EguiStyle>() == style::EguiStyle::Theme
+}
+
+/// Whether the window is given no theme of its own under an egui style that follows the theme
+/// (`style::set_theme_visuals`). Elsewhere it takes the mode the root resolved.
+///
+/// - On macOS, while the mode choice is `System`: a window with a theme of its own no longer reports the OS's mode.
+/// - On Windows, while the theme also has both modes: the window's title bar then changes with the OS by itself. A theme
+///   with one mode needs its own title bar, and a Windows window reports the OS's mode whatever its theme is.
+/// - Never on Linux: the desktop's settings give the OS's mode there, and X11 shows a window without a theme with a dark
+///   frame.
 fn egui_follows_os(ctx: &Context, root: &RootEnv) -> bool {
-    root.values.get::<style::EguiStyle>() == style::EguiStyle::Theme && root.mode == ModeChoice::System && windows::os_of(ctx) != Os::Linux
+    egui_follows_theme(root)
+        && match windows::os_of(ctx) {
+            Os::Mac => root.mode == ModeChoice::System,
+            Os::Windows => root.shows_system_mode(),
+            _ => false,
+        }
+}
+
+/// Gives the running viewport's Windows window its theme again after a change of the OS's mode took the title bar out of
+/// it (`style::WindowTheme`). `mode` is what the pass gives the window as a theme of its own, `opens` whether the pass is
+/// the viewport's first, `now` the pass's time.
+///
+/// It waits while a button or a drag is held: a focused Windows window loses the focus and gets it back each time it is
+/// given a theme, which ends both.
+fn restore_window_theme(ctx: &Context, mode: Option<Mode>, opens: bool, now: f64) {
+    let viewport = ctx.viewport_id();
+    let mode = mode.filter(|_| windows::os_of(ctx) == Os::Windows);
+    let due = PerViewport::<ViewportRecord>::with(ctx, viewport, |record| record.window_theme.advance(mode, opens, now));
+    let Some((mode, due)) = mode.zip(due) else { return };
+    if now < due {
+        crate::runtime::egui::repaint::request_after(ctx, viewport, due - now);
+    } else if raw_input::button_down(ctx) {
+        // The release brings the next pass.
+    } else if drag::running(ctx) {
+        raw_input::request_repaint_of(ctx, viewport);
+    } else {
+        PerViewport::<ViewportRecord>::with(ctx, viewport, |record| record.window_theme.restored());
+        style::send_window_theme(ctx, mode);
+    }
 }
 
 /// The input hook: egui runs it before it pushes the viewport, so every step reads only `RawInput` and
@@ -1010,6 +1049,7 @@ pub(crate) fn input_hook(ctx: &Context, input: &mut RawInput, (lifted, admitted)
     if egui_follows_os(ctx, &root) {
         style::show_mode_under_system(input, mode);
     }
+    PerViewport::<ViewportRecord>::with(ctx, viewport, |record| record.window_theme.note_report(&input.events));
     // From H0 to H3 the events go with the input time each arrived at (`Arrived`): held events keep theirs, and the key
     // stage gives each shortcut its own. egui's events are what these stages leave.
     let mut events = Arrived::take(ctx, input, &physical_pointers, injected.appended);
@@ -1124,10 +1164,14 @@ pub(crate) fn begin_pass(ui: &mut Ui) {
     let env = Env::from_root(&ctx, &input.root, input.host, scale::pixels_per_point(&ctx));
     style::set_theme_direction(&ctx, ui, env.direction.is_rtl());
     // egui's own style follows the theme only in an app that asks for it: another app keeps the style it set.
-    if env.get::<style::EguiStyle>() == style::EguiStyle::Theme {
+    let mut window_mode = None;
+    if egui_follows_theme(&input.root) {
         let colors = style::ThemeColors::new(&env.tokens.color, env.tokens.contrast());
-        style::set_theme_visuals(&ctx, ui, input.root.effective_mode(&ctx), egui_follows_os(&ctx, &input.root), colors);
+        let (mode, follows_os) = (input.root.effective_mode(&ctx), egui_follows_os(&ctx, &input.root));
+        style::set_theme_visuals(&ctx, ui, mode, follows_os, colors);
+        window_mode = (!follows_os).then_some(mode);
     }
+    restore_window_theme(&ctx, window_mode, pass_nr == 0, now);
     Env::set_root(&ctx, viewport, env.clone());
     if viewport == ViewportId::ROOT {
         windows::follow_app_icon(&ctx, env.view().app_icon());

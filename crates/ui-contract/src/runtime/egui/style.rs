@@ -4,7 +4,7 @@ use super::memory;
 use crate::style::rgba_color as color;
 use craft_theme::{ColorTokens, Contrast, Mode, Rgba, contrast_ratio, ensure_contrast, extreme_ink, over, text_contrast_min};
 use egui::epaint::FontColorTransferFunction;
-use egui::{Color32, Context, RawInput, Theme, ThemePreference, Ui};
+use egui::{Color32, Context, Event, RawInput, SystemTheme, Theme, ThemePreference, Ui, ViewportCommand};
 use std::sync::Arc;
 
 /// Turns off egui's own caret blink in `ui`, and hides the caret stroke unless `visible`: the runtime blinks it.
@@ -74,9 +74,9 @@ pub enum EguiStyle {
     App,
     /// egui's style follows the pass's theme (`set_theme_visuals`): egui shows its style of the theme's mode in every
     /// OS mode, with the theme's panel, window and well fills and its text and outline colors, so an app's own egui
-    /// body takes the theme the framework draws in. The framework sets egui's theme preference then: `System` on macOS
-    /// and Windows while the root's mode choice is `System`, where egui's system theme is the mode the theme shows, else
-    /// the theme's mode.
+    /// body takes the theme the framework draws in. The framework sets egui's theme preference then, which egui also gives
+    /// the native window as its theme: the theme's mode, or `System` while the root's mode choice is `System` on macOS,
+    /// and on Windows under a theme with both modes. egui's system theme is the mode the theme shows there.
     Theme,
 }
 
@@ -231,6 +231,72 @@ pub(crate) fn show_mode_under_system(input: &mut RawInput, mode: Mode) {
     input.system_theme = Some(egui_theme(mode));
 }
 
+/// How long after the last report of the OS's mode a Windows window gets its theme again, in seconds. Windows can tell a
+/// window of one change several times, and each time the window paints its title bar in the OS's mode, but it reports
+/// only the first.
+const RESTORE_SECS: f64 = 0.3;
+
+/// Keeps the title bar of one viewport's Windows window in the mode the window was given. The window paints the title
+/// bar in the OS's mode when that mode changes, whatever theme it was given, and egui sends the window a theme only when
+/// that theme changes.
+///
+/// A Windows window also paints its title bar in the OS's mode on other changes of the system's settings, which it does
+/// not report: nothing restores the title bar then.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct WindowTheme {
+    /// The mode the viewport's latest pass gave its window as a theme of its own. `None` where the window follows the OS
+    /// or the app keeps egui's style.
+    given: Option<Mode>,
+    /// The OS's mode the running frame's input reported last.
+    reported: Option<Theme>,
+    /// When the window gets its theme again.
+    restore_at: Option<f64>,
+}
+
+impl WindowTheme {
+    /// Notes the mode of the OS that `events` report, from the input hook.
+    pub(crate) fn note_report(&mut self, events: &[Event]) {
+        let last = events.iter().rev().find_map(|event| if let Event::SystemTheme(os) = event { Some(*os) } else { None });
+        self.reported = last.or(self.reported);
+    }
+
+    /// The step of the pass at `now` that gives the window `mode` as its theme (`None`: no theme of its own), `opens`
+    /// where it is the viewport's first one. Returns when the window is due its theme again.
+    ///
+    /// Nothing is due where egui sends the theme itself at the end of the pass: in a viewport's first pass, and in one
+    /// that changes the window's theme.
+    pub(crate) fn advance(&mut self, mode: Option<Mode>, opens: bool, now: f64) -> Option<f64> {
+        let reported = self.reported.take();
+        let given = std::mem::replace(&mut self.given, mode);
+        match mode.filter(|_| given == mode && !opens) {
+            None => self.restore_at = None,
+            Some(mode) => {
+                if let Some(os) = reported {
+                    self.restore_at = (os != egui_theme(mode)).then_some(now + RESTORE_SECS);
+                }
+            }
+        }
+        self.restore_at
+    }
+
+    /// The window got its theme again.
+    pub(crate) fn restored(&mut self) {
+        self.restore_at = None;
+    }
+}
+
+/// Gives the running viewport's window the theme of `mode`, which egui sent it before. An app that turned egui's window
+/// theme off (`Options::sync_window_theme`) keeps its own.
+pub(crate) fn send_window_theme(ctx: &Context, mode: Mode) {
+    if ctx.options(|options| options.sync_window_theme) {
+        let theme = match mode {
+            Mode::Light => SystemTheme::Light,
+            Mode::Dark => SystemTheme::Dark,
+        };
+        ctx.send_viewport_cmd(ViewportCommand::SetTheme(theme));
+    }
+}
+
 /// Makes egui's style follow the pass's theme: egui shows its style of `mode`, and that style's fills, text and outlines
 /// are the theme's ([`ThemeColors`]). An app's own egui code and a host's panel background
 /// (`primitives::HostStyle::paint_panel`) then take the theme the framework's parts draw in, not egui's dark default.
@@ -239,10 +305,10 @@ pub(crate) fn show_mode_under_system(input: &mut RawInput, mode: Mode) {
 /// egui's theme preference is `mode` on every pass, also where egui shows that mode already: a preference left at
 /// `System` would show the other style once the OS changes its mode.
 ///
-/// Where `mode` comes from what the native window reports (`follows_os`) the preference is `System` instead. egui gives
-/// the window the preference as its theme, and a macOS window with a theme of its own no longer reports the OS's mode.
-/// [`show_mode_under_system`] has egui show `mode` under it. A host that reads egui's style before the pass, as eframe's
-/// glow backend does for its clear color, reads the OS's style where a theme with one mode shows the other one.
+/// Where the window follows the OS (`follows_os`) the preference is `System` instead. egui gives the window the
+/// preference as its theme, and a macOS window with a theme of its own no longer reports the OS's mode.
+/// [`show_mode_under_system`] has egui show `mode` under it. On macOS, a host that reads egui's style before the pass, as
+/// eframe's glow backend does for its clear color, reads the OS's style where a theme with one mode shows the other one.
 ///
 /// The colors reach egui's style when they or the mode change, not on every pass: an app that sets egui's visuals of its
 /// own after that keeps them until the theme changes again, so what the app shows is what its window reports as its
