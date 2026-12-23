@@ -492,7 +492,9 @@ impl<'a> Imp<'a, '_, '_> {
             "producer" | "chain" => is_black(n),
             "playlist" => {
                 let mut entries = elements(n).filter(|e| e.name() == "entry").peekable();
-                entries.peek().is_some() && entries.all(|e| self.named(e).is_some_and(is_black))
+                let mut black = HashSet::new();
+                entries.peek().is_some()
+                    && entries.all(|e| self.named(e).is_some_and(|p| black.contains(&p.id()) || is_black(p) && black.insert(p.id())))
             }
             _ => false,
         }
