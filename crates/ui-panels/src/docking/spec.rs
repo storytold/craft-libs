@@ -270,8 +270,8 @@ pub struct PanelSpec {
     pub flyout_growth: Option<f32>,
     /// The least width the panel's flyout opens with, in points, for a body that needs more than its column of icons
     /// asks for when expanded. It applies while the panel is the one the flyout shows and until the user sizes the
-    /// group's flyout; docked in a column or floating, the panel keeps its [`limits`](Self::limits). `None` takes the
-    /// column's expanded width.
+    /// group's flyout, which then stays at least the least width of the panel's [`limits`](Self::limits). `None` takes the
+    /// column's expanded width and lets the user size the flyout down to the dock's least width.
     pub flyout_width: Option<f32>,
     /// The size the panel floats at: its width and the most height it takes. `None`: the size of the group it floats
     /// out of, else `FloatSpace`'s default size.

@@ -5,7 +5,7 @@
 use super::{CELL, GRIP};
 use crate::buttons::{Button, IconButton};
 use crate::contract::overlay::{self, OpenFilter};
-use crate::contract::{Bind, Props as _, Show as _, ShowContainer as _, clicked};
+use crate::contract::{Bind, Props as _, Show as _, ShowContainer as _, SizeLimits, clicked};
 use crate::dialog::{DialogHost, DialogId, DialogResult, DialogStack, StackDialog, dialog_id};
 use crate::docking::group::GRIP_ABOVE;
 use crate::docking::{
@@ -729,7 +729,7 @@ fn a_panel_can_ask_for_the_width_its_flyout_opens_with() {
             group.flyout_width = given;
             let column = Column::new(vec![group]);
             let spec = |panel: &u8| match (panel, asked) {
-                (0, Some(width)) => PanelSpec::new("Swatches").flyout_width(width),
+                (0, Some(width)) => PanelSpec::new("Swatches").flyout_width(width).limits(SizeLimits::at_least(Vec2::new(LEAST, 0.0))),
                 (0, None) => PanelSpec::new("Swatches"),
                 _ => PanelSpec::new("Brushes"),
             };
@@ -751,12 +751,14 @@ fn a_panel_can_ask_for_the_width_its_flyout_opens_with() {
         fixture.click_at(icon).settle();
         shown.get().expect("the flyout is open").width()
     };
+    const LEAST: f32 = 120.0;
     let column = width_of("Swatches", None, None);
     let wide = column + 80.0;
     assert!(near(width_of("Swatches", Some(wide), None), wide), "the flyout opens as wide as its panel asks");
     assert!(near(width_of("Brushes", Some(wide), None), column), "the other panel of the group keeps the column's width");
     assert!(near(width_of("Swatches", Some(column - 40.0), None), column), "a narrower ask leaves the column's width");
     assert!(near(width_of("Swatches", Some(wide), Some(column + 30.0)), column + 30.0), "the width the user gave wins");
+    assert!(near(width_of("Swatches", Some(wide), Some(1.0)), LEAST), "a width given stays at least the panel's least");
     assert!(near(width_of("Swatches", Some(f32::NAN), None), column), "no width asks for nothing");
 }
 
