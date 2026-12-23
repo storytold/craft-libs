@@ -864,6 +864,7 @@ impl BoxState {
     /// `skew_v` the V skew the host keeps (degrees). A mirrored box reads as a negative W or H,
     /// whichever keeps the angle nearer 0 (Flip Horizontal is W −100 % at 0°); flipped both ways
     /// is a half turn.
+    /// A distorted box reads the parallelogram of its longer sides.
     pub fn parts(&self, rect: Rect, skew_v: f64) -> Parts {
         let f = self.frame(rect, skew_v.to_radians());
         let wrap = |a: f64| {
@@ -985,14 +986,27 @@ impl BoxState {
         if d.is_finite() && d.hypot() > 1e-9 { d.atan2().to_degrees() } else { 0.0 }
     }
 
-    /// The box's columns: where `rect`'s unit X and Y edges went.
+    /// The box's columns: where `rect`'s unit X and Y edges went. A box that is no longer a parallelogram reads the
+    /// longer of its top and bottom (the top when equal) and the longer of its left and right (the right when equal).
     fn columns(&self, rect: Rect) -> Option<[Vec2; 2]> {
         let (w, h) = (rect.width(), rect.height());
         if w.abs() < 1e-9 || h.abs() < 1e-9 {
             return None;
         }
         let q = &self.quad;
-        let m = [(q[1] - q[0]) / w, (q[3] - q[0]) / h];
+        let (mut x, mut y) = (q[1] - q[0], q[3] - q[0]);
+        if !self.is_parallelogram() {
+            // Longer by more than rounding, so that turning a box with two equal sides does not change the side read.
+            let longer = |a: Vec2, b: Vec2| a.hypot() > b.hypot() * (1.0 + 1e-9);
+            let (bottom, right) = (q[2] - q[3], q[2] - q[1]);
+            if longer(bottom, x) {
+                x = bottom;
+            }
+            if !longer(y, right) {
+                y = right;
+            }
+        }
+        let m = [x / w, y / h];
         m.iter().all(|c| c.is_finite()).then_some(m)
     }
 
