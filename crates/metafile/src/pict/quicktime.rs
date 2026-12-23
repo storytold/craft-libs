@@ -106,11 +106,9 @@ impl Compressed<'_> {
         if w == 0 || h == 0 || w.max(h) > MAX_BITMAP_SIDE as usize {
             return None;
         }
+        let cost = if file.is_some() { dib::decode_cost(self.data, w, h)? } else { (w as u64).saturating_mul(h as u64) };
         let coding = match &self.codec {
-            _ if file.is_some() => {
-                dib::decode_cost(self.data, w, h)?;
-                Coding::File
-            }
+            _ if file.is_some() => Coding::File,
             b"rpza" => Coding::Video,
             b"smc " => match self.depth()? {
                 (8, Some(palette)) => Coding::Graphics(palette),
@@ -134,7 +132,7 @@ impl Compressed<'_> {
             }
             _ => return None,
         };
-        Some(Image { w, h, coding, data: self.data })
+        Some(Image { w, h, cost, coding, data: self.data })
     }
 
     /// The bits of a pixel, and the colors its value picks from when it has up to 8.
@@ -169,6 +167,8 @@ impl Compressed<'_> {
 pub(super) struct Image<'a> {
     pub w: usize,
     pub h: usize,
+    /// The pixels that decoding it takes from the file's budget.
+    pub cost: u64,
     coding: Coding,
     data: &'a [u8],
 }
@@ -191,7 +191,7 @@ impl Image<'_> {
     pub fn decode(&self) -> Option<Rgba> {
         let (d, w, h) = (self.data, self.w, self.h);
         if !matches!(self.coding, Coding::File) {
-            dib::charge_decode((w as u64).saturating_mul(h as u64))?;
+            dib::charge_decode(self.cost)?;
         }
         match &self.coding {
             Coding::File => dib::decode_compressed(d),
@@ -309,6 +309,10 @@ fn animation(d: &[u8], map: &PixMap, w: usize, h: usize) -> Option<Rgba> {
         // 0 ends the image.
         let Some(mut at) = skip.checked_sub(1) else { break };
         loop {
+            // A skip can end at the end of the line. Checked after each one, `at` stays small.
+            if at > units {
+                return None;
+            }
             let code = r.u8()? as i8;
             let count = usize::from(code.unsigned_abs());
             match code {

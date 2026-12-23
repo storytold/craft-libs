@@ -772,38 +772,41 @@ impl Pict {
         // Over nothing a blend shows the item's own color. QuickDraw draws on white paper.
         let paper = matches!(mix.blend, Some(Blend::Difference | Blend::Lighten | Blend::Screen)).then(|| silhouette(&raw, [255; 3]));
         let limit = mix.limit.map(|(color, blend)| (silhouette(&raw, color), blend));
-        if let Some(paper) = paper {
-            if !self.fits(&paper) {
-                self.dropped_images = self.dropped_images.saturating_add(image.into());
-                return;
-            }
-            self.paper.push(paper);
-        }
-        if !self.fits(&raw) {
+        let parts = [paper.as_ref(), Some(&raw), limit.as_ref().map(|(raw, _)| raw)];
+        if !self.fits(&parts) {
             self.dropped_images = self.dropped_images.saturating_add(image.into());
             return;
         }
+        self.paper.extend(paper);
         self.items.push((raw, mix.blend));
-        if let Some((raw, blend)) = limit
-            && self.fits(&raw)
-        {
-            self.items.push((raw, Some(blend)));
-        }
+        self.items.extend(limit.map(|(raw, blend)| (raw, Some(blend))));
     }
 
     fn full(&self) -> bool {
         self.items.len() + self.paper.len() >= MAX_ITEMS
     }
 
-    /// Takes the bytes `raw` holds from the picture's budget. When it does not fit, the picture is
-    /// marked truncated.
-    fn fits(&mut self, raw: &Raw) -> bool {
+    /// Takes the bytes the parts of one drawing hold from the picture's budget. When they do not
+    /// all fit, none is charged and the picture is marked truncated.
+    fn fits(&mut self, parts: &[Option<&Raw>]) -> bool {
+        let count = parts.iter().flatten().count();
+        let used = parts.iter().flatten().fold(self.used_bytes, |used, raw| used.saturating_add(Self::held(raw)));
+        if self.items.len() + self.paper.len() + count > MAX_ITEMS || used > MAX_BYTES {
+            self.truncated = true;
+            return false;
+        }
+        self.used_bytes = used;
+        true
+    }
+
+    /// The bytes `raw` holds.
+    fn held(raw: &Raw) -> usize {
         let region_cost = match raw {
             Raw::Path { region, .. } | Raw::Pattern { region, .. } | Raw::Bitmap { region, .. } | Raw::Text { region, .. } => {
                 region.rects.as_ref().map_or(0, |c| c.len().saturating_mul(std::mem::size_of::<[f64; 4]>()))
             }
         };
-        let cost = match raw {
+        match raw {
             Raw::Path { ops, .. } => ops.capacity().saturating_mul(std::mem::size_of::<Op>()).saturating_add(64),
             Raw::Pattern { ops, .. } => ops.capacity().saturating_mul(std::mem::size_of::<Op>()).saturating_add(64),
             Raw::Bitmap { img, .. } => img.px.capacity(),
@@ -811,13 +814,7 @@ impl Pict {
                 t.text.capacity().saturating_add(t.dx.capacity().saturating_mul(4)).saturating_add(t.font.family.capacity()).saturating_add(128)
             }
         }
-        .saturating_add(region_cost);
-        if self.full() || self.used_bytes.saturating_add(cost) > MAX_BYTES {
-            self.truncated = true;
-            return false;
-        }
-        self.used_bytes += cost;
-        true
+        .saturating_add(region_cost)
     }
 
     fn charge(&mut self, pm: &PixMap, w: usize, h: usize) -> bool {
@@ -1527,7 +1524,8 @@ impl Pict {
     }
 
     fn decode(&mut self, q: &quicktime::Compressed) -> Option<Rgba> {
-        let image = q.image()?;
+        // An image that the file's budget refuses takes nothing from the picture's.
+        let image = q.image().filter(|i| i.cost <= dib::decode_left())?;
         if self.take_pixels(image.w, image.h) { image.decode() } else { None }
     }
 

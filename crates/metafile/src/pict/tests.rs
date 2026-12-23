@@ -83,3 +83,51 @@ fn the_paper_under_a_blend_counts_as_an_item_and_as_bytes() {
     assert_eq!((q.items.len(), q.truncated), (1, true));
     assert!(q.used_bytes <= MAX_BYTES);
 }
+
+#[test]
+fn an_image_the_files_budget_refuses_leaves_the_pictures_pixels_alone() {
+    let mut q = picture();
+    q.pixels_left = 24;
+    dib::set_decode_budget(4);
+    play(&mut q, 0x8200, &red_blocks());
+    assert_eq!((q.items.len(), q.dropped_images, q.pixels_left), (0, 1, 24));
+    play(&mut q, 0x90, &bitmap());
+    assert_eq!((q.items.len(), q.dropped_images), (1, 1));
+}
+
+#[test]
+fn a_drawing_is_kept_with_its_paper_and_its_limit_or_not_at_all() {
+    let rect = [0, 0, 0, 0, 0, 10, 0, 10];
+    // The bitmap in mode `srcXor`, which needs paper.
+    let mut xor = bitmap();
+    xor[27] = 2;
+    // A pen that adds up to a color needs paper and a second item that holds it to the color.
+    let add = |q: &mut Pict| (q.pen_mode, q.inks.op) = (33, Some([100; 3]));
+    let drawings: [(u16, &[u8], usize, u32); 3] = [(0x33, &rect, 2, 0), (0x90, &xor, 2, 1), (0x31, &rect, 3, 0)];
+    for (op, data, parts, images) in drawings {
+        let mut q = picture();
+        add(&mut q);
+        play(&mut q, op, data);
+        assert_eq!((q.items.len(), q.paper.len(), q.truncated), (parts - 1, 1, false));
+        let bytes = q.used_bytes;
+
+        // One item too few.
+        let blank = || (solid(Vec::new(), [0; 4], false, RawClip::default()), None);
+        let mut q = picture();
+        add(&mut q);
+        let before = MAX_ITEMS + 1 - parts;
+        q.items = std::iter::repeat_with(blank).take(before).collect();
+        play(&mut q, op, data);
+        assert_eq!((q.items.len(), q.paper.len(), q.used_bytes), (before, 0, 0), "{op:#x}");
+        assert_eq!((q.truncated, q.dropped_images), (true, images));
+
+        // One byte too few.
+        let mut q = picture();
+        add(&mut q);
+        let before = MAX_BYTES + 1 - bytes;
+        q.used_bytes = before;
+        play(&mut q, op, data);
+        assert_eq!((q.items.len(), q.paper.len(), q.used_bytes), (0, 0, before), "{op:#x}");
+        assert_eq!((q.truncated, q.dropped_images), (true, images));
+    }
+}

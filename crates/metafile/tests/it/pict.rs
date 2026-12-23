@@ -587,6 +587,18 @@ fn animation_images_play_literals_skips_and_runs() {
 }
 
 #[test]
+fn an_animation_skip_past_the_end_of_its_line_refuses_the_image() {
+    let read = |line: &[u8]| decoded(image(b"rle ", 16, 4, 1, &[&[0; 6], line].concat()));
+    // To the end of the line, from its start and after a pixel.
+    assert_eq!(read(&[5, 0xFF]).unwrap(), [CLEAR; 4]);
+    assert_eq!(read(&[1, 1, 0x7C, 0, 0, 4, 0xFF]).unwrap(), [RED, CLEAR, CLEAR, CLEAR]);
+    // One pixel further, and by many skips.
+    let far = [&[1][..], &[0, 255].repeat(40), &[0xFF]].concat();
+    let past: [&[u8]; 3] = [&[6, 0xFF], &[1, 1, 0x7C, 0, 0, 5, 0xFF], &far];
+    assert_eq!(past.map(|line| read(line).is_some()), [false; 3]);
+}
+
+#[test]
 fn video_images_play_blocks_of_one_four_and_sixteen_colors() {
     let px = decoded(image(b"rpza", 16, 12, 4, &[0xE1, 0, 0, 0, 0x80, 0xA0, 0, 0x1F, 0xC0, 0x7C, 0, 0, 0x1F, 0x1B, 0x1B, 0x1B, 0x1B])).unwrap();
     assert_eq!((px[0], px[4], px[8], px[11]), (CLEAR, BLUE, BLUE, RED));

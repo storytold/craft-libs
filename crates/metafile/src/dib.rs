@@ -366,9 +366,14 @@ fn tiff_cost(bytes: &[u8], w: u64, h: u64) -> Option<(u64, u64)> {
 
 /// Takes `pixels` from the file's decode budget. None, taking nothing, when too few are left.
 pub(crate) fn charge_decode(pixels: u64) -> Option<()> {
-    let left = DECODE_LEFT.with(std::cell::Cell::get).checked_sub(pixels)?;
+    let left = decode_left().checked_sub(pixels)?;
     DECODE_LEFT.with(|d| d.set(left));
     Some(())
+}
+
+/// The pixels left in the file's decode budget.
+pub(crate) fn decode_left() -> u64 {
+    DECODE_LEFT.with(std::cell::Cell::get)
 }
 
 /// Pixels that the compressed images of one file (nested metafiles included) may decode to.
