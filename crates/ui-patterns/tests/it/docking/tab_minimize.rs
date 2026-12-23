@@ -35,9 +35,14 @@ type Held = Rc<RefCell<Arc<Workspace<usize>>>>;
 /// A Start dock column holding the group [0, 1] over the group [2], beside a framed group [3], and a floating window
 /// holding [4, 5], shown with `config`.
 fn bed(config: DockConfig) -> (Fixture, Held) {
+    bed_with(vec![4, 5], config)
+}
+
+/// The [`bed`] whose floating window holds `floating`.
+fn bed_with(floating: Vec<usize>, config: DockConfig) -> (Fixture, Held) {
     let column = Column::new(vec![Group::new(vec![0, 1], 0), Group::new(vec![2], 0)]);
     let root = Node::split(Axis::X, SplitSize::FixedFirst(260.0), Node::dock(DockEdge::Start, vec![column]), Node::tabs(vec![3], 0));
-    let window = Floating::single(100, vec![4, 5], 0, Rect::from_min_size(Pos2::new(600.0, 100.0), Vec2::new(300.0, 300.0)));
+    let window = Floating::single(100, floating, 0, Rect::from_min_size(Pos2::new(600.0, 100.0), Vec2::new(300.0, 300.0)));
     let workspace = Rc::new(RefCell::new(Arc::new(Workspace::new(Layout::new(Some(root), vec![window])))));
     let held = Rc::clone(&workspace);
     let specs = Tracked::new(Specs);
@@ -107,6 +112,40 @@ fn a_double_click_on_a_tab_minimizes_and_restores_its_group() {
         double_click_tab(&mut plain, name);
     }
     assert!(!state(&workspace, 0).1 && !state(&workspace, 5).1, "without the option a tab's double click minimizes nothing");
+}
+
+/// With both double-click options on, a titled header's title keeps its own double click and minimizes no group: a
+/// docked panel floats and leaves the rest of its group open, a window's only panel docks, and a title in a window of
+/// two panels does nothing more. A double click on a tab, in a dock without titled headers, minimizes.
+#[trial]
+fn a_double_click_on_a_titled_headers_title_docks_or_floats_and_does_not_minimize() {
+    let both = DockConfig::default().tab_double_click_minimizes(true).title_double_docks(true);
+    let open = |workspace: &Held| [0, 1, 2, 4].into_iter().all(|panel| !state(workspace, panel).1);
+    let floats = |workspace: &Held, panel| matches!(state(workspace, panel).0, PanelPlace::Floating { .. });
+
+    let (mut titled, workspace) = bed_with(vec![4], both.clone().titled_headers(true));
+    double_click_tab(&mut titled, "Panel 0");
+    assert!(floats(&workspace, 0) && !floats(&workspace, 1), "a docked title's double click floats its panel alone");
+    assert!(open(&workspace), "and minimizes neither the group it left nor its window");
+
+    let (mut titled, workspace) = bed_with(vec![4], both.clone().titled_headers(true));
+    // On the window's title row, clear of the actions at its end.
+    let title = Pos2::new(640.0, 112.0);
+    titled.advance(1.0).click_at(title).click_at(title).idle(3);
+    assert!(!floats(&workspace, 4), "the double click on a window's title docks its panel");
+    assert!(open(&workspace), "and minimizes no group");
+
+    let (mut titled, workspace) = bed_with(vec![4, 5], both.clone().titled_headers(true));
+    let (before, _, _) = state(&workspace, 4);
+    double_click_tab(&mut titled, "Panel 4");
+    assert!(state(&workspace, 4) == (before, false, true), "a title beside another in a window stays, its group open");
+
+    let (mut tabs, workspace) = bed(both);
+    for (name, panel) in [("Panel 0", 0), ("Panel 4", 4)] {
+        let (before, _, _) = state(&workspace, panel);
+        double_click_tab(&mut tabs, name);
+        assert!(state(&workspace, panel) == (before, true, true), "{name}'s tab minimizes its group in place");
+    }
 }
 
 /// The pointer counts a click after any press as a second click, so a click on the tab that slid under the pointer
