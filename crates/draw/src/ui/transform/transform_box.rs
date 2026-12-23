@@ -730,6 +730,10 @@ pub struct TransformBox<'a> {
     /// `TransformOverlay::reference_point_pointer`.
     #[prop(vis = "pub(crate)")]
     reference_point_pointer: bool,
+    /// Whether the pointer inside the box is the black arrow while no modifier is held and no drag runs; off (the
+    /// default) it is the move pointer. Crate-private: the public entry is `TransformOverlay::inside_arrow_pointer`.
+    #[prop(vis = "pub(crate)")]
+    inside_arrow_pointer: bool,
     /// The frame and handle edges in the host's colour, else `overlay.line`.
     #[prop]
     color: Option<DataColor>,
@@ -784,6 +788,7 @@ impl<'a> TransformBox<'a> {
             line: None,
             reach: TransformReach::Box,
             reference_point_pointer: false,
+            inside_arrow_pointer: false,
             color: None,
             session_commit: true,
             own_context_menu: false,
@@ -1044,6 +1049,20 @@ impl<'a> TransformBox<'a> {
             }
     }
 
+    /// Whether the hovered `part` at screen position `at` shows the [inside arrow](Self::inside_arrow_pointer): the
+    /// pointer within the outline of the whole box, not the strips outside the frame that a move-only reach declares,
+    /// nor the centre's hit circle where it reaches past the outline of a short box, where a press still moves the
+    /// box. `screen` is the box on the screen; `held` are the keys held, before the canvas's snap key is taken out of
+    /// them.
+    fn shows_inside_arrow(&self, screen: &BoxState, part: BoxPart, at: Pos2, held: Mods) -> bool {
+        self.inside_arrow_pointer
+            && part == BoxPart::Inside
+            && self.move_only().is_none()
+            && held.is_none()
+            && self.rules.drag_kind(part, held) == Some(BoxDrag::Move)
+            && screen.contains(Point::new(f64::from(at.x), f64::from(at.y)))
+    }
+
     /// The pointer for `part` at `pointer`, `dragging` during its drag. With the
     /// [reference point's pointer](Self::reference_point_pointer) on, before a drag, where a press would place the
     /// reference point ([`alt_places_pivot`](Self::alt_places_pivot)) and over the shown reference point, it is the
@@ -1108,7 +1127,9 @@ impl<'a> TransformBox<'a> {
         let rotating = part == BoxPart::Outside
             || (matches!(part, BoxPart::Corner(_) | BoxPart::Edge(_)) && self.rules.effective_mode() == TransformMode::Rotate);
         if rotating {
-            return vec![row(&words.readout_angle, units.text(UnitKind::Degrees, fixed(now.angle(), 1), 1..=1))];
+            // The Angle field's reading, which a distorted box takes from its longer side.
+            let angle = now.parts(self.start, self.skew_v).angle;
+            return vec![row(&words.readout_angle, units.text(UnitKind::Degrees, fixed(angle, 1), 1..=1))];
         }
         match part {
             BoxPart::Inside => {
@@ -1195,7 +1216,11 @@ impl<'a> TransformBox<'a> {
                 && held.is_none()
             {
                 self.report.hovered = Some(part);
-                let cursor = self.cursor(&CursorLook { space, screen: &screen, style }, part, pos, acting, false);
+                let cursor = if self.shows_inside_arrow(&screen, part, pos, mods) {
+                    PaintedCursor::BlackArrow.into()
+                } else {
+                    self.cursor(&CursorLook { space, screen: &screen, style }, part, pos, acting, false)
+                };
                 cx.cursor(cursor, CursorPriority::Part);
             }
             match press.phase {

@@ -32,7 +32,9 @@ const SETTLE_SECS: f64 = 10.0;
 
 /// The interface scale a frame shows under `root`'s choice, and the zoom over the window's native pixels per point
 /// that shows it: the zoom leaves out the text size the window's scale already carries (`native`, the window's
-/// native pixels per point, at input time `now`). The reader is read once, here, for the frame.
+/// native pixels per point, at input time `now`), but not under `ScaleChoice::OverWindow`. What the window's scale
+/// carries is followed under every choice, so a change of choice shows at once. The reader is read once, here, for
+/// the frame.
 pub(crate) fn interface_zoom(ctx: &Context, root: &super::RootEnv, native: Option<f32>, now: f64) -> (f32, f32) {
     Service::<Source>::run(ctx, |Source(reader, window)| {
         let reading = reader.text_scale().map(f64::from).filter(|scale| scale.is_finite() && *scale > 0.0);
@@ -47,15 +49,20 @@ pub(crate) fn interface_zoom(ctx: &Context, root: &super::RootEnv, native: Optio
                 (1.0, reading.unwrap_or(1.0))
             }
         };
-        if let Some((_, since)) = window.candidate {
-            // The settle ends without waiting for input.
+        let set = f64::from(root.scale.0);
+        let (scale, zoom) = match root.scale_choice {
+            super::ScaleChoice::System => {
+                let scale = text.clamp(0.5, 2.5);
+                (scale, scale / carried)
+            }
+            super::ScaleChoice::Set => (set, set / carried),
+            super::ScaleChoice::OverWindow => (set, set),
+        };
+        // The settle ends without waiting for input. A scale over the window's own shows nothing of it.
+        if let Some((_, since)) = window.candidate.filter(|_| root.scale_choice != super::ScaleChoice::OverWindow) {
             crate::runtime::egui::repaint::request_after(ctx, egui::ViewportId::ROOT, since + SETTLE_SECS - now);
         }
-        let scale = match root.scale_choice {
-            super::ScaleChoice::System => text.clamp(0.5, 2.5),
-            _ => f64::from(root.scale.0),
-        };
-        (scale as f32, (scale / carried) as f32)
+        (scale as f32, zoom as f32)
     })
 }
 

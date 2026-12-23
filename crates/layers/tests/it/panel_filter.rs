@@ -2,6 +2,7 @@
 //! Find Layers puts the caret in the Name field.
 
 use craft_behavior::SelectionChange;
+use craft_layers::testing;
 use craft_layers::ui::filter::{EffectKind, FilterBy, FilterKind, FilterObject, FilterState, LayerAttribute, LayerFilter, SmartKind, SmartSource};
 use craft_layers::ui::mock::FakeLayers;
 use craft_layers::ui::panel::{LayersEvent, LayersPanel};
@@ -341,6 +342,29 @@ fn a_layer_in_a_hidden_group_is_not_visible() {
 
     rig.filter_by(|filter| filter.attribute = LayerAttribute::Visible);
     assert_eq!(rig.rows(), ["Back", "Grass", "Shapes", "Circle", "Linked Logo", "Loose", "Background"], "Visible lists the others");
+}
+
+/// storytold/photocraft#28097: a listed group whose layers the filter leaves out keeps its disclosure arrow, drawn open,
+/// also when it is closed in the tree; a group that holds nothing has none.
+#[trial]
+fn a_listed_group_without_a_match_keeps_its_disclosure_arrow() {
+    let mut rig = rig(|_| {});
+    let (shapes, circle) = (rig.id("Shapes"), rig.id("Circle"));
+    let expanded = |rig: &Rig| {
+        let row = rig.fixture.by_label("Shapes").expect("the group is listed");
+        let arrow = testing::disclosure_rect(rig.fixture.ctx(), row.node.into()).is_some();
+        (arrow, rig.fixture.tree().expanded_of(row.node))
+    };
+    let unfiltered = expanded(&rig);
+    rig.filter_by(|filter| (filter.by, filter.name) = (FilterBy::Name, String::from("shapes")));
+    assert_eq!(rig.rows(), ["Shapes"], "Circle does not match");
+    assert_eq!(expanded(&rig), unfiltered, "the arrow stays as without the filter");
+    rig.tree.borrow_mut().layer_mut(shapes).open = false;
+    rig.fixture.idle(3);
+    assert_eq!(expanded(&rig), unfiltered, "a closed group lists its matches, so it reads open");
+    rig.tree.borrow_mut().layers.retain(|layer| layer.id != circle);
+    rig.fixture.idle(3);
+    assert_eq!(expanded(&rig), (false, None), "an empty group has nothing to open");
 }
 
 /// With Objects on Paths, a closed group holding a path is listed at its own depth above the path, and a group holding
