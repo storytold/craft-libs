@@ -389,9 +389,9 @@ fn paint_mask_marks(painter: &ContentPainterCx<'_>, rect: Rect, mask: &MaskInfo,
     }
 }
 
-/// `row` with the layer's eye cell, its icon by the layer's view and filled with its label colour unless the row shows
-/// a colour bar (`bar`) and in the warning tone while the layer is soloed, then its lock cell when the panel shows the
-/// lock column.
+/// `row` with the layer's eye cell, its icon by the layer's view and filled with its label colour (or, while the layer
+/// is visible, the host's eye fill) unless the row shows a colour bar (`bar`), and in the warning tone while the layer
+/// is soloed, then its lock cell when the panel shows the lock column.
 fn with_toggles<'r, T: LayerTree>(cx: &PanelContext<'_, T>, info: &LayerInfo, row: ListRow<'r>, bar: bool) -> ListRow<'r> {
     let words = cx.words;
     let on = match info.view {
@@ -404,6 +404,12 @@ fn with_toggles<'r, T: LayerTree>(cx: &PanelContext<'_, T>, info: &LayerInfo, ro
     let mut eye = ToggleCell::new(EYE, face, ToggleState::of(info.visible), named(&words.visibility, &info.name)).outlined_off();
     if !bar && let Some(color) = info.label {
         eye = eye.fill(DataColor::new(paint_color(color.fill())));
+    } else if !bar
+        && info.visible
+        && !info.soloed
+        && let Some(color) = cx.eye_fill
+    {
+        eye = eye.fill(color);
     }
     if info.soloed {
         eye = eye.on_tone(Tone::Warn);
@@ -471,8 +477,8 @@ fn lock_indicator<'r>(row: ListRow<'r>, words: &LayersPanelWords, info: &LayerIn
 }
 
 /// The row's marks: clipped, hovered and styled text, its detail, a soloed outline, a colour bar's stripe and corner
-/// mark, and a dimmed ink.
-fn with_marks<'r>(mut row: ListRow<'r>, info: &LayerInfo, hovered: bool, bar: bool, active: bool) -> ListRow<'r> {
+/// mark, a selection edge and a dimmed ink.
+fn with_marks<'r>(mut row: ListRow<'r>, info: &LayerInfo, hovered: bool, bar: bool, active: bool, edge: Option<DataColor>) -> ListRow<'r> {
     row = row.clipped(info.clipped).highlight(hovered).italic(info.italic).underline(info.underline);
     if let Some(detail) = info.detail.clone() {
         row = row.detail(detail);
@@ -485,6 +491,8 @@ fn with_marks<'r>(mut row: ListRow<'r>, info: &LayerInfo, hovered: bool, bar: bo
             row = row.stripe(color, if info.kind == LayerKind::Layer { StrokeWidth::Heavy } else { StrokeWidth::Thick });
         }
         row = row.corner_mark(active);
+    } else if let Some(color) = edge {
+        row = row.stripe(color, StrokeWidth::Heavy);
     }
     if info.dimmed {
         row = row.ink(RowInk::Dimmed);
@@ -508,7 +516,8 @@ fn layer_row<'r, T: LayerTree>(cx: &'r PanelContext<'r, T>, id: &T::Id) -> ListR
     if !spine {
         row = with_toggles(cx, &info, row, bar);
     }
-    row = with_marks(row, &info, cx.tree.hovered().as_ref() == Some(id), bar, active);
+    let edge = cx.selected_edge.filter(|_| cx.selection.layers.contains(id));
+    row = with_marks(row, &info, cx.tree.hovered().as_ref() == Some(id), bar, active, edge);
     // An artboard without masks heads its layers: a strong row drawn as at thumbnail size None, never taller than a
     // layer row. With a mask it keeps its thumbnail, which the mask's target and clicks go back to.
     let compact = info.kind == LayerKind::Artboard && info.masks.is_empty();
