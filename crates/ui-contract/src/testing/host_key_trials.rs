@@ -285,14 +285,13 @@ fn an_app_editor_s_composition_whose_end_waits_after_tab_ends_under_a_system_dia
     let mut frames = Frames::new();
     frames.app_input(move |_, _| FrameInput::new(RootEnv::new()).external_modal(open.get()));
     frames.idle(2, &mut show);
-    let preedit = |text: &str| Event::Ime(ImeEvent::Preedit { text: text.to_owned(), active_range_chars: None });
-    frames.frame(vec![preedit("k")], &mut show);
+    frames.frame(vec![Event::Ime(ImeEvent::Preedit { text: "k".to_owned(), active_range_chars: None })], &mut show);
     let events = vec![
         key_press(Key::A, Modifiers::NONE),
         key_release(Key::A, Modifiers::NONE),
         key_press(Key::Tab, Modifiers::NONE),
         key_release(Key::Tab, Modifiers::NONE),
-        preedit(""),
+        Event::Ime(ImeEvent::Preedit { text: String::new(), active_range_chars: None }),
         Event::Ime(ImeEvent::Commit("か".to_owned())),
     ];
     frames.frame(events, &mut show);
