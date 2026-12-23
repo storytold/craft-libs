@@ -683,7 +683,7 @@ impl<'c> Stills<'c> {
         }))
         .map_err(|_| bad("the AV1 decoder failed on this file"))?;
         if self.dec.frame_budget().is_none() {
-            return Err(CodecError::LimitExceeded("the image's AV1 frames hold too many pixels for its size".into()));
+            return Err(over_frame_budget());
         }
         let p = p.map_err(av1_error)?.ok_or_else(|| bad("the AV1 data holds no picture"))?;
         self.limits.check(p.width, p.height, ChannelLayout::Rgb, SampleType::U16)?;
@@ -870,6 +870,16 @@ fn frame_budget(w: usize, h: usize, pictures: usize) -> u64 {
     pixels.max(FRAME_FLOOR).saturating_mul(FRAMES_PER_PICTURE)
 }
 
+/// What `budget` has left after `spent` samples. The first tile of a grid may have spent more than all
+/// of it, when the size declared for that tile is larger than its picture.
+fn budget_left(budget: u64, spent: u64) -> Result<u64> {
+    budget.checked_sub(spent).ok_or_else(over_frame_budget)
+}
+
+fn over_frame_budget() -> CodecError {
+    CodecError::LimitExceeded("the image's AV1 frames hold too many pixels for its size".into())
+}
+
 /// The cells of a grid that show one picture.
 struct Cells {
     /// An item that codes the picture.
@@ -961,7 +971,7 @@ fn render(
     // The first tile always reaches the canvas, so the first group is its picture's.
     let mut decoded = Some(first);
     let pictures = cells(stills, &tiles, cols, (tw, th), canvas)?;
-    stills.dec.set_frame_budget(frame_budget(tw, th, pictures.len()).saturating_sub(spent));
+    stills.dec.set_frame_budget(budget_left(frame_budget(tw, th, pictures.len()), spent)?);
     for picture in pictures {
         let p = match decoded.take() {
             Some(p) => p,
@@ -1487,6 +1497,9 @@ mod tests {
         assert_eq!(frame_budget(8192, 4096, 1), 8 * 8192 * 4096);
         assert_eq!(frame_budget(512, 500, 1000), 8 * 512 * 512 * 1000);
         assert_eq!(frame_budget(usize::MAX, usize::MAX, 1), u64::MAX);
+        // What a grid's first tile spent is taken from the budget of the whole grid.
+        assert_eq!((budget_left(100, 40).unwrap(), budget_left(100, 100).unwrap()), (60, 0));
+        assert!(matches!(budget_left(100, 101), Err(CodecError::LimitExceeded(_))));
     }
 
     #[test]

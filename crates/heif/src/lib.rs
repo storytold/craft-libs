@@ -233,12 +233,13 @@ fn probe_unguarded(bytes: &[u8]) -> Result<Info, Error> {
     for &item in coded.iter().filter(|&&item| item != id) {
         item_visits(&ctx, item, 0, &mut visits)?;
     }
-    // A `dimg` listing may name the same tile more than once, and reconstructable items are
-    // moreover rebuilt for every extent that references them in heic-rs 0.1.4. For the size
-    // check each unique item counts once: the total reconstruction (all of it assembled from
+    // A `dimg` listing may name the same tile more than once, or tiles that are stored once, and
+    // reconstructable items are moreover rebuilt for every extent that references them in heic-rs
+    // 0.1.4. For the size check each stored picture counts once, as it is decoded: the total reconstruction (all of it assembled from
     // `bytes` by heic-rs) is held below one copy of the file, above which a repeat or chain
     // wants more bytes than exist. Order doesn't matter here: this only checks that every
     // tile's bytes lie in the file.
+    coded = first_with_coding(&ctx, &coded)?;
     coded.sort_unstable();
     coded.dedup();
     let mut reconstructed = 0_usize;
@@ -320,7 +321,8 @@ pub fn decode(bytes: &[u8], options: &Options) -> Result<Decoded, Error> {
 /// Decodes the smallest thumbnail image the file carries whose long edge is at least
 /// `min_edge`, if any (iPhones store one of about 320 × 240). One whose coded data can't be read is
 /// passed over for a larger one; when that is so for the eight smallest, the smallest one's error is
-/// returned. Transforms are applied as for the primary image; the metadata (and, when the thumbnail
+/// returned. One whose items or properties are over a limit is left out before its size is known, as if
+/// the file didn't have it. Transforms are applied as for the primary image; the metadata (and, when the thumbnail
 /// has no profile of its own, the ICC profile) are the primary image's.
 pub fn decode_thumbnail(bytes: &[u8], min_edge: u32, options: &Options) -> Result<Option<Decoded>, Error> {
     guarded(|| {

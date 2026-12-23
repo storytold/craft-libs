@@ -225,6 +225,35 @@ fn alpha_tiles_may_share_one_stored_picture() {
     assert_eq!(crate::first_with_coding(&ctx, &[2, 12, 1, 2]).unwrap(), [2, 12, 1, 2]);
 }
 
+/// The main image's tiles may share one stored picture too, also one that is most of the file.
+#[test]
+fn main_image_tiles_may_share_one_stored_picture() {
+    let mut bytes = build(&Spec { props: vec![FULL_601], ..Spec::new(256, 32, &grey) });
+    // Offset and length of a tile's data. The eight of them follow each other.
+    let stored = |bytes: &[u8], id| {
+        let entry = iloc_entry(bytes, id);
+        let field = |at: usize| u32::from_be_bytes(bytes[at..at + 4].try_into().unwrap()) as usize;
+        (field(entry + 8), field(entry + 12))
+    };
+    let ((start, picture), (last, len)) = (stored(&bytes, 1), stored(&bytes, 8));
+    // Every tile becomes the first one's picture, with the other seven after it as the contents of a
+    // NAL unit that isn't decoded.
+    const PREFIX_SEI: u8 = 39;
+    let (next, end) = (start + picture, last + len);
+    bytes[next..next + 4].copy_from_slice(&((end - next - 4) as u32).to_be_bytes());
+    bytes[next + 4..next + 6].copy_from_slice(&[PREFIX_SEI << 1, 1]);
+    assert!(end - start > bytes.len() / 2);
+    for id in 1..=8 {
+        let entry = iloc_entry(&bytes, id);
+        bytes[entry + 8..entry + 12].copy_from_slice(&(start as u32).to_be_bytes());
+        bytes[entry + 12..entry + 16].copy_from_slice(&((end - start) as u32).to_be_bytes());
+    }
+    assert_eq!(probe(&bytes).map(|i| i.width), Ok(256));
+    let d = decode(&bytes, &Options::default()).unwrap();
+    let mut firsts = (0..8).map(|tile| at(&d, tile * 32 + 5, 3));
+    assert!(firsts.all(|v| v == luma(5, 3)));
+}
+
 /// A configuration with too many parameter sets is refused before it is kept or compared, and one
 /// that several tiles share is compared once.
 #[test]

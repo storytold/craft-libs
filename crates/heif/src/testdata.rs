@@ -57,7 +57,8 @@ pub struct Spec<'a> {
     /// When nonzero, a thumbnail that is a grid of `n` × `n` references to one tile, written
     /// after any `thumbnail` item (a hostile file, as with `alpha_tile_repeats`).
     pub thumbnail_tile_repeats: u8,
-    /// When nonzero, a VPS of this many bytes in every `hvcC`, before the real one that replaces it.
+    /// When nonzero, a VPS of this many bytes (at least two) in every `hvcC`, before the real one that
+    /// replaces it.
     pub hvcc_padding: u16,
     /// Items (by ID) that list the file's last property of this type so many times more, before
     /// their own properties.
@@ -441,9 +442,9 @@ impl File {
             for c in 0..cols {
                 let mut coded = picture(bit_depth, mono, &|x, y| sample((c * TILE + x).min(w - 1), (r * TILE + y).min(h - 1)));
                 if self.hvcc_padding > 0 {
-                    // One more array, after the count at byte 22: a VPS (type 32).
-                    let padding =
-                        [&[0xa0, 0, 1][..], &self.hvcc_padding.to_be_bytes(), &[0x40, 1], &vec![0; usize::from(self.hvcc_padding) - 2]].concat();
+                    // One more array, after the count at byte 22: a VPS (type 32) of at least its header.
+                    let len = self.hvcc_padding.max(2);
+                    let padding = [&[0xa0, 0, 1][..], &len.to_be_bytes(), &[0x40, 1], &vec![0; usize::from(len) - 2]].concat();
                     coded.hvcc[22] += 1;
                     coded.hvcc.splice(23..23, padding);
                 }
