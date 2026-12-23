@@ -421,7 +421,7 @@ impl Format {
 }
 
 /// Resolve a name and file bytes to a format. Strong signatures take precedence over
-/// extension hints. Only format-specific bounded probes and extension tables live here.
+/// extension hints. Only format-specific probes and extension tables live here.
 pub fn detect(name: &str, bytes: &[u8]) -> Option<Format> {
     // Container identifiers are stronger than generic ZIP signatures and filenames. The shared
     // readers own their bounded, format-specific directory/mimetype probes.
@@ -537,49 +537,37 @@ fn designcraft_zip_has_document(bytes: &[u8]) -> bool {
         .is_ok_and(|archive| archive.contains("document.json"))
 }
 
-/// Read only a bounded prefix, stopping as soon as the model's required top-level keys have
-/// appeared. This distinguishes legacy DesignCraft JSON from arbitrary JSON without decoding the
-/// document or walking its arrays and assets.
+/// Whether `bytes` are a legacy DesignCraft document: an object with the model's required keys.
+/// It is read past its first key, `assetData`, which holds every picture.
 fn is_designcraft_json(bytes: &[u8]) -> bool {
-    const LIMIT: usize = 1 << 20;
-    const REQUIRED: u16 = (1 << 10) - 1;
-    const KEYS: [&str; 10] = ["title", "settings", "spreads", "parents", "layers", "stories", "styles", "swatches", "sections", "next_id"];
+    const KEYS: [&str; 9] = ["title", "settings", "spreads", "parents", "layers", "stories", "styles", "swatches", "sections"];
 
-    struct Probe;
-    impl<'de> serde::de::Visitor<'de> for Probe {
-        type Value = bool;
+    struct Probe<'a> {
+        missing: &'a mut Vec<&'static str>,
+    }
+    impl<'de> serde::de::Visitor<'de> for Probe<'_> {
+        type Value = ();
 
         fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
             formatter.write_str("a DesignCraft document object")
         }
 
         fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
-            let mut found = 0u16;
-            while let Some(key) = map.next_key::<String>()? {
-                if let Some(index) = KEYS.iter().position(|candidate| *candidate == key) {
-                    found |= 1 << index;
-                }
+            while !self.missing.is_empty()
+                && let Some(key) = map.next_key::<String>()?
+            {
+                self.missing.retain(|candidate| *candidate != key);
                 map.next_value::<serde::de::IgnoredAny>()?;
-                if found == REQUIRED {
-                    return Ok(true);
-                }
             }
-            Ok(false)
+            Ok(())
         }
     }
 
-    use serde::de::DeserializeSeed;
-    struct Seed;
-    impl<'de> DeserializeSeed<'de> for Seed {
-        type Value = bool;
-        fn deserialize<D: serde::Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
-            deserializer.deserialize_map(Probe)
-        }
-    }
-
-    let prefix = bytes.get(..bytes.len().min(LIMIT)).unwrap_or(bytes);
-    let mut deserializer = serde_json::Deserializer::from_slice(prefix);
-    Seed.deserialize(&mut deserializer).unwrap_or(false)
+    let mut missing = KEYS.to_vec();
+    let mut deserializer = serde_json::Deserializer::from_slice(bytes);
+    // Stopping before the object's end is an error to the deserializer; the keys seen by then count.
+    let _ = serde::Deserializer::deserialize_map(&mut deserializer, Probe { missing: &mut missing });
+    missing.is_empty()
 }
 
 /// Resolve a file extension to a family, case-insensitively.
