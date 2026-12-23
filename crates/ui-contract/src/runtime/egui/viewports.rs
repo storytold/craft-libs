@@ -1,5 +1,6 @@
 //! `show_viewport_immediate`, viewport-builder conversion, viewport facts and window commands.
 
+use crate::runtime::overlay;
 use craft_host::target::{Backend, WindowChrome};
 use egui::{
     Context, Pos2, Rect, Ui, UserAttentionType, Vec2, ViewportBuilder, ViewportCommand, ViewportId, ViewportInfo, WindowLevel, X11WindowType,
@@ -128,7 +129,10 @@ pub(crate) fn show_immediate<T>(ctx: &Context, id: ViewportId, builder: Viewport
         if panicked.is_some() {
             return None;
         }
-        catch_unwind(AssertUnwindSafe(|| body(ui))).map_err(|payload| panicked = Some(payload)).ok()
+        let outside = overlay::begin_window_run(ctx);
+        let ran = catch_unwind(AssertUnwindSafe(|| body(ui))).map_err(|payload| panicked = Some(payload)).ok();
+        overlay::end_window_run(ctx, outside);
+        ran
     });
     if let Some(payload) = panicked {
         resume_unwind(payload);

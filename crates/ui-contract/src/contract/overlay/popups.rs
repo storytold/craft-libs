@@ -440,6 +440,9 @@ impl PopupHandle {
         };
         if let Some(held) = held
             && held != seen
+            // The panic behind a waiting close can have lost the slots of the owner's run, so the open value the caller
+            // still holds looks new here: it is closed below, not opened again.
+            && !(held && overlay::close_ends(&cx.core.ctx, self.id))
         {
             queue(&cx.core.ctx, self.id, if held { OpenOp::Open } else { OpenOp::Close });
         }
