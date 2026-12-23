@@ -3,12 +3,13 @@
 //! closed; header-less stacks, the empty mask slot, the solo marks, rename on the whole name column and no footer.
 
 use craft_ui::contract::{Entry, Show as _, Tracked};
+use craft_ui::list::ToggleCell;
 use craft_ui::menu::MenuRow;
 use craft_ui::runtime::env::Label;
 use craft_ui::testing::{Drive, StoryData, StoryOutput, story};
 use egui::Ui;
 
-use super::{EyeAlt, LayerRowLook, LayersEvent, LayersFooter, LayersOutput, LayersPanel, RenameOn, TrailingFit};
+use super::{EyeAlt, LayerColumn, LayerRowLook, LayersEvent, LayersFooter, LayersOutput, LayersPanel, RenameOn, TrailingFit};
 use crate::ui::filter::{FilterBy, LayerFilter};
 use crate::ui::mock::FakeLayers;
 use crate::ui::tree::{LayerInfo, LayerPart, LayerRowKey, LayerSelection};
@@ -83,6 +84,17 @@ fn layers_panel_extra_columns(ui: &mut Ui, data: &mut StoryData) -> StoryOutput 
 fn layers_panel_color_bar(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let tree = FakeLayers::row_looks();
     let shown = LayersPanel::new(&Tracked::new(tree)).row_look(LayerRowLook::ColorBar).lock_column(true).show(ui);
+    with_readout(data, shown)
+}
+
+/// An app's own rows: a hidden layer's eye cell is empty, in place of the outlined box.
+#[story(LayersPanel<'static, FakeLayers>, covers = [], drive = Drive::Never)]
+fn layers_panel_app_rows(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let mut tree = selected();
+    for layer in tree.layers.iter_mut().skip(1).step_by(2) {
+        layer.info.visible = false;
+    }
+    let shown = LayersPanel::new(&Tracked::new(tree)).row(|_, row| row.change_toggle(LayerColumn::Visibility.key(), ToggleCell::empty_off)).show(ui);
     with_readout(data, shown)
 }
 

@@ -4,12 +4,13 @@
 //! The panel reports what the user did in the order it happened; the app applies each event with
 //! its own commands and undo, in the pass it is reported.
 
-use craft_behavior::{EditEvent, SelectionChange};
+use craft_behavior::{ColumnKey, EditEvent, SelectionChange};
 use craft_keymap::Mods;
 use craft_theme::LabelColor;
 use craft_ui::contract::{DropPayload, OpenChange};
 
 use super::footer::{LayersFooterAction, LayersFooterButton};
+use super::row::{EYE, LOCK};
 use crate::ui::filter::LayerFilter;
 use crate::ui::rows::LayerPropertyEdit;
 use crate::ui::tree::{LayerPart, LayerRowKey, SubRowGroup};
@@ -324,6 +325,17 @@ pub enum LayerColumn {
     /// The lock column ([`LayersPanel::lock_column`](super::LayersPanel::lock_column)), or the
     /// lock indicator's press (which only unlocks).
     Lock,
+}
+
+impl LayerColumn {
+    /// The column's key in the rows' list, by which an app's [`LayersPanel::row`](super::LayersPanel::row) names a row's
+    /// eye or lock cell.
+    pub const fn key(self) -> ColumnKey {
+        match self {
+            LayerColumn::Visibility => EYE,
+            LayerColumn::Lock => LOCK,
+        }
+    }
 }
 
 /// What an activation landed on.
