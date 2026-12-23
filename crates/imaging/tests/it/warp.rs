@@ -1,14 +1,15 @@
 //! The warp grid, its options-bar group and the mesh model.
 
 use craft_behavior::kurbo::{Point, Rect as DocRect, Vec2 as DocVec};
-use craft_behavior::{CanvasView, EditEvent};
+use craft_behavior::{CancelReason, CanvasView, EditEvent};
 use craft_imaging::ui::warp::{
     CylinderValues, CylinderWarp, GUIDE_LINES_MAX, WarpEdit, WarpFieldValues, WarpFields, WarpFieldsEdit, WarpGrid, WarpGridChoice, WarpGuides,
     WarpGuidesShow, WarpMesh, WarpSplit, WarpStyleEntry,
 };
-use craft_ui::canvas::Canvas;
-use craft_ui::contract::{Bind, Role, Show as _, ShowContainer as _};
-use craft_ui::testing::{Fixture, pointer, trial};
+use craft_ui::canvas::{Canvas, CanvasTool, ToolAction, ToolContext, ToolKey, ToolPath, ToolPointer, canvas_space};
+use craft_ui::contract::{Bind, Entry, Role, Show as _, ShowContainer as _};
+use craft_ui::menu::Menu;
+use craft_ui::testing::{Fixture, ToolFixture, pointer, trial};
 use egui::{Id, Key, Modifiers, Pos2, Vec2};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -185,9 +186,8 @@ fn shift_drag_keeps_the_group_when_enter_is_pressed() {
 fn enter_can_select_anchors_for_a_keyboard_group_move() {
     let before = WarpMesh::identity(RECT, 3, 3);
     let mut h = harness(before.clone());
-    // Give the grid focus and use Enter to remove and then re-add its initial anchor.
+    // The click picks anchor 0 and gives the grid focus. Enter is the canvas tool's then, so the anchor stays selected.
     h.click(h.screen(before.points[0]), Modifiers::NONE);
-    h.fixture.key(egui::Key::Enter, Modifiers::NONE);
     h.fixture.key(egui::Key::Enter, Modifiers::NONE);
     for _ in 0..3 {
         h.fixture.key(egui::Key::PageDown, Modifiers::NONE);
@@ -1027,4 +1027,119 @@ fn a_grid_the_host_says_nothing_about_keeps_its_own_guides() {
     // `WarpGuides` with nothing in it changes nothing.
     assert_eq!(guide_shapes(one.clone(), None), guide_shapes(one.clone(), Some(WarpGuides::default())), "an empty request paints as before");
     assert_eq!(guide_shapes(cut.clone(), None), guide_shapes(cut, Some(WarpGuides::default())), "on a cut mesh too");
+}
+
+/// A canvas tool that takes every key it is offered, so a test sees which ones reach it.
+#[derive(Default)]
+struct KeyTaker {
+    seen: Vec<ToolKey>,
+}
+
+impl CanvasTool for KeyTaker {
+    fn press(&mut self, _: &ToolPointer, _: &mut ToolContext<'_>) -> ToolAction {
+        ToolAction::Ignored
+    }
+
+    fn drag(&mut self, _: &ToolPointer, _: &mut ToolContext<'_>) {}
+
+    fn release(&mut self, _: &ToolPointer, _: &mut ToolContext<'_>) {}
+
+    fn cancel(&mut self, _: CancelReason, _: &mut ToolContext<'_>) {}
+
+    fn key(&mut self, key: &ToolKey, _: &mut ToolContext<'_>) -> bool {
+        self.seen.push(key.clone());
+        true
+    }
+
+    fn paint(&self, _: &craft_ui::primitives::Draw<'_>, _: &ToolContext<'_>) {}
+
+    fn command_form(&self) -> ToolPath {
+        ToolPath::Command("the tool's form")
+    }
+}
+
+/// How many Enters reach the canvas's tool after `act` on a 3 x 3 grid; `act` gets the fixture and the anchors' places.
+fn enters_reaching_the_tool(act: impl FnOnce(&mut Fixture, &dyn Fn(usize) -> Pos2)) -> usize {
+    let mesh = Rc::new(RefCell::new(WarpMesh::identity(RECT, 3, 3)));
+    let view = Rc::new(Cell::new(None));
+    let (shown_mesh, shown_view) = (Rc::clone(&mesh), Rc::clone(&view));
+    let mut canvas = ToolFixture::with_view(
+        "Document",
+        KeyTaker::default(),
+        |rect| CanvasView::new(rect, Point::new(190.0, 140.0), 1.0),
+        move |ui, body| {
+            if let Some(space) = canvas_space(&body.env) {
+                shown_view.set(Some(space.view));
+            }
+            let shown = WarpGrid::new("Warp", Bind::bound(&mut *shown_mesh.borrow_mut()), RECT).show_at(ui, body.rect);
+            let _ = Menu::context("Warp menu", &shown.mesh.response).pick(ui, &[Entry::new((), "A row")]);
+        },
+    );
+    canvas.fixture().settle();
+    let (view, start) = (view.get().expect("drawn"), mesh.borrow().clone());
+    act(canvas.fixture(), &|index| view.to_screen(start.points[index]));
+    assert!(canvas.fixture().focused_stop().is_some(), "the grid has the keyboard");
+    canvas.fixture().key(Key::Enter, Modifiers::NONE).settle();
+    canvas.tool().seen.iter().filter(|key| matches!(key, ToolKey::Submit)).count()
+}
+
+/// Enter applies a transform from its canvas tool, so an anchor the pointer picked leaves it there: the anchor took it to
+/// toggle itself in the selection, and the warp could not be applied (storytold/photocraft#15605).
+#[trial]
+fn enter_after_a_pointer_pick_reaches_the_canvas_tool() {
+    let drag = |index: usize| enters_reaching_the_tool(|fixture, at| drag_frames(fixture, at(index), at(index) + shift(20.0, 10.0)));
+    assert_eq!(drag(0), 1, "after a corner drag");
+    assert_eq!(drag(33), 1, "after an interior anchor's drag");
+    let nudged = enters_reaching_the_tool(|fixture, at| {
+        drag_frames(fixture, at(33), at(33) + shift(20.0, 10.0));
+        fixture.key(Key::ArrowRight, Modifiers::NONE);
+    });
+    assert_eq!(nudged, 1, "after a drag and an arrow");
+    let clicked = enters_reaching_the_tool(|fixture, at| {
+        fixture.click_at(at(33));
+        fixture.hold(Modifiers::SHIFT);
+        fixture.click_at(at(36));
+        fixture.hold(Modifiers::NONE);
+    });
+    assert_eq!(clicked, 1, "after a Shift-click");
+    let marquee = enters_reaching_the_tool(|fixture, at| {
+        let inset = shift(15.0, 10.0);
+        fixture.hold(Modifiers::SHIFT);
+        drag_frames(fixture, at(33) - inset, at(66) + inset);
+        fixture.hold(Modifiers::NONE);
+    });
+    assert_eq!(marquee, 1, "after a selection rectangle");
+    let menu = enters_reaching_the_tool(|fixture, at| {
+        let to = at(33) + shift(20.0, 10.0);
+        drag_frames(fixture, at(33), to);
+        fixture.frame(vec![pointer::secondary(to, true)]);
+        fixture.frame(vec![pointer::secondary(to, false)]).settle();
+        assert!(fixture.by_label("A row").is_some(), "the menu is open");
+        fixture.key(Key::Escape, Modifiers::NONE).settle();
+        assert!(fixture.by_label("A row").is_none(), "the menu is closed");
+    });
+    assert_eq!(menu, 1, "after a drag and a context menu closed with Escape");
+}
+
+/// An anchor reached by keyboard still takes Enter for the selection, also when the pointer picked the one before it.
+#[trial]
+fn enter_on_an_anchor_reached_by_keyboard_stays_with_the_grid() {
+    let reached = enters_reaching_the_tool(|fixture, at| {
+        fixture.click_at(at(0));
+        for _ in 0..3 {
+            fixture.key(Key::PageDown, Modifiers::NONE);
+        }
+    });
+    assert_eq!(reached, 0);
+    // The middle button picks no point, so a press of it changes nothing.
+    let middle = enters_reaching_the_tool(|fixture, at| {
+        fixture.click_at(at(0));
+        for _ in 0..3 {
+            fixture.key(Key::PageDown, Modifiers::NONE);
+        }
+        fixture.frame(vec![pointer::moved(at(3))]);
+        fixture.frame(vec![pointer::middle(at(3), true)]);
+        fixture.frame(vec![pointer::middle(at(3), false)]).settle();
+    });
+    assert_eq!(middle, 0, "after a middle press on it");
 }

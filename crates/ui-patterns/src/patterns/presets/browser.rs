@@ -56,17 +56,18 @@ use std::sync::Arc;
 #[command(prefix = "presetItem")]
 #[non_exhaustive]
 pub enum PresetItemCommands {
+    // The rows also run inside a modal dialog: a preset picker in a dialog renames and deletes its presets there.
     /// Delete the preset.
-    #[command(label = "Delete")]
+    #[command(modal = "in_dialogs", label = "Delete")]
     Delete,
     /// Delete the group and the presets in it.
-    #[command(label = "Delete Group")]
+    #[command(modal = "in_dialogs", label = "Delete Group")]
     DeleteGroup,
     /// Rename the preset.
-    #[command(label = "Rename…")]
+    #[command(modal = "in_dialogs", label = "Rename…")]
     Rename,
     /// Rename the group.
-    #[command(label = "Rename Group…")]
+    #[command(modal = "in_dialogs", label = "Rename Group…")]
     RenameGroup,
 }
 
@@ -1539,6 +1540,7 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
     };
     let list_accepts = |drag: &ListDrag<BrowserKey>, over: Option<&BrowserKey>, insert: usize| insert <= shown.len() && accepts(drag, over, insert);
     let rename_row = |key: &BrowserKey| key.preset::<K>().is_some_and(|key| source.can_rename(key));
+    let rename_problem = |key: &BrowserKey, name: &str| source.rename_problem(key.preset::<K>()?, name);
     let paint = |row: &PresetRow<K>, selected: bool| {
         let key = row.key.clone();
         let preview = row.preview.clone();
@@ -1604,6 +1606,7 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
             .deletable(delete_keys)
             .rows_stamp(stamp)
             .can_rename(rename_row)
+            .rename_check(rename_problem)
             .can_drag(can_drag)
             .accepts(accepts)
             .card_columns(usize::from(columns));
@@ -1690,6 +1693,7 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
             .deletable(delete_keys)
             .rows_stamp(stamp)
             .can_rename(rename_row)
+            .rename_check(rename_problem)
             .can_drag(can_drag)
             .accepts(list_accepts);
         if props.mark.is_some() {

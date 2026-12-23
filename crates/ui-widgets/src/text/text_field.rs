@@ -392,6 +392,14 @@ impl<'a, C: Codec + Clone + 'static> TextField<'a, C> {
         self
     }
 
+    /// Up and Down keep focus and are reported in the edit response, as `tab_reports` reports Tab: a field that recalls
+    /// earlier lines.
+    #[must_use]
+    pub fn up_down_reports(mut self) -> Self {
+        self.options.up_down_reports = true;
+        self
+    }
+
     /// The caller hangs a context menu of its own on the field (`Menu::context` over its response): a right click opens
     /// that menu instead of the field's edit menu.
     #[must_use]
@@ -585,12 +593,7 @@ impl<C: Codec + Clone + 'static> Component for TextField<'_, C> {
             style = style.held_at(width);
         }
         style.metrics = style.metrics.min_size(Vec2::new(0.0, style.metrics.min_size.y));
-        match key.look {
-            FieldLook::Quiet => style.surface = cx.quiet_field(),
-            FieldLook::Inline => style = style.look(cx, FieldLook::Inline),
-            _ => {}
-        }
-        style
+        style.look(cx, key.look)
     }
 
     fn sense(&self) -> Sense {
@@ -772,7 +775,7 @@ impl<C: Codec + Clone + 'static> Component for TextField<'_, C> {
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         let clear = cx.part_if_declared(CLEAR).is_some().then(|| Self::clear_name(&cx.words::<words::TextWords>()));
         let trailing = self.trailing(clear, cx.env.get());
-        let placed = adorn::place(cx.content_rect, cx.style, &self.leading, &trailing, cx.env.direction().is_rtl());
+        let placed = adorn::place(cx.content_rect, cx.style, &self.leading, &trailing, cx.flow.is_rtl());
         let color = cx.resolve(&cx.style.glyph.color);
         for (adornment, rect) in self.leading.iter().chain(&trailing).zip(placed.leading.iter().chain(&placed.trailing)) {
             adornment.paint(ui, *rect, color, self.options.role);

@@ -317,7 +317,7 @@ fn stack(spec: &FaceSpec<'_>, sides: (f32, f32), gap: f32, lines: &[Vec2], area:
 
 /// The sizes of a stacked face's `lines` as `measure` takes them: at their readable least for `Proposal::Min`, else
 /// laid out in `room` (`line_room`).
-fn stacked_sizes<C: Component>(cx: &MeasureCx<'_, C>, spec: &FaceSpec<'_>, lines: &[TextRun<'_>], room: f32, side: f32) -> Vec<Vec2> {
+fn stacked_sizes<C: Component>(cx: &MeasureCx<'_, C>, spec: &FaceSpec<'_>, lines: &[TextRun<'_>], room: f32, (side, gap): (f32, f32)) -> Vec<Vec2> {
     let count = lines.len();
     lines
         .iter()
@@ -326,7 +326,7 @@ fn stacked_sizes<C: Component>(cx: &MeasureCx<'_, C>, spec: &FaceSpec<'_>, lines
             if cx.proposal == Proposal::Min {
                 cx.least(run).size()
             } else {
-                cx.layout_at(run, line_room(spec, i + 1 == count, room, side, cx.gap())).size()
+                cx.layout_at(run, line_room(spec, i + 1 == count, room, side, gap)).size()
             }
         })
         .collect()
@@ -465,6 +465,7 @@ pub(super) fn active_parts(cx: &StyleCx<'_>, look: ActiveLook) -> VariantParts {
         ActiveLook::Control => filled_parts(cx, cx.tokens.color.surface.control, cx.tokens.color.text.normal),
         ActiveLook::Inverted => filled_parts(cx, cx.tokens.color.surface.inverse, cx.tokens.color.text.on_inverse),
         ActiveLook::Solid => solid_parts(cx),
+        ActiveLook::Indicator => VariantParts { text: cx.accent_indicator(), ..cx.variant_look() },
         ActiveLook::Ink => glyph_parts(cx, Some(cx.tokens.color.accent.text)),
         ActiveLook::Bare => glyph_parts(cx, None),
     }
@@ -476,8 +477,10 @@ pub(crate) fn icon_face_on(cx: &StyleCx<'_>, on: &VariantParts) -> IconFace {
     let (icon, text) = (&cx.tokens.size.icon, &cx.tokens.color.text);
     let (side, rest) = match cx.glyph_role() {
         GlyphRole::Tool | GlyphRole::Header => (icon.md, None),
+        GlyphRole::LargeTool => (icon.lg, None),
         GlyphRole::ToolRail => (icon.lg, Some(text.muted)),
         GlyphRole::Transport => ((icon.md + icon.lg) / 2.0, Some(text.faint)),
+        GlyphRole::PrimaryTransport => ((icon.md + icon.lg) / 2.0, Some(text.normal)),
         GlyphRole::PanelRail => (cx.glyph(), Some(text.faint)),
         GlyphRole::Compact | GlyphRole::Lead => (icon.glyph_sm, None),
         _ => (cx.glyph(), None),
@@ -490,7 +493,7 @@ pub(crate) fn icon_face_on(cx: &StyleCx<'_>, on: &VariantParts) -> IconFace {
         // A header's quick action stands its glyph and a control's padding on each side.
         GlyphRole::Header => side + 2.0 * cx.tokens.space.pad.control,
         // A transport's button is a header action's square, its larger glyph filling more of it.
-        GlyphRole::Transport => icon.md + 2.0 * cx.tokens.space.pad.control,
+        GlyphRole::Transport | GlyphRole::PrimaryTransport => icon.md + 2.0 * cx.tokens.space.pad.control,
         _ => super::row_height(cx, cx.control().height),
     };
     // A header's quick action is a tight gap wider than high, so neighbours an item apart stand 38 points apart
@@ -608,23 +611,30 @@ pub(crate) fn focus(cx: &StyleCx<'_>) -> FocusLook {
 /// so places that widen or shrink the icon (a side menu's large icon, a rack's caption line, a ribbon's small icon)
 /// measure with the same fixed width they paint.
 pub(crate) fn measure<C: Component>(cx: &MeasureCx<'_, C>, spec: &FaceSpec<'_>, icon_side: f32) -> Vec2 {
+    measure_spaced(cx, spec, icon_side, cx.gap())
+}
+
+/// [`measure`] with `gap` between the parts that show, the gap the face paints with (`FaceLook::gap`), for a style whose
+/// own metrics keep none: an icon-only face's square.
+pub(crate) fn measure_spaced<C: Component>(cx: &MeasureCx<'_, C>, spec: &FaceSpec<'_>, icon_side: f32, gap: f32) -> Vec2 {
     let spec = &spec.at(cx.env.get::<GroupLevel>());
     if spec.arrangement == Arrangement::Stacked {
         let side = arrow_room(cx.env.get::<ControlPlace>(), cx.env.get::<RibbonLook>()).unwrap_or(icon_side);
         let lead_side = stacked_side(cx.tokens, cx.icon(), cx.env.get::<ControlPlace>(), cx.env.get::<RibbonLook>());
         let lines = spec.lines(one_line_chars(cx.env.get::<ControlPlace>(), cx.env.get::<RibbonLook>()));
-        let sizes = stacked_sizes(cx, spec, &lines, cx.room.unwrap_or(f32::INFINITY), side);
-        let size = stack(spec, (lead_side, side), cx.gap(), &sizes, Rect::ZERO, false, false).size;
+        let sizes = stacked_sizes(cx, spec, &lines, cx.room.unwrap_or(f32::INFINITY), (side, gap));
+        let size = stack(spec, (lead_side, side), gap, &sizes, Rect::ZERO, false, false).size;
         // Room for the lines the place keeps (`stacked_lines`) under the icon, whatever the label's own count.
         let keep = stacked_lines(cx.env.get::<ControlPlace>());
         if keep <= lines.len() {
             return size;
         }
         let line = cx.layout_at(&spec.line("Ag", None), f32::INFINITY).size().y;
+        // The style's own gap, not `gap`: a face without a label keeps the lines' room and nothing between it and its icon.
         let icon = if spec.leads() { lead_side + cx.gap() } else { 0.0 };
         return Vec2::new(size.x, size.y.max(icon + keep as f32 * line.max(if spec.trail.is_some() { side } else { 0.0 })));
     }
-    let (icon, gap) = (icon_side, cx.gap());
+    let icon = icon_side;
     let trail = arrow_room(cx.env.get::<ControlPlace>(), cx.env.get::<RibbonLook>()).unwrap_or(icon);
     let fixed = spec.icons_width(icon, trail) + gap * spec.gaps() as f32;
     let detail = spec.detail_run();

@@ -2,7 +2,7 @@
 //! the settings portal's [`Watcher`] where one exists, the browser's media queries on the web,
 //! and the colour scheme the windowing integration reports.
 
-use super::{Contrast, Theme, Watcher};
+use super::{CaretBlink, Contrast, Theme, Watcher};
 use std::sync::atomic::{AtomicU8, AtomicU32, AtomicU64, Ordering};
 
 /// What the OS reports now. `None` is no answer; the host decides the fallback.
@@ -42,14 +42,20 @@ pub struct SystemReader {
 }
 
 /// What the host reported. Codes: 0 no answer; theme 1 dark, 2 light; contrast 1 standard,
-/// 2 high; motion 1 animations allowed, 2 reduced; text scale the factor's bits, 0 no scaling.
+/// 2 high; motion 1 animations allowed, 2 reduced; text scale the factor's bits, 0 no scaling; caret
+/// [`CaretBlink::code`].
 #[derive(Default)]
 struct Reported {
     theme: AtomicU8,
     contrast: AtomicU8,
     motion: AtomicU8,
     text_scale: AtomicU32,
-    /// Raised on each change of a reported value.
+    /// The host reported that an X11 window's scale carries the text scale (testing only).
+    text_in_window: std::sync::atomic::AtomicBool,
+    caret: AtomicU64,
+    #[cfg(feature = "testing")]
+    activations: AtomicU64,
+    /// Raised on each change of a reported value but the caret's.
     generation: AtomicU64,
 }
 
@@ -87,13 +93,22 @@ impl SystemReader {
     }
 
     /// Enables or suppresses the watcher's change notifications; see [`Watcher::set_active`]. The host
-    /// calls it with `true` when its root window gains focus, which on Windows re-reads the animation
-    /// effects setting the user may have changed in Settings meanwhile. Nothing happens where no
-    /// watcher runs.
+    /// calls it with `true` when a window gains focus after all its windows were unfocused. This rereads
+    /// the caret blink where the watcher is told of no changes and does not poll ([`Watcher::caret_blink`]).
     pub fn set_active(&self, active: bool) {
+        #[cfg(feature = "testing")]
+        if active {
+            self.reported.activations.fetch_add(1, Ordering::Relaxed);
+        }
         if let Some(watcher) = &self.watcher {
             watcher.set_active(active);
         }
+    }
+
+    /// Counts calls to `set_active(true)`.
+    #[cfg(feature = "testing")]
+    pub fn activation_count(&self) -> u64 {
+        self.reported.activations.load(Ordering::Relaxed)
     }
 
     /// Takes the colour scheme the windowing integration reports (egui's `Event::SystemTheme`).
@@ -123,9 +138,40 @@ impl SystemReader {
         self.reported.set_text_scale(scale.filter(|scale| scale.is_finite() && *scale > 0.0).map_or(0, f32::to_bits));
     }
 
+    /// With the `testing` feature, sets the fallback caret blink when the watcher has none.
+    /// `None` clears the fallback.
+    #[cfg(feature = "testing")]
+    pub fn report_caret_blink(&self, blink: Option<CaretBlink>) {
+        self.reported.caret.store(CaretBlink::code(blink), Ordering::Release);
+    }
+
+    /// Takes whether an X11 window's scale carries the text scale, in place of the desktop's daemon; see
+    /// [`SystemReader::text_in_window`].
+    #[cfg(feature = "testing")]
+    pub fn report_text_in_window(&self, carried: bool) {
+        if self.reported.text_in_window.swap(carried, Ordering::AcqRel) != carried {
+            self.reported.generation.fetch_add(1, Ordering::AcqRel);
+        }
+    }
+
+    /// On X11, whether the window's own scale already carries [`SystemReader::text_scale`], as the desktop's settings
+    /// daemon puts it there; see [`Watcher::text_in_window`]. The host applies it only to a window on X11.
+    pub fn text_in_window(&self) -> bool {
+        self.watcher.as_ref().is_some_and(Watcher::text_in_window) || self.reported.text_in_window.load(Ordering::Acquire)
+    }
+
+    /// Blocks until the desktop watcher's first answer is known, at most `timeout`; at once where no watcher runs.
+    /// A host calls it once before its first frame, so the first frame is drawn with the system's contrast, motion
+    /// and text scale rather than changing under the user a moment later. See [`Watcher::wait_first`].
+    pub fn wait_first(&self, timeout: std::time::Duration) {
+        if let Some(watcher) = &self.watcher {
+            watcher.wait_first(timeout);
+        }
+    }
+
     /// Rises each time a preference [`SystemReader::read`] or [`SystemReader::text_scale`] answers
     /// from changes, as its source reports it: the watcher's theme, contrast, reduced motion or text
-    /// scale, or a reported value. Read
+    /// scale, or a reported value. A changed [`SystemReader::caret_blink`] leaves it. Read
     /// again when it moved. On the web the browser's queries raise it in no case. Read it before
     /// [`SystemReader::read`]: the watcher stores a value before it raises the generation.
     pub fn generation(&self) -> u64 {
@@ -149,6 +195,14 @@ impl SystemReader {
     pub fn text_scale(&self) -> Option<f32> {
         let reported = self.reported.text_scale.load(Ordering::Acquire);
         self.watcher.as_ref().and_then(Watcher::text_scale).or_else(|| (reported != 0).then(|| f32::from_bits(reported)))
+    }
+
+    /// Returns the watcher's caret blink, or the reported value if the watcher has none and the
+    /// `testing` feature is enabled. If neither source has a value, returns `None` and the host
+    /// uses [`CaretBlink::DEFAULT`].
+    pub fn caret_blink(&self) -> Option<CaretBlink> {
+        let reported = CaretBlink::from_code(self.reported.caret.load(Ordering::Acquire));
+        self.watcher.as_ref().and_then(Watcher::caret_blink).or(reported)
     }
 
     /// The preferences now, without blocking.
