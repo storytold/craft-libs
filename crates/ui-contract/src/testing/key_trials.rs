@@ -207,9 +207,15 @@ fn tab_in_a_window_with_an_empty_document_area_toggles_the_panels() {
     assert!(press(&mut frames, &mut show, Key::Tab, Modifiers::NONE).is_empty(), "a control the keyboard focused");
     assert_eq!(egui_focused(&frames.ctx), Some(id("slider")), "Tab moves the focus on");
 
-    empty.set(false);
     let mut frames = shown(true, &mut show);
-    assert!(press(&mut frames, &mut show, Key::Tab, Modifiers::NONE).is_empty(), "no empty document area");
+    let tabs = [Modifiers::SHIFT, Modifiers::NONE].map(|mods| [key_press(Key::Tab, mods), key_release(Key::Tab, mods)]);
+    frames.frame(tabs.concat(), &mut show);
+    assert!(take_output(&frames.ctx).chrome_toggles.is_empty(), "a Tab in the frame of the Shift+Tab that moved the focus moves it on");
+
+    let mut frames = shown(true, &mut show);
+    empty.set(false);
+    frames.idle(1, &mut show);
+    assert!(press(&mut frames, &mut show, Key::Tab, Modifiers::NONE).is_empty(), "the area no longer shows empty");
     assert_eq!(egui_focused(&frames.ctx), Some(id("button")), "Tab moves the focus into the window");
 }
 
@@ -232,6 +238,14 @@ fn tab_in_an_empty_document_area_with_no_stop_toggles_the_panels() {
     let mut frames = shown(false, &mut show);
     assert!(press(&mut frames, &mut show, Key::Tab, Modifiers::NONE).is_empty());
     assert!(reached.get(), "with the toggle off, Tab reaches the app");
+
+    let mut overrides = Overrides::default();
+    overrides.insert(ChromeCommand::TogglePanels.id(), vec!["F9".to_owned()]);
+    let mut frames = shown(true, &mut show);
+    frames.commands(CommandInput::new().overrides(Arc::new(overrides)));
+    frames.frame(Vec::new(), &mut show);
+    assert!(press(&mut frames, &mut show, Key::Tab, Modifiers::NONE).is_empty());
+    assert!(reached.get(), "with the command on another key, Tab reaches the app");
 }
 
 /// A settled view that declared the empty document area declares it again when it replays.

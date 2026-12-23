@@ -974,8 +974,12 @@ pub(crate) fn input_hook(
     let app_bound = |chord: &Chord| commands::app_runs_now(ctx, viewport, chord);
     let press_captured = crate::runtime::pointer::press_captured_in(ctx, viewport) || crate::runtime::drag::running(ctx);
     let tab_in_egui = record.tab_in_egui || focus::tab_has_no_stop(ctx, viewport);
-    let tab_shows_panels =
-        !record.tab_in_egui && focus::canvas_empty(ctx, viewport) && Env::root_for(ctx, viewport).is_some_and(|env| env.tab_toggles_chrome);
+    let tab = Chord::plain(Key::Tab);
+    let tab_shows_panels = !record.tab_in_egui
+        && focus::canvas_empty(ctx, viewport)
+        && Env::root_for(ctx, viewport).is_some_and(|env| env.tab_toggles_chrome)
+        && window_shortcuts.iter().any(|(key, chord)| matches!(key, WindowShortcut::Chrome(_)) && *chord == tab)
+        && commands::runs_now(ctx, viewport, &tab);
     let latest_pointer = ctx.input_for(viewport, |state| state.pointer.latest_pos());
     let (batch, (keyed, visible), later, split) = with(ctx, viewport, |stage| {
         let primary_drag_escape = stage
@@ -1494,7 +1498,8 @@ pub(crate) fn take_nav(ctx: &Context) -> NavKeys {
     let layout = layout_of(ctx);
     let fires = |input: &KeyInput| layout.candidates(input).iter().any(|chord| commands::runs_now(ctx, viewport, chord));
     for press in tabs {
-        let gate = tab_toggles_now(ctx, press.input.mods.shift);
+        // The gate reads the focus of before this pass: after a Tab that moves it, the next Tab of the pass moves on.
+        let gate = nav.tabs.is_empty() && tab_toggles_now(ctx, press.input.mods.shift);
         match gate.then(|| chrome_toggle_of(ctx, &press.input)).flatten() {
             Some(toggle) if !press.repeat => request_chrome_toggle(ctx, viewport, toggle),
             Some(_) => {}
