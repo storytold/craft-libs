@@ -193,9 +193,10 @@ pub struct HostedPresetManager<G> {
     queued: PresetManagerTaken<G, usize>,
 }
 
-/// One preset row per name, keyed by its index.
+/// One preset row per name, keyed by its index. The name is the row's tooltip, so a rest on a row shows it whether or not
+/// the list cut it.
 fn name_rows(names: &&Vec<String>, _: &Env) -> Vec<PresetRow<usize>> {
-    names.iter().enumerate().map(|(index, name)| PresetRow::item(index, name.clone(), 0)).collect()
+    names.iter().enumerate().map(|(index, name)| PresetRow::item(index, name.clone(), 0).tooltip(name.clone())).collect()
 }
 
 impl<G: Value> HostedPresetManager<G> {
