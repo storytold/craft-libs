@@ -676,6 +676,10 @@ pub struct TransformBox<'a> {
     /// hidden point leaves the middle of the box to a move part, so a small box stays movable.
     #[prop]
     reference_point: bool,
+    /// Whether a reference point that [shows](Self::reference_point) is drawn at rest (the default). Off, it is drawn
+    /// only while a press holds it or the keys have picked it; it is hit, named and picked as before.
+    #[prop]
+    reference_point_at_rest: bool,
     /// Where a press outside rotates.
     #[prop]
     rotate_zone: RotateZone,
@@ -770,6 +774,7 @@ impl<'a> TransformBox<'a> {
             press_data: None,
             rules: BoxRules::default(),
             reference_point: true,
+            reference_point_at_rest: true,
             rotate_zone: RotateZone::Outside,
             rotate_pointer_reach: None,
             control_bands: None,
@@ -1976,7 +1981,8 @@ impl Component for TransformBox<'_> {
                 }
             }
         }
-        if self.reference_point || self.pivot_held {
+        let at_rest = self.reference_point && (self.reference_point_at_rest || self.report.picked == Some(BoxPart::Pivot));
+        if at_rest || self.pivot_held {
             paint_centre_glyph(&draw, pos(screen.pivot), style, self.ink(style.line));
         }
     }

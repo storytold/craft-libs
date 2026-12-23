@@ -46,6 +46,8 @@ struct Config {
     pointer_reach: Option<BoundsReach>,
     inside_moves: bool,
     reference_point: bool,
+    /// Whether the reference point is drawn at rest (`TransformBox::reference_point_at_rest`).
+    point_at_rest: bool,
     pixel_grid: bool,
     mods: Option<Mods>,
     rotation: f64,
@@ -120,6 +122,7 @@ fn defaults() -> Config {
         pointer_reach: None,
         inside_moves: true,
         reference_point: true,
+        point_at_rest: true,
         pixel_grid: false,
         mods: None,
         rotation: 0.0,
@@ -230,6 +233,7 @@ fn harness(state: BoxState, setup: impl FnOnce(&mut Config)) -> Harness {
                     .rotate_zone(config.zone)
                     .inside_moves(config.inside_moves)
                     .reference_point(config.reference_point)
+                    .reference_point_at_rest(config.point_at_rest)
                     .centre_mark(config.centre_mark)
                     .reference_point_pointer(config.reference_pointer)
                     .look(config.look)
@@ -1021,6 +1025,49 @@ fn the_centre_mark_takes_no_press() {
         }
         assert_eq!(hovered[0], hovered[1], "inside moves {inside_moves}: the mark changes nothing a press there takes");
     }
+}
+
+/// A reference point that is not drawn at rest draws nothing until a press holds it or the keys pick it, and a drag
+/// from the box's centre moves it all the same.
+#[trial]
+fn a_reference_point_not_drawn_at_rest_shows_while_held_or_picked_and_still_drags() {
+    let shapes = |h: &mut Harness| h.fixture.frame_shapes_with(Vec::new()).len();
+    let at_rest = |reference_point: bool, point_at_rest: bool| {
+        let mut h = harness(BoxState::from_rect(RECT), |config| {
+            config.reference_point = reference_point;
+            config.point_at_rest = point_at_rest;
+            config.inside_moves = false;
+        });
+        let count = shapes(&mut h);
+        (h, count)
+    };
+    let (_, without) = at_rest(false, true);
+    let (_, drawn) = at_rest(true, true);
+    let (mut h, undrawn) = at_rest(true, false);
+    assert!(drawn > without, "the point is drawn by default");
+    assert_eq!(undrawn, without, "at rest only the box and its handles are drawn");
+
+    let (centre, to) = (Point::new(200.0, 150.0), Point::new(230.0, 170.0));
+    hover(&mut h, centre);
+    assert_eq!(h.host.borrow().hovered, Some(BoxPart::Pivot), "the centre still takes a press");
+    let (start, end) = (h.screen(centre), h.screen(to));
+    let hovering = shapes(&mut h);
+    frame(&mut h, vec![pointer::press(start)]);
+    frame(&mut h, vec![pointer::moved(start + (end - start) * 0.5)]);
+    frame(&mut h, vec![pointer::moved(end)]);
+    assert!(shapes(&mut h) > hovering, "the held point is drawn");
+    frame(&mut h, vec![pointer::release(end)]);
+    let state = h.state();
+    assert!(state.pivot.distance(to) < 1.0, "the point follows the drag: {:?}", state.pivot);
+    assert_eq!(state.quad, BoxState::from_rect(RECT).quad, "the box stays put");
+
+    let (mut h, _) = at_rest(true, false);
+    h.fixture.key(Key::Tab, Modifiers::NONE).settle();
+    h.fixture.key(Key::Home, Modifiers::NONE).settle();
+    let on_a_corner = shapes(&mut h);
+    h.fixture.key(Key::End, Modifiers::NONE).settle();
+    assert_eq!(h.host.borrow().picked, Some(BoxPart::Pivot), "End picks the point");
+    assert!(shapes(&mut h) > on_a_corner, "the picked point is drawn");
 }
 
 /// A live line's controls: only its two ends take a press, each as the box handle it points to, so an end drag scales
