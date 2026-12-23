@@ -457,7 +457,8 @@ fn missing_media_and_unusable_entries() {
  <producer id="tw"><property name="mlt_service">timewarp</property><property name="resource">2:/m/a.mp4</property><property name="kdenlive:clipname">Fast</property></producer>
  <producer id="odd" in="2" out="later"><property name="resource">/m/odd.mp4</property><property name="length">12</property></producer>
  <producer id="nest"><property name="resource">&lt;tractor&gt;</property><property name="kdenlive:clipname">Nest</property></producer>
- <playlist id="main_bin"><entry producer="c0"/><entry producer="c1"/></playlist>
+ <chain id="spare"><property name="resource">/m/spare.mp4</property><property name="length">soon</property></chain>
+ <playlist id="main_bin"><entry producer="c0"/><entry producer="c1"/><entry producer="spare"/></playlist>
  <playlist id="p0">
   <entry producer="ghost" in="0" out="24"/>
   <entry producer="c1" in="0" out="9"/>
@@ -469,13 +470,18 @@ fn missing_media_and_unusable_entries() {
   <entry producer="nest" in="0" out="4"/>
   <entry producer="c0" in="0" out="4"/>
   <entry producer="odd" in="soon" out="1:2:3:4:5"/>
+  <entry producer="odd" in=" " out="2"/>
  </playlist>
  <tractor id="t0"><track producer="p0"/><track producer="nowhere"/></tractor>
 </mlt>"#;
     let (imp, report) = import_mlt(doc);
     let seq = only_sequence(&imp);
     let rate = FrameRate::FPS_25;
-    assert_eq!(clips(&seq.video_tracks[0].items, rate), vec![c("A", 45, 25, 0), c("A", 75, 5, 0), c("odd.mp4", 80, 10, 2)], "{report}");
+    assert_eq!(
+        clips(&seq.video_tracks[0].items, rate),
+        vec![c("A", 45, 25, 0), c("A", 75, 5, 0), c("odd.mp4", 80, 10, 2), c("odd.mp4", 90, 1, 2)],
+        "{report}"
+    );
     for needle in [
         "a clip at frame 0 plays \"ghost\", which the document does not define: left as a gap",
         "clip without a media file \"c1\" at frame 25 was not imported",
@@ -489,6 +495,8 @@ fn missing_media_and_unusable_entries() {
         "the in point of clip \"odd.mp4\" at frame 80 can't be read: its media's own was used",
         "the out point of clip \"odd.mp4\" at frame 80 can't be read: its media's own was used",
         "the \"out\" of \"odd.mp4\" can't be read and was ignored",
+        "the in point of clip \"odd.mp4\" at frame 90 can't be read",
+        "the \"length\" of \"spare.mp4\" can't be read and was ignored",
     ] {
         assert!(report.mentions(needle), "{needle:?} missing from:\n{report}");
     }
@@ -503,7 +511,8 @@ fn malformed_documents_are_errors() {
     assert!(e.to_string().contains("not <mlt>"), "{e}");
     assert_eq!(err("<mlt><producer id=\"a\"/></mlt>"), Error::Empty);
     // a bin and no timeline: the bin's clips are not a track
-    for property in ["", "<property name=\"kdenlive:docproperties.version\">1.1</property>"] {
+    let inside = "<entry><tractor id=\"t\"><track producer=\"a\"/></tractor></entry><entry><playlist id=\"p\"/></entry>";
+    for property in ["", "<property name=\"kdenlive:docproperties.version\">1.1</property>", inside] {
         let bin = format!("<playlist id=\"main_bin\">{property}<entry producer=\"a\" in=\"0\" out=\"9\"/></playlist>");
         let doc = format!("<mlt producer=\"main_bin\"><producer id=\"a\"><property name=\"resource\">/m/a.mp4</property></producer>{bin}</mlt>");
         assert_eq!(err(&doc), Error::Empty);

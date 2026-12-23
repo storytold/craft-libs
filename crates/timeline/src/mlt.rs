@@ -37,7 +37,7 @@
 //!
 //! Not imported, each named in the [`Report`] (a clip is left as a gap): transitions, filters
 //! and links (effects), title clips, speed changes (`timewarp`), nested timelines, the project's other
-//! sequences, guides, clip markers and bin folders. Kdenlive's own track plumbing (filters and
+//! sequences, guides, clip markers and bin folders with clips in them. Kdenlive's own track plumbing (filters and
 //! transitions marked `internal_added`, and its `audiolevel` meters) is not an edit and is left out
 //! without a report entry.
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
@@ -108,7 +108,7 @@ fn parse_time(s: &str, rate: FrameRate) -> Option<i64> {
     if !s.contains([':', ';']) {
         return field(s);
     }
-    let parts: Vec<&str> = s.split([':', ';']).collect();
+    let parts: Vec<&str> = s.splitn(5, [':', ';']).collect();
     match parts.as_slice() {
         [h, m, sec, f] if !s.contains(['.', ',']) => {
             let frames = fields_to_frames(field(h)?, field(m)?, field(sec)?, field(f)?, rate.sane(), s.contains(';'));
@@ -422,7 +422,7 @@ impl<'a> Imp<'a, '_, '_> {
 
     /// Whether an element has a time there that can't be read.
     fn unreadable(&self, n: Node<'_>, name: &str) -> bool {
-        filled(n, name).is_some() && self.time(n, name).is_none()
+        prop(n, name).is_some() && self.time(n, name).is_none()
     }
 
     /// The producer, playlist or tractor an element's `producer` attribute names.
@@ -513,14 +513,12 @@ impl<'a> Imp<'a, '_, '_> {
         let named = self.named(root);
         // Kdenlive and Shotcut name their bin on the root; it is not what the document plays.
         let playlist = |n: &Node<'a>| n.name() == "playlist" && !matches!(n.attribute("id"), Some("main_bin" | "main bin"));
-        let tractor = |n: &Node<'a>| n.name() == "tractor";
-        let plays = |n: &Node<'a>| tractor(n) || !self.kdenlive && playlist(n);
+        let plays = |n: &Node<'a>| n.name() == "tractor" || !self.kdenlive && playlist(n);
         let mut node = named
             .filter(plays)
             .or_else(|| elements(root).filter(plays).last())
-            .or_else(|| root.descendants().filter(tractor).last())
             .or_else(|| named.filter(playlist))
-            .or_else(|| root.descendants().filter(playlist).last())?;
+            .or_else(|| elements(root).filter(playlist).last())?;
         if node.name() == "playlist" {
             return Some(Timeline { node, tracks: vec![TrackRef { node, hidden: Hidden::default() }] });
         }
@@ -546,8 +544,8 @@ impl<'a> Imp<'a, '_, '_> {
             let Some(p) = self.named(e) else { continue };
             match p.name() {
                 "producer" | "chain" => {
+                    let name = &self.producer(p).name;
                     if let Source::Skipped(what) = self.source(p) {
-                        let name = &self.producer(p).name;
                         self.warn(format!("{what} \"{name}\" in the bin was not imported"));
                     }
                 }
@@ -703,7 +701,7 @@ impl<'a> Imp<'a, '_, '_> {
         let own = played.as_ref().map(|(_, p)| p);
         let src_in = self.time(e, "in").or_else(|| own.and_then(|p| p.first)).unwrap_or(0);
         let Some(src_out) = self.time(e, "out").or_else(|| own.and_then(|p| p.last)) else {
-            self.warn(format!("a clip at frame {start} has no out point and was skipped"));
+            self.warn(format!("a clip at frame {start} has no out point and was skipped: the clips after it may start too early"));
             return None;
         };
         if src_out < src_in {
