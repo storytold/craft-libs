@@ -224,6 +224,13 @@ pub struct ThumbPaint {
     /// (rounding and feathering) a pixel past the hard textured quad. Off where the caller clips
     /// to a core rect the picture exactly fills, which would crop a pixel of picture content.
     pub paper_overscan: bool,
+    /// Fill the paper over the whole cell, not only under the fitted picture (default off): a
+    /// contained picture (another aspect, or a stand-in from a differently-shaped layout)
+    /// letterboxes inside the cell, and the letterbox stays on paper. Independent of
+    /// `paper_overscan`: a caller can want cell paper without the stretch (a gapped page view)
+    /// or the stretch is meaningless without paper. Off where the caller painted inside the
+    /// cell around the picture (a tile's frame strokes), which a whole-cell fill would cover.
+    pub paper_cell: bool,
     /// Multiplies the picture (default untinted): a dimmed row's faint thumbnail.
     pub tint: DataColor,
     /// What a picture that is not ready, or failed, shows: a glyph or a caption (default `Glyph`).
@@ -249,6 +256,7 @@ impl Default for ThumbPaint {
             grid: Checker::new(),
             paper: None,
             paper_overscan: false,
+            paper_cell: false,
             tint: DataColor::new(super::UNTINTED),
             states: StateLook::Glyph,
         }
@@ -290,6 +298,14 @@ impl ThumbPaint {
     #[must_use]
     pub fn paper_overscan(mut self, overscan: bool) -> Self {
         self.paper_overscan = overscan;
+        self
+    }
+
+    /// Sets whether the paper fills the whole cell instead of only under the fitted picture (see
+    /// [`paper_cell`](Self::paper_cell)).
+    #[must_use]
+    pub fn paper_cell(mut self, cell: bool) -> Self {
+        self.paper_cell = cell;
         self
     }
 
@@ -590,12 +606,12 @@ fn paint_picture(cx: &ContentPainterCx<'_>, cell: Rect, texture: &CachedTexture,
         ThumbFit::Cover => (cell, cover_uv(cell, size)),
     };
     if let Some(paper) = paint.paper {
-        // With overscan, paper under the whole cell: a contained picture (another aspect, or a
+        // With paper_cell, paper under the whole cell: a contained picture (another aspect, or a
         // stand-in from a differently-shaped layout) letterboxes inside the cell, and the
         // letterbox stays on paper instead of showing the canvas beneath. Without it the paper
         // stays under the fitted picture only, preserving whatever the caller painted inside
         // the cell around the picture (a tile's frame strokes, say).
-        let paper_rect = if paint.paper_overscan { cell } else { target };
+        let paper_rect = if paint.paper_cell { cell } else { target };
         cx.painter.rect_filled(paper_rect, 0.0, paper.0);
     } else if paint.checker {
         cx.checker_with(&paint.grid, target, egui::CornerRadius::ZERO);
