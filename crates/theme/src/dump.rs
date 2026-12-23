@@ -6,10 +6,10 @@
 use std::fmt::Write as _;
 
 use crate::{
-    BarSizes, ColorToken, ControlSizes, DialogSizes, DockColumnSizes, DropSizes, Easing, Edge, Elevation, ElevationTokens, FaderSizes, FloatSizes,
-    FontSlot, Gaps, HandleSizes, HitSizes, IconSizes, Insets, KnobShape, LengthSizes, Motion, MotionTokens, Pads, PageGaps, PageSizes, PaletteSizes,
-    PaneSizes, PlotSizes, RadiusSet, RailSizes, RampSizes, Rgba, RowSizes, ShapeTokens, SizeTokens, SpaceTokens, StrokeTokens, TagSizes, ThumbFits,
-    ThumbSamples, ThumbSizes, Tokens, TypeStyle, TypeTokens, WellShape, WindowSizes,
+    BarSizes, CardSizes, ColorToken, ControlSizes, DialogSizes, DockColumnSizes, DropSizes, Easing, Edge, Elevation, ElevationTokens, FaderSizes,
+    FloatSizes, FontSlot, Gaps, HandleSizes, HitSizes, IconSizes, Insets, KnobShape, LengthSizes, Motion, MotionTokens, Pads, PageGaps, PageSizes,
+    PaletteSizes, PaneSizes, PlotSizes, RadiusSet, RailSizes, RampSizes, Rgba, RowSizes, ShapeTokens, SizeTokens, SpaceTokens, StrokeTokens,
+    TagSizes, ThumbFits, ThumbSamples, ThumbSizes, Tokens, TypeStyle, TypeTokens, WellShape, WindowSizes,
 };
 
 /// The text of every token, one `key = value` line each, in a fixed order.
@@ -146,6 +146,7 @@ fn size_lines(out: &mut Lines, size: &SizeTokens) {
         palette,
         page,
         tag,
+        card: cards,
     } = size;
     let ControlSizes { sm, md } = control;
     out.line("size.control.sm", len(*sm));
@@ -160,7 +161,7 @@ fn size_lines(out: &mut Lines, size: &SizeTokens) {
     let RailSizes { width, button } = rail;
     out.line("size.rail.width", len(*width));
     out.line("size.rail.button", len(*button));
-    let BarSizes { title, dialog_title, tab, tab_large, status, options, options_narrow, column } = bar;
+    let BarSizes { title, dialog_title, tab, tab_large, status, options, options_narrow, column, overview } = bar;
     for (k, v) in [
         ("title", title),
         ("dialog_title", dialog_title),
@@ -170,6 +171,7 @@ fn size_lines(out: &mut Lines, size: &SizeTokens) {
         ("options", options),
         ("options_narrow", options_narrow),
         ("column", column),
+        ("overview", overview),
     ] {
         out.line(&format!("size.bar.{k}"), len(*v));
     }
@@ -200,17 +202,41 @@ fn size_lines(out: &mut Lines, size: &SizeTokens) {
     out.line("size.hit.grab", len(*grab));
     out.line("size.hit.edge", len(*edge));
     out.line("size.checker", len(*checker));
-    let PlotSizes { width, height, editor, grown } = plot;
+    let PlotSizes { width, height, editor, grown, lane, key_row, key_row_least, key_row_most } = plot;
     out.line("size.plot.width", len(*width));
     out.line("size.plot.height", len(*height));
     out.line("size.plot.editor", len(*editor));
     out.line("size.plot.grown", len(*grown));
-    let LengthSizes { field, track, short, number, strip } = length;
+    out.line("size.plot.lane", len(*lane));
+    out.line("size.plot.key_row", len(*key_row));
+    out.line("size.plot.key_row_least", len(*key_row_least));
+    out.line("size.plot.key_row_most", len(*key_row_most));
+    let LengthSizes {
+        field,
+        track,
+        short,
+        number,
+        strip,
+        strip_narrow,
+        strip_wide,
+        strip_large,
+        strip_master_narrow,
+        strip_master_wide,
+        strip_master_large,
+        strip_name,
+    } = length;
     out.line("size.length.field.sm", len(field.sm));
     out.line("size.length.field.md", len(field.md));
     out.line("size.length.track", len(*track));
     out.line("size.length.short", len(*short));
     out.line("size.length.strip", len(*strip));
+    out.line("size.length.strip_narrow", len(*strip_narrow));
+    out.line("size.length.strip_wide", len(*strip_wide));
+    out.line("size.length.strip_large", len(*strip_large));
+    out.line("size.length.strip_master_narrow", len(*strip_master_narrow));
+    out.line("size.length.strip_master_wide", len(*strip_master_wide));
+    out.line("size.length.strip_master_large", len(*strip_master_large));
+    out.line("size.length.strip_name", len(*strip_name));
     out.line("size.length.number.sm", len(number.sm));
     out.line("size.length.number.md", len(number.md));
     let RowSizes { text, menu, item, tree } = row;
@@ -272,6 +298,8 @@ fn size_lines(out: &mut Lines, size: &SizeTokens) {
     out.line("size.tag.notch", len(*notch));
     out.line("size.tag.pad_start", len(*pad_start));
     out.line("size.tag.pad_end", len(*pad_end));
+    let CardSizes { width } = cards;
+    out.line("size.card.width", len(*width));
 }
 
 fn slot(s: FontSlot) -> &'static str {

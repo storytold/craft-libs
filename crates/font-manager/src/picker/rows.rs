@@ -1450,7 +1450,10 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
                     ));
                 }
                 let columns = list_columns(plain, size != ThumbSize::None, &place, &words);
-                let height = list_size.height(room.y, sample_size.row);
+                // A fitted remembered popup can clip its body before the layout's available room ends.
+                // Give the list its actual visible height so keyboard scrolling uses the drawn viewport.
+                let room_height = if resizable && !sizing { room.y.min((ui.clip_rect().bottom() - ui.cursor().min.y).max(0.0)) } else { room.y };
+                let height = list_size.height(room_height, sample_size.row);
                 let mut list = |ui: &mut egui::Ui| {
                     if information_loading {
                         Text::new(words.information_loading.clone()).show(ui);
