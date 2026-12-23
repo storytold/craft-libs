@@ -39,6 +39,8 @@ mod options;
 mod panes;
 
 #[cfg(feature = "suite")]
+pub(crate) mod format_caption_tests;
+#[cfg(feature = "suite")]
 pub(crate) mod stories;
 
 pub use panes::{BrowserPreview, WebPane};
@@ -337,6 +339,8 @@ struct Live {
     revision: u64,
     reported: u64,
     preview_options: Option<SaveForWebOptions>,
+    /// The first revision asked for in the formats the panes have now.
+    formats_since: u64,
     pending_variant: Option<PendingVariant>,
     /// The selection of the Color Table's cells.
     table: Selection<usize>,
@@ -381,6 +385,7 @@ impl Default for Live {
             revision: 1,
             reported: 0,
             preview_options: None,
+            formats_since: 0,
             pending_variant: None,
             table: Selection::default(),
             table_actions: [None; 2],
@@ -938,6 +943,9 @@ impl<'a> SaveForWebDialog<'a> {
             }
             wanted = Self::wanted(&live, options);
             if live.reported != live.revision {
+                if live.preview_options.as_ref().is_some_and(|asked| panes::pane_formats(asked) != panes::pane_formats(options)) {
+                    live.formats_since = live.revision;
+                }
                 live.preview_options = Some(options.clone());
                 live.reported = live.revision;
             }
