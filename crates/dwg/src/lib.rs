@@ -127,39 +127,60 @@ pub struct LimitOptions {
     max_tags: usize,
 }
 
-/// Bytes the smallest DXF tag takes: a group code line and a value line, each with its line end
-/// (ASCII), or a two-byte group code and a one-byte value (binary). So a DXF of `n` bytes has at
-/// most `n / MIN_BYTES_PER_TAG` tags.
-const MIN_BYTES_PER_TAG: usize = 3;
-
-/// The group-code budget for reading a DXF of at most `max_dxf_bytes` bytes: never less than
-/// `reader`, the reader's own budget, and never less than the tags such a DXF can hold, so the
-/// reader refuses no rendition that the byte limit admits. It grows with the byte limit, and a
-/// `reader` budget higher than that is kept as it is.
-fn tag_budget(max_dxf_bytes: usize, reader: usize) -> usize {
-    reader.max(max_dxf_bytes.div_ceil(MIN_BYTES_PER_TAG))
-}
-
-/// The DXF reader's group-code budget in this build: [`craft_dxf::max_tags`], the default or the
-/// figure of `CADCRAFT_MAX_DXF_TAGS`. A build without the bridge doesn't link the reader, so it
-/// uses the default's figure ([`craft_dxf::MAX_TAGS`]).
+/// The DXF reader's default group-code budget: `craft_dxf::MAX_TAGS`. A build without the bridge
+/// doesn't link the reader, so it states the same figure here.
 #[cfg(not(no_dwg_bridge))]
-fn reader_tags() -> usize {
-    craft_dxf::max_tags()
+const READER_DEFAULT_TAGS: usize = craft_dxf::MAX_TAGS;
+
+/// The DXF reader's default group-code budget (`craft_dxf::MAX_TAGS`), stated here because a build
+/// without the bridge doesn't link the reader.
+#[cfg(no_dwg_bridge)]
+const READER_DEFAULT_TAGS: usize = 100_000_000;
+
+/// The operator's group-code budget in this build: the figure of `CADCRAFT_MAX_DXF_TAGS` when it is
+/// a valid positive integer ([`craft_dxf::configured_max_tags`]), else `None`. A build without the
+/// bridge doesn't link the reader, so it reads no such variable and has no configured budget; it
+/// reads no DWG either.
+#[cfg(not(no_dwg_bridge))]
+fn configured_tags() -> Option<usize> {
+    craft_dxf::configured_max_tags()
 }
 
-/// The default of the reader's budget (`craft_dxf::MAX_TAGS`, in plain text as this build doesn't
-/// link the reader): a build without the bridge reads no DWG, so the budget is only what it states.
+/// See the bridge build's [`configured_tags`]: this build reads no DWG and no operator budget.
 #[cfg(no_dwg_bridge)]
-fn reader_tags() -> usize {
-    100_000_000
+fn configured_tags() -> Option<usize> {
+    None
+}
+
+/// The group-code budget for reading a DXF of at most `max_dxf_bytes` bytes. A valid operator budget
+/// (`configured`) is used as it is, whether it is above or below the default, so a lower one is a
+/// real cap. Without one, the budget is [`derived_tags`]. The byte limit and this budget are
+/// independent ceilings: neither is raised to admit exactly what the other admits.
+fn tag_budget(max_dxf_bytes: usize, configured: Option<usize>) -> usize {
+    configured.unwrap_or_else(|| derived_tags(max_dxf_bytes))
+}
+
+/// The derived group-code budget: [`READER_DEFAULT_TAGS`] at or below [`Limits::DEFAULT`]'s DXF
+/// limit, and above it that budget scaled in proportion to the byte limit, rounded down
+/// (`READER_DEFAULT_TAGS * max_dxf_bytes / Limits::DEFAULT.max_dxf_bytes`). The scaling saturates
+/// rather than overflows, so any `max_dxf_bytes` gives a value without panicking.
+fn derived_tags(max_dxf_bytes: usize) -> usize {
+    let default_bytes = Limits::DEFAULT.max_dxf_bytes;
+    if max_dxf_bytes <= default_bytes {
+        return READER_DEFAULT_TAGS;
+    }
+    // Widened to u128 so the product of two usize-sized numbers cannot overflow; the saturation is
+    // a guard for the arithmetic, not a reachable case.
+    let scaled = (max_dxf_bytes as u128).saturating_mul(READER_DEFAULT_TAGS as u128) / (default_bytes as u128);
+    usize::try_from(scaled).unwrap_or(usize::MAX)
 }
 
 impl LimitOptions {
-    /// Options with `limits` and what they know of the memory, and the tag budget those limits
-    /// give ([`tag_budget`] of the reader's budget, [`reader_tags`]).
+    /// Options with `limits` and what they know of the memory, and the tag budget those limits give:
+    /// the operator's valid budget ([`configured_tags`]) when there is one, else [`derived_tags`] of
+    /// the DXF limit.
     fn new(limits: Limits, memory: FreeMemory) -> LimitOptions {
-        LimitOptions { limits, memory, max_tags: tag_budget(limits.max_dxf_bytes, reader_tags()) }
+        LimitOptions { limits, memory, max_tags: tag_budget(limits.max_dxf_bytes, configured_tags()) }
     }
 
     /// The limits as given, which don't follow the memory: an exceeded DXF limit says the file is
@@ -225,10 +246,12 @@ impl LimitOptions {
     }
 
     /// The group-code budget for reading a rendition of a DWG these options allow, for
-    /// [`craft_dxf::parse_with_limit`]: a DXF within [`Self::max_dxf_bytes`] has at most this many
-    /// tags, so the reader refuses none that the byte limit admits. It is never less than the
-    /// reader's own budget (the default, or a higher `CADCRAFT_MAX_DXF_TAGS`, which a lower one
-    /// doesn't lower here). The default reader budget is not raised for [`craft_dxf::parse`].
+    /// [`craft_dxf::parse_with_limit`]. A valid `CADCRAFT_MAX_DXF_TAGS` sets it, whether higher or
+    /// lower than the default, and it is then a real cap. Without a valid one it is the default
+    /// (`craft_dxf::MAX_TAGS`) at or below the default DXF byte limit ([`Limits::DEFAULT`]), and
+    /// grows in proportion to [`Self::max_dxf_bytes`] above that. The budget and the byte limit are
+    /// independent ceilings: a rendition within one may be refused by the other. The default reader
+    /// budget is not raised for [`craft_dxf::parse`].
     pub fn max_tags(&self) -> usize {
         self.max_tags
     }
@@ -4324,52 +4347,92 @@ mod tests {
         assert!(dwg_to_dxf_noted_options(&dwg, at_cap).unwrap_err().contains("probably damaged"), "at the cap the size is what's wrong");
     }
 
-    /// The reader's group-code budget for a rendition is never less than the reader's own budget, and
-    /// never less than the tags a DXF within the byte limit can hold: a rendition the byte limit
-    /// admits has at most `bytes / MIN_BYTES_PER_TAG` tags, so the budget admits it.
-    #[cfg(not(no_dwg_bridge))]
+    /// With no valid operator budget, the derived budget is the reader's default at or below the
+    /// default DXF byte limit, and never below it, whatever the byte limit is.
     #[test]
-    fn the_tag_budget_admits_every_rendition_the_byte_limit_admits() {
-        let reader = craft_dxf::MAX_TAGS;
-        for bytes in [0, 1, 2, 3, 4, 6, 300, 1 << 20, 1 << 30] {
-            let budget = tag_budget(bytes, reader);
-            assert!(budget >= reader, "{bytes} bytes: never below the reader's own budget");
-            assert!(budget >= bytes / MIN_BYTES_PER_TAG, "{bytes} bytes: holds the most tags they can take");
+    fn the_derived_tag_budget_is_the_default_up_to_the_default_byte_limit() {
+        let default = Limits::DEFAULT.max_dxf_bytes;
+        assert_eq!(tag_budget(default, None), READER_DEFAULT_TAGS, "the default byte limit keeps the default budget");
+        assert_eq!(tag_budget(default - 1, None), READER_DEFAULT_TAGS, "below the default byte limit");
+        assert_eq!(tag_budget(0, None), READER_DEFAULT_TAGS, "an empty limit keeps it too");
+    }
+
+    /// Above the default byte limit the derived budget grows in proportion, and it never shrinks as
+    /// the byte limit grows.
+    #[test]
+    fn the_derived_tag_budget_grows_in_proportion_above_the_default_byte_limit() {
+        let default = Limits::DEFAULT.max_dxf_bytes;
+        assert!(tag_budget(2 * default, None) > READER_DEFAULT_TAGS, "a larger byte limit gets more tags");
+        assert_eq!(tag_budget(2 * default, None), 2 * tag_budget(default, None), "twice the bytes, twice the tags");
+        assert!(tag_budget(2 * default + 1, None) >= tag_budget(2 * default, None), "never shrinks as the limit grows");
+    }
+
+    /// At the largest DXF limit ([`Limits::MAX_DXF_BYTES`]) the derived budget is the default scaled by
+    /// the same ratio, where the platform can hold that limit at all.
+    #[test]
+    fn the_cap_sized_byte_limit_scales_the_default_budget() {
+        if let Ok(cap) = usize::try_from(Limits::MAX_DXF_BYTES) {
+            let ratio = cap / Limits::DEFAULT.max_dxf_bytes;
+            assert_eq!(tag_budget(cap, None), READER_DEFAULT_TAGS * ratio, "the cap's budget is the default times the ratio");
+            assert!(tag_budget(cap, None) > tag_budget(Limits::DEFAULT.max_dxf_bytes, None));
         }
     }
 
-    /// The budget grows with the byte limit once that asks for more tags than the reader's own, and a
-    /// reader budget raised above what the bytes need is kept, so a higher `CADCRAFT_MAX_DXF_TAGS` is
-    /// not lowered. A reader budget below the bytes' need does not lower the budget either.
-    #[cfg(not(no_dwg_bridge))]
+    /// A valid lower operator budget is a real cap: it is used at any byte limit, and it does not
+    /// raise to the derived figure the larger byte limit would give.
     #[test]
-    fn the_tag_budget_grows_with_the_byte_limit_and_keeps_a_higher_reader_budget() {
-        let reader = craft_dxf::MAX_TAGS;
-        let (small, large) = (1usize << 20, 1usize << 30);
-        assert_eq!(tag_budget(small, reader), reader, "a small byte limit keeps the reader's budget");
-        assert!(tag_budget(large, reader) > reader, "a 1 GB rendition may hold more tags than the default reads");
-        assert!(tag_budget(large, reader) > tag_budget(small, reader));
-        assert_eq!(tag_budget(large, 2 * reader), 2 * reader, "a higher reader budget is kept");
-        assert_eq!(tag_budget(large, 1000), tag_budget(large, 0), "a lower one doesn't lower the byte limit's need");
+    fn a_lower_operator_budget_is_a_real_cap() {
+        let lower = READER_DEFAULT_TAGS / 4;
+        let large = 2 * Limits::DEFAULT.max_dxf_bytes;
+        assert_eq!(tag_budget(Limits::DEFAULT.max_dxf_bytes, Some(lower)), lower, "at the default byte limit");
+        assert_eq!(tag_budget(large, Some(lower)), lower, "at a larger byte limit");
+        assert!(lower < tag_budget(large, None), "the derived budget for that limit would be higher");
     }
 
-    /// The options carry the budget of their byte limit: the default's is never below the reader's
-    /// own, more memory gives more tags, and a 32-bit build keeps the default's budget with its
-    /// default byte limit. The cap's budget holds every rendition the cap admits.
+    /// A valid higher operator budget is kept as it is at every byte limit.
+    #[test]
+    fn a_higher_operator_budget_is_kept() {
+        let higher = 2 * READER_DEFAULT_TAGS;
+        for bytes in [0, Limits::DEFAULT.max_dxf_bytes, 2 * Limits::DEFAULT.max_dxf_bytes] {
+            assert_eq!(tag_budget(bytes, Some(higher)), higher, "{bytes} bytes");
+        }
+    }
+
+    /// An operator who sets `CADCRAFT_MAX_DXF_TAGS` to the default figure has configured it: at a larger
+    /// byte limit that figure stays, where the unconfigured budget scales.
+    #[test]
+    fn an_explicitly_configured_default_budget_is_not_scaled() {
+        let large = 2 * Limits::DEFAULT.max_dxf_bytes;
+        assert_eq!(tag_budget(large, Some(READER_DEFAULT_TAGS)), READER_DEFAULT_TAGS, "configured: kept");
+        assert!(tag_budget(large, None) > READER_DEFAULT_TAGS, "unconfigured: scales");
+    }
+
+    /// A hand-built byte limit at the top of `usize` saturates the derived budget without overflow or
+    /// panic, and the budget still never shrinks as the limit grows.
+    #[test]
+    fn a_huge_byte_limit_saturates_without_overflow() {
+        let huge = tag_budget(usize::MAX, None);
+        assert!(huge >= tag_budget(2 * Limits::DEFAULT.max_dxf_bytes, None), "still grows with the limit");
+        assert!(tag_budget(usize::MAX - 1, None) <= huge, "never shrinks at the top");
+        assert_eq!(tag_budget(usize::MAX, Some(7)), 7, "an operator budget is kept at any byte limit");
+    }
+
+    /// The options carry the budget of their byte limit: the operator's valid budget when there is one,
+    /// else the derived budget. With none set, the default options keep `craft_dxf::MAX_TAGS`.
     #[cfg(not(no_dwg_bridge))]
     #[test]
     fn the_options_tag_budget_follows_their_byte_limit() {
+        let configured = craft_dxf::configured_max_tags();
         let default = LimitOptions::fixed(Limits::DEFAULT);
-        assert!(default.max_tags() >= craft_dxf::MAX_TAGS, "the default is never below the reader's budget");
-        assert_eq!(default.max_tags(), tag_budget(Limits::DEFAULT.max_dxf_bytes, reader_tags()));
-        let more = LimitOptions::for_memory(64 << 30);
-        if cfg!(target_pointer_width = "64") {
-            assert!(more.max_tags() > default.max_tags(), "more free memory, more tags");
-        } else {
-            assert_eq!(more, default, "32-bit: the default's limits and budget");
+        assert_eq!(default.max_tags(), tag_budget(Limits::DEFAULT.max_dxf_bytes, configured), "the default byte limit's budget");
+        if configured.is_none() {
+            assert_eq!(default.max_tags(), craft_dxf::MAX_TAGS, "no valid operator budget: the default is unchanged");
         }
         let cap = LimitOptions::for_memory(u64::MAX);
-        assert!(cap.max_tags() * MIN_BYTES_PER_TAG >= cap.max_dxf_bytes(), "the cap's budget holds every rendition the cap admits");
+        assert_eq!(cap.max_tags(), tag_budget(cap.max_dxf_bytes(), configured), "the cap's budget follows its byte limit");
+        if configured.is_none() && cfg!(target_pointer_width = "64") {
+            assert!(cap.max_tags() > default.max_tags(), "more bytes, more tags");
+        }
     }
 
     /// `Limits` has the two fields it had before memory limits, so a struct literal of exactly those
