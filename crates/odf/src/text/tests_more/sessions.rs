@@ -254,15 +254,20 @@ fn linked_text_boxes_stay_linked_when_others_are_edited_later() {
 
 #[test]
 fn a_connector_stays_on_its_shapes_whatever_is_edited_later() {
-    let shape = |id: &str| format!(r#"<draw:rect text:anchor-type="paragraph" xml:id="{id}" draw:id="{id}" svg:width="1in" svg:height="1in"/>"#);
+    // (An id with its quotes.)
+    let shape = |id: &str| format!(r#"<draw:rect text:anchor-type="paragraph" xml:id={id} draw:id={id} svg:width="1in" svg:height="1in"/>"#);
     let connector = |a: &str, b: &str| {
         format!(
-            r#"<draw:connector text:anchor-type="paragraph" draw:start-shape="{a}" draw:start-glue-point="2" draw:end-shape="{b}" draw:end-glue-point="0"/>"#
+            r#"<draw:connector text:anchor-type="paragraph" draw:start-shape={a} draw:start-glue-point="2" draw:end-shape={b} draw:end-glue-point="0"/>"#
         )
     };
-    // Two shapes, a connector between them in the next paragraph, and two more with theirs.
-    let body = [shape("a") + &shape("b"), connector("a", "b"), shape("c") + &shape("d") + &connector("c", "d")];
-    let d = open("", "", &body.map(|b| format!("<text:p>{b}Text.</text:p>")).concat());
+    // Two shapes, a connector between them in the next paragraph, and two more with theirs: another
+    // program's, whose ids may look like a save's, and a new document's, which has none yet.
+    let [a, b, c, d] = [r#""a""#, r#""wcshape0""#, r#""wcshape4294967295""#, "'wcshape7'"];
+    let body = [shape(a) + &shape(b), connector(a, b), shape(c) + &shape(d) + &connector(c, d)];
+    let read = open("", "", &body.map(|b| format!("<text:p>{b}Text.</text:p>")).concat());
+    let mut new = read.clone();
+    new.kept.clear();
     // For each end of each connector, where the shapes of its id are.
     let look = |d: &Document| {
         let mut all = Vec::new();
@@ -276,10 +281,27 @@ fn a_connector_stays_on_its_shapes_whatever_is_edited_later() {
         let places = |id: u32| all.iter().filter(|(_, x)| x.id == id).map(|(at, _)| *at).collect::<Vec<_>>();
         all.iter().flat_map(|(_, x)| [x.start, x.end]).flatten().map(|end| places(end.id)).collect::<Vec<_>>()
     };
-    // The last paragraph first: its shapes have our ids then, beside the other program's.
-    let tied = |d: &mut Document| (0..2).for_each(|i| typed(d, i));
-    let edits: [Edit; 6] = [&|d| typed(d, 2), &tied, &|d| d.body.rotate_right(1), &|d| typed(d, 0), &|d| typed(d, 1), &|d| typed(d, 2)];
-    sessions(d, &edits, look);
+    assert_eq!(look(&read), [[(0, 0)], [(0, 1)], [(2, 0)], [(2, 1)]]);
+    // The first two shapes are edited, and again when they are below the others; then their connector.
+    let below = |d: &mut Document| {
+        d.body.rotate_right(1);
+        typed(d, 1);
+    };
+    let edits: [Edit; 3] = [&|d| typed(d, 0), &below, &|d| typed(d, 2)];
+    sessions(read, &edits, look);
+    let d = sessions(new, &edits, look);
+    // They are deleted with their connector, and then another shape is drawn.
+    let drawn = |d: &mut Document| {
+        let mut shape = para(d, 0).objects[0].clone();
+        let InlineObject::Shape { extra, .. } = &mut shape else { panic!("a shape") };
+        extra.id = d.next_shape_id();
+        para(d, 0).push_object(shape, &Default::default());
+    };
+    let mut d = sessions(d, &[&|d| d.body.truncate(1), &drawn], look);
+    // The others are copied with theirs, and the copy is edited: it has a connector of its own.
+    d.body.push(d.body[0].clone());
+    typed(&mut d, 1);
+    assert_eq!(look(&import(&export(&d).unwrap()).unwrap()), [[(0, 0)], [(0, 1)], [(1, 0)], [(1, 1)]]);
 }
 
 #[test]

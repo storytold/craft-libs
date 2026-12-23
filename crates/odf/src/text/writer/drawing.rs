@@ -544,24 +544,27 @@ impl Writer {
     /// A shape's drawing id as the id connectors name (`xml:id`, `draw:id`), and a connector's
     /// type and glued ends (§19.228–19.229), each end's site as the ODF glue point of the shape it
     /// is glued to (an end glued to a shape not written, or to a site ODF has no glue point for,
-    /// is left unglued). A shape has the same id in every save, as what is written as read may name
-    /// it: its prefix is without the number a later save's has (see `Body::number_own_shapes`).
+    /// is left unglued). A shape read from the file keeps the id it has there, as what is written as
+    /// read may name it, unless others share its drawing id.
     fn conn_attrs(&self, kind: craft_wordmodel::para::ShapeKind, look: &model::BoxLook) -> String {
         let mut a = String::new();
         if kind.is_connector() {
             a.push_str(&format!(" draw:type=\"{}\"", crate::text::shapes::connector_type(kind)));
         }
         let Some(c) = look.conn.as_deref() else { return a };
-        let prefix = self.prefix.trim_end_matches(|c: char| c == '-' || c.is_ascii_digit());
+        let name = |id: u32| {
+            let own = self.kept_defs.get(&format!("shape:{id}")).and_then(|d| crate::text::kept::raw_attr(d, "xml:id"));
+            own.map_or_else(|| format!("{}shape{id}", self.prefix), str::to_string)
+        };
         if c.id != 0 {
-            a.push_str(&format!(" xml:id=\"{prefix}shape{0}\" draw:id=\"{prefix}shape{0}\"", c.id));
+            a.push_str(&format!(" xml:id=\"{0}\" draw:id=\"{0}\"", name(c.id)));
         }
         if kind.is_connector() {
             for (which, end) in [("start", c.start), ("end", c.end)] {
                 let glue =
                     end.and_then(|e| self.conn_kinds.get(&e.id).and_then(|k| crate::text::shapes::glue_of_site(*k, e.site)).map(|g| (e.id, g)));
                 if let Some((id, g)) = glue {
-                    a.push_str(&format!(" draw:{which}-shape=\"{prefix}shape{id}\" draw:{which}-glue-point=\"{g}\""));
+                    a.push_str(&format!(" draw:{which}-shape=\"{}\" draw:{which}-glue-point=\"{g}\"", name(id)));
                 }
             }
         }

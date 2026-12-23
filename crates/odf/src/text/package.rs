@@ -832,6 +832,26 @@ fn conn_kinds(blocks: &[FBlock]) -> super::HashMap<u32, craft_wordmodel::para::S
     out
 }
 
+/// The drawing ids that several shapes have in `doc`'s text and text boxes: a copy of a shape keeps
+/// the shape's.
+fn shared_ids(doc: &Document) -> std::collections::BTreeSet<u32> {
+    use craft_wordmodel::InlineObject;
+    let (mut seen, mut shared) = (std::collections::BTreeSet::new(), std::collections::BTreeSet::new());
+    doc.objects_in_reading_order(&mut |o| {
+        let mut todo = vec![o];
+        while let Some(o) = todo.pop() {
+            match o {
+                InlineObject::Shape { extra, .. } if !seen.insert(extra.id) => {
+                    shared.insert(extra.id);
+                }
+                InlineObject::Group { children, .. } => todo.extend(children.iter().map(|c| &c.obj)),
+                _ => {}
+            }
+        }
+    });
+    shared
+}
+
 /// What WordCraft would write for each child of `office:styles` in `doc`, as hashes by its key.
 pub(super) fn style_prints(doc: &Document) -> std::collections::BTreeMap<String, u64> {
     super::kept::prints(&model_styles(doc))
@@ -988,9 +1008,8 @@ const KEPT_PREFIX: &str = "wc";
 
 /// [`KEPT_PREFIX`], with a number (`wc2-`, `wc3-`…) when names of `k`'s hold it already, an earlier
 /// save's or another program's. The names made for the text hold their save's prefix, and nothing
-/// written as read holds this one: no new name can be one of the file's. (Two kinds of ids go
-/// without: a shape's stays the same from save to save, see `Writer::conn_attrs`, and a form
-/// control's is never in what is written as read.)
+/// written as read holds this one: no new name can be one of the file's. (A form control's id goes
+/// without: it is never in what is written as read.)
 fn new_prefix(k: &craft_wordmodel::kept::KeptXml) -> String {
     let wraps = k.wraps.values().chain(k.twin_wraps.values()).chain(k.table_wraps.values()).flat_map(|(tags, _)| tags);
     let indexes = k.indexes.values().map(|(_, _, xml)| xml);
@@ -1162,7 +1181,13 @@ fn export_as(doc: &Document, mime: &str) -> Result<Vec<u8>, String> {
         let o = doc.note_options(&doc.last_section, endnote);
         (o.num_fmt, o.num_start)
     }));
-    w.kept_defs = std::sync::Arc::new(kept.map(|k| k.defs.clone()).unwrap_or_default());
+    let mut defs = kept.map(|k| k.defs.clone()).unwrap_or_default();
+    // Of shapes that share a drawing id one may be written as read, with the id it has in the file: the
+    // others get a new one.
+    for id in shared_ids(doc) {
+        defs.remove(&format!("shape:{id}"));
+    }
+    w.kept_defs = std::sync::Arc::new(defs);
     w.draw_defs = super::strokes::DrawDefs::next_to(&w.kept_defs);
     w.reserved = std::sync::Arc::new(kept.map(|k| k.files.keys().cloned().collect()).unwrap_or_default());
     let ours = |id: &str| super::writer::odf_name(id);
