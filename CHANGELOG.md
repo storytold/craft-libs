@@ -7,7 +7,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 ### craft-ui-contract, craft-ui-widgets: a menu of disabled rows takes the keys while it is open
 
 - A `Menu` on a menu layer, its own or that of the popup its owner shows it in (a menu bar's menu, a split button's),
-  takes the focus as it opens when none of its rows can, and its keys then do what they do in a menu with an enabled row.
+  takes the focus as it opens when none of its rows can, and its keys then do what they do in a menu with an enabled row,
+  except that Enter in a submenu the pointer opened closes all the menus.
   The focus used to stay on the control below, so over a dialog, a popover, a panel or the app's own canvas the menu
   stayed open on Escape and the Escape went to that control or to the app, which could close the dialog. Escape now
   closes the menu, also a submenu of such rows that the pointer opened, and the arrows, letters, Tab and clipboard events
