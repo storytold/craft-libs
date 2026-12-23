@@ -107,6 +107,10 @@ impl FlattenSettings {
 /// flattened art that shows two or more paints with ink on them. A spot ink that shows alone
 /// stays a spot ink, also at an opacity below 1 over paper. A group of items that becomes a
 /// picture whole ([`RasterRegion::whole`]) counts as one region.
+///
+/// Paints under any radial gradient, or under an image with a soft mask, count as showing through it,
+/// also where it covers them. A spot ink that shows alone there can become process color without
+/// need.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum SpotOverlaps {
@@ -136,7 +140,8 @@ pub enum OverLimit {
     /// Difference or Exclusion, the four process inks count too, and with [`Blending::OnPaper`]
     /// every spot its items name, because these modes can make ink where neither side has any. They
     /// count also where nothing is under the group. A group that becomes a picture whole because it
-    /// has too much art, or art that can't be cut, can count art that doesn't show too. With
+    /// has too much art, or art that can't be cut, can count art that doesn't show too, and so can
+    /// any art under a radial gradient or under an image with a soft mask. With
     /// [`Blending::PageGroup`], a picture also counts art that overprinting paints of an isolated
     /// group hide.
     ///
@@ -280,8 +285,8 @@ pub(super) struct Leaf {
     /// Nothing under it in its group shows.
     pub hides: bool,
     /// In a knockout group, plates clear what is under all of its shape. They don't under an image
-    /// with a soft mask, an image that overprints, or the parts of its shape a gradient leaves
-    /// empty.
+    /// with a soft mask, an image that overprints, or the parts of its shape a radial gradient
+    /// leaves empty.
     pub knocks_out: bool,
     /// See [`Around::makes_ink`].
     pub makes_ink: bool,
@@ -417,12 +422,15 @@ impl Leaf {
     }
 }
 
-/// Whether a gradient extended at both ends paints everywhere. A radial one paints only a cone when
-/// neither circle is inside the other.
+/// Whether a gradient extended at both ends surely paints everywhere. A radial one never counts: it
+/// leaves a part empty when neither circle is inside the other, and where the circles touch or
+/// nearly do, the renderer's rounding decides.
 fn fills_plane(geometry: &GradientGeometry) -> bool {
     match geometry {
-        GradientGeometry::Axial { start, end, .. } => start != end,
-        GradientGeometry::Radial { start, start_radius, end, end_radius, .. } => (*end - *start).hypot() < (end_radius - start_radius).abs(),
+        GradientGeometry::Axial { start, end, transform, .. } => {
+            start != end && start.is_finite() && end.is_finite() && transform.is_finite() && transform.determinant() != 0.0
+        }
+        GradientGeometry::Radial { .. } => false,
     }
 }
 
