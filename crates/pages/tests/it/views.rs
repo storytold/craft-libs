@@ -236,6 +236,7 @@ fn gapless_page_pictures_cover_their_shared_edges() {
     // matching gapless pages cover with only the bounded pixel-bounds overscan past their texels.
     let mut saw_short_texture = false;
     let mut saw_exact_match = false;
+    let mut saw_vertical_seam = false;
     for ppp in [1.0, 1.25, 1.5, 2.0] {
         for zoom in [0.43, 0.501, 0.537] {
             let pages = DemoPages::new(4);
@@ -298,9 +299,9 @@ fn gapless_page_pictures_cover_their_shared_edges() {
                     "at {ppp}x zoom {zoom}, painted {paint:?} did not cover placed {place:?} (texels {texels:?})"
                 );
             }
-            // The pictures' clips meet at the shared edges too: no device row or column between
-            // snapped neighbours is left unpainted by both clips, and neither clip overshoots
-            // the seam by more than the one rounding pixel.
+            // The pictures' clips meet at the shared edges too: both sit on the one snapped
+            // seam coordinate (within float tolerance), so no device row or column between
+            // snapped neighbours is left unpainted by both clips or claimed by both.
             let clipped: Vec<egui::Rect> = fixture
                 .frame_clipped_shapes()
                 .into_iter()
@@ -312,16 +313,17 @@ fn gapless_page_pictures_cover_their_shared_edges() {
             assert_eq!(clipped.len(), placed.len(), "at {ppp}x zoom {zoom}, clipped picture count differs from placed pages");
             let meets = |a: egui::Rect, b: egui::Rect, horizontal: bool| {
                 let (a_end, b_start) = if horizontal { (a.right() * ppp, b.left() * ppp) } else { (a.bottom() * ppp, b.top() * ppp) };
-                a_end >= b_start - 0.01 && a_end - b_start <= 1.01
+                (a_end - b_start).abs() <= 0.01
             };
             assert!(
                 meets(clipped[0], clipped[1], true),
-                "at {ppp}x zoom {zoom}, horizontal neighbours' clips gap or overshoot the seam: {clipped:?}"
+                "at {ppp}x zoom {zoom}, horizontal neighbours' clips do not meet on the snapped seam: {clipped:?}"
             );
             if clipped.len() >= 4 {
+                saw_vertical_seam = true;
                 assert!(
                     meets(clipped[0], clipped[2], false),
-                    "at {ppp}x zoom {zoom}, vertical neighbours' clips gap or overshoot the seam: {clipped:?}"
+                    "at {ppp}x zoom {zoom}, vertical neighbours' clips do not meet on the snapped seam: {clipped:?}"
                 );
             }
             // The two pages in the first row meet horizontally with no uncovered strip between their painted pictures.
@@ -345,6 +347,7 @@ fn gapless_page_pictures_cover_their_shared_edges() {
     }
     assert!(saw_short_texture, "test should exercise a gapless page whose texture is narrower than its snapped rect");
     assert!(saw_exact_match, "test should also exercise a gapless page whose texture matches its snapped rect");
+    assert!(saw_vertical_seam, "test should also exercise a vertical shared seam");
 }
 
 #[trial]
