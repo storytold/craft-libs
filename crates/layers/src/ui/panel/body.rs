@@ -82,6 +82,7 @@ pub(super) fn show_body<T: LayerTree>(
     let mut list = List::new(cx.words.list.clone())
         .id(cx.list)
         .tree(true)
+        .tree_leaves(cx.tree_leaves)
         .reorder(if relaxed { reorder } else { reorder.below_rows_at_top_level() })
         .allow_empty(true)
         // Off, Cmd/Ctrl+A with the rows focused is the app's Select All (pixels), and letters are its keys.

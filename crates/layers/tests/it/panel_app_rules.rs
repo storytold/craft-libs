@@ -6,7 +6,7 @@ use craft_layers::ui::options::{LayersOptions, LayersSettings};
 use craft_layers::ui::panel::{CellMenu, LayerDrop, LayerMove, LayerPosition, LayersEvent, LayersPanel, RenameOn};
 use craft_layers::ui::tree::{LayerInfo, LayerKind, LayerPart, LayerSelection, MaskInfo};
 use craft_ui::contract::{DragScope, Entry, Tracked};
-use craft_ui::list::ThumbSize;
+use craft_ui::list::{ThumbSize, TreeLeaves};
 use craft_ui::menu::MenuRow;
 use craft_ui::runtime::access::Role;
 use craft_ui::runtime::focus::{self, FocusTarget};
@@ -405,4 +405,20 @@ fn the_panels_thumbnail_size_wins_over_the_settings() {
     };
     assert!(height(Some(ThumbSize::None)) < height(None));
     assert!(height(Some(ThumbSize::Large)) > height(None));
+}
+
+/// Where the text of the row named `text` starts.
+fn start(fixture: &Fixture, text: &str) -> f32 {
+    fixture.texts().iter().find(|run| run.text == text).map(|run| run.rect.left()).unwrap_or_else(|| panic!("{text:?} is painted"))
+}
+
+/// `TreeLeaves::Aligned` starts the name of a top-level layer without rows where the names beside it start.
+#[trial]
+fn an_empty_top_level_layer_lines_up_with_the_others_when_the_app_asks() {
+    for leaves in [TreeLeaves::Compact, TreeLeaves::Aligned] {
+        let mut tree = groups().0;
+        tree.add(None, LayerInfo::new("Empty", LayerKind::Group), false);
+        let (fixture, _) = rig(tree, move |panel| panel.tree_leaves(leaves));
+        assert_eq!(start(&fixture, "Empty") == start(&fixture, "One"), leaves == TreeLeaves::Aligned, "{leaves:?}");
+    }
 }

@@ -1,7 +1,7 @@
 //! What the panel's parts share in one pass: the tree, the settings, the thumbnails and the words.
 
 use craft_ui::contract::{DragScope, DropAt, DropKind, DropPlace, Show};
-use craft_ui::list::{LabelLeast, List, ListRow, ListWords};
+use craft_ui::list::{LabelLeast, List, ListRow, ListWords, TreeLeaves};
 use craft_ui::primitives::textures::{ThumbSource, Thumbnails};
 use egui::Id;
 
@@ -166,6 +166,8 @@ pub(super) struct PanelContext<'a, T: LayerTree> {
     pub(super) type_ahead: bool,
     /// Cmd/Ctrl+A with the rows focused selects every shown row.
     pub(super) select_all: bool,
+    /// How a top-level layer without rows under it lines up with the ones that have some.
+    pub(super) tree_leaves: TreeLeaves,
     /// The label colours the eye's menu and the row menu's Label Color submenu offer after "None".
     pub(super) label_colors: &'a [LabelColor],
     /// The modifiers held this pass: the thumbnails' load cursor follows them.
