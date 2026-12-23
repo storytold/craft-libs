@@ -221,8 +221,10 @@ pub struct ThumbPaint {
     pub paper: Option<DataColor>,
     /// Stretch the picture a device pixel past its rect over the paper's edge (default off): for a
     /// page picture in a view that clips to the page rect, where the filled paper rect tessellates
-    /// (rounding and feathering) a pixel past the hard textured quad. Off where the caller clips
-    /// to a core rect the picture exactly fills, which would crop a pixel of picture content.
+    /// (rounding and feathering) a pixel past the hard textured quad. The UV grows with the quad,
+    /// so the interior mapping is unchanged; the added pixel samples clamped edge texels. Off
+    /// where the caller clips to a core rect the picture exactly fills: there the added pixel is
+    /// trimmed away unused.
     pub paper_overscan: bool,
     /// Fill the paper over the whole cell, not only under the fitted picture (default off): a
     /// contained picture (another aspect, or a stand-in from a differently-shaped layout)
@@ -621,11 +623,19 @@ fn paint_picture(cx: &ContentPainterCx<'_>, cell: Rect, texture: &CachedTexture,
     // the quad, showing as a paper line along the picture's edge. Grow the quad and its UV by
     // the same device pixel: the interior mapping is unchanged (texel for texel), and the added
     // pixel samples clamped edge texels — transparent there stays transparent, so the paper
-    // still shows through it.
+    // still shows through it. Only an unpacked texture (its own, like page pictures) may grow
+    // its UV: a packed picture's UV stops at its atlas cell, and expanding past it would sample
+    // the gutter or a neighbour when the expansion exceeds the padding, so packed pictures keep
+    // the clamped UV and take the slight stretch instead.
     let (texture_rect, uv_rect) = if paint.paper.is_some() && paint.paper_overscan && target.width() > 0.0 && target.height() > 0.0 {
         let grow = 1.0 / cx.pixels_per_point();
-        let uv_grow = vec2(fit.width() * grow / target.width(), fit.height() * grow / target.height());
-        let uv_rect = Rect::from_min_max(fit.min - uv_grow, fit.max + uv_grow);
+        let unpacked = texture.origin == [0, 0] && texture.page.width == texture.size.width && texture.page.height == texture.size.height;
+        let uv_rect = if unpacked {
+            let uv_grow = vec2(fit.width() * grow / target.width(), fit.height() * grow / target.height());
+            Rect::from_min_max(fit.min - uv_grow, fit.max + uv_grow)
+        } else {
+            fit
+        };
         (target.expand(grow), uv_rect)
     } else {
         (target, fit)
