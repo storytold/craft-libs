@@ -527,6 +527,15 @@ impl Windows {
         CHILD_INFO.with(|kept| *kept.borrow_mut() = info);
     }
 
+    /// The window facts the child `viewport` reports from now on, apart from those the other children share.
+    pub fn child_info_of(&self, viewport: ViewportId, info: ViewportInfo) {
+        OWN_INFO.with(|own| {
+            let mut own = own.borrow_mut();
+            own.retain(|(held, _)| *held != viewport);
+            own.push((viewport, info));
+        });
+    }
+
     /// The window facts the root's input lists for every child from now on, whatever the child's own passes see: eframe's
     /// listing of a child window can stay passes behind the child's own pass, which reads the window (wordcraft#8838).
     /// `None` lists what the children's passes see.
@@ -534,8 +543,8 @@ impl Windows {
         LISTED.with(|kept| *kept.borrow_mut() = info);
     }
 
-    /// The window facts `viewport` reports: its own for a nested child or a window showing a lifted layer, else those
-    /// [`child_info`](Self::child_info) gave, with the focus [`focus`](Self::focus) gave.
+    /// The window facts `viewport` reports: its own for a nested child, a window showing a lifted layer or one given
+    /// [its own](Self::child_info_of), else those [`child_info`](Self::child_info) gave, with the focus [`focus`](Self::focus) gave.
     pub fn facts(&self, viewport: ViewportId) -> ViewportInfo {
         facts_of(viewport)
     }

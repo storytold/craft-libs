@@ -221,7 +221,7 @@ fn paint_in_region(ctx: &Context, region: cursor::CursorRegion, art: &Art, at: P
 /// The drag preview, in `env`, the source's, and the drop mark of the running drag, with the payload's name in the mark
 /// or beside what the target keeps clear.
 fn paint_drag(ctx: &Context, env: &Env, painter: &egui::Painter, session: &drag::Ghost) {
-    if let Some((drag::Marked { mark, beside }, tokens)) = &session.mark {
+    if let Some((drag::Marked { mark, beside }, tokens)) = session.mark.as_ref().filter(|_| session.paints_mark) {
         paint_mark(painter, tokens, *mark);
         if let DragPreview::Named(name) = &session.preview {
             let record = RefCell::new(PaintRecord::default());

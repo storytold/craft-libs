@@ -34,7 +34,7 @@ pub fn has_lift_state(ctx: &egui::Context, owner: egui::ViewportId) -> bool {
     crate::runtime::windows::has_lift_state(ctx, owner)
 }
 
-/// Whether `viewport` was opened to show a lifted layer of its opener.
+/// Whether `viewport` was opened to show a lifted layer of its opener or a drop mark above the palettes.
 pub fn is_lifted(ctx: &egui::Context, viewport: egui::ViewportId) -> bool {
     crate::runtime::windows::is_lifted(ctx, viewport)
 }

@@ -47,7 +47,10 @@ pub use host::{KeyEquivalent, WindowFacts, WindowHost};
 pub(crate) use host::{clear_source_pointer, end_tracked_move, note_moved_pointer, note_source_pointer, system_pointer, system_primary_held};
 #[cfg(feature = "testing")]
 pub(crate) use lift::has_lift_state;
-pub(crate) use lift::{LiftOpen, LiftedButtons, begin_liftable, finish_lifted_input, keep_lifted_ghost, lift_layer, lifted_input};
+pub(crate) use lift::{
+    LiftOpen, LiftedButtons, begin_liftable, finish_lifted_input, keep_lifted_ghost, lift_drop_mark, lift_layer, lifted_input, lifts_drop_marks,
+    mark_is_lifted, shows_mark, shows_mark_of,
+};
 #[cfg(windows)]
 #[doc(hidden)]
 pub use native::route_root;
@@ -328,14 +331,17 @@ pub(crate) struct Record {
     /// The largest inner size its caller asks for, as the window's builder carries it.
     max_size: Option<Vec2>,
     /// For a popup window ([`show_popup`]) or a lifted layer's ([`lift_layer`]): the window its layer was opened from,
-    /// while the layer shows.
+    /// while the layer shows. For a drop mark's window ([`lift_drop_mark`]): the window the keys belong to.
     opener: Option<ViewportId>,
     /// The opener has a modal layer above the layer this window shows or an app-reported modal that opened after it.
     under_modal: bool,
-    /// The window shows a layer of its opener above the palettes ([`lift_layer`]).
+    /// The window shows a layer of its opener ([`lift_layer`]) or a drop mark ([`lift_drop_mark`]) above the palettes.
     lifted: bool,
     /// A lifted layer's window had the focus in the last frame, and its opener was asked to take it back.
     lift_focused: bool,
+    /// The window shows only the drop mark of a target in this other window ([`lift_drop_mark`]), whose points are this
+    /// many of its own.
+    marks: Option<(ViewportId, f32)>,
     /// The window an Escape nothing in this one takes goes to: the one it was opened from, where its spec says so
     /// (`WindowSpec::hands_on_cancel`).
     cancel_to: Option<ViewportId>,
@@ -408,7 +414,7 @@ pub(crate) fn first_route_while_hidden(ctx: &Context, viewport: ViewportId) -> O
     PerViewport::<Record>::with_existing(ctx, viewport, |record| record.first_route_while_hidden).flatten()
 }
 
-/// Whether the viewport shows a lifted layer of its opener.
+/// Whether the viewport shows a lifted layer of its opener or a drop mark.
 #[cfg(feature = "testing")]
 pub(crate) fn is_lifted(ctx: &Context, viewport: ViewportId) -> bool {
     PerViewport::<Record>::with_existing(ctx, viewport, |record| record.lifted).unwrap_or(false)

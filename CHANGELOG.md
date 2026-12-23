@@ -4,6 +4,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-contract: the drop mark under a dragged floating panel stays in place on macOS
+
+- On macOS, while a floating panel in a window of its own is dragged over a drop target, the target's mark shows at full
+  strength in a transparent, click-through window above the panel. That window stays over the target's window however
+  the panel moves. Before, the panel painted a copy of the mark, which slid along with the panel between its frames. On
+  Windows and Linux the panel still paints that copy.
+- `craft_ui_test_kit::windows::Windows::child_info_of` gives one child window facts of its own.
+
 ### craft-ui-contract, craft-ui-widgets, craft-ui-patterns: a drag sets the check boxes of a group of rows
 
 - In a preferences page, a drag that starts on a check box sets every enabled check box of the same group it passes to
