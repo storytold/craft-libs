@@ -1610,6 +1610,8 @@ fn key_scopes_at_focus(ctx: &Context, viewport: ViewportId) -> Option<(KeyScopes
         let keys = board.key_scopes(&chain)?;
         let mut from = Vantage { viewport: Some(viewport), ..board.here.clone() };
         from.external_modal = external_modal;
+        // `here` holds the running pass's; `modal_open` stays, a modal layer in any window blocks them all.
+        from.dialog_keys = board.views.get(&viewport).is_some_and(|view| view.dialog_keys);
         match from.focused.iter_mut().find(|(at, _)| *at == viewport) {
             Some((_, focused)) => focused.clone_from(&chain),
             None => from.focused.push((viewport, chain.clone())),
@@ -3248,14 +3250,24 @@ pub(crate) mod raw_focus_tests {
             board.chains.insert(child, (stop, CommandChain::default().pushed(scope, b)));
             board.here.focused = vec![(child, vec![b]), (ViewportId::ROOT, vec![a])];
         });
-        let runs = if hold {
-            hold_runs_now(&ctx, child, &Layout::default(), &chord_input(&chord))
-        } else if app {
-            app_runs_now(&ctx, child, &chord)
-        } else {
-            runs_now(&ctx, child, &chord)
+        let runs = || {
+            if hold {
+                hold_runs_now(&ctx, child, &Layout::default(), &chord_input(&chord))
+            } else if app {
+                app_runs_now(&ctx, child, &chord)
+            } else {
+                runs_now(&ctx, child, &chord)
+            }
         };
-        assert!(runs, "a key in a child window reaches that window's instance, hold={hold}");
+        assert!(runs(), "a key in a child window reaches that window's instance, hold={hold}");
+        // A dialog that owns the keys of one window: only that window's keys stay in it.
+        with(&ctx, |board| board.here.dialog_keys = true);
+        assert!(runs(), "the parent's dialog does not take the child window's keys, hold={hold}");
+        with(&ctx, |board| {
+            board.here.dialog_keys = false;
+            board.views.entry(child).or_default().dialog_keys = true;
+        });
+        assert!(!runs(), "the child window's own dialog does, hold={hold}");
         Ok(())
     }
 }
