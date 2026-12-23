@@ -93,13 +93,13 @@ pub struct PageViewState {
     pub cover: bool,
     /// Right-to-left reading order ([`LayoutOptions::rtl`]): two-page spreads are the mirror image
     /// of left to right, the earlier page of each pair on the right and the cover alone left of the
-    /// centre line, while a page alone at the end stays centred (PdfCraft's #2339); a new view with
-    /// `offset.0` left at 0 and no go-to starts at the right edge of the row it shows, where
-    /// reading begins; at a spread's edge plain Left turns forward and Right back, while Cmd or
-    /// Ctrl with them, Page Up and Down, Home, End, Up and Down keep document order. Right-to-left
-    /// columns turn with the arrows in document order and open at the left edge. The view lays out
-    /// with this value, not the `rtl` of the options it is given, as it does for `display`, `cover`
-    /// and `continuous`.
+    /// centre line, while a page alone at the end, or the only page without a cover, stays centred
+    /// (PdfCraft's #2339); a new view with `offset.0` left at 0 and no go-to starts at the right
+    /// edge of the row it shows, where reading begins; at a spread's edge plain Left turns forward
+    /// and Right back, while Cmd or Ctrl with them, Page Up and Down, Home, End, Up and Down keep
+    /// document order. Right-to-left columns turn with the arrows in document order and open at the
+    /// left edge. The view lays out with this value, not the `rtl` of the options it is given, as it
+    /// does for `display`, `cover` and `continuous`.
     pub rtl: bool,
     /// Separate pages with a gap and shadow; off joins adjacent page edges.
     pub page_gaps: bool,

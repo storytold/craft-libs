@@ -110,8 +110,9 @@ pub struct LayoutOptions {
     /// Right-to-left reading order. [`PageDisplay::Columns`]: rows run right to left (the first
     /// page in the right-hand slot, and a short last row sits under it). [`PageDisplay::TwoUp`]:
     /// the mirror image of left to right: the earlier page of each spread sits on the right, the
-    /// cover sits alone left of the centre line, and a page left alone at the end (or the only
-    /// page) is centred, as it is left to right.
+    /// cover sits alone left of the centre line, and a page left alone at the end is centred, as
+    /// it is left to right; so is the only page without a cover, while with one the only page is
+    /// the cover and keeps its slot.
     pub rtl: bool,
 }
 
@@ -168,9 +169,10 @@ pub struct PagedLayout {
 /// - [`PageDisplay::TwoUp`]: pages in pairs, each pair centred and a shorter page centred vertically
 ///   on the taller one; with a cover the first page sits alone right of the centre line (the
 ///   content is at least two cover widths and a gap wide, so it stays clear of the line and
-///   inside), and a page alone at the end is centred. With
+///   inside), and a page alone at the end, or the only page without a cover, is centred. With
 ///   [`rtl`](LayoutOptions::rtl) the rows are the mirror image: the earlier page of a pair sits on
-///   the right and the cover alone left of the centre line; a page alone at the end stays centred.
+///   the right and the cover alone left of the centre line; a page alone at the end stays centred,
+///   and the only page, when it is the cover, keeps the cover's slot.
 /// - [`PageDisplay::Columns`]: rows of as many slots as fit (`(width - gap) / (slot + gap)`,
 ///   at least `min_columns`, at most the page count), each slot as wide as the widest page plus
 ///   the markup area; a narrower page is centred in its slot, keeping its markup area beside it.
