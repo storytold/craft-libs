@@ -115,6 +115,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
   the ones it doesn't find: the font isn't installed, or its file couldn't be read or has changed since the catalog's
   scan.
 
+### craft-ui-canvas, craft-draw: the active artboard's name is semibold
+
+- `Pasteboard` draws the name of the active artboard in the semibold face and the other names in the regular one; the
+  colours stay. The name's click area and its cut follow the wider text, and so does the label area of
+  `ArtboardOverlay`, for every board of its selection.
+
 ### craft-font-catalog: reading parts of a cataloged font file
 
 - `FaceInfo::is_file_current` says whether a face's file is still the one the catalog read.

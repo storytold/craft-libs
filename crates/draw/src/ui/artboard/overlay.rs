@@ -19,7 +19,7 @@ use craft_ui::contract::{
     Access, Common, Component, Cx, Focus as _, MeasureCx, Name, NoValue, Outcome, PaintUi, PartsCx, Pointer as _, Props as _, Remember as _, Role,
     Styled as _, WordSetCx as _,
 };
-use craft_ui::primitives::{PaintShape, StrokeColor, StrokeWidth, TextRun};
+use craft_ui::primitives::{PaintShape, Span, StrokeColor, StrokeWidth, TextRun};
 use craft_ui::runtime::env::Label;
 use craft_ui::runtime::focus::KeyUse;
 use craft_ui::style::{ComponentStyle, DataColor, Flags, HandleLook, StyleColor, StyleCx, TypeRole};
@@ -192,6 +192,12 @@ impl<'a> ArtboardOverlay<'a> {
     /// The boards; under `labels_only` none counts as selected.
     fn boards(&self) -> Boards<'a> {
         Boards { items: self.items, selected: if self.labels_only.is_some() { &[] } else { self.selected } }
+    }
+
+    /// Where each board's name shows ([`name_rect`]). Every selected board is taken as one the `Pasteboard` marks
+    /// active (its name semibold), also under `labels_only`, which only empties [`Self::boards`]'s selection.
+    fn name_rects(&self, cx: &PartsCx<'_, Self>, view: &craft_behavior::CanvasView) -> Vec<Option<Rect>> {
+        self.items.iter().enumerate().map(|(index, item)| name_rect(cx, view, item, self.selected.contains(&index))).collect()
     }
 
     /// What a press follows; under `labels_only` no Shift or double click has a meaning of its own.
@@ -440,9 +446,10 @@ impl<'a> ArtboardOverlay<'a> {
 /// Where the `Pasteboard` shows board `item`'s name: a caption above the board's top-left corner on screen, as wide
 /// as the name (elided to the board's width); `None` while the board is narrower than the name's readable least, when
 /// the `Pasteboard` shows no name.
-fn name_rect(cx: &PartsCx<'_, ArtboardOverlay<'_>>, view: &craft_behavior::CanvasView, item: &ArtboardItem) -> Option<Rect> {
+fn name_rect(cx: &PartsCx<'_, ArtboardOverlay<'_>>, view: &craft_behavior::CanvasView, item: &ArtboardItem, active: bool) -> Option<Rect> {
     let rect = item.rect.abs();
-    let run = TextRun::new(&item.name).role(TypeRole::Caption).elide();
+    let name = Span::new(&item.name);
+    let run = TextRun::spans(vec![if active { name.strong() } else { name }]).role(TypeRole::Caption).elide();
     let quad = view.quad(rect);
     let width = quad.iter().map(|p| p.x).fold(f32::NEG_INFINITY, f32::max) - quad.iter().map(|p| p.x).fold(f32::INFINITY, f32::min);
     if item.name.is_empty() || width < cx.least(&run).width {
@@ -529,7 +536,7 @@ impl Component for ArtboardOverlay<'_> {
         let Some(space) = canvas_space(&cx.env) else { return };
         let view = space.view;
         if let Some(cursor) = &self.labels_only {
-            self.names = self.items.iter().map(|item| name_rect(cx, &view, item)).collect();
+            self.names = self.name_rects(cx, &view);
             for (index, item) in self.items.iter().enumerate() {
                 let Some(name) = self.names[index] else { continue };
                 cx.part(LABEL.at(index as u64), half_open(label_area(&view, item, name), None))
@@ -582,7 +589,7 @@ impl Component for ArtboardOverlay<'_> {
             let after_press = !held || frame.release.is_some();
             let again =
                 cx.recall::<LabelPressed>().0.filter(|&(_, time)| after_press && frame.time - time <= MULTI_CLICK_TIME).map(|(index, _)| index);
-            self.names = self.items.iter().map(|item| name_rect(cx, &view, item)).collect();
+            self.names = self.name_rects(cx, &view);
             for (index, item) in self.items.iter().enumerate() {
                 let area = match self.names[index] {
                     Some(name) => label_area(&view, item, name),
