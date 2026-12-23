@@ -193,17 +193,20 @@ fn a_floating_card_sits_beside_the_page_when_there_is_room_and_over_its_edge_whe
 
 /// Over a page view that keeps a markup area beside each page, a tracked change's card stays in that area at any zoom, so
 /// it never hides the text under review: Page Width shows it whole, and at a larger zoom scrolling sideways does. A
-/// comment's card takes typing, so it stays whole in view instead. Right to left, the area is on the page's left.
+/// comment's card takes typing, so it stays whole in view instead. Right to left, the area is on the page's left. Two
+/// pages up keep no area to scroll to, so there the tracked change's card stays whole in view as well.
 #[trial]
 fn a_revision_card_stays_beside_a_zoomed_page_and_scrolls_into_view() {
-    for (display, fit) in [(PageDisplay::Columns, Fit::None), (PageDisplay::Single, Fit::None), (PageDisplay::Single, Fit::Width)] {
+    let displays =
+        [(PageDisplay::Columns, Fit::None), (PageDisplay::Single, Fit::None), (PageDisplay::Single, Fit::Width), (PageDisplay::TwoUp, Fit::None)];
+    for (display, fit) in displays {
         let mut start = PageViewState::default();
         (start.display, start.fit, start.zoom) = (display, fit, 2.0);
         let view = Rc::new(RefCell::new(start));
         // The room, the page and the comment's card of the last pass.
         let seen = Rc::new(RefCell::new([Rect::NOTHING; 3]));
         let (shown_view, shown) = (view.clone(), seen.clone());
-        let (pages, comment) = (DemoPages::new(1), thread(1, "Note"));
+        let (pages, comment) = (DemoPages::new(2), thread(1, "Note"));
         let deletion = Revision { kind: RevisionKind::Deleted, heading: "Bo".into(), details: vec!["Deleted: word".into()] };
         let mut fixture = Fixture::new(move |ui| {
             let options = LayoutOptions { markup: 216.0, ..LayoutOptions::WORD };
@@ -212,7 +215,9 @@ fn a_revision_card_stays_beside_a_zoomed_page_and_scrolls_into_view() {
             let Some(page) = out.pages.first() else { return };
             // The card fills the area but for a gap on each side, as WordCraft's do.
             let width = (options.markup * page.scale) as f32 - 2.0 * Env::of(ui).tokens.space.gap.row;
-            let items = [BalloonItem::revision(&deletion, 0, pos2(100.0, 40.0)), BalloonItem::thread(&comment, 0, pos2(100.0, 140.0))];
+            // Both on the first page in view: scrolled to its side, a zoomed spread shows its other page.
+            let items =
+                [BalloonItem::revision(&deletion, page.page, pos2(100.0, 40.0)), BalloonItem::thread(&comment, page.page, pos2(100.0, 140.0))];
             let mut state = CommentsPanelState::default();
             let balloons = CommentBalloons::new("Comments", &out.pages, &items, &mut state).width(width);
             let cards = ui.scope_builder(UiBuilder::new().max_rect(room), |ui| balloons.show(ui)).inner.cards;
@@ -225,8 +230,12 @@ fn a_revision_card_stays_beside_a_zoomed_page_and_scrolls_into_view() {
             fixture.direction(direction).settle();
             let [room, page, comment] = *seen.borrow();
             let card = revision(&fixture);
-            let beside = if direction.is_rtl() { card.right() <= page.left() } else { card.left() >= page.right() };
-            assert!(beside, "{case}: the deletion's card is beside the page: {card:?} {page:?}");
+            if display == PageDisplay::TwoUp {
+                assert!(room.contains_rect(card), "{case}: with no area, the deletion's card is whole in view: {card:?} in {room:?}");
+            } else {
+                let beside = if direction.is_rtl() { card.right() <= page.left() } else { card.left() >= page.right() };
+                assert!(beside, "{case}: the deletion's card is beside the page: {card:?} {page:?}");
+            }
             assert!(room.contains_rect(comment), "{case}: the comment's card is whole in view: {comment:?} in {room:?}");
 
             view.borrow_mut().offset.0 = if direction.is_rtl() { -10_000.0 } else { 10_000.0 };

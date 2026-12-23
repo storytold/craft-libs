@@ -101,7 +101,7 @@ pub struct LayoutOptions {
     /// gaps off: pages are then sized in whole device pixels so no hairline seams show).
     pub page_gaps: bool,
     /// Page points beside each page for comment and revision balloons (WordCraft's markup area,
-    /// 216 pt when shown), or 0.
+    /// 216 pt when shown), or 0. [`PageDisplay::TwoUp`] keeps none.
     pub markup: f64,
     /// [`PageDisplay::Columns`]: at least this many pages across.
     pub min_columns: usize,

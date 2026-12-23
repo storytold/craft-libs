@@ -113,7 +113,8 @@ pub enum BalloonPlace {
 /// - A dashed leader runs on the page to the page's edge, a solid one on to the card.
 /// - Without room beside the pages, a comment's card, which takes typing, floats over their edge to stay whole in view.
 ///   A revision's card stays in its [`Column`](BalloonPlace::Column), for the page view to scroll to: over the page it
-///   would hide the text under review.
+///   would hide the text under review. With no markup area beside its page to hold it ([`PlacedPage::markup`]), it
+///   floats too.
 #[must_use = "show the balloons with `show`"]
 #[derive(Pattern)]
 pub struct CommentBalloons<'a> {
@@ -206,7 +207,8 @@ impl<'a> CommentBalloons<'a> {
             pages.iter().map(|page| page.rect.right()).fold(f32::NEG_INFINITY, f32::max) + gap
         };
         // A card always lies whole inside the room: without room beside the pages it floats over their edge, so
-        // its text is never cut off by the room's clip. Only a revision's card stays in the column.
+        // its text is never cut off by the room's clip. Only a revision's card stays in the column, if the markup area
+        // beside its page holds it: the view scrolls there.
         let x_of = |page: &PlacedPage, item: BalloonItem<'_>| {
             let preferred = match place {
                 BalloonPlace::Column => column,
@@ -214,7 +216,7 @@ impl<'a> CommentBalloons<'a> {
                 BalloonPlace::Floating => page.rect.right() + gap,
             };
             match (place, item) {
-                (BalloonPlace::Column, BalloonItem::Revision { .. }) => preferred,
+                (BalloonPlace::Column, BalloonItem::Revision { .. }) if gap + width <= page.markup => preferred,
                 _ => preferred.min(room.right() - width).max(room.left()),
             }
         };

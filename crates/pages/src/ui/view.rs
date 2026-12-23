@@ -274,6 +274,9 @@ pub struct PlacedPage {
     pub scale: f64,
     /// The part of the page's height that shows (screen points from its top).
     pub band: (f32, f32),
+    /// The width the layout keeps beside the page for balloons ([`LayoutOptions::markup`]), screen points; 0 where it
+    /// keeps none, as in [`PageDisplay::TwoUp`].
+    pub markup: f32,
     /// The page beside this one in its row (its spread's other page), placed as this one is, though it may be off screen
     /// and so not in [`PageBody::pages`]; `None` for a page alone in its row. It has no picture and no partner of its
     /// own. The rulers read a spread's spine from it, which a scroll that leaves the other page out of view must not move.
@@ -288,7 +291,7 @@ impl PlacedPage {
     /// Page `page` at `rect` on screen, `scale` screen points to a page point, with `band` the visible part of its height in
     /// screen points; its picture `Missing` until [`showing`](Self::showing) says what it shows.
     pub const fn new(page: usize, rect: Rect, scale: f64, band: (f32, f32)) -> Self {
-        PlacedPage { page, rect, scale, band, partner: None, picture: TextureState::Missing, picture_revision: None }
+        PlacedPage { page, rect, scale, band, markup: 0.0, partner: None, picture: TextureState::Missing, picture_revision: None }
     }
 
     /// The page with `picture` as what its picture shows this pass.
@@ -933,6 +936,7 @@ impl Seen {
             geo: Arc::new(Placed {
                 layout: PagedLayout::default(),
                 scale: SCREEN_POINTS_PER_POINT,
+                markup: 0.0,
                 row: 0..0,
                 doc: DocRect::ZERO,
                 pages: DocRect::ZERO,
@@ -1221,7 +1225,7 @@ fn run_pass(
             let rect = drawn_frame.screen_rect(&drawn.layout.rects[page], &shown, pixel_scale, state.page_gaps);
             let ratio = shown.zoom / drawn_frame.zoom;
             let band = (drawn.layout.bands[page].0 as f32 * ratio as f32, drawn.layout.bands[page].1 as f32 * ratio as f32);
-            Some(PlacedPage::new(page, rect, drawn.scale * ratio, band))
+            Some(PlacedPage { markup: (drawn.markup * ratio) as f32, ..PlacedPage::new(page, rect, drawn.scale * ratio, band) })
         })
         .collect();
     let slot = PaintSlot::reserve(&ui.painter_at(cx.rect));
@@ -1275,7 +1279,7 @@ fn run_pass(
         let place = |page: usize| {
             let rect = drawn_frame.screen_rect(&drawn.layout.rects[page], &shown, pixel_scale, state.page_gaps);
             let band = (drawn.layout.bands[page].0 as f32 * ratio as f32, drawn.layout.bands[page].1 as f32 * ratio as f32);
-            PlacedPage::new(page, rect, drawn.scale * ratio, band)
+            PlacedPage { markup: (drawn.markup * ratio) as f32, ..PlacedPage::new(page, rect, drawn.scale * ratio, band) }
         };
         // The page beside `placed` in its row, though it is out of view: a spread keeps its spine while one of its pages shows.
         let columns = drawn.layout.columns.max(1);
@@ -1853,6 +1857,8 @@ struct Placed {
     layout: PagedLayout,
     /// Screen points per page point.
     scale: f64,
+    /// The width of the markup area kept beside each page, screen points.
+    markup: f64,
     /// The pages that show: all when continuous, else the current page or spread.
     row: Range<usize>,
     /// The scroll area in content coordinates: the pages that show with the margins above and below them.
@@ -2025,12 +2031,12 @@ impl Geometry<'_> {
         let whole = DocRect::new(0.0, 0.0, layout.size.width, layout.size.height);
         let pages = row.clone().map(|p| band_rect(&layout, p)).reduce(|a, b| a.union(b));
         let doc = pages.map_or(whole, |shown| DocRect::new(0.0, shown.y0 - self.spacing.margin, layout.size.width, shown.y1 + self.spacing.margin));
-        // The layout keeps the markup area right of each page. Right to left the balloons are left of the pages, so the
-        // view scrolls that much further left instead of right.
-        let left = if self.rtl && options.display != PageDisplay::TwoUp { crate::layout::sane_extent(options.markup) * scale } else { 0.0 };
-        let doc = doc - craft_behavior::kurbo::Vec2::new(left, 0.0);
+        // The layout keeps the markup area right of each page; two pages up have none. Right to left the balloons are left
+        // of the pages, so the view scrolls that much further left instead of right.
+        let markup = if options.display == PageDisplay::TwoUp { 0.0 } else { crate::layout::sane_extent(options.markup) * scale };
+        let doc = doc - craft_behavior::kurbo::Vec2::new(if self.rtl { markup } else { 0.0 }, 0.0);
         let scroll_rows = scroll_rows(&layout, &options, self.viewport.height, self.spacing.margin);
-        Placed { layout, scale, row, doc, pages: pages.unwrap_or(whole), scroll_rows }
+        Placed { layout, scale, markup, row, doc, pages: pages.unwrap_or(whole), scroll_rows }
     }
 }
 
