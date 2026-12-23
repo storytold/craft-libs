@@ -100,8 +100,8 @@ enum Held {
     /// A press on a board that does not move (a locked board, a double click).
     #[default]
     Hold,
-    /// The boards `indices` move; a click that stays a click narrows a larger selection to `narrow`. `by` is the move
-    /// shown now.
+    /// The boards `indices` move; a click that stays a click narrows a larger selection to `narrow`, and one on a
+    /// selected board's name label reports that board again. `by` is the move shown now.
     Move { indices: Vec<usize>, copy: bool, narrow: Option<usize>, rect: DocRect, run: Run<DocVec>, start: Point, by: Option<DocVec> },
     /// Board `index`, whose rect was `rect` at the press, resized by `handle`.
     Resize { index: usize, rect: DocRect, handle: [i8; 2], run: Run<DocRect> },
@@ -130,9 +130,10 @@ struct LabelPressed(Option<(usize, f64)>);
 ///   to the boards' edges); a locked board selects and never moves. Under [`ArtboardRules::move_by_label`] a press on
 ///   a board's name label or on its [`content`](ArtboardItem::content) does the same, and a press inside a board off
 ///   its content is left to the canvas's tool (the [`ArtboardTool`](super::ArtboardTool) reports `HandOff`). The
-///   second press of a double click on the label is left to the `Pasteboard`'s name beneath (its rename). The
-///   active board's eight handles resize it (Shift on a corner keeps proportions, also when Shift goes down mid-drag;
-///   Alt about the centre).
+///   second press of a double click on the label is left to the `Pasteboard`'s name beneath (its rename). A
+///   click on a selected board's label reports `Select` as well, on its release (a locked board's on the press): an app
+///   may show a board as selected for a layer inside it, and the click picks the board itself. The active board's eight
+///   handles resize it (Shift on a corner keeps proportions, also when Shift goes down mid-drag; Alt about the centre).
 /// - Under [`ArtboardRules`]: Shift-click toggles a board, Shift-drag inside a board draws a new one, Alt-drag moves a
 ///   copy, a double click reports `OpenOptions`.
 /// - The boards, then the active board's handles, are one Tab stop. On a focused part the arrows move the selected
@@ -238,7 +239,8 @@ impl<'a> ArtboardOverlay<'a> {
                     } else if rules.open_on_double_click && press.double_pressed() {
                         self.events.push(ArtboardEvent::OpenOptions { index });
                     } else if item.locked {
-                        if boards.selected != [index] {
+                        // As below, a press on the name picks the board itself; it cannot become a move.
+                        if boards.selected != [index] || part.key == LABEL {
                             self.events.push(ArtboardEvent::Select { indices: vec![index], mods });
                         }
                     } else {
@@ -247,6 +249,10 @@ impl<'a> ArtboardOverlay<'a> {
                         if boards.selected.contains(&index) {
                             if boards.selected.len() > 1 {
                                 indices = boards.movable();
+                                narrow = Some(index);
+                            } else if part.key == LABEL {
+                                // The app may show a board as selected for a layer inside it: a click on the name
+                                // picks the board itself.
                                 narrow = Some(index);
                             }
                         } else {
@@ -280,7 +286,7 @@ impl<'a> ArtboardOverlay<'a> {
                         _ => {}
                     }
                 }
-                PressPhase::Release { pos, .. } => {
+                PressPhase::Release { pos, click, .. } => {
                     let to = space.view.to_doc(pos);
                     let mods = press.mods;
                     match std::mem::take(&mut held) {
@@ -292,7 +298,7 @@ impl<'a> ArtboardOverlay<'a> {
                                     event,
                                     copy,
                                 }));
-                            } else if let Some(only) = narrow {
+                            } else if let Some(only) = narrow.filter(|_| click) {
                                 self.events.push(ArtboardEvent::Select { indices: vec![only], mods });
                             }
                         }

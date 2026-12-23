@@ -2,9 +2,11 @@
 //! collection, and an install that would put a second family of the same name beside another is noticed first.
 
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 
 use crate::index::Family;
-use crate::installed::InstalledFamily;
+use crate::installed::{InstalledFamily, same_family_name};
+use crate::panel::jobs::{Kind, Running};
 use crate::store::{RemoveRequest, StoreFamily};
 use crate::{FaceInfo, Source};
 
@@ -13,6 +15,12 @@ use crate::{FaceInfo, Source};
 pub(crate) struct StoreKey {
     pub source: String,
     pub family: String,
+}
+
+impl From<&StoreFamily> for StoreKey {
+    fn from(family: &StoreFamily) -> Self {
+        Self { source: family.source.clone(), family: family.family.clone() }
+    }
 }
 
 /// What else on this machine has a catalogue family's name or one of its PostScript names.
@@ -51,7 +59,7 @@ impl Installs {
     pub(crate) fn new(installed: &[InstalledFamily], families: Vec<StoreFamily>) -> Installs {
         let mut me = Installs { families, ..Installs::default() };
         for family in &me.families {
-            let key = StoreKey { source: family.source.clone(), family: family.family.clone() };
+            let key = StoreKey::from(family);
             me.store_names.entry(family.family.to_lowercase()).or_default().push(key);
         }
         for face in installed.iter().flat_map(|f| f.faces.iter()) {
@@ -85,9 +93,29 @@ impl Installs {
 
     /// The store family whose folder holds `face`: the innermost one.
     pub(crate) fn owner(&self, face: &FaceInfo) -> Option<StoreKey> {
-        let path = face.path.as_ref()?;
-        let family = self.families.iter().filter(|f| path.starts_with(&f.dir)).max_by_key(|f| f.dir.components().count())?;
-        Some(StoreKey { source: family.source.clone(), family: family.family.clone() })
+        if face.source != Source::Store {
+            return None;
+        }
+        self.family_at(face.path.as_deref()?).map(StoreKey::from)
+    }
+
+    fn family_at(&self, path: &Path) -> Option<&StoreFamily> {
+        self.families.iter().filter(|f| path.starts_with(&f.dir)).max_by_key(|f| f.dir.components().count())
+    }
+
+    /// The recorded family when all files belong to the same store folder.
+    pub(crate) fn owner_of_files(&self, files: &[PathBuf]) -> Option<&StoreFamily> {
+        let owner = self.family_at(files.first()?)?;
+        files.iter().all(|file| self.family_at(file) == Some(owner)).then_some(owner)
+    }
+
+    /// Whether a non-removal job belongs to the store fonts shown on an Installed card.
+    pub(crate) fn installed_job(&self, family: &InstalledFamily, job: &Running) -> bool {
+        if family.source != Source::Store || job.kind == Kind::Preview {
+            return false;
+        }
+        let mut owners = family.faces.iter().filter_map(|face| self.owner(face)).peekable();
+        if owners.peek().is_some() { owners.any(|key| job.matches(&key.source, &key.family)) } else { same_family_name(&job.family, &family.name) }
     }
 
     /// The store's faces of `family` of `source`: those in its own folder, and those of its name in no family's.
@@ -146,11 +174,13 @@ impl Installs {
 
     /// The removal of the store family `key`, whole: its folder and the files the catalog found in it.
     pub(crate) fn removal(&self, key: &StoreKey) -> Option<RemoveRequest> {
-        let family = self.families.iter().find(|f| f.source == key.source && f.family == key.family)?;
+        let family = self.families.iter().find(|f| f.source == key.source && same_family_name(&f.family, &key.family))?;
         let mut files = vec![family.dir.clone()];
         files.extend(self.own.get(&lower(&key.source, &key.family)).into_iter().flatten().filter_map(|f| f.path.clone()));
         files.sort();
         files.dedup();
-        Some(RemoveRequest::new(key.family.clone(), files, true))
+        let mut request = RemoveRequest::new(key.family.clone(), files, true);
+        request.target = Some(family.clone());
+        Some(request)
     }
 }
