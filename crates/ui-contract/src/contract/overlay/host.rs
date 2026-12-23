@@ -8,14 +8,15 @@ use super::popups;
 use super::props::{Outside, Overlay, UnfocusedEscape};
 use crate::runtime::access::{self};
 use crate::runtime::egui::areas::{self, LayerSpec};
-use crate::runtime::env::Env;
+use crate::runtime::env::{Env, MotionPolicy};
 use crate::runtime::focus::{self, FocusPolicy};
 use crate::runtime::layout_memory;
 use crate::runtime::memory::{MemoryStage, sub};
 use crate::runtime::motion::{self, Driver};
 use crate::runtime::overlay::{self, Backdrop, CloseReason, OpenEntry, Rank};
 use crate::runtime::windows::{self, LiftOpen, PopupOpen, PopupRoom, WindowSpec};
-use craft_behavior::{MotionKind, Playback};
+use craft_behavior::{MotionKind, MotionMode, Playback};
+use craft_host::target::Os;
 use egui::{Context, Id, Pos2, Rect, Ui, Vec2};
 
 /// What the host reads for one layer.
@@ -177,6 +178,15 @@ fn close_family(ctx: &Context, layer: &Layer<'_>, closing: bool, memory: &mut La
 /// The egui layer id of the layer `id`.
 fn area_id(id: Id) -> Id {
     sub(id, "area")
+}
+
+/// The motion policy a layer of `overlay` opens and closes by in the running viewport: `policy`, or no motion where the
+/// layer shows in a popup window of its own ([`host_in_popup`]) on Windows. A partly transparent window does not blend
+/// with the desktop there, so a fade would show the layer as a black box.
+pub(crate) fn layer_motion(ctx: &Context, overlay: &Overlay, policy: MotionPolicy) -> MotionPolicy {
+    let own_window = windows::os_of(ctx) == Os::Windows && !overlay.is_full_window() && windows::popup_room(ctx).is_some();
+    let mode = if own_window { MotionMode::Off } else { policy.mode };
+    MotionPolicy { mode, ..policy }
 }
 
 /// The overlay host: shows `body` on an egui layer for `layer` and decides its dismissal. A layer opened in a palette
