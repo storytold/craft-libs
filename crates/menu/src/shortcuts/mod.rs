@@ -77,7 +77,7 @@
 //! lists (hidden entries keep their keys and still count in conflicts), and whether the footer
 //! offers Undo and Redo over the dialog's history or one button that steps the last change
 //! ([`UndoButtons`]), and whether a chord pressed into a row's shortcut cell is committed at once
-//! or waits there for Accept ([`CellEdit`]).
+//! or waits there for Accept ([`CellEdit`]). [`Options::own_window`] opens the dialog in an OS window of its own.
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -89,6 +89,7 @@ use craft_ui::contract::{Animate as _, Bind, NoValue, Pattern, Props as _, SaveK
 use craft_ui::dialog::{Dialog, DialogOutput};
 use craft_ui::runtime::commands::Commands as _;
 use craft_ui::runtime::overlay::CloseReason;
+use craft_ui::runtime::windows::WindowHost;
 use craft_ui::sections::{DialogRole, FooterButton};
 use egui::{Response, Ui};
 
@@ -536,6 +537,13 @@ pub struct Options {
     pub keyboard_place: KeyboardPlace,
     /// [`DialogFit::Content`]: how large the editable dialog opens when [`size`](Self::size) gives no size.
     pub fit: DialogFit,
+    /// false: [`ShortcutsDialog::show`] draws the dialog as a layer in the app's window. true: it opens the dialog in
+    /// an OS window of its own, which the user can move off the app's window, to another display say. The dialog stays
+    /// modal: the app's windows take no input until it closes, and the window's close is Cancel. With no
+    /// [`size`](Self::size) and [`DialogFit::Content`] the window opens at a moderate fixed size, as a catalog's table
+    /// can be taller than the display. Where no OS window can open (the web, or over a full-screen app window) the
+    /// dialog is the layer.
+    pub own_window: bool,
     /// [`CapNames::Elided`]: how the keyboard pane's keys write their commands' names.
     pub cap_names: CapNames,
     /// false: a reassignment's message offers its own Undo, also beside the footer's Undo and Redo (which an editable
@@ -610,6 +618,7 @@ impl Default for Options {
             keyboard: false,
             keyboard_place: KeyboardPlace::Below,
             fit: DialogFit::Content,
+            own_window: false,
             cap_names: CapNames::Elided,
             single_undo: false,
             match_case: false,
@@ -855,7 +864,7 @@ impl<'a> ShortcutsDialog<'a> {
     }
 
     /// A modal, resizable dialog with the body, Undo, Redo, Reset All…, Cancel and OK; the window's close is
-    /// Cancel. The dialog's place and size are remembered.
+    /// Cancel. The dialog's place and size are remembered. With [`Options::own_window`] it is an OS window of its own.
     pub fn show(self, ui: &mut Ui, state: &mut DialogState) -> ShortcutsOutput {
         let say = Say::of(ui);
         let key = self.automation_key.clone();
@@ -910,6 +919,11 @@ impl<'a> ShortcutsDialog<'a> {
 const READ_ONLY_WIDTH: f32 = 560.0;
 /// The height a read-only shortcuts dialog opens at, in points.
 const READ_ONLY_HEIGHT: f32 = 480.0;
+
+/// The size the dialog's own OS window ([`Options::own_window`]) opens at when the options give none, in points.
+const OWN_WINDOW_SIZE: egui::Vec2 = egui::vec2(1040.0, 800.0);
+/// The least size the user may resize the dialog's own OS window to, in points.
+const OWN_WINDOW_LEAST: egui::Vec2 = egui::vec2(560.0, 480.0);
 
 /// What a footer button does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1024,19 +1038,23 @@ fn frame(ui: &mut Ui, env: &mut Env<'_>, state: &mut DialogState, key: Option<st
     let window = !reference && env.options.fit == DialogFit::Window;
     // The whole window, which the dialog's placement holds to the room inside the screen inset.
     let window_size = window.then(|| ui.ctx().content_rect().size());
-    let size = asked.or(reference.then_some(egui::vec2(READ_ONLY_WIDTH, READ_ONLY_HEIGHT))).or(window_size);
+    // Whether the dialog stands in an OS window of its own in this pass; where none can open it is the layer it is
+    // without the option, at the layer's size.
+    let own_window = env.options.own_window && WindowHost::of(ui.ctx()).opens_windows();
+    let size = asked.or(reference.then_some(egui::vec2(READ_ONLY_WIDTH, READ_ONLY_HEIGHT))).or(window_size).or(own_window.then_some(OWN_WINDOW_SIZE));
     let session = RefCell::new(Session { env, state });
     let dialog = Dialog::new(title);
     let dialog = match key {
         Some(key) => dialog.automation_key(key),
         None => dialog,
     };
+    let dialog = dialog.resizable(true).overlay(|overlay| match size {
+        Some(size) if own_window => overlay.size(size).min_size(size.min(OWN_WINDOW_LEAST)),
+        Some(size) => overlay.size(size),
+        None => overlay,
+    });
+    let dialog = if own_window { dialog.viewport() } else { dialog };
     let shown = dialog
-        .resizable(true)
-        .overlay(|overlay| match size {
-            Some(size) => overlay.size(size),
-            None => overlay,
-        })
         .remember(SaveKey::new("craft_menu.shortcuts"))
         .outer_gesture(true)
         .collection_body()
