@@ -104,6 +104,11 @@ See the [release notes](CHANGELOG.md) for included functionality and known limit
 - [`craft-dav`](crates/dav/README.md): WebDAV multistatus documents (RFC 4918) with the CalDAV and
   CardDAV namespaces, from MailCraft: read fail-closed into a bounded `craft-xml` tree with fixed
   prefixes, and the successful properties of each response. No I/O.
+- [`craft-bizchart`](crates/bizchart/README.md): layout for business charts: a chart specification
+  (versioned JSON) in, a display list of rectangles, lines, paths and text anchors in points out.
+  Stacked, 100% and clustered charts and waterfalls, as columns and as bars, with totals, shares
+  that can add up to 100, number formats and colours set by hand. The app brings the fonts and draws
+  the list.
 - [`craft-browse`](crates/browse/README.md): browsing: standard folders, volumes and lazy folder
   listings, linked-file statuses kept current, file thumbnails decoded by the app in jobs, and
   (`ui` feature) the tile grid, media bin, places tree, compare tile, links list and relink dialog.
