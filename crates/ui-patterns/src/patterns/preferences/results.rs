@@ -142,20 +142,27 @@ pub(super) fn show_marked<R>(ui: &mut Ui, mark: Option<&Mark>, key: &str, draw: 
     drawn
 }
 
-/// The results by their labels, keyed by position.
+/// A result's identity: the id of its page and its setting's key. A press kept while the results change activates the
+/// same setting, or nothing when that setting no longer matches.
+type ResultKey = (String, String);
+
+/// The results by their labels, keyed by page and setting.
 struct Results<'a>(&'a [search::Suggestion]);
 
-impl DisplayOrder<usize> for Results<'_> {
+impl Results<'_> {
+    /// The result `key` names, if it is still among them.
+    fn find(&self, key: &ResultKey) -> Option<&search::Suggestion> {
+        self.0.iter().find(|result| result.page == key.0 && result.key == key.1)
+    }
+}
+
+impl DisplayOrder<ResultKey> for Results<'_> {
     fn len(&self) -> usize {
         self.0.len()
     }
 
-    fn key(&self, at: usize) -> usize {
-        at
-    }
-
-    fn index_of(&self, key: &usize) -> Option<usize> {
-        (*key < self.0.len()).then_some(*key)
+    fn key(&self, at: usize) -> ResultKey {
+        (self.0[at].page.clone(), self.0[at].key.clone())
     }
 
     fn text(&self, at: usize) -> Option<std::borrow::Cow<'_, str>> {
@@ -163,7 +170,7 @@ impl DisplayOrder<usize> for Results<'_> {
     }
 }
 
-impl ItemSource<usize> for Results<'_> {}
+impl ItemSource<ResultKey> for Results<'_> {}
 
 /// The results panel under the search field `field`, open for the text it was opened with: every matching setting with
 /// its description. The list takes the key focus; Up and Down move through it, and Enter or a click picks a setting
@@ -193,13 +200,14 @@ pub(super) fn show<H: PreferencesModel + ?Sized>(ui: &mut Ui, field: &Response, 
         })
         .show(ui, |ui, _| {
             // No selection: the list would keep it, and the next search would open on the last search's row.
-            let list = List::<usize>::new(title.clone())
+            let list = List::<ResultKey>::new(title.clone())
                 .select(SelectMode::None)
                 .activate(ActivateOn::Click)
                 .lead_on_open(LeadOnOpen::First)
                 .reset_scroll_on_open(true);
-            let shown = list.show_items(ui, &Results(&results), &mut |at, _| {
-                let Some(result) = results.get(*at) else { return ListRow::new(Label::Empty) };
+            let shown_results = Results(&results);
+            let shown = list.show_items(ui, &shown_results, &mut |at, _| {
+                let Some(result) = shown_results.find(at) else { return ListRow::new(Label::Empty) };
                 let row = ListRow::new(result.label.clone());
                 match &result.description {
                     Some(text) => row.lines(text.clone()).line_limit(DESCRIPTION_LINES),
@@ -215,7 +223,8 @@ pub(super) fn show<H: PreferencesModel + ?Sized>(ui: &mut Ui, field: &Response, 
     if !open {
         state.results = None;
     }
-    if let Some(result) = picked.and_then(|at| results.get(at)) {
+    let found = Results(&results);
+    if let Some(result) = picked.and_then(|key| found.find(&key)) {
         state.pick_result(&result.page, &result.key);
         crate::runtime::frame::request_repaint(ui.ctx());
     }

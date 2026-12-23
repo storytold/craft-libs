@@ -342,7 +342,8 @@ struct Snapshot {
 struct CardsSnapshot {
     shown: Vec<ShownPage>,
     searching: bool,
-    /// The settings the search matched: rows whose text matches, and a listed page that has none counts itself.
+    /// The settings the search matched: rows whose text matches and a custom page's own settings that match; a listed
+    /// page that has none counts itself.
     matches: usize,
 }
 
