@@ -161,9 +161,12 @@ impl WindowSpec {
     /// A popup window: a layer opened from a palette window (a flyout, menu or tooltip) in an OS window of its own. It
     /// has no frame, no taskbar entry and a palette level, and appears once its first pass ran, at the size and place
     /// its layer took in that pass. The window is transparent outside the layer's frame, so its rounded corners show
-    /// the windows behind. It has no OS owner and follows the rules for [`WindowLevel::Palette`], including lowering
-    /// to an ordinary window when a modal blocks it in the active app. On Windows a popup without a modal of its own
-    /// hides when its opener is minimized or hidden by minimization. A modal in the opener can keep the opener visible.
+    /// the windows behind. It follows the rules for [`WindowLevel::Palette`], including lowering to an ordinary window
+    /// when a modal blocks it in the active app, and once the app loses or gets back the focus it takes its new level
+    /// one frame after its opener's window, so it stays above that window. It has no OS owner unless the caller asks
+    /// for one ([`owned`](Self::owned)). The layer host asks for one for a layer that stays open while the app is
+    /// inactive, so Windows keeps such a layer above its opener. On Windows a popup without a modal of its own hides
+    /// when its opener is minimized or hidden by minimization. A modal in the opener can keep the opener visible.
     pub fn popup() -> Self {
         WindowSpec { chrome: Some(WindowChrome::Integrated), shown_after_first_paint: true, transparent: true, owned: false, ..Self::tool() }
     }

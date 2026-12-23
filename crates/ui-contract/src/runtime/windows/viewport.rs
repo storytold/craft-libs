@@ -4,7 +4,7 @@ use super::host::{monitors, scale_of};
 use super::native::{WindowAction, act, keep_borderless, native_of, route_hit_test};
 use super::placement::{content_room, record_placement, saved_placement};
 use super::shell::{app_id, base_shell, os_of, refresh, shell_of, window_icon, window_info};
-use super::spec::{WindowLevel, WindowSpec, frame_of_spec, owned_by_opener};
+use super::spec::{Standing, WindowLevel, WindowSpec, frame_of_spec, owned_by_opener};
 use super::{Record, in_family, modal_family, refuse_close_under_modal, shared};
 use crate::runtime::egui::viewports;
 use crate::runtime::frame::PerViewport;
@@ -103,6 +103,11 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
     let frame = crate::runtime::egui::pass::root_frame_nr(ctx);
     let waits_for_opening_frame = os == Os::Windows && base_shell(ctx).window_positions();
     let waits = open.app_modal && !opened && (waits_for_opening_frame || palette_on_top(ctx, viewport) || shared(ctx, |shared| shared.lowered_anew));
+    // A modal's window is raised above the popups it lowers in the frame after they are lowered, so they don't wait.
+    let held_level = if modal_lowers { None } else { level_until_opener_leads(ctx, viewport, state.away, frame) };
+    if held_level.is_some() {
+        ctx.request_repaint_of(ViewportId::ROOT);
+    }
     let (standing, owned, builder_owner) = PerViewport::<Record>::with(ctx, viewport, |record| {
         let level = *record.level.get_or_insert(spec.level);
         record.owned = (record.owned && spec.kind != WindowKind::Document) || owned_by_opener(spec, level, opener_has_window);
@@ -132,7 +137,8 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
         // The builder names the current opener while owned. After conversion it names itself to replace the old owner.
         // Eframe opens a self-owned viewport without an owner, and resolves a windowless root to no OS owner.
         let builder_owner = record.owned.then_some(owner).or_else(|| record.builder.as_ref()?.owner.map(|_| viewport));
-        (level.standing(modal_lowers, state, os, record.has_os_owner), record.owned, builder_owner)
+        let standing = level.standing(modal_lowers, state, os, record.has_os_owner);
+        (Standing { level: held_level.unwrap_or(standing.level), ..standing }, record.owned, builder_owner)
     });
     let app = app_id(ctx);
     let mut builder = viewports::builder(&viewports::Spec {
@@ -341,6 +347,9 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
     }
     let appeared = PerViewport::<Record>::with(ctx, viewport, |record| {
         let leveled = record.stood_at.replace(standing.level) != Some(standing.level);
+        if held_level.is_none() && record.stood_away.is_none_or(|(away, _)| away != state.away) {
+            record.stood_away = Some((state.away, frame));
+        }
         let before = record.in_front_since;
         record.in_front_since = match before {
             _ if hidden || waiting_to_reveal => None,
@@ -355,6 +364,20 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
     if appeared && spec.kind == WindowKind::Dialog && owner != ViewportId::ROOT && super::mounted(ctx, owner) {
         act(ctx, viewport, WindowAction::Raise);
     }
+}
+
+/// The level an open popup window keeps in this frame because the app lost or got back the focus (it is now `away`) and
+/// the window it was opened from has not followed that in an earlier frame; `None` when the popup follows the app now.
+/// A window that takes a level comes in front of the windows at it, and what one frame's output tells several windows
+/// reaches them in no set order, so a popup that took its level in its opener's frame could end up behind the opener.
+fn level_until_opener_leads(ctx: &Context, viewport: ViewportId, away: bool, frame: u64) -> Option<egui::WindowLevel> {
+    let (opener, level) = PerViewport::<Record>::with_existing(ctx, viewport, |record| {
+        let opener = record.opener.filter(|_| !record.lifted)?;
+        let level = record.stood_at.filter(|_| record.stood_away.is_some_and(|(stood, _)| stood != away))?;
+        Some((opener, level))
+    })??;
+    let (stood, since) = PerViewport::<Record>::with_existing(ctx, opener, |record| record.stood_away)??;
+    (stood != away || since == frame).then_some(level)
 }
 
 /// Temporarily takes an existing Windows palette out of painting and hit-testing with zero opacity. Showing a
