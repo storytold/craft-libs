@@ -315,10 +315,14 @@ struct Held {
     tool: BezierTool,
 }
 
-/// The cursor of an open press on a part of the overlay, chosen at the press: the keys pressed and released during the
-/// drag do not change what it does, so they do not change its cursor either. `None` leaves the canvas's tool its own.
+/// The cursors of an open press on a part, chosen at the press: the keys pressed and released during the drag do not
+/// change what it does, so they do not change its cursor either. `None` where the overlay shows none of its own.
 #[derive(Clone, Debug, Default)]
-struct PressCursor(Option<Cursor>);
+struct PressCursor {
+    usual: Option<Cursor>,
+    /// With precise cursors on, which can change while the press runs.
+    precise: Option<Cursor>,
+}
 
 /// Where a press is in a pass: the view and snap it maps through, the press, the pointer and the modifiers held.
 #[derive(Clone, Copy)]
@@ -591,14 +595,9 @@ pub struct BezierOverlay<'a> {
     /// and command held, `PathMode::resolve` selects Direct for editing, or DirectConvert with ⌥ too; this retains
     /// Delete Anchor's black arrow (or the precise crosshair) over Direct's parts, and over those DirectConvert does not
     /// convert. It changes no presses, selection or edits. Unset by default; all other source/effective-tool
-    /// combinations keep their existing cursors. With an anchor tool or Direct Selection named here, a drag also keeps
-    /// the cursor [`AnchorTool`](super::AnchorTool) showed at its press.
+    /// combinations keep their existing cursors.
     #[prop]
     cursor_tool: Option<PathTool>,
-    /// The cursor the canvas's tool shows this pass, where that is not [`AnchorTool`](super::AnchorTool)'s: a press on a
-    /// part the overlay has no cursor of its own for keeps it until the press ends. Precise cursors stay the crosshair.
-    #[prop]
-    host_cursor: Option<Cursor>,
     /// Whose direction handles show.
     #[prop]
     handles: HandlesShown,
@@ -672,7 +671,6 @@ impl<'a> BezierOverlay<'a> {
             selection,
             tool,
             cursor_tool: None,
-            host_cursor: None,
             handles: HandlesShown::default(),
             anchors: AnchorsShown::default(),
             segment_mark: SegmentMark::default(),
@@ -1291,15 +1289,6 @@ impl<'a> BezierOverlay<'a> {
         }
     }
 
-    /// The cursor a press with `mods` on `hit` (`None`: the marquee) keeps until it ends: the overlay's own there, or
-    /// else the one the canvas's tool shows.
-    fn press_cursor(&self, hit: Option<BezierHit>, mods: Mods) -> Option<Cursor> {
-        let tool = tools::cursor_tool(self.tool, self.cursor_tool, hit.as_ref(), mods);
-        hit.and_then(|hit| tools::hover_cursor(tool, hit, mods, false, self.selection))
-            .or_else(|| self.host_cursor.clone())
-            .or_else(|| self.cursor_tool.and_then(|source| tools::host_cursor(source, mods)))
-    }
-
     /// The pointer on the parts: selection, drags, clicks, the hover mark and the context request.
     fn run_pointer(&mut self, cx: &mut Cx<'_, Self>, space: &CanvasSpace, scene: &Scene, paths: &[EditPath]) {
         let snap = canvas_snap(&cx.env);
@@ -1330,8 +1319,12 @@ impl<'a> BezierOverlay<'a> {
             }
             if let Some(start) = tools::open_press(&press.phase) {
                 open = true;
-                let hit = item.hit(paths, view, start.origin);
-                cx.press_slot::<PressCursor>().get_or_insert_with(|| PressCursor(self.press_cursor(Some(hit), press.mods)));
+                if cx.press_slot::<PressCursor>().is_none() {
+                    let hit = item.hit(paths, view, start.origin);
+                    let tool = tools::cursor_tool(self.tool, self.cursor_tool, Some(&hit), press.mods);
+                    let cursor = |precise| tools::hover_cursor(tool, hit, press.mods, precise, self.selection);
+                    *cx.press_slot::<PressCursor>() = Some(PressCursor { usual: cursor(false), precise: cursor(true) });
+                }
             }
             match press.phase {
                 PressPhase::Down { start, .. } if start.button == PointerButton::Primary => {
@@ -1360,14 +1353,7 @@ impl<'a> BezierOverlay<'a> {
             && let Some(result) = cx.part_if_declared(MARQUEE)
         {
             let press = result.press;
-            if tools::open_press(&press.phase).is_some() {
-                open = true;
-                let cursor = cx.press_slot::<PressCursor>().get_or_insert_with(|| PressCursor(self.press_cursor(None, press.mods))).0.clone();
-                if let Some(cursor) = cursor.filter(|_| cx.hover_pos(MARQUEE).is_some()) {
-                    cx.cursor(tools::precise_or(cursor, space.precise()), CursorPriority::Part);
-                }
-            } else if tools::cursor_tool(self.tool, self.cursor_tool, None, press.mods) == BezierTool::DeleteAnchor && cx.hover_pos(MARQUEE).is_some()
-            {
+            if tools::cursor_tool(self.tool, self.cursor_tool, None, press.mods) == BezierTool::DeleteAnchor && cx.hover_pos(MARQUEE).is_some() {
                 cx.cursor(Cursor::Painted(cursor_of(PathTool::DeleteAnchor, press.mods, space.precise(), !paths.is_empty())), CursorPriority::Part);
             }
             pressed |= press.phase.is_press();
@@ -1405,7 +1391,13 @@ impl<'a> BezierOverlay<'a> {
             self.report.hover = Some(hit);
             self.hover_mark = tools::hover_mark(self.tool, hit, mods, self.selection);
             let cursor = match cx.press_slot::<PressCursor>().clone() {
-                Some(PressCursor(kept)) => kept.map(|cursor| tools::precise_or(cursor, space.precise())),
+                Some(kept) => {
+                    if space.precise() {
+                        kept.precise
+                    } else {
+                        kept.usual
+                    }
+                }
                 None => {
                     tools::hover_cursor(tools::cursor_tool(self.tool, self.cursor_tool, Some(&hit), mods), hit, mods, space.precise(), self.selection)
                 }

@@ -200,18 +200,6 @@ pub(super) fn hover_cursor(tool: BezierTool, hit: BezierHit, mods: Mods, precise
     Some(Cursor::Painted(cursor))
 }
 
-/// The cursor [`AnchorTool`](crate::ui::pen::AnchorTool) shows for `source` with `mods` held, where the overlay has none
-/// of its own. `None` for the pens: their cursor also depends on the path being drawn.
-pub(super) fn host_cursor(source: PathTool, mods: Mods) -> Option<Cursor> {
-    let anchors = matches!(source, PathTool::AddAnchor | PathTool::DeleteAnchor | PathTool::ConvertPoint | PathTool::DirectSelection);
-    anchors.then(|| Cursor::Painted(cursor_of(source, mods, false, true)))
-}
-
-/// `cursor`, or the crosshair with precise cursors on.
-pub(super) fn precise_or(cursor: Cursor, precise: bool) -> Cursor {
-    if precise { Cursor::Painted(PaintedCursor::Crosshair) } else { cursor }
-}
-
 /// The primary press `phase` is of, while the button is down.
 pub(super) fn open_press(phase: &PressPhase) -> Option<PressStart> {
     let ended = matches!(phase, PressPhase::Release { .. } | PressPhase::Cancel { .. });
