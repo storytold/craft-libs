@@ -350,11 +350,15 @@ impl LengthCell<'_> {
                 // Too short: the length from before the edit comes back; an empty field takes the least length.
                 let worded = if unit == UnitKind::Columns { to } else { unit };
                 let kept = before.flatten().map_or(CropLength::new(*range_in(worded).start(), worded), |value| CropLength::new(value, unit));
-                word(kept.value, worded);
+                // The alert's numbers are in the unit it words its range in.
+                word(entry.convert(kept.value, kept.unit, worded).unwrap_or(kept.value), worded);
+                if worded == to {
+                    refused.typed = entered;
+                }
                 *invalid_entry = Some(refused);
                 kept
             } else {
-                CropLength::new(entered, to)
+                CropLength::new(entered.clamp(low, high), to)
             });
         }
         if alert.is_some() {

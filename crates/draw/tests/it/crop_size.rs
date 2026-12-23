@@ -347,6 +347,7 @@ fn w_and_h_limits_follow_the_resolution_field() {
         ("300", Some((2.0, Columns)), "3 in", (3.0, Inches), Nothing),
         // No length goes past what the target reads: 1 000 000 000 points at 0.01 px/in are under 300 000 px.
         ("0.01", Some((100.0, Pixels)), "1440000000 pt", (1e9, UnitKind::Points), Clamped(UnitKind::Points)),
+        ("0.01", Some((100.0, UnitKind::Points)), "1000000000.5", (1e9, UnitKind::Points), Nothing),
         // A count of columns is no length.
         ("300", Some((100.0, Pixels)), "0.5 col", (0.5, Columns), Nothing),
     ];
@@ -371,4 +372,20 @@ fn w_and_h_limits_follow_the_resolution_field() {
             }
         }
     }
+}
+
+/// The alert for a length refused in a Columns field gives its numbers in the unit of its range: the kept columns are
+/// the pixels they stand for.
+#[trial]
+fn a_length_refused_in_a_columns_field_reports_one_unit() {
+    let start = Some((2.0, UnitKind::Columns));
+    let (mut fixture, settings, alerts) = alerting_bar(fields(start, start, "72", ResolutionUnit::PixelsPerInch));
+    let [w, ..] = size_fields(&fixture);
+    type_into(&mut fixture, &w, "0.5 px");
+    assert_eq!(settings.borrow().size.width, Some(CropLength::new(2.0, UnitKind::Columns)), "the columns come back");
+    let alerts = alerts.borrow();
+    let alert = alerts[1].as_ref().expect("the invalid entry");
+    assert_eq!(alert.unit_kind, Some(UnitKind::Pixels));
+    // Two columns of 180 points 12 points apart, at 72 px/in.
+    assert!((alert.typed - 0.5).abs() < 1e-6 && (alert.kept - 372.0).abs() < 1e-6, "{alert:?}");
 }
