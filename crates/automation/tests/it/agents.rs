@@ -821,12 +821,12 @@ fn without_the_flag_only_the_earlier_settings_show() {
 /// The settings the Preferences search lists for the page are the ones it draws, under the same labels.
 #[trial]
 fn every_setting_the_search_lists_is_on_the_page() {
-    use craft_ui::patterns::preferences::{PageInfo, PreferencesModel as _, SettingsDocument};
+    use craft_ui::patterns::preferences::{PageInfo, PreferencesModel, SettingsDocument};
     for mcp_flag in [false, true] {
         let shown = page(mcp_flag, AgentLinkStatus::default());
         let listed = PageInfo::new("integrations", "Integrations").settings(AgentsPage::settings("integrations", "Studio", mcp_flag));
         let doc = SettingsDocument::new(AgentSettings::default()).expect("serializes").pages(vec![listed]).custom_page("integrations");
-        let pages = doc.pages();
+        let pages = PreferencesModel::pages(&doc);
         let settings = &pages.iter().find(|page| page.id == "integrations").expect("the page").settings;
         assert!(!settings.is_empty());
         for setting in settings {
