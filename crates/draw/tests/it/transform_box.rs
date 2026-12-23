@@ -74,6 +74,8 @@ struct Config {
     twice: bool,
     /// Free Transform's reference point pointer (`TransformOverlay::reference_point_pointer`).
     reference_pointer: bool,
+    /// Free Transform's arrow inside the box (`TransformOverlay::inside_arrow_pointer`).
+    inside_arrow: bool,
     /// What of the box takes the pointer and the keys.
     reach: TransformReach,
     /// Whether Enter and Escape from the canvas session are the box's.
@@ -139,6 +141,7 @@ fn defaults() -> Config {
         suspend: SnapSuspend::Control,
         twice: false,
         reference_pointer: false,
+        inside_arrow: false,
         reach: TransformReach::Box,
         session_commit: true,
         placement: HandlePlacement::Document,
@@ -232,6 +235,7 @@ fn harness(state: BoxState, setup: impl FnOnce(&mut Config)) -> Harness {
                     .reference_point(config.reference_point)
                     .centre_mark(config.centre_mark)
                     .reference_point_pointer(config.reference_pointer)
+                    .inside_arrow_pointer(config.inside_arrow)
                     .look(config.look)
             };
             if let Some(mods) = config.mods {
@@ -796,6 +800,38 @@ fn a_scale_drag_reads_its_size_in_the_ruler_unit_and_percent_only_in_percent_rul
     let texts = held(percent);
     let width = value_after(&texts, "W:");
     assert!(width.contains("150.0") && width.contains('%'), "the scale in percent: {width:?} in {texts:?}");
+}
+
+/// The bubble of a rotate drag shows the Angle field's value: a distorted box is read from its longer bottom.
+#[trial]
+fn a_rotate_drag_of_a_distorted_box_reads_the_angle_fields_value() {
+    let quad = [Point::new(100.0, 80.0), Point::new(300.0, 80.0), Point::new(360.0, 260.0), Point::new(100.0, 220.0)];
+    let mut h = harness(BoxState::new(quad, Point::new(215.0, 160.0)), |config| config.zone = RotateZone::Handle);
+    let grab = (1..80)
+        .map(|up| Point::new(200.0, 80.0 - f64::from(up)))
+        .filter(|&point| {
+            hover(&mut h, point);
+            h.host.borrow().hovered == Some(BoxPart::Outside)
+        })
+        .collect::<Vec<_>>();
+    let at = h.screen(grab[grab.len() / 2]);
+    frame(&mut h, vec![pointer::moved(at)]);
+    frame(&mut h, vec![pointer::press(at)]);
+    frame(&mut h, vec![pointer::moved(at + by(15.0, 0.0))]);
+    frame(&mut h, vec![pointer::moved(at + by(30.0, 0.0))]);
+    let texts: Vec<String> = h.fixture.texts().iter().map(|run| run.text.clone()).collect();
+    let label = texts.iter().position(|text| text == "Angle:").unwrap_or_else(|| panic!("no angle row: {texts:?}"));
+    let shown: f64 = texts[label + 1]
+        .replace(',', ".")
+        .chars()
+        .filter(|c| c.is_ascii_digit() || matches!(c, '.' | '-'))
+        .collect::<String>()
+        .parse()
+        .expect("a number");
+    let state = h.state();
+    let field = state.parts(RECT, 0.0).angle;
+    assert!((field - state.angle()).abs() > 1.0, "the top edge turns another way: {state:?}");
+    assert!((shown - field).abs() < 0.11, "the bubble shows {shown}, the field {field}");
 }
 
 #[trial]
@@ -1830,6 +1866,90 @@ fn a_move_only_reach_keeps_the_move_pointer_with_alt() {
     let (mut fixture, view) = overlay(TransformSession::new(RECT), TransformReach::MoveOnly { points: 38.0 }, true);
     let at = Point::new(RECT.x1 + 24.0, 150.0);
     assert_eq!(overlay_cursor(&mut fixture, &view, at, egui::Modifiers::ALT), Some(Cursor::System(CursorIcon::Move)));
+}
+
+/// The Free Transform overlay with the inside arrow on: at rest the pointer inside is the black arrow. Held Ctrl or
+/// Alt, a drag that moves the box, the handles and the outside keep the pointers they have with it off.
+#[trial]
+fn the_inside_arrow_shows_only_inside_at_rest_without_a_modifier() {
+    let shown = |on: bool| {
+        let (session, settings) = (TransformSession::<()>::new(RECT), TransformSettings::default());
+        let view = Rc::new(RefCell::new(CanvasView::new(egui::Rect::NOTHING, Point::ZERO, 1.0)));
+        let shown_view = Rc::clone(&view);
+        let mut fixture = Fixture::new(move |ui| {
+            let room = ui.available_rect_before_wrap();
+            let at = CanvasView::new(room, Point::new(f64::from(room.width()) / 2.0, f64::from(room.height()) / 2.0), 1.0);
+            *shown_view.borrow_mut() = at;
+            Canvas::new("Document")
+                .view(at)
+                .show(ui, |ui, body| TransformOverlay::new("Transform", &session, &settings).inside_arrow_pointer(on).show_at(ui, body.rect));
+        });
+        fixture.settle();
+        (fixture, view)
+    };
+    let (mut on, on_view) = shown(true);
+    let (mut off, off_view) = shown(false);
+    let (none, arrow) = (egui::Modifiers::NONE, Some(Cursor::Painted(PaintedCursor::BlackArrow)));
+    assert_eq!(overlay_cursor(&mut on, &on_view, INSIDE, none), arrow, "at rest inside");
+    assert_eq!(overlay_cursor(&mut off, &off_view, INSIDE, none), Some(Cursor::System(CursorIcon::Move)), "off");
+
+    let (corner, edge) = (Point::new(RECT.x1, RECT.y1), Point::new(RECT.x1, 110.0));
+    for (at, held, what) in [
+        (INSIDE, egui::Modifiers::COMMAND, "Ctrl inside"),
+        (INSIDE, egui::Modifiers::ALT, "Alt inside"),
+        (corner, none, "a corner"),
+        (edge, none, "an edge"),
+        (NEAR, none, "outside near a corner"),
+        (corner, egui::Modifiers::COMMAND, "Ctrl over a corner"),
+    ] {
+        let with = overlay_cursor(&mut on, &on_view, at, held);
+        assert_ne!(with, arrow, "{what}");
+        assert_eq!(with, overlay_cursor(&mut off, &off_view, at, held), "{what}");
+    }
+
+    overlay_cursor(&mut on, &on_view, INSIDE, none);
+    let start = on_view.borrow().to_screen(INSIDE);
+    on.frame(vec![pointer::press(start)]);
+    on.frame(vec![pointer::moved(start + by(10.0, 6.0))]);
+    on.frame(vec![pointer::moved(start + by(20.0, 12.0))]);
+    assert_eq!(craft_ui::runtime::cursor::current(on.ctx()), Some(Cursor::System(CursorIcon::Move)), "during a move");
+}
+
+/// Alt is a held key also where it is the canvas's snap key and no drag reads it, so it keeps the move pointer; and
+/// the strips outside the frame that a move-only reach takes are not the inside.
+#[trial]
+fn the_inside_arrow_yields_to_an_alt_snap_key_and_to_a_move_only_reach() {
+    let arrow = Some(Cursor::Painted(PaintedCursor::BlackArrow));
+    let moves = (Some(BoxPart::Inside), Some(Cursor::System(CursorIcon::Move)));
+    let mut h = harness(BoxState::from_rect(RECT), |config| {
+        config.inside_arrow = true;
+        config.snap = true;
+        config.suspend = SnapSuspend::Alt;
+    });
+    assert_eq!(hovered_cursor(&mut h, INSIDE), (Some(BoxPart::Inside), arrow), "no key held");
+    h.config.borrow_mut().mods = Some(Mods::ALT);
+    assert_eq!(hovered_cursor(&mut h, INSIDE), moves, "Alt, the snap key");
+    let mut strips = harness(BoxState::from_rect(RECT), |config| {
+        config.inside_arrow = true;
+        config.reach = TransformReach::MoveOnly { points: 38.0 };
+    });
+    assert_eq!(hovered_cursor(&mut strips, Point::new(RECT.x1 + 24.0, 150.0)), moves, "a move-only strip");
+}
+
+/// The centre's hit circle reaches past the outline of a short box with a hidden reference point: a press there
+/// moves the box, but the pointer is not inside the box, so it stays the move pointer.
+#[trial]
+fn the_inside_arrow_stays_within_the_outline_of_a_short_box() {
+    let short = Rect::new(100.0, 80.0, 300.0, 84.0);
+    let mut h = harness(BoxState::from_rect(short), |config| {
+        config.inside_arrow = true;
+        config.reference_point = false;
+    });
+    let arrow = Some(Cursor::Painted(PaintedCursor::BlackArrow));
+    assert_eq!(hovered_cursor(&mut h, Point::new(230.0, 82.0)), (Some(BoxPart::Inside), arrow), "within the outline");
+    let moves = (Some(BoxPart::Inside), Some(Cursor::System(CursorIcon::Move)));
+    assert_eq!(hovered_cursor(&mut h, Point::new(190.0, 78.0)), moves, "above the outline, within the centre's circle");
+    assert_eq!(hovered_cursor(&mut h, Point::new(190.0, 88.0)), moves, "below the outline, within the centre's circle");
 }
 
 // Without the reference point's pointer (every box but Free Transform's), Alt keeps today's pointers, though an Alt

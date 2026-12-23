@@ -240,6 +240,15 @@ All crates share the workspace version. See [the versioning policy](docs/version
   together in the 64 MiB; a large result followed by more requests can be cut even when the replies it would have got
   fit, so send large-result calls in their own batch.
 
+### craft-behavior, craft-draw: a distorted transform box reads its longer sides
+
+- `BoxState::parts` reads W and the angle of a box that is no longer a parallelogram from the longer of its top and
+  bottom, and H and H skew from the longer of its left and right. Before, it always read the top and the left, so a
+  bottom-right corner pulled out left the fields at 100 % and 0 degrees (storytold/photocraft#25396). A parallelogram
+  reads as before.
+- `TransformFields::position_decimals` and `TransformBar::position_decimals` set how many decimals X and Y show, apart
+  from W and H (storytold/photocraft#28332).
+
 ### craft-window: macOS displays have a work area
 
 - On macOS, with the `appkit` feature and a main-thread listing, `ListingWindows` (and `embed::listed_monitors`) gives
@@ -352,6 +361,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
   still.
 - Both return the move the center made. Far from the origin, where the center rounds to numbers that are points apart on
   screen, that differs from the step asked for, and the rounding no longer carries the view past the image's edge.
+
+### craft-ui-contract, craft-color-ui: the Color Sampler's pointer points at its target's centre
+
+- The Color Sampler's pointer puts its hotspot on the centre of the sampler icon's target in every icon set, where
+  the colour is read, not at the eyedropper's lower-left corner.
 
 ### craft-ui-contract: a live room in a memoized view
 
@@ -1338,6 +1352,12 @@ an app root value (`RootEnv::values`) it sets:
 - The Data Recovery question is listed with no key again (control channel `key: null`). New
   `StackDialog::look_key`, the key `DialogHost::key_env` reads, which is the dialog's `key` unless it names another;
   `RecoveryDialog` names `recovery` there, so `key_env("recovery")` still reaches it.
+
+### craft-develop: Light controls for rendered pixels
+
+- New module `image_tone`: Exposure, Contrast, Highlights, Shadows, Whites and Blacks on display-referred sRGB pixels,
+  as an adjustment layer needs them. `ImageCopy` measures the whole image once on a small copy, `ImageTone` resolves the
+  controls against it and changes any part of the image, with the same result however it is cut into tiles.
 
 ### API changes from the FilmCraft UI port (storytold/craft-libs#5715)
 
