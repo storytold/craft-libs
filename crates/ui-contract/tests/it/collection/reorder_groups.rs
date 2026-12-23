@@ -117,6 +117,29 @@ fn a_group_does_not_drop_inside_itself() {
     assert!(run.moves().is_empty());
 }
 
+/// A copy of the only group released on its own row lands beside it, unless its rows may not lie at the top level; a move
+/// there does nothing.
+#[trial]
+fn a_copy_of_the_only_group_lands_beside_it_where_the_top_level_takes_it() {
+    for (copies, nested_only) in [(true, false), (true, true), (false, false)] {
+        let mut words = Words::flat(&["G"]);
+        words.tree = vec![(0, true)];
+        let run = Run::default();
+        let mut frames = Frames::new();
+        let mut show = |ui: &mut Ui| show_grove(ui, List::new(SelectMode::Single).tree().copy_into_groups().nested_only(nested_only), &words, &run);
+        frames.idle(3, &mut show);
+        if copies {
+            frames.hold(egui::Modifiers::ALT);
+        }
+        let at = point(&run, 0, DEEP, ROW_H * 0.6);
+        drag_to(&mut frames, &run, 0, at, &mut show);
+        let lands = copies && !nested_only;
+        assert_eq!(drag::mark(&frames.ctx).is_some(), lands, "a mark with Alt {copies}, nested only {nested_only}");
+        release_at(&mut frames, at, &mut show);
+        assert_eq!(run.moves().len(), usize::from(lands), "a drop with Alt {copies}, nested only {nested_only}");
+    }
+}
+
 /// While rows are held over the list, the response carries the move a release would make; the release reports that
 /// move, and over no row there is none.
 #[trial]

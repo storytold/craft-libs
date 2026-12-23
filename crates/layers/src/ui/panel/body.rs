@@ -75,9 +75,10 @@ pub(super) fn show_body<T: LayerTree>(
     let list_id = cx.list;
     let host_place = |at: &DropAt<LayerRowKey<T::Id>>| host_drop_place(order, &parent_of, filtered, at);
 
-    // The gap the list last landed a drag of its rows in. It settles the gap, asks `accepts`, then `accepts_move`, and
-    // reports the drop in the same pass; its move counts positions without the dragged rows, which a copy leaves in place.
-    let gap = std::cell::Cell::new(0);
+    // The gap the list landed a copy in. It settles a gap, asks `accepts`, then `accepts_move`, and reports the drop in
+    // the same pass; its move counts positions without the dragged rows, which a copy leaves in place. Only a pointer
+    // copies, so a stacking key pressed during the drag, which asks both too, leaves the copy's gap alone.
+    let (asked, gap) = (std::cell::Cell::new(0), std::cell::Cell::new(0));
     // The space below the rows is the bottom of the top level, except in a flattened view, whose drops land beside the
     // neighbouring listed layers wherever their groups are.
     let reorder = ReorderRule::new().into_groups().copy_with(CopyKeys::Alt);
@@ -100,10 +101,15 @@ pub(super) fn show_body<T: LayerTree>(
             sub => sub_row_of(tree, sub).is_some_and(|row| row.renamable),
         })
         .accepts(|drag: &ListDrag<LayerRowKey<T::Id>>, over, insert| {
-            gap.set(insert);
+            asked.set(insert);
             accepts_gap(drag, rows, order, (over, insert))
         })
-        .accepts_move(|mv| accepts_drop(tree, mv, order, gap.get(), relaxed, craft_ui::runtime::drag::drop_modifiers(&ctx)))
+        .accepts_move(|mv| {
+            if mv.copy {
+                gap.set(asked.get());
+            }
+            accepts_drop(tree, mv, order, gap.get(), relaxed, craft_ui::runtime::drag::drop_modifiers(&ctx))
+        })
         .top_level_takes(|drag| relaxed || tree.top_level_takes(&drag.keys))
         .drag_payload({
             let document = cx.document;

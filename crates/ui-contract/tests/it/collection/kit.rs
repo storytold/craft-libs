@@ -182,6 +182,7 @@ pub struct List<'a> {
     selection: Option<Bind<'a, Selection<usize>>>,
     scroll: Option<Bind<'a, ScrollPos>>,
     tree: bool,
+    nested_only: bool,
     sized: bool,
     on_empty: Option<&'a Cell<Rect>>,
     drops: Vec<DropKind<'a, usize>>,
@@ -197,6 +198,7 @@ impl<'a> List<'a> {
             selection: None,
             scroll: None,
             tree: false,
+            nested_only: false,
             sized: false,
             on_empty: None,
             drops: Vec::new(),
@@ -298,6 +300,18 @@ impl<'a> List<'a> {
         self
     }
 
+    /// Reordering into the groups of a tree, where a drag with Alt held copies.
+    pub fn copy_into_groups(mut self) -> Self {
+        self.items = self.items.reorder(craft_ui::contract::ReorderRule::new().into_groups().copy_with(craft_behavior::CopyKeys::Alt));
+        self
+    }
+
+    /// No dragged row may lie at the top level.
+    pub fn nested_only(mut self, on: bool) -> Self {
+        self.nested_only = on;
+        self
+    }
+
     pub fn selection(mut self, selection: Bind<'a, Selection<usize>>) -> Self {
         self.selection = Some(selection);
         self
@@ -377,6 +391,10 @@ impl Collection for List<'_> {
     fn item_layout(&self, source: &dyn ItemSource<usize>, width: f32, _: &StyleCx<'_>) -> SpanLayout {
         let layout = if self.sized { SpanLayout::sized(source, width, ROW_H) } else { SpanLayout::new(source, width, ROW_H) };
         if self.tree { layout.tree() } else { layout }
+    }
+
+    fn top_level_takes(&self, _: &ListDrag<usize>) -> bool {
+        !self.nested_only
     }
 
     fn drops(&self) -> &[DropKind<'_, usize>] {
