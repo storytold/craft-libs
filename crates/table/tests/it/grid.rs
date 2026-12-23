@@ -236,10 +236,13 @@ fn composed_text_replaces_the_selection_in_the_open_cell() {
     }
 }
 
+/// How the cell or the window is left, for a message, and its events for a point in another cell.
+type Leaving<'a> = (&'a str, fn(egui::Pos2) -> Vec<Event>);
+
 /// Leaves the open cell with text composed over its last character by each of `endings`, the events of one frame for a
 /// press at a point in another cell, and checks that the composed text is kept as typed, in the selection's place, and
 /// goes into no other cell.
-fn check_leaving_a_composition(endings: [(&str, fn(egui::Pos2) -> Vec<Event>); 2]) {
+fn check_leaving_a_composition(endings: [Leaving; 2]) {
     let cell = CellAt::new(5, 5);
     for (how, ending) in endings {
         let mut rig = rig(None, CellSelection::cell(cell), 1.0);
@@ -284,10 +287,13 @@ fn commit(text: &str) -> Event {
     Event::Ime(ImeEvent::Commit(text.to_owned()))
 }
 
+/// The frames for a point in the open cell and one in another cell, and the texts committed.
+type EndsOnce<'a> = (fn(egui::Pos2, egui::Pos2) -> Vec<Vec<Event>>, &'a [&'a str]);
+
 /// Sends each row's frames to the open cell, whose last character is selected: `frames` gives them for a point in the
 /// open cell and one in another cell. Then checks that nothing opened a cell, and what is committed once a press
 /// elsewhere closed what is still open.
-fn check_ends_once(rows: &[(fn(egui::Pos2, egui::Pos2) -> Vec<Vec<Event>>, &[&str])]) {
+fn check_ends_once(rows: &[EndsOnce]) {
     let cell = CellAt::new(5, 5);
     for (frames, committed) in rows {
         let mut rig = rig(None, CellSelection::cell(cell), 1.0);
