@@ -50,7 +50,7 @@ pub use hosted::HostedSaveForWeb;
 pub use model::{
     Animation, ColorTable, ColorTableEdit, ColorTableEvent, Dither, OptimizeAnswer, OptimizeRequest, OptimizeScope, OptimizeStart, SaveForWebOptions,
     SaveForWebResult, TableMarks, TableOrder, WEB_SPEEDS, WantedVariant, WebAntiAlias, WebDocument, WebFormat, WebMetadata, WebPreset,
-    WebPresetEvent, WebSlice, WebSlices, WebVariant, WebView,
+    WebPresetEvent, WebPreviewColor, WebSlice, WebSlices, WebVariant, WebView,
 };
 
 /// The key of the matte colour request the dialog files.
@@ -285,12 +285,14 @@ impl OptimizeRows {
     }
 
     /// The host's answer: found options replace the settings and the rows close; a refusal keeps them open with its reason.
+    /// The preview colour stays the current one: it is how the panes look, not what the search found, and the user may
+    /// have picked another while the host searched.
     fn answered(&mut self, answer: &Result<OptimizeAnswer, Label>, options: &mut SaveForWebOptions) {
         match answer {
             Ok(found) => {
                 self.close();
                 if let Some(taken) = &found.options {
-                    *options = taken.clone();
+                    *options = SaveForWebOptions { preview_color: options.preview_color, ..taken.clone() };
                 }
                 self.answer = Some(found.clone());
             }
@@ -622,6 +624,11 @@ pub struct SaveForWebDialog<'a> {
     /// Shows Save Color Table… and Load Color Table… in the table menu; each files a [`ColorTableEvent`].
     #[prop(flag)]
     table_files: bool,
+    /// Shows the preview colour list below Convert to sRGB. The host applies
+    /// [`SaveForWebOptions::preview_color`] to every pane it supplies, the Original included: a pick asks for new
+    /// encoded previews, but the Original is the host's own picture, so the host reads the options for it.
+    #[prop(flag)]
+    preview_color: bool,
     /// Whether the zoom row has Preview in Browser.
     #[prop]
     browser_preview: BrowserPreview,
@@ -665,6 +672,7 @@ impl<'a> SaveForWebDialog<'a> {
             marks: None,
             optimize: false,
             table_files: false,
+            preview_color: false,
             browser_preview: BrowserPreview::default(),
             optimize_start: None,
             optimize_answer: None,
@@ -701,6 +709,7 @@ impl<'a> SaveForWebDialog<'a> {
             marks,
             optimize,
             table_files,
+            preview_color,
             browser_preview,
             optimize_start,
             optimize_answer,
@@ -889,6 +898,7 @@ impl<'a> SaveForWebDialog<'a> {
                         document: &document,
                         optimize,
                         table_files,
+                        preview_color,
                         has_slices: !slices.is_empty(),
                     };
                     options::show(ui, &kit, options, &mut live, &mut asked)

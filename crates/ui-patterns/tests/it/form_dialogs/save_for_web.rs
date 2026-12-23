@@ -6,7 +6,7 @@ use craft_ui::contract::Bind;
 use craft_ui::dialog::{DialogHost, DialogResult, StackDialog};
 use craft_ui::patterns::form_dialogs::{
     Animation, ColorTableEdit, ColorTableEvent, Dither, HostedSaveForWeb, OptimizeAnswer, PALETTE_COLOR_KEY, SAVE_PATH_KEY, SaveForWebDialog,
-    SaveForWebOptions, TableMarks, WebFormat, WebPane, WebPictures, WebPreset, WebSlice, WebSlices, WebVariant,
+    SaveForWebOptions, TableMarks, WebFormat, WebPane, WebPictures, WebPreset, WebPreviewColor, WebSlice, WebSlices, WebVariant,
 };
 use craft_ui::testing::access::NodeKey;
 use craft_ui::testing::focus::AccessActionKind;
@@ -1418,4 +1418,63 @@ fn the_dialog_keeps_its_size_across_views_and_resizes_by_its_edge() {
     fixture.drag_at(pos2(one_pane.right() - 1.0, one_pane.center().y), vec2(120.0, 0.0)).idle(4);
     let dragged = dialog_rect(&fixture);
     assert!(dragged.width() > one_pane.width() + 60.0, "the right edge widens the dialog: {dragged:?} from {one_pane:?}");
+}
+
+/// A host that opts in gets the preview colour list below Convert to sRGB, with its four entries in order and Monitor
+/// Color chosen; a pick is the setting and asks for new previews with it, a preset neither sets it nor stops matching
+/// over it, the Optimize result stays, since the file is the same, and an Optimize answer found from the settings
+/// before the pick keeps the pick (photocraft#26492). Without the opt-in there is no list: an app that does not apply
+/// the choice must not offer it.
+#[trial]
+fn the_preview_color_list_sits_below_convert_to_srgb_and_asks_for_new_previews() {
+    let mut preset_options = SaveForWebOptions::default();
+    preset_options.format = WebFormat::Png24;
+    let preset = WebPreset::new("PNG exact", preset_options);
+    let (_plain, plain) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()));
+    assert!(plain.by_label("Preview Color").is_none(), "no list without the opt-in");
+
+    let web = HostedSaveForWeb::new("poster.psd", IMAGE, texture()).presets(vec![preset.clone()]).preview_color().optimize();
+    let (host, mut fixture) = open(web);
+    assert_eq!(current(&host).preview_color, WebPreviewColor::MonitorColor, "Monitor Color is the default");
+    let before_the_pick = current(&host);
+    let found = OptimizeAnswer::new(Some(before_the_pick.clone()), 1000, 1000, true);
+    host.borrow_mut().get_mut::<HostedSaveForWeb>().expect("open").answer_optimize(Ok(found));
+    fixture.idle(4);
+    let result_line = |fixture: &Fixture| fixture.texts().iter().any(|run| run.text.starts_with("Optimized to"));
+    assert!(result_line(&fixture), "the Optimize result shows");
+    let srgb = fixture.by_label("Convert to sRGB").expect("the Convert to sRGB check box").rect;
+    let metadata = fixture.by_label("Metadata").expect("the Metadata list").rect;
+    let list = fixture.by_label("Preview Color").expect("the preview colour list");
+    assert!(list.rect.top() >= srgb.bottom() - 0.5, "the list is below Convert to sRGB: {:?} under {srgb:?}", list.rect);
+    assert!(list.rect.bottom() <= metadata.top() + 0.5, "and above Metadata: {:?} over {metadata:?}", list.rect);
+    let first = host.borrow_mut().get_mut::<HostedSaveForWeb>().expect("open").wanted_variants();
+    let first = first.iter().map(|wanted| wanted.request.revision).max().unwrap_or(0);
+
+    fixture.click(&list).settle();
+    let names = ["Monitor Color", "Legacy Macintosh (No Color Management)", "Internet Standard RGB (No Color Management)", "Use Document Profile"];
+    let tops: Vec<f32> = names.iter().map(|name| fixture.by_label(name).unwrap_or_else(|| panic!("the {name} entry")).rect.top()).collect();
+    assert!(tops.windows(2).all(|pair| pair[0] < pair[1]), "the entries are in order: {tops:?}");
+    let legacy = fixture.by_label(names[1]).expect("the Legacy Macintosh entry");
+    fixture.click(&legacy).settle();
+    assert_eq!(current(&host).preview_color, WebPreviewColor::LegacyMacintosh, "the pick is the setting");
+
+    let wanted = host.borrow_mut().get_mut::<HostedSaveForWeb>().expect("open").wanted_variants();
+    let asked = wanted.iter().find(|wanted| wanted.index == 0).expect("the pick asks for a new preview");
+    assert!(asked.request.revision > first, "a new revision");
+    assert_eq!(asked.request.options.preview_color, WebPreviewColor::LegacyMacintosh, "the request carries the preview colour");
+    assert!(result_line(&fixture), "the Optimize result stays through a preview colour pick");
+
+    let picker = fixture.by_label("Preset").expect("the Preset list");
+    fixture.click(&picker).idle(2);
+    let entry = fixture.by_label("PNG exact").expect("the preset entry");
+    fixture.click(&entry).idle(4);
+    assert_eq!(current(&host).format, WebFormat::Png24, "the preset is applied");
+    assert_eq!(current(&host).preview_color, WebPreviewColor::LegacyMacintosh, "a preset keeps the picked preview colour");
+    assert!(preset.is_set_in(&current(&host)), "the preview colour is not a preset setting");
+
+    let late = OptimizeAnswer::new(Some(before_the_pick.clone()), 1000, 1000, true);
+    host.borrow_mut().get_mut::<HostedSaveForWeb>().expect("open").answer_optimize(Ok(late));
+    fixture.idle(4);
+    assert_eq!(current(&host).format, before_the_pick.format, "the answer's settings are taken");
+    assert_eq!(current(&host).preview_color, WebPreviewColor::LegacyMacintosh, "an answer from before the pick keeps the picked preview colour");
 }
