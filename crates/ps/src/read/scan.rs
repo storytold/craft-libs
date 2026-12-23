@@ -233,7 +233,12 @@ fn ascii85_with_limit(srcs: &mut Sources, src: usize, max: usize) -> Result<Vec<
             continue;
         }
         if c == b'~' {
-            if srcs.read(src) != Some(b'>') {
+            // Whitespace is ignored here too: a line may end between the `~` and the `>`.
+            let mut end = srcs.read(src);
+            while end.is_some_and(is_ws) {
+                end = srcs.read(src);
+            }
+            if end != Some(b'>') {
                 return Err("bad ASCII85 end".into());
             }
             break;
@@ -255,12 +260,16 @@ fn ascii85_with_limit(srcs: &mut Sources, src: usize, max: usize) -> Result<Vec<
             n = 0;
         }
     }
+    // A single left-over digit can't be a byte.
+    if n == 1 {
+        return Err("bad ASCII85 string".into());
+    }
     if n > 1 {
         for g in group.iter_mut().skip(n) {
             *g = 84;
         }
-        let v = group.iter().fold(0u64, |a, d| a * 85 + d).min(u64::from(u32::MAX));
-        let v = u32::try_from(v).unwrap_or(u32::MAX);
+        let v = group.iter().fold(0u64, |a, d| a * 85 + d);
+        let v = u32::try_from(v).map_err(|_| "ASCII85 overflow")?;
         append_string_bytes(&mut out, v.to_be_bytes().get(..n - 1).unwrap_or_default(), max)?;
     }
     Ok(out)
@@ -350,6 +359,8 @@ mod tests {
             (b"z!!~>", vec![0; 5]),
             (b"!!!!!!!!~>", vec![0; 6]),
             (b"!!!!~>", vec![0; 3]),
+            (b"!!!!~\n>", vec![0; 3]),
+            (b"z~ \0\r\n>", vec![0; 4]),
         ] {
             assert_eq!(decode(input, expected.len(), true).unwrap(), expected);
             if !expected.is_empty() {
@@ -360,6 +371,34 @@ mod tests {
             assert_eq!(decode(input, expected.len(), false).unwrap(), expected);
             if !expected.is_empty() {
                 assert_eq!(decode(input, expected.len() - 1, false).unwrap_err(), "string too long");
+            }
+        }
+    }
+
+    /// The last group of an ASCII85 string follows the rules of `craft_eps::ascii85::decode`,
+    /// whether its end mark is on one line or split over two.
+    #[test]
+    fn a_damaged_last_ascii85_group_is_an_error() {
+        for end in ["~>", "~\n>"] {
+            for (digits, expected) in [
+                ("!", Err("bad ASCII85 string")),
+                ("z!", Err("bad ASCII85 string")),
+                ("9jqo^9", Err("bad ASCII85 string")),
+                // Two, three and four digits: the last value that fits 32 bits, and the next one.
+                ("s7", Ok(vec![0xff])),
+                ("s8", Err("ASCII85 overflow")),
+                ("s8V", Ok(vec![0xff; 2])),
+                ("s8W", Err("ASCII85 overflow")),
+                ("s8W,", Ok(vec![0xff; 3])),
+                ("s8W-", Err("ASCII85 overflow")),
+                ("uu", Err("ASCII85 overflow")),
+            ] {
+                let text = format!("{digits}{end}");
+                let mut sources = Sources::default();
+                let id = sources.add(Source::bytes(text.as_bytes().to_vec()));
+                let decoded = ascii85(&mut sources, id);
+                assert_eq!(decoded.as_deref().ok(), craft_eps::ascii85::decode(text.as_bytes(), 8).as_deref(), "{text:?}");
+                assert_eq!(decoded, expected.map_err(String::from), "{text:?}");
             }
         }
     }
@@ -418,7 +457,7 @@ mod tests {
 
     #[test]
     fn malformed_input_is_an_error() {
-        for bad in [&b"(open"[..], b"<4g>", b"{ 1 2", b"}", b"<~ab~x"] {
+        for bad in [&b"(open"[..], b"<4g>", b"{ 1 2", b"}", b"<~ab~x", b"<~ab~\nx>", b"<~ab~\n"] {
             let mut s = Sources::default();
             let id = s.add(Source::bytes(bad.to_vec()));
             let mut r = Ok(None);

@@ -51,12 +51,34 @@ struct Node {
     /// The children by name, upper-cased as sibling order compares them: an O(1) duplicate check
     /// and lookup. (Scanning every sibling with `compare_names` made adding n children O(n^2):
     /// 20 000 children took a minute.)
-    child_keys: HashMap<Vec<u16>, usize>,
+    child_keys: HashMap<NameKey, usize>,
 }
 
-/// A name as sibling comparison sees it: its UTF-16 code units, upper-cased.
-fn name_key(name: &str) -> Vec<u16> {
-    name.encode_utf16().map(crate::upper).collect()
+/// A name as sibling comparison sees it: its UTF-16 code units, upper-cased. Test builds count
+/// every key made and every pair of keys compared.
+#[derive(Clone, Debug)]
+struct NameKey(Vec<u16>);
+
+impl PartialEq for NameKey {
+    fn eq(&self, other: &Self) -> bool {
+        #[cfg(test)]
+        crate::tests::count_name_work();
+        self.0 == other.0
+    }
+}
+
+impl Eq for NameKey {}
+
+impl std::hash::Hash for NameKey {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.0.hash(state);
+    }
+}
+
+fn name_key(name: &str) -> NameKey {
+    #[cfg(test)]
+    crate::tests::count_name_work();
+    NameKey(name.encode_utf16().map(crate::upper).collect())
 }
 
 /// Builds a compound file in memory.

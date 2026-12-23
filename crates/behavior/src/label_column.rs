@@ -9,7 +9,7 @@ use emath::{Align, Pos2, Rect, Vec2};
 pub struct LabelColumn {
     /// The width of the label column.
     pub width: f32,
-    /// Rows narrower than this stack the label above the control.
+    /// Rows narrower than this stack the label above the control; `f32::INFINITY` stacks every row.
     pub stack_below: f32,
     /// Space between the label and the control.
     pub gap: f32,
@@ -39,7 +39,8 @@ impl LabelColumn {
     /// appearance) aligns the tops.
     pub fn place(&self, flow: Flow, label: Vec2, label_baseline: f32, control_baseline: Option<f32>) -> LabelPlacement {
         let row = flow.rect();
-        if row.width() < self.stack_below {
+        // An infinite `stack_below` always stacks, also in the unbounded room a row counts a unit in: `∞ < ∞` is false.
+        if self.stack_below == f32::INFINITY || row.width() < self.stack_below {
             let label_rect = flow.align(Vec2::new(label.x.min(row.width()), label.y), Align::Min, Align::Min);
             let control = Rect::from_min_max(Pos2::new(row.left(), row.top() + label.y + self.gap), row.max);
             return LabelPlacement { label: label_rect, control, stacked: true };

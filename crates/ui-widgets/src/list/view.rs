@@ -3,19 +3,19 @@
 //! drag with drop marks, rename lifecycle and the context-menu request. The list adds the item layout and the editor
 //! the rename lifecycle shows.
 
-use super::predicate::{DropTest, RowTest, RowText};
+use super::predicate::{DragTest, DropTest, MoveTest, RowNameCheck, RowTest, RowText};
 use super::{ListRow, RowEvent, TreeLeaves};
 use crate::contract::{
     Access, ActivateOn, Bind, BindMut, Collection, CollectionProps, CollectionResponse, ColumnLayout, Common, Component, ContainerProps, Cx,
-    DragPayload, DragScope, DragSelection, DropKind, EdgePress, EditResponse, HoverLead, LeadOnOpen, ListDrag, Props as _, Role, RowHeight, RowState,
-    SelectMode, Show as _, Sizing,
+    DragPayload, DragScope, DragSelection, DropKind, EdgePress, EditResponse, HoverLead, LeadOnOpen, ListDrag, Props as _, ReorderMove, Role,
+    RowHeight, RowState, SelectMode, Show as _, Sizing,
 };
 use crate::fonts::FontRef;
 use crate::primitives::HAlign;
 use crate::runtime::env::{Env, Label};
-use crate::style::{ComponentStyle, StyleCx};
+use crate::style::{ComponentStyle, FocusLook, StyleCx};
 use crate::tile_grid::GroupHeads;
-use craft_behavior::{ColumnKey, DisplayOrder, ItemSource, Metrics, Selection, SizeHint, SpanLayout};
+use craft_behavior::{ColumnKey, DisplayOrder, ItemLayout as _, ItemSource, Metrics, ScrollPos, Selection, SizeHint, SpanLayout};
 use craft_i18n::matcher::{Matcher, Rank};
 use egui::{Rect, Ui};
 use std::borrow::Cow;
@@ -41,12 +41,14 @@ impl DocumentRows {
     }
 }
 
-/// The style of the list: it has no look of its own beyond its container's surface.
-#[derive(Clone, Debug, Default, PartialEq, ComponentStyle)]
+/// The style of the list: the focus ring around the whole list, and no other look beyond its container's surface.
+#[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct ListStyle {
     #[style(metrics)]
     metrics: Metrics,
+    #[style(focus)]
+    focus: FocusLook,
 }
 
 /// A list of rows: one Tab stop, the selection rules of the collection contract, type-ahead on the rows' text (off
@@ -76,6 +78,9 @@ pub struct List<'a, K: Clone + Eq + Hash + Send + Sync + 'static> {
     /// Scrolls the row of `key` into view once.
     #[prop]
     reveal: Option<K>,
+    /// Centre an explicitly revealed row in this list's viewport, showing its neighbours.
+    #[prop]
+    center_reveal: bool,
     /// A tree: rows are indented by depth and groups open and close.
     #[prop]
     tree: bool,
@@ -85,6 +90,9 @@ pub struct List<'a, K: Clone + Eq + Hash + Send + Sync + 'static> {
     /// Which rows may be renamed; a rename request on another row does nothing.
     #[prop(func = "Fn(&K) -> bool")]
     can_rename: Option<RowTest<'a, K>>,
+    /// A refusal for the proposed name in the inline editor.
+    #[prop(func = "Fn(&K, &str) -> Option<Label>")]
+    rename_check: Option<RowNameCheck<'a, K>>,
     /// The text a row's rename field opens with, `None` for the row's text: an empty draft when several rows are picked
     /// takes a name for all of them. Enter on a proposed draft nobody typed in commits it.
     #[prop(func = "Fn(&K) -> Option<String>")]
@@ -100,6 +108,15 @@ pub struct List<'a, K: Clone + Eq + Hash + Send + Sync + 'static> {
     /// dragged rows would go. A refused spot shows no drop mark.
     #[prop(func = "Fn(&ListDrag<K>, Option<&K>, usize) -> bool")]
     accepts: Option<DropTest<'a, K>>,
+    /// Which moves of the list's own rows it takes, by drag or by stacking key: the test gets the move as the list would
+    /// report it, with the group row it lands in. A refused move shows no drop mark.
+    #[prop(func = "Fn(&ReorderMove<K>) -> bool")]
+    accepts_move: Option<MoveTest<'a, K>>,
+    /// Which drags of the list's own rows may land at the top level of a tree that lands them into groups. Any other
+    /// drag lands inside the top-level row under the pointer, over its edges too, only if it allows a center drop;
+    /// otherwise it shows no mark and takes no drop.
+    #[prop(func = "Fn(&ListDrag<K>) -> bool")]
+    top_level_takes: Option<DragTest<'a, K>>,
     /// The list is a listbox of options: the popup of a value picker.
     #[prop(flag)]
     listbox: bool,
@@ -118,6 +135,23 @@ pub struct List<'a, K: Clone + Eq + Hash + Send + Sync + 'static> {
     /// The rows' labels are document text at the document's font, size and alignment; UI text keeps its tokens.
     #[prop(name = "document_rows")]
     document: Option<DocumentRows>,
+    /// Shows `body` below the last row inside the list's scroll (`Collection::show_tail_body`).
+    #[prop(must_use, boxed = "FnMut(&mut Ui) + 'a")]
+    tail_body: Option<crate::tile_grid::grid::TailBody<'a>>,
+    /// Once the list is as wide as two cells `aspect` times as wide as its first row is high, a tight token gap
+    /// (`space.gap.tight`) apart, its rows keep that width and flow into columns: down a column as tall as the list
+    /// shows, then on to the next column to the right; a column takes more rows only where the columns the width holds
+    /// would not hold them all. Up and Down step through that order, Left and Right go to the same row of the next
+    /// column, and the rows reach assistive technology in it. A narrower list, one whose height is not bounded, and a
+    /// tree with groups stack their rows across the width as before.
+    #[prop(name = "flow_columns", quantity = "aspect ratio: a cell's width over the row height", must_use)]
+    flow: Option<f32>,
+    /// With [`flow_columns`](Self::flow_columns), a list with groups flows too: under each group's row its rows wrap
+    /// across the columns the width holds, from the start edge and then down, and each group's row (and section
+    /// heading) takes a whole line. Up and Down go to the line above or below, Left and Right to the row before or
+    /// after.
+    #[prop(flag)]
+    flow_groups: bool,
 }
 
 impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> List<'a, K> {
@@ -151,20 +185,27 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> List<'a, K> {
             keyboard_lead: None,
             column_layout: None,
             reveal: None,
+            center_reveal: false,
             tree: false,
             tree_leaves: TreeLeaves::Compact,
             can_rename: None,
+            rename_check: None,
             rename_draft: None,
             can_drag: None,
             drops: Vec::new(),
             edge_press: None,
             accepts: None,
+            accepts_move: None,
+            top_level_takes: None,
             listbox: false,
             row_menu: false,
             filter: None,
             ranked: false,
             group_heads: crate::tile_grid::GroupHeads::Titled,
             document: None,
+            tail_body: None,
+            flow: None,
+            flow_groups: false,
         }
         .label(label)
     }
@@ -241,6 +282,13 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> List<'a, K> {
         self
     }
 
+    /// Starts the list at its scroll origin when its containing overlay opens, keeping its normal keyboard lead.
+    #[must_use]
+    pub fn reset_scroll_on_open(mut self, on: bool) -> Self {
+        self.items.reset_scroll_on_open = on;
+        self
+    }
+
     /// A row drag carries `map` of it, for the drop targets of type `P`; a row the map gives `None` for does not drag
     /// unless a reorder rule is set. The drag stays one session with one ghost.
     #[must_use]
@@ -281,8 +329,8 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Component for List<'_, K> {
     type Style = ListStyle;
     type Output = CollectionResponse<K, RowEvent>;
 
-    fn style(_: &StyleCx<'_>, _: ListStyleKey<K>) -> ListStyle {
-        ListStyle::default()
+    fn style(cx: &StyleCx<'_>, _: ListStyleKey<K>) -> ListStyle {
+        ListStyle { metrics: Metrics::default(), focus: cx.focus_look() }
     }
 
     fn access(&self, access: &mut Access, _: &Cx<'_, Self>) {
@@ -316,10 +364,6 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Collection for List<'_, K> {
 
     fn items(&self) -> &CollectionProps {
         &self.items
-    }
-
-    fn shows_row_focus(&self) -> bool {
-        true
     }
 
     fn filtered<'s>(&self, source: &'s dyn ItemSource<K>, env: &Env, kept: Option<&K>) -> Option<Box<dyn ItemSource<K> + 's>> {
@@ -363,9 +407,47 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Collection for List<'_, K> {
         self.reveal.as_ref()
     }
 
+    fn center_reveal(&self) -> bool {
+        self.center_reveal
+    }
+
     fn item_layout(&self, source: &dyn ItemSource<K>, width: f32, cx: &StyleCx<'_>) -> SpanLayout {
         let layout = SpanLayout::sized(source, width, self.rows().of(cx));
         if self.tree { layout.tree() } else { layout }
+    }
+
+    fn item_layout_in_room(
+        &self,
+        _: Option<SpanLayout>,
+        source: &dyn ItemSource<K>,
+        room: egui::Vec2,
+        _: Option<egui::Vec2>,
+        cx: &StyleCx<'_>,
+    ) -> SpanLayout {
+        let layout = self.item_layout(source, room.x, cx);
+        // A tree's groups open and close down one column, and section headings head the rows under them, so only rows
+        // without any flow.
+        let grouped = || (0..source.len()).any(|at| source.depth(at) > 0 || source.has_children(at) || source.is_section(at));
+        match self.flow {
+            Some(aspect) if self.flow_groups && grouped() => {
+                // The cells are as wide as the list's row height times the aspect, whatever a row measures.
+                let cell = aspect * self.rows().of(cx);
+                let heads = (0..source.len()).map(|at| source.has_children(at) || source.is_section(at)).collect();
+                layout.wrap_under_heads(cell, cx.tokens.space.gap.tight, heads)
+            }
+            Some(aspect) if !grouped() => {
+                // The cells are as wide as the rows are high times the aspect: the first row's height, as the flow
+                // gives every row.
+                let cell = aspect * layout.rect(0, ScrollPos::default()).height();
+                // A list capped at `max_rows` shows that many rows, whatever its room: its columns are no taller.
+                let layout = layout.flow(cell, cx.tokens.space.gap.tight, room.y);
+                match self.items.max_rows {
+                    Some(rows) => layout.flow_rows(usize::from(rows)),
+                    None => layout,
+                }
+            }
+            _ => layout,
+        }
     }
 
     fn dress<'r>(&self, row: Self::Item<'r>, state: &RowState) -> Self::Item<'r> {
@@ -396,6 +478,10 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Collection for List<'_, K> {
         self.rename_draft.as_ref().and_then(|draft| draft.text(key))
     }
 
+    fn rename_problem(&self, key: &K, name: &str) -> Option<Label> {
+        self.rename_check.as_ref()?.problem(key, name)
+    }
+
     fn can_rename(&self, key: &K) -> bool {
         self.can_rename.as_ref().is_none_or(|test| test.passes(key))
     }
@@ -416,8 +502,28 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Collection for List<'_, K> {
         self.accepts.as_ref().is_none_or(|test| test.passes(drag, over, insert))
     }
 
+    fn has_tail_body(&self) -> bool {
+        self.tail_body.is_some()
+    }
+
+    fn show_tail_body(&mut self, ui: &mut Ui) {
+        if let Some(body) = self.tail_body.as_mut() {
+            body(ui);
+        }
+    }
+
+    fn accepts_move(&self, mv: &ReorderMove<K>) -> bool {
+        self.accepts_move.as_ref().is_none_or(|test| test.passes(mv))
+    }
+
+    fn top_level_takes(&self, drag: &ListDrag<K>) -> bool {
+        self.top_level_takes.as_ref().is_none_or(|test| test.passes(drag))
+    }
+
     fn rename_editor(&mut self, ui: &mut Ui, draft: Bind<'_, String>, label: Rect, name: &str) -> Option<EditResponse<String>> {
-        Some(crate::text::rename_field(draft, name).show_at(ui, label))
+        let field = crate::text::rename_field(draft, name);
+        let field = if self.items.rename_selects_name { field.select_name_on_focus() } else { field };
+        Some(field.show_at(ui, label))
     }
 }
 
@@ -510,6 +616,10 @@ impl<K> DisplayOrder<K> for Filtered<'_, K> {
         self.source.open(self.at[at])
     }
 
+    fn is_part(&self, at: usize) -> bool {
+        self.source.is_part(self.at[at])
+    }
+
     fn is_section(&self, at: usize) -> bool {
         self.source.is_section(self.at[at])
     }
@@ -534,5 +644,9 @@ impl<K> ItemSource<K> for Filtered<'_, K> {
 
     fn sub_row(&self, at: usize) -> Option<usize> {
         self.source.sub_row(self.at[at])
+    }
+
+    fn menu_on_click(&self, at: usize) -> bool {
+        self.source.menu_on_click(self.at[at])
     }
 }
