@@ -110,6 +110,7 @@ mod codec;
 mod hosted;
 mod import_offer;
 pub(crate) mod keyboard;
+pub(crate) mod page;
 mod pages;
 pub(crate) mod recorder;
 mod review;
@@ -125,6 +126,7 @@ mod words;
 pub use codec::ChordCodec;
 pub use hosted::{HostedShortcuts, ShortcutsAnswer};
 pub use import_offer::{ImportOffer, ImportOfferWords, NoOffer, OfferAnswer, OfferRecord};
+pub use page::{BindingEdit, ShortcutEdit, ShortcutsPage, ShortcutsPageOutput};
 pub use pages::{DialogSnapshot, DialogTab, ReviewCode, ReviewEntry, ReviewSnapshot};
 pub use recorder::{ChordRecorder, RecorderOutput};
 pub use state::DialogState;
@@ -489,6 +491,9 @@ pub struct Options {
     /// The name, already translated, that edits of a built-in set are saved under. `None`: the dialog's own
     /// "Custom".
     pub custom_set_name: Option<String>,
+    /// Display labels for built-in shortcut sets, keyed by their stored names. Unlisted built-ins and
+    /// user-created sets are displayed by name. The labels do not change profile keys or exports.
+    pub builtin_set_labels: BTreeMap<String, String>,
     /// Ask.
     pub conflicts: ConflictMode,
     /// true: Keep Both is offered.
@@ -588,6 +593,7 @@ impl Default for Options {
             size: None,
             editable: true,
             custom_set_name: None,
+            builtin_set_labels: BTreeMap::new(),
             conflicts: ConflictMode::Ask,
             allow_keep: true,
             double_press: false,

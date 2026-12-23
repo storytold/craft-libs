@@ -338,8 +338,8 @@ impl<'a> PreferencesWindow<'a> {
             hide_apply,
             descriptions,
         } = self;
-        // Cards scroll from page to page, and a classic window has its own Prev and Next.
-        let page_steps = page_steps && !matches!(layout, PreferencesLayout::Cards | PreferencesLayout::Classic);
+        // Cards scroll from page to page, a classic window has its own Prev and Next, and tabs step through the strip.
+        let page_steps = page_steps && !matches!(layout, PreferencesLayout::Cards | PreferencesLayout::Classic | PreferencesLayout::Tabs);
         let env = Env::of(ui);
         let words = env.words::<PreferencesWords>();
         let common = env.words::<CommonWords>();
@@ -379,7 +379,7 @@ impl<'a> PreferencesWindow<'a> {
         }
 
         let (size, least) = match layout {
-            PreferencesLayout::Paged => (DEFAULT_SIZE, MIN_SIZE),
+            PreferencesLayout::Paged | PreferencesLayout::Tabs => (DEFAULT_SIZE, MIN_SIZE),
             PreferencesLayout::Cards => (CARDS_SIZE, CARDS_MIN_SIZE),
             PreferencesLayout::Classic => (CLASSIC_SIZE, MIN_SIZE),
             PreferencesLayout::ClassicFooter => (CLASSIC_FOOTER_SIZE, MIN_SIZE),

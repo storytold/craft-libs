@@ -81,6 +81,10 @@ craft_ui::words! {
         restore_the_default_for_label: template "keyboardShortcuts.restoreTheDefaultForLabel" = "Restore the default for {label}";
         label_chord: template "keyboardShortcuts.labelChord" = "{label}: {chord}";
         label_press_keys: template "keyboardShortcuts.labelPressKeys" = "{label}: press keys";
+        /// The hint of a command's row and its shortcut cell (LoopCraft's shortcut cells).
+        record_hint: "keyboardShortcuts.recordHint" = "Click, then press the new keys. Esc cancels, Delete clears";
+        /// The hint of the search field.
+        search_hint: "keyboardShortcuts.searchHint" = "Type part of a command's name or menu to find it";
         now_used_by_label: template "keyboardShortcuts.nowUsedByLabel" = "Now used by {label}";
         categories: "keyboardShortcuts.categories" = "Categories:";
 
