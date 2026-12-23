@@ -19,7 +19,7 @@ use crate::contract::{
 };
 use crate::display::{Divider, Shade, Text};
 use crate::layout_components::Row;
-use crate::list::{List, ListRow, ThumbAspect};
+use crate::list::{List, ListRow, RowEvent, ThumbAspect, ThumbTarget};
 use crate::menu::Menu;
 use crate::primitives::{ContentPainterCx, IconSpec};
 use crate::runtime::env::Label;
@@ -803,6 +803,13 @@ impl<T: Value + 'static> Component for Select<'_, T> {
                     }
                 }
                 CollectionEvent::Activate(at) => picked = Some(at),
+                // A Select's picture is part of the option, unlike a ListRow thumbnail
+                // that opens or edits a separate object.
+                CollectionEvent::Item(at, RowEvent::ThumbClicked { target: ThumbTarget::First, .. })
+                    if self.picture.is_some() && entries.get(at).is_some_and(|entry| entry.is_item() && entry.is_enabled()) =>
+                {
+                    picked = Some(at);
+                }
                 _ => {}
             }
         }
