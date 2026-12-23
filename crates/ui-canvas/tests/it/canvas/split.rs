@@ -601,6 +601,18 @@ fn the_panes_left_after_a_close_fill_the_area() {
     }
 }
 
+/// A restored 6-up can hold more groups than it has cells: once a pane closes, the group without a cell has a pane too.
+#[trial]
+fn a_group_without_a_cell_gets_a_pane_when_one_closes() {
+    let (mut at, mut windows) = (SplitAt::default(), arranged(SplitLayout::SixUp, 7));
+    close(&mut at, &mut windows, 1);
+    let shown = shown(&at, &windows);
+    let panes: Vec<Rect> = shown.iter().map(|(_, pane)| *pane).collect();
+    in_column_order_without_overlap(&panes, "after a close");
+    assert!(near(pane_of(&shown, 0).left(), pane_of(&shown, 3).left()), "the first column stays together: {shown:?}");
+    assert!(near(pane_of(&shown, 2).left(), pane_of(&shown, 5).left()), "the last column stays together: {shown:?}");
+}
+
 #[trial]
 fn a_closed_pane_gives_its_room_to_its_column_and_an_empty_column_to_the_others() {
     // 4-up with moved dividers, the top left pane closed: the one below takes the column, the right one stays.
