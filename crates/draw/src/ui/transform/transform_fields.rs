@@ -267,6 +267,8 @@ pub struct TransformFields<'a> {
     edit_target: Option<egui::IdSalt>,
     /// The decimals of the length fields, set by [`length_decimals`](Self::length_decimals).
     length_decimals: Option<fn(UnitKind) -> usize>,
+    /// The step of the length fields, set by [`length_steps`](Self::length_steps).
+    length_steps: Option<fn(UnitKind) -> f64>,
 }
 
 impl<'a> TransformFields<'a> {
@@ -293,6 +295,7 @@ impl<'a> TransformFields<'a> {
             document: None,
             edit_target: None,
             length_decimals: None,
+            length_steps: None,
         }
     }
 
@@ -393,10 +396,19 @@ impl<'a> TransformFields<'a> {
     }
 
     /// The most decimals X, Y and a length W or H show for their unit, in place of the unit's own
-    /// ([`UnitKind::decimals`]): `rule(UnitKind::Millimetres)` returning 4 shows a 100 pt side as 35.2778 mm. A
-    /// one-step value within half the last decimal shown of the current one is no change.
+    /// ([`UnitKind::decimals`]): `rule(UnitKind::Millimetres)` returning 4 shows a 100 pt side as 35.2778 mm. An
+    /// entered value within half the last decimal shown of the current one is no change.
     pub fn length_decimals(mut self, rule: fn(UnitKind) -> usize) -> Self {
         self.length_decimals = Some(rule);
+        self
+    }
+
+    /// What an arrow key, a wheel notch or a scrubbed point changes X, Y and a length W or H by, in the field's unit, in
+    /// place of one whole unit: with [`UnitKind::step`] a field in centimeters moves by 0.1 cm and one in millimeters by
+    /// 1 mm. Each field asks `rule` for its own unit. A step smaller than the last decimal shown is that decimal, and one
+    /// that is not a positive number keeps the whole unit. Percentages, the angle and the skews keep their step of 1.
+    pub fn length_steps(mut self, rule: fn(UnitKind) -> f64) -> Self {
+        self.length_steps = Some(rule);
         self
     }
 
@@ -423,6 +435,7 @@ impl<'a> TransformFields<'a> {
             document,
             edit_target,
             length_decimals,
+            length_steps,
         } = self;
         let env = Env::of(ui);
         let mut cells = Cells {
@@ -448,6 +461,7 @@ impl<'a> TransformFields<'a> {
             document,
             edit_target,
             length_decimals,
+            length_steps,
             out: Out::default(),
         };
         let response = if bar {
@@ -498,6 +512,7 @@ struct Cells<'a> {
     document: Option<craft_behavior::kurbo::Size>,
     edit_target: Option<egui::IdSalt>,
     length_decimals: Option<fn(UnitKind) -> usize>,
+    length_steps: Option<fn(UnitKind) -> f64>,
     out: Out,
 }
 
@@ -562,6 +577,7 @@ impl Cells<'_> {
             document: self.document,
             relative,
             length_decimals: self.length_decimals,
+            length_steps: self.length_steps,
         };
         // A new edit target's fields read its own row and start box: the gestures begun for the old target are forgotten.
         let shown = cx.memory::<ShownTarget>();
@@ -619,6 +635,7 @@ impl Cells<'_> {
         let conversion = began.as_ref().unwrap_or(&pass.conversion);
         let (kind, decimals) = conversion.format(field);
         let bound = conversion.bound(field);
+        let step = conversion.step(field);
         let basis = running.map_or(pass.before, |(_, row, _)| row);
         let current = conversion.shown_row(&basis, field);
         let codec = conversion.codec(&self.units, field);
@@ -629,6 +646,7 @@ impl Cells<'_> {
         let mut picked = None;
         let mut submit = None;
         let mut link_pressed = false;
+        let mut stepped = false;
         let shown_value = (!pass.blank).then_some(current);
         Field::new(name.clone()).id_salt(field.key()).enabled(self.enabled).side(side).sizing(sizing).show(ui, |ui, _| {
             let mut number = NumberField::new(name.clone(), Bind::given(shown_value))
@@ -637,6 +655,9 @@ impl Cells<'_> {
                 .unit(unit.clone())
                 .scrub_by_label()
                 .sizing(sizing);
+            if let Some(step) = step {
+                number = number.step(step);
+            }
             if percent {
                 number = number.commit_decimals(decimals);
             }
@@ -650,6 +671,7 @@ impl Cells<'_> {
             events = shown.edit.events.clone();
             submit = shown.edit.submitted.then_some(shown.edit.submit_mods);
             link_pressed = shown.link;
+            stepped = shown.stepped;
             if let Some(entries) = menu {
                 let entries: Vec<Entry<UnitKind>> = entries.iter().map(|entry| entry.clone().checked(entry.value() == Some(&kind))).collect();
                 picked = Menu::context(name.clone(), &shown.edit.response).values().pick(ui, &entries).picked;
@@ -663,8 +685,19 @@ impl Cells<'_> {
             self.out.link = self.out.link.or(Some(field));
         }
         let places = i32::try_from(decimals).unwrap_or(0);
+        let rounding = 0.5 * 10f64.powi(-places);
+        // A one-step value that the field's rounding leaves where it was is no change, unless a step made it: a step to
+        // the next multiple may be shorter than the rounding (7.0556, shown as 7.06, goes up to 7.06), and dropping it
+        // would leave every later press at the same value. A step the range cut short counts as the rest do, and so does
+        // one that would take a side too thin to show to 0, where the box collapses.
+        let size = matches!(field, TransformField::W | TransformField::H);
+        let steps_to = |value: f64| stepped && value.abs() < bound && !(size && value == 0.0);
+        let kept = |value: f64| value == current || ((value - current).abs() < rounding && !steps_to(value));
         for event in events {
-            let lifted = lift(&mut pass.bases, &pass.before, conversion, field, event, current, 0.5 * 10f64.powi(-places));
+            if matches!(event, EditEvent::Set { after: Some(value), .. } if kept(value)) {
+                continue;
+            }
+            let lifted = lift(&mut pass.bases, &pass.before, conversion, field, event);
             if let Some(lifted) = lifted {
                 self.report(cx, lifted, TransformSource::Field(field));
             }
@@ -921,16 +954,13 @@ impl Cells<'_> {
 /// A field's event as an event of the row. Every value of a gesture is made from the row the gesture began from; a
 /// cancel restores that row only while the fields still hold the gesture's base and the field's cancel restores
 /// something (a new edit target clears the bases, also when the earlier target is shown again; a document that moved
-/// restores nothing). A one-step value that the field's rounding leaves where it was (within `tolerance` of `current`)
-/// is no change.
+/// restores nothing).
 fn lift(
     bases: &mut Bases,
     before: &TransformRow,
     conversion: &Conversion,
     field: TransformField,
     event: EditEvent<Option<f64>>,
-    current: f64,
-    tolerance: f64,
 ) -> Option<EditEvent<TransformRow>> {
     let slot = field as usize;
     match event {
@@ -953,9 +983,6 @@ fn lift(
             Some(EditEvent::cancel(id, reason, origin))
         }
         EditEvent::Set { after: Some(value), label, doc_key, .. } => {
-            if (value - current).abs() < tolerance {
-                return None;
-            }
             Some(EditEvent::set(Mixed::Same(*before), conversion.row(before, field, value), label, doc_key))
         }
         _ => None,

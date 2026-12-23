@@ -4,6 +4,15 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-draw, craft-ui-widgets: the transform fields can step by their unit, and a step no longer stalls
+
+- `TransformFields::length_steps` sets what an arrow key, a wheel notch or a scrubbed point changes X, Y and a length W
+  or H by, for each field's own unit. With `UnitKind::step`, a field in centimeters moves by 0.1 cm and one in
+  millimeters by 1 mm. Without it the fields move by one whole unit, as before.
+- An arrow key moves a field whose value lies just below or above the next step. X at 100.7 pixels, shown as 101, used
+  to stay there however often Up was pressed. A side too thin to show still takes no such step.
+- `NumberOutput::stepped` reports that a key, a step button or an assistive step ran in the pass.
+
 ### craft-ipc: the date check of a link record uses jiff instead of chrono
 
 - `LinkRecord::validate` checks the day in `created` with jiff, because chrono is unmaintained (RUSTSEC-2026-0543). It

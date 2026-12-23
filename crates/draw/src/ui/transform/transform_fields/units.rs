@@ -75,6 +75,8 @@ pub(super) struct Conversion {
     pub(super) relative: bool,
     /// The most decimals a length field shows for its unit; `None` takes the unit's own ([`UnitKind::decimals`]).
     pub(super) length_decimals: Option<fn(UnitKind) -> usize>,
+    /// The step of a length field for its unit; `None` takes the number field's own.
+    pub(super) length_steps: Option<fn(UnitKind) -> f64>,
 }
 
 impl Conversion {
@@ -133,6 +135,21 @@ impl Conversion {
             (TransformField::W | TransformField::H, SizeUnit::Percent { decimals }) => (UnitKind::Percent, *decimals),
             _ => (UnitKind::Degrees, ANGLE_DECIMALS),
         }
+    }
+
+    /// The host's step for a length field, at least one of the last decimal the field shows, since a smaller change
+    /// reads as none. `None`, for the number field's own step, without a rule, for a percentage or an angle, and for a
+    /// step that is not a positive number.
+    pub(super) fn step(&self, field: TransformField) -> Option<f64> {
+        let length = match field {
+            TransformField::X | TransformField::Y => true,
+            TransformField::W | TransformField::H => matches!(self.size, SizeUnit::Length { .. }),
+            _ => false,
+        };
+        let rule = self.length_steps.filter(|_| length)?;
+        let (kind, decimals) = self.format(field);
+        let least = 10f64.powi(-i32::try_from(decimals).unwrap_or(i32::MAX));
+        Some(rule(kind)).filter(|step| step.is_finite() && *step > 0.0).map(|step| step.max(least))
     }
 
     fn parts(&self, state: &BoxState, skew_v: f64, half_turn_scales: bool) -> craft_behavior::geometry::quad::Parts {

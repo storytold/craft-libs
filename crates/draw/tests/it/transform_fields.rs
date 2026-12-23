@@ -8,6 +8,7 @@ use craft_draw::ui::transform::{FieldArrangement, SizeUnit, TransformField, Tran
 use craft_ui::canvas::{CanvasRulers, RulerText};
 use craft_ui::contract::Bind;
 use craft_ui::runtime::env::UnitKind;
+use craft_ui::testing::pointer::{moved, wheel_lines};
 use craft_ui::testing::{Fixture, Target, trial};
 use egui::{Key, Modifiers};
 use std::cell::RefCell;
@@ -34,6 +35,7 @@ struct Config {
     document: Option<Size>,
     relative: bool,
     length_decimals: Option<fn(UnitKind) -> usize>,
+    length_steps: Option<fn(UnitKind) -> f64>,
 }
 
 struct Harness {
@@ -50,6 +52,7 @@ fn plain() -> Config {
         document: None,
         relative: false,
         length_decimals: None,
+        length_steps: None,
     }
 }
 
@@ -83,6 +86,9 @@ fn harness_of(row: TransformRow, config: Config) -> Harness {
         }
         if let Some(rule) = config.length_decimals {
             fields = fields.length_decimals(rule);
+        }
+        if let Some(rule) = config.length_steps {
+            fields = fields.length_steps(rule);
         }
         let output = fields.show(ui);
         events.extend(output.events);
@@ -792,6 +798,163 @@ fn a_hosts_length_decimals_show_finer_millimetres() {
 
     let shown = texts(&millimetres(None));
     assert!(shown.iter().any(|text| text.contains("35.28")) && !shown.iter().any(|text| text.contains("35.2778")), "{shown:?}");
+}
+
+/// Centimeters across and millimeters down in a document of points, for the rulers and for W and H, with
+/// `length_steps`; `bar` shows the bar form.
+fn centimeters_by_millimeters(bar: bool, length_steps: Option<fn(UnitKind) -> f64>) -> Config {
+    let ruler = |per_inch: f64, kind| RulerText::new(RulerUnits::new(per_inch / 72.0, Ticks::decimal(false)), kind);
+    let (cm, mm) = (ruler(2.54, UnitKind::Centimetres), ruler(25.4, UnitKind::Millimetres));
+    Config { bar, rulers: Some(CanvasRulers::new(cm, mm, Point::ZERO)), size_unit: SizeUnit::length(cm, mm), length_steps, ..plain() }
+}
+
+impl Harness {
+    /// The number the field named `label` holds, in its unit.
+    fn number(&self, label: &str) -> f64 {
+        let node = self.target(label).node;
+        self.fixture.tree().numeric_of(node).and_then(|numeric| numeric.value).unwrap_or_else(|| panic!("{label} reads a number"))
+    }
+
+    /// How far `key` with `mods` moves the field named `label` from `from`, in its unit.
+    fn stepped(&mut self, label: &str, from: &str, key: Key, mods: Modifiers) -> f64 {
+        self.type_into(label, from);
+        let before = self.number(label);
+        let field = self.target(label);
+        self.fixture.click(&field);
+        self.fixture.key(key, mods);
+        self.fixture.key(Key::Enter, Modifiers::NONE);
+        self.fixture.idle(3);
+        self.number(label) - before
+    }
+}
+
+fn close(a: f64, b: f64) -> bool {
+    (a - b).abs() < 1e-6
+}
+
+/// With a step rule every length field steps by its own axis's unit, in the panel and the bar form, and Shift and Alt
+/// scale that step; the angle keeps whole degrees. Without the rule a field steps by a whole unit.
+#[trial]
+fn a_hosts_length_steps_move_each_length_field_by_its_own_units_step() {
+    for bar in [false, true] {
+        let start = || TransformRow::new(BoxState::from_rect(START), 0.0);
+        let mut h = harness_of(start(), centimeters_by_millimeters(bar, Some(UnitKind::step)));
+        for (label, kind) in [
+            ("X position", UnitKind::Centimetres),
+            ("Y position", UnitKind::Millimetres),
+            ("Width", UnitKind::Centimetres),
+            ("Height", UnitKind::Millimetres),
+        ] {
+            let step = kind.step();
+            let up = h.stepped(label, "20", Key::ArrowUp, Modifiers::NONE);
+            assert!(close(up, step), "{label} (bar: {bar}) moves by its unit's step: {up}");
+            let down = h.stepped(label, "20", Key::ArrowDown, Modifiers::SHIFT);
+            assert!(close(down, -10.0 * step), "{label} (bar: {bar}) moves by ten steps with Shift: {down}");
+            let fine = h.stepped(label, "20", Key::ArrowUp, Modifiers::ALT);
+            assert!(close(fine, step / 10.0), "{label} (bar: {bar}) moves by a tenth with Alt: {fine}");
+        }
+        let angle = h.stepped("Angle", "20", Key::ArrowUp, Modifiers::NONE);
+        assert!(close(angle, 1.0), "the angle keeps whole degrees: {angle}");
+
+        let mut h = harness_of(start(), centimeters_by_millimeters(bar, None));
+        let whole = h.stepped("X position", "20", Key::ArrowUp, Modifiers::NONE);
+        assert!(close(whole, 1.0), "without the rule X moves by a whole unit: {whole}");
+    }
+}
+
+/// A percentage W keeps its whole percent under a step rule: the rule is asked for lengths only.
+#[trial]
+fn a_length_step_leaves_a_percentage_alone() {
+    let config = Config { size_unit: SizeUnit::default(), ..centimeters_by_millimeters(false, Some(|_| 0.1)) };
+    let mut h = harness_of(TransformRow::new(BoxState::from_rect(START), 0.0), config);
+    let percent = h.stepped("Width", "50", Key::ArrowUp, Modifiers::NONE);
+    assert!(close(percent, 1.0), "{percent}");
+}
+
+/// A step the field cannot show moves it by the last decimal it shows instead of leaving it stuck, and a step that is
+/// not a positive number keeps the whole unit.
+#[trial]
+fn a_length_step_too_small_to_show_or_not_positive_still_moves_the_field() {
+    let step_with = |length_decimals: Option<fn(UnitKind) -> usize>, rule: fn(UnitKind) -> f64| {
+        let config = Config { length_decimals, ..centimeters_by_millimeters(false, Some(rule)) };
+        harness_of(TransformRow::new(BoxState::from_rect(START), 0.0), config).stepped("X position", "20", Key::ArrowUp, Modifiers::NONE)
+    };
+    let whole = step_with(Some(|_| 0), UnitKind::step);
+    assert!(close(whole, 1.0), "a field of whole centimeters moves by one: {whole}");
+    for rule in [(|_| 0.0) as fn(UnitKind) -> f64, |_| -0.1, |_| f64::NAN] {
+        let kept = step_with(None, rule);
+        assert!(close(kept, 1.0), "the field keeps its whole unit: {kept}");
+    }
+}
+
+/// A step to a multiple nearer than the field's rounding still applies, so the next press goes on from there: in
+/// centimeters by Alt's tenth of the host's step, and without a host's step in whole pixels.
+#[trial]
+fn a_step_shorter_than_the_fields_rounding_does_not_stop_the_field() {
+    let pressed_twice = |config: Config, box_: Rect, mods: Modifiers| {
+        let mut h = harness_of(TransformRow::new(BoxState::from_rect(box_), 0.0), config);
+        let before = h.number("X position");
+        let field = h.target("X position");
+        h.fixture.click(&field);
+        h.fixture.key(Key::ArrowUp, mods).idle(3);
+        let first = h.number("X position");
+        h.fixture.key(Key::ArrowUp, mods).idle(3);
+        (before, first, h.number("X position"))
+    };
+    // The reference point stands at 100 pt, 3.5278 cm.
+    let (before, first, second) = pressed_twice(centimeters_by_millimeters(false, Some(UnitKind::step)), START, Modifiers::ALT);
+    assert!(before < first && close(second - first, 0.01), "centimeters: {before}, {first}, {second}");
+    // It stands at 100.7 px, shown as 101.
+    let shifted = Rect::new(0.7, 0.0, 200.7, 100.0);
+    let (before, first, second) = pressed_twice(plain(), shifted, Modifiers::NONE);
+    assert!(before < first && close(second - first, 1.0), "whole pixels: {before}, {first}, {second}");
+}
+
+/// A box too thin to show a width takes no step: up, the range of W ends below the field's rounding, and a step cut to
+/// it would scale the linked height to its limit; down, a step to 0 would collapse the box.
+#[trial]
+fn a_step_on_a_box_too_thin_to_show_leaves_it_alone() {
+    let start = Rect::new(0.0, 0.0, 0.00001, 100.0);
+    let row = TransformRow::new(BoxState::from_rect(start), 0.0);
+    let host = Rc::new(RefCell::new((row, 0_usize)));
+    let shown = Rc::clone(&host);
+    let mut linked = true;
+    let pixels = RulerText::new(RulerUnits::new(1.0, Ticks::decimal(true)), UnitKind::Pixels);
+    let mut fixture = Fixture::new(move |ui| {
+        let (row, events) = &mut *shown.borrow_mut();
+        let fields = TransformFields::new("Transform", Bind::bound(row), start, Bind::bound(&mut linked)).size_unit(SizeUnit::length(pixels, pixels));
+        *events += fields.show(ui).events.len();
+    });
+    fixture.settle();
+    let width = fixture.by_label("Width").expect("the fields show Width");
+    fixture.click(&width);
+    for key in [Key::ArrowUp, Key::ArrowDown] {
+        fixture.key(key, Modifiers::NONE).idle(3);
+        assert_eq!(*host.borrow(), (row, 0), "{key:?} changes nothing and reports no edit");
+    }
+}
+
+/// The wheel over a field and a scrub of its caption follow the step rule: X in centimeters goes a tenth as far by
+/// 0.1 cm as by the whole centimeter.
+#[trial]
+fn the_wheel_and_a_caption_scrub_follow_the_length_step() {
+    let travel = |rule: Option<fn(UnitKind) -> f64>| {
+        let mut h = harness_of(TransformRow::new(BoxState::from_rect(START), 0.0), centimeters_by_millimeters(false, rule));
+        h.fixture.record_paint().settle();
+        h.type_into("X position", "20");
+        let over = h.target("X position").center();
+        h.fixture.frame(vec![moved(over)]);
+        h.fixture.frame(vec![wheel_lines(1.0)]).idle(3);
+        let wheel = h.number("X position") - 20.0;
+        let from = h.number("X position");
+        let caption = h.fixture.texts().iter().find(|painted| painted.text == "X").map(|painted| painted.rect.center()).expect("X's caption shows");
+        h.fixture.drag_at(caption, egui::vec2(40.0, 0.0)).settle();
+        (wheel, h.number("X position") - from)
+    };
+    let (whole_wheel, whole_scrub) = travel(None);
+    let (wheel, scrub) = travel(Some(UnitKind::step));
+    assert!(wheel > 0.0 && close(wheel * 10.0, whole_wheel), "wheel: {wheel} against {whole_wheel}");
+    assert!(scrub > 0.0 && close(scrub * 10.0, whole_scrub), "scrub: {scrub} against {whole_scrub}");
 }
 
 /// An interpolation the host makes unavailable lists greyed: its row reads as disabled and a click on it keeps the held
