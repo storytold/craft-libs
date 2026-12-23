@@ -2236,6 +2236,8 @@ struct PaletteLayer {
     inner_open: Cell<bool>,
     inner_closed: RefCell<Vec<CloseReason>>,
     control: RefCell<Seen>,
+    /// Whether the first layer's body shows a tool window titled "inner tool".
+    inner_tool: Cell<bool>,
     /// Whether every frame runs its pass a second time.
     twice: Cell<bool>,
     palette: ViewportId,
@@ -2250,6 +2252,17 @@ impl PaletteLayer {
 
     /// [`open`](Self::open) with the palette's window opened as `tool` tells.
     fn open_in(os: Os, tool: WindowSpec, overlay: Overlay) -> Self {
+        let mut bed = Self::with_the_layer_closed(os, tool, overlay);
+        bed.open.set(true);
+        bed.popup = popup_window(&bed.frames(3), bed.palette).expect("the layer opened in the palette shows in a popup window");
+        bed.focus(bed.popup);
+        bed.frames(PAST_THE_WAIT);
+        assert_eq!(*bed.closed.borrow(), [], "{os:?}: the layer stays open while its window has the focus");
+        bed
+    }
+
+    /// The palette on `os`, opened as `tool` tells and focused, before `overlay` opens.
+    fn with_the_layer_closed(os: Os, tool: WindowSpec, overlay: Overlay) -> Self {
         let shell = ShellInfo::default().os(os).backend(Backend::X11).caps(Caps::native(os));
         let windows = Windows::with(InstallSpec::new(shell, Arc::new(FakeSystem::new())));
         let mut bed = PaletteLayer {
@@ -2262,6 +2275,7 @@ impl PaletteLayer {
             inner_open: Cell::new(false),
             inner_closed: RefCell::default(),
             control: RefCell::default(),
+            inner_tool: Cell::new(false),
             twice: Cell::new(false),
             palette: ViewportId::ROOT,
             popup: ViewportId::ROOT,
@@ -2272,11 +2286,6 @@ impl PaletteLayer {
         bed.palette = builder_titled(&bed.frames(3), "tool").0;
         bed.focus(bed.palette);
         bed.frames(3);
-        bed.open.set(true);
-        bed.popup = popup_window(&bed.frames(3), bed.palette).expect("the layer opened in the palette shows in a popup window");
-        bed.focus(bed.popup);
-        bed.frames(PAST_THE_WAIT);
-        assert_eq!(*bed.closed.borrow(), [], "{os:?}: the layer stays open while its window has the focus");
         bed
     }
 
@@ -2317,6 +2326,9 @@ impl PaletteLayer {
                     let props = ContainerProps::new().mount(Mount::Layer(self.inner.clone()));
                     let inner = Sheet { common: Common::new(), props, open: Some(Bind::bound(&mut inner_open)), closed: &self.inner_closed };
                     inner.id_salt("inner").show(ui, |_, _| {});
+                    if self.inner_tool.get() {
+                        Palette::new("inner tool", Some(WindowSpec::tool())).show(ui, |_, _| {});
+                    }
                 });
             });
         });
@@ -2508,6 +2520,58 @@ fn a_popover_in_a_palettes_popover_asks_for_the_frame_it_takes_its_level_in() {
     assert_eq!(level(&waits, inner), Some(egui::WindowLevel::AlwaysOnTop), "the inner popover waits for the outer one");
     assert_eq!(waits.root_repaint, std::time::Duration::ZERO, "the root runs again at once");
     assert_eq!(level(&bed.frame(vec![]), inner), below, "the inner popover follows in the next frame");
+}
+
+/// A layer opened from a popover in the frame the popover still waits for its palette's level comes up once, after the
+/// popover, and does not go down again.
+#[trial]
+fn a_layer_opened_while_its_popover_waits_for_a_level_comes_up_once_above_it() {
+    let mut bed = PaletteLayer::open(Os::Linux, Overlay::popover());
+    bed.inner = layer_at_the_menu(Overlay::popover());
+    bed.leave_the_app();
+    bed.frames(PAST_THE_WAIT);
+    bed.focus(bed.popup);
+    bed.frame(vec![]);
+    bed.inner_open.set(true);
+    let mut levels = Vec::new();
+    for _ in 0..PAST_THE_WAIT {
+        let shown = bed.frame(vec![]).builders.into_iter().find(|(id, _)| ![ViewportId::ROOT, bed.palette, bed.popup].contains(id));
+        levels.extend(shown.map(|(id, builder)| (id, builder.window_level)));
+    }
+    levels.dedup();
+    let &(inner, last) = levels.last().expect("the layer opens in a popup window of its own");
+    let top = Some(egui::WindowLevel::AlwaysOnTop);
+    assert_eq!((last, levels.iter().filter(|(_, level)| *level == top).count()), (top, 1), "the layer comes up once: {levels:?}");
+    assert!(bed.windows.in_front(bed.popup, bed.palette), "the popover stands above its palette");
+    assert!(bed.windows.in_front(inner, bed.popup), "the layer opened from the popover stands above it");
+}
+
+/// A tool window shown from inside a palette's popover follows the popover, and is above it when the user returns.
+#[trial]
+fn a_tool_window_in_a_palettes_popover_stands_above_it_on_return() {
+    let bed = PaletteLayer::open(Os::Linux, Overlay::popover());
+    bed.inner_tool.set(true);
+    let tool = builder_titled(&bed.frames(3), "inner tool").0;
+    bed.leave_the_app();
+    bed.frames(PAST_THE_WAIT);
+    bed.focus(bed.popup);
+    bed.frames(PAST_THE_WAIT);
+    assert_eq!(*bed.closed.borrow(), [], "the popover is open");
+    assert!(bed.windows.in_front(bed.popup, bed.palette), "the popover stands above its palette");
+    assert!(bed.windows.in_front(tool, bed.popup), "the tool window stands above the popover it is shown from");
+}
+
+/// A tool window that opens together with the popover around it stands above the active app from the start, also when
+/// that frame runs its pass twice.
+#[trial]
+fn a_tool_window_that_opens_with_its_popover_takes_the_active_apps_level() {
+    let bed = PaletteLayer::with_the_layer_closed(Os::Linux, WindowSpec::tool(), Overlay::popover());
+    bed.inner_tool.set(true);
+    bed.twice.set(true);
+    bed.open.set(true);
+    let levels = |out: Out| out.builders.into_iter().filter(|(id, _)| ![ViewportId::ROOT, bed.palette].contains(id)).map(|(_, b)| b.window_level);
+    let opened: Vec<_> = (0..4).flat_map(|_| levels(bed.frame(vec![])).collect::<Vec<_>>()).collect();
+    assert!(!opened.is_empty() && opened.iter().all(|level| *level == Some(egui::WindowLevel::AlwaysOnTop)), "{opened:?}");
 }
 
 /// A scroll region in the body of a tool window takes the wheel over it: the body is the base of the window's own

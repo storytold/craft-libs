@@ -238,9 +238,9 @@ pub(crate) struct Record {
     lowered: bool,
     /// The level the window was last built at.
     stood_at: Option<egui::WindowLevel>,
-    /// Whether the window last stood as one of an app without the focus, and the root frame in which that changed. An
-    /// open popup window follows a frame after its opener's (`viewport::away_after_opener`).
-    stood_away: Option<(bool, u64)>,
+    /// Whether the window last stood as one of an app without the focus, and the root frame in which that last changed.
+    /// A popup window follows a frame after its opener's (`viewport::away_after_opener`).
+    stood_away: Option<(bool, Option<u64>)>,
     /// The root frame in which the window last came in front of the other windows at its level: it appeared or took the
     /// level. `None` while the window is hidden.
     in_front_since: Option<u64>,
