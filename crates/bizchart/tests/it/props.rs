@@ -1,12 +1,12 @@
 //! Property test: random specs within the limits never panic, and a successful layout stays
 //! within `3 × categories × series + 2 × categories + series + 8` primitives, every coordinate
-//! finite, with its plot area inside the frame and every segment inside the plot area. Fixed
-//! seed 8812.
+//! finite, with its plot area inside the frame and every segment inside the plot area. Random
+//! scatter and bubble charts keep their markers' centres in the plot. Fixed seed 8812.
 
-use crate::common::{Fmt, LAID_OUT, MEKKOS, prim_bound};
+use crate::common::{Fmt, LAID_OUT, MEKKOS, POINTS, prim_bound};
 use craft_bizchart::{
-    CellStyle, ChartSpec, ColorSpec, DataTable, Decoration, LabelOptions, LayoutError, NegativeStyle, NumberFormat, NumberFormatter, Paint, Prim,
-    Rgb, Separators, Series, SeriesLabelPlacement, SignStyle, TextMeasurer, TextRole, ThemeColor, layout,
+    AxisSide, CellStyle, ChartSpec, ColorSpec, DataTable, Decoration, LabelOptions, LayoutError, NegativeStyle, NumberFormat, NumberFormatter, Paint,
+    Prim, Rgb, Separators, Series, SeriesLabelPlacement, SignStyle, TextMeasurer, TextRole, ThemeColor, ValueAxis, layout,
 };
 use proptest::prelude::*;
 use proptest::test_runner::RngSeed;
@@ -83,6 +83,44 @@ fn width() -> impl Strategy<Value = Option<f64>> {
         1 => (0.0_f64..1e-300).prop_map(Some),
         1 => (0.0_f64..1e300).prop_map(Some),
     ]
+}
+
+/// One of a chart's two value axes: drawn or not, on either side, and sometimes with ends set by hand.
+fn axis() -> impl Strategy<Value = ValueAxis> {
+    (prop::option::of(cell()), prop::option::of(cell()), any::<(bool, bool, bool)>()).prop_map(|(min, max, (drawn, opposite, gridlines))| {
+        let (min, max) = (min.flatten(), max.flatten());
+        let kept = !matches!((min, max), (Some(a), Some(b)) if a >= b);
+        ValueAxis {
+            min: min.filter(|_| kept),
+            max: max.filter(|_| kept),
+            gridlines,
+            side: if opposite { AxisSide::Opposite } else { AxisSide::Default },
+            ..if drawn { ValueAxis::shown() } else { ValueAxis::default() }
+        }
+    })
+}
+
+/// A scatter or bubble chart: up to 40 points with 3 or 4 values each, in up to 4 groups.
+fn points() -> impl Strategy<Value = ChartSpec> {
+    (0_usize..=40, 3_usize..=4)
+        .prop_flat_map(|(n_cat, n_ser)| {
+            (
+                prop::sample::select(POINTS.to_vec()),
+                prop::collection::vec(prop::collection::vec(cell(), n_cat), n_ser),
+                prop::collection::vec("[a-z \n\r]{0,9}", n_cat),
+                prop::collection::vec("[A-C]{0,1}", n_cat),
+                (axis(), axis()),
+                (0.0_f64..=72.0, 0.001_f64..=0.5),
+            )
+        })
+        .prop_map(|(kind, values, names, groups, axes, markers)| {
+            let series = values.into_iter().enumerate().map(|(j, v)| Series::new(format!("Series {j}"), v)).collect();
+            let mut s = ChartSpec::new(kind, DataTable::new(names, series));
+            s.data.set_groups(groups);
+            (s.axes.x, s.axes.value) = axes;
+            (s.markers.size, s.markers.largest) = markers;
+            s
+        })
 }
 
 fn spec() -> impl Strategy<Value = ChartSpec> {
@@ -199,6 +237,7 @@ proptest! {
                             }
                         }
                         Prim::Path { .. } => {}
+                        Prim::Marker { .. } => prop_assert!(false, "a marker in a chart of columns"),
                     }
                 }
             }
@@ -214,6 +253,42 @@ proptest! {
                 ),
                 "unexpected {:?}", e
             ),
+        }
+    }
+
+    /// Random scatter and bubble charts never panic; every number that comes out is finite; and every
+    /// marker's centre is in the plot, which is in the frame.
+    #[test]
+    fn points_never_panic_and_stay_in_the_plot(s in points(), w in frame_side(), h in frame_side(), seed in any::<u8>()) {
+        let n = s.data.categories.len();
+        match layout(&s, w, h, &Fmt, &Wild(seed)) {
+            Ok(dl) => {
+                let Some(p) = dl.plot else {
+                    prop_assert!(n == 0);
+                    return Ok(());
+                };
+                let tol = |v: f64| 1e-9 * (1.0 + v.abs());
+                prop_assert!(p.w > 0.0 && p.h > 0.0);
+                prop_assert!(p.x >= -tol(w) && p.y >= -tol(h), "{:?}", p);
+                prop_assert!(p.right() <= w + tol(w) && p.bottom() <= h + tol(h), "{:?}", p);
+                let mut drawn = 0;
+                for prim in &dl.prims {
+                    match *prim {
+                        Prim::Marker { x, y, size, .. } => {
+                            drawn += 1;
+                            prop_assert!(size.is_finite() && size >= 0.0);
+                            let (tw, th) = (tol(p.w) + tol(p.x), tol(p.h) + tol(p.y));
+                            prop_assert!(x >= p.x - tw && x <= p.right() + tw, "{:?} {:?}", prim, p);
+                            prop_assert!(y >= p.y - th && y <= p.bottom() + th, "{:?} {:?}", prim, p);
+                        }
+                        Prim::Line { x1, y1, x2, y2, .. } => prop_assert!([x1, y1, x2, y2].iter().all(|v| v.is_finite())),
+                        Prim::Text { x, y, ref text, .. } => prop_assert!(x.is_finite() && y.is_finite() && !text.contains('\r')),
+                        Prim::Path { .. } | Prim::Rect { .. } => prop_assert!(false, "{:?} in a chart of points", prim),
+                    }
+                }
+                prop_assert!(drawn <= n && dl.crowded.is_sorted());
+            }
+            Err(e) => prop_assert!(matches!(e, LayoutError::ValueTooLarge), "unexpected {:?}", e),
         }
     }
 }

@@ -78,6 +78,7 @@ enum What {
     LabelBox,
     Line,
     Path,
+    Marker,
     Text(TextRole, String),
 }
 
@@ -95,6 +96,7 @@ impl What {
             What::LabelBox => "label box".into(),
             What::Line => "line".into(),
             What::Path => "path".into(),
+            What::Marker => "marker".into(),
             What::Text(r, _) => format!("{r:?}"),
         }
     }
@@ -221,6 +223,7 @@ fn items(dl: &DisplayList, measure: &Sized) -> Vec<Item> {
                 Prim::Rect { series: None, .. } => What::LabelBox,
                 Prim::Line { .. } => What::Line,
                 Prim::Path { .. } => What::Path,
+                Prim::Marker { .. } => What::Marker,
                 Prim::Text { role, text, .. } => What::Text(*role, text.clone()),
             },
             b: prim_box(p, measure),

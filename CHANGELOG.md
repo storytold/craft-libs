@@ -4,6 +4,17 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-bizchart: scatter and bubble charts
+
+- `layout` draws `Kind::Scatter` and `Kind::Bubble`: a marker for each point (`Prim::Marker`, `ChartSpec::markers`), with
+  its name beside it, or on its bubble when it fits. `DataTable::set_groups` puts points in groups that share a colour
+  and a marker shape, and `ChartSpec::styled_names` lists them.
+- `ChartSpec::axes` sets the two axes of these kinds: line, ticks, numbers, gridlines, title, side, ends and step.
+  `DisplayList::scale` and `DisplayList::x_scale` report the scales used.
+- `Warning::PointNotDrawn` and `Warning::TooManyPointLabels` report points and names left out. `LayoutError` has new
+  variants for missing series, groups, marker sizes and axis ranges a chart can't show.
+- `ChartSpec::unknown_keys` no longer lists a unit Mekko's widths row, which this build reads.
+
 ### craft-bizchart: Mekko charts
 
 - `layout` draws `Kind::MekkoPercent` and `Kind::MekkoUnit`: stacked columns that touch and fill the plot, as wide as their

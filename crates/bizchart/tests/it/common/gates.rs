@@ -71,6 +71,10 @@ pub fn prim_box(p: &Prim, measure: &dyn TextMeasurer) -> Bx {
     match p {
         Prim::Rect { x, y, w, h, .. } => Bx { x0: *x, y0: *y, x1: x + w, y1: y + h },
         Prim::Line { x1, y1, x2, y2, .. } => Bx { x0: x1.min(*x2), y0: y1.min(*y2), x1: x1.max(*x2), y1: y1.max(*y2) },
+        Prim::Marker { x, y, size, .. } => {
+            let r = size / 2.0;
+            Bx { x0: x - r, y0: y - r, x1: x + r, y1: y + r }
+        }
         Prim::Path { d, .. } => {
             use craft_bizchart::Seg;
             let pts: Vec<(f64, f64)> = d

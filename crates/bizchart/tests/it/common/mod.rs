@@ -23,6 +23,9 @@ pub const LAID_OUT: [Kind; 6] =
 /// The Mekko kinds, whose columns touch and differ in width.
 pub const MEKKOS: [Kind; 2] = [Kind::MekkoPercent, Kind::MekkoUnit];
 
+/// The kinds that draw a point for each category.
+pub const POINTS: [Kind; 2] = [Kind::Scatter, Kind::Bubble];
+
 /// Formats with Rust's fixed-precision formatting between the format's prefix and suffix (so
 /// shares end in `%`); nothing else of the format is applied.
 pub struct Fmt;

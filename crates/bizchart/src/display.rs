@@ -1,9 +1,12 @@
 //! The display list that [`crate::layout`] produces.
 
+use crate::{MarkerShape, Scale};
+
 /// What [`crate::layout`] produces: primitives in points, origin at the top left of the frame.
 ///
 /// Primitives come in drawing order: segment rectangles first, then a waterfall's connectors, the
-/// zero line and text. A segment label too big for its segment comes right after its box: a
+/// zero line and text; in a scatter or bubble chart the gridlines, the axes, the markers and then
+/// text. A segment label too big for its segment comes right after its box: a
 /// [`Prim::Rect`] with no series, in the segment's fill.
 ///
 /// Every label the chart calls for is drawn; none is hidden for want of room. A label that
@@ -20,17 +23,21 @@ pub struct DisplayList {
     /// column's is always outside. Apps align and size other objects to it. `None` when nothing
     /// was laid out (no categories or no series).
     pub plot: Option<Area>,
+    /// The scale of a scatter or bubble chart's Y axis, from the bottom of [`DisplayList::plot`] to
+    /// its top. `None` for the other kinds.
+    pub scale: Option<Scale>,
+    /// The scale of its X axis, from the plot's left edge to its right.
+    pub x_scale: Option<Scale>,
     /// The crowded labels: indices into [`DisplayList::prims`] of the [`Prim::Text`]s that
     /// overlap another label, or that reach outside their own place: a segment label drawn on a
-    /// box because it does not fit inside its segment, a category or total label longer than
+    /// box because it does not fit inside its segment, a point's label that covers a marker, a category or total label longer than
     /// its category slot, a legend label longer than its slot, or a label that had to be moved
     /// to stay inside the frame (as when the label bands are squeezed). Two labels overlap when
     /// their boxes do (the measured text, or a boxed label's box). In ascending order; empty when
     /// every label has room.
     pub crowded: Vec<usize>,
     /// What the layout could not do as the spec asks, though it drew the chart: an app shows
-    /// these so the user can fix the spec. Empty when there is nothing to report. Only the
-    /// waterfall kinds report any so far.
+    /// these so the user can fix the spec. Empty when there is nothing to report.
     pub warnings: Vec<Warning>,
 }
 
@@ -75,6 +82,16 @@ pub enum Warning {
     /// No column of a unit Mekko has a width (the widths row is missing, or has no number above
     /// 0), so its columns are drawn equally wide.
     NoColumnWidths,
+    /// A point of a scatter or bubble chart has some of its numbers but not all it needs, so it isn't
+    /// drawn: its X or its Y is empty, or a bubble's size is empty, 0 or negative. (A point with
+    /// none of them is an empty row, and is left out without a warning.)
+    PointNotDrawn {
+        /// The point.
+        category: usize,
+    },
+    /// A scatter or bubble chart has more than [`crate::MAX_POINT_LABELS`] points, so none is
+    /// labelled.
+    TooManyPointLabels,
 }
 
 impl DisplayList {
@@ -144,6 +161,28 @@ pub enum Prim {
         /// Stroke.
         stroke: Stroke,
     },
+    /// The marker of a point in a scatter or bubble chart.
+    Marker {
+        /// Centre x.
+        x: f64,
+        /// Centre y.
+        y: f64,
+        /// The side of the square its shape is drawn in: a circle's diameter. Always above 0.
+        size: f64,
+        /// Its shape, which fills that square: [`MarkerShape::path`] is its outline.
+        shape: MarkerShape,
+        /// Fill.
+        fill: Paint,
+        /// Outline, centred on the shape's edge: a bubble's, which keeps two that overlap apart.
+        stroke: Option<Stroke>,
+        /// The group its point is in ([`crate::PointGroups`]), which colours count as they count the
+        /// series of the other kinds.
+        series: usize,
+        /// The point: with `series`, the cell an app records a hand recolour against (see
+        /// [`crate::StyleRef::set_fill`]). `None` for a marker that is no point's; this build draws
+        /// none.
+        category: Option<usize>,
+    },
     /// A path of line and curve segments (used by later chart kinds).
     Path {
         /// The segments.
@@ -170,7 +209,8 @@ pub enum Prim {
         text: String,
         /// What the label is, which selects its font.
         role: TextRole,
-        /// The text colour: [`Paint::TextOn`] for a label drawn on a data fill (segment labels),
+        /// The text colour: [`Paint::TextOn`] for a label drawn on a data fill (a segment's, or a
+        /// name on its bubble),
         /// else [`Paint::Text`].
         paint: Paint,
     },
@@ -179,7 +219,8 @@ pub enum Prim {
 /// A colour role; the app maps it to a theme colour.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Paint {
-    /// The colour of series `n`: its theme accent (see [`crate::StyleRef::accent`]).
+    /// The colour of series `n`: its theme accent (see [`crate::StyleRef::accent`]). In a scatter
+    /// or bubble chart, of the `n`-th group of points ([`crate::ChartSpec::styled_names`]).
     Series(usize),
     /// A colour set by hand: the `fill` of `spec.style.cells[k]` (see [`crate::CellStyle`]).
     Custom(usize),
@@ -262,7 +303,7 @@ pub enum Anchor {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum TextRole {
-    /// A value inside a segment.
+    /// A value inside a segment, or a point's name.
     SegmentLabel,
     /// A column or bar total.
     TotalLabel,
@@ -270,6 +311,6 @@ pub enum TextRole {
     CategoryLabel,
     /// A series name.
     SeriesLabel,
-    /// A value-axis label (not drawn yet).
+    /// A number on an axis, or an axis's title.
     AxisLabel,
 }

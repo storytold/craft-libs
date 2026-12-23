@@ -1,9 +1,13 @@
-//! The layout: stacked, 100% and clustered charts and waterfalls, as columns and as bars, and Mekkos.
+//! The layout: stacked, 100% and clustered charts and waterfalls, as columns and as bars, Mekkos, and
+//! scatter and bubble charts.
 
+mod around;
+mod axis;
 mod draw;
 mod frame;
 mod mirror;
 mod model;
+mod scatter;
 mod slots;
 mod spread;
 mod waterfall;
@@ -64,10 +68,12 @@ fn classify(spec: &ChartSpec) -> Option<(Orientation, Mode)> {
 /// [`DisplayList::plot`] is the plot area that the label bands leave.
 ///
 /// Checks run in this order: version, kind, frame, category and series counts, ragged series,
-/// duplicate names (categories, then series), `labels.decimals`, the number formats
+/// duplicate names (categories, then series; a scatter or bubble chart's points may share a name), `labels.decimals`, the number formats
 /// (`format_abs`, then `format_pct`), `style.label_size`, the colours in `style.cells` and then
 /// `style.waterfall`'s up, down and total, label count, non-finite values, negative values in
-/// 100% charts and Mekkos, a unit Mekko's widths. Then 0 categories or 0 series give an empty list.
+/// 100% charts and Mekkos, a unit Mekko's widths, and for a scatter or bubble chart its axes, its
+/// marker sizes, its groups and the series it needs. Then 0 categories or 0 series give an empty
+/// list.
 ///
 /// Each segment's rectangle is filled as [`crate::StyleRef::segment_fill`] says: a colour set
 /// by hand ([`crate::Paint::Custom`]) or its series' accent ([`crate::Paint::Series`]).
@@ -96,6 +102,18 @@ fn classify(spec: &ChartSpec) -> Option<(Orientation, Mode)> {
 /// ([`crate::DataTable::widths`]). A label's slot is its own column, so names wrap to it, and names
 /// and totals stay centred on it however narrow it is.
 ///
+/// **Scatter and bubble charts** ([`Kind::Scatter`], [`Kind::Bubble`]) draw a [`crate::Prim::Marker`]
+/// for each point (category), its centre at the point's X (the first series) and Y (the second). A
+/// bubble's size follows the third series ([`crate::Markers`]), and the largest are drawn first, so
+/// none hides a smaller one. Points in the same group ([`crate::DataTable::groups`]) share a colour
+/// and, in a scatter chart, a shape. The axes ([`crate::Axes`]) reach over every point with room for
+/// the markers at their ends, and a line marks 0 where a drawn axis runs across it. The plot is what
+/// the axes' numbers and titles leave. With [`crate::LabelOptions::segments`] on, each point's name is
+/// beside its marker, or on it where it fits: the places around the marker are tried in a fixed
+/// order, for one clear of the other labels, the other markers and the lines, and a name with no
+/// clear place takes the least bad one and is listed in [`DisplayList::crowded`]. Decorations are
+/// ignored.
+///
 /// Every label the chart calls for is drawn, whatever the room; fonts are never shrunk (the app
 /// measures every label at `style.label_size`). Where room runs out:
 /// - a segment label that does not fit inside its segment stays centred on it, on a box in the
@@ -122,11 +140,14 @@ pub fn layout(
     fmt: &dyn NumberFormatter,
     measure: &dyn TextMeasurer,
 ) -> Result<DisplayList, LayoutError> {
-    let (orientation, mode) = validate(spec, frame_w, frame_h)?;
+    let columns = validate(spec, frame_w, frame_h)?;
     let data = &spec.data;
     if data.categories.is_empty() || data.series.is_empty() {
         return Ok(DisplayList::default());
     }
+    let Some((orientation, mode)) = columns else {
+        return scatter::chart(spec, (frame_w, frame_h), fmt, measure);
+    };
     // A flipped chart is laid out upright and mirrored along the value axis. A stack keeps its
     // reading order through the flip, so it is laid out in the other order first.
     let flip = mode == Mode::Waterfall && spec.flip;
@@ -162,7 +183,7 @@ pub fn layout(
         along.prims(&mut prims, measure);
         area = along.area(area);
     }
-    Ok(DisplayList { prims, plot: Some(area), crowded: drawn.crowded, warnings: model.warnings })
+    Ok(DisplayList { prims, plot: Some(area), scale: None, x_scale: None, crowded: drawn.crowded, warnings: model.warnings })
 }
 
 fn wants_totals(spec: &ChartSpec) -> bool {
@@ -173,12 +194,16 @@ fn wants_series_labels(spec: &ChartSpec) -> bool {
     !spec.labels.segments && spec.data.series.len() > 1
 }
 
-/// Checks every limit; returns how to draw the kind.
-fn validate(spec: &ChartSpec, w: f64, h: f64) -> Result<(Orientation, Mode), LayoutError> {
+/// Checks every limit; returns how to draw a kind that has columns, `None` for one that has points.
+fn validate(spec: &ChartSpec, w: f64, h: f64) -> Result<Option<(Orientation, Mode)>, LayoutError> {
     if spec.v != SPEC_VERSION {
         return Err(LayoutError::UnsupportedVersion(spec.v));
     }
-    let (orientation, mode) = classify(spec).ok_or(LayoutError::UnsupportedKind(spec.kind))?;
+    let points = spec.kind.is_points();
+    let columns = classify(spec);
+    if columns.is_none() && !points {
+        return Err(LayoutError::UnsupportedKind(spec.kind));
+    }
     if !(w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0) {
         return Err(LayoutError::BadFrame);
     }
@@ -194,7 +219,7 @@ fn validate(spec: &ChartSpec, w: f64, h: f64) -> Result<(Orientation, Mode), Lay
     if let Some(series) = data.series.iter().position(|s| s.values.len() != n_cat) {
         return Err(LayoutError::RaggedSeries { series });
     }
-    if let Some(i) = first_repeat(data.categories.iter().map(String::as_str), true) {
+    if let Some(i) = first_repeat(data.categories.iter().map(String::as_str), true).filter(|_| !points) {
         return Err(LayoutError::DuplicateName { category: Some(i), series: None });
     }
     if let Some(j) = first_repeat(data.series.iter().map(|s| s.name.as_str()), false) {
@@ -237,11 +262,36 @@ fn validate(spec: &ChartSpec, w: f64, h: f64) -> Result<(Orientation, Mode), Lay
             return Err(LayoutError::NonFiniteValue { series, index });
         }
     }
-    check_signs(spec, mode)?;
+    if points {
+        check_points(spec)?;
+    }
+    if let Some((_, mode)) = columns {
+        check_signs(spec, mode)?;
+    }
     if spec.kind == Kind::MekkoUnit {
         data.widths()?;
     }
-    Ok((orientation, mode))
+    Ok(columns)
+}
+
+/// Checks what only a scatter or bubble chart has: its axes, its marker sizes, its groups, and the
+/// series it needs.
+fn check_points(spec: &ChartSpec) -> Result<(), LayoutError> {
+    spec.axes.value.check()?;
+    spec.axes.x.check()?;
+    if !spec.markers.is_valid() {
+        return Err(LayoutError::BadMarkers);
+    }
+    let data = &spec.data;
+    data.groups()?;
+    if data.point_groups().names.len() > MAX_SERIES {
+        return Err(LayoutError::TooManyGroups);
+    }
+    let needs = spec.kind.needs_series();
+    if !data.series.is_empty() && data.series.len() < needs {
+        return Err(LayoutError::MissingSeries { needs });
+    }
+    Ok(())
 }
 
 /// Checks that a 100% chart or a Mekko has no negative value: neither can show one.
@@ -276,6 +326,9 @@ fn first_repeat<'a>(names: impl Iterator<Item = &'a str>, allow_blank: bool) -> 
 fn label_count(spec: &ChartSpec) -> usize {
     let n_cat = spec.data.categories.len();
     let n_ser = spec.data.series.len();
+    if spec.kind.is_points() {
+        return n_cat;
+    }
     let segments = if spec.labels.segments { n_cat.saturating_mul(n_ser) } else { 0 };
     // A waterfall labels a lone total beyond its column even without total labels.
     let totals = if wants_totals(spec) || spec.kind.is_waterfall() { n_cat } else { 0 };

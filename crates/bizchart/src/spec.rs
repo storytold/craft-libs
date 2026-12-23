@@ -5,7 +5,9 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
+use crate::axes::Axes;
 use crate::format::{NumberFormat, NumberFormatWire, de_pct};
+use crate::points::Markers;
 use crate::waterfall::{StepRole, Waterfall, WaterfallColors};
 use crate::{Backdrop, ColorSpec, SPEC_VERSION};
 
@@ -56,6 +58,15 @@ pub struct ChartSpec {
     /// JSON `waterfall`, left out when it is the default.
     #[serde(default, skip_serializing_if = "Waterfall::is_default")]
     pub waterfall: Waterfall,
+    /// A scatter or bubble chart's axes; the other kinds draw none. Default: none drawn;
+    /// [`ChartSpec::new`] gives a scatter or bubble chart both ([`Axes::for_kind`]). JSON `axes`,
+    /// left out when it is the default.
+    #[serde(default, skip_serializing_if = "Axes::is_default")]
+    pub axes: Axes,
+    /// How a scatter or bubble chart's points are drawn; the other kinds ignore it. JSON `markers`,
+    /// left out when it is the default.
+    #[serde(default, skip_serializing_if = "Markers::is_default")]
+    pub markers: Markers,
     /// Where the data came from, when it is linked. Default: `None`.
     pub link: Option<LinkRecord>,
     /// Element name, used to address the chart (for example by a fill command). Default: `None`.
@@ -67,7 +78,7 @@ pub struct ChartSpec {
 
 impl ChartSpec {
     /// A spec of `kind` over `data`, at the current version, with every other field at its
-    /// default.
+    /// default, and in a scatter or bubble chart both axes shown.
     pub fn new(kind: Kind, data: DataTable) -> Self {
         Self {
             v: SPEC_VERSION,
@@ -80,6 +91,8 @@ impl ChartSpec {
             orientation: None,
             flip: false,
             waterfall: Waterfall::default(),
+            axes: Axes::for_kind(kind),
+            markers: Markers::default(),
             link: None,
             name: None,
             extra: Map::new(),
@@ -96,8 +109,9 @@ impl ChartSpec {
     /// The JSON keys this build did not recognise, as paths: `"totals"`, `"labels.style"`,
     /// `"labels.formatAbs.x"`, `"style.font"`, `"style.cells[0].outline"`,
     /// `"style.waterfall.x"`, `"waterfall.x"`, `"waterfall.totals[0].x"`,
-    /// `"waterfall.ground[1].x"`, `"data.note"`, `"data.series[1].unit"`. Empty for a spec this
-    /// build fully understands.
+    /// `"waterfall.ground[1].x"`, `"axes.y"`, `"axes.x.minor"`, `"markers.x"`, `"data.note"`,
+    /// `"data.series[1].unit"`. Empty for a spec this build fully understands: `data.widths`
+    /// ([`DataTable::widths`]) and `data.groups` ([`DataTable::groups`]) are not among them.
     ///
     /// The keys are kept and written back on save, but this build cannot honour them, so an app
     /// should ask the user before saving changes over a spec that has any.
@@ -119,7 +133,13 @@ impl ChartSpec {
         for (i, g) in self.waterfall.ground.iter().enumerate() {
             keys.extend(g.extra.keys().map(|k| format!("waterfall.ground[{i}].{k}")));
         }
-        keys.extend(self.data.extra.keys().map(|k| format!("data.{k}")));
+        keys.extend(self.axes.extra.keys().map(|k| format!("axes.{k}")));
+        for (name, axis) in [("value", &self.axes.value), ("x", &self.axes.x)] {
+            keys.extend(axis.extra.keys().map(|k| format!("axes.{name}.{k}")));
+        }
+        keys.extend(self.markers.extra.keys().map(|k| format!("markers.{k}")));
+        let row = |k: &str| [ExtraRow::Widths, ExtraRow::Groups].iter().any(|r| r.key() == k);
+        keys.extend(self.data.extra.keys().filter(|k| !row(k)).map(|k| format!("data.{k}")));
         for (j, s) in self.data.series.iter().enumerate() {
             keys.extend(s.extra.keys().map(|k| format!("data.series[{j}].{k}")));
         }
@@ -140,8 +160,13 @@ impl ChartSpec {
     /// series and categories in the same way, and those whose series or category is gone are
     /// dropped. A break follows the category before it.
     ///
-    /// A unit Mekko's widths ([`DataTable::widths`]) follow their categories too, unless the new
-    /// table brings its own.
+    /// A unit Mekko's widths ([`DataTable::widths`]) and the groups of a scatter or bubble chart's
+    /// points ([`DataTable::groups`]) follow their categories too, unless the new table brings its
+    /// own.
+    ///
+    /// In a scatter or bubble chart the overrides count the points and their groups, and follow
+    /// those: a point's stays on it whichever group it is in now, and a group's goes to the group of
+    /// the same name, or to the new name all its points were given.
     ///
     /// Unknown keys are kept too: where the new table, or a new series, has none, it takes the
     /// old table's, or the old series' that it was matched with.
@@ -149,7 +174,11 @@ impl ChartSpec {
         let names = |t: &DataTable| -> Vec<String> { t.series.iter().map(|s| s.name.clone()).collect() };
         let (old_s, new_s) = (names(&self.data), names(&data));
         let (old_c, new_c) = (&self.data.categories, &data.categories);
+        let points = self.kind.is_points();
         self.style.cells.retain_mut(|c| {
+            if points {
+                return true; // `points_follow` moves these, once the new table is in.
+            }
             let Some(series) = moved(&old_s, &new_s, c.series) else {
                 return false;
             };
@@ -165,6 +194,9 @@ impl ChartSpec {
             true
         });
         let widths = carried_widths(&self.data, &data);
+        let groups = carried_groups(&self.data, &data);
+        let was = self.data.point_groups();
+        let of_point: Vec<Option<usize>> = (0..old_c.len()).map(|i| moved(old_c, new_c, i)).collect();
         let wf = &mut self.waterfall;
         wf.totals.retain_mut(|t| match (moved(&old_s, &new_s, t.series), moved(old_c, new_c, t.category)) {
             (Some(series), Some(category)) => {
@@ -202,6 +234,9 @@ impl ChartSpec {
         if let Some(widths) = widths {
             data.set_widths(widths);
         }
+        if let Some(groups) = groups {
+            data.set_groups(groups);
+        }
         for (j, old) in self.data.series.iter_mut().enumerate() {
             if let Some(new) = moved(&old_s, &new_s, j).and_then(|k| data.series.get_mut(k))
                 && new.extra.is_empty()
@@ -210,6 +245,9 @@ impl ChartSpec {
             }
         }
         self.data = data;
+        if points {
+            self.points_follow(&was, &|i| of_point.get(i).copied().flatten());
+        }
     }
 }
 
@@ -228,6 +266,21 @@ fn carried_widths(old: &DataTable, new: &DataTable) -> Option<Vec<Option<f64>>> 
     Some(row)
 }
 
+/// The groups of `old`'s points in the order of `new`'s categories; `None` when `new` brings its own,
+/// or `old`'s row can't be read (it is then kept as it is, with the unknown keys).
+fn carried_groups(old: &DataTable, new: &DataTable) -> Option<Vec<String>> {
+    if new.extra.contains_key(ExtraRow::Groups.key()) {
+        return None;
+    }
+    let mut row = vec![String::new(); new.categories.len()];
+    for (i, name) in old.groups().ok()?.into_iter().enumerate() {
+        if let Some(slot) = moved(&old.categories, &new.categories, i).and_then(|k| row.get_mut(k)) {
+            *slot = name;
+        }
+    }
+    Some(row)
+}
+
 /// Where the name at `i` in `old` is in `new`: the same occurrence of the same name, else `i`
 /// when that name was renamed in place.
 fn moved(old: &[String], new: &[String], i: usize) -> Option<usize> {
@@ -240,8 +293,8 @@ fn moved(old: &[String], new: &[String], i: usize) -> Option<usize> {
     renamed.then_some(i)
 }
 
-/// Chart kinds. This build lays out the first six and the two waterfalls; the rest are names it
-/// can read and write, and [`crate::layout`] returns [`crate::LayoutError::UnsupportedKind`] for
+/// Chart kinds. This build lays out those up to [`Kind::Bubble`]; the rest are names it can read and
+/// write, and [`crate::layout`] returns [`crate::LayoutError::UnsupportedKind`] for
 /// them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -274,9 +327,11 @@ pub enum Kind {
     /// values and as wide as their entries in the widths row ([`DataTable::widths`]), which has
     /// nothing to do with the heights. Negative values are an error.
     MekkoUnit,
-    /// Scatter (not laid out yet).
+    /// Scatter: a marker at each point's X and Y values. The table's categories are the points, its
+    /// first series is X and its second Y ([`crate::Markers`] and [`Axes`] say how it is drawn). It
+    /// is labelled with its points' names when [`LabelOptions::segments`] is on.
     Scatter,
-    /// Bubble (not laid out yet).
+    /// Bubble: a scatter chart whose markers are circles as large as the third series says.
     Bubble,
     /// Line (not laid out yet).
     Line,
@@ -332,7 +387,25 @@ impl Kind {
                 | Kind::WaterfallBuildDown
                 | Kind::MekkoPercent
                 | Kind::MekkoUnit
+                | Kind::Scatter
+                | Kind::Bubble
         )
+    }
+
+    /// True for the two kinds that draw a point for each category, at the values of the first series
+    /// across and the second up.
+    pub const fn is_points(self) -> bool {
+        matches!(self, Kind::Scatter | Kind::Bubble)
+    }
+
+    /// The series the kind can't be drawn without: X and Y in a scatter chart, and the size in a
+    /// bubble chart; 0 for the other kinds.
+    pub const fn needs_series(self) -> usize {
+        match self {
+            Kind::Scatter => 2,
+            Kind::Bubble => 3,
+            _ => 0,
+        }
     }
 
     /// True for the two Mekko kinds, whose columns' widths carry a value.
@@ -362,7 +435,7 @@ impl Kind {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct DataTable {
     /// Category names, in display order; no two may be the same, except blank ones (empty or
-    /// only whitespace), which may repeat as spacers. A name may hold line breaks (`\n`, or
+    /// only whitespace), which may repeat as spacers, and the points of a scatter or bubble chart. A name may hold line breaks (`\n`, or
     /// `\r\n`); its label is drawn on several lines.
     pub categories: Vec<String>,
     /// The series, in sheet order: the first is the sheet's first series row. By default
@@ -540,7 +613,7 @@ pub enum Decoration {
 #[serde(rename_all = "camelCase", default)]
 pub struct LabelOptions {
     /// Label each segment with its value. When false and there is more than one series, the
-    /// series names are drawn instead.
+    /// series names are drawn instead. In a scatter or bubble chart, label each point with its name.
     pub segments: bool,
     /// Decimal places in labels, `0..=6`: a shorthand for both number formats, used where a
     /// format leaves its own `decimals` unset.
@@ -672,7 +745,8 @@ pub struct StyleRef {
 }
 
 /// A style set by hand on one series (`category` is `None`) or on one segment, the cell of
-/// `series` in `category`. Indices are into [`ChartSpec::data`]; an entry whose series or
+/// `series` in `category`. Indices are into [`ChartSpec::data`], except that a scatter or bubble
+/// chart's `series` is a group of its points ([`ChartSpec::styled_names`]); an entry whose series or
 /// category is not there is kept but has no effect ([`ChartSpec::replace_data`] moves entries
 /// with their names).
 ///
@@ -822,7 +896,7 @@ pub struct BlockLayout {
     /// Where category names are: the first row (default), or nowhere (categories are unnamed).
     pub category_names: CategoryNames,
     /// Rows of the block, right after the category row, that hold other figures than series:
-    /// read in this order into the table's `refTotal` and `widths` (see [`ExtraRow`]).
+    /// read in this order into the table's `refTotal`, `widths` and `groups` (see [`ExtraRow`]).
     pub extra_rows: Vec<ExtraRow>,
     /// Read hidden rows and columns too. Default: they are skipped.
     pub include_hidden: bool,
@@ -857,9 +931,10 @@ pub enum CategoryNames {
     None,
 }
 
-/// A row of figures that isn't a series: the reference total a 100% chart's column stands for
-/// (`refTotal`), or a unit Mekko's column widths (`widths`). Read into `DataTable.extra` under
-/// that key, one number or `null` per category.
+/// A row that isn't a series: the reference total a 100% chart's column stands for (`refTotal`), a
+/// unit Mekko's column widths (`widths`), or the groups of a scatter or bubble chart's points
+/// (`groups`). Read into `DataTable.extra` under that key, one number (for groups, one text) or
+/// `null` per category.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
@@ -868,6 +943,8 @@ pub enum ExtraRow {
     RefTotal,
     /// A unit Mekko's column widths.
     Widths,
+    /// The group each point of a scatter or bubble chart is in: a row of text.
+    Groups,
 }
 
 impl ExtraRow {
@@ -876,6 +953,7 @@ impl ExtraRow {
         match self {
             ExtraRow::RefTotal => "refTotal",
             ExtraRow::Widths => "widths",
+            ExtraRow::Groups => "groups",
         }
     }
 }
@@ -967,6 +1045,10 @@ struct ChartSpecWire {
     #[serde(default)]
     waterfall: Waterfall,
     #[serde(default)]
+    axes: Axes,
+    #[serde(default)]
+    markers: Markers,
+    #[serde(default)]
     link: Option<LinkRecord>,
     #[serde(default)]
     name: Option<String>,
@@ -1030,6 +1112,8 @@ impl TryFrom<ChartSpecWire> for ChartSpec {
             orientation: w.orientation,
             flip: w.flip,
             waterfall: w.waterfall,
+            axes: w.axes,
+            markers: w.markers,
             link: w.link,
             name: w.name,
             extra: w.extra,

@@ -1,7 +1,7 @@
 //! Layout engine for business charts in the ArtCraft apps.
 //!
-//! [`layout`] turns a [`ChartSpec`] into a [`DisplayList`]: rectangles, lines, paths and text
-//! anchors in points, with the origin at the top left of the chart frame. The app draws the list
+//! [`layout`] turns a [`ChartSpec`] into a [`DisplayList`]: rectangles, lines, markers, paths and
+//! text anchors in points, with the origin at the top left of the chart frame. The app draws the list
 //! with its own renderer, maps each [`Paint`] to a theme colour, and supplies the fonts and number
 //! formatting through [`TextMeasurer`] and [`NumberFormatter`]. The layout never measures or
 //! formats text itself. [`NumberFormat::apply`] is a reference formatter an app may call from
@@ -42,20 +42,24 @@
 #![warn(missing_docs)]
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
+mod axes;
 mod color;
 mod display;
 mod error;
 mod format;
 mod layout;
+mod points;
 mod round;
 mod spec;
 mod waterfall;
 
+pub use axes::{Axes, AxisSide, MAX_TICKS, Scale, ValueAxis};
 pub use color::{BadRgb, ColorSpec, Rgb, ThemeColor, contrasting_text};
 pub use display::{Anchor, Area, Backdrop, DisplayList, Paint, Prim, Seg, Stroke, TextRole, Warning};
 pub use error::LayoutError;
 pub use format::{FormatProblem, MAX_AFFIX_CHARS, MAX_MAGNITUDE, NegativeStyle, NumberFormat, Separators, SignStyle};
 pub use layout::layout;
+pub use points::{MAX_BUBBLE_SHARE, MAX_MARKER_PT, MAX_POINT_LABELS, MarkerShape, Markers, PointGroups, SizeBy};
 pub use round::round_preserving_total;
 pub use spec::{
     BlockLayout, CategoryNames, CellStyle, ChartSpec, DataTable, Decoration, ExtraRow, Kind, LINK_NAME_PREFIX, LabelOptions, LinkRecord, LinkSource,
@@ -85,8 +89,8 @@ pub const MAX_LABEL_SIZE: f64 = 72.0;
 /// that way.
 pub trait NumberFormatter {
     /// Formats `v` as `format` says. [`layout`] always passes a valid format with `decimals`
-    /// set: [`LabelOptions::format_abs`] for values and totals, [`LabelOptions::format_pct`] for
-    /// shares. A share arrives already in percent (in `0..=100` unless its category mixes
+    /// set: [`LabelOptions::format_abs`] for values, totals and the numbers on an axis (with the
+    /// decimals its step needs), [`LabelOptions::format_pct`] for shares. A share arrives already in percent (in `0..=100` unless its category mixes
     /// positive and negative values) and already rounded to `decimals` (on its own, as
     /// [`NumberFormat::apply`] rounds, or with [`round_preserving_total`] when
     /// [`LabelOptions::sum_to_total`] is set), and the share format carries the percent sign (by

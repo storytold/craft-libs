@@ -125,6 +125,7 @@ impl Along {
                     (*x1, *y1) = self.point(*x1, *y1);
                     (*x2, *y2) = self.point(*x2, *y2);
                 }
+                Prim::Marker { x, y, .. } => (*x, *y) = self.point(*x, *y),
                 Prim::Path { d, .. } => {
                     for seg in d.iter_mut() {
                         *seg = match *seg {

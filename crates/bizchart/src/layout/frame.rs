@@ -188,7 +188,7 @@ pub(super) fn fit(w: f64, h: f64, labels: &mut Labels, opts: &Options, measure: 
 /// its start and one of `after` at its end. When the bands leave the plot less than
 /// [`MIN_PLOT_SHARE`] of the axis, the plot keeps that share and the bands share the rest in
 /// proportion to their size.
-fn squeeze(before: f64, after: f64, total: f64) -> (f64, f64) {
+pub(super) fn squeeze(before: f64, after: f64, total: f64) -> (f64, f64) {
     let len = total - before - after;
     let least = total * MIN_PLOT_SHARE;
     if len >= least || before + after <= 0.0 { (before, len) } else { (before / (before + after) * (total - least), least) }

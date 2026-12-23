@@ -11,7 +11,7 @@ use crate::waterfall::StepRole;
 use crate::{Anchor, Backdrop, LayoutError, NumberFormatter, Paint, Prim, Stroke, TextMeasurer, TextRole};
 
 /// Gap between a bar and its total label, and between the plot and the category labels.
-const LABEL_GAP: f64 = 4.0;
+pub(super) const LABEL_GAP: f64 = 4.0;
 /// Gap between the series labels and the plot.
 const SERIES_GAP: f64 = 3.0;
 /// Width of the zero line and of a waterfall's connectors.
@@ -22,7 +22,7 @@ const SEGMENT_PADDING: f64 = 2.0;
 /// The margin of a segment label's box around its text, on each side.
 const BOX_PADDING: f64 = 1.0;
 /// Rounding allowed when a label is checked against its slot, and when two labels only touch.
-const FIT_EPS: f64 = 1e-9;
+pub(super) const FIT_EPS: f64 = 1e-9;
 /// The grid that finds overlapping labels has at most this many cells a side.
 const MAX_GRID: usize = 128;
 
@@ -34,11 +34,18 @@ pub(super) struct Drawn {
 
 /// An axis-aligned box: left, top, right, bottom.
 #[derive(Clone, Copy, Debug)]
-struct Bx {
-    x0: f64,
-    y0: f64,
-    x1: f64,
-    y1: f64,
+pub(super) struct Bx {
+    pub x0: f64,
+    pub y0: f64,
+    pub x1: f64,
+    pub y1: f64,
+}
+
+impl Bx {
+    /// The box `w` × `h` whose top left corner is at `(x0, y0)`.
+    pub fn of_rect(x0: f64, y0: f64, w: f64, h: f64) -> Self {
+        Self { x0, y0, x1: x0 + w, y1: y0 + h }
+    }
 }
 
 /// A label drawn: its index among the primitives, its box, and whether it reaches outside its
@@ -181,7 +188,7 @@ pub(super) fn draw(
 
     // A band label at its anchor, moved into the frame.
     let mut band_label = |x, y, anchor, size, s: &str, role, overhang: bool, prims: &mut Vec<Prim>| {
-        let (x, y, b, moved) = into_frame_at(x, y, anchor, size, plot);
+        let (x, y, b, moved) = into_frame_at(x, y, anchor, size, (plot.frame_w, plot.frame_h));
         placed.push(Placed { index: prims.len(), b, overhang: overhang || moved });
         prims.push(text(x, y, anchor, s, role));
     };
@@ -319,12 +326,12 @@ fn into_frame(start: f64, len: f64, limit: f64) -> f64 {
     if len >= limit { 0.0 } else { start.max(0.0).min(limit - len) }
 }
 
-/// A text of `size` anchored at `(x, y)`, moved the least to lie inside the frame: the new
-/// anchor point, the text's box, and whether it had to move.
-fn into_frame_at(x: f64, y: f64, anchor: Anchor, size: (f64, f64), plot: &Plot) -> (f64, f64, Bx, bool) {
+/// A text of `size` anchored at `(x, y)`, moved the least to lie inside a `frame` of that width
+/// and height: the new anchor point, the text's box, and whether it had to move.
+pub(super) fn into_frame_at(x: f64, y: f64, anchor: Anchor, size: (f64, f64), frame: (f64, f64)) -> (f64, f64, Bx, bool) {
     let b = text_box(x, y, anchor, size);
-    let x0 = into_frame(b.x0, size.0, plot.frame_w);
-    let y0 = into_frame(b.y0, size.1, plot.frame_h);
+    let x0 = into_frame(b.x0, size.0, frame.0);
+    let y0 = into_frame(b.y0, size.1, frame.1);
     let (dx, dy) = (x0 - b.x0, y0 - b.y0);
     (x + dx, y + dy, Bx { x0, y0, x1: x0 + size.0, y1: y0 + size.1 }, dx.abs() > FIT_EPS || dy.abs() > FIT_EPS)
 }
@@ -336,7 +343,7 @@ fn into_frame_at(x: f64, y: f64, anchor: Anchor, size: (f64, f64), plot: &Plot) 
 /// overlap apart from the others: a box is compared with all of the former (which can't overlap
 /// each other, so they are few) and, only while it is not known to overlap itself, with the
 /// latter. So a pile of labels on top of each other costs about one comparison each.
-fn overlapping(boxes: &[Bx]) -> Vec<bool> {
+pub(super) fn overlapping(boxes: &[Bx]) -> Vec<bool> {
     let mut hit = vec![false; boxes.len()];
     let live: Vec<usize> = (0..boxes.len()).filter(|&i| boxes[i].x1 - boxes[i].x0 > FIT_EPS && boxes[i].y1 - boxes[i].y0 > FIT_EPS).collect();
     if live.len() < 2 {
@@ -403,11 +410,12 @@ fn text(x: f64, y: f64, anchor: Anchor, s: &str, role: TextRole) -> Prim {
     Prim::Text { x, y, anchor, text: s.to_owned(), role, paint: Paint::Text }
 }
 
-fn finite(p: &Prim) -> bool {
+pub(super) fn finite(p: &Prim) -> bool {
     match p {
         Prim::Rect { x, y, w, h, .. } => [x, y, w, h].iter().all(|v| v.is_finite()),
         Prim::Line { x1, y1, x2, y2, .. } => [x1, y1, x2, y2].iter().all(|v| v.is_finite()),
         Prim::Text { x, y, .. } => x.is_finite() && y.is_finite(),
+        Prim::Marker { x, y, size, .. } => [x, y, size].iter().all(|v| v.is_finite()),
         Prim::Path { .. } => true,
     }
 }

@@ -276,6 +276,7 @@ fn new_data_keeps_each_categorys_width() {
     let new = table(&["D", "A", "New", "Extra"], &[("S1", vec![Some(1.0), Some(2.0), Some(3.0), Some(4.0)])]);
     s.replace_data(new.clone());
     assert_eq!(s.data.widths().unwrap(), vec![Some(20.0), Some(10.0), Some(40.0), None]);
+    assert!(s.unknown_keys().is_empty(), "the widths row is known");
     // A table that brings its own widths keeps them.
     let mut own = new;
     let widths = vec![Some(1.0), Some(2.0), Some(3.0), None];

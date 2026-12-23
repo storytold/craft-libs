@@ -1,11 +1,11 @@
 # craft-bizchart
 
 Layout for business charts: stacked, 100% and clustered charts and waterfalls, as columns and as
-bars, and Mekkos, with segment labels, totals and series names.
+bars, Mekkos, and scatter and bubble charts, with segment labels, totals and series names.
 
 A `ChartSpec` (kind, categories × series data, label options, decorations) goes in. A display list
-of rectangles, lines, paths and text anchors comes out, in points, with the origin at the top left
-of the chart frame. Each app draws that list with its own renderer and theme colours, so a chart
+of rectangles, lines, markers, paths and text anchors comes out, in points, with the origin at the
+top left of the chart frame. Each app draws that list with its own renderer and theme colours, so a chart
 looks the same in every app that shows it. The display list also reports the plot area
 (`DisplayList::plot`), the part of the frame inside the label bands, so apps can align other
 objects to it.
@@ -18,9 +18,10 @@ reference formatter an app can call so every app writes a chart's numbers alike.
 
 ## What it draws
 
-- Ten kinds: `stackedColumn`, `stackedBar`, `percentColumn`, `percentBar`, `clusteredColumn`,
-  `clusteredBar`, `waterfallBuildUp`, `waterfallBuildDown`, `mekkoPercent` and `mekkoUnit`. The other
-  kinds can be read and written, and `layout` returns `LayoutError::UnsupportedKind` for them.
+- Twelve kinds: `stackedColumn`, `stackedBar`, `percentColumn`, `percentBar`, `clusteredColumn`,
+  `clusteredBar`, `waterfallBuildUp`, `waterfallBuildDown`, `mekkoPercent`, `mekkoUnit`, `scatter` and
+  `bubble`. The other kinds can be read and written, and `layout` returns
+  `LayoutError::UnsupportedKind` for them.
 - Of the decorations, `totalLabels`, and `connectors` on waterfalls. The others are kept in the spec
   and not drawn yet.
 
@@ -43,6 +44,18 @@ reference formatter an app can call so every app writes a chart's numbers alike.
   widths have a row of their own (`data.widths`, `DataTable::set_widths`), in any unit. A column
   without a width draws no segments, and `DisplayList::warnings` says so. Names wrap to their own
   column.
+- **Scatter and bubble charts.** A category is a point: the first series holds the values across, the
+  second the values up, and a bubble chart's third the sizes. Points can be in groups (`data.groups`,
+  `DataTable::set_groups`), which share a colour and, on a scatter chart, a marker shape;
+  `ChartSpec::styled_names` lists them in the order of their colours. A bubble's area follows its size,
+  or its diameter with `markers.sizeBy: "diameter"`. A point with a number missing is not drawn, and
+  `DisplayList::warnings` says so.
+- **Axes** (`axes`, on scatter and bubble charts) end on round steps and cover the values with room for
+  the markers. They need not include 0; where 0 lies inside one, a line marks it. An end or a step set
+  by hand is used while it holds the values. `DisplayList::scale` and `DisplayList::x_scale` report what
+  was used. An axis is named after its series until it gets a title.
+- **Point names** go on their bubble when they fit on it, and otherwise beside their marker, where they
+  cover no other marker or name. More than `MAX_POINT_LABELS` points show no names, with a warning.
 - **Labels are never dropped or shrunk.** A segment label too big for its segment stays centred on
   it, on a box in the segment's colour. A category name wider than its slot wraps at spaces down to
   its longest word. The plot keeps at least a third of the frame. Every label stays inside the
@@ -54,7 +67,7 @@ reference formatter an app can call so every app writes a chart's numbers alike.
   (`round_preserving_total`).
 - **Colours set by hand** on a series or a single segment are stored in the spec (`style.cells`),
   so they survive every redraw. `ChartSpec::replace_data` moves them with their series and category
-  names when the data is replaced. Labels inside segments are painted `Paint::TextOn(fill)`, so the
+  names when the data is replaced (on a point chart, with the group and the point). Labels inside segments are painted `Paint::TextOn(fill)`, so the
   app can pick a text colour that reads on that fill (`contrasting_text` is the rule).
 - **JSON.** The spec is versioned. Keys a build does not know are kept and written back, so saving
   a chart from a newer build loses nothing.

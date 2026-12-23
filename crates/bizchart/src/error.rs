@@ -73,13 +73,33 @@ pub enum LayoutError {
         /// Category index.
         index: usize,
     },
+    /// The entry of `category` in the groups row (`data.groups`) is neither a text nor `null`, or the
+    /// row is not a list. A row that is not a list reports category 0.
+    BadGroup {
+        /// Category index.
+        category: usize,
+    },
+    /// A scatter or bubble chart's points are in more than [`crate::MAX_SERIES`] groups.
+    TooManyGroups,
+    /// A scatter or bubble chart has fewer series than it needs: X values, Y values and, for a
+    /// bubble chart, sizes.
+    MissingSeries {
+        /// How many it needs ([`Kind::needs_series`]).
+        needs: usize,
+    },
+    /// The marker or bubble size (`markers`) is out of range: see [`crate::Markers`].
+    BadMarkers,
+    /// The range or the step of a scatter or bubble chart's axis is not finite, its `min` is not
+    /// below its `max`, or its step is not above 0.
+    BadAxisRange,
     /// This build cannot lay out this chart kind yet.
     UnsupportedKind(Kind),
     /// The spec's `v` is not [`crate::SPEC_VERSION`].
     UnsupportedVersion(u32),
     /// Two categories, or two series, have the same name (compared exactly). Blank category
-    /// names (empty or only whitespace) may repeat; blank series names may not. Exactly one of
-    /// the two indices is set: the later of the two clashing names.
+    /// names (empty or only whitespace) may repeat, as may the names of a scatter or bubble chart's
+    /// points; blank series names may not. Exactly one of the two indices is set: the later of the
+    /// two clashing names.
     DuplicateName {
         /// Index of a category whose name repeats an earlier category's.
         category: Option<usize>,
@@ -139,6 +159,17 @@ impl fmt::Display for LayoutError {
                 write!(f, "the column width of category {category} must be empty or a number that isn't negative")
             }
             Self::NegativeInMekko { series, index } => write!(f, "value {index} of series {series} is negative, which a Mekko chart cannot show"),
+            Self::BadGroup { category } => write!(f, "the group of point {category} must be a text or empty"),
+            Self::TooManyGroups => write!(f, "the points are in too many groups (at most {})", crate::MAX_SERIES),
+            Self::MissingSeries { needs: 3 } => write!(f, "a bubble chart needs three series: its points' X values, Y values and sizes"),
+            Self::MissingSeries { .. } => write!(f, "a scatter chart needs two series: its points' X values and Y values"),
+            Self::BadMarkers => write!(
+                f,
+                "a marker is 0 to {} pt wide, and the largest bubble above 0 and at most {} of the chart's shorter side",
+                crate::MAX_MARKER_PT,
+                crate::MAX_BUBBLE_SHARE
+            ),
+            Self::BadAxisRange => write!(f, "an axis needs a finite min below a finite max and a step above 0"),
             Self::UnsupportedKind(kind) => {
                 write!(f, "chart kind {kind:?} is not supported by this build")
             }
