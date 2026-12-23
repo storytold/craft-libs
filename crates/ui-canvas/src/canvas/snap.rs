@@ -99,6 +99,15 @@ impl Snap {
         (Point::new(self.rounded(at.x), self.rounded(at.y)), lines)
     }
 
+    /// Every line `point` could snap to, not only the nearest on each axis: for a tool that moves the point along a path
+    /// of its own. None when snapping is off.
+    pub fn lines_in_reach(&self, point: Point, mods: Mods, gesture: GestureSnap) -> Vec<SnapLine> {
+        match self.reach(mods, gesture.reads_suspend_key) {
+            Some(tolerance) => self.targets.lines_near(point, tolerance, gesture.kinds),
+            None => Vec::new(),
+        }
+    }
+
     /// The lines a constrained point still reaches after a tool has moved it away from
     /// the snapped pointer. Recheck target spans and draw them up to the final point.
     pub fn aligned_point(&self, point: Point, mods: Mods, gesture: GestureSnap) -> Vec<SnapLine> {

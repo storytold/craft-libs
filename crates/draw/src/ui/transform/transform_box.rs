@@ -1027,7 +1027,7 @@ impl<'a> TransformBox<'a> {
             && let Some(free) = handle_point(&dragged, grip.part)
         {
             let offset = grip.from - grabbed;
-            lines = snap.point(free, mods, gesture).1;
+            lines = snap.lines_in_reach(free, mods, gesture);
             if let Some(on_line) =
                 snap_linked_corner(grip.part, (grabbed, anchor), free, &lines, |at| drag(at + offset), |at, line| reached(at, line).is_some())
             {
@@ -1039,7 +1039,14 @@ impl<'a> TransformBox<'a> {
         if linked.is_some()
             && let Some(at) = handle_point(&dragged, grip.part)
         {
-            lines = lines.iter().filter_map(|line| reached(at, line)).collect();
+            let mut on_corner: Vec<SnapLine> = Vec::new();
+            for line in lines.iter().filter_map(|line| reached(at, line)) {
+                // One line an axis: a layer's edge and another's centre can share a position.
+                if on_corner.iter().all(|shown| shown.along != line.along) {
+                    on_corner.push(line);
+                }
+            }
+            lines = on_corner;
         } else if kind == Some(BoxDrag::Distort)
             && let Some(at) = handle_point(&dragged, grip.part)
         {

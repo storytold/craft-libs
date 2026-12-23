@@ -1533,6 +1533,31 @@ fn a_linked_corner_takes_the_nearer_of_two_lines_and_an_unlinked_one_both() {
     assert_eq!(unlinked.host.borrow().snap_lines.len(), 2);
 }
 
+/// A line the corner cannot use does not hide one it can: a horizontal edge that ends short of the vertical line's
+/// position, and a farther line behind one whose extent the corner would leave.
+#[trial]
+fn a_linked_corner_tries_every_line_in_reach() {
+    let spanned = |along, position, span| {
+        let mut target = SnapTarget::new(along, position, SnapKind::LayerEdge);
+        target.span = Some(span);
+        target
+    };
+    let (vertical, horizontal) = (craft_behavior::Axis::Y, craft_behavior::Axis::X);
+    let at_x = |x: f64| Point::new(x, RECT.y0 + (x - RECT.x0) * RECT.height() / RECT.width());
+    let at_y = |y: f64| Point::new(RECT.x0 + (y - RECT.y0) * RECT.width() / RECT.height(), y);
+    let free = at_x(336.0);
+    for (targets, landing, along) in [
+        (vec![SnapTarget::new(vertical, 340.0, SnapKind::Guide), spanned(horizontal, 244.0, (330.0, 338.0))], at_y(244.0), horizontal),
+        (vec![spanned(vertical, 338.0, (200.0, 246.0)), spanned(vertical, 341.0, (200.0, 300.0))], at_x(341.0), vertical),
+    ] {
+        let h = corner_held_at(2, free, Mods::NONE, targets);
+        let corner = h.state().quad[2];
+        assert!(corner.distance(landing) < 1e-6, "{landing:?}: {corner:?}");
+        let shown: Vec<_> = h.host.borrow().snap_lines.iter().map(|line| line.along).collect();
+        assert_eq!(shown, [along], "{landing:?}");
+    }
+}
+
 fn linked_corner_at_edge(end: f64, past_spans: bool, competing: bool) -> Harness {
     let start = BoxState::from_rect(Rect::new(30.0, 30.0, 174.0, 126.0));
     let mut target = SnapTarget::new(craft_behavior::Axis::Y, 222.0, SnapKind::LayerEdge);
