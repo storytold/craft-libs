@@ -135,6 +135,36 @@ fn a_primary_rgb_sub_ifd_under_a_reduced_ifd0_is_not_a_raw() {
     assert_eq!(probe(&scan(8, 1, t::photometric::BLACK_IS_ZERO)), Some(RawFormat::OtherTiff), "a grey mosaic");
 }
 
+/// An RGB SubIFD marked as the primary image does not hide a raw image stored beside it: a bigger grey
+/// mosaic in another SubIFD, or a private block behind a far bigger Exif size.
+#[test]
+fn a_primary_rgb_sub_ifd_does_not_hide_a_bigger_raw_image() {
+    let primary = |w: u32, h: u32| rgb_ifd(w, h).with(t::NEW_SUBFILE_TYPE, Value::Long(vec![0]));
+    let reduced = || rgb_ifd(16, 12).with(t::NEW_SUBFILE_TYPE, Value::Long(vec![1]));
+    let mut mosaic = primary(64, 48)
+        .with(t::BITS_PER_SAMPLE, Value::Short(vec![8]))
+        .with(t::SAMPLES_PER_PIXEL, Value::Short(vec![1]))
+        .with(t::PHOTOMETRIC, Value::Short(vec![t::photometric::BLACK_IS_ZERO]));
+    mosaic.set_image(ImageData::Strips { rows_per_strip: 48, strips: vec![vec![90u8; 64 * 48]] });
+    // far smaller than the mosaic, and only a little smaller
+    for (w, h) in [(1, 1), (60, 45)] {
+        for subs in [[primary(w, h), mosaic.clone()], [mosaic.clone(), primary(w, h)]] {
+            let mut ifd0 = reduced();
+            for sub in subs {
+                ifd0.add_sub_ifd(sub);
+            }
+            assert_eq!(probe(&write(&[ifd0])), Some(RawFormat::OtherTiff), "{w}x{h} RGB beside the mosaic");
+        }
+    }
+
+    let mut ifd0 = reduced();
+    ifd0.add_sub_ifd(primary(64, 48)).set_child(t::EXIF_IFD, exif_size(400, 300));
+    let mut bytes = write(&[ifd0]);
+    assert_eq!(probe(&bytes), None, "no block that could hold the Exif size");
+    bytes.extend(std::iter::repeat_n(7u8, 16_000));
+    assert_eq!(probe(&bytes), Some(RawFormat::OtherTiff), "a private block beside the RGB picture");
+}
+
 /// Exif says the picture is far bigger than IFD0 and the file holds a block that could carry it.
 #[test]
 fn thumbnail_with_a_private_block_behind_the_exif_size_is_an_undecodable_raw() {
