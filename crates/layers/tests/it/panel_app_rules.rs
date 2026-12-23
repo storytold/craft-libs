@@ -629,3 +629,23 @@ fn typed_letters_find_a_row_only_where_the_panel_takes_them() {
         assert_eq!(found, on);
     }
 }
+
+/// The panel's own thumbnail size wins over the settings: at `None` the rows are as low as without thumbnails.
+#[trial]
+fn the_panels_thumbnail_size_wins_over_the_settings() {
+    let height = |own: Option<ThumbSize>, set: ThumbSize| {
+        let mut settings = LayersSettings::default();
+        settings.options.thumbnail_size = set;
+        let tree = Tracked::new(groups().0);
+        let mut fixture = Fixture::new(move |ui| {
+            let panel = LayersPanel::new(&tree).settings(&settings);
+            let _ = if let Some(size) = own { panel.thumbnail_size(size) } else { panel }.show(ui);
+        });
+        fixture.room(Vec2::new(420.0, 560.0)).settle();
+        fixture.by_label("a").expect("the row has a node").rect.height()
+    };
+    let (none, large) = (height(None, ThumbSize::None), height(None, ThumbSize::Large));
+    assert!(none < large);
+    assert_eq!(height(Some(ThumbSize::None), ThumbSize::Large), none);
+    assert_eq!(height(Some(ThumbSize::Large), ThumbSize::None), large);
+}
