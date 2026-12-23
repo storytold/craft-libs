@@ -292,11 +292,15 @@ fn a_ring_swatchs_channel_bar_and_caption_are_drawn_over_its_ring() {
                 matches!(shape, Shape::Rect(rect) if rect.fill.a() > 0 && well.contains_rect(rect.rect) && rect.rect.height() < well.height() / 3.0)
             })
             .expect("the channel bar");
-        let mut captions = shapes.iter().enumerate().filter_map(|(at, shape)| match shape {
-            Shape::Text(text) if text.galley.text().eq_ignore_ascii_case("r") => Some((at, text.galley.job.sections.first()?.format.color)),
+        // The part in the middle: letters taller than the middle have their ends on the band.
+        let captions = fixture.frame_clipped_shapes().into_iter().enumerate().filter_map(|(at, (clip, shape))| match shape {
+            Shape::Text(text) if text.galley.text().eq_ignore_ascii_case("r") => {
+                let shown = text.galley.mesh_bounds.translate(text.pos.to_vec2()).intersect(clip);
+                shown.is_positive().then_some((at, shown.area(), text.galley.job.sections.first()?.format.color))
+            }
             _ => None,
         });
-        let (caption, ink) = captions.next_back().expect("the caption");
+        let (caption, _, ink) = captions.max_by(|a, b| a.1.total_cmp(&b.1)).expect("the caption");
         assert!(bar > last_line && caption > last_line, "{color:?}: the bar ({bar}) and caption ({caption}) follow the ring ({last_line})");
         let panel = tokens(Mode::Light, Contrast::Standard).color.surface.panel;
         let ratio = craft_theme::contrast_ratio(craft_theme::Rgba::from(ink), panel);
@@ -337,21 +341,108 @@ fn a_ring_swatchs_caption_has_the_open_middle_to_itself() {
     }
 }
 
-/// A round ring keeps its shape, so a caption wider than its open middle crosses the band and keeps the ink that stands
-/// out from the ring's color.
+/// A round ring keeps its shape, so a caption wider than its open middle crosses the band. Every part of it is drawn
+/// once, and reads on what it lies on: the panel in the round opening and the ring's color, or the white of
+/// `QuestionOnWhite`, on the band.
 #[trial]
-fn a_caption_wider_than_a_round_rings_middle_reads_on_its_band() {
-    let color = Srgba::rgb(0.05, 0.05, 0.4);
-    let mut fixture = Fixture::new(move |ui| {
-        Swatch::new("Shadows", color).shape(SwatchShape::Round).stroke().caption("RGB").show(ui);
+fn a_caption_wider_than_a_round_rings_middle_reads_on_its_band_and_in_the_middle() {
+    let (dark, light) = (Srgba::rgb(0.05, 0.05, 0.4), Srgba::rgb(0.9, 0.9, 0.6));
+    for (mode, color, band, scale) in
+        [(Mode::Light, Mixed::Same(dark), dark, 1.0), (Mode::Dark, Mixed::Same(light), light, 2.0), (Mode::Dark, Mixed::Mixed, Srgba::WHITE, 3.0)]
+    {
+        let mut fixture = Fixture::new(move |ui| {
+            Swatch::new("Shadows", color).shape(SwatchShape::Round).stroke().mixed_mark(MixedMark::QuestionOnWhite).caption("RGB").show(ui);
+        });
+        fixture.theme(mode, Contrast::Standard).pixels_per_point(scale).room(vec2(300.0, 100.0)).settle();
+        let well = fixture.by_role(Role::COLOR_WELL).first().expect("the swatch").rect;
+        let shapes = fixture.frame_clipped_shapes();
+        let inside = shapes.iter().filter_map(|(_, shape)| match shape {
+            Shape::Rect(rect) if rect.stroke.width > 0.0 && rect.stroke.color.a() > 0 && rect.rect.center().distance(well.center()) < 1.0 => {
+                Some(rect.rect.shrink(rect.stroke.width).width() / 2.0)
+            }
+            _ => None,
+        });
+        // The outline round the open middle lies in it, so the opening ends within a line and a half of that outline.
+        let radius = inside.min_by(f32::total_cmp).expect("the swatch is a ring");
+        let parts: Vec<_> = shapes
+            .iter()
+            .filter_map(|(clip, shape)| match shape {
+                Shape::Text(text) => {
+                    let letters = text.galley.mesh_bounds.translate(text.pos.to_vec2());
+                    let ink = craft_theme::Rgba::from(text.galley.job.sections.first()?.format.color);
+                    Some((letters, letters.intersect(*clip), ink)).filter(|(_, shown, _)| shown.is_positive())
+                }
+                _ => None,
+            })
+            .collect();
+        let area: f32 = parts.iter().map(|(_, shown, _)| shown.area()).sum();
+        let letters = parts.first().expect("the caption").0;
+        assert!((area - letters.area()).abs() < 0.01 * letters.area(), "{mode:?}, {color:?}: every part is drawn once: {area} of {letters:?}");
+        let panel = tokens(mode, Contrast::Standard).color.surface.panel;
+        let band = craft_theme::Rgba::from(egui::Color32::from(band));
+        let (mut on_panel, mut on_band) = (0, 0);
+        for (_, shown, ink) in parts {
+            let behind = if shown.center().distance(well.center()) < radius {
+                on_panel += 1;
+                panel
+            } else if shown.center().distance(well.center()) > radius + 2.0 {
+                on_band += 1;
+                band
+            } else {
+                continue;
+            };
+            let ratio = craft_theme::contrast_ratio(ink, behind);
+            assert!(ratio >= 4.5, "{mode:?}, {color:?}: the part {shown:?} has {ratio}:1");
+        }
+        assert!(on_panel > 0 && on_band > 0, "{mode:?}, {color:?}: the caption lies on both");
+    }
+}
+
+/// The panel shows through the band of a nearly clear ring, so a caption that crosses it reads on the panel throughout.
+#[trial]
+fn a_caption_across_a_nearly_clear_ring_reads_on_the_panel() {
+    let mut fixture = Fixture::new(|ui| {
+        let faint = Srgba { a: 0.1, ..Srgba::rgb(0.9, 0.9, 0.6) };
+        Swatch::new("Shadows", faint).shape(SwatchShape::Round).stroke().caption("RGB").show(ui);
     });
-    fixture.theme(Mode::Light, Contrast::Standard).room(vec2(300.0, 100.0)).settle();
-    let ink = flat(fixture.frame_shapes()).iter().find_map(|shape| match shape {
+    fixture.theme(Mode::Dark, Contrast::Standard).room(vec2(300.0, 100.0)).settle();
+    let panel = tokens(Mode::Dark, Contrast::Standard).color.surface.panel;
+    let inks = flat(fixture.frame_shapes()).into_iter().filter_map(|shape| match shape {
         Shape::Text(text) => text.galley.job.sections.first().map(|section| section.format.color),
         _ => None,
     });
-    let ratio = craft_theme::contrast_ratio(craft_theme::Rgba::from(ink.expect("the caption")), craft_theme::Rgba::from(egui::Color32::from(color)));
-    assert!(ratio >= 4.5, "the caption reads on the band: {ratio}");
+    let ratios: Vec<f64> = inks.map(|ink| craft_theme::contrast_ratio(craft_theme::Rgba::from(ink), panel)).collect();
+    assert!(!ratios.is_empty() && ratios.iter().all(|ratio| *ratio >= 4.5), "the caption reads on the panel: {ratios:?}");
+}
+
+/// A toggle chip is a ring when off, so its caption lies inside the band then, and the chip keeps its size when it is
+/// turned on.
+#[trial]
+fn a_toggle_chips_caption_fits_its_ring_and_the_chip_keeps_its_size() {
+    let chip = |on: bool| {
+        let mut fixture = Fixture::new(move |ui| {
+            Swatch::new("Ink", Srgba::rgb(0.2, 0.4, 0.8)).toggled(Some(on)).caption("Magenta").show(ui);
+        });
+        fixture.room(vec2(300.0, 100.0)).settle();
+        let well = fixture.by_role(Role::BUTTON).first().expect("the chip").rect;
+        (well, flat(fixture.frame_shapes()))
+    };
+    let (well, shapes) = chip(false);
+    let inside = shapes.iter().filter_map(|shape| match shape {
+        Shape::Rect(rect) if rect.stroke.width > 0.0 && rect.stroke.color.a() > 0 && rect.rect.center().distance(well.center()) < 1.0 => {
+            Some(rect.rect.shrink(rect.stroke.width))
+        }
+        _ => None,
+    });
+    let hole = inside.min_by(|a, b| a.area().total_cmp(&b.area())).expect("the off chip is a ring");
+    let caption = shapes.iter().find_map(|shape| match shape {
+        Shape::Text(text) => Some(text.galley.mesh_bounds.translate(text.pos.to_vec2())),
+        _ => None,
+    });
+    let caption = caption.expect("the caption");
+    // Centered text starts on a whole pixel, so it can lie half a pixel to one side.
+    assert!(hole.expand(0.51).contains_rect(caption), "the caption {caption:?} is inside the band {hole:?}");
+    assert_eq!(chip(true).0.size(), well.size(), "the chip is as large on as off");
 }
 
 /// A mixed hexagon swatch with `stroke()` keeps its hexagon: a ring is drawn on a square or round well only, so no

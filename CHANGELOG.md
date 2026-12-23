@@ -978,8 +978,9 @@ even when the embedding binary disables defaults.
 - `paint_mixed_ring` paints that ring for a host that paints its own wells.
 - The channel bar and the caption of a `Swatch` with `stroke()` are drawn over its ring, which used to cover the bar. The
   caption takes the ink that reads on the surface behind the open middle, the ring widens to hold it there, and a mixed
-  ring shows it in place of its mark. A caption that is wider than the middle of a fixed-size ring keeps the ink that
-  stands out from the ring's color.
+  ring shows it in place of its mark. The parts of a caption that cross the band, as in a ring of a fixed size, take the
+  ink that stands out from the band.
+- A toggle chip with a caption, which is a ring when off, takes a ring's width on and off.
 - A lone square `Swatch` is measured with its caption in capitals, as it is drawn, so a long caption is no longer cut.
 
 ### craft-color-ui, craft-ui-panels: the Color panel keeps its size in a flyout

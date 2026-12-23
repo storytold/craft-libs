@@ -712,6 +712,26 @@ fn paint_mixed_ring_around(
     paint_ring_edges(draw, well, white, style, state, radius);
 }
 
+/// The open middle `hole` of a ring as rects from its top to its bottom: the whole of a square one, and one a `pixel` high
+/// for each row of a `round` one, as wide as the opening is there.
+fn opening_rows(hole: Rect, round: bool, pixel: f32) -> Vec<Rect> {
+    if !round {
+        return vec![hole];
+    }
+    let radius = hole.width().min(hole.height()) / 2.0;
+    // Between its rounded ends an opening higher than it is wide has straight sides.
+    let straight = hole.height() / 2.0 - radius;
+    let mut rows = Vec::new();
+    let mut top = hole.min.y;
+    while top < hole.max.y - 0.5 * pixel {
+        let off = ((top + pixel / 2.0 - hole.center().y).abs() - straight).clamp(0.0, radius);
+        let inset = radius - (radius * radius - off * off).max(0.0).sqrt();
+        rows.push(Rect::from_min_max(pos2(hole.min.x + inset, top), pos2(hole.max.x - inset, top + pixel)));
+        top += pixel;
+    }
+    rows
+}
+
 /// The most times the question mark of a mixed ring is scaled down to fit the open middle.
 const MARK_FITS: usize = 4;
 
@@ -853,8 +873,9 @@ impl<T: Value + 'static> Component for Swatch<T> {
             return Vec2::splat(side);
         }
         // Text grows with the text size and a control height does not, so a long caption widens its well. In a ring it
-        // keeps clear of the band as well.
-        let clear = cx.style.caption_clear + if self.stroke { RING_SHARE * side } else { 0.0 };
+        // keeps clear of the band as well, and a toggle chip, a ring when off, keeps one size on and off.
+        let ring = self.stroke || self.toggle.is_some();
+        let clear = cx.style.caption_clear + if ring { RING_SHARE * side } else { 0.0 };
         let caption = self
             .caption
             .as_ref()
@@ -1184,8 +1205,8 @@ impl Face<'_> {
     }
 
     /// The channel bar along the well's bottom, in the channel's data colour, and the caption centred in the well
-    /// above it, in the ink that stands out from the well. In a ring the caption is centred in `hole`, the open middle, and
-    /// where it fits there it takes the ink that reads on the surface behind the well.
+    /// above it, in the ink that stands out from the well. In a ring the caption is centred in `hole`, the open middle, in
+    /// the ink that reads on the surface behind the well, and what crosses the band is in the ink that stands out from it.
     fn paint_channel(&self, draw: &Draw<'_>, well: Rect, hole: Option<Rect>) {
         let style = self.style;
         let inset = style.channel_bar_inset;
@@ -1201,14 +1222,47 @@ impl Face<'_> {
         if let Some(caption) = self.caption.filter(|caption| !caption.is_empty()) {
             let run = TextRun::new(caption).role(TypeRole::SectionCaption).align(HAlign::Center).elide();
             // The channel bar lies on the band, and in a small well over the foot of the open middle as well.
-            let hole = hole.map(|hole| hole.with_max_y(hole.max.y.min(room.max.y))).filter(Rect::is_positive);
-            if let Some(hole) = hole {
-                room = Rect::from_center_size(hole.center(), well.size());
+            let middle = hole.map(|hole| hole.with_max_y(hole.max.y.min(room.max.y))).filter(Rect::is_positive);
+            let (Some(hole), Some(middle)) = (hole, middle) else {
+                draw.text(room, &run.data_color(style.contrast_ink(&self.caption_colors())));
+                return;
+            };
+            room = Rect::from_center_size(middle.center(), well.size());
+            let layout = draw.layout(&run, room.width());
+            // Where `Draw::text` puts it: a line higher than its room starts at the room's top.
+            let spare = (room.size() - layout.size()).max(Vec2::ZERO);
+            let letters = layout.galley.mesh_bounds.translate((room.min + spare / 2.0).to_vec2());
+            let rows = opening_rows(hole, self.shape == SwatchShape::Round, draw.width(StrokeWidth::Hairline));
+            let on_middle = run.clone().color(style.ring_mark);
+            // Text starts on a whole pixel, which can take it half a point off `letters` to any side.
+            let inner = letters.shrink(0.5);
+            let across = |row: &Rect| !row.y_range().intersects(inner.y_range()) || (row.min.x <= inner.min.x && inner.max.x <= row.max.x);
+            let fits = hole.min.y <= inner.min.y && inner.max.y <= hole.max.y && rows.iter().all(across);
+            // The surface shows through a band of a mostly clear color as well.
+            let clear = matches!(self.fill, SwatchFill::Color(Mixed::Same(color)) if color.a < 0.5);
+            if fits || clear {
+                draw.text(room, &on_middle);
+                return;
             }
-            // Half a point: centered text starts on a whole pixel, which can take it that far over the side.
-            let fits = |hole: Rect| draw.layout(&run, f32::INFINITY).size().x <= hole.width() + 0.5;
-            let run = if hole.is_some_and(fits) { run.color(style.ring_mark) } else { run.data_color(style.contrast_ink(&self.caption_colors())) };
-            draw.text(room, &run);
+            let band = match self.fill {
+                SwatchFill::Color(Mixed::Mixed) if self.mixed_mark == MixedMark::QuestionOnWhite => [Some(Srgba::WHITE); 2],
+                _ => self.caption_colors(),
+            };
+            let on_band = run.data_color(style.contrast_ink(&band));
+            let all = draw.clip_rect();
+            let part = |rect: Rect, run: &TextRun<'_>| {
+                draw.clipped(rect, |draw| {
+                    draw.text(room, run);
+                });
+            };
+            part(all.with_max_y(hole.min.y), &on_band);
+            part(all.with_min_y(hole.max.y), &on_band);
+            for row in rows.iter().filter(|row| row.y_range().intersects(letters.y_range().expand(0.5))) {
+                let line = Rect::from_x_y_ranges(all.x_range(), row.y_range());
+                part(line.with_max_x(row.min.x), &on_band);
+                part(*row, &on_middle);
+                part(line.with_min_x(row.max.x), &on_band);
+            }
         }
     }
 
