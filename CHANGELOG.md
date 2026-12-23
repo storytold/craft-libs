@@ -4,10 +4,23 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-patterns: Save for Web lists its formats as GIF, JPEG, PNG-8, PNG-24, WBMP, WebP
+
+- `WebFormat::ALL`, the order of Save for Web's format list, is GIF, JPEG, PNG-8, PNG-24, WBMP, then WebP. It was GIF,
+  PNG-8, PNG-24, JPEG, WebP, WBMP. Saved settings and presets name the format, so they pick the same one as before.
+
 ### craft-ipc: the date check of a link record uses jiff instead of chrono
 
 - `LinkRecord::validate` checks the day in `created` with jiff, because chrono is unmaintained (RUSTSEC-2026-0543). It
   accepts and rejects the same texts as before, a record is written as the same bytes, and the public API is the same.
+
+### craft-ui-contract: a right-click opens a component's menu only where the component shows
+
+- Openers with `Trigger::Context` or `Trigger::Press`, and `Opener::context_release_at`, take a right-click on the part
+  of the opener its clip shows, at the position of the release. An area taller than its scroll view no longer opens its
+  menu over the panel below, beside that panel's own menu.
+- A context menu the app opens through its binding hangs at the pointer only over the visible part of its opener, else
+  from the opener.
 
 ### craft-ui-contract: a set interface scale can keep the text size an X11 window carries
 
@@ -15,6 +28,18 @@ All crates share the workspace version. See [the versioning policy](docs/version
   the desktop's text size where an X11 window under GNOME or Cinnamon carries it. An app that was drawn at the window's
   scale can install a `SystemReader`, for reduced motion and the caret's blink, and keep its size.
 - `RootEnv::scale` is unchanged: it takes that text size out, so a set 100% is 100% of the display.
+
+### craft-ui-contract: a tooltip no longer flashes as the pointer goes from one part of a control to the next
+
+- The pointer that goes from a part whose tooltip shows to another part, such as the next segment of a `Segmented`, gets
+  that part's tooltip at once. The first tooltip used to fade out with the text of the second and at its place, and the
+  second then waited for the whole delay. A part that a scroll brings under a resting pointer still waits for the delay.
+- A tooltip inside its window is painted at its own size and place in the frame it opens in. Its first frame used to be
+  empty.
+- A tooltip that shows at once after a neighbor's stays while the pointer rests. It used to hide after 0.3 seconds and
+  come back when its own delay ended.
+- On Windows a tooltip, menu, popover or toast opened from a floating palette shows and goes without a fade. Its window
+  does not blend with the desktop there, so the fade showed it as a black box.
 
 ### craft-ui-contract: a scrolling body's bars are pressed where they are painted, and its content clears them
 
@@ -31,6 +56,18 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - A bar takes its lane and takes presses only along an axis whose content overflows. The horizontal bar of a body
   whose content fits along y runs to the body's end edge, and a press at that edge reaches the content. Content that
   fits along an axis until the other bar takes its lane gets a bar there too.
+
+### craft-ui-contract: floating palettes stay shown on Windows while their window shows a dialog
+
+- On Windows a palette window stays shown while the window that owns it shows a dialog in a layer. The palette takes no
+  input. A dialog over a palette shows in front of it, in a window that the dialog's own window owns, so a system dialog
+  opened from the dialog comes in front of both.
+- On Windows the system does not move or resize a palette that a dialog in another window blocks, where the window's hit
+  test uses the app's drag areas (`WindowHost::install_hit_sink`).
+- The palette still hides while such a dialog fades in over it or the app is inactive, for a dialog that fills its
+  window, for the app's own egui modal, and while a newer modal shows in another window. It also hides for a floating
+  layer or a toast over the dialog that reaches past the dialog and over the palette. Palettes without an owner and
+  palettes on other platforms hide as before.
 
 ### craft-ui-contract, craft-ui-widgets, craft-ui-patterns: a drag sets the check boxes of a group of rows
 
@@ -62,6 +99,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
   without them, as before.
 - The instructions run in `vendor/craft-skrifa`, a copy of skrifa 0.47.0 that also limits the work of a single
   instruction. Apps get it with `craft-font-instructions` and need no `[patch]` entry for it.
+
+### craft-ui-contract: a slow second click on a tile without a caption opens no rename field
+
+- In a tile grid that renames in place, two slow clicks on a tile without a caption (a swatch, a brush) used to open a
+  rename field over the tile. A slow second click now renames only on a caption. F2 and `request_rename` still open the
+  field over a tile without a caption.
 
 ### craft-tablet: a tablet's own mouse or puck is not read as a pen
 
