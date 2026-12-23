@@ -3569,6 +3569,9 @@ struct DialogUnderDocument {
     /// Whether the main window has the focus; the document's never does unless the kit gives it the focus.
     focused: Cell<bool>,
     dialogs: Cell<usize>,
+    opacity: Cell<f32>,
+    /// Whether a tooltip of the main window shows after the dialogs.
+    tooltip: Cell<bool>,
 }
 
 impl DialogUnderDocument {
@@ -3580,7 +3583,14 @@ impl DialogUnderDocument {
         let shell = if os == Os::Linux { shell.backend(Backend::X11) } else { shell };
         let windows = Windows::with(InstallSpec::new(shell, system.clone()));
         windows.root_env(RootEnv::default().motion(craft_behavior::MotionMode::Off));
-        let bed = DialogUnderDocument { windows, system, focused: Cell::new(true), dialogs: Cell::new(0) };
+        let bed = DialogUnderDocument {
+            windows,
+            system,
+            focused: Cell::new(true),
+            dialogs: Cell::new(0),
+            opacity: Cell::new(1.0),
+            tooltip: Cell::new(false),
+        };
         after_frames(4, || bed.frame());
         bed
     }
@@ -3593,10 +3603,16 @@ impl DialogUnderDocument {
         self.windows.frame(vec![], vec![], |ui| {
             Palette::new("document", Some(WindowSpec::document().level(WindowLevel::Palette).owned(true))).show(ui, |_, _| {});
             for title in &Self::TITLES[..self.dialogs.get()] {
-                let overlay = Overlay::modal().movable(true);
+                let overlay = Overlay::modal().movable(true).opacity(self.opacity.get());
                 let props = ContainerProps::new().mount(Mount::Layer(overlay)).header(craft_ui::contract::HeaderRegion::new());
                 Modal { common: Common::new(), props }.id_salt(title).show(ui, |ui, _| {
                     ui.label(*title);
+                });
+            }
+            if self.tooltip.get() {
+                let props = ContainerProps::new().mount(Mount::Layer(layer_at_the_menu(Overlay::tooltip())));
+                Modal { common: Common::new(), props }.id_salt("tooltip").show(ui, |ui, _| {
+                    ui.label("tooltip");
                 });
             }
         })
@@ -3729,6 +3745,42 @@ fn a_floating_document_makes_way_for_a_dialog_that_cannot_show_above_it() {
         let shown = frames.iter().flat_map(|out| visibility_commands(out, document)).last();
         let level = builder_titled(frames.last().expect("the document had time to return"), "document").1.window_level;
         assert_eq!((shown.unwrap_or(true), level), (true, before), "{os:?}: the document returns to its place");
+    }
+}
+
+/// A translucent dialog stays in the main window on Windows, so the floating document makes way for it, and returns once
+/// the dialog closes.
+#[trial]
+fn a_floating_document_makes_way_for_a_translucent_dialog_on_windows() {
+    let bed = DialogUnderDocument::on(Os::Windows);
+    let document = builder_titled(&bed.frame(), "document").0;
+    let shown = |frames: &[Out]| frames.iter().flat_map(|out| visibility_commands(out, document)).collect::<Vec<bool>>();
+    bed.opacity.set(0.6);
+    bed.dialogs.set(1);
+    let frames: Vec<Out> = (0..8).map(|_| bed.frame()).collect();
+    let last = frames.last().expect("the dialog had time to settle");
+    assert_eq!(DialogUnderDocument::lifted(last, "Levels"), None, "the dialog has no window of its own");
+    assert_eq!(shown(&frames), [false], "the document hides once and stays so, so it does not cover the dialog");
+    bed.dialogs.set(0);
+    let frames: Vec<Out> = (0..8).map(|_| bed.frame()).collect();
+    assert_eq!(shown(&frames), [true], "the document returns");
+}
+
+/// Another layer that shows after the dialog in the main window leaves the document and the dialog above it as they are.
+#[trial]
+fn a_tooltip_shown_after_a_dialog_keeps_the_document_in_place() {
+    for os in [Os::Windows, Os::Linux, Os::Mac] {
+        let bed = DialogUnderDocument::on(os);
+        bed.dialogs.set(1);
+        let opened = after_frames(8, || bed.frame());
+        let (document, before) = builder_titled(&opened, "document").clone_level();
+        bed.tooltip.set(true);
+        for out in (0..6).map(|_| bed.frame()) {
+            assert!(texts_of(&out, ViewportId::ROOT).iter().any(|(text, _)| text == "tooltip"), "{os:?}: the tooltip shows");
+            assert!(visibility_commands(&out, document).all(|shown| shown), "{os:?}: the document stays shown");
+            assert_eq!(builder_titled(&out, "document").1.window_level, before, "{os:?}: the document keeps its level");
+            assert!(DialogUnderDocument::lifted(&out, "Levels").is_some(), "{os:?}: the dialog stays above the document");
+        }
     }
 }
 

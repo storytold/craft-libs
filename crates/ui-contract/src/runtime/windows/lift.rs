@@ -99,8 +99,9 @@ pub(super) struct Lifts {
     running: Vec<(ViewportId, Id)>,
     /// The layers whose bodies ran inside one that is still running.
     waiting: Vec<Waiting>,
-    /// The windows whose top modal can be lifted, with the root frame that said so last ([`lifts_modal_of`]).
-    modals: Vec<(ViewportId, u64)>,
+    /// The windows whose top modal shows above the document windows or can, with that modal and the root frame that said
+    /// so last ([`lifts_modal_of`]).
+    modals: Vec<(ViewportId, Id, u64)>,
     /// Keeps each owner's ghost paint in screen space for its lifted windows' next pass.
     ghosts: Vec<(ViewportId, Vec<egui::epaint::ClippedShape>)>,
 }
@@ -230,6 +231,12 @@ impl Lifts {
         self.failed.iter().any(|(of, layer, _)| *of == owner && *layer == id)
     }
 
+    /// The layer `id` stays in its window `owner` although a document window overlaps it: the documents make way for it
+    /// if it is a modal ([`lifts_modal_of`]).
+    fn stays_inline(&mut self, owner: ViewportId, id: Id) {
+        self.modals.retain(|(of, layer, _)| (*of, *layer) != (owner, id));
+    }
+
     /// Whether `lift` shows its layer above the palettes in the root frame `frame`: its window was shown in it and did
     /// not fail after. The record of a window shown before stays for its pending releases and drops ([`Lift::live`]).
     fn stands(&self, lift: &Lift, frame: u64) -> bool {
@@ -289,6 +296,7 @@ pub(super) fn drop_closed_owners(ctx: &Context) {
         lifts.waiting.retain(|waiting| open.contains(&waiting.owner));
         lifts.running.retain(|(owner, _)| open.contains(owner));
         lifts.ghosts.retain(|(owner, _)| open.contains(owner));
+        lifts.modals.retain(|(owner, _, _)| open.contains(owner));
     });
 }
 
@@ -318,6 +326,7 @@ pub(crate) fn has_lift_state(ctx: &Context, owner: ViewportId) -> bool {
             || lifts.waiting.iter().any(|waiting| waiting.owner == owner)
             || lifts.running.iter().any(|(of, _)| *of == owner)
             || lifts.ghosts.iter().any(|(of, _)| *of == owner)
+            || lifts.modals.iter().any(|(of, _, _)| *of == owner)
     })
 }
 
@@ -364,7 +373,7 @@ pub(crate) fn begin_liftable(ctx: &Context, id: Id) {
 /// make way for it ([`super::spec::AppState::documents_yield`]).
 pub(super) fn lifts_modal_of(ctx: &Context, window: ViewportId) -> bool {
     let frame = pass::root_frame_nr(ctx);
-    shared(ctx, |shared| shared.lifts.modals.iter().any(|(owner, at)| *owner == window && at + 1 >= frame))
+    shared(ctx, |shared| shared.lifts.modals.iter().any(|(owner, _, at)| *owner == window && at + 1 >= frame))
 }
 
 /// Shows the layer `open`, whose body ran, in a window above the palettes too, while a palette window covers part of it.
@@ -388,9 +397,10 @@ pub(crate) fn lift_layer(ctx: &Context, open: LiftOpen) {
     let ready = shared(ctx, |shared| {
         let lifts = &mut shared.lifts;
         lifts.failed.retain(|(_, _, shown)| *shown + 1 >= frame);
-        lifts.modals.retain(|(of, at)| *of != owner && at + 1 >= frame);
+        // Another layer of the window says nothing about its top modal.
+        lifts.modals.retain(|(of, layer, at)| at + 1 >= frame && (*of != owner || !(top_modal || *layer == open.id)));
         if top_modal && !lifts.refused(owner, open.id) {
-            lifts.modals.push((owner, frame));
+            lifts.modals.push((owner, open.id, frame));
         }
         if let Some((_, _, shown)) = lifts.failed.iter_mut().find(|(of, layer, _)| *of == owner && *layer == open.id) {
             *shown = frame;
@@ -443,7 +453,8 @@ fn show_lifted(ctx: &Context, waiting: &Waiting, palettes: &[PaletteAt]) {
     }
     let placed = on_desktop(open.rect.translate(origin), desktop_scale_of(ctx, &facts));
     let overlaps = |palette: &PaletteAt| palette.place.is_none_or(|place| place.intersects(placed));
-    let below_palettes = palettes.iter().filter(|palette| !palette.above);
+    // A document that made way for a modal would cover it again once shown, so the modal still counts it.
+    let below_palettes = palettes.iter().filter(|palette| !palette.above && (open.modal || !palette.made_way));
     if over_lifted != Some(true) && !below_palettes.clone().any(overlaps) {
         return;
     }
@@ -458,6 +469,7 @@ fn show_lifted(ctx: &Context, waiting: &Waiting, palettes: &[PaletteAt]) {
     let stays = open.modal && (os != Os::Linux || PerViewport::<Record>::with(ctx, window, |record| record.kept_above_owner(os)));
     if away && !stays {
         shared(ctx, |shared| {
+            shared.lifts.stays_inline(owner, open.id);
             let resting = &mut shared.lifts.resting;
             resting.retain(|(of, layer, _)| (*of, *layer) != (owner, open.id));
             resting.push((owner, open.id, frame));
@@ -473,9 +485,13 @@ fn show_lifted(ctx: &Context, waiting: &Waiting, palettes: &[PaletteAt]) {
                 yield_to_inline_popup(ctx, palette.window);
             }
         }
+        if !open.fading {
+            shared(ctx, |shared| shared.lifts.stays_inline(owner, open.id));
+        }
         return;
     }
     if palettes.iter().any(|palette| palette.above && palette.shown && overlaps(palette)) {
+        shared(ctx, |shared| shared.lifts.stays_inline(owner, open.id));
         return;
     }
     // The owner keeps the first frame's paint while the lifted window opens.
@@ -630,20 +646,24 @@ struct PaletteAt {
     place: Option<Rect>,
     /// Whether it shows; otherwise only a popup hides it, and it shows again once the popup is lifted.
     shown: bool,
+    /// Whether it is a document window that is hidden, as one that makes way for a modal is.
+    made_way: bool,
     /// Whether this palette stands above the owner's layers.
     above: bool,
 }
 
-/// The palette windows other than `owner` that show or would show once a popup is lifted.
+/// The palette windows other than `owner` that show or would show once a layer is lifted.
 fn palettes_beside(ctx: &Context, owner: ViewportId) -> Vec<PaletteAt> {
     let covering = |(window, listed): (ViewportId, viewports::Facts)| {
-        let (facts, shown) = PerViewport::<Record>::with_existing(ctx, window, |record| {
+        let document = is_document(ctx, window);
+        let (facts, shown, made_way) = PerViewport::<Record>::with_existing(ctx, window, |record| {
             let palette = record.level == Some(WindowLevel::Palette) && record.opener.is_none();
-            let covers = (!record.hidden || record.yields_to_popup.is_some()) && !record.awaiting_first_paint;
-            (palette && covers).then(|| (record.facts.unwrap_or(listed), !record.hidden))
+            let covers = !record.hidden || record.yields_to_popup.is_some();
+            let made_way = document && !covers;
+            (palette && (covers || made_way) && !record.awaiting_first_paint).then(|| (record.facts.unwrap_or(listed), !record.hidden, made_way))
         })??;
         let place = facts.outer.or(facts.inner).map(|place| on_desktop(place, desktop_scale_of(ctx, &facts)));
-        (!facts.minimized).then(|| PaletteAt { window, place, shown, above: stands_above_layers(ctx, window, owner) })
+        (!facts.minimized).then(|| PaletteAt { window, place, shown, made_way, above: stands_above_layers(ctx, window, owner) })
     };
     viewports::reported(ctx).into_iter().filter(|(window, _)| *window != owner).filter_map(covering).collect()
 }
