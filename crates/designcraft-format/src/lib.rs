@@ -164,9 +164,9 @@ impl Feature {
 ///
 /// A feature the model has but the list lacks is written without protection: an application without it
 /// opens the file and loses the feature, or calls the file damaged. That holds for a version 6 file
-/// too, whose list then names only the other features. Test each one with
-/// [`Codec::required_version`]; [`features_in`] finds features regardless of the list. Use one codec
-/// for both directions.
+/// too, whose list then names only the other features. [`features_in`] finds features regardless of
+/// the list: test that it gives the features of the codec for a document that uses all the model has.
+/// Use one codec for both directions.
 ///
 /// The top-level key `requiredFeatures` is reserved: a version 6 file holds the list there, and it is
 /// removed on load.
@@ -238,8 +238,8 @@ impl<'a> Codec<'a> {
     /// doesn't know included, is refused as [`Error::TooNew`].
     ///
     /// The list is part of the document, so a codec with features reads the document and its assets
-    /// first, and reports a version 6 file it can't read as damaged. A codec without features refuses
-    /// every version 6 file before reading it.
+    /// first, and gives the error of a version 6 file it can't read instead of [`Error::TooNew`]. A codec
+    /// without features refuses version 6 by the metadata, before reading the document.
     pub fn load<T: DeserializeOwned>(&self, bytes: &[u8]) -> Result<Loaded<T>, Error> {
         let newest = if self.supported.is_empty() { VERSION_WITHOUT_FEATURES } else { VERSION };
         let mut package = craft_document_bundle::read(bytes, newest, BUNDLE)?;
@@ -423,10 +423,11 @@ fn has_fixed_number(notes: &Value) -> bool {
     notes.as_array().is_some_and(|notes| notes.iter().any(|note| note.get("fixedNumber").is_some_and(Value::is_number)))
 }
 
-/// Whether a cross-reference format's definition has a `<cs name="…">` tag. A `<cs>` without
-/// attributes names no style.
+/// Whether a cross-reference format's definition has a `<cs name="…">` tag, with any whitespace
+/// around `cs`. A `<cs>` without a `name` stands for no style.
 fn has_character_style_tag(definition: &str) -> bool {
-    definition.split("<cs").skip(1).any(|rest| rest.starts_with(char::is_whitespace))
+    let mut tags = definition.split('<').skip(1).filter_map(|tag| tag.split('>').next());
+    tags.any(|tag| tag.trim_start().strip_prefix("cs").is_some_and(|rest| rest.starts_with(char::is_whitespace) && rest.contains("name")))
 }
 
 fn has_str(value: &Value, key: &str, any: &[&str]) -> bool {

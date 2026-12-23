@@ -237,6 +237,7 @@ fn feature_documents() -> Vec<(Feature, Value)> {
         (Feature::BookEndnotes, json!({"bookEndnotes":{"start":12}})),
         (Feature::CrossReferenceStyle, json!({"xrefFormats":[{"name":"Page","definition":"<pageNum />","characterStyle":"Emphasis"}]})),
         (Feature::CrossReferenceStyle, json!({"xrefFormats":[{"name":"Page","definition":"<cs name=\"Emphasis\"><pageNum /></cs>"}]})),
+        (Feature::CrossReferenceStyle, json!({"xrefFormats":[{"name":"Page","definition":"p. < cs\nname=\"Emphasis\"><pageNum /></cs>"}]})),
         (Feature::RepeatedNestedStyle, json!({"styles":{"paragraph":[{"para":{"nestedStyles":[{"style":"Bold"},{"repeat":true,"count":1}]}}]}})),
         (Feature::RepeatedNestedStyle, json!({"styles":{"paragraph":[{"para":{"nestedLineStyles":[{"style":"Bold"},{"repeat":true,"lines":1}]}}]}})),
         (Feature::LegacyFirstBaseline, json!({"settings":{"legacyFirstBaseline":true}})),
@@ -291,7 +292,7 @@ fn a_document_that_only_resembles_a_newer_feature_keeps_its_version() {
         }),
         json!({"endnoteOptions":{"numbering":"restartEverySection"}}),
         json!({"mixedInkGroups":[],"endnoteFramesByStory":{},"bookEndnotes":null,"endnoteOptions":{"numbering":"continuous"}}),
-        json!({"xrefFormats":[{"definition":"<csv> <cs> <cs/> </cs> p. <pageNum />","characterStyle":""},{"definition":"<pageNum />","characterStyle":"[None]"}]}),
+        json!({"xrefFormats":[{"definition":"<csv> <cs> <cs/> <cs /> name </cs> p. <pageNum />","characterStyle":""},{"definition":"<pageNum />","characterStyle":"[None]"}]}),
         json!({"endnotes":[{"id":1,"fixedNumber":null}]}),
         // The `notes` of a story are its footnotes.
         json!({"stories":{"4":{"notes":[{"id":1,"fixedNumber":7}]}}}),
@@ -329,11 +330,39 @@ fn a_document_that_cannot_hold_the_feature_list_is_not_saved() {
 }
 
 #[test]
-fn a_document_that_holds_the_key_of_the_feature_list_keeps_it_below_version_six() -> Result<(), Box<dyn std::error::Error>> {
+fn a_document_keeps_its_own_key_of_the_feature_list_below_version_six_only() -> Result<(), Box<dyn std::error::Error>> {
     let document = json!({"requiredFeatures":["mine"]});
     assert_eq!(load::<Value>(&save(&document, "test", None, &[], &[])?)?.document, document);
     assert_eq!(load::<Value>(&serde_json::to_vec(&document)?)?.document, document);
+
+    // In version 6 the key holds the list, whatever the document had there.
+    let codec = Codec::new(&[Feature::BookEndnotes]);
+    let bytes = codec.save(&json!({"requiredFeatures":["mine"],"bookEndnotes":{"start":1}}), "test", None, &[], &[])?;
+    assert_eq!(codec.load::<Value>(&bytes)?.document, json!({"bookEndnotes":{"start":1}}));
     Ok(())
+}
+
+#[test]
+fn the_names_stored_in_files_do_not_change() {
+    let names: Vec<&str> = Feature::ALL.iter().map(|feature| feature.name()).collect();
+    let stored = [
+        "labColor",
+        "mixedInk",
+        "mixedInkGroup",
+        "anchoredAlignment",
+        "anchoredPositionLock",
+        "radioButton",
+        "structureText",
+        "anchoredPlaceholder",
+        "fixedEndnoteNumber",
+        "endnotesRestartByStory",
+        "endnoteFramesByStory",
+        "bookEndnotes",
+        "crossReferenceStyle",
+        "repeatedNestedStyle",
+        "legacyFirstBaseline",
+    ];
+    assert_eq!(names, stored);
 }
 
 #[test]
