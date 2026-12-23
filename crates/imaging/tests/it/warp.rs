@@ -2,6 +2,7 @@
 
 use craft_behavior::kurbo::{Point, Rect as DocRect, Vec2 as DocVec};
 use craft_behavior::{CancelReason, CanvasView, EditEvent};
+use craft_host::{AppInfo, Host};
 use craft_imaging::ui::warp::{
     CylinderValues, CylinderWarp, GUIDE_LINES_MAX, WarpEdit, WarpFieldValues, WarpFields, WarpFieldsEdit, WarpGrid, WarpGridChoice, WarpGuides,
     WarpGuidesShow, WarpMesh, WarpSplit, WarpStyleEntry,
@@ -9,10 +10,11 @@ use craft_imaging::ui::warp::{
 use craft_ui::canvas::{Canvas, CanvasTool, ToolAction, ToolContext, ToolKey, ToolPath, ToolPointer, canvas_space};
 use craft_ui::contract::{Bind, Entry, Role, Show as _, ShowContainer as _};
 use craft_ui::menu::Menu;
-use craft_ui::testing::{Fixture, ToolFixture, pointer, trial};
+use craft_ui::testing::{Fixture, Target, ToolFixture, pointer, trial};
 use egui::{Id, Key, Modifiers, Pos2, Vec2};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::sync::Arc;
 
 /// A move of the pointer, in points.
 fn shift(dx: f32, dy: f32) -> Vec2 {
@@ -712,6 +714,98 @@ fn over_type_the_group_hides_split_greys_grid_and_lists_custom_greyed() {
     assert!(custom.iter().all(|key| tree.is_disabled_key(*key)), "and greyed");
     assert!(named("Arc").iter().any(|key| !tree.is_disabled_key(*key)), "a preset stays enabled");
     assert!(named("None").is_empty(), "None is not offered over type");
+}
+
+/// The group over an Arc at Bend 50 whose host keeps what lands, with numbers written as in `region`.
+fn kept_fields(region: &str) -> (Fixture, Rc<RefCell<WarpFieldValues>>) {
+    let (i18n, problems) = craft_i18n::I18n::from_owned(std::iter::empty(), &[]);
+    assert!(problems.is_empty(), "{problems:?}");
+    i18n.set_format(craft_i18n::Format::from_tag(region));
+    let host = Host::builder(AppInfo { id: "trial", name: "Trial", version: "0" }).i18n(Arc::new(i18n)).build();
+    let mut start = WarpFieldValues::new("arc");
+    start.bend = 50.0;
+    let values = Rc::new(RefCell::new(start));
+    let kept = Rc::clone(&values);
+    let styles = [WarpStyleEntry::new("arc", "Arc").preset(true)];
+    let mut fixture = Fixture::new(move |ui| {
+        let mut values = kept.borrow_mut();
+        for edit in WarpFields::new(&styles, values.clone()).show(ui).edits {
+            match edit {
+                WarpFieldsEdit::Bend(event) => values.bend = event.landed().copied().unwrap_or(values.bend),
+                WarpFieldsEdit::Horizontal(event) => values.horizontal = event.landed().copied().unwrap_or(values.horizontal),
+                WarpFieldsEdit::Vertical(event) => values.vertical_distortion = event.landed().copied().unwrap_or(values.vertical_distortion),
+                _ => {}
+            }
+        }
+    });
+    // Wide enough for the whole row: the three number fields stand at its end.
+    fixture.host(Arc::new(host)).room(Vec2::new(1200.0, 200.0)).settle();
+    (fixture, values)
+}
+
+/// The number field named `label`, with the number it shows, its unit aside.
+fn number_field(fixture: &Fixture, label: &str) -> (Target, String) {
+    let tree = fixture.tree();
+    let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().find(|field| tree.name_of(field.node) == Some(label));
+    let field = field.unwrap_or_else(|| panic!("the {label} field"));
+    let text = tree.value_of(field.node).unwrap_or_default().trim_end_matches('%').trim().to_owned();
+    (field, text)
+}
+
+#[trial]
+fn bend_and_the_distortions_keep_and_show_one_decimal() {
+    for (region, mark) in [("en-US", "."), ("de-DE", ",")] {
+        let (mut fixture, values) = kept_fields(region);
+        let names = fixture
+            .by_role(Role::SPIN_BUTTON)
+            .iter()
+            .map(|field| fixture.tree().name_of(field.node).unwrap_or_default().to_owned())
+            .collect::<Vec<_>>();
+        let [bend, horizontal, vertical] = names.as_slice() else { panic!("three number fields, got {names:?}") };
+        for (name, start) in [(bend, "50.0"), (horizontal, "0.0"), (vertical, "0.0")] {
+            assert_eq!(number_field(&fixture, name).1, start.replace('.', mark), "{region}: {name} at the start");
+            let table = [
+                ("12.5", 12.5),
+                ("-20.5", -20.5),
+                ("12.34", 12.3),
+                ("12.36", 12.4),
+                ("100.04", 100.0),
+                ("-100.04", -100.0),
+                ("150", 100.0),
+                ("-150", -100.0),
+                ("30", 30.0),
+            ];
+            for (typed, kept) in table {
+                let (field, _) = number_field(&fixture, name);
+                fixture.click(&field).key(Key::A, Modifiers::COMMAND).type_text(&typed.replace('.', mark)).key(Key::Enter, Modifiers::NONE).settle();
+                let held = values.borrow();
+                let got = if name == bend {
+                    held.bend
+                } else if name == horizontal {
+                    held.horizontal
+                } else {
+                    held.vertical_distortion
+                };
+                assert_eq!(got, kept, "{region}: {typed} typed into {name}");
+                assert_eq!(number_field(&fixture, name).1, format!("{kept:.1}").replace('.', mark), "{region}: {typed} typed into {name}");
+            }
+            // A typed number that Escape drops leaves the value kept before it (30 after the table) and what is shown.
+            let (field, _) = number_field(&fixture, name);
+            fixture.click(&field).key(Key::A, Modifiers::COMMAND).type_text(&"77.7".replace('.', mark)).key(Key::Escape, Modifiers::NONE).settle();
+            let got = {
+                let held = values.borrow();
+                if name == bend {
+                    held.bend
+                } else if name == horizontal {
+                    held.horizontal
+                } else {
+                    held.vertical_distortion
+                }
+            };
+            assert_eq!(got, 30.0, "{region}: Escape after typing into {name} keeps the value");
+            assert_eq!(number_field(&fixture, name).1, "30.0".replace('.', mark), "{region}: Escape after typing into {name} shows the value");
+        }
+    }
 }
 
 /// The bend handle over a bend that starts at 50: the handle sits 1.2 units above (190, 80) per unit of Bend, the
