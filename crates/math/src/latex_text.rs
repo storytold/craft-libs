@@ -647,12 +647,12 @@ fn is_script(c: char) -> bool {
 
 /// Would `c`, right after a fraction, be read as part of its denominator?
 fn starts_factor(c: char) -> bool {
-    !is_boundary(c) && !is_combining(c) && !matches!(c, '.' | '|' | '‖')
+    !is_boundary(c) && !is_combining(c) && c != '.'
 }
 
 /// Would `c`, right before a fraction, be read as part of its numerator?
 fn ends_factor(c: char) -> bool {
-    is_closer(c) || is_combining(c) || starts_factor(c) && closer(c).is_none() && !is_prefix(c) && !matches!(c, '┴' | '┬')
+    is_closer(c) || is_combining(c) || starts_factor(c) && closer(c).is_none() && !is_prefix(c) && !matches!(c, '┴' | '┬' | '|' | '‖')
 }
 
 /// Is `c` a relation or a binary operator?
@@ -790,12 +790,20 @@ fn math_items(t: &[MTok], pos: &mut usize, depth: usize, end: &MTok) -> String {
                     "underline" => {
                         let line = format!("▁({})", math_arg(t, pos, depth));
                         // The linear format reads a script after `▁(x)` as underlined too.
-                        o.push_str(&if script_follows(t, *pos) { format!("〖{line}〗") } else { line });
+                        if script_follows(t, *pos) {
+                            skip_spaces(t, pos);
+                            o.push_str(&format!("〖{line}〗"));
+                        } else {
+                            o.push_str(&line);
+                        }
                     }
                     "overset" | "stackrel" | "underset" => {
                         let text = math_arg(t, pos, depth);
                         let base = math_arg(t, pos, depth);
                         o.push_str(&with_limit(&base, if name == "underset" { '┬' } else { '┴' }, &text));
+                        if script_follows(t, *pos) {
+                            skip_spaces(t, pos);
+                        }
                     }
                     "overline" | "bar" => o.push_str(&format!("{}¯", wrap_part(&math_arg(t, pos, depth)))),
                     "hat" | "widehat" => o.push_str(&format!("{}̂", math_arg(t, pos, depth))),
@@ -965,7 +973,9 @@ mod tests {
             (r"x^{a \over b}+\sqrt{a \over b}", "x^(a/b)+√(a/b)", r"x^{a/b}+\sqrt{a/b}"),
             // `\left…\right`, a cell and an environment bound it like a group.
             (r"c+\left( a \over b \right)^2", "c+(a/b)^2", "c+(a/b)^2"),
-            (r"\left[\left.a \over b\right|+c\right]", "[a/b|+c]", "[a/b|+c]"),
+            (r"\left[\left.a \over b\right|+c\right]", "[(a)/(b)|+c]", r"[\frac{a}{b}|+c]"),
+            (r"\frac{a}{b}|x|", "(a)/(b)|x|", r"\frac{a}{b}|x|"),
+            (r"|\frac{a}{b}|", "|(a)/(b)|", r"|\frac{a}{b}|"),
             (r"x+ & a \over b \\ y", "x+ (a)/(b) y", r"x+ \frac{a}{b} y"),
             (r"{\begin{matrix} a & b \end{matrix} \over 2}", "(a b)/2", "(a b)/2"),
             // Halves left out, and a second `\over`, which TeX ignores.
@@ -1001,6 +1011,8 @@ mod tests {
         check_saves(&[
             (r"\underline{x}y", "▁(x)y", r"\underline{x}y"),
             (r"\underline{x}^2", "〖▁(x)〗^2", r"{\underline{x}}^2"),
+            (r"\underline{x} ^2", "〖▁(x)〗^2", r"{\underline{x}}^2"),
+            (r"\overset{a}{x} ^2", "(x)┴(a)^2", r"\overset{a}{x}^2"),
             (r"\underline{a \over b}", "▁(a/b)", r"\underline{a/b}"),
             (r"\stackrel{\rm def}{=}", "=┴(def)", r"\overset{def}{=}"),
             (r"\sin x \stackrel{!}{=} {b \over c}", "sin x =┴(!) (b)/(c)", r"sin x \overset{!}{=} \frac{b}{c}"),
