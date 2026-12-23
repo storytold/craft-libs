@@ -328,13 +328,16 @@ pub(in crate::ui::panel) fn reveal_plan<T: LayerTree>(tree: &T, named: Option<(T
 
 /// The tree's selection as the list holds it: the selected layers and the sub-row selected on its own, that row or
 /// else the active layer as the lead, and the anchor the last pick left while the selection is still what that pick
-/// produced.
-pub(super) fn list_selection<T: LayerTree>(cx: &PanelContext<'_, T>, session: &Session<T::Id>) -> Selection<LayerRowKey<T::Id>> {
+/// produced, or the part of it the app kept ([`Session::holds_pick`]). `order` holds the rows shown.
+pub(super) fn list_selection<T: LayerTree>(
+    cx: &PanelContext<'_, T>,
+    session: &Session<T::Id>,
+    order: &[LayerRowKey<T::Id>],
+) -> Selection<LayerRowKey<T::Id>> {
     let mut items: Vec<LayerRowKey<T::Id>> = cx.selection.layers.iter().cloned().map(LayerRowKey::Layer).collect();
     items.extend(cx.selection.sub_row.clone());
     let lead = cx.selection.sub_row.clone().or_else(|| cx.selection.active.clone().map(LayerRowKey::Layer));
-    let same = session.produced.len() == cx.selection.layers.len() && session.produced.iter().all(|id| cx.selection.layers.contains(id));
-    let anchor = session.anchor.clone().filter(|_| same).or_else(|| lead.clone());
+    let anchor = session.anchor.clone().filter(|_| session.holds_pick(&cx.selection.layers, order)).or_else(|| lead.clone());
     Selection::new(items, lead, anchor)
 }
 

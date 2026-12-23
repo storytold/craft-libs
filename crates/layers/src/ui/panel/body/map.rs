@@ -129,8 +129,7 @@ pub(super) fn map_events<T: LayerTree>(
                 } else if plain {
                     if !selected {
                         events.push(LayersEvent::Select(LayerSelect::new(SelectionChange::Set(vec![layer.clone()]), None).on_row(&request.key)));
-                        session.produced = vec![layer.clone()];
-                        session.anchor = Some(LayerRowKey::Layer(layer));
+                        session.picked(vec![layer.clone()], Some(layer));
                     }
                     let on_selection = selected && cx.selection.layers.len() > 1;
                     let target = row_menu_target(tree, &request, on_selection);

@@ -133,6 +133,10 @@ pub(super) struct Session<Id> {
     /// The selection anchor the list left, with the layers of the pick that left it.
     anchor: Option<LayerRowKey<Id>>,
     produced: Vec<Id>,
+    /// The part of that pick the app kept, with the anchor in it.
+    kept: Option<Vec<Id>>,
+    /// Whether the app's answer to that pick has yet to show: it does in the next pass of the rows.
+    asked: bool,
     /// The menu the last context request chose.
     menu: Option<OpenMenu<Id>>,
     /// The eye or lock sweep in progress, with the look and the eye's Alt rule its claims were made for.
@@ -152,6 +156,8 @@ impl<Id> Default for Session<Id> {
         Session {
             anchor: None,
             produced: Vec::new(),
+            kept: None,
+            asked: false,
             menu: None,
             sweeps: None,
             filter: LayerFilter::default(),
@@ -160,6 +166,39 @@ impl<Id> Default for Session<Id> {
             mask_pointer_in: false,
         }
     }
+}
+
+impl<Id: Clone + PartialEq> Session<Id> {
+    /// Remembers `layers` as what the list picked, with the layer a Shift range from it starts at.
+    fn picked(&mut self, layers: Vec<Id>, anchor: Option<Id>) {
+        self.anchor = anchor.map(LayerRowKey::Layer);
+        self.produced = layers;
+        self.kept = None;
+        self.asked = true;
+    }
+
+    /// Reads the app's answer to the last pick from the selection of the first pass after it. A part of the pick with the
+    /// anchor in it, which can be the selection the app had before, then stands for the pick beside the pick itself. Any
+    /// later selection is the app's own, also one that is part of the pick.
+    fn settle(&mut self, selected: &[Id]) {
+        if std::mem::take(&mut self.asked) {
+            let anchored = self.anchor.as_ref().is_some_and(|anchor| selected.contains(anchor.layer()));
+            self.kept = (anchored && selected.iter().all(|id| self.produced.contains(id))).then(|| selected.to_vec());
+        }
+    }
+
+    /// Whether `selected` is what the last pick left: the pick, or the part of it the app kept while the anchor is one of
+    /// the rows `order` shows. A range can't start at a hidden row: the list would start it at the row clicked last, which
+    /// in a part need not be the active layer.
+    fn holds_pick(&self, selected: &[Id], order: &[LayerRowKey<Id>]) -> bool {
+        let kept = || self.kept.as_ref().is_some_and(|kept| same_layers(kept, selected));
+        same_layers(&self.produced, selected) || kept() && self.anchor.as_ref().is_some_and(|anchor| order.contains(anchor))
+    }
+}
+
+/// Whether both hold the same layers, in any order.
+fn same_layers<Id: PartialEq>(a: &[Id], b: &[Id]) -> bool {
+    a == b || a.len() == b.len() && a.iter().all(|id| b.contains(id))
 }
 
 impl<Id> Session<Id> {

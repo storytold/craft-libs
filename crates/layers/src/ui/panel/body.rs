@@ -55,7 +55,8 @@ pub(super) fn show_body<T: LayerTree>(
     // Where a drop finds its place by its neighbors alone.
     let relaxed = rows.flattened();
     let order = rows.keys();
-    let mut selection = list_selection(cx, session);
+    session.settle(&cx.selection.layers);
+    let mut selection = list_selection(cx, session, order);
     // The reveal moves the lead, so a layer revealed with a sub-row of its own selected reveals that row.
     let reveal_key = reveal.target.clone().filter(|id| order.iter().any(|key| matches!(key, LayerRowKey::Layer(k) if k == id))).map(|id| {
         match &cx.selection.sub_row {
@@ -222,8 +223,7 @@ pub(super) fn show_body<T: LayerTree>(
                 layers.push(key.layer().clone());
             }
         }
-        session.anchor = selection.anchor.as_ref().map(|key| LayerRowKey::Layer(key.layer().clone()));
-        session.produced = layers;
+        session.picked(layers, selection.anchor.as_ref().map(|key| key.layer().clone()));
     }
     BodyOutput { events, response: out.response, drop_preview, hovered }
 }
