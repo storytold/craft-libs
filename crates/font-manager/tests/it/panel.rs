@@ -2470,8 +2470,7 @@ fn canceling_a_running_install_installs_nothing() {
     rig.reports.wait_past(seen);
     rig.fx.settle();
     rig.click("Cancel");
-    // A download that Cancel did not stop goes on from here and installs the family.
-    rig.store.release();
+    // Nothing releases the store, so the job ends only when Cancel stops the held download.
     runner.join();
     rig.fx.settle();
     assert_eq!(canceled_announcements(&rig.fx), 1);
