@@ -225,10 +225,11 @@ impl std::io::Seek for Metered<'_> {
 }
 
 /// The pixels a decoder goes through for an image file of `w` by `h` pixels: those, a GIF's first
-/// frame, whose size is its own, and the parts of a TIFF's tiles outside the image; the pixels again
+/// frame when it does not fit in them, and the rest of the rows of a TIFF's tiles; the pixels again
 /// for every [`JPEG_SCANS`] after a JPEG's first scan; and what [`tiff_cost`] says of a TIFF's
-/// packed bytes. None for a file that is refused: more than [`MAX_PIXELS`] to go through, or a
-/// header that is cut short or that [`tiff_cost`] refuses.
+/// packed bytes. None for a file that is refused: more than [`MAX_PIXELS`] in the image and that GIF
+/// frame (the decoder keeps both), more than [`MAX_DECODE_PIXELS`] in all, or a header that is cut
+/// short or that [`tiff_cost`] refuses.
 pub(crate) fn decode_cost(bytes: &[u8], w: usize, h: usize) -> Option<u64> {
     decode_work(bytes, w, h).map(|(cost, _)| cost)
 }
@@ -237,7 +238,7 @@ pub(crate) fn decode_cost(bytes: &[u8], w: usize, h: usize) -> Option<u64> {
 /// its fields as well as its pixels, and what the decoder reads past the end of its parts.
 fn decode_work(bytes: &[u8], w: usize, h: usize) -> Option<(u64, u64)> {
     let image = (w as u64).checked_mul(h as u64)?;
-    let (pixels, more, read) = match image::guess_format(bytes) {
+    let (kept, more, read) = match image::guess_format(bytes) {
         Ok(image::ImageFormat::Jpeg) => {
             let scans = bytes.windows(2).filter(|m| **m == [0xFF, 0xDA]).count() as u64;
             (image, image.saturating_mul(scans.saturating_sub(1) / JPEG_SCANS), u64::MAX)
@@ -248,12 +249,13 @@ fn decode_work(bytes: &[u8], w: usize, h: usize) -> Option<(u64, u64)> {
             (image.checked_add(frame)?, 0, u64::MAX)
         }
         Ok(image::ImageFormat::Tiff) => {
-            let (pixels, packed, parts) = tiff_cost(bytes, w as u64, h as u64)?;
-            (pixels, packed, 4 * bytes.len() as u64 + (1 << 16) + parts * READ_AHEAD as u64)
+            let (more, parts) = tiff_cost(bytes, w as u64, h as u64)?;
+            (image, more, 4 * bytes.len() as u64 + (1 << 16) + parts * READ_AHEAD as u64)
         }
         _ => (image, 0, u64::MAX),
     };
-    (pixels <= MAX_PIXELS as u64).then(|| (pixels.saturating_add(more), read))
+    let cost = kept.saturating_add(more);
+    (kept <= MAX_PIXELS as u64 && cost <= MAX_DECODE_PIXELS).then_some((cost, read))
 }
 
 /// The scans of a JPEG that cost as much as decoding its pixels once.
@@ -285,15 +287,16 @@ fn gif_frame(bytes: &[u8]) -> Option<(usize, usize)> {
     Some((data.u16(at + 5)?.into(), data.u16(at + 7)?.into()))
 }
 
-/// The pixels of a TIFF of `w` by `h` with its tiles whole; what unpacking LZW or deflated strips or
-/// tiles costs, a pixel for each byte of the file and [`PART_COST`] for each part; and the number of
-/// strips or tiles. None for JPEG compression (a JPEG inside has a size of its own), fax compression
-/// (a row's codes are not held to its width, and each one searches the row above), more than
-/// [`MAX_SAMPLES`], tiles with samples that are neither color nor alpha (the decoder goes over the
-/// image's whole row for each row of each tile), a tile side over [`MAX_COMPRESSED_SIDE`], strips or
-/// tiles that hold more bytes together than the file, one of these fields given twice or with a
-/// count that is not its own, and 64-bit offsets.
-fn tiff_cost(bytes: &[u8], w: u64, h: u64) -> Option<(u64, u64, u64)> {
+/// What decoding a TIFF of `w` by `h` costs on top of its pixels, and the number of its strips or
+/// tiles. The cost is the pixels of its tiles to the right of the image, in the image's rows (the
+/// decoder stops at the last one), and for LZW or deflated strips or tiles a pixel for each byte of
+/// the file and [`PART_COST`] for each part. None for JPEG compression (a JPEG inside has a size of
+/// its own), fax compression (a row's codes are not held to its width, and each one searches the row
+/// above), more than [`MAX_SAMPLES`], tiles with samples that are neither color nor alpha (the
+/// decoder goes over the image's whole row for each row of each tile), a tile side over
+/// [`MAX_COMPRESSED_SIDE`], strips or tiles that hold more bytes together than the file, one of these
+/// fields given twice or with a count that is not its own, and 64-bit offsets.
+fn tiff_cost(bytes: &[u8], w: u64, h: u64) -> Option<(u64, u64)> {
     let big = bytes.starts_with(b"MM");
     let short = |at: usize| bytes.get(at..)?.first_chunk().map(|b| if big { u16::from_be_bytes(*b) } else { u16::from_le_bytes(*b) });
     let long = |at: usize| bytes.get(at..)?.first_chunk().map(|b| if big { u32::from_be_bytes(*b) } else { u32::from_le_bytes(*b) });
@@ -357,7 +360,8 @@ fn tiff_cost(bytes: &[u8], w: u64, h: u64) -> Option<(u64, u64, u64)> {
     }
     let packed = matches!(compression, Some(5 | 8 | 0x80B2));
     let cost = if packed { file + parts * PART_COST } else { 0 };
-    Some((w.next_multiple_of(across).checked_mul(h.next_multiple_of(down))?, cost, parts))
+    let right = w.checked_next_multiple_of(across)? - w;
+    Some((right.checked_mul(h)?.checked_add(cost)?, parts))
 }
 
 /// Takes `pixels` from the file's decode budget. None, taking nothing, when too few are left.

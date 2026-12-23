@@ -167,12 +167,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `CompressedQuickTime` images in PNG, GIF, TIFF, `raw `, `rle `, `rpza` and `smc ` are read as well as JPEG, with
   their transfer mode and mask region, and `UncompressedQuickTime` pixel maps are drawn. A picture's images are held
   to its 40,000,000 pixels before they are decoded.
-- An image file pays for the pixels its decoder goes through: a GIF's first frame and a TIFF's whole tiles as well as
-  the image, the bytes and the strips or tiles of an LZW or deflated TIFF, and the scans of a JPEG. A TIFF with JPEG or
-  fax compression, 64-bit offsets, more than 8 samples a pixel, tiles with samples that are neither color nor alpha,
-  or strips or tiles that name more bytes than the file has or share them to read it many times over is left out
-  (`dropped_images`), in EMF+ too. A PNG's color profile is not inflated, and a format other than PNG, JPEG, GIF, TIFF
-  and BMP is not read, whatever the app's `image` crate can read.
+- An image file pays for the pixels its decoder goes through: the image, a GIF's first frame when it is wider or taller
+  than the image, the full width of a TIFF's tiles, the bytes and the strips or tiles of an LZW or deflated TIFF, and
+  the scans of a JPEG. A TIFF with JPEG or fax compression, 64-bit offsets, more than 8 samples a pixel, tiles with
+  samples that are neither color nor alpha, or strips or tiles that name more bytes than the file has or share them to
+  read it many times over is left out (`dropped_images`), in EMF+ too. A PNG's color profile is not inflated, and a
+  format other than PNG, JPEG, GIF, TIFF and BMP is not read, whatever the app's `image` crate can read.
 
 ### craft-layers: the Visible attribute filter counts a layer in a hidden group as not visible
 

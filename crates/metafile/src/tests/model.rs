@@ -584,6 +584,9 @@ fn an_image_file_that_holds_more_pixels_than_its_header_says_is_refused() {
     // A frame of 4097 pixels is charged with the screen, and one of 65,281 × 65,281 is refused.
     gif[frame + 1] = 0x10;
     assert_eq!(crate::dib::decode_cost(&gif, 1, 1), Some(4098));
+    let tall = crate::MAX_PIXELS - 4097;
+    assert_eq!(crate::dib::decode_cost(&gif, 1, tall), Some(crate::MAX_PIXELS as u64));
+    assert_eq!(crate::dib::decode_cost(&gif, 1, tall + 1), None);
     crate::dib::set_decode_budget(4097);
     assert!(crate::dib::decode_compressed(&gif).is_none());
     (gif[frame + 1], gif[frame + 3]) = (0xFF, 0xFF);
@@ -605,22 +608,27 @@ fn an_image_file_that_holds_more_pixels_than_its_header_says_is_refused() {
 }
 
 #[test]
-fn a_tiff_is_charged_for_whole_tiles_and_refused_for_sizes_that_cannot_be_true() {
+fn a_tiff_is_charged_for_whole_rows_of_tiles_and_refused_for_sizes_that_cannot_be_true() {
     // A directory of LONG values, little-endian, and zeros after it.
-    let cost_with = |entries: &[(u16, u32, u32)], zeros: usize| {
+    let directory = |entries: &[(u16, u32, u32)], zeros: usize| {
         let mut b = [&b"II\x2A\0\x08\0\0\0"[..], &(entries.len() as u16).to_le_bytes()].concat();
         for (tag, n, value) in entries {
             b.extend([tag.to_le_bytes(), 4u16.to_le_bytes()].concat());
             b.extend([n.to_le_bytes(), value.to_le_bytes()].concat());
         }
         b.resize(b.len() + zeros, 0);
-        crate::dib::decode_cost(&b, 10, 20)
+        b
     };
+    let cost_with = |entries: &[(u16, u32, u32)], zeros: usize| crate::dib::decode_cost(&directory(entries, zeros), 10, 20);
     let cost = |entries: &[(u16, u32, u32)]| cost_with(entries, 0);
     assert_eq!(cost(&[(259, 1, 1)]), Some(200));
     assert_eq!((cost(&[(259, 1, 4)]), cost(&[(259, 1, 7)])), (None, None), "fax and JPEG");
-    assert_eq!(cost(&[(322, 1, 16), (323, 1, 32)]), Some(16 * 32));
+    assert_eq!(cost(&[(322, 1, 16), (323, 1, 32)]), Some(16 * 20), "the rows below the image are not read");
     assert_eq!(cost(&[(322, 1, 5), (323, 1, 20)]), Some(200), "tiles that fit the image");
+    // An image within the limit on pixels whose tiles are past it is read, up to the file's budget.
+    let tiles = |side: u32, w, h| crate::dib::decode_cost(&directory(&[(322, 1, side), (323, 1, side)], 0), w, h);
+    assert_eq!(tiles(512, 6300, 6300), Some(6656 * 6300));
+    assert_eq!((tiles(32_768, 1, 8192), tiles(32_768, 1, 8193)), (Some(crate::dib::MAX_DECODE_PIXELS), None));
     assert_eq!(cost(&[(322, 1, u32::MAX), (323, 1, 1)]), None);
     assert_eq!(cost(&[(325, 1, 22)]), Some(200), "as long as the file");
     assert_eq!(cost(&[(325, 1, 23)]), None);
@@ -639,11 +647,41 @@ fn a_tiff_is_charged_for_whole_tiles_and_refused_for_sizes_that_cannot_be_true()
     let tiled = |extra| cost(&[(277, 1, 4), (322, 1, 5), (323, 1, 20), (338, 1, extra)]);
     assert_eq!((tiled(2), tiled(0)), (Some(200), None));
     assert_eq!(cost(&[(277, 1, 4), (338, 1, 0)]), Some(200), "strips");
+    // The bits, the extra samples and the sample formats have one value for each sample, 8 at most.
+    for tag in [258, 338, 339] {
+        let list = |n: u32| cost_with(&[(tag, n, 22)], 4 * n as usize);
+        assert_eq!((list(8), list(9)), (Some(200), None), "field {tag}");
+    }
     // Two strips of no bytes, their lengths in the last 8 bytes of a file of 42. LZW and deflated
     // ones cost the file and setting up a decoder for each.
     let strips = |compression| cost_with(&[(259, 1, compression), (279, 2, 34)], 8);
     let packed = Some(200 + 42 + 2 * 4096);
     assert_eq!((strips(1), strips(5), strips(8)), (Some(200), packed, packed));
+}
+
+/// A gray TIFF of one pixel, the byte at offset 4, with 64-bit offsets when `wide` is set.
+fn one_gray_pixel(wide: bool) -> Vec<u8> {
+    let size = if wide { 8 } else { 4 };
+    let mut b = if wide { b"II\x2B\0\x08\0\0\0\x10\0\0\0\0\0\0\0".to_vec() } else { b"II\x2A\0\x08\0\0\0".to_vec() };
+    let fields: [(u16, u64); 9] = [(256, 1), (257, 1), (258, 8), (259, 1), (262, 1), (273, 4), (277, 1), (278, 1), (279, 1)];
+    b.extend(&(fields.len() as u64).to_le_bytes()[..if wide { 8 } else { 2 }]);
+    for (tag, value) in fields {
+        b.extend([tag.to_le_bytes(), 4u16.to_le_bytes()].concat());
+        b.extend(&1u64.to_le_bytes()[..size]);
+        b.extend(&value.to_le_bytes()[..size]);
+    }
+    b.resize(b.len() + size, 0);
+    b
+}
+
+#[test]
+fn a_tiff_with_64_bit_offsets_is_not_read() {
+    crate::dib::set_decode_budget(1);
+    assert!(crate::dib::decode_compressed(&one_gray_pixel(false)).is_some_and(|i| i.px == [8, 8, 8, 255]));
+    let wide = one_gray_pixel(true);
+    assert!(crate::dib::image_file(&wide).is_none());
+    crate::dib::set_decode_budget(1);
+    assert!(crate::dib::decode_compressed(&wide).is_none());
 }
 
 #[test]
@@ -679,8 +717,17 @@ fn deflated_tiff(strips: u32, empty: usize, tail: usize) -> Vec<u8> {
         if strips == 1 { value } else { at }
     };
     let (offsets, lengths) = (list(8), list(1));
-    let entries =
-        [(256, 1, 1), (257, 1, strips), (258, 1, 8), (259, 1, 8), (262, 1, 1), (273, strips, offsets), (277, 1, 1), (278, 1, 1), (279, strips, lengths)];
+    let entries = [
+        (256, 1, 1),
+        (257, 1, strips),
+        (258, 1, 8),
+        (259, 1, 8),
+        (262, 1, 1),
+        (273, strips, offsets),
+        (277, 1, 1),
+        (278, 1, 1),
+        (279, strips, lengths),
+    ];
     let dir = b.len() as u32;
     b[4..8].copy_from_slice(&dir.to_le_bytes());
     b.extend((entries.len() as u16).to_le_bytes());

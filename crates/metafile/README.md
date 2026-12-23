@@ -255,10 +255,10 @@ it never panics and never allocates from an unchecked count. Each limit has a te
 | Clip paths nested on one device context | 32 | The parse stops. |
 | Rectangles in a clip region | 64 | Further rectangles are dropped (this can only hide drawing). |
 | Pen style entries | 16 | Further entries are dropped. |
-| Pixels in one bitmap | 40,000,000 | The bitmap is left out. |
+| Pixels in one bitmap, with a GIF's first frame when it is wider or taller than the image | 40,000,000 | The bitmap is left out. |
 | Bitmap side drawn | 30,000 | The bitmap is left out before it is decoded. |
 | JPEG or PNG side | 32,768 | The image is left out before it is decoded. |
-| Pixels of compressed images (QuickTime images included) decoded in one file, counting a GIF's first frame, a TIFF's whole tiles, one pixel for every byte of an LZW or deflated TIFF and 4096 for each of its strips or tiles, and a JPEG's pixels again for every 8 scans after its first | 2^28 | Further images are left out before they are decoded. |
+| Pixels of compressed images (QuickTime images included) decoded in one file, counting a GIF's first frame when it is wider or taller than the image, the full width of a TIFF's tiles, one pixel for every byte of an LZW or deflated TIFF and 4096 for each of its strips or tiles, and a JPEG's pixels again for every 8 scans after its first | 2^28 | Further images are left out before they are decoded. An image that costs more than this alone takes nothing from the budget. |
 | Bytes a TIFF's decoder reads | four times the file, 65,536, and 512 for each strip or tile | The image is left out. |
 | TIFF with JPEG or fax compression, 64-bit offsets, more than 8 samples a pixel, tiles with samples that are neither color nor alpha, a tile side over 32,768, strips or tiles of more bytes than the file, or one of the fields that give these twice | none | The image is left out before it is decoded. |
 | Pixels of all images and pixel patterns in one QuickDraw picture | 40,000,000 | Further images are left out before they are decoded. |
