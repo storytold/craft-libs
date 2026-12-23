@@ -144,10 +144,9 @@ and in `FlattenSettings::blending` together, so that a flattened page separates 
 Plates and the flattener's pictures leave some cases out, such as tiling pattern cells, soft masks and
 knockout groups: the docs of `Blending::PageGroup` list them.
 
-With either value, plates and pictures differ from the flattener's vector regions in two cases: Hue,
-Saturation, Color and Luminosity blend each process ink by itself on plates, and art with a blend mode in
-a group that isn't isolated but has an opacity, a blend mode or a soft mask doesn't blend with what is
-under the group. The docs of `Blending` have the details.
+With either value a flattened page can still separate otherwise than the live one, for example under Hue,
+Saturation, Color and Luminosity, which blend each process ink by itself on plates and cyan, magenta and
+yellow together in vector regions. The docs of `Blending` list the known differences.
 
 ## Coverage and TAC
 

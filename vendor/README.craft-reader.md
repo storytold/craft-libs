@@ -140,7 +140,7 @@ paint with a blend mode of its own leaves the ink's amount as it is. A paint tha
 the ink adds no coverage in a knockout group (also the implicit one of an operator that fills and
 strokes) and in a group that isn't isolated and has a layer of its own: the ink under it keeps its
 amount, but an isolated group around both covers less of what is under it than it should, and a
-later blend mode sees less of a backdrop. Two approximations of every plate render stay with it: Hue,
+later blend mode sees less of a backdrop. These approximations of every plate render stay with it: Hue,
 Saturation, Color and Luminosity blend each process ink by itself, and art with a blend mode in a group
 that isn't isolated and has a layer of its own doesn't blend with what is under that group. Tests:
 `tests/flatten_blending.rs` in craft-prepress.

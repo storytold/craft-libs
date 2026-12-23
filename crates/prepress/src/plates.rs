@@ -90,11 +90,8 @@ impl Default for Options {
 }
 
 /// What a page's transparent art blends with, on plates and in the flattener. Use the same one for
-/// both, so that a flattened page separates as the live page does, but for what follows and what
-/// the plates leave out of [`Self::PageGroup`].
-///
-/// With either value, plates and the flattener's pictures, which are made from plates, blend two
-/// kinds of art otherwise than the flattener's vector regions, which follow ISO 32000-1 there:
+/// both, so that a flattened page separates as the live page does. Known differences, with either
+/// value unless it says otherwise, beside what the plates leave out of [`Self::PageGroup`]:
 ///
 /// - Hue, Saturation, Color and Luminosity. On plates each process ink blends by itself, and with
 ///   [`Self::OnPaper`] each spot ink too. In vector regions cyan, magenta and yellow blend together
@@ -102,6 +99,13 @@ impl Default for Options {
 /// - Art with a blend mode in a group that isn't isolated but has an opacity, a blend mode or a
 ///   soft mask, or is itself an element of a knockout group. On plates it blends only with the art
 ///   of that group, in vector regions also with what is under the group.
+/// - An overprinting paint with a blend mode of its own or of a group around it. Plates leave the
+///   inks it doesn't name as they are; vector regions blend them with themselves.
+/// - With [`Self::OnPaper`], Difference and Exclusion on a spot ink used elsewhere on the page. The
+///   live page's plates and vector regions get ink of it. A picture has only the spot inks its own
+///   items name.
+///
+/// The flattener's pictures are made from plates and are like them but for the last.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Blending {
@@ -117,8 +121,6 @@ pub enum Blending {
     /// Plates, and the flattener's pictures, leave some of this out:
     ///
     /// - The cells of tiling patterns and soft masks blend as with [`Self::OnPaper`].
-    /// - An overprinting paint with a blend mode of its own leaves the amount of the inks it
-    ///   doesn't name as it is.
     /// - An overprinting paint doesn't count as covering the page for the inks it doesn't name in a
     ///   knockout group; in a path or text that is filled and stroked at once and is transparent or
     ///   has a gradient or pattern, which makes it a knockout group; and in a group that isn't
