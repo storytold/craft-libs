@@ -14,6 +14,7 @@
 struct ReadmeExamples;
 
 mod bibliography;
+mod bullets;
 mod chart_spec;
 mod crypt;
 mod custom;

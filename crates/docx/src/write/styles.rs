@@ -1,4 +1,5 @@
-use super::{Level, LevelSuffix, ParaProps, Style, StyleKind, TablePart, VAlign, W, Writer, props, xml};
+use super::{Level, LevelSuffix, ParaProps, PartRels, Style, StyleKind, TablePart, VAlign, W, Writer, props, xml};
+use crate::bullets::{ListId, PictureBullets};
 use crate::write::props::open_change;
 use craft_wordmodel::Document;
 use craft_wordmodel::styles::TableStyleParts;
@@ -256,11 +257,24 @@ fn style_property_xml(wr: &mut Writer<'_>, w: &mut W, st: &Style) {
     }
 }
 
-pub(super) fn numbering_xml(doc: &Document) -> Vec<u8> {
+/// `word/numbering.xml`, with what its picture bullets relate to added to `rels`.
+pub(super) fn numbering_xml(wr: &mut Writer<'_>, rels: &mut PartRels) -> Vec<u8> {
+    let doc = wr.doc;
     let mut w = W::new();
     let ns = xml::body_ns();
     let ns_refs: Vec<(&str, &str)> = ns.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
     w.open("w:numbering", &ns_refs);
+    // First in the part (CT_Numbering's order). One whose picture is gone isn't written, nor named
+    // by any level.
+    let mut pictures = PictureBullets::parse(doc);
+    pictures.bullets.retain(|_, b| match wr.embedded_xml(b, rels, None) {
+        Some(xml) => {
+            w.raw(&xml);
+            true
+        }
+        None => false,
+    });
+    let picture = |list, i, l: &Level| pictures.of(list, i, l).filter(|id| pictures.bullets.contains_key(id));
     let mut nsids: std::collections::HashSet<&str> = std::collections::HashSet::new();
     for a in &doc.numbering.abstracts {
         let id = a.id.to_string();
@@ -283,7 +297,7 @@ pub(super) fn numbering_xml(doc: &Document) -> Vec<u8> {
             w.val("w:name", n);
         }
         for (i, l) in a.levels.iter().take(9).enumerate() {
-            write_level(&mut w, i, l);
+            write_level(&mut w, i, l, picture(ListId::Abstract(a.id), i, l));
         }
         w.close("w:abstractNum");
     }
@@ -301,7 +315,7 @@ pub(super) fn numbering_xml(doc: &Document) -> Vec<u8> {
                 w.val("w:startOverride", &start.to_string());
             }
             if let Some(level) = level {
-                write_level(&mut w, lvl as usize, level);
+                write_level(&mut w, lvl as usize, level, picture(ListId::Num(n.id), lvl as usize, level));
             }
             w.close("w:lvlOverride");
         }
@@ -311,8 +325,8 @@ pub(super) fn numbering_xml(doc: &Document) -> Vec<u8> {
     w.into_bytes()
 }
 
-/// One `w:lvl` (list level `i`).
-fn write_level(w: &mut W, i: usize, l: &Level) {
+/// One `w:lvl` (list level `i`), showing picture bullet `picture` if any.
+fn write_level(w: &mut W, i: usize, l: &Level, picture: Option<u32>) {
     w.open("w:lvl", &[("w:ilvl", &i.to_string())]);
     w.val("w:start", &l.start.to_string());
     w.val("w:numFmt", l.format.ooxml());
@@ -333,6 +347,9 @@ fn write_level(w: &mut W, i: usize, l: &Level) {
         LevelSuffix::Nothing => w.val("w:suff", "nothing"),
     }
     w.val("w:lvlText", &l.text);
+    if let Some(id) = picture {
+        w.val("w:lvlPicBulletId", &id.to_string());
+    }
     w.val("w:lvlJc", props::align_val(l.align));
     w.open("w:pPr", &[]);
     if let Some(t) = l.tab.filter(|t| t.is_finite()) {

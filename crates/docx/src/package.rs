@@ -65,9 +65,14 @@ pub const GLOSSARY_TYPES: [&str; 7] = ["none", "normal", "autoExp", "toolbar", "
 /// The insertion behaviours `w:behavior` takes (ST_DocPartBehavior); others aren't kept.
 pub const GLOSSARY_BEHAVIORS: [&str; 3] = ["content", "p", "pg"];
 
-/// A fingerprint of `glossary` (FNV-1a over its debug form): stable across runs and builds that
-/// keep the model's shape, and cheap (nothing is allocated).
+/// A fingerprint of `glossary`: its debug form's [`fingerprint`].
 pub fn glossary_fingerprint(glossary: &[craft_wordmodel::BuildingBlock]) -> String {
+    fingerprint(format_args!("{glossary:?}"))
+}
+
+/// A fingerprint of a formatted value (FNV-1a over its text): stable across runs and builds that
+/// keep the model's shape, and cheap (nothing is allocated).
+pub(crate) fn fingerprint(value: std::fmt::Arguments<'_>) -> String {
     struct Fnv(u64);
     impl std::fmt::Write for Fnv {
         fn write_str(&mut self, s: &str) -> std::fmt::Result {
@@ -79,7 +84,7 @@ pub fn glossary_fingerprint(glossary: &[craft_wordmodel::BuildingBlock]) -> Stri
     }
     let mut h = Fnv(0xcbf2_9ce4_8422_2325);
     // Writing into `Fnv` never fails.
-    let _ = std::fmt::Write::write_fmt(&mut h, format_args!("{glossary:?}"));
+    let _ = std::fmt::Write::write_fmt(&mut h, value);
     format!("{:016x}", h.0)
 }
 
