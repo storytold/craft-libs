@@ -2301,7 +2301,15 @@ fn a_wide_right_to_left_spread_is_entered_at_the_edge_the_reader_comes_from() {
     };
     let row = |out: &Out, pages: Range<usize>| pages.map(|page| out.rects[page]).reduce(|a, b| a.union(b)).expect("pages");
 
-    until_turn(Key::ArrowLeft);
+    {
+        // A new view opens the first spread at its right edge, where a right-to-left reader starts: page 0 shows.
+        let shown = out.borrow();
+        let (first, view) = (shown.rects[0], f64::from(shown.view.width()));
+        assert!(row(&shown, 0..2).width() > view, "precondition: the first spread is wider than the view");
+        assert!(first.x0 < shown.offset.0 + view && first.x1 > shown.offset.0, "page 0 is on screen: {first:?} at {:?}", shown.offset);
+    }
+    let presses = until_turn(Key::ArrowLeft);
+    assert!(presses > 1, "Left scrolled across the first spread to page 1 before turning ({presses} presses)");
     assert_eq!(state.borrow().current, 2, "Left turns forward to the next spread");
     {
         let shown = out.borrow();
