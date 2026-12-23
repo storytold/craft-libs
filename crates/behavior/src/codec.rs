@@ -586,6 +586,19 @@ impl NumberCodec {
         self
     }
 
+    /// Parse the input and its note before converting the result to `f32`.
+    pub fn parse_unrounded(&self, text: &str, start: Option<f64>) -> Result<(Option<f64>, ParseNote), NotAValue> {
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            Ok((self.empty, ParseNote::default()))
+        } else if let Some(parse) = &self.primary {
+            let number = parse(trimmed).filter(|number| number.is_finite()).ok_or(NotAValue)?;
+            Ok((Some(number), ParseNote::default()))
+        } else {
+            self.parse_builtin(trimmed, start)
+        }
+    }
+
     /// The same codec with an authoritative reader for the complete, trimmed, non-empty input. It replaces the
     /// reader's expressions/relative input, zoom parsing and `or_parse`: `None` or a non-finite result rejects the
     /// input without fallback. Empty text still means `None` (or the [`NumberCodec::empty_as`] value). Formatting and
@@ -677,11 +690,17 @@ impl NumberCodec {
 
     /// The formatted candidates for sizing a range. Callers can measure these in the field's own font.
     pub fn range_samples(&self, range: &RangeInclusive<f64>) -> impl Iterator<Item = String> + '_ {
+        self.range_numbers(range).map(move |number| self.format(&Some(number)))
+    }
+
+    /// The numbers [`range_samples`](Self::range_samples) writes: both ends of the range and the number one shown
+    /// place just inside each. A caller that writes numbers its own way sizes from these.
+    pub fn range_numbers(&self, range: &RangeInclusive<f64>) -> impl Iterator<Item = f64> + use<> {
         let (low, high) = (*range.start(), *range.end());
         let decimals = if self.round_trip_f32 { self.decimals } else { self.truncate_display.unwrap_or(self.decimals) };
         let place = 10f64.powi(-i32::try_from(decimals).unwrap_or(i32::MAX));
         let inside = |end: f64, other: f64| (decimals > 0 && (other - end).abs() >= place).then(|| end + place.copysign(other - end));
-        [Some(low), Some(high), inside(low, high), inside(high, low)].into_iter().flatten().map(move |number| self.format(&Some(number)))
+        [Some(low), Some(high), inside(low, high), inside(high, low)].into_iter().flatten()
     }
 
     /// The codec's normal precision, before any display-only truncation.
@@ -764,15 +783,7 @@ impl Codec for NumberCodec {
     /// The note's unit is the tag of the unit the text named; `None` when it named no tagged unit or a custom parser
     /// read it. With zoom typing the note's `cut` says a second decimal separator cut the text.
     fn parse_tagged(&self, text: &str, start: &Option<f64>) -> Result<(Option<f64>, ParseNote), NotAValue> {
-        let trimmed = text.trim();
-        let (value, note) = if trimmed.is_empty() {
-            (self.empty, ParseNote::default())
-        } else if let Some(parse) = &self.primary {
-            let number = parse(trimmed).filter(|number| number.is_finite()).ok_or(NotAValue)?;
-            (Some(number), ParseNote::default())
-        } else {
-            self.parse_builtin(trimmed, *start)?
-        };
+        let (value, note) = self.parse_unrounded(text, *start)?;
         if self.round_trip_f32
             && let Some(number) = value
         {

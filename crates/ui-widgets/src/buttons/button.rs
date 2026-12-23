@@ -7,11 +7,11 @@ use crate::contract::{
 };
 use crate::display::{ChordWrite, DisplayWords, Kbd, Picture, Spinner};
 use crate::list::ThumbAspect;
-use crate::primitives::{HAlign, IconSpec, PaintShape, Wrap};
+use crate::primitives::{HAlign, IconSpec, PaintShape, StrokeWidth, Wrap};
 use crate::runtime::commands::{CommandRef, ResolvedCommand};
 use crate::runtime::env::Label;
 use crate::style::{ComponentStyle, DataColor, FocusLook, IconLook, Ink, StyleColor, StyleCx, SurfaceLook, TextInk, TextLook, TypeRole};
-use craft_behavior::{GesturePhase, Insets, Metrics, PartKey, PointerButton, PressPhase, Proposal, Sense};
+use craft_behavior::{Flow, GesturePhase, Insets, Metrics, PartKey, PointerButton, PressPhase, Proposal, Sense};
 use craft_host::target::Os;
 use craft_keymap::{Mods, Trigger};
 use craft_theme::{
@@ -101,6 +101,9 @@ pub struct ButtonOutput {
     pub held: bool,
     /// The pointer's stay over the button: hovered, entered, left and clicked under the pointer.
     pub hover: Hover,
+    /// True in the pass the button is asked for its context menu: a secondary release over it, the Menu key or
+    /// Shift+F10 it did not take, or an assistive technology's request. It activates nothing: `clicks` stays 0.
+    pub context: bool,
     /// The primary press on the button as a gesture: `Begin` in the pass it goes down, `Update` while it is held,
     /// `Commit` at its release and `Cancel` when it is cancelled; `None` with no primary press.
     pub gesture: Option<GesturePhase>,
@@ -145,7 +148,17 @@ impl ButtonOutput {
             PressPhase::Drag { delta, .. } if primary => delta,
             _ => Vec2::ZERO,
         };
-        ButtonOutput { response: cx.response.clone(), clicks, mods, held, hover: cx.hover(), gesture, drag_delta, wheel: Vec2::ZERO }
+        ButtonOutput {
+            response: cx.response.clone(),
+            clicks,
+            mods,
+            held,
+            hover: cx.hover(),
+            context: cx.context_requested(),
+            gesture,
+            drag_delta,
+            wheel: Vec2::ZERO,
+        }
     }
 
     /// Whether the button was clicked this pass, by pointer or by key, by the framework's click rule. It stands in
@@ -215,6 +228,10 @@ pub struct Button<'a> {
     #[style_key]
     #[prop]
     tint: Option<Rgba>,
+    /// A tinted face can carry a stripe of its source colour in the leading padding. Selection
+    /// outlines that face in the accent, leaving the stripe, tint and label in place.
+    #[prop]
+    stripe: Option<DataColor>,
     /// The least width, from a size role (a dialog's footer buttons); a longer label is wider.
     #[style_key]
     #[prop]
@@ -223,6 +240,10 @@ pub struct Button<'a> {
     /// that names an item at the reading start).
     #[prop]
     align: HAlign,
+    /// The type role for the face's main text, such as a prominent value that opens a picker. By default
+    /// the button's place supplies it. The chord and detail keep their own roles.
+    #[prop]
+    text_role: Option<TypeRole>,
     /// A muted caption under the icon and label of an inline button. It is the accessible description unless
     /// `description` is set.
     #[prop(into)]
@@ -260,6 +281,12 @@ pub struct Button<'a> {
     #[style_key]
     #[prop(flag)]
     tight: bool,
+    /// The value the button's node reports for assistive technology and scripts: the figure a read-out button shows
+    /// (a mixer strip's peak level), as `Field::value` reports a read-out field's.
+    #[prop(into)]
+    value: Option<String>,
+    /// Starts the drag session of a [`drag_source`](Self::drag_source).
+    drag_source: Option<DragSource<'a>>,
     /// The button holds the pointer while it is held (a pad that moves something as it is dragged): the pointer is
     /// hidden, a drag past the window edge keeps reporting motion (`ButtonOutput::drag_delta`), the wheel turned during
     /// the press reaches the button (`ButtonOutput::wheel`), and the pointer comes back where the press began.
@@ -271,6 +298,9 @@ pub struct Button<'a> {
     #[prop]
     default_ring: super::DefaultRing,
 }
+
+/// What a drag-source button runs when its drag starts.
+type DragSource<'a> = Box<dyn Fn(&mut Cx<'_, Button<'a>>) + 'a>;
 
 impl<'a> Button<'a> {
     /// A button showing `label`, which is also its accessible name.
@@ -285,8 +315,10 @@ impl<'a> Button<'a> {
             room_for: None,
             painted: None,
             tint: None,
+            stripe: None,
             least_width: None,
             align: HAlign::Center,
+            text_role: None,
             detail: None,
             wrap_detail: false,
             chord: ButtonChord::Hidden,
@@ -296,10 +328,21 @@ impl<'a> Button<'a> {
             ink: TextInk::Normal,
             frame: super::ButtonFrame::Face,
             tight: false,
+            value: None,
+            drag_source: None,
             holds_pointer: false,
             default_ring: super::DefaultRing::WhileFocused,
         }
         .label(label)
+    }
+
+    /// Makes the button a drag source that still clicks: a primary drag past the slop starts one session carrying
+    /// `payload`, shown as `preview`, at most once per press, and activates nothing; a click with no travel activates
+    /// the button as ever (a mixer channel's name button, which a drag moves and a click picks).
+    #[must_use]
+    pub fn drag_source<P: Clone + Send + Sync + 'static>(mut self, payload: P, preview: crate::contract::DragPreview) -> Self {
+        self.drag_source = Some(Box::new(move |cx| cx.start_drag(payload.clone(), preview.clone())));
+        self
     }
 
     /// A button bound to `command`: its label, enabled state and activation follow the command.
@@ -352,14 +395,13 @@ impl<'a> Button<'a> {
         cx.resolved.label.chars().position(|c| c.to_uppercase().eq(letter.to_uppercase()))
     }
 
-    /// The face showing `label` as it is, with `chord` after it: in the label role, unless `style` names another (a
-    /// side menu's row).
+    /// The face showing `label` as it is, with `chord` after it. A requested role takes precedence over the place's.
     fn face_of<'s>(&'s self, label: &'s str, style: &ButtonStyle, chord: Option<&'s str>) -> FaceSpec<'s> {
         let detail_wrap = if self.wrap_detail { Wrap::Wrap } else { Wrap::Line };
         FaceSpec {
             arrangement: self.arrangement,
             label,
-            role: (style.text.role != TypeRole::Label).then_some(style.text.role),
+            role: self.text_role.or((style.text.role != TypeRole::Label).then_some(style.text.role)),
             lead: self.icon.as_ref(),
             picture: self.picture.as_ref().map(|(aspect, _)| *aspect),
             trail: self.trailing_icon.as_ref(),
@@ -570,12 +612,17 @@ impl Component for Button<'_> {
         size
     }
 
-    /// A button that holds the pointer also senses the drag, whose motion it reports, and the wheel while held.
+    /// A button that holds the pointer also senses the drag, whose motion it reports, and the wheel while held; a drag
+    /// source senses the drag that starts its session.
     fn sense(&self) -> Sense {
-        match (self.loading, self.holds_pointer) {
-            (true, _) => Sense::FOCUS,
-            (false, false) => Sense::CLICK | Sense::FOCUS,
-            (false, true) => Sense::CLICK | Sense::DRAG | Sense::FOCUS | Sense::WHEEL_HELD,
+        if self.loading {
+            Sense::FOCUS
+        } else if self.holds_pointer {
+            Sense::CLICK | Sense::DRAG | Sense::FOCUS | Sense::WHEEL_HELD
+        } else if self.drag_source.is_some() {
+            Sense::CLICK | Sense::DRAG | Sense::FOCUS
+        } else {
+            Sense::CLICK | Sense::FOCUS
         }
     }
 
@@ -602,6 +649,12 @@ impl Component for Button<'_> {
 
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
         cx.join_roving();
+        if !self.loading
+            && matches!(cx.press().phase, PressPhase::DragStart { start, .. } if start.button == PointerButton::Primary)
+            && let Some(start) = &self.drag_source
+        {
+            start(cx);
+        }
         let phase = cx.press().phase;
         if self.holds_pointer && phase.button_down() && phase.start().is_some_and(|start| start.button == PointerButton::Primary) {
             crate::runtime::pointer_hold::hold_pointer(&cx.ctx);
@@ -629,6 +682,9 @@ impl Component for Button<'_> {
         if let Some(open) = self.expanded {
             access.expanded(open);
         }
+        if let Some(text) = &self.value {
+            access.value(text.clone());
+        }
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
@@ -636,6 +692,22 @@ impl Component for Button<'_> {
             let shape = PaintShape::Rect(cx.rect, cx.style.surface.radius);
             ui.draw().data_fill(&shape, DataColor::new(Color32::from(craft_theme::Srgba::from(tint))));
             ui.draw().fill(&shape, cx.resolve(&cx.style.overlay));
+            if let Some(stripe) = self.stripe {
+                let draw = ui.draw();
+                let edge = draw.width(StrokeWidth::Thin);
+                // Work entirely inside the existing padding, including on a tight face.
+                let pad = cx.style.metrics.padding.start.min(cx.rect.width() / 2.0);
+                let band = Flow::new(cx.rect, cx.flow.is_rtl()).span(0.0, pad);
+                let width = draw.width(StrokeWidth::Heavy).min(pad - 2.0 * edge);
+                let height = cx.style.icon.side.min(band.height() - 2.0 * edge);
+                if width > 0.0 && height > 0.0 {
+                    let bar = Rect::from_center_size(band.center(), Vec2::new(width, height));
+                    draw.data_fill(&PaintShape::Rect(bar, cx.style.surface.radius), stripe);
+                }
+                if cx.resolved.selected == Some(true) {
+                    draw.stroke(&shape, StrokeWidth::Thin, draw.role(|c| c.accent.indicator));
+                }
+            }
         }
         if let Some(picture) = self.face_picture.take() {
             if let Some(part) = cx.part_if_declared(PICTURE) {

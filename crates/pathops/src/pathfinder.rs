@@ -298,8 +298,12 @@ fn regions_of_within(arr: &Arrangement, limit: usize) -> Option<Vec<Region>> {
         return None;
     }
     let mut out = Vec::new();
-    for (sources, paths) in masks.iter().zip(faces) {
-        out.extend(paths.into_iter().filter(|p| !p.is_empty()).map(|path| Region { path, sources: sources.clone() }));
+    for (sources, paths) in masks.into_iter().zip(faces) {
+        let mut paths = paths.into_iter().filter(|p| !p.is_empty());
+        if let Some(last) = paths.next_back() {
+            out.extend(paths.map(|path| Region { path, sources: sources.clone() }));
+            out.push(Region { path: last, sources });
+        }
     }
     Some(out)
 }

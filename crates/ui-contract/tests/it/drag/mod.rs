@@ -758,6 +758,42 @@ fn a_refusal_under_a_modal_shown_in_the_release_pass_is_not_reported() {
     assert_eq!(seen.borrow().refused, [Some("full"), None], "a modal shown in the release pass holds the slot, so it names nothing");
 }
 
+/// A floating layer over a slot hides the slot from the drag: a release over the layer's refusing target is refused
+/// there and never falls through to the slot behind it, which takes the drop once the layer is gone (LoopCraft #104: an
+/// effect dropped on a floating piano roll covering a mixer strip leaves the strip alone).
+#[trial]
+fn a_refusing_target_on_a_floating_layer_hides_the_slot_behind_it() {
+    use craft_ui::contract::overlay::{FloatPlace, Place};
+    let seen = RefCell::new(Seen::default());
+    let floating = Cell::new(true);
+    let mut show = |ui: &mut Ui| {
+        Chip { common: Common::new(), seen: &seen, preview: DragPreview::None }.id_salt("chip").show_at(ui, CHIP);
+        Slot { common: Common::new(), seen: &seen, mark: DropMark::region(SLOT) }.id_salt("slot").show_at(ui, SLOT);
+        if floating.get() {
+            let props = ContainerProps::new().mount(Mount::Layer(Overlay::floating().place(Place::Float(FloatPlace::at(SLOT.min)))));
+            Modal { common: Common::new(), props }.id_salt("roll").show(ui, |ui, _| {
+                Full { common: Common::new() }.id_salt("full").show(ui);
+            });
+        }
+    };
+    let mut frames = Frames::new();
+    frames.idle(2, &mut show);
+    drag_chip_to(&mut frames, SLOT.center(), &mut show);
+    frames.idle(1, &mut show);
+    frames.frame(vec![release(SLOT.center())], &mut show);
+    frames.idle(2, &mut show);
+    assert!(seen.borrow().dropped.is_empty(), "the slot under the floating layer takes nothing: {:?}", seen.borrow().dropped);
+    assert_eq!(seen.borrow().refused, [Some("full")], "the layer's target in front names its refusal");
+
+    floating.set(false);
+    frames.idle(2, &mut show);
+    drag_chip_to(&mut frames, SLOT.center(), &mut show);
+    frames.idle(1, &mut show);
+    frames.frame(vec![release(SLOT.center())], &mut show);
+    frames.idle(2, &mut show);
+    assert_eq!(seen.borrow().dropped.len(), 1, "with the layer gone the slot takes the drop");
+}
+
 /// The picture an item drag of the ghost trial shows: a texture id no other shape uses.
 const PICTURE: egui::TextureId = egui::TextureId::User(7);
 
@@ -2629,4 +2665,37 @@ fn a_zone_targets_shown_mark_is_a_keyed_read_only_node_at_the_mark() {
     frames.idle(1, &mut show);
     assert!(frames.tree().find_key(MARK_KEY).is_empty(), "away from the zone the mark node goes");
     frames.frame(vec![release(open)], &mut show);
+}
+
+/// A zone target that sizing runs also draw takes its drop in the real run, however many sizing runs come before it in
+/// each pass (LoopCraft: a mixer strip drawn first in a row's sizing runs never received the effect dropped on it).
+#[trial]
+fn a_zone_target_drawn_in_sizing_runs_too_takes_its_drop() {
+    let seen = RefCell::new(Seen::default());
+    let (runs, dropped) = (std::cell::Cell::new(0usize), std::cell::Cell::new(None));
+    let mut show = |ui: &mut Ui| {
+        Chip { common: Common::new(), seen: &seen, preview: DragPreview::None }.id_salt("chip").show_at(ui, CHIP);
+        let owner = egui::Id::unique("measured zone");
+        runs.set(runs.get() + 1);
+        for _ in 0..runs.get() % 3 {
+            ui.scope_builder(egui::UiBuilder::new().sizing_pass().invisible(), |ui| {
+                let zone = craft_ui::contract::DropZone::new(ui.layer_id(), Rect::from_min_size(SLOT.min, egui::Vec2::ZERO));
+                let _ = drag::zone_target(ui, owner, zone, &NamedMark);
+            });
+        }
+        let zone = craft_ui::contract::DropZone::new(ui.layer_id(), SLOT);
+        if let Some(drop) = drag::zone_target(ui, owner, zone, &NamedMark) {
+            dropped.set(Some(drop));
+        }
+    };
+    let mut frames = Frames::new();
+    let from = CHIP.center();
+    frames.frame(vec![moved(from)], &mut show);
+    frames.frame(vec![press(from)], &mut show);
+    for step in 1..=4 {
+        frames.frame(vec![moved(from + (SLOT.center() - from) * (step as f32 / 4.0))], &mut show);
+    }
+    frames.frame(vec![release(SLOT.center())], &mut show);
+    frames.idle(2, &mut show);
+    assert!(dropped.get().is_some(), "the real run takes the drop");
 }

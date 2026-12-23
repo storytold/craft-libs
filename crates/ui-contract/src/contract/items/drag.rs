@@ -763,6 +763,20 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                 step.map(|step| TreeDrop { step, top_level: comp.top_level_takes(payload), below_rows_at_top_level: rule.below_rows_at_top_level });
             self.spot(layout, rect, offset, rtl, tree, at)
         };
+        // Dropping on a slot moves the item to that slot in either direction. Account for the
+        // source being removed before the destination, and mark the complete target row.
+        let spot = spot.map(|mut spot| {
+            if rule.onto_row
+                && rule.copy.is_none()
+                && matches!(layout.nav(), NavShape::Flat)
+                && payload.keys.len() == 1
+                && let Some(from) = self.index_of(&payload.grabbed)
+            {
+                spot.insert = spot.over.saturating_add(usize::from(from < spot.over));
+                spot.mark = DropMark::Into(self.on_screen_rect(self.screen(layout, rect, spot.over, offset, rtl)));
+            }
+            spot
+        });
         // A grid folder can take a drop from its own grid. Leave its center to the Onto
         // target, keeping the edges for reordering along the same axis as the gap marker.
         if let Some(spot) = spot

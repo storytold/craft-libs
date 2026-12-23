@@ -191,6 +191,45 @@ fn a_primary_click_space_or_access_click_on_the_selected_swatch_reports_it_on_re
     assert_eq!(*chosen.borrow(), vec![5], "middle click leaves selection intact");
 }
 
+/// The fills of the rectangles `shapes` paint inside `rect`.
+fn fills_in(shapes: &[egui::Shape], rect: Rect) -> Vec<egui::Color32> {
+    let mut fills = Vec::new();
+    for shape in shapes {
+        match shape {
+            egui::Shape::Vec(inner) => fills.extend(fills_in(inner, rect)),
+            egui::Shape::Rect(painted) if rect.expand(0.5).contains_rect(painted.rect) => fills.push(painted.fill),
+            _ => {}
+        }
+    }
+    fills
+}
+
+/// A cell the host gives a drawn color paints it and reports its entry's color; a cell without one and the mixed well
+/// look as they do without the call. The host is asked for its entries only, never for the trailing cell.
+#[trial]
+fn a_cell_paints_its_drawn_color_and_reports_its_own() {
+    use craft_behavior::{IconId, Mixed};
+    use craft_ui::choice::Swatch;
+
+    let (green, muted) = (Srgba::rgb(0.0, 1.0, 0.0), Srgba::rgb(0.2, 0.6, 0.3));
+    let entries = [(Label::from("First"), green), (Label::from("Second"), green)];
+    let mut fixture = Fixture::new(move |ui| {
+        let table = SwatchTable::new("Colors", &entries).trailing("Other", IconId::new("plus"));
+        let _ = table.drawn(move |&at| [Some(muted), None][at]).show_all(ui);
+        let _ = Swatch::new("Several", Mixed::<Srgba>::Mixed).drawn(muted).show(ui);
+    });
+    fixture.room(vec2(400.0, 300.0)).settle();
+    let shapes = fixture.frame_shapes();
+    let cell = |name: &str| fixture.by_label(name).unwrap_or_else(|| panic!("{name} is shown"));
+    let paints = |name: &str, color: Srgba| fills_in(&shapes, cell(name).rect).contains(&egui::Color32::from(color));
+    assert!(paints("First", muted) && !paints("First", green), "the first cell paints the drawn color alone");
+    assert!(paints("Second", green) && !paints("Second", muted), "the second paints its own");
+    assert!(!paints("Several", muted), "a mixed well keeps its mark");
+    for name in ["First", "Second"] {
+        assert_eq!(fixture.tree().value_of(cell(name).node), Some(green.to_hex().as_str()), "{name} reports its own color");
+    }
+}
+
 /// In a host sized by its content, a table that follows the width wraps its cells to the width a sibling sets, while
 /// one that does not lays every cell in one row past it.
 #[trial]

@@ -8,8 +8,8 @@ pub use kurbo::{Cap, Join};
 use linesweeper::topology::{ContourIdx, Contours};
 
 use crate::PathOpsError;
+use crate::addons::cleanup::{merge_duplicate_anchors, remove_collinear_anchors};
 use crate::boolean::{Arrangement, DEFAULT_PRECISION, Tidy, all_contours_to_path, contours_to_path, fill_bezpath, normalize_bez};
-use crate::edit::remove_redundant_points;
 use crate::scanline::crossings;
 
 /// Flattening/fit tolerance handed to kurbo's stroker.
@@ -28,18 +28,22 @@ const STROKE_TOL: f64 = 1e-3;
 ///   application hangs while still generously accommodating legitimate complex artwork.
 pub const MAX_OFFSET_SEGMENT_PAIRS: usize = 1 << 19;
 
-/// Drop collinear and coincident spine vertices before stroking (#3446). Uses `tol` only for
-/// redundancy; does not simplify or refit the spine.
-fn compact_stroke_spine(bp: &BezPath, tol: f64) -> BezPath {
-    if bp.elements().is_empty() {
-        return BezPath::new();
+/// Drop exactly collinear and coincident straight spine vertices before stroking (#3446).
+/// Approximate simplification can change the tangent at a cap or join, moving the painted
+/// outline even when the spine barely changes.
+fn compact_stroke_spine(bp: &BezPath) -> BezPath {
+    let mut path = PathData::from_bezpath(bp);
+    for sp in &mut path.subpaths {
+        if sp.anchors.iter().all(|a| a.h_in == a.p && a.h_out == a.p) {
+            merge_duplicate_anchors(sp, 0.0);
+        }
+        remove_collinear_anchors(sp, 0.0);
     }
-    let tol = if tol.is_finite() && tol > 0.0 { tol } else { STROKE_TOL };
-    remove_redundant_points(&PathData::from_bezpath(bp), tol).to_bezpath()
+    path.to_bezpath()
 }
 
 fn stroke_bez(bp: &BezPath, width: f64, cap: Cap, join: Join, miter_limit: f64) -> BezPath {
-    let spine = compact_stroke_spine(bp, STROKE_TOL);
+    let spine = compact_stroke_spine(bp);
     let style = Stroke::new(width).with_join(join).with_caps(cap).with_miter_limit(miter_limit.max(1.0));
     close_all(&kurbo::stroke(spine.iter(), &style, &StrokeOpts::default(), STROKE_TOL))
 }
@@ -178,9 +182,9 @@ fn offset_region(
     if path.is_empty() {
         return Ok(PathData::default());
     }
-    let subpaths: Vec<SubPath> = path.subpaths.iter().map(close_if_ends_meet).collect();
-    let closed = PathData::new(subpaths.iter().filter(|s| s.closed && s.anchors.len() > 1).cloned().collect());
-    let open: Vec<SubPath> = subpaths.into_iter().filter(|s| !s.closed && s.anchors.len() > 1).collect();
+    let (closed, open): (Vec<SubPath>, Vec<SubPath>) =
+        path.subpaths.iter().map(close_if_ends_meet).filter(|s| s.anchors.len() > 1).partition(|s| s.closed);
+    let closed = PathData::new(closed);
     let d = delta.abs();
     let fill = fill_bezpath(&closed);
     let ring = if d > 0.0 { stroke_bez(&closed.to_bezpath(), 2.0 * d, Cap::Butt, join, miter_limit) } else { BezPath::new() };
@@ -842,6 +846,7 @@ mod tests {
         let dense: Vec<craft_geom::Point> = (0..=40).map(|i| craft_geom::Point::new(i as f64 * 2.5, 50.0)).collect();
         let dense_path = PathData::single(SubPath::polyline(&dense, false));
         let dense_bez = dense_path.to_bezpath();
+        assert_eq!(compact_stroke_spine(&dense_bez).elements().len(), 2);
         let compact = stroke_bez(&dense_bez, width, cap, join, miter);
         let raw = stroke_bez_without_spine_compact(&dense_bez, width, cap, join, miter);
         assert!(outline_max_deviation(&compact, &raw) <= 1e-3, "colinear compaction must not refit the stroke outline");
@@ -863,6 +868,18 @@ mod tests {
         let arc_compact = stroke_bez(&arc_bez, width, cap, join, miter);
         let arc_raw = stroke_bez_without_spine_compact(&arc_bez, width, cap, join, miter);
         assert!(outline_max_deviation(&arc_compact, &arc_raw) <= 1e-3, "curved spine compaction must not refit the stroke outline");
+    }
+
+    #[test]
+    fn stroke_compaction_preserves_shallow_bends_at_caps() {
+        let spine = PathData::single(SubPath::polyline(
+            &[craft_geom::Point::new(0.0, 0.0), craft_geom::Point::new(1.0, 0.0008), craft_geom::Point::new(12.0, 0.0)],
+            false,
+        ))
+        .to_bezpath();
+        let compact = stroke_bez(&spine, 12.0, Cap::Square, Join::Miter, 4.0);
+        let raw = stroke_bez_without_spine_compact(&spine, 12.0, Cap::Square, Join::Miter, 4.0);
+        assert!(outline_max_deviation(&compact, &raw) <= STROKE_TOL);
     }
 
     /// Horizontal closed bars cross vertical open lines only after their two offsets are united.

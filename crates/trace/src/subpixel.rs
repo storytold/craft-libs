@@ -255,12 +255,16 @@ pub(crate) fn outline(
                 (1..=STAIR_MAX).contains(&e.len) && turn(i) * turn(i + 1) < 0 && !(0..=e.len).any(|k| junction((e.first + k) % cracks))
             })
             .collect();
-        let own = |i: usize| (0..edges[i].len).filter_map(|j| steps.get(edges[i].first + j).copied()).collect::<Vec<_>>();
+        let own = |i: usize| {
+            let (first, len) = (edges[i].first, edges[i].len);
+            let steps = &steps;
+            (0..len).filter_map(move |j| steps.get(first + j).copied())
+        };
         // Whether a step's own cracks show under half of the step between the two colors, as a
         // contour does (an edge shows nearly all of it): a staircase that runs on from a contour
         // into an edge is cut there. (Summed in sorted order: the same from either side.)
         let gentle = |i: usize| {
-            let mut near: Vec<f64> = own(i).iter().map(|s| s[0]).filter(|s| !s.is_nan()).collect();
+            let mut near: Vec<f64> = own(i).map(|s| s[0]).filter(|s| !s.is_nan()).collect();
             near.sort_by(f64::total_cmp);
             !near.is_empty() && near.iter().sum::<f64>() < 0.5 * near.len() as f64
         };

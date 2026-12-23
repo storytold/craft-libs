@@ -187,7 +187,8 @@ fn a_help_result_shows_the_ampersand_of_its_entrys_label() {
     assert_ne!(fixture.tree().access_key_of(notes.node), Some('D'), "the `&` marks no letter");
 }
 
-/// A keyed title's key names that title's node: a click on it opens its own menu.
+/// A keyed title's key names that title's node: a click on it opens its own menu. A title given a hint carries it,
+/// and one without none.
 #[trial]
 fn a_keyed_title_names_the_title_that_opens_its_menu() {
     let mut fixture = Fixture::new(|ui| {
@@ -199,7 +200,8 @@ fn a_keyed_title_names_the_title_that_opens_its_menu() {
             MenuTitle::new("&Edit", |ui| {
                 MenuItem::new("Cu&t").show(ui);
             })
-            .automation_key("menu.Edit"),
+            .automation_key("menu.Edit")
+            .hint("Cut, copy and paste"),
         ];
         MenuBar::new("Main menu", titles).show(ui);
     });
@@ -207,6 +209,9 @@ fn a_keyed_title_names_the_title_that_opens_its_menu() {
     fixture.settle();
     let nodes = fixture.tree().find_key("menu.Edit");
     assert_eq!(nodes.len(), 1, "the key names one title");
+    assert!(fixture.tree().hinted(nodes[0]), "the hinted title carries its hint");
+    let file = fixture.tree().find_key("menu.File");
+    assert!(file.first().is_some_and(|node| !fixture.tree().hinted(*node)), "a title with no hint has none");
     let edit = fixture.target(nodes[0]).expect("the title has bounds");
     fixture.click_at(edit.center());
     fixture.settle();
@@ -306,6 +311,67 @@ fn the_output_reports_the_width_every_title_takes_in_any_room() {
     assert!(narrow_titles < narrow, "a narrow bar draws titles {narrow_titles} narrower than its natural width {narrow}");
 }
 
+/// A change of title typography must resize both the painted label and its accessible target.
+/// Tightening the padding leaves the larger text intact.
+#[trial]
+fn title_type_and_padding_size_the_hit_target_and_the_painted_label_together() {
+    use craft_ui::menu::{MenuTitlePad, MenuTitleRole};
+    use craft_ui::style::TypeRole;
+
+    let mut fixture = Fixture::new(|ui| {
+        let titles = vec![MenuTitle::new("&Window", |ui| {
+            MenuItem::new("Minimize").show(ui);
+        })];
+        MenuBar::new("Main menu", titles).show(ui);
+    });
+    let widths = |fixture: &Fixture| {
+        let hit = fixture.by_label("Window").expect("the accessible title").rect;
+        let text = fixture.texts().iter().find(|run| run.text == "Window" && !run.elided).expect("the whole title");
+        assert!(hit.contains(text.rect.center()), "the label lies in the title target");
+        (hit.width(), text.rect.width())
+    };
+
+    fixture.os(Os::Linux).root_value(MenuTitlePad::Control).settle();
+    let (normal, label) = widths(&fixture);
+    fixture.root_value(MenuTitleRole::new(TypeRole::Title)).settle();
+    let (large, title) = widths(&fixture);
+    assert!(title > label && large > normal, "the title role enlarges the text and the target");
+    fixture.root_value(MenuTitlePad::Compact).settle();
+    let (compact, same_title) = widths(&fixture);
+    assert!(compact < large && (same_title - title).abs() < 0.5, "compact padding saves space around the same text");
+
+    let window = fixture.by_label("Window").expect("the compact title");
+    fixture.click(&window).settle();
+    assert!(fixture.by_label("Minimize").is_some(), "the compact title opens its menu");
+}
+
+/// A short menu in a packed bar remains an accessible button even beside a much wider title.
+#[trial]
+fn dense_menu_titles_keep_a_square_target_for_short_names() {
+    use craft_ui::menu::MenuTitlePad;
+
+    let mut fixture = Fixture::new(|ui| {
+        let titles = ["X", "Window"]
+            .into_iter()
+            .map(|title| {
+                MenuTitle::new(title, |ui| {
+                    MenuItem::new("Open").show(ui);
+                })
+            })
+            .collect();
+        MenuBar::new("Main menu", titles).show(ui);
+    });
+    fixture.os(Os::Linux).root_value(MenuTitlePad::Compact).settle();
+    let compact = fixture.by_label("Window").expect("compact title").rect;
+    fixture.root_value(MenuTitlePad::Dense).settle();
+    let dense = fixture.by_label("Window").expect("dense title").rect;
+    let short = fixture.by_label("X").expect("short title");
+    assert!(dense.width() < compact.width() && dense.height() == compact.height());
+    assert!(short.rect.width() >= short.rect.height() && short.rect.right() <= dense.left());
+    fixture.click(&short).settle();
+    assert!(fixture.by_label("Open").is_some());
+}
+
 /// Alt draws a title's mnemonic as a separately styled text span. That span must fit in the same measured title
 /// width; otherwise a title that exactly fits with Alt up is elided while its access key is shown.
 #[trial]
@@ -344,7 +410,7 @@ fn alt_mnemonics_do_not_elide_a_boundary_fit_title_or_change_overflow() {
     fixture.hold(Modifiers::NONE).settle();
     assert!(shown_whole(&fixture), "releasing Alt keeps the title whole");
     assert!(underlines_text(&fixture.frame_shapes()), "the lone Alt focuses the bar, so its mnemonic stays underlined");
-    leave_bar(&mut fixture);
+    leave_bar(&mut fixture, button.get().expect("the button ran"));
     assert!(!underlines_text(&fixture.frame_shapes()), "leaving the focused bar removes the mnemonic underline");
 
     width.set(all_titles_width * 0.55);
@@ -1328,11 +1394,15 @@ fn focus_layer(fixture: &mut Fixture, layer: egui::Id) {
     assert_eq!(fixture.focused_stop().map(|(id, _)| id), Some(layer), "the button takes the keyboard");
 }
 
-/// Takes the keyboard off the bar and closes its menu, as two Escapes do.
-fn leave_bar(fixture: &mut Fixture) {
-    fixture.key(Key::Escape, Modifiers::NONE);
-    fixture.key(Key::Escape, Modifiers::NONE);
-    fixture.settle();
+/// Takes the keyboard off the bar and closes its menu with the Escapes the bar takes, two at most, until the button
+/// `layer` has the keyboard again. An Escape on the button itself would let the keyboard go (L-245).
+fn leave_bar(fixture: &mut Fixture, layer: egui::Id) {
+    for _ in 0..2 {
+        if fixture.focused_stop().is_some_and(|(id, _)| id == layer) {
+            break;
+        }
+        fixture.key(Key::Escape, Modifiers::NONE).settle();
+    }
 }
 
 /// With `alt_keys` off a released lone Alt leaves the keyboard where it was and Alt with a title's letter opens no
@@ -1347,13 +1417,13 @@ fn a_bar_without_alt_keys_leaves_alt_to_the_app_and_keeps_f10_its_letters_and_cl
         fixture.hold(Modifiers::NONE).settle();
         let on_bar = |fixture: &Fixture| fixture.focused_stop().is_some_and(|(id, _)| id != layer);
         assert_eq!(on_bar(&fixture), alt_keys, "alt_keys {alt_keys}: a lone Alt focuses the bar only where Alt reaches it");
-        leave_bar(&mut fixture);
+        leave_bar(&mut fixture, layer);
         assert_eq!(fixture.focused_stop().map(|(id, _)| id), Some(layer), "alt_keys {alt_keys}: the button has the keyboard again");
 
         fixture.key(Key::F, Modifiers::ALT);
         fixture.settle();
         assert_eq!(fixture.by_label("New").is_some(), alt_keys, "alt_keys {alt_keys}: Alt+F opens File only where Alt reaches the bar");
-        leave_bar(&mut fixture);
+        leave_bar(&mut fixture, layer);
         fixture.key(Key::E, Modifiers::CTRL | Modifiers::ALT);
         fixture.settle();
         assert!(fixture.by_label("Cut").is_none(), "alt_keys {alt_keys}: Ctrl+Alt+E opens no menu");
@@ -1364,7 +1434,7 @@ fn a_bar_without_alt_keys_leaves_alt_to_the_app_and_keeps_f10_its_letters_and_cl
         fixture.key(Key::E, Modifiers::NONE);
         fixture.settle();
         assert!(fixture.by_label("Cut").is_some(), "alt_keys {alt_keys}: E on the focused bar opens Edit");
-        leave_bar(&mut fixture);
+        leave_bar(&mut fixture, layer);
 
         let help = fixture.by_label("Help").expect("the Help title");
         fixture.click(&help).settle();

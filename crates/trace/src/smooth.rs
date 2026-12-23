@@ -8,6 +8,8 @@
 //! is averaged away while an edge between two tones stays where and as sharp as it was. Three
 //! rounds, each along rows and then along columns, three pixels at a time.
 
+use std::borrow::Cow;
+
 use crate::{Raster, parallel_map};
 
 /// Colours this far apart (levels, all channels together) count half as much as equal ones.
@@ -71,14 +73,14 @@ fn pass(src: &[u8], w: usize, h: usize, along_rows: bool, weights: &[f64]) -> Ve
 /// `img` with the noise within its tones smoothed away and its edges kept.
 pub(crate) fn smoothed(img: &Raster) -> Raster {
     let (w, h) = (img.width as usize, img.height as usize);
-    let mut rgba = img.rgba.clone();
+    let mut rgba = Cow::Borrowed(img.rgba.as_slice());
     if rgba.len() == w * h * 4 {
         let weights = weight_table();
         for _ in 0..3 {
-            rgba = pass(&pass(&rgba, w, h, true, &weights), w, h, false, &weights);
+            rgba = Cow::Owned(pass(&pass(&rgba, w, h, true, &weights), w, h, false, &weights));
         }
     }
-    Raster { width: img.width, height: img.height, rgba }
+    Raster { width: img.width, height: img.height, rgba: rgba.into_owned() }
 }
 
 #[cfg(test)]

@@ -60,7 +60,8 @@ impl<'r, C: Collection> ItemsHooks<'_, 'r, C> {
                 let item_sense = item.sense();
                 // Read before the run takes the item: the member node carries it.
                 let automation_key = item.common(Internal::new()).automation_key.clone();
-                let prep = run::member_prepare(ui, env, member_id, row, hover.find(|hit| hit.owner == member_id).is_some(), item);
+                // Parts align with the same visible area the row gets for input, paint and access, clear of a docked bar.
+                let prep = run::member_prepare(ui, env, member_id, (row, clip), hover.find(|hit| hit.owner == member_id).is_some(), item);
                 let member = Member { at, key, item: (), row, clip, flags, position, renaming, openers, shown };
                 (member, member_id, on, item_sense, automation_key, prep)
             })

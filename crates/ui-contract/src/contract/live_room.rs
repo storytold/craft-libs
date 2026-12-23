@@ -199,7 +199,8 @@ impl LiveRoom {
         let place = memory::peek_copy::<Left>(&ctx, key).filter(|left| left.pass == pass)?.place;
         let RoomEnv(env, style) = memory::peek_clone::<RoomEnv>(&ctx, key.with("env"))?;
         // The content is a layout room of its own, under the reading-width cap and the scroll view around the room. It
-        // reads the shell and the keyboard layout of this pass: a replay of the view keeps the ones of its last run.
+        // reads the shell, the keyboard layout and the caret blink of this pass: a replay of the view keeps the ones of
+        // its last run.
         let root = Env::root_of(&ctx);
         let env = env.derive_local(|scoped| {
             start_content(scoped);
@@ -207,6 +208,7 @@ impl LiveRoom {
                 let inherited = scoped.inherited_mut();
                 inherited.shell = Arc::clone(&root.shell);
                 inherited.keyboard = Arc::clone(&root.keyboard);
+                inherited.motion.caret = root.motion.caret;
             }
         });
         let layout = content_layout(place.layout);
@@ -224,7 +226,10 @@ impl LiveRoom {
             let mut child = ui.new_child(builder);
             child.set_clip_rect(place.clip.rect());
             child.set_opacity(place.opacity);
-            let out = Env::run_in(&mut child, env.clone(), &mut content);
+            // Only reserve contributes to the enclosing layout. The real content runs outside its measuring sweep,
+            // so checking it against that sweep would invalidate the bodies around show on every pass. A changed
+            // size still reaches the reserving view through the late edit below.
+            let out = crate::runtime::layout_memory::boundary(&ctx, true, || Env::run_in(&mut child, env.clone(), &mut content));
             let took = child.min_rect().size();
             if place.asked == took && known.is_some() {
                 return (out, took, known);

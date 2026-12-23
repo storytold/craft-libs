@@ -32,6 +32,30 @@ impl<'a> NumberStepper<'a> {
     }
 }
 
+/// The text a number field shows for a value outside text edit, in place of its own formatting.
+pub struct NumberFormat<'a>(Box<dyn Fn(f64) -> String + 'a>);
+
+impl<'a> NumberFormat<'a> {
+    /// The format that shows `format(value)` as the whole shown text of the value.
+    pub fn new(format: impl Fn(f64) -> String + 'a) -> Self {
+        NumberFormat(Box::new(format))
+    }
+
+    /// The text of `number`, in the shown unit.
+    pub(crate) fn text(&self, number: f64) -> String {
+        (self.0)(number)
+    }
+}
+
+/// `text` cut before its last `decimal`: the whole part, and the fraction with its point. Text with no point is all
+/// whole part. A split-fraction face sets the two in different sizes.
+pub(super) fn split_fraction(text: &str, decimal: char) -> (&str, &str) {
+    match text.rfind(decimal) {
+        Some(at) => text.split_at(at),
+        None => (text, ""),
+    }
+}
+
 /// Keys and the wheel read in steps from zero, independently of a control's scale or grid, for a stepper.
 pub(crate) fn ladder_steps() -> ValueSteps {
     ValueSteps::new(0.0, f64::NEG_INFINITY, f64::INFINITY, 1.0, LARGE_STEPS)
@@ -377,15 +401,21 @@ impl<V: NumberValue> Ruled<V> {
     /// inside each, at most four, each written with its unit; for a name or an open range, the value alone. These are
     /// the candidates [`NumberCodec::widest`] weighs by character count, kept apart so a field can weigh them by the
     /// width they take in the face it paints. A field fitted to its value ([`super::NumberFit::Value`]) is sized for
-    /// the value alone.
-    pub(super) fn samples(&self, current: &V, fit: super::NumberFit) -> impl Iterator<Item = String> {
+    /// the value alone. With a caller's `format` each sample is that format's text of the number, the whole text the
+    /// field shows at rest.
+    pub(super) fn samples(&self, current: &V, fit: super::NumberFit, format: Option<&NumberFormat<'_>>) -> impl Iterator<Item = String> {
         let ranged = fit == super::NumberFit::Range && self.rule.low.is_finite() && self.rule.high.is_finite();
         let samples: Vec<String> = if current.named().is_none() && ranged {
             // Cap ordinary samples at the commit precision. A display override keeps its own precision.
             let codec = self.decimals.map_or_else(|| self.inner.clone(), |places| self.inner.clone().at_most(places));
-            codec.range_samples(&(self.rule.low..=self.rule.high)).map(|text| self.written(text)).collect()
+            let range = self.rule.low..=self.rule.high;
+            match format {
+                Some(format) => codec.range_numbers(&range).map(|number| format.text(number)).collect(),
+                None => codec.range_samples(&range).map(|text| self.written(text)).collect(),
+            }
         } else {
-            vec![self.format(current)]
+            let formatted = format.zip(self.shown(current).filter(|_| current.named().is_none() && !self.mixed));
+            vec![formatted.map_or_else(|| self.format(current), |(format, number)| format.text(number))]
         };
         samples.into_iter()
     }
@@ -439,8 +469,16 @@ impl<V: NumberValue> Ruled<V> {
 
     /// A typed number outside the range in a field whose such entries wait for the commit (`outside_waits`).
     fn waits(&self, text: &str) -> bool {
-        self.outside_waits
-            && matches!(self.inner.parse(self.unwritten(text), &None), Ok(Some(number)) if !(self.rule.low..=self.rule.high).contains(&number))
+        self.outside_waits && matches!(self.read_draft(text, None), Ok((Some(number), _)) if !(self.rule.low..=self.rule.high).contains(&number))
+    }
+
+    fn check_unrounded_range(&self) -> bool {
+        self.outside_waits && self.round_trip_f32 && self.stored_range.is_some()
+    }
+
+    fn read_draft(&self, text: &str, start: Option<f64>) -> Result<(Option<f64>, ParseNote), NotAValue> {
+        let text = self.unwritten(text);
+        if self.check_unrounded_range() { self.inner.parse_unrounded(text, start) } else { self.inner.parse_tagged(text, &start) }
     }
 
     /// `text` without display-only affixes. Keep a suffix registered with the reader: removing it would turn an
@@ -517,17 +555,25 @@ impl<V: NumberValue> Codec for Ruled<V> {
         {
             return Ok((V::of_number(number), ParseNote::default()));
         }
-        let (read, mut note) = self.inner.parse_tagged(self.unwritten(text), &self.in_shown_units(start))?;
+        let (read, mut note) = self.read_draft(text, self.in_shown_units(start))?;
         match read {
-            Some(number) => {
+            Some(typed) => {
+                let number = if self.check_unrounded_range() { f64::from(typed as f32) } else { typed };
+                if self.check_unrounded_range() && !number.is_finite() {
+                    return Err(NotAValue);
+                }
                 if self.positive_only && number <= 0.0 {
                     return Err(NotAValue);
                 }
-                let outside = number < self.rule.low || number > self.rule.high;
+                let outside = typed < self.rule.low || typed > self.rule.high;
                 let fraction = self.whole_only && number.fract() != 0.0;
                 let rounds = self.keeps_on_rounding && !outside && self.decimals.is_some_and(|places| round_to(number, places) != number);
-                note.held = (outside || fraction || rounds).then_some(number);
-                let kept = if rounds { self.shown(start) } else { None }.unwrap_or_else(|| self.held(number));
+                note.held = if outside { Some(typed) } else { (fraction || rounds).then_some(number) };
+                let kept = if self.check_unrounded_range() && outside && !self.whole_only {
+                    self.rule.settle(typed)
+                } else {
+                    if rounds { self.shown(start) } else { None }.unwrap_or_else(|| self.held(number))
+                };
                 let stored = if self.round_trip_f32 {
                     in_f32_range(kept / self.scale, self.stored_range.as_ref()).ok_or(NotAValue)?
                 } else {
@@ -613,6 +659,8 @@ impl<V: NumberValue> Codec for Ruled<V> {
     }
 
     fn sample(&self, current: &V) -> Cow<'_, str> {
-        Cow::Owned(self.samples(current, super::NumberFit::Range).max_by_key(|text| text.chars().count()).unwrap_or_default())
+        // The codec outlives a pass and holds no caller's format; the field measures a formatted range itself
+        // (`samples` with the format), so this is the codec's own text.
+        Cow::Owned(self.samples(current, super::NumberFit::Range, None).max_by_key(|text| text.chars().count()).unwrap_or_default())
     }
 }
