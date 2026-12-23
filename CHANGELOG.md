@@ -23,9 +23,9 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `EditorInput::EndComposition` is new: the window lost the focus, so an editor keeps the marked text it shows as typed
   text, and does nothing when it shows none. The text editor of craft-text and the open cell do so; Wayland used to delete
   the composed text there. An editor of your own that draws composing text handles it too, or the text is lost: no commit
-  follows. An editor that draws none, as `NotesEditor` and a canvas's editor part that never reports
-  `EditorState::marked`, gets the text as a commit and has nothing to change. A platform that clears the composing text
-  before it reports the lost focus still cancels the composition.
+  follows. An editor that reports none (neither `EditorState::marked` nor `composing`), as `NotesEditor` and a canvas's
+  editor part that shows no composing text, gets the text as a commit and has nothing to change. A platform that clears
+  the composing text before it reports the lost focus still cancels the composition.
 - A number field with a text of its own for rest (`NumberField::format`) puts text composed as the focus leaves into its
   number. It used to go into the text for rest, which is no number, and was lost.
 - A `MemoView` with the focus in it runs in the pass in which the window loses the focus.
