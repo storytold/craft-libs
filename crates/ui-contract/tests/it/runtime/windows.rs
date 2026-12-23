@@ -966,7 +966,7 @@ fn the_root_frame_changes_at_once_when_the_app_decides_again() {
 fn a_held_close_brings_the_root_window_forward() {
     let attention = ViewportCommand::RequestUserAttention(UserAttentionType::Informational);
     for (backend, raise) in [(Backend::X11, ViewportCommand::Focus), (Backend::Wayland, attention.clone())] {
-        let windows = Windows::with(InstallSpec::new(ShellInfo::default().backend(backend), Arc::new(FakeSystem::new())));
+        let windows = Windows::with(InstallSpec::new(linux_on(backend), Arc::new(FakeSystem::new())));
         let behind = |events: Vec<ViewportEvent>| ViewportInfo { focused: Some(false), events, ..ViewportInfo::default() };
         let held = Cell::new(0);
         let frame = || {
@@ -1053,7 +1053,7 @@ fn raised_child(out: &Out) -> bool {
 fn an_app_modal_in_one_window_blocks_the_cursor_and_the_close_of_the_others() {
     let attention = ViewportCommand::RequestUserAttention(UserAttentionType::Informational);
     for (backend, focus) in [(Backend::X11, ViewportCommand::Focus), (Backend::Wayland, attention.clone())] {
-        let windows = Windows::with(InstallSpec::new(ShellInfo::default().backend(backend), Arc::new(FakeSystem::new())));
+        let windows = Windows::with(InstallSpec::new(linux_on(backend), Arc::new(FakeSystem::new())));
         for _ in 0..4 {
             modal_frame(&windows);
         }
@@ -1126,8 +1126,13 @@ fn focus(on: bool) -> ViewportInfo {
     ViewportInfo { focused: Some(on), inner_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::splat(300.0))), ..ViewportInfo::default() }
 }
 
+/// The shell of a native Linux window on `backend`, on whatever platform the trials run.
+fn linux_on(backend: Backend) -> ShellInfo {
+    ShellInfo::default().os(Os::Linux).backend(backend).caps(Caps::native(Os::Linux))
+}
+
 fn on_x11() -> Windows {
-    Windows::with(InstallSpec::new(ShellInfo::default().backend(Backend::X11), Arc::new(FakeSystem::new())))
+    Windows::with(InstallSpec::new(linux_on(Backend::X11), Arc::new(FakeSystem::new())))
 }
 
 /// How many focus requests `out` sent to `viewport`.
@@ -1141,13 +1146,16 @@ const PAST_THE_WAIT: usize = 40;
 /// The app's own modal that opens while a window it blocks has the keyboard (a command typed in a floated panel opens
 /// the save prompt in the main window) gets the keys it needs: its window takes the OS focus from the blocked one,
 /// once, and the wait before it wakes an idle app. Nothing is sent when no blocked window has the focus by then (an OS
-/// dialog that opened with the modal took it, or the modal's window has it) or the modal closed meanwhile.
+/// dialog that opened with the modal took it, or the modal's window has it) or the modal closed meanwhile. On Windows
+/// the modal hides a palette that its window owns: the palette shows again as the modal closes, and gives the focus it
+/// takes then back to the main window.
 #[trial]
 fn an_app_modal_takes_the_keyboard_from_a_window_it_blocks() {
     // The frames after the modal opens in which the main window, which shows it, got a focus request, with the main
     // window and a child window focused as given and `before` run before each frame.
-    let requests = |root: bool, float: bool, before: &dyn Fn(&Windows, usize)| -> Vec<usize> {
-        let windows = on_x11();
+    let requests_on = |os: Os, root: bool, float: bool, before: &dyn Fn(&Windows, usize)| -> Vec<usize> {
+        let shell = ShellInfo::default().os(os).backend(Backend::X11).caps(Caps::native(os));
+        let windows = Windows::with(InstallSpec::new(shell, Arc::new(FakeSystem::new())));
         windows.root_info(focus(root));
         windows.child_info(focus(float));
         let frame = || {
@@ -1167,23 +1175,27 @@ fn an_app_modal_takes_the_keyboard_from_a_window_it_blocks() {
             .collect()
     };
     let none: [usize; 0] = [];
-    let sent = requests(false, true, &|_, _| {});
-    let &[handed] = sent.as_slice() else { panic!("the main window takes the keyboard from the float once: {sent:?}") };
-    assert!(handed > 1, "not before an OS dialog that opens with the modal could take it: frame {handed}");
-    let closes = |windows: &Windows, at| {
-        if at == handed {
-            windows.app_modal(None);
-        }
-    };
-    assert_eq!(requests(false, true, &closes), none, "the modal closed meanwhile");
-    let os_dialog = |windows: &Windows, at| {
-        if at == 1 {
-            windows.child_info(focus(false));
-        }
-    };
-    assert_eq!(requests(false, true, &os_dialog), none, "an OS dialog took the focus");
-    assert_eq!(requests(false, false, &|_, _| {}), none, "no window of the app has the focus");
-    assert_eq!(requests(true, false, &|_, _| {}), none, "the modal's window has the focus");
+    for os in [Os::Windows, Os::Linux] {
+        let requests = |root, float, before: &dyn Fn(&Windows, usize)| requests_on(os, root, float, before);
+        let sent = requests(false, true, &|_, _| {});
+        let &[handed] = sent.as_slice() else { panic!("{os:?}: the main window takes the keyboard from the float once: {sent:?}") };
+        assert!(handed > 1, "{os:?}: not before an OS dialog that opens with the modal could take it: frame {handed}");
+        let closes = |windows: &Windows, at| {
+            if at == handed {
+                windows.app_modal(None);
+            }
+        };
+        let given_back = if os == Os::Windows { vec![handed + 1] } else { vec![] };
+        assert_eq!(requests(false, true, &closes), given_back, "{os:?}: the modal closed meanwhile");
+        let os_dialog = |windows: &Windows, at| {
+            if at == 1 {
+                windows.child_info(focus(false));
+            }
+        };
+        assert_eq!(requests(false, true, &os_dialog), none, "{os:?}: an OS dialog took the focus");
+        assert_eq!(requests(false, false, &|_, _| {}), none, "{os:?}: no window of the app has the focus");
+        assert_eq!(requests(true, false, &|_, _| {}), none, "{os:?}: the modal's window has the focus");
+    }
 
     let woken = Arc::new(Mutex::new(false));
     let settled = |windows: &Windows, at| {
@@ -1192,7 +1204,7 @@ fn an_app_modal_takes_the_keyboard_from_a_window_it_blocks() {
             windows.ctx.set_request_repaint_callback(move |info| *woken.lock().unwrap() |= !info.delay.is_zero());
         }
     };
-    requests(false, true, &settled);
+    requests_on(Os::Linux, false, true, &settled);
     assert!(*woken.lock().unwrap(), "an idle app wakes for the hand-over");
 }
 
@@ -1333,7 +1345,7 @@ fn a_popup_window_stays_on_its_palettes_monitor_at_interface_zoom_2() {
     use craft_ui::runtime::env::{RootEnv, Scale};
     let system = Arc::new(FakeSystem::new());
     system.set_monitors(vec![Monitor::new(MonitorKey::new("screen", [1920, 1080]), [0, 0], [1920, 1080], 1.0)]);
-    let windows = Windows::with(InstallSpec::new(ShellInfo::default().backend(Backend::X11), system));
+    let windows = Windows::with(InstallSpec::new(linux_on(Backend::X11), system));
     windows.root_env(RootEnv::new().scale(Scale::new(2.0)));
     windows.root_info(focus(false));
     let placed = Rect::from_min_size(Pos2::new(400.0, 400.0), Vec2::new(300.0, 100.0));
@@ -1370,7 +1382,7 @@ fn a_centered_popup_window_keeps_its_top_as_its_content_grows() {
     use craft_behavior::{Monitor, MonitorKey};
     let system = Arc::new(FakeSystem::new());
     system.set_monitors(vec![Monitor::new(MonitorKey::new("screen", [1920, 1080]), [0, 0], [1920, 1080], 1.0)]);
-    let windows = Windows::with(InstallSpec::new(ShellInfo::default().backend(Backend::X11), system));
+    let windows = Windows::with(InstallSpec::new(linux_on(Backend::X11), system));
     windows.root_info(focus(false));
     let placed = Rect::from_min_size(Pos2::new(400.0, 400.0), Vec2::new(300.0, 100.0));
     windows.child_info(ViewportInfo {
@@ -4861,7 +4873,7 @@ fn a_viewport_mount_stays_in_a_full_screen_or_wayland_maximized_window() {
         (Backend::Wayland, false, true, false),
     ];
     for (backend, fullscreen, maximized, own) in cases {
-        let windows = Windows::with(InstallSpec::new(ShellInfo::default().backend(backend), Arc::new(FakeSystem::new())));
+        let windows = Windows::with(InstallSpec::new(linux_on(backend), Arc::new(FakeSystem::new())));
         windows.root_info(state(fullscreen, maximized));
         let mut out = None;
         for _ in 0..4 {
@@ -4873,7 +4885,7 @@ fn a_viewport_mount_stays_in_a_full_screen_or_wayland_maximized_window() {
         assert_eq!(in_root(&out), !own, "{case}: shown in the main window");
     }
 
-    let windows = Windows::with(InstallSpec::new(ShellInfo::default().backend(Backend::X11), Arc::new(FakeSystem::new())));
+    let windows = Windows::with(InstallSpec::new(linux_on(Backend::X11), Arc::new(FakeSystem::new())));
     for _ in 0..4 {
         frame(&windows);
     }
@@ -4899,7 +4911,7 @@ fn a_viewport_mount_that_opens_over_full_screen_keeps_its_own_window() {
     };
     let own_window = |out: &Out, title: &str| out.builders.iter().any(|(_, builder)| builder.title.as_deref() == Some(title));
     for (backend, fullscreen, maximized) in [(Backend::X11, true, false), (Backend::Wayland, true, false), (Backend::Wayland, false, true)] {
-        let windows = Windows::with(InstallSpec::new(ShellInfo::default().backend(backend), Arc::new(FakeSystem::new())));
+        let windows = Windows::with(InstallSpec::new(linux_on(backend), Arc::new(FakeSystem::new())));
         windows.root_info(ViewportInfo { fullscreen: Some(fullscreen), maximized: Some(maximized), ..ViewportInfo::default() });
         let mut out = None;
         for _ in 0..4 {
@@ -5359,7 +5371,7 @@ fn a_dialog_opened_at_interface_zoom_2_is_placed_on_its_owners_monitor() {
     let first = Monitor::new(MonitorKey::new("first", [1920, 1080]), [0, 0], [1920, 1080], 1.0);
     let second = Monitor::new(MonitorKey::new("second", [1920, 1080]), [1920, 0], [1920, 1080], 1.0);
     system.set_monitors(vec![first, second]);
-    let windows = Windows::with(InstallSpec::new(ShellInfo::default().backend(Backend::X11), system));
+    let windows = Windows::with(InstallSpec::new(linux_on(Backend::X11), system));
     windows.root_env(RootEnv::new().scale(Scale::new(2.0)));
     let owner = Rect::from_min_size(Pos2::new(1000.0, 50.0), Vec2::new(200.0, 150.0));
     windows.root_info(ViewportInfo {
@@ -5437,7 +5449,7 @@ fn a_dialog_opened_over_its_owner_stays_above_the_taskbar() {
     let system = Arc::new(FakeSystem::new());
     let monitor = Monitor::new(MonitorKey::new("only", [1920, 1080]), [0, 0], [1920, 1080], 1.0).with_work_px([0, 0], [1920, 1000]);
     system.set_monitors(vec![monitor]);
-    let windows = Windows::with(InstallSpec::new(ShellInfo::default().backend(Backend::X11), system));
+    let windows = Windows::with(InstallSpec::new(linux_on(Backend::X11), system));
     let owner = Rect::from_min_size(Pos2::new(0.0, 900.0), Vec2::new(1920.0, 180.0));
     windows.root_info(ViewportInfo {
         inner_rect: Some(owner),
@@ -5477,7 +5489,7 @@ fn a_dialog_opened_as_the_interface_zoom_changes_is_placed_on_its_owners_monitor
     let first = Monitor::new(MonitorKey::new("first", [1920, 1080]), [0, 0], [1920, 1080], 1.0);
     let second = Monitor::new(MonitorKey::new("second", [1920, 1080]), [1920, 0], [1920, 1080], 1.0);
     system.set_monitors(vec![first, second]);
-    let windows = Windows::with(InstallSpec::new(ShellInfo::default().backend(Backend::X11), system));
+    let windows = Windows::with(InstallSpec::new(linux_on(Backend::X11), system));
     let owner = Rect::from_min_size(Pos2::new(2000.0, 100.0), Vec2::new(400.0, 300.0));
     windows.root_info(ViewportInfo {
         inner_rect: Some(owner),
@@ -6799,7 +6811,7 @@ fn a_palette_under_a_menu_of_the_root_stays_shown() {
 /// menu is open and returns once it closes.
 #[trial]
 fn a_palette_under_a_menu_of_the_root_hides_until_it_closes_where_windows_have_no_place() {
-    let windows = Windows::with(InstallSpec::new(ShellInfo::default().backend(Backend::Wayland), Arc::new(FakeSystem::new())));
+    let windows = Windows::with(InstallSpec::new(linux_on(Backend::Wayland), Arc::new(FakeSystem::new())));
     let root = ViewportInfo { inner_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0))), ..ViewportInfo::default() };
     let palette = Rect::from_min_size(Pos2::ZERO, Vec2::new(300.0, 300.0));
     let palette = ViewportInfo { inner_rect: Some(palette), outer_rect: Some(palette), ..ViewportInfo::default() };
@@ -6816,7 +6828,7 @@ fn a_palette_under_a_menu_of_the_root_hides_until_it_closes_where_windows_have_n
 fn a_root_menu_above_a_palette_shows_its_cursor() {
     use craft_behavior::{CursorBadge, PaintedCursor};
     for hides in [true, false] {
-        let shell = ShellInfo::default().backend(Backend::X11);
+        let shell = linux_on(Backend::X11);
         let caps = if hides { shell.caps.union(Caps::SYSTEM_CURSOR) } else { shell.caps.difference(Caps::SYSTEM_CURSOR) };
         let bed = MenuUnderPalette::in_windows(Windows::with(InstallSpec::new(shell.caps(caps), Arc::new(FakeSystem::new()))));
         bed.open.set(true);
@@ -7593,7 +7605,7 @@ fn files_over_a_root_menu_above_a_palette_reach_its_row() {
 
     for system_pointer in [false, true] {
         let system = Arc::new(FakeSystem::new());
-        let windows = Windows::with(InstallSpec::new(ShellInfo::default().backend(Backend::X11), system.clone()));
+        let windows = Windows::with(InstallSpec::new(linux_on(Backend::X11), system.clone()));
         let bed = MenuUnderPalette::in_windows(windows);
         bed.open.set(true);
         bed.frame(vec![]);
@@ -8001,7 +8013,7 @@ fn a_release_recovered_by_the_owner_ends_a_press_in_a_menu_above_a_palette() {
     use craft_ui::testing::windows::HeldButtons;
 
     let system = Arc::new(FakeSystem::new());
-    let windows = Windows::with(InstallSpec::new(ShellInfo::default().backend(Backend::X11), system.clone()));
+    let windows = Windows::with(InstallSpec::new(linux_on(Backend::X11), system.clone()));
     let bed = MenuUnderPalette::in_windows(windows);
     bed.open.set(true);
     bed.frame(vec![]);
@@ -8074,21 +8086,28 @@ fn a_menu_above_an_owned_windows_palette_polls_for_missed_focus_loss() {
     );
 }
 
-/// A lifted menu never requests focus for its minimized owner, which would restore that window.
+/// A lifted menu never requests focus for its minimized owner, which would restore that window. On Windows the owner
+/// owns the palette too, which hides in the frame that reports the owner minimized, so the menu's window closes then.
 #[trial]
 fn a_menu_above_a_palette_leaves_its_minimized_owner_alone() {
-    let bed = MenuUnderPalette::open();
-    let window = bed.window();
-    bed.windows.root_info(ViewportInfo {
-        focused: Some(false),
-        minimized: Some(true),
-        inner_rect: Some(Rect::from_min_size(Pos2::ZERO + MenuUnderPalette::ORIGIN, Vec2::new(800.0, 600.0))),
-        ..ViewportInfo::default()
-    });
-    bed.windows.focus(window);
-    let out = bed.frame(vec![]);
-    assert!(MenuUnderPalette::lifted(&out).is_some(), "the lifted menu still runs when its owner reports minimized");
-    assert_eq!(focus_requests(&out, ViewportId::ROOT), 0, "the minimized owner receives no focus request");
+    for (os, lifted) in [(Os::Windows, false), (Os::Linux, true)] {
+        let shell = ShellInfo::default().os(os).backend(Backend::X11).caps(Caps::native(os));
+        let bed = MenuUnderPalette::in_windows(Windows::with(InstallSpec::new(shell, Arc::new(FakeSystem::new()))));
+        bed.open.set(true);
+        bed.frame(vec![]);
+        bed.frame(vec![]);
+        let window = bed.window();
+        bed.windows.root_info(ViewportInfo {
+            focused: Some(false),
+            minimized: Some(true),
+            inner_rect: Some(Rect::from_min_size(Pos2::ZERO + MenuUnderPalette::ORIGIN, Vec2::new(800.0, 600.0))),
+            ..ViewportInfo::default()
+        });
+        bed.windows.focus(window);
+        let out = bed.frame(vec![]);
+        assert_eq!(MenuUnderPalette::lifted(&out).is_some(), lifted, "{os:?}: the menu's window when its owner reports minimized");
+        assert_eq!(focus_requests(&out, ViewportId::ROOT), 0, "{os:?}: the minimized owner receives no focus request");
+    }
 }
 
 /// While another app has the focus, a menu above a palette shows in the main window alone, so nothing of it stays over
