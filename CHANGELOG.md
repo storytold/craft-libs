@@ -4,10 +4,34 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-patterns: Save for Web lists its formats as GIF, JPEG, PNG-8, PNG-24, WBMP, WebP
+
+- `WebFormat::ALL`, the order of Save for Web's format list, is GIF, JPEG, PNG-8, PNG-24, WBMP, then WebP. It was GIF,
+  PNG-8, PNG-24, JPEG, WebP, WBMP. Saved settings and presets name the format, so they pick the same one as before.
+
 ### craft-ipc: the date check of a link record uses jiff instead of chrono
 
 - `LinkRecord::validate` checks the day in `created` with jiff, because chrono is unmaintained (RUSTSEC-2026-0543). It
   accepts and rejects the same texts as before, a record is written as the same bytes, and the public API is the same.
+
+### craft-ui-contract: a rename started with the pointer leaves no focus ring around its list
+
+- In a list, a table or a tile grid that renames in place, typing the new name used to count as keyboard use of the
+  whole collection: Enter or Escape left a focus ring around it. A rename started with the pointer now ends without
+  the ring, and the next arrow key shows it. A rename started from the keyboard still ends with the ring. Shift+Enter,
+  Tab to the next item, `commit_rename` and `cancel_rename` follow the same rule.
+- `commit_rename` with `request_rename` in one pass opens the field of the second rename. The field used to close in the
+  pass that opened it. When both name the same item, the field opens in the next pass, over the name the app then gives.
+- An item can be renamed again after `cancel_rename` or `commit_rename` ended its rename with a typed name in the field.
+  The next field on that item used to close as it opened.
+
+### craft-ui-contract: a right-click opens a component's menu only where the component shows
+
+- Openers with `Trigger::Context` or `Trigger::Press`, and `Opener::context_release_at`, take a right-click on the part
+  of the opener its clip shows, at the position of the release. An area taller than its scroll view no longer opens its
+  menu over the panel below, beside that panel's own menu.
+- A context menu the app opens through its binding hangs at the pointer only over the visible part of its opener, else
+  from the opener.
 
 ### craft-ui-contract: a set interface scale can keep the text size an X11 window carries
 
@@ -15,6 +39,18 @@ All crates share the workspace version. See [the versioning policy](docs/version
   the desktop's text size where an X11 window under GNOME or Cinnamon carries it. An app that was drawn at the window's
   scale can install a `SystemReader`, for reduced motion and the caret's blink, and keep its size.
 - `RootEnv::scale` is unchanged: it takes that text size out, so a set 100% is 100% of the display.
+
+### craft-ui-contract: a tooltip no longer flashes as the pointer goes from one part of a control to the next
+
+- The pointer that goes from a part whose tooltip shows to another part, such as the next segment of a `Segmented`, gets
+  that part's tooltip at once. The first tooltip used to fade out with the text of the second and at its place, and the
+  second then waited for the whole delay. A part that a scroll brings under a resting pointer still waits for the delay.
+- A tooltip inside its window is painted at its own size and place in the frame it opens in. Its first frame used to be
+  empty.
+- A tooltip that shows at once after a neighbor's stays while the pointer rests. It used to hide after 0.3 seconds and
+  come back when its own delay ended.
+- On Windows a tooltip, menu, popover or toast opened from a floating palette shows and goes without a fade. Its window
+  does not blend with the desktop there, so the fade showed it as a black box.
 
 ### craft-ui-contract: a scrolling body's bars are pressed where they are painted, and its content clears them
 
@@ -31,6 +67,18 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - A bar takes its lane and takes presses only along an axis whose content overflows. The horizontal bar of a body
   whose content fits along y runs to the body's end edge, and a press at that edge reaches the content. Content that
   fits along an axis until the other bar takes its lane gets a bar there too.
+
+### craft-ui-contract: floating palettes stay shown on Windows while their window shows a dialog
+
+- On Windows a palette window stays shown while the window that owns it shows a dialog in a layer. The palette takes no
+  input. A dialog over a palette shows in front of it, in a window that the dialog's own window owns, so a system dialog
+  opened from the dialog comes in front of both.
+- On Windows the system does not move or resize a palette that a dialog in another window blocks, where the window's hit
+  test uses the app's drag areas (`WindowHost::install_hit_sink`).
+- The palette still hides while such a dialog fades in over it or the app is inactive, for a dialog that fills its
+  window, for the app's own egui modal, and while a newer modal shows in another window. It also hides for a floating
+  layer or a toast over the dialog that reaches past the dialog and over the palette. Palettes without an owner and
+  palettes on other platforms hide as before.
 
 ### craft-ui-contract, craft-ui-widgets, craft-ui-patterns: a drag sets the check boxes of a group of rows
 
@@ -51,6 +99,20 @@ All crates share the workspace version. See [the versioning policy](docs/version
   chrome has another track, where Tokyo Night light stays a little under the minimum. Apps that leave `ScrollBarRest` at
   `Thin` see no change.
 
+### craft-ui-contract: a slow second click on a tile without a caption opens no rename field
+
+- In a tile grid that renames in place, two slow clicks on a tile without a caption (a swatch, a brush) used to open a
+  rename field over the tile. A slow second click now renames only on a caption. F2 and `request_rename` still open the
+  field over a tile without a caption.
+
+### craft-tablet: a tablet's own mouse or puck is not read as a pen
+
+- The WinTab reader (`wintab`) asks the driver what each cursor is (`CSR_TYPE`). A tablet mouse or a puck reports
+  `None`, as a pen that left does, or nothing while the pen is pressing the tablet. Before, its packets were reported
+  as a pen's samples.
+- It asks again after a tool leaves the tablet, so an airbrush that takes a pen's place reads its wheel.
+- A cursor whose type the driver does not report is still read as a pen.
+
 ### craft-table: a delete in an open cell no longer leaves a selection behind
 
 - In an open `CellGrid` cell, Shift+arrows that ended where they began, then Backspace, used to leave the deleted stretch
@@ -67,6 +129,28 @@ All crates share the workspace version. See [the versioning policy](docs/version
   font files itself calls it in place of opening `FaceInfo::path`.
 - A confined folder is the one its path leads to when `set_confined_dirs` is called. Replacing the folder by a link
   later no longer takes the link's target in; call `set_confined_dirs` again for a folder that moved.
+
+### craft-ui-contract: `EguiStyle::Theme` gives egui's text and outlines the theme's colors, and holds in every OS mode
+
+- Under `EguiStyle::Theme`, labels, weak text, links, warnings, errors, widget text and outlines drawn with egui take the
+  theme's colors. Only egui's panel, window and field fills followed the theme before, so an app's own egui text could be
+  too faint on the theme's panel. Pressed and strong text, widget fills and the selection stay egui's.
+- Where a theme's text color is too faint on the theme's panel or window, in a text edit, or on egui's fill for a widget
+  at rest, hovered or open, egui's text is lighter or darker than the theme's, by as much as the contrast minimum asks
+  for.
+- In a theme whose text is white or black, a label is a step quieter than the theme's text, so strong text stands out.
+- With a fixed mode, egui keeps the theme's mode when the OS changes between light and dark. An app that started in the
+  OS's mode used to switch egui's style with it.
+- With `ModeChoice::System`, egui shows the mode the theme does. The window's own theme follows the OS on macOS, and on
+  Windows under a theme with both modes. Otherwise it is the mode the theme shows.
+- On Windows, under a theme with one mode or a fixed mode, a window that reports a change of the OS's mode gets the
+  theme's mode for its title bar again, shortly after the report and after any press, drag, held key or input method's
+  composition. A window whose title bar the app draws is left alone. Another change of the Windows settings can still
+  leave the title bar in the OS's mode, because the window does not report it.
+- Apps that leave `EguiStyle` at `App` see no change in egui's style or the window's theme.
+- In every app, an input method's composition that ends while a system dialog is open (`FrameInput::external_modal`) ends
+  in the text field too, and the field gets the committed text. The field used to stay in the composition after the
+  dialog closed. Text composed after that, while the dialog is open, still does not reach the field.
 
 ### craft-ui-panels: a dialog that gains a footer button keeps every button inside it
 
@@ -1420,6 +1504,24 @@ Breaking (migrate as shown):
 ### craft-video
 
 - Decode ProRes alpha coded only for the visible lines of a partial bottom row, preserving full-buffer terminal-difference compatibility.
+- AV1: `Decoder::decode_first` decodes a chunk up to its first picture, for stills. `Decoder::reset` forgets the stream and
+  keeps the worker threads, so one decoder can read many stills. `Decoder::set_frame_budget` caps the luma samples of the
+  frames it decodes, hidden ones included. `Decoder::frame_budget` returns what is left, and `Decoder::frame_samples`
+  what a frame counts for.
+
+### craft-image-codecs, craft-heif: grid tiles are decoded once
+
+- A picture that several cells of an AVIF or HEIF grid show is decoded once, so a small file that lists one tile
+  thousands of times no longer takes thousands of decodes.
+- AVIF decodes only the first picture of each item, and the AV1 frames of an image, hidden ones included, may hold
+  eight times the pixels of its pictures together (or of 16 megapixels, in a smaller image). An alpha plane has a limit
+  of its own. The coded data of an AVIF grid's distinct tiles may add up to four times the file.
+- The coded data of the distinct tiles of a HEIF alpha image or thumbnail may add up to the size of the file, as the main
+  image's already could. So may the `hvcC` parameter sets of the distinct tiles of any HEIF grid, not counting 4096
+  bytes of each tile's, and what is read of the other properties of an image's items: the strings of `auxC`, `hvcC`
+  properties that a later one replaces, and all of them again for each reference from an auxiliary image. Items that
+  aren't read don't count. A file whose references would take over 268 million steps to look up is refused.
+  `decode_thumbnail` returns the smallest thumbnail whose data can be read, of the eight smallest that are large enough.
 
 ### craft-ui-contract: UTF-16 text insertion budgets
 

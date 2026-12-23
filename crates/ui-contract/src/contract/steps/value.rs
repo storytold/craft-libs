@@ -11,7 +11,7 @@ use egui::{Context, Id};
 use std::sync::Arc;
 
 /// What a component showed last pass, in one shown slot under its id: the shown copy of its value, the
-/// `(hovered, focus_visible)` that `PartsCx::hovered` and `focus_visible` read, and its eased
+/// `(hovered, focus_visible)` that `PartsCx::hovered` and `focus_visible` read, whether it was enabled, and its eased
 /// hover, press and on.
 pub(crate) struct Shown<V> {
     pub copy: Option<Arc<V>>,
@@ -24,6 +24,8 @@ pub(crate) struct ShownState {
     pub last_state: (bool, bool),
     /// A pointer click on the control, while the pointer has stayed over it since.
     pub clicked_over: bool,
+    /// Whether the component was enabled; `None` before its first pass.
+    pub enabled: Option<bool>,
     pub tweens: Option<StateTweens>,
 }
 
