@@ -236,10 +236,12 @@ fn set_opacity(ctx: &Context, viewport: ViewportId, opacity: f32) -> bool {
     applied && effective_opacity == opacity
 }
 
-/// Where the client area of the window with `facts` starts, in physical screen pixels.
+/// Where the client area of the window with `facts` starts, in physical screen pixels. The facts' points are at the
+/// interface zoom they were recorded at.
 fn client_origin(ctx: &Context, facts: &viewports::Facts) -> Option<[i32; 2]> {
-    let (inner, scale) = (facts.inner?, scale_of(ctx, facts)?);
-    Some([(inner.min.x * scale).round() as i32, (inner.min.y * scale).round() as i32])
+    let scale = scale_of(ctx, facts)? * facts.zoom.unwrap_or_else(|| ctx.zoom_factor());
+    let origin = facts.inner?.min * scale;
+    Some([origin.x.round() as i32, origin.y.round() as i32])
 }
 
 /// The OS window of `viewport`, found once its window exists: by its title among the thread's windows, when exactly

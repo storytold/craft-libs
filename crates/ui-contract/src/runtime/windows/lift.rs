@@ -435,14 +435,13 @@ fn show_lifted(ctx: &Context, waiting: &Waiting, palettes: &[PaletteAt]) {
     let facts = viewports::current(ctx);
     let Some(origin) = facts.inner.map(|inner| inner.min.to_vec2()) else { return };
     let frame = pass::root_frame_nr(ctx);
-    // A layer opened from inside a lifted one goes above that one's window too, as does one opened after a lifted modal.
-    let opened = overlay::appeared_at(ctx, open.id);
+    // A layer opened from inside a lifted one goes above that one's window too, as does one that stands above a lifted modal.
     let modals: Vec<Id> = shared(ctx, |shared| {
         let modal = |lift: &&Lift| lift.owner == owner && lift.modal && lift.layer != open.id;
         shared.lifts.shown.iter().filter(modal).map(|lift| lift.layer).collect()
     });
-    let earlier: Vec<Id> = modals.into_iter().filter(|layer| overlay::appeared_at(ctx, *layer) < opened).collect();
-    let beneath = |lift: &Lift| lift.owner == owner && (around.contains(&lift.layer) || earlier.contains(&lift.layer));
+    let under: Vec<Id> = modals.into_iter().filter(|layer| overlay::stands_beneath(ctx, *layer, open.id)).collect();
+    let beneath = |lift: &Lift| lift.owner == owner && (around.contains(&lift.layer) || under.contains(&lift.layer));
     let over_lifted = shared(ctx, |shared| {
         // The layers around it were decided first in this pass.
         let lifted = |lift: &&Lift| beneath(lift) && shared.lifts.stands(lift, frame);

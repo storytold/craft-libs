@@ -3662,6 +3662,33 @@ fn a_dialog_shows_above_a_floating_document_that_stays_in_front_of_the_main_wind
     }
 }
 
+/// Of two dialogs that open in one frame, the upper one comes in front in a later frame than the lower one, both when they
+/// open and when a click brings the document forward: a window system gets one frame's raises in no set order.
+#[trial]
+fn dialogs_opened_together_come_in_front_of_a_floating_document_one_after_the_other() {
+    for os in [Os::Windows, Os::Linux, Os::Mac] {
+        let bed = DialogUnderDocument::on(os);
+        let document = builder_titled(&bed.frame(), "document").0;
+        let settle = |when: &str| {
+            let frames: Vec<Out> = (0..8).map(|_| bed.frame()).collect();
+            let last = frames.last().expect("the dialogs had time to settle");
+            let [levels, alert] = DialogUnderDocument::TITLES
+                .map(|title| DialogUnderDocument::lifted(last, title).unwrap_or_else(|| panic!("{os:?}, {when}: {title} shows above the document")));
+            let raise = |window: ViewportId| {
+                let raises = |out: &Out| out.commands.iter().any(|(id, command)| *id == window && matches!(command, ViewportCommand::WindowLevel(_)));
+                frames.iter().rposition(raises)
+            };
+            assert!(raise(alert) > raise(levels), "{os:?}, {when}: the upper dialog comes last: {:?} {:?}", raise(levels), raise(alert));
+            assert!(bed.windows.in_front(levels, document) && bed.windows.in_front(alert, levels), "{os:?}, {when}: in the dialogs' order");
+        };
+        bed.dialogs.set(2);
+        settle("opened");
+        bed.windows.focus(document);
+        bed.windows.bring_to_front(document);
+        settle("after a click on the document");
+    }
+}
+
 /// On Windows the document and the dialog above it keep their level and owner while another app is active, so neither
 /// goes behind the main window or in front of that app (photocraft#27049).
 #[trial]

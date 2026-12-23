@@ -1559,6 +1559,15 @@ pub(crate) fn modal_above(ctx: &Context, layer: Id) -> bool {
     })
 }
 
+/// Whether the layer `below` stands beneath the layer `layer` in the running viewport, as of the last pass. A layer that
+/// first shows in this pass stands above every one of the last.
+pub(crate) fn stands_beneath(ctx: &Context, below: Id, layer: Id) -> bool {
+    with_persist(ctx, pass::current_viewport(ctx), |persist| {
+        let at = |id: Id| persist.stack.iter().position(|shown| *shown == id);
+        at(below).is_some_and(|under| at(layer).is_none_or(|top| under < top))
+    })
+}
+
 /// Whether a popup layer in the running viewport is below a framework modal or first showed in an earlier root frame
 /// than the app-reported modal in that viewport.
 pub(crate) fn popup_under_modal(ctx: &Context, layer: Id) -> bool {
