@@ -637,6 +637,32 @@ impl SnapTargets {
         (out, lines)
     }
 
+    /// Every line of a kind in `kinds` within `tolerance` of `point`, guides first, for a point that can only move along
+    /// a path of its own and so may miss the nearest line's extent. The spans are looked up at `point` itself, on both
+    /// axes, and each line keeps its target's own span: [`line_to`](Self::line_to) draws it to where the point lands.
+    ///
+    /// Public: craft-ui-canvas's `Snap::lines_in_reach` filters through it.
+    pub fn lines_near(&self, point: Point, tolerance: f64, kinds: SnapKinds) -> Vec<SnapLine> {
+        let near = |t: &SnapTarget| {
+            let (value, along) = if t.along == Axis::Y { (point.x, point.y) } else { (point.y, point.x) };
+            let caught = kinds.contains(t.kind) && (t.position - value).abs() <= tolerance && reaches(t, Some((along, along)), self.past_spans);
+            caught.then_some(SnapLine { along: t.along, position: t.position, kind: t.kind, span: t.span })
+        };
+        let mut lines: Vec<SnapLine> = self.targets.iter().filter_map(near).collect();
+        lines.sort_by_key(|line| line.kind != SnapKind::Guide);
+        lines
+    }
+
+    /// `line` (of [`lines_near`](Self::lines_near)) drawn to a point on it, or `None` where the point lies beside the
+    /// span and the targets do not [reach past theirs](Self::reach_past_spans).
+    pub fn line_to(&self, line: &SnapLine, point: Point) -> Option<SnapLine> {
+        let at = if line.along == Axis::Y { point.y } else { point.x };
+        match line.span {
+            Some((lo, hi)) if !self.past_spans && (at < lo - TIE || hi + TIE < at) => None,
+            span => Some(SnapLine { span: span.map(|(lo, hi)| (lo.min(at), hi.max(at))), ..*line }),
+        }
+    }
+
     /// The offset that moves `rect` so its nearest edge or centre meets a target on each axis,
     /// with the lines to draw. Edges win over centres at equal distance.
     pub fn snap_rect(&self, rect: Rect, tolerance: f64) -> (Vec2, Vec<SnapLine>) {
