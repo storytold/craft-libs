@@ -2178,6 +2178,9 @@ impl Param {
     pub(crate) fn stored_as_edited(&self, value: FieldValue) -> FieldValue {
         let FieldValue::Number(number) = value else { return value };
         let Some(places) = self.places_to_store(&value) else { return value };
+        if decimals_of(number) <= places {
+            return value;
+        }
         let rounded = self.range_value_at(number, Some(places));
         let has_more_digits = super::rows::number_of(rounded.clone()) != Some(number);
         if has_more_digits && self.accepts(&self.key, &rounded) { rounded } else { value }
@@ -2604,6 +2607,12 @@ pub(crate) fn edited_rows(params: &[Param], before: &DialogFields, after: &Dialo
         })
         .map(|param| param.key.clone())
         .collect()
+}
+
+/// How many decimals `number` has as written, so a number that already fits a row's decimals is never rescaled.
+fn decimals_of(number: f64) -> u32 {
+    let written = number.to_string();
+    written.split_once('.').map_or(0, |(_, decimals)| decimals.len() as u32)
 }
 
 /// Replaces the decoration stored for the option `id`.

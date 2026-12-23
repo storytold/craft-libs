@@ -1504,6 +1504,13 @@ fn automation_stores_a_number_at_its_rows_decimals() {
     fields.set("radius", FieldValue::Int(7));
     set_param_field(&params, &mut fields, "radius", json!(7)).expect("the row takes its own number");
     assert_eq!(fields.number("amount"), Some(42.0), "a radius written back as it reads resets nothing");
+
+    // A number that already fits the decimals is kept, never rescaled into a float error.
+    let params = [Param::new("span", "Span", ParamKind::range(0.0, 200_000_000.0, 1.0, SliderScale::Linear)).decimals(12)];
+    for value in [100_000_002.0, 100_000_001.5] {
+        set_param_field(&params, &mut fields, "span", json!(value)).expect("the row takes the number");
+        assert_eq!(fields.number("span"), Some(value), "{value}");
+    }
 }
 
 // Proposes a name when the destination changes, as a dialog that remembers what it last proposed for does.
