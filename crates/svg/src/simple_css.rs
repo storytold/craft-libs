@@ -241,16 +241,16 @@ fn after_at_rule(text: &str) -> Option<&str> {
     }
 }
 
-/// The end of the at-rule prelude at the start of `text`. A `{` inside `( )`, such as an
-/// unquoted `url(a{b.css)`, is part of the prelude.
+/// The end of the at-rule prelude at the start of `text`. A `{` or `;` inside `( )` or `[ ]`,
+/// such as an unquoted `url(a{b.css)`, is part of the prelude.
 fn at_rule_end(text: &str) -> Option<AtRuleEnd> {
-    let mut parens = 0usize;
+    let mut depth = 0usize;
     for (i, c) in bare_chars(text) {
         match c {
-            '(' => parens = parens.saturating_add(1),
-            ')' => parens = parens.saturating_sub(1),
-            ';' if parens == 0 => return Some(AtRuleEnd::Statement(i + 1)),
-            '{' if parens == 0 => return Some(AtRuleEnd::Block(i)),
+            '(' | '[' => depth = depth.saturating_add(1),
+            ')' | ']' => depth = depth.saturating_sub(1),
+            ';' if depth == 0 => return Some(AtRuleEnd::Statement(i + 1)),
+            '{' if depth == 0 => return Some(AtRuleEnd::Block(i)),
             _ => {}
         }
     }
@@ -287,7 +287,10 @@ fn bare_chars(text: &str) -> impl Iterator<Item = (usize, char)> + '_ {
         loop {
             let (i, c) = chars.next()?;
             if c == '\\' {
-                chars.next();
+                // CRLF is one line break, so one escape covers both characters.
+                if chars.next().is_some_and(|(_, escaped)| escaped == '\r') && chars.as_str().starts_with('\n') {
+                    chars.next();
+                }
             } else if let Some(q) = quote {
                 // A string also ends at a line break, as in CSS.
                 if c == q || c == '\n' {
@@ -309,8 +312,11 @@ fn bare_chars(text: &str) -> impl Iterator<Item = (usize, char)> + '_ {
 }
 
 /// Whether the `(` at `open` starts an unquoted `url(it's.css)`, where quotes are plain text.
+/// The whole name must be `url`: `curl(` is another function.
 fn opens_unquoted_url(text: &str, open: usize) -> bool {
-    let is_url = text.get(open.saturating_sub(3)..open).is_some_and(|name| name.eq_ignore_ascii_case("url"));
+    let start = open.saturating_sub(3);
+    let in_name = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_' || !c.is_ascii();
+    let is_url = text.get(start..open).is_some_and(|name| name.eq_ignore_ascii_case("url")) && !text[..start].ends_with(in_name);
     is_url && !text[open + 1..].trim_start().starts_with(['"', '\''])
 }
 
@@ -435,6 +441,34 @@ mod tests {
         parse("@import url(a{b.css); .a{fill:red}", &mut sheet).unwrap();
         assert_eq!(sheet.rules.len(), 1);
         assert_eq!(sheet.rules[0].classes, vec!["a".to_string()]);
+    }
+
+    #[test]
+    fn a_semicolon_inside_square_brackets_stays_in_the_at_rule() {
+        let mut sheet = StyleSheet::default();
+        parse("@unknown [;] { .inner{fill:blue} } .a{fill:red}", &mut sheet).unwrap();
+        assert_eq!(sheet.rules.len(), 1);
+        assert_eq!(sheet.rules[0].classes, vec!["a".to_string()]);
+    }
+
+    #[test]
+    fn an_escaped_line_break_of_either_kind_continues_a_string() {
+        for line_break in ["\n", "\r\n"] {
+            let mut sheet = StyleSheet::default();
+            parse(&format!("@font-face{{font-family:\"a\\{line_break}b\";}} .a{{fill:red}}"), &mut sheet).unwrap();
+            assert_eq!(sheet.rules.len(), 1, "{line_break:?}");
+            assert_eq!(sheet.rules[0].classes, vec!["a".to_string()]);
+        }
+    }
+
+    #[test]
+    fn only_the_whole_name_url_starts_an_unquoted_url() {
+        for name in ["curl", "x-url", "éurl"] {
+            let mut sheet = StyleSheet::default();
+            parse(&format!("@media print{{.x{{--v:{name}(a(\")\"));}}}} .a{{fill:red}}"), &mut sheet).unwrap();
+            assert_eq!(sheet.rules.len(), 1, "{name}");
+            assert_eq!(sheet.rules[0].classes, vec!["a".to_string()]);
+        }
     }
 
     #[test]
