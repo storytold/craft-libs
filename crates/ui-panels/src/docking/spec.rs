@@ -130,8 +130,10 @@ impl DockGrid {
                 } else {
                     (sizes.rail_button, sizes.rail_first, sizes.rail_step)
                 };
-                // Only the button in each cell is scaled: the padding and the gaps keep their size.
-                let grown = density.scale(button) - button;
+                // Only the button in each cell is scaled: the padding and the gaps keep their size. The rail draws no
+                // button smaller than the least side, scaled or not.
+                let drawn = |side: f32| side.max(sizes.rail_button_least);
+                let grown = drawn(density.scale(button)) - drawn(button);
                 GridWidths::Content { first: first + grown, step: step + grown }
             }
         };
