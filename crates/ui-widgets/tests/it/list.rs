@@ -2684,9 +2684,9 @@ fn a_selected_group_rows_disclosure_reads_in_the_selection_ink() {
     assert_eq!(toned(true), toned(false), "the selection under the tone does not change the disclosure");
 }
 
-/// A toggle that is on at the end of a selected row shows a plate that tints the selection more than an off toggle's
-/// does under the pointer, and its glyph reads in the selection's ink. That holds too in an app whose toggles light only
-/// their glyph in the accent, which may be the selection's own color.
+/// A toggle that is on at the end of a selected row shows an off toggle's look inverted: a plate in the selection's ink,
+/// with a glyph that reads on it, also under the pointer, and dimmed while disabled. That holds too in an app whose toggles light only their glyph
+/// in the accent, which may be the selection's own color.
 #[trial]
 fn a_selected_rows_on_toggle_stands_out_from_an_off_one() {
     use craft_ui::buttons::ActiveLook;
@@ -2701,19 +2701,28 @@ fn a_selected_rows_on_toggle_stands_out_from_an_off_one() {
                 |ui| {
                     let row = ListRow::new("Track").selected(true);
                     let row = row.trailing_part(TrailingPart::new(0), TrailingFace::toggle(part_icon(), true), "Solo");
-                    let row = row.trailing_part(TrailingPart::new(1), TrailingFace::toggle(part_icon(), false), "Mute");
+                    let row = row.trailing_part(TrailingPart::new(1), TrailingFace::toggle(part_icon(), true), "Arm");
+                    let row = row.part_enabled(TrailingPart::new(1), false);
                     craft_ui::testing::show_as_only_item(ui, row);
                 },
             );
         });
         fixture.settle();
-        let (on, off) = (fixture.by_label("Solo").expect("the on toggle").rect, fixture.by_label("Mute").expect("the off toggle").rect);
-        fixture.frame(vec![craft_ui::testing::pointer::moved(off.center())]).settle();
-        let shapes = fixture.frame_shapes();
-        let ((on_plate, on_glyph), (off_plate, _)) = (part_look(&shapes, on), part_look(&shapes, off));
-        let (on_plate, off_plate) = (on_plate.expect("the on toggle's plate"), off_plate.expect("the hovered toggle's plate"));
-        assert!(on_plate.a() > off_plate.a() && on_plate.a() < u8::MAX, "{active:?}: the on plate {on_plate:?} tints more than {off_plate:?}");
-        assert_eq!(on_glyph, [ink_of(&shapes, "Track")], "{active:?}: the on glyph reads in the selection's ink");
+        let on = fixture.by_label("Solo").expect("the on toggle").rect;
+        let disabled = fixture.by_label("Arm").expect("the disabled on toggle").rect;
+        let rest = fixture.frame_shapes();
+        let (plate, _) = part_look(&rest, disabled);
+        assert!(plate.is_some() && plate != part_look(&rest, on).0, "{active:?}: a disabled on toggle's plate is dimmed: {plate:?}");
+        fixture.frame(vec![craft_ui::testing::pointer::moved(on.center())]).settle();
+        for (state, shapes) in [("at rest", rest), ("under the pointer", fixture.frame_shapes())] {
+            let (plate, glyph) = part_look(&shapes, on);
+            let plate = plate.expect("the on toggle's plate");
+            assert_eq!(plate, ink_of(&shapes, "Track"), "{active:?}: the plate is in the selection's ink {state}");
+            let [glyph] = glyph[..] else { panic!("{active:?}: the glyph has one color {state}: {glyph:?}") };
+            let contrast = craft_theme::contrast_ratio(glyph.into(), plate.into());
+            let least = craft_theme::non_text_contrast_min(craft_theme::Contrast::Standard);
+            assert!(contrast >= least, "{active:?}: the glyph {glyph:?} reads on the plate {plate:?} {state}: {contrast}");
+        }
     }
 }
 

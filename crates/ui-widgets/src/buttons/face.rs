@@ -6,7 +6,8 @@ use crate::contract::{Component, Cx, MeasureCx, PaintUi, Styled as _};
 use crate::list::ThumbAspect;
 use crate::primitives::{HAlign, IconSpec, TextLayout, TextRun, Wrap};
 use crate::style::{
-    ComponentStyle as _, FocusLook, GlyphRole, IconLook, StyleColor, StyleCx, SurfaceKind, SurfaceLook, TextLook, TypeRole, UiTokens, VariantParts,
+    ComponentStyle as _, DataColor, FocusLook, GlyphRole, IconLook, StyleColor, StyleCx, SurfaceKind, SurfaceLook, TextLook, TypeRole, UiTokens,
+    VariantParts,
 };
 use craft_behavior::{Flow, Insets, Metrics, Proposal};
 use craft_theme::{
@@ -457,17 +458,19 @@ pub fn icon_face(cx: &StyleCx<'_>) -> IconFace {
     icon_face_on(cx, &active_parts(cx, look))
 }
 
-/// The opacity of the host's ink in the on plate of a button on a fill of its host: more than its pressed fill's, so an
-/// off button under the pointer does not look on.
-const ON_FILL_ON_ALPHA: u8 = 72;
-
-/// The on look of a button on a fill of its host (`StyleCx::on_fill`): a plate in a tint of the host's ink, the glyph in
-/// that ink.
+/// The on look of a button on a fill of its host (`StyleCx::on_fill`): the off look inverted, a plate in the host's ink
+/// with the glyph in the ink that reads on that plate, whatever the host's fill is.
 fn on_fill_parts(cx: &StyleCx<'_>) -> VariantParts {
     let off = cx.variant_look();
-    let text = cx.host_ink(off.text.clone());
-    let plate = cx.color(Rgba::from(text.off.rest.egui()).with_alpha(ON_FILL_ON_ALPHA));
-    VariantParts { fill: Stateful::new(plate), text, edge: None, ..off }
+    let host = cx.host_ink(off.text.clone()).off;
+    let (plate, disabled) = (host.rest, host.disabled);
+    let (ink, disabled_ink) = (cx.ink_on(DataColor::new(plate.egui())), cx.ink_on(DataColor::new(disabled.egui())));
+    VariantParts {
+        fill: Stateful::new(plate).off(States::new(plate, plate, plate, disabled)),
+        text: Stateful::new(ink).off(States::new(ink, ink, ink, disabled_ink)),
+        edge: None,
+        ..off
+    }
 }
 
 /// The on plate, edge and ink of `look`. On a fill of its host a look that shows on in the accent takes `on_fill_parts`:
