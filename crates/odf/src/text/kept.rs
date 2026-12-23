@@ -527,9 +527,13 @@ pub(super) fn with_pages_as_read(styles: &str, defs: &BTreeMap<String, Arc<str>>
     with_as_read(&s, "office:master-styles", "master", defs, order, &keep_file, &as_is)
 }
 
-/// Attribute names whose values name a definition kept markup may refer to.
+/// Attribute names whose values name a definition kept markup may refer to: a font face, or what an
+/// attribute of the ODF 1.3 schema's type `styleNameRef` can name among the automatic styles.
 fn refers(attr: &str) -> bool {
-    attr.ends_with("style-name") || attr.starts_with("style:font-name") || attr == "style:list-style-name"
+    attr.ends_with("style-name")
+        || attr.starts_with("style:font-name")
+        || attr == "style:list-style-name"
+        || matches!(attr, "style:page-layout-name" | "text:style-override" | "style:leader-text-style" | "style:text-line-through-text-style")
 }
 
 /// The names `xml` refers to (the values of its style- and font-name attributes).

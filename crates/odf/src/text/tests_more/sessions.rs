@@ -401,10 +401,10 @@ fn a_text_ending_in_columns_stays_on_the_files_pages() {
 
 #[test]
 fn a_flat_file_keeps_its_formatting_and_does_not_grow() {
-    // Its one list of automatic styles is the text's and the pages': the header's style has a name
-    // that a save makes for the text.
+    // Its one list of automatic styles is the text's and the pages': the header's style and the page
+    // layout have names that a save makes for the text.
     let centred = r#"<style:style style:name="wc2-P9" style:family="paragraph"><style:paragraph-properties fo:text-align="center"/></style:style>"#;
-    let pages = headed(centred, r#"<text:p text:style-name="wc2-P9">Head.</text:p>"#);
+    let pages = headed(centred, r#"<text:p text:style-name="wc2-P9">Head.</text:p>"#).replace(r#""L""#, r#""wc2-L""#);
     let d = open_on(&pages, "", "", "<text:p>One.</text:p><text:p>Two.</text:p>");
     let look = |d: &Document| {
         let spaces = paras(d).iter().map(|p| p.props.space_before).collect::<Vec<_>>();
