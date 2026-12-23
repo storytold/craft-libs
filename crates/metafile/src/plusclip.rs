@@ -108,6 +108,14 @@ impl Area {
         self.poly.as_ref().map_or(0, |p| p.len())
     }
 
+    /// The box that the boxes around the polygon and the paths have in common, or None when nothing
+    /// bounds the area. Its right or lower side is before the other one when two of them lie apart.
+    pub fn shared_box(&self) -> Option<[f64; 4]> {
+        let poly = self.poly.as_deref().and_then(pts_bbox);
+        let paths = self.paths.iter().filter(|p| !p.inverse).filter_map(|p| ops_bbox(&p.ops));
+        poly.into_iter().chain(paths).reduce(|a, b| [a[0].max(b[0]), a[1].max(b[1]), a[2].min(b[2]), a[3].min(b[3])])
+    }
+
     /// The area through an affine map. None when the file's work budget is used up.
     pub fn map(&self, m: Xform) -> Option<Self> {
         if !self.read() {

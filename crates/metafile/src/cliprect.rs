@@ -117,7 +117,7 @@ fn inside_poly(clip: &[P], p: P) -> bool {
 }
 
 /// Whether the clip polygon is an axis-aligned rectangle.
-fn is_rect(clip: &[P]) -> bool {
+pub(crate) fn is_rect(clip: &[P]) -> bool {
     pts_bbox(clip).is_some_and(|b| clip.len() == 4 && clip.iter().all(|p| (p.0 == b[0] || p.0 == b[2]) && (p.1 == b[1] || p.1 == b[3])))
 }
 

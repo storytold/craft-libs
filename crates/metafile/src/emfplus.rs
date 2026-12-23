@@ -30,8 +30,8 @@ use std::sync::Arc;
 use crate::budget;
 use crate::bytes::Bytes;
 use crate::canvas::{BS_NULL, BS_SOLID, Brush, Canvas, LogFont, PS_NULL, Pen, RawTile, Xform, emfplus_hatch_tile, mul};
-use crate::canvas::{Raw, RawClip, RawClipPath};
-use crate::cliprect::{ops_bbox, rect_poly};
+use crate::canvas::{MAX_CLIP_PATHS, Raw, RawClip, RawClipPath};
+use crate::cliprect::{MAX_AREA_CLIP_WORK, clip_polygon_within, is_rect, ops_bbox, pts_bbox, rect_poly};
 use crate::dib::Rgba;
 use crate::geom::{Op, P};
 use crate::plusclip::{Area, Mode, STEPS_PER_POINT};
@@ -543,24 +543,43 @@ impl Plus {
 
     /// Fills a region (world units): its polygon, its one path, or the picture frame for any other
     /// region, under a clip of the paths that are left. Without a frame, the smallest path that has
-    /// bounds stands in for it.
+    /// bounds stands in for it. The picture then takes its size from what is filled, so that ends at
+    /// the box the region's shapes have in common.
     fn fill_region(&self, cv: &mut Canvas, mut area: Area, fill: &Fill) -> Option<()> {
-        if area.is_nothing() {
+        let shared = area.shared_box();
+        if area.is_nothing() || shared.is_some_and(|[l, t, r, b]| l >= r || t >= b) {
+            // Shapes beside each other have nothing in common to fill.
             return None;
         }
         let to_device = mul(self.xf(), cv.device_affine());
         let bounded = area.paths.iter().enumerate().filter(|(_, p)| p.even_odd && !p.inverse);
-        let boxes: Vec<_> = bounded.filter_map(|(i, p)| Some((i, ops_bbox(&p.ops)?))).collect();
-        let shared = boxes.iter().map(|b| b.1).reduce(|a, b| [a[0].max(b[0]), a[1].max(b[1]), a[2].min(b[2]), a[3].min(b[3])]);
-        if shared.is_some_and(|[l, t, r, b]| l >= r || t >= b) {
-            // Paths beside each other have nothing in common to fill.
-            return None;
-        }
         let size = |[l, t, r, b]: [f64; 4]| (r - l) * (b - t);
-        let smallest = boxes.iter().min_by(|a, b| size(a.1).total_cmp(&size(b.1))).map(|b| b.0);
+        let boxes = bounded.filter_map(|(i, p)| Some((i, ops_bbox(&p.ops)?)));
+        let smallest = boxes.min_by(|a, b| size(a.1).total_cmp(&size(b.1)));
+        // The shared box, for a shape that reaches past it in a file without a frame.
+        let cut = |b: [f64; 4]| shared.filter(|s| self.frame.is_none() && (b[0] < s[0] || b[1] < s[1] || b[2] > s[2] || b[3] > s[3])).map(rect_poly);
+        // The size of the box around a shape as it is drawn.
+        let drawn = |a: &Area| a.map(to_device).and_then(|a| a.shared_box()).map_or(f64::INFINITY, size);
+        let room = area.paths.len() + self.clip.paths.len() <= MAX_CLIP_PATHS;
         let ops = match (area.poly.take(), smallest.filter(|_| self.frame.is_none() || area.paths.len() == 1)) {
-            (Some(pts), _) => poly_ops(&pts, true),
-            (None, Some(i)) => area.paths.swap_remove(i).ops.clone(),
+            (Some(pts), _) => {
+                let part = pts_bbox(&pts).and_then(cut).and_then(|to| {
+                    // Cutting would round a rectangle that reaches very far out to nothing.
+                    if is_rect(&pts) { Some(to) } else { budget::within(MAX_AREA_CLIP_WORK, |left| clip_polygon_within(&pts, &to, left)) }
+                });
+                poly_ops(part.as_deref().unwrap_or(&pts), true)
+            }
+            // The path is left among the clip paths, with its curves. It is filled whole when there is
+            // no room for one more there, or when the transform makes the turned box the larger one.
+            (None, Some((i, b)))
+                if room
+                    && let Some(to) = cut(b)
+                    && let Some(path) = area.paths.get(i)
+                    && drawn(&Area::polygon(to.clone())) < drawn(&Area { poly: None, paths: vec![path.clone()] }) =>
+            {
+                poly_ops(&to, true)
+            }
+            (None, Some((i, _))) => area.paths.swap_remove(i).ops.clone(),
             (None, None) => {
                 let [x, y, w, h] = self.frame?;
                 let back = invert(to_device)?;

@@ -502,10 +502,11 @@ fn emfplus_fills_regions_of_any_shape() {
     assert!(shown(&p, (10.0, 30.0)) && !shown(&p, (30.0, 30.0)) && !shown(&p, (80.0, 80.0)));
     // Two L shapes that meet, in a file whose header gives no frame: one is filled under a clip of
     // the other.
-    let ell = |pts: [f32; 12]| {
-        let path = cat(vec![h32(0xDBC0_1002), h32(6), h32(0), f32s(&pts), vec![0, 1, 1, 1, 1, 0x81]]);
+    let shape = |pts: &[f32], types: Vec<u8>| {
+        let path = cat(vec![h32(0xDBC0_1002), h32(types.len() as u32), h32(0), f32s(pts), types]);
         cat(vec![h32(0x1000_0001), h32(path.len() as u32), path])
     };
+    let ell = |pts: [f32; 12]| shape(&pts, vec![0, 1, 1, 1, 1, 0x81]);
     let upper = ell([0.0, 0.0, 60.0, 0.0, 60.0, 30.0, 30.0, 30.0, 30.0, 60.0, 0.0, 60.0]);
     let lower = ell([0.0, 0.0, 20.0, 0.0, 20.0, 10.0, 60.0, 10.0, 60.0, 60.0, 0.0, 60.0]);
     let cut = plus_region(4, upper.clone(), region_node([5.0, 5.0, 10.0, 10.0]));
@@ -514,12 +515,44 @@ fn emfplus_fills_regions_of_any_shape() {
         assert_eq!([(10.0, 10.0), (45.0, 5.0), (45.0, 45.0)].map(|at| shown(&p, at)), drawn);
         assert!(shown(&p, (10.0, 45.0)) && p.ignored_clips == 0);
     }
-    // The smaller path is the one filled, whichever comes first, so it gives the picture its size.
+    // The box the shapes have in common gives the picture its size, whichever comes first, however
+    // small the box around the longer one is, and also when that is a rectangle or all is turned.
     let large = ell([0.0, 0.0, 9000.0, 0.0, 9000.0, 50.0, 50.0, 50.0, 50.0, 9000.0, 0.0, 9000.0]);
-    for region in [plus_region(1, large.clone(), upper.clone()), plus_region(1, upper.clone(), large)] {
-        let p = plus_pic(vec![region, fill.clone()]);
-        assert_eq!((p.items.len(), p.width, p.height), (1, 60.0, 60.0));
+    let long = ell([0.0, 0.0, 9000.0, 0.0, 9000.0, 0.125, 50.0, 0.125, 50.0, 0.25, 0.0, 0.25]);
+    let strip = region_node([0.0, 0.0, 9000.0, 0.25]);
+    let quarter = prec(0x402F, 0, &f32s(&[90.0]));
+    for (other, height, notched) in [(large, 60.0, false), (long, 0.25, true), (strip, 0.25, false)] {
+        for region in [plus_region(1, other.clone(), upper.clone()), plus_region(1, upper.clone(), other)] {
+            let p = plus_pic(vec![region.clone(), fill.clone()]);
+            assert_eq!((p.items.len(), p.width, p.height, p.ignored_clips), (1, 60.0, height, 0));
+            let (segs, _, _, even_odd) = path_segs(&p.items[0]);
+            let drawn = [(40.0, 0.0625), (55.0, 0.1875)].map(|at| inside(segs, even_odd, at) && clipped_in(&p.items[0], at));
+            assert_eq!(drawn, [true, !notched]);
+            let p = plus_pic(vec![quarter.clone(), region, fill.clone()]);
+            assert_eq!((p.items.len(), p.width, p.height), (1, height, 60.0));
+        }
     }
+    // A curved shape that reaches past that box keeps its curves.
+    let bent = shape(&[0.0, 0.0, 9000.0, 0.0, 9000.0, 0.0625, 50.0, 0.0625, 50.0, 0.25, 0.0, 0.25], vec![0, 1, 1, 3, 3, 0x83]);
+    let p = plus_pic(vec![plus_region(1, bent, upper.clone()), fill.clone()]);
+    assert_eq!((p.items.len(), p.width, p.height, p.ignored_clips), (1, 60.0, 0.25, 0));
+    let Item::Path { clips, .. } = &p.items[0] else { panic!("expected a path") };
+    assert!(clips.iter().any(|c| c.segs.iter().any(|s| matches!(s, Seg::Cubic(..)))));
+    // A polygon of many corners is cut to the box as well, and not left out.
+    let corner = |i: u32| (f64::from(i) * std::f64::consts::TAU / 2000.0).sin_cos();
+    let points: Vec<f32> = (0..2000).map(corner).flat_map(|(s, c)| [c as f32 * 9000.0, s as f32 * 9000.0]).collect();
+    let round = shape(&points, [vec![0], vec![1; 1998], vec![0x81]].concat());
+    let p = plus_pic(vec![plus_region(1, round, upper.clone()), fill.clone()]);
+    assert_eq!((p.items.len(), p.width, p.height, p.ignored_clips), (1, 60.0, 60.0, 0));
+    // So is a rectangle that stands for everywhere.
+    let everywhere = region_node([-1.0e20, -1.0e20, 2.0e20, 2.0e20]);
+    let p = plus_pic(vec![plus_region(1, everywhere, upper.clone()), fill.clone()]);
+    assert_eq!((p.items.len(), p.width, p.height, p.ignored_clips), (1, 60.0, 60.0, 0));
+    // A diamond turned upright is smaller than the turned box, and is filled itself.
+    let diamond = ell([50.0, 0.0, 75.0, 25.0, 100.0, 50.0, 50.0, 100.0, 0.0, 50.0, 30.0, 30.0]);
+    let notched = ell([1.0, 0.0, 101.0, 0.0, 101.0, 101.0, 60.0, 101.0, 55.0, 90.0, 1.0, 101.0]);
+    let p = plus_pic(vec![prec(0x402F, 0, &f32s(&[45.0])), plus_region(1, diamond, notched), fill.clone()]);
+    assert!(p.items.len() == 1 && p.width < 71.0 && p.height < 71.0, "{} by {}", p.width, p.height);
     // Two that lie apart have nothing in common, and leave the size of the picture as it was.
     let away = ell([500.0, 500.0, 560.0, 500.0, 560.0, 530.0, 530.0, 530.0, 530.0, 560.0, 500.0, 560.0]);
     let p = plus_pic(vec![plus_fill([0.0, 0.0, 100.0, 100.0]), plus_region(1, upper, away), fill.clone()]);

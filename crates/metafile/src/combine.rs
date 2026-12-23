@@ -485,7 +485,8 @@ mod outline {
         origin: P,
         k: f64,
         /// The precision of the merge, which leaves out any part of the result thinner than this. It
-        /// is at most half a unit of the drawing, so a thin part of a long shape stays.
+        /// is at most an eighth of a unit of the drawing, or the step between 32-bit coordinates
+        /// where that is more, up to half a unit: so a thin part of a long shape stays.
         precision: f64,
     }
 
@@ -511,7 +512,9 @@ mod outline {
             let [x0, y0, x1, y1] = around?;
             let k = EXTENT / (x1 - x0).max(y1 - y0);
             let usable = [x0, y0, x1, y1, k].iter().all(|v| v.is_finite()) && k > 0.0;
-            let precision = (k / 2.0).clamp(LEAST, DEFAULT_PRECISION);
+            let farthest = [x0, y0, x1, y1].iter().fold(0.0, |m: f64, v| m.max(v.abs()));
+            let thinnest = (farthest * f64::from(f32::EPSILON)).clamp(0.125, 0.5);
+            let precision = (k * thinnest).clamp(LEAST, DEFAULT_PRECISION);
             (usable && budget::spend(pairs.saturating_mul(PAIR_STEPS))).then_some(Scale { origin: (x0, y0), k, precision })
         }
 
@@ -857,7 +860,7 @@ mod tests {
     fn a_thin_part_of_a_long_shape_stays_in_a_merge() {
         budget::start(budget::MAX_WORK);
         // A strip across a square, and an upright bar drawn as two rectangles that overlap.
-        for (side, thin) in [(1.0e6, 2.0), (1.0e9, 16.0)] {
+        for (side, thin) in [(1.0e6, 0.3), (1.0e6, 2.0), (1.0e9, 16.0)] {
             let (mid, over) = (side / 2.0, side / 100.0);
             let square = square(0.0, 0.0, side);
             let strip = RawClipPath::new(rect(mid, -over, mid + thin, side + over), true);
@@ -875,6 +878,9 @@ mod tests {
         // What the rounding of a 32-bit float leaves of a square cut by itself is not a part of it.
         let short = RawClipPath::new(rect(300.0, 0.0, 310.0 - 5.7e-6, 10.0), true);
         assert!(combine(&square(300.0, 0.0, 10.0), &short, Combine::Diff).unwrap().is_nothing());
+        // Near three million those coordinates are a quarter of a unit apart.
+        let short = RawClipPath::new(rect(0.0, 0.0, 3.0e6 - 0.25, 3.0e6), true);
+        assert!(combine(&square(0.0, 0.0, 3.0e6), &short, Combine::Diff).unwrap().is_nothing());
     }
 
     #[test]
