@@ -475,7 +475,8 @@ impl SnapTargets {
     /// `Axis::Y`), three or more objects where each neighbouring pair overlaps across the run and the gaps between them
     /// are equal to the pixel, `moved` first, last or in between. Object sizes do not matter. Every gap of each such run,
     /// which ends at the first gap that differs or touches. The two sides of `moved` count on their own: a run on one
-    /// side is marked also where the gap on the other side differs.
+    /// side is marked also where the gap on the other side differs. Where the gaps beside `moved` are equal, both sides
+    /// are one run, and every gap of it equals the mean of those two.
     pub fn equal_gaps(&self, moved: Rect) -> Vec<EqualGap> {
         let mut out = self.equal_gaps_along(moved, Axis::X, usize::MAX);
         out.extend(self.equal_gaps_along(moved, Axis::Y, usize::MAX));
@@ -515,9 +516,18 @@ impl SnapTargets {
             }
             gaps
         };
-        let (before, after) = (run(false), run(true));
+        let (mut before, mut after) = (run(false), run(true));
+        // Equal gaps on both sides of `moved` make one run, measured against one length, their mean: each side against
+        // its own nearest gap alone would let the run's ends differ by more.
+        let shared = before.first().zip(after.first()).filter(|(b, a)| equal(b, a)).map(|(b, a)| (b.len() + a.len()) / 2.0);
+        if let Some(length) = shared {
+            for side in [&mut before, &mut after] {
+                let kept = side.iter().take_while(|g| (g.len() - length).abs() < EQUAL_GAP).count();
+                side.truncate(kept);
+            }
+        }
         // One gap alone on a side counts only where it equals the gap on the other side of `moved`.
-        let between = before.first().zip(after.first()).is_some_and(|(b, a)| equal(b, a));
+        let between = shared.is_some();
         let mut out = Vec::new();
         if between || before.len() > 1 {
             out.extend(before.into_iter().rev());

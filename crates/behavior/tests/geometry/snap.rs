@@ -216,6 +216,15 @@ fn every_gap_of_a_longer_equal_run_is_marked() {
 }
 
 #[test]
+fn a_run_through_the_moved_object_does_not_drift() {
+    // Gaps of 19.6 and 20, the moved box, then 20.4 and 20.8: each neighbouring pair is equal, the two ends are not.
+    let at = |start: f64| Rect::new(start, 0.0, start + 20.0, 20.0);
+    let gaps = layers(&[at(0.0), at(39.6), at(120.0), at(160.8)]).equal_gaps(at(79.6));
+    assert!(gaps.len() >= 2, "the gaps beside the moved box: {gaps:?}");
+    assert!(gaps.iter().all(|a| gaps.iter().all(|b| (a.len() - b.len()).abs() < 1.0)), "{gaps:?}");
+}
+
+#[test]
 fn equal_gaps_ignore_other_kinds_of_rect() {
     let mut targets = SnapTargets::new();
     targets.add_rect(Rect::new(100.0, 100.0, 300.0, 260.0), SnapKind::Selection, SnapKind::Selection);
