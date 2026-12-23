@@ -846,3 +846,27 @@ fn the_destination_api_keeps_substituted_finishing_distinct_from_not_submitted()
     let error = super::submit_as_at(server.endpoint(), &destination, b"pdf", &stapled_job(), "artist").unwrap_err();
     assert!(matches!(error, spool::Error::Queued(_)), "{error:?}");
 }
+
+#[trial]
+fn the_simple_print_path_never_sends_twice_after_an_accepted_but_unreadable_reply() {
+    let job = Job { printer: Some("Office".into()), ..Job::default() };
+    // The server takes the request, then hangs up with no reply.
+    let hangup = FakeCups::on_tcp(vec![]).unwrap();
+    let error = ipp::print_job_at(hangup.endpoint(), b"pdf", &job).unwrap_err();
+    assert!(error.may_be_queued(), "a hang-up after the request was sent may have queued it: {error:?}");
+    let _ = hangup.request().unwrap();
+    assert!(hangup.stop().try_recv().is_err(), "exactly one submission reached the server");
+    // The server takes the request, then answers with something that is not an IPP reply.
+    let garbage = FakeCups::on_tcp(vec![http_reply(b"not ipp")]).unwrap();
+    let error = ipp::print_job_at(garbage.endpoint(), b"pdf", &job).unwrap_err();
+    assert!(error.may_be_queued(), "an unparsable reply may follow an accepted job: {error:?}");
+    let _ = garbage.request().unwrap();
+    assert!(garbage.stop().try_recv().is_err(), "exactly one submission reached the server");
+}
+
+#[trial]
+fn the_simple_print_path_treats_a_declined_reply_naming_a_job_as_queued() {
+    let server = FakeCups::on_tcp(vec![http_reply(&ipp_reply(0x0400, &[&group(1), &group(2), &attr(0x21, "job-id", &5u32.to_be_bytes())]))]).unwrap();
+    let job = Job { printer: Some("Office".into()), ..Job::default() };
+    assert!(ipp::print_job_at(server.endpoint(), b"pdf", &job).unwrap_err().may_be_queued());
+}

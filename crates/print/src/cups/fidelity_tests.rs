@@ -93,3 +93,28 @@ fn a_queued_error_carries_the_do_not_resend_notice_once() {
     assert!(text.contains("accepted") && text.contains('9') && !text.contains("final outcome"), "{text}");
     assert!(!crate::Error::from(Failure::not_submitted("nope")).may_be_queued());
 }
+
+#[trial]
+fn a_declined_reply_that_names_a_job_is_queued_and_one_that_does_not_is_unsent() {
+    let named = print_job_outcome(0x0400, Some(7), "Office", &Job::default()).unwrap_err();
+    assert!(named.may_be_queued() && named.to_string().contains("Office-7"), "{named:?}");
+    let anonymous = print_job_outcome(0x0400, None, "Office", &Job::default()).unwrap_err();
+    assert!(!anonymous.may_be_queued(), "a refusal with no job is the genuine refusal: {anonymous:?}");
+    let unusable = print_job_outcome(0x0400, Some(0), "Office", &Job::default()).unwrap_err();
+    assert!(!unusable.may_be_queued(), "job id 0 is not a usable id: {unusable:?}");
+}
+
+#[trial]
+fn the_simple_path_outcome_keeps_a_plain_acceptance_a_success() {
+    assert_eq!(print_job_outcome(0x0000, Some(3), "Office", &Job::default()).unwrap(), "request id is Office-3");
+    assert!(print_job_outcome(0x0001, Some(3), "Office", &stapled()).unwrap_err().may_be_queued());
+}
+
+#[trial]
+fn nothing_listening_is_an_unsent_job() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    drop(listener);
+    let error = post_job(&[Server::Tcp(addr)], "/printers/Office", b"x").unwrap_err();
+    assert!(!error.may_be_queued(), "no connection was made, so nothing was spooled: {error:?}");
+}

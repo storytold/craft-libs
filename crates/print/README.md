@@ -222,10 +222,10 @@ sends no fidelity request, and an exit of zero shows only that the queue accepte
 not evidence that the staple, punch or bin was applied.
 
 `Error::Queued` (see `Error::may_be_queued`) marks a job that is or may be queued, so a caller
-doesn't retry it; `Error::Spool` doesn't say that. `cups::print_job` reports only a job the
-server accepted with a substituted value as `Queued`; for the other failures after it has sent
-its request, `cups::submit_with_receipt_at` is the route that tells an unsent job from one that
-may be queued. CUPS doesn't say whether a queue kept them: a driverless queue passes them to the printer, and a PPD queue needs its PPD to map them,
+doesn't retry it; `Error::Spool` doesn't say that. Every CUPS job path (`cups::print_job` and
+`cups::submit_with_receipt_at`) reports `Spool` only when no connection was made or the server
+declined the job without naming one; any failure after the request is sent, or a declined reply
+that names a job, is `Queued`. CUPS doesn't say whether a queue kept them: a driverless queue passes them to the printer, and a PPD queue needs its PPD to map them,
 else its own option (a `StapleLocation` in `Job::options`) is the way. On Windows each is the
 Print Schema option of the first job, document or page feature the driver's PrintCapabilities
 list it in (`JobStapleAllDocuments`/`DocumentStaple`, `JobHolePunch`/`DocumentHolePunch`,

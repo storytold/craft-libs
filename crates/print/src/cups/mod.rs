@@ -349,16 +349,43 @@ pub(crate) fn print_job_at(endpoints: &[Server], pdf: &[u8], job: &Job) -> Resul
     if !is_queue_name(&queue) {
         return Err(Error::Spool(format!("not a printer name: {queue}")));
     }
-    let reply = post(endpoints, &format!("/printers/{queue}"), &print_job_request(&queue, pdf, job), JOB_TIMEOUT, false)?;
-    let parsed = parse_reply(&reply)?;
-    if !status_ok(parsed.status) {
-        return Err(refused(parsed.status));
+    let reply = post_job(endpoints, &format!("/printers/{queue}"), &print_job_request(&queue, pdf, job))?;
+    let parsed = parse_reply(&reply).map_err(|e| Error::Queued(e.message().to_string()))?;
+    print_job_outcome(parsed.status, parsed.job_id, &queue, job)
+}
+
+/// One job request, sent once. Only a connection that could not be made is an unsent job
+/// ([`Error::Spool`]); once the request is on its way any failure is [`Error::Queued`], because
+/// the scheduler may already have spooled it.
+fn post_job(endpoints: &[Server], path: &str, body: &[u8]) -> Result<Vec<u8>, Error> {
+    let mut last = Error::Spool("the print server could not be reached".into());
+    for server in endpoints {
+        let mut stream = match connect(server) {
+            Ok(stream) => stream,
+            Err(e) => {
+                last = Error::Spool(format!("the print server could not be reached: {e}"));
+                continue;
+            }
+        };
+        return exchange(&mut stream, &server.authority(), path, body, JOB_TIMEOUT).map_err(|e| Error::Queued(e.message().to_string()));
     }
-    if finishing_not_as_asked(parsed.status, job) {
-        let which = parsed.job_id.map_or_else(String::new, |id| format!(" as {queue}-{id}"));
-        return Err(Error::Queued(format!("{}; the job was accepted{which}", substituted_message(parsed.status))));
+    Err(last)
+}
+
+/// What a parsed Print-Job reply means for the caller. A refusal with no usable job id is
+/// [`Error::Spool`]; one that names a job, or accepts it without the finishing asked for, is
+/// [`Error::Queued`].
+fn print_job_outcome(status: u16, job_id: Option<u32>, queue: &str, job: &Job) -> Result<String, Error> {
+    let id = job_id.filter(|id| *id != 0 && *id <= i32::MAX as u32);
+    let which = id.map_or_else(String::new, |id| format!(" as {queue}-{id}"));
+    if finishing_not_as_asked(status, job) {
+        return Err(Error::Queued(format!("{}; the job was accepted{which}", substituted_message(status))));
     }
-    Ok(match parsed.job_id {
+    if !status_ok(status) {
+        let refusal = refused(status);
+        return Err(if id.is_some() { Error::Queued(format!("{}; the server named a job{which}", refusal.message())) } else { refusal });
+    }
+    Ok(match id {
         Some(id) => format!("request id is {queue}-{id}"),
         None => format!("the job was accepted by {queue}"),
     })

@@ -72,10 +72,9 @@ pub mod testing {
 /// A system spooler failure. Document permissions belong to the caller.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Error {
-    /// The spooler failed or refused; the text is its message. It does not say the job is queued:
-    /// [`Error::Queued`] is the only variant that says a retry is wrong. A transport failure
-    /// after `cups::print_job` has written its request is still reported here; only
-    /// `cups::submit_with_receipt_at` tells that apart from an unsent job.
+    /// The spooler failed or refused before taking the job; the text is its message. It is the
+    /// unsent case, so a retry is safe. [`Error::Queued`] is the only variant that says a retry
+    /// is wrong, and every CUPS job path reports a failure after the request was written as that.
     Spool(String),
     /// The job reached the queue, or may have, so it must not be sent again: the queue accepted
     /// it without what was asked for (a substituted staple or bin), or the attempt failed after
