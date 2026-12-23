@@ -10,16 +10,19 @@ All crates share the workspace version. See [the versioning policy](docs/version
   senses one, so a slow click on a checkbox, a list row, a tab, a swatch or a canvas did nothing. A part that senses
   `CLICK | DRAG` now keeps the click however long the press lasts, and a slow secondary or middle click stays a click
   too.
-- A long hold still starts the drag where no click is lost: on a part that senses no `CLICK`, on one that senses
-  `SETS_ON_PRESS`, and on one that asks with the new `Sense::HOLD_DRAGS`. Slider thumbs move by a slow small drag as
-  before, and so does each part whose click changes nothing: the rail of a slider with `TrackPress::DragOnly` or
-  `DesktopDragOnly`, relative dials and point pickers, a scrubbing label inside a field, column and row resize edges,
-  split view dividers, the crop and perspective crop frames, the compass, the canvas rulers, a line's free ends, path
-  handles, the line of a gradient, blur pin handles, tone zones, equaliser nodes, and in a timeline the gain and fade
-  handles, line keys and bends, waveform grips and strokes, the work area bar, a transition in its own lane and the
-  Hand tool. The bars of a step lane and a waveform's playhead, which the press sets, follow a slow small drag too; over
-  a waveform with a drag source the playhead stays where the press set it. An app's own part that senses
-  `CLICK | DRAG`, and whose click changes nothing, adds `HOLD_DRAGS` for that.
+- A long hold still starts the drag at once on a part that senses no `CLICK` and on one that senses `SETS_ON_PRESS`:
+  slider thumbs move by a slow small drag as before, and the bars of a step lane and a waveform's playhead, which the
+  press sets, follow one too. Over a waveform with a drag source the playhead stays where the press set it.
+- A part that asks with the new `Sense::HOLD_DRAGS` starts its drag within slop once the press was held that long and the
+  pointer is off the press point; a press that stays still is a click. Parts whose click changes nothing and whose drag
+  moves the value by the pointer's travel ask for it: relative dials and point pickers, a scrubbing label inside a field,
+  column and row resize edges, the crop frame and the perspective crop's inside, a line's free ends, path handles, the
+  line of a gradient, the ring of a blur pin, tone zones, and in a timeline the gain and fade handles, line keys and
+  bends, the work area bar, a transition in its own lane and the Hand tool. An app's own part of that kind adds the bit.
+- A slow movement smaller than slop does nothing on a part whose drag puts the value under the pointer or begins
+  something new, where a slow click made the value jump: the compass, a default crop frame, the canvas rulers, split view
+  dividers, equaliser nodes, blur pin handles, waveform grips and the waveform's Draw tool, and the rail of a slider with
+  `TrackPress::DragOnly` or `DesktopDragOnly`.
 - The second press of a double click stays a click on a part with `HOLD_DRAGS`, however long it is held.
 - `testing::Fixture::drag_slowly_at` presses, holds past the longest click, moves and releases.
 
