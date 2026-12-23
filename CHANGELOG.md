@@ -4,6 +4,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui: a click on a dialog button decides over an Enter of the same frame
+
+- When a click on one footer button and a key press on another land in the same frame, `FooterBar` reports the clicked one on every OS. Before, the button drawn last won: on macOS and Linux an Enter on the focused default button overrode the click.
+- New `contract::pointer_clicked` tells a click by the pointer from one by a key or an assistive technology.
+
 ### craft-ui-contract: a scrolling body's bars are pressed where they are painted, and its content clears them
 
 - The bars and the scroll strips of a body with a side label (`ContainerProps::label`) are pressed where they are

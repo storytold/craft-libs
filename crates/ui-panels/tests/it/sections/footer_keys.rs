@@ -108,3 +108,38 @@ fn only_stateful_footer_actions_announce_a_pressed_state() {
     fixture.access(AccessActionKind::Click, &filter).settle();
     assert_eq!(fixture.tree().toggled_of(filter.node), Some(Mixed::Same(false)), "the action is announced as off after the next activation");
 }
+
+/// A click on a dialog's button decides over an Enter that reaches the focused button in the same frame, in each OS's
+/// button order.
+#[trial]
+fn a_click_on_a_dialog_button_decides_over_an_enter_of_the_same_frame() {
+    use craft_host::target::Os;
+    use craft_ui::dialog::Dialog;
+    use egui::{Event, PointerButton};
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    let button = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+    let enter = |pressed| Event::Key { key: Key::Enter, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE };
+    for os in [Os::Mac, Os::Windows] {
+        let picks = Rc::new(RefCell::new(Vec::new()));
+        let picked = Rc::clone(&picks);
+        let mut fixture = Fixture::new(move |ui| {
+            Dialog::new("Unloop").opened(Bind::given(true)).show(ui, |ui, _| {
+                let buttons = [
+                    FooterButton::new("Remove", DialogRole::Accept),
+                    FooterButton::new("Flatten", DialogRole::Other),
+                    FooterButton::new("Cancel", DialogRole::Cancel),
+                ];
+                picked.borrow_mut().extend(FooterBar::buttons(buttons).show_footer(ui).picked);
+            });
+        });
+        fixture.os(os).idle(6);
+        assert_eq!(focused(&fixture, &["Remove"]), Some("Remove"), "the default button has the focus");
+        let flatten = fixture.by_label("Flatten").expect("the button").rect.center();
+        fixture.frame(vec![Event::PointerMoved(flatten)]);
+        fixture.frame_through(vec![button(flatten, true), button(flatten, false), enter(true)]);
+        fixture.frame_through(vec![enter(false)]).idle(3);
+        assert_eq!(*picks.borrow(), [1], "the click on Flatten answers, on {os:?}");
+    }
+}

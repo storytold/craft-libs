@@ -1159,9 +1159,9 @@ impl FooterBar {
                     for (at, widget) in widgets {
                         let button = &buttons[at];
                         let live = button.live(armed_for);
-                        let clicked = crate::contract::clicked(&widget.show(ui));
-                        if live && clicked {
-                            shown.picked = Some(at);
+                        let response = widget.show(ui);
+                        if live && crate::contract::clicked(&response) {
+                            shown.pick(at, crate::contract::pointer_clicked(&response));
                         }
                         // The capture, renewed each pass, holds the chord from every other component from the next input
                         // hook on; `take_claimed` consumes the held press, so a second pass of the frame finds nothing
@@ -1176,7 +1176,7 @@ impl FooterBar {
                         for chord in chords.filter(|_| live && !measured && !ui.is_sizing_pass()) {
                             keys::capture(&ctx, owner, chord);
                             if keys::take_claimed(&ctx, owner, chord) {
-                                shown.picked = Some(at);
+                                shown.pick(at, false);
                             }
                         }
                     }
@@ -1472,7 +1472,7 @@ fn show_actions(ui: &mut Ui, actions: &[FooterAction], order: impl Iterator<Item
             None => action.icon_button(false, key, id).show(ui).response,
         };
         if crate::contract::clicked(&response) {
-            shown.picked = Some(at);
+            shown.pick(at, crate::contract::pointer_clicked(&response));
         }
         shown.responses.push((at, response));
     }
@@ -1482,10 +1482,22 @@ fn show_actions(ui: &mut Ui, actions: &[FooterAction], order: impl Iterator<Item
 #[derive(Default)]
 struct Shown {
     picked: Option<usize>,
+    /// Whether the pointer made the pick.
+    by_pointer: bool,
     dropped: Option<FooterDrop>,
     drop_hint: Option<Label>,
     /// Each action's index in the given order and its response, in display order until the bar sorts them.
     responses: Vec<(usize, Response)>,
+}
+
+impl Shown {
+    /// Picks the action or button at the index `at`. A pick by the pointer stands over one by a key in the same frame,
+    /// whichever the OS's order shows first.
+    fn pick(&mut self, at: usize, by_pointer: bool) {
+        if by_pointer || !self.by_pointer {
+            (self.picked, self.by_pointer) = (Some(at), by_pointer);
+        }
+    }
 }
 
 impl Component for FooterBar {
