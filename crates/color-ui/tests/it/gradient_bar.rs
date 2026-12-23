@@ -674,3 +674,36 @@ fn a_disabled_editor_dims_its_ramp_and_keeps_its_hues() {
     assert!(strongest(&dim_blue) < strongest(&blue), "the disabled ramp's blue {dim_blue:?} is dimmer than the enabled {blue:?}");
     assert!(!dim_red.is_empty() && !dim_blue.is_empty(), "the disabled ramp keeps a red and a blue end");
 }
+
+#[trial]
+fn without_opacity_midpoints_an_opacity_only_bar_has_no_diamonds() {
+    let mut stops = three_and_three();
+    let mut fixture = Fixture::new(move |ui| {
+        let _ =
+            GradientEditor::new("Gradient", Bind::bound(&mut stops)).rules(StopRules::new(StopRows::OpacityOnly)).opacity_midpoints(false).show(ui);
+    });
+    fixture.settle();
+    assert!(fixture.by_label("Opacity stop 2 of 3").is_some());
+    assert!(fixture.by_label("Opacity midpoint 1").is_none());
+}
+
+#[trial]
+fn a_drop_on_an_opacity_only_bar_reports_a_location_over_a_hidden_colour_stop() {
+    use craft_behavior::IconId;
+    use craft_ui::buttons::IconButton;
+    use craft_ui::contract::{DragPreview, Props as _, Show as _};
+
+    let dropped = Rc::new(RefCell::new(Vec::new()));
+    let reported = dropped.clone();
+    let mut stops = three_and_three();
+    let mut fixture = Fixture::new(move |ui| {
+        IconButton::new(IconId::new("copy")).label("Source").drag_source(7_u32, DragPreview::None).show(ui);
+        let out = GradientEditor::new("Gradient", Bind::bound(&mut stops)).rules(StopRules::new(StopRows::OpacityOnly)).drop_target::<u32>().show(ui);
+        reported.borrow_mut().extend(out.dropped.map(|(place, _)| place));
+    });
+    fixture.settle();
+    let from = fixture.by_label("Source").expect("the drag source").center();
+    let to = fixture.by_label("Opacity stop 2 of 3").expect("over the hidden colour stop at 50 %").center();
+    fixture.drag_at(from, to - from).settle();
+    assert!(matches!(dropped.borrow().as_slice(), [StopDrop::At(_)]), "{:?}", dropped.borrow());
+}
