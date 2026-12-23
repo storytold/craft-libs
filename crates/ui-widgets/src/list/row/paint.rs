@@ -388,7 +388,8 @@ impl ListRow<'_> {
                 continue;
             }
             let look = self.cell_look(cx.style, &text.column);
-            let cell = Rect::from_x_y_ranges(cell.x_range(), cx.rect.y_range());
+            let band = if field { placed.label.y_range() } else { cx.rect.y_range() };
+            let cell = Rect::from_x_y_ranges(cell.x_range(), band);
             let mut room = if field && self.label_column(&self.cells) == Some(&text.column) {
                 placed.label
             } else {
