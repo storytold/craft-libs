@@ -367,14 +367,18 @@ impl CropTool {
 
     /// Starts the crop of the untouched default frame that a ratio or size set before the tool was picked fitted: the
     /// frame stays as it is and is pending from here on, as one box step. `None` for any other frame: a free one, a
-    /// selection's (Enter applies it) and a hidden one.
+    /// selection's (Enter applies it), a hidden one and a default frame that the ratio does not fit (as after an Undo).
     fn start_fitted(&mut self, settings: &CropSettings, document: &CropDocument, units: &Units) -> Option<CropEvent> {
         let session = &self.session;
         if !session.is_default() || session.from_selection() || session.dismissed() {
             return None;
         }
-        settings.ratio_value(document, units)?;
+        let ratio = settings.ratio_value(document, units)?;
         let frame = session.frame()?;
+        // An Undo can bring back a default frame that the ratio no longer fits: Enter leaves that one alone.
+        if fitted_ratio(frame.rect, ratio) != Some(frame.rect) {
+            return None;
+        }
         self.end_nudges();
         Some(CropEvent::Frame(self.session.set(frame, false, &self.step)))
     }
@@ -442,7 +446,8 @@ impl CropTool {
         let sized = settings.target(document, units).is_some();
         // The untouched selection frame leaves its state with the first refit, even when it already fits.
         let selection = self.session.from_selection();
-        if next == current && !selection && (editing || !(sized || self.session.is_default())) {
+        // The untouched default frame never returns early: a typed ratio that already fits it starts the crop too.
+        if next == current && !selection && !self.session.is_default() && (editing || !sized) {
             return None;
         }
         let event = self.session.set(next, false, &self.step);
