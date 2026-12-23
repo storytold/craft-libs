@@ -241,6 +241,16 @@ pub(crate) fn clip_raw(raw: Raw, clip: &[P]) -> Vec<Raw> {
     }
 }
 
+/// The points a Bézier from `p0` is flattened into, without `p0` itself.
+pub(crate) fn curve_points(p0: P, a: P, b: P, d: P) -> impl Iterator<Item = P> {
+    (1..=CURVE_STEPS).map(move |i| {
+        let t = i as f64 / CURVE_STEPS as f64;
+        let u = 1.0 - t;
+        let k = [u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t];
+        (k[0] * p0.0 + k[1] * a.0 + k[2] * b.0 + k[3] * d.0, k[0] * p0.1 + k[1] * a.1 + k[2] * b.1 + k[3] * d.1)
+    })
+}
+
 /// Subpaths as point lists with their closed flag.
 pub(crate) fn flatten(ops: &[Op]) -> Vec<(Vec<P>, bool)> {
     let mut subs: Vec<(Vec<P>, bool)> = Vec::new();
@@ -254,12 +264,7 @@ pub(crate) fn flatten(ops: &[Op]) -> Vec<(Vec<P>, bool)> {
             Op::C(a, b, d) => {
                 let Some(s) = subs.last_mut() else { continue };
                 let Some(&p0) = s.0.last() else { continue };
-                for i in 1..=CURVE_STEPS {
-                    let t = i as f64 / CURVE_STEPS as f64;
-                    let u = 1.0 - t;
-                    let k = [u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t];
-                    s.0.push((k[0] * p0.0 + k[1] * a.0 + k[2] * b.0 + k[3] * d.0, k[0] * p0.1 + k[1] * a.1 + k[2] * b.1 + k[3] * d.1));
-                }
+                s.0.extend(curve_points(p0, a, b, d));
             }
             Op::Z => {
                 if let Some(s) = subs.last_mut() {

@@ -11,13 +11,15 @@ use std::borrow::Cow;
 
 use crate::budget;
 use crate::canvas::RawClipPath;
-use crate::cliprect::{convex, cross, flatten, ops_bbox, pts_bbox};
+use crate::cliprect::{convex, cross, curve_points, ops_bbox, pts_bbox};
 use crate::geom::{Op, P, encloses_area, rect};
 
 /// Rectangles read from one region (GDI's `RGNDATA`, a WMF region object).
 pub(crate) const MAX_REGION_RECTS: usize = 4096;
 /// Most pairs of sides compared to find out whether one figure touches itself.
 const MAX_TOUCH_STEPS: usize = 1 << 22;
+/// Most points one figure is flattened into to compare its sides, which bounds the memory that takes.
+const MAX_FLAT_POINTS: usize = 1 << 20;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Combine {
@@ -114,11 +116,40 @@ fn apart(rects: &[[f64; 4]]) -> bool {
 
 /// Whether a path fills the same under both rules as far as can be told from its figures alone: no
 /// figure touches itself, and the boxes around them do not meet. False when there is no budget left
-/// to find out.
+/// to find out, and for a figure of more than [`MAX_FLAT_POINTS`].
 fn fills_alike(ops: &[Op]) -> bool {
-    let figures = flatten(ops);
-    let boxes: Vec<[f64; 4]> = figures.iter().filter_map(|(pts, _)| pts_bbox(pts)).collect();
-    figures.iter().all(|(pts, _)| convex(pts).is_some() || !touches_itself(pts)) && apart(&boxes)
+    // Only one figure is held at a time, and of the ones before it the boxes.
+    let (mut pts, mut boxes) = (Vec::<P>::new(), Vec::new());
+    let mut clear = |pts: &[P]| {
+        if pts.len() < 2 {
+            return true;
+        }
+        boxes.extend(pts_bbox(pts));
+        convex(pts).is_some() || !touches_itself(pts)
+    };
+    for op in ops {
+        match *op {
+            Op::M(_) | Op::Z if !clear(&pts) => return false,
+            Op::M(p) => {
+                pts.clear();
+                pts.push(p);
+            }
+            // Drawing after a close starts from the first point of the figure.
+            Op::Z => pts.truncate(1),
+            Op::L(p) => pts.push(p),
+            Op::C(a, b, c) => {
+                if pts.is_empty() {
+                    pts.push(a);
+                }
+                let from = pts.last().copied().unwrap_or(a);
+                pts.extend(curve_points(from, a, b, c));
+            }
+        }
+        if pts.len() > MAX_FLAT_POINTS {
+            return false;
+        }
+    }
+    clear(&pts) && apart(&boxes)
 }
 
 /// Whether two sides of a polygon that are not next to each other meet. True as well for a polygon
@@ -174,28 +205,37 @@ fn read(ops: &[Op]) -> Option<()> {
 /// A shape from its path. An inverse one needs the even-odd rule: it is drawn as the path inside a
 /// rectangle around everything.
 fn finish(ops: Vec<Op>, even_odd: bool, inverse: bool) -> Option<RawClipPath> {
-    if !inverse || even_odd {
+    if !inverse {
         return Some(RawClipPath { ops, even_odd, inverse });
     }
-    let ops = RawClipPath::new(ops, even_odd).even_odd_ops()?.into_owned();
-    Some(RawClipPath { ops, even_odd: true, inverse })
+    let ops = if even_odd { ops } else { RawClipPath::new(ops, even_odd).even_odd_ops()?.into_owned() };
+    Some(RawClipPath { ops: led(ops), even_odd: true, inverse })
 }
 
-/// `ops` with a move at the start, so it can follow another path. None for a path that starts with
-/// a curve, which has no start point.
-fn figures(ops: &[Op]) -> Option<impl Iterator<Item = Op> + '_> {
-    let (first, rest) = ops.split_first()?;
-    let first = match *first {
-        Op::M(p) | Op::L(p) => Op::M(p),
-        Op::C(..) | Op::Z => return None,
-    };
-    Some(std::iter::once(first).chain(rest.iter().copied()))
+/// `ops` with a move at the start, so it can follow another path. A path that starts with a line
+/// starts where the line ends, and one that starts with a curve starts at its first control point.
+fn led(mut ops: Vec<Op>) -> Vec<Op> {
+    // Nothing is open yet for a close at the start to close.
+    let open = ops.iter().position(|op| *op != Op::Z).unwrap_or(ops.len());
+    ops.drain(..open);
+    match ops.first().copied() {
+        Some(Op::L(p)) => ops[0] = Op::M(p),
+        Some(Op::C(a, ..)) => {
+            ops.reserve_exact(1);
+            ops.insert(0, Op::M(a));
+        }
+        _ => {}
+    }
+    ops
 }
 
 /// Two even-odd paths in one: where both cover, neither shows.
 fn join(a: &RawClipPath, b: &RawClipPath) -> Option<Vec<Op>> {
-    let (a, b) = (a.even_odd_ops()?, b.even_odd_ops()?);
-    Some(figures(&a)?.chain(figures(&b)?).collect())
+    let mut ops = led(a.even_odd_ops()?.into_owned());
+    let more = led(b.even_odd_ops()?.into_owned());
+    ops.reserve_exact(more.len());
+    ops.extend(more);
+    Some(ops)
 }
 
 fn boxes_apart(a: &[Op], b: &[Op]) -> bool {
@@ -445,6 +485,7 @@ mod outline {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cliprect::flatten;
 
     fn square(x: f64, y: f64, side: f64) -> RawClipPath {
         RawClipPath::new(rect(x, y, x + side, y + side), true)
@@ -551,6 +592,50 @@ mod tests {
         // No area at all: everything is outside it.
         assert!(RawClipPath::new(Vec::new(), false).inverted().unwrap().is_everything());
         assert!(RawClipPath::new(figure(&[(0.0, 0.0), (5.0, 5.0)]), false).inverted().unwrap().is_everything());
+    }
+
+    #[test]
+    fn a_path_without_a_move_at_the_start_can_follow_another() {
+        budget::start(budget::MAX_WORK);
+        let rest = [Op::L((10.0, 0.0)), Op::L((10.0, 10.0)), Op::L((0.0, 10.0))];
+        let curve = Op::C((0.0, 0.0), (5.0, 0.0), (10.0, 0.0));
+        let line = [&[Op::L((0.0, 0.0))], rest.as_slice()].concat();
+        let starts = [line.clone(), [&[Op::Z, Op::Z], line.as_slice()].concat(), [&[curve], &rest[1..]].concat()];
+        let beside = square(20.0, 0.0, 10.0);
+        for ops in starts {
+            let a = RawClipPath::new(ops.clone(), true);
+            // Everything outside the path is drawn as a rectangle around it with the path after it.
+            // A path that went on from the corner of the rectangle would cover (-5, 1).
+            let whole = RawClipPath::new([rect(-100.0, -100.0, 100.0, 100.0), a.inverted().unwrap().ops].concat(), true);
+            assert_eq!((covers(&whole, (5.0, 5.0)), covers(&whole, (-5.0, 1.0))), (false, true), "{ops:?}");
+            let both = combine(&beside, &a, Combine::Xor).unwrap();
+            let shown = [(5.0, 5.0), (25.0, 5.0), (15.0, 1.0), (15.0, 9.0)].map(|p| covers(&both, p));
+            assert_eq!(shown, [true, true, false, false], "{ops:?}");
+        }
+    }
+
+    #[test]
+    fn a_figure_of_too_many_points_is_not_flattened_to_compare_its_sides() {
+        budget::start(budget::MAX_WORK);
+        // A box whose lower side is made of curves, each flattened into 16 points.
+        let long = |curves: usize, y: f64| -> Vec<Op> {
+            let side = (0..curves).map(|i| i as f64).map(|x| Op::C((x + 0.25, y), (x + 0.75, y), (x + 1.0, y)));
+            [Op::M((0.0, y))].into_iter().chain(side).chain([Op::L((curves as f64, y + 1.0)), Op::L((0.0, y + 1.0)), Op::Z]).collect()
+        };
+        let most = MAX_FLAT_POINTS / 16 - 1;
+        assert!(!fills_alike(&long(most + 1, 0.0)));
+        // The limit is for each figure, not for all of them together.
+        assert!(fills_alike(&[long(most, 0.0), long(most, 2.0)].concat()));
+    }
+
+    #[test]
+    fn a_curve_at_the_start_of_a_path_is_compared_with_the_other_figures() {
+        budget::start(budget::MAX_WORK);
+        let big = [Op::Z, Op::C((0.0, 0.0), (20.0, 0.0), (20.0, 20.0)), Op::L((0.0, 20.0)), Op::Z];
+        assert!(fills_alike(&big));
+        // The rectangle is inside the first figure: under the even-odd rule it would be a hole.
+        assert!(!fills_alike(&[big.as_slice(), &rect(4.0, 12.0, 8.0, 16.0)].concat()));
+        assert!(fills_alike(&[big.as_slice(), &rect(40.0, 12.0, 48.0, 16.0)].concat()));
     }
 
     #[cfg(feature = "clip-ops")]
