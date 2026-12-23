@@ -2507,8 +2507,8 @@ fn open_flyout(dock: &mut NativeDock, panels: &mut dyn DockPanels<u32>, at: &mut
 }
 
 /// A click on the icon of a native palette collapsed to icons opens the panel's flyout in a popup OS window of its
-/// own, beside the strip against its side away from the edge it keeps to, in desktop points: a palette-level window
-/// with no taskbar entry that takes the focus. The flyout's body runs in the popup's pass only, as often in each
+/// own, beside the strip against its side away from the edge it keeps to, in desktop points: a window the palette owns,
+/// with no taskbar entry, that takes the focus. The flyout's body runs in the popup's pass only, as often in each
 /// frame, never in the palette's.
 #[trial]
 fn a_click_on_an_icon_of_a_collapsed_native_palette_opens_its_flyout_in_an_os_window_beside_it() {
@@ -2524,7 +2524,8 @@ fn a_click_on_an_icon_of_a_collapsed_native_palette_opens_its_flyout_in_an_os_wi
     assert!(flyout.min.y >= at.min.y - 0.5 && flyout.min.y < at.max.y, "the flyout's top is level with the strip: {flyout:?}, {at:?}");
     let out = collapsed_frame(&mut dock, &mut probe, &mut at, vec![], vec![]);
     let builder = &out.builders.iter().find(|(viewport, _)| *viewport == popup).expect("the popup shows").1;
-    assert_eq!(builder.window_level, Some(egui::WindowLevel::AlwaysOnTop), "the popup stands as a palette of the active app");
+    let stands = (builder.owner, builder.window_level);
+    assert_eq!(stands, (Some(palette), Some(egui::WindowLevel::Normal)), "the palette owns the popup, so Windows keeps it above the palette");
     assert_eq!(builder.taskbar, Some(false), "the popup has no taskbar entry");
     assert_ne!(builder.active, Some(false), "the flyout takes the focus");
     assert_eq!(builder.transparent, Some(true), "the popup's window is transparent outside the flyout's rounded frame");
