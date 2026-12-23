@@ -381,6 +381,7 @@ fn a_picture_answers_with_the_sps_its_slice_names() {
             ("an SPS after the picture's first slice", vec![vec![slice(0), sps(pq)]], Some(HLG)),
             ("an SPS the decoder leaves out", vec![vec![left_out, slice(0)]], Some(HLG)),
             ("a PPS with an unusable id", vec![vec![unusable(), slice(0)]], Some(HLG)),
+            ("the same, and an SPS after it", vec![vec![unusable(), sps(pq), slice(0)]], Some(PQ_FULL)),
             ("a slice whose PPS is nowhere", vec![vec![sps(pq), slice(5)]], None),
             ("no slice", vec![vec![sps(pq)]], Some(PQ_FULL)),
         ] {

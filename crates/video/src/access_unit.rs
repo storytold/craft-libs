@@ -36,14 +36,16 @@ pub(crate) fn length_prefixed(stream: &[u8]) -> Vec<u8> {
     sample
 }
 
-/// The units of either framing come one at a time: a list of them would know how many are left.
+/// The units of either framing come one at a time: a list of them would know after the first how many
+/// are left.
 #[test]
 fn nal_units_are_walked_not_listed() {
     let stream = [0, 0, 1, 7, 0, 0, 1, 8, 0, 0, 1, 6];
     let sample = length_prefixed(&stream);
     for (data, length_size) in [(&stream[..], None), (&sample, Some(4))] {
-        let units = nal_units(data, length_size).unwrap();
+        let mut units = nal_units(data, length_size).unwrap();
+        assert_eq!(units.next(), Some(&[7][..]), "{length_size:?}");
         assert_eq!(units.size_hint().0, 0, "{length_size:?}");
-        assert!(units.eq([[7], [8], [6]]), "{length_size:?}");
+        assert!(units.eq([[8], [6]]), "{length_size:?}");
     }
 }
