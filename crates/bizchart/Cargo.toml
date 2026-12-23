@@ -1,0 +1,18 @@
+[package]
+name = "craft-bizchart"
+description = "Layout engine for business charts: a chart specification in, a display list of rectangles, lines, paths and text anchors in points out."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true

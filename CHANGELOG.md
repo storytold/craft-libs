@@ -4,6 +4,28 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-bizchart: Mekko charts
+
+- `layout` draws `Kind::MekkoPercent` and `Kind::MekkoUnit`: stacked columns that touch and fill the plot, as wide as their
+  totals, or as the widths row says (`DataTable::widths`, `DataTable::set_widths`).
+- `Warning::NoColumnWidth` and `Warning::NoColumnWidths` report a unit Mekko's missing widths. `LayoutError::BadColumnWidth`
+  and `LayoutError::NegativeInMekko` refuse widths and values it can't show.
+
+### craft-bizchart: waterfall charts
+
+- `layout` draws `Kind::WaterfallBuildUp` and `Kind::WaterfallBuildDown`: floating steps, computed totals, connectors,
+  breaks and grounds (`ChartSpec::waterfall`), as columns or bars (`ChartSpec::orientation`), upright or flipped
+  (`ChartSpec::flip`). The steps as shown add up to the totals as shown (`StepRounding`).
+- `DisplayList::warnings` lists what a chart asks for that can't be drawn as asked, such as grounds that disagree.
+- `StyleRef::waterfall` colours rises, falls and totals.
+
+### craft-bizchart: new crate, layout for business charts
+
+- `layout` turns a `ChartSpec` (stacked, 100% and clustered charts, as columns and as bars) into a `DisplayList` of
+  rectangles, lines, paths and text anchors in points. The app measures the text and draws the list.
+- `NumberFormat` and `round_preserving_total` write a chart's numbers the same way in every app.
+- Other chart kinds are read and written, and `layout` returns `LayoutError::UnsupportedKind` for them.
+
 ### craft-ui-patterns: Save for Web lists its formats as GIF, JPEG, PNG-8, PNG-24, WBMP, WebP
 
 - `WebFormat::ALL`, the order of Save for Web's format list, is GIF, JPEG, PNG-8, PNG-24, WBMP, then WebP. It was GIF,
