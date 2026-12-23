@@ -3946,6 +3946,8 @@ struct DialogUnderDocument {
     tooltip: Cell<bool>,
     /// Whether the body of the dialog opened last runs first.
     top_first: Cell<bool>,
+    /// Whether the document stands beside the main window, with a tool palette over the middle instead.
+    beside: Cell<bool>,
 }
 
 impl DialogUnderDocument {
@@ -3970,6 +3972,7 @@ impl DialogUnderDocument {
             opacity: Cell::new(1.0),
             tooltip: Cell::new(false),
             top_first: Cell::new(false),
+            beside: Cell::new(false),
         };
         after_frames(4, || bed.frame());
         bed
@@ -3979,9 +3982,25 @@ impl DialogUnderDocument {
         let desktop = Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0));
         self.windows.root_info(ViewportInfo { focused: Some(self.focused.get()), inner_rect: Some(desktop), ..ViewportInfo::default() });
         let place = Rect::from_center_size(desktop.center(), Vec2::splat(500.0));
-        self.windows.child_info(ViewportInfo { focused: Some(false), inner_rect: Some(place), outer_rect: Some(place), ..ViewportInfo::default() });
+        // The passes of the windows shown next report this place.
+        let stands_at = |place: Rect| {
+            self.windows.child_info(ViewportInfo {
+                focused: Some(false),
+                inner_rect: Some(place),
+                outer_rect: Some(place),
+                ..ViewportInfo::default()
+            });
+        };
+        stands_at(place);
         self.windows.frame(vec![], vec![], |ui| {
+            if self.beside.get() {
+                stands_at(place.translate(Vec2::new(1000.0, 0.0)));
+            }
             Palette::new("document", Some(self.floating.clone())).show(ui, |_, _| {});
+            if self.beside.get() {
+                stands_at(place);
+                Palette::new("tools", Some(WindowSpec::tool().owned(true))).show(ui, |_, _| {});
+            }
             let mut titles = Self::TITLES[..self.dialogs.get()].to_vec();
             if self.top_first.get() {
                 titles.reverse();
@@ -4149,6 +4168,31 @@ fn a_dialog_and_its_document_keep_their_places_while_the_app_is_inactive() {
                 "{title} is not moved"
             );
         }
+    }
+}
+
+/// A dialog over a tool palette alone, which cannot show above that palette while another app is active or while it is
+/// translucent, leaves a floating document beside it shown.
+#[trial]
+fn a_dialog_over_a_tool_palette_leaves_a_document_beside_it_shown_on_windows() {
+    let inactive = |bed: &DialogUnderDocument| {
+        bed.system.set_app_active(Some(false));
+        bed.focused.set(false);
+    };
+    let translucent = |bed: &DialogUnderDocument| bed.opacity.set(0.6);
+    let cases: [(&str, &dyn Fn(&DialogUnderDocument)); 2] = [("another app is active", &inactive), ("the dialog is translucent", &translucent)];
+    for (case, change) in cases {
+        let bed = DialogUnderDocument::on(Os::Windows);
+        bed.beside.set(true);
+        after_frames(4, || bed.frame());
+        bed.dialogs.set(1);
+        let opened = after_frames(8, || bed.frame());
+        assert!(DialogUnderDocument::lifted(&opened, "Levels").is_some(), "{case}: the dialog showed above the palette before");
+        let document = builder_titled(&opened, "document").0;
+        change(&bed);
+        let frames: Vec<Out> = (0..8).map(|_| bed.frame()).collect();
+        assert_eq!(DialogUnderDocument::lifted(&frames[7], "Levels"), None, "{case}: the dialog stays in the main window");
+        assert!(frames.iter().flat_map(|out| visibility_commands(out, document)).all(|shown| shown), "{case}: the document stays shown");
     }
 }
 

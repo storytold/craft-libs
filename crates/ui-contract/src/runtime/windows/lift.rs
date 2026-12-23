@@ -552,15 +552,21 @@ fn show_lifted(ctx: &Context, waiting: &Waiting, palettes: &[PaletteAt]) {
     // The popup stays in its owner until the app returns. So does a modal, and the palettes over it hide meanwhile. Over
     // a document the modal's window stays, as the document does, unless no owner would keep it up there.
     let away = app_away(ctx);
-    let over_document = over_lifted == Some(true) || below_palettes.clone().any(|palette| palette.document && overlaps(palette));
+    let over_document = below_palettes.clone().any(|palette| palette.document && overlaps(palette));
+    // The documents make way for a modal that stays inline only where it overlaps one.
+    let stays_inline = || {
+        if over_document {
+            shared(ctx, |shared| shared.lifts.stays_inline(owner, open.id));
+        }
+    };
     let kept_up = match os {
         Os::Mac => true,
         Os::Windows => owned,
         _ => owned && PerViewport::<Record>::with(ctx, window, |record| record.kept_above_owner(os)),
     };
-    if away && !(open.modal && over_document && kept_up) {
+    if away && !(open.modal && (over_document || over_lifted == Some(true)) && kept_up) {
         if open.modal {
-            shared(ctx, |shared| shared.lifts.stays_inline(owner, open.id));
+            stays_inline();
             return;
         }
         shared(ctx, |shared| {
@@ -580,12 +586,12 @@ fn show_lifted(ctx: &Context, waiting: &Waiting, palettes: &[PaletteAt]) {
             }
         }
         if !open.fading {
-            shared(ctx, |shared| shared.lifts.stays_inline(owner, open.id));
+            stays_inline();
         }
         return;
     }
     if palettes.iter().any(|palette| palette.above && palette.shown && overlaps(palette)) {
-        shared(ctx, |shared| shared.lifts.stays_inline(owner, open.id));
+        stays_inline();
         return;
     }
     // The owner keeps the first frame's paint while the lifted window opens.
