@@ -693,6 +693,18 @@ fn at_least_wide(mut spec: PanelSpec, width: f32) -> PanelSpec {
     spec
 }
 
+/// Raises a floating window's least height to hold its first open group as the column lays it out: its strip, under
+/// those of the minimized groups above it, and the tallest minimum of its panels (`least_of`). Groups below it scroll.
+/// A maximum height below that is raised with it.
+fn hold_first_group<P>(limits: &mut SizeLimits, groups: &[Group<P>], sizes: DockSizes, least_of: impl Fn(&P) -> f32) {
+    let Some((above, group)) = groups.iter().enumerate().find(|(_, group)| !group.minimized) else { return };
+    let body = group.panels.iter().map(least_of).fold(sizes.least, f32::max);
+    limits.min.y = sizes.strip * (above + 1) as f32 + body;
+    if let Some(max) = limits.max.as_mut() {
+        max.y = max.y.max(limits.min.y);
+    }
+}
+
 /// What every part of one pass reads.
 struct Scene<'s, P> {
     dock: Id,
@@ -3804,15 +3816,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                 .filter(|spec| spec.least_width_from_content && !spec.host_body)
                 .fold(scene.spec(&anchor).clone(), |limits, spec| at_least_wide(limits, spec.limits.min.x))
                 .limits;
-            // The least height holds the first open group as the column lays it out: its strip, under those of the
-            // minimized groups above it, and the tallest minimum of its panels. Groups below it scroll.
-            if let Some((above, group)) = window.groups().iter().enumerate().find(|(_, group)| !group.minimized) {
-                let body = group.panels.iter().map(|panel| scene.spec(panel).limits.min.y).fold(scene.sizes.least, f32::max);
-                limits.min.y = scene.sizes.strip * (above + 1) as f32 + body;
-                if let Some(max) = limits.max.as_mut() {
-                    max.y = max.y.max(limits.min.y);
-                }
-            }
+            hold_first_group(&mut limits, window.groups(), scene.sizes, |panel| scene.spec(panel).limits.min.y);
             let mut group = FloatingGroup::new(spec.label.clone(), opening.rect)
                 .keys(window_keys)
                 .limits(limits)
