@@ -641,7 +641,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
             let members_ui = C::MEMBERS.then(|| {
                 let builder = UiBuilder::new().max_rect(rows_rect).layout(child::column_layout(rtl)).scope_id(sub(id, "members"));
                 let members_ui = alloc::child(ui, builder);
-                let installed = Env::install_for(&members_ui, base_env.derive_local(|_| {}));
+                let installed = Env::install_for(&members_ui, base_env.derive_local(|scoped| scoped.sweep_group = None));
                 (members_ui, installed)
             });
             let mut members = Vec::new();
@@ -1310,6 +1310,7 @@ fn row_env(base: &Env, row: Id, facts: ItemFacts) -> Env {
         scoped.item = Some(facts.item);
         scoped.row = Some(row);
         scoped.item_facts = Some(Arc::new(facts));
+        scoped.sweep_group = None;
     })
 }
 

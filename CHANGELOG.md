@@ -4,6 +4,17 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-contract, craft-ui-widgets, craft-ui-patterns: a drag sets the check boxes of a group of rows
+
+- In a preferences page, a drag that starts on a check box sets every enabled check box of the same group it passes to
+  that box's new value, in both columns of a two-column group and in the rows the host draws. Before, the drag set no
+  box in the rows the page draws, since each stood in a row of its own.
+- Check boxes in `Field`s of one layout take one drag in every form, as check boxes shown directly in that layout
+  already did.
+- `Stack`, `Row` and `Grid` have `toggle_sweep` (`ContainerProps::toggle_sweep`): one drag sets the check boxes under
+  the container it crosses, in nested stacks and columns too. A nested container with its own `toggle_sweep`, a titled
+  section, a list's rows and a popup inside keep their own check boxes apart.
+
 ### craft-ui-contract: a solid scroll bar's thumb can be seen without the pointer on it
 
 - Under `ScrollBarRest::Solid` the thumb of a scroll area's bar and of a docked bar reaches the non-text contrast

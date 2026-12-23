@@ -290,6 +290,7 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
                 scoped.item = Some(item_id);
                 scoped.row = Some(rows::row_group(item_id));
                 scoped.item_facts = Some(std::sync::Arc::new(facts));
+                scoped.sweep_group = None;
             }),
         );
         let measured = measure(&mut |proposal| crate::runtime::measure::cell_widths(&ctx, || item.measure_in(ui, proposal)), detail, fits);
