@@ -1,11 +1,4 @@
-//! The Caps Lock state of a window's own Wayland connection.
-//!
-//! Wayland has no global keyboard query: the compositor sends the locked modifiers (`wl_keyboard.modifiers`) only to
-//! the client whose surface has the keyboard, right after the surface gets it and after each change. [`LockKeys`]
-//! binds a `wl_keyboard` of its own for every seat of the window's connection; a second connection would hear nothing.
-//!
-//! It needs no thread. The windowing library reads the connection's socket, which also sorts the events of the
-//! keyboards here into their private queue; [`LockKeys::caps_lock`] takes in what has arrived and does not wait.
+//! The Caps Lock state of a window's own Wayland connection ([`LockKeys`]).
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -25,7 +18,14 @@ const KEYBOARD_RELEASE_SINCE: u32 = 3;
 /// place.
 const LOCK: u32 = 1 << 1;
 
-/// The Caps Lock state a window's compositor reports; see the [module](self).
+/// The Caps Lock state a window's compositor reports.
+///
+/// Wayland has no global keyboard query: the compositor sends the locked modifiers (`wl_keyboard.modifiers`) only to
+/// the client whose surface has the keyboard, right after the surface gets it and after each change. This binds a
+/// `wl_keyboard` of its own for every seat of the window's connection; a second connection would hear nothing.
+///
+/// It needs no thread. The windowing library reads the connection's socket, which also sorts the events of the
+/// keyboards here into their private queue; [`LockKeys::caps_lock`] takes in what has arrived and does not wait.
 pub struct LockKeys {
     // Fields drop in this order: what was made from the connection goes before the window that keeps it open.
     queue: EventQueue<State>,
