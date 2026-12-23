@@ -157,13 +157,19 @@ pub(super) fn map_events<T: LayerTree>(
             CollectionEvent::Delete(keys) => events.push(LayersEvent::Delete(keys)),
             CollectionEvent::Toggle(edit) => toggle_events(edit, session.sweeps_for(cx.look, cx.eye_alt), &mut toggle_label, events),
             CollectionEvent::Rename(EditEvent::Commit { after, .. } | EditEvent::Set { after, .. }) => {
+                // What the field opened with, and whether the row may go without a name.
                 let current = match &after.key {
-                    LayerRowKey::Layer(id) => Some(tree.info(id).name),
-                    sub => sub_row_of(tree, sub).map(|row| row.label),
+                    LayerRowKey::Layer(id) => {
+                        let info = tree.info(id);
+                        Some((info.rename_draft.unwrap_or(info.name), info.name_optional))
+                    }
+                    sub => sub_row_of(tree, sub).map(|row| (row.label, false)),
                 };
                 let text = after.name.trim();
-                if let Some(current) = current
-                    && !text.is_empty()
+                // The typed name loses its outer spaces; one left as it was is no rename, whatever spaces it has.
+                if let Some((current, optional)) = current
+                    && (optional || !text.is_empty())
+                    && after.name != current
                     && text != current
                 {
                     events.push(LayersEvent::Rename { row: after.key.clone(), text: text.to_owned() });

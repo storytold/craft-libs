@@ -224,6 +224,13 @@ pub struct LayerInfo {
     pub lock_hint: Option<String>,
     /// Whether a double click or F2 renames the layer in place.
     pub renamable: bool,
+    /// What the rename field opens with, where that is not the shown name: an unnamed layer shows "<rectangle>" and
+    /// opens "rectangle". Left as it is, the layer isn't renamed. `None`, the default, opens the shown name.
+    pub rename_draft: Option<String>,
+    /// Whether the layer may go without a name: clearing the rename field then reports a
+    /// [`Rename`](super::panel::LayersEvent::Rename) with an empty text. Off by default, where an empty field renames
+    /// nothing.
+    pub name_optional: bool,
     /// Clipped to the layer below: the row's clip arrow and indent.
     pub clipped: bool,
     /// Linked to other layers: the link indicator.
@@ -321,6 +328,8 @@ impl LayerInfo {
             background: false,
             lock_hint: None,
             renamable: true,
+            rename_draft: None,
+            name_optional: false,
             clipped: false,
             linked: false,
             blend_key: String::from("normal"),
