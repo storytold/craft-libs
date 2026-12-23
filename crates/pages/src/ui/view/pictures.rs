@@ -228,7 +228,7 @@ impl Component for PagePictures<'_> {
             // with a neighbouring page (a trimmed band, or a page sharing the edge) the clip
             // keeps the seam, so this page's overscan cannot overwrite the neighbour.
             let eps = 1.0 / ppp;
-            let shares = |edge: f32, neighbour: fn(&PlacedPage) -> f32| {
+            let shares_y = |edge: f32, neighbour: fn(&PlacedPage) -> f32| {
                 self.pages.iter().any(|other| {
                     other.page != placed.page
                         && (neighbour(other) - edge).abs() < eps
@@ -236,11 +236,19 @@ impl Component for PagePictures<'_> {
                         && other.rect.min.y < placed.rect.max.y
                 })
             };
+            let shares_x = |edge: f32, neighbour: fn(&PlacedPage) -> f32| {
+                self.pages.iter().any(|other| {
+                    other.page != placed.page
+                        && (neighbour(other) - edge).abs() < eps
+                        && other.rect.max.x > placed.rect.min.x
+                        && other.rect.min.x < placed.rect.max.x
+                })
+            };
             let grow = [
-                top == 0.0,
-                bottom >= placed.rect.height() - eps,
-                !shares(placed.rect.min.x, |other| other.rect.max.x),
-                !shares(placed.rect.max.x, |other| other.rect.min.x),
+                top == 0.0 && !shares_x(placed.rect.min.y, |other| other.rect.max.y),
+                bottom >= placed.rect.height() - eps && !shares_x(placed.rect.max.y, |other| other.rect.min.y),
+                !shares_y(placed.rect.min.x, |other| other.rect.max.x),
+                !shares_y(placed.rect.max.x, |other| other.rect.min.x),
             ];
             let band = pixel_bounds(band, ppp, grow);
             painter.painter = base.with_clip_rect(band);
@@ -251,7 +259,7 @@ impl Component for PagePictures<'_> {
                 // Only a picture of this region: another region's stand-in would sit in the wrong place.
                 if matches!(state, TextureState::Ready(_)) {
                     let (target, fit) = texel_aligned(detail.rect, &state, ppp, false);
-                    details.paint(&painter, target, &state, &paint.fit(fit));
+                    details.paint(&painter, target, &state, &paint.fit(fit).paper_overscan(false));
                 }
             }
         }
@@ -277,24 +285,23 @@ impl Component for PagePictures<'_> {
 /// the renderer's rounding.
 const ASPECT_TOLERANCE: f32 = 0.01;
 
-/// `rect` grown out to whole device pixels, plus one pixel on each flagged side (`[top, bottom,
+/// `rect` bounded by whole device pixels, grown one pixel on each flagged side (`[top, bottom,
 /// left, right]`): the smallest pixel-aligned rect containing it and, on the flagged sides, the
 /// fractional paper edge around it. The placed rect's corner is snapped to the nearest pixel
 /// while the page frame behind the picture stays fractional, so the frame can extend up to half
 /// a pixel beyond the placed rect on the near edges (and the far edges by rounding); the extra
-/// pixel puts the picture over the frame's antialiased edge there. Unflagged sides stay on the
-/// pixel boundary, so a seam shared with a neighbouring page is never overshot. A rect with no
-/// area stays as it is.
+/// pixel puts the picture over the frame's antialiased edge there. Unflagged sides round to the
+/// nearest pixel — the same rule placed rects snap with — so both neighbours at a shared seam
+/// clip on the one snapped coordinate and neither overshoots it. A rect with no area stays as it
+/// is.
 fn pixel_bounds(rect: Rect, ppp: f32, grow: [bool; 4]) -> Rect {
     if !(ppp.is_finite() && ppp > 0.0) || rect.width() <= 0.0 || rect.height() <= 0.0 {
         return rect;
     }
     let [top, bottom, left, right] = grow;
-    let extra = |on: bool| if on { 1.0 } else { 0.0 };
-    Rect::from_min_max(
-        pos2(((rect.min.x * ppp).floor() - extra(left)) / ppp, ((rect.min.y * ppp).floor() - extra(top)) / ppp),
-        pos2(((rect.max.x * ppp).ceil() + extra(right)) / ppp, ((rect.max.y * ppp).ceil() + extra(bottom)) / ppp),
-    )
+    let lo = |v: f32, grow: bool| if grow { (v * ppp).floor() - 1.0 } else { (v * ppp).round() };
+    let hi = |v: f32, grow: bool| if grow { (v * ppp).ceil() + 1.0 } else { (v * ppp).round() };
+    Rect::from_min_max(pos2(lo(rect.min.x, left) / ppp, lo(rect.min.y, top) / ppp), pos2(hi(rect.max.x, right) / ppp, hi(rect.max.y, bottom) / ppp))
 }
 
 /// Where a `picture` of `rect` shows: covering the whole pixels of `rect`, when the picture is
