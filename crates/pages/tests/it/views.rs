@@ -2363,6 +2363,30 @@ fn a_right_to_left_view_with_a_cover_opens_on_the_cover() {
     );
 }
 
+/// Left to right, the content is at least two covers wide, so a lone cover past the view's width sits right of where a
+/// new view starts; the view opens with the cover's left edge showing.
+#[trial]
+fn a_left_to_right_view_with_a_cover_past_the_view_opens_on_the_cover() {
+    let (_fixture, _, out) = layout_rig(
+        1,
+        state_with(|s| {
+            s.continuous = false;
+            s.display = PageDisplay::TwoUp;
+            s.cover = true;
+            s.fit = Fit::None;
+            s.zoom = 2.0;
+        }),
+    );
+    let shown = out.borrow();
+    let (cover, view) = (shown.rects[0], f64::from(shown.view.width()));
+    assert!(cover.x0 >= view, "precondition: at x = 0 the cover {cover:?} is past a view {view} wide");
+    assert!(
+        cover.x0 >= shown.offset.0 && cover.x0 < shown.offset.0 + view,
+        "the cover shows from its left edge: {cover:?} at {:?} in a view {view} wide",
+        shown.offset
+    );
+}
+
 /// In a continuous view the current page is the one that shows the most of itself, the topmost of a tie; the page
 /// gone to stays current while it shows wholly or as much as any other, as the reader scrolls (production's rule,
 /// not the page under the view's middle).

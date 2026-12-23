@@ -89,7 +89,8 @@ pub struct PageViewState {
     pub display: PageDisplay,
     /// Every page scrolls past; off shows one row (a page or a spread) at a time.
     pub continuous: bool,
-    /// Two-page spreads start with the first page alone.
+    /// Two-page spreads start with the first page alone. A new two-page view with no offset placed and
+    /// no go-to moves sideways just far enough to show the cover.
     pub cover: bool,
     /// Right-to-left reading order ([`LayoutOptions::rtl`]): two-page spreads are the mirror image
     /// of left to right, the earlier page of each pair on the right and the cover alone left of the
@@ -1132,15 +1133,28 @@ fn run_pass(
     if reposition && let Some(top) = state.go_to {
         state.offset = go_to_offset(top, &geo, state.continuous, state.offset, (vw, vh), &build.spacing, build.go_to_place);
     }
-    // Left to right, a new view starts at x = 0, where reading begins. Right to left, two-page spreads begin at their
-    // right edge, so a new view with no offset placed and no go-to starts at the right edge of the current row; else a
-    // spread wider than the view would open on its later page and the first Left would turn past the earlier one
-    // unseen. The row's edge, not the content's: a cover sits left of the centre line, and a wider spread after it
-    // would put the content's right edge past it.
-    if mem.offset.is_none() && state.go_to.is_none() && state.rtl && state.display == PageDisplay::TwoUp && state.offset.0 == 0.0 {
+    // Left to right, a new view starts at x = 0, where reading begins, unless its current row does not show there: a
+    // cover sits right of the centre line of content at least two covers wide, so in a narrow view it can start past
+    // it. The view then moves just far enough to show the row, or to the row's left edge when it is wider than the
+    // view. Right to left, two-page spreads begin at their right edge, so a new view starts at the right edge of the
+    // current row; else a spread wider than the view would open on its later page and the first Left would turn past
+    // the earlier one unseen. The row's edge, not the content's: a cover sits left of the centre line, and a wider
+    // spread after it would put the content's right edge past it. Both apply to a view with no offset placed and no
+    // go-to.
+    if mem.offset.is_none() && state.go_to.is_none() && state.display == PageDisplay::TwoUp && state.offset.0 == 0.0 {
         let (lo, hi) = offset_range(geo.doc.x0, geo.doc.x1, vw);
-        let right = row_rect(&geo, state.current, &build.layout_options(&state)).map_or(hi, |row| row.x1 + build.spacing.side - vw);
-        state.offset.0 = clamp_between(right, lo, hi);
+        let side = build.spacing.side;
+        let row = row_rect(&geo, state.current, &build.layout_options(&state));
+        let x = match row {
+            Some(row) if state.rtl => row.x1 + side - vw,
+            None if state.rtl => hi,
+            Some(row) if row.width() + 2.0 * side <= vw => clamp_between(0.0, row.x1 + side - vw, row.x0 - side),
+            Some(row) => row.x0 - side,
+            None => 0.0,
+        };
+        if state.rtl || x != 0.0 {
+            state.offset.0 = clamp_between(x, lo, hi);
+        }
     }
     state.zoom = geo.scale / SCREEN_POINTS_PER_POINT;
 
