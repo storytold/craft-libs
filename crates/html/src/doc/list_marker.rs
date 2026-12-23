@@ -153,7 +153,8 @@ impl List {
         let label = own.label?;
         let ordered = label.format != NumFormat::Bullet;
         // On the list's first level this is the number of the item itself, for a writer that opens
-        // the list again after other text.
+        // the list again after other text. Not below it: such a writer opens the levels above with
+        // the same number, and their next item would count on from that.
         let start = if ordered && above.iter().all(|level| level.label.is_none()) { own.at? } else { own.start };
         let fits = if ordered {
             let shown = levels.get(..=usize::from(level))?.iter().rev().take(label.shown.into());
