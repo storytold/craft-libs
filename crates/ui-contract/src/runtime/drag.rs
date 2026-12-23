@@ -1667,32 +1667,20 @@ pub(crate) struct Ghost {
 }
 
 /// The running session's ghost data for the running viewport. The window the session moves lies over the mark of a
-/// target in another window, which would otherwise show only through it. Where the platform lifts drop marks
-/// ([`windows::lifts_drop_marks`]) the mark paints in a window above both, which stays in place while the drag goes on.
-/// The target's own window paints it until that one is on the screen, and throughout where that one shows only the mark's
-/// opaque lines ([`windows::mark_is_lifted`]). Elsewhere it paints in the target's window and also in
-/// the window the session moves, mapped to the same desktop place.
+/// target in another window, so a window above both shows the mark, which stays in place while the drag goes on
+/// ([`windows::lift_drop_mark`]). The target's own window paints it until that one is on the screen, and throughout where
+/// that one shows only the mark's opaque lines ([`windows::mark_is_lifted`]).
 pub(crate) fn ghost(ctx: &Context) -> Option<Ghost> {
     if delivering(ctx) {
         return None;
     }
     let viewport = pass::current_viewport(ctx);
-    let (preview, env, mark, moves_this, would_take) = board(ctx, |board| {
-        board.session.as_ref().map(|session| {
-            (session.preview.clone(), session.env.clone(), session.mark.clone(), session.moving.viewport == Some(viewport), session.would_take)
-        })
+    let (preview, env, mark, would_take) = board(ctx, |board| {
+        board.session.as_ref().map(|session| (session.preview.clone(), session.env.clone(), session.mark.clone(), session.would_take))
     })?;
     let mark = mark.and_then(|mark| {
-        let (scale, offset) = if mark.viewport == viewport {
-            (1.0, Vec2::ZERO)
-        } else if let Some(scale) = windows::shows_mark_of(ctx, viewport, mark.viewport) {
-            (scale, Vec2::ZERO)
-        } else if moves_this && !windows::lifts_drop_marks(ctx) {
-            (1.0, WindowHost::of(ctx).offset_between(mark.viewport, viewport)?)
-        } else {
-            return None;
-        };
-        Some((mark.shown.mapped(|point| point * scale + offset), mark.tokens))
+        let scale = if mark.viewport == viewport { 1.0 } else { windows::shows_mark_of(ctx, viewport, mark.viewport)? };
+        Some((mark.shown.mapped(|point| point * scale), mark.tokens))
     });
     Some(Ghost { preview, env, mark, paints_mark: !windows::mark_is_lifted(ctx, viewport), would_take })
 }

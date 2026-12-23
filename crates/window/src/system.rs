@@ -3,7 +3,7 @@
 //! with the monitors from a listing the app supplies, `FakeSystem` the scripted implementation for tests.
 
 use craft_behavior::Monitor;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 #[cfg(not(target_arch = "wasm32"))]
 use std::time::{Duration, Instant};
 
@@ -66,7 +66,30 @@ pub struct DesktopPointer {
     pub pixels: Option<[f32; 2]>,
 }
 
-/// OS services the multi-window driver reads. Every method runs in the UI's `set_input`, outside every egui lock.
+/// A rect of a [`RectsWindow`], filled with one colour.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FilledRect {
+    /// Its left, top, right and bottom, in physical pixels from the window's top left corner.
+    pub rect: [i32; 4],
+    /// Its red, green, blue and alpha, the colours multiplied by the alpha.
+    pub color: [u8; 4],
+}
+
+/// A window of the window system that shows filled rects above the other windows and nothing else: it is see-through
+/// elsewhere, lets the pointer through and never takes the focus. It closes when dropped.
+pub trait RectsWindow: Send {
+    /// Shows `rects`, each over the ones before it, in place of what the window showed, and puts the window above every
+    /// other. The window's top left corner is at `origin` on the desktop and it is `size` large, in physical pixels; the
+    /// rects show only inside it. Returns false when the window system failed the window, which then shows nothing it can
+    /// be relied on for: drop it.
+    fn show(&mut self, origin: [i32; 2], size: [u32; 2], rects: &[FilledRect]) -> bool;
+
+    /// Shows nothing until the next [`show`](Self::show). Returns as that does.
+    fn hide(&mut self) -> bool;
+}
+
+/// OS services the multi-window driver uses. Every method runs outside every egui lock, and each that reads runs in the
+/// UI's `set_input`.
 pub trait WindowSystem: Send + Sync {
     /// The system pointer in desktop points, or `None` where the platform does not tell (Wayland, the web).
     fn desktop_pointer(&self) -> Option<[f32; 2]>;
@@ -105,6 +128,12 @@ pub trait WindowSystem: Send + Sync {
 
     /// The connected monitors.
     fn monitors(&self) -> Vec<Monitor>;
+
+    /// Opens a [`RectsWindow`], which shows nothing yet, for an app whose windows are X11 windows. `None` where the
+    /// platform has none or the window system gives none.
+    fn open_rects(&self) -> Option<Box<dyn RectsWindow>> {
+        None
+    }
 }
 
 /// A platform with none of the services: the pointer is unknown and no monitors are listed.
@@ -135,7 +164,7 @@ impl WindowSystem for NoWindows {
 
 /// The running platform's services. AppKit tells the pointer, the primary button, Cmd and whether the app is active on
 /// macOS, and Core Graphics the state of a key (with the `appkit` feature); Windows tells the pointer, the mouse buttons and Ctrl; elsewhere
-/// none is told. It lists no monitors.
+/// none is told. It lists no monitors. Linux and the BSDs have a [`RectsWindow`] on X11, XWayland included.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct SystemWindows;
 
@@ -263,6 +292,11 @@ impl WindowSystem for SystemWindows {
 
     fn monitors(&self) -> Vec<Monitor> {
         Vec::new()
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd"))]
+    fn open_rects(&self) -> Option<Box<dyn RectsWindow>> {
+        Some(Box::new(crate::x11::Rects::open()?))
     }
 }
 
@@ -474,6 +508,10 @@ impl WindowSystem for ListingWindows {
 
     fn app_active(&self) -> Option<bool> {
         SystemWindows.app_active()
+    }
+
+    fn open_rects(&self) -> Option<Box<dyn RectsWindow>> {
+        SystemWindows.open_rects()
     }
 
     /// The monitors of the last listing that succeeded, listed again once [`RELIST_AFTER`] has passed since the last
@@ -714,7 +752,7 @@ fn from_edges(left: i32, top: i32, right: i32, bottom: i32) -> Option<([i32; 2],
 }
 
 /// A scripted system: the pointer, the button, modifier and key state, whether the app is active and the monitors are
-/// set by the test.
+/// set by the test, which also reads what the open [`RectsWindow`] shows.
 #[derive(Debug, Default)]
 pub struct FakeSystem {
     state: Mutex<FakeState>,
@@ -731,6 +769,64 @@ struct FakeState {
     /// Whether the app is active; `None` where the platform does not tell.
     active: Option<bool>,
     monitors: Vec<Monitor>,
+    rects: Arc<Mutex<FakeRectsState>>,
+}
+
+/// What a [`RectsWindow`] of a [`FakeSystem`] shows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ShownRects {
+    /// The window's top left corner on the desktop, in physical pixels.
+    pub origin: [i32; 2],
+    /// Its size in physical pixels.
+    pub size: [u32; 2],
+    /// The rects, each over the ones before it.
+    pub rects: Vec<FilledRect>,
+}
+
+/// The windows of filled rects of a [`FakeSystem`].
+#[derive(Debug, Default)]
+struct FakeRectsState {
+    refused: bool,
+    asked: usize,
+    /// The open windows with what each shows, by the number of the call that opened it.
+    open: Vec<(usize, Option<ShownRects>)>,
+}
+
+/// One of them.
+struct FakeRects {
+    number: usize,
+    state: Arc<Mutex<FakeRectsState>>,
+}
+
+impl FakeRects {
+    fn put(&self, shown: Option<ShownRects>) -> bool {
+        let mut state = lock(&self.state);
+        if let Some((_, held)) = state.open.iter_mut().find(|(number, _)| *number == self.number) {
+            *held = shown;
+        }
+        !state.refused
+    }
+}
+
+impl RectsWindow for FakeRects {
+    fn show(&mut self, origin: [i32; 2], size: [u32; 2], rects: &[FilledRect]) -> bool {
+        self.put(Some(ShownRects { origin, size, rects: rects.to_vec() }))
+    }
+
+    fn hide(&mut self) -> bool {
+        self.put(None)
+    }
+}
+
+impl Drop for FakeRects {
+    fn drop(&mut self) {
+        lock(&self.state).open.retain(|(number, _)| *number != self.number);
+    }
+}
+
+/// Locks `state`. A poisoned lock still holds consistent plain data.
+fn lock<T>(state: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    state.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 impl FakeSystem {
@@ -779,10 +875,27 @@ impl FakeSystem {
         self.with(|state| state.monitors = monitors);
     }
 
+    /// Makes the system refuse to open a [`RectsWindow`] and fail the open ones, or serve them again.
+    pub fn refuse_rects(&self, refused: bool) {
+        lock(&self.rects()).refused = refused;
+    }
+
+    /// How many times a [`RectsWindow`] was asked for.
+    pub fn rects_asked(&self) -> usize {
+        lock(&self.rects()).asked
+    }
+
+    /// What each open [`RectsWindow`] shows: `None` for one that shows nothing.
+    pub fn open_rects_windows(&self) -> Vec<Option<ShownRects>> {
+        lock(&self.rects()).open.iter().map(|(_, shown)| shown.clone()).collect()
+    }
+
+    fn rects(&self) -> Arc<Mutex<FakeRectsState>> {
+        self.with(|state| Arc::clone(&state.rects))
+    }
+
     fn with<R>(&self, f: impl FnOnce(&mut FakeState) -> R) -> R {
-        // A poisoned lock still holds consistent plain data.
-        let mut guard = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        f(&mut guard)
+        f(&mut lock(&self.state))
     }
 }
 
@@ -818,6 +931,21 @@ impl WindowSystem for FakeSystem {
 
     fn monitors(&self) -> Vec<Monitor> {
         self.with(|state| state.monitors.clone())
+    }
+
+    fn open_rects(&self) -> Option<Box<dyn RectsWindow>> {
+        let state = self.rects();
+        let number = {
+            let mut state = lock(&state);
+            state.asked += 1;
+            if state.refused {
+                return None;
+            }
+            let number = state.asked;
+            state.open.push((number, None));
+            number
+        };
+        Some(Box::new(FakeRects { number, state }))
     }
 }
 

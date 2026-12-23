@@ -38,17 +38,12 @@ mod imp {
     use x11rb::protocol::xproto::ModMask;
     use x11rb::rust_connection::RustConnection;
 
-    /// The process's one connection, opened at the first read; `None` without an X server or without XKB on it.
-    static CONNECTION: OnceLock<Option<RustConnection>> = OnceLock::new();
-
+    /// The process's X connection, once the server took XKB on it at the first read; `None` without either.
     fn connection() -> Option<&'static RustConnection> {
-        CONNECTION
-            .get_or_init(|| {
-                let (connection, _) = x11rb::connect(None).ok()?;
-                let supported = xkb::use_extension(&connection, 1, 0).ok()?.reply().ok()?.supported;
-                supported.then_some(connection)
-            })
-            .as_ref()
+        static SUPPORTED: OnceLock<bool> = OnceLock::new();
+        let (connection, _) = crate::x11::connection()?;
+        let ask = || Some(xkb::use_extension(connection, 1, 0).ok()?.reply().ok()?.supported);
+        SUPPORTED.get_or_init(|| ask().unwrap_or(false)).then_some(connection)
     }
 
     /// One round trip per call; the caller reads once per pass. An error answers off.

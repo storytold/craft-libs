@@ -9,7 +9,7 @@ use super::host::desktop_scale_of;
 use super::native::{WindowAction, act};
 use super::shell::{SeeThrough, base_shell, os_of, see_through};
 use super::viewport::{ViewportOpen, show_viewport, stands_above_layers, take_close_request, yield_to_inline_popup};
-use super::{Cut, FOCUS_HANDOFF_WAIT, Record, WindowHost, WindowLevel, WindowSpec, app_away, is_document, opens_over, shared};
+use super::{Cut, FOCUS_HANDOFF_WAIT, Record, WindowHost, WindowLevel, WindowSpec, app_away, is_document, mark_window, opens_over, shared};
 use crate::runtime::egui::{areas, files, input as raw_input, pass, viewports};
 use crate::runtime::frame::{PerViewport, WindowInput, window_input};
 use crate::runtime::memory::{sub, unique};
@@ -662,13 +662,6 @@ fn open_lift(ctx: &Context, lift: &LiftWindow, mut body: impl FnMut(&mut egui::U
     Some(on_screen)
 }
 
-/// Whether the drop marks of this platform are lifted above a window a drag moves ([`lift_drop_mark`]). The mark's window
-/// is as large as the target's, so it must show what lies behind it: where a window is never see-through it is cut to the
-/// mark. Where only a compositor makes a window see-through, no mark is lifted.
-pub(crate) fn lifts_drop_marks(ctx: &Context) -> bool {
-    see_through(ctx) != SeeThrough::WithCompositor
-}
-
 /// The drop mark a window above the palettes shows ([`lift_drop_mark`]).
 #[derive(Clone, Copy)]
 pub(super) struct MarkOf {
@@ -693,14 +686,15 @@ pub(super) struct MarkOf {
 /// screen ([`mark_is_lifted`]). One that never is ([`SeeThrough::Never`]) is cut to the mark's opaque lines ([`is_cut`])
 /// and the target's window paints the whole mark under it. Where no window can be placed, or it does not open or take its
 /// shape, the target's window alone paints the mark, which then shows through the moved window as far as that one is faded.
+///
+/// On X11 one window outside egui shows the opaque lines instead ([`mark_window`]), as the root's pass ends.
 pub(crate) fn lift_drop_mark(ctx: &Context, moving: Id) {
     let moving = viewports::viewport_id(moving);
-    if !lifts_drop_marks(ctx) || crate::runtime::measure::active(ctx) || !base_shell(ctx).window_positions() {
+    if mark_window::is_used(ctx) {
+        mark_window::note_moving(ctx, moving);
         return;
     }
-    let Some((drag, marked)) = drag::marked_window(ctx, moving) else { return };
-    // While the app is away the palettes stand among the ordinary windows behind the other app's windows.
-    let marked = marked.filter(|_| !app_away(ctx));
+    let Some((drag, marked)) = lifted_mark(ctx, moving) else { return };
     let targets = shared(ctx, |shared| {
         let (of, targets) = &mut shared.lifts.marked;
         if *of != Some(drag) {
@@ -716,6 +710,34 @@ pub(crate) fn lift_drop_mark(ctx: &Context, moving: Id) {
     }
 }
 
+/// While a drag moves the window `moving`: the root frame the drag began in, and the window, if any, whose drop mark shows
+/// above it now. `None` without such a drag, and where no window can be placed.
+pub(super) fn lifted_mark(ctx: &Context, moving: ViewportId) -> Option<(u64, Option<ViewportId>)> {
+    if crate::runtime::measure::active(ctx) || !base_shell(ctx).window_positions() {
+        return None;
+    }
+    let (drag, marked) = drag::marked_window(ctx, moving)?;
+    // While the app is away the palettes stand among the ordinary windows behind the other app's windows.
+    Some((drag, marked.filter(|_| !app_away(ctx))))
+}
+
+/// The window of a drop target as it stands on the desktop.
+pub(super) struct MarkPlace {
+    facts: viewports::Facts,
+    /// Its content, in its points.
+    pub(super) inner: Rect,
+}
+
+/// Where the drop marks of `target` show, `None` while a window above it can show none.
+pub(super) fn mark_place(ctx: &Context, target: ViewportId) -> Option<MarkPlace> {
+    if !opens_over(ctx, target) {
+        return None;
+    }
+    let facts = PerViewport::<Record>::with_existing(ctx, target, |record| record.facts).flatten()?;
+    let inner = facts.inner.filter(|inner| !facts.minimized && inner.is_positive() && inner.is_finite())?;
+    Some(MarkPlace { facts, inner })
+}
+
 /// Opens or keeps the window above the palettes for the drop marks of `target`, while a drag moves the window `moving`.
 /// It shows the running drag's mark when `shows`, else nothing.
 fn show_mark_window(ctx: &Context, moving: ViewportId, target: ViewportId, shows: bool) {
@@ -728,12 +750,11 @@ fn show_mark_window(ctx: &Context, moving: ViewportId, target: ViewportId, shows
         let refused = lifts.failed.iter_mut().find(|(_, failed, _)| *failed == layer).map(|(_, _, shown)| *shown = frame);
         (refused.is_some(), lifts.shown.iter().find(|lift| lift.layer == layer).map(|lift| lift.owner))
     });
-    if refused || !opens_over(ctx, target) {
+    if refused {
         return;
     }
+    let Some(MarkPlace { facts, inner }) = mark_place(ctx, target) else { return };
     let facts_of = |window: ViewportId| PerViewport::<Record>::with_existing(ctx, window, |record| record.facts).flatten();
-    let Some(facts) = facts_of(target).filter(|facts| !facts.minimized) else { return };
-    let Some(inner) = facts.inner.filter(|inner| inner.is_positive() && inner.is_finite()) else { return };
     let owner = kept.unwrap_or_else(|| {
         let has_focus = |window: &ViewportId| facts_of(*window).is_some_and(|facts| facts.focus_reported);
         let open = viewports::reported(ctx).into_iter().map(|(window, _)| window);
@@ -792,14 +813,19 @@ pub(crate) fn is_cut(ctx: &Context, window: ViewportId) -> bool {
 
 /// Takes `parts`, in points, as the opaque parts of the running window, one that is cut ([`is_cut`]): once its pass has
 /// painted, the window ends at their edges, on whole physical pixels.
-pub(crate) fn cut_to(ctx: &Context, parts: &[Rect]) {
+pub(crate) fn cut_to(ctx: &Context, parts: impl Iterator<Item = Rect>) {
     let scale = ctx.pixels_per_point();
-    let pixels = |rect: &Rect| [rect.min.x, rect.min.y, rect.max.x, rect.max.y].map(|at| (at * scale).round() as i32);
+    let parts = parts.map(|part| pixels_of(part, scale)).collect();
     PerViewport::<Record>::with(ctx, pass::current_viewport(ctx), |record| {
         if let Some(cut) = &mut record.cut {
-            cut.parts = parts.iter().map(pixels).collect();
+            cut.parts = parts;
         }
     });
+}
+
+/// The left, top, right and bottom of `rect`, in points, on whole physical pixels.
+pub(super) fn pixels_of(rect: Rect, pixels_per_point: f32) -> [i32; 4] {
+    [rect.min.x, rect.min.y, rect.max.x, rect.max.y].map(|at| (at * pixels_per_point).round() as i32)
 }
 
 /// `rect` of a window with the desktop scale `scale` ([`desktop_scale_of`]), in the space the app's windows share.

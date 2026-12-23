@@ -31,6 +31,7 @@ mod band;
 mod hit;
 mod host;
 pub(crate) mod lift;
+mod mark_window;
 mod native;
 mod placement;
 mod shell;
@@ -49,8 +50,9 @@ pub(crate) use host::{clear_source_pointer, end_tracked_move, note_moved_pointer
 pub(crate) use lift::has_lift_state;
 pub(crate) use lift::{
     LiftOpen, LiftedButtons, begin_liftable, cut_to, finish_lifted_input, is_cut, keep_lifted_ghost, lift_drop_mark, lift_layer, lifted_input,
-    lifts_drop_marks, mark_is_lifted, shows_mark, shows_mark_of,
+    mark_is_lifted, shows_mark, shows_mark_of,
 };
+pub(crate) use mark_window::note_mark;
 #[cfg(windows)]
 #[doc(hidden)]
 pub use native::route_root;
@@ -186,6 +188,8 @@ pub(crate) struct Shared {
     document_popups: Vec<(ViewportId, Vec<Rect>)>,
     /// The layers shown in windows above the palettes ([`lift_layer`]).
     lifts: lift::Lifts,
+    /// The window that shows the drop mark above the palettes on X11 ([`mark_window::settle`]).
+    mark_window: mark_window::MarkWindow,
     /// The app's windows from the one focused longest ago to the one focused last: the stacking order of
     /// overlapping windows.
     stacking: Vec<ViewportId>,
@@ -1311,6 +1315,7 @@ pub(crate) fn end(ctx: &Context) {
     lift::drop_closed_owners(ctx);
     follow_documents(ctx);
     let app_focused = follow_activity(ctx);
+    mark_window::settle(ctx);
     follow_overlays(ctx);
     follow_layout(ctx, viewports::current(ctx).focused);
     follow_system_reader(ctx, app_focused);

@@ -14,7 +14,7 @@ use crate::style::{Corners, Ink, RuleWidth, StyleColor, SurfaceKind, UiTokens, r
 use craft_behavior::{Flow, IconId};
 use craft_theme::variant::Tone;
 use egui::emath::GuiRounding as _;
-use egui::{Context, CornerRadius, Pos2, Rect, Vec2, vec2};
+use egui::{Color32, Context, CornerRadius, Pos2, Rect, Vec2, vec2};
 use std::cell::RefCell;
 
 /// The end hook's painter of the ghost layer: pass it to `InstallSpec::frame_layers`. The drag preview paints in the
@@ -228,7 +228,8 @@ fn paint_in_region(ctx: &Context, region: cursor::CursorRegion, art: &Art, at: P
 /// or beside what the target keeps clear.
 fn paint_drag(ctx: &Context, env: &Env, painter: &egui::Painter, session: &drag::Ghost) {
     if let Some((drag::Marked { mark, beside }, tokens)) = session.mark.as_ref().filter(|_| session.paints_mark) {
-        paint_mark(painter, tokens, *mark);
+        let rects = paint_mark(painter, tokens, *mark);
+        windows::note_mark(ctx, rects.halos.into_iter().chain(rects.bands));
         if let DragPreview::Named(name) = &session.preview {
             let record = RefCell::new(PaintRecord::default());
             let flag_mark = env.get::<crate::primitives::FlagMark>();
@@ -507,41 +508,53 @@ fn mark_half(tokens: &UiTokens, ppp: f32) -> f32 {
 fn paint_cut_mark(ctx: &Context, root: &UiTokens, painter: &egui::Painter, mark: Option<(DropMark, &UiTokens)>) {
     let tokens = mark.map_or(root, |(_, tokens)| tokens);
     painter.rect_filled(ctx.viewport_rect(), CornerRadius::ZERO, rule_look(tokens, RuleKind::DropMark).color);
-    let lines = mark.map(|(mark, _)| paint_mark(painter, tokens, mark));
-    windows::cut_to(ctx, &lines.unwrap_or_default());
+    let rects = mark.map(|(mark, _)| paint_mark(painter, tokens, mark)).unwrap_or_default();
+    windows::cut_to(ctx, rects.halos.iter().map(|(halo, _)| *halo));
+}
+
+/// The filled rects of a drop mark, on whole physical pixels, in the order they paint in.
+#[derive(Default)]
+struct MarkRects {
+    /// The translucent wash of a region.
+    wash: Option<(Rect, Color32)>,
+    /// The halos, which are the mark's opaque part, then the bands inside them. Every halo comes before any band, so the
+    /// halo of one side never covers the band of the side before it.
+    halos: Vec<(Rect, Color32)>,
+    bands: Vec<(Rect, Color32)>,
 }
 
 /// The drop mark: bands of the drop rule on a halo of the panel surface one thin stroke wide, so the mark reads over
 /// any content. An area mark is the same band along the inside of its rect; a region is also washed with the rule's
-/// colour, so the area the payload takes reads as one piece, and carries its line band. Returns the halos, which are the
-/// mark's opaque part, on whole physical pixels.
-fn paint_mark(painter: &egui::Painter, tokens: &UiTokens, mark: DropMark) -> Vec<Rect> {
+/// colour, so the area the payload takes reads as one piece, and carries its line band.
+fn mark_rects(tokens: &UiTokens, mark: DropMark, ppp: f32) -> MarkRects {
     let look = rule_look(tokens, RuleKind::DropMark);
-    let ppp = painter.ctx().pixels_per_point();
     let (width, half) = (mark_reach(tokens, ppp).0, mark_half(tokens, ppp));
     let outline = |rect: Rect| {
         let inside = rect.shrink(half);
         let corners = [inside.left_top(), inside.right_top(), inside.right_bottom(), inside.left_bottom()];
         (0..corners.len()).map(move |at| (corners[at], corners[(at + 1) % corners.len()]))
     };
-    let segments: Vec<(Pos2, Pos2)> = match mark {
-        DropMark::Line { from, to } => vec![(from, to)],
-        DropMark::Into(rect) => outline(rect).collect(),
-        DropMark::Region { area, line } => {
-            painter.rect_filled(area, CornerRadius::ZERO, look.color.gamma_multiply(craft_theme::Opacity::WASH));
-            outline(area).chain(line.map(|[from, to]| (from, to))).collect()
-        }
-        DropMark::None => return Vec::new(),
+    let (segments, washed): (Vec<(Pos2, Pos2)>, Option<Rect>) = match mark {
+        DropMark::Line { from, to } => (vec![(from, to)], None),
+        DropMark::Into(rect) => (outline(rect).collect(), None),
+        DropMark::Region { area, line } => (outline(area).chain(line.map(|[from, to]| (from, to))).collect(), Some(area)),
+        DropMark::None => return MarkRects::default(),
     };
-    let band = |(from, to): (Pos2, Pos2), half: f32| Rect::from_two_pos(from, to).expand(half);
-    // Every halo before any band, so the halo of one side never covers the band of the side before it.
-    let panel = crate::style::rgba_color(tokens.color.surface.panel);
-    let halos: Vec<Rect> = segments.iter().map(|&segment| band(segment, half).round_to_pixels(ppp)).collect();
-    for &halo in &halos {
-        painter.rect_filled(halo, CornerRadius::ZERO, panel);
+    let bands = |half: f32, color: Color32| -> Vec<_> {
+        segments.iter().map(|&(from, to)| (Rect::from_two_pos(from, to).expand(half).round_to_pixels(ppp), color)).collect()
+    };
+    MarkRects {
+        wash: washed.map(|area| (area, look.color.gamma_multiply(craft_theme::Opacity::WASH))),
+        halos: bands(half, crate::style::rgba_color(tokens.color.surface.panel)),
+        bands: bands(width / 2.0, look.color),
     }
-    for &segment in &segments {
-        painter.rect_filled(band(segment, width / 2.0), CornerRadius::ZERO, look.color);
+}
+
+/// Paints the drop mark `mark` ([`mark_rects`]) and returns its rects.
+fn paint_mark(painter: &egui::Painter, tokens: &UiTokens, mark: DropMark) -> MarkRects {
+    let rects = mark_rects(tokens, mark, painter.ctx().pixels_per_point());
+    for &(rect, color) in rects.wash.iter().chain(&rects.halos).chain(&rects.bands) {
+        painter.rect_filled(rect, CornerRadius::ZERO, color);
     }
-    halos
+    rects
 }
