@@ -52,8 +52,8 @@ pub trait ActionsHost {
         &[]
     }
 
-    /// An action is playing: the panel takes no edits (renames, moves, toggles) while it plays.
-    /// False by default.
+    /// An action is playing: the panel takes no edits (renames, moves, toggles) while it plays. The cancel of a toggle
+    /// sweep that began before it still reaches the app. False by default.
     fn playing(&self) -> bool {
         false
     }
@@ -320,7 +320,9 @@ pub enum ActionsEvent {
     /// [`DIALOG_COLUMN`](super::DIALOG_COLUMN) of a step row is [`ActionList::set_dialog`], of an action or set row
     /// ([`StepCells::IncludeAndGroupDialog`]) the same for each step below that has a dialog ([`ActionsHost::has_dialog`]).
     /// A mixed action or set cell counts as off, so its `Restore` carries `false`: the host keeps the flags of the steps
-    /// below from before the `Flip` and puts those back.
+    /// below and puts those back. One sweep can flip a step and then the action or set that holds it, so the host keeps
+    /// the flags of an action from before the first `Flip` of the sweep that changes one of them. A sweep that is
+    /// cancelled after the app began to play still reports each `Restore`.
     Toggle(craft_ui::contract::SweepStep<ActionSelection>),
     /// The context menu's Color ([`ActionList::set_color`]).
     #[non_exhaustive]

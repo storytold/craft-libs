@@ -200,6 +200,8 @@ fn show_tree(ui: &mut Ui, body: &Body<'_>, state: &mut ActionsPanelState, sessio
 
     let mut events = Vec::new();
     let mut moves = Vec::new();
+    // A sweep the app took steps of before it began to play still reports its cancel, so the app can put the cells back.
+    let taken = [session.include.gesture().is_some(), session.dialog.gesture().is_some()];
     for event in out.events {
         match event {
             CollectionEvent::Open(change) => apply_open(state, list, &change),
@@ -211,9 +213,13 @@ fn show_tree(ui: &mut Ui, body: &Body<'_>, state: &mut ActionsPanelState, sessio
                 }
                 _ => {}
             },
-            CollectionEvent::Toggle(edit) if editable => {
-                let sweep = if toggle_column(&edit) == Some(&INCLUDE_COLUMN) { &mut session.include } else { &mut session.dialog };
-                events.extend(sweep.feed(&edit).map(ActionsEvent::Toggle));
+            CollectionEvent::Toggle(edit) => {
+                let [include, dialog] = taken;
+                let (sweep, taken) =
+                    if toggle_column(&edit) == Some(&INCLUDE_COLUMN) { (&mut session.include, include) } else { (&mut session.dialog, dialog) };
+                if editable || (taken && matches!(edit, EditEvent::Commit { .. } | EditEvent::Cancel { .. })) {
+                    events.extend(sweep.feed(&edit).map(ActionsEvent::Toggle));
+                }
             }
             CollectionEvent::Rename(edit) if editable => {
                 if let EditEvent::Commit { after, .. } | EditEvent::Set { after, .. } = edit

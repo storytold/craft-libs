@@ -176,6 +176,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
   step below that has a dialog shows it, off when none does, and mixed otherwise. The other two choices are unchanged.
 - `ActionsHost::has_dialog(action, step)` tells the panel which steps have a dialog. A step without one has no dialog cell
   and does not count in the cell of its action or set. It answers `true` unless the app overrides it.
+- Escape during a press on the include or dialog cells puts the cells back also when the app began to play after the
+  press. The panel used to drop the cancel, and the cells kept the state of the press.
 
 ### craft-stencilcraft-format, craft-stencilcraft-document: the newest format version is written only when the content needs it
 

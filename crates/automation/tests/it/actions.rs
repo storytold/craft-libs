@@ -8,6 +8,7 @@ use craft_automation::ui::actions::mock::{FakeActionsHost, action, list_of};
 use craft_automation::ui::actions::{
     ActionMove, ActionPlace, ActionSelection, ActionsEvent, ActionsPanel, ActionsPanelState, DIALOG_COLUMN, INCLUDE_COLUMN, StepCells,
 };
+use craft_behavior::Mixed;
 use craft_ui::testing::{Fixture, Target, pointer, trial};
 use egui::{Key, Modifiers, Pos2, Ui, Vec2};
 
@@ -304,14 +305,15 @@ fn group_rows_have_a_dialog_cell_over_the_steps_that_have_a_dialog() {
     }
     assert!(fixture.by_label(&name("Run a")).is_some(), "a step has one in the default variant");
 
-    for (marked, on) in [(&[][..], true), (&[0], true), (&[0, 2], false)] {
+    for (marked, state, on) in [(&[][..], Mixed::Same(false), true), (&[0], Mixed::Mixed, true), (&[0, 2], Mixed::Same(true), false)] {
         for (row, key) in [("First", ActionSelection::Action(0)), ("Alpha", ActionSelection::Set("Alpha".into()))] {
             let (mut fixture, shared) = rig(marked, StepCells::IncludeAndGroupDialog);
             for without in ["Second", "Beta", "Run plain"] {
                 assert!(fixture.by_label(&name(without)).is_none(), "{without} has no dialog cell");
             }
-            let cell = node(&fixture, &name(row)).center();
-            click(&mut fixture, cell);
+            let cell = node(&fixture, &name(row));
+            assert_eq!(fixture.tree().toggled_of(cell.node), Some(state), "{row} with steps {marked:?} marked");
+            click(&mut fixture, cell.center());
             let flips: Vec<_> = take(&shared)
                 .into_iter()
                 .filter_map(|event| match event {
@@ -322,6 +324,28 @@ fn group_rows_have_a_dialog_cell_over_the_steps_that_have_a_dialog() {
             assert_eq!(flips, [(key, DIALOG_COLUMN, on)], "{row} with steps {marked:?} marked");
         }
     }
+}
+
+/// Escape during a press that the app took before it began to play reports the `Restore`; a press that began while it
+/// plays reports nothing.
+#[trial]
+fn a_sweep_canceled_after_playback_began_is_restored() {
+    use craft_ui::contract::SweepStep;
+    let press = |playing_first: bool| {
+        let mut shown = app(list_of(vec![action("First", Some("Alpha"), &["a"])]));
+        shown.host.playing = playing_first;
+        let (mut fixture, shared) = rig_cells(shown, StepCells::IncludeAndGroupDialog);
+        let cell = node(&fixture, "Show dialog during playback: First").center();
+        fixture.drag_hold_at(cell, Vec2::ZERO);
+        let pressed = take(&shared);
+        shared.borrow_mut().host.playing = true;
+        fixture.key(Key::Escape, Modifiers::NONE).idle(2);
+        (pressed, take(&shared))
+    };
+    let (pressed, canceled) = press(false);
+    assert!(matches!(&pressed[..], [ActionsEvent::Toggle(SweepStep::Flip(edit))] if edit.on), "{pressed:?}");
+    assert!(matches!(&canceled[..], [ActionsEvent::Toggle(SweepStep::Restore(edit))] if !edit.on), "{canceled:?}");
+    assert_eq!(press(true), (Vec::new(), Vec::new()));
 }
 
 /// Shift on a later set row selects the sets between, across an expanded set's action rows; Delete reports the range in
