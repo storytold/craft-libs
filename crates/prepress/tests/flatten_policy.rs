@@ -604,7 +604,7 @@ fn a_converted_gradient_is_right_between_its_stops() {
 }
 
 /// The same in a picture whose items name more spots than are separated, which is painted in
-/// process color.
+/// process color: for a gradient that is painted, and for one in a soft mask.
 #[test]
 fn a_gradient_in_a_picture_painted_in_process_color_is_right_between_its_stops() {
     let mut inks = InkSet::new();
@@ -618,11 +618,19 @@ fn a_gradient_in_a_picture_painted_in_process_color_is_right_between_its_stops()
     // A gradient of nine spots, with all the spots under it on the second page. The first page's
     // picture is separated and converts pixel by pixel. The magenta over it makes it a picture and
     // overprints, so it leaves the cyan as it is.
-    let pages = [0, 36].map(|under| {
+    let shade = || fill(all(), Paint::Gradient { stops: vec![(0.0, color(0.0)), (1.0, color(0.9))], geometry: geometry.clone() }, false);
+    let pages = [(0, false), (36, false), (0, true), (36, true)].map(|(under, in_mask)| {
         // They overprint, so the picture's items keep all of them.
         let mut items: Vec<Item> = (0..under).map(|i| fill(all(), solid(&inks, 4 + i, 1.0), true)).collect();
-        items.push(fill(all(), Paint::Gradient { stops: vec![(0.0, color(0.0)), (1.0, color(0.9))], geometry: geometry.clone() }, false));
-        items.push(group(0.5, false, vec![fill(all(), solid(&inks, 1, 1.0), true)]));
+        if in_mask {
+            // The magenta gradient hides the spots, but they stay among the picture's items. The
+            // mask fades the black over it.
+            items.push(fill(all(), gradient(&inks, 1), false));
+            items.push(masked(MaskKind::Luminosity, vec![shade()], fill(all(), solid(&inks, 3, 1.0), false)));
+        } else {
+            items.push(shade());
+            items.push(group(0.5, false, vec![fill(all(), solid(&inks, 1, 1.0), true)]));
+        }
         items
     });
     let (out, _) = listed(&drawn(&inks, &pages), limited(), PdfVersion::Pdf14);
@@ -630,6 +638,9 @@ fn a_gradient_in_a_picture_painted_in_process_color_is_right_between_its_stops()
         let [[separated], [painted]] = [0, 1].map(|page| values(&out, page, &inks, [(x, 50)]));
         assert!(separated[0].abs_diff(painted[0]) <= 3, "at {x}: {painted:?}, expected {separated:?}");
         assert!(separated[0] > 20 && separated[4..].iter().all(|v| *v == 0), "at {x}: {separated:?}");
+        let [[separated], [painted]] = [2, 3].map(|page| values(&out, page, &inks, [(x, 50)]));
+        assert!(separated[3].abs_diff(painted[3]) <= 3, "in a mask at {x}: {painted:?}, expected {separated:?}");
+        assert!((20..250).contains(&separated[3]), "in a mask at {x}: {separated:?}");
     }
 }
 
@@ -1066,21 +1077,29 @@ fn a_picture_does_not_get_the_resolution_of_art_a_kept_shape_hides() {
     assert!(matches!(found[..], [(false, 72.0, _)]), "{found:?}");
 }
 
+/// A color names it, or an image has a channel for it that is empty.
 #[test]
 fn a_spot_named_at_no_tint_is_not_one_that_does_not_show() {
-    let magenta = [2, 36].map(|spots| {
+    let magenta = [(2, false), (36, false), (2, true), (36, true)].map(|(spots, in_image)| {
         let inks = inks(spots);
         let id = |i: usize| inks.iter().nth(i).unwrap().0;
         let at = || square(10.0, 10.0, 60.0, 60.0);
         let mut items: Vec<Item> = (4..4 + spots).map(|i| fill(at(), solid(&inks, i, 1.0), false)).collect();
-        items.push(fill(at(), solid(&inks, 1, 0.5), false));
-        items.push(fill(at(), Paint::Solid(InkColor::Tints(vec![(id(0), 0.5), (id(4), 0.0)])), true));
+        // It hides the spots, but they stay among the picture's items, as they don't under a color.
+        items.push(fill(at(), gradient(&inks, 1), false));
+        items.push(if in_image {
+            image(ImageSpace::Inks(vec![id(0), id(4)]), &[128, 0], (10.0, 10.0), (50.0, 50.0))
+        } else {
+            fill(at(), Paint::Solid(InkColor::Tints(vec![(id(0), 0.5), (id(4), 0.0)])), true)
+        });
         items.push(group(0.5, false, vec![fill(square(20.0, 20.0, 40.0, 40.0), gradient(&inks, 3), false)]));
         let (out, _) = flattened(&drawn(&inks, &[items]), FlattenSettings { over_limit: OverLimit::ToProcess, ..settings() });
         let [v] = values(&out, 0, &inks, [(30, 30)]);
         v[1]
     });
-    assert!(magenta[0] > 40 && magenta[0].abs_diff(magenta[1]) < 4, "with 2 and with 36 spots: {magenta:?}");
+    for [few, many] in [[magenta[0], magenta[1]], [magenta[2], magenta[3]]] {
+        assert!(few > 40 && few.abs_diff(many) < 4, "with 2 and with 36 spots, by a color and by an image: {magenta:?}");
+    }
 }
 
 #[test]
@@ -1128,6 +1147,69 @@ fn a_picture_with_an_image_of_one_ink_keeps_its_spots() {
     assert_eq!(report.regions.iter().map(|(_, r)| r.spots.regions).collect::<Vec<_>>(), [0, 1]);
     let plain = flattened(&source, settings()).0;
     assert_eq!(values(&out, 0, &inks, [(50, 50)]), values(&plain, 0, &inks, [(50, 50)]));
+}
+
+/// In DeviceGray, no ink is 255.
+#[test]
+fn a_picture_with_a_white_gray_image_has_no_black() {
+    let inks = inks(8);
+    let all = || square(10.0, 10.0, 90.0, 90.0);
+    let pages = [255, 200].map(|gray| {
+        let Item::Image(im) = image(ImageSpace::Gray, &[gray], (10.0, 10.0), (80.0, 80.0)) else { panic!("not an image") };
+        let photo = Item::Image(ImageItem { overprint: Overprint::default(), ..im });
+        let veils = (4..12).map(|i| group(0.5, false, vec![fill(all(), solid(&inks, i, 0.6), true)]));
+        std::iter::once(photo).chain(veils).collect::<Vec<_>>()
+    });
+    let opts = FlattenPagesOptions { settings: limited(), version: PdfVersion::Pdf14, ..FlattenPagesOptions::default() };
+    let report = analyze_pages(&drawn(&inks, &pages), &opts, &mut |_, _| {}).unwrap();
+    // Eight spots fit PDF 1.4, black is one too many.
+    assert_eq!(report.regions.iter().map(|(_, r)| r.spots.regions).collect::<Vec<_>>(), [0, 1]);
+}
+
+/// Difference and Exclusion make ink on every plate of a picture, so nine inks count where their
+/// art shows. No other mode makes any, and nor does art that something opaque hides.
+#[test]
+fn a_picture_counts_the_ink_a_blend_makes_only_where_it_shows() {
+    use BlendMode as B;
+    let modes = [
+        B::Normal,
+        B::Multiply,
+        B::Screen,
+        B::Overlay,
+        B::Darken,
+        B::Lighten,
+        B::ColorDodge,
+        B::ColorBurn,
+        B::HardLight,
+        B::SoftLight,
+        B::Difference,
+        B::Exclusion,
+        B::Hue,
+        B::Saturation,
+        B::Color,
+        B::Luminosity,
+    ];
+    let inks = inks(5);
+    let all = || square(10.0, 10.0, 90.0, 90.0);
+    // How far an opaque gradient hides the blended one, which lies over five spots.
+    let page = |blend, hidden_to: Option<f64>| {
+        let mut items: Vec<Item> = (0..5_u8)
+            .map(|i| fill(square(10.0 + 16.0 * f64::from(i), 10.0, 26.0 + 16.0 * f64::from(i), 90.0), solid(&inks, 4 + usize::from(i), 1.0), false))
+            .collect();
+        let Item::Group(g) = group(1.0, false, vec![fill(all(), gradient(&inks, 0), false)]) else { panic!("not a group") };
+        items.push(Item::Group(GroupItem { blend, ..g }));
+        items.extend(hidden_to.map(|x| fill(square(10.0, 10.0, x, 90.0), gradient(&inks, 1), false)));
+        items.push(group(0.5, false, vec![fill(all(), solid(&inks, 4, 1.0), false)]));
+        items
+    };
+    let cases: Vec<_> = modes.into_iter().flat_map(|m| [None, Some(50.0), Some(90.0)].map(|hidden_to| (m, hidden_to))).collect();
+    let pages: Vec<Vec<Item>> = cases.iter().map(|(m, hidden_to)| page(*m, *hidden_to)).collect();
+    let opts = FlattenPagesOptions { settings: limited(), version: PdfVersion::Pdf14, ..FlattenPagesOptions::default() };
+    let report = analyze_pages(&drawn(&inks, &pages), &opts, &mut |_, _| {}).unwrap();
+    for ((mode, hidden_to), (_, page)) in cases.iter().zip(&report.regions) {
+        let makes_ink = matches!(mode, B::Difference | B::Exclusion) && *hidden_to != Some(90.0);
+        assert_eq!(page.spots.regions, usize::from(makes_ink), "{mode:?}, hidden to {hidden_to:?}");
+    }
 }
 
 /// Difference and Exclusion make ink on plates no paint names. The limit setting keeps it, also when

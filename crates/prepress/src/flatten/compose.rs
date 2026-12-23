@@ -27,7 +27,7 @@ use kurbo::{BezPath, Rect, Shape as _};
 
 use super::geom::{self, ClipPath, GeomError, Shape};
 use super::notes::PageNotes;
-use super::policy::{Cut, ItemTrace, Leaf, ListTrace, Masked, Piece, RegionTrace, Trace};
+use super::policy::{Around, Cut, ItemTrace, Leaf, ListTrace, Piece, RegionTrace, Trace};
 use super::{BlendMode, DisplayList, FillItem, FillRule, GroupItem, Item, Paint};
 use crate::ink::{InkColor, InkId, InkSet, Overprint, Process};
 use crate::plates::Blending;
@@ -233,7 +233,7 @@ fn flatten_group(
     let mut nodes = Vec::new();
     for &i in members {
         b.top = i;
-        if let Some(n) = b.node(&list.items[i], Masked::default())? {
+        if let Some(n) = b.node(&list.items[i], Around::default())? {
             nodes.push(n);
         }
     }
@@ -278,7 +278,7 @@ fn flatten_group(
         for r in &regions {
             path.extend(r.path.iter());
         }
-        let piece = shown_somewhere(&nodes, &b, &regions);
+        let piece = shown_somewhere(&nodes, &b, &regions, MAX_SHOWN_WORK);
         whole(out, &mut cut.trace, path, ComplexReason::TooManyRegions(regions.len()), piece);
         out.report.flattened += members.len();
         return Ok(());
@@ -404,12 +404,13 @@ fn flatten_group(
     Ok(())
 }
 
-/// Regions times shapes that [`shown_somewhere`] looks through. Past it every shape counts.
+/// The most work [`shown_somewhere`] does for a group.
 const MAX_SHOWN_WORK: usize = 100_000_000;
 
-/// What shows of a group in at least one of its `regions`, for one picture of all of it.
-fn shown_somewhere(nodes: &[Node], b: &Builder<'_>, regions: &[geom::Region]) -> Piece {
-    if regions.len().saturating_mul(b.leaves.len()) > MAX_SHOWN_WORK {
+/// What shows of a group in at least one of its `regions`, for one picture of all of it. Every
+/// shape counts when that takes more than `work`, in regions times shapes.
+fn shown_somewhere(nodes: &[Node], b: &Builder<'_>, regions: &[geom::Region], work: usize) -> Piece {
+    if regions.len().saturating_mul(b.leaves.len()) > work {
         return Piece::of(&b.leaves);
     }
     let (mut shows, mut shown) = (vec![false; b.leaves.len()], Vec::new());
@@ -697,15 +698,15 @@ impl<'a> Builder<'a> {
         Some(Node::Leaf(self.shapes.len() - 1))
     }
 
-    fn painted(&mut self, path: &BezPath, rule: FillRule, paint: &Paint, overprint: Overprint, masked: Masked) -> Result<Option<Node>, FlattenError> {
+    fn painted(&mut self, path: &BezPath, rule: FillRule, paint: &Paint, overprint: Overprint, around: Around) -> Result<Option<Node>, FlattenError> {
         let source = match paint {
             Paint::Solid(color) => match Source::new(color, overprint, self.inks)? {
-                Some(s) => (!masked.any).then_some(s),
+                Some(s) => (!around.mask).then_some(s),
                 None => return Ok(None),
             },
             Paint::Gradient { .. } => None,
         };
-        Ok(self.leaf(path.clone(), rule, source, Leaf::paint(paint, overprint, masked, self.inks)))
+        Ok(self.leaf(path.clone(), rule, source, Leaf::paint(paint, overprint, around, self.inks)))
     }
 
     /// Makes `text` the current tag unless one is set; returns the tag to restore.
@@ -718,17 +719,17 @@ impl<'a> Builder<'a> {
         outer
     }
 
-    fn node(&mut self, item: &Item, masked: Masked) -> Result<Option<Node>, FlattenError> {
+    fn node(&mut self, item: &Item, around: Around) -> Result<Option<Node>, FlattenError> {
         match item {
-            Item::Fill(f) => self.painted(&f.path, f.rule, &f.paint, f.overprint, masked),
+            Item::Fill(f) => self.painted(&f.path, f.rule, &f.paint, f.overprint, around),
             Item::Text(t) => {
                 let outer = self.push_tag(t.text.as_deref());
-                let node = self.painted(&t.outlines, FillRule::NonZero, &t.paint, t.overprint, masked);
+                let node = self.painted(&t.outlines, FillRule::NonZero, &t.paint, t.overprint, around);
                 self.tag = outer;
                 node
             }
             Item::Image(im) => {
-                let holds = Leaf::image(im, masked, self.inks, self.notes);
+                let holds = Leaf::image(im, around, self.inks, self.notes);
                 Ok(self.leaf(im.transform * Rect::new(0.0, 0.0, 1.0, 1.0).to_path(0.1), FillRule::NonZero, None, holds))
             }
             Item::Group(g) => {
@@ -738,13 +739,13 @@ impl<'a> Builder<'a> {
                     self.clip_stack.push(self.clips.len());
                     self.clips.push(ClipPath { path: clip.clone(), rule: g.clip_rule });
                 }
-                let masked = masked.within(g, self.notes);
+                let around = around.within(g, self.notes);
                 let (plain_path, knockout_path) = (self.plain_path, self.knockout_path);
                 self.plain_path &= g.opacity >= 1.0 && g.blend == BlendMode::Normal;
                 self.knockout_path |= g.knockout;
                 let mut children = Vec::with_capacity(g.children.len());
                 for c in &g.children {
-                    match self.node(c, masked)? {
+                    match self.node(c, around)? {
                         // A clip (or a plain form) is not an element of a knockout group: the
                         // elements inside it are, and knock each other out.
                         Some(Node::Group(inner)) if g.knockout && is_plain(c) => children.extend(inner.elements()),
@@ -1153,6 +1154,19 @@ mod tests {
         assert_eq!((f.report.kept, f.report.flattened), (0, 3));
         assert_eq!(at(&f, 20.0, 15.0, &[Y, K]).1, [0.0, 1.0]);
         assert_eq!(at(&f, 45.0, 15.0, &[Y, K]).1, [1.0, 0.0]);
+    }
+
+    #[test]
+    fn hidden_art_of_a_whole_group_counts_only_past_the_work_limit() {
+        let (inks, notes) = (InkSet::new(), PageNotes::default());
+        let mut b = Builder::new(&inks, &notes);
+        let area = Rect::new(0.0, 0.0, 100.0, 100.0);
+        let nodes: Vec<Node> = [C, K].iter().map(|id| b.node(&solid(area, &[(*id, 1.0)]), Around::default()).unwrap().unwrap()).collect();
+        let limits = FlattenSweepLimits::default();
+        let regions = geom::regions_with_limits(&b.shapes, &b.clips, geom::DEFAULT_SLIVER, limits.max_sweep_work, limits.max_sweep_units).unwrap();
+        let inks_within = |work| shown_somewhere(&nodes, &b, &regions, work).leaf.inks.into_iter().collect::<Vec<_>>();
+        assert_eq!(inks_within(MAX_SHOWN_WORK), [K]);
+        assert_eq!(inks_within(0), [C, K]);
     }
 
     #[test]
