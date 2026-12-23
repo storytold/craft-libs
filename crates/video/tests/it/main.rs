@@ -93,3 +93,6 @@ mod theora;
 
 #[path = "track/main.rs"]
 mod track;
+
+#[cfg(all(feature = "h264", feature = "hevc", feature = "av1"))]
+mod stream_color;

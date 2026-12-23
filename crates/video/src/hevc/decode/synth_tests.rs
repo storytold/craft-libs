@@ -760,14 +760,18 @@ fn hvcc_rejects_a_valid_picture_slice_without_starting_a_picture() {
         hvcc.extend_from_slice(nal);
     }
     let slice = &stream[4..];
-    hvcc.extend_from_slice(&[19, 0, 1]);
-    hvcc.extend_from_slice(&(slice.len() as u16).to_be_bytes());
-    hvcc.extend_from_slice(slice);
+    // in an array of its own type, and in one that says it holds a PPS
+    for kind in [19, 34] {
+        let mut hvcc = hvcc.clone();
+        hvcc.extend_from_slice(&[kind, 0, 1]);
+        hvcc.extend_from_slice(&(slice.len() as u16).to_be_bytes());
+        hvcc.extend_from_slice(slice);
 
-    let mut decoder = Decoder::with_threads(1);
-    assert!(decoder.configure_hvcc(&hvcc).is_err());
-    assert!(decoder.flush().is_empty());
-    assert_eq!(decoder.stats().pictures, 0);
+        let mut decoder = Decoder::with_threads(1);
+        assert!(decoder.configure_hvcc(&hvcc).is_err(), "array type {kind}");
+        assert!(decoder.flush().is_empty());
+        assert_eq!(decoder.stats().pictures, 0);
+    }
 }
 
 /// A length-prefixed sample whose last unit is cut short fails as the listed sample did, and the

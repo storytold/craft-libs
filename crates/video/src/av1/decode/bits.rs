@@ -96,6 +96,22 @@ pub(crate) fn leb128(data: &[u8]) -> Result<(u64, usize)> {
     Err(Error::Truncated)
 }
 
+/// The OBU at the start of `data` (5.3.1): its type, its payload, and the bytes after it. Without
+/// `obu_has_size_field` it runs to the end.
+pub(crate) fn split_obu(data: &[u8]) -> Result<(u8, &[u8], &[u8])> {
+    let header = *data.first().ok_or(Error::Truncated)?;
+    // obu_extension_flag adds a byte
+    let body = data.get(1 + usize::from(header & 4 != 0)..).ok_or(Error::Truncated)?;
+    let (payload, rest) = if header & 2 != 0 {
+        let (size, n) = leb128(body)?;
+        let size = usize::try_from(size).map_err(|_| Error::Truncated)?;
+        body.get(n..).and_then(|body| body.split_at_checked(size)).ok_or(Error::Truncated)?
+    } else {
+        (body, &[][..])
+    };
+    Ok(((header >> 3) & 0xf, payload, rest))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

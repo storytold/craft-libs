@@ -46,6 +46,7 @@ mod synth_tests;
 mod tables;
 mod transform;
 
+pub(crate) use decoder::avcc_parameter_sets;
 pub use decoder::{DecodeStats, Decoder, default_threads};
 pub use error::{Error, Result};
 

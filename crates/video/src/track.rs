@@ -553,7 +553,7 @@ impl Inner {
 
 /// Whether `extradata` is Annex B (starts with a start code) rather than an `avcC` / `hvcC` record.
 #[cfg(any(feature = "h264-decode", feature = "hevc-decode"))]
-fn is_annex_b(extradata: &[u8]) -> bool {
+pub(crate) fn is_annex_b(extradata: &[u8]) -> bool {
     extradata.starts_with(&[0, 0, 1]) || extradata.starts_with(&[0, 0, 0, 1])
 }
 
@@ -628,7 +628,7 @@ fn check_mpeg2_config(extradata: &[u8]) -> Result<(), VideoError> {
 /// The config OBUs of an `av1C` record (empty for empty `extradata`), once they are checked to
 /// hold only sequence headers and metadata.
 #[cfg(feature = "av1-decode")]
-fn av1c_config_obus(extradata: &[u8]) -> Result<&[u8], VideoError> {
+pub(crate) fn av1c_config_obus(extradata: &[u8]) -> Result<&[u8], VideoError> {
     const SEQUENCE_HEADER: u8 = 1;
     const METADATA: u8 = 5;
     if extradata.is_empty() {
@@ -640,21 +640,12 @@ fn av1c_config_obus(extradata: &[u8]) -> Result<&[u8], VideoError> {
         _ => return Err(VideoError::Malformed("AV1: configuration is not an av1C record (version 1)".into())),
     };
     let mut rest = obus;
-    while let Some(&header) = rest.first() {
-        let obu_type = (header >> 3) & 0xf;
+    while !rest.is_empty() {
+        let (obu_type, _, after) = av1::decode::bits::split_obu(rest)?;
         if obu_type != SEQUENCE_HEADER && obu_type != METADATA {
             return Err(VideoError::Malformed(format!("AV1: av1C holds OBU type {obu_type}, not a sequence header or metadata")));
         }
-        // obu_extension_flag adds a byte; without obu_has_size_field the OBU runs to the end
-        let start = 1 + usize::from(header & 4 != 0);
-        let body = rest.get(start..).ok_or_else(|| VideoError::Malformed("AV1: av1C OBU header truncated".into()))?;
-        rest = if header & 2 != 0 {
-            let (size, n) = av1::decode::bits::leb128(body)?;
-            let end = usize::try_from(size).ok().and_then(|s| s.checked_add(n));
-            end.and_then(|end| body.get(end..)).ok_or_else(|| VideoError::Malformed("AV1: av1C OBU truncated".into()))?
-        } else {
-            &[]
-        };
+        rest = after;
     }
     Ok(obus)
 }

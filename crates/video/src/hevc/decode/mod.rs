@@ -45,6 +45,7 @@ mod synth_tests;
 mod tables;
 mod transform;
 
+pub(crate) use decoder::hvcc_nals;
 pub use decoder::{DecodeStats, Decoder};
 pub use error::{Error, Result};
 

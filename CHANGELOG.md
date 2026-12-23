@@ -4,6 +4,17 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-video: the colour a track's parameter sets state
+
+- `stream_color::from_configuration` reads the H.273 colour codes and the range that an H.264, HEVC or AV1 track's
+  codec configuration states: the SPS in its `avcC` or `hvcC` record or in Annex B parameter sets, or the sequence
+  header in its `av1C` record. `stream_color::from_picture` reads those of a picture whose parameter sets are in the
+  samples, length-prefixed or Annex B, and follows a slice to its own SPS. A file whose container states no colour can
+  then be imported with the colour it is decoded with, without decoding a picture.
+- Both take the `craft_media::CodecParams` every container gives and return `frame::ColorTags`: `None` when there is
+  no parameter set to read, and `ColorTags::UNSPECIFIED` when it states no colour. Whether the container or the stream
+  wins, and what is assumed when neither says, stays with the caller.
+
 ### craft-ui-contract: a scrolling body's bars are pressed where they are painted, and its content clears them
 
 - The bars and the scroll strips of a body with a side label (`ContainerProps::label`) are pressed where they are

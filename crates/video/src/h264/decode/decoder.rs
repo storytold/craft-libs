@@ -245,40 +245,11 @@ impl Decoder {
 
     /// Parse an `avcC` record: SPS/PPS and the NAL length size used by [`Decoder::decode`].
     pub fn configure_avcc(&mut self, avcc: &[u8]) -> Result<()> {
-        ensure!(avcc.len() >= 7, "avcC too short");
-        ensure!(avcc[0] == 1, "unsupported avcC version {}", avcc[0]);
-        let mut pos = 5;
-        let mut sets = Vec::new();
-        let read_sets = |pos: &mut usize, count: usize, sets: &mut Vec<(usize, usize)>| -> Result<()> {
-            for _ in 0..count {
-                ensure!(*pos + 2 <= avcc.len(), "avcC truncated");
-                let len = u16::from_be_bytes([avcc[*pos], avcc[*pos + 1]]) as usize;
-                *pos += 2;
-                ensure!(*pos + len <= avcc.len(), "avcC truncated");
-                sets.push((*pos, len));
-                *pos += len;
-            }
-            Ok(())
-        };
-        let nsps = (avcc[pos] & 0x1f) as usize;
-        pos += 1;
-        read_sets(&mut pos, nsps, &mut sets)?;
-        ensure!(pos < avcc.len(), "avcC truncated");
-        let npps = avcc[pos] as usize;
-        pos += 1;
-        read_sets(&mut pos, npps, &mut sets)?;
-        // Every entry is checked before any is handled: a record that carries anything but an
-        // SPS in its first list and a PPS in its second (a picture slice, say) starts no picture.
-        for (i, (start, len)) in sets.iter().enumerate() {
-            let nal = &avcc[*start..*start + *len];
-            let header = nal.first().copied().ok_or_else(|| Error::Invalid("empty avcC parameter set".into()))?;
-            let expected = if i < nsps { nal_type::SPS } else { nal_type::PPS };
-            ensure!(header & 0x1f == expected, "avcC parameter set has NAL type {}, expected {expected}", header & 0x1f);
+        let (nal_length_size, sets) = avcc_parameter_sets(avcc)?;
+        for nal in sets {
+            self.handle_nal(nal, 0)?;
         }
-        for (start, len) in sets {
-            self.handle_nal(&avcc[start..start + len], 0)?;
-        }
-        self.nal_length_size = Some((avcc[4] & 3) as usize + 1);
+        self.nal_length_size = Some(nal_length_size);
         Ok(())
     }
 
@@ -670,6 +641,34 @@ impl Decoder {
         self.queued_bytes = self.queued_bytes.saturating_sub(o.frame.bytes());
         Some(o)
     }
+}
+
+/// The NAL length size an `avcC` record states, and its parameter sets: every SPS, then every PPS.
+///
+/// Every entry is checked before any is returned: a record that carries anything but an SPS in its
+/// first list and a PPS in its second (a picture slice, say) starts no picture.
+pub(crate) fn avcc_parameter_sets(avcc: &[u8]) -> Result<(usize, Vec<&[u8]>)> {
+    ensure!(avcc.len() >= 7, "avcC too short");
+    ensure!(avcc[0] == 1, "unsupported avcC version {}", avcc[0]);
+    let mut pos = 5;
+    let mut sets = Vec::new();
+    for (expected, count_mask) in [(nal_type::SPS, 0x1f), (nal_type::PPS, 0xff)] {
+        ensure!(pos < avcc.len(), "avcC truncated");
+        let count = avcc[pos] & count_mask;
+        pos += 1;
+        for _ in 0..count {
+            ensure!(pos + 2 <= avcc.len(), "avcC truncated");
+            let len = u16::from_be_bytes([avcc[pos], avcc[pos + 1]]) as usize;
+            pos += 2;
+            ensure!(pos + len <= avcc.len(), "avcC truncated");
+            let nal = &avcc[pos..pos + len];
+            let header = nal.first().copied().ok_or_else(|| Error::Invalid("empty avcC parameter set".into()))?;
+            ensure!(header & 0x1f == expected, "avcC parameter set has NAL type {}, expected {expected}", header & 0x1f);
+            sets.push(nal);
+            pos += len;
+        }
+    }
+    Ok(((avcc[4] & 3) as usize + 1, sets))
 }
 
 /// The sample layout of the pictures of `sps`.
