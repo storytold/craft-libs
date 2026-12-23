@@ -103,12 +103,14 @@ pub(crate) fn xz(input: &[u8], max_out: u64) -> Result<Vec<u8>, XzError> {
     for range in ranges.into_iter().rev() {
         let stream = input.get(range).ok_or(DecompressError::Truncated)?;
         let mut cursor = io::Cursor::new(stream);
+        let before = out.buf.len();
         match lzma_rs::xz_decompress(&mut cursor, &mut out) {
             Ok(()) => {}
             Err(_) if out.exceeded => return Err(DecompressError::TooLarge.into()),
             Err(lzma_rs::error::Error::HeaderTooShort(_)) => return Err(DecompressError::Truncated.into()),
             Err(lzma_rs::error::Error::XzError(reason)) => {
-                return Err(xz_unsupported(stream, &reason).map_or(DecompressError::Corrupt.into(), XzError::Unsupported));
+                let stopped = XzStop { reason: &reason, read: cursor.position(), written: (out.buf.len() - before) as u64 };
+                return Err(xz_unsupported(stream, &stopped).map_or(DecompressError::Corrupt.into(), XzError::Unsupported));
             }
             Err(_) => return Err(DecompressError::Corrupt.into()),
         }
@@ -117,32 +119,45 @@ pub(crate) fn xz(input: &[u8], max_out: u64) -> Result<Vec<u8>, XzError> {
 }
 
 #[cfg(feature = "lenient-lzma")]
-/// The check or filter `stream` declares that made lzma-rs stop with `reason`, or `None` when the
-/// stream is damaged. lzma-rs reports both as text in one error variant, so its reason counts only
+/// Where lzma-rs gave up on a stream: why, how much of it was read, and how much data came out.
+struct XzStop<'a> {
+    reason: &'a str,
+    read: u64,
+    written: u64,
+}
+
+#[cfg(feature = "lenient-lzma")]
+/// The check or filter `stream` declares that made lzma-rs stop, or `None` when the stream is
+/// damaged. lzma-rs reports both as text in one error variant, so its reason counts only
 /// when the stream header and the headers of the blocks up to the one it stopped at, each intact
 /// by its own CRC-32, declare the same feature. `stream` is one that [`xz_stream_ranges`] found.
-fn xz_unsupported(stream: &[u8], reason: &str) -> Option<&'static str> {
+fn xz_unsupported(stream: &[u8], stopped: &XzStop<'_>) -> Option<&'static str> {
     if stream.get(..6)? != b"\xfd7zXZ\0" || !xz_crc_ok(stream.get(6..8)?, stream.get(8..12)?) {
         return None;
     }
-    if reason == "Unsupported SHA-256 checksum (not yet implemented)" {
+    if stopped.reason == "Unsupported SHA-256 checksum (not yet implemented)" {
         // The check is of the first block's data, so its header is the only one read.
         xz_missing_filter(stream.get(12..)?)?;
         return (stream.get(7)? & 0x0f == 0x0a).then_some("a SHA-256 integrity check");
     }
-    // The index, which ends where the 12-byte footer starts, has the size of each block.
+    // The index, which ends where the 12-byte footer starts, has the size of each block. Its
+    // CRC-32 doesn't show that the sizes are the blocks' own, so the block they lead to counts only
+    // if lzma-rs stopped at its header, having written the data of the blocks before it.
     let footer = stream.get(stream.len().checked_sub(12)?..)?;
     let backward = u32::from_le_bytes(footer.get(4..8)?.try_into().ok()?);
     let index_at = usize::try_from((u64::from(backward) + 1) * 4 + 12).ok().and_then(|size| stream.len().checked_sub(size))?;
     let mut records = stream.get(index_at + 1..)?;
-    let mut at = 12usize;
+    let (mut at, mut data) = (12usize, 0u64);
     for _ in 0..xz_vli(&mut records).ok()? {
         if let Some((id, name)) = xz_missing_filter(stream.get(at..index_at)?)? {
-            return (reason == format!("Unknown filter id {id}")).then_some(name);
+            // lzma-rs reads a header whole, up to its CRC-32, before it looks at the filters.
+            let read = at.checked_add(usize::from(*stream.get(at)?) * 4)?;
+            let here = stopped.read == read as u64 && stopped.written == data;
+            return (here && stopped.reason == format!("Unknown filter id {id}")).then_some(name);
         }
         let unpadded = usize::try_from(xz_vli(&mut records).ok()?).ok()?;
         at = at.checked_add(unpadded.checked_next_multiple_of(4)?)?;
-        xz_vli(&mut records).ok()?; // the size of its data
+        data = data.checked_add(xz_vli(&mut records).ok()?)?;
     }
     None
 }
@@ -401,6 +416,19 @@ mod tests {
             damaged[at] ^= 0x10;
             assert_eq!(xz(&damaged, 100), Err(DecompressError::Corrupt.into()), "byte {at}");
         }
+        // An index with a CRC-32 that fits, whose sizes lead past the second block to the third.
+        let mut skipping = fx::XZ_X86_LATER.to_vec();
+        let index_at = skipping.len() - 12 - 12;
+        skipping[index_at + 2] = 84;
+        skipping[index_at + 4] = 20;
+        skipping[index_at + 6] = 20;
+        let crc = crate::lenient::crc32(&skipping[index_at..index_at + 8]);
+        skipping[index_at + 8..index_at + 12].copy_from_slice(&crc.to_le_bytes());
+        assert_eq!(xz(&skipping, 100), Err(DecompressError::Corrupt.into()), "the second block's data isn't counted");
+        // The same, where the second block's own header is a damaged one with the same filter.
+        skipping.copy_within(later..later + 12, 56);
+        skipping[56 + 8] ^= 1;
+        assert_eq!(xz(&skipping, 100), Err(DecompressError::Corrupt.into()), "lzma-rs stopped in the second block");
         // A later stream is judged by its own headers.
         assert_eq!(xz(&[fx::XZ_FIXTURE, fx::XZ_DELTA].concat(), 100), Err(XzError::Unsupported("the delta filter")));
     }
