@@ -165,34 +165,44 @@ fn a_page_picture_maps_texel_for_texel_onto_device_pixels() {
             s.fit = Fit::None;
             s.zoom = 0.873;
         });
+        let placed_rect = Rc::new(RefCell::new(egui::Rect::NOTHING));
+        let captured = Rc::clone(&placed_rect);
         let mut fixture = Fixture::new(move |ui| {
-            PageView::new("Pages", &pages, &mut state, PAPER).show(ui, |_, _| ());
+            PageView::new("Pages", &pages, &mut state, PAPER).show(ui, |_, body| captured.borrow_mut().0 = body.pages[0].rect);
         });
         fixture.pixels_per_point(ppp).room(vec2(907.0, 631.0)).idle(4);
-        let shapes = fixture.frame_shapes();
+        let shapes = fixture.frame_clipped_shapes();
         let textures = fixture.ctx().tex_manager();
         let textures = textures.read();
         // The page picture: the one textured mesh not drawn from the font atlas.
-        let (drawn, texels) = shapes
+        let (clip, drawn, texels) = shapes
             .iter()
-            .find_map(|shape| match shape {
+            .find_map(|(clip, shape)| match shape {
                 egui::Shape::Mesh(mesh) if mesh.texture_id != egui::TextureId::default() => {
                     let size = textures.meta(mesh.texture_id)?.size;
                     let span = |pick: fn(&egui::epaint::Vertex) -> egui::Pos2| {
                         mesh.vertices.iter().fold(egui::Rect::NOTHING, |r, v| r.union(egui::Rect::from_pos(pick(v))))
                     };
                     let uv = span(|v| v.uv);
-                    Some((span(|v| v.pos), vec2(uv.width() * size[0] as f32, uv.height() * size[1] as f32)))
+                    Some((*clip, span(|v| v.pos), vec2(uv.width() * size[0] as f32, uv.height() * size[1] as f32)))
                 }
                 _ => None,
             })
             .expect("the page picture is painted");
+        // Gapped pages clip inside the placed rect: no overscan crosses the border,
+        // the shadow's near edge or the gutter.
+        let placed = placed_rect.borrow().0;
+        assert!(
+            clip.left() * ppp >= placed.left() * ppp - 0.01
+                && clip.top() * ppp >= placed.top() * ppp - 0.01
+                && clip.right() * ppp <= placed.right() * ppp + 0.01
+                && clip.bottom() * ppp <= placed.bottom() * ppp + 0.01,
+            "at {ppp}x the picture clip {clip:?} escapes the placed rect {placed:?}"
+        );
         let pixels = drawn.size() * ppp;
-        // The picture covers the placed rect's pixel bounds plus a device pixel a side of
-        // overscan (pixel_bounds growth, then the paper overscan in the shared painter), so
-        // the drawn span exceeds the sampled texel span by that bounded overscan (at most
-        // 2px of bounds growth, a pixel a side of bounds, and a pixel a side of overscan)
-        // instead of equalling it texel for texel.
+        // The picture covers the placed rect's pixel bounds (with gutters on, no overscan
+        // growth), so the drawn span exceeds the sampled texel span by at most that bounded
+        // rounding overscan instead of equalling it texel for texel.
         assert!(
             pixels.x >= texels.x - 0.01 && pixels.y >= texels.y - 0.01 && pixels.x - texels.x <= 7.0 && pixels.y - texels.y <= 7.0,
             "at {ppp}x the picture's {texels:?} texels are drawn over {pixels:?} pixels"
