@@ -36,6 +36,11 @@ fn headed(auto: &str, header: &str) -> String {
     )
 }
 
+/// So many attributes that those after them in an element aren't read, only kept.
+fn many_attrs() -> String {
+    (0..128).map(|n| format!(r#" a{n}="""#)).collect()
+}
+
 /// What a session edits.
 type Edit<'a> = &'a dyn Fn(&mut Document);
 
@@ -349,6 +354,11 @@ fn a_new_list_takes_no_id_the_file_has() {
         assert_eq!(look(&d), [Some(0), Some(1), Some(1)]);
         sessions(d, &[&|d| typed(d, 0)], look);
     }
+    // Nor an id that isn't read, only kept.
+    let after = format!(r#"<text:p{} xml:id="wc2-lst1">After.</text:p>"#, many_attrs());
+    let mut d = open("", "", &(list("a", "") + &after + &list("wclst1", "")));
+    typed(&mut d, 0);
+    assert_eq!(content_of(&export(&d).unwrap()).matches(r#"xml:id="wc2-lst1""#).count(), 1);
 }
 
 #[test]
@@ -385,10 +395,14 @@ fn a_header_drawing_keeps_its_dash_when_the_text_is_edited() {
 #[test]
 fn a_header_keeps_a_style_that_only_its_own_styles_name() {
     // Another program's file, whose text and header each have a style by a name that a save makes. In the
-    // header only the style of the paragraph names it, for the dots of a tab stop.
+    // header only the style of the paragraph names it: for the dots of a tab stop, in an attribute that
+    // isn't read, only kept.
     let red = r##"<style:style style:name="wc2-T" style:family="text"><style:text-properties fo:color="#ff0000"/></style:style>"##;
-    let dotted = r#"<style:style style:name="H" style:family="paragraph"><style:paragraph-properties><style:tab-stops><style:tab-stop style:position="99pt" style:leader-text="." style:leader-text-style="wc2-T"/></style:tab-stops></style:paragraph-properties></style:style>"#;
-    let pages = headed(&format!("{dotted}{red}"), r#"<text:p text:style-name="H">Head.<text:tab/>1</text:p>"#);
+    let dotted = format!(
+        r#"<style:style style:name="H" style:family="paragraph"><style:paragraph-properties><style:tab-stops><style:tab-stop style:position="99pt" style:leader-text="."{} style:leader-text-style="wc2-T"/></style:tab-stops></style:paragraph-properties></style:style>"#,
+        many_attrs()
+    );
+    let pages = headed(&(dotted + red), r#"<text:p text:style-name="H">Head.<text:tab/>1</text:p>"#);
     let mut d = open_on(&pages, red, "", r#"<text:p>One <text:span text:style-name="wc2-T">red</text:span> word.</text:p>"#);
     typed(&mut d, 0);
     assert!(styles_of(&export(&d).unwrap()).contains(red));

@@ -72,6 +72,18 @@ pub(super) fn events_at(xml: &[u8], mut f: impl FnMut(Ev, (usize, usize))) {
     }
 }
 
+/// Every attribute in `xml`, by name and value: all an element has, where [`events`] keeps 128. For
+/// what markup names, which may be in any of them.
+pub(super) fn all_attrs(xml: &str, mut f: impl FnMut(String, String)) {
+    let opts = craft_xml::Options::default().with_limits(LIMITS);
+    let mut events = opts.events(xml.as_bytes());
+    while let Ok(Some(ev)) = events.next() {
+        if let craft_xml::Event::Start { attrs, .. } = ev {
+            attrs.into_iter().for_each(|(k, v)| f(k, v));
+        }
+    }
+}
+
 /// Most events, and bytes, [`holds_words`] looks at: an element still open past them counts as
 /// holding words (an empty one LibreOffice writes is a handful of events).
 pub(super) const LOOK_EVENTS: usize = 64;

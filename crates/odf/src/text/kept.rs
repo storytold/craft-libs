@@ -540,13 +540,9 @@ fn refers(attr: &str) -> bool {
 /// The names `xml` refers to (the values of its style- and font-name attributes).
 pub(super) fn names(xml: &str) -> BTreeSet<String> {
     let mut out = BTreeSet::new();
-    super::xml::events(xml.as_bytes(), |ev| {
-        if let Ev::Start(_, a) = ev {
-            for (k, v) in a {
-                if refers(&k) && !v.is_empty() {
-                    out.insert(v);
-                }
-            }
+    super::xml::all_attrs(xml, |k, v| {
+        if refers(&k) && !v.is_empty() {
+            out.insert(v);
         }
     });
     out
@@ -559,12 +555,10 @@ pub(super) fn numbers_after(mark: &str, xml: &str, out: &mut BTreeSet<u64>) {
     if !xml.contains(mark) && !xml.contains("&#") {
         return;
     }
-    super::xml::events(xml.as_bytes(), |ev| {
-        if let Ev::Start(_, a) = ev {
-            for rest in a.iter().flat_map(|(_, v)| v.split(mark).skip(1)) {
-                let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
-                out.insert(rest.get(..digits).and_then(|n| n.parse().ok()).unwrap_or(0));
-            }
+    super::xml::all_attrs(xml, |_, v| {
+        for rest in v.split(mark).skip(1) {
+            let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+            out.insert(rest.get(..digits).and_then(|n| n.parse().ok()).unwrap_or(0));
         }
     });
 }
