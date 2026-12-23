@@ -549,10 +549,9 @@ mod tests {
 
     #[test]
     fn panes_left_after_a_close_keep_their_columns_and_join_in_that_order() {
-        let mut windows = DocumentWindows::<u32>::default();
         // 6-up in reading order: columns 1 over 4, 2 over 5, 3 over 6.
-        windows.docked = (1..=6).map(|n| DocumentGroup { id: u64::from(n), documents: vec![n], shown: Some(n) }).collect();
-        windows.arrangement = Some(Arrangement::SixUp);
+        let docked = (1..=6).map(|n| DocumentGroup { id: u64::from(n), documents: vec![n], shown: Some(n) }).collect();
+        let mut windows = DocumentWindows::<u32> { docked, arrangement: Some(Arrangement::SixUp), ..DocumentWindows::default() };
         let close = |windows: &mut DocumentWindows<u32>, document: u32| {
             windows.docked.iter_mut().for_each(|group| group.documents.retain(|d| *d != document));
             windows.close_empty_panes();

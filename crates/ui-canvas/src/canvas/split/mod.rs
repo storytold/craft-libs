@@ -204,18 +204,18 @@ fn neighbours(lines: &[f32], index: usize, (start, end): (f32, f32)) -> (f32, f3
     (before, lines.get(index + 1).copied().unwrap_or(end))
 }
 
-/// Each even line of `even` with its target in `targets` between `ends`, spanning the extent (by `across`) of the panes whose cells
-/// have an edge (by `edges`) on it.
+/// Each even line of `even` with its target in `targets`, moving between its neighbours or the panes' outer edges and
+/// spanning the extent (by `across`) of the panes whose cells have an edge (by `edges`) on it.
 fn spans(
     even: &[f32],
     targets: &[f32],
-    ends: (f32, f32),
     cells: &[Rect],
     panes: &[Rect],
     tol: f32,
     edges: impl Fn(&Rect) -> [f32; 2],
     across: impl Fn(&Rect) -> (f32, f32),
 ) -> Vec<Line> {
+    let ends = panes.iter().flat_map(&edges).fold((f32::INFINITY, f32::NEG_INFINITY), |(start, end), edge| (start.min(edge), end.max(edge)));
     even.iter()
         .zip(targets)
         .enumerate()
@@ -250,26 +250,8 @@ fn lay_out(layout: SplitLayout, count: usize, columns: &[usize], at: &SplitAt, f
     let y = |edge: f32| snapped(edge, &even_rows, &rows, tol_y);
     let panes: Vec<Rect> =
         cells.iter().map(|cell| Rect::from_min_max(Pos2::new(x(cell.left()), y(cell.top())), Pos2::new(x(cell.right()), y(cell.bottom())))).collect();
-    let column_lines = spans(
-        &even_columns,
-        &columns,
-        (full.left(), full.right()),
-        &cells,
-        &panes,
-        tol_x,
-        |cell| [cell.left(), cell.right()],
-        |pane| (pane.top(), pane.bottom()),
-    );
-    let row_lines = spans(
-        &even_rows,
-        &rows,
-        (full.top(), full.bottom()),
-        &cells,
-        &panes,
-        tol_y,
-        |cell| [cell.top(), cell.bottom()],
-        |pane| (pane.left(), pane.right()),
-    );
+    let column_lines = spans(&even_columns, &columns, &cells, &panes, tol_x, |cell| [cell.left(), cell.right()], |pane| (pane.top(), pane.bottom()));
+    let row_lines = spans(&even_rows, &rows, &cells, &panes, tol_y, |cell| [cell.top(), cell.bottom()], |pane| (pane.left(), pane.right()));
     Laid { panes, columns: column_lines, rows: row_lines }
 }
 
