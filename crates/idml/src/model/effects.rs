@@ -692,7 +692,8 @@ impl EffectAttributes {
     /// Writes the attributes that are set onto the effect elements of `transparency`, replacing the
     /// ones there. Adds no element: an effect `transparency` lacks is skipped, so set it in
     /// [`TransparencySetting`] as well. An element read from a file may also hold a value in its
-    /// `<Properties>`; that one is left as it is.
+    /// `<Properties>`; that one is left as it is, and it wins when
+    /// [`ObjectStyleStack::merged_child`] merges the element over a style's.
     pub fn write(&self, transparency: &mut El) {
         if let (Some(part), Some(element)) = (&self.drop_shadow, transparency.child_mut(Local("DropShadowSetting"))) {
             set_nums(element, [("Noise", part.noise)]);

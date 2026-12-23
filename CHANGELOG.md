@@ -1242,9 +1242,10 @@ Breaking (migrate as shown):
 - `EffectAttributes` reads and writes the effect attributes `TransparencySetting` leaves out: noise, a drop shadow's
   knockout, honoring of other effects and global light, a bevel's technique, direction, soften, altitude and blend modes,
   a directional feather's choke, angle and shape mode, and the gradient feather's highlight angle, highlight length and
-  midpoints. It is written onto the element `TransparencySetting` returns, whose own output does not change.
-- `value::num`, which writes every number, writes a finite number above about 1.8e299 as its digits. Before, it wrote
-  `inf`, which no reader takes.
+  midpoints. It is written onto the element `TransparencySetting` returns, whose own output does not change except as
+  the next entry says.
+- `value::num`, which writes the model's decimal numbers, writes a finite number beyond about 1.8e299 in size as its
+  digits. Before, it wrote `inf`, which no reader takes.
 
 ### craft-cdr
 

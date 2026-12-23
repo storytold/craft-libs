@@ -666,7 +666,7 @@ fn effect_attributes_change_only_what_is_set() {
         <BevelAndEmbossSetting Technique="Unheard" Altitude="-900" Soften="soft"/>
         <DirectionalFeatherSetting Noise="1e400"><Properties><Angle type="double">26.5</Angle></Properties></DirectionalFeatherSetting>
         <GradientFeatherSetting>
-            <OpacityGradientStop/><OpacityGradientStop Midpoint="half"/><OpacityGradientStop Midpoint="64.5"/>
+            <OpacityGradientStop Midpoint="12.5"/><OpacityGradientStop Midpoint="half"/><OpacityGradientStop Midpoint="64.5"/>
         </GradientFeatherSetting>
     </TransparencySetting>"#;
     let odd = EffectAttributes::from_el(&parse_part(odd.as_bytes()).unwrap());
