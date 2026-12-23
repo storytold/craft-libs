@@ -211,6 +211,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `interior_point` closes an open subpath with a straight line. It returned `None` when that line was the left side of
   the shape.
 
+### craft-layers: the filter bar's switch keeps its place for every type
+
+- `LayerFilterBar` with a `switch` gives a type's controls the room of Kind's five buttons, so the switch stands at the
+  same place whatever the type: the Name field and the Effect, Mode, Attribute and Color dropdowns are that wide, and
+  Selected, Artboard and Group leave the room empty. The Objects type and a bar without a switch are laid out as before.
+
 ### craft-layers: Tab in the filter bar's dropdowns moves the focus
 
 - `LayerFilterBar`'s type and criterion dropdowns keep Tab for moving the focus after a click on them, also in an app
