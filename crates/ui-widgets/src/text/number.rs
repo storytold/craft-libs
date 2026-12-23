@@ -1626,7 +1626,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             let steps = ValueSteps::new(from - origin, low - origin, high - origin, step, step * LARGE_STEPS).fine(fine_step);
             // A notch that changes the value proposes it; the runtime's zero-scroll end share changes none and ends
             // the run.
-            let rtl = cx.env.direction().is_rtl();
+            let rtl = cx.flow.is_rtl();
             // A whole-only popup slider's wheel lands on whole numbers inside its whole bounds (`low <= high` here).
             let whole = |next: f64| if whole_popup { next.round().clamp(low, high) } else { next };
             // A stepper runs once per notch, each notch by the modifiers' scale as an arrow key's step is (Alt's tenth
