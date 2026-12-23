@@ -1217,10 +1217,17 @@ pub fn take_for_bar(ctx: &Context, bar: Id, target: FocusTarget) {
     request(ctx, target);
 }
 
-/// Returns focus to the stop a menu bar took it from, in this pass. `false` when there is none.
+/// Returns focus to the stop a menu bar took it from, in this pass. `false` when there is none: the registered bar then
+/// gives up the focus it has, for none, as before it took it.
 #[doc(hidden)]
 pub fn give_back_bar(ctx: &Context) -> bool {
-    let Some((_, (id, part))) = with(ctx, |state| state.bar_return.take()) else { return false };
+    let (held, bar) = with(ctx, |state| (state.bar_return.take(), state.menu_bar));
+    let Some((_, (id, part))) = held else {
+        if let Some(key) = focused_stop(ctx).filter(|(id, _)| Some(*id) == bar) {
+            surrender_stop(ctx, key);
+        }
+        return false;
+    };
     request(ctx, part.map_or(FocusTarget::Id(id), |part| FocusTarget::Part(id, part)));
     true
 }
@@ -1272,10 +1279,17 @@ pub(crate) fn menus_closed_from(ctx: &Context, layer: Id) -> Vec<Id> {
 }
 
 /// Forgets the stop a menu bar took focus from: focus left the bar by other means, so a later Escape has nowhere
-/// to return to.
+/// to return to. The pass that closes a menu of the bar still has the focus in that menu, on its way back to the bar:
+/// the stop is remembered then.
 #[doc(hidden)]
 pub fn forget_bar_return(ctx: &Context) {
-    with(ctx, |state| state.bar_return = None);
+    if with(ctx, |state| state.bar_return.is_none()) {
+        return;
+    }
+    let back_to_bar = focused_stop(ctx).is_some_and(|(id, _)| returning(ctx, id).is_some_and(|(_, bar)| bar));
+    if !back_to_bar {
+        with(ctx, |state| state.bar_return = None);
+    }
 }
 
 /// What a pick closes before its command runs.
