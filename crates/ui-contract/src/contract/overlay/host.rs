@@ -379,6 +379,7 @@ pub(crate) fn host(ctx: &Context, layer: &Layer<'_>, body: &mut dyn FnMut(&mut U
     entry.region = layer.region;
     entry.among_windows = overlay.among_windows;
     entry.liftable = liftable;
+    entry.full_window = overlay.is_full_window();
     entry.scoped = scope.is_some();
     entry.absorbs = overlay.dismiss.outside == Outside::Absorb;
     entry.asks = overlay.dismiss.outside == Outside::Ask;

@@ -20,8 +20,8 @@ pub enum WindowLevel {
     /// document window also hides while the main window shows an app-modal layer, or a popup over the palette's window;
     /// a document window stays shown. Where the platform can place windows, a modal layer of the main window or of a
     /// document window is shown above the document windows, which keep their place under it. Where the modal cannot show
-    /// above them, a document window stands as an ordinary window under the modal, or hides if its OS owner keeps it in
-    /// front. On Windows a palette owned by the window it was opened from ([`WindowSpec::owned`]) stands as an ordinary
+    /// above them, a document window over it stands as an ordinary window under the modal, or hides if its OS owner keeps
+    /// it in front; one beside it keeps its place. On Windows a palette owned by the window it was opened from ([`WindowSpec::owned`]) stands as an ordinary
     /// window in every state, and Windows keeps it above that window: once the app is inactive it stays shown above its
     /// owner, behind the activated app's windows. While an OS owner shows a modal layer inside its window, a palette
     /// other than a document window stays shown and takes no input, and the layer shows above it where they overlap. It
@@ -50,17 +50,18 @@ pub(super) struct AppState {
     pub modal: Option<ViewportId>,
     /// The main window is minimized.
     pub minimized: bool,
-    /// The modal cannot show above the document windows ([`super::lift::lifts_modal_of`]), so they make way for it.
+    /// The modal cannot show above the document windows ([`super::lift::lifts_modal_of`]), so those over it make way for
+    /// it ([`super::viewport::covers_modal_of`]).
     pub documents_yield: bool,
 }
 
 impl AppState {
     /// Whether the active app's modal lowers a palette. The modal's own window keeps its level, as does a popup
     /// whose opener chain reaches that window without passing through a popup layer beneath a modal, and a document
-    /// window under a modal that shows above it.
+    /// window that does not cover the modal or that the modal shows above.
     pub(super) fn modal_lowers(self, ctx: &Context, viewport: ViewportId) -> bool {
         let Some(modal) = self.modal.filter(|_| !self.away) else { return false };
-        if !self.documents_yield && super::is_document(ctx, viewport) {
+        if super::is_document(ctx, viewport) && !(self.documents_yield && super::viewport::covers_modal_of(ctx, viewport, modal)) {
             return false;
         }
         !modal_family(ctx, viewport).contains(&modal)

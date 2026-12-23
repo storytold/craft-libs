@@ -3946,8 +3946,14 @@ struct DialogUnderDocument {
     tooltip: Cell<bool>,
     /// Whether the body of the dialog opened last runs first.
     top_first: Cell<bool>,
-    /// Whether the document stands beside the main window, with a tool palette over the middle instead.
-    beside: Cell<bool>,
+    /// How far to the right of the middle the document stands.
+    aside: Cell<f32>,
+    /// Whether a tool palette stands over the middle too.
+    tools: Cell<bool>,
+    /// Whether the dialogs fill the main window.
+    full_window: Cell<bool>,
+    /// Whether the main window is full screen.
+    fullscreen: Cell<bool>,
 }
 
 impl DialogUnderDocument {
@@ -3972,7 +3978,10 @@ impl DialogUnderDocument {
             opacity: Cell::new(1.0),
             tooltip: Cell::new(false),
             top_first: Cell::new(false),
-            beside: Cell::new(false),
+            aside: Cell::new(0.0),
+            tools: Cell::new(false),
+            full_window: Cell::new(false),
+            fullscreen: Cell::new(false),
         };
         after_frames(4, || bed.frame());
         bed
@@ -3980,7 +3989,12 @@ impl DialogUnderDocument {
 
     fn frame(&self) -> Out {
         let desktop = Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0));
-        self.windows.root_info(ViewportInfo { focused: Some(self.focused.get()), inner_rect: Some(desktop), ..ViewportInfo::default() });
+        self.windows.root_info(ViewportInfo {
+            focused: Some(self.focused.get()),
+            fullscreen: Some(self.fullscreen.get()),
+            inner_rect: Some(desktop),
+            ..ViewportInfo::default()
+        });
         let place = Rect::from_center_size(desktop.center(), Vec2::splat(500.0));
         // The passes of the windows shown next report this place.
         let stands_at = |place: Rect| {
@@ -3991,14 +4005,14 @@ impl DialogUnderDocument {
                 ..ViewportInfo::default()
             });
         };
-        stands_at(place);
+        let document = place.translate(Vec2::new(self.aside.get(), 0.0));
+        // The root's input lists every window at the one place given before the frame.
+        stands_at(if self.tools.get() { place } else { document });
         self.windows.frame(vec![], vec![], |ui| {
-            if self.beside.get() {
-                stands_at(place.translate(Vec2::new(1000.0, 0.0)));
-            }
+            stands_at(document);
             Palette::new("document", Some(self.floating.clone())).show(ui, |_, _| {});
-            if self.beside.get() {
-                stands_at(place);
+            stands_at(place);
+            if self.tools.get() {
                 Palette::new("tools", Some(WindowSpec::tool().owned(true))).show(ui, |_, _| {});
             }
             let mut titles = Self::TITLES[..self.dialogs.get()].to_vec();
@@ -4006,7 +4020,8 @@ impl DialogUnderDocument {
                 titles.reverse();
             }
             for title in &titles {
-                let overlay = Overlay::modal().movable(true).opacity(self.opacity.get());
+                let overlay = if self.full_window.get() { Overlay::full_window(FocusPolicy::DIALOG) } else { Overlay::modal().movable(true) };
+                let overlay = overlay.opacity(self.opacity.get());
                 let props = ContainerProps::new().mount(Mount::Layer(overlay)).header(craft_ui::contract::HeaderRegion::new());
                 Modal { common: Common::new(), props }.id_salt(title).show(ui, |ui, _| {
                     ui.label(*title);
@@ -4184,7 +4199,8 @@ fn a_dialog_over_a_tool_palette_leaves_a_document_beside_it_shown_on_windows() {
     let cases: [(&str, Change); 2] = [("another app is active", &inactive), ("the dialog is translucent", &translucent)];
     for (case, change) in cases {
         let bed = DialogUnderDocument::on(Os::Windows);
-        bed.beside.set(true);
+        bed.aside.set(1000.0);
+        bed.tools.set(true);
         after_frames(4, || bed.frame());
         bed.dialogs.set(1);
         let opened = after_frames(8, || bed.frame());
@@ -4194,6 +4210,31 @@ fn a_dialog_over_a_tool_palette_leaves_a_document_beside_it_shown_on_windows() {
         let frames: Vec<Out> = (0..8).map(|_| bed.frame()).collect();
         assert_eq!(DialogUnderDocument::lifted(&frames[7], "Levels"), None, "{case}: the dialog stays in the main window");
         assert!(frames.iter().flat_map(|out| visibility_commands(out, document)).all(|shown| shown), "{case}: the document stays shown");
+    }
+}
+
+/// A dialog that shows only in the main window, because it fills that window or the window is full screen, makes a floating
+/// document over it make way and leaves one beside it as it is. One that fills the window is under a document over any part
+/// of the window.
+#[trial]
+fn only_a_document_over_a_dialog_of_the_main_window_makes_way_for_it() {
+    for os in [Os::Windows, Os::Linux, Os::Mac] {
+        // At 500 points aside the document is over the main window's edge, clear of what the dialog shows in the middle.
+        let cases = [(true, 0.0, true), (true, 500.0, true), (true, 1000.0, false), (false, 0.0, true), (false, 500.0, false)];
+        for (full_window, aside, makes_way) in cases {
+            let case = format!("{os:?}, full-window dialog: {full_window}, document {aside} points aside");
+            let bed = DialogUnderDocument::with(os, WindowSpec::document().level(WindowLevel::Palette).owned(true).over_full_screen(true));
+            bed.full_window.set(full_window);
+            bed.fullscreen.set(!full_window);
+            bed.aside.set(aside);
+            let (document, before) = builder_titled(&after_frames(4, || bed.frame()), "document").clone_level();
+            bed.dialogs.set(1);
+            let frames: Vec<Out> = (0..8).map(|_| bed.frame()).collect();
+            let hidden = frames.iter().flat_map(|out| visibility_commands(out, document)).last() == Some(false);
+            let lowered = frames.iter().any(|out| builder_titled(out, "document").1.window_level != before);
+            assert_eq!(DialogUnderDocument::lifted(&frames[7], "Levels"), None, "{case}: the dialog shows only in the main window");
+            assert_eq!(hidden || lowered, makes_way, "{case}: the document makes way only over the dialog");
+        }
     }
 }
 

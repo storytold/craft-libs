@@ -319,7 +319,11 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
         hand_focus_back(ctx, viewport);
     }
     // The window's pass read where it is now: a palette moved onto a popup or off it is decided again in the next frame.
-    if layers_after != (root_modal, popup) {
+    // So is a document moved onto a modal of its owner or off it.
+    let makes_way = |lowers: bool, yields: bool| super::is_document(ctx, viewport) && (lowers || yields);
+    let before = makes_way(modal_lowers, yields_to_modal);
+    let after = makes_way(state.modal_lowers(ctx, viewport), yields_to_owner_modal(ctx, viewport, os));
+    if layers_after != (root_modal, popup) || before != after {
         ctx.request_repaint();
     }
     // A window opened hidden appears once its first pass ran; a window the app's state hides goes and comes back with
@@ -633,8 +637,8 @@ fn window_ancestors(ctx: &Context, viewport: ViewportId) -> Vec<(ViewportId, boo
 /// Whether a Windows palette or owned tool yields to a modal in an OS owner reached through its owners or openers.
 /// Windows keeps an owned window above its owner, so the window hides unless it or an opener stands above the
 /// owner's modal ([`stands_above_layers`]) or the modal shows above it ([`stays_behind_modals`]). A document window the
-/// window system keeps above its owner stays shown under a modal that shows above it, and hides under one that cannot
-/// ([`super::spec::AppState::documents_yield`]).
+/// window system keeps above its owner hides only over a modal that cannot show above it
+/// ([`super::spec::AppState::documents_yield`], [`covers_modal_of`]).
 fn yields_to_owner_modal(ctx: &Context, viewport: ViewportId, os: Os) -> bool {
     let document = super::is_document(ctx, viewport);
     let follows = PerViewport::<Record>::with_existing(ctx, viewport, |record| {
@@ -649,7 +653,27 @@ fn yields_to_owner_modal(ctx: &Context, viewport: ViewportId, os: Os) -> bool {
             && !behind.iter().any(|(window, _)| *window == owner)
             && crate::runtime::overlay::app_modal_among(ctx, vec![owner]).is_some()
             && !stands_above_layers(ctx, viewport, owner)
+            && (!document || covers_modal_of(ctx, viewport, owner))
     })
+}
+
+/// Whether the document window `viewport` stands over an app-modal layer that `owner` shows in its own window, as the last
+/// passes of both saw it. An unknown place of either counts as over it.
+pub(super) fn covers_modal_of(ctx: &Context, viewport: ViewportId, owner: ViewportId) -> bool {
+    let facts = PerViewport::<Record>::with_existing(ctx, viewport, |record| record.facts).flatten();
+    let Some(at) = facts.and_then(|facts| desktop_place(ctx, &facts)) else { return true };
+    shared(ctx, |shared| {
+        let modals = shared.modal_places.iter().find(|(window, _)| *window == owner);
+        modals.is_none_or(|(_, modals)| modals.iter().any(|modal| modal.intersects(at)))
+    })
+}
+
+/// The outer rect of the window with these `facts` in the desktop space the app's windows share; the inner one where the
+/// outer is unknown.
+fn desktop_place(ctx: &Context, facts: &viewports::Facts) -> Option<Rect> {
+    let rect = facts.outer.or(facts.inner)?;
+    let scale = super::host::desktop_scale_of(ctx, facts);
+    Some(Rect::from_min_max(rect.min * scale, rect.max * scale))
 }
 
 /// The windows that own the palette `viewport` on Windows and whose app-modal layers it stays shown behind
@@ -745,11 +769,7 @@ fn yields_to_root_layers(ctx: &Context, viewport: ViewportId) -> (bool, bool) {
     let opener_popup = opener.is_some_and(|opener| {
         opener != viewport && crate::runtime::overlay::app_modal_among(ctx, vec![viewport]).is_none() && yields_to_root_layers(ctx, opener).1
     });
-    let at = facts.and_then(|facts| {
-        let rect = facts.outer.or(facts.inner)?;
-        let scale = super::host::desktop_scale_of(ctx, &facts);
-        Some(Rect::from_min_max(rect.min * scale, rect.max * scale))
-    });
+    let at = facts.and_then(|facts| desktop_place(ctx, &facts));
     let (modal, root_popup, documents) = shared(ctx, |shared| {
         let documents = shared
             .document_popups

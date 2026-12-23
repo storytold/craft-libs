@@ -182,6 +182,9 @@ pub(crate) struct Shared {
     /// The windows whose app-modal layers leave the palettes they own on Windows shown, each with the desktop rects of
     /// those layers that show in no window above the palettes ([`follow_inline_modals`]).
     inline_modals: Vec<(ViewportId, Vec<Rect>)>,
+    /// The windows that show app-modal layers, each with the desktop rects of those that show in the window itself, which
+    /// a document window over one makes way for ([`follow_modal_places`]).
+    modal_places: Vec<(ViewportId, Vec<Rect>)>,
     /// The layers shown in windows above the palettes ([`lift_layer`]).
     lifts: lift::Lifts,
     /// The app's windows from the one focused longest ago to the one focused last: the stacking order of
@@ -1307,8 +1310,13 @@ pub(crate) fn end(ctx: &Context) {
     publish_regions(ctx, viewport);
     sync_movable(ctx);
     if viewport != ViewportId::ROOT {
-        if os_of(ctx) == Os::Windows && is_document(ctx, viewport) {
-            follow_document_layers(ctx, viewport);
+        if is_document(ctx, viewport) {
+            if follow_modal_places(ctx, viewport) {
+                ctx.request_repaint_of(ViewportId::ROOT);
+            }
+            if os_of(ctx) == Os::Windows {
+                follow_document_layers(ctx, viewport);
+            }
         }
         return;
     }
@@ -1317,6 +1325,9 @@ pub(crate) fn end(ctx: &Context) {
     follow_documents(ctx);
     let app_focused = follow_activity(ctx);
     follow_overlays(ctx);
+    if follow_modal_places(ctx, ViewportId::ROOT) {
+        ctx.request_repaint();
+    }
     follow_layout(ctx, viewports::current(ctx).focused);
     follow_system_reader(ctx, app_focused);
     // The root window's placement is the app's `main` entry; a windowless root has no window to place.
@@ -1839,6 +1850,24 @@ fn follow_inline_modals(ctx: &Context, owner: ViewportId, modals: Vec<(Id, Optio
         inline_layer_rects(ctx, layers)
     });
     shared(ctx, |shared| keep_places(&mut shared.inline_modals, owner, places))
+}
+
+/// Records where the app-modal layers of the running window `owner` show in the window itself, at the end of its pass. A
+/// document window over one of them makes way for it ([`viewport::covers_modal_of`]). A modal that fills the window counts
+/// as the whole of it, and so does the app's own egui modal, whose rect is unknown. A window whose place is unknown has no entry. Returns whether the record changed.
+fn follow_modal_places(ctx: &Context, owner: ViewportId) -> bool {
+    let mut modals = overlay::modal_rects(ctx);
+    if crate::runtime::frame::app_modal(ctx).is_some_and(|(viewport, _)| viewport == owner) {
+        modals.push((Id::NULL, None));
+    }
+    let window = viewports::current(ctx).inner.map_or(Rect::EVERYTHING, |inner| Rect::from_min_size(Pos2::ZERO, inner.size()));
+    let modals: Vec<(Id, Rect)> = modals.into_iter().map(|(id, rect)| (id, rect.unwrap_or(window))).collect();
+    let places = Some(modals).filter(|modals| !modals.is_empty()).and_then(|modals| inline_layer_rects(ctx, modals));
+    let open: Vec<ViewportId> = viewports::reported(ctx).into_iter().map(|(window, _)| window).collect();
+    shared(ctx, |shared| {
+        shared.modal_places.retain(|(window, _)| *window == owner || *window == ViewportId::ROOT || open.contains(window));
+        keep_places(&mut shared.modal_places, owner, places)
+    })
 }
 
 /// Keeps `places` as the entry of `owner` in `entries`, or no entry for `None`. Returns whether that changed `entries`.
