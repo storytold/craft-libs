@@ -55,8 +55,11 @@ impl PdfHostSetting {
 ///   answer for a path they don't know. The four bleed sides are one row, `"bleed.top"`.
 /// - **Settings.** A row can edit the `settings` it is given. A `standard` it writes brings the version and the other
 ///   options the standard needs only from the replacement of the Standard row.
+/// - **Automation.** [`HostedPdfExport`](super::HostedPdfExport) takes no host: an app with one opens the dialog itself and
+///   gives it automation fields of its own. [`summary_text`](super::summary_text) has none of the app's lines.
 pub trait PdfExportHost {
-    /// Draws the app's rows above the groups of `section`.
+    /// Draws the app's rows above the groups of `section`. In the Summary they stand above Save Summary…, so rows whose
+    /// height changes there move that button, also while it is held down.
     fn before(&mut self, ui: &mut Ui, section: PdfSection, settings: &mut PdfSettings) {
         let _ = (ui, section, settings);
     }
@@ -80,18 +83,28 @@ pub trait PdfExportHost {
     /// Draws the app's rows in the place of the one at `path`, while [`replaces`](Self::replaces) says so. After a
     /// change of `settings.standard` in the place of `"standard"`, the dialog sets what the standard needs, as after a
     /// pick in its own list. The preset editor and [`PdfArtboards::ArtBounds`](super::PdfArtboards::ArtBounds) have no
-    /// Artboards group, so nothing takes its place.
+    /// Artboards group, so nothing takes its place. A password written here turns the rows that need one on or off in the
+    /// next pass.
     fn replacement(&mut self, ui: &mut Ui, path: &str, settings: &mut PdfSettings) {
         let _ = (ui, path, settings);
     }
 
     /// Whether the setting at `path`, named as for [`replaces`](Self::replaces), is the dialog's. One it leaves out has no
-    /// row, but for the app's own [`replacement`](Self::replacement), is not in the Summary and doesn't mark the preset as
-    /// modified. It keeps its value when a preset is applied and at Reset. A standard still changes it to what its files
-    /// can have: the version, editing data, PDF layers, profiles and passwords. That value then stays, also when a preset
-    /// without a standard follows, so an app that wants its own back writes it after
-    /// [`preset_applied`](Self::preset_applied). A group with no row left is left out. Leaving out `"marks"` leaves out
-    /// every setting of marks and bleeds. The parts beside the settings:
+    /// row, but for the app's own [`replacement`](Self::replacement), and is not in the Summary. It keeps the app's value when
+    /// a preset is applied and at Reset, changes no setting the dialog shows, and never marks the preset as modified.
+    ///
+    /// A standard is the one exception. It sets the version, editing data, PDF layers, profiles and passwords to what its
+    /// files can have:
+    ///
+    /// - A standard that a preset or the Standard row brings does so for the ones left out too. They keep that value, also
+    ///   when a preset without a standard follows, so an app that wants its own back writes it after
+    ///   [`preset_applied`](Self::preset_applied).
+    /// - `"standard"` itself, left out and other than the preset's, does so for the ones the dialog shows when the preset is
+    ///   applied. The preset is compared with what it sets then, so that doesn't mark it as modified.
+    ///
+    /// A group with no row left is left out, and Encryption in the Summary with both passwords. A section stays in the list
+    /// without any row, as the app can draw its own there. Leaving out `"marks"` leaves out every setting of marks and
+    /// bleeds. The parts beside the settings:
     ///
     /// - `"artboards"`: without it the typed range checks nothing and the answer names every artboard.
     /// - `"preset.manage"`: New, Rename and Delete in the preset row, and the "(built-in)" after a preset's name.
@@ -279,20 +292,81 @@ pub(super) fn hidden(host: &dyn PdfExportHost) -> Vec<&'static str> {
 }
 
 /// `settings` with the ones at the `hidden` paths as `held` has them.
-pub(super) fn keep_hidden(hidden: &[&str], held: &PdfSettings, settings: PdfSettings) -> PdfSettings {
-    if hidden.is_empty() {
-        return settings;
-    }
-    let (Ok(from), Ok(mut into)) = (serde_json::to_value(held), serde_json::to_value(&settings)) else { return settings };
+pub(super) fn keep_hidden(hidden: &[&str], held: &PdfSettings, mut settings: PdfSettings) -> PdfSettings {
     for path in hidden {
-        let at = format!("/{}", path.replace('.', "/"));
-        if let (Some(value), Some(place)) = (from.pointer(&at), into.pointer_mut(&at)) {
-            *place = value.clone();
-        }
+        copy_setting(path, held, &mut settings);
     }
-    let Ok(mut kept) = serde_json::from_value::<PdfSettings>(into) else { return settings };
-    let of = |path: &str| if hidden.contains(&path) { &held.security } else { &settings.security };
-    kept.security.open_password.clone_from(&of(OPEN_PASSWORD).open_password);
-    kept.security.permissions_password.clone_from(&of(PERMISSIONS_PASSWORD).permissions_password);
-    kept
+    settings
+}
+
+/// Defines `copy_setting` over the settings by their paths. Field by field and not through JSON, which has no NaN and
+/// never holds a password.
+macro_rules! copy_setting {
+    ($($path:pat => $($field:ident).+,)+) => {
+        /// Gives the setting at `path` in `to` the value it has in `from`.
+        fn copy_setting(path: &str, from: &PdfSettings, to: &mut PdfSettings) {
+            match path {
+                $($path => to.$($field).+.clone_from(&from.$($field).+),)+
+                _ => {}
+            }
+        }
+    };
+}
+
+copy_setting! {
+    "standard" => standard,
+    "compatibility" => compatibility,
+    "preserveEditing" => preserve_editing,
+    "thumbnails" => thumbnails,
+    "fastWebView" => fast_web_view,
+    "viewAfterSaving" => view_after_saving,
+    "createLayers" => create_layers,
+    "includeNonPrinting" => include_non_printing,
+    "longPagesInPoints" => long_pages_in_points,
+    "flattenerPreset" => flattener_preset,
+    "compression.color.downsample" => compression.color.downsample,
+    "compression.color.ppi" => compression.color.ppi,
+    "compression.color.abovePpi" => compression.color.above_ppi,
+    "compression.color.compression" => compression.color.compression,
+    "compression.color.quality" => compression.color.quality,
+    "compression.gray.downsample" => compression.gray.downsample,
+    "compression.gray.ppi" => compression.gray.ppi,
+    "compression.gray.abovePpi" => compression.gray.above_ppi,
+    "compression.gray.compression" => compression.gray.compression,
+    "compression.gray.quality" => compression.gray.quality,
+    "compression.mono.downsample" => compression.mono.downsample,
+    "compression.mono.ppi" => compression.mono.ppi,
+    "compression.mono.abovePpi" => compression.mono.above_ppi,
+    "compression.mono.compression" => compression.mono.compression,
+    "compression.compressText" => compression.compress_text,
+    "marks.trim" => marks.trim,
+    "marks.registration" => marks.registration,
+    "marks.colorBars" => marks.color_bars,
+    "marks.pageInfo" => marks.page_info,
+    "marks.kind" => marks.kind,
+    "marks.weight" => marks.weight,
+    "marks.offset" => marks.offset,
+    "bleed.useDocument" => bleed.use_document,
+    "bleed.top" => bleed.top,
+    "bleed.bottom" => bleed.bottom,
+    "bleed.left" => bleed.left,
+    "bleed.right" => bleed.right,
+    "output.conversion" => output.conversion,
+    "output.destination" => output.destination,
+    "output.profiles" => output.profiles,
+    "output.outputIntent" => output.output_intent,
+    "output.outputCondition" => output.output_condition,
+    "output.outputConditionId" => output.output_condition_id,
+    "output.registry" => output.registry,
+    "output.trapped" => output.trapped,
+    "advanced.fontSubsetPercent" => advanced.font_subset_percent,
+    "advanced.outlineText" => advanced.outline_text,
+    "advanced.overprint" => advanced.overprint,
+    "security.printing" => security.printing,
+    "security.changes" => security.changes,
+    "security.copy" => security.copy,
+    "security.screenReader" => security.screen_reader,
+    "security.plaintextMetadata" => security.plaintext_metadata,
+    OPEN_PASSWORD => security.open_password,
+    PERMISSIONS_PASSWORD => security.permissions_password,
 }

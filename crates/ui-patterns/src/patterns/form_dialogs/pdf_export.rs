@@ -8,6 +8,8 @@ mod words;
 
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
+#[cfg(feature = "suite")]
+pub(crate) mod trials;
 
 use self::host::{HostLines, NoHost, hidden, keep_hidden, row, shows};
 pub use self::host::{PdfExportHost, PdfHostDifference, PdfHostSetting};
@@ -176,15 +178,28 @@ pub(crate) fn apply_standard(settings: &mut PdfSettings) {
     }
 }
 
-/// What the preset's `settings` become when they are applied over `held`: the ones at the `hidden` paths, which the app
-/// leaves out, keep the value they have there, as far as the standard allows it. Where that value is the preset's own,
-/// the preset applies as it is.
+/// What the preset's `settings` become when they are applied over `held`, by the rule of [`PdfExportHost::shows`]: the ones
+/// at the `hidden` paths, which the app leaves out, keep the value they have there, as far as the standard allows it. The
+/// others are the preset's own, unless the app leaves out a standard that is not the preset's.
 fn applied(hidden: &[&str], held: &PdfSettings, settings: PdfSettings) -> PdfSettings {
-    let mut applied = keep_hidden(hidden, held, settings.clone());
-    if applied != settings {
-        apply_standard(&mut applied);
-    }
-    applied
+    let mut allowed = keep_hidden(hidden, held, settings.clone());
+    apply_standard(&mut allowed);
+    if allowed.standard == settings.standard { keep_hidden(hidden, &allowed, settings) } else { allowed }
+}
+
+/// What `work` is compared with for the preset's `settings`: what they become when they are applied over it. The settings
+/// at the `hidden` paths are always those of `work`, also one the standard doesn't allow, so none of them differs.
+fn reference_of(hidden: &[&str], work: &PdfSettings, settings: PdfSettings) -> PdfSettings {
+    keep_hidden(hidden, work, applied(hidden, work, settings))
+}
+
+/// Whether a setting of `work` that the app shows differs from the preset's `settings`. Presets hold no passwords.
+fn edited(hidden: &[&str], work: &PdfSettings, settings: &PdfSettings) -> bool {
+    let mut work = work.clone();
+    let mut reference = reference_of(hidden, &work, settings.clone());
+    work.clear_passwords();
+    reference.clear_passwords();
+    work != reference
 }
 
 /// The value `bind` holds, when it is bound and holds one.
@@ -576,15 +591,8 @@ impl<'a> PdfExportDialog<'a> {
             let rows = PresetSource::new(names.as_slice(), preset_fns);
             let selected = live.preset.as_ref().and_then(|name| presets.iter().find(|preset| preset.name == *name));
             let reference = if editor { presets.iter().find(|preset| Some(&preset.name) == default_name.as_ref()) } else { selected };
-            // Custom flattener options and the host's own rows also mark the chosen preset as modified; a setting the host
-            // leaves out doesn't, as the preset is compared with that setting's own value in it.
-            let modified = selected.is_some_and(|preset| {
-                let mut shown = work.clone();
-                shown.clear_passwords();
-                let mut base = keep_hidden(&hidden, work, preset.settings.clone());
-                base.clear_passwords();
-                shown != base || custom_flattener || host.modified(&preset.name)
-            });
+            // Custom flattener options and the host's own rows also mark the chosen preset as modified.
+            let modified = selected.is_some_and(|preset| edited(&hidden, work, &preset.settings) || custom_flattener || host.modified(&preset.name));
             let held = selected.filter(|_| !modified).map(|preset| preset.name.clone());
             let base = reference.map(|preset| preset.settings.clone()).unwrap_or_default();
             // An app's own presets can leave the dialog without one to compare with: the Summary then names the defaults.
@@ -718,7 +726,7 @@ impl<'a> PdfExportDialog<'a> {
                 |settings: &PdfSettings| settings.check(catalog).and_then(|()| settings.check_destination(catalog, color_mode)).err();
             let warnings = hosted_warning_lines(&words, work, catalog, &*host, host_warnings);
             let host_lines = HostLines::of(&*host, work, compared);
-            let changed = hosted_differences(&words, work, &keep_hidden(&hidden, work, base.clone()), &host_lines.differences);
+            let changed = hosted_differences(&words, work, &reference_of(&hidden, work, base.clone()), &host_lines.differences);
             let range_text = range_error(&live.artboards);
 
             // The section list and the shown section.
@@ -764,7 +772,7 @@ impl<'a> PdfExportDialog<'a> {
             live.switches = switches;
             live.bleed_linked = Some(linked);
             if presses.save_summary {
-                let base = keep_hidden(&hidden, work, base.clone());
+                let base = reference_of(&hidden, work, base.clone());
                 summary = Some(hosted_summary_text(&words, work, &base, &HostLines::of(&*host, work, compared), &warnings));
             }
             let listed = live.preset.as_deref().filter(|name| presets.iter().any(|preset| preset.name == *name));

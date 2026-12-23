@@ -465,7 +465,9 @@ impl Sections<'_> {
             if self.host.shows("compatibility") {
                 value_row(ui, "compatibility", &words.compatibility, &compatibility);
             }
-            value_row(ui, "encryption", &words.encryption, &encryption);
+            if self.host.shows("security.openPassword") || self.host.shows("security.permissionsPassword") {
+                value_row(ui, "encryption", &words.encryption, &encryption);
+            }
             for (at, line) in self.setting_lines.iter().enumerate() {
                 value_row(ui, ("host", at), &line.label, &Label::from(line.value.clone()));
             }
@@ -749,12 +751,14 @@ fn password_row(ui: &mut Ui, id: &'static str, label: &Label, value: &mut String
 }
 
 /// The check box that turns a password on. Unchecking it clears the password. Returns whether the password is on. In a row
-/// without input it is while it is set: it stays in effect, and none can be typed.
+/// without input it is while it is set: it stays in effect, and none can be typed. The box shows that in a row the app
+/// disabled, whatever `switch` says.
 fn password_switch(ui: &mut Ui, id: &'static str, label: &Label, switch: &mut bool, password: &mut String, enabled: RowState) -> bool {
     let takes_input = enabled.enabled;
-    let mut on = *switch || !password.is_empty();
+    let shown = !password.is_empty() || (*switch && enabled.reason.is_none());
+    let mut on = shown;
     flag(ui, id, label, &mut on, enabled);
-    if on != (*switch || !password.is_empty()) {
+    if on != shown {
         *switch = on;
         if !on {
             password.clear();
