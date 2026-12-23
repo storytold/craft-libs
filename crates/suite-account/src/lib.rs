@@ -495,9 +495,7 @@ impl<S: TokenStore> Store<S> {
     }
 
     /// Records that an application used the account, for a list that can show the most recent one.
-    /// It never changes which account is active, overall or at its service. An account its service
-    /// does not use is recorded no later than the one it does use; see
-    /// [`accounts::Accounts::refresh_in_place`].
+    /// It never changes which account is active, overall or at its service.
     pub fn touch(&self, id: &str, now: i64) -> Result<(), Error> {
         let path = self.path().ok_or(Error::Isolated)?;
         lock::with_lock(&path, || {

@@ -159,15 +159,17 @@ fn a_sign_in_keeps_the_last_use_of_the_account_it_replaces() {
 #[test]
 fn signing_out_picks_the_most_recently_used_account_at_the_same_service() {
     let (suite, _) = suite_with_storage();
-    suite.store.sign_in_for_service(&person(PICTURES, "pat"), &token("pictures-pat"), NOW + 30).unwrap();
-    suite.store.sign_in_for_service(&person(PICTURES, "kim"), &token("pictures-kim"), NOW + 10).unwrap();
-    let lee = suite.store.sign_in_for_service(&person(PICTURES, "lee"), &token("pictures-lee"), NOW + 20).unwrap();
-    assert_eq!(at_service(&suite.store, PICTURES), session("lee", "pictures-lee"), "the last sign-in is in use, not the latest time");
+    let pat = suite.store.sign_in_for_service(&person(PICTURES, "pat"), &token("pictures-pat"), NOW + 10).unwrap();
+    suite.store.sign_in_for_service(&person(PICTURES, "kim"), &token("pictures-kim"), NOW + 20).unwrap();
+    let ann = suite.store.sign_in_for_service(&person(PICTURES, "ann"), &token("pictures-ann"), NOW + 30).unwrap();
+    let lee = suite.store.sign_in_for_service(&person(PICTURES, "lee"), &token("pictures-lee"), NOW + 40).unwrap();
+    suite.store.touch(&pat.id, NOW + 35).unwrap();
 
     // Signing out of an account that is not in use changes nothing about which one is.
-    suite.store.discard(&accounts::handle(PICTURES, "kim")).unwrap();
+    suite.store.discard(&ann.id).unwrap();
     assert_eq!(at_service(&suite.store, PICTURES), session("lee", "pictures-lee"));
 
+    // Kim signed in after pat, and pat was used after that.
     suite.store.discard(&lee.id).unwrap();
     assert_eq!(at_service(&suite.store, PICTURES), session("pat", "pictures-pat"));
 }
@@ -191,6 +193,7 @@ fn a_refresh_or_a_touch_never_changes_the_account_a_service_uses() {
     // An earlier build drops the choices before the refresh, and again after it.
     earlier_build(suite.dir.path(), |_| {});
     let refreshed = suite.store.update_token(&pat.id, pat.generation, &token("pictures-pat-2"), NOW + 30).unwrap();
+    assert_eq!(refreshed.last_used, NOW + 30);
     assert_eq!(suite.store.accounts().unwrap().get(&pat.id), Some(&refreshed), "the refresh answers with the row it wrote");
     assert_eq!(at_service(&suite.store, PICTURES), session("kim", "pictures-kim"));
     earlier_build(suite.dir.path(), |_| {});

@@ -37,8 +37,8 @@ pub struct Account {
     pub email: Option<String>,
     /// Unix seconds when this account was first stored here.
     pub added: i64,
-    /// Unix seconds when an application last used it. Never later than that of the account its
-    /// service uses; see [`Accounts::refresh_in_place`].
+    /// Unix seconds when an application last used it. The account a service uses has at least the
+    /// latest time of any account there; see [`Accounts::refresh_in_place`].
     pub last_used: i64,
     /// Whether cloud storage is linked, as recorded by [`crate::NewAccount::linked`] at sign-in.
     /// For a user interface only; the deployment is the authority and is asked again on each
@@ -261,16 +261,13 @@ impl Accounts {
     /// [`Accounts::put`] would. Does nothing when `id` no longer names an active row; the caller
     /// has already confirmed it does, under the same lock, right before calling this.
     ///
-    /// The `last_used` of an account its service does not use is held at that of the account it
-    /// does use. A later one would make a build that finds no entry in
-    /// [`Accounts::active_by_service`] pick the wrong account.
+    /// When the row is not the one its service uses and its `last_used` is now the later of the
+    /// two, the account in use takes the same time. It would otherwise lose its place to this one
+    /// once a build from before [`Accounts::active_by_service`] has written the file.
     ///
     /// [`Store::update_token`]: crate::Store::update_token
-    pub fn refresh_in_place(&mut self, id: &str, mut account: Account) {
+    pub fn refresh_in_place(&mut self, id: &str, account: Account) {
         self.settle_services();
-        if let Some(in_use) = self.current_for_service(&account.service).filter(|in_use| in_use.id != id) {
-            account.last_used = account.last_used.min(in_use.last_used);
-        }
         if let Some(existing) = self.accounts.iter_mut().find(|a| a.id == id) {
             *existing = account;
         }

@@ -20,8 +20,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `Accounts` has a new optional field, `active_by_service`. Code that builds an `Accounts` by hand adds it or
   `..Default::default()`. An earlier build reads the file and drops the field when it writes; each service then uses the
   current account when that is at the service, and its most recently used account otherwise.
-- The account a service uses comes before the service's other accounts on the list. Its `last_used` is never earlier than
-  theirs, so `touch` and `update_token` on another account at the service record that time at most.
+- The account a service uses comes before the service's other accounts on the list, and its `last_used` is never earlier
+  than theirs. `touch` or `update_token` on another account there can raise it to the same time.
 - `Error::InvalidAccount` is new: a service address no token may be sent to, or an empty user.
 
 ### craft-ui-patterns: Save for Web lists its formats as GIF, JPEG, PNG-8, PNG-24, WBMP, WebP
