@@ -9,6 +9,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `LinkRecord::validate` checks the day in `created` with jiff, because chrono is unmaintained (RUSTSEC-2026-0543). It
   accepts and rejects the same texts as before, a record is written as the same bytes, and the public API is the same.
 
+### craft-imaging: a Vanishing Point corner drag no longer leaves a concave plane
+
+- While a dragged corner would make the plane one the scene calls invalid, the corner is shown where the drag began. It
+  follows the pointer again at a valid place. A plane that was already invalid at the press follows the pointer as
+  before.
+
 ### craft-ui-contract: a set interface scale can keep the text size an X11 window carries
 
 - `RootEnv::scale_over_window` (`ScaleChoice::OverWindow`) sets the interface scale over the window's own scale, with
@@ -629,6 +635,7 @@ All crates share the workspace version. See [the versioning policy](docs/version
   straight edges. 3:2, 4:3 and square sources get `base_detail_radius` unchanged. It is opt-in: `plane_sigmas` and
   `tone_base_detail` are unchanged, so existing edits render as before until a consumer takes it under a new rendering
   process.
+
 ### craft-ui-widgets
 
 - `Select::mixed_label` sets the word a select shows while its value is mixed; without it the select keeps the

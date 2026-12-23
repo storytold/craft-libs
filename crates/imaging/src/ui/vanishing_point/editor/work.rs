@@ -356,7 +356,7 @@ impl Work<'_> {
         let Some((id, drag)) = self.editor.drag.clone() else { return };
         let event = match drag {
             VanishingDrag::Corner { plane, corner, offset } => {
-                let to = [p[0] + offset[0], p[1] + offset[1]];
+                let to = self.corner_target(plane, corner, [p[0] + offset[0], p[1] + offset[1]]);
                 match self.session.planes.get_mut(plane).and_then(|pl| pl.corners.get_mut(corner)) {
                     Some(c) if *c != to => {
                         *c = to;
@@ -410,6 +410,20 @@ impl Work<'_> {
             }
         };
         self.editor.events.extend(event);
+    }
+
+    /// Where a corner drag puts the corner when the pointer asks for `to`: `to`, or the place where the drag began
+    /// while the scene's [`VanishingScene::check`] would call the plane [`PlaneCheck::Invalid`]. A plane that was
+    /// invalid at the press follows the pointer.
+    fn corner_target(&self, plane: usize, corner: usize, to: [f64; 2]) -> [f64; 2] {
+        let Some(DragStart::Planes(before)) = &self.editor.before else { return to };
+        let Some(start) = before.planes.get(plane).copied() else { return to };
+        let mut moved = start;
+        let Some(c) = moved.corners.get_mut(corner) else { return to };
+        let from = *c;
+        *c = to;
+        let refused = self.scene.check(&[moved], 0) == PlaneCheck::Invalid && self.scene.check(&[start], 0) != PlaneCheck::Invalid;
+        if refused { from } else { to }
     }
 
     /// The button came up at `p`: the drag commits.
