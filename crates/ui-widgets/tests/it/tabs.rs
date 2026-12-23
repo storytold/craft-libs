@@ -2683,6 +2683,8 @@ fn plain_and_pill_panel_tabs_short_of_room_end_a_cut_name_in_an_ellipsis() {
             let elided = NAMES.iter().zip(widths).any(|(at, (_, elided))| *at == name && elided.is_finite());
             assert!(elided, "{look:?}, {direction:?} at scale {scale}: some room ends {name} in an ellipsis");
         }
+        let alone = widths.iter().any(|(alone, _)| *alone > 0.0);
+        assert!(alone, "{look:?}, {direction:?} at scale {scale}: some room leaves a cut name its letters alone: {widths:?}");
     }
 }
 
