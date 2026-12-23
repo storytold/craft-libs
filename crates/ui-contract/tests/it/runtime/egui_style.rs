@@ -1,6 +1,6 @@
 //! `EguiStyle::Theme`: an app's own egui code draws in the theme's colors and mode, whatever mode the OS is in.
 
-use craft_theme::{Contrast, Mode, Rgba, ThemeId, contrast_ratio, text_contrast_min};
+use craft_theme::{Contrast, Mode, Rgba, ThemeId, builtins, contrast_ratio, extreme_ink, over, text_contrast_min};
 use craft_ui::runtime::egui::style::EguiStyle;
 use craft_ui::testing::{Fixture, trial};
 use egui::{Color32, Shape, Theme, ThemePreference, Visuals};
@@ -65,6 +65,83 @@ fn egui_text_reaches_the_text_minimum_on_the_themes_panel() {
         }
         assert_ne!(visuals.weak_text_color(), visuals.text_color(), "{mode:?}: weak text is quieter than a label");
         assert_ne!(visuals.strong_text_color(), visuals.text_color(), "{mode:?}: strong text stands out from a label");
+    }
+}
+
+/// The text of a widget at rest, hovered and open reaches the text minimum on egui's plates for that state, and on the
+/// panel and the window, in every built-in theme, mode and contrast. A theme's own text can miss it on a plate.
+#[trial]
+fn egui_widget_text_reaches_the_text_minimum_on_the_widgets_plates() {
+    let (mut fixture, seen) = app(EguiStyle::Theme, Mode::Dark);
+    let mut misses = Vec::new();
+    for theme in builtins() {
+        for (mode, contrast) in [Mode::Light, Mode::Dark].into_iter().flat_map(|mode| [(mode, Contrast::Standard), (mode, Contrast::High)]) {
+            fixture.theme_id(theme.id.clone()).theme(mode, contrast).settle();
+            let visuals = seen.borrow().clone();
+            let widgets = &visuals.widgets;
+            for (state, widget) in [("inactive", &widgets.inactive), ("hovered", &widgets.hovered), ("open", &widgets.open)] {
+                let ink = widget.text_color();
+                for (what, fill) in
+                    [("button", widget.weak_bg_fill), ("plate", widget.bg_fill), ("panel", visuals.panel_fill), ("window", visuals.window_fill)]
+                {
+                    let ratio = contrast_ratio(Rgba::from(ink), Rgba::from(fill));
+                    if ratio < text_contrast_min(contrast) {
+                        misses.push(format!("{} {mode:?} {contrast:?}: {state} text {ink:?} is {ratio:.2}:1 on the {what} {fill:?}", theme.id));
+                    }
+                }
+            }
+        }
+    }
+    assert!(misses.is_empty(), "widget text is short of the text minimum:\n{}", misses.join("\n"));
+}
+
+/// Widget text that already reaches the minimum on egui's plates is the theme's own text color.
+#[trial]
+fn egui_widget_text_that_reads_on_its_plates_stays_the_themes() {
+    let (mut fixture, seen) = app(EguiStyle::Theme, Mode::Light);
+    fixture.theme_id(theme_id(MEDIUM)).settle();
+    let visuals = seen.borrow().clone();
+    let widgets = &visuals.widgets;
+    for (state, widget) in [("inactive", &widgets.inactive), ("hovered", &widgets.hovered), ("open", &widgets.open)] {
+        assert_eq!(widget.text_color(), visuals.text_color(), "{state} text is the label's color");
+    }
+}
+
+/// Plates an app gave egui's widgets before the theme reached egui decide their text: a transparent plate shows the panel,
+/// and on plates no single color reads on, the text is black or white, whichever has the better worst contrast.
+#[trial]
+fn egui_widget_text_follows_the_plates_an_app_set() {
+    let (mut fixture, seen) = app(EguiStyle::Theme, Mode::Light);
+    fixture.ctx().style_mut_of(Theme::Light, |style| {
+        let widgets = &mut style.visuals.widgets;
+        (widgets.inactive.weak_bg_fill, widgets.inactive.bg_fill) = (Color32::TRANSPARENT, Color32::TRANSPARENT);
+        (widgets.hovered.weak_bg_fill, widgets.hovered.bg_fill) = (Color32::WHITE, Color32::from_gray(60));
+    });
+    fixture.theme_id(theme_id(MEDIUM)).settle();
+    let visuals = seen.borrow().clone();
+    let widgets = &visuals.widgets;
+    assert_eq!(widgets.inactive.text_color(), visuals.text_color(), "a transparent plate shows the panel, where the label's color reads");
+    let fills = [visuals.panel_fill, visuals.window_fill, widgets.hovered.weak_bg_fill, widgets.hovered.bg_fill];
+    let best = extreme_ink(fills.map(Rgba::from));
+    assert_eq!(Rgba::from(widgets.hovered.text_color()), best, "no color reads on both a white and a dark plate");
+}
+
+/// Widget text reaches the text minimum on a translucent plate over the panel and over the lighter window.
+#[trial]
+fn egui_widget_text_reads_on_a_translucent_plate_over_the_window() {
+    let (mut fixture, seen) = app(EguiStyle::Theme, Mode::Dark);
+    let plate = Color32::from_white_alpha(40);
+    fixture.ctx().style_mut_of(Theme::Dark, |style| {
+        let inactive = &mut style.visuals.widgets.inactive;
+        (inactive.weak_bg_fill, inactive.bg_fill) = (plate, plate);
+    });
+    fixture.theme_id(theme_id("craft.solarized-dark")).settle();
+    let visuals = seen.borrow().clone();
+    let ink = visuals.widgets.inactive.text_color();
+    for (what, surface) in [("panel", visuals.panel_fill), ("window", visuals.window_fill)] {
+        let shown = over(plate.into(), surface.into());
+        let ratio = contrast_ratio(ink.into(), shown);
+        assert!(ratio >= text_contrast_min(Contrast::Standard), "text {ink:?} is {ratio:.2}:1 on the plate over the {what}, {shown:?}");
     }
 }
 

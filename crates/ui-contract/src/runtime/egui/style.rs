@@ -2,7 +2,7 @@
 
 use super::memory;
 use crate::style::rgba_color as color;
-use craft_theme::{ColorTokens, Mode};
+use craft_theme::{ColorTokens, Contrast, Mode, Rgba, contrast_ratio, ensure_contrast, extreme_ink, over, text_contrast_min};
 use egui::epaint::FontColorTransferFunction;
 use egui::{Color32, Context, Theme, Ui};
 use std::sync::Arc;
@@ -87,7 +87,7 @@ pub(crate) struct ThemeColors {
     window: Color32,
     /// `surface.sunken`: egui's fill behind text edits and other wells.
     field: Color32,
-    /// `text.normal`: labels, and the text and marks of widgets that are not pressed.
+    /// `text.normal`: labels, and the text and marks of widgets that are not pressed ([`ThemeColors::ink_on`]).
     text: Color32,
     /// `text.muted`: weak text and the hints of text edits.
     weak: Color32,
@@ -103,10 +103,13 @@ pub(crate) struct ThemeColors {
     border: Color32,
     /// `line.button_edge`: the outline of a widget under the pointer.
     hover_edge: Color32,
+    /// The contrast setting the tokens were resolved under: how far `text` has to stand out from a widget's plate.
+    contrast: Contrast,
 }
 
-impl From<&ColorTokens> for ThemeColors {
-    fn from(tokens: &ColorTokens) -> Self {
+impl ThemeColors {
+    /// The colors egui's style takes from `tokens`, which were resolved under `contrast`.
+    pub(crate) fn new(tokens: &ColorTokens, contrast: Contrast) -> Self {
         ThemeColors {
             panel: color(tokens.surface.panel),
             window: color(tokens.surface.raised),
@@ -119,14 +122,32 @@ impl From<&ColorTokens> for ThemeColors {
             divider: color(tokens.line.divider),
             border: color(tokens.line.border),
             hover_edge: color(tokens.line.button_edge),
+            contrast,
         }
     }
-}
 
-impl ThemeColors {
+    /// `text` as a widget with the plates of `widget` draws it: moved to the text contrast minimum where it is short of
+    /// it on a plate or on the panel or window, which a checkbox's label and a button without a frame stand on. egui has
+    /// one ink for all of them, so where no lightness of `text` reaches the minimum on each it is white or black, whichever
+    /// has the better worst contrast.
+    fn ink_on(&self, widget: &egui::style::WidgetVisuals) -> Color32 {
+        let (panel, window) = (Rgba::from(self.panel), Rgba::from(self.window));
+        let (button, plate) = (Rgba::from(widget.weak_bg_fill), Rgba::from(widget.bg_fill));
+        // A translucent plate shows the surface under it.
+        let backgrounds = [panel, window, over(button, panel), over(button, window), over(plate, panel), over(plate, window)];
+        let minimum = text_contrast_min(self.contrast);
+        let ink = backgrounds.into_iter().fold(Rgba::from(self.text), |ink, background| ensure_contrast(ink, background, minimum));
+        let reads = backgrounds.into_iter().all(|background| contrast_ratio(ink, background) >= minimum);
+        color(if reads { ink } else { extreme_ink(backgrounds) })
+    }
+
     /// Writes the colors into `visuals`. Stroke widths, widget plates and the selection (a fill and the ink on it)
     /// stay egui's, and so does the pressed widget's ink, which egui also draws strong text in: egui's white or black
-    /// stands out from `text.normal`.
+    /// stands out from `text.normal`, except in a theme whose text is that white or black itself.
+    ///
+    /// The colors egui draws on the theme's own surfaces are the theme's as they are, also where a standard-contrast
+    /// theme pins one below the text minimum. Only the text of [`ThemeColors::ink_on`] moves, for plates the theme does
+    /// not set.
     fn write(&self, visuals: &mut egui::Visuals) {
         visuals.panel_fill = self.panel;
         visuals.window_fill = self.window;
@@ -137,8 +158,9 @@ impl ThemeColors {
         visuals.error_fg_color = self.error;
         visuals.window_stroke.color = self.border;
         let widgets = &mut visuals.widgets;
-        for widget in [&mut widgets.noninteractive, &mut widgets.inactive, &mut widgets.hovered, &mut widgets.open] {
-            widget.fg_stroke.color = self.text;
+        widgets.noninteractive.fg_stroke.color = self.text;
+        for widget in [&mut widgets.inactive, &mut widgets.hovered, &mut widgets.open] {
+            widget.fg_stroke.color = self.ink_on(widget);
         }
         widgets.noninteractive.bg_stroke.color = self.divider;
         widgets.hovered.bg_stroke.color = self.hover_edge;

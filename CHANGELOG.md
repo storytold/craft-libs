@@ -28,6 +28,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - Under `EguiStyle::Theme`, labels, weak text, links, warnings, errors, widget text and outlines drawn with egui take the
   theme's colors. Only egui's panel, window and field fills followed the theme before, so an app's own egui text could be
   too faint on the theme's panel. Pressed and strong text, widget fills and the selection stay egui's.
+- Where the theme's text is too faint on egui's fill for a widget at rest, hovered or open, that widget's text is lighter
+  or darker than the theme's, by as much as the contrast minimum asks for.
 - egui keeps the theme's mode when the OS changes between light and dark. An app that started in the OS's mode used to
   switch egui's style with it. Apps that leave `EguiStyle` at `App` see no change.
 
