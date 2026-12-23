@@ -280,9 +280,10 @@ fn a_press_inside_the_field_keeps_the_composed_text_in_the_selections_place() {
 /// Copy and Redo leave the composition and the app's value alone.
 #[trial]
 fn edit_commands_while_composing_act_on_the_text_as_shown() {
+    type Value = fn(Selected) -> String;
     let redo = key_press(Key::Z, Modifiers::COMMAND | Modifiers::SHIFT);
     // What the app has after the command, and after a late commit and a typed "9".
-    let commands: [(&str, Event, fn(Selected) -> String, fn(Selected) -> String); 5] = [
+    let commands: [(&str, Event, Value, Value); 5] = [
         ("copy", Event::Copy, |_| START.to_owned(), |selected| selected.with("79")),
         ("redo", redo, |_| START.to_owned(), |selected| selected.with("79")),
         ("paste", Event::Paste("5".into()), |selected| selected.with("75"), |selected| selected.with("759")),

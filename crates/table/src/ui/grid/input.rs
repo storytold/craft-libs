@@ -182,6 +182,63 @@ impl ClaimedKeys {
     }
 }
 
+/// Applies the editor inputs of a pass in their order: to the open cell, or to the sheet, where a typed or composed text
+/// opens the active cell. Returns whether a paste into the sheet was asked for.
+fn apply_inputs(
+    mut inputs: VecDeque<EditorInput>,
+    state: &mut EditState,
+    selection: &mut CellSelection<u32>,
+    space: &CellSpace<'_, u32>,
+    edits: &mut Vec<GridEdit>,
+    lead: Option<CellAt<u32>>,
+) -> bool {
+    let mut paste = false;
+    while let Some(next) = inputs.front() {
+        // Both end the composition with its text kept. A typed text takes that text's place, and what the input
+        // method sent behind it is a composition of its own.
+        if state.mode != Mode::Ready && matches!(next, EditorInput::Move(..) | EditorInput::Select { .. }) {
+            state.draft.apply_composition(&mut inputs);
+        }
+        let Some(input) = inputs.pop_front() else { break };
+        match (state.mode, input) {
+            (Mode::Ready, EditorInput::Delete { forward: true, .. }) => edits.push(GridEdit::Clear),
+            (Mode::Ready, EditorInput::Delete { forward: false, .. }) => {
+                if let Some(cell) = lead {
+                    edits.push(GridEdit::ClearAndEdit);
+                    state.open(cell, Mode::Enter, "");
+                }
+            }
+            (Mode::Ready, EditorInput::Edit(craft_behavior::EditCommand::Copy)) => edits.push(GridEdit::Copy),
+            (Mode::Ready, EditorInput::Edit(craft_behavior::EditCommand::Cut)) => edits.push(GridEdit::Cut),
+            (Mode::Ready, EditorInput::Edit(craft_behavior::EditCommand::Paste)) => paste = true,
+            (Mode::Ready, EditorInput::Edit(craft_behavior::EditCommand::SelectAll)) => {
+                if let Some(all) = space.all() {
+                    selection.select_range(all, space);
+                }
+            }
+            (Mode::Ready, input @ (EditorInput::Text(_) | EditorInput::Preedit { .. })) => {
+                if let Some(cell) = lead {
+                    let typed = match &input {
+                        EditorInput::Text(text) => Some(text.to_string()),
+                        _ => None,
+                    };
+                    state.open(cell, Mode::Enter, "");
+                    state.draft.apply(input);
+                    edits.push(GridEdit::BeginEdit { typed });
+                }
+            }
+            (Mode::Ready, _) | (_, EditorInput::Newline { .. } | EditorInput::Tab | EditorInput::Cancel) => {}
+            (_, EditorInput::Move(..)) if state.pointing() => {}
+            (_, input @ EditorInput::EndComposition) => state.draft.apply(input),
+            (_, input) => {
+                state.point = None;
+                state.draft.apply(input);
+            }
+        }
+    }
+    paste
+}
+
 impl CellGrid<'_> {
     /// The cell space the rules run over: the sheet's size, merged cells, hidden lines and locked cells.
     fn space<'s>(
@@ -322,7 +379,7 @@ impl CellGrid<'_> {
         state.end_mode =
             if end_mode_key { !armed } else { armed && arrows.is_empty() && !other_key && !matches!(cx.press().phase, PressPhase::Down { .. }) };
 
-        let mut deferred = Vec::new();
+        let paste;
         let mut edits = Vec::new();
         let mut committed: Option<CellEdit> = None;
         {
@@ -379,57 +436,13 @@ impl CellGrid<'_> {
                 }
                 self.ready_keys(&mut selection, &space, &mut edits, ready, frozen.1);
             }
-            while let Some(next) = inputs.front() {
-                // Both end the composition with its text kept. A typed text takes that text's place, and what the input
-                // method sent behind it is a composition of its own.
-                if state.mode != Mode::Ready && matches!(next, EditorInput::Move(..) | EditorInput::Select { .. }) {
-                    state.draft.apply_composition(&mut inputs);
-                }
-                let Some(input) = inputs.pop_front() else { break };
-                match (state.mode, input) {
-                    (Mode::Ready, EditorInput::Delete { forward: true, .. }) => edits.push(GridEdit::Clear),
-                    (Mode::Ready, EditorInput::Delete { forward: false, .. }) => {
-                        if let Some(cell) = lead {
-                            edits.push(GridEdit::ClearAndEdit);
-                            state.open(cell, Mode::Enter, "");
-                        }
-                    }
-                    (Mode::Ready, EditorInput::Edit(craft_behavior::EditCommand::Copy)) => edits.push(GridEdit::Copy),
-                    (Mode::Ready, EditorInput::Edit(craft_behavior::EditCommand::Cut)) => edits.push(GridEdit::Cut),
-                    (Mode::Ready, EditorInput::Edit(craft_behavior::EditCommand::Paste)) => deferred.push(()),
-                    (Mode::Ready, EditorInput::Edit(craft_behavior::EditCommand::SelectAll)) => {
-                        if let Some(all) = space.all() {
-                            selection.select_range(all, &space);
-                        }
-                    }
-                    (Mode::Ready, input @ (EditorInput::Text(_) | EditorInput::Preedit { .. })) => {
-                        if let Some(cell) = lead {
-                            let typed = match &input {
-                                EditorInput::Text(text) => Some(text.to_string()),
-                                _ => None,
-                            };
-                            state.open(cell, Mode::Enter, "");
-                            state.draft.apply(input);
-                            edits.push(GridEdit::BeginEdit { typed });
-                        }
-                    }
-                    (Mode::Ready, _) | (_, EditorInput::Newline { .. } | EditorInput::Tab | EditorInput::Cancel) => {}
-                    (_, EditorInput::Move(..)) if state.pointing() => {}
-                    (_, input @ EditorInput::EndComposition) => state.draft.apply(input),
-                    (_, input) => {
-                        state.point = None;
-                        state.draft.apply(input);
-                    }
-                }
-            }
+            paste = apply_inputs(inputs, &mut state, &mut selection, &space, &mut edits, lead);
         }
         self.pass.edits.extend(edits);
         if committed.is_some() {
             self.pass.committed = committed;
         }
-        if !deferred.is_empty()
-            && let Pending::Ready(ClipContent { text: Some(text), .. }) = cx.clipboard().paste()
-        {
+        if paste && let Pending::Ready(ClipContent { text: Some(text), .. }) = cx.clipboard().paste() {
             self.pass.edits.push(GridEdit::Paste(text.to_string()));
         }
         // A key that moves the active cell moves the collection's lead there and scrolls it into view (Excel).
