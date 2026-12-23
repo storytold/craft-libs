@@ -5,7 +5,7 @@
 
 use super::support;
 
-use craft_timeline::interchange::{Generator, ItemKind, MediaRef, Sequence, TrackItem};
+use craft_timeline::interchange::{Generator, ItemKind, MediaRef, Sequence, Track, TrackItem};
 use craft_timeline::{Error, FrameRate, Imported, Report, mlt};
 use craft_ui::testing::trial;
 use support::iopts;
@@ -387,6 +387,64 @@ fn plain_mlt_document() {
     assert!(imp.project.items.values().filter_map(|i| i.as_media()).all(|m| matches!(m.media, MediaRef::File { .. })));
 }
 
+/// What a document without Kdenlive properties plays: its last tractor or playlist, not its bin.
+/// Black at the bottom is a clip like any other there, except for Shotcut's `background`.
+#[trial]
+fn the_timeline_of_a_plain_document() {
+    let doc = |id: &str, last: &str| {
+        format!(
+            r#"<mlt producer="main_bin">
+ <producer id="k"><property name="mlt_service" value="color"/><property name="resource" value="black">white</property></producer>
+ <producer id="a"><property name="resource" value="/m/a.mp4"/></producer>
+ <playlist id="{id}"><entry producer="k" in="0" out="9"/></playlist>
+ <playlist id="over"><entry producer="a" in="0" out="4"/></playlist>
+ <tractor id="t"><track producer="{id}"/><track producer="over" hide="audio"/></tractor>
+ {last}
+ <playlist id="main_bin"><entry producer="a" in="0" out="1"/></playlist>
+</mlt>"#
+        )
+    };
+    let video = |doc: &str| {
+        let (imp, report) = import_mlt(doc);
+        assert!(!report.has_warnings(), "{report}");
+        only_sequence(&imp).video_tracks.iter().map(|t| clips(&t.items, FrameRate::FPS_25)).collect::<Vec<_>>()
+    };
+    let over = vec![c("a.mp4", 0, 5, 0)];
+    assert_eq!(video(&doc("under", "")), [vec![c("Color", 0, 10, 0)], over.clone()]);
+    assert_eq!(video(&doc("background", "")), [over]);
+    let last = r#"<playlist id="last"><entry producer="a" in="0" out="7"/></playlist>"#;
+    assert_eq!(video(&doc("under", last)), [vec![c("a.mp4", 0, 8, 0)]]);
+}
+
+/// What a wrapper hides stays hidden on the tracks inside it, and what one playlist of a track
+/// hides stays hidden on that playlist's clips.
+#[trial]
+fn hidden_by_a_wrapper_or_by_one_playlist() {
+    let doc = |wrapper: &str| {
+        format!(
+            r#"<mlt>
+ <producer id="a"><property name="resource">/m/a.mp4</property></producer>
+ <playlist id="p0"><entry producer="a" in="0" out="9"/></playlist>
+ <playlist id="p1"><blank length="10"/><entry producer="a" in="0" out="9"/></playlist>
+ <tractor id="track"><track producer="p0" hide="audio"/><track producer="p1" hide="video"/></tractor>
+ <tractor id="seq"><track producer="track"/><track producer="p0" hide="video"/></tractor>
+ <tractor id="project"><track producer="seq"{wrapper}/></tractor>
+</mlt>"#
+        )
+    };
+    let shown = |doc: &str| {
+        let (imp, _) = import_mlt(doc);
+        let on = |tracks: &[Track]| tracks.iter().map(|t| t.items.iter().map(|c| t.enabled && c.enabled).collect()).collect::<Vec<Vec<bool>>>();
+        let seq = only_sequence(&imp);
+        (on(&seq.video_tracks), on(&seq.audio_tracks))
+    };
+    assert_eq!(shown(&doc("")), (vec![vec![true, false]], vec![vec![false, true], vec![true]]));
+    // the second track then hides both: a video track that is off
+    let (video, audio) = shown(&doc(r#" hide="audio""#));
+    assert_eq!(video, [vec![true, false], vec![false]]);
+    assert!(audio.iter().flatten().all(|on| !on), "{audio:?}");
+}
+
 /// Media that cannot be found or used leaves a gap and a report entry; the rest of the track
 /// keeps its timing.
 #[trial]
@@ -546,6 +604,23 @@ fn a_playlist_played_by_many_tracks_is_bounded() {
     assert!(!seq.video_tracks.is_empty() && seq.video_tracks.len() < 100, "{} tracks", seq.video_tracks.len());
     assert!(seq.video_tracks.iter().all(|t| t.items.len() == CLIPS), "a track is read whole or not at all");
     assert!(report.mentions("the rest were skipped"), "{report}");
+
+    // more clips than that are fine in a playlist played once: they are the document's own
+    let clips = (seq.video_tracks.len() + 1) * CLIPS;
+    let long = format!(
+        r#"<mlt><producer id="p"><property name="resource">/m/p.mp4</property></producer><playlist id="pl">{}</playlist></mlt>"#,
+        r#"<entry producer="p" in="0" out="1"/>"#.repeat(clips)
+    );
+    let (imp, report) = import_mlt(&long);
+    assert_eq!(only_sequence(&imp).video_tracks[0].items.len(), clips, "{report}");
+
+    // every clip has a copy of its producer's name
+    let named = format!(
+        r#"<mlt><producer id="p"><property name="resource">/m/{}.mp4</property></producer><playlist id="pl"><entry producer="p" in="0" out="1"/></playlist></mlt>"#,
+        "é".repeat(100_000)
+    );
+    let (imp, _) = import_mlt(&named);
+    assert!(only_sequence(&imp).video_tracks[0].items[0].name.len() < 2_000);
 }
 
 /// Two playlists of one Kdenlive track that overlap (a same-track mix): the later clip goes to a

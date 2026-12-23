@@ -13,8 +13,8 @@
 //!   `resource` is the proxy: the file is `kdenlive:originalurl`. `color` producers become
 //!   colour mattes (Black Video for black). The clips of the bin (the playlist `<mlt producer>`
 //!   names, Kdenlive's `main_bin`) are imported even when the timeline doesn't use them.
-//! - The timeline: the tractor `<mlt producer>` names, else the last tractor of the document
-//!   (MLT plays the last producer). A tractor whose only track is another multitrack tractor is
+//! - The timeline: the tractor `<mlt producer>` names, else the last tractor of the document. In
+//!   documents without Kdenlive properties a playlist can be it too (MLT plays the last producer). A tractor whose only track is another multitrack tractor is
 //!   a wrapper (a project tractor around a Kdenlive sequence) and is looked through.
 //!   Each track is a playlist, or a tractor of playlists (a Kdenlive track: its playlists share
 //!   the track). In a playlist, `<entry producer in out>` is a clip (`out` is inclusive: a
@@ -22,7 +22,8 @@
 //!   `in` / `out` takes its producer's.
 //! - Track kind: audio when flagged `kdenlive:audio_track`; in documents without Kdenlive
 //!   properties, when the track hides its video but not its audio (`hide="video"`). A video track
-//!   whose picture is hidden, or an audio track whose sound is, is not enabled. Video tracks keep
+//!   whose picture is hidden, or an audio track whose sound is, is not enabled; where only one of a
+//!   track's playlists hides it, that playlist's clips are not. Video tracks keep
 //!   MLT's stacking order (the first is V1, at the bottom). Kdenlive stacks its audio tracks under
 //!   the video ones, A1 nearest them, so the last audio track of a Kdenlive document is A1; other
 //!   documents keep their order. The black background under the tracks is left out.
@@ -42,6 +43,7 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::rc::Rc;
 
 use craft_time::fields_to_frames;
 
@@ -58,14 +60,22 @@ use crate::{Error, Format, ImportOptions, Result};
 const MAX_DEPTH: usize = 16;
 /// Positions beyond 30 days are refused as damaged.
 const MAX_SECONDS: i128 = 30 * 86_400;
-/// Most elements read for the timeline's tracks. Tracks name their playlists, so a small document
-/// can play one long playlist on every track; real projects have a few thousand elements.
-const MAX_TRACK_ELEMENTS: usize = 100_000;
+/// Elements that may always be read for the timeline's tracks. Tracks name their playlists, so a
+/// small document can play one long playlist on every track; a document with more elements than
+/// this may read as many as it has, twice over.
+const MIN_TRACK_ELEMENTS: usize = 100_000;
+/// Longest clip name kept, in characters: every clip of a producer has a copy.
+const MAX_NAME: usize = 255;
+
+/// What a `<property>` holds: its `value` attribute, else its text.
+fn value<'a>(property: Node<'a>) -> &'a str {
+    property.attribute("value").or_else(|| property.text()).unwrap_or("")
+}
 
 /// A property: a `<property name>` child, else an attribute of that name.
 fn prop<'a>(n: Node<'a>, name: &str) -> Option<&'a str> {
     match children(n, "property").find(|p| p.attribute("name") == Some(name)) {
-        Some(p) => Some(p.text().unwrap_or("")),
+        Some(p) => Some(value(p)),
         None => n.attribute(name),
     }
 }
@@ -184,30 +194,44 @@ fn media_file<'a>(p: Node<'a>) -> Option<&'a str> {
 
 /// The name a producer's clips get: Kdenlive's clip name, else the file name, else the id.
 fn clip_name(p: Node<'_>) -> String {
-    if let Some(n) = filled(p, "kdenlive:clipname") {
-        return n.to_string();
+    let name = match filled(p, "kdenlive:clipname") {
+        Some(n) => n,
+        None if is_color(p) => "Color",
+        None => media_file(p).map(file_name).or_else(|| p.attribute("id")).unwrap_or("Clip"),
+    };
+    name.chars().take(MAX_NAME).collect()
+}
+
+/// What a tractor's `<track hide>` turns off.
+#[derive(Clone, Copy, Default)]
+struct Hidden {
+    picture: bool,
+    sound: bool,
+}
+
+impl Hidden {
+    fn of(track: Node<'_>) -> Self {
+        let hide = track.attribute("hide").unwrap_or("");
+        Self { picture: matches!(hide, "video" | "both"), sound: matches!(hide, "audio" | "both") }
     }
-    if is_color(p) {
-        return "Color".into();
+
+    fn or(self, other: Self) -> Self {
+        Self { picture: self.picture || other.picture, sound: self.sound || other.sound }
     }
-    match media_file(p) {
-        Some(r) => file_name(r).to_string(),
-        None => p.attribute("id").unwrap_or("Clip").to_string(),
+
+    fn hides(self, kind: TrackKind) -> bool {
+        match kind {
+            TrackKind::Video => self.picture,
+            TrackKind::Audio => self.sound,
+        }
     }
 }
 
-/// An element a tractor plays as a track, with the track's `hide` attribute.
+/// An element a tractor plays as a track.
 #[derive(Clone, Copy)]
 struct TrackRef<'a> {
     node: Node<'a>,
-    hide: Option<&'a str>,
-}
-
-impl TrackRef<'_> {
-    /// Whether this track hides `what` (`video` or `audio`).
-    fn hides(&self, what: &str) -> bool {
-        self.hide.is_some_and(|h| h == what || h == "both")
-    }
+    hidden: Hidden,
 }
 
 /// The element a document plays as its timeline, and its tracks.
@@ -267,6 +291,13 @@ impl Media {
     }
 }
 
+/// What every entry of a producer needs of it.
+struct Producer {
+    name: String,
+    first: Option<i64>,
+    last: Option<i64>,
+}
+
 /// An entry of a playlist that plays media.
 struct Entry {
     media: Media,
@@ -288,8 +319,9 @@ struct Imp<'a, 'c, 'r> {
     /// The document carries Kdenlive properties (its tracks say whether they are audio).
     kdenlive: bool,
     by_id: HashMap<&'a str, Node<'a>>,
+    producers: HashMap<usize, Rc<Producer>>,
     sources: HashMap<usize, Source>,
-    /// What is left of [`MAX_TRACK_ELEMENTS`]; `None` once a track did not fit.
+    /// How many more elements the tracks may read; `None` once a track did not fit.
     elements_left: Option<usize>,
 }
 
@@ -330,8 +362,9 @@ pub fn import_with_report_limit(text: &str, opts: &ImportOptions, report: &mut R
         base_dir,
         kdenlive,
         by_id,
+        producers: HashMap::new(),
         sources: HashMap::new(),
-        elements_left: Some(MAX_TRACK_ELEMENTS),
+        elements_left: Some(root.descendants().count().saturating_mul(2).max(MIN_TRACK_ELEMENTS)),
     };
     imp.undefined_tracks(root);
     let timeline = imp.timeline(root).ok_or(Error::Empty)?;
@@ -386,13 +419,13 @@ impl<'a> Imp<'a, '_, '_> {
         n.attribute("producer").and_then(|id| self.by_id.get(id)).copied()
     }
 
-    /// Take `n` from what may still be read for the tracks. False once that is used up, with a
-    /// report entry the first time.
-    fn spend(&mut self, n: usize) -> bool {
+    /// Take an element and those in it from what may still be read for the tracks. False once that
+    /// is used up, with a report entry the first time.
+    fn spend(&mut self, n: Node<'a>) -> bool {
         let Some(left) = self.elements_left else { return false };
-        self.elements_left = left.checked_sub(n);
+        self.elements_left = left.checked_sub(n.descendants().take(left.saturating_add(1)).count());
         if self.elements_left.is_none() {
-            self.warn(format!("the timeline's tracks have more than {MAX_TRACK_ELEMENTS} entries: the rest were skipped"));
+            self.warn("the timeline's tracks play the same playlists too many times: the rest were skipped");
         }
         self.elements_left.is_some()
     }
@@ -409,7 +442,7 @@ impl<'a> Imp<'a, '_, '_> {
                         if m.name() == "track" {
                             out.extend(self.track_ref(m));
                         } else if is_producer_like(m) {
-                            out.push(TrackRef { node: m, hide: None });
+                            out.push(TrackRef { node: m, hidden: Hidden::default() });
                         }
                     }
                 }
@@ -424,7 +457,7 @@ impl<'a> Imp<'a, '_, '_> {
             Some(_) => self.named(track),
             None => elements(track).find(|n| is_producer_like(*n)),
         }?;
-        Some(TrackRef { node, hide: track.attribute("hide") })
+        Some(TrackRef { node, hidden: Hidden::of(track) })
     }
 
     /// The playlists of a tractor that plays nothing else: one timeline track (Kdenlive's tracks).
@@ -434,14 +467,21 @@ impl<'a> Imp<'a, '_, '_> {
     }
 
     /// The black background under the timeline: not an edit. Kdenlive plays a black `color`
-    /// producer there, or a playlist of one, called `black_track`.
+    /// producer there, or a playlist of one, called `black_track`; Shotcut a playlist of one called
+    /// `background`.
     fn is_background(&self, index: usize, n: Node<'a>) -> bool {
-        let named = n.attribute("id") == Some("black_track");
+        let id = n.attribute("id");
+        if id == Some("black_track") {
+            return matches!(n.name(), "producer" | "chain" | "playlist");
+        }
+        if index != 0 || !(self.kdenlive || id == Some("background")) {
+            return false;
+        }
         match n.name() {
-            "producer" | "chain" => named || index == 0 && is_black(n),
+            "producer" | "chain" => is_black(n),
             "playlist" => {
                 let mut entries = elements(n).filter(|e| e.name() == "entry").peekable();
-                named || index == 0 && entries.peek().is_some() && entries.all(|e| self.named(e).is_some_and(is_black))
+                entries.peek().is_some() && entries.all(|e| self.named(e).is_some_and(is_black))
             }
             _ => false,
         }
@@ -460,22 +500,30 @@ impl<'a> Imp<'a, '_, '_> {
     /// The timeline: a tractor, or a lone playlist.
     fn timeline(&self, root: Node<'a>) -> Option<Timeline<'a>> {
         let named = self.named(root);
-        let last = |kind: &str| elements(root).filter(|n| n.name() == kind).last().or_else(|| root.descendants().filter(|n| n.name() == kind).last());
-        let Some(mut node) = named.filter(|n| n.name() == "tractor").or_else(|| last("tractor")) else {
-            // no tractor: a playlist plays as a timeline of one track
-            let node = named.filter(|n| n.name() == "playlist").or_else(|| last("playlist"))?;
-            return Some(Timeline { node, tracks: vec![TrackRef { node, hide: None }] });
-        };
+        // Kdenlive and Shotcut name their bin on the root; it is not what the document plays.
+        let is_bin = |n: &Node<'a>| matches!(n.attribute("id"), Some("main_bin" | "main bin"));
+        let plays = |n: &Node<'a>| n.name() == "tractor" || !self.kdenlive && n.name() == "playlist" && !is_bin(n);
+        let last = |kind: &str| root.descendants().filter(|n| n.name() == kind).last();
+        let mut node = named
+            .filter(plays)
+            .or_else(|| elements(root).filter(plays).last())
+            .or_else(|| last("tractor"))
+            .or_else(|| named.filter(|n| n.name() == "playlist"))
+            .or_else(|| last("playlist"))?;
+        if node.name() == "playlist" {
+            return Some(Timeline { node, tracks: vec![TrackRef { node, hidden: Hidden::default() }] });
+        }
         let mut seen = HashSet::from([node.id()]);
         let mut tracks = self.tracks_of(node);
         for _ in 0..MAX_DEPTH {
-            let mut played = tracks.iter().enumerate().filter(|(i, t)| !self.is_background(*i, t.node)).map(|(_, t)| t.node);
-            let (Some(inner), None) = (played.next(), played.next()) else { break };
+            let mut played = tracks.iter().enumerate().filter(|(i, t)| !self.is_background(*i, t.node)).map(|(_, t)| *t);
+            let (Some(TrackRef { node: inner, hidden }), None) = (played.next(), played.next()) else { break };
             if inner.name() != "tractor" || self.track_playlists(inner).is_some() || !seen.insert(inner.id()) {
                 break;
             }
             node = inner;
             tracks = self.tracks_of(node);
+            tracks.iter_mut().for_each(|t| t.hidden = t.hidden.or(hidden));
         }
         Some(Timeline { node, tracks })
     }
@@ -488,12 +536,14 @@ impl<'a> Imp<'a, '_, '_> {
             match p.name() {
                 "producer" | "chain" => {
                     if let Source::Skipped(what) = self.source(p) {
-                        self.warn(format!("{what} \"{}\" in the bin was not imported", clip_name(p)));
+                        let name = &self.producer(p).name;
+                        self.warn(format!("{what} \"{name}\" in the bin was not imported"));
                     }
                 }
                 // Kdenlive keeps its sequences in the bin, the one on the timeline too
                 "tractor" if p.id() != timeline.node.id() => {
-                    self.warn(format!("sequence \"{}\" was not imported: only the project's current timeline is", clip_name(p)));
+                    let name = &self.producer(p).name;
+                    self.warn(format!("sequence \"{name}\" was not imported: only the project's current timeline is"));
                 }
                 _ => {}
             }
@@ -560,11 +610,11 @@ impl<'a> Imp<'a, '_, '_> {
 
     /// The timeline track of an MLT track, and one for its sound if it is a video track that plays it.
     fn track(&mut self, t: &TrackRef<'a>) -> Vec<ReadTrack> {
-        if !self.spend(elements(t.node).count().saturating_add(1)) {
+        if !self.spend(t.node) {
             return Vec::new();
         }
         let playlists = match t.node.name() {
-            "playlist" => Some(vec![TrackRef { node: t.node, hide: None }]),
+            "playlist" => Some(vec![TrackRef { node: t.node, hidden: Hidden::default() }]),
             "tractor" => self.track_playlists(t.node),
             _ => None,
         };
@@ -574,33 +624,34 @@ impl<'a> Imp<'a, '_, '_> {
             self.warn(format!("a track playing a {what} (\"{id}\") is not supported and was skipped"));
             return Vec::new();
         };
-        if !self.spend(playlists.iter().map(|p| elements(p.node).count().saturating_add(1)).sum()) {
+        if t.node.name() == "tractor" && !playlists.iter().all(|p| self.spend(p.node)) {
             return Vec::new();
         }
-        let hides = |what: &str| t.hides(what) || playlists.iter().all(|p| p.hides(what));
+        let hides = |kind| t.hidden.hides(kind) || playlists.iter().all(|p| p.hidden.hides(kind));
         let nodes: Vec<Node<'a>> = std::iter::once(t.node).chain(playlists.iter().map(|p| p.node)).collect();
         let flag = |name: &str| nodes.iter().any(|n| filled(*n, name) == Some("1"));
-        let audio = if self.kdenlive { flag("kdenlive:audio_track") } else { hides("video") && !hides("audio") };
-        let (kind, shown) = if audio { (TrackKind::Audio, "audio") } else { (TrackKind::Video, "video") };
+        let audio = if self.kdenlive { flag("kdenlive:audio_track") } else { hides(TrackKind::Video) && !hides(TrackKind::Audio) };
+        let kind = if audio { TrackKind::Audio } else { TrackKind::Video };
         let locked = flag("kdenlive:locked_track");
         let name = nodes.iter().find_map(|n| filled(*n, "kdenlive:track_name")).map(str::to_string);
-        let mut read = vec![ReadTrack { kind, name, enabled: !hides(shown), locked, layers: vec![BTreeMap::new()] }];
-        if !audio && !hides("audio") {
+        let mut read = vec![ReadTrack { kind, name, enabled: !hides(kind), locked, layers: vec![BTreeMap::new()] }];
+        if !audio && !hides(TrackKind::Audio) {
             read.push(ReadTrack { kind: TrackKind::Audio, name: None, enabled: true, locked, layers: Vec::new() });
         }
         for p in &playlists {
-            self.playlist(p.node, &mut read);
+            self.playlist(p, &mut read);
         }
         read.retain(|rt| !rt.layers.is_empty());
         read
     }
 
     /// Add a playlist's clips to its track. Where the track's sound has a track of its own, each
-    /// gets the clips that play something there.
-    fn playlist(&mut self, pl: Node<'a>, tracks: &mut [ReadTrack]) {
+    /// gets the clips that play something there. What only this playlist hides of an enabled track
+    /// is clips that are not enabled.
+    fn playlist(&mut self, pl: &TrackRef<'a>, tracks: &mut [ReadTrack]) {
         let apart = tracks.len() > 1;
         let mut pos: i64 = 0;
-        for c in elements(pl) {
+        for c in elements(pl.node) {
             let entry = match c.name() {
                 "blank" => {
                     match self.time(c, "length") {
@@ -619,7 +670,8 @@ impl<'a> Imp<'a, '_, '_> {
             };
             if let Some(e) = entry {
                 for rt in tracks.iter_mut().filter(|rt| !apart || e.media.plays(rt.kind)) {
-                    let clip = self.b.clip(e.media.item, rt.kind, &e.name, e.start, e.duration, e.source_in);
+                    let mut clip = self.b.clip(e.media.item, rt.kind, &e.name, e.start, e.duration, e.source_in);
+                    clip.enabled = !(rt.enabled && pl.hidden.hides(rt.kind));
                     if let Some(clip) = rt.place(clip) {
                         self.no_room(&clip);
                     }
@@ -636,9 +688,10 @@ impl<'a> Imp<'a, '_, '_> {
     /// gap of its length, if it has one.
     fn entry(&mut self, e: Node<'a>, target: Option<Node<'a>>, pos: &mut i64) -> Option<Entry> {
         let start = *pos;
-        let src_in = self.time(e, "in").or_else(|| target.and_then(|p| self.time(p, "in"))).unwrap_or(0);
-        let length_out = |p: Node<'_>| self.time(p, "length").and_then(|l| l.checked_sub(1));
-        let Some(src_out) = self.time(e, "out").or_else(|| target.and_then(|p| self.time(p, "out").or_else(|| length_out(p)))) else {
+        let played = target.map(|p| (p, self.producer(p)));
+        let own = played.as_ref().map(|(_, p)| p);
+        let src_in = self.time(e, "in").or_else(|| own.and_then(|p| p.first)).unwrap_or(0);
+        let Some(src_out) = self.time(e, "out").or_else(|| own.and_then(|p| p.last)) else {
             self.warn(format!("a clip at frame {start} has no out point and was skipped"));
             return None;
         };
@@ -650,12 +703,12 @@ impl<'a> Imp<'a, '_, '_> {
         if *pos > self.max_frames {
             return None;
         }
-        let Some(p) = target else {
+        let Some((p, producer)) = played else {
             let id = e.attribute("producer").unwrap_or("");
             self.warn(format!("a clip at frame {start} plays \"{id}\", which the document does not define: left as a gap"));
             return None;
         };
-        let name = clip_name(p);
+        let name = producer.name.clone();
         if src_out > self.max_frames {
             self.warn(format!("clip \"{name}\" at frame {start} plays its media past {} days: left as a gap", MAX_SECONDS / 86_400));
             return None;
@@ -670,6 +723,16 @@ impl<'a> Imp<'a, '_, '_> {
                 None
             }
         }
+    }
+
+    fn producer(&mut self, p: Node<'a>) -> Rc<Producer> {
+        if let Some(known) = self.producers.get(&p.id()) {
+            return Rc::clone(known);
+        }
+        let last = self.time(p, "out").or_else(|| self.time(p, "length").and_then(|l| l.checked_sub(1)));
+        let read = Rc::new(Producer { name: clip_name(p), first: self.time(p, "in"), last });
+        self.producers.insert(p.id(), Rc::clone(&read));
+        read
     }
 
     /// What a producer is, read once per producer.
@@ -770,7 +833,7 @@ impl<'a> Imp<'a, '_, '_> {
                 }
                 "property" => {
                     let name = n.attribute("name").unwrap_or("");
-                    let count = || serde_json::from_str::<Vec<serde::de::IgnoredAny>>(n.text().unwrap_or("")).map_or(0, |v| v.len());
+                    let count = || serde_json::from_str::<Vec<serde::de::IgnoredAny>>(value(n)).map_or(0, |v| v.len());
                     if name.ends_with(".guides") {
                         // Kdenlive may keep the same guides on the document and on the sequence
                         guides = guides.max(count());
