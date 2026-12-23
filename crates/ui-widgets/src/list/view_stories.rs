@@ -7,18 +7,20 @@ use super::{
 };
 use crate::buttons::{Button, ControlPlace};
 use crate::contract::{
-    Bind, CollectionEvent, ColumnSpec, DragScope, DragSelection, Entry, LeastWidth, Props as _, ReorderRule, ScrollAnchor, SelectMode, Show as _,
-    ShowCollection as _, ShowContainer as _, Sizing, ToggleColumn, ToggleEdit, WordSetCx as _, request_rename,
+    Bind, CollectionEvent, ColumnSpec, DragScope, DragSelection, Entry, LeastWidth, ListDrag, Pad, Props as _, ReorderRule, ScrollAnchor, SelectMode,
+    Show as _, ShowCollection as _, ShowContainer as _, Sizing, ToggleColumn, ToggleEdit, WordSetCx as _, request_rename,
 };
+use crate::display::Text;
 use crate::layout_components::Stack;
 use crate::menu::Menu;
 use crate::popover::Popover;
 use crate::primitives::{ContentPainterCx, IconSpec, Span, Wrap};
+use crate::runtime::drag::{self, DragBadgeLook, DropMark, DropTarget, DropZone};
 use crate::runtime::env::{Env, Label, with_env};
 use crate::style::{Corners, SurfaceKind};
 use crate::testing::{Drive, Fixture, StoryData, StoryOutput, ValueAt, story};
 use crate::tile_grid::GroupHeads;
-use craft_behavior::{ColumnKey, ColumnWidth, DisplayOrder, EditEvent, IconId, ItemSource, Selection};
+use craft_behavior::{ColumnKey, ColumnWidth, DisplayOrder, DropOperation, EditEvent, IconId, ItemSource, Selection};
 use craft_keymap::{Chord, Key, Mods};
 use egui::{Rect, Ui};
 use std::borrow::Cow;
@@ -590,6 +592,49 @@ fn list_row_menu(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     out.into()
 }
 
+/// Effect slots whose menu opens on a plain click (`menu_on_click`), as a rack's empty slot lists the effects to load:
+/// the click opens the host's menu at the pointer, for the row the list reports for the open menu
+/// (`CollectionResponse::menu`). Enter on the lead slot opens it at the slot, and a secondary click opens it too.
+#[story(List<'static, usize>, covers = [], drive = Drive::Never, title = "Menu on click")]
+fn list_menu_on_click(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let slots: Vec<String> = (1..=4).map(|slot| format!("Slot {slot}")).collect();
+    let out = List::<usize>::new("Effect slots")
+        .select(SelectMode::Single)
+        .menu_on_click(true)
+        .selection(data.bind("selection", Selection::<usize>::default()))
+        .show_items(ui, &Names(&slots), &mut |key, _| ListRow::new(slots[*key].clone()));
+    if let Some(slot) = out.menu.as_ref().map(|request| request.key) {
+        let entries =
+            [Entry::new(String::from("delay"), "Delay"), Entry::new(String::from("reverb"), "Reverb"), Entry::new(String::from("chorus"), "Chorus")];
+        let _ = Menu::context(slots[slot].clone(), &out.response).pick(ui, &entries);
+    }
+    out.into()
+}
+
+/// A rack's effect slots: three loaded effects and the empty slot after them. The source turns `menu_on_click` off for
+/// the loaded ones (`ItemSource::menu_on_click`), so a plain click or Enter on one only activates it (opens its
+/// editor), and only a click or Enter on the empty slot opens the menu of effects to load. A secondary click opens the
+/// menu on any slot.
+#[story(List<'static, usize>, covers = [], drive = Drive::Never, title = "Menu on click, some rows")]
+fn list_menu_on_click_some_rows(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let slots = [String::from("Delay"), String::from("Reverb"), String::from("Chorus"), String::from("Empty slot")];
+    let loaded = slots.len() - 1;
+    let keys: Vec<usize> = (0..slots.len()).collect();
+    let source = craft_behavior::keyed(&keys, |at: &usize| *at).with_text(|at| Cow::Owned(slots[*at].clone())).with_menu_on_click(|at| at >= loaded);
+    let out = List::<usize>::new("Effect slots")
+        .select(SelectMode::Single)
+        .activate(crate::contract::ActivateOn::Click)
+        .menu_on_click(true)
+        .selection(data.bind("selection", Selection::<usize>::default()))
+        .show_items(ui, &source, &mut |key, _| ListRow::new(slots[*key].clone()));
+    if let Some(slot) = out.menu.as_ref().map(|request| request.key) {
+        let entries =
+            [Entry::new(String::from("delay"), "Delay"), Entry::new(String::from("reverb"), "Reverb"), Entry::new(String::from("chorus"), "Chorus")];
+        let _ = Menu::context(slots[slot].clone(), &out.response).pick(ui, &entries);
+    }
+    out.into()
+}
+
 /// A search for "Chapter" that hides "Notes": the button renames "Notes" anyway, as an app names a bookmark it just
 /// created during a search. The row stays listed while its rename runs and goes once the new name is committed, unless
 /// that name matches.
@@ -646,6 +691,76 @@ fn list_one(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
 #[story(List<'static, usize>, covers = [Empty], drive = Drive::Never)]
 fn list_empty(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     list(ui, 0)
+}
+
+/// The rows a row drag of the badge story carries.
+struct DraggedRows(Vec<usize>);
+
+/// The area of the badge story that takes the dragged rows, marking the whole area.
+struct TakesRows(Rect);
+
+impl DropTarget<DraggedRows> for TakesRows {
+    type Drop = ();
+
+    fn accept(&self, rows: &DraggedRows, _: egui::Pos2, _: DropOperation) -> Option<()> {
+        (!rows.0.is_empty()).then_some(())
+    }
+
+    fn mark(&self, _: &()) -> DropMark {
+        DropMark::Into(self.0)
+    }
+}
+
+/// The area of the badge story that refuses the dragged rows.
+struct RefusesRows;
+
+impl DropTarget<DraggedRows> for RefusesRows {
+    type Drop = ();
+
+    fn accept(&self, _: &DraggedRows, _: egui::Pos2, _: DropOperation) -> Option<()> {
+        None
+    }
+
+    fn mark(&self, _: &()) -> DropMark {
+        DropMark::None
+    }
+}
+
+/// Shows a well with `text` and registers `target` over it under `owner`.
+fn drop_area<T: DropTarget<DraggedRows>>(ui: &mut Ui, owner: egui::Id, text: &'static str, target: impl FnOnce(Rect) -> T) {
+    let shown = Stack::new().surface(SurfaceKind::Well).pad(Pad::Control).fill_width().show(ui, |ui, _| {
+        let _ = Text::new(text).show(ui);
+    });
+    let area = shown.output.rect;
+    let _ = drag::zone_target(ui, owner, DropZone::new(ui.layer_id(), area), &target(area));
+}
+
+/// Rows dragged with the status badge (`DragBadgeLook::Status`, an app-wide choice set here in the story's env): the
+/// badge's edge takes the accent over the area that takes the rows and keeps the popup's own edge over the one that
+/// refuses them.
+#[story(List<'static, usize>, covers = [], drive = Drive::Never)]
+fn list_drag_badge_status(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    with_env(
+        ui,
+        |overrides| {
+            overrides.values.set(DragBadgeLook::Status);
+        },
+        |ui| {
+            let names = names(3);
+            let mut shown = StoryOutput::default();
+            Stack::new().fill_width().show(ui, |ui, _| {
+                shown = List::<usize>::new("Layers")
+                    .natural_height(true)
+                    .drag_payload(|drag: &ListDrag<usize>| Some(DraggedRows(drag.keys.clone())))
+                    .show_items(ui, &Names(&names), &mut |key, _| ListRow::new(names[*key].clone()))
+                    .into();
+                let (takes, refuses) = (ui.scope_id().with("takes rows"), ui.scope_id().with("refuses rows"));
+                drop_area(ui, takes, "Drop rows here", TakesRows);
+                drop_area(ui, refuses, "Rows cannot go here", |_| RefusesRows);
+            });
+            shown
+        },
+    )
 }
 
 fn findings(count: usize) -> Vec<Finding> {

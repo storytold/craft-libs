@@ -24,6 +24,18 @@ impl Default for Scale {
     }
 }
 
+/// Where the root's interface scale comes from.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum ScaleChoice {
+    /// The root's `scale`, as the user set it.
+    #[default]
+    Set,
+    /// The OS's text scale ([`system_text_scale`](super::system_text_scale)) within 50–250%, else 100%: the interface
+    /// follows the desktop's text size, as contrast and motion follow the OS under their `System` choices.
+    System,
+}
+
 /// The user's wheel multipliers: `line` for notches, `point` for touchpad deltas. Distinct from
 /// [`WheelScope`](super::WheelScope), which says who takes the wheel, not how far it moves.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -163,6 +175,23 @@ impl EnvValue for InBar {
 }
 
 impl super::StyleValue for InBar {}
+
+/// Set for a region whose controls act on something else that holds the keyboard: a pointer press on one of them
+/// leaves key focus where it is, so the keys go on reaching what the control acted on, and a menu or list it opens
+/// gives the focus back there. A panel group's header tools, whose commands work on the panel's body. A control that
+/// takes typed letters still takes focus, as does a component whose keys work on itself (`PRESS_TAKES_FOCUS`: a menu
+/// bar in a tool bar). Tab and a keyboard press reach the controls as before. A layer opened from
+/// the region starts without it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, EnvValue, crate::contract::MemoProps)]
+#[non_exhaustive]
+pub struct PressKeepsFocus(pub bool);
+
+impl PressKeepsFocus {
+    /// The region's presses keep the focus where it is when `keeps` is true.
+    pub const fn new(keeps: bool) -> Self {
+        PressKeepsFocus(keeps)
+    }
+}
 
 /// The component set: an app sets it on its root (`RootEnv::set`) and a container may set another for its subtree
 /// (`Overrides::values`); every window, layer and popup opened inside takes the scope's. A component with variants

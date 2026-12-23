@@ -3991,6 +3991,41 @@ fn a_withdrawal_drops_the_point_aimed_requests_behind_the_one_whose_step_ran() {
     assert!(host.injected_idle());
 }
 
+/// A chord lets go of its modifiers with its key, as a quick real chord does: chords sent one after another take no
+/// more frames than plain keys, so a client pacing a frame pair per key (journeys' repeated Ctrl+Z) sees each one run
+/// before the next and none left queued.
+#[trial]
+fn an_injected_chord_takes_as_many_frames_as_a_plain_key() {
+    let windows = Windows::new();
+    let host = WindowHost::of(&windows.ctx);
+    let (presses, modifier_left) = (Cell::new(0), Cell::new(false));
+    let frames = |count| {
+        for _ in 0..count {
+            windows.frame(vec![], vec![], |ui| {
+                ui.ctx().input(|input| {
+                    presses.set(
+                        presses.get()
+                            + input.events.iter().filter(|event| matches!(event, Event::Key { key: egui::Key::Z, pressed: true, .. })).count(),
+                    );
+                    modifier_left.set(input.modifiers.command);
+                });
+            });
+        }
+    };
+    frames(1);
+    host.inject_key(ViewportId::ROOT, Key::Z, Mods::NONE, false);
+    frames(2);
+    assert_eq!(presses.get(), 1);
+    assert!(host.injected_idle(), "a plain key takes a frame pair");
+    for round in 1..=3 {
+        host.inject_key(ViewportId::ROOT, Key::Z, Mods::CMD, false);
+        frames(2);
+        assert_eq!(presses.get(), 1 + round, "each chord runs in its own frame pair");
+        assert!(host.injected_idle(), "nothing of the chord is left queued");
+    }
+    assert!(!modifier_left.get(), "the chord's modifier is let go");
+}
+
 /// Injected input with a NaN or infinite point queues nothing, as a window never reports one, and a release at such a
 /// point still lets the held button go.
 #[trial]
