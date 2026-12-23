@@ -258,7 +258,11 @@ fn gapless_page_pictures_cover_their_shared_edges() {
             let shapes = fixture.frame_shapes();
             let textures = fixture.ctx().tex_manager();
             let textures = textures.read();
-            let drawn: Vec<(egui::Rect, egui::Vec2)> = shapes
+            // Per drawn picture: its painted rect, the texels its UV span samples, and its
+            // texture's full texel size. Matching is classified on the full size: under the
+            // cover fit the sampled span is cropped to the placed aspect, so it no longer
+            // equals the placed pixel span even when the texture itself matches it.
+            let drawn: Vec<(egui::Rect, egui::Vec2, egui::Vec2)> = shapes
                 .iter()
                 .filter_map(|shape| match shape {
                     egui::Shape::Mesh(mesh) if mesh.texture_id != egui::TextureId::default() => {
@@ -267,18 +271,18 @@ fn gapless_page_pictures_cover_their_shared_edges() {
                             mesh.vertices.iter().fold(egui::Rect::NOTHING, |r, v| r.union(egui::Rect::from_pos(pick(v))))
                         };
                         let uv = span(|v| v.uv);
-                        Some((span(|v| v.pos), vec2(uv.width() * size[0] as f32, uv.height() * size[1] as f32)))
+                        Some((span(|v| v.pos), vec2(uv.width() * size[0] as f32, uv.height() * size[1] as f32), vec2(size[0] as f32, size[1] as f32)))
                     }
                     _ => None,
                 })
                 .collect();
             assert_eq!(drawn.len(), placed.len());
-            for (place, &(paint, texels)) in placed.iter().zip(&drawn) {
+            for (place, &(paint, texels, full_texels)) in placed.iter().zip(&drawn) {
                 let min_px = vec2((place.min.x * ppp).round(), (place.min.y * ppp).round());
                 let max_px = vec2((place.max.x * ppp).round(), (place.max.y * ppp).round());
-                if min_px.x + texels.x < max_px.x || min_px.y + texels.y < max_px.y {
+                if min_px.x + full_texels.x < max_px.x || min_px.y + full_texels.y < max_px.y {
                     saw_short_texture = true;
-                } else if (min_px + texels - max_px).length() < 0.01 {
+                } else if (min_px + full_texels - max_px).length() < 0.01 {
                     saw_exact_match = true;
                     let pixels = paint.size() * ppp;
                     assert!(
