@@ -66,6 +66,15 @@ pub enum Warning {
         /// The total's category.
         category: usize,
     },
+    /// A unit Mekko's column has no width (its entry in the widths row is empty or 0), so its
+    /// segments aren't drawn; its category label and total still are.
+    NoColumnWidth {
+        /// The category.
+        category: usize,
+    },
+    /// No column of a unit Mekko has a width (the widths row is missing, or has no number above
+    /// 0), so its columns are drawn equally wide.
+    NoColumnWidths,
 }
 
 impl DisplayList {

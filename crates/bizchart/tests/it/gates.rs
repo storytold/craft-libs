@@ -2,7 +2,7 @@
 //!
 //! Every kind laid out as stacks or clusters goes over every spec of the catalogue in
 //! `common/gates.rs` at each of 8 frame sizes from 60 × 300 to 960 × 540 pt and each of 7 label
-//! font sizes from 6 to 32 pt; both waterfall kinds do the same with the waterfall catalogue in
+//! font sizes from 6 to 32 pt, and so do both Mekko kinds; both waterfall kinds do the same with the waterfall catalogue in
 //! each of their four orientations (column, flipped column, bar, flipped bar). Text is measured
 //! with [`Sized`], the shared test measurer scaled to the font size.
 //!
@@ -25,11 +25,11 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
 use crate::common::gates::{
-    Bx, FONTS, FRAMES, ORIENTATIONS, Sized, VARIANTS, Variant, WATERFALLS, catalogue_spec, prim_box, tables, twenty_categories, waterfall_spec,
-    waterfall_tables,
+    Bx, FONTS, FRAMES, ORIENTATIONS, Sized, VARIANTS, Variant, WATERFALLS, catalogue_spec, prim_box, slot_shares, tables, twenty_categories,
+    waterfall_spec, waterfall_tables,
 };
 use crate::common::waterfall::bars;
-use crate::common::{self, LAID_OUT};
+use crate::common::{self, LAID_OUT, MEKKOS};
 use craft_bizchart::{ChartSpec, Decoration, DisplayList, Kind, Orientation, Prim, Separators, SeriesLabelPlacement, TextRole, layout};
 
 /// G1's tolerance in points.
@@ -258,16 +258,14 @@ fn has_cause(ctx: &Ctx, i: &Item, labels: &[&Item]) -> bool {
     let flush = [b.x0, b.y0, ctx.case.w - b.x1, ctx.case.h - b.y1].iter().any(|d| d.abs() <= FIT_EPS);
     let long = ctx.dl.plot.is_some_and(|p| {
         let bars = bars(ctx.spec);
-        let n_cat = ctx.spec.data.categories.len() as f64;
         let n_ser = ctx.spec.data.series.len() as f64;
         let (w, h) = (i.b.x1 - i.b.x0, i.b.y1 - i.b.y0);
         match i.what.role() {
             Some(TextRole::CategoryLabel | TextRole::TotalLabel) => {
-                if bars {
-                    h > p.h / n_cat + FIT_EPS
-                } else {
-                    w > p.w / n_cat + FIT_EPS
-                }
+                // Drawn in category order, one each, wherever slots differ in length.
+                let nth = labels.iter().filter(|o| o.what.role() == i.what.role() && o.index < i.index).count();
+                let share = slot_shares(ctx.spec)[nth];
+                if bars { h > p.h * share + FIT_EPS } else { w > p.w * share + FIT_EPS }
             }
             Some(TextRole::SeriesLabel) if ctx.spec.labels.series_labels == SeriesLabelPlacement::Legend => {
                 if bars {
@@ -311,9 +309,12 @@ fn wanted(spec: &ChartSpec) -> Vec<(TextRole, usize)> {
     let n_cat = d.categories.len();
     let cells = |i: usize| d.series.iter().filter_map(move |s| s.values[i]);
     // A category draws a segment for each non-zero cell, except a 100% category totalling 0.
+    // A unit Mekko's column without a width draws none.
+    let widths = spec.data.widths().unwrap();
     let segments = |i: usize| {
         let total: f64 = cells(i).sum();
-        if spec.kind.is_percent() && total == 0.0 { 0 } else { cells(i).filter(|v| *v != 0.0).count() }
+        let flat = spec.kind == Kind::MekkoUnit && widths[i].is_none_or(|w| w == 0.0);
+        if flat || (spec.kind.is_percent() && total == 0.0) { 0 } else { cells(i).filter(|v| *v != 0.0).count() }
     };
     let mut out = vec![(TextRole::CategoryLabel, n_cat)];
     if spec.labels.segments {
@@ -378,7 +379,8 @@ fn run_gate(gate: &str, exceptions: &[Exception], find: fn(&Ctx) -> Vec<Breach>)
     let tables = tables();
     let wf_tables = waterfall_tables();
     // Each kind, with a waterfall in each of its orientations.
-    let shapes = LAID_OUT.iter().map(|&k| (k, (None, false))).chain(WATERFALLS.iter().flat_map(|&k| ORIENTATIONS.iter().map(move |&o| (k, o))));
+    let upright = LAID_OUT.iter().chain(&MEKKOS);
+    let shapes = upright.map(|&k| (k, (None, false))).chain(WATERFALLS.iter().flat_map(|&k| ORIENTATIONS.iter().map(move |&o| (k, o))));
     let mut tally: BTreeMap<String, Tally> = BTreeMap::new();
     let mut unexcused: Vec<(Case, Breach)> = Vec::new();
     for (kind, (orientation, flip)) in shapes {

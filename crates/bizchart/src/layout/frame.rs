@@ -1,6 +1,7 @@
 //! Label bands around the plot area, and the plot area they leave.
 
 use super::model::Model;
+use super::slots::Division;
 use super::{Mode, Orientation};
 use crate::spec::{ChartSpec, SegmentOrder, SeriesLabelPlacement};
 use crate::{NumberFormat, NumberFormatter, TextMeasurer, TextRole};
@@ -9,6 +10,8 @@ use crate::{NumberFormat, NumberFormatter, TextMeasurer, TextRole};
 pub(super) struct Options {
     pub orientation: Orientation,
     pub mode: Mode,
+    /// How the category axis is divided among the categories.
+    pub division: Division,
     /// The spec's segment order, which a legend of stacks follows (the other one when the
     /// chart is flipped, as it is laid out upright and then mirrored).
     pub order: SegmentOrder,
@@ -159,21 +162,21 @@ fn total_band(labels: &Labels, low: bool, widths: bool) -> f64 {
 /// drawn over the plot or each other, kept inside the frame, and marked crowded.
 pub(super) fn fit(w: f64, h: f64, labels: &mut Labels, opts: &Options, measure: &dyn TextMeasurer) -> Plot {
     let columns = opts.orientation == Orientation::Columns;
-    let n_cat = labels.categories.len().max(1) as f64;
     let series_band =
         if labels.series.is_empty() { 0.0 } else { labels.series.iter().map(|l| if columns { l.w } else { l.h }).fold(0.0, f64::max) + 6.0 };
     let high = total_band(labels, false, !columns);
     let low = total_band(labels, true, !columns);
     if columns {
         let (x, pw) = squeeze(series_band, 0.0, w);
-        wrap_all(&mut labels.categories, pw / n_cat, measure);
+        let slots = opts.division.slots(x, pw);
+        wrap_all(&mut labels.categories, |i| slots.get(i).map_or(0.0, |s| s.len), measure);
         let names = band(&labels.categories, false, 4.0);
         let (y, ph) = squeeze(high, low + names, h);
         Plot { x, y, w: pw, h: ph, frame_w: w, frame_h: h, series_band_len: h, low_band: share(low, names, h - y - ph) }
     } else {
         let (y, ph) = squeeze(series_band, 0.0, h);
         if w - band(&labels.categories, true, 4.0) - low - high < MIN_PLOT_SHARE * w {
-            wrap_all(&mut labels.categories, 0.0, measure);
+            wrap_all(&mut labels.categories, |_| 0.0, measure);
         }
         let names = band(&labels.categories, true, 4.0);
         let (x, pw) = squeeze(names + low, high, w);
@@ -197,9 +200,11 @@ fn share(band: f64, other: f64, room: f64) -> f64 {
     if band <= 0.0 { 0.0 } else { band / (band + other) * room }
 }
 
-/// Wraps every measured label wider than `slot` (see [`wrap`]) and measures it again.
-fn wrap_all(labels: &mut [Label], slot: f64, measure: &dyn TextMeasurer) {
-    for label in labels.iter_mut() {
+/// Wraps every measured label wider than its slot (`slot` gives its length; see [`wrap`]) and
+/// measures it again.
+fn wrap_all(labels: &mut [Label], slot: impl Fn(usize) -> f64, measure: &dyn TextMeasurer) {
+    for (i, label) in labels.iter_mut().enumerate() {
+        let slot = slot(i);
         if label.size.is_some_and(|(w, _)| w > slot) {
             let text = wrap(&label.text, slot, measure);
             if text != label.text {

@@ -71,14 +71,11 @@ pub(super) fn draw(
     measure: &dyn TextMeasurer,
 ) -> Result<Drawn, LayoutError> {
     let columns = opts.orientation == Orientation::Columns;
-    let n_cat = model.columns.len();
     let n_ser = spec.data.series.len();
 
     // The category axis runs along x for columns and along y for bars.
     let (cat_origin, cat_len) = if columns { (plot.x, plot.w) } else { (plot.y, plot.h) };
-    let slot = cat_len / n_cat as f64;
-    let bar = slot * 2.0 / 3.0;
-    let slot_mid = |i: usize| cat_origin + slot * (i as f64 + 0.5);
+    let slots = opts.division.slots(cat_origin, cat_len);
     // A label's length along the category axis.
     let along = |(w, h): (f64, f64)| if columns { w } else { h };
 
@@ -111,16 +108,14 @@ pub(super) fn draw(
     let mut placed: Vec<Placed> = Vec::new();
     // Segment labels wait for the zero line: (its box, the label, the label's box, overhangs).
     let mut segment_labels: Vec<(Option<Prim>, Prim, Bx, bool)> = Vec::new();
-    for (i, col) in model.columns.iter().enumerate() {
-        // The bar is 2/3 of the slot, centred, so the gap between bars is 1/3 of a slot.
-        let bar_start = cat_origin + slot * i as f64 + slot / 6.0;
+    for (i, (col, slot)) in model.columns.iter().zip(&slots).enumerate() {
         for seg in &col.segments {
             let (c0, cl) = match opts.mode {
                 Mode::Clustered => {
-                    let sub = bar / n_ser as f64;
-                    (bar_start + sub * seg.series as f64, sub)
+                    let sub = slot.bar_len / n_ser as f64;
+                    (slot.bar + sub * seg.series as f64, sub)
                 }
-                Mode::Stacked | Mode::Percent | Mode::Waterfall => (bar_start, bar),
+                Mode::Stacked | Mode::Percent | Mode::Waterfall => (slot.bar, slot.bar_len),
             };
             let (pa, pb) = (val_pos(seg.from), val_pos(seg.to));
             let (v0, vl) = (pa.min(pb), (pa - pb).abs());
@@ -155,8 +150,10 @@ pub(super) fn draw(
     // A waterfall's connectors: from one bar's side to the next one's, at the running level.
     // A skewed one (its two levels differ) is dashed.
     for c in &model.connectors {
-        let start = cat_origin + slot * c.after as f64 + slot / 6.0 + bar;
-        let end = cat_origin + slot * (c.after + 1) as f64 + slot / 6.0;
+        let (Some(before), Some(next)) = (slots.get(c.after), slots.get(c.after + 1)) else {
+            continue;
+        };
+        let (start, end) = (before.bar + before.bar_len, next.bar);
         let (a, b) = (val_pos(c.from), val_pos(c.to));
         let stroke = Stroke { paint: Paint::Gridline, width: ZERO_LINE_WIDTH, dash: c.from != c.to };
         prims.push(if columns {
@@ -190,31 +187,30 @@ pub(super) fn draw(
     };
 
     for t in &labels.totals {
-        let (Some(col), Some(size)) = (model.columns.get(t.column), t.label.size) else {
+        let (Some(col), Some(slot), Some(size)) = (model.columns.get(t.column), slots.get(t.column), t.label.size) else {
             continue;
         };
-        let i = t.column;
         // Beyond the high end: above a column, right of a bar; beyond the low end: below, left.
         let (x, y, anchor) = match (columns, t.low) {
-            (true, false) => (slot_mid(i), val_pos(col.hi) - LABEL_GAP, Anchor::BottomCenter),
-            (true, true) => (slot_mid(i), val_pos(col.lo) + LABEL_GAP, Anchor::TopCenter),
-            (false, false) => (val_pos(col.hi) + LABEL_GAP, slot_mid(i), Anchor::LeftCenter),
-            (false, true) => (val_pos(col.lo) - LABEL_GAP, slot_mid(i), Anchor::RightCenter),
+            (true, false) => (slot.mid, val_pos(col.hi) - LABEL_GAP, Anchor::BottomCenter),
+            (true, true) => (slot.mid, val_pos(col.lo) + LABEL_GAP, Anchor::TopCenter),
+            (false, false) => (val_pos(col.hi) + LABEL_GAP, slot.mid, Anchor::LeftCenter),
+            (false, true) => (val_pos(col.lo) - LABEL_GAP, slot.mid, Anchor::RightCenter),
         };
-        let overhang = along(size) > slot + FIT_EPS;
+        let overhang = along(size) > slot.len + FIT_EPS;
         band_label(x, y, anchor, size, &t.label.text, TextRole::TotalLabel, overhang, &mut prims);
     }
 
-    for (i, label) in labels.categories.iter().enumerate() {
+    for (label, slot) in labels.categories.iter().zip(&slots) {
         let Some(size) = label.size else { continue };
         let (x, y, anchor) = if columns {
             let y = plot.y + plot.h + plot.low_band + LABEL_GAP;
-            (slot_mid(i), y, Anchor::TopCenter)
+            (slot.mid, y, Anchor::TopCenter)
         } else {
             let x = plot.x - plot.low_band - LABEL_GAP;
-            (x, slot_mid(i), Anchor::RightCenter)
+            (x, slot.mid, Anchor::RightCenter)
         };
-        let overhang = along(size) > slot + FIT_EPS;
+        let overhang = along(size) > slot.len + FIT_EPS;
         band_label(x, y, anchor, size, &label.text, TextRole::CategoryLabel, overhang, &mut prims);
     }
 

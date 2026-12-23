@@ -4,6 +4,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-bizchart: Mekko charts
+
+- `layout` draws `Kind::MekkoPercent` and `Kind::MekkoUnit`: stacked columns that touch and fill the plot, as wide as their
+  totals, or as the widths row says (`DataTable::widths`, `DataTable::set_widths`).
+- `Warning::NoColumnWidth` and `Warning::NoColumnWidths` report a unit Mekko's missing widths. `LayoutError::BadColumnWidth`
+  and `LayoutError::NegativeInMekko` refuse widths and values it can't show.
+
 ### craft-bizchart: waterfall charts
 
 - `layout` draws `Kind::WaterfallBuildUp` and `Kind::WaterfallBuildDown`: floating steps, computed totals, connectors,

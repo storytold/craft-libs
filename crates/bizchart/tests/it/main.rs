@@ -1,4 +1,4 @@
-//! Integration tests: geometry, waterfalls, limits, number formats, JSON and property tests.
+//! Integration tests: geometry, waterfalls, Mekkos, limits, number formats, JSON and property tests.
 #![allow(clippy::float_cmp)]
 
 mod common;
@@ -7,6 +7,7 @@ mod gates;
 mod layout;
 mod limits;
 mod lines;
+mod mekko;
 mod props;
 mod round;
 mod serde;

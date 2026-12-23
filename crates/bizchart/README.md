@@ -1,7 +1,7 @@
 # craft-bizchart
 
 Layout for business charts: stacked, 100% and clustered charts and waterfalls, as columns and as
-bars, with segment labels, totals and series names.
+bars, and Mekkos, with segment labels, totals and series names.
 
 A `ChartSpec` (kind, categories × series data, label options, decorations) goes in. A display list
 of rectangles, lines, paths and text anchors comes out, in points, with the origin at the top left
@@ -18,9 +18,9 @@ reference formatter an app can call so every app writes a chart's numbers alike.
 
 ## What it draws
 
-- Eight kinds: `stackedColumn`, `stackedBar`, `percentColumn`, `percentBar`, `clusteredColumn`,
-  `clusteredBar`, `waterfallBuildUp` and `waterfallBuildDown`. The other kinds can be read and
-  written, and `layout` returns `LayoutError::UnsupportedKind` for them.
+- Ten kinds: `stackedColumn`, `stackedBar`, `percentColumn`, `percentBar`, `clusteredColumn`,
+  `clusteredBar`, `waterfallBuildUp`, `waterfallBuildDown`, `mekkoPercent` and `mekkoUnit`. The other
+  kinds can be read and written, and `layout` returns `LayoutError::UnsupportedKind` for them.
 - Of the decorations, `totalLabels`, and `connectors` on waterfalls. The others are kept in the spec
   and not drawn yet.
 
@@ -38,6 +38,11 @@ reference formatter an app can call so every app writes a chart's numbers alike.
   and 99.93 into 250.0 show 100.1, 50.0 and 99.9. With `waterfall.rounding: "each"` every number is
   rounded on its own, and a total its steps miss shows both numbers. `orientation` and `flip` turn a
   waterfall into bars or mirror it, and `style.waterfall` colours rises, falls and totals.
+- **Mekkos.** The columns touch and fill the plot. In `mekkoPercent` each is 100% tall and as wide as
+  its total, so a segment's area shows its value. In `mekkoUnit` the heights are the values and the
+  widths have a row of their own (`data.widths`, `DataTable::set_widths`), in any unit. A column
+  without a width draws no segments, and `DisplayList::warnings` says so. Names wrap to their own
+  column.
 - **Labels are never dropped or shrunk.** A segment label too big for its segment stays centred on
   it, on a box in the segment's colour. A category name wider than its slot wraps at spaces down to
   its longest word. The plot keeps at least a third of the frame. Every label stays inside the

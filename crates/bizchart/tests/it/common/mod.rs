@@ -20,6 +20,9 @@ pub const EPS: f64 = 1e-9;
 pub const LAID_OUT: [Kind; 6] =
     [Kind::StackedColumn, Kind::StackedBar, Kind::PercentColumn, Kind::PercentBar, Kind::ClusteredColumn, Kind::ClusteredBar];
 
+/// The Mekko kinds, whose columns touch and differ in width.
+pub const MEKKOS: [Kind; 2] = [Kind::MekkoPercent, Kind::MekkoUnit];
+
 /// Formats with Rust's fixed-precision formatting between the format's prefix and suffix (so
 /// shares end in `%`); nothing else of the format is applied.
 pub struct Fmt;

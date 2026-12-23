@@ -207,12 +207,16 @@ impl Variant {
 }
 
 /// The catalogue spec for `kind`, `table` and `variant`, with labels at `font` points; `None`
-/// when the table is not valid for the kind (negative values in a 100% kind).
+/// when the table is not valid for the kind (negative values in a 100% kind or a Mekko). A unit
+/// Mekko takes its widths from [`mekko_widths`].
 pub fn catalogue_spec(kind: Kind, t: &Table, variant: Variant, font: f64) -> Option<ChartSpec> {
-    if kind.is_percent() && t.data.series.iter().flat_map(|s| &s.values).any(|v| v.is_some_and(|x| x < 0.0)) {
+    if (kind.is_percent() || kind.is_mekko()) && t.data.series.iter().flat_map(|s| &s.values).any(|v| v.is_some_and(|x| x < 0.0)) {
         return None;
     }
     let mut s = ChartSpec::new(kind, t.data.clone());
+    if kind == Kind::MekkoUnit {
+        s.data.set_widths(mekko_widths(s.data.categories.len()));
+    }
     s.decorations.push(Decoration::TotalLabels);
     s.labels.decimals = t.decimals;
     s.style.label_size = Some(font);
@@ -226,6 +230,30 @@ pub fn catalogue_spec(kind: Kind, t: &Table, variant: Variant, font: f64) -> Opt
         }
     }
     Some(s)
+}
+
+/// A unit Mekko's widths for `n` columns: 1 to 13 in an order that puts narrow columns beside wide
+/// ones, with the third column 0.2 wide (a sliver) and the fourth without a width.
+pub fn mekko_widths(n: usize) -> Vec<Option<f64>> {
+    let width = |i: usize| match i {
+        2 => Some(0.2),
+        3 => None,
+        _ => Some(((i * 7) % 13 + 1) as f64),
+    };
+    (0..n).map(width).collect()
+}
+
+/// How long each category's slot is as a share of the plot, worked out independently of the
+/// crate: a Mekko's by its width (a percent one's total, a unit one's entry in the widths row);
+/// the other kinds' are all as long.
+pub fn slot_shares(spec: &ChartSpec) -> Vec<f64> {
+    let widths: Vec<f64> = match spec.kind {
+        Kind::MekkoUnit => spec.data.widths().unwrap().iter().map(|w| w.unwrap_or(0.0)).collect(),
+        Kind::MekkoPercent => super::totals(&spec.data),
+        _ => vec![1.0; spec.data.categories.len()],
+    };
+    let total: f64 = widths.iter().sum();
+    widths.into_iter().map(|w| w / total).collect()
 }
 
 /// More labels than most frames have room for: 20 categories, the odd ones named

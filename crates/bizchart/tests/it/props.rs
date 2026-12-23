@@ -3,7 +3,7 @@
 //! finite, with its plot area inside the frame and every segment inside the plot area. Fixed
 //! seed 8812.
 
-use crate::common::{Fmt, LAID_OUT, prim_bound};
+use crate::common::{Fmt, LAID_OUT, MEKKOS, prim_bound};
 use craft_bizchart::{
     CellStyle, ChartSpec, ColorSpec, DataTable, Decoration, LabelOptions, LayoutError, NegativeStyle, NumberFormat, NumberFormatter, Paint, Prim,
     Rgb, Separators, Series, SeriesLabelPlacement, SignStyle, TextMeasurer, TextRole, ThemeColor, layout,
@@ -74,18 +74,31 @@ fn styles() -> impl Strategy<Value = (NumberFormat, Vec<CellStyle>)> {
     (format, cells)
 }
 
+/// A unit Mekko's column width, sometimes missing, 0, tiny or huge.
+fn width() -> impl Strategy<Value = Option<f64>> {
+    prop_oneof![
+        6 => (1_u32..=1000).prop_map(|i| Some(f64::from(i) / 10.0)),
+        2 => Just(None),
+        1 => Just(Some(0.0)),
+        1 => (0.0_f64..1e-300).prop_map(Some),
+        1 => (0.0_f64..1e300).prop_map(Some),
+    ]
+}
+
 fn spec() -> impl Strategy<Value = ChartSpec> {
     (0_usize..=24, 0_usize..=10)
         .prop_flat_map(|(n_cat, n_ser)| {
             (
-                prop::sample::select(LAID_OUT.to_vec()),
+                prop::sample::select([&LAID_OUT[..], &MEKKOS].concat()),
                 prop::collection::vec(prop::collection::vec(cell(), n_cat), n_ser),
                 prop::collection::vec("[a-zA-Z0-9 %\n\r]{0,12}", n_cat),
                 styles(),
+                // The other kinds ignore the widths.
+                prop::option::of(prop::collection::vec(width(), n_cat)),
                 (any::<bool>(), 0_u8..=6, any::<bool>(), any::<bool>(), any::<bool>(), any::<bool>()),
             )
         })
-        .prop_map(|(kind, values, categories, (format, cells), (segments, decimals, percent, hide_zero, totals, beside))| {
+        .prop_map(|(kind, values, categories, (format, cells), widths, (segments, decimals, percent, hide_zero, totals, beside))| {
             let series = values.into_iter().enumerate().map(|(j, values)| Series::new(format!("Series {j}"), values)).collect();
             // Random names, made unique (duplicates are an error tested elsewhere).
             let categories = categories.into_iter().enumerate().map(|(i, c)| format!("{c}#{i}")).collect();
@@ -101,6 +114,7 @@ fn spec() -> impl Strategy<Value = ChartSpec> {
                 ..LabelOptions::default()
             };
             s.style.cells = cells;
+            s.data.set_widths(widths.unwrap_or_default());
             if totals {
                 s.decorations.push(Decoration::TotalLabels);
             }
@@ -193,6 +207,7 @@ proptest! {
                 matches!(
                     e,
                     LayoutError::NegativeInPercent { .. }
+                        | LayoutError::NegativeInMekko { .. }
                         | LayoutError::ValueTooLarge
                         | LayoutError::BadNumberFormat { .. }
                         | LayoutError::BadColor { .. }

@@ -58,6 +58,21 @@ pub enum LayoutError {
     },
     /// A value is too large to lay out or round exactly.
     ValueTooLarge,
+    /// The width of `category`'s column in a unit Mekko (the widths row, `data.widths`) is neither
+    /// `null` nor a finite number that isn't negative, or the row is not a list. A row that is not a
+    /// list reports category 0.
+    BadColumnWidth {
+        /// Category index.
+        category: usize,
+    },
+    /// A unit Mekko has a negative value. (A percent Mekko reports
+    /// [`LayoutError::NegativeInPercent`], as the other 100% kinds do.)
+    NegativeInMekko {
+        /// Series index.
+        series: usize,
+        /// Category index.
+        index: usize,
+    },
     /// This build cannot lay out this chart kind yet.
     UnsupportedKind(Kind),
     /// The spec's `v` is not [`crate::SPEC_VERSION`].
@@ -120,6 +135,10 @@ impl fmt::Display for LayoutError {
                  down and total) has a tint that is not a number in -1..=1"
             ),
             Self::ValueTooLarge => write!(f, "a value is too large to lay out or round exactly"),
+            Self::BadColumnWidth { category } => {
+                write!(f, "the column width of category {category} must be empty or a number that isn't negative")
+            }
+            Self::NegativeInMekko { series, index } => write!(f, "value {index} of series {series} is negative, which a Mekko chart cannot show"),
             Self::UnsupportedKind(kind) => {
                 write!(f, "chart kind {kind:?} is not supported by this build")
             }

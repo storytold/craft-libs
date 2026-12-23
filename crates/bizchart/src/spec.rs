@@ -140,6 +140,9 @@ impl ChartSpec {
     /// series and categories in the same way, and those whose series or category is gone are
     /// dropped. A break follows the category before it.
     ///
+    /// A unit Mekko's widths ([`DataTable::widths`]) follow their categories too, unless the new
+    /// table brings its own.
+    ///
     /// Unknown keys are kept too: where the new table, or a new series, has none, it takes the
     /// old table's, or the old series' that it was matched with.
     pub fn replace_data(&mut self, mut data: DataTable) {
@@ -161,6 +164,7 @@ impl ChartSpec {
             c.category = category;
             true
         });
+        let widths = carried_widths(&self.data, &data);
         let wf = &mut self.waterfall;
         wf.totals.retain_mut(|t| match (moved(&old_s, &new_s, t.series), moved(old_c, new_c, t.category)) {
             (Some(series), Some(category)) => {
@@ -195,6 +199,9 @@ impl ChartSpec {
         if data.extra.is_empty() {
             data.extra = std::mem::take(&mut self.data.extra);
         }
+        if let Some(widths) = widths {
+            data.set_widths(widths);
+        }
         for (j, old) in self.data.series.iter_mut().enumerate() {
             if let Some(new) = moved(&old_s, &new_s, j).and_then(|k| data.series.get_mut(k))
                 && new.extra.is_empty()
@@ -204,6 +211,21 @@ impl ChartSpec {
         }
         self.data = data;
     }
+}
+
+/// The column widths of `old` in the order of `new`'s categories; `None` when `new` brings its own,
+/// or `old`'s row can't be read (it is then kept as it is, with the unknown keys).
+fn carried_widths(old: &DataTable, new: &DataTable) -> Option<Vec<Option<f64>>> {
+    if new.extra.contains_key(ExtraRow::Widths.key()) {
+        return None;
+    }
+    let mut row = vec![None; new.categories.len()];
+    for (i, width) in old.widths().ok()?.into_iter().enumerate() {
+        if let Some(slot) = moved(&old.categories, &new.categories, i).and_then(|k| row.get_mut(k)) {
+            *slot = width;
+        }
+    }
+    Some(row)
 }
 
 /// Where the name at `i` in `old` is in `new`: the same occurrence of the same name, else `i`
@@ -244,9 +266,13 @@ pub enum Kind {
     /// computed cell is the total of the steps after it, and positive steps hang down from it.
     /// See [`crate::Waterfall`].
     WaterfallBuildDown,
-    /// Mekko with a % axis (not laid out yet).
+    /// Mekko with a % axis: stacked columns that touch and fill the plot, each 100% tall and as
+    /// wide as its share of all the columns' totals, so a segment's area is proportional to its
+    /// value. Negative values are an error.
     MekkoPercent,
-    /// Mekko with a unit axis (not laid out yet).
+    /// Mekko with a unit axis: stacked columns that touch and fill the plot, as tall as their
+    /// values and as wide as their entries in the widths row ([`DataTable::widths`]), which has
+    /// nothing to do with the heights. Negative values are an error.
     MekkoUnit,
     /// Scatter (not laid out yet).
     Scatter,
@@ -304,7 +330,14 @@ impl Kind {
                 | Kind::ClusteredBar
                 | Kind::WaterfallBuildUp
                 | Kind::WaterfallBuildDown
+                | Kind::MekkoPercent
+                | Kind::MekkoUnit
         )
+    }
+
+    /// True for the two Mekko kinds, whose columns' widths carry a value.
+    pub const fn is_mekko(self) -> bool {
+        matches!(self, Kind::MekkoPercent | Kind::MekkoUnit)
     }
 
     /// True for the two waterfall kinds.
@@ -345,6 +378,47 @@ impl DataTable {
     /// A table of `categories` × `series`, with no unknown keys.
     pub fn new(categories: Vec<String>, series: Vec<Series>) -> Self {
         Self { categories, series, extra: Map::new() }
+    }
+
+    /// A unit Mekko's column widths, one per category, in whatever unit they are typed in: only
+    /// their proportions show. The other kinds ignore them. They are kept in `extra` under `widths`
+    /// (JSON `data.widths`: a list of numbers and `null`s), where a linked block read with that row
+    /// puts them ([`ExtraRow::Widths`]). A missing row is all `None`, a shorter one is padded with
+    /// `None`, and entries past the last category are ignored.
+    ///
+    /// A category with no width (`None` or 0) has a column of no width, whose segments aren't
+    /// drawn ([`crate::Warning::NoColumnWidth`]); when no category has one, the columns are drawn
+    /// equally wide ([`crate::Warning::NoColumnWidths`]).
+    ///
+    /// # Errors
+    ///
+    /// [`crate::LayoutError::BadColumnWidth`] when the row is not a list, or an entry is neither
+    /// `null` nor a finite number that isn't negative.
+    pub fn widths(&self) -> Result<Vec<Option<f64>>, crate::LayoutError> {
+        let mut out = vec![None; self.categories.len()];
+        let entries = match self.extra.get(ExtraRow::Widths.key()) {
+            None => return Ok(out),
+            Some(Value::Array(entries)) => entries,
+            Some(_) => return Err(crate::LayoutError::BadColumnWidth { category: 0 }),
+        };
+        for (category, (slot, v)) in out.iter_mut().zip(entries).enumerate() {
+            if !v.is_null() {
+                let width = v.as_f64().filter(|w| w.is_finite() && *w >= 0.0);
+                *slot = Some(width.ok_or(crate::LayoutError::BadColumnWidth { category })?);
+            }
+        }
+        Ok(out)
+    }
+
+    /// Sets a unit Mekko's column widths (see [`DataTable::widths`]); a list with no entry removes
+    /// the row. An entry that is not finite is written as `null`.
+    pub fn set_widths(&mut self, widths: Vec<Option<f64>>) {
+        let key = ExtraRow::Widths.key();
+        if widths.iter().any(Option::is_some) {
+            self.extra.insert(key.into(), widths.into_iter().map(Value::from).collect());
+        } else {
+            self.extra.remove(key);
+        }
     }
 }
 

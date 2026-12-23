@@ -1,9 +1,10 @@
-//! The layout: stacked, 100% and clustered charts and waterfalls, as columns and as bars.
+//! The layout: stacked, 100% and clustered charts and waterfalls, as columns and as bars, and Mekkos.
 
 mod draw;
 mod frame;
 mod mirror;
 mod model;
+mod slots;
 mod spread;
 mod waterfall;
 
@@ -47,8 +48,8 @@ enum Mode {
 
 fn classify(spec: &ChartSpec) -> Option<(Orientation, Mode)> {
     let mode = match spec.kind {
-        Kind::StackedColumn | Kind::StackedBar => Mode::Stacked,
-        Kind::PercentColumn | Kind::PercentBar => Mode::Percent,
+        Kind::StackedColumn | Kind::StackedBar | Kind::MekkoUnit => Mode::Stacked,
+        Kind::PercentColumn | Kind::PercentBar | Kind::MekkoPercent => Mode::Percent,
         Kind::ClusteredColumn | Kind::ClusteredBar => Mode::Clustered,
         Kind::WaterfallBuildUp | Kind::WaterfallBuildDown => Mode::Waterfall,
         _ => return None,
@@ -66,7 +67,7 @@ fn classify(spec: &ChartSpec) -> Option<(Orientation, Mode)> {
 /// duplicate names (categories, then series), `labels.decimals`, the number formats
 /// (`format_abs`, then `format_pct`), `style.label_size`, the colours in `style.cells` and then
 /// `style.waterfall`'s up, down and total, label count, non-finite values, negative values in
-/// 100% charts. Then 0 categories or 0 series give an empty list.
+/// 100% charts and Mekkos, a unit Mekko's widths. Then 0 categories or 0 series give an empty list.
 ///
 /// Each segment's rectangle is filled as [`crate::StyleRef::segment_fill`] says: a colour set
 /// by hand ([`crate::Paint::Custom`]) or its series' accent ([`crate::Paint::Series`]).
@@ -89,6 +90,11 @@ fn classify(spec: &ChartSpec) -> Option<(Orientation, Mode)> {
 /// from one bar's side to the next; a skewed one (conflicting grounds) is dashed. Segments are
 /// filled as [`crate::StyleRef::step_fill`] says. `labels.percent` is ignored. What could not
 /// be done as asked is reported in [`DisplayList::warnings`].
+///
+/// **Mekkos** ([`Kind::MekkoPercent`], [`Kind::MekkoUnit`]) are stacked columns that touch and
+/// fill the plot, each as wide as its total or as its entry in the widths row
+/// ([`crate::DataTable::widths`]). A label's slot is its own column, so names wrap to it, and names
+/// and totals stay centred on it however narrow it is.
 ///
 /// Every label the chart calls for is drawn, whatever the room; fonts are never shrunk (the app
 /// measures every label at `style.label_size`). Where room runs out:
@@ -129,15 +135,23 @@ pub fn layout(
         orientation,
         mode,
         order,
+        division: slots::Division::of(spec)?,
         series_labels: wants_series_labels(spec),
         format_abs: spec.labels.number_format(false),
         format_pct: spec.labels.number_format(true),
     };
-    let model = if mode == Mode::Waterfall {
+    let mut model = if mode == Mode::Waterfall {
         waterfall::build(spec, value_axis_order(orientation, order), &opts.format_abs)?
     } else {
         model::build(spec, mode, value_axis_order(orientation, order), opts.format_pct.decimals.unwrap_or(0), wants_totals(spec))?
     };
+    // A Mekko's column without a width has nowhere to draw its segments.
+    model.warnings.extend(opts.division.warnings(spec.kind, |i| model.columns.get(i).is_some_and(|c| !c.segments.is_empty())));
+    for (i, column) in model.columns.iter_mut().enumerate() {
+        if opts.division.is_flat(i) {
+            column.segments.clear();
+        }
+    }
     let mut labels = frame::measure_labels(spec, &model, &opts, fmt, measure);
     let plot = frame::fit(frame_w, frame_h, &mut labels, &opts, measure);
     let drawn = draw::draw(spec, &model, &opts, &labels, &plot, fmt, measure)?;
@@ -223,14 +237,28 @@ fn validate(spec: &ChartSpec, w: f64, h: f64) -> Result<(Orientation, Mode), Lay
             return Err(LayoutError::NonFiniteValue { series, index });
         }
     }
-    if mode == Mode::Percent {
-        for (series, s) in data.series.iter().enumerate() {
-            if let Some(index) = s.values.iter().position(|v| v.is_some_and(|x| x < 0.0)) {
-                return Err(LayoutError::NegativeInPercent { series, index });
-            }
-        }
+    check_signs(spec, mode)?;
+    if spec.kind == Kind::MekkoUnit {
+        data.widths()?;
     }
     Ok((orientation, mode))
+}
+
+/// Checks that a 100% chart or a Mekko has no negative value: neither can show one.
+fn check_signs(spec: &ChartSpec, mode: Mode) -> Result<(), LayoutError> {
+    if mode != Mode::Percent && !spec.kind.is_mekko() {
+        return Ok(());
+    }
+    for (series, s) in spec.data.series.iter().enumerate() {
+        if let Some(index) = s.values.iter().position(|v| v.is_some_and(|x| x < 0.0)) {
+            return Err(if mode == Mode::Percent {
+                LayoutError::NegativeInPercent { series, index }
+            } else {
+                LayoutError::NegativeInMekko { series, index }
+            });
+        }
+    }
+    Ok(())
 }
 
 /// The index of the first name that repeats an earlier one, compared exactly. With
