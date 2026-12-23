@@ -587,9 +587,9 @@ impl SnapTargets {
     }
 
     /// [`nearest_of`](Self::nearest_of) that also takes the query's extent `across` the other axis: a target with a
-    /// span catches only a point or box overlapping that span there; without `across`, or for a target without a
-    /// span, it is `nearest_of`. A target's [`pull_extent`](SnapTarget::pull_extent) limits the query too, whenever
-    /// `across` is given, with or without a span.
+    /// span catches only a point or box overlapping that span there, and a target with a
+    /// [`pull_extent`](SnapTarget::pull_extent) only one inside that extent (with or without a span); without
+    /// `across`, or for a target with neither, it is `nearest_of`.
     pub fn nearest_within(&self, along: Axis, value: f64, across: Option<(f64, f64)>, tolerance: f64, kinds: SnapKinds) -> Option<SnapTarget> {
         self.nearest_where(along, value, tolerance, kinds, |t| reaches(t, across, self.past_spans))
     }

@@ -340,12 +340,14 @@ pub(crate) type EdgeSnap<'a> = dyn Fn(Axis, f64, (f64, f64)) -> f64 + 'a;
 
 /// `point`, where the pointer drags `handle` of `rect`, with each coordinate snapped through `snap`. A corner snaps from
 /// where the pointer is; a side handle moves a whole edge, so it snaps over that edge's extent wherever along it the
-/// pointer is.
+/// pointer is. As in `Snap::apply_point`, x snaps first and a corner's y then snaps from where the snapped x is, so a
+/// corner near where two limited guides cross lands on it.
 pub(crate) fn snapped_handle(rect: Rect, handle: [i8; 2], point: Point, snap: &EdgeSnap<'_>) -> Point {
     let rect = rect.abs();
     let ys = if handle[1] == 0 { (rect.y0, rect.y1) } else { (point.y, point.y) };
-    let xs = if handle[0] == 0 { (rect.x0, rect.x1) } else { (point.x, point.x) };
-    Point::new(snap(Axis::Y, point.x, ys), snap(Axis::X, point.y, xs))
+    let x = snap(Axis::Y, point.x, ys);
+    let xs = if handle[0] == 0 { (rect.x0, rect.x1) } else { (x, x) };
+    Point::new(x, snap(Axis::X, point.y, xs))
 }
 
 /// The offset a rectangle dragged by `by` moves with after snapping: each pair of edges snaps per axis through `snap`

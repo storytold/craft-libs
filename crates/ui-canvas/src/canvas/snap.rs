@@ -103,7 +103,7 @@ impl Snap {
 
     /// `point` with each coordinate snapped by [`apply_at`](Self::apply_at): x from where y was, then y from where the
     /// snapped x is, as [`point`](Self::point) does, so a point near the corner where two limited guides cross lands on
-    /// it.
+    /// it. The x guide's extent is checked against the original y only, so the snapped y may lie beyond it.
     pub fn apply_point(&self, point: Point, mods: Mods, kinds: craft_behavior::geometry::SnapKinds) -> Point {
         let x = self.apply_at(Axis::Y, point.x, (point.y, point.y), mods, kinds);
         Point::new(x, self.apply_at(Axis::X, point.y, (x, x), mods, kinds))

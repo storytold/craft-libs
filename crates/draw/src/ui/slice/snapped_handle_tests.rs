@@ -19,3 +19,15 @@ fn a_side_handle_meets_a_guide_by_its_edge_and_a_corner_by_the_pointer() {
     assert_eq!(x(on, [1, 1], 150.0), 203.0);
     assert_eq!(x(below, [1, -1], 50.0), 200.0);
 }
+
+/// A corner near where two limited guides cross lands on the crossing: its y is queried from the snapped x.
+#[trial]
+fn a_corner_near_two_limited_guides_lands_on_where_they_cross() {
+    let mut targets = SnapTargets::new();
+    targets.add(SnapTarget::new(Axis::Y, 100.0, SnapKind::Guide).pulls_within((0.0, 100.0)));
+    targets.add(SnapTarget::new(Axis::X, 100.0, SnapKind::Guide).pulls_within((0.0, 100.0)));
+    let snap = |along: Axis, at: f64, across: (f64, f64)| targets.nearest_at(along, at, across, 4.0, SnapKinds::ALL).map_or(at, |t| t.position);
+    let rect = Rect::new(0.0, 0.0, 50.0, 50.0);
+    let to = snapped_handle(rect, [1, 1], Point::new(102.0, 98.0), &snap);
+    assert_eq!(to, Point::new(100.0, 100.0));
+}
