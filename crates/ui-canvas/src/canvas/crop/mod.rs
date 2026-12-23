@@ -116,8 +116,9 @@ struct Report {
 #[derive(Clone, Default)]
 struct Live {
     drag: Option<Drag>,
-    /// The modifiers when the primary button went down, before crossing the drag threshold.
-    primary_down: Option<(f64, Mods)>,
+    /// The primary press while it is down and not dragging: its time, the modifiers when the button went down, and
+    /// whether the overlay was hidden then.
+    primary_down: Option<(f64, Mods, bool)>,
 }
 
 /// The crop frame of a document, edited by dragging it as Photoshop's Classic crop does (or moving and turning the image
@@ -187,8 +188,8 @@ pub struct CropOverlay<'a> {
     /// frame as it was at the press instead of moving or shrinking it inside the bounds.
     #[prop(flag)]
     fills_uncovered: bool,
-    /// Nothing is painted, a drag anywhere on the canvas draws a new frame and a click is reported as
-    /// [`CropOverlayOutput::reveal`].
+    /// Nothing is painted, a drag anywhere on the canvas draws a new frame and a click that began while the frame was
+    /// hidden is reported as [`CropOverlayOutput::reveal`].
     #[prop(flag)]
     hidden: bool,
     /// What a press outside the frame does: turns it, applies the crop, or draws a new frame.
@@ -633,8 +634,8 @@ pub struct CropOverlayOutput {
     /// Where a secondary press on the overlay was released and the modifiers held then, for the host's context menu.
     /// The overlay's parts take the secondary press, so the canvas behind never sees it.
     pub context: Option<(Pos2, Mods)>,
-    /// A primary click on the hidden overlay ([`CropOverlay::hidden`]): the host shows the frame again. The click
-    /// itself edits nothing.
+    /// A primary click on the hidden overlay ([`CropOverlay::hidden`]), pressed and released while it was hidden: the
+    /// host shows the frame again. The click itself edits nothing.
     pub reveal: bool,
 }
 
@@ -813,13 +814,13 @@ impl Component for CropOverlay<'_> {
             let mods = press.mods;
             match press.phase {
                 PressPhase::Down { start, .. } if start.button == PointerButton::Primary => {
-                    live.primary_down = Some((start.time, mods));
+                    live.primary_down = Some((start.time, mods, self.hidden));
                     if grab == Grab::Part(BoxPart::Inside) && press.double_pressed() && !self.draws() {
                         self.report.apply = Some(CropApply::DoubleClick);
                     }
                 }
                 PressPhase::DragStart { start, pos, .. } if start.button == PointerButton::Primary => {
-                    let press_mods = live.primary_down.take().filter(|(time, _)| *time == start.time).map_or(mods, |(_, held)| held);
+                    let press_mods = live.primary_down.take().filter(|(time, ..)| *time == start.time).map_or(mods, |(_, held, _)| held);
                     if let Some(mut drag) = self.begin(cx, &space, &frame, grab, start.origin, mods) {
                         if let Kind::Draw { anchor, cur, .. } = &mut drag.kind {
                             (*anchor, drag.draw_start_lines) = self.rules(&cx.env).snap_draw_start(*anchor, press_mods);
@@ -838,9 +839,8 @@ impl Component for CropOverlay<'_> {
                 // The press phases reach only the pass that has the frame's input, so a second pass of the frame
                 // reports no Straighten end and finishes no drag a second time.
                 PressPhase::Release { start, click, .. } => {
-                    if start.button == PointerButton::Primary {
-                        live.primary_down = None;
-                    }
+                    let pressed_hidden = start.button == PointerButton::Primary
+                        && live.primary_down.take().is_some_and(|(time, _, hidden)| hidden && time == start.time);
                     if let Some(at) = context_click(&press) {
                         self.report.context = Some((at, press.mods));
                     }
@@ -848,7 +848,9 @@ impl Component for CropOverlay<'_> {
                     if click && grab == Grab::Outside && self.outside == CropOutside::Apply && start.button == PointerButton::Primary {
                         self.report.apply = Some(CropApply::Away);
                     }
-                    self.report.reveal |= click && self.hidden && grab == Grab::Part(BoxPart::Inside) && start.button == PointerButton::Primary;
+                    // The press must have found the frame hidden too: the release of one that began on the shown frame,
+                    // which the host then hid under the held button, must not bring it back.
+                    self.report.reveal |= click && pressed_hidden && self.hidden && grab == Grab::Part(BoxPart::Inside);
                     if !click && let Some(drag) = live.drag.take() {
                         self.finish(cx, &space, drag);
                     }
