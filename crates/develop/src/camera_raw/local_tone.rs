@@ -445,7 +445,7 @@ fn range(u: &Plane) -> (f32, f32) {
 
 /// `d` past the detail threshold: about 0 below `sigma`, `d − sigma` well above it.
 fn excess(d: f32, sigma: f32) -> f32 {
-    if d > 10.0 * sigma {
+    if sigma > 0.0 && d > 10.0 * sigma {
         // There the hyperbolic tangent is 1 in `f32`.
         return d - sigma;
     }
