@@ -344,15 +344,11 @@ fn the_last_pass_never_decides_the_layout_of_wrapping_content() {
             // The second body's own measures run the first one's content too, so only a body alone counts its sweeps.
             if !nested {
                 assert!(stale.iter().all(|sweeps| *sweeps == 0), "one pass measures; {context}");
-                if !first.sweeps.iter().all(|sweeps| *sweeps == 0) && first.sweeps.len() > 1 {
-                    // A stale pass, then a discard pass that settles: the settling run starts either
-                    // from the kept extent (asking the full width first, as above) or from the width
-                    // the step before showed, which truncates it as a gated step's does. Which record
-                    // survived is not observable from what the passes showed.
-                    assert!(*settled == sweeps || *settled == today.min(2), "asks {asks}, {today} from no earlier pass; {context}");
-                } else {
-                    assert_eq!(*settled, sweeps, "asks {asks}, {today} from no earlier pass; {context}");
-                }
+                // A stale pass is followed by the discard pass that settles, rerun from the stale
+                // pass's kept extent: the computed count, full width first when it asks. Only a gated
+                // step, whose first frame measured nothing, settles next frame starting beside the
+                // bar instead; there the computed count is the truncated one.
+                assert_eq!(*settled, sweeps, "asks {asks}, {today} from no earlier pass; {context}");
             }
             gained += usize::from(was == Some(false) && beside);
             lost += usize::from(was == Some(true) && !beside);
