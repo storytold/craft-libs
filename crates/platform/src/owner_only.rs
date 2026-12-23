@@ -8,10 +8,15 @@
 //! inherit, so a file can be private from the moment it exists. `read_with_sddl` reads a file and its security descriptor
 //! through one handle. [`foreign_access`] reads the descriptor in SDDL form, which names accounts
 //! by SID and so reads the same in every Windows language, and says why another user could have
-//! written or could read the file. They run the tools Windows ships rather than calling the
-//! security API directly, which would need `unsafe`. A run of a tool that takes longer than
-//! `TOOL_LIMIT` (10 s) is ended, and the function fails with an error of kind
-//! [`std::io::ErrorKind::TimedOut`].
+//! written or could read the file. They call the Windows security functions in this process, through
+//! `craft_win32::security`, and start no other program. Only `runs_at_high_integrity` runs a tool
+//! (`whoami`), which is ended after `TOOL_LIMIT` (10 s).
+
+#[cfg(windows)]
+use craft_win32::security::{self, SecurityDescriptor};
+
+#[cfg(any(test, windows))]
+mod descriptor;
 
 /// Why the file whose security descriptor is `sddl` (`O:` owner and `D:` access list, in SDDL or
 /// as `read_with_sddl` writes it) can't be trusted as user `me`'s own: it is owned by someone else, it has no
@@ -134,24 +139,31 @@ fn same_account(a: &str, me: &str) -> bool {
     a.eq_ignore_ascii_case(me)
 }
 
-/// The tools Windows ships that these checks run, by their path under `%SystemRoot%\System32`.
+/// The tool Windows ships that [`runs_at_high_integrity`] runs, by its path under
+/// `%SystemRoot%\System32`, and the two more the tests run.
 #[cfg(windows)]
 const WHOAMI: &str = "whoami.exe";
-#[cfg(windows)]
+#[cfg(all(test, windows))]
 const POWERSHELL: &str = r"WindowsPowerShell\v1.0\powershell.exe";
-#[cfg(windows)]
+#[cfg(all(test, windows))]
 const ICACLS: &str = "icacls.exe";
+
+#[cfg(all(test, windows))]
+thread_local! {
+    static TOOL_STARTS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
 
 /// A tool Windows ships, started by its full path. Started by bare name, a `whoami.exe`,
 /// `powershell.exe` or `icacls.exe` found first (next to the app, or earlier on the search path)
-/// would answer instead, and `whoami`'s answer is what every check here trusts.
+/// would answer instead.
 ///
 /// Each tool is a console program and the app is not, so without `CREATE_NO_WINDOW` Windows gives
-/// every one of them a console window of its own, which flashes up while the app writes its
-/// token file. The flag doesn't touch the pipes `output()` reads the answer through.
+/// every one of them a console window of its own, which flashes up. The flag doesn't touch the pipes `output()` reads the answer through.
 #[cfg(windows)]
 fn system_tool(relative: &str) -> std::process::Command {
     use std::os::windows::process::CommandExt as _;
+    #[cfg(test)]
+    TOOL_STARTS.set(TOOL_STARTS.get() + 1);
     /// `CREATE_NO_WINDOW`, from the Windows process creation flags.
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     let root = std::env::var_os("SystemRoot").map_or_else(|| std::path::PathBuf::from(r"C:\Windows"), std::path::PathBuf::from);
@@ -258,8 +270,8 @@ fn run(command: std::process::Command) -> std::io::Result<std::process::Output> 
         Ok(())
     };
     match run_until(command, close, |_| std::time::Instant::now() >= deadline)? {
-        Ran::Exited(out, _) => Ok(out),
-        Ran::Ended { .. } => Err(timed_out(&program)),
+        Ran::Exited(out, sent) => sent.map(|()| out),
+        Ran::Ended { exited } => Err(timed_out(&program, exited)),
     }
 }
 
@@ -270,33 +282,38 @@ fn tool_name(command: &std::process::Command) -> String {
     program.file_name().unwrap_or(program.as_os_str()).to_string_lossy().into_owned()
 }
 
-/// The error for a run of `program` that [`run_until`] ended.
+/// The error for a run of `program` that [`run_until`] ended, and whether it was then seen to exit.
 #[cfg(windows)]
-fn timed_out(program: &str) -> std::io::Error {
-    std::io::Error::new(std::io::ErrorKind::TimedOut, format!("{program} did not finish within {} s and was ended", TOOL_LIMIT.as_secs()))
+fn timed_out(program: &str, exited: bool) -> std::io::Error {
+    let end = if exited { "and was ended" } else { "and could not be ended" };
+    std::io::Error::new(std::io::ErrorKind::TimedOut, format!("{program} did not finish within {} s {end}", TOOL_LIMIT.as_secs()))
 }
 
-/// The current user's SID (`whoami /user`). It starts a process, so a caller that needs it for
-/// several steps reads it once and passes it to each.
+/// The SID of the user this process runs as, from the process's access token.
 #[cfg(windows)]
 pub fn current_user_sid() -> std::io::Result<String> {
-    let mut whoami = system_tool(WHOAMI);
-    whoami.args(["/user", "/fo", "csv", "/nh"]);
-    let out = run(whoami)?;
-    if !out.status.success() {
-        return Err(std::io::Error::other("whoami /user failed"));
-    }
-    sid_from_whoami(&String::from_utf8_lossy(&out.stdout)).ok_or_else(|| std::io::Error::other("whoami /user printed no SID"))
+    security::current_user_sid()
 }
 
+/// Whether `text` is a SID written in full, `S-1-5-21-…`, and nothing else.
 #[cfg(any(test, windows))]
-/// The SID in `whoami /user /fo csv /nh` output, `"DOMAIN\user","S-1-5-21-…"`: the last quoted
-/// field, when it is one. Anything else (an error message, nothing) gives `None`.
-fn sid_from_whoami(text: &str) -> Option<String> {
-    let last = text.trim().rsplit(',').next()?.trim().trim_matches('"');
-    let digits = last.strip_prefix("S-1-")?;
+fn is_sid(text: &str) -> bool {
     // Every part after `S-1-` is a number; an empty remainder is one empty part, so it fails too.
-    digits.split('-').all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit())).then(|| last.to_string())
+    text.strip_prefix("S-1-").is_some_and(|numbers| numbers.split('-').all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit())))
+}
+
+/// The descriptor of a file, or with `inherit` of a folder whose files and folders inherit its
+/// list, that belongs to user `me` and that only `me` and SYSTEM are on, with Full control. `P`
+/// keeps the entries of the folder it is in out. `me` goes into the SDDL text, so anything but a
+/// SID is refused.
+#[cfg(windows)]
+fn owner_descriptor(me: &str, inherit: bool) -> std::io::Result<SecurityDescriptor> {
+    let me = me.trim();
+    if !is_sid(me) {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "the owner is not given as a SID"));
+    }
+    let flags = if inherit { "OICI" } else { "" };
+    SecurityDescriptor::from_sddl(&format!("O:{me}D:P(A;{flags};FA;;;{me})(A;{flags};FA;;;SY)"))
 }
 
 /// Whether this process runs at high or system integrity: `whoami /groups` lists the high
@@ -334,17 +351,17 @@ fn elevated_in_whoami_groups(text: &str) -> bool {
 }
 
 /// Replace `path`'s access list with one that only user `me` (the current user's SID, from
-/// [`current_user_sid`], which the caller reads once for every step) and SYSTEM are on, then make
-/// that user its owner (`icacls /setowner`), then read the file's descriptor back and check it with
-/// [`foreign_access`]. The whole list is replaced, not just what was inherited: on the
-/// windows-latest runner a new file in the temp folder carries an Administrators entry that `icacls
-/// /inheritance:r` leaves in place. The owner is set because a file an elevated administrator creates
+/// [`current_user_sid`]) and SYSTEM are on, then make that user its owner, then read the file's
+/// descriptor back and check it with [`foreign_access`]. The whole list is replaced, not just what
+/// was inherited: on the windows-latest runner a new file in the temp folder carries an
+/// Administrators entry of its own. The owner is set because a file an elevated administrator creates
 /// is owned by the Administrators group, not by the user. The list comes first: its owner may always
 /// replace it, while setting the owner needs the Full control it grants (a folder may give Modify).
 #[cfg(windows)]
 pub fn restrict_to_owner(path: &std::path::Path, me: &str) -> std::io::Result<()> {
-    set_access_list(path, me)?;
-    icacls(path, &["/setowner".into(), format!("*{me}")])?;
+    let own = owner_descriptor(me, false)?;
+    security::set_access_list(path, &own)?;
+    security::set_owner(path, &own)?;
     still_foreign(&sddl_of(path)?, me)
 }
 
@@ -352,70 +369,12 @@ pub fn restrict_to_owner(path: &std::path::Path, me: &str) -> std::io::Result<()
 /// [`restrict_to_owner`]) as its owner and an access list of that user and SYSTEM only, which every
 /// file created in it inherits, given to Windows in the call that creates the folder. The folder
 /// never has its parent's access list, and a file created in it is private from the moment it
-/// exists. The folder is created beside `dir` under a name of its own
-/// (`.<name>.<process id>.<count>.tmp`) and then moved to `dir`, which fails when `dir` exists.
-/// Then check its descriptor, inherit-only entries included. An existing `dir` is an error of kind
+/// exists. Then check its descriptor, inherit-only entries included. An existing `dir` is an error of kind
 /// [`std::io::ErrorKind::AlreadyExists`] and a missing parent one of kind
 /// [`std::io::ErrorKind::NotFound`]; the folder is removed again when the check fails.
-///
-/// PowerShell is ended when it takes longer than [`TOOL_LIMIT`], and the call fails with an error
-/// of kind [`std::io::ErrorKind::TimedOut`]; the folder under its own name is then removed once
-/// PowerShell has exited. A folder PowerShell had already moved to `dir` stays there, with the
-/// access list it was created with: this call can't tell it from a folder another process put at
-/// `dir` since, so it doesn't remove what is there.
 #[cfg(windows)]
 pub fn create_private_dir(dir: &std::path::Path, me: &str) -> std::io::Result<()> {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    /// Numbers the staged folders of this process.
-    static COUNT: AtomicU64 = AtomicU64::new(0);
-    // No double quotes: the command line would strip them. `Directory.CreateDirectory` also creates
-    // a missing parent and returns an existing folder as it is, hence the checks before it.
-    // `Directory.Move` doesn't replace an existing folder (`std::fs::rename` does, when it is
-    // empty).
-    const SCRIPT: &str = "$ErrorActionPreference = 'Stop'; \
-        if (Test-Path -LiteralPath $env:CRAFT_ACL_PATH) { exit 3 }; \
-        if (-not [IO.Directory]::Exists([IO.Path]::GetDirectoryName($env:CRAFT_ACL_PATH))) { exit 4 }; \
-        if (Test-Path -LiteralPath $env:CRAFT_ACL_STAGED) { exit 5 }; \
-        $s = New-Object Security.AccessControl.DirectorySecurity; \
-        $s.SetSecurityDescriptorSddlForm('O:' + $env:CRAFT_ACL_USER + 'D:P(A;OICI;FA;;;' + $env:CRAFT_ACL_USER + ')(A;OICI;FA;;;SY)'); \
-        [void][IO.Directory]::CreateDirectory($env:CRAFT_ACL_STAGED, $s); \
-        try { [IO.Directory]::Move($env:CRAFT_ACL_STAGED, $env:CRAFT_ACL_PATH) } \
-        catch { [IO.Directory]::Delete($env:CRAFT_ACL_STAGED); if (Test-Path -LiteralPath $env:CRAFT_ACL_PATH) { exit 3 }; throw }";
-    // A relative `dir` such as `private` has no parent in its text; the script needs one.
-    let dir = &std::path::absolute(dir)?;
-    let name = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let staged = dir.with_file_name(format!(".{name}.{}.{}.tmp", std::process::id(), COUNT.fetch_add(1, Ordering::Relaxed)));
-    let mut powershell = system_tool(POWERSHELL);
-    powershell
-        .args(["-NoProfile", "-NonInteractive", "-Command", SCRIPT])
-        .env("CRAFT_ACL_PATH", dir)
-        .env("CRAFT_ACL_STAGED", &staged)
-        .env("CRAFT_ACL_USER", me);
-    let deadline = std::time::Instant::now() + TOOL_LIMIT;
-    let close = |stdin: std::process::ChildStdin| {
-        drop(stdin);
-        Ok(())
-    };
-    let out = match run_until(powershell, close, |_| std::time::Instant::now() >= deadline)? {
-        Ran::Exited(out, _) => out,
-        Ran::Ended { exited } => {
-            if exited {
-                let _ = std::fs::remove_dir(&staged);
-            }
-            return Err(timed_out("powershell.exe"));
-        }
-    };
-    match out.status.code() {
-        Some(3) => return Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, "the folder already exists")),
-        Some(4) => return Err(std::io::Error::new(std::io::ErrorKind::NotFound, "the folder's parent does not exist")),
-        _ if !out.status.success() => {
-            return Err(std::io::Error::other(format!(
-                "PowerShell could not create the folder for its owner only: {}",
-                String::from_utf8_lossy(&out.stderr).trim()
-            )));
-        }
-        _ => {}
-    }
+    security::create_dir(dir, &owner_descriptor(me, true)?)?;
     let checked = sddl_of(dir).and_then(|sddl| match foreign_folder_access(&sddl, me) {
         None => Ok(()),
         Some(problem) => Err(std::io::Error::other(format!("the folder could not be restricted to its owner: {problem}"))),
@@ -429,87 +388,56 @@ pub fn create_private_dir(dir: &std::path::Path, me: &str) -> std::io::Result<()
 /// Create the file `path`, which must not exist yet, with user `me` (as for [`restrict_to_owner`])
 /// as its owner and an access list of that user and SYSTEM only, given to Windows in the call that
 /// creates the file, so the file never has its folder's access list, and write `contents` through
-/// that handle, opened unshared. The file is created beside `path` under a name of its own
-/// (`.<name>.<process id>.<count>.tmp`) and takes the name `path` only once `contents` are
-/// written, so `path` never holds a partly written file. Then check the file's descriptor as
-/// [`restrict_to_owner`] does. An existing `path` is an error of kind
-/// [`std::io::ErrorKind::AlreadyExists`] and is left as it is. A file that was created but could
-/// not be written or checked is removed again. `contents` reach PowerShell through its standard
-/// input, never as script text or an environment variable.
-///
-/// PowerShell is ended when it takes longer than [`TOOL_LIMIT`], and the call fails with an error
-/// of kind [`std::io::ErrorKind::TimedOut`]. The file under its own name is then removed. If
-/// PowerShell is not seen to exit after being ended, that file may stay, and a file PowerShell had
-/// already moved to `path` stays there: this call can't tell it from a file another process put at
-/// `path` since. Either still has the access list given when it was created.
+/// that handle, opened unshared. The descriptor the file got is checked as [`restrict_to_owner`]
+/// does before anything is written, so nothing is written on a volume that keeps no access lists.
+/// The file is created beside `path` under a name of its own (`.<name>.<process id>.<count>.tmp`)
+/// and takes the name `path` only once `contents` are written, so `path` never holds a partly
+/// written file; then the descriptor is checked again. An existing `path` is an error of kind
+/// [`std::io::ErrorKind::AlreadyExists`] and is left as it is, and a missing folder one of kind
+/// [`std::io::ErrorKind::NotFound`]. A file that was created but could not be written or checked is
+/// removed again.
 #[cfg(windows)]
 pub fn create_private_file(path: &std::path::Path, me: &str, contents: &[u8]) -> std::io::Result<()> {
     use std::io::Write as _;
-    let deadline = std::time::Instant::now() + TOOL_LIMIT;
-    let contents = contents.to_vec();
-    create_private_file_until(path, me, move |mut stdin| stdin.write_all(&contents), |_| std::time::Instant::now() >= deadline)
+    create_private_file_with(path, me, |file| file.write_all(contents))
 }
 
-/// [`create_private_file`], with `feed` writing the contents to PowerShell's standard input and
-/// `expired` saying when to end it, as [`run_until`] takes them.
+/// [`create_private_file`] with the current user as owner.
 #[cfg(windows)]
-fn create_private_file_until(
-    path: &std::path::Path,
-    me: &str,
-    feed: impl FnOnce(std::process::ChildStdin) -> std::io::Result<()> + Send + 'static,
-    expired: impl FnMut(&[u8]) -> bool,
-) -> std::io::Result<()> {
+pub fn create_private_file_for_current_user(path: &std::path::Path, contents: &[u8]) -> std::io::Result<()> {
+    create_private_file(path, &current_user_sid()?, contents)
+}
+
+/// [`create_private_file`], with `write` writing the contents to the new file.
+#[cfg(windows)]
+fn create_private_file_with(path: &std::path::Path, me: &str, write: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>) -> std::io::Result<()> {
+    use std::os::windows::io::AsHandle as _;
     use std::sync::atomic::{AtomicU64, Ordering};
-    /// The exit code the script ends with when the file already exists.
-    const EXISTS: i32 = 3;
     /// Numbers the staged files of this process.
     static COUNT: AtomicU64 = AtomicU64::new(0);
-    // No double quotes: the command line would strip them. -2147024816 and -2147024713 are the
-    // HRESULTs of ERROR_FILE_EXISTS and ERROR_ALREADY_EXISTS. `File.Move` fails when the
-    // destination exists.
-    const SCRIPT: &str = "$ErrorActionPreference = 'Stop'; \
-        if (Test-Path -LiteralPath $env:CRAFT_ACL_PATH) { exit 3 }; \
-        $s = New-Object Security.AccessControl.FileSecurity; \
-        $s.SetSecurityDescriptorSddlForm('O:' + $env:CRAFT_ACL_USER + 'D:P(A;;FA;;;' + $env:CRAFT_ACL_USER + ')(A;;FA;;;SY)'); \
-        $fs = New-Object IO.FileStream -ArgumentList @($env:CRAFT_ACL_STAGED, [IO.FileMode]::CreateNew, \
-        [Security.AccessControl.FileSystemRights]::Write, [IO.FileShare]::None, 4096, [IO.FileOptions]::None, $s); \
-        try { [Console]::OpenStandardInput().CopyTo($fs); $fs.Flush($true); $fs.Dispose() } \
-        catch { $fs.Dispose(); [IO.File]::Delete($env:CRAFT_ACL_STAGED); throw }; \
-        try { [IO.File]::Move($env:CRAFT_ACL_STAGED, $env:CRAFT_ACL_PATH) } \
-        catch { [IO.File]::Delete($env:CRAFT_ACL_STAGED); $e = $_.Exception; while ($e.InnerException) { $e = $e.InnerException }; \
-        if ($e.HResult -eq -2147024816 -or $e.HResult -eq -2147024713) { exit 3 }; throw }";
-    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let staged = path.with_file_name(format!(".{name}.{}.{}.tmp", std::process::id(), COUNT.fetch_add(1, Ordering::Relaxed)));
-    let mut powershell = system_tool(POWERSHELL);
-    powershell
-        .args(["-NoProfile", "-NonInteractive", "-Command", SCRIPT])
-        .env("CRAFT_ACL_PATH", path)
-        .env("CRAFT_ACL_STAGED", &staged)
-        .env("CRAFT_ACL_USER", me);
-    // A script that stops before reading (the file exists) closes the pipe; its exit code says why.
-    let ran = run_until(powershell, feed, expired);
-    // The staged name is this call's own, so removing it never removes another process's file.
-    // PowerShell holds the staged file open unshared until it exits.
-    let (out, sent) = match ran? {
-        Ran::Exited(out, sent) => (out, sent),
-        Ran::Ended { exited } => {
-            if exited {
-                let _ = std::fs::remove_file(&staged);
-            }
-            return Err(timed_out("powershell.exe"));
-        }
-    };
-    if out.status.code() == Some(EXISTS) {
+    if std::fs::symlink_metadata(path).is_ok() {
         return Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, "the file already exists"));
     }
-    if !out.status.success() {
+    let own = owner_descriptor(me, false)?;
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let staged = path.with_file_name(format!(".{name}.{}.{}.tmp", std::process::id(), COUNT.fetch_add(1, Ordering::Relaxed)));
+    let mut file = security::create_file(&staged, &own).map_err(|e| match e.kind() {
+        // A file an ended process left has the staged name; `path` itself is free.
+        std::io::ErrorKind::AlreadyExists => std::io::Error::other(format!("{}: {e}", staged.display())),
+        _ => e,
+    })?;
+    // From here on the staged file is this call's own, so removing it never removes another's.
+    let written = SecurityDescriptor::of_file(file.as_handle())
+        .and_then(|descriptor| described(&descriptor))
+        .and_then(|sddl| still_foreign(&sddl, me))
+        .and_then(|()| write(&mut file))
+        .and_then(|()| file.sync_all());
+    drop(file);
+    if let Err(e) = written.and_then(|()| security::rename_new(&staged, path)) {
         let _ = std::fs::remove_file(&staged);
-        return Err(std::io::Error::other(format!(
-            "PowerShell could not create the file for its owner only: {}",
-            String::from_utf8_lossy(&out.stderr).trim()
-        )));
+        return Err(e);
     }
-    let checked = sent.and_then(|()| sddl_of(path)).and_then(|sddl| still_foreign(&sddl, me));
+    let checked = sddl_of(path).and_then(|sddl| still_foreign(&sddl, me));
     if checked.is_err() {
         let _ = std::fs::remove_file(path);
     }
@@ -526,113 +454,43 @@ fn still_foreign(sddl: &str, me: &str) -> std::io::Result<()> {
     }
 }
 
-/// Set file `path`'s access list to Full control for `me` and SYSTEM and nothing else, protected
-/// from inheritance. Only the list is written, not the owner. `me` and the path reach PowerShell
-/// through environment variables, never as script text.
+/// The text [`read_with_sddl`] gives for `descriptor`.
 #[cfg(windows)]
-fn set_access_list(path: &std::path::Path, me: &str) -> std::io::Result<()> {
-    // No double quotes: the command line would strip them.
-    const SCRIPT: &str = "$s = New-Object Security.AccessControl.FileSecurity; \
-        $s.SetSecurityDescriptorSddlForm('D:P(A;;FA;;;' + $env:CRAFT_ACL_USER + ')(A;;FA;;;SY)', 'Access'); \
-        [IO.File]::SetAccessControl($env:CRAFT_ACL_PATH, $s)";
-    let mut powershell = system_tool(POWERSHELL);
-    powershell.args(["-NoProfile", "-NonInteractive", "-Command", SCRIPT]).env("CRAFT_ACL_PATH", path).env("CRAFT_ACL_USER", me);
-    let out = run(powershell)?;
-    if out.status.success() {
-        Ok(())
-    } else {
-        Err(std::io::Error::other(format!("PowerShell could not restrict the file to its owner: {}", String::from_utf8_lossy(&out.stderr).trim())))
-    }
-}
-
-#[cfg(windows)]
-fn icacls(path: &std::path::Path, args: &[String]) -> std::io::Result<()> {
-    let mut icacls = system_tool(ICACLS);
-    icacls.arg(path).args(args);
-    let out = run(icacls)?;
-    if out.status.success() {
-        Ok(())
-    } else {
-        Err(std::io::Error::other(format!("icacls could not restrict the file to its owner: {}", String::from_utf8_lossy(&out.stderr).trim())))
-    }
-}
-
-/// PowerShell that turns `$raw`, a `RawSecurityDescriptor`, into `$sddl` as [`read_with_sddl`]
-/// describes it. No double quotes: the command line would strip them. An entry with no account (a
-/// custom entry) is written with none, and `foreign_access` refuses it.
-#[cfg(windows)]
-macro_rules! describe_raw {
-    () => {
-        "$sddl = 'O:' + $raw.Owner.Value;         if ($raw.DiscretionaryAcl -ne $null) { $sddl += 'D:'; foreach ($a in $raw.DiscretionaryAcl) {             $t = 'A'; if ([string]$a.AceType -like 'AccessDenied*') { $t = 'D' };             $f = ''; if ($a.AceFlags.HasFlag([Security.AccessControl.AceFlags]::InheritOnly)) { $f = 'IO' };             $sid = ''; if ($a.SecurityIdentifier) { $sid = $a.SecurityIdentifier.Value };             $sddl += '(' + $t + ';' + $f + ';' + $a.AccessMask + ';;;' + $sid + ')' } }; "
-    };
+fn described(descriptor: &SecurityDescriptor) -> std::io::Result<String> {
+    descriptor::describe(&descriptor.to_bytes()).ok_or_else(|| std::io::Error::other("the file's owner and access list can't be read"))
 }
 
 /// Open `path` shared for reading only, so that while it is open it can't be replaced, renamed or
 /// written, and read through that one handle both its security descriptor (owner and access list)
 /// and its first `max + 1` bytes. The descriptor checked is the one of the handle the bytes come
 /// from, so there is no moment at which the path could name a different file (a time-of-check to
-/// time-of-use race). The path reaches PowerShell through an environment variable, never as script
-/// text.
+/// time-of-use race). `max` is taken as at most 1 MiB.
 ///
 /// The descriptor is written in SDDL's shape but with every account as a full SID, read from the
-/// binary descriptor (`RawSecurityDescriptor`): `O:<owner>D:(<type>;<flags>;<rights>;;;<sid>)…`,
+/// binary descriptor: `O:<owner>D:(<type>;<flags>;<rights>;;;<sid>)…`,
 /// where the type is `D` for a deny entry and `A` for any other, and the flags are `IO` for an
 /// inherit-only entry. Windows' own SDDL writes some accounts by alias, and the built-in
 /// Administrator's alias `LA` stands for a SID that depends on the machine.
 #[cfg(windows)]
 pub fn read_with_sddl(path: &std::path::Path, max: u64) -> std::io::Result<(String, Vec<u8>)> {
-    const SCRIPT: &str = concat!(
-        "$fs = [IO.File]::Open($env:CRAFT_ACL_PATH, 'Open', 'Read', 'Read'); try {         $raw = New-Object Security.AccessControl.RawSecurityDescriptor -ArgumentList @($fs.GetAccessControl().GetSecurityDescriptorBinaryForm(), 0); ",
-        describe_raw!(),
-        "$max = [int]$env:CRAFT_ACL_MAX + 1; $buf = New-Object byte[] $max; $total = 0;         while ($total -lt $max) { $n = $fs.Read($buf, $total, $max - $total); if ($n -le 0) { break }; $total += $n };         [Console]::Out.Write($sddl + [char]10 + [BitConverter]::ToString($buf, 0, $total)) } finally { $fs.Dispose() }"
-    );
-    // Bounded so the script's `[int]` and buffer stay small; a token file is far below this.
-    let max = max.min(1 << 20);
-    let mut powershell = system_tool(POWERSHELL);
-    powershell.args(["-NoProfile", "-NonInteractive", "-Command", SCRIPT]).env("CRAFT_ACL_PATH", path).env("CRAFT_ACL_MAX", max.to_string());
-    let out = run(powershell)?;
-    let read = if out.status.success() { sddl_and_bytes(&String::from_utf8_lossy(&out.stdout)) } else { None };
-    read.ok_or_else(|| std::io::Error::other("PowerShell could not read the file with its owner and access list"))
+    use std::io::Read as _;
+    use std::os::windows::{fs::OpenOptionsExt as _, io::AsHandle as _};
+    /// `FILE_SHARE_READ`: no `FILE_SHARE_WRITE` and no `FILE_SHARE_DELETE`.
+    const SHARE_READ: u32 = 0x1;
+    let file = std::fs::OpenOptions::new().read(true).share_mode(SHARE_READ).open(path)?;
+    let sddl = described(&SecurityDescriptor::of_file(file.as_handle())?)?;
+    let mut bytes = Vec::new();
+    // Bounded so the bytes held stay few; a token file is far below this.
+    file.take(max.min(1 << 20) + 1).read_to_end(&mut bytes)?;
+    Ok((sddl, bytes))
 }
 
 /// The security descriptor of `path` as [`read_with_sddl`] writes it, read by name without opening
 /// the file's contents, so it works on a file that is open for writing (an app restricts its
-/// token file before writing the token through the handle it created). A folder is read as a
-/// folder, so its inherit-only entries are included (`IO`); a file's reading leaves them out.
+/// token file before writing the token through the handle it created). A folder can be read too.
 #[cfg(windows)]
 pub fn sddl_of(path: &std::path::Path) -> std::io::Result<String> {
-    const SCRIPT: &str = concat!(
-        // Stop: a failed read (a missing file) must end the script with an error, not print `O:`.
-        "$ErrorActionPreference = 'Stop'; $p = $env:CRAFT_ACL_PATH; \
-        if ([IO.Directory]::Exists($p)) { $sec = [IO.Directory]::GetAccessControl($p) } else { $sec = [IO.File]::GetAccessControl($p) }; \
-        $raw = New-Object Security.AccessControl.RawSecurityDescriptor -ArgumentList @($sec.GetSecurityDescriptorBinaryForm(), 0); ",
-        describe_raw!(),
-        "[Console]::Out.Write($sddl + [char]10)"
-    );
-    let mut powershell = system_tool(POWERSHELL);
-    powershell.args(["-NoProfile", "-NonInteractive", "-Command", SCRIPT]).env("CRAFT_ACL_PATH", path);
-    let out = run(powershell)?;
-    let read = if out.status.success() { sddl_and_bytes(&String::from_utf8_lossy(&out.stdout)) } else { None };
-    read.map(|(sddl, _)| sddl).ok_or_else(|| std::io::Error::other("PowerShell could not read the file's owner and access list"))
-}
-
-/// [`read_with_sddl`]'s output: the SDDL, a newline, then the bytes as `[BitConverter]::ToString`
-/// prints them (`7B-22-…`, empty for none). Anything else gives `None`.
-#[cfg(any(test, windows))]
-fn sddl_and_bytes(text: &str) -> Option<(String, Vec<u8>)> {
-    let (sddl, hex) = text.split_once('\n')?;
-    let sddl = sddl.trim();
-    if !sddl.contains("O:") {
-        return None;
-    }
-    let hex = hex.trim();
-    if hex.is_empty() {
-        return Some((sddl.to_string(), Vec::new()));
-    }
-    // Two hex digits each; `from_str_radix` alone would also take a sign, as in `+7`.
-    let byte = |pair: &str| (pair.len() == 2 && pair.bytes().all(|b| b.is_ascii_hexdigit())).then(|| u8::from_str_radix(pair, 16).ok()).flatten();
-    let bytes = hex.split('-').map(byte).collect::<Option<Vec<u8>>>()?;
-    Some((sddl.to_string(), bytes))
+    described(&SecurityDescriptor::of_path(path)?)
 }
 
 #[cfg(test)]
@@ -645,6 +503,153 @@ mod tests {
     #[cfg(windows)]
     fn user() -> String {
         current_user_sid().unwrap()
+    }
+
+    /// The SID in `whoami /user /fo csv /nh` output, `"DOMAIN\user","S-1-5-21-…"`: the last quoted
+    /// field, when it is one. Anything else (an error message, nothing) gives `None`.
+    fn sid_from_whoami(text: &str) -> Option<String> {
+        let last = text.trim().rsplit(',').next()?.trim().trim_matches('"');
+        is_sid(last).then(|| last.to_string())
+    }
+
+    /// The output of a script that prints a descriptor, a newline, then a file's bytes as
+    /// `[BitConverter]::ToString` prints them (`7B-22-…`, empty for none). Anything else gives `None`.
+    fn sddl_and_bytes(text: &str) -> Option<(String, Vec<u8>)> {
+        let (sddl, hex) = text.split_once('\n')?;
+        let sddl = sddl.trim();
+        if !sddl.contains("O:") {
+            return None;
+        }
+        let hex = hex.trim();
+        if hex.is_empty() {
+            return Some((sddl.to_string(), Vec::new()));
+        }
+        // Two hex digits each; `from_str_radix` alone would also take a sign, as in `+7`.
+        let byte = |pair: &str| (pair.len() == 2 && pair.bytes().all(|b| b.is_ascii_hexdigit())).then(|| u8::from_str_radix(pair, 16).ok()).flatten();
+        let bytes = hex.split('-').map(byte).collect::<Option<Vec<u8>>>()?;
+        Some((sddl.to_string(), bytes))
+    }
+
+    /// The app calls these on its UI thread, where a program that is slow to start would stop it.
+    #[cfg(windows)]
+    #[test]
+    fn creating_checking_and_reading_private_files_starts_no_tool() {
+        let dir = crate::temp::TempDir::new("craft-owner-only-start").unwrap();
+        let before = TOOL_STARTS.get();
+        let me = user();
+        let data = b"connection data";
+        for (name, owner) in [("explicit-owner.json", Some(me.as_str())), ("current-user.json", None)] {
+            let path = dir.path().join(name);
+            match owner {
+                Some(sid) => create_private_file(&path, sid, data).unwrap(),
+                None => create_private_file_for_current_user(&path, data).unwrap(),
+            }
+            assert_eq!(std::fs::read(&path).unwrap(), data);
+            assert_eq!(foreign_access(&sddl_of(&path).unwrap(), &me), None);
+            assert_eq!(read_with_sddl(&path, 64).unwrap().1, data);
+            restrict_to_owner(&path, &me).unwrap();
+        }
+        create_private_dir(&dir.path().join("private"), &me).unwrap();
+        assert_eq!(TOOL_STARTS.get() - before, 0);
+    }
+
+    /// The user's SID and a file's owner and entries are the ones two programs Windows ships read, so
+    /// neither side of this file's own writing and reading is checked only by the other.
+    #[cfg(windows)]
+    #[test]
+    fn the_sid_and_descriptor_are_the_ones_windows_tools_read() {
+        /// Prints the owner and entries as `read_with_sddl` writes them, then the file's bytes.
+        const SCRIPT: &str = "$ErrorActionPreference = 'Stop'; $p = $env:CRAFT_ACL_PATH; \
+            $raw = New-Object Security.AccessControl.RawSecurityDescriptor -ArgumentList @([IO.File]::GetAccessControl($p).GetSecurityDescriptorBinaryForm(), 0); \
+            $sddl = 'O:' + $raw.Owner.Value + 'D:'; foreach ($a in $raw.DiscretionaryAcl) { \
+            $t = 'A'; if ([string]$a.AceType -like 'AccessDenied*') { $t = 'D' }; \
+            $sddl += '(' + $t + ';;' + $a.AccessMask + ';;;' + $a.SecurityIdentifier.Value + ')' }; \
+            [Console]::Out.Write($sddl + [char]10 + [BitConverter]::ToString([IO.File]::ReadAllBytes($p)))";
+        let whoami = system_tool(WHOAMI).args(["/user", "/fo", "csv", "/nh"]).output().unwrap();
+        let me = user();
+        assert_eq!(sid_from_whoami(&String::from_utf8_lossy(&whoami.stdout)).as_deref(), Some(me.as_str()));
+
+        let dir = crate::temp::TempDir::new("craft-owner-only-tools").unwrap();
+        let file = dir.path().join("ctl.json");
+        create_private_file(&file, &me, b"{}\n").unwrap();
+        // The tool sorts the entries by account.
+        let sorted = |sddl: &str| {
+            let mut entries: Vec<String> = section(sddl, "D:").unwrap().split_inclusive(')').map(str::to_owned).collect();
+            entries.sort();
+            (section(sddl, "O:").unwrap().to_owned(), entries)
+        };
+        for grant in [None, Some(["/grant", "*S-1-5-32-545:(R)", "/deny", "*S-1-5-32-546:(R)"])] {
+            if let Some(grant) = grant {
+                let changed = system_tool(ICACLS).arg(&file).args(grant).output().unwrap();
+                assert!(changed.status.success(), "{}", String::from_utf8_lossy(&changed.stderr));
+            }
+            let out =
+                system_tool(POWERSHELL).args(["-NoProfile", "-NonInteractive", "-Command", SCRIPT]).env("CRAFT_ACL_PATH", &file).output().unwrap();
+            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+            let (sddl, bytes) = sddl_and_bytes(&String::from_utf8_lossy(&out.stdout)).unwrap();
+            let read = read_with_sddl(&file, 64).unwrap();
+            assert_eq!((sorted(&read.0), &read.1), (sorted(&sddl), &bytes));
+            assert_eq!(foreign_access(&read.0, &me).is_some(), grant.is_some(), "{}", read.0);
+        }
+    }
+
+    /// A private file's folder has a name outside ASCII and hands its files an entry for Users: the
+    /// file doesn't get it, nor one the folder is given later, even after an edit of the file's own
+    /// list (an edit makes a file that inherits take its folder's entries). A file created there
+    /// without a list of its own does, and is refused. In a folder that doesn't exist nothing is
+    /// created.
+    #[cfg(windows)]
+    #[test]
+    fn a_private_file_takes_no_entry_from_its_folder() {
+        let temp = crate::temp::TempDir::new("craft-owner-only-inherited").unwrap();
+        let dir = temp.path().join("Zażółć 設定 \u{1f3a8}");
+        std::fs::create_dir(&dir).unwrap();
+        let edit = |path: &std::path::Path, entry: [&str; 2]| {
+            let ok = system_tool(ICACLS).arg(path).args(entry).output().unwrap();
+            assert!(ok.status.success(), "{}", String::from_utf8_lossy(&ok.stderr));
+        };
+        edit(&dir, ["/grant", "*S-1-5-32-545:(OI)(CI)R"]);
+        let me = user();
+        // The two calls that create a file and a folder give the list themselves: no later step has run here.
+        let created = security::create_file(&dir.join("created"), &owner_descriptor(&me, false).unwrap()).unwrap();
+        security::create_dir(&dir.join("folder"), &owner_descriptor(&me, true).unwrap()).unwrap();
+        drop(created);
+        for name in ["created", "folder"] {
+            let sddl = sddl_of(&dir.join(name)).unwrap();
+            assert_eq!(foreign_folder_access(&sddl, &me), None, "{name}: {sddl}");
+        }
+        let (private, plain) = (dir.join("żeton.token"), dir.join("plain.token"));
+        create_private_file(&private, &me, b"secret\n").unwrap();
+        std::fs::write(&plain, b"secret\n").unwrap();
+        // Owner Rights, which is the user, so the entry itself is not another account's.
+        edit(&private, ["/grant", "*S-1-3-4:F"]);
+        // Everyone: Windows hands the entry on to the files already in the folder that inherit.
+        edit(&dir, ["/grant", "*S-1-1-0:(OI)(CI)R"]);
+        let (sddl, bytes) = read_with_sddl(&private, 64).unwrap();
+        assert_eq!((foreign_access(&sddl, &me), bytes.as_slice()), (None, &b"secret\n"[..]), "{sddl}");
+        let (sddl, _) = read_with_sddl(&plain, 64).unwrap();
+        assert!(sddl.contains(";S-1-5-32-545)") && sddl.contains(";S-1-1-0)"), "{sddl}");
+        assert!(foreign_access(&sddl, &me).is_some(), "{sddl}");
+
+        let missing = dir.join("missing");
+        let error = create_private_file(&missing.join("ctl.token"), &me, b"secret\n").unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::NotFound, "{error}");
+        assert!(!missing.exists());
+    }
+
+    /// The owner goes into the text the access list is made from: only a SID is taken, so no text
+    /// can add an entry to the list.
+    #[cfg(windows)]
+    #[test]
+    fn an_owner_that_is_not_a_sid_creates_nothing() {
+        let dir = crate::temp::TempDir::new("craft-owner-only-sid").unwrap();
+        let me = user();
+        for owner in ["", "LA", "S-1-", &format!("{me})(A;;FA;;;WD")] {
+            let file = create_private_file(&dir.path().join("ctl.token"), owner, b"secret\n").unwrap_err();
+            let folder = create_private_dir(&dir.path().join("private"), owner).unwrap_err();
+            assert_eq!((file.kind(), folder.kind()), (std::io::ErrorKind::InvalidInput, std::io::ErrorKind::InvalidInput), "{owner}");
+            assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0, "{owner}");
+        }
     }
 
     #[test]
@@ -858,9 +863,8 @@ $n = [CraftProbe.Console]::GetConsoleProcessList($ids, 256)
     }
 
     /// `create_private_dir` gives the folder its owner and list in the call that creates it, so in
-    /// a folder that lets Users read what's created in it, no step leaves the new folder with that
-    /// entry: the folder is moved to its name only after it was created with its own list. An
-    /// existing name and a missing parent are refused.
+    /// a folder that lets Users read what's created in it, the new folder doesn't get that entry.
+    /// An existing name and a missing parent are refused.
     #[cfg(windows)]
     #[test]
     fn a_private_folder_has_its_list_from_the_start() {
@@ -965,9 +969,9 @@ $n = [CraftProbe.Console]::GetConsoleProcessList($ids, 256)
         }
     }
 
-    /// PowerShell that has created the file but not written it when the time is up is ended, the
-    /// call fails as timed out, and the file it created is removed; nothing took the name. A file
-    /// that was at the name before is another's, and it is left as it is whenever the time runs out.
+    /// A write that fails after the file was created (a network drive that ran out of time) fails the
+    /// call with its error, and the file it created is removed; nothing took the name. A file that is
+    /// at the name, before the call or since, is another's, and it is left as it is.
     #[cfg(windows)]
     #[test]
     fn a_private_file_whose_create_does_not_finish_in_time_is_removed() {
@@ -976,20 +980,21 @@ $n = [CraftProbe.Console]::GetConsoleProcessList($ids, 256)
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("ctl.token");
         let entries = || std::fs::read_dir(&dir).unwrap().count();
-        let (keep, kept) = std::sync::mpsc::channel();
-        let hold = move |stdin: std::process::ChildStdin| keep.send(stdin).map_err(std::io::Error::other);
-        // The time is up once the script has created its file and waits for the contents.
-        let late = create_private_file_until(&file, &user(), hold, |_| entries() > 0).unwrap_err();
-        drop(kept);
+        let late = create_private_file_with(&file, &user(), |_| {
+            assert_eq!(entries(), 1, "the file exists under its own name before it is written");
+            assert!(!file.exists());
+            Err(std::io::ErrorKind::TimedOut.into())
+        });
+        let late = late.unwrap_err();
         assert_eq!(late.kind(), std::io::ErrorKind::TimedOut, "{late}");
-        assert_eq!(entries(), 0, "the file PowerShell created is removed");
-        std::fs::write(&file, b"other\n").unwrap();
-        let (keep, kept) = std::sync::mpsc::channel();
-        let hold = move |stdin: std::process::ChildStdin| keep.send(stdin).map_err(std::io::Error::other);
-        let refused = create_private_file_until(&file, &user(), hold, |_| true).unwrap_err();
-        drop(kept);
+        assert_eq!(entries(), 0, "the file the call created is removed");
+        // Another process puts its file at the name while this one is being written.
+        let beaten = create_private_file_with(&file, &user(), |_| std::fs::write(&file, b"other\n")).unwrap_err();
+        assert_eq!(beaten.kind(), std::io::ErrorKind::AlreadyExists, "{beaten}");
+        let refused = create_private_file_with(&file, &user(), |_| panic!("a file was created")).unwrap_err();
         assert!(matches!(refused.kind(), std::io::ErrorKind::TimedOut | std::io::ErrorKind::AlreadyExists), "{refused}");
         assert_eq!(std::fs::read(&file).unwrap(), b"other\n");
+        assert_eq!(entries(), 1, "the file the call created is removed");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

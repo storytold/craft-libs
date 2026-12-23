@@ -438,11 +438,13 @@ fn space_previews_and_ctrl_space_toggles_the_lead() {
     let previewed = seen.events.borrow().iter().any(|event| matches!(event, CollectionEvent::Preview(key) if *key == lead));
     assert!(previewed, "Space previews the lead");
     assert_eq!(selection.borrow().items, vec![0], "Space leaves the selection");
-    press(&mut frames, Key::Space, Modifiers::CTRL, &mut show);
+    let platform = craft_keymap::egui::platform(&frames.ctx);
+    let (key, mods) = craft_behavior::keys::COLLECTION_TOGGLE_CHORD.to_egui_input(platform);
+    press(&mut frames, key, mods, &mut show);
     let mut items = selection.borrow().items.clone();
     items.sort_unstable();
     assert_eq!(items, vec![0, lead], "Ctrl+Space adds the lead");
-    press(&mut frames, Key::Space, Modifiers::CTRL, &mut show);
+    press(&mut frames, key, mods, &mut show);
     assert_eq!(selection.borrow().items, vec![0], "Ctrl+Space again takes it out");
 }
 
@@ -560,6 +562,40 @@ fn stacking_keys_move_the_selected_rows() {
     assert_eq!(seen.moves(), vec![(vec![2, 3], 1)], "Cmd+] moves both selected rows one place up");
     press(&mut frames, Key::OpenBracket, Modifiers::COMMAND | Modifiers::SHIFT, &mut show);
     assert_eq!(seen.moves(), vec![(vec![2, 3], 4)], "Shift+Cmd+[ moves them to the bottom");
+}
+
+/// A row drag of a collection set to `RowPreview::Item` shows the picture its `drag_picture` maps from the grabbed row,
+/// and none for a row the map gives no picture: that drag shows a name chip.
+#[trial]
+fn a_row_drag_with_an_item_preview_shows_the_picture_mapped_from_the_grabbed_row() {
+    use super::table::Table;
+    use craft_ui::contract::{CollectionProps, DragPicture, ListDrag, ReorderRule, RowPreview};
+    const PICTURE: egui::TextureId = egui::TextureId::User(11);
+    let source = Count(labels().len());
+    let seen = Seen::default();
+    let mut frames = Frames::new();
+    let mut show = |ui: &mut Ui| {
+        let picture = DragPicture::new(|drag: &ListDrag<usize>| (drag.grabbed == 1).then_some(PICTURE));
+        let items =
+            CollectionProps::new().select(SelectMode::Single).reorder(ReorderRule::new()).drag_preview(RowPreview::Item).drag_picture(picture);
+        in_region(ui, Rect::from_min_size(ORIGIN, VIEW), |ui| {
+            seen.take(Table::new(items).id_salt("list").show_items(ui, &source, &mut |_, _| Row::new()));
+        });
+    };
+    frames.idle(3, &mut show);
+    for (row, shown) in [(1usize, true), (2, false)] {
+        let from = Pos2::new(ORIGIN.x + 20.0, ORIGIN.y + ROW_H * (row as f32 + 0.5));
+        frames.frame(vec![pointer::moved(from)], &mut show);
+        frames.frame(vec![pointer::press(from)], &mut show);
+        for step in 1..=4 {
+            frames.frame(vec![pointer::moved(from + Vec2::new(0.0, ROW_H * 2.0 * step as f32 / 4.0))], &mut show);
+        }
+        frames.idle(1, &mut show);
+        let count = frames.frame_shapes(&mut show).iter().filter(|shape| shape.texture_id() == PICTURE).count();
+        assert_eq!(count > 0, shown, "row {row}: the ghost shows the mapped picture only for the row the map gives one for");
+        frames.frame(vec![pointer::release(from + Vec2::new(0.0, ROW_H * 2.0))], &mut show);
+        frames.idle(2, &mut show);
+    }
 }
 
 /// Under the Alt+arrow scheme Alt+Down moves the selected row one place later and Alt+Up one place earlier, and the
@@ -745,6 +781,114 @@ fn shift_cmd_adds_the_range_and_keeps_the_anchor() {
     assert_eq!(sorted(), vec![0, 1], "the anchor stayed on the first click");
 }
 
+/// Cmd/Ctrl on a click toggles that one row: it joins a multi-selection and leaves it again, and the other rows stay.
+#[trial]
+fn cmd_click_toggles_one_row_in_and_out_of_a_multi_selection() {
+    let words = Words::flat(&labels());
+    let seen = Seen::default();
+    let selection = RefCell::new(Selection::<usize>::default());
+    let rects = RefCell::new(vec![Rect::NOTHING; labels().len()]);
+    let mut frames = Frames::new();
+    let mut show = |ui: &mut Ui| {
+        let mut held = selection.borrow().clone();
+        in_region(ui, Rect::from_min_size(ORIGIN, VIEW), |ui| {
+            let list = List::new(SelectMode::Multi).id_salt("list").selection(Bind::bound(&mut held));
+            seen.take(list.show_items(ui, &words, &mut |key, cx| {
+                rects.borrow_mut()[*key] = cx.rect;
+                Row::new()
+            }));
+        });
+        *selection.borrow_mut() = held;
+    };
+    let sorted = || {
+        let mut items = selection.borrow().items.clone();
+        items.sort_unstable();
+        items
+    };
+    frames.idle(3, &mut show);
+    let at = |row: usize| rects.borrow()[row].center();
+    click_with(&mut frames, at(1), Modifiers::NONE, &mut show);
+    assert_eq!(sorted(), vec![1], "a plain click selects the row");
+    click_with(&mut frames, at(3), Modifiers::COMMAND, &mut show);
+    assert_eq!(sorted(), vec![1, 3], "Cmd adds the row and keeps the other");
+    // Past the double-click time, so the next press on row 1 is a click of its own.
+    frames.advance(1.0);
+    click_with(&mut frames, at(1), Modifiers::COMMAND, &mut show);
+    assert_eq!(sorted(), vec![3], "Cmd on a selected row takes only that row out");
+}
+
+/// The context-menu key and Shift+F10 ask for the menu of the lead row, which need not be selected, and leave the
+/// selection as it is.
+#[trial]
+fn the_menu_key_asks_for_the_lead_rows_menu_and_keeps_the_selection() {
+    let words = Words::flat(&labels());
+    let seen = Seen::default();
+    let selection = RefCell::new(Selection::<usize>::single(0));
+    let mut frames = Frames::new();
+    // The Menu key is a PC key: macOS keyboards have none, and Shift+F10 stands in there.
+    craft_ui::testing::windows::set_os(&frames.ctx, craft_host::target::Os::Linux);
+    let mut show = |ui: &mut Ui| {
+        let mut held = selection.borrow().clone();
+        show_words(ui, List::new(SelectMode::Multi).selection(Bind::bound(&mut held)), &words, &seen);
+        *selection.borrow_mut() = held;
+    };
+    frames.idle(2, &mut show);
+    focus_list(&mut frames, &seen, &mut show);
+    press(&mut frames, Key::ArrowDown, Modifiers::COMMAND, &mut show);
+    let lead = *seen.leads().last().expect("the lead moved");
+    assert!(!selection.borrow().contains(&lead), "the lead stands on an unselected row");
+    for (key, mods) in [(Key::Menu, Modifiers::NONE), (Key::F10, Modifiers::SHIFT)] {
+        seen.events.borrow_mut().clear();
+        press(&mut frames, key, mods, &mut show);
+        let menus: Vec<usize> = seen
+            .events
+            .borrow()
+            .iter()
+            .filter_map(|event| if let CollectionEvent::ContextMenu(request) = event { Some(request.key) } else { None })
+            .collect();
+        assert_eq!(menus, vec![lead], "{key:?} asks for the lead row's menu once");
+        assert!(seen.selections().is_empty(), "{key:?} reports no selection change");
+        assert_eq!(selection.borrow().items, vec![0], "{key:?} leaves the selection");
+    }
+}
+
+/// Copy on a collection that copies its rows puts the selected rows' text on the clipboard, one row per line in display
+/// order whatever order they were picked in. With nothing selected Copy is inactive: it resolves disabled and copies
+/// nothing.
+#[trial]
+fn a_copy_puts_the_selected_rows_text_on_the_clipboard_in_display_order_and_is_inactive_without_a_selection() {
+    use super::table::Table;
+    use craft_ui::contract::CollectionProps;
+    use craft_ui::runtime::commands::{EditCommands, resolve};
+    let words = Words::flat(&labels());
+    let seen = Seen::default();
+    let rects = RefCell::new(vec![Rect::NOTHING; labels().len()]);
+    let mut frames = Frames::new();
+    let mut show = |ui: &mut Ui| {
+        in_region(ui, Rect::from_min_size(ORIGIN, VIEW), |ui| {
+            let items = CollectionProps::new().select(SelectMode::Multi).copy_rows(true);
+            seen.take(Table::new(items).id_salt("list").show_items(ui, &words, &mut |key, cx| {
+                rects.borrow_mut()[*key] = cx.rect;
+                Row::new()
+            }));
+        });
+    };
+    frames.idle(3, &mut show);
+    focus_list(&mut frames, &seen, &mut show);
+    assert!(!resolve(&frames.ctx, EditCommands::Copy).enabled, "with nothing selected Copy resolves disabled");
+    frames.frame(vec![Event::Copy], &mut show);
+    assert!(frames.copied().is_empty(), "a Copy with nothing selected writes nothing: {:?}", frames.copied());
+
+    let at = |row: usize| rects.borrow()[row].center();
+    click_with(&mut frames, at(3), Modifiers::NONE, &mut show);
+    click_with(&mut frames, at(1), Modifiers::COMMAND, &mut show);
+    frames.idle(1, &mut show);
+    assert!(resolve(&frames.ctx, EditCommands::Copy).enabled, "with rows selected Copy resolves enabled");
+    frames.frame(vec![Event::Copy], &mut show);
+    let lines = labels();
+    assert_eq!(frames.copied(), [format!("{}\n{}", lines[1], lines[3])], "the picked rows, one per line, in display order");
+}
+
 /// Command-click toggles one row while a plain click replaces the selection.
 #[trial]
 fn a_command_click_toggles_and_a_plain_click_replaces() {
@@ -894,4 +1038,145 @@ fn keys_the_list_takes_do_not_reach_the_app() {
     assert!(!app_saw.borrow().contains(&Key::CloseBracket), "the app reads no Cmd+] the list took");
     press(&mut frames, Key::E, Modifiers::COMMAND, &mut show);
     assert!(app_saw.borrow().contains(&Key::E), "a chord the list leaves reaches the app");
+}
+
+const LIST_DELETE_CHORDS: &[Chord] = &[Chord::new(Mods::NONE, craft_keymap::Key::Delete)];
+const LIST_BACKSPACE_CHORDS: &[Chord] = &[Chord::new(Mods::NONE, craft_keymap::Key::Backspace)];
+
+#[trial]
+fn a_hovered_list_takes_delete_before_an_unfocused_canvas_claim() {
+    hovered_list_takes_delete_key_before_unfocused_canvas_claim(Key::Delete, LIST_DELETE_CHORDS[0]);
+}
+
+#[trial]
+fn a_hovered_list_takes_backspace_before_an_unfocused_canvas_claim() {
+    hovered_list_takes_delete_key_before_unfocused_canvas_claim(Key::Backspace, LIST_BACKSPACE_CHORDS[0]);
+}
+
+fn hovered_list_takes_delete_key_before_unfocused_canvas_claim(key: Key, chord: Chord) {
+    use craft_ui::contract::HoverKeys;
+    use craft_ui::runtime::focus::KeyUse;
+    use craft_ui::testing::focus::{Stop, claim, register_stop, take_claimed};
+    let words = Words::flat(&labels());
+    let seen = Seen::default();
+    let selection = RefCell::new(Selection::<usize>::single(1));
+    let canvas = Id::unique("document canvas");
+    let canvas_rect = Rect::from_min_size(ORIGIN + Vec2::new(VIEW.x + 20.0, 0.0), VIEW);
+    let canvas_took_delete = Cell::new(false);
+    let mut show = |ui: &mut Ui| {
+        ui.interact(canvas_rect, canvas, Sense::click());
+        register_stop(ui.ctx(), Stop::new(canvas, KeyUse::CANVAS));
+        claim(ui.ctx(), canvas, chord);
+        if take_claimed(ui.ctx(), canvas, chord) {
+            canvas_took_delete.set(true);
+        }
+        let mut held = selection.borrow().clone();
+        let list = List::new(SelectMode::Single).hover_keys(HoverKeys::DELETE).selection(Bind::bound(&mut held));
+        show_words(ui, list, &words, &seen);
+        *selection.borrow_mut() = held;
+    };
+    let mut frames = Frames::new();
+    frames.idle(2, &mut show);
+    let row = seen.rect.get().left_top() + Vec2::new(20.0, ROW_H * 1.5);
+    frames.frame(vec![pointer::moved(row)], &mut show);
+    frames.idle(2, &mut show);
+    assert!(craft_ui::runtime::focus::focused_rec(&frames.ctx).is_none());
+    seen.events.borrow_mut().clear();
+    press(&mut frames, key, Modifiers::NONE, &mut show);
+    assert!(seen.events.borrow().iter().any(|event| matches!(event, CollectionEvent::Delete(keys) if *keys == [1])));
+
+    assert!(!canvas_took_delete.get(), "the fallback canvas does not also delete");
+
+    request(&frames.ctx, FocusTarget::Id(canvas));
+    frames.idle(2, &mut show);
+    assert_eq!(craft_ui::runtime::focus::focused_rec(&frames.ctx).map(|rec| rec.stop.id), Some(canvas));
+    seen.events.borrow_mut().clear();
+    press(&mut frames, key, Modifiers::NONE, &mut show);
+    assert!(!seen.events.borrow().iter().any(|event| matches!(event, CollectionEvent::Delete(_))), "explicit canvas focus keeps its claimed key");
+    assert!(canvas_took_delete.get(), "the focused canvas receives its claim");
+}
+
+#[trial]
+fn a_hovered_list_takes_delete_before_a_declared_canvas_claim() {
+    hovered_list_takes_delete_key_before_declared_canvas_claim(Key::Delete, LIST_DELETE_CHORDS);
+}
+
+#[trial]
+fn a_hovered_list_takes_backspace_before_a_declared_canvas_claim() {
+    hovered_list_takes_delete_key_before_declared_canvas_claim(Key::Backspace, LIST_BACKSPACE_CHORDS);
+}
+
+fn hovered_list_takes_delete_key_before_declared_canvas_claim(key: Key, claims: &'static [Chord]) {
+    use craft_ui::contract::HoverKeys;
+    use craft_ui::runtime::focus::KeyUse;
+    use craft_ui::testing::focus::{Stop, register_stop, take_claimed};
+    let chord = claims[0];
+    let words = Words::flat(&labels());
+    let seen = Seen::default();
+    let selection = RefCell::new(Selection::<usize>::single(1));
+    let canvas = Id::unique("declaring canvas");
+    let canvas_rect = Rect::from_min_size(ORIGIN + Vec2::new(VIEW.x + 20.0, 0.0), VIEW);
+    let canvas_took_delete = Cell::new(false);
+    let mut show = |ui: &mut Ui| {
+        ui.interact(canvas_rect, canvas, Sense::click());
+        register_stop(ui.ctx(), Stop::new(canvas, KeyUse::CANVAS.with_claims(claims)));
+        if take_claimed(ui.ctx(), canvas, chord) {
+            canvas_took_delete.set(true);
+        }
+        let mut held = selection.borrow().clone();
+        let list = List::new(SelectMode::Single).hover_keys(HoverKeys::DELETE).selection(Bind::bound(&mut held));
+        show_words(ui, list, &words, &seen);
+        *selection.borrow_mut() = held;
+    };
+    let mut frames = Frames::new();
+    frames.idle(2, &mut show);
+    let row = seen.rect.get().left_top() + Vec2::new(20.0, ROW_H * 1.5);
+    frames.frame(vec![pointer::moved(row)], &mut show);
+    frames.idle(2, &mut show);
+    assert!(craft_ui::runtime::focus::focused_rec(&frames.ctx).is_none());
+    seen.events.borrow_mut().clear();
+    press(&mut frames, key, Modifiers::NONE, &mut show);
+    assert!(seen.events.borrow().iter().any(|event| matches!(event, CollectionEvent::Delete(keys) if *keys == [1])));
+    assert!(!canvas_took_delete.get(), "a canvas that only declares the key does not also delete");
+}
+
+#[trial]
+fn a_host_canvas_declaring_delete_keeps_it_under_a_hovered_list() {
+    host_canvas_declaring_delete_key_keeps_it_under_hovered_list(Key::Delete, LIST_DELETE_CHORDS);
+}
+
+#[trial]
+fn a_host_canvas_declaring_backspace_keeps_it_under_a_hovered_list() {
+    host_canvas_declaring_delete_key_keeps_it_under_hovered_list(Key::Backspace, LIST_BACKSPACE_CHORDS);
+}
+
+fn host_canvas_declaring_delete_key_keeps_it_under_hovered_list(key: Key, claims: &'static [Chord]) {
+    use craft_ui::contract::HoverKeys;
+    use craft_ui::runtime::focus::{KeyUse, host_canvas};
+    let words = Words::flat(&labels());
+    let seen = Seen::default();
+    let selection = RefCell::new(Selection::<usize>::single(1));
+    let canvas = Id::unique("host canvas");
+    let canvas_rect = Rect::from_min_size(ORIGIN + Vec2::new(VIEW.x + 20.0, 0.0), VIEW);
+    let host_saw_delete = Cell::new(false);
+    let mut show = |ui: &mut Ui| {
+        ui.interact(canvas_rect, canvas, Sense::click());
+        host_canvas(ui.ctx(), canvas, KeyUse::CANVAS.with_claims(claims));
+        if ui.input(|input| input.key_pressed(key)) {
+            host_saw_delete.set(true);
+        }
+        let mut held = selection.borrow().clone();
+        let list = List::new(SelectMode::Single).hover_keys(HoverKeys::DELETE).selection(Bind::bound(&mut held));
+        show_words(ui, list, &words, &seen);
+        *selection.borrow_mut() = held;
+    };
+    let mut frames = Frames::new();
+    frames.idle(2, &mut show);
+    let row = seen.rect.get().left_top() + Vec2::new(20.0, ROW_H * 1.5);
+    frames.frame(vec![pointer::moved(row)], &mut show);
+    frames.idle(2, &mut show);
+    seen.events.borrow_mut().clear();
+    press(&mut frames, key, Modifiers::NONE, &mut show);
+    assert!(!seen.events.borrow().iter().any(|event| matches!(event, CollectionEvent::Delete(_))), "the list leaves the host's key");
+    assert!(host_saw_delete.get(), "the host canvas reads its declared key from egui");
 }

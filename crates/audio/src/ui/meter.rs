@@ -4,13 +4,13 @@ use std::ops::RangeInclusive;
 
 use craft_behavior::{Axis, Metrics, PartKey, Proposal, Sense};
 use craft_theme::{
-    Mix as _, Stateful, Variant,
+    Mix as _, Rgba, Stateful, Variant, contrast_ratio, non_text_contrast_min,
     variant::{Emphasis, Tone},
 };
 use craft_ui::contract::{Access, Common, Component, Cx, MeasureCx, Name, Numeric, PaintUi, Props, Role, Styled as _};
 use craft_ui::primitives::{HAlign, PaintShape, StrokeWidth, TextRun};
 use craft_ui::runtime::env::Label;
-use craft_ui::style::{ComponentStyle, Ink, StyleColor, StyleCx, TrackLook, TypeRole, UiTokens};
+use craft_ui::style::{ComponentStyle, Ink, StyleColor, StyleCx, SurfaceLook, TrackLook, TypeRole, UiTokens};
 use egui::{CornerRadius, Rect, Response, Vec2, pos2};
 
 #[cfg(feature = "suite")]
@@ -23,14 +23,16 @@ pub struct LevelMeterStyle {
     #[style(metrics)]
     metrics: Metrics,
     track: TrackLook,
+    /// The sunken well a bar stands in, as a progress bar's.
+    well: SurfaceLook,
     good: Stateful<StyleColor>,
     warn: Stateful<StyleColor>,
     bad: Stateful<StyleColor>,
     thin: f32,
     /// The app's meter look ([`MeterLook`]).
     look: MeterLook,
-    /// What the video look's good zone darkens toward at the floor: the shadow's ink, opaque, in either mode.
-    shade: StyleColor,
+    /// The video look's shaded good tone at the floor, checked against the same well.
+    floor: Stateful<StyleColor>,
 }
 
 /// How meters and meter bridges draw, app-wide. An app sets it once at its root (`RootEnv::values`).
@@ -50,7 +52,7 @@ pub enum MeterLook {
 }
 
 /// A bar over a dBFS range (default −60…0) filled from its start, each stretch in its zone's tone, with a peak line and an
-/// optional clip light at the bar's end. Thickness and well come from `craft_ui::display::bar_track`, so this crate does no
+/// optional clip light at the bar's end. Thickness and groove come from `craft_ui::display::bar_track` and the well from `bar_well`, so this crate does no
 /// token arithmetic; nothing carries between passes; the AccessKit role is `Role::METER`.
 #[must_use = "show the meter"]
 #[derive(Component, Props)]
@@ -88,16 +90,38 @@ impl Component for LevelMeter {
     type Output = Response;
 
     fn style(cx: &StyleCx<'_>, _: LevelMeterStyleKey) -> LevelMeterStyle {
-        let fill = |tone| cx.with_variant(Variant::look(Emphasis::Solid, tone)).variant_look().fill;
+        let fill = |tone| craft_ui::display::bar_fill(&cx.with_variant(Variant::look(Emphasis::Solid, tone)));
+        let good = fill(Tone::Good);
+        let look = cx.env::<MeterLook>();
+        let mut floor = good.clone();
+        if look == MeterLook::Video {
+            // On a dark well the usual shadow can hide the bottom of the bar. Back off in the same
+            // increments as the gradient, keeping the corrected green if no shade passes.
+            let well = cx.tokens.color.surface.sunken;
+            let minimum = non_text_contrast_min(cx.contrast());
+            let shadow = cx.color(cx.tokens.color.surface.shadow.with_alpha(u8::MAX));
+            let states = &mut floor.off;
+            states.disabled = states.disabled.mix(shadow, SHADE_AT_FLOOR);
+            for ink in [&mut states.rest, &mut states.hover, &mut states.pressed] {
+                for step in (1..=SHADE_STEPS).rev() {
+                    let shaded = ink.mix(shadow, SHADE_AT_FLOOR * step as f32 / SHADE_STEPS as f32);
+                    if contrast_ratio(Rgba::from(shaded.egui()), well) >= minimum {
+                        *ink = shaded;
+                        break;
+                    }
+                }
+            }
+        }
         LevelMeterStyle {
             metrics: Metrics::new(),
             track: craft_ui::display::bar_track(cx),
-            good: fill(Tone::Good),
+            well: craft_ui::display::bar_well(cx, CornerRadius::ZERO),
+            good,
             warn: fill(Tone::Warn),
             bad: fill(Tone::Bad),
             thin: cx.tokens.stroke.thin,
-            look: cx.env::<MeterLook>(),
-            shade: cx.color(cx.tokens.color.surface.shadow.with_alpha(u8::MAX)),
+            look,
+            floor,
         }
     }
 
@@ -148,10 +172,9 @@ impl Component for LevelMeter {
                 if self.peak.is_some_and(|peak| peak >= threshold) { cx.resolve(&cx.style.bad) } else { cx.resolve(&cx.style.track.unfilled) };
             draw.fill(&PaintShape::Rect(cell, CornerRadius::ZERO), color);
         }
+        // The bars stay inside the well's edge; a bridge's bars come inside its shared well's edge already.
         if !self.in_well {
-            let outline = PaintShape::Rect(bar, CornerRadius::ZERO);
-            draw.fill(&outline, cx.resolve(&cx.style.track.unfilled));
-            draw.stroke(&outline, StrokeWidth::Thin, cx.resolve(&cx.style.track.edge));
+            bar = draw.surface_look(bar, &cx.style.well, cx.state());
         }
         let lo = *self.range.start();
         let hi = *self.range.end();
@@ -181,7 +204,7 @@ impl Component for LevelMeter {
                 // The good zone shades in steps from a darker tone at the floor up to the good tone at the warning
                 // threshold, as production's meters did.
                 let top = cx.resolve(color);
-                let floor = top.mix(cx.style.shade, SHADE_AT_FLOOR);
+                let floor = cx.resolve(&cx.style.floor);
                 let whole = share(self.zones.warn).max(f32::EPSILON);
                 let steps = (b / whole * SHADE_STEPS as f32).ceil().max(1.0) as usize;
                 for step in 0..steps {
@@ -195,6 +218,22 @@ impl Component for LevelMeter {
                 continue;
             }
             draw.fill(&PaintShape::Rect(span(a, b), CornerRadius::ZERO), cx.resolve(color));
+            // Adjacent hues can look alike. Notch the leading edge of each
+            // reached threshold, deeper for danger. Leave the level and the
+            // full-width peak line readable even in a narrow channel.
+            if zone > 0 && a > 0.0 && cx.resolved.enabled {
+                let length = if horizontal { bar.width() } else { bar.height() };
+                if length > 0.0 {
+                    let mut notch = span(a, (a + cx.style.thin / length).min(b));
+                    let depth = zone as f32 / 3.0;
+                    if horizontal {
+                        notch.set_height(bar.height() * depth);
+                    } else {
+                        notch.set_width(bar.width() * depth);
+                    }
+                    draw.fill(&PaintShape::Rect(notch, CornerRadius::ZERO), cx.resolve(&cx.style.track.unfilled));
+                }
+            }
         }
         if let Some(peak) = self.peak.filter(|peak| peak.is_finite()) {
             let length = if horizontal { bar.width() } else { bar.height() };
@@ -305,6 +344,8 @@ pub struct MeterBridgeStyle {
     #[style(metrics)]
     metrics: Metrics,
     track: TrackLook,
+    /// The sunken well the bars stand in, as a progress bar's.
+    well: SurfaceLook,
     text: Stateful<StyleColor>,
     accent: Stateful<StyleColor>,
     bad: Stateful<StyleColor>,
@@ -507,11 +548,12 @@ impl Component for MeterBridge<'_> {
         MeterBridgeStyle {
             metrics: Metrics::new(),
             track: craft_ui::display::bar_track(cx),
+            well: craft_ui::display::bar_well(cx, CornerRadius::ZERO),
             text: look.text,
             accent: Stateful::new(cx.ink(Ink::Accent)),
             // The readout is text on the panel, so an over-limit value takes the bad tone's text colour, not the text
             // that reads on its solid fill.
-            bad: Stateful::new(cx.color(cx.tokens.color.status.bad.fg)),
+            bad: Stateful::new(cx.color(cx.tokens.color.status.bad.text)),
             gap: control.gap,
             hairline: cx.tokens.stroke.thin,
             thinnest: cx.tokens.stroke.heavy,
@@ -590,15 +632,15 @@ impl Component for MeterBridge<'_> {
         let video = cx.style.look == MeterLook::Video;
         // One sunken well holds every bar, as a mixer's meter bridge draws it; the bars stand in it without edges of
         // their own. The video look's well is edgeless and holds the scale too.
+        let mut inside = None;
         if let Some(well) = parts.well {
             ui.draw().fill(&PaintShape::Rect(well, CornerRadius::ZERO), cx.resolve(&cx.style.track.unfilled));
         } else if let Some(well) = parts.bars.iter().copied().reduce(|a, b| a.union(b)) {
-            let well = PaintShape::Rect(well, CornerRadius::ZERO);
-            let draw = ui.draw();
-            draw.fill(&well, cx.resolve(&cx.style.track.unfilled));
-            draw.stroke(&well, StrokeWidth::Thin, cx.resolve(&cx.style.track.edge));
+            inside = Some(ui.draw().surface_look(well, &cx.style.well, cx.state()));
         }
         for (i, (channel, rect)) in self.channels.iter().zip(&parts.bars).enumerate() {
+            // The bars stand inside the shared well's edge, so the outer ones never cover it.
+            let rect = inside.map_or(*rect, |inside| rect.intersect(inside));
             let name = self.names.get(i).map(|n| cx.env.resolve(n).as_str().to_owned()).unwrap_or_else(|| i.to_string());
             let mut meter = LevelMeter::new(name.clone(), channel.level).peak(channel.peak).range(range.clone());
             meter.in_well = true;
@@ -608,7 +650,7 @@ impl Component for MeterBridge<'_> {
             if let Some(threshold) = self.clip_light {
                 meter = meter.clip_light(threshold);
             }
-            ui.child(("meter", i), *rect, meter);
+            ui.child(("meter", i), rect, meter);
         }
         let draw = ui.draw();
         let color = cx.resolve(&cx.style.text);

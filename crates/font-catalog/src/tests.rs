@@ -196,6 +196,155 @@ fn fontconfig_dirs_follow_includes_prefixes_and_skip_the_rest() {
     );
 }
 
+// Uses Unix paths, which Windows doesn't treat as absolute (#619).
+#[cfg(unix)]
+#[test]
+fn a_parent_step_in_an_absolute_fontconfig_path_leaves_the_folder_before_it() {
+    let root = temp("conf-parent");
+    let _remove = RemoveOnDrop(root.clone());
+    let etc = root.join("etc/fonts");
+    write(
+        &etc.join("fonts.conf"),
+        "<fontconfig><dir>/opt/vendor/cache/../fonts</dir><include>/opt/conf/cache/../more.conf</include><dir>/../../above/fonts</dir></fontconfig>",
+    );
+    // The folder a dropped `..` would name exists, with a configuration of its own.
+    write(&root.join("opt/conf/cache/more.conf"), "<fontconfig><dir>/wrong/fonts</dir></fontconfig>");
+    write(&root.join("opt/conf/more.conf"), "<fontconfig><dir>/more/fonts</dir></fontconfig>");
+    let mut env = linux_env(&root);
+    assert_eq!(fontconfig_dirs(&env), [root.join("opt/vendor/fonts"), root.join("more/fonts"), root.join("above/fonts")]);
+    // `XDG_DATA_DIRS` entries are under the root the same way.
+    env.xdg_data_dirs = Some("/opt/data/lib/../share".into());
+    assert!(font_dirs(&env).contains(&root.join("opt/data/share/fonts")), "{:?}", font_dirs(&env));
+}
+
+// The fontconfig search tests use Unix paths, which Windows doesn't treat as absolute (#619).
+#[cfg(unix)]
+#[test]
+fn fontconfig_path_selects_the_first_existing_config_in_search_order() {
+    let root = temp("config-search");
+    let _remove = RemoveOnDrop(root.clone());
+    let first = root.join("first");
+    let second = root.join("second");
+    write(&first.join("fonts.conf"), "<fontconfig><dir>/first/fonts</dir></fontconfig>");
+    write(&second.join("fonts.conf"), "<fontconfig><dir>/second/fonts</dir></fontconfig>");
+    let mut env = linux_env(&root);
+    env.fontconfig_path = Some(std::env::join_paths([root.join("missing"), first.clone(), second.clone()]).unwrap());
+    assert_eq!(fontconfig_dirs(&env), [root.join("first/fonts")]);
+    env.fontconfig_path = Some(std::env::join_paths([second, first]).unwrap());
+    assert_eq!(fontconfig_dirs(&env), [root.join("second/fonts")]);
+    // An empty last item is ignored; an empty first or middle item names `/`, which a relative
+    // file name reaches through its full path.
+    write(&root.join("from-root.conf"), "<fontconfig><dir>/from-root/fonts</dir></fontconfig>");
+    env.fontconfig_file = Some(root.strip_prefix("/").unwrap().join("from-root.conf"));
+    let (missing, empty) = (root.join("missing"), Path::new(""));
+    for (items, expected) in [
+        ([missing.as_path(), empty].as_slice(), None),
+        ([empty, missing.as_path()].as_slice(), Some("from-root/fonts")),
+        ([missing.as_path(), empty, missing.as_path()].as_slice(), Some("from-root/fonts")),
+    ] {
+        env.fontconfig_path = Some(std::env::join_paths(items).unwrap());
+        assert_eq!(fontconfig_dirs(&env), expected.map(|dir| root.join(dir)).into_iter().collect::<Vec<_>>(), "{items:?}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_relative_selected_config_uses_the_search_path_and_keeps_relative_includes() {
+    let root = temp("selected-config");
+    let _remove = RemoveOnDrop(root.clone());
+    let config = root.join("config");
+    write(&config.join("chosen.conf"), "<fontconfig><include>conf.d</include></fontconfig>");
+    write(&config.join("conf.d/10-fonts.conf"), "<fontconfig><dir prefix=\"relative\">../../fonts</dir></fontconfig>");
+    let mut env = linux_env(&root);
+    env.fontconfig_path = Some(config.clone().into_os_string());
+    env.fontconfig_file = Some(PathBuf::from("chosen.conf"));
+    assert_eq!(fontconfig_dirs(&env), [config.join("conf.d/../../fonts")]);
+}
+
+#[cfg(unix)]
+#[test]
+fn an_absolute_selected_config_bypasses_the_search_path() {
+    let root = temp("absolute-config");
+    let _remove = RemoveOnDrop(root.clone());
+    write(&root.join("search/fonts.conf"), "<fontconfig><dir>/wrong/fonts</dir></fontconfig>");
+    write(&root.join("selected.conf"), "<fontconfig><dir>/selected/fonts</dir></fontconfig>");
+    let mut env = linux_env(&root);
+    env.fontconfig_path = Some(root.join("search").into_os_string());
+    env.fontconfig_file = Some(root.join("selected.conf"));
+    assert_eq!(fontconfig_dirs(&env), [root.join("selected/fonts")]);
+    env.fontconfig_file = Some(root.join("missing.conf"));
+    assert!(fontconfig_dirs(&env).is_empty(), "an explicit missing file does not pick another config");
+}
+
+#[cfg(unix)]
+#[test]
+fn configuration_search_falls_back_to_standard_folders() {
+    let root = temp("default-config");
+    let _remove = RemoveOnDrop(root.clone());
+    let config = root.join("etc/fonts");
+    write(&config.join("fonts.conf"), "<fontconfig><dir>/default/fonts</dir></fontconfig>");
+    write(&config.join("selected.conf"), "<fontconfig><dir>/selected/fonts</dir></fontconfig>");
+    let mut env = linux_env(&root);
+    env.fontconfig_path = Some(root.join("missing").into_os_string());
+    assert_eq!(fontconfig_dirs(&env), [root.join("default/fonts")]);
+    env.fontconfig_file = Some(PathBuf::from("selected.conf"));
+    assert_eq!(fontconfig_dirs(&env), [root.join("selected/fonts")]);
+    env.fontconfig_path = None;
+    assert_eq!(fontconfig_dirs(&env), [root.join("selected/fonts")]);
+}
+
+#[cfg(unix)]
+#[test]
+fn configuration_search_preserves_non_unicode_folder_names() {
+    use std::os::unix::ffi::OsStrExt;
+    let root = temp("non-unicode-config");
+    let _remove = RemoveOnDrop(root.clone());
+    // The folder a lossy conversion of the name would read instead.
+    write(&root.join("config-\u{FFFD}/fonts.conf"), "<fontconfig><dir>/lossy/fonts</dir></fontconfig>");
+    let config = root.join(std::ffi::OsStr::from_bytes(b"config-\xff"));
+    let mut env = linux_env(&root);
+    env.fontconfig_path = Some(config.clone().into_os_string());
+    // Apple may reject this name with EILSEQ; the search must not read the lossy folder.
+    match std::fs::create_dir(&config) {
+        Ok(()) => {
+            write(&config.join("fonts.conf"), "<fontconfig><dir>/configured/fonts</dir></fontconfig>");
+            assert_eq!(fontconfig_dirs(&env), [root.join("configured/fonts")]);
+        }
+        Err(refused) if cfg!(target_vendor = "apple") && refused.raw_os_error() == Some(92) => {
+            assert_eq!(fontconfig_dirs(&env), Vec::<PathBuf>::new());
+        }
+        Err(refused) => panic!("creating {config:?}: {refused}"),
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn configuration_search_skips_unreadable_files() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = temp("unreadable-config");
+    let _remove = RemoveOnDrop(root.clone());
+    let first = root.join("first/fonts.conf");
+    let second = root.join("second/fonts.conf");
+    write(&first, "<fontconfig><dir>/unreadable/fonts</dir></fontconfig>");
+    write(&second, "<fontconfig><dir>/readable/fonts</dir></fontconfig>");
+    std::fs::set_permissions(&first, std::fs::Permissions::from_mode(0o000)).unwrap();
+    if std::fs::File::open(&first).is_ok() {
+        eprintln!("skipped: this process can read mode-000 files");
+        return;
+    }
+    let mut env = linux_env(&root);
+    env.fontconfig_path = Some(std::env::join_paths([first.parent().unwrap(), second.parent().unwrap()]).unwrap());
+    assert_eq!(fontconfig_dirs(&env), [root.join("readable/fonts")]);
+    // Without FONTCONFIG_PATH: the standard folders, the unreadable system file is passed over.
+    let system = root.join("etc/fonts/fonts.conf");
+    let local = root.join("usr/local/etc/fonts/fonts.conf");
+    write(&system, "<fontconfig><dir>/system/fonts</dir></fontconfig>");
+    write(&local, "<fontconfig><dir>/local/fonts</dir></fontconfig>");
+    std::fs::set_permissions(&system, std::fs::Permissions::from_mode(0o000)).unwrap();
+    env.fontconfig_path = None;
+    assert_eq!(fontconfig_dirs(&env), [root.join("local/fonts")]);
+}
+
 /// A Linux system with fonts in a system folder, the Flatpak host folder, the user's folder and
 /// the font store, plus a collection, a lister's file without an extension, and files that aren't
 /// fonts.
@@ -225,6 +374,15 @@ fn system(root: &Path) -> Arc<Catalog> {
     let service = root.join("service/.hidden/f1");
     write(&service, font(&Spec { fs_type: 2, ..spec("Service Font", "Regular", 400) }));
     Arc::new(Catalog::new(linux_env(root)).with_font_service(false).with_lister(Arc::new(move || vec![service.clone()])))
+}
+
+#[test]
+fn explicitly_listed_extensionless_font_survives_the_folder_walk() {
+    let root = temp("listed-extensionless");
+    let path = root.join("usr/share/fonts/test/no-extension");
+    write(&path, font(&spec("Listed Extensionless", "Regular", 400)));
+    let catalog = Catalog::new(linux_env(&root)).with_font_service(false).with_lister(Arc::new(move || vec![path.clone()]));
+    assert_eq!(catalog.family("Listed Extensionless").as_deref(), Some("Listed Extensionless"));
 }
 
 #[test]
@@ -759,6 +917,61 @@ fn loading_a_face_whose_file_is_now_a_fifo_does_not_wait() {
     assert!(cat.load(&face).is_err(), "with no bytes held the load fails");
 }
 
+/// A FIFO without a writer holds up a plain open for as long as the test runs.
+#[cfg(any(
+    target_vendor = "apple",
+    target_os = "linux",
+    target_os = "android",
+    target_os = "freebsd",
+    target_os = "netbsd",
+    target_os = "openbsd",
+    target_os = "dragonfly",
+    target_os = "haiku"
+))]
+#[test]
+fn opening_a_font_file_refuses_a_fifo_and_a_folder_without_waiting() {
+    let root = temp("open-font-file");
+    let _remove = RemoveOnDrop(root.clone());
+    let file = root.join("Draft-Regular.ttf");
+    write(&file, b"font");
+    assert!(open_font_file(&file).is_ok());
+    assert!(open_font_file(&root).is_err());
+    std::fs::remove_file(&file).unwrap();
+    let made = std::process::Command::new("mkfifo").arg(&file).status().is_ok_and(|s| s.success());
+    assert!(made, "mkfifo made the FIFO");
+    assert!(open_font_file(&file).is_err());
+}
+
+#[test]
+fn a_suitcase_read_tells_a_file_that_cannot_be_read_from_one_without_fonts() {
+    let root = temp("suitcase-read");
+    let _remove = RemoveOnDrop(root.clone());
+    let (empty, plain) = (root.join("Empty"), root.join("Draft.ttf"));
+    write(&empty, Vec::new());
+    write(&plain, font(&spec("Draft Sans", "Regular", 400)));
+    assert!(read_suitcase_fonts(&empty).unwrap().is_empty());
+    assert!(read_suitcase_fonts(&plain).unwrap().is_empty(), "a font file with data is not a suitcase");
+    assert_eq!(read_suitcase_fonts(&root.join("Gone")).unwrap_err().kind(), std::io::ErrorKind::NotFound);
+}
+
+#[test]
+fn a_face_knows_when_its_file_was_saved_again() {
+    let file = temp("file-current").join("Draft-Regular.ttf");
+    write(&file, font(&spec("Draft Sans", "Regular", 400)));
+    let cat = Catalog::of_files(vec![file.clone()]);
+    let face = cat.styles("Draft Sans")[0].clone();
+    assert!(face.is_file_current());
+    write(&file, font(&spec("Draft Sans", "Extra Bold", 800)));
+    assert!(!face.is_file_current());
+    cat.rescan();
+    assert!(cat.styles("Draft Sans")[0].is_file_current());
+    std::fs::remove_file(&file).unwrap();
+    assert!(!face.is_file_current(), "a file that is gone is not current");
+
+    let added = cat.add_bytes(font(&spec("Bytes Sans", "Regular", 400)), Source::Document, &Limits::default()).unwrap();
+    assert!(added[0].is_file_current(), "a face with no file can't fall behind one");
+}
+
 /// Loading a face whose file was saved again but can't be read now uses the bytes still held, as for a removed file.
 #[cfg(unix)]
 #[test]
@@ -1219,6 +1432,160 @@ fn a_language_without_a_typographic_family_name_keeps_its_legacy_name() {
     assert!(localized(&typographic_english).is_empty());
 }
 
+/// A font whose `name` table holds `records` as given: platform, encoding and language IDs, name ID and the stored
+/// bytes. write-fonts writes only Unicode strings, so the table is written by hand.
+fn raw_name_font(records: &[(u16, u16, u16, u16, Vec<u8>)]) -> Vec<u8> {
+    let mut directory = Vec::new();
+    let mut strings = Vec::new();
+    for (platform, encoding, language, id, bytes) in records {
+        for v in [*platform, *encoding, *language, *id, bytes.len() as u16, strings.len() as u16] {
+            directory.extend_from_slice(&v.to_be_bytes());
+        }
+        strings.extend_from_slice(bytes);
+    }
+    let mut name = Vec::new();
+    for v in [0u16, records.len() as u16, (6 + directory.len()) as u16] {
+        name.extend_from_slice(&v.to_be_bytes());
+    }
+    name.extend(directory);
+    name.extend(strings);
+    let mut builder = FontBuilder::new();
+    builder.add_raw(Tag::new(b"name"), name);
+    builder.add_raw(Tag::new(b"glyf"), vec![0u8; 4]);
+    builder.build()
+}
+
+/// A Windows name record's bytes for its 16-bit character codes: a double-byte character is one code, a single-byte
+/// one has a zero high byte.
+fn windows_codes(codes: &[u16]) -> Vec<u8> {
+    codes.iter().flat_map(|c| c.to_be_bytes()).collect()
+}
+
+fn utf16(text: &str) -> Vec<u8> {
+    text.encode_utf16().flat_map(u16::to_be_bytes).collect()
+}
+
+/// A family named in a legacy Chinese, Japanese or Korean encoding (a Windows record of 16-bit codes, or a Macintosh
+/// record's plain bytes) is one of the face's localized families and finds its family, like a Unicode record would.
+/// storytold/photocraft#13425: a Chinese font named its Chinese family only in a GBK record and could not be found by it.
+#[test]
+fn a_family_name_in_a_legacy_cjk_encoding_names_the_family() {
+    // The expected text, and its record: platform, encoding and language IDs, and the bytes as the font stores them.
+    let cases: [(&str, u16, u16, u16, Vec<u8>); 6] = [
+        ("测试宋体_GBK", 3, 3, 0x0804, windows_codes(&[0xB2E2, 0xCAD4, 0xCBCE, 0xCCE5, 0x5F, 0x47, 0x42, 0x4B])),
+        ("测试宋体_GBK", 1, 25, 33, vec![0xB2, 0xE2, 0xCA, 0xD4, 0xCB, 0xCE, 0xCC, 0xE5, 0x5F, 0x47, 0x42, 0x4B]),
+        ("測試宋體", 3, 4, 0x0404, windows_codes(&[0xB4FA, 0xB8D5, 0xA7BA, 0xC5E9])),
+        ("テスト明朝", 3, 2, 0x0411, windows_codes(&[0x8365, 0x8358, 0x8367, 0x96BE, 0x92A9])),
+        ("テスト明朝", 1, 1, 11, vec![0x83, 0x65, 0x83, 0x58, 0x83, 0x67, 0x96, 0xBE, 0x92, 0xA9]),
+        ("테스트바탕", 3, 5, 0x0412, windows_codes(&[0xC5D7, 0xBDBA, 0xC6AE, 0xB9D9, 0xC5C1])),
+    ];
+    let root = temp("legacy-cjk-names");
+    for (i, (expected, platform, encoding, language, bytes)) in cases.into_iter().enumerate() {
+        let family = format!("Test Song {i}");
+        let font = raw_name_font(&[
+            (platform, encoding, language, 1, bytes),
+            (3, 1, 0x409, 1, utf16(&family)),
+            (3, 1, 0x409, 2, utf16("Regular")),
+            (3, 1, 0x409, 6, utf16(&format!("TestSong{i}-Regular"))),
+        ]);
+        let catalog = Catalog::new(linux_env(&root.join(i.to_string()))).with_font_service(false);
+        let faces = catalog.add_bytes(font, Source::User, &Limits::default()).unwrap();
+        let localized: Vec<&str> = faces.iter().flat_map(|f| f.localized_families.iter().map(|l| l.name.as_str())).collect();
+        assert_eq!(localized, [expected], "platform {platform}, encoding {encoding}");
+        assert_eq!(faces[0].family, family, "the English name stays the family");
+        assert_eq!(catalog.family(expected), Some(family.clone()), "platform {platform}, encoding {encoding}");
+        assert_eq!(catalog.resolve(expected, "Regular").map(|(f, _)| f.family), Some(family));
+    }
+}
+
+/// A font whose every Windows record is in the Chinese PRC encoding, English ones included (16-bit codes with a zero
+/// high byte), keeps its names instead of being dropped for having no family name. A record whose bytes are not valid
+/// in its encoding adds no name rather than a garbled one.
+#[test]
+fn a_font_named_only_in_a_legacy_encoding_keeps_its_names() {
+    let ascii = |text: &str| windows_codes(&text.bytes().map(u16::from).collect::<Vec<_>>());
+    let font = raw_name_font(&[
+        (3, 3, 0x0409, 1, ascii("Test Song")),
+        (3, 3, 0x0409, 2, ascii("Regular")),
+        (3, 3, 0x0409, 6, ascii("TestSong-Regular")),
+        (3, 3, 0x0804, 1, windows_codes(&[0xB2E2, 0xCAD4, 0xCBCE, 0xCCE5])),
+        // A lone lead byte: no GBK character.
+        (3, 3, 0x0C04, 1, vec![0x00, 0x81]),
+    ]);
+    let catalog = Catalog::new(linux_env(&temp("legacy-only-names"))).with_font_service(false);
+    let faces = catalog.add_bytes(font, Source::User, &Limits::default()).expect("a face named in the PRC encoding");
+    assert_eq!(faces[0].family, "Test Song");
+    assert_eq!(faces[0].postscript_name.as_deref(), Some("TestSong-Regular"));
+    let localized: Vec<&str> = faces[0].localized_families.iter().map(|l| l.name.as_str()).collect();
+    assert_eq!(localized, ["测试宋体"]);
+    assert_eq!(catalog.by_postscript_name("TestSong-Regular").map(|f| f.family), Some("Test Song".into()));
+    assert_eq!(catalog.family("测试宋体"), Some("Test Song".into()));
+}
+
+/// Family records with no bytes, each at its own offset, read as empty without being decoded, so however many come
+/// first they do not use up the lookup's record budget and the English record after them still names the face.
+#[test]
+fn empty_name_records_do_not_hide_a_later_family_name() {
+    let mut records: Vec<(u16, u16, u16, u16, Vec<u8>)> = Vec::new();
+    for _ in 0..600 {
+        records.push((3, 1, 0x0409, 1, vec![]));
+        // A record of another name ID between them moves each empty record to an offset of its own.
+        records.push((3, 1, 0x0409, 256, utf16("x")));
+    }
+    records.push((3, 1, 0x0409, 1, utf16("Test Song")));
+    records.push((3, 1, 0x0409, 2, utf16("Regular")));
+    let catalog = Catalog::new(linux_env(&temp("empty-name-records"))).with_font_service(false);
+    let faces = catalog.add_bytes(raw_name_font(&records), Source::User, &Limits::default()).expect("a face named after its empty records");
+    assert_eq!(faces[0].family, "Test Song");
+}
+
+/// Records that read as empty use up the lookup's record budget when each has bytes of its own, but the English record
+/// after them still names the face.
+#[test]
+fn undecodable_name_records_do_not_hide_a_later_english_family_name() {
+    // A lone lead byte: no GBK character.
+    let mut records: Vec<(u16, u16, u16, u16, Vec<u8>)> = vec![(3, 3, 0x0804, 1, vec![0x81]); 600];
+    records.push((3, 1, 0x0409, 1, utf16("Test Song")));
+    records.push((3, 1, 0x0409, 2, utf16("Regular")));
+    let catalog = Catalog::new(linux_env(&temp("undecodable-name-records"))).with_font_service(false);
+    let faces = catalog.add_bytes(raw_name_font(&records), Source::User, &Limits::default()).expect("a face named after its undecodable records");
+    assert_eq!(faces[0].family, "Test Song");
+}
+
+/// A Windows record holding zero bytes is read as 16-bit codes: a code with a zero low byte is no character, so the
+/// record adds no name instead of joining the bytes around the zeros into one. Zero codes after the text still read.
+#[test]
+fn a_malformed_code_in_a_windows_legacy_record_gives_no_name() {
+    let names = |bytes: Vec<u8>, dir: &str| {
+        let font = raw_name_font(&[(3, 3, 0x0804, 1, bytes), (3, 1, 0x0409, 1, utf16("Test Song")), (3, 1, 0x0409, 2, utf16("Regular"))]);
+        let catalog = Catalog::new(linux_env(&temp(dir))).with_font_service(false);
+        let faces = catalog.add_bytes(font, Source::User, &Limits::default()).expect("a face named in English");
+        faces[0].localized_families.iter().map(|l| l.name.clone()).collect::<Vec<_>>()
+    };
+    // 81 41 is a GBK character; the codes 8100 and 0041 are not that character.
+    assert_eq!(names(windows_codes(&[0x8100, 0x0041]), "windows-split-code"), Vec::<String>::new());
+    // 0081 is a lead byte stored as a one-byte code: it is half a character, not joined with the next code.
+    assert_eq!(names(windows_codes(&[0x0081, 0x0041]), "windows-lone-lead-byte"), Vec::<String>::new());
+    assert_eq!(names(windows_codes(&[0x8141, 0x0041]), "windows-mixed-codes"), ["\u{4e04}A"]);
+    assert_eq!(names(windows_codes(&[0x8141, 0]), "windows-trailing-zero"), ["\u{4e04}"]);
+    assert_eq!(names(vec![0x81, 0x41], "windows-plain-bytes"), ["\u{4e04}"]);
+}
+
+/// A Macintosh record stores its legacy-encoded bytes as they are: a zero byte inside them is no character, so the
+/// record adds no name instead of joining the bytes around it into one. Zero padding after the text still reads.
+#[test]
+fn a_zero_byte_inside_a_macintosh_legacy_record_gives_no_name() {
+    let names = |bytes: Vec<u8>, dir: &str| {
+        let font = raw_name_font(&[(1, 1, 11, 1, bytes), (3, 1, 0x0409, 1, utf16("Test Mincho")), (3, 1, 0x0409, 2, utf16("Regular"))]);
+        let catalog = Catalog::new(linux_env(&temp(dir))).with_font_service(false);
+        let faces = catalog.add_bytes(font, Source::User, &Limits::default()).expect("a face named in English");
+        faces[0].localized_families.iter().map(|l| l.name.clone()).collect::<Vec<_>>()
+    };
+    // 82 A0 is a Shift JIS character; 82 00 is a lead byte followed by no trail byte.
+    assert_eq!(names(vec![0x82, 0x00, 0xA0], "mac-inner-zero"), Vec::<String>::new());
+    assert_eq!(names(vec![0x82, 0xA0, 0x00, 0x00], "mac-trailing-zero"), ["\u{3042}"]);
+}
+
 /// A face installed from two files is listed once, and each file's version is found from either, as rescans add and
 /// remove the second file.
 #[test]
@@ -1240,6 +1607,24 @@ fn every_file_of_a_face_is_one_of_its_versions() {
     cat.rescan();
     assert_eq!(cat.versions(&bold).len(), 1);
     assert!(cat.versions(other).is_empty());
+}
+
+#[test]
+fn faces_with_versions_lists_each_face_once_with_listed_faces_first() {
+    let root = temp("faces-with-versions");
+    let paths = ["a.ttf", "b.ttf", "c.ttf"].map(|name| root.join(name));
+    let regular = font(&spec("Test Sans", "Regular", 400));
+    write(&paths[0], regular.clone());
+    write(&paths[1], regular);
+    write(&paths[2], font(&spec("Test Sans", "Bold", 700)));
+    let cat = Catalog::of_files(paths.to_vec());
+
+    let listed = cat.faces();
+    assert_eq!(listed.len(), 2);
+    let all = cat.faces_with_versions();
+    assert!(all.starts_with(&listed));
+    assert_eq!(all.len(), paths.len());
+    assert_eq!(all.iter().map(|face| face.path.as_ref().unwrap()).collect::<HashSet<_>>(), paths.iter().collect());
 }
 
 #[test]
@@ -1303,6 +1688,121 @@ fn adding_fonts_does_not_wait_for_the_installed_fonts() {
     assert_eq!(cat.remove_added(Source::Bundled), 2);
     assert_eq!(cat.rescan(), with_added - 1, "only the added face no installed file has was counted");
     assert!(cat.versions(&bold[0]).is_empty());
+}
+
+#[test]
+fn notify_when_ready_fires_once_scan_completes_and_immediately_afterward() {
+    let root = temp("notify_ready");
+    drop(system(&root));
+    let (entered, scan_entered) = mpsc::channel();
+    let (release, scan_released) = mpsc::channel::<()>();
+    let scan_released = std::sync::Mutex::new(scan_released);
+    let lister: Lister = Arc::new(move || {
+        let _ = entered.send(());
+        let _ = scan_released.lock().unwrap().recv();
+        Vec::new()
+    });
+    let cat = Arc::new(Catalog::new(linux_env(&root)).with_font_service(false).with_lister(lister));
+    let (woke_tx, woke_rx) = mpsc::channel();
+    cat.notify_when_ready(move || {
+        let _ = woke_tx.send(1u32);
+    });
+    let handle = cat.start_background_scan().expect("starts scan");
+    scan_entered.recv_timeout(Duration::from_secs(10)).unwrap();
+    assert!(woke_rx.try_recv().is_err(), "callback waits until scan completes");
+
+    release.send(()).unwrap();
+    drop(release);
+    handle.join().unwrap();
+    assert_eq!(woke_rx.recv_timeout(Duration::from_secs(5)).unwrap(), 1);
+
+    let immediate = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&immediate);
+    cat.notify_when_ready(move || {
+        counter.fetch_add(1, Ordering::Relaxed);
+    });
+    assert_eq!(immediate.load(Ordering::Relaxed), 1, "ready catalog invokes callback immediately");
+}
+
+#[test]
+fn notify_when_ready_drains_on_sync_ensure_and_survives_panic_until_retry_succeeds() {
+    let root = temp("notify_ready_sync_and_panic");
+    drop(system(&root));
+    let sync_cat = Arc::new(Catalog::new(linux_env(&root)).with_font_service(false).with_lister(Arc::new(Vec::new)));
+    let sync_ran = Arc::new(AtomicUsize::new(0));
+    let sync_flag = Arc::clone(&sync_ran);
+    sync_cat.notify_when_ready(move || {
+        sync_flag.fetch_add(1, Ordering::Relaxed);
+    });
+    assert_eq!(sync_ran.load(Ordering::Relaxed), 0);
+    sync_cat.rescan();
+    assert!(sync_cat.is_ready());
+    assert_eq!(sync_ran.load(Ordering::Relaxed), 1, "rescan completing initial scan drains queued waiter");
+
+    let calls = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&calls);
+    let panic_lister: Lister = Arc::new(move || {
+        assert!(counted.fetch_add(1, Ordering::Relaxed) > 0, "first attempt panics");
+        Vec::new()
+    });
+    let cat = Arc::new(Catalog::new(linux_env(&root)).with_font_service(false).with_lister(panic_lister));
+    let ready_calls = Arc::new(AtomicUsize::new(0));
+    let ready_seen_during_call = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let failed_calls = Arc::new(AtomicUsize::new(0));
+    let cat_for_cb = Arc::clone(&cat);
+    let r_calls = Arc::clone(&ready_calls);
+    let r_flag = Arc::clone(&ready_seen_during_call);
+    let f_calls = Arc::clone(&failed_calls);
+    cat.notify_when_ready(move || {
+        r_calls.fetch_add(1, Ordering::Relaxed);
+        r_flag.store(cat_for_cb.is_ready(), Ordering::Relaxed);
+    });
+    cat.notify_scan_failure(move || {
+        f_calls.fetch_add(1, Ordering::Relaxed);
+    });
+    let first = cat.start_background_scan().expect("starts panicking scan");
+    assert!(first.join().is_err());
+    assert!(!cat.is_ready());
+    assert_eq!(failed_calls.load(Ordering::Relaxed), 1, "failure wakeup notifies on panic");
+    assert_eq!(ready_calls.load(Ordering::Relaxed), 0, "readiness callback stays pending after panic");
+
+    let retry = cat.start_background_scan().expect("starts retry scan");
+    retry.join().unwrap();
+    assert!(cat.is_ready());
+    assert_eq!(ready_calls.load(Ordering::Relaxed), 1, "pending readiness callback fires after successful retry");
+    assert!(ready_seen_during_call.load(Ordering::Relaxed), "catalog is ready when readiness callback runs");
+}
+
+/// A target without threads (wasm32) can't start the scan's thread: the scan runs on the calling thread, so the catalog
+/// becomes ready, lists the faces the app added and wakes its waiters, instead of a font picker waiting for good
+/// (storytold/wordcraft#10441).
+#[test]
+fn without_threads_the_scan_runs_on_the_calling_thread() {
+    let root = temp("no_threads");
+    let calls = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&calls);
+    let lister: Lister = Arc::new(move || {
+        counted.fetch_add(1, Ordering::Relaxed);
+        Vec::new()
+    });
+    let cat = Arc::new(Catalog::new(linux_env(&root)).with_font_service(false).with_lister(lister));
+    let bundled: &'static [u8] = Box::leak(font(&spec("Bundled Sans", "Regular", 400)).into_boxed_slice());
+    cat.add_static(bundled, Source::Bundled).unwrap();
+    cat.add_bytes(font(&spec("User Serif", "Regular", 400)), Source::User, &Limits::default()).unwrap();
+    let woke = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&woke);
+    cat.notify_when_ready(move || {
+        counter.fetch_add(1, Ordering::Relaxed);
+    });
+    let no_threads = |_| Err(std::io::Error::from(std::io::ErrorKind::Unsupported));
+    assert!(cat.start_scan_with(no_threads).is_none(), "no thread was started");
+    assert!(cat.is_ready(), "the scan ran without a thread");
+    assert_eq!(woke.load(Ordering::Relaxed), 1, "the waiters were woken");
+    let families = cat.families();
+    assert!(["Bundled Sans", "User Serif"].iter().all(|f| families.iter().any(|g| g == f)), "the added faces are listed: {families:?}");
+    // Asked again (a picker asks every frame until it is ready), nothing scans again.
+    assert!(cat.start_scan_with(no_threads).is_none());
+    assert_eq!(calls.load(Ordering::Relaxed), 1, "the catalog was scanned once");
 }
 
 /// An app's own fonts are in its binary: the catalog lists them from those bytes without a copy, and reads their faces
@@ -1447,4 +1947,63 @@ fn static_faces_do_not_count_toward_the_added_face_limit() {
     assert!(matches!(cat.add_bytes(regular.to_vec(), Source::Document, &limits), Err(FontFileError::TooManyFaces { .. })));
     assert_eq!(cat.remove_added(Source::Document), 1);
     cat.add_bytes(regular.to_vec(), Source::Document, &limits).unwrap();
+}
+
+/// Ubuntu Regular: a real font, with every table a drawing face has.
+const UBUNTU: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../font-subset/tests/data/ubuntu/Ubuntu-Regular.ttf");
+
+#[test]
+fn color_bitmap_registration_preserves_outline_fonts_and_session_limits() {
+    let root = temp("bitmap-session-limits");
+    let bytes = std::fs::read(UBUNTU).unwrap();
+    let cat = Catalog::new(linux_env(&root)).with_font_service(false);
+    let limits = Limits { max_added_faces: 1, ..Limits::default() };
+    let faces = cat.add_bytes_with_color_bitmaps(bytes.clone(), Source::User, &limits).unwrap();
+    assert_eq!(faces.len(), 1);
+    assert_eq!(faces[0].outlines, Outlines::TrueType);
+    assert!(matches!(cat.add_bytes_with_color_bitmaps(bytes, Source::User, &limits), Err(FontFileError::TooManyFaces { .. })));
+}
+
+#[test]
+fn a_face_of_a_collection_loads_alone_from_its_own_tables() {
+    use skrifa::MetadataProvider as _;
+    use skrifa::raw::TableProvider as _;
+    let ubuntu = std::fs::read(UBUNTU).unwrap();
+    let ttc = collection(&[font(&spec("Before Sans", "Regular", 400)), ubuntu.clone()]);
+    let file = temp("single-face").join("two.ttc");
+    write(&file, &ttc);
+    let cat = Catalog::new(FontEnv { os: Os::None, ..FontEnv::default() }).with_font_service(false);
+    let faces = cat.add_file(&file, Source::Document, &Limits::default()).unwrap();
+    let face = faces.iter().find(|f| f.index == 1).unwrap();
+    let alone = cat.load_single(face).unwrap();
+    assert!(alone.bytes.len() < ttc.len(), "only the face's tables are read");
+    let sum = alone.bytes.as_chunks::<4>().0.iter().fold(0u32, |sum, word| sum.wrapping_add(u32::from_be_bytes(*word)));
+    assert_eq!(sum, 0xB1B0_AFBA, "the rebuilt font's checksum adjustment matches its layout");
+    let (alone, whole) = (skrifa::FontRef::from_index(&alone.bytes, alone.index).unwrap(), skrifa::FontRef::new(&ubuntu).unwrap());
+    assert_eq!(alone.maxp().unwrap().num_glyphs(), whole.maxp().unwrap().num_glyphs());
+    assert!(alone.charmap().mappings().eq(whole.charmap().mappings()), "the face maps the same characters to the same glyphs");
+}
+
+#[test]
+fn a_damaged_collection_gives_a_whole_face_or_an_error() {
+    let ttc = collection(&[font(&spec("First Sans", "Regular", 400)), font(&spec("Second Sans", "Bold", 700))]);
+    let read = |bytes: &[u8], len: usize, index: u32| crate::single_face::read(&mut std::io::Cursor::new(bytes), len as u64, index, 1 << 20);
+    let parses = |result: Result<Vec<u8>, FontFileError>| match result {
+        Ok(font) => skrifa::FontRef::new(&font).is_ok(),
+        Err(_) => true,
+    };
+    for index in 0..3 {
+        for end in 0..ttc.len() {
+            assert!(parses(read(&ttc[..end], end, index)), "cut at {end}");
+            // A file that shrank after its length was read.
+            assert!(parses(read(&ttc[..end], ttc.len(), index)), "shrank to {end}");
+        }
+        for at in 0..ttc.len() {
+            let mut damaged = ttc.clone();
+            damaged[at] = 0xff;
+            assert!(parses(read(&damaged, damaged.len(), index)), "byte {at}");
+        }
+    }
+    let limited = crate::single_face::read(&mut std::io::Cursor::new(&ttc), ttc.len() as u64, 1, 64);
+    assert!(matches!(limited, Err(FontFileError::TooLarge { .. })), "the font is held to the limit");
 }
