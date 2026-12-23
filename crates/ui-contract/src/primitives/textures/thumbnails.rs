@@ -203,6 +203,10 @@ pub enum ThumbFit {
     Contain,
     /// The cell filled, the picture cut at its long sides around its centre (a square grid of photos).
     Cover,
+    /// The whole picture stretched over the cell, aspect ignored: for a picture that must land exactly on
+    /// another picture's mapping (a detail region on its base picture's transform, crop included), where
+    /// contain's letterbox or cover's crop would shift it by a device pixel or so.
+    Fill,
 }
 
 /// How to paint one thumbnail.
@@ -607,6 +611,7 @@ fn paint_picture(cx: &ContentPainterCx<'_>, cell: Rect, texture: &CachedTexture,
     let (target, fit) = match paint.fit {
         ThumbFit::Contain => (fit_rect(cell, size).round_to_pixels(cx.pixels_per_point()), full),
         ThumbFit::Cover => (cell, cover_uv(cell, size)),
+        ThumbFit::Fill => (cell, full),
     };
     if let Some(paper) = paint.paper {
         // With paper_cell, paper under the whole cell: a contained picture (another aspect, or a

@@ -232,7 +232,7 @@ impl Component for PagePictures<'_> {
                 let state = details.state(&ctx, self.source, &placed.page, &detail.request, Priority::VISIBLE);
                 // Only a picture of this region: another region's stand-in would sit in the wrong place.
                 if matches!(state, TextureState::Ready(_)) {
-                    let (target, fit) = texel_aligned(detail.rect, &state, ppp, false);
+                    let (target, fit) = detail_target(placed, target, fit, detail.rect, &state, ppp);
                     details.paint(&painter, target, &state, &paint.fit(fit).paper_overscan(false).paper_cell(false));
                 }
             }
@@ -370,6 +370,49 @@ fn texel_aligned(rect: Rect, picture: &TextureState, ppp: f32, grow: bool) -> (R
     }
 }
 
+/// Where a detail region's picture shows so content does not move when the detail render completes:
+/// the region's rect mapped through the base picture's own transform — its pixel bounds and, for
+/// [`ThumbFit::Cover`], its centre crop — painted with [`ThumbFit::Fill`]. Deriving the region
+/// independently (its own rounded bounds, its own cover crop) shifts content by up to a device pixel
+/// against the base whenever the two roundings disagree. A base picture that is not a cover (a
+/// contained stand-in, or none) has no such transform to inherit, and a detail picture that does not
+/// cover its region keeps [`texel_aligned`]'s placement; both fall back to it.
+fn detail_target(placed: &PlacedPage, base_target: Rect, base_fit: ThumbFit, region: Rect, picture: &TextureState, ppp: f32) -> (Rect, ThumbFit) {
+    let (target, fit) = texel_aligned(region, picture, ppp, false);
+    if fit != ThumbFit::Cover || base_fit != ThumbFit::Cover {
+        return (target, fit);
+    }
+    let base_size = match &placed.picture {
+        TextureState::Ready(texture) => texture.size_vec2(),
+        TextureState::Loading { stand_in: Some(texture), .. } => texture.size_vec2(),
+        _ => return (target, fit),
+    };
+    let rect = placed.rect;
+    if !(rect.width() > 0.0
+        && rect.height() > 0.0
+        && base_size.x > 0.0
+        && base_size.y > 0.0
+        && base_target.width() > 0.0
+        && base_target.height() > 0.0)
+    {
+        return (target, fit);
+    }
+    // The base cover's crop, as paint_picture computes it (`cover_uv`): the shown fraction of the
+    // texture, centred. A page point at fraction `f` of the placed rect sits at that fraction of
+    // the base texture, hence at the screen point below.
+    let scale = (base_target.width() / base_size.x).max(base_target.height() / base_size.y);
+    let shown = Vec2::new(base_target.width() / (base_size.x * scale), base_target.height() / (base_size.y * scale));
+    if !(scale.is_finite() && shown.x > 0.0 && shown.y > 0.0) {
+        return (target, fit);
+    }
+    let uv0 = pos2((1.0 - shown.x) / 2.0, (1.0 - shown.y) / 2.0);
+    let map = |p| {
+        let f = Vec2::new((p.x - rect.min.x) / rect.width(), (p.y - rect.min.y) / rect.height());
+        pos2(base_target.min.x + (f.x - uv0.x) / shown.x * base_target.width(), base_target.min.y + (f.y - uv0.y) / shown.y * base_target.height())
+    };
+    (Rect::from_min_max(map(region.min), map(region.max)), ThumbFit::Fill)
+}
+
 /// Whether `page` at `shown` needs a detail texture on a device with `side` max texture side.
 pub(super) fn detail_needed(page: Rect, shown: Rect, side: u32, ppp: f32) -> bool {
     Detail::of(page, shown, side, ppp).is_some()
@@ -459,5 +502,33 @@ mod tests {
         assert!(contained.min.x <= rect.min.x && contained.min.y <= rect.min.y && contained.max.x >= rect.max.x && contained.max.y >= rect.max.y);
         assert_eq!(texel_aligned(rect, &other, ppp, false), (rect, ThumbFit::Contain));
         assert_eq!(texel_aligned(rect, &TextureState::Missing, ppp, true), (rect, ThumbFit::Contain));
+    }
+
+    /// A detail subregion derives its placement from the base picture's transform (rounded
+    /// bounds and cover crop included), so a feature does not move when the detail render
+    /// completes. The geometry is the review example that exposed the shift: at ppp 1 the
+    /// rounded base bounds are 4096x2049 against a 2048x1024 texture, so the base cover crops
+    /// horizontally, while the 1024x768 detail region needs no crop of its own.
+    #[test]
+    fn detail_region_lands_on_the_base_pictures_mapping() {
+        let placed_rect = Rect::from_min_max(pos2(-300.2, 0.4), pos2(3796.2, 2048.6));
+        let base = TextureState::Ready(texture(2048, 1024));
+        let (base_target, base_fit) = texel_aligned(placed_rect, &base, 1.0, true);
+        let placed = PlacedPage::new(0, placed_rect, 1.0, (0.0, placed_rect.height())).showing(base);
+        let region =
+            Rect::from_min_max(pos2(placed_rect.min.x + 512.0, placed_rect.min.y), pos2(placed_rect.min.x + 1536.0, placed_rect.min.y + 768.0));
+        let detail = TextureState::Ready(texture(1024, 768));
+        let (target, fit) = detail_target(&placed, base_target, base_fit, region, &detail, 1.0);
+        assert_eq!(fit, ThumbFit::Fill);
+        // The feature 768 page pixels from the page's left edge: where the base cover puts it
+        // (its crop re-derived here), and where the detail lands it (a quarter across the
+        // region's texture). Equal -- completing the detail render does not move it. The
+        // independently rounded region would put it at 468, over half a pixel away.
+        let scale = (base_target.width() / 2048.0).max(base_target.height() / 1024.0);
+        let shown_w = base_target.width() / (2048.0 * scale);
+        let base_feature = base_target.min.x + ((768.0 / placed_rect.width()) - (1.0 - shown_w) / 2.0) / shown_w * base_target.width();
+        let detail_feature = target.min.x + 0.25 * target.width();
+        assert!((detail_feature - base_feature).abs() < 0.01, "detail lands the feature at {detail_feature}, base at {base_feature}");
+        assert!((468.0 - detail_feature).abs() > 0.1, "detail should not land on the independently rounded {detail_feature}");
     }
 }
