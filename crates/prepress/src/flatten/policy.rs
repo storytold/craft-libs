@@ -270,6 +270,9 @@ pub(super) struct Leaf {
     pub clears: BTreeSet<InkId>,
     /// Nothing under it in its group shows.
     pub hides: bool,
+    /// Plates paint all of its shape, or clear it. In a knockout group, they leave the earlier
+    /// elements under other art: an image with a soft mask, or one that overprints.
+    pub knocks_out: bool,
     /// See [`Around::makes_ink`].
     pub makes_ink: bool,
 }
@@ -343,7 +346,7 @@ impl Leaf {
             clears.retain(|id| !inks.contains(id));
         }
         let reach = Reach { gradient, image: false, soft_mask: around.mask };
-        Self { reach, fades: around.fades, inks, clears, hides: !overprint.fill, makes_ink: around.makes_ink }
+        Self { reach, fades: around.fades, inks, clears, hides: !overprint.fill, knocks_out: true, makes_ink: around.makes_ink }
     }
 
     pub fn image(im: &ImageItem, around: Around, set: &InkSet, notes: &PageNotes) -> Self {
@@ -367,7 +370,8 @@ impl Leaf {
         // A shading's alpha is the shape it paints; a placed image's is a soft mask.
         let reach = Reach { gradient: shading, image: !shading, soft_mask: around.mask || (im.smask.is_some() && !shading) };
         let fades = around.fades || im.smask.as_ref().is_some_and(|a| notes.is_fading(a));
-        Self { reach, fades, inks, clears, hides: im.smask.is_none() && !im.overprint.fill, makes_ink: around.makes_ink }
+        let whole = im.smask.is_none() && !im.overprint.fill;
+        Self { reach, fades, inks, clears, hides: whole, knocks_out: whole, makes_ink: around.makes_ink }
     }
 
     pub fn join(&mut self, other: &Self) {

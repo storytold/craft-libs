@@ -793,6 +793,31 @@ fn a_picture_shows_the_art_under_an_isolated_group_of_overprinting_art() {
 }
 
 #[test]
+fn a_picture_shows_the_art_an_image_leaves_in_a_knockout_group() {
+    let inks = inks(2);
+    let spot = ImageSpace::Inks(vec![inks.iter().nth(5).unwrap().0]);
+    let Item::Image(plain) = image(spot, &[255], (10.0, 10.0), (80.0, 80.0)) else { panic!("not an image") };
+    // Its left half is cut out.
+    let cut_out =
+        ImageItem { size: (2, 1), samples: vec![255; 2].into(), smask: Some(vec![0, 255].into()), overprint: Overprint::default(), ..plain.clone() };
+    let pages = [cut_out, plain].map(|top| {
+        let art = |top| vec![fill(square(10.0, 10.0, 90.0, 90.0), solid(&inks, 4, 1.0), false), top];
+        let knockout = |children| {
+            let Item::Group(g) = group(1.0, false, children) else { panic!("not a group") };
+            Item::Group(GroupItem { knockout: true, ..g })
+        };
+        [art(Item::Image(top.clone())), art(group(0.5, false, vec![Item::Image(top)]))].map(|children| vec![knockout(children)])
+    });
+    let source = drawn(&inks, pages.as_flattened());
+    let (out, report) = flattened(&source, limited());
+    for (page, (_, found)) in report.regions.iter().enumerate() {
+        assert_eq!(pictures(found).len(), 1, "page {page}");
+        let [live, flat] = [&source, &out].map(|pdf| values(pdf, page, &inks, [(30, 50)])[0][4]);
+        assert_eq!((live, flat), (255, 255), "page {page}");
+    }
+}
+
+#[test]
 fn an_overlap_of_process_inks_leaves_the_spot_beside_it_alone() {
     let inks = inks(1);
     let items = vec![
