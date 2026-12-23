@@ -9,7 +9,7 @@ use craft_ui::contract::{ReorderMove, Role, Show as _};
 use craft_ui::primitives::textures::{FakeThumbSource, Revision, ThumbRender, ThumbRequest, ThumbSource};
 use craft_ui::testing::{Fixture, trial};
 use egui::vec2;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 struct RecordedPages {
@@ -66,6 +66,36 @@ fn a_wide_thumbnail_strip_keeps_pages_in_one_column() {
     let first = fixture.by_label("Page 1").expect("first page").rect;
     let second = fixture.by_label("Page 2").expect("second page").rect;
     assert!(second.top() >= first.bottom(), "the strip stays in page order vertically: {first:?}, {second:?}");
+}
+
+/// A strip that fills its width shows one column as wide as a narrow panel, and pages side by side to the edge of a wide
+/// one or at a smaller size.
+#[trial]
+fn a_strip_that_fills_its_width_puts_pages_side_by_side() {
+    let zoom = Rc::new(Cell::new(1.0));
+    let size = Rc::clone(&zoom);
+    let pages = DemoPages::new(8);
+    let mut picked = Selection::default();
+    let mut fixture = Fixture::new(move |ui| {
+        let mut zoom = size.get();
+        let _ = PageThumbnails::new("Pages", &pages, &mut picked, 0, PAPER).size(&mut zoom).fill_width(true).show(ui);
+    });
+    let page = |fixture: &Fixture, n: usize| fixture.by_label(&format!("Page {n}")).expect("the page").rect;
+    let beside =
+        |fixture: &Fixture| (page(fixture, 2).top() - page(fixture, 1).top()).abs() < 1.0 && page(fixture, 2).left() > page(fixture, 1).right();
+    fixture.room(vec2(250.0, 800.0)).settle();
+    assert!(page(&fixture, 2).top() >= page(&fixture, 1).bottom(), "one column in a narrow panel");
+    let narrow = page(&fixture, 1).width();
+    assert!(narrow > 200.0, "as wide as the panel: {narrow}");
+    zoom.set(0.5);
+    fixture.settle();
+    assert!(beside(&fixture), "side by side at a smaller size");
+    zoom.set(1.0);
+    fixture.room(vec2(700.0, 800.0)).settle();
+    assert!(beside(&fixture), "side by side in a wide panel");
+    let top = page(&fixture, 1).top();
+    let row_end = (1..=8).map(|n| page(&fixture, n)).filter(|r| (r.top() - top).abs() < 1.0).map(|r| r.right()).fold(0.0, f32::max);
+    assert!(row_end > 650.0, "the row reaches the panel's edge: {row_end}");
 }
 
 #[trial]
