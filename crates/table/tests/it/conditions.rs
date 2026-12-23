@@ -48,7 +48,7 @@ fn rule_texts(group: &ConditionGroup) -> Vec<String> {
 
 fn joins_shown(fixture: &Fixture) -> usize {
     let tree = fixture.tree();
-    tree.keys().into_iter().filter(|key| tree.name_of(*key) == Some("Join")).count()
+    tree.with_role(Role::COMBO_BOX).into_iter().filter(|key| tree.name_of(*key) == Some("Join")).count()
 }
 
 /// The first row shows no join, also after the first rule is removed; picking Or sets that rule's `join`; a nested

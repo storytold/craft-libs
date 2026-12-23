@@ -61,7 +61,7 @@ pub mod server;
 
 #[cfg(feature = "ui")]
 pub use control::{ControlChannel, ControlRequest, ControlResponse, Dispatch, Reply};
-pub use protocol::REPLY_DEADLINE;
+pub use protocol::{PICKUP_DEADLINE, REPLY_DEADLINE};
 #[cfg(feature = "ui")]
 pub use screenshot::Captures;
 #[cfg(not(target_arch = "wasm32"))]

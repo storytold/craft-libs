@@ -106,6 +106,7 @@ pass_state! {
         surface_limits: crate::primitives::SurfaceLimits,
         held_over: crate::primitives::sensing::HeldOver,
         fill_counts: crate::layout::body::FillCounts,
+        stack_ranks: crate::layout::body::StackRanks,
         content_fills: crate::layout::body::ContentFills,
         view_fills: crate::layout::body::ViewFills,
         view_content_fills: crate::layout::body::ViewContentFills,
