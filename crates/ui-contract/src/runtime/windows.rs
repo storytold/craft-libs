@@ -238,8 +238,8 @@ pub(crate) struct Record {
     lowered: bool,
     /// The level the window was last built at.
     stood_at: Option<egui::WindowLevel>,
-    /// Whether the app had no focus when the window last followed it, and the root frame in which that changed. An open
-    /// popup window follows a frame after its opener's (`viewport::level_until_opener_leads`).
+    /// Whether the window last stood as one of an app without the focus, and the root frame in which that changed. An
+    /// open popup window follows a frame after its opener's (`viewport::away_after_opener`).
     stood_away: Option<(bool, u64)>,
     /// The root frame in which the window last came in front of the other windows at its level: it appeared or took the
     /// level. `None` while the window is hidden.
@@ -1097,6 +1097,8 @@ pub(crate) struct PopupRoom {
     /// The room its layers may take, in its viewport's points: the work area of the monitor the window is on, or where
     /// no monitor is listed, the area the app's windows other than popups span.
     pub room: Rect,
+    /// Whether the palette window has an OS owner itself, so on Windows it stands as an ordinary window in every state.
+    pub owned: bool,
 }
 
 /// The room of the layers opened in the running viewport when it is a palette window (a dock window or a popup
@@ -1109,7 +1111,9 @@ pub(crate) fn popup_room(ctx: &Context) -> Option<PopupRoom> {
     if !base_shell(ctx).window_positions() || !opens_over(ctx, viewport) || is_document(ctx, viewport) {
         return None;
     }
-    let facts = PerViewport::<Record>::with_existing(ctx, viewport, |record| record.facts.filter(|_| record.level == Some(WindowLevel::Palette)))??;
+    let (facts, owned) = PerViewport::<Record>::with_existing(ctx, viewport, |record| {
+        record.facts.filter(|_| record.level == Some(WindowLevel::Palette)).map(|facts| (facts, record.has_os_owner))
+    })??;
     let origin = facts.inner?.min;
     // The window's points are its pixels over its scale and the interface zoom.
     let scale = (host::scale_of(ctx, &facts).unwrap_or(1.0) * ctx.zoom_factor()).max(f32::EPSILON);
@@ -1128,7 +1132,7 @@ pub(crate) fn popup_room(ctx: &Context) -> Option<PopupRoom> {
             .fold(Rect::NOTHING, Rect::union)
     };
     let room = work.unwrap_or_else(spanned).translate(-origin.to_vec2());
-    Some(PopupRoom { origin, room })
+    Some(PopupRoom { origin, room, owned })
 }
 
 /// Whether a primary press landed, in this root frame (or in the last one, unless the popup window `appeared` in

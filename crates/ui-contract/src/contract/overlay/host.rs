@@ -400,9 +400,10 @@ pub(crate) fn host(ctx: &Context, layer: &Layer<'_>, body: &mut dyn FnMut(&mut U
 /// and records it in the popup's stack, with its focus scope and the dismissal its own input decides (Escape, Enter,
 /// activations, focus, timeout). The opener's pass records an entry that stands for the window (`OpenEntry::popup`),
 /// so its family, its anchor and the presses in the opener are judged where they happen; a press in any other window
-/// of the app, and for a menu or a list of choices the app losing focus, close it too ([`popup_dismissal`]). A layer
-/// that stays open while the app has no focus is owned by its opener's window, which keeps it above that window on
-/// Windows ([`WindowSpec::owned`]).
+/// of the app, and for a menu or a list of choices the app losing focus, close it too ([`popup_dismissal`]). An
+/// owned palette owns the window of a layer that takes the pointer and stays open while the app has no focus, so Windows
+/// keeps the layer above it ([`WindowSpec::owned`]). A palette without an owner changes its own level with the app's
+/// focus, and the layer's window follows it.
 ///
 /// A layer whose size its container measured is placed before the window opens. A layer without one (a tooltip) is
 /// laid out in the popup's pass first, in the room its unplaced form has, and placed by the size it took there.
@@ -441,7 +442,7 @@ fn host_in_popup(ctx: &Context, layer: &Layer<'_>, popup: PopupRoom, body: &mut 
     let spec = WindowSpec::popup()
         .takes_focus(takes_pointer && (scope.is_some() || overlay.rank.takes_keys()))
         .passes_pointer(!takes_pointer)
-        .owned(!overlay.closes_when_app_away());
+        .owned(popup.owned && takes_pointer && !overlay.closes_when_app_away());
     let known = measured.map(|size| Rect::from_min_size(unplaced.at, size));
     let open = PopupOpen { id: layer.id, spec: &spec, rect: known.map(|rect| rect.translate(popup.origin.to_vec2())) };
     let mut shown = None;

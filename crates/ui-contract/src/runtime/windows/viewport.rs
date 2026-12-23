@@ -4,7 +4,7 @@ use super::host::{monitors, scale_of};
 use super::native::{WindowAction, act, keep_borderless, native_of, route_hit_test};
 use super::placement::{content_room, record_placement, saved_placement};
 use super::shell::{app_id, base_shell, os_of, refresh, shell_of, window_icon, window_info};
-use super::spec::{Standing, WindowLevel, WindowSpec, frame_of_spec, owned_by_opener};
+use super::spec::{AppState, Standing, WindowLevel, WindowSpec, frame_of_spec, owned_by_opener};
 use super::{Record, in_family, modal_family, refuse_close_under_modal, shared};
 use crate::runtime::egui::viewports;
 use crate::runtime::frame::PerViewport;
@@ -104,8 +104,8 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
     let waits_for_opening_frame = os == Os::Windows && base_shell(ctx).window_positions();
     let waits = open.app_modal && !opened && (waits_for_opening_frame || palette_on_top(ctx, viewport) || shared(ctx, |shared| shared.lowered_anew));
     // A modal's window is raised above the popups it lowers in the frame after they are lowered, so they don't wait.
-    let held_level = if modal_lowers { None } else { level_until_opener_leads(ctx, viewport, state.away, frame) };
-    if held_level.is_some() {
+    let away = if modal_lowers { state.away } else { away_after_opener(ctx, viewport, state.away, frame) };
+    if away != state.away {
         ctx.request_repaint_of(ViewportId::ROOT);
     }
     let (standing, owned, builder_owner) = PerViewport::<Record>::with(ctx, viewport, |record| {
@@ -137,8 +137,11 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
         // The builder names the current opener while owned. After conversion it names itself to replace the old owner.
         // Eframe opens a self-owned viewport without an owner, and resolves a windowless root to no OS owner.
         let builder_owner = record.owned.then_some(owner).or_else(|| record.builder.as_ref()?.owner.map(|_| viewport));
-        let standing = level.standing(modal_lowers, state, os, record.has_os_owner);
-        (Standing { level: held_level.unwrap_or(standing.level), ..standing }, record.owned, builder_owner)
+        let standing = level.standing(modal_lowers, AppState { away, ..state }, os, record.has_os_owner);
+        // A popup that waits for its opener keeps the level it has, which a modal may have lowered.
+        let behind = away != state.away && record.stood_away.is_some_and(|(stood, _)| stood == away);
+        let kept = record.stood_at.filter(|_| behind);
+        (Standing { level: kept.unwrap_or(standing.level), ..standing }, record.owned, builder_owner)
     });
     let app = app_id(ctx);
     let mut builder = viewports::builder(&viewports::Spec {
@@ -347,8 +350,8 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
     }
     let appeared = PerViewport::<Record>::with(ctx, viewport, |record| {
         let leveled = record.stood_at.replace(standing.level) != Some(standing.level);
-        if held_level.is_none() && record.stood_away.is_none_or(|(away, _)| away != state.away) {
-            record.stood_away = Some((state.away, frame));
+        if record.stood_away.is_none_or(|(stood, _)| stood != away) {
+            record.stood_away = Some((away, frame));
         }
         let before = record.in_front_since;
         record.in_front_since = match before {
@@ -366,18 +369,17 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
     }
 }
 
-/// The level an open popup window keeps in this frame because the app lost or got back the focus (it is now `away`) and
-/// the window it was opened from has not followed that in an earlier frame; `None` when the popup follows the app now.
-/// A window that takes a level comes in front of the windows at it, and what one frame's output tells several windows
-/// reaches them in no set order, so a popup that took its level in its opener's frame could end up behind the opener.
-fn level_until_opener_leads(ctx: &Context, viewport: ViewportId, away: bool, frame: u64) -> Option<egui::WindowLevel> {
-    let (opener, level) = PerViewport::<Record>::with_existing(ctx, viewport, |record| {
-        let opener = record.opener.filter(|_| !record.lifted)?;
-        let level = record.stood_at.filter(|_| record.stood_away.is_some_and(|(stood, _)| stood != away))?;
-        Some((opener, level))
-    })??;
-    let (stood, since) = PerViewport::<Record>::with_existing(ctx, opener, |record| record.stood_away)??;
-    (stood != away || since == frame).then_some(level)
+/// Whether `viewport` stands in this frame as a window of an app without the focus, where the app is `away`. An open
+/// popup window stands as the window it was opened from did in the last frame, so it follows each change one frame
+/// after its opener, also one the app takes back at once. A window that takes a level comes in front of the windows at
+/// it, and what one frame's output tells several windows reaches them in no set order, so a popup that took its level
+/// in its opener's frame could end up behind the opener. Every other window follows the app at once.
+fn away_after_opener(ctx: &Context, viewport: ViewportId, away: bool, frame: u64) -> bool {
+    let popup = |record: &mut Record| record.opener.filter(|_| !record.lifted && record.stood_away.is_some());
+    let opener = PerViewport::<Record>::with_existing(ctx, viewport, popup).flatten();
+    let stood = opener.and_then(|opener| PerViewport::<Record>::with_existing(ctx, opener, |record| record.stood_away).flatten());
+    // An opener that changed in an earlier pass of this frame stood the other way in the last one.
+    stood.map_or(away, |(stood, since)| if since == frame { !stood } else { stood })
 }
 
 /// Temporarily takes an existing Windows palette out of painting and hit-testing with zero opacity. Showing a

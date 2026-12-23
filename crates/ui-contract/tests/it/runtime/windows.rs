@@ -2228,6 +2228,7 @@ fn a_popup_window_stays_after_the_press_in_another_window_that_opened_it() {
 /// menu unless the trial says otherwise), while the trial moves the focus between the app's windows and another app.
 struct PaletteLayer {
     windows: Windows,
+    tool: WindowSpec,
     overlay: Overlay,
     open: Cell<bool>,
     closed: RefCell<Vec<CloseReason>>,
@@ -2244,10 +2245,16 @@ struct PaletteLayer {
 impl PaletteLayer {
     /// The palette on `os` with `overlay` open and its window focused.
     fn open(os: Os, overlay: Overlay) -> Self {
+        Self::open_in(os, WindowSpec::tool(), overlay)
+    }
+
+    /// [`open`](Self::open) with the palette's window opened as `tool` tells.
+    fn open_in(os: Os, tool: WindowSpec, overlay: Overlay) -> Self {
         let shell = ShellInfo::default().os(os).backend(Backend::X11).caps(Caps::native(os));
         let windows = Windows::with(InstallSpec::new(shell, Arc::new(FakeSystem::new())));
         let mut bed = PaletteLayer {
             windows,
+            tool,
             overlay: layer_at_the_menu(overlay),
             open: Cell::new(false),
             closed: RefCell::default(),
@@ -2302,7 +2309,7 @@ impl PaletteLayer {
             if std::mem::take(&mut again) {
                 craft_ui::runtime::frame::discard_pass(ui.ctx(), "test");
             }
-            Palette::new("tool", Some(WindowSpec::tool())).show(ui, |ui, _| {
+            Palette::new("tool", Some(self.tool.clone())).show(ui, |ui, _| {
                 let props = ContainerProps::new().mount(Mount::Layer(self.overlay.clone()));
                 let layer = Sheet { common: Common::new(), props, open: Some(Bind::bound(&mut open)), closed: &self.closed };
                 layer.id_salt("layer").show(ui, |ui, _| {
@@ -2401,6 +2408,42 @@ fn a_windows_palette_owns_the_popups_that_stay_open_while_the_app_is_inactive() 
             assert_eq!(active.and_then(|(owner, _)| owner), None, "a menu's window has no owner");
         }
     }
+}
+
+/// On Windows a tooltip of an owned palette has no owner, and neither has the popover of a palette without one: the
+/// palette changes its level with the app's focus, and its popover follows a frame later.
+#[trial]
+fn a_windows_popup_that_takes_no_pointer_or_hangs_from_an_unowned_palette_has_no_owner() {
+    let builder = |bed: &PaletteLayer, out: &Out, window| {
+        let found = out.builders.iter().find(|(id, _)| *id == window).map(|(_, builder)| (builder.owner, builder.window_level));
+        found.unwrap_or_else(|| panic!("{window:?} shows beside {:?}", bed.palette))
+    };
+    let tooltip = PaletteLayer::open(Os::Windows, Overlay::tooltip());
+    assert_eq!(builder(&tooltip, &tooltip.frames(1), tooltip.popup), (None, Some(egui::WindowLevel::AlwaysOnTop)), "the tooltip");
+
+    let bed = PaletteLayer::open_in(Os::Windows, WindowSpec::tool().owned(false), Overlay::popover());
+    assert_eq!(builder(&bed, &bed.frames(1), bed.popup), (None, Some(egui::WindowLevel::AlwaysOnTop)), "the active app's popover");
+    bed.leave_the_app();
+    let sent: Vec<_> = bed.levels_sent(PAST_THE_WAIT).into_iter().map(|(_, window, level)| (window, level)).collect();
+    let below = egui::WindowLevel::AlwaysOnBottom;
+    assert_eq!(sent, [(bed.palette, below), (bed.popup, below)], "the popover goes behind the other app after its palette");
+}
+
+/// The focus that leaves the app and is back in the next frame takes the palette down and up again. Its popover goes
+/// the same way a frame behind it, so it ends above the palette.
+#[trial]
+fn a_popover_ends_above_its_palette_when_the_focus_is_back_at_once() {
+    let bed = PaletteLayer::open(Os::Linux, Overlay::popover());
+    bed.leave_the_app();
+    bed.frame(vec![]);
+    bed.focus(bed.popup);
+    let sent = bed.levels_sent(PAST_THE_WAIT);
+    let of = |window| sent.iter().filter(|(_, id, _)| *id == window).map(|(at, _, level)| (*at, *level)).collect::<Vec<_>>();
+    let (below, top) = (egui::WindowLevel::AlwaysOnBottom, egui::WindowLevel::AlwaysOnTop);
+    let [(down, one), (up, other)] = of(bed.palette)[..] else { panic!("the palette goes down and up: {sent:?}") };
+    assert_eq!((one, other), (below, top), "the palette goes down and up: {sent:?}");
+    assert_eq!(of(bed.popup), [(down + 1, below), (up + 1, top)], "the popover follows a frame behind: {sent:?}");
+    assert!(bed.windows.in_front(bed.popup, bed.palette), "the popover ends above its palette");
 }
 
 /// Where no window system keeps a popover above its palette, the popover's window takes each new level in a later frame

@@ -163,10 +163,11 @@ impl WindowSpec {
     /// its layer took in that pass. The window is transparent outside the layer's frame, so its rounded corners show
     /// the windows behind. It follows the rules for [`WindowLevel::Palette`], including lowering to an ordinary window
     /// when a modal blocks it in the active app, and once the app loses or gets back the focus it takes its new level
-    /// one frame after its opener's window, so it stays above that window. It has no OS owner unless the caller asks
-    /// for one ([`owned`](Self::owned)). The layer host asks for one for a layer that stays open while the app is
-    /// inactive, so Windows keeps such a layer above its opener. On Windows a popup without a modal of its own hides
-    /// when its opener is minimized or hidden by minimization. A modal in the opener can keep the opener visible.
+    /// one frame after its opener's window, so it comes in front of that window as the focus returns. It has no OS owner
+    /// unless the caller asks for one ([`owned`](Self::owned)). The layer host asks for one for a layer that takes the
+    /// pointer and stays open while the app is inactive, when the opener has an OS owner too. On Windows a popup without
+    /// a modal of its own hides when its opener is minimized or hidden by minimization. A modal in the opener can keep
+    /// the opener visible.
     pub fn popup() -> Self {
         WindowSpec { chrome: Some(WindowChrome::Integrated), shown_after_first_paint: true, transparent: true, owned: false, ..Self::tool() }
     }
