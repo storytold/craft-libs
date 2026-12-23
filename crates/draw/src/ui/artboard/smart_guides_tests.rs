@@ -7,7 +7,7 @@
 
 use super::{ArtboardEvent, ArtboardItem, ArtboardOverlay, ArtboardTool};
 use craft_behavior::geometry::{SnapKind, SnapLine, SnapOptions, SnapTargets};
-use craft_behavior::kurbo::{Point, Rect, Size};
+use craft_behavior::kurbo::{Point, Rect, Size, Vec2};
 use craft_behavior::{Axis, CanvasView, EditEvent};
 use craft_ui::canvas::{Canvas, NavigationOptions, Snap, ToolHost, tool_pass};
 use craft_ui::contract::{Show as _, ShowContainer as _};
@@ -292,5 +292,5 @@ fn a_shift_locked_label_drag_does_not_snap_off_its_axis() {
         ArtboardEvent::Move { event: EditEvent::Commit { after, .. }, .. } => Some(*after),
         _ => None,
     });
-    assert!(by.is_some_and(|by| by.x > 0.0 && by.y == 0.0), "the board stays on its row: {events:?}");
+    assert_eq!(by, Some(Vec2::new(70.0, 0.0)), "the board moves along its row only: {events:?}");
 }
