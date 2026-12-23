@@ -49,6 +49,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
   column's flyout, for a panel that may move and float. It is off by default, so a flyout's header has no Float button,
   as before craft-libs#7965. An app that wants the button turns the setting on.
 
+### craft-ui-canvas: a canvas can keep its smart lines on whole pixels
+
+- `Canvas::whole_pixel_smart_lines` draws the smart lines over that canvas as one opaque pixel instead of centred on the
+  edge they mark, for an app that wants that look where it draws the picture without the GPU. The default is centred.
+
 ### craft-ui-contract: a container with a left-to-right axis scrolls in that order under a right-to-left interface
 
 - The body of a container that declares `ltr_axis` shows the left of its content at offset zero under a right-to-left
@@ -74,6 +79,18 @@ All crates share the workspace version. See [the versioning policy](docs/version
   the member's accessibility node, or the face's part's, reports it. The declaration used to have no effect there.
 - A horizontal scrub drag (`Component::scrub`) on a component with `ltr_axis` raises the value to the right under either
   interface direction.
+
+### craft-ui-contract: a collection or an edge pane with a left-to-right axis uses one direction
+
+- A collection that declares `ltr_axis` lays out its cells, header labels, empty state, body below the rows and
+  painted scroll bars left to right under a right-to-left interface, as its header presses and scroll bar presses
+  already worked. Before, a press on a header cell could sort the column on the other side, and the scroll bar was
+  painted at the left while it took presses at the right. `ItemCx::env`, and the components shown in the collection,
+  have that direction too.
+- Components that a collection with a body `transform` shows from `paint_body_under` and `paint_body_over` take their
+  context, such as the direction, from the collection. Before, they took the window's.
+- An edge pane that declares `ltr_axis` has its resize grip on the edge toward the centre under a right-to-left
+  interface. The grip was on the window's edge, so the pane could not be resized from the edge beside the centre.
 
 ### craft-ui, craft-platform: a text caret follows the system's blink setting
 
@@ -170,6 +187,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
   layer too, however deep: a layer in a hidden group is listed under Not Visible with its group, not under Visible.
   `LayerAttribute::shows` and `LayerFilter::shows` see one row and still go by the layer's own eye.
 
+### craft-layers: the Name filter keeps the spaces around its text
+
+- `LayerFilter::shows` with the Name type matches the text as typed, ignoring case: `ink ` no longer lists a layer named
+  Ink. A text of only spaces still filters nothing, and the Objects type still trims its text.
+
 ### craft-pathops: a point inside a thin curved wall
 
 - `interior_point` finds a point in a curved wall much thinner than the shape is large, such as a ring 2,000 across with
@@ -192,6 +214,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
   outline touching its neighbors at one point, the pockets it closed off ran together into one region.
 - A narrow channel that runs from a near approach to a place where the contours touch is already closed and gets no
   bridge, nor does a channel that an open path already runs across.
+
+### craft-behavior: a corner that shears a box which refuses distorting
+
+- `BoxAllow::with_corner_shear`: in Free Transform, ⌘ on a corner of a box that refuses distorting moves the whole
+  side the drag mostly follows with the corner, so the box stays a parallelogram. Off by default, where that drag
+  scales as before (storytold/photocraft#25351).
 
 ### craft-font-catalog, craft-font-os-fontconfig: fontconfig's fonts in one pass
 
