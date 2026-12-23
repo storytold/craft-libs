@@ -1904,6 +1904,22 @@ fn the_inside_arrow_yields_to_an_alt_snap_key_and_to_a_move_only_reach() {
     assert_eq!(hovered_cursor(&mut strips, Point::new(RECT.x1 + 24.0, 150.0)), moves, "a move-only strip");
 }
 
+/// The centre's hit circle reaches past the outline of a short box with a hidden reference point: a press there
+/// moves the box, but the pointer is not inside the box, so it stays the move pointer.
+#[trial]
+fn the_inside_arrow_stays_within_the_outline_of_a_short_box() {
+    let short = Rect::new(100.0, 80.0, 300.0, 84.0);
+    let mut h = harness(BoxState::from_rect(short), |config| {
+        config.inside_arrow = true;
+        config.reference_point = false;
+    });
+    let arrow = Some(Cursor::Painted(PaintedCursor::BlackArrow));
+    assert_eq!(hovered_cursor(&mut h, Point::new(230.0, 82.0)), (Some(BoxPart::Inside), arrow), "within the outline");
+    let moves = (Some(BoxPart::Inside), Some(Cursor::System(CursorIcon::Move)));
+    assert_eq!(hovered_cursor(&mut h, Point::new(190.0, 78.0)), moves, "above the outline, within the centre's circle");
+    assert_eq!(hovered_cursor(&mut h, Point::new(190.0, 88.0)), moves, "below the outline, within the centre's circle");
+}
+
 // Without the reference point's pointer (every box but Free Transform's), Alt keeps today's pointers, though an Alt
 // press inside or outside still places the reference point.
 

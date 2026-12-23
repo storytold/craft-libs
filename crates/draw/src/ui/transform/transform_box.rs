@@ -1049,15 +1049,18 @@ impl<'a> TransformBox<'a> {
             }
     }
 
-    /// Whether the hovered `part` shows the [inside arrow](Self::inside_arrow_pointer): the inside of the whole box,
-    /// not the strips outside the frame that a move-only reach declares, where a press moves the box. `held` are the
-    /// keys held, before the canvas's snap key is taken out of them.
-    fn shows_inside_arrow(&self, part: BoxPart, held: Mods) -> bool {
+    /// Whether the hovered `part` at screen position `at` shows the [inside arrow](Self::inside_arrow_pointer): the
+    /// pointer within the outline of the whole box, not the strips outside the frame that a move-only reach declares,
+    /// nor the centre's hit circle where it reaches past the outline of a short box, where a press still moves the
+    /// box. `screen` is the box on the screen; `held` are the keys held, before the canvas's snap key is taken out of
+    /// them.
+    fn shows_inside_arrow(&self, screen: &BoxState, part: BoxPart, at: Pos2, held: Mods) -> bool {
         self.inside_arrow_pointer
             && part == BoxPart::Inside
             && self.move_only().is_none()
             && held.is_none()
             && self.rules.drag_kind(part, held) == Some(BoxDrag::Move)
+            && screen.contains(Point::new(f64::from(at.x), f64::from(at.y)))
     }
 
     /// The pointer for `part` at `pointer`, `dragging` during its drag. With the
@@ -1211,7 +1214,7 @@ impl<'a> TransformBox<'a> {
                 && held.is_none()
             {
                 self.report.hovered = Some(part);
-                let cursor = if self.shows_inside_arrow(part, mods) {
+                let cursor = if self.shows_inside_arrow(&screen, part, pos, mods) {
                     PaintedCursor::BlackArrow.into()
                 } else {
                     self.cursor(&CursorLook { space, screen: &screen, style }, part, pos, acting, false)
