@@ -117,6 +117,19 @@ impl TransformField {
             TransformField::SkewV => "skew-v",
         }
     }
+
+    /// The side a size field sets: 0 for W, 1 for H.
+    fn axis(self) -> Option<usize> {
+        match self {
+            TransformField::W => Some(0),
+            TransformField::H => Some(1),
+            _ => None,
+        }
+    }
+
+    fn is_size(self) -> bool {
+        self.axis().is_some()
+    }
 }
 
 /// The part of the row an event came from.
@@ -163,9 +176,46 @@ impl TransformRow {
 }
 
 /// What each field's running gesture began from, so every value it reports is made from one row and is read against
-/// the start box of that moment.
+/// the start box of that moment; and the box behind one that W or H collapsed.
 #[derive(Clone, Debug, Default)]
-struct Bases([Option<Base>; 7]);
+struct Bases {
+    /// The running gesture of each field.
+    running: [Option<Base>; 7],
+    /// The row the last edit left, while it has a flat side.
+    flat: Option<OpenRow>,
+}
+
+/// A row whose box keeps its size while W or H is 0. The corners of a collapsed box hold nothing to scale back up and
+/// no angle or skew to read, so the fields read and edit the open box, and the app gets the flattened one.
+#[derive(Clone, Copy, Debug)]
+struct OpenRow {
+    /// The row with the sides at 0 left as they were.
+    open: TransformRow,
+    /// Whether W and H are 0.
+    flat: [bool; 2],
+    /// Whether the link took one side to 0 with the other, so that they also open together.
+    together: bool,
+}
+
+impl OpenRow {
+    /// `row` with no side set to 0.
+    fn new(row: TransformRow) -> Self {
+        Self { open: row, flat: [false; 2], together: false }
+    }
+
+    fn is_flat(&self) -> bool {
+        self.flat.contains(&true)
+    }
+
+    /// The row the app holds.
+    fn row(&self) -> TransformRow {
+        if !self.is_flat() {
+            return self.open;
+        }
+        let [w, h] = self.flat.map(|flat| if flat { 0.0 } else { 1.0 });
+        TransformRow { state: self.open.state.scaled_about_pivot(w, h), ..self.open }
+    }
+}
 
 /// The rows and the start box of a gesture. The rows differ only when a step or the end of another gesture came first in
 /// the pass the gesture began.
@@ -173,12 +223,12 @@ struct Bases([Option<Base>; 7]);
 struct Base {
     id: GestureId,
     /// The row the gesture began from, which its cancel restores.
-    began: TransformRow,
-    /// The row its boxes are made from: the pass's, since a step through 0 leaves a box with no way back.
-    from: TransformRow,
+    began: OpenRow,
+    /// The row its boxes are made from: the pass's.
+    from: OpenRow,
     /// The row whose value the field was given. The field keeps getting this value: another one would read as the app
     /// changing it, which cancels the gesture.
-    given: TransformRow,
+    given: OpenRow,
     /// The start box.
     rect: Rect,
 }
@@ -186,7 +236,17 @@ struct Base {
 impl Bases {
     /// The record of the gesture `id` of `field`.
     fn of(&self, field: TransformField, id: GestureId) -> Option<Base> {
-        self.0[field as usize].filter(|base| base.id == id)
+        self.running[field as usize].filter(|base| base.id == id)
+    }
+
+    /// The app's row `held` as the fields edit it: with the open box while it is the flat row the last edit left. An undo
+    /// shows another row, and the redo after it this one again.
+    fn open(&self, held: TransformRow) -> OpenRow {
+        let left = self.flat.filter(|flat| {
+            let row = flat.row();
+            row.state == held.state && row.skew_v == held.skew_v
+        });
+        left.unwrap_or(OpenRow::new(held))
     }
 }
 
@@ -581,7 +641,8 @@ fn empty(ui: &mut Ui) {
 
 /// The pass's shared facts, read before the cells.
 struct Pass {
-    before: TransformRow,
+    /// The row before the pass.
+    open: OpenRow,
     conversion: Conversion,
     bases: Bases,
     /// The row binding read no value: the fields show nothing, while gestures still start from the start box.
@@ -619,7 +680,8 @@ impl Cells<'_> {
             shown.0 = self.edit_target;
             Bases::default()
         };
-        Pass { before, conversion, bases, blank }
+        let open = bases.open(before);
+        Pass { open, conversion, bases, blank }
     }
 
     /// Writes `event` to the row and adds it, with the part it came from, to the pass's.
@@ -661,18 +723,18 @@ impl Cells<'_> {
         // A running gesture of this field is shown the value of the pass it began in, read against its start box then:
         // the host's write-back of the gesture's own values, or a start box it moves with them, must not look like the
         // app changing the field under it.
-        let running = pass.bases.0[field as usize];
+        let running = pass.bases.running[field as usize];
         let began = running.map(|base| Conversion { rect: base.rect, ..pass.conversion.clone() });
         let conversion = began.as_ref().unwrap_or(&pass.conversion);
         let (kind, decimals) = conversion.format(field);
         let bound = conversion.bound(field);
         let step = conversion.step(field);
-        let given = running.map_or(pass.before, |base| base.given);
-        let current = conversion.shown_row(&given, field);
+        let given = running.map_or(pass.open, |base| base.given);
+        let current = conversion.shown_open(&given, field);
         let codec = conversion.codec(&self.units, field);
         let unit = Label::from(self.units.symbol(kind));
         let percent = kind == UnitKind::Percent;
-        let menu = self.size_units.filter(|_| matches!(field, TransformField::W | TransformField::H));
+        let menu = self.size_units.filter(|_| field.is_size());
         let mut events = EditEvents::new();
         let mut picked = None;
         let mut submit = None;
@@ -721,12 +783,11 @@ impl Cells<'_> {
         // the next multiple may be shorter than the rounding (7.0556, shown as 7.06, goes up to 7.06), and dropping it
         // would leave every later press at the same value. On a side too thin to show, a step to 0 would collapse the box
         // and one to the end of the range would scale the linked side to its limit: neither applies.
-        let size = matches!(field, TransformField::W | TransformField::H);
-        let steps_to = |value: f64| stepped && !(size && (value == 0.0 || value.abs() >= bound));
+        let steps_to = |value: f64| stepped && !(field.is_size() && (value == 0.0 || value.abs() >= bound));
         // Each value counts as an edit from the one before it, so Up and Down in one pass end where they began, and a
-        // gesture begins from the last one. Every box is made from the pass's, since one through 0 has no way back. A step
-        // that ends a gesture counts from the value the gesture left: `current` is the one it was given at first.
-        let (mut held, mut row) = (current, pass.before);
+        // gesture begins from the last one. Every box is made from the pass's. A step that ends a gesture counts from the
+        // value the gesture left: `current` is the one it was given at first.
+        let (mut held, mut row) = (current, pass.open);
         for event in events {
             match event {
                 EditEvent::Set { after: Some(value), .. } => {
@@ -739,22 +800,20 @@ impl Cells<'_> {
                 EditEvent::Commit { after: Some(value), .. } | EditEvent::Cancel { before: Some(Mixed::Same(Some(value))), .. } => held = value,
                 _ => {}
             }
-            let lifted = lift(&mut pass.bases, &row, &pass.before, &given, conversion, field, event);
-            if let Some(lifted) = lifted {
-                match &lifted {
-                    EditEvent::Set { after: left, .. }
-                    | EditEvent::Commit { after: left, .. }
-                    | EditEvent::Cancel { before: Some(Mixed::Same(left)), .. } => row = *left,
-                    _ => {}
+            let Some((lifted, left)) = lift(&mut pass.bases, &row, &pass.open, &given, conversion, field, event) else { continue };
+            if let Some(left) = left {
+                pass.bases.flat = Some(left).filter(OpenRow::is_flat);
+                if !matches!(lifted, EditEvent::Update { .. }) {
+                    row = left;
                 }
-                self.report(cx, lifted, TransformSource::Field(field));
             }
+            self.report(cx, lifted, TransformSource::Field(field));
         }
     }
 
     /// The reference point picker, taking input when `live`; a pick moves the reference point to that point of the box.
-    fn reference(&mut self, ui: &mut Ui, cx: &mut BodyCx<'_>, pass: &Pass, compact: bool, live: bool) {
-        let anchor = pass.before.state.anchor_of_pivot().unwrap_or(Anchor9::Centre);
+    fn reference(&mut self, ui: &mut Ui, cx: &mut BodyCx<'_>, pass: &mut Pass, compact: bool, live: bool) {
+        let anchor = pass.open.open.state.anchor_of_pivot().unwrap_or(Anchor9::Centre);
         let mut picker =
             ReferencePoint::new(self.words.reference.clone(), Bind::given(Some(anchor))).enabled(self.enabled && live).look(self.reference_look);
         if compact {
@@ -762,9 +821,14 @@ impl Cells<'_> {
         }
         let shown = picker.show(ui);
         let Some(picked) = shown.value().copied().flatten() else { return };
-        let before = pass.before;
-        let state = BoxState::new(before.state.quad, before.state.point_at(picked));
-        let event = EditEvent::set(Mixed::Same(before), TransformRow { state, ..before }, self.name.clone(), None);
+        let before = pass.open;
+        // The open box moves so that its picked point is on the flat one, which stays where it is.
+        let (open, shown) = (before.open.state, before.row().state);
+        let pivot = open.point_at(picked);
+        let state = BoxState::new(open.quad, pivot).moved(shown.point_at(picked) - pivot);
+        let left = OpenRow { open: TransformRow { state, ..before.open }, ..before };
+        pass.bases.flat = Some(left).filter(OpenRow::is_flat);
+        let event = EditEvent::set(Mixed::Same(before.row()), left.row(), self.name.clone(), None);
         self.report(cx, event, TransformSource::Reference);
     }
 
@@ -945,7 +1009,7 @@ impl Cells<'_> {
 
     /// The panel form's leading cell of a row, while the reference point shows: the point on the first row, an empty
     /// cell below it.
-    fn lead(&mut self, ui: &mut Ui, cx: &mut BodyCx<'_>, pass: &Pass, first: &mut bool) {
+    fn lead(&mut self, ui: &mut Ui, cx: &mut BodyCx<'_>, pass: &mut Pass, first: &mut bool) {
         if !self.groups.reference {
             return;
         }
@@ -970,7 +1034,7 @@ impl Cells<'_> {
         };
         if divide(ui, groups.reference) {
             let live = self.reference_check(ui, cx);
-            self.reference(ui, cx, &pass, true, live);
+            self.reference(ui, cx, &mut pass, true, live);
         }
         if groups.position {
             self.field(ui, cx, &mut pass, TransformField::X, Form::Bar);
@@ -1002,42 +1066,45 @@ impl Cells<'_> {
 /// The share of a field's rounding under which a step is no change: the float noise of a skew read back at its limit.
 const STEP_NOISE: f64 = 1e-6;
 
-/// A field's event as an event of the row. `before` is the row the event starts from, `from` the one its box is made
-/// from and `given` the one whose value the field was given this pass. Every value of a gesture is made from the `from`
-/// it began with; a cancel restores the row it began from only while the fields still hold the gesture's base and the
-/// field's cancel restores something (a new edit target clears the bases, also when the earlier target is shown again; a
-/// document that moved restores nothing).
+/// A field's event as an event of the row, and the row it leaves when it changes the row. `before` is the row the event
+/// starts from, `from` the one its box is made from and `given` the one whose value the field was given this pass. Every
+/// value of a gesture is made from the `from` it began with; a cancel restores the row it began from only while the
+/// fields still hold the gesture's base and the field's cancel restores something (a new edit target clears the bases,
+/// also when the earlier target is shown again; a document that moved restores nothing).
 fn lift(
     bases: &mut Bases,
-    before: &TransformRow,
-    from: &TransformRow,
-    given: &TransformRow,
+    before: &OpenRow,
+    from: &OpenRow,
+    given: &OpenRow,
     conversion: &Conversion,
     field: TransformField,
     event: EditEvent<Option<f64>>,
-) -> Option<EditEvent<TransformRow>> {
+) -> Option<(EditEvent<TransformRow>, Option<OpenRow>)> {
     let slot = field as usize;
     match event {
         EditEvent::Begin { id, label, doc_key, .. } => {
-            bases.0[slot] = Some(Base { id, began: *before, from: *from, given: *given, rect: conversion.rect });
-            Some(EditEvent::begin(id, Mixed::Same(*before), label, doc_key))
+            bases.running[slot] = Some(Base { id, began: *before, from: *from, given: *given, rect: conversion.rect });
+            Some((EditEvent::begin(id, Mixed::Same(before.row()), label, doc_key), None))
         }
         EditEvent::Update { id, value: Some(value), .. } => {
             let from = bases.of(field, id).map_or(*from, |base| base.from);
-            Some(EditEvent::update(id, conversion.row(&from, field, value)))
+            let left = conversion.edit_open(&from, field, value);
+            Some((EditEvent::update(id, left.row()), Some(left)))
         }
         EditEvent::Commit { id, after: Some(value), .. } => {
             let (began, from) = bases.of(field, id).map_or((*before, *from), |base| (base.began, base.from));
-            bases.0[slot] = None;
-            Some(EditEvent::commit(id, Mixed::Same(began), conversion.row(&from, field, value)))
+            bases.running[slot] = None;
+            let left = conversion.edit_open(&from, field, value);
+            Some((EditEvent::commit(id, Mixed::Same(began.row()), left.row()), Some(left)))
         }
         EditEvent::Cancel { id, reason, before: restored, .. } => {
-            let began = restored.and_then(|_| bases.of(field, id)).map(|base| Mixed::Same(base.began));
-            bases.0[slot] = None;
-            Some(EditEvent::cancel(id, reason, began))
+            let began = restored.and_then(|_| bases.of(field, id)).map(|base| base.began);
+            bases.running[slot] = None;
+            Some((EditEvent::cancel(id, reason, began.map(|began| Mixed::Same(began.row()))), began))
         }
         EditEvent::Set { after: Some(value), label, doc_key, .. } => {
-            Some(EditEvent::set(Mixed::Same(*before), conversion.row(from, field, value), label, doc_key))
+            let left = conversion.edit_open(from, field, value);
+            Some((EditEvent::set(Mixed::Same(before.row()), left.row(), label, doc_key), Some(left)))
         }
         _ => None,
     }

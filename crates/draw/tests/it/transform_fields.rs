@@ -1059,6 +1059,145 @@ fn a_wheel_run_through_zero_after_a_step_in_the_same_pass_flips_the_box() {
     assert!(close(h.number("Width"), -1.0), "{}", h.number("Width"));
 }
 
+/// A W that a step, a typed value or a wheel run left at 0 takes the next value in a later pass, linked and unlinked,
+/// and a linked H follows it. Moving the box in between moves the box that comes back.
+#[trial]
+fn a_width_left_at_zero_opens_again() {
+    for linked in [true, false] {
+        let mut h = harness();
+        h.type_into("Width", "1");
+        h.host.borrow_mut().linked = linked;
+        h.fixture.idle(1);
+        let height = h.number("Height");
+
+        let down = h.stepped("Width", "1", Key::ArrowDown, Modifiers::NONE);
+        assert!(close(down, -1.0) && close(h.number("Width"), 0.0), "linked {linked}: a step to 0 applies: {down}");
+        h.type_into("X position", "130");
+        let field = h.target("Width");
+        h.fixture.click(&field);
+        h.fixture.key(Key::ArrowUp, Modifiers::NONE).idle(3);
+        assert!(close(h.number("Width"), 1.0), "linked {linked}: a step from 0 applies: {}", h.number("Width"));
+        assert!(close(h.number("Height"), height), "linked {linked}: H is back at {height}: {}", h.number("Height"));
+        assert!(close(h.number("X position"), 130.0), "linked {linked}: the move stays: {}", h.number("X position"));
+
+        h.type_into("Width", "0");
+        h.type_into("Width", "50");
+        assert!(close(h.number("Width"), 50.0), "linked {linked}: a value typed after 0 applies: {}", h.number("Width"));
+
+        h.type_into("Width", "1");
+        for (lines, end) in [(-1.0, 0.0), (-1.0, -1.0)] {
+            let over = h.target("Width").center();
+            h.fixture.frame(vec![moved(over)]);
+            h.fixture.frame(vec![wheel_lines(lines)]).idle(1);
+            h.fixture.advance(GESTURE_GAP * 2.0).idle(3);
+            assert!(close(h.number("Width"), end), "linked {linked}: a wheel run ends at {end}: {}", h.number("Width"));
+        }
+    }
+}
+
+/// The angle still reads while a side is 0, a step counts from it, and the box opens turned by it.
+#[trial]
+fn a_flat_box_keeps_its_angle_and_opens_turned() {
+    for (linked, side) in [(false, "Width"), (false, "Height"), (true, "Width")] {
+        let mut h = harness();
+        h.host.borrow_mut().linked = linked;
+        h.fixture.idle(1);
+        h.type_into("Angle", "30");
+        h.type_into(side, "0");
+        assert!(close(h.number("Angle"), 30.0), "{side}, linked {linked}: {}", h.number("Angle"));
+        let field = h.target("Angle");
+        h.fixture.click(&field);
+        h.fixture.key(Key::ArrowUp, Modifiers::NONE).idle(3);
+        h.type_into(side, "100");
+        let parts = h.parts();
+        assert!(
+            close(parts.angle, 31.0) && close(parts.skew_h, 0.0) && close(parts.h, 1.0) && close(parts.w, 1.0),
+            "{side}, linked {linked}: {parts:?}"
+        );
+    }
+}
+
+/// With the link turned on after an unlinked W of 0, a step of H applies to H and leaves W at 0.
+#[trial]
+fn a_linked_height_does_not_open_a_width_of_zero() {
+    let mut h = harness();
+    h.host.borrow_mut().linked = false;
+    h.fixture.idle(1);
+    h.type_into("Width", "0");
+    h.host.borrow_mut().linked = true;
+    h.fixture.idle(1);
+    let field = h.target("Height");
+    h.fixture.click(&field);
+    h.fixture.key(Key::ArrowUp, Modifiers::NONE).idle(3);
+    assert!(close(h.number("Width"), 0.0), "{}", h.number("Width"));
+    assert!(close(h.number("Height"), 101.0), "{}", h.number("Height"));
+    h.type_into("Height", "0");
+    h.type_into("Height", "50");
+    assert!(close(h.number("Width"), 0.0) && close(h.number("Height"), 50.0), "{}, {}", h.number("Width"), h.number("Height"));
+}
+
+/// A reference point picked while W is 0 leaves the flat box where it is, and W opens the box from that point.
+#[trial]
+fn a_reference_point_picked_on_a_flat_box_keeps_the_way_back() {
+    let mut h = harness_of(TransformRow::new(BoxState::from_rect(START), 0.0), Config { bar: true, ..plain() });
+    h.fixture.room(egui::vec2(1600.0, 400.0)).settle();
+    h.host.borrow_mut().linked = false;
+    h.fixture.idle(1);
+    h.type_into("Width", "0");
+    let flat = h.row().state;
+    let grid = h.target("Reference point").rect;
+    h.fixture.click_at(grid.min + grid.size() / 6.0).settle();
+    let picked = h.row().state;
+    assert_eq!((picked.quad, picked.pivot), (flat.quad, Point::new(100.0, 0.0)), "the pick moves the reference point only");
+    h.type_into("Width", "100");
+    assert!(close(h.parts().w, 1.0) && h.row().state.quad[0].distance(Point::new(100.0, 0.0)) < 1e-6, "{:?}", h.row());
+}
+
+/// A host whose start box follows the row leaves W no length to read a length against at 0: the box stays flat.
+#[trial]
+fn a_length_against_a_start_box_of_no_width_leaves_the_box_flat() {
+    let host = Rc::new(RefCell::new(TransformRow::new(BoxState::from_rect(START), 0.0)));
+    let shown = Rc::clone(&host);
+    let mut linked = false;
+    let pixels = RulerText::new(RulerUnits::new(1.0, Ticks::decimal(true)), UnitKind::Pixels);
+    let mut fixture = Fixture::new(move |ui| {
+        let row = &mut *shown.borrow_mut();
+        let start = Rect::from_points(row.state.quad[0], row.state.quad[2]);
+        TransformFields::new("Transform", Bind::bound(row), start, Bind::bound(&mut linked)).size_unit(SizeUnit::length(pixels, pixels)).show(ui);
+    });
+    fixture.settle();
+    for text in ["0", "50"] {
+        let width = fixture.by_label("Width").expect("the fields show Width");
+        fixture.click(&width);
+        fixture.key(Key::A, Modifiers::COMMAND);
+        fixture.type_text(text);
+        fixture.key(Key::Enter, Modifiers::NONE);
+        fixture.idle(3);
+        let quad = host.borrow().state.quad;
+        assert!(close(quad[0].distance(quad[1]), 0.0), "{text}: {quad:?}");
+    }
+}
+
+/// A gesture that opens a collapsed box and is canceled leaves the box collapsed, and the next step still opens it.
+#[trial]
+fn a_canceled_gesture_on_a_collapsed_box_keeps_the_way_back() {
+    let mut h = harness();
+    h.fixture.record_paint().settle();
+    h.type_into("Width", "0");
+    let caption = h.fixture.texts().iter().find(|painted| painted.text == "W").map(|painted| painted.rect.center()).expect("W's caption shows");
+    h.fixture.drag_hold_at(caption, egui::vec2(40.0, 0.0)).settle();
+    assert!(h.parts().w > 0.0, "the scrub opens the box: {:?}", h.parts());
+    craft_ui::runtime::edit::cancel_all(h.fixture.ctx(), CancelReason::Escape);
+    h.fixture.frame(Vec::new());
+    h.fixture.release_at(caption + egui::vec2(40.0, 0.0)).settle();
+    assert_eq!(ends(&h).1, 1, "{:?}", h.host.borrow().events);
+    assert!(close(h.number("Width"), 0.0), "{}", h.number("Width"));
+    let field = h.target("Width");
+    h.fixture.click(&field);
+    h.fixture.key(Key::ArrowUp, Modifiers::NONE).idle(3);
+    assert!(close(h.number("Width"), 1.0), "{}", h.number("Width"));
+}
+
 /// A box too thin to show a width takes no step: up, the range of W ends below the field's rounding, and a step cut to
 /// it would scale the linked height to its limit; down, a step to 0 would collapse the box.
 #[trial]

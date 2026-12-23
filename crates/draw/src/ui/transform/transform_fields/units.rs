@@ -1,7 +1,7 @@
 //! The W and H fields' units: [`SizeUnit`], the [`Conversion`] between box and field values, and the field limits.
 
-use super::{TransformField, TransformRow};
-use craft_behavior::geometry::quad::{BoxState, SKEW_LIMIT};
+use super::{OpenRow, TransformField, TransformRow};
+use craft_behavior::geometry::quad::{BoxState, Homography, SKEW_LIMIT};
 use craft_behavior::kurbo::{Rect, Size, Vec2};
 use craft_behavior::{NumberCodec, RulerUnits};
 use craft_ui::canvas::{CanvasRulers, RulerText};
@@ -21,6 +21,8 @@ const PERCENT_DECIMALS: usize = 2;
 const STEP_DECIMALS: usize = 11;
 /// The side of the box, in document units, a typed percentage reads against when the box has none.
 const NO_SIDE: f64 = 1.0;
+/// The scale under which a side is 0.
+const NO_SCALE: f64 = 1e-9;
 
 /// The unit of the W and H fields.
 #[derive(Clone, Debug, PartialEq)]
@@ -265,6 +267,40 @@ impl Conversion {
         TransformRow { state, skew_v, half_turn_scales }
     }
 
+    /// What `field` shows for `row`: 0 for a flat side, and the open box's value for the rest.
+    pub(super) fn shown_open(&self, row: &OpenRow, field: TransformField) -> f64 {
+        if field.axis().is_some_and(|axis| row.flat[axis]) { 0.0 } else { self.shown_row(&row.open, field) }
+    }
+
+    /// `row` after `field` is set to `value`. A W or H of 0 flattens its side, linked both sides, and the next value of
+    /// that side opens it again from the size it had. A box that has no size to scale is edited as it is. A flat side
+    /// stays flat while the start box has no length along it to read a length against.
+    pub(super) fn edit_open(&self, row: &OpenRow, field: TransformField, value: f64) -> OpenRow {
+        let mut to = *row;
+        if let Some(axis) = field.axis() {
+            let other = 1 - axis;
+            let sized = Homography::unit_to_quad(row.open.state.quad).and_then(|map| map.inverse()).is_some();
+            if sized && (value / self.per_factor(axis)).abs() < NO_SCALE {
+                if self.linked && !row.flat[other] {
+                    to.flat[other] = true;
+                    to.together = true;
+                }
+                to.flat[axis] = true;
+                return to;
+            }
+            if row.flat[axis] {
+                if matches!(self.size, SizeUnit::Length { .. }) && self.side(axis) < NO_SCALE {
+                    return to;
+                }
+                to.flat[axis] = false;
+                to.flat[other] &= !(self.linked && row.together);
+                to.together = false;
+            }
+        }
+        to.open = self.row(&row.open, field, value);
+        to
+    }
+
     /// The reader of typed text for `field`: the field's own unit spellings, and for lengths and percentages every
     /// other pixel and length unit, converted through the document's resolution. A percentage is read against the
     /// box's side before the transform; for X and Y against the document's side when it is known.
@@ -308,5 +344,5 @@ pub(crate) fn size_unit_of(unit: UnitKind, ruler: RulerText, points: f64) -> Siz
 }
 
 fn nonzero(v: f64) -> f64 {
-    if v.abs() < 1e-9 { 1e-9_f64.copysign(if v == 0.0 { 1.0 } else { v }) } else { v }
+    if v.abs() < NO_SCALE { NO_SCALE.copysign(if v == 0.0 { 1.0 } else { v }) } else { v }
 }

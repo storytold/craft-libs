@@ -14,6 +14,7 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - Up and Down that arrive in one frame both apply, so the field ends where it began. An arrow key that takes a running
   wheel turn back to the value it began from applies too.
 - A wheel turn that begins in the frame another one ends, or in the frame of an arrow key, is no longer canceled.
+- A W or H left at 0 takes the next value, stepped, typed or dragged. The box used to stay collapsed.
 - `NumberOutput::stepped` reports that a key, a step button or an assistive step ran in the pass and that no value was
   set whole after it.
 
