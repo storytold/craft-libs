@@ -409,12 +409,40 @@ fn marquee_corners_follow_constraint_and_modifiers() {
     let events = stroke(&mut marquee, (10.0, 10.0), (50.0, 40.0), NONE, NONE);
     assert_eq!(events, [commit((10.0, 10.0, 50.0, 30.0), SelectionOperation::New)]);
 
+    // photocraft#27082: past the document's edges (400 x 300) the box keeps its ratio inside it, also from a press
+    // outside and between pixels, and the outline of the drag is what the release commits.
+    for ratio in [(2.0, 1.0), (1.0, 1.0), (16.0, 9.0)] {
+        marquee.tool_mut().tool().constraint(Constraint::Ratio(ratio.0, ratio.1));
+        for (from, to) in
+            [((340.4, 100.5), (480.0, 290.0)), ((300.0, 250.6), (390.0, 420.0)), ((-60.0, 100.0), (200.0, 260.0)), ((450.0, 350.0), (100.3, 40.7))]
+        {
+            down(&mut marquee, from, NONE);
+            drag_to(&mut marquee, to, NONE);
+            let shown = marquee.tool().phase();
+            up(&mut marquee, to, NONE);
+            let rect = committed_rect(&marquee.tool_mut().events());
+            assert_eq!(shown, SelectPhase::Marquee { rect: Some(rect) }, "{ratio:?} {from:?} to {to:?}");
+            assert!(Rect::new(0.0, 0.0, 400.0, 300.0).union(rect).size() == kurbo::Size::new(400.0, 300.0), "inside: {rect:?}");
+            let off = (rect.width() - rect.height() * ratio.0 / ratio.1).abs();
+            assert!(off <= if ratio.0 == ratio.1 { 0.0 } else { 1.0 + ratio.0 / ratio.1 }, "{ratio:?} {from:?} to {to:?}: {rect:?}");
+        }
+    }
+
     marquee.tool_mut().tool().constraint(Constraint::Size(10.0, 10.0));
     let events = stroke(&mut marquee, (20.0, 20.0), (40.4, 60.4), NONE, NONE);
     assert_eq!(events, [commit((40.0, 60.0, 50.0, 70.0), SelectionOperation::New)], "the box follows the pointer");
     // #6015: Fixed Size between pixels is exactly its size.
     let fixed = committed_rect(&stroke(&mut marquee, (20.3, 20.6), (40.7, 60.2), NONE, NONE));
     assert_eq!((fixed.width(), fixed.height()), (10.0, 10.0), "{fixed:?}");
+
+    // photocraft#27082: a Fixed Ratio ellipse and a Normal rectangle still run past the edge.
+    let mut ellipse = rig("Marquee", MarqueeTool::new(MarqueeKind::Ellipse), Fake::empty());
+    ellipse.tool_mut().tool().constraint(Constraint::Ratio(1.0, 1.0));
+    let events = stroke(&mut ellipse, (340.0, 100.0), (480.0, 290.0), NONE, NONE);
+    assert_eq!(events, [SelectEvent::commit(SelectionShape::Ellipse(Rect::new(340.0, 100.0, 480.0, 240.0)), SelectionOperation::New)]);
+    marquee.tool_mut().tool().constraint(Constraint::Free);
+    let events = stroke(&mut marquee, (340.0, 100.0), (480.0, 290.0), NONE, NONE);
+    assert_eq!(events, [commit((340.0, 100.0, 480.0, 290.0), SelectionOperation::New)]);
 
     // With a selection the press modifiers pick the operation and neither square nor centre.
     let mut marquee = rig("Marquee", MarqueeTool::new(MarqueeKind::Rectangle), Fake::selected(Rect::new(300.0, 250.0, 350.0, 290.0)));

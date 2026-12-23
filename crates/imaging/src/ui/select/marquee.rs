@@ -76,6 +76,8 @@ struct MarqueePress {
 ///   they square and centre from the first move. The corner snaps to View > Snap To targets ([`snapping`](Self::snapping) picks the kinds). Space held moves the
 ///   whole marquee, whose box snaps. The rectangle is on whole pixels, exactly as the release commits it; the readout
 ///   beside the pointer shows W and H.
+/// - A Fixed Ratio rectangle stays inside the document at its ratio, also when the press is outside it; an ellipse
+///   may run past the edge.
 /// - A release without a drag, or with no area, is a click: [`SelectEvent::Deselect`]. With Fixed Size a click
 ///   places the box there.
 /// - [`MarqueeKind::SingleRow`] and [`MarqueeKind::SingleColumn`] select the pixel row (column) under the pointer
@@ -191,27 +193,41 @@ impl MarqueeTool {
         if square {
             // The corners run from the press point towards the pointer, whichever way Alt centres them.
             rect = square_pixels(rect, a, b);
+            if self.stays_inside() {
+                rect = square_inside(rect, press.size);
+            }
         }
         (rect.width() > 0.0 && rect.height() > 0.0).then_some(rect)
+    }
+
+    /// Whether the marquee stays inside the document at its ratio: a Fixed Ratio rectangle, as in the reference; its
+    /// ellipse runs past the edge (photocraft#27082).
+    fn stays_inside(&self) -> bool {
+        self.kind == MarqueeKind::Rectangle && matches!(self.constraint, Constraint::Ratio(w, h) if w > 0.0 && h > 0.0)
     }
 
     /// Follows the pointer to document point `raw` (unsnapped): the gesture records the keys, and once begun sizes the
     /// marquee to the snapped pointer, or with Space held moves the whole box by the pointer's step and then onto
     /// what the box snaps to.
     fn follow(&mut self, pointer: &ToolPointer, raw: Point, cx: &mut ToolContext<'_>) {
-        let (constraint, kind) = (self.constraint, self.kind);
+        let (constraint, kind, stays_inside) = (self.constraint, self.kind, self.stays_inside());
         let space = cx.held(Key::Space) && !kind.is_line();
         let at = if space { raw } else { cx.snap_to(raw, self.snap.corners(kind)) };
         let Some(press) = self.press.as_mut() else { return };
         press.gesture.follow(Some(pointer.pos), pointer.mods);
         press.last = at;
         if press.gesture.has_begun() && !kind.is_line() {
-            let mut corners = press.gesture.size_to(at, space, constraint);
+            let canvas = Rect::new(0.0, 0.0, f64::from(press.size[0]), f64::from(press.size[1]));
+            let size_to = |gesture: &mut MarqueeGesture, at: Point| match stays_inside {
+                true => gesture.size_to_inside(at, space, constraint, canvas),
+                false => gesture.size_to(at, space, constraint),
+            };
+            let mut corners = size_to(&mut press.gesture, at);
             if space {
                 let by = cx.snap_rect(corners.rect());
                 if by != Vec2::ZERO {
                     // A second Space step by the snap offset moves both corners by it.
-                    corners = press.gesture.size_to(at + by, true, constraint);
+                    corners = size_to(&mut press.gesture, at + by);
                 }
             }
             press.corners = Some(corners);
@@ -224,6 +240,15 @@ impl MarqueeTool {
         let (words, units) = (cx.words::<SelectWords>(), cx.units());
         cx.readout(vec![(words.width.clone(), units.pixels(rect.width())), (words.height.clone(), units.pixels(rect.height()))]);
     }
+}
+
+/// The whole-pixel square `rect` inside a document of `size`: evening out the sides of a square pressed between pixels
+/// can put it a pixel past the edge that its corners stop at, so it is moved back by that pixel.
+fn square_inside(rect: Rect, size: [u32; 2]) -> Rect {
+    let [w, h] = size.map(f64::from);
+    let side = rect.width().min(w).min(h);
+    let (x, y) = (rect.x0.min(w - side).max(0.0), rect.y0.min(h - side).max(0.0));
+    Rect::new(x, y, x + side, y + side)
 }
 
 /// The one-pixel row (column) under `at`, kept on the canvas, across the whole `size`.
