@@ -162,9 +162,10 @@ impl DoubleOpen {
 
     /// A double-click opens on press but still activates on a click release. A real hold or drag
     /// loses that exception. Only a pass with the button still `down` times the hold: a quick release
-    /// the press machine delivers in a later pass must not become a hold by that delay.
+    /// the press machine delivers in a later pass must not become a hold by that delay, and neither must a release
+    /// seen while a newer press holds the button: `down` then belongs to that press, not to the one that ended.
     fn activates_as_click(&mut self, phase: PressPhase, down: bool, now: f64, hold_delay: f64) -> bool {
-        if down && phase.start().is_some_and(|start| now >= start.time + hold_delay) {
+        if down && phase.button_down() && phase.start().is_some_and(|start| now >= start.time + hold_delay) {
             self.click_opening = false;
         }
         self.click_opening
@@ -507,7 +508,8 @@ impl<T: Value + 'static> Component for FlyoutButton<'_, T> {
             };
             // A reveal of another tool than the shown one opens the flyout on its row; it selects nothing.
             let reveal = self.reveal_row.is_some_and(|at| at != shown_at);
-            if (away || reveal || double_open) && !menu.is_open(cx) {
+            // One-tool slots opt in to double-click only, never ordinary drag or reveal.
+            if (double_open || (self.has_flyout() && (away || reveal))) && !menu.is_open(cx) {
                 menu.open(cx);
             }
             open = menu.is_open(cx);

@@ -329,6 +329,11 @@ pub struct Scoped {
     pub(crate) view_line: Option<ViewLine>,
     /// The memoized view whose direct children are allocated in this room.
     pub(crate) memo_child_owner: Option<Id>,
+    /// The group whose toggles one drag sweeps, when it is not the layout a toggle stands in: that of the enclosing
+    /// container with `ContainerProps::toggle_sweep`, or for what a labeled row shows, the group the row itself stands in.
+    /// A container with a header, a collection's row and a popup, dialog or window opened inside start without one.
+    /// Part of `memo_scope_key`: a memoized view keeps the groups of its toggles (`replay::Facts::sweep_groups`).
+    pub(crate) sweep_group: Option<Id>,
     /// A rule precedes the start of the body this scope opens: its container draws one under its header, or draws
     /// nothing of its own and itself follows one. The body's layout opens its flow start with it.
     pub(crate) after_rule: bool,
@@ -679,6 +684,7 @@ impl Scoped {
         self.cell_fills = CellFill::Own;
         self.least = false;
         self.bracket = None;
+        self.sweep_group = None;
         self.measure = None;
         self.arena = None;
         self.roving = None;
@@ -887,6 +893,7 @@ impl Scoped {
             // compare `EnvKey`, so a size measured for another OS must not match.
             key.feed_hash(&self.os);
             key.feed_hash(&(self.arena, self.roving, self.item, self.row, self.scroll_owner.map(|owner| (owner.id, owner.view))));
+            key.feed_hash(&self.sweep_group);
             // The scale only: a zoom re-measures, a pan moves the settled region, which the layer's transform places.
             key.feed_hash(&self.view_scale.to_bits());
             self.footer_slot.map(|slot| (slot.owner, slot.size)).key(&mut key);
@@ -1119,6 +1126,7 @@ impl Env {
                 view_cell: None,
                 view_line: None,
                 memo_child_owner: None,
+                sweep_group: None,
                 after_rule: false,
                 column_row: false,
                 bracket: None,
