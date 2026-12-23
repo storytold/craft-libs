@@ -225,6 +225,10 @@ fn a_buffer_needs_a_bitrate_and_a_picture_interval() {
     let rate = RateControl::Vbr { target_kbps: 1200, max_kbps: 2400 };
     assert!(refused(rate, 99_999).contains("100000 bits"));
     assert_eq!(refused(rate, 100_000), "");
+    // 33,366 2/3 bits a picture
+    let ntsc = |bits| Encoder::new(EncoderConfig { fps_num: 30000, fps_den: 1001, ..config(RateControl::Cbr { kbps: 1000 }, Some(bits)) });
+    assert!(ntsc(33_366).is_err());
+    assert!(ntsc(33_367).is_ok());
     // a first pass has the same settings as the second
     assert!(Encoder::new(EncoderConfig { pass: Pass::First, ..config(rate, Some(100_000)) }).is_ok());
 }

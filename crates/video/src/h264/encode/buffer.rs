@@ -58,11 +58,6 @@ impl Buffer {
         }
     }
 
-    /// Bits that enter the buffer in one picture interval, rounded down.
-    pub fn per_picture(&self) -> u64 {
-        self.vbv.per_picture()
-    }
-
     /// The most bits the picture coded next may have.
     pub fn max_bits(&self) -> u64 {
         self.vbv.max_bits()
@@ -70,11 +65,11 @@ impl Buffer {
 
     /// The first quantiser in `qps`, or its last, at which the picture planned next, and then the pictures of a second
     /// as `cost` expects them, find their bits in the buffer. An IDR picture comes `to_idr` pictures after the next
-    /// one, and `qscale` is the qscale of the P frames that go with a QP of the next picture.
+    /// one in coding order, and `qscale` is the qscale of the P frames that go with a QP of the next picture.
     pub fn plan(&self, qps: RangeInclusive<f64>, cost: &Costs, to_idr: u64, qscale: impl Fn(f64) -> f64) -> f64 {
-        let queued: f64 = self.queued.iter().sum();
-        let level = self.vbv.max_bits() as f64 - queued + self.queued.len() as f64 * self.interval;
-        self.fit(level.min(self.size), self.ahead, qps, cost, to_idr, qscale)
+        // input stops while the buffer is full, also between the pictures that are queued
+        let level = self.queued.iter().fold(self.vbv.max_bits() as f64, |l, bits| (l - bits + self.interval).min(self.size));
+        self.fit(level, self.ahead, qps, cost, to_idr, qscale)
     }
 
     /// [`Self::plan`] for the picture coded last, whatever has a quantiser after it, and for the quarter second from it
@@ -172,6 +167,16 @@ mod tests {
         // it took less than expected, and is accounted for once
         b.remove(SliceType::B, 1.0, 100_000);
         assert_eq!((b.max_bits(), plan(&b, one, 12)), (1_000_000, 0.0));
+    }
+
+    #[test]
+    fn what_does_not_fit_a_full_buffer_is_lost_between_queued_pictures() {
+        let mut b = buffer();
+        b.queue(1_000.0);
+        b.queue(800_000.0);
+        // full again after the first; 300 kbit after the second, not 399
+        let one = Costs { next: 480_000.0, inter: 0.0, intra: 0.0 };
+        assert_eq!(plan(&b, one, 12), 6.0);
     }
 
     #[test]

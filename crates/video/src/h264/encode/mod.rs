@@ -166,11 +166,13 @@ pub struct EncoderConfig {
     /// stream is for. It fills at `kbps` or `max_kbps` and is full when the first picture is decoded; from then on
     /// every picture, one picture interval after the one before it, is complete in it at its decoding time. A picture
     /// that comes out too large for that is coded again with a coarser quantiser; only one that is too large at the
-    /// coarsest (a [`Packet::qp`] of 51) stays so.
+    /// coarsest (a [`Packet::qp`] of 51) stays so. The decoder has to wait for that one, and the pictures after it are
+    /// in time from there on.
     ///
     /// `None` (the default): the encoder aims at a buffer of one (`Cbr`) or two (`Vbr`) seconds at that bitrate, and a
-    /// picture that comes out larger than expected can overrun it. The size is not written to the stream, and a first
-    /// pass does not use it.
+    /// picture that comes out larger than expected can overrun it. The size is not
+    /// signalled to the decoder (no HRD parameters; the settings text in the encoder's SEI names it), and a first pass
+    /// does not use it.
     pub vbv_buffer_bits: Option<u32>,
     /// Maximum distance between IDR frames.
     pub keyint: u32,
@@ -327,8 +329,8 @@ impl EncoderConfig {
         let (vbv, buffer) = match (self.vbv_buffer_bits, self.rate) {
             (None, _) => (vbv, None),
             (Some(bits), RateControl::Cbr { kbps } | RateControl::Vbr { max_kbps: kbps, .. }) => {
-                let interval = Buffer::new(bits, kbps, (self.fps_num, self.fps_den), self.keyint).per_picture();
-                if u64::from(bits) < interval {
+                let interval = (u128::from(kbps) * 1000 * u128::from(self.fps_den)).div_ceil(u128::from(self.fps_num.max(1)));
+                if u128::from(bits) < interval {
                     return Err(Error::InvalidConfig(format!(
                         "a VBV buffer of {bits} bits holds less than one picture interval at {kbps} kbit/s ({interval} bits)"
                     )));
@@ -1072,7 +1074,7 @@ impl<P: Pixel> Core<P> {
             SliceType::I => input.cplx.intra,
             _ => input.cplx.inter,
         } as f64;
-        let (to_idr, coarsest, finest) = (self.to_idr(&input), self.coarsest(st), self.finest(st));
+        let (to_idr, coarsest, finest) = (self.to_idr(queued), self.coarsest(st), self.finest(st));
         if let Some(buffer) = &self.buffer {
             self.rc.forget_simpler(input.cplx, &buffer.seen);
         }
@@ -1117,9 +1119,10 @@ impl<P: Pixel> Core<P> {
         Job { input, st, idr, asked, qpf, qp, cplx, aq, hdr, nal_ref_idc, l0, l1, poc, rec: Some(rec), mbs, results: Vec::new() }
     }
 
-    /// How many pictures after `input` the next IDR picture comes at the latest.
-    fn to_idr(&self, input: &Input<P>) -> u64 {
-        (self.last_idr + u64::from(self.cfg.keyint)).saturating_sub(input.display).max(1)
+    /// With `queued` pictures planned and not coded yet: how many pictures after the one planned now the next IDR picture
+    /// comes at the latest, in coding order. An IDR picture has the same place in both orders, as no picture is moved across it.
+    fn to_idr(&self, queued: usize) -> u64 {
+        (self.last_idr + u64::from(self.cfg.keyint)).saturating_sub(self.coded_count + queued as u64).max(1)
     }
 
     /// The coarsest QP a picture of type `st` is given to save bits for the pictures after it. The B-frames come right
@@ -1193,7 +1196,7 @@ impl<P: Pixel> Core<P> {
         } else {
             cost.inter *= off;
         }
-        let qpf = buffer.plan_again(job.qpf..=self.coarsest(job.st), &cost, self.to_idr(&job.input), p_qscale);
+        let qpf = buffer.plan_again(job.qpf..=self.coarsest(job.st), &cost, self.to_idr(0), p_qscale);
         // a small difference is left to the pictures after it
         if qpf >= job.qpf + REPLAN { qpf } else { job.qpf }
     }
