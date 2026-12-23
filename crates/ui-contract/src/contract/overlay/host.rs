@@ -181,7 +181,8 @@ fn area_id(id: Id) -> Id {
 
 /// The overlay host: shows `body` on an egui layer for `layer` and decides its dismissal. A layer opened in a palette
 /// window shows in a popup window of its own ([`host_in_popup`]); a full-window layer covers its own window. A popup a
-/// palette window would cover is also painted above the palettes ([`windows::lift_layer`]).
+/// palette window would cover, and a modal a document window would cover, is also painted above them
+/// ([`windows::lift_layer`]).
 pub(crate) fn host(ctx: &Context, layer: &Layer<'_>, body: &mut dyn FnMut(&mut Ui)) -> LayerOut {
     if !layer.overlay.is_full_window()
         && let Some(popup) = windows::popup_room(ctx)
@@ -282,7 +283,9 @@ pub(crate) fn host(ctx: &Context, layer: &Layer<'_>, body: &mut dyn FnMut(&mut U
     if overlay.rank.is_modal() && appears {
         overlay::close_popups_under_modal(ctx, layer.id);
     }
-    let liftable = matches!(overlay.rank, Rank::Popup | Rank::Tooltip);
+    // A full-window layer replaces its window's content, title bar included, so it stays in the window.
+    let modal = overlay.rank.is_modal() && !overlay.is_full_window();
+    let liftable = modal || matches!(overlay.rank, Rank::Popup | Rank::Tooltip);
     if liftable {
         windows::begin_liftable(ctx, layer.id);
     }
@@ -354,6 +357,7 @@ pub(crate) fn host(ctx: &Context, layer: &Layer<'_>, body: &mut dyn FnMut(&mut U
                 opacity: layer.fade * overlay.opacity,
                 fading: layer.fade < 1.0,
                 tooltip: overlay.rank == Rank::Tooltip,
+                modal,
                 takes_pointer: spec.interactable,
             },
         );

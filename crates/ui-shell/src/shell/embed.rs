@@ -71,7 +71,7 @@ pub fn logic(ctx: &Context, close_requested: impl FnOnce() -> CloseDecision) {
 }
 
 /// Each pass of the root window, from eframe's `App::ui`, before the app's UI: hands the runtime the root's native
-/// window (`window`, eframe's `Frame`) where the runtime drives it (Windows), and fits the root window to its monitor
+/// window (`window`, eframe's `Frame`) where the runtime drives it (Windows) or gives its floating windows an owner (X11), and fits the root window to its monitor
 /// once the monitor is known. Native only: in the browser the page owns the canvas's size and there is no native
 /// window.
 #[cfg(not(target_arch = "wasm32"))]
@@ -82,7 +82,9 @@ pub fn before_ui(ctx: &Context, window: &impl raw_window_handle::HasWindowHandle
     }
     #[cfg(windows)]
     windows::route_root(ctx, || craft_window::native::NativeWindow::of_handle(window));
-    #[cfg(not(windows))]
+    #[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd"))]
+    windows::note_x11_root(ctx, || craft_window::native::X11Window::of_handle(window));
+    #[cfg(target_os = "macos")]
     let _ = window;
     fit_once(ctx);
 }

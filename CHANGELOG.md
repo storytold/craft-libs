@@ -4,6 +4,15 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-contract, craft-ui-shell, craft-window: a floating document window stays in front of the main window
+
+- A `DocumentWindow` at `WindowLevel::Palette` belongs to the window it was opened from: owned on Windows, marked with
+  `WM_TRANSIENT_FOR` on X11. It stays in front of the main window while a dialog is open and while another app is active,
+  and does not cover that app. Before, it went behind the main window in both cases.
+- An app-modal layer that such a window overlaps also shows in a window above it, as menus do. Where that window cannot
+  open, the document makes way for the dialog as before, or hides where its owner keeps it in front.
+- `WindowSpec::owned` applies to a document window at the palette level too.
+
 ### craft-ui-contract, craft-ui-widgets, craft-ui-patterns: a drag sets the check boxes of a group of rows
 
 - In a preferences page, a drag that starts on a check box sets every enabled check box of the same group it passes to

@@ -7,6 +7,8 @@ use super::logic;
 use super::shell::{base_shell, os_of, window_info};
 use super::spec::{Standing, WindowLevel};
 use super::{HandOff, Record, SEARCH_EVERY, shared};
+#[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd"))]
+use crate::runtime::egui::repaint;
 use crate::runtime::egui::{pass, viewports};
 use crate::runtime::frame::{PerViewport, Stored};
 use craft_host::target::{Caps, DoubleClick, Os, WindowState};
@@ -209,9 +211,10 @@ fn level_of(ctx: &Context, viewport: ViewportId) -> WindowLevel {
 
 /// How `viewport`'s window at `level` stands given its OS ownership and the app's current state.
 fn standing(ctx: &Context, viewport: ViewportId, level: WindowLevel) -> Standing {
-    let has_os_owner = PerViewport::<Record>::with(ctx, viewport, |record| record.has_os_owner);
+    let os = os_of(ctx);
+    let kept_above_owner = PerViewport::<Record>::with(ctx, viewport, |record| record.kept_above_owner(os));
     let app = shared(ctx, |shared| shared.app);
-    level.standing(app.modal_lowers(ctx, viewport), app, os_of(ctx), has_os_owner)
+    level.standing(app.modal_lowers(ctx, viewport), app, os, kept_above_owner)
 }
 
 /// Applies `opacity` to the OS window. A faded window is told again in every pass, because the window system's own
@@ -297,6 +300,46 @@ pub fn route_root(ctx: &Context, handle: impl FnOnce() -> Option<NativeWindow>) 
         route_hit_test(ctx, ViewportId::ROOT);
         keep_borderless(ctx, ViewportId::ROOT);
     }
+}
+
+/// Keeps the X11 window that owns the app's floating windows, the root window `window` names.
+#[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd"))]
+#[doc(hidden)]
+pub fn note_x11_root(ctx: &Context, window: impl FnOnce() -> Option<craft_window::native::X11Window>) {
+    if shared(ctx, |shared| shared.x11_root.is_none()) {
+        let window = window();
+        shared(ctx, |shared| shared.x11_root = window);
+    }
+}
+
+/// Marks the owned document window or lifted modal `viewport` as belonging to the root window on X11, where egui's owner
+/// does nothing, so the window manager keeps it above the root. Runs after the window's pass until it succeeds: the
+/// window manager lists a new window some time after it opened, and it is found by its title, which may just have changed.
+#[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd"))]
+pub(super) fn own_on_x11(ctx: &Context, viewport: ViewportId) {
+    /// The searches before the window counts as one the window manager does not list, and the seconds after the first
+    /// of them, which double with each.
+    const X11_SEARCHES: i32 = 7;
+    const X11_SEARCH_SECONDS: f64 = 0.05;
+    let Some(root) = shared(ctx, |shared| shared.x11_root) else { return };
+    let now = pass::now(ctx);
+    let title = PerViewport::<Record>::with(ctx, viewport, |record| {
+        let floats = record.kind == Some(craft_host::target::WindowKind::Document) || record.lifted;
+        let wanted = floats && record.has_os_owner && record.owner == Some(ViewportId::ROOT) && !record.x11_owned && record.facts.is_some();
+        let (tries, due) = record.x11_search;
+        record.title.clone().filter(|_| wanted && tries < X11_SEARCHES && now >= due)
+    });
+    let Some(title) = title else { return };
+    let owned = root.own_titled(&title);
+    let wait = PerViewport::<Record>::with(ctx, viewport, |record| {
+        record.x11_owned = owned;
+        let tries = record.x11_search.0;
+        let wait = X11_SEARCH_SECONDS * 2f64.powi(tries);
+        record.x11_search = if owned { (0, 0.0) } else { (tries + 1, now + wait) };
+        wait
+    });
+    // An owned window stands at another level.
+    repaint::request_after(ctx, ViewportId::ROOT, if owned { 0.0 } else { wait });
 }
 
 /// The OS took the press that started a move or resize of `viewport`'s window: [`input_hook`] ends it once the system

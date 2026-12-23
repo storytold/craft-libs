@@ -48,6 +48,8 @@ pub(crate) use host::{clear_source_pointer, end_tracked_move, note_moved_pointer
 #[cfg(feature = "testing")]
 pub(crate) use lift::has_lift_state;
 pub(crate) use lift::{LiftOpen, LiftedButtons, begin_liftable, finish_lifted_input, keep_lifted_ghost, lift_layer, lifted_input};
+#[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd"))]
+pub use native::note_x11_root;
 #[cfg(windows)]
 #[doc(hidden)]
 pub use native::route_root;
@@ -170,6 +172,9 @@ pub(crate) struct Shared {
     modal_focus: Option<f64>,
     /// The frame when the last root pass's top modal opened.
     modal_opened: Option<u64>,
+    /// The root window's X11 window, which owns the floating document windows there.
+    #[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd"))]
+    x11_root: Option<craft_window::native::X11Window>,
     /// The app-modal and popup layers the root window showed in the last root pass, which the palette windows yield to
     /// ([`PalettesYield`]).
     palettes_yield: PalettesYield,
@@ -218,6 +223,11 @@ pub(crate) struct Record {
     owned: bool,
     /// Whether the builder names an opener that has an OS window in the current pass.
     has_os_owner: bool,
+    /// Whether the X11 window was marked as belonging to the root window ([`native::own_on_x11`]).
+    x11_owned: bool,
+    /// How often the X11 window was looked for in vain, and the pass time of the next search.
+    #[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd"))]
+    x11_search: (i32, f64),
     /// How many times this viewport's OS window has counted as recreated. The root window's count stays zero.
     recreations: u64,
     /// The owner's recreation count when this viewport last built its window with an owner.
@@ -339,6 +349,13 @@ pub(crate) struct Record {
     /// The window an Escape nothing in this one takes goes to: the one it was opened from, where its spec says so
     /// (`WindowSpec::hands_on_cancel`).
     cancel_to: Option<ViewportId>,
+}
+
+impl Record {
+    /// Whether the window system keeps the window above its owner's.
+    fn kept_above_owner(&self, os: Os) -> bool {
+        self.has_os_owner && (os == Os::Windows || self.x11_owned)
+    }
 }
 
 /// The raise of the window holding an app-modal layer above the palettes the modal lowered. The raise goes out in the
@@ -927,6 +944,10 @@ pub(crate) fn begin(ctx: &Context) {
     if (dropped_press || gained_focus)
         && let Some(modal) = blocking_modal(ctx)
     {
+        // The window system brought the window forward with the focus: a modal shown above it comes in front again.
+        if gained_focus {
+            PerViewport::<Record>::with(ctx, viewport, |record| record.in_front_since = record.in_front_since.map(|_| frame));
+        }
         if dropped_press {
             restore_modal_owners(ctx, modal);
         }
@@ -1649,10 +1670,11 @@ fn follow_activity(ctx: &Context) -> bool {
         repaint::request_after(ctx, ViewportId::ROOT, ACTIVE_POLL_SECONDS);
     }
     let frame = pass::root_frame_nr(ctx);
+    let documents_yield = modal.is_some_and(|modal| !lift::lifts_modal_of(ctx, modal));
     let (repaint, raise) = shared(ctx, |shared| {
         shared.stacking.retain(|viewport| windows.contains(viewport) && !focused.contains(viewport));
         shared.stacking.extend(&focused);
-        let app = AppState { away, modal, minimized };
+        let app = AppState { away, modal, minimized, documents_yield };
         let lowered = std::mem::take(&mut shared.lowered);
         let anew = std::mem::take(&mut shared.lowered_anew) || lowered.iter().any(|viewport| !shared.stood_lowered.contains(viewport));
         let modal_changed = app.modal != shared.app.modal;

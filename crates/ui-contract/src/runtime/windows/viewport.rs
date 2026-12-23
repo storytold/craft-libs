@@ -107,6 +107,7 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
         let level = *record.level.get_or_insert(spec.level);
         record.owned = (record.owned && spec.kind != WindowKind::Document) || owned_by_opener(spec, level, opener_has_window);
         record.has_os_owner = record.owned && opener_has_window;
+        record.x11_owned &= record.has_os_owner && owner == ViewportId::ROOT;
         record.owner = Some(owner);
         record.kind = Some(spec.kind);
         record.passes_pointer = spec.passes_pointer;
@@ -132,7 +133,7 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
         // The builder names the current opener while owned. After conversion it names itself to replace the old owner.
         // Eframe opens a self-owned viewport without an owner, and resolves a windowless root to no OS owner.
         let builder_owner = record.owned.then_some(owner).or_else(|| record.builder.as_ref()?.owner.map(|_| viewport));
-        (level.standing(modal_lowers, state, os, record.has_os_owner), record.owned, builder_owner)
+        (level.standing(modal_lowers, state, os, record.kept_above_owner(os)), record.owned, builder_owner)
     });
     let app = app_id(ctx);
     let mut builder = viewports::builder(&viewports::Spec {
@@ -181,7 +182,7 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
     // its window shows.
     let (root_modal, popup) = yields_to_root_layers(ctx, viewport);
     // On Windows palettes and owned tools also yield to modals in their OS owners' windows.
-    let yields_to_modal = root_modal || (os == Os::Windows && yields_to_owner_modal(ctx, viewport));
+    let yields_to_modal = root_modal || yields_to_owner_modal(ctx, viewport, os);
     let owner_minimized = os == Os::Windows && hides_with_minimized_owner(ctx, viewport);
     // A modal window that opens in this pass records its own modal only during the pass: it opens hidden, and the check
     // runs again after the pass.
@@ -280,13 +281,15 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
         });
         return;
     }
+    #[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd"))]
+    super::native::own_on_x11(ctx, viewport);
     if transparent {
         // A changed native window style can drop the layered style while the viewport is drawn.
         set_popup_opacity(ctx, viewport, true);
     }
     let layers_after = yields_to_root_layers(ctx, viewport);
     let hidden = if recheck_modal {
-        owner_minimized || !standing.shown || layers_after.0 || layers_after.1 || (os == Os::Windows && yields_to_owner_modal(ctx, viewport))
+        owner_minimized || !standing.shown || layers_after.0 || layers_after.1 || yields_to_owner_modal(ctx, viewport, os)
     } else {
         hidden
     };
@@ -563,9 +566,13 @@ fn window_ancestors(ctx: &Context, viewport: ViewportId) -> Vec<(ViewportId, boo
 
 /// Whether a Windows palette or owned tool yields to a modal in an OS owner reached through its owners or openers.
 /// Windows keeps an owned window above its owner, so the window hides unless it or an opener stands above the
-/// owner's modal ([`stands_above_layers`]).
-fn yields_to_owner_modal(ctx: &Context, viewport: ViewportId) -> bool {
-    if PerViewport::<Record>::with_existing(ctx, viewport, |record| follows_os_owner(record)) != Some(true) {
+/// owner's modal ([`stands_above_layers`]). A document window the window system keeps above its owner stays shown under
+/// a modal that shows above it, and hides under one that cannot ([`super::spec::AppState::documents_yield`]).
+fn yields_to_owner_modal(ctx: &Context, viewport: ViewportId, os: Os) -> bool {
+    let follows = PerViewport::<Record>::with_existing(ctx, viewport, |record| {
+        if record.kind == Some(WindowKind::Document) { record.kept_above_owner(os) } else { os == Os::Windows && follows_os_owner(record) }
+    });
+    if follows != Some(true) || (super::is_document(ctx, viewport) && !shared(ctx, |shared| shared.app.documents_yield)) {
         return false;
     }
     window_ancestors(ctx, viewport).into_iter().any(|(owner, os_owner)| {
@@ -633,10 +640,10 @@ pub(super) fn stands_above_layers(ctx: &Context, window: ViewportId, owner: View
 /// popup window also inherits its opener's popup result while the window holds no modal of its own. A window that
 /// shows one of those layers above the palettes ([`super::lift_layer`]) yields to none.
 ///
-/// A document window at the palette level never hides: it holds the document a dialog of the main window may preview
-/// on, and a document view is too large to vanish under a menu. Under an app-modal layer it stands as an ordinary
-/// window, with the modal's window raised above it, as every palette does ([`WindowLevel::Palette`]), so the modal
-/// stays in front.
+/// A document window at the palette level does not hide for these layers: it holds the document a dialog of the main
+/// window may preview on, and a document view is too large to vanish under a menu. An app-modal layer shows above it
+/// ([`super::lift_layer`]). Where it cannot, the document window stands as an ordinary window, with the modal's window
+/// raised above it, as every palette does ([`WindowLevel::Palette`]), so the modal stays in front.
 fn yields_to_root_layers(ctx: &Context, viewport: ViewportId) -> (bool, bool) {
     let (palette, opener, facts) = PerViewport::<Record>::with(ctx, viewport, |record| {
         let palette = record.level == Some(WindowLevel::Palette) && !record.lifted && record.kind != Some(WindowKind::Document);

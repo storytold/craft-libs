@@ -1,7 +1,8 @@
 //! Lifted layers: a palette window is an OS window above the main window, so it would cover a menu, a list or a flyout
 //! the main window draws under it. Such a layer stays in its window, where its input, focus and keys are, and is also
 //! painted into an OS window above the palettes, at the place it has on the desktop. The pointer events that window
-//! gets go back to the layer's own window.
+//! gets go back to the layer's own window. An app-modal dialog under a floating document window is lifted the same way,
+//! so the document it previews on stays in front of the main window.
 
 use super::host::desktop_scale_of;
 use super::native::{WindowAction, act};
@@ -30,6 +31,8 @@ pub(crate) struct LiftOpen {
     pub fading: bool,
     /// A tooltip is lifted only over a layer that is.
     pub tooltip: bool,
+    /// Whether the layer is app-modal. It is lifted over the document windows that stand above its window.
+    pub modal: bool,
     /// Whether the layer takes the pointer; the window of one that does not lets it through.
     pub takes_pointer: bool,
 }
@@ -41,6 +44,10 @@ struct Lift {
     /// The window the layer is in.
     owner: ViewportId,
     layer: Id,
+    /// Whether the layer is app-modal.
+    modal: bool,
+    /// The root frame in which `rect` last moved to another place.
+    moved: Option<u64>,
     rect: Rect,
     /// The factor from the owner's points to the lifted window's points.
     ratio: f32,
@@ -49,8 +56,8 @@ struct Lift {
     /// The root frame in which this lift first showed.
     since: u64,
     /// The windows it goes above that had come in front in an earlier frame, the palettes and the lifted windows of the
-    /// layers around it: this window comes in front of one that joins them.
-    below: Vec<ViewportId>,
+    /// layers around it, each with that frame: this window comes in front of one that came in front since.
+    below: Vec<(ViewportId, u64)>,
     /// The buttons pressed in the lifted window that have not come up, and where the pointer last was, in the owner's
     /// points: a window that closes under a press gets no release.
     down: Vec<HeldButton>,
@@ -90,6 +97,8 @@ pub(super) struct Lifts {
     running: Vec<(ViewportId, Id)>,
     /// The layers whose bodies ran inside one that is still running.
     waiting: Vec<Waiting>,
+    /// The windows whose top modal can be lifted, with the root frame that said so last ([`lifts_modal_of`]).
+    modals: Vec<(ViewportId, u64)>,
     /// Keeps each owner's ghost paint in screen space for its lifted windows' next pass.
     ghosts: Vec<(ViewportId, Vec<egui::epaint::ClippedShape>)>,
 }
@@ -349,6 +358,13 @@ pub(crate) fn begin_liftable(ctx: &Context, id: Id) {
     });
 }
 
+/// Whether the top modal of `window` shows above the document windows, or would where one overlaps it. Otherwise they
+/// make way for it ([`super::spec::AppState::documents_yield`]).
+pub(super) fn lifts_modal_of(ctx: &Context, window: ViewportId) -> bool {
+    let frame = pass::root_frame_nr(ctx);
+    shared(ctx, |shared| shared.lifts.modals.iter().any(|(owner, at)| *owner == window && at + 1 >= frame))
+}
+
 /// Shows the layer `open`, whose body ran, in a window above the palettes too, while a palette window covers part of it.
 /// The layer stays inline where a visible palette above the owner's layers ([`stands_above_layers`]) covers it.
 /// A layer opened from inside another one waits until that one's body has run as well, so the windows open in the
@@ -366,9 +382,14 @@ pub(crate) fn lift_layer(ctx: &Context, open: LiftOpen) {
         crate::runtime::replay::block(ctx);
     }
     let frame = pass::root_frame_nr(ctx);
+    let top_modal = open.modal && lifts_here && !overlay::popup_under_modal(ctx, open.id);
     let ready = shared(ctx, |shared| {
         let lifts = &mut shared.lifts;
         lifts.failed.retain(|(_, _, shown)| *shown + 1 >= frame);
+        lifts.modals.retain(|(of, at)| *of != owner && at + 1 >= frame);
+        if top_modal && !lifts.refused(owner, open.id) {
+            lifts.modals.push((owner, frame));
+        }
         if let Some((_, _, shown)) = lifts.failed.iter_mut().find(|(of, layer, _)| *of == owner && *layer == open.id) {
             *shown = frame;
         }
@@ -402,10 +423,17 @@ fn show_lifted(ctx: &Context, waiting: &Waiting, palettes: &[PaletteAt]) {
     let facts = viewports::current(ctx);
     let Some(origin) = facts.inner.map(|inner| inner.min.to_vec2()) else { return };
     let frame = pass::root_frame_nr(ctx);
-    // A layer opened from inside a lifted one goes above that one's window too.
+    // A layer opened from inside a lifted one goes above that one's window too, as does one opened after a lifted modal.
+    let opened = overlay::appeared_at(ctx, open.id);
+    let modals: Vec<Id> = shared(ctx, |shared| {
+        let modal = |lift: &&Lift| lift.owner == owner && lift.modal && lift.layer != open.id;
+        shared.lifts.shown.iter().filter(modal).map(|lift| lift.layer).collect()
+    });
+    let earlier: Vec<Id> = modals.into_iter().filter(|layer| overlay::appeared_at(ctx, *layer) < opened).collect();
+    let beneath = |lift: &Lift| lift.owner == owner && (around.contains(&lift.layer) || earlier.contains(&lift.layer));
     let over_lifted = shared(ctx, |shared| {
         // The layers around it were decided first in this pass.
-        let lifted = |lift: &&Lift| lift.owner == owner && shared.lifts.stands(lift, frame) && around.contains(&lift.layer);
+        let lifted = |lift: &&Lift| beneath(lift) && shared.lifts.stands(lift, frame);
         shared.lifts.shown.iter().filter(lifted).map(|lift| lift.rect.intersects(open.rect)).reduce(|any, over| any || over)
     });
     if open.tooltip && over_lifted.is_none() {
@@ -418,9 +446,15 @@ fn show_lifted(ctx: &Context, waiting: &Waiting, palettes: &[PaletteAt]) {
         return;
     }
     // While the app is away the palettes stand among the ordinary windows behind the other app's windows.
-    // The popup stays in its owner until the app returns.
-    let windows = os_of(ctx) == Os::Windows;
-    if app_away(ctx) {
+    // The popup stays in its owner until the app returns. A modal's window stands as the document windows do, so it
+    // stays above them, unless it would go to the bottom without an owner to keep it up.
+    let id = sub(open.id, "lifted");
+    let window = viewports::viewport_id(id);
+    let os = os_of(ctx);
+    let windows = os == Os::Windows;
+    let away = app_away(ctx);
+    let stays = open.modal && (os != Os::Linux || PerViewport::<Record>::with(ctx, window, |record| record.kept_above_owner(os)));
+    if away && !stays {
         shared(ctx, |shared| {
             let resting = &mut shared.lifts.resting;
             resting.retain(|(of, layer, _)| (*of, *layer) != (owner, open.id));
@@ -429,9 +463,10 @@ fn show_lifted(ctx: &Context, waiting: &Waiting, palettes: &[PaletteAt]) {
         return;
     }
     // An opening or translucent popup stays in its owner on Windows, where it can blend with the
-    // background. Overlapping palettes yield while the popup opens, and ignore an exiting popup.
+    // background. Overlapping palettes yield while the popup opens, and ignore an exiting popup. The document under a
+    // modal stays shown, and the modal comes above it once it has faded in.
     if windows && (open.fading || open.opacity < 1.0) {
-        if open.takes_pointer {
+        if open.takes_pointer && !open.modal {
             for palette in below_palettes.filter(|palette| overlaps(palette)) {
                 yield_to_inline_popup(ctx, palette.window);
             }
@@ -441,8 +476,6 @@ fn show_lifted(ctx: &Context, waiting: &Waiting, palettes: &[PaletteAt]) {
     if palettes.iter().any(|palette| palette.above && palette.shown && overlaps(palette)) {
         return;
     }
-    let id = sub(open.id, "lifted");
-    let window = viewports::viewport_id(id);
     // The owner keeps the first frame's paint while the lifted window opens.
     let on_screen = shared(ctx, |shared| shared.lifts.shown.iter().any(|lift| lift.window == window && lift.since < frame && lift.live(frame)))
         && PerViewport::<Record>::with(ctx, window, |record| record.has_reported_place && !record.hidden && !record.awaiting_first_paint);
@@ -462,7 +495,8 @@ fn show_lifted(ctx: &Context, waiting: &Waiting, palettes: &[PaletteAt]) {
             shape.transform(egui::emath::TSTransform::from_scaling(ratio));
         }
     }
-    let under_modal = overlay::popup_under_modal(ctx, open.id);
+    // A modal beneath another one keeps its place above the document windows.
+    let under_modal = !open.modal && overlay::popup_under_modal(ctx, open.id);
     PerViewport::<Record>::with(ctx, window, |record| {
         record.opener = Some(owner);
         record.lifted = true;
@@ -473,7 +507,8 @@ fn show_lifted(ctx: &Context, waiting: &Waiting, palettes: &[PaletteAt]) {
     // already leaving the focus alone. Where the OS window is not found then, a press can activate it, and the owner
     // takes the focus back below.
     let late = os_of(ctx) != Os::Mac;
-    let spec = WindowSpec::popup().takes_focus(false).passes_pointer(!open.takes_pointer).shown_after_first_paint(late);
+    // A modal's window has the owner the document windows have, so it keeps its place above them while the app is away.
+    let spec = WindowSpec::popup().owned(open.modal).takes_focus(false).passes_pointer(!open.takes_pointer).shown_after_first_paint(late);
     // The title is never shown; the platform layer finds the OS window by it.
     let title = format!("layer {:x}", id.value());
     let place = on_desktop(open.rect.translate(origin), ratio);
@@ -503,12 +538,12 @@ fn show_lifted(ctx: &Context, waiting: &Waiting, palettes: &[PaletteAt]) {
     // What one frame's output tells several windows reaches them in no set order. This window comes in front of another
     // one in the frame after that one came in front, so it always ends above.
     let outer: Vec<ViewportId> = shared(ctx, |shared| {
-        let outer = |lift: &&Lift| lift.owner == owner && shared.lifts.stands(lift, frame) && around.contains(&lift.layer);
+        let outer = |lift: &&Lift| beneath(lift) && shared.lifts.stands(lift, frame);
         shared.lifts.shown.iter().filter(outer).map(|lift| lift.window).collect()
     });
     let shown = below_palettes.filter(|palette| palette.shown).map(|palette| palette.window);
-    let in_front = |window: &ViewportId| PerViewport::<Record>::with(ctx, *window, |record| record.in_front_since).is_some_and(|since| since < frame);
-    let (below, coming): (Vec<ViewportId>, Vec<ViewportId>) = shown.chain(outer).partition(in_front);
+    let since = |window: ViewportId| (window, PerViewport::<Record>::with(ctx, window, |record| record.in_front_since).unwrap_or(frame));
+    let (below, coming): (Vec<_>, Vec<_>) = shown.chain(outer).map(since).partition(|(_, since)| *since < frame);
     if !coming.is_empty() {
         raw_input::request_repaint_of(ctx, owner);
     }
@@ -522,6 +557,9 @@ fn show_lifted(ctx: &Context, waiting: &Waiting, palettes: &[PaletteAt]) {
         match shared.lifts.shown.iter_mut().find(|lift| lift.window == window) {
             Some(lift) => {
                 let covered = below.iter().any(|window| !lift.below.contains(window));
+                if lift.rect.min != open.rect.min {
+                    lift.moved = Some(frame);
+                }
                 (lift.rect, lift.ratio, lift.frame, lift.below) = (open.rect, ratio, frame, below);
                 Some((false, covered))
             }
@@ -531,11 +569,15 @@ fn show_lifted(ctx: &Context, waiting: &Waiting, palettes: &[PaletteAt]) {
                     window,
                     owner,
                     layer: open.id,
+                    modal: open.modal,
+                    moved: None,
                     rect: open.rect,
                     ratio,
                     frame,
                     since: frame,
-                    below,
+                    // An ordinary window that appears is not always put in front of the others: a modal's is brought
+                    // there in the next frame.
+                    below: if open.modal { Vec::new() } else { below },
                     down: Vec::new(),
                     at,
                     hovered_files: Vec::new(),
@@ -548,8 +590,13 @@ fn show_lifted(ctx: &Context, waiting: &Waiting, palettes: &[PaletteAt]) {
     if open.opacity < 1.0 && on_screen {
         areas::clip_layer_out(ctx, open.layer, open.rect);
     }
-    if covered && !PerViewport::<Record>::with(ctx, window, |record| record.lowered) {
-        viewports::restack(ctx, window);
+    // Coming in front of its own app's windows would put it in front of the active app's as well.
+    let (lowered, level) = PerViewport::<Record>::with(ctx, window, |record| (record.lowered, record.stood_at));
+    if covered && !lowered && !away {
+        match level.filter(|level| *level != egui::WindowLevel::AlwaysOnTop) {
+            Some(level) => viewports::raise_above(ctx, window, level),
+            None => viewports::restack(ctx, window),
+        }
         PerViewport::<Record>::with(ctx, window, |record| record.in_front_since = Some(frame));
     }
     if opens && os_of(ctx) != Os::Windows && facts.focus_reported {
@@ -655,9 +702,14 @@ pub(crate) fn lifted_input(ctx: &Context, input: &mut raw_input::RawInput) -> Li
         let dropped = std::mem::take(&mut input.dropped_files);
         // The OS can drag files without pointer events, so its desktop pointer supplies their place when available.
         let position = WindowHost::of(ctx).system_pointer_in(owner);
+        let place = lifted_place(ctx, viewport, owner);
         let windows = os_of(ctx) == Os::Windows;
         let (sent, drop_at) = shared(ctx, |shared| {
             let queued = shared.lifts.events.len();
+            // A dialog moves under the pointer that drags it, and its OS window follows a frame later: the events are
+            // placed by where that window is.
+            let moving = shared.lifts.shown.iter().any(|lift| lift.window == viewport && lift.moved.is_some_and(|moved| moved + 2 >= frame));
+            let place = place.filter(|_| moving);
             for event in events {
                 if windows
                     && let Event::MouseWheel { .. } = event
@@ -665,7 +717,7 @@ pub(crate) fn lifted_input(ctx: &Context, input: &mut raw_input::RawInput) -> Li
                 {
                     shared.lifts.place_wheel(owner, viewport, at, frame);
                 }
-                shared.lifts.send(viewport, owner, event, keys);
+                shared.lifts.send(viewport, owner, event, keys, place);
             }
             let mut files_changed = false;
             let mut file_pointer = None;
@@ -784,6 +836,16 @@ pub(crate) fn lifted_input(ctx: &Context, input: &mut raw_input::RawInput) -> Li
     buttons
 }
 
+/// Where the OS window of the lifted `window` starts, in `owner`'s points, as both windows last reported their places.
+fn lifted_place(ctx: &Context, window: ViewportId, owner: ViewportId) -> Option<Pos2> {
+    let at = |viewport: ViewportId| {
+        let facts = PerViewport::<Record>::with_existing(ctx, viewport, |record| record.facts)??;
+        Some((facts.inner?.min, desktop_scale_of(ctx, &facts)))
+    };
+    let ((lifted, lifted_scale), (origin, scale)) = (at(window)?, at(owner)?);
+    Some((lifted.to_vec2() * lifted_scale / scale - origin.to_vec2()).to_pos2())
+}
+
 /// Track forwarded buttons as the owner sees them after admission and normalization.
 pub(crate) fn finish_lifted_input(ctx: &Context, input: &raw_input::RawInput, mut buttons: LiftedButtons, admitted: bool) {
     if admitted {
@@ -834,14 +896,14 @@ pub(super) fn owner_released_buttons(ctx: &Context, owner: ViewportId, buttons: 
 
 impl Lifts {
     /// Queues `event` of the lifted `window` for `owner`, with its place in `owner`'s points. Without the focus
-    /// (`keys`) only what the pointer does goes.
-    fn send(&mut self, window: ViewportId, owner: ViewportId, event: Event, keys: bool) {
+    /// (`keys`) only what the pointer does goes. `place` is where the window is, when it is not yet where its layer is.
+    fn send(&mut self, window: ViewportId, owner: ViewportId, event: Event, keys: bool, place: Option<Pos2>) {
         if !self.follow_pointer(owner, window, &event) {
             return;
         }
         let Some(index) = self.shown.iter().position(|lift| lift.window == window) else { return };
         let lift = &self.shown[index];
-        let Some(event) = raw_input::for_owner(event, lift.rect.min.to_vec2(), lift.ratio, keys) else { return };
+        let Some(event) = raw_input::for_owner(event, place.unwrap_or(lift.rect.min).to_vec2(), lift.ratio, keys) else { return };
         if let Event::PointerMoved(pos) | Event::PointerButton { pos, .. } = &event {
             self.shown[index].at = *pos;
         }
@@ -861,6 +923,8 @@ pub(crate) mod trials {
             window: ViewportId::from_hash_of(id),
             owner,
             layer: memory::unique(("lift trial", id)),
+            modal: false,
+            moved: None,
             rect: Rect::ZERO,
             ratio: 1.0,
             frame: 0,
@@ -893,14 +957,14 @@ pub(crate) mod trials {
         let button = |button, pressed| Event::PointerButton { pos: Pos2::ZERO, button, pressed, modifiers: egui::Modifiers::NONE };
         let primary = PointerButton::Primary;
         let secondary = PointerButton::Secondary;
-        lifts.send(window, owner, button(primary, true), false);
+        lifts.send(window, owner, button(primary, true), false, None);
         lifts.discard_input(owner, &[]);
         assert!(lifts.shown[0].down.is_empty(), "an undelivered press creates no hold");
         assert!(lifts.take_events(owner).is_empty());
 
-        lifts.send(window, owner, button(primary, true), false);
+        lifts.send(window, owner, button(primary, true), false, None);
         assert_eq!(deliver(&mut lifts, owner).len(), 1);
-        lifts.send(window, owner, button(secondary, true), false);
+        lifts.send(window, owner, button(secondary, true), false, None);
         lifts.discard_input(owner, &[]);
         assert_eq!(delivered_buttons(&lifts.shown[0]), [primary], "a delivered press stays held until its release");
         lifts.discard_input(owner, &[button(primary, false)]);
@@ -923,18 +987,18 @@ pub(crate) mod trials {
         let secondary = PointerButton::Secondary;
         let button = |button, pressed| Event::PointerButton { pos: Pos2::ZERO, button, pressed, modifiers: egui::Modifiers::NONE };
 
-        lifts.send(a, root, button(primary, true), false);
-        lifts.send(a, root, button(secondary, true), false);
-        lifts.send(c, document, button(primary, true), false);
-        lifts.send(b, root, button(primary, false), false);
+        lifts.send(a, root, button(primary, true), false, None);
+        lifts.send(a, root, button(secondary, true), false, None);
+        lifts.send(c, document, button(primary, true), false, None);
+        lifts.send(b, root, button(primary, false), false, None);
         let mut delivered = deliver(&mut lifts, root);
         deliver(&mut lifts, document);
         assert_eq!(delivered_buttons(&lifts.shown[0]), [secondary], "the release from the second lift clears only the first lift's primary hold");
         assert!(lifts.shown[1].down.is_empty(), "the lift that reported the release holds nothing");
         assert_eq!(delivered_buttons(&lifts.shown[2]), [primary], "a different owner still holds its primary button");
 
-        lifts.send(a, root, button(primary, true), false);
-        lifts.send(b, root, button(primary, true), false);
+        lifts.send(a, root, button(primary, true), false, None);
+        lifts.send(b, root, button(primary, true), false, None);
         delivered.extend(deliver(&mut lifts, root));
         assert_eq!(delivered_buttons(&lifts.shown[0]), [secondary], "a new primary press in another lift takes over the hold");
         assert_eq!(delivered_buttons(&lifts.shown[1]), [primary], "the latest press remains held");
