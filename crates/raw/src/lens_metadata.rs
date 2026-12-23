@@ -346,7 +346,8 @@ pub enum SonySettingMeaning {
 pub enum SonyLensStatus {
     /// Converted into the image's `OpcodeList3` for a validated camera and shooting mode.
     Applied,
-    /// The alternate record supplied the lens warp; this legacy table is not used.
+    /// This legacy table is not used: the file's alternate record ([`SonyLensCorrections::extended_distortion`]) owns
+    /// distortion, whether or not it converts to a warp. That record's own status says which.
     Superseded,
     /// No usable table.
     NoTable,
