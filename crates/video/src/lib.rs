@@ -36,7 +36,7 @@
 //! `VideoFrame`s, for H.264, HEVC, VP9, AV1, MPEG-2, ProRes, DNx, APV, FFV1, VP8 and Cinepak
 //! (built with any of their decoder features).
 //!
-//! [`stream_color`] reads the colour an H.264, HEVC or AV1 track's parameter sets state, without
+//! `stream_color` reads the colour an H.264, HEVC or AV1 track's parameter sets state, without
 //! decoding a picture.
 //!
 //! Containers and bit-level I/O are in `craft-media`; the codecs here share its `bitstream`
