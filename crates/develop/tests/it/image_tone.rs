@@ -172,6 +172,27 @@ fn black_stays_and_white_falls_only_with_exposure_or_highlights() {
     }
 }
 
+/// Opaque white beside the image, in a tile that reaches past its edge, stays white whatever the edge does.
+#[test]
+fn white_off_the_image_stays_white() {
+    let w = 64;
+    let px = grey(w, 16, |x, _| if x < 32 { 120.0 } else { 20.0 });
+    let copy = ImageCopy::new(&px, w, 16).unwrap();
+    for c in [with(|c| c.shadows = -100.0), with(|c| c.shadows = -60.0)] {
+        let tone = ImageTone::new(&c, Some(&copy));
+        let mut inside = px.clone();
+        tone.apply(&mut inside, w, [0, 0]);
+        assert!(level(&inside, w, w - 1, 8) < level(&px, w, w - 1, 8) - 1.0, "the edge darkens: {c:?}");
+        for origin in [[w as i32, 0], [w as i32 - 2, 0], [-4, 0]] {
+            let mut tile = vec![[1.0f32; 4]; 4 * 16];
+            tone.apply(&mut tile, 4, origin);
+            for p in &tile {
+                assert!(p[0] > 254.5 / 255.0, "{origin:?} {c:?}: {p:?}");
+            }
+        }
+    }
+}
+
 /// Any part of the image comes out as in the whole one, also past [`COPY_SIDE`], where the image is measured on a
 /// reduced copy.
 #[test]

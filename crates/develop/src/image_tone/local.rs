@@ -335,6 +335,8 @@ pub(super) struct ToneMove {
     /// The move at a full-size pixel of log2 luminance `u` is `a * u + b`; `None` when the copy is
     /// the full image and `cells` is exact.
     guided: Option<(Vec<f32>, Vec<f32>)>,
+    /// With exact cells that keep white (Shadows): the move at each cell before white was kept.
+    unkept: Option<Vec<f32>>,
     /// White is not lowered (Shadows; Highlights does lower it).
     keeps_white: bool,
 }
@@ -357,13 +359,16 @@ impl ToneMove {
         };
         let keeps_white = slider == Slider::Shadows;
         let mut cells = moves(u, amount / 100.0, tables);
+        // An exact copy is read at pixels that may lie off the image (or whose tones differ from
+        // their cell's): they need the move before white was kept, to keep white themselves.
+        let unkept = (keeps_white && exact).then(|| cells.clone());
         if keeps_white {
             for (d, u) in cells.iter_mut().zip(&u.v) {
                 *d = white_kept(*d, *u);
             }
         }
         let guided = (!exact).then(|| guided_coefficients(u, &cells));
-        Some(Self { w: u.w, h: u.h, cells, guided, keeps_white })
+        Some(Self { w: u.w, h: u.h, cells, guided, unkept, keeps_white })
     }
 
     /// The move at each cell of the copy.
@@ -375,8 +380,14 @@ impl ToneMove {
     /// luminance is `u`.
     pub fn at(&self, x: f32, y: f32, u: f32) -> f32 {
         let look = |v: &[f32]| bilinear(v, self.w, self.h, 1, 0, x, y);
-        // The cells are exact and already keep white.
-        let Some((a, b)) = &self.guided else { return look(&self.cells) };
+        // The cells are exact. Where the pixel is the cell's own, keeping white once gives the
+        // cell's move; a pixel off the image gets the nearest cell's move kept for its own white.
+        let Some((a, b)) = &self.guided else {
+            return match &self.unkept {
+                Some(unkept) => white_kept(look(unkept), u),
+                None => look(&self.cells),
+            };
+        };
         // The pixel may lie far outside its cell's tones: keep the guard.
         let d = (look(a) * u + look(b)).clamp(-MAX_MOVE, MAX_MOVE);
         if self.keeps_white { white_kept(d, u) } else { d }
