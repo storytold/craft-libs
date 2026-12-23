@@ -45,7 +45,7 @@ use craft_ui::layout_components::{Grid, Row, Stack};
 use craft_ui::menu::{Menu, MenuItem};
 use craft_ui::primitives::IconSpec;
 use craft_ui::runtime::access::part_key;
-use craft_ui::runtime::env::{Env, Label};
+use craft_ui::runtime::env::{Env, Label, WheelScope, with_env};
 use craft_ui::runtime::pointer as pointer_state;
 use craft_ui::style::{ComponentStyle, StyleCx};
 use craft_ui::text::{FieldLook, NumberField};
@@ -1998,8 +1998,10 @@ fn head_block(ui: &mut Ui, head: &Head<'_, '_>) -> (EditEvents<Tick>, Option<cra
     // A video editor's readout is the time in large accent text with no fill or edge at rest, as a monitor's is
     // (`FieldLook::Inline`); the standard one a large field.
     let field = TimecodeField::new(head.words.panel.clone(), Bind::given(head.playhead), head.format).large();
-    let field = if head.video { field.look(FieldLook::Inline) } else { field };
-    let field = keyed(field, head.key, "timecode").show(ui);
+    let field = if head.video { field.look(FieldLook::Inline).wheel_steps(true) } else { field };
+    let field = keyed(field, head.key, "timecode");
+    // The video readout takes the wheel without a click first, as a video editor's does.
+    let field = if head.video { with_env(ui, |env| env.wheel = Some(WheelScope::Free), |ui| field.show(ui)) } else { field.show(ui) };
     (field.edit.events, field.error, toolbar_row(ui, head))
 }
 

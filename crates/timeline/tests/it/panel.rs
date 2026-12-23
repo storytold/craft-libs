@@ -454,6 +454,24 @@ fn a_bad_time_in_the_timecode_reaches_the_host_as_an_error() {
     assert!(!sequence.edits.iter().any(|edit| matches!(edit, TimelineEdit::Playhead(_))), "nothing was committed: {:?}", sequence.edits);
 }
 
+/// Under `TimelineLook::Video` the wheel over the large timecode moves the playhead, a turn toward the user forward,
+/// with no click first; the standard look leaves the wheel to the panel.
+#[trial]
+fn the_wheel_over_the_video_timecode_steps_the_playhead() {
+    for video in [true, false] {
+        let mut panel = panel();
+        if video {
+            panel.fixture.root_value(craft_timeline::ui::TimelineLook::Video);
+        }
+        panel.fixture.settle();
+        let at = keyed_target(&panel.fixture, "timeline.timecode").rect.center();
+        panel.fixture.frame(vec![moved(at)]).idle(1);
+        panel.fixture.frame(vec![craft_ui::testing::pointer::wheel_lines(-1.0)]).settle();
+        let moved_on = panel.sequence.borrow().playhead > Tick::ZERO;
+        assert_eq!(moved_on, video, "video look {video}: a turn toward the user moved the playhead forward");
+    }
+}
+
 /// The video track `n` of [`many`]: V1 and V2 are the constants.
 fn video(n: u64) -> TrackId {
     match n {
