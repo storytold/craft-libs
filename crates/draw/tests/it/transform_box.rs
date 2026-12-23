@@ -74,6 +74,8 @@ struct Config {
     twice: bool,
     /// Free Transform's reference point pointer (`TransformOverlay::reference_point_pointer`).
     reference_pointer: bool,
+    /// Free Transform's arrow inside the box (`TransformOverlay::inside_arrow_pointer`).
+    inside_arrow: bool,
     /// What of the box takes the pointer and the keys.
     reach: TransformReach,
     /// Whether Enter and Escape from the canvas session are the box's.
@@ -139,6 +141,7 @@ fn defaults() -> Config {
         suspend: SnapSuspend::Control,
         twice: false,
         reference_pointer: false,
+        inside_arrow: false,
         reach: TransformReach::Box,
         session_commit: true,
         placement: HandlePlacement::Document,
@@ -232,6 +235,7 @@ fn harness(state: BoxState, setup: impl FnOnce(&mut Config)) -> Harness {
                     .reference_point(config.reference_point)
                     .centre_mark(config.centre_mark)
                     .reference_point_pointer(config.reference_pointer)
+                    .inside_arrow_pointer(config.inside_arrow)
                     .look(config.look)
             };
             if let Some(mods) = config.mods {
@@ -1877,6 +1881,27 @@ fn the_inside_arrow_shows_only_inside_at_rest_without_a_modifier() {
     on.frame(vec![pointer::moved(start + by(10.0, 6.0))]);
     on.frame(vec![pointer::moved(start + by(20.0, 12.0))]);
     assert_eq!(craft_ui::runtime::cursor::current(on.ctx()), Some(Cursor::System(CursorIcon::Move)), "during a move");
+}
+
+/// Alt is a held key also where it is the canvas's snap key and no drag reads it, so it keeps the move pointer; and
+/// the strips outside the frame that a move-only reach takes are not the inside.
+#[trial]
+fn the_inside_arrow_yields_to_an_alt_snap_key_and_to_a_move_only_reach() {
+    let arrow = Some(Cursor::Painted(PaintedCursor::BlackArrow));
+    let moves = (Some(BoxPart::Inside), Some(Cursor::System(CursorIcon::Move)));
+    let mut h = harness(BoxState::from_rect(RECT), |config| {
+        config.inside_arrow = true;
+        config.snap = true;
+        config.suspend = SnapSuspend::Alt;
+    });
+    assert_eq!(hovered_cursor(&mut h, INSIDE), (Some(BoxPart::Inside), arrow), "no key held");
+    h.config.borrow_mut().mods = Some(Mods::ALT);
+    assert_eq!(hovered_cursor(&mut h, INSIDE), moves, "Alt, the snap key");
+    let mut strips = harness(BoxState::from_rect(RECT), |config| {
+        config.inside_arrow = true;
+        config.reach = TransformReach::MoveOnly { points: 38.0 };
+    });
+    assert_eq!(hovered_cursor(&mut strips, Point::new(RECT.x1 + 24.0, 150.0)), moves, "a move-only strip");
 }
 
 // Without the reference point's pointer (every box but Free Transform's), Alt keeps today's pointers, though an Alt

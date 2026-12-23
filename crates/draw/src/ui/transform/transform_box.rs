@@ -1049,12 +1049,21 @@ impl<'a> TransformBox<'a> {
             }
     }
 
+    /// Whether the hovered `part` shows the [inside arrow](Self::inside_arrow_pointer): the inside of the whole box,
+    /// not the strips outside the frame that a move-only reach declares, where a press moves the box. `held` are the
+    /// keys held, before the canvas's snap key is taken out of them.
+    fn shows_inside_arrow(&self, part: BoxPart, held: Mods) -> bool {
+        self.inside_arrow_pointer
+            && part == BoxPart::Inside
+            && self.move_only().is_none()
+            && held.is_none()
+            && self.rules.drag_kind(part, held) == Some(BoxDrag::Move)
+    }
+
     /// The pointer for `part` at `pointer`, `dragging` during its drag. With the
     /// [reference point's pointer](Self::reference_point_pointer) on, before a drag, where a press would place the
     /// reference point ([`alt_places_pivot`](Self::alt_places_pivot)) and over the shown reference point, it is the
-    /// black arrow with the target mark beside it, the same in every theme. With the
-    /// [inside arrow](Self::inside_arrow_pointer) on, the inside that moves the box shows that arrow without a mark
-    /// before a drag and with no modifier held.
+    /// black arrow with the target mark beside it, the same in every theme.
     fn cursor(&self, look: &CursorLook<'_>, part: BoxPart, pointer: Pos2, mods: Mods, dragging: bool) -> Cursor {
         if self.reference_point_pointer && !dragging && (part == BoxPart::Pivot || self.alt_places_pivot(look.screen, part, mods, pointer)) {
             return PaintedCursor::badged_arrow(CursorBadge::Target).into();
@@ -1093,7 +1102,6 @@ impl<'a> TransformBox<'a> {
                 }
             }
             (BoxDrag::Rotate, _) if dragging || away <= style.rotate_reach => turn(),
-            (BoxDrag::Move, BoxPart::Inside) if self.inside_arrow_pointer && !dragging && mods.is_none() => PaintedCursor::BlackArrow.into(),
             (BoxDrag::Move, _) => CursorIcon::Move.into(),
             (BoxDrag::Pivot, _) => CursorIcon::Crosshair.into(),
             (BoxDrag::Distort | BoxDrag::Perspective, BoxPart::Corner(i)) => PaintedCursor::distort(-quad::bisector(screen, usize::from(i))).into(),
@@ -1203,7 +1211,11 @@ impl<'a> TransformBox<'a> {
                 && held.is_none()
             {
                 self.report.hovered = Some(part);
-                let cursor = self.cursor(&CursorLook { space, screen: &screen, style }, part, pos, acting, false);
+                let cursor = if self.shows_inside_arrow(part, mods) {
+                    PaintedCursor::BlackArrow.into()
+                } else {
+                    self.cursor(&CursorLook { space, screen: &screen, style }, part, pos, acting, false)
+                };
                 cx.cursor(cursor, CursorPriority::Part);
             }
             match press.phase {
