@@ -51,7 +51,7 @@ fn an_exported_key_is_held_as_one_made_here_and_opens_what_is_sealed_to_it() {
     // What it keeps is still protected all through, by the same passphrase.
     let secret = read_secret(&imported.secret, PASS).expect("unlocks");
     assert!(read_secret(&imported.secret, "another passphrase 7").is_err());
-    let sealed = Recipients::parse(imported.public.as_bytes()).expect("serve reads it").seal("hello\n", 1_800_000_000).expect("sealed");
+    let sealed = Recipients::parse(imported.public.as_bytes()).expect("serve reads it").seal("hello\n", real_now()).expect("sealed");
     assert_eq!(open(&secret, PASS, sealed.as_bytes()).expect("opens"), "hello\n");
     assert_eq!(public_of(&secret).as_deref(), Some(imported.public.as_str()));
 }
