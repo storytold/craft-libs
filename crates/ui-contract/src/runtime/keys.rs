@@ -104,9 +104,9 @@ pub fn key_repeat_at(ctx: &Context, place: usize) -> Option<bool> {
     current(ctx, |stage| input::press_repeat_at(&stage.events, place))
 }
 
-/// Whether the only Enter and Space presses of this pass are auto-repeats of a held key, and no accessibility request came
-/// with them: a button activated by this pass's keys was then not pressed again. Desktop windows send no repeat flag, so
-/// this reads the keys that were down, as the routing does.
+/// Whether the only Enter and Space presses of this pass are auto-repeats of a held key, and no accessibility click or
+/// chord a component captured (a button's letter) came with them: a button activated by this pass's keys was then not
+/// pressed again. Desktop windows send no repeat flag, so this reads the keys that were down, as the routing does.
 pub fn only_repeats_activate(ctx: &Context) -> bool {
     current(ctx, |stage| stage.only_repeats_activate)
 }

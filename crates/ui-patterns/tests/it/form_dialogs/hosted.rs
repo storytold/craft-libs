@@ -1350,8 +1350,16 @@ fn held_key_files_once(key: Key, focused: &str, at_once: bool, withdraw: bool) {
     for _ in 0..3 {
         fixture.frame(vec![event(true)]).settle();
     }
-    assert_eq!(take(&host), 0, "the held key's repeats file no second OK ({case})");
     let ok = fixture.by_label("OK").expect("the OK button");
+    // A screen reader that only scrolls presses nothing.
+    let scroll = egui::Event::AccessKitActionRequest(egui::accesskit::ActionRequest {
+        action: egui::accesskit::Action::ScrollIntoView,
+        target_tree: egui::accesskit::TreeId::ROOT,
+        target_node: egui::accesskit::NodeId(ok.node.raw()),
+        data: None,
+    });
+    fixture.frame(vec![scroll, event(true)]).settle();
+    assert_eq!(take(&host), 0, "the held key's repeats file no second OK ({case})");
     fixture.click(&ok).settle();
     assert_eq!(take(&host), 1, "a click on OK files while the key is still down ({case})");
     later(&mut fixture);
