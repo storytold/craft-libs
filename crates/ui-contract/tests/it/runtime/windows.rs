@@ -1725,16 +1725,19 @@ fn a_popup_window_stays_after_the_press_in_another_window_that_opened_it() {
     assert_eq!(closed.borrow().first(), Some(&CloseReason::Outside), "a later press in the main window closes it");
 }
 
-/// A tool palette with a layer opened from it in a popup window, and a menu the layer's body may open, while the trial
-/// moves the focus between the app's windows and another app.
+/// A tool palette with a layer opened from it in a popup window, and a second layer the first one's body may open (a
+/// menu unless the trial says otherwise), while the trial moves the focus between the app's windows and another app.
 struct PaletteLayer {
     windows: Windows,
     overlay: Overlay,
     open: Cell<bool>,
     closed: RefCell<Vec<CloseReason>>,
-    menu_open: Cell<bool>,
-    menu_closed: RefCell<Vec<CloseReason>>,
+    inner: Overlay,
+    inner_open: Cell<bool>,
+    inner_closed: RefCell<Vec<CloseReason>>,
     control: RefCell<Seen>,
+    /// Whether every frame runs its pass a second time.
+    twice: Cell<bool>,
     palette: ViewportId,
     popup: ViewportId,
 }
@@ -1749,9 +1752,11 @@ impl PaletteLayer {
             overlay: layer_at_the_menu(overlay),
             open: Cell::new(false),
             closed: RefCell::default(),
-            menu_open: Cell::new(false),
-            menu_closed: RefCell::default(),
+            inner: layer_at_the_menu(Overlay::menu()),
+            inner_open: Cell::new(false),
+            inner_closed: RefCell::default(),
             control: RefCell::default(),
+            twice: Cell::new(false),
             palette: ViewportId::ROOT,
             popup: ViewportId::ROOT,
         };
@@ -1779,22 +1784,38 @@ impl PaletteLayer {
         self.focus(ViewportId::from_hash_of("another app"));
     }
 
+    /// Opens the second layer from the first one's body, focuses its popup window and returns it.
+    fn open_inner(&self) -> ViewportId {
+        self.inner_open.set(true);
+        let out = self.frames(3);
+        let inner = out.builders.iter().map(|(id, _)| *id).find(|id| ![ViewportId::ROOT, self.palette, self.popup].contains(id));
+        let inner = inner.expect("the second layer shows in a popup window of its own");
+        self.focus(inner);
+        self.frames(PAST_THE_WAIT);
+        assert_eq!((self.closed.borrow().len(), self.inner_closed.borrow().len()), (0, 0), "both stay open while the second has the focus");
+        inner
+    }
+
     fn frame(&self, root: Vec<Event>) -> Out {
-        let (mut open, mut menu_open) = (self.open.get(), self.menu_open.get());
+        let (mut open, mut inner_open) = (self.open.get(), self.inner_open.get());
+        let mut again = self.twice.get();
         let out = self.windows.frame(root, vec![], |ui| {
+            if std::mem::take(&mut again) {
+                craft_ui::runtime::frame::discard_pass(ui.ctx(), "test");
+            }
             Palette::new("tool", Some(WindowSpec::tool())).show(ui, |ui, _| {
                 let props = ContainerProps::new().mount(Mount::Layer(self.overlay.clone()));
                 let layer = Sheet { common: Common::new(), props, open: Some(Bind::bound(&mut open)), closed: &self.closed };
                 layer.id_salt("layer").show(ui, |ui, _| {
                     Probe::new(&self.control).show(ui);
-                    let menu =
-                        Sheet { common: Common::new(), props: menu_layer(), open: Some(Bind::bound(&mut menu_open)), closed: &self.menu_closed };
-                    menu.id_salt("menu").show(ui, |_, _| {});
+                    let props = ContainerProps::new().mount(Mount::Layer(self.inner.clone()));
+                    let inner = Sheet { common: Common::new(), props, open: Some(Bind::bound(&mut inner_open)), closed: &self.inner_closed };
+                    inner.id_salt("inner").show(ui, |_, _| {});
                 });
             });
         });
         self.open.set(open);
-        self.menu_open.set(menu_open);
+        self.inner_open.set(inner_open);
         out
     }
 
@@ -1854,15 +1875,10 @@ fn a_menu_of_a_palette_closes_when_the_app_loses_the_focus() {
 #[trial]
 fn a_menu_in_a_palettes_popover_closes_alone_when_the_app_loses_the_focus() {
     let bed = PaletteLayer::open(Os::Windows, Overlay::popover());
-    bed.menu_open.set(true);
-    let out = bed.frames(3);
-    let menu = out.builders.iter().map(|(id, _)| *id).find(|id| ![ViewportId::ROOT, bed.palette, bed.popup].contains(id));
-    bed.focus(menu.expect("the menu shows in a popup window of its own"));
-    bed.frames(PAST_THE_WAIT);
-    assert_eq!((bed.closed.borrow().len(), bed.menu_closed.borrow().len()), (0, 0), "both stay open while the menu has the focus");
+    bed.open_inner();
     bed.leave_the_app();
     bed.frames(PAST_THE_WAIT);
-    assert_eq!(*bed.menu_closed.borrow(), [CloseReason::Outside], "the menu closes");
+    assert_eq!(*bed.inner_closed.borrow(), [CloseReason::Outside], "the menu closes");
     assert_eq!(*bed.closed.borrow(), [], "the popover stays open");
 }
 
@@ -1890,11 +1906,17 @@ fn a_windows_palette_owns_the_popups_that_stay_open_while_the_app_is_inactive() 
 
 /// Where no window system keeps a popover above its palette, the popover's window takes each new level in a later frame
 /// than the palette's: commands of one frame reach the windows in no set order, and the last to take a level is in front.
+/// A frame that runs its pass twice is still one frame: the popover doesn't follow in the second pass.
 #[trial]
 fn a_popover_takes_its_level_after_its_palette_as_the_app_loses_and_regains_the_focus() {
-    for (os, inactive) in [(Os::Linux, egui::WindowLevel::AlwaysOnBottom), (Os::Mac, egui::WindowLevel::Normal)] {
+    let (below, plain) = (egui::WindowLevel::AlwaysOnBottom, egui::WindowLevel::Normal);
+    for (os, inactive, twice) in [(Os::Linux, below, false), (Os::Linux, below, true), (Os::Mac, plain, false), (Os::Mac, plain, true)] {
         let bed = PaletteLayer::open(os, Overlay::popover());
         let follows = |level: egui::WindowLevel| {
+            // The windows report the new focus in this frame, and the palette takes the level in the next one's first pass.
+            bed.twice.set(false);
+            assert_eq!(bed.levels_sent(1), [], "{os:?}: no window changes level before the focus is known");
+            bed.twice.set(twice);
             let sent = bed.levels_sent(PAST_THE_WAIT);
             let [(first, palette, one), (second, popup, other)] = sent[..] else { panic!("{os:?}: each window takes one level: {sent:?}") };
             assert_eq!((palette, popup), (bed.palette, bed.popup), "{os:?}: the palette leads: {sent:?}");
@@ -1930,17 +1952,20 @@ fn a_popover_under_a_modal_stays_lowered_as_the_app_loses_and_regains_the_focus(
     assert_eq!(popup(&back).first().copied(), palette, "the popover is lowered in its palette's frame: {back:?}");
 }
 
-/// The frame in which a popover follows its palette's level comes without any input.
+/// A popover opened from a palette's popover takes each new level a frame after the popover it hangs from, and the frame
+/// it waits for comes without any input.
 #[trial]
-fn a_popover_that_waits_for_its_palettes_level_asks_for_the_next_frame() {
-    let bed = PaletteLayer::open(Os::Linux, Overlay::popover());
+fn a_popover_in_a_palettes_popover_asks_for_the_frame_it_takes_its_level_in() {
+    let mut bed = PaletteLayer::open(Os::Linux, Overlay::popover());
+    bed.inner = layer_at_the_menu(Overlay::popover());
+    let inner = bed.open_inner();
     bed.leave_the_app();
-    let waits = (0..PAST_THE_WAIT).map(|_| bed.frame(vec![])).find(|out| {
-        let level = |window| out.builders.iter().find(|(id, _)| *id == window).and_then(|(_, builder)| builder.window_level);
-        level(bed.palette) != level(bed.popup)
-    });
-    let waits = waits.expect("the palette takes the level a frame before its popover");
+    let level = |out: &Out, window| out.builders.iter().find(|(id, _)| *id == window).and_then(|(_, builder)| builder.window_level);
+    let below = Some(egui::WindowLevel::AlwaysOnBottom);
+    let waits = (0..PAST_THE_WAIT).map(|_| bed.frame(vec![])).find(|out| level(out, bed.popup) == below).expect("the outer popover follows");
+    assert_eq!(level(&waits, inner), Some(egui::WindowLevel::AlwaysOnTop), "the inner popover waits for the outer one");
     assert_eq!(waits.root_repaint, std::time::Duration::ZERO, "the root runs again at once");
+    assert_eq!(level(&bed.frame(vec![]), inner), below, "the inner popover follows in the next frame");
 }
 
 /// A scroll region in the body of a tool window takes the wheel over it: the body is the base of the window's own
