@@ -392,7 +392,12 @@ fn a_slow_small_drag_moves_the_gain_and_the_fades() {
         let mut slowly = |off: egui::Vec2, by: egui::Vec2| {
             seen.borrow_mut().handles.clear();
             fixture.advance(1.0).drag_slowly_at(target.center() + off, by).settle();
-            seen.borrow().handles.iter().filter_map(|(_, event)| edit_of(event).cloned()).next_back()
+            let events = &seen.borrow().handles;
+            assert_eq!(by == egui::Vec2::ZERO, events.is_empty(), "{handle}: only a drag edits: {events:?}");
+            events.iter().find_map(|(_, event)| match event {
+                EditEvent::Commit { before, after, .. } if *before != Mixed::Same(after.clone()) => Some(after.clone()),
+                _ => None,
+            })
         };
         assert_eq!(slowly(beside, egui::Vec2::ZERO), None, "{handle}: a slow click edits nothing");
         let centred = slowly(egui::Vec2::ZERO, by);

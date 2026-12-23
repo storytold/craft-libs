@@ -1867,7 +1867,7 @@ impl<'a> ClipLane<'a> {
     /// - A double click on the gain handle is one `Set` of [`ClipHandleEdit::GainReset`]; a click with no drag on any
     ///   handle changes nothing.
     /// - A drag begins at its start, from the handle's value ([`Handle::rest`]); each move whose edit changed updates
-    ///   it, the release commits the last edit, and a cancel (Escape) restores the one it began from.
+    ///   it, the release commits the edit at its position, and a cancel (Escape) restores the one it began from.
     /// - A fade drag reports [`ClipHandleEdit::FadeBend`] in a pass whose press holds Alt, else
     ///   [`ClipHandleEdit::FadeLength`]: the modifier is the press's own in the pass, kept nowhere.
     ///
