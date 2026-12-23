@@ -80,6 +80,7 @@ mod x11;
 #[cfg(not(any(target_os = "linux", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd")))]
 #[path = "x11/none.rs"]
 mod x11;
+mod x11_search;
 
 pub mod restore;
 

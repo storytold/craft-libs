@@ -147,6 +147,7 @@ pub(crate) fn near_origin(origin: [i32; 2], reported: [i32; 2], slop: u32) -> bo
 }
 
 pub use crate::x11::X11Window;
+pub use crate::x11_search::X11Search;
 
 /// The operating system window of an app window.
 #[derive(Clone, Debug)]

@@ -225,8 +225,8 @@ pub(crate) struct Record {
     has_os_owner: bool,
     /// The window's X11 window, once it is marked as belonging to the root window ([`native::own_on_x11`]).
     x11_owned: Option<craft_window::native::X11Window>,
-    /// How often the X11 window was looked for in vain, and the pass time of the next search.
-    x11_search: (i32, f64),
+    /// The search for the X11 window while it is not marked.
+    x11_search: craft_window::native::X11Search,
     /// How many times this viewport's OS window has counted as recreated. The root window's count stays zero.
     recreations: u64,
     /// The owner's recreation count when this viewport last built its window with an owner.

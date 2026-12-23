@@ -119,7 +119,7 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
         let of_root = record.has_os_owner && owner == ViewportId::ROOT;
         let released = record.x11_owned.take_if(|_| !of_root);
         if !of_root {
-            record.x11_search = (0, 0.0);
+            record.x11_search = craft_window::native::X11Search::default();
         }
         record.owner = Some(owner);
         record.kind = Some(spec.kind);
@@ -193,7 +193,7 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
             record.native = None;
             record.sink = None;
             record.searched = None;
-            (record.x11_owned, record.x11_search) = (None, (0, 0.0));
+            (record.x11_owned, record.x11_search) = (None, craft_window::native::X11Search::default());
             record.opacity_yields_to_popup = false;
         }
         // A window saved maximized opens maximized, over the saved normal size it opens at, which it comes back to when

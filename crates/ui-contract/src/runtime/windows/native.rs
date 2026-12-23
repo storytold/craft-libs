@@ -10,7 +10,7 @@ use super::{HandOff, Record, SEARCH_EVERY, shared};
 use crate::runtime::egui::{pass, repaint, viewports};
 use crate::runtime::frame::{PerViewport, Stored};
 use craft_host::target::{Caps, DoubleClick, Os, WindowState};
-use craft_window::native::NativeWindow;
+use craft_window::native::{NativeWindow, X11Search};
 use craft_window::policy::Frame;
 use egui::{Context, Pos2, Rect, Vec2, ViewportId};
 use std::sync::Arc;
@@ -317,33 +317,31 @@ pub fn note_x11_root(ctx: &Context, window: impl FnOnce() -> Option<craft_window
 
 /// Marks the owned document window or lifted modal `viewport` as belonging to the root window on X11, where egui's owner
 /// does nothing, so the window manager keeps it above the root. Runs after the window's pass until it succeeds: the
-/// window manager lists a new window some time after it opened, and it is found by its title and place, which may just
-/// have changed.
+/// window is found by its title and place, which may just have changed ([`X11Search`]).
 pub(super) fn own_on_x11(ctx: &Context, viewport: ViewportId) {
-    /// The searches before the window counts as one the window manager does not list, and the seconds after the first
-    /// of them, which double with each.
-    const X11_SEARCHES: i32 = 7;
-    const X11_SEARCH_SECONDS: f64 = 0.05;
     let Some(root) = shared(ctx, |shared| shared.x11_root) else { return };
     let now = pass::now(ctx);
     let target = PerViewport::<Record>::with(ctx, viewport, |record| {
         let floats = record.kind == Some(craft_host::target::WindowKind::Document) || record.lifted;
         let wanted = floats && record.has_os_owner && record.owner == Some(ViewportId::ROOT) && record.x11_owned.is_none();
-        let (tries, due) = record.x11_search;
-        record.title.clone().zip(record.facts).filter(|_| wanted && tries < X11_SEARCHES && now >= due)
+        record.title.clone().zip(record.facts).filter(|_| wanted)
     });
     let Some((title, facts)) = target else { return };
     let Some(origin) = client_origin(ctx, &facts) else { return };
+    if !PerViewport::<Record>::with(ctx, viewport, |record| record.x11_search.is_due(&title, origin, now)) {
+        return;
+    }
     let owned = root.own_titled(&title, origin);
     let wait = PerViewport::<Record>::with(ctx, viewport, |record| {
         record.x11_owned = owned;
-        let tries = record.x11_search.0;
-        let wait = X11_SEARCH_SECONDS * 2f64.powi(tries);
-        record.x11_search = if owned.is_some() { (0, 0.0) } else { (tries + 1, now + wait) };
-        wait
+        if owned.is_some() {
+            record.x11_search = X11Search::default();
+            // An owned window stands at another level.
+            return 0.0;
+        }
+        record.x11_search.missed(title, origin, now)
     });
-    // An owned window stands at another level.
-    repaint::request_after(ctx, ViewportId::ROOT, if owned.is_some() { 0.0 } else { wait });
+    repaint::request_after(ctx, ViewportId::ROOT, wait);
 }
 
 /// The OS took the press that started a move or resize of `viewport`'s window: [`input_hook`] ends it once the system
