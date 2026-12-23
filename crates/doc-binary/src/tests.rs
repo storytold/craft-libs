@@ -4329,6 +4329,40 @@ fn retained_bookmark_end_stays_with_the_field_across_a_second_paragraph_mark() {
 }
 
 #[test]
+fn bookmark_end_arriving_in_a_later_paragraph_stays_with_the_field() {
+    // A plain field whose result is `picture + 7`, then a paragraph mark,
+    // then a second picture and another mark, with a bookmark that starts
+    // before the first picture and ends at the second picture: the first
+    // flush emits the start with the first picture (the end is not buffered
+    // yet, so it cannot be recorded as held), and when the end arrives in
+    // the second, object-bearing paragraph the classification must still
+    // hold it for the field object — the pair encloses the cached `7`.
+    // Emitting it ahead of the second picture would close the bookmark
+    // before the field object that carries the `7`.
+    let text = "\u{13}PAGE\u{14}\u{1}7\r\u{1}\r\u{15}\r";
+    let ccp = text.chars().count() as u32;
+    let cp_of = |needle: &str| -> u32 {
+        let byte = text.find(needle).expect("needle");
+        text[..byte].chars().count() as u32
+    };
+    let start = cp_of("\u{1}");
+    let end = text[..text.rfind('\u{1}').expect("second picture")].chars().count() as u32;
+    let spec = StructSpec {
+        text,
+        data_stream: pic_data_stream(),
+        chpx_runs: vec![(0, grpprl(&[(0x6A03, &0u32.to_le_bytes())]))],
+        extra_pairs: bookmark_pairs(&[("mix", start, end)], ccp),
+        ..structured_spec(text, ccp)
+    };
+    let doc = read(&struct_doc(&spec)).expect("opens");
+    let paras: Vec<_> = doc.body.iter().filter_map(|b| b.as_para()).collect();
+    assert_eq!(paras.len(), 3, "paras: {:?}", paras.len());
+    assert_eq!(object_tags(paras[0]), [">mix", "#"], "p0 objects: {:?}", paras[0].objects);
+    assert_eq!(object_tags(paras[1]), ["#"], "p1 objects: {:?}", paras[1].objects);
+    assert_eq!(object_tags(paras[2]), ["F", "<mix"], "p2 objects: {:?}", paras[2].objects);
+}
+
+#[test]
 fn bookmark_end_seen_after_the_mark_does_not_wrap_the_field_object() {
     // A plain field whose result is `x + picture`, then a paragraph mark,
     // with a bookmark over only the picture whose end is first encountered
@@ -4454,6 +4488,22 @@ fn hyperlink_field_still_links_after_a_paragraph_mark_before_its_separator() {
     let doc = read(&struct_doc(&spec)).expect("opens");
     let p = doc.body.iter().filter_map(|b| b.as_para()).find(|p| p.text == "a").expect("para with the result");
     assert!(p.runs.iter().all(|r| r.props.link.as_deref() == Some("http://x")), "runs: {:?}", p.runs);
+}
+
+#[test]
+fn hyperlink_field_without_a_separator_keeps_its_target_after_a_mark_in_its_instruction() {
+    // A paragraph mark that splits the instruction itself must not freeze
+    // the target verdict reached on the partial text: this field never gets
+    // a separator, so completion resolves the completed instruction — a
+    // HYPERLINK, whose (empty) result emits no field object. Caching the
+    // partial verdict at the mark would leave a plain field object instead.
+    let text = "\u{13}HYPERLIN\rK \"http://x\"\u{15}\r";
+    let ccp = text.chars().count() as u32;
+    let spec = StructSpec { text, ..structured_spec(text, ccp) };
+    let doc = read(&struct_doc(&spec)).expect("opens");
+    let has_field =
+        doc.body.iter().filter_map(|b| b.as_para()).any(|p| p.objects.iter().any(|o| matches!(o, craft_wordmodel::para::InlineObject::Field { .. })));
+    assert!(!has_field, "a separator-less HYPERLINK emits no field object");
 }
 
 #[test]

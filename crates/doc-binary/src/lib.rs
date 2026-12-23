@@ -962,6 +962,9 @@ fn walk<'a>(ctx: &WalkCtx<'a>, cp_start: u32, cp_end: u32, pics: &mut media::Pic
                 {
                     f.sep = Some(FieldResult::default());
                     f.target = Some(hyperlink_target(f.instr.trim()));
+                    if let Some(result) = f.sep.as_mut() {
+                        result.skip_cached = matches!(f.target, Some(Some(_)));
+                    }
                 }
                 cp = cp.saturating_add(1);
                 continue;
@@ -1106,12 +1109,17 @@ struct FieldResult {
     /// Byte offsets of the cached text's non-anchor characters, in order:
     /// appended by `push` as the text grows (object anchors are skipped), so a
     /// paragraph flush never has to rescan the accumulated text to find them.
+    /// A HYPERLINK result never consults them (its emission walks the text
+    /// itself, and the paragraph flush for a hyperlink emits rather than
+    /// classifying), so `skip_cached` leaves the index empty for one.
     cached: Vec<usize>,
+    /// True for a HYPERLINK field's result: `cached` is not maintained.
+    skip_cached: bool,
     /// Names of bookmark ends held for the field object because their start
     /// was already emitted with an object the pair also covered: the pair no
     /// longer appears whole in `marks`, so later classifications consult this
-    /// list to keep holding the end.
-    held_ends: Vec<String>,
+    /// set to keep holding the end.
+    held_ends: std::collections::HashSet<String>,
     /// Bookmark starts already emitted into an earlier paragraph, with their
     /// byte offsets: `finish_field` uses them to place a later-seen end of
     /// the same bookmark on the correct side of the field anchor.
@@ -1120,7 +1128,9 @@ struct FieldResult {
 
 impl FieldResult {
     fn push(&mut self, c: char, props: CharProps) {
-        self.cached.push(self.text.len());
+        if !self.skip_cached {
+            self.cached.push(self.text.len());
+        }
         let len = c.len_utf8();
         match self.runs.last_mut() {
             Some((n, last)) if *last == props => *n += len,
@@ -1143,7 +1153,9 @@ impl FieldResult {
         self.objects.push((self.text.len(), props.clone(), obj));
         self.push('\u{FFFC}', props);
         // The anchor is not cached text: drop the offset `push` just recorded.
-        self.cached.pop();
+        if !self.skip_cached {
+            self.cached.pop();
+        }
     }
 }
 
@@ -1179,10 +1191,14 @@ fn flush_rest(pb: &mut ParaBuild, marks: Vec<(usize, InlineObject)>, objects: Ve
 /// resolved at that point and is only borrowed here, however many paragraph
 /// marks the still-open field crosses.
 fn flush_field_at_paragraph_mark(pb: &mut ParaBuild, field: &mut FieldBuild, work: &Work) {
+    // Before the separator the instruction is still incomplete: resolving
+    // the target here would cache a verdict reached on partial text, and
+    // `finish_field` would reuse it for a field that never gets a separator
+    // instead of resolving the completed instruction.
+    let Some(result) = field.sep.as_mut() else { return };
     if field.target.is_none() {
         field.target = Some(hyperlink_target(field.instr.trim()));
     }
-    let Some(result) = field.sep.as_mut() else { return };
     match &field.target {
         Some(Some(target)) => {
             let buffered = std::mem::take(result);
@@ -1207,9 +1223,7 @@ fn flush_early_objects(pb: &mut ParaBuild, result: &mut FieldResult) {
     }
     let (cover, split_ends) = if result.marks.is_empty() { (Vec::new(), Vec::new()) } else { marks_cover_cached_text(result) };
     for name in split_ends {
-        if !result.held_ends.contains(&name) {
-            result.held_ends.push(name);
-        }
+        result.held_ends.insert(name);
     }
     let mut emitted: Vec<(String, usize)> = Vec::new();
     let objects = std::mem::take(&mut result.objects);
@@ -1262,6 +1276,10 @@ fn marks_cover_cached_text(result: &FieldResult) -> (Vec<bool>, Vec<String>) {
     // flushed object: the caller records these so later flushes, which can
     // no longer pair the end with its emitted start, keep holding it.
     let mut split_ends: Vec<String> = Vec::new();
+    // The latest start already emitted for each name, for ends whose pair
+    // was split by an earlier flush: building the map once keeps the lookup
+    // below from rescanning `emitted_starts` for every end.
+    let emitted: std::collections::HashMap<&str, usize> = result.emitted_starts.iter().map(|(n, off)| (n.as_str(), *off)).collect();
     let mut open: std::collections::HashMap<String, Vec<(usize, usize)>> = std::collections::HashMap::new();
     for (i, (off, obj)) in result.marks.iter().enumerate() {
         match obj {
@@ -1288,10 +1306,20 @@ fn marks_cover_cached_text(result: &FieldResult) -> (Vec<bool>, Vec<String>) {
                         }
                         cover[i] = true;
                     }
-                } else if result.held_ends.iter().any(|n| n == name) {
+                } else if result.held_ends.contains(name) {
                     // The start was emitted with an object in an earlier
                     // flush and this end was recorded as held for the field.
                     cover[i] = true;
+                } else if let Some(&start_off) = emitted.get(name.as_str()) {
+                    // The start was emitted with an object in an earlier
+                    // flush, but this end was not buffered yet at that
+                    // point, so it was never recorded as held: hold it now
+                    // if the pair encloses cached text, the same judgement
+                    // `finish_field` makes for an unpaired end.
+                    let first = cached.partition_point(|&at| at < start_off);
+                    if cached.get(first).is_some_and(|&at| at < *off) {
+                        cover[i] = true;
+                    }
                 }
             }
             _ => {}
@@ -1454,17 +1482,20 @@ fn finish_field(pb: &mut ParaBuild, f: FieldBuild, work: &Work) {
     // unless the pair covered cached text (judged from the emitted start's
     // offset against the maintained cached offsets), in which case it wraps
     // the field object like a pair that stayed whole.
-    let paired_starts: Vec<String> = marks
+    let paired_starts: std::collections::HashSet<String> = marks
         .iter()
         .filter_map(|(_, o)| match o {
             InlineObject::BookmarkStart { name } => Some(name.clone()),
             _ => None,
         })
         .collect();
+    // The latest emitted start per name, indexed once: the partition below
+    // consults it for every unpaired end instead of rescanning the vector.
+    let emitted_latest: std::collections::HashMap<&str, usize> = result.emitted_starts.iter().map(|(n, off)| (n.as_str(), *off)).collect();
     let (before_marks, rest_marks): (Vec<(usize, InlineObject)>, Vec<(usize, InlineObject)>) = marks.into_iter().partition(|(off, obj)| match obj {
-        InlineObject::BookmarkEnd { name } if !paired_starts.contains(name) => match result.emitted_starts.iter().rev().find(|(n, _)| n == name) {
-            Some((_, start_off)) => {
-                let first = result.cached.partition_point(|&at| at < *start_off);
+        InlineObject::BookmarkEnd { name } if !paired_starts.contains(name) => match emitted_latest.get(name.as_str()) {
+            Some(&start_off) => {
+                let first = result.cached.partition_point(|&at| at < start_off);
                 !result.cached.get(first).is_some_and(|&at| at < *off)
             }
             None => *off <= bound,
