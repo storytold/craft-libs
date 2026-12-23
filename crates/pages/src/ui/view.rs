@@ -275,7 +275,7 @@ pub struct PlacedPage {
     /// The part of the page's height that shows (screen points from its top).
     pub band: (f32, f32),
     /// The width the layout keeps beside the page for balloons ([`LayoutOptions::markup`]), screen points; 0 where it
-    /// keeps none, as in [`PageDisplay::TwoUp`].
+    /// keeps none, as in [`PageDisplay::TwoUp`]. A page scrolled out of view is listed while its balloons may show there.
     pub markup: f32,
     /// The page beside this one in its row (its spread's other page), placed as this one is, though it may be off screen
     /// and so not in [`PageBody::pages`]; `None` for a page alone in its row. It has no picture and no partner of its
@@ -415,7 +415,7 @@ pub struct PageViewOutput {
     pub pages: Vec<PlacedPage>,
     /// The whole layout, in screen points from the content's top-left.
     pub layout: PagedLayout,
-    /// The pages at least partly in view.
+    /// The pages at least partly in view, and those listed for their balloons ([`PlacedPage::markup`]).
     pub visible: Range<usize>,
     /// The current page changed (scrolling, the wheel turning a page, a tool's view).
     pub current_changed: bool,
@@ -1219,7 +1219,7 @@ fn run_pass(
         .row
         .clone()
         .filter_map(|page| {
-            if !overlaps(band_rect(&drawn.layout, page), preliminary_view) {
+            if !on_screen(&drawn, page, build.rtl, preliminary_view) {
                 return None;
             }
             let rect = drawn_frame.screen_rect(&drawn.layout.rects[page], &shown, pixel_scale, state.page_gaps);
@@ -1261,7 +1261,7 @@ fn run_pass(
             seen.x1 * drawn_frame.zoom + drawn_frame.origin.x,
             seen.y1 * drawn_frame.zoom + drawn_frame.origin.y,
         );
-        let rows: Vec<usize> = drawn.row.clone().filter(|&p| overlaps(band_rect(&drawn.layout, p), in_view)).collect();
+        let rows: Vec<usize> = drawn.row.clone().filter(|&p| on_screen(&drawn, p, build.rtl, in_view)).collect();
         let visible = match (rows.first(), rows.last()) {
             (Some(&first), Some(&last)) => first..last + 1,
             _ => 0..0,
@@ -2045,6 +2045,16 @@ fn band_rect(layout: &PagedLayout, page: usize) -> DocRect {
     let r = layout.rects[page];
     let (top, bottom) = layout.bands[page];
     DocRect::new(r.x0, r.y0 + top, r.x1, r.y0 + bottom)
+}
+
+/// Whether page `page` counts as on screen in `view`, content coordinates: it shows, or the markup area beside it does
+/// (left of it with `rtl`), where the balloons placed from it lie. One page across, the balloons of all pages share the
+/// column beside the widest page, so there each page's area reaches to the content's end.
+fn on_screen(placed: &Placed, page: usize, rtl: bool, view: DocRect) -> bool {
+    let band = band_rect(&placed.layout, page);
+    let reach = if placed.markup > 0.0 && placed.layout.columns == 1 { placed.doc.width() } else { placed.markup };
+    let to_area = craft_behavior::kurbo::Vec2::new(if rtl { -reach } else { reach }, 0.0);
+    overlaps(band.union(band + to_area), view)
 }
 
 fn overlaps(a: DocRect, b: DocRect) -> bool {

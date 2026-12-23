@@ -135,6 +135,26 @@ fn a_width_fit_shows_no_horizontal_bar_at_any_window_width() {
     }
 }
 
+/// The balloons of all pages share the column beside the widest one, each placed from its own page. So a narrow page stays
+/// listed while that column shows, though the view has left it and the room right beside it.
+#[trial]
+fn a_narrow_page_stays_listed_while_the_markup_column_beside_a_wide_one_shows() {
+    let listed = Rc::new(RefCell::new(Vec::new()));
+    let (seen, pages) = (Rc::clone(&listed), UnequalPages(DemoPages::new(2)));
+    let mut state = state_with(|s| {
+        s.fit = Fit::None;
+        s.zoom = 0.5;
+        s.offset.0 = 10_000.0;
+    });
+    let mut fixture = Fixture::new(move |ui| {
+        let options = LayoutOptions { markup: 216.0, ..LayoutOptions::WORD };
+        let out = PageView::new("Pages", &pages, &mut state, PAPER).options(options).show(ui, |_, _| ());
+        *seen.borrow_mut() = out.pages.iter().map(|page| page.page).collect();
+    });
+    fixture.room(vec2(600.0, 600.0)).settle();
+    assert_eq!(*listed.borrow(), [0, 1], "scrolled to the column, both pages are listed");
+}
+
 #[trial]
 fn raster_page_placement_aligns_its_origin_and_hit_geometry_to_device_pixels() {
     let measure = |align: bool, ppp: f32| {

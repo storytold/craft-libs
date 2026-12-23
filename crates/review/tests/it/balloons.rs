@@ -197,11 +197,12 @@ fn a_floating_card_sits_beside_the_page_when_there_is_room_and_over_its_edge_whe
 /// pages up keep no area to scroll to, so there the tracked change's card stays whole in view as well.
 #[trial]
 fn a_revision_card_stays_beside_a_zoomed_page_and_scrolls_into_view() {
-    let displays =
-        [(PageDisplay::Columns, Fit::None), (PageDisplay::Single, Fit::None), (PageDisplay::Single, Fit::Width), (PageDisplay::TwoUp, Fit::None)];
-    for (display, fit) in displays {
+    use PageDisplay::{Columns, Single, TwoUp};
+    // At 313 % the area is wider than the window: the page has left it once its card is whole in view.
+    let views = [(Columns, Fit::None, 2.0), (Single, Fit::None, 2.0), (Single, Fit::Width, 2.0), (TwoUp, Fit::None, 2.0), (Single, Fit::None, 3.13)];
+    for (display, fit, zoom) in views {
         let mut start = PageViewState::default();
-        (start.display, start.fit, start.zoom) = (display, fit, 2.0);
+        (start.display, start.fit, start.zoom) = (display, fit, zoom);
         let view = Rc::new(RefCell::new(start));
         // The room, the page and the comment's card of the last pass.
         let seen = Rc::new(RefCell::new([Rect::NOTHING; 3]));
@@ -213,11 +214,9 @@ fn a_revision_card_stays_beside_a_zoomed_page_and_scrolls_into_view() {
             let mut room = Rect::NOTHING;
             let out = PageView::new("Pages", &pages, &mut shown_view.borrow_mut(), PAPER).options(options).show(ui, |_, body| room = body.view.rect);
             let Some(page) = out.pages.first() else { return };
-            // The card fills the area but for a gap on each side, as WordCraft's do.
-            let width = (options.markup * page.scale) as f32 - 2.0 * Env::of(ui).tokens.space.gap.row;
-            // Both on the first page in view: scrolled to its side, a zoomed spread shows its other page.
-            let items =
-                [BalloonItem::revision(&deletion, page.page, pos2(100.0, 40.0)), BalloonItem::thread(&comment, page.page, pos2(100.0, 140.0))];
+            // The card fills the area but for its gap to the page and a quarter point, for the rounding of places on screen.
+            let width = (options.markup * page.scale) as f32 - Env::of(ui).tokens.space.gap.row - 0.25;
+            let items = [BalloonItem::revision(&deletion, 0, pos2(100.0, 40.0)), BalloonItem::thread(&comment, 0, pos2(100.0, 80.0))];
             let mut state = CommentsPanelState::default();
             let balloons = CommentBalloons::new("Comments", &out.pages, &items, &mut state).width(width);
             let cards = ui.scope_builder(UiBuilder::new().max_rect(room), |ui| balloons.show(ui)).inner.cards;
@@ -225,8 +224,8 @@ fn a_revision_card_stays_beside_a_zoomed_page_and_scrolls_into_view() {
         });
         fixture.room(vec2(900.0, 600.0));
         for direction in [Direction::Ltr, Direction::Rtl] {
-            let case = format!("{display:?} {fit:?} {direction:?}");
-            let revision = |fixture: &Fixture| fixture.by_label("Bo").expect("the deletion's card").rect;
+            let case = format!("{display:?} {fit:?} {zoom} {direction:?}");
+            let revision = |fixture: &Fixture| fixture.by_label("Bo").unwrap_or_else(|| panic!("{case}: the deletion's card shows")).rect;
             fixture.direction(direction).settle();
             let [room, page, comment] = *seen.borrow();
             let card = revision(&fixture);
@@ -238,10 +237,10 @@ fn a_revision_card_stays_beside_a_zoomed_page_and_scrolls_into_view() {
             }
             assert!(room.contains_rect(comment), "{case}: the comment's card is whole in view: {comment:?} in {room:?}");
 
-            view.borrow_mut().offset.0 = if direction.is_rtl() { -10_000.0 } else { 10_000.0 };
+            view.borrow_mut().offset.0 += f64::from(card.center().x - room.center().x);
             fixture.settle();
             let card = revision(&fixture);
-            assert!(room.contains_rect(card), "{case}: scrolled to its side, the deletion's card is whole in view: {card:?} in {room:?}");
+            assert!(room.contains_rect(card), "{case}: scrolled to it, the deletion's card is whole in view: {card:?} in {room:?}");
         }
     }
 }
