@@ -221,7 +221,10 @@ fn show_tree(ui: &mut Ui, body: &Body<'_>, state: &mut ActionsPanelState, sessio
                     }
                     // A cell the app was told to change is put back also while it plays; one crossed while it plays never
                     // changed, so its cancel is dropped.
-                    EditEvent::Cancel { id, .. } => sweep.feed(&edit).filter(|_| session.pressed.remove(id)),
+                    EditEvent::Cancel { id, .. } => {
+                        let changed = session.pressed.remove(id);
+                        sweep.feed(&edit).filter(|_| changed)
+                    }
                     EditEvent::Update { id, .. } if editable => {
                         session.pressed.insert(*id);
                         sweep.feed(&edit)
