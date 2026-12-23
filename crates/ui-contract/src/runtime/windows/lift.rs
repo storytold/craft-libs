@@ -6,7 +6,7 @@
 use super::host::desktop_scale_of;
 use super::native::{WindowAction, act};
 use super::shell::{base_shell, os_of};
-use super::viewport::{ViewportOpen, show_viewport, take_close_request, yield_to_inline_popup};
+use super::viewport::{ViewportOpen, show_viewport, stands_above_layers, take_close_request, yield_to_inline_popup};
 use super::{FOCUS_HANDOFF_WAIT, Record, WindowHost, WindowLevel, WindowSpec, app_away, is_document, opens_over, shared};
 use crate::runtime::egui::{areas, files, input as raw_input, pass, viewports};
 use crate::runtime::frame::{PerViewport, WindowInput, window_input};
@@ -281,6 +281,19 @@ pub(super) fn drop_closed_owners(ctx: &Context) {
     });
 }
 
+/// Whether a lifted layer shown in this root frame has a topmost window.
+pub(super) fn has_topmost_window(ctx: &Context) -> bool {
+    let frame = pass::root_frame_nr(ctx);
+    let shown: Vec<_> = shared(ctx, |shared| {
+        let lifts = &shared.lifts;
+        lifts.shown.iter().filter(|lift| lifts.stands(lift, frame)).map(|lift| lift.window).collect()
+    });
+    shown.into_iter().any(|window| {
+        PerViewport::<Record>::with_existing(ctx, window, |record| !record.is_hidden() && record.stood_at == Some(egui::WindowLevel::AlwaysOnTop))
+            .unwrap_or(false)
+    })
+}
+
 /// Whether any lifted-layer state belongs to `owner`.
 #[cfg(feature = "testing")]
 pub(crate) fn has_lift_state(ctx: &Context, owner: ViewportId) -> bool {
@@ -337,6 +350,7 @@ pub(crate) fn begin_liftable(ctx: &Context, id: Id) {
 }
 
 /// Shows the layer `open`, whose body ran, in a window above the palettes too, while a palette window covers part of it.
+/// The layer stays inline where a visible palette above the owner's layers ([`stands_above_layers`]) covers it.
 /// A layer opened from inside another one waits until that one's body has run as well, so the windows open in the
 /// order the layers stack in and the inner one stands above. Where the platform cannot place such a window, or it does
 /// not open, the palettes hide for a layer of the root window instead ([`super::PalettesYield`]).
@@ -377,8 +391,8 @@ pub(crate) fn lift_layer(ctx: &Context, open: LiftOpen) {
     }
 }
 
-/// Opens or keeps the window of the layer `waiting` where one of `palettes` or the lifted window of a layer around it
-/// covers part of it, in the running viewport.
+/// Opens or keeps the window of the layer `waiting` when a palette below the owner's layers or an enclosing lift
+/// overlaps it. An overlapping visible palette above the owner's layers keeps it inline.
 fn show_lifted(ctx: &Context, waiting: &Waiting, palettes: &[PaletteAt]) {
     let Waiting { owner, around, open } = waiting;
     let owner = *owner;
@@ -398,7 +412,9 @@ fn show_lifted(ctx: &Context, waiting: &Waiting, palettes: &[PaletteAt]) {
         return;
     }
     let placed = on_desktop(open.rect.translate(origin), desktop_scale_of(ctx, &facts));
-    if over_lifted != Some(true) && !palettes.iter().any(|palette| palette.place.is_none_or(|place| place.intersects(placed))) {
+    let overlaps = |palette: &PaletteAt| palette.place.is_none_or(|place| place.intersects(placed));
+    let below_palettes = palettes.iter().filter(|palette| !palette.above);
+    if over_lifted != Some(true) && !below_palettes.clone().any(overlaps) {
         return;
     }
     // While the app is away the palettes stand among the ordinary windows behind the other app's windows.
@@ -416,10 +432,13 @@ fn show_lifted(ctx: &Context, waiting: &Waiting, palettes: &[PaletteAt]) {
     // background. Overlapping palettes yield while the popup opens, and ignore an exiting popup.
     if windows && (open.fading || open.opacity < 1.0) {
         if open.takes_pointer {
-            for palette in palettes.iter().filter(|palette| palette.place.is_none_or(|place| place.intersects(placed))) {
+            for palette in below_palettes.filter(|palette| overlaps(palette)) {
                 yield_to_inline_popup(ctx, palette.window);
             }
         }
+        return;
+    }
+    if palettes.iter().any(|palette| palette.above && palette.shown && overlaps(palette)) {
         return;
     }
     let id = sub(open.id, "lifted");
@@ -443,9 +462,11 @@ fn show_lifted(ctx: &Context, waiting: &Waiting, palettes: &[PaletteAt]) {
             shape.transform(egui::emath::TSTransform::from_scaling(ratio));
         }
     }
+    let under_modal = overlay::popup_under_modal(ctx, open.id);
     PerViewport::<Record>::with(ctx, window, |record| {
         record.opener = Some(owner);
         record.lifted = true;
+        record.under_modal = under_modal;
     });
     // On macOS the window opens shown, as showing it later would give it the keys a second time. Elsewhere its first
     // pass runs hidden: on Windows that pass routes the window's messages, so the window shows with a press in it
@@ -485,7 +506,7 @@ fn show_lifted(ctx: &Context, waiting: &Waiting, palettes: &[PaletteAt]) {
         let outer = |lift: &&Lift| lift.owner == owner && shared.lifts.stands(lift, frame) && around.contains(&lift.layer);
         shared.lifts.shown.iter().filter(outer).map(|lift| lift.window).collect()
     });
-    let shown = palettes.iter().filter(|palette| palette.shown).map(|palette| palette.window);
+    let shown = below_palettes.filter(|palette| palette.shown).map(|palette| palette.window);
     let in_front = |window: &ViewportId| PerViewport::<Record>::with(ctx, *window, |record| record.in_front_since).is_some_and(|since| since < frame);
     let (below, coming): (Vec<ViewportId>, Vec<ViewportId>) = shown.chain(outer).partition(in_front);
     if !coming.is_empty() {
@@ -527,7 +548,7 @@ fn show_lifted(ctx: &Context, waiting: &Waiting, palettes: &[PaletteAt]) {
     if open.opacity < 1.0 && on_screen {
         areas::clip_layer_out(ctx, open.layer, open.rect);
     }
-    if covered {
+    if covered && !PerViewport::<Record>::with(ctx, window, |record| record.lowered) {
         viewports::restack(ctx, window);
         PerViewport::<Record>::with(ctx, window, |record| record.in_front_since = Some(frame));
     }
@@ -559,9 +580,11 @@ struct PaletteAt {
     place: Option<Rect>,
     /// Whether it shows; otherwise only a popup hides it, and it shows again once the popup is lifted.
     shown: bool,
+    /// Whether this palette stands above the owner's layers.
+    above: bool,
 }
 
-/// The palette windows other than `owner` that show, or would once a popup is lifted.
+/// The palette windows other than `owner` that show or would show once a popup is lifted.
 fn palettes_beside(ctx: &Context, owner: ViewportId) -> Vec<PaletteAt> {
     let covering = |(window, listed): (ViewportId, viewports::Facts)| {
         let (facts, shown) = PerViewport::<Record>::with_existing(ctx, window, |record| {
@@ -570,7 +593,7 @@ fn palettes_beside(ctx: &Context, owner: ViewportId) -> Vec<PaletteAt> {
             (palette && covers).then(|| (record.facts.unwrap_or(listed), !record.hidden))
         })??;
         let place = facts.outer.or(facts.inner).map(|place| on_desktop(place, desktop_scale_of(ctx, &facts)));
-        (!facts.minimized).then_some(PaletteAt { window, place, shown })
+        (!facts.minimized).then(|| PaletteAt { window, place, shown, above: stands_above_layers(ctx, window, owner) })
     };
     viewports::reported(ctx).into_iter().filter(|(window, _)| *window != owner).filter_map(covering).collect()
 }
