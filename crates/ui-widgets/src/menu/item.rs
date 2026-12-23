@@ -361,6 +361,36 @@ impl crate::runtime::env::EnvValue for MenuIcons {
     }
 }
 
+/// The side of the icons and marks in menu rows as a percentage of the control's icon: 100 (the default) keeps the
+/// control's. Larger icons make the rows higher by as much. A tool rail sets it for its slots' flyouts, so their rows
+/// show the tools at the rail's own size (`RailDensity::scaled`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+#[env(style)]
+pub struct MenuIconScale(u16);
+
+impl Default for MenuIconScale {
+    fn default() -> Self {
+        MenuIconScale(100)
+    }
+}
+
+impl MenuIconScale {
+    /// Icons at `percent` of the control's icon, from 100 to 300; one outside them becomes the nearer end.
+    pub const fn new(percent: u16) -> Self {
+        MenuIconScale(match percent {
+            0..=99 => 100,
+            100..=300 => percent,
+            _ => 300,
+        })
+    }
+
+    /// The side of a row's icon where the control's is `side`; a scaled side is in whole points, and no less than
+    /// `side`.
+    fn side(self, side: f32) -> f32 {
+        if self.0 == 100 { side } else { (side * f32::from(self.0) / 100.0).round().max(side.ceil()) }
+    }
+}
+
 /// Which slots at a menu row's two ends a level reserves. An app sets it once at its root (`RootEnv::values`); it holds
 /// for every menu (a menu bar's, a button's, a context menu's) and their submenus.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
@@ -733,7 +763,7 @@ impl<'a> MenuItem<'a> {
 
     /// The row's columns, for a label line `line` high.
     fn columns(&self, cx: &MeasureCx<'_, Self>, level: &MenuLevel, line: f32) -> Columns {
-        let side = cx.icon();
+        let side = cx.style.icon.side;
         let command = cx.command();
         let lead = self.lead_column(cx.ui.ctx(), (side, cx.gap()), command, level, &cx.env);
         let sample = self.sample_column(cx.ui.ctx(), line, cx.style.shortcut_gap.max(cx.gap()));
@@ -861,12 +891,16 @@ impl Component for MenuItem<'_> {
                 .when(Flags::SELECTED, c(chosen_ink))
         };
         let control = cx.control();
+        let side = cx.env::<MenuIconScale>().side(control.icon);
+        // A larger icon keeps the margin above and below it that the control's icon has.
+        let mut metrics = row_metrics(cx, key.compact);
+        metrics.min_size.y += (side - control.icon).max(0.0);
         MenuItemStyle {
             surface,
             focus: cx.focus_look(),
-            metrics: row_metrics(cx, key.compact),
+            metrics,
             text: TextLook::new(TypeRole::Body, ink(normal)),
-            icon: IconLook::new(control.icon, ink(normal)),
+            icon: IconLook::new(side, ink(normal)),
             detail: TextLook::new(TypeRole::Caption, ink(muted)),
             shortcut_gap: tokens.space.gap.section,
             submenu_gap: tokens.space.gap.tight,
@@ -889,7 +923,7 @@ impl Component for MenuItem<'_> {
         let padding = metrics.padding;
         // The label line paint finds (`label_line`): the row is at least its least height, and the sample is as high
         // as that line.
-        let line = label.y.max(cx.icon()).max(metrics.min_size.y - padding.top - padding.bottom - detail.y);
+        let line = label.y.max(cx.style.icon.side).max(metrics.min_size.y - padding.top - padding.bottom - detail.y);
         let columns = self.columns(cx, &level, line);
         let gap = cx.gap();
         let step = |width: f32, gap: f32| if width > 0.0 { width + gap } else { 0.0 };

@@ -13,15 +13,16 @@ use craft_behavior::{ColumnWidth, DisplayOrder, Flow, ItemSource, Metrics, Propo
 use craft_host::Host;
 use craft_i18n::{Folder, Format};
 use craft_theme::variant::{Emphasis, Tone};
-use craft_ui::buttons::{Button, Link};
+use craft_ui::buttons::{Button, Link, ToggleButton};
 use craft_ui::choice::{Checkbox, Radio, RadioGroup};
 use craft_ui::contract::{
     Access, Bind, Collection, CollectionEvent, CollectionProps, CollectionResponse, Common, Component, ContainerProps, Cx, Entry, ItemOutput,
-    MeasureCx, Name, NoValue, Outcome, PartsCx, Props as _, Role, Scroll, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, Sizing,
-    clicked,
+    MeasureCx, Name, NoValue, Outcome, PartsCx, Politeness, Props as _, Role, Scroll, SelectMode, Show as _, ShowCollection as _, ShowContainer as _,
+    Sizing, WrapWidth, clicked,
 };
 use craft_ui::display::{Badge, Progress, Shade, Spinner, Text};
 use craft_ui::form::{SliderField, SliderFieldLayout};
+use craft_ui::layout::place_in_flow;
 use craft_ui::layout_components::{Grid, Row, Stack};
 use craft_ui::notices::{Notice, NoticeAction, NoticeLayout};
 use craft_ui::pickers::Select;
@@ -35,6 +36,7 @@ use egui::{Id, Pos2, Rect, Response, Ui, Vec2};
 
 use crate::Source;
 use crate::index::{Category, Family, Index, ProblemKind, source_label};
+use crate::installed::{InstalledFamily, same_family_name};
 use crate::panel::app::{
     Detail, FontsPanel, FontsPanelWords, Origin, Pending, Preset, ShowFilter, Tab, category_label, family_key, regular, source_name, style_count,
 };
@@ -54,7 +56,7 @@ pub(crate) fn issued_date(unix: u64) -> String {
 /// How often a pass is asked for while the installed fonts are being read.
 pub(crate) const SCAN_POLL_SECONDS: f64 = 0.1;
 
-pub use cards::{CardData, CardEvent, CardKeys, CardState, FamilyCard, FamilyCards};
+pub use cards::{CardData, CardEvent, CardKey, CardKeys, CardState, FamilyCard, FamilyCards};
 
 craft_ui::words! {
     /// The words of the panel's tabs, filters, toolbar, notes and family cards.
@@ -91,6 +93,7 @@ craft_ui::words! {
         alphabet: "fontsBrowse.alphabet" = "Alphabet";
         numerals: "fontsBrowse.numerals" = "Numerals";
         sample_text: "fontsBrowse.sampleText" = "Sample text";
+        selected_text: "fontsBrowse.selectedText" = "Selected text";
         size: "fontsBrowse.size" = "Size";
         downloads_off: "fontsBrowse.downloadsOff" = "Downloads are off";
         installs_off_text: "fontsBrowse.installsOffText" = "Nothing is installed until you allow downloads.";
@@ -134,6 +137,10 @@ craft_ui::words! {
         install_craft_apps: "fontsBrowse.installCraftApps" = "Install for Craft apps only";
         preview: "fontsBrowse.preview" = "Preview";
         preview_family: template "fontsBrowse.previewFamily" = "Preview {family}";
+        apply: "fontsBrowse.apply" = "Apply";
+        apply_family: template "fontsBrowse.applyFamily" = "Apply {family}";
+        cancel: "fontsBrowse.cancel" = "Cancel";
+        cancel_family: template "fontsBrowse.cancelFamily" = "Cancel the download of {family}";
         remove: "fontsBrowse.remove" = "Remove";
         remove_family: template "fontsBrowse.removeFamily" = "Remove {family}";
         not_curated: "fontsBrowse.notCurated" = "Not curated";
@@ -185,35 +192,74 @@ const TABS_SHARE: f32 = 2.0;
 /// The search field's share of the top bar beside the tabs.
 const SEARCH_SHARE: f32 = 1.0;
 const TOP_BAR: [ColumnWidth; 2] = [ColumnWidth::fill(TABS_SHARE), ColumnWidth::fill(SEARCH_SHARE)];
+/// Room for outward layout rounding so the Filters toggle stays beside the search field.
+const SEARCH_WIDTH_ROUNDING_ALLOWANCE: f32 = 0.5;
 
 impl FontsPanel {
     pub(crate) fn top_bar(&mut self, ui: &mut Ui, browse: &FontsBrowseWords, format: &Format, search: Id) {
         Grid::new(&TOP_BAR).fill_width().show(ui, |ui, _| {
-            let counts = [self.catalogue.as_ref().map_or(0, |c| c.index.families().len()), self.installed.len()];
-            let out = TabStrip::new(browse.tabs.clone()).kind(Env::of(ui).get::<DialogTabLook>().kind()).shown(self.tab).show_items(
-                ui,
-                &Tabs,
-                &mut |tab, _| {
-                    let (label, count) = match tab {
-                        Tab::Catalogue => (&browse.tab_browse, counts[0]),
-                        Tab::Installed => (&browse.tab_installed, counts[1]),
-                    };
-                    TabItem::new(label.clone()).detail(Label::from(format.integer(count as u64)))
-                },
-            );
-            for event in out.response.events {
-                if let CollectionEvent::Selection { change: SelectionChange::Set(keys), .. } = event
-                    && let Some(tab) = keys.into_iter().last()
-                {
-                    self.set_tab(tab);
-                }
-            }
-            let (text, hint) = match self.tab {
-                Tab::Catalogue => (&mut self.query.text, &browse.search_catalogue),
-                Tab::Installed => (&mut self.installed_text, &browse.search_installed),
-            };
-            TextField::search(browse.search.clone(), Bind::bound(text)).placeholder(hint.clone()).id(search).show(ui);
+            self.tabs(ui, browse, format);
+            self.search_field(ui, browse, search, None);
         });
+    }
+
+    /// The top bar of a narrow panel: the tabs, and under them the search field with the button that shows the filters
+    /// in place of the list. Typing in the field shows the list again.
+    pub(crate) fn column_top_bar(&mut self, ui: &mut Ui, browse: &FontsBrowseWords, format: &Format, search: Id) {
+        self.tabs(ui, browse, format);
+        Row::new().fill_width().wrap(true).wrap_width(WrapWidth::Room).show(ui, |ui, _| {
+            let mut toggle = ToggleButton::new(browse.filters.clone(), Bind::given(self.filters_open));
+            let reserve = toggle.measure_in(ui, Proposal::Ideal).x + ui.spacing().item_spacing.x;
+            if self.search_field(ui, browse, search, Some(reserve)) {
+                self.filters_open = false;
+            }
+            ToggleButton::new(browse.filters.clone(), Bind::bound(&mut self.filters_open)).show(ui);
+        });
+    }
+
+    fn tabs(&mut self, ui: &mut Ui, browse: &FontsBrowseWords, format: &Format) {
+        let counts = [self.catalogue.as_ref().map_or(0, |c| c.index.families().len()), self.installed.len()];
+        let out = TabStrip::new(browse.tabs.clone()).kind(Env::of(ui).get::<DialogTabLook>().kind()).shown(self.tab).show_items(
+            ui,
+            &Tabs,
+            &mut |tab, _| {
+                let (label, count) = match tab {
+                    Tab::Catalogue => (&browse.tab_browse, counts[0]),
+                    Tab::Installed => (&browse.tab_installed, counts[1]),
+                };
+                TabItem::new(label.clone()).detail(Label::from(format.integer(count as u64)))
+            },
+        );
+        for event in out.response.events {
+            if let CollectionEvent::Selection { change: SelectionChange::Set(keys), .. } = event
+                && let Some(tab) = keys.into_iter().last()
+            {
+                self.set_tab(tab);
+            }
+        }
+    }
+
+    /// The tab's search field; whether its text changed.
+    fn search_field(&mut self, ui: &mut Ui, browse: &FontsBrowseWords, search: Id, reserve: Option<f32>) -> bool {
+        let (text, hint) = match self.tab {
+            Tab::Catalogue => (&mut self.query.text, &browse.search_catalogue),
+            Tab::Installed => (&mut self.installed_text, &browse.search_installed),
+        };
+        let before = text.clone();
+        let mut field = TextField::search(browse.search.clone(), Bind::bound(text)).placeholder(hint.clone()).id(search);
+        if let Some(reserve) = reserve {
+            let mut size = field.measure_in(ui, Proposal::Ideal);
+            let room = ui.available_rect_before_wrap().width();
+            if room.is_finite() {
+                let beside = room - reserve;
+                size.x = if beside >= size.x { beside - SEARCH_WIDTH_ROUNDING_ALLOWANCE } else { room };
+            }
+            let rect = place_in_flow(ui, size);
+            field.show_at(ui, rect);
+        } else {
+            field.show(ui);
+        }
+        *text != before
     }
 
     pub(crate) fn filters(&mut self, ui: &mut Ui, texts: &Texts<'_>) {
@@ -228,7 +274,7 @@ impl FontsPanel {
                     let mut allowed = self.allowed();
                     let before = allowed;
                     Checkbox::new(Bind::bound(&mut allowed)).label(browse.allow_downloads.clone()).show(ui);
-                    if allowed != before {
+                    if allowed != before && !self.refuses_injected(true) {
                         let _ = self.set_downloads_allowed(allowed);
                     }
                     Text::new(browse.downloads_hint.clone()).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
@@ -333,15 +379,13 @@ impl FontsPanel {
         });
     }
 
-    /// The toolbar, the notices and the cards; the positions of the catalogue cards on screen, or `None` while it shows
-    /// none.
-    pub(crate) fn main(&mut self, ui: &mut Ui, texts: &Texts<'_>, folder: &Folder, host: Option<&Arc<Host>>) -> Option<Range<usize>> {
+    /// Shows the toolbar, notices and cards. Returns the range of visible catalogue cards, if any.
+    pub(crate) fn main(&mut self, ui: &mut Ui, texts: &Texts<'_>, folder: &Folder, host: Option<&Arc<Host>>, column: bool) -> Option<Range<usize>> {
         let shown = Stack::new().fill().show(ui, |ui, _| {
-            self.toolbar(ui, texts.browse);
-            self.subsets.typed(format!("{:?}\n{:?}\n{}", self.settings.preset, self.query.language, self.settings.sample));
-            if let Some(problem) = &self.notice {
-                Notice::new(Tone::Bad, Label::from(problem.text(texts.panel))).show(ui);
-            }
+            self.toolbar(ui, texts.browse, column);
+            let typed = &self.settings.sample;
+            self.subsets.typed(format!("{:?}\n{:?}\n{typed}", self.settings.preset, self.query.language));
+            self.problem_notice(ui, texts.panel);
             if let Some((server, error)) = self.subsets.unreachable() {
                 let text = texts.browse.previews_unreachable.fill(&[("server", server), ("error", error)]);
                 Notice::new(Tone::Warn, Label::from(text)).id_salt("previews").title(texts.browse.previews_unavailable.clone()).show(ui);
@@ -360,29 +404,70 @@ impl FontsPanel {
         shown.inner.flatten()
     }
 
-    fn toolbar(&mut self, ui: &mut Ui, browse: &FontsBrowseWords) {
+    fn toolbar(&mut self, ui: &mut Ui, browse: &FontsBrowseWords, column: bool) {
+        if column {
+            Row::new().fill_width().wrap(true).wrap_width(WrapWidth::Room).show(ui, |ui, _| {
+                self.preset_field(ui, browse);
+                self.size_field(ui, browse);
+            });
+            self.sample_field(ui, browse);
+            return;
+        }
         Row::new().fill_width().show(ui, |ui, _| {
-            let presets = [
-                Entry::new(Preset::Sentence, browse.sentence.clone()),
-                Entry::new(Preset::Alphabet, browse.alphabet.clone()),
-                Entry::new(Preset::Numerals, browse.numerals.clone()),
-            ];
-            let before = self.settings.preset;
-            Select::new(browse.sample.clone(), Bind::bound(&mut self.settings.preset), &presets).show(ui);
-            if self.settings.preset != before {
-                self.settings.sample.clear();
-            }
-            let index = self.index();
-            let latin = index.as_ref().and_then(|index| index.sample("Latn")).map(|sample| sample.text.as_str());
-            let hint = self.sample_for(latin, ["Latn"]);
-            TextField::new(browse.sample_text.clone(), Bind::bound(&mut self.settings.sample)).placeholder(Label::from(hint)).show(ui);
-            let mut size = f64::from(self.settings.size);
-            SliderField::new(browse.size.clone(), Bind::bound(&mut size), 12.0..=120.0)
-                .unit_kind(UnitKind::Points)
-                .layout(SliderFieldLayout::Inline)
-                .show(ui);
-            self.settings.size = size as f32;
+            self.preset_field(ui, browse);
+            self.sample_field(ui, browse);
+            self.size_field(ui, browse);
         });
+    }
+
+    fn preset_field(&mut self, ui: &mut Ui, browse: &FontsBrowseWords) {
+        let presets = [
+            Entry::new(Preset::Sentence, browse.sentence.clone()),
+            Entry::new(Preset::Alphabet, browse.alphabet.clone()),
+            Entry::new(Preset::Numerals, browse.numerals.clone()),
+        ];
+        let before = self.settings.preset;
+        Select::new(browse.sample.clone(), Bind::bound(&mut self.settings.preset), &presets).enabled(self.selected_text.is_none()).show(ui);
+        if self.settings.preset != before {
+            self.settings.sample.clear();
+        }
+    }
+
+    /// The user's sample text; read only, with the host's selected text, while there is one.
+    fn sample_field(&mut self, ui: &mut Ui, browse: &FontsBrowseWords) {
+        if let Some(text) = &self.selected_text {
+            TextField::new(browse.selected_text.clone(), Bind::given(text.clone())).id_salt("selected-text").read_only(true).show(ui);
+            return;
+        }
+        let index = self.index();
+        let latin = index.as_ref().and_then(|index| index.sample("Latn")).map(|sample| sample.text.as_str());
+        let hint = self.sample_for(latin, ["Latn"]);
+        TextField::new(browse.sample_text.clone(), Bind::bound(&mut self.settings.sample)).placeholder(Label::from(hint)).show(ui);
+    }
+
+    fn size_field(&mut self, ui: &mut Ui, browse: &FontsBrowseWords) {
+        let mut size = f64::from(self.settings.size);
+        let mut field =
+            SliderField::new(browse.size.clone(), Bind::bound(&mut size), 12.0..=120.0).unit_kind(UnitKind::Points).layout(SliderFieldLayout::Inline);
+        if ui.layout().main_wrap() {
+            let mut extent = field.measure_in(ui, Proposal::Ideal);
+            extent.x = extent.x.min(ui.max_rect().width());
+            let rect = place_in_flow(ui, extent);
+            field.show_at(ui, rect);
+        } else {
+            field.show(ui);
+        }
+        self.settings.size = size as f32;
+    }
+
+    /// The last problem, above the list or above the filters of a narrow panel.
+    pub(crate) fn problem_notice(&self, ui: &mut Ui, words: &FontsPanelWords) {
+        if self.detail.is_some() {
+            return;
+        }
+        for (salt, label) in self.notice_labels(ui, words, None).into_iter().flatten() {
+            Notice::new(Tone::Bad, label).id_salt(salt).announce(Politeness::Assertive).show(ui);
+        }
     }
 
     fn download_note(&mut self, ui: &mut Ui, browse: &FontsBrowseWords) {
@@ -396,7 +481,7 @@ impl FontsPanel {
             .action(NoticeAction::new(browse.allow_downloads.clone()))
             .dismiss()
             .show(ui);
-        if out.action == Some(0) {
+        if out.action == Some(0) && !self.refuses_injected(true) {
             let _ = self.set_downloads_allowed(true);
         }
         if out.dismissed {
@@ -422,22 +507,31 @@ impl FontsPanel {
         let results = self.results.clone();
         let shown = {
             let me = &*self;
-            let keys = CardKeys::new(&results, |i| index.families().get(i).map(|f| f.family.as_str()));
-            FamilyCards::new(browse.cards.clone()).show_items(ui, &keys, &mut |key, _| FamilyCard::new(me.catalogue_card(&index, *key, texts)))
+            let keys = CardKeys::new(&results, CardKey::Index, |i| index.families().get(i).map(|f| f.family.as_str()));
+            FamilyCards::new(browse.cards.clone()).id_salt(("catalogue-cards", me.index_generation)).show_items(ui, &keys, &mut |key, _| {
+                FamilyCard::new(match key {
+                    CardKey::Index(i) => me.catalogue_card(&index, *i, texts),
+                    CardKey::Installed(..) => CardData::empty(),
+                })
+            })
         };
         for event in shown.events {
             match event {
-                CollectionEvent::Activate(i) => self.detail = Some(Detail::Family(i)),
-                CollectionEvent::Item(i, CardEvent::Install(share)) => self.ask(host, Pending::Install(i, share)),
-                CollectionEvent::Item(i, CardEvent::Preview) => self.ask(host, Pending::Preview(i)),
-                CollectionEvent::Item(i, CardEvent::Retry) => {
+                CollectionEvent::Activate(CardKey::Index(i)) => self.open_detail(Detail::Family(i)),
+                CollectionEvent::Item(CardKey::Index(i), CardEvent::Install(share)) => self.ask(host, Pending::Install(i, share)),
+                CollectionEvent::Item(CardKey::Index(i), CardEvent::Preview) => self.ask(host, Pending::Preview(i)),
+                CollectionEvent::Item(_, CardEvent::Cancel(id)) => self.jobs.cancel(id),
+                CollectionEvent::Item(CardKey::Index(i), CardEvent::Apply) => {
+                    self.applied = index.families().get(i).and_then(|f| regular(&self.installs.faces(&f.source, &f.family)).cloned());
+                }
+                CollectionEvent::Item(CardKey::Index(i), CardEvent::Retry) => {
                     let retry = index
                         .families()
                         .get(i)
                         .and_then(|f| self.failed.get(&family_key(&f.source, &f.family)))
                         .and_then(|failure| failure.retry.clone());
                     if let Some(retry) = retry {
-                        self.ask(host, retry);
+                        self.retry(host, retry);
                     }
                 }
                 _ => {}
@@ -454,26 +548,30 @@ impl FontsPanel {
             return;
         };
         let window = Subsets::window(&visible, self.results.len());
-        let rows: Vec<Option<SubsetRow<'_>>> = window.clone().map(|n| self.subset_row(&index, *self.results.get(n)?)).collect();
+        let selected = self.selected_text.as_deref();
+        let rows: Vec<Option<SubsetRow<'_>>> = window.clone().map(|n| self.subset_row(&index, *self.results.get(n)?, selected)).collect();
         self.subsets.request(&index, window.start, &rows, visible);
     }
 
     /// The family at `i` in the index as a row drawn with a subset: `None` when it is installed or previewed whole.
-    fn subset_row<'a>(&self, index: &'a Index, i: usize) -> Option<SubsetRow<'a>> {
+    fn subset_row<'a>(&self, index: &'a Index, i: usize, selected: Option<&'a str>) -> Option<SubsetRow<'a>> {
         let family = index.families().get(i)?;
         if self.installs.installed(&family.source, &family.family) || self.previewed.contains_key(&family_key(&family.source, &family.family)) {
             return None;
         }
-        Some((family, self.family_sample(index, family)))
+        Some((family, self.family_sample(index, family), selected))
     }
 
-    /// The sample a family of the index shows.
+    /// The typed sample or preset for a family of the index.
     pub(crate) fn family_sample(&self, index: &Index, family: &Family) -> String {
         self.sample_for(samples::of_family(index, family), family.scripts.iter().map(String::as_str))
     }
 
     /// The sample the installed family `name` shows: that of the index's family of the name, else the preset's.
     pub(crate) fn installed_sample(&self, name: &str) -> String {
+        if let Some(text) = &self.selected_text {
+            return text.clone();
+        }
         let index = self.index();
         let family = index.as_deref().and_then(|index| Some((index, index.family(name)?)));
         family.map_or_else(|| self.sample_for(None, []), |(index, family)| self.family_sample(index, family))
@@ -541,34 +639,47 @@ impl FontsPanel {
         }
         let events = {
             let me = &*self;
-            let keys = CardKeys::new(&shown, |i| me.installed.get(i).map(|f| f.name.as_str()));
-            FamilyCards::new(browse.cards.clone()).show_items(ui, &keys, &mut |key, _| FamilyCard::new(me.installed_card(*key, texts))).events
+            let key = |i: usize| me.installed.get(i).map_or(CardKey::Index(i), |f| CardKey::Installed(f.name.to_lowercase(), f.source));
+            let keys = CardKeys::new(&shown, key, |i| me.installed.get(i).map(|f| f.name.as_str()));
+            FamilyCards::new(browse.cards.clone()).show_items(ui, &keys, &mut |key, _| FamilyCard::new(me.installed_card(key, texts))).events
         };
         for event in events {
             match event {
-                CollectionEvent::Activate(i) => {
-                    if let Some(family) = self.installed.get(i).cloned() {
-                        // A store family opens as its own source's family; another's of the name, as the first.
+                CollectionEvent::Activate(key) => {
+                    if let Some(family) = self.installed_family(&key).cloned() {
+                        // Use the recorded owner when known. Older stores can only match by the displayed name.
                         let owner = family.faces.iter().find_map(|f| self.installs.owner(f));
                         let in_index = self.index().and_then(|index| {
-                            let named = |f: &&Family| f.family.eq_ignore_ascii_case(&family.name);
-                            let own = owner.as_ref().and_then(|o| index.families().iter().position(|f| f.source == o.source && f.family == o.family));
-                            own.or_else(|| index.families().iter().position(|f| named(&f)))
+                            index.families().iter().position(|f| match &owner {
+                                Some(key) => f.source == key.source && same_family_name(&f.family, &key.family),
+                                None => same_family_name(&f.family, &family.name),
+                            })
                         });
-                        self.detail = Some(match in_index {
+                        self.open_detail(match in_index {
                             Some(i) if family.source == Source::Store => Detail::Family(i),
                             _ => Detail::Installed(family.name.clone(), family.source),
                         });
                     }
                 }
-                CollectionEvent::Item(i, CardEvent::Remove) => {
-                    if let Some(family) = self.installed.get(i).cloned() {
+                CollectionEvent::Item(_, CardEvent::Cancel(id)) => self.jobs.cancel(id),
+                CollectionEvent::Item(key, CardEvent::Remove) => {
+                    if let Some(family) = self.installed_family(&key).cloned() {
                         self.remove(host, &family.name, &family.faces, true);
                     }
+                }
+                CollectionEvent::Item(key, CardEvent::Apply) => {
+                    self.applied = self.installed_family(&key).and_then(|family| regular(&family.faces).cloned());
                 }
                 _ => {}
             }
         }
+    }
+
+    fn installed_family(&self, key: &CardKey) -> Option<&InstalledFamily> {
+        let CardKey::Installed(name, source) = key else { return None };
+        // The families are in the order of their lowercase names.
+        let start = self.installed.partition_point(|family| family.name.to_lowercase() < *name);
+        self.installed[start..].iter().take_while(|family| family.name.to_lowercase() == *name).find(|family| family.source == *source)
     }
 
     fn empty(&mut self, ui: &mut Ui, browse: &FontsBrowseWords, title: &Label, hint: &Label, clear: bool) {
@@ -586,13 +697,17 @@ impl FontsPanel {
     fn catalogue_card(&self, index: &Index, i: usize, texts: &Texts<'_>) -> CardData {
         let Some(family) = index.families().get(i) else { return CardData::empty() };
         let key = family_key(&family.source, &family.family);
-        let installed = regular(&self.installs.faces(&family.source, &family.family)).cloned();
+        let faces = self.installs.faces(&family.source, &family.family);
+        let installed = regular(&faces).cloned();
         let previewed = self.previewed.get(&key).and_then(|f| regular(f)).cloned();
-        let row = self.subset_row(index, i);
+        let row = self.subset_row(index, i, self.selected_text.as_deref());
         let drawn = row.as_ref().is_some_and(|row| self.subsets.draws(index, row));
-        let state = if let Some(job) = self.jobs.of(&family.source, &family.family) {
-            CardState::Running(job.kind, job.fraction())
-        } else if let Some(failure) = self.failed.get(&key) {
+        let job = self.jobs.related(&faces, |job| job.matches(&family.source, &family.family)).next();
+        let cancel = job.filter(|job| job.can_cancel()).map(|job| job.id);
+        let apply = installed.as_ref().is_some_and(|face| self.applies(face));
+        let state = if let Some(job) = job {
+            CardState::Running(job.kind_for(&faces), job.fraction())
+        } else if let Some(failure) = self.removal_failure(&faces).or_else(|| self.failed.get(&key)) {
             CardState::Failed(failure.kind, failure.error.clone(), failure.retry.is_some())
         } else if self.installs.outside_only(&family.source, &family.family) {
             CardState::SameName
@@ -612,21 +727,32 @@ impl FontsPanel {
         };
         let (source, curated) = source_label(index, family);
         let meta = [texts.styles(style_count(family)), category_label(texts.panel, family), source.to_owned()].join(" · ");
-        let face = match (installed, previewed) {
-            (Some(face), _) => Some(HeldFace::local(Owner::Installed, face, &self.catalog)),
-            (None, Some(face)) => Some(HeldFace::local(Owner::Preview, face, &self.previews)),
-            (None, None) => row.as_ref().and_then(|row| self.subsets.font(index, row)).map(HeldFace::Subset),
+        let (face, selected) = match (installed, previewed) {
+            (Some(face), _) => (Some(HeldFace::local(Owner::Installed, face, &self.catalog)), true),
+            (None, Some(face)) => (Some(HeldFace::local(Owner::Preview, face, &self.previews)), true),
+            (None, None) => row
+                .as_ref()
+                .and_then(|row| self.subsets.font(index, row))
+                .map_or((None, false), |(font, selected)| (Some(HeldFace::Subset(font)), selected)),
         };
-        CardData { name: family.family.clone(), meta, sample: self.family_sample(index, family), points: self.settings.size, curated, state, face }
+        let sample = self
+            .selected_text
+            .as_ref()
+            .filter(|_| selected)
+            .cloned()
+            .or_else(|| row.map(|(_, ordinary, _)| ordinary))
+            .unwrap_or_else(|| self.family_sample(index, family));
+        CardData { name: family.family.clone(), meta, sample, points: self.settings.size, curated, state, apply, cancel, face }
     }
 
     /// What an installed family's card shows.
-    fn installed_card(&self, i: usize, texts: &Texts<'_>) -> CardData {
-        let Some(family) = self.installed.get(i) else { return CardData::empty() };
+    fn installed_card(&self, key: &CardKey, texts: &Texts<'_>) -> CardData {
+        let Some(family) = self.installed_family(key) else { return CardData::empty() };
         let meta = [texts.styles(family.faces.len()), source_name(texts.panel, family.source).as_str().to_owned()].join(" · ");
-        let state = match self.jobs.of("", &family.name) {
-            Some(job) => CardState::Running(job.kind, job.fraction()),
-            None => match self.failed.get(&family_key("", &family.name)) {
+        let job = self.jobs.related(&family.faces, |job| self.installs.installed_job(family, job)).next();
+        let state = match job {
+            Some(job) => CardState::Running(job.kind_for(&family.faces), job.fraction()),
+            None => match self.removal_failure(&family.faces) {
                 Some(failure) => CardState::Failed(failure.kind, failure.error.clone(), false),
                 None if family.removable() => CardState::Removable,
                 None => CardState::System,
@@ -639,6 +765,8 @@ impl FontsPanel {
             points: self.settings.size,
             curated: true,
             state,
+            apply: regular(&family.faces).is_some_and(|face| self.applies(face)),
+            cancel: job.filter(|job| job.can_cancel()).map(|job| job.id),
             face: regular(&family.faces).cloned().map(|face| HeldFace::local(Owner::Installed, face, &self.catalog)),
         }
     }
