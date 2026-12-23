@@ -487,25 +487,68 @@ fn only_the_ids_of_its_drawings_are_new_in_a_copy() {
     assert_eq!(others, ["", "4", "", "4"]);
 }
 
+/// A paragraph with a footnote and a comment.
+const NOTED: &str = r#"<text:p>One<text:note text:note-class="footnote"><text:note-citation>1</text:note-citation><text:note-body><text:p>Note.</text:p></text:note-body></text:note> or two<office:annotation><dc:creator>Ann</dc:creator><text:p>Comment.</text:p></office:annotation>.</text:p>"#;
+
 #[test]
 fn a_connector_stays_on_its_shape_when_that_is_copied_into_a_note() {
-    let notes = r#"<text:p>One<text:note text:note-class="footnote"><text:note-citation>1</text:note-citation><text:note-body><text:p>Note.</text:p></text:note-body></text:note> or two<office:annotation><dc:creator>Ann</dc:creator><text:p>Comment.</text:p></office:annotation>.</text:p>"#;
-    let mut d = open("", "", &(connected("a", "b").concat() + notes));
-    // Into the footnote and into the comment: the first shape, and then the whole paragraph that it is in.
+    let mut d = open("", "", &(connected("a", "b").concat() + NOTED));
+    // Into the footnote and into the comment: the shapes and their connector, and then the shapes' whole
+    // paragraph.
     let whole = d.body[0].clone();
-    let shape = paras(&d)[0].objects[0].clone();
+    let drawn: Vec<InlineObject> = paras(&d)[..2].iter().flat_map(|p| p.objects.clone()).collect();
     assert_eq!(d.parts.len(), 2);
     for part in d.parts.values_mut() {
         let Block::Para(p) = Arc::make_mut(&mut part.blocks[0]) else { panic!("a paragraph") };
-        p.push_object(shape.clone(), &Default::default());
+        drawn.iter().for_each(|o| p.push_object(o.clone(), &Default::default()));
         part.blocks.push(whole.clone());
     }
     // The connector is written anew, and then the shapes in the text too.
     for i in [1, 0] {
         typed(&mut d, i);
         let file = export(&d).unwrap();
-        assert_own_ids(&content_of(&file));
+        let xml = content_of(&file);
+        assert_own_ids(&xml);
         assert_eq!(glued(&import(&file).unwrap()), [[(0, 0)], [(0, 1)]]);
+        // The connectors there are on the shapes beside them.
+        for words in ["Note.", "Comment."] {
+            let (_, drawn) = xml.split_once(words).unwrap();
+            assert_eq!(connected_pairs(drawn.split("</text:p>").next().unwrap()).len(), 2);
+        }
+    }
+}
+
+#[test]
+fn a_connector_is_on_shapes_in_a_note_as_deep_as_they_are_written() {
+    // The shapes' paragraph is moved into a footnote, in tables one in the other. The eighth isn't written there.
+    for (tables, named) in [(7, vec!["a", "b"]), (8, vec![])] {
+        let mut d = open("", "", &(connected("a", "b").concat() + NOTED));
+        let mut deep = d.body.remove(0);
+        for _ in 0..tables {
+            let mut t = Table::new(1, 1, 400.0);
+            t.rows[0].cells[0].blocks = vec![deep];
+            deep = Arc::new(Block::Table(t));
+        }
+        d.parts.values_mut().find(|part| part.kind == PartKind::Footnote).unwrap().blocks.push(deep);
+        // The connector is written anew.
+        typed(&mut d, 0);
+        assert_eq!(connected_pairs(&content_of(&export(&d).unwrap())), named);
+    }
+}
+
+#[test]
+fn a_paragraph_copied_into_a_note_keeps_a_drawing_that_is_not_read() {
+    // A caption is only kept, with its paragraph: without an id, with one, or beside a shape with one.
+    let id = r#" xml:id="a" draw:id="a""#;
+    let shape = format!(r#"<draw:rect text:anchor-type="paragraph"{id} svg:width="1in" svg:height="1in"/>"#);
+    for (id, beside) in [("", ""), (id, ""), ("", &shape)] {
+        let caption = format!(r#"<draw:caption text:anchor-type="paragraph"{id}><text:p>Its words.</text:p></draw:caption>"#);
+        let mut d = open("", "", &format!("<text:p>{caption}{beside}Held.</text:p>{NOTED}"));
+        let whole = d.body[0].clone();
+        d.parts.values_mut().for_each(|part| part.blocks.push(whole.clone()));
+        let xml = content_of(&export(&d).unwrap());
+        assert_own_ids(&xml);
+        assert_eq!(xml.matches("Its words.").count(), 3);
     }
 }
 

@@ -235,9 +235,6 @@ pub(super) struct Writer {
     pub(super) note_numbers: Option<[(craft_wordmodel::section::NumFormat, u32); 2]>,
     /// Paragraph style that plain paragraphs get: the note style inside a note.
     note_parent: Option<&'static str>,
-    /// Inside a note or a comment. Shapes there get no id: a copy of one in the text has the same
-    /// drawing id, and none of them is read.
-    in_note: bool,
     /// Prefix of every name it makes (styles, lists, tables, pictures): headers and footers are
     /// written by a second writer whose styles go in `styles.xml`, apart from the body's.
     pub(super) prefix: String,
@@ -722,8 +719,7 @@ impl Writer {
     /// Markup kept as read (a paragraph's or a table's), with the definitions it names; false
     /// when one of them can't be written as read (see `super::kept::needed`).
     pub(in crate::text) fn kept_markup(&mut self, xml: &str, out: &mut String) -> bool {
-        // (In a note it is that of an equal paragraph or table in the text, with the ids of the shapes there.)
-        if (self.in_note && xml.contains("<draw:")) || !self.kept_defs_of(xml) {
+        if !self.kept_defs_of(xml) {
             return false;
         }
         self.close_ins(out);
