@@ -1,7 +1,7 @@
 //! Viewport mounts: opening a mount's OS viewport and its close requests.
 
 use super::host::{monitors, scale_of};
-use super::native::{WindowAction, act, keep_borderless, native_of, route_hit_test};
+use super::native::{WindowAction, act, keep_borderless, native_of, route_hit_test, set_shape};
 use super::placement::{content_room, record_placement, saved_placement};
 use super::shell::{app_id, base_shell, os_of, refresh, shell_of, window_icon, window_info};
 use super::spec::{WindowLevel, WindowSpec, frame_of_spec, owned_by_opener};
@@ -63,7 +63,7 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
             shared.shown.push(viewport);
         }
     });
-    let opened = PerViewport::<Record>::with(ctx, viewport, |record| record.has_reported_place);
+    let (opened, on_screen) = PerViewport::<Record>::with(ctx, viewport, |record| (record.has_reported_place, record.is_on_screen()));
     let spec = open.spec;
     let (chrome, captions) = frame_of_spec(ctx, spec);
     let (size, pos, saved_maximized, saved_scale) = saved_geometry(ctx, open, opened)
@@ -171,6 +171,11 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
             record.sink = None;
             record.searched = None;
             record.opacity_yields_to_popup = false;
+            if let Some(cut) = &mut record.cut {
+                // The new window has no shape yet.
+                cut.painted = false;
+                record.awaiting_first_paint = true;
+            }
         }
         // A window saved maximized opens maximized, over the saved normal size it opens at, which it comes back to when
         // the user restores it. Only before it opens: an open window's state is the user's.
@@ -284,6 +289,7 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
         // A changed native window style can drop the layered style while the viewport is drawn.
         set_popup_opacity(ctx, viewport, true);
     }
+    let shaped = cut_to_paint(ctx, viewport, on_screen && !recreated);
     let layers_after = yields_to_root_layers(ctx, viewport);
     let hidden = if recheck_modal {
         owner_minimized || !standing.shown || layers_after.0 || layers_after.1 || (os == Os::Windows && yields_to_owner_modal(ctx, viewport))
@@ -303,7 +309,7 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
     }
     // A window opened hidden appears once its first pass ran; a window the app's state hides goes and comes back with
     // it. Visibility commands update the window after it opens. An app-modal dialog waits for the palettes and lifted
-    // layers it lowers.
+    // layers it lowers, and a window that is cut to a shape waits for it.
     let waiting_since = PerViewport::<Record>::with(ctx, viewport, |record| record.awaits_palettes_since);
     let waiting_to_reveal = waiting_since.is_some_and(|since| {
         // The lowering must leave in an earlier frame than the dialog's reveal because window commands from one output
@@ -311,7 +317,7 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
         // records that level, but its lowering still leaves with this frame's output.
         let lowering = palette_on_top(ctx, viewport) || shared(ctx, |shared| shared.lowered_anew);
         frame == since || (frame < since.saturating_add(PALETTES_LOWER_WITHIN) && lowering)
-    });
+    }) || !shaped;
     let (reveal, changed) = PerViewport::<Record>::with(ctx, viewport, |record| {
         let changed = std::mem::replace(&mut record.hidden, hidden) != hidden;
         if waiting_to_reveal {
@@ -355,6 +361,28 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
     if appeared && spec.kind == WindowKind::Dialog && owner != ViewportId::ROOT && super::mounted(ctx, owner) {
         act(ctx, viewport, WindowAction::Raise);
     }
+}
+
+/// Cuts the window of `viewport` to the opaque parts its pass painted, if it is a window that is cut ([`Cut`]). The
+/// shape is empty until a pass has painted the window on the screen (`on_screen`: this one did). Returns whether the
+/// window may show: it is not one that is cut, or the OS took the shape.
+fn cut_to_paint(ctx: &Context, viewport: ViewportId, on_screen: bool) -> bool {
+    let parts = PerViewport::<Record>::with(ctx, viewport, |record| {
+        let cut = record.cut.as_mut()?;
+        let painted = std::mem::replace(&mut cut.painted, on_screen);
+        Some((painted, if painted { cut.parts.clone() } else { Vec::new() }))
+    });
+    let Some((painted, parts)) = parts else { return true };
+    let taken = set_shape(ctx, viewport, &parts);
+    PerViewport::<Record>::with(ctx, viewport, |record| {
+        if let Some(cut) = &mut record.cut {
+            cut.refused = taken == Some(false);
+        }
+    });
+    if !painted {
+        ctx.request_repaint_of(ViewportId::ROOT);
+    }
+    taken == Some(true)
 }
 
 /// Temporarily takes an existing Windows palette out of painting and hit-testing with zero opacity. Showing a

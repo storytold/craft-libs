@@ -54,7 +54,7 @@ pub(crate) enum SeeThrough {
     Always,
     /// Where a compositor runs and the graphics driver gives a surface with transparency; the app is not told.
     WithCompositor,
-    /// Never: the window is opaque where it paints nothing.
+    /// Never: the window is opaque where it paints nothing. It can be cut to a shape, outside which there is no window.
     Never,
 }
 

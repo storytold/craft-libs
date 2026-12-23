@@ -4,13 +4,22 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
-### craft-ui-contract: the drop mark under a dragged floating panel stays in place on macOS
+### craft-ui-contract, craft-window: the drop mark under a dragged floating panel stays in place on macOS and Windows
 
-- On macOS, while a floating panel in a window of its own is dragged over a drop target, the target's mark shows at full
-  strength in a transparent, click-through window above the panel. That window stays over the target's window however
-  the panel moves. Before, the panel painted a copy of the mark, which slid along with the panel between its frames. On
-  Windows and Linux the panel still paints that copy.
-- `craft_ui_test_kit::windows::Windows::child_info_of` gives one child window facts of its own.
+- On macOS and Windows, while a floating panel in a window of its own is dragged over a drop target, the target's mark
+  shows in a click-through window above the panel, which stays over the target's window however the panel moves. Before,
+  the panel painted a copy of the mark, which slid along with the panel between its frames. On Linux the panel still
+  paints that copy.
+- On macOS that window is transparent and shows the whole mark. On Windows it is cut to the mark's opaque lines, and the
+  target's window paints the whole mark, a region's wash included, under the panel. If Windows does not cut the window, it
+  stays hidden and only the target's window shows the mark.
+- The window opens with the first mark and closes when the drag ends. It shows nothing while the drag is over no target. A
+  drag over targets in several windows opens one for each.
+- `craft_window::native::NativeWindow::set_shape` cuts a window to rects on Windows, and `Zone::Through` in a window's hit
+  test lets the pointer through to the app's window below it.
+- `craft_ui_test_kit::windows::Windows::child_info_of` gives one child window facts of its own, and `builder` reads a
+  child's builder. `craft_ui::testing::windows::answer_shapes` and `window_shapes` stand in for the system where a window
+  is cut to a shape.
 
 ### craft-ui-contract, craft-ui-widgets, craft-ui-patterns: a drag sets the check boxes of a group of rows
 

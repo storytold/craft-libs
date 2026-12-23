@@ -1,6 +1,6 @@
 //! The Win32 side of [`crate::native`]: a window procedure that answers `WM_NCHITTEST` from the app's frame parts and
 //! reports the maximize button's pointer events, finding an app window among the thread's windows, layered-window
-//! opacity, and the borderless guard of an undecorated window.
+//! opacity, a window's shape, and the borderless guard of an undecorated window.
 //!
 //! No `unsafe` here: craft-win32 holds the subclassing and handle calls, and winsafe wraps the rest.
 
@@ -108,6 +108,37 @@ pub(crate) fn set_opacity(hwnd: Hwnd, opacity: f32) -> bool {
     }
     let alpha = (opacity.max(0.0) * 255.0).round() as u8;
     window.SetLayeredWindowAttributes(w::COLORREF::from_rgb(0, 0, 0), alpha, co::LWA::ALPHA).is_ok()
+}
+
+/// Cuts the window to `rects`, in physical pixels from the top left of its client area, unless it has that shape.
+/// Returns whether it has the shape.
+pub(crate) fn set_shape(hwnd: Hwnd, rects: &[[i32; 4]]) -> bool {
+    let window = hwnd.handle();
+    let shaped = || -> w::SysResult<()> {
+        // A window region is measured from the window's corner, which a frame sets apart from the client area's.
+        let (frame, client) = (window.GetWindowRect()?, window.ClientToScreen(w::POINT::with(0, 0))?);
+        let (x, y) = (client.x.saturating_sub(frame.left), client.y.saturating_sub(frame.top));
+        let mut region = w::HRGN::CreateRectRgn(w::RECT::default())?;
+        for &[left, top, right, bottom] in rects {
+            let part = w::HRGN::CreateRectRgn(w::RECT {
+                left: left.saturating_add(x),
+                top: top.saturating_add(y),
+                right: right.saturating_add(x),
+                bottom: bottom.saturating_add(y),
+            })?;
+            region.CombineRgn(&region, &part, co::RGN::OR)?;
+        }
+        // A window without a region fails the read.
+        let current = w::HRGN::CreateRectRgn(w::RECT::default())?;
+        if window.GetWindowRgn(&current).is_ok() && current.EqualRgn(&region) {
+            return Ok(());
+        }
+        window.SetWindowRgn(&region, true)?;
+        // The system owns the region it took.
+        let _ = region.leak();
+        Ok(())
+    };
+    shaped().is_ok()
 }
 
 /// One pass of the borderless guard of an undecorated window (`crate::borderless`): takes off the caption and the thin
@@ -326,7 +357,7 @@ fn answer(window: &w::HWND, message: co::WM, wparam: usize, lparam: isize) -> Op
         co::WM::MOUSEACTIVATE if !hits.activates() => Some(MA_NO_ACTIVATE),
         co::WM::NCHITTEST => {
             let zone = hits.zone_at(client_of(window, lparam)?);
-            hit_code(zone).and_then(|code| isize::try_from(code).ok())
+            hit_code(zone)
         }
         co::WM::NCMOUSEMOVE if wparam == HT_MAX_BUTTON => {
             let (arm, entered) = routed(|routed| {

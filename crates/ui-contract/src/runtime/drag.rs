@@ -1026,15 +1026,16 @@ pub fn moves(ctx: &Context, viewport: ViewportId) -> bool {
     board(ctx, |board| board.session.as_ref().is_some_and(|session| session.moving.viewport == Some(viewport)))
 }
 
-/// The window whose target marks where a drop of the running drag would land, while that drag moves the window
-/// `moving`.
-pub(crate) fn marked_window(ctx: &Context, moving: ViewportId) -> Option<ViewportId> {
+/// While the running drag moves the window `moving`: the root frame the drag began in, and the other window, if any,
+/// whose target marks where a drop would land. `None` once the drag is over, its release included.
+pub(crate) fn marked_window(ctx: &Context, moving: ViewportId) -> Option<(u64, Option<ViewportId>)> {
     if delivering(ctx) {
         return None;
     }
     board(ctx, |board| {
         let session = board.session.as_ref().filter(|session| session.moving.viewport == Some(moving))?;
-        session.mark.as_ref().filter(|mark| mark.viewport != moving && mark.shown.mark != DropMark::None).map(|mark| mark.viewport)
+        let mark = session.mark.as_ref().filter(|mark| mark.viewport != moving && mark.shown.mark != DropMark::None);
+        Some((session.began, mark.map(|mark| mark.viewport)))
     })
 }
 
@@ -1667,8 +1668,9 @@ pub(crate) struct Ghost {
 
 /// The running session's ghost data for the running viewport. The window the session moves lies over the mark of a
 /// target in another window, which would otherwise show only through it. Where the platform lifts drop marks
-/// ([`windows::lifts_drop_marks`]) the mark paints in a window above both, which stays in place while the drag goes on,
-/// and in the target's own window until that one is on the screen. Elsewhere it paints in the target's window and also in
+/// ([`windows::lifts_drop_marks`]) the mark paints in a window above both, which stays in place while the drag goes on.
+/// The target's own window paints it until that one is on the screen, and throughout where that one shows only the mark's
+/// opaque lines ([`windows::mark_is_lifted`]). Elsewhere it paints in the target's window and also in
 /// the window the session moves, mapped to the same desktop place.
 pub(crate) fn ghost(ctx: &Context) -> Option<Ghost> {
     if delivering(ctx) {

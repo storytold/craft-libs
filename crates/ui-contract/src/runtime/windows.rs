@@ -48,8 +48,8 @@ pub(crate) use host::{clear_source_pointer, end_tracked_move, note_moved_pointer
 #[cfg(feature = "testing")]
 pub(crate) use lift::has_lift_state;
 pub(crate) use lift::{
-    LiftOpen, LiftedButtons, begin_liftable, finish_lifted_input, keep_lifted_ghost, lift_drop_mark, lift_layer, lifted_input, lifts_drop_marks,
-    mark_is_lifted, shows_mark, shows_mark_of,
+    LiftOpen, LiftedButtons, begin_liftable, cut_to, finish_lifted_input, is_cut, keep_lifted_ghost, lift_drop_mark, lift_layer, lifted_input,
+    lifts_drop_marks, mark_is_lifted, shows_mark, shows_mark_of,
 };
 #[cfg(windows)]
 #[doc(hidden)]
@@ -98,6 +98,12 @@ pub(crate) struct Shared {
     /// The opacity requests since the last [`take_sent`], for trials: the platform applies them out of reach.
     #[cfg(feature = "testing")]
     sent: Vec<(ViewportId, WindowAction)>,
+    /// The shapes the app's windows were cut to since the last [`take_shapes`], for trials.
+    #[cfg(feature = "testing")]
+    shapes: Vec<(ViewportId, Vec<[i32; 4]>)>,
+    /// The answer a trial gives for the OS when a window is cut to a shape ([`native::set_shape`]).
+    #[cfg(feature = "testing")]
+    shape_answer: Option<bool>,
     shell: Option<ShellInfo>,
     /// The shell is the machine's own, as the testing fixtures install it, and no trial set an OS on it since.
     #[cfg(feature = "testing")]
@@ -339,9 +345,10 @@ pub(crate) struct Record {
     lifted: bool,
     /// A lifted layer's window had the focus in the last frame, and its opener was asked to take it back.
     lift_focused: bool,
-    /// The window shows only the drop mark of a target in this other window ([`lift_drop_mark`]), whose points are this
-    /// many of its own.
-    marks: Option<(ViewportId, f32)>,
+    /// The window shows only the drop mark of a target in another window ([`lift_drop_mark`]).
+    marks: Option<lift::MarkOf>,
+    /// The window is cut to the opaque parts it paints.
+    cut: Option<Cut>,
     /// The window an Escape nothing in this one takes goes to: the one it was opened from, where its spec says so
     /// (`WindowSpec::hands_on_cancel`).
     cancel_to: Option<ViewportId>,
@@ -384,7 +391,26 @@ struct Geometry {
     fullscreen: bool,
 }
 
+/// A window cut to the opaque parts it paints ([`viewport::cut_to_paint`]), for a window system where the rest of the
+/// window would be opaque too.
+#[derive(Default)]
+struct Cut {
+    /// Those parts in the window's last pass, in physical pixels from the top left of its content.
+    parts: Vec<[i32; 4]>,
+    /// A pass painted the window while it was on the screen. A hidden window is not painted, so before that the window
+    /// may show anything.
+    painted: bool,
+    /// The OS did not take the last shape.
+    refused: bool,
+}
+
 impl Record {
+    /// Whether the window was on the screen before this pass: it has run a pass, and is neither hidden nor waiting for
+    /// its first paint.
+    fn is_on_screen(&self) -> bool {
+        self.has_reported_place && !self.hidden && !self.awaiting_first_paint
+    }
+
     /// The known geometry with the latest commands queued in this root frame.
     fn queued_geometry(&self) -> Option<Rect> {
         let (pos, size) = self.queued_place;
@@ -406,6 +432,18 @@ fn shared<R>(ctx: &Context, f: impl FnOnce(&mut Shared) -> R) -> R {
 #[cfg(feature = "testing")]
 pub(crate) fn take_sent(ctx: &Context) -> Vec<(ViewportId, WindowAction)> {
     shared(ctx, |shared| std::mem::take(&mut shared.sent))
+}
+
+/// The shapes the app's windows were cut to since the last call, each its rects in physical pixels.
+#[cfg(feature = "testing")]
+pub(crate) fn take_shapes(ctx: &Context) -> Vec<(ViewportId, Vec<[i32; 4]>)> {
+    shared(ctx, |shared| std::mem::take(&mut shared.shapes))
+}
+
+/// Answers for the OS from now on when a window is cut to a shape.
+#[cfg(feature = "testing")]
+pub(crate) fn answer_shapes(ctx: &Context, taken: bool) {
+    shared(ctx, |shared| shared.shape_answer = Some(taken));
 }
 
 /// Whether the first hit-test routing attempt preceded the viewport's first reveal.

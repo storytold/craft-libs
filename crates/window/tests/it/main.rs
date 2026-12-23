@@ -125,3 +125,71 @@ fn the_caption_guard_leaves_the_app_subclass_available() {
     let registered_during_destroy = REGISTERED_DURING_DESTROY.load(Ordering::Relaxed);
     assert_eq!((second, registered_during_destroy), (1, false), "both observers ran once and registration stopped during destruction");
 }
+
+/// Hits of a window whose every point is `Zone::Through` once `on`, and its own content before.
+struct ThroughHits(AtomicBool);
+
+impl Hits for ThroughHits {
+    fn zone_at(&self, _: [f32; 2]) -> Option<Zone> {
+        self.0.load(Ordering::Relaxed).then_some(Zone::Through)
+    }
+
+    fn caption(&self, _: CaptionEvent) {}
+}
+
+/// Where a point `client` of the window's client area lies on the screen, and whether the system finds the window there.
+fn found_at(window: &w::HWND, client: [i32; 2]) -> bool {
+    let at = window.ClientToScreen(w::POINT::with(client[0], client[1])).expect("a client point has a place on the screen");
+    w::HWND::WindowFromPoint(at).is_some_and(|found| found == *window)
+}
+
+/// A window with a frame is cut to rects of its client area: the system has the window only inside them, takes no rects as
+/// a window that is nowhere, and passes over a window whose hits are `Zone::Through`.
+#[test]
+fn a_shaped_window_is_only_inside_its_shape_and_lets_the_pointer_through() {
+    const TITLE: &str = "craft-window shape test";
+    const INSIDE: [[i32; 2]; 2] = [[60, 21], [21, 60]];
+    const OUTSIDE: [[i32; 2]; 3] = [[60, 60], [19, 60], [60, 24]];
+    let shape = [[20, 20, 120, 24], [20, 20, 24, 90]];
+    let style = gui::WindowMainOpts::default().style & !co::WS::VISIBLE;
+    let window = gui::WindowMain::new(gui::WindowMainOpts { title: TITLE, style, size: (200, 150), ..Default::default() });
+    let checked = Rc::new(Cell::new(false));
+
+    window.on().wm_create({
+        let window = window.clone();
+        let checked = checked.clone();
+        move |_| {
+            let hwnd = window.hwnd();
+            let native = NativeWindow::titled(TITLE, None).expect("the window is found by its title");
+            let hits = Arc::new(ThroughHits(AtomicBool::new(false)));
+            assert!(native.route_hits(hits.clone()), "the hit test is routed");
+            let top = w::HwndPlace::Place(co::HWND_PLACE::TOPMOST);
+            hwnd.SetWindowPos(top, w::POINT::new(), w::SIZE::new(), co::SWP::NOMOVE | co::SWP::NOSIZE | co::SWP::NOACTIVATE)?;
+            hwnd.ShowWindow(co::SW::SHOWNOACTIVATE);
+            assert!(found_at(hwnd, OUTSIDE[0]), "a window without a shape is found all over");
+
+            assert!(native.set_shape(&shape), "the system takes the shape");
+            let (frame, client) = (hwnd.GetWindowRect()?, hwnd.ClientToScreen(w::POINT::with(0, 0))?);
+            let region = w::HRGN::CreateRectRgn(w::RECT::default())?;
+            hwnd.GetWindowRgn(&region)?;
+            let has = |[x, y]: [i32; 2]| region.PtInRegion(x + client.x - frame.left, y + client.y - frame.top);
+            assert!(INSIDE.into_iter().all(has) && !OUTSIDE.into_iter().any(has), "the region is the shape, from the client area's corner");
+            assert!(INSIDE.into_iter().all(|at| found_at(hwnd, at)) && !OUTSIDE.into_iter().any(|at| found_at(hwnd, at)));
+            assert!(native.set_shape(&shape), "a shape the window has already is no failure");
+
+            hits.0.store(true, Ordering::Relaxed);
+            assert!(!INSIDE.into_iter().any(|at| found_at(hwnd, at)), "the pointer goes through the shape");
+            hits.0.store(false, Ordering::Relaxed);
+
+            assert!(native.set_shape(&[]), "the system takes an empty shape");
+            assert!(!INSIDE.into_iter().chain(OUTSIDE).any(|at| found_at(hwnd, at)), "nothing of the window is left");
+            assert!(native.set_shape(&shape) && found_at(hwnd, INSIDE[0]), "a new shape brings the window back");
+            checked.set(true);
+            window.close();
+            Ok(0)
+        }
+    });
+
+    window.run_main(Some(co::SW::HIDE)).expect("run the test window");
+    assert!(checked.get(), "every check ran");
+}
