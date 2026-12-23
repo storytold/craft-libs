@@ -256,6 +256,14 @@ impl<'a> Bar<'a> {
         self
     }
 
+    /// The overlay bar of a row too long for the bar also shows while the pointer is away ([`Scroll::at_rest`]), so
+    /// members past the edge are not missed. A bar that does not scroll ([`wrap`](Bar::wrap)) is unchanged.
+    #[must_use]
+    pub fn bar_at_rest(mut self) -> Self {
+        self.props.scroll = self.props.scroll.map(Scroll::at_rest);
+        self
+    }
+
     /// Lays out the members as a row that wraps instead of scrolling under an overlay bar: no horizontal scroll, no row
     /// cap. A row too long for the bar first narrows its selects and elidable text to fit one line, the last first, and
     /// continues on a new line only when they do not fit it even at their least; a member wider than the bar narrows

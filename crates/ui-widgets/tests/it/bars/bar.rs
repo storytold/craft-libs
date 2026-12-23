@@ -28,7 +28,7 @@ use craft_ui::style::GlyphRole;
 use craft_ui::testing::focus::AccessActionKind;
 use craft_ui::testing::layout::Block;
 use craft_ui::testing::pointer::{moved, secondary};
-use craft_ui::testing::{Fixture, shrink_least_runs, trial};
+use craft_ui::testing::{Fixture, Frames, shrink_least_runs, trial};
 use craft_ui::text::TextField;
 use egui::{Event, Key, Modifiers, Rect, Vec2};
 use std::cell::Cell;
@@ -632,6 +632,43 @@ fn tools(width: f32, wrap: bool, count: usize) -> Vec<Rect> {
     });
     fixture.room(Vec2::new(width, 300.0)).settle();
     seen.borrow().clone()
+}
+
+/// Whether a tool bar of eight buttons `width` wide paints a scroll bar in the padding under them, the pointer away.
+/// The bar has a slot of its own height, as a shell gives it.
+fn scroll_bar_away_from_the_pointer(width: f32, at_rest: bool) -> bool {
+    let seen = Cell::new((Rect::NOTHING, Rect::NOTHING));
+    let height = Cell::new(f32::INFINITY);
+    let mut show = |ui: &mut egui::Ui| {
+        ui.set_max_width(width);
+        ui.set_max_height(height.get().min(ui.available_height()));
+        let bar = Bar::new("Tools", BarKind::Tool);
+        let bar = if at_rest { bar.bar_at_rest() } else { bar };
+        let mut first = Rect::NOTHING;
+        let whole = bar.show(ui, |ui, _| {
+            first = Button::new("Tool 0").show(ui).rect;
+            for at in 1..8 {
+                Button::new(format!("Tool {at}")).show(ui);
+            }
+        });
+        seen.set((whole.response.rect, first));
+    };
+    let mut frames = Frames::new();
+    frames.frame(vec![moved(egui::pos2(300.0, 400.0))], &mut show);
+    frames.idle(4, &mut show);
+    height.set(seen.get().0.height());
+    frames.idle(4, &mut show);
+    let shapes = frames.frame_shapes(&mut show);
+    let (whole, first) = seen.get();
+    let band = Rect::from_min_max(egui::pos2(whole.min.x, first.max.y), whole.max).expand(SLACK);
+    shapes.iter().map(egui::Shape::visual_bounding_rect).any(|bounds| bounds.is_positive() && band.contains_rect(bounds))
+}
+
+#[trial]
+fn a_bar_at_rest_shows_its_scroll_bar_only_while_members_run_past_the_edge() {
+    assert!(scroll_bar_away_from_the_pointer(200.0, true), "members past the edge show no scroll bar");
+    assert!(!scroll_bar_away_from_the_pointer(200.0, false), "a plain bar shows its scroll bar without the pointer");
+    assert!(!scroll_bar_away_from_the_pointer(2000.0, true), "a bar whose members fit shows a scroll bar");
 }
 
 /// The rect of a select with a long entry in a tool bar `width` wide that wraps.

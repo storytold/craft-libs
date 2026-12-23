@@ -4,6 +4,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui: a tool bar can keep its scroll bar in view
+
+- `Bar::bar_at_rest` shows the overlay scroll bar of a bar too narrow for its members also while the pointer is away, as
+  `ToolRail::bar_at_rest` does for a rail. The default is unchanged.
+
 ### craft-ui-patterns: Save for Web lists its formats as GIF, JPEG, PNG-8, PNG-24, WBMP, WebP
 
 - `WebFormat::ALL`, the order of Save for Web's format list, is GIF, JPEG, PNG-8, PNG-24, WBMP, then WebP. It was GIF,
