@@ -149,6 +149,8 @@ struct BodyOut {
     custom_changed: bool,
     /// Escape reached the suggestion list.
     escaped: bool,
+    /// The pass time the body runs at.
+    now: f64,
     /// The row to highlight.
     mark: Option<results::Mark>,
 }
@@ -213,9 +215,9 @@ impl<'a> PreferencesPage<'a> {
                 work.suggestions = SuggestionMemory::default();
                 work.results = None;
             }
-            results::expire(cx, &mut work);
+            let now = results::expire(cx, &mut work);
             let folder = env.folder();
-            let mut out = BodyOut::default();
+            let mut out = BodyOut { now, ..BodyOut::default() };
             out.rows.describe = descriptions;
             let listed: Vec<String>;
             let page = match layout {
@@ -224,9 +226,10 @@ impl<'a> PreferencesPage<'a> {
                     let order = |a: &str, b: &str| collator.compare(a, b);
                     let order: Option<LabelOrder<'_>> = (layout == PreferencesLayout::Classic).then_some(&order);
                     let look = Look { words: &words, units: &units, layout, key };
-                    let snap = show_body(ui, cx, &mut *host, &mut work, &look, search_slot, &mut out, |host, work| {
+                    let snap = show_body(ui, &mut *host, &mut work, &look, search_slot, &mut out, |host, work| {
                         snapshot(host, &Matcher::new(&folder, work.search.trim()), &work.selected, order)
                     });
+                    results::wake(cx, &work);
                     listed = snap.list.iter().map(|entry| entry.id.clone()).collect();
                     snap.shown.map(|page| page.id)
                 }
@@ -425,7 +428,6 @@ impl ItemSource<String> for Pages<'_> {}
 /// the page list and the keys the field passes on to them all follow the text the field holds now.
 fn show_body<H: PreferencesModel + ?Sized>(
     ui: &mut Ui,
-    cx: &BodyCx<'_>,
     host: &mut H,
     state: &mut PreferencesState,
     look: &Look<'_>,
@@ -451,7 +453,7 @@ fn show_body<H: PreferencesModel + ?Sized>(
         }
     });
     let snap = build(&*host, state);
-    out.mark = results::mark(ui, cx, &*host, state, snap.shown.as_ref().map(|page| page.id.as_str()), words);
+    out.mark = results::mark(ui, out.now, &*host, state, snap.shown.as_ref().map(|page| page.id.as_str()), words);
     if let Some(field) = field.as_ref().filter(|_| classic) {
         state.suggestions.follow(&state.search);
         out.escaped |= show_suggestions(ui, field, suggestions_id, &snap, state, words);

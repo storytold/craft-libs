@@ -48,21 +48,25 @@ pub(super) struct Mark {
     reveal: bool,
 }
 
-/// Ends a highlight whose time is over, and asks for the pass that ends a running one.
-pub(super) fn expire(cx: &BodyCx<'_>, state: &mut PreferencesState) {
-    let Some(until) = state.located.as_ref().and_then(|located| located.until) else { return };
-    if cx.now() >= until {
-        state.located = None;
-    } else {
+/// Ends a highlight whose time is over, and gives the pass time.
+pub(super) fn expire(cx: &BodyCx<'_>, state: &mut PreferencesState) -> f64 {
+    let now = cx.now();
+    state.located.take_if(|located| located.until.is_some_and(|until| now >= until));
+    now
+}
+
+/// Asks for the pass that ends a running highlight.
+pub(super) fn wake(cx: &BodyCx<'_>, state: &PreferencesState) {
+    if let Some(until) = state.located.as_ref().and_then(|located| located.until) {
         cx.wake_at(until);
     }
 }
 
-/// The row to highlight on the page `shown`, if any. The highlight starts, and the page change is announced, in the
-/// first pass that shows the setting's page; a search or another page ends it.
+/// The row to highlight on the page `shown` in a pass at `now`, if any. The highlight starts, and the page change is
+/// announced, in the first pass that shows the setting's page; a search or another page ends it.
 pub(super) fn mark<H: PreferencesModel + ?Sized>(
     ui: &Ui,
-    cx: &BodyCx<'_>,
+    now: f64,
     host: &H,
     state: &mut PreferencesState,
     shown: Option<&str>,
@@ -76,9 +80,7 @@ pub(super) fn mark<H: PreferencesModel + ?Sized>(
     // A measuring run starts nothing.
     let reveal = located.until.is_none() && !ui.is_sizing_pass();
     if reveal {
-        let until = cx.now() + HIGHLIGHT_SECONDS;
-        located.until = Some(until);
-        cx.wake_at(until);
+        located.until = Some(now + HIGHLIGHT_SECONDS);
         let pages = host.pages();
         if let Some(page) = pages.iter().find(|page| page.id == located.page)
             && let Some(row) = page.groups.iter().flat_map(|group| &group.rows).find(|row| row.key == located.key)
