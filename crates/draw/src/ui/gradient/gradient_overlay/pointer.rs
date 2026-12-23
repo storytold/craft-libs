@@ -1,9 +1,9 @@
 //! The overlay's pointer: the press on a part, the drag of an end, the line, a stop or a midpoint, the click beside the
 //! line that adds a stop, double-clicks and secondary clicks.
 
-use craft_behavior::geometry::turn_to_45;
+use craft_behavior::geometry::{SnapKinds, turn_to_45};
 use craft_behavior::kurbo::Point;
-use craft_behavior::{Axis, CancelReason, CanvasView, GesturePhase, PartRef, PointerButton, PressPhase};
+use craft_behavior::{CancelReason, CanvasView, GesturePhase, PartRef, PointerButton, PressPhase};
 use craft_keymap::Mods;
 use craft_ui::canvas::{CanvasSpace, Snap, context_click};
 use craft_ui::contract::{Cx, Edit as _, Focus as _, Pointer as _, Remember as _};
@@ -68,10 +68,7 @@ fn keep_midpoint_turn(cx: &mut Cx<'_, GradientOverlay<'_>>, held: &Held) {
 
 /// `p` moved to what the canvas snaps it to.
 fn snapped(snap: Option<&Snap>, p: Point, mods: Mods) -> Point {
-    match snap {
-        Some(snap) => Point::new(snap.apply(Axis::Y, p.x, mods), snap.apply(Axis::X, p.y, mods)),
-        None => p,
-    }
+    snap.map_or(p, |snap| snap.apply_point(p, mods, SnapKinds::ALL))
 }
 
 impl GradientOverlay<'_> {
