@@ -174,6 +174,8 @@ fn windows_at_one_level_stand_in_the_order_they_came_in() {
     assert_eq!(order(&[]), (false, true), "b has the focus");
     order(&[(a, WindowLevel::AlwaysOnBottom)]);
     assert_eq!(order(&[(b, WindowLevel::AlwaysOnBottom)]), (true, false), "b went to the bottom last");
+    kit.focus(b);
+    assert_eq!(order(&[]), (false, true), "b has the focus at the bottom level");
 }
 
 #[test]

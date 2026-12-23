@@ -7467,7 +7467,8 @@ fn a_windows_dialog_that_opens_above_a_palette_is_put_in_front_once() {
 
 /// The dialog of a main or document window kept above the ordinary windows shows in a topmost window without an owner,
 /// from the first frame: Windows takes the topmost level from the owner of a window that leaves it. Once its window goes
-/// back among the ordinary ones, the dialog's window opens anew as an owned one and comes in front of the palette.
+/// back among the ordinary ones, the dialog's window opens anew as an owned one and comes in front of the palette. It loses
+/// its owner when its window goes above them again.
 #[trial]
 fn a_topmost_window_keeps_its_level_under_its_windows_dialog() {
     for (in_document, level) in [(false, WindowLevel::AlwaysOnTop), (true, WindowLevel::Palette)] {
@@ -7480,8 +7481,8 @@ fn a_topmost_window_keeps_its_level_under_its_windows_dialog() {
         let outs: Vec<Out> = (0..8).map(|_| bed.frame()).collect();
         let Some(window) = outs.last().and_then(|out| bed.lifted(out, "Dialog")) else { panic!("the dialog shows above the palette") };
         let built = |out: &Out| out.builders.iter().find(|(id, _)| *id == window).map(|(_, builder)| (builder.owner, builder.window_level));
-        for built in outs.iter().filter_map(built) {
-            assert_eq!(built, (None, Some(egui::WindowLevel::AlwaysOnTop)), "in a document {in_document}: the window's owner and level");
+        for shown in outs.iter().filter_map(built) {
+            assert_eq!(shown, (None, Some(egui::WindowLevel::AlwaysOnTop)), "in a document {in_document}: the window's owner and level");
         }
 
         assert!(host.act(owner, WindowAction::SetLevel(WindowLevel::Normal)), "in a document {in_document}: the window leaves the level");
@@ -7492,6 +7493,11 @@ fn a_topmost_window_keeps_its_level_under_its_windows_dialog() {
             *id == window && matches!(command, ViewportCommand::WindowLevel(egui::WindowLevel::Normal))
         };
         assert!(outs[first].commands.iter().any(to_front), "in a document {in_document}: the new window comes in front of the palette");
+
+        assert!(host.act(owner, WindowAction::SetLevel(level)), "in a document {in_document}: the window takes the level again");
+        // A window that names itself as its owner opens anew without one.
+        let again = (Some(window), Some(egui::WindowLevel::AlwaysOnTop));
+        assert_eq!(built(&bed.settle()), Some(again), "in a document {in_document}: the dialog's window has no owner again");
     }
 }
 

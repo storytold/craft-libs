@@ -90,14 +90,20 @@ struct StackWindow {
 }
 
 impl StackWindow {
-    /// The window comes in front of the windows at its level, or goes behind them all at the bottom level.
+    /// The window shows or takes its level: it comes in front of the windows there, or goes behind them all at the bottom
+    /// level.
     fn record_raise(&mut self, step: i64) {
-        let place = match self.level {
-            egui::WindowLevel::AlwaysOnBottom => (-1, -step),
-            egui::WindowLevel::Normal => (0, step),
-            egui::WindowLevel::AlwaysOnTop => (1, step),
+        self.place(if self.level == egui::WindowLevel::AlwaysOnBottom { -step } else { step });
+    }
+
+    /// The window stands at `at` among the windows at its level, a higher one in front.
+    fn place(&mut self, at: i64) {
+        let rank = match self.level {
+            egui::WindowLevel::AlwaysOnBottom => -1,
+            egui::WindowLevel::Normal => 0,
+            egui::WindowLevel::AlwaysOnTop => 1,
         };
-        self.raised = self.visible.then_some(place);
+        self.raised = self.visible.then_some((rank, at));
     }
 }
 
@@ -565,7 +571,7 @@ impl Windows {
             let WindowStack { step, windows } = &mut *stack.borrow_mut();
             *step += 1;
             if let Some((_, window)) = windows.iter_mut().find(|(held, _)| *held == viewport) {
-                window.record_raise(*step);
+                window.place(*step);
             }
         });
         let mut open = CHILDREN.with(|children| children.borrow().clone());
