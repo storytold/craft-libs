@@ -199,6 +199,15 @@ fn a_page_picture_maps_texel_for_texel_onto_device_pixels() {
                 && clip.bottom() * ppp <= placed.bottom() * ppp + 0.01,
             "at {ppp}x the picture clip {clip:?} escapes the placed rect {placed:?}"
         );
+        // And the drawn picture itself covers the whole placed rect, so no pasteboard
+        // shows through at its fractional edges.
+        assert!(
+            drawn.left() * ppp <= placed.left() * ppp + 0.01
+                && drawn.top() * ppp <= placed.top() * ppp + 0.01
+                && drawn.right() * ppp >= placed.right() * ppp - 0.01
+                && drawn.bottom() * ppp >= placed.bottom() * ppp - 0.01,
+            "at {ppp}x the drawn picture {drawn:?} does not cover the placed rect {placed:?}"
+        );
         let pixels = drawn.size() * ppp;
         // The picture covers the placed rect's pixel bounds (with gutters on, no overscan
         // growth), so the drawn span exceeds the sampled texel span by at most that bounded
