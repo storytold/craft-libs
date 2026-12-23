@@ -76,6 +76,11 @@ mod track;
 ))]
 pub use track::{TrackDecoder, TrackDecoderOptions};
 
+// The H.264 encoder needs only the most a picture may take.
+#[cfg(any(feature = "mpeg2-encode", feature = "h264-encode"))]
+#[cfg_attr(not(feature = "mpeg2-encode"), allow(dead_code))]
+mod vbv;
+
 #[cfg(any(feature = "apv-decode", feature = "apv-encode"))]
 pub mod apv;
 

@@ -42,6 +42,12 @@ for p in enc.flush() { /* ... */ }
   SPS/PPS on every IDR and an   identification SEI on the first picture. Configured HDR metadata is repeated on every IDR.
 - Two-pass: encode once with `cfg.pass = Pass::First`, take `enc.pass_stats()` (serialisable with
   `PassStats::to_text/from_text`), then encode again with `Pass::Second(stats)`.
+- A stream for a decoder with a known input buffer (a Blu-ray player: 40 Mbit/s into 30 Mbit): set `cfg.vbv_buffer_bits`
+  beside `Cbr` or `Vbr`. A decoder that fills a buffer of that many bits at the maximum rate, and is full when it
+  decodes the first picture, then has every picture in time: each gets a quantiser that leaves the pictures of the next
+  second their share of the buffer, and one that still comes out too large is coded again, coarser. Only a picture too
+  large at QP 51 stays so. Without it the encoder aims at one (`Cbr`) or two (`Vbr`) seconds of the maximum rate, and
+  a picture that comes out larger than expected can overrun that.
 - `set_recon_capture(true)` + `take_recon()` expose the encoder's reconstructed pictures (used by the tests to
   prove encoder/decoder match): one byte per sample at 8 bits, two little-endian bytes above (`yuv420p10le`).
 
@@ -59,7 +65,7 @@ for p in enc.flush() { /* ... */ }
 | Entropy | CABAC (all I and cabac_init_idc 0 context tables, verified against the spec text) and CAVLC (all coeff_token/total_zeros/run_before tables, level escapes) |
 | Loop filter | normative deblocking (bS 0–4 incl. bi-predicted rules, 8x8-transform edges, chroma QP mapping) in the reconstruction loop |
 | Mode decision | SATD + λ·bits for Speed/Balanced; Quality adds RD-lite (SSD + λ·CABAC-estimated bits) between the best intra/inter/skip candidates |
-| Rate control | `Qp`, `Crf` (constant quality with I/P/B offsets), 1-pass ABR with complexity model + VBV (`Cbr`, 1-pass `Vbr`), closed-loop 2-pass VBR; variance adaptive quantisation (`aq_strength`), lookahead scene-cut IDR insertion |
+| Rate control | `Qp`, `Crf` (constant quality with I/P/B offsets), 1-pass ABR with complexity model + VBV (`Cbr`, 1-pass `Vbr`), closed-loop 2-pass VBR; `vbv_buffer_bits` for a decoder's buffer that no picture may overrun; variance adaptive quantisation (`aq_strength`), lookahead scene-cut IDR insertion |
 | Threading | slice-parallel encoding (MB-row slices, `disable_deblocking_filter_idc = 2` with >1 slice so each slice is also deblocked in parallel), parallel half-sample interpolation and lookahead |
 
 ## Verification
@@ -99,5 +105,6 @@ Results on the synthetic content (moving gradient, grain noise, text-like edges,
   no bit depths above 10, no lossless (transform bypass), no custom scaling matrices, no sub-8x8 partitions, no
   B_8x8 (#1221 plans High 4:2:2, High 4:4:4 Predictive and lossless).
 - CAVLC is used only for Baseline (High/Main always use CABAC); 8x8 transform is therefore CABAC-only.
-- No trellis quantisation, no psy-RD; no HRD/buffering-period SEI (VBV is enforced internally only).
+- No trellis quantisation, no psy-RD; no HRD/buffering-period SEI (the VBV buffer, `vbv_buffer_bits` included, is not
+  written to the stream).
 - Threading is slice-based only (no frame-level pipelining); with many slices, slice edges are not deblocked.
