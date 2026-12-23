@@ -200,7 +200,7 @@ fn a_float_opens_an_os_window_where_the_host_reports_window_positions() {
         (child, recorded)
     };
     assert_eq!(opened(Windows::new()), (true, true), "an OS window opens and its placement is recorded");
-    let wayland = ShellInfo::default().backend(Backend::Wayland);
+    let wayland = ShellInfo::default().os(Os::Linux).backend(Backend::Wayland).caps(Caps::native(Os::Linux));
     assert_eq!(opened(Windows::with(InstallSpec::new(wayland, Arc::new(FakeSystem::new())))), (false, false), "Wayland: in the app window");
 }
 
