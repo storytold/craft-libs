@@ -97,3 +97,38 @@ fn gradient_map_method_lists_the_five_methods_and_never_picks_a_disabled_one() {
     fixture.click(&stripes).settle();
     assert_eq!(value.borrow().method, GradientMethod::Linear, "a click on the disabled Stripes keeps the method");
 }
+
+#[trial]
+fn gradient_map_method_keyboard_moves_are_not_edits_until_a_pick() {
+    use egui::{Key, Modifiers};
+    let black = Srgba::rgb(0.0, 0.0, 0.0);
+    let white = Srgba::rgb(1.0, 1.0, 1.0);
+    let stops = GradientStops::new(vec![ColorStop::new(0.0, black), ColorStop::new(1.0, white)]);
+    let value = Rc::new(RefCell::new(GradientMap::new(stops, false, false)));
+    let edits = Rc::new(RefCell::new(Vec::new()));
+    let (held, log) = (Rc::clone(&value), Rc::clone(&edits));
+    let mut fixture = Fixture::new(move |ui| {
+        let out = GradientMapEditor::new("Gradient Map", &held.borrow()).show(ui);
+        if let Some(event) = out.event {
+            event.apply(&mut held.borrow_mut());
+            log.borrow_mut().push(held.borrow().method);
+        }
+    });
+    fixture.room(egui::vec2(380.0, 420.0)).settle();
+
+    let method = fixture.by_label("Method").expect("a Method list");
+    fixture.click(&method).settle();
+    fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
+    fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
+    fixture.key(Key::Escape, Modifiers::NONE).settle();
+    assert_eq!(*edits.borrow(), Vec::<GradientMethod>::new(), "moving through the list and escaping is no edit");
+    assert_eq!(value.borrow().method, GradientMethod::Smooth);
+
+    let method = fixture.by_label("Method").expect("a Method list");
+    fixture.click(&method).settle();
+    fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
+    fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(*edits.borrow(), vec![GradientMethod::Linear], "Enter picks once");
+    assert_eq!(value.borrow().method, GradientMethod::Linear);
+}

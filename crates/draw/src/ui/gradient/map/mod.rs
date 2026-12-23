@@ -261,7 +261,16 @@ impl<'a> GradientMapEditor<'a> {
             }
             let picked = Field::new(method_label.clone())
                 .id_salt("method")
-                .show(ui, |ui, _| Select::new(method_label.clone(), Bind::given(base.method), &method_entries).show(ui).value().copied())
+                // Only a pick that ended (a click, or Enter after arrow keys) is an edit: the rows the arrow keys
+                // move through are proposals, and Escape takes them back.
+                .show(ui, |ui, _| {
+                    Select::new(method_label.clone(), Bind::given(base.method), &method_entries)
+                        .show(ui)
+                        .events
+                        .ended()
+                        .and_then(|end| end.value())
+                        .copied()
+                })
                 .inner
                 .flatten();
             if let Some(method) = picked.filter(|m| *m != base.method && !self.disabled_methods.contains(m)) {
