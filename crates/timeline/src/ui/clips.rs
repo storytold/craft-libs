@@ -842,6 +842,10 @@ struct Pressed {
     /// The lane's clips as they stood at the press. The clips shown while the drag runs carry its preview, so a
     /// limit measured from them would shrink as the drag went on.
     held: Vec<Held>,
+    /// The starts every clip the move carries stood at when the panel captured the move, across lanes: this
+    /// lane's `held` cannot see another lane's picks, so a group limit measured from `held` alone would let
+    /// the shared delta move one of them before the sequence start.
+    bounds: Vec<(ClipId, Tick)>,
 }
 
 /// The tool a press on a lane with [`ClipLane::modifier_tool`]s took when it went down, kept to the press's end.
@@ -1058,8 +1062,9 @@ pub(super) struct MoveStart {
 }
 
 impl MoveStart {
-    pub fn set_moving(&mut self, clips: &[ClipId]) {
+    pub fn set_moving(&mut self, clips: &[ClipId], bounds: &[(ClipId, Tick)]) {
         self.pressed.moving = clips.to_vec();
+        self.pressed.bounds = bounds.to_vec();
     }
 
     pub fn edit(
@@ -1078,7 +1083,7 @@ impl MoveStart {
 
 impl Default for Pressed {
     fn default() -> Self {
-        Pressed { grab: Grab::Empty, track: None, from: Tick::ZERO, moving: Vec::new(), linked: true, held: Vec::new() }
+        Pressed { grab: Grab::Empty, track: None, from: Tick::ZERO, moving: Vec::new(), linked: true, held: Vec::new(), bounds: Vec::new() }
     }
 }
 
@@ -2059,7 +2064,7 @@ impl<'a> ClipLane<'a> {
                 _ => Vec::new(),
             };
             let held = geometry.clips.iter().map(|info| Held { id: info.id, range: info.range, source: info.source }).collect();
-            *cx.press_slot::<Pressed>() = Some(Pressed { grab, track: geometry.track, from, moving, linked: !mods.alt, held });
+            *cx.press_slot::<Pressed>() = Some(Pressed { grab, track: geometry.track, from, moving, linked: !mods.alt, held, bounds: Vec::new() });
         }
         let Some(pressed) = cx.press_slot::<Pressed>().clone() else { return };
         let Some(rest) = geometry.rest(&pressed) else { return };
@@ -3220,19 +3225,60 @@ impl Lane<'_> {
                 .copied()
                 .or_else(|| self.info(id).map(|info| Held { id, range: info.range, source: info.source }))
         };
+        let raw = self.rate_snap(moved);
+        // The offset a move of `moving` by `raw` lands on: the group's first edge in reach of a snap
+        // target (skipping the targets the group owns), else its last, kept so the earliest moved clip
+        // does not cross the start of the sequence; `None` when no moved clip is held here.
+        let group_offset = |moving: &[ClipId]| -> Option<(Tick, Option<Tick>)> {
+            let dragged: Vec<Held> = moving.iter().filter_map(|id| held(*id)).collect();
+            let first = dragged.iter().map(|info| info.range.start).min()?;
+            let last = dragged.iter().map(|info| info.range.end()).max()?;
+            let (start, start_hit) = self.snapped(first + raw, moving);
+            // An exact landing is a hit: `snapped` reports the target even when the first edge
+            // already stands on it, and the last edge must not pull the group off it.
+            let (offset, hit) = if start_hit.is_some() {
+                (start - first, start_hit)
+            } else {
+                let (end, end_hit) = self.snapped(last + raw, moving);
+                (end - last, end_hit)
+            };
+            // The clamp keeps the earliest clip the move carries from crossing the sequence start: every
+            // carried clip counts (its captured start, on any lane), not only this lane's held ones. A
+            // target the clamp moves the group off is not reached, so its hit does not stand.
+            let limit = moving
+                .iter()
+                .filter_map(|id| {
+                    pressed.bounds.iter().find(|(bound, _)| bound == id).map(|(_, start)| *start).or_else(|| held(*id).map(|info| info.range.start))
+                })
+                .min()
+                .unwrap_or(first);
+            let clamped = offset.max(-limit);
+            Some((clamped, if clamped == offset { hit } else { None }))
+        };
         match pressed.grab {
             Grab::Empty => None,
             Grab::Track => {
+                // A Track Select drag moves the clips the panel picked from the press, held in
+                // `pressed.moving` once its capture holds them: it snaps as a Selection move of that
+                // group does. Before the panel fills them (the lane's own first update) the pointer's
+                // frame time stands.
+                let (delta, hit) = group_offset(&pressed.moving).unwrap_or_else(|| {
+                    // No held clip on this lane to measure by (the press lane holds no picked
+                    // clip): the captured starts still limit the move, so the earliest clip
+                    // the move carries cannot cross the sequence start.
+                    let limit = pressed.bounds.iter().map(|(_, start)| *start).min();
+                    (limit.map_or(raw, |min| raw.max(-min)), None)
+                });
                 let edit = ClipEdit::Move {
                     clips: Vec::new(),
-                    delta: self.rate_snap(moved),
+                    delta,
                     origin_track: pressed.track,
                     track_delta: 0,
                     new_track: false,
                     copy: mods.alt,
                     insert: mods.cmd,
                 };
-                Some((edit, None))
+                Some((edit, hit))
             }
             Grab::Body(clip) => match self.tool {
                 TimelineTool::Slip => {
@@ -3246,20 +3292,9 @@ impl Lane<'_> {
                 }
                 TimelineTool::Slide => Some((ClipEdit::Slide { clip, delta: self.rate_snap(moved) }, None)),
                 tool if tool.moves() => {
-                    let dragged: Vec<Held> = pressed.moving.iter().filter_map(|id| held(*id)).collect();
-                    let first = dragged.iter().map(|info| info.range.start).min()?;
-                    let last = dragged.iter().map(|info| info.range.end()).max()?;
-                    let raw = self.rate_snap(moved);
-                    // The moved clips' own edges are no targets: they move with the drag.
-                    let (start, start_hit) = self.snapped(first + raw, &pressed.moving);
-                    let (offset, hit) = if start != first + raw {
-                        (start - first, start_hit)
-                    } else {
-                        let (end, end_hit) = self.snapped(last + raw, &pressed.moving);
-                        (end - last, end_hit)
-                    };
+                    let (offset, hit) = group_offset(&pressed.moving)?;
                     // Shift moves to another track only: the clips keep their time, and nothing snaps.
-                    let (delta, hit) = if mods.shift { (Tick::ZERO, None) } else { (offset.max(-first), hit) };
+                    let (delta, hit) = if mods.shift { (Tick::ZERO, None) } else { (offset, hit) };
                     let edit = ClipEdit::Move {
                         clips: pressed.moving.clone(),
                         delta,
