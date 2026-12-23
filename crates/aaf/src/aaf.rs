@@ -70,7 +70,7 @@ pub fn write(doc: &Document, opts: &WriteOptions<'_>, report: &mut Report) -> Re
     write::write(doc, version, &opts.identity, &ReferenceOptions::default(), &[], report)
 }
 
-/// Like [`write`], with the own gain and pan of the first composition's sound tracks: `mix` has one
+/// Like [`write()`], with the own gain and pan of the first composition's sound tracks: `mix` has one
 /// for each of its tracks, in order, and may be shorter.
 pub fn write_with_track_mix(doc: &Document, opts: &WriteOptions<'_>, mix: &[TrackMix], report: &mut Report) -> Result<Vec<u8>> {
     let version = if opts.small_sectors { craft_cfb::Version::V3 } else { craft_cfb::Version::V4 };

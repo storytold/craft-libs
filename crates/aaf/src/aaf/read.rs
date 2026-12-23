@@ -602,6 +602,7 @@ impl R<'_> {
             return seg;
         }
         let mut mix = TrackMix::default();
+        let mut panned = false;
         while seg.class == cls::OPERATION_GROUP
             && (is_gain(seg) || is_pan(seg))
             && let [input] = seg.objs(pid::INPUT_SEGMENTS)
@@ -624,11 +625,12 @@ impl R<'_> {
                 }
             } else {
                 match pan(seg, whole) {
-                    None => self.report.warn("track pan with an unreadable or missing position was bypassed"),
-                    pan if mix.pan.is_none() => mix.pan = pan,
                     // The Edit Protocol: pans aren't nested, and the top-level one applies.
-                    Some(_) => self.report.warn("a track pan inside another was bypassed"),
+                    _ if panned => self.report.warn("a track pan inside another was bypassed"),
+                    None => self.report.warn("track pan with an unreadable or missing position was bypassed"),
+                    pan => mix.pan = pan,
                 }
+                panned = true;
             }
             seg = match input.objs(pid::COMPONENTS) {
                 [one] if input.class == cls::SEQUENCE && len_of(one) == len_of(input) && wraps_track(input) => one,

@@ -142,7 +142,10 @@ pub struct AudioTrack {
     pub cuts: Vec<Cut>,
     /// Exact length of the slot, including filler after the last cut.
     pub duration: Ratio,
-    /// The track's own gain and pan. Empty unless [`Options::tracks`] asks for them.
+    /// The track's own gain and pan. Empty unless [`Options::tracks`] asks for them. A stereo track
+    /// is split into two mono ones, which have its gain but no pan, as one place between left and
+    /// right would put both channels there. Unless that pan is in the middle, a warning says
+    /// `bypassed the pan of a split channel pair`.
     pub mix: TrackMix,
 }
 /// Selected composition ready for host media resolution.
@@ -211,6 +214,8 @@ struct Mix {
     /// Around a whole track: stop at its sequence, and read its pan.
     track: bool,
     pan: Option<Gain>,
+    /// A pan was gone through, also one that couldn't be used.
+    panned: bool,
     /// The gains [`Mix::dry`] went through since they were last taken, outermost first.
     gains: Vec<Gain>,
     /// Within a recording's own chain, which many cuts can share: a gain line there is left out unread.
@@ -266,8 +271,9 @@ impl Mix {
                     }
                     None => self.lost_gain = true,
                 }
-            } else if self.track && self.pan.is_none() && is_pan(item) {
+            } else if self.track && !self.panned && is_pan(item) {
                 // Pans aren't nested: the outer one applies, and any under it is bypassed.
+                self.panned = true;
                 let span = units_to_ticks(length(item)?, rate.0, rate.1);
                 self.pan = pan(item, span);
                 self.bypassed |= self.pan.is_none();

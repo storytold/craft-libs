@@ -2126,9 +2126,12 @@ fn a_nested_or_impossible_track_pan_is_bypassed() {
             .data_prop(pid::CONSTANT_VALUE, write::indirect(def::TYPE_RATIONAL, &store::rational(position, 4)));
         audio_group(def::MONO_AUDIO_PAN, n, vec![input]).with(pid::PARAMETERS, Value::StrongVec(vec![value]))
     };
-    for (segment, want) in
-        [(pan(1, pan(3, track.clone())), Some(Gain::Constant(0.25))), (pan(5, track.clone()), None), (pan(-1, track.clone()), None)]
-    {
+    for (segment, want) in [
+        (pan(1, pan(3, track.clone())), Some(Gain::Constant(0.25))),
+        (pan(5, track.clone()), None),
+        (pan(-1, track.clone()), None),
+        (pan(5, pan(3, track.clone())), None),
+    ] {
         let mut root = turnover_root();
         *turnover_track(&mut root) = segment;
         let bytes = store::write(&root, craft_cfb::Version::V4).unwrap();
