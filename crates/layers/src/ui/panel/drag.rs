@@ -387,7 +387,7 @@ pub(super) fn drop_event<T: LayerTree>(
 /// Whether the rows shown for `id` end in its own effects or Smart Filter rows: some show, and no layer it holds
 /// shows below them.
 fn ends_in_sub_rows<T: LayerTree>(tree: &T, id: &T::Id) -> bool {
-    let shows = |group| tree.sub_rows_open(id, group) && tree.sub_rows(id, group).is_some();
+    let shows = |group| tree.sub_rows_open(id, group) && tree.sub_rows(id, group).is_some_and(|rows| rows.header.is_some() || !rows.items.is_empty());
     let holds_shown_layers = !tree.children(Some(id)).is_empty() && tree.is_open(id);
     !holds_shown_layers && [SubRowGroup::SmartFilters, SubRowGroup::Effects, SubRowGroup::MaskEffects].into_iter().any(shows)
 }

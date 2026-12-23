@@ -258,6 +258,14 @@ fn stacking_commands_name_a_place_as_a_drag_does() {
     assert_eq!(place(true, 8, MoveUp), Some((6, LayerPosition::After)));
     assert_eq!(place(false, 6, MoveDown), Some((8, LayerPosition::Before)));
     assert_eq!(place(true, 6, MoveDown), Some((7, LayerPosition::After)));
+
+    // Open effects with nothing to list show no row.
+    let mut tree = FakeLayers::sample();
+    tree.layers[6].effects = Some(SubRows::headless(Vec::new()));
+    tree.layers[6].effects_open = true;
+    tree.selection.layers = vec![6];
+    tree.refused_layer_move = Some((8, LayerPosition::Before));
+    assert!(MoveDown.event(&tree, "Move").is_none(), "the place is before the next layer, which is refused");
 }
 
 #[trial]
