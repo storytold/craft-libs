@@ -54,6 +54,8 @@ use crate::cms::{ProfileError, srgb8_to_lab};
 use crate::ink::{Alternate, Ink, InkColor, InkId, InkSet, Overprint, Process, Spot};
 use crate::plates::{self, Conversion, Fallback};
 
+use super::notes::{PageNotes, fades};
+
 /// Curve flattening tolerance of outlined strokes, in points.
 const STROKE_TOLERANCE: f64 = 0.01;
 
@@ -198,6 +200,27 @@ pub(crate) fn read_page_in(
     color: ReadColor,
     limits: &super::FlattenSweepLimits,
 ) -> Result<(DisplayList, ReadReport), ReadError> {
+    read_page_noted(doc, page, opts, color, limits, &Extra::default()).map(|(list, report, _)| (list, report))
+}
+
+/// What the settings of a page add to [`ReadOptions`].
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct Extra {
+    /// Note the page's strokes.
+    pub strokes: bool,
+    /// The resolution of function-based and mesh shadings, for [`ReadOptions::raster_dpi`].
+    pub shading_dpi: Option<f32>,
+}
+
+/// [`read_page_in`] with [`PageNotes`].
+pub(super) fn read_page_noted(
+    doc: &Pdf,
+    page: usize,
+    opts: &ReadOptions,
+    color: ReadColor,
+    limits: &super::FlattenSweepLimits,
+    extra: &Extra,
+) -> Result<(DisplayList, ReadReport, PageNotes), ReadError> {
     let (simulation, conversion) = color;
     let pages = doc.pages();
     let p = pages.get(page).ok_or(ReadError::NoPage(page))?;
@@ -225,9 +248,11 @@ pub(crate) fn read_page_in(
         inks: InkSet::new(),
         spots: HashMap::new(),
         report,
+        notes: PageNotes::new(extra.strokes),
         masks: HashMap::new(),
         fonts: FontCache::new(),
         scale: f64::from(dpi) / 72.0,
+        shading_scale: f64::from(extra.shading_dpi.unwrap_or(dpi)) / 72.0,
         sweep_limits: *limits,
     };
 
@@ -241,11 +266,11 @@ pub(crate) fn read_page_in(
     }))
     .map_err(|_| ReadError::Interpret)?;
 
-    let Shared { inks, report, fonts, .. } = shared;
+    let Shared { inks, report, notes, fonts, .. } = shared;
     let fonts = fonts.finish();
     let mut items = items;
     set_fonts(&mut items, &fonts);
-    Ok((DisplayList { page: bbox, inks, items }, report))
+    Ok((DisplayList { page: bbox, inks, items }, report, notes))
 }
 
 /// The annotations of `page` a printer would paint: Print flag (bit 3) set, Hidden (bit 2)
@@ -264,11 +289,14 @@ struct Shared {
     inks: InkSet,
     spots: HashMap<PdfInk, Option<InkId>>,
     report: ReadReport,
+    notes: PageNotes,
     /// Soft masks read so far, by hayro's cache key.
     masks: HashMap<u128, Option<Mask>>,
     fonts: FontCache,
-    /// Raster pixels per point.
+    /// Pixels per point of the tiling patterns read as images.
     scale: f64,
+    /// Pixels per point of the shadings read as images.
+    shading_scale: f64,
     sweep_limits: super::FlattenSweepLimits,
 }
 
@@ -334,7 +362,7 @@ struct Reader<'s, 'a> {
     run: Option<Run<'a>>,
 }
 
-fn plain_group(clip: Option<BezPath>) -> GroupItem {
+pub(super) fn plain_group(clip: Option<BezPath>) -> GroupItem {
     GroupItem {
         opacity: 1.0,
         blend: BlendMode::Normal,
@@ -422,8 +450,8 @@ impl<'s, 'a> Reader<'s, 'a> {
     }
 
     /// Raster pixels per point for an image over `area`, within [`MAX_RASTER_PIXELS`].
-    fn raster_scale(&self, area: Rect) -> f64 {
-        limit_scale(self.shared.scale, area, MAX_RASTER_PIXELS)
+    fn shading_scale(&self, area: Rect) -> f64 {
+        limit_scale(self.shared.shading_scale, area, MAX_RASTER_PIXELS)
     }
 
     /// Closes the innermost frame of `kind`, and the frames opened inside it.
@@ -631,6 +659,14 @@ impl<'s, 'a> Reader<'s, 'a> {
         }
     }
 
+    /// Fills the outline of `path` stroked with `props`, and notes the stroke.
+    fn stroke(&mut self, path: &BezPath, transform: Affine, props: &StrokeProps, paint: &PdfPaint<'a>) {
+        let (style, scale) = stroke_style(path, transform, props);
+        let outline = outline_stroke(path, transform, &style, scale);
+        self.shared.notes.add_stroke(path, &style, transform, &outline);
+        self.fill(outline, FillRule::NonZero, paint, true);
+    }
+
     /// A shading or tiling pattern read over `path`: its items or an image, clipped to the
     /// path.
     fn area_fill(&mut self, path: BezPath, rule: FillRule, paint: &PdfPaint<'a>, stroke: bool) {
@@ -674,6 +710,9 @@ impl<'s, 'a> Reader<'s, 'a> {
         } else {
             self.shading_image(&clip, sp, overprint).map(Item::Image)
         };
+        if let Some(Item::Image(im)) = &shaded {
+            self.shared.notes.add_shading(&im.samples);
+        }
         if let Some(item) = shaded {
             match &sp.shading.clip_path {
                 Some(bbox) => children.push(Item::Group(GroupItem { children: vec![item], ..plain_group(Some(bbox.clone())) })),
@@ -694,7 +733,7 @@ impl<'s, 'a> Reader<'s, 'a> {
         if !(area.width() > 0.0 && area.height() > 0.0) {
             return None;
         }
-        let scale = self.raster_scale(area);
+        let scale = self.shading_scale(area);
         let simulation = self.shared.simulation.clone();
         // The background is its own fill, under the image.
         let raster = shade::rasterize_shading(sp, area, scale, false, simulation.as_ref())?;
@@ -812,6 +851,7 @@ impl<'s, 'a> Reader<'s, 'a> {
         if matches!(im.space, InkSpace::Cmyk { converted: true }) {
             self.shared.report.converted_images += 1;
         }
+        let fading = im.alpha.as_ref().is_some_and(|a| fades(&a.data));
         let smask = im.alpha.map(|a| {
             if (a.width as usize, a.height as usize) == (w, h) {
                 a.data
@@ -820,7 +860,10 @@ impl<'s, 'a> Reader<'s, 'a> {
                 shade::resample(&a.data, (a.width as usize, a.height as usize), (w, h))
             }
         });
-        let smask = smask.filter(|a| !a.iter().all(|v| *v == 255)).map(Arc::from);
+        let smask: Option<Arc<[u8]>> = smask.filter(|a| !a.iter().all(|v| *v == 255)).map(Arc::from);
+        if let (true, Some(smask)) = (fading, &smask) {
+            self.shared.notes.add_fading(smask);
+        }
         let (sx, sy) = im.scale_factors;
         let transform = transform * Affine::scale_non_uniform(w as f64 * f64::from(sx), h as f64 * f64::from(sy));
         let (op, _, _) = self.overprint;
@@ -1025,7 +1068,7 @@ impl<'a> Device<'a> for Reader<'_, 'a> {
     fn draw_path(&mut self, path: &BezPath, transform: Affine, paint: &PdfPaint<'a>, draw_mode: &PathDrawMode) {
         match draw_mode {
             PathDrawMode::Fill(rule) => self.fill(transform * path.clone(), fill_rule(*rule), paint, false),
-            PathDrawMode::Stroke(props) => self.fill(outline_stroke(path, transform, props), FillRule::NonZero, paint, true),
+            PathDrawMode::Stroke(props) => self.stroke(path, transform, props, paint),
         }
     }
 
@@ -1062,7 +1105,7 @@ impl<'a> Device<'a> for Reader<'_, 'a> {
             (_, GlyphDrawMode::Clip) => {}
             (Glyph::Outline(o), GlyphDrawMode::Fill) => self.outline_glyph(o, transform * glyph_transform, paint),
             (Glyph::Outline(o), GlyphDrawMode::Stroke(props)) => {
-                self.fill(outline_stroke(&(glyph_transform * o.outline()), transform, props), FillRule::NonZero, paint, true);
+                self.stroke(&(glyph_transform * o.outline()), transform, props, paint);
             }
             (Glyph::Type3(t), _) => self.type3_glyph(t, transform, glyph_transform, paint),
         }
@@ -1269,9 +1312,8 @@ fn blend(mode: PdfBlend) -> BlendMode {
     }
 }
 
-/// `path` (user space) stroked with `props` and taken to page space by `transform`. The stroke
-/// is outlined in user space, where its width is given, so a skewed CTM skews it too.
-fn outline_stroke(path: &BezPath, transform: Affine, props: &StrokeProps) -> BezPath {
+/// How `path` (user space) is stroked with `props` under `transform`, and the transform's scale.
+fn stroke_style(path: &BezPath, transform: Affine, props: &StrokeProps) -> (Stroke, f64) {
     let scale = transform.determinant().abs().sqrt();
     let scale = if scale.is_finite() && scale > f64::EPSILON { scale } else { 1.0 };
     let width = match f64::from(props.line_width) {
@@ -1282,7 +1324,14 @@ fn outline_stroke(path: &BezPath, transform: Affine, props: &StrokeProps) -> Bez
     if let Some(dashes) = dash_pattern(path, &props.dash_array) {
         style = style.with_dashes(f64::from(props.dash_offset), dashes);
     }
-    let outline = kurbo::stroke(path.iter(), &style, &StrokeOpts::default(), STROKE_TOLERANCE / scale);
+    (style, scale)
+}
+
+/// `path` (user space) stroked with `style` and taken to page space by `transform`, whose scale
+/// is `scale`. The stroke is outlined in user space, where its width is given, so a skewed CTM
+/// skews it too.
+fn outline_stroke(path: &BezPath, transform: Affine, style: &Stroke, scale: f64) -> BezPath {
+    let outline = kurbo::stroke(path.iter(), style, &StrokeOpts::default(), STROKE_TOLERANCE / scale);
     transform * outline
 }
 

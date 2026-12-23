@@ -39,10 +39,14 @@ use craft_pdf::write::{self as pdf_write, Metadata, Writer};
 use craft_pdf::{OpenError, open_slice};
 use kurbo::Rect;
 
-use super::pdf::{ReadColor, ReadError, ReadOptions, read_color, read_page_in};
+use super::notes::PageNotes;
+use super::pages::FlattenPagesOptions;
+use super::pdf::{Extra, ReadColor, ReadError, ReadOptions, ReadReport, read_color, read_page_noted};
+use super::policy::{PageRegions, Prepared, prepare, settings_of};
+use super::process::make_picture;
 use super::raster::{FlattenPageReport, Rasterizer};
-use super::write::{FontMap, WriteError, write_flattened_with_fonts};
-use super::{DisplayList, FlattenError, FlattenOptions, FlattenSweepLimits, flatten_with_limits};
+use super::write::{FontMap, WriteError, write_flattened_with_strokes};
+use super::{ComplexRegion, DisplayList, FlattenError, FlattenOptions, FlattenSweepLimits};
 use crate::cms::CmsConversion;
 use crate::plates::{self, Fallback, pdf_text};
 
@@ -95,6 +99,8 @@ pub struct FlattenDocumentReport {
     pub other_intents: Vec<usize>,
     /// Sums of the per-page reports in `pages`.
     pub totals: FlattenTotals,
+    /// Each flattened page (from 0) and its regions, in the order of `pages`.
+    pub regions: Vec<(usize, PageRegions)>,
 }
 
 /// [`FlattenDocumentReport::pages`] summed.
@@ -211,6 +217,90 @@ pub fn flatten_document_with_limits_and_progress(
     }
     let mut colors = Colors { doc: &doc, fallback: &opts.read.fallback, cache: HashMap::new() };
     let first = colors.get(range.start)?;
+    let pages: Vec<usize> = range.collect();
+    write_pages(&doc, colors, &first, &pages, &FlattenPagesOptions::of_document(opts, limits), progress)
+}
+
+/// The pages `opts` lists, checked against the document's `count`.
+fn listed(opts: &FlattenPagesOptions, count: usize) -> Result<Vec<usize>, FlattenDocumentError> {
+    let pages = opts.pages.clone().unwrap_or_else(|| (0..count).collect());
+    match pages.iter().find(|p| **p >= count) {
+        Some(&page) => Err(FlattenDocumentError::PageRange { start: page, end: page.saturating_add(1), count }),
+        None if pages.is_empty() => Err(FlattenDocumentError::PageRange { start: 0, end: 0, count }),
+        None => Ok(pages),
+    }
+}
+
+/// [`flatten_pages`](super::flatten_pages).
+pub(super) fn flatten_listed(
+    pdf: &[u8],
+    opts: &FlattenPagesOptions,
+    progress: &mut dyn FnMut(usize, usize),
+) -> Result<(Vec<u8>, FlattenDocumentReport), FlattenDocumentError> {
+    let doc = Arc::new(open_slice(pdf, None)?);
+    let pages = listed(opts, doc.pages().len())?;
+    let mut colors = Colors { doc: &doc, fallback: &opts.read.fallback, cache: HashMap::new() };
+    let first = colors.get(pages.first().copied().unwrap_or_default())?;
+    write_pages(&doc, colors, &first, &pages, opts, progress)
+}
+
+/// [`analyze_pages`](super::analyze_pages).
+pub(super) fn analyze_listed(
+    pdf: &[u8],
+    opts: &FlattenPagesOptions,
+    progress: &mut dyn FnMut(usize, usize),
+) -> Result<FlattenDocumentReport, FlattenDocumentError> {
+    let doc = open_slice(pdf, None)?;
+    let pages = listed(opts, doc.pages().len())?;
+    let mut colors = Colors { doc: &doc, fallback: &opts.read.fallback, cache: HashMap::new() };
+    let first = colors.get(pages.first().copied().unwrap_or_default())?;
+    let mut report = FlattenDocumentReport::default();
+    for (done, &page) in pages.iter().enumerate() {
+        let color = colors.get(page)?;
+        report.intent(page, &color, &first);
+        match cut_page(&doc, page, opts, &color) {
+            Ok(CutPage { read, prepared, .. }) => {
+                report.pages.push((page, FlattenPageReport { read, flatten: prepared.flat.report, raster: Default::default() }));
+                report.regions.push((page, prepared.regions));
+            }
+            Err(FlattenDocumentError::Read { source, .. }) if opts.unreadable == Unreadable::Keep => {
+                report.unflattened.push((page, source.to_string()))
+            }
+            Err(e) => return Err(e),
+        }
+        progress(done + 1, pages.len());
+    }
+    report.totals = totals(&report.pages);
+    Ok(report)
+}
+
+/// A page read and cut, before its pictures are made.
+struct CutPage {
+    list: DisplayList,
+    notes: PageNotes,
+    read: ReadReport,
+    prepared: Prepared,
+}
+
+fn cut_page(doc: &Pdf, page: usize, opts: &FlattenPagesOptions, color: &PageColor) -> Result<CutPage, FlattenDocumentError> {
+    let settings = settings_of(page, &opts.settings, &opts.per_page);
+    let extra = Extra { strokes: settings.keep_strokes, shading_dpi: settings.gradient() };
+    let (list, read, notes) = read_page_noted(doc, page, &opts.read, color.read.clone(), &opts.limits, &extra)
+        .map_err(|source| FlattenDocumentError::Read { page, source })?;
+    let prepared =
+        prepare(&list, &notes, settings, opts.version, &color.cms, &opts.limits).map_err(|source| FlattenDocumentError::Flatten { page, source })?;
+    Ok(CutPage { list, notes, read, prepared })
+}
+
+/// Flattens `pages` of `doc` into one PDF with the output intent of `first`.
+fn write_pages(
+    doc: &Arc<Pdf>,
+    mut colors: Colors<'_>,
+    first: &Rc<PageColor>,
+    pages: &[usize],
+    opts: &FlattenPagesOptions,
+    progress: &mut dyn FnMut(usize, usize),
+) -> Result<(Vec<u8>, FlattenDocumentReport), FlattenDocumentError> {
     let mut report = FlattenDocumentReport::default();
     // The page being written, to name it when krilla panics.
     let current = Cell::new(None);
@@ -221,30 +311,35 @@ pub fn flatten_document_with_limits_and_progress(
             pdfx_conformance: opts.pdfx_conformance.clone(),
             ..first.settings.clone()
         };
-        let mut writer = Writer::new(settings, metadata(&doc, &opts.producer));
+        let mut writer = Writer::new(settings, metadata(doc, &opts.producer));
         let mut fonts = FontMap::new();
         let mut source = None;
-        let total = range.len();
-        for (done, page) in range.clone().enumerate() {
+        let total = pages.len();
+        for (done, &page) in pages.iter().enumerate() {
             current.set(Some(page));
             let color = colors.get(page)?;
-            if !Rc::ptr_eq(&color, &first) && !same_condition(&color.condition, &first.condition) {
-                report.other_intents.push(page);
-            }
+            report.intent(page, &color, first);
             let p = doc.pages().get(page).ok_or(FlattenDocumentError::Read { page, source: ReadError::NoPage(page) })?;
-            match read_page_in(&doc, page, &opts.read, color.read.clone(), limits) {
-                Ok((list, read)) => {
-                    let flat = flatten_with_limits(&list, &opts.flatten, limits).map_err(|source| FlattenDocumentError::Flatten { page, source })?;
-                    let mut raster = Rasterizer::new(&list, color.settings.clone(), color.condition.clone(), &color.cms, opts.flatten.raster_dpi);
+            match cut_page(doc, page, opts, &color) {
+                Ok(CutPage { list, notes, read, prepared: Prepared { flat, pictures, regions } }) => {
+                    let mut raster =
+                        Rasterizer::new(&list, color.settings.clone(), color.condition.clone(), &color.cms, opts.settings.cut.raster_dpi);
+                    // The writer asks for the pictures in painting order, which is theirs.
+                    let mut pictures = pictures.iter();
+                    let mut picture = |region: &ComplexRegion| {
+                        let Some(how) = pictures.next() else { return Ok(None) };
+                        make_picture(&mut raster, &list, &color.cms, region, how)
+                    };
                     let at = |source| FlattenDocumentError::Write { page, source };
                     let settings = page_settings(p, list.page).ok_or(at(WriteError::Page))?;
                     write_page(&mut writer, settings, &list, |surface| {
-                        write_flattened_with_fonts(surface, &list, &flat, &color.cms, opts.version, &mut fonts, &mut |r| raster.region(r))
+                        write_flattened_with_strokes(surface, (&list, &notes), &flat, &color.cms, opts.version, &mut fonts, &mut picture)
                     })
                     .map_err(at)?;
                     report.pages.push((page, FlattenPageReport { read, flatten: flat.report, raster: raster.report().clone() }));
+                    report.regions.push((page, regions));
                 }
-                Err(e) if opts.unreadable == Unreadable::Keep => {
+                Err(FlattenDocumentError::Read { source: e, .. }) if opts.unreadable == Unreadable::Keep => {
                     let (w, h) = p.render_dimensions();
                     let bbox = Rect::new(0.0, 0.0, f64::from(w), f64::from(h));
                     let at = |source| FlattenDocumentError::Write { page, source };
@@ -258,7 +353,7 @@ pub fn flatten_document_with_limits_and_progress(
                     page_builder.finish();
                     report.unflattened.push((page, e.to_string()));
                 }
-                Err(source) => return Err(FlattenDocumentError::Read { page, source }),
+                Err(e) => return Err(e),
             }
             progress(done + 1, total);
         }
@@ -271,6 +366,15 @@ pub fn flatten_document_with_limits_and_progress(
     })?;
     report.totals = totals(&report.pages);
     Ok((bytes, report))
+}
+
+impl FlattenDocumentReport {
+    /// Notes that `page` prints for another condition than the one written.
+    fn intent(&mut self, page: usize, color: &Rc<PageColor>, first: &Rc<PageColor>) {
+        if !Rc::ptr_eq(color, first) && !same_condition(&color.condition, &first.condition) {
+            self.other_intents.push(page);
+        }
+    }
 }
 
 /// Draws one page of `list.page`'s size with `draw`, in page space.

@@ -20,12 +20,14 @@
 //! blend formulas in `crates/color/src/blend.rs`. VectorCraft composites RGB or CMY+K planes;
 //! here each ink is a plane, and groups follow the §11.4 formulas.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::ops::Range;
 
 use kurbo::{BezPath, Rect, Shape as _};
 
 use super::geom::{self, ClipPath, GeomError, Shape};
+use super::notes::PageNotes;
+use super::policy::{Around, Cut, FillTrace, ItemTrace, Leaf, ListTrace, Piece, RegionTrace, Trace};
 use super::{BlendMode, DisplayList, FillItem, FillRule, GroupItem, Item, Paint};
 use crate::ink::{InkColor, InkId, InkSet, Overprint, Process};
 
@@ -165,6 +167,11 @@ pub fn flatten(list: &DisplayList, opts: &FlattenOptions) -> Result<Flattened, F
 
 /// `flatten_with_limits` flattens `list` using `opts` and the region sweep `limits`.
 pub fn flatten_with_limits(list: &DisplayList, opts: &FlattenOptions, limits: &FlattenSweepLimits) -> Result<Flattened, FlattenError> {
+    flatten_cut(list, opts, &mut Cut::new(*limits, &PageNotes::default()))
+}
+
+/// [`flatten_with_limits`] with what [`prepare`](super::policy::prepare) needs from the cutting.
+pub(super) fn flatten_cut(list: &DisplayList, opts: &FlattenOptions, cut: &mut Cut<'_>) -> Result<Flattened, FlattenError> {
     let nan = Rect::new(f64::NAN, f64::NAN, f64::NAN, f64::NAN);
     let bounds: Vec<Rect> = list.items.iter().map(|i| bounds(i).unwrap_or(nan)).collect();
     let transparent: Vec<bool> = list.items.iter().map(is_transparent).collect();
@@ -191,14 +198,16 @@ pub fn flatten_with_limits(list: &DisplayList, opts: &FlattenOptions, limits: &F
     }
 
     let mut out = Flattened { items: Vec::new(), complex: Vec::new(), report: FlattenReport::default() };
+    cut.trace.list = (0..list.items.len()).map(|step| ListTrace { step, cut: false }).collect();
     for (i, item) in list.items.iter().enumerate() {
         match plan[i] {
             Plan::Keep => {
                 out.items.push(without_groups(item));
+                cut.trace.items.push(ItemTrace::Kept);
                 out.report.kept += 1;
             }
             Plan::Drop => {}
-            Plan::Emit(g) => flatten_group(list, &members[g], &bounds, &transparent, opts, limits, &mut out)?,
+            Plan::Emit(g) => flatten_group(list, &members[g], &bounds, &transparent, opts, cut, &mut out)?,
         }
     }
     out.report.complex_regions = out.complex.len();
@@ -211,18 +220,24 @@ fn flatten_group(
     bounds: &[Rect],
     transparent: &[bool],
     opts: &FlattenOptions,
-    limits: &FlattenSweepLimits,
+    cut: &mut Cut<'_>,
     out: &mut Flattened,
 ) -> Result<(), FlattenError> {
-    let mut b = Builder::new(&list.inks);
+    let limits = cut.limits;
+    let step = members.last().copied().unwrap_or_default();
+    for &i in members {
+        cut.trace.list[i] = ListTrace { step, cut: true };
+    }
+    let mut b = Builder::new(&list.inks, cut.notes);
     let mut nodes = Vec::new();
     for &i in members {
         b.top = i;
-        if let Some(n) = b.node(&list.items[i], false)? {
+        if let Some(n) = b.node(&list.items[i], Around::default())? {
             nodes.push(n);
         }
     }
-    let whole = |out: &mut Flattened, path: BezPath, reason| {
+    let whole = |out: &mut Flattened, trace: &mut Trace, path: BezPath, reason, piece| {
+        trace.complex.push(RegionTrace { step, piece });
         out.complex.push(ComplexRegion { path, items: members.to_vec(), at: out.items.len(), whole: Some(reason) });
         out.report.complex_groups.push(ComplexGroup { items: members.to_vec(), reason });
     };
@@ -236,7 +251,7 @@ fn flatten_group(
                 path.extend(bounds[i].abs().path_elements(0.1));
             }
         }
-        whole(out, path, ComplexReason::TooManySegments(segments));
+        whole(out, &mut cut.trace, path, ComplexReason::TooManySegments(segments), Piece::of(&b.leaves));
         out.report.flattened += members.len();
         return Ok(());
     }
@@ -250,7 +265,7 @@ fn flatten_group(
                     path.extend(bounds[i].abs().path_elements(0.1));
                 }
             }
-            whole(out, path, ComplexReason::Degenerate);
+            whole(out, &mut cut.trace, path, ComplexReason::Degenerate, Piece::of(&b.leaves));
             out.report.flattened += members.len();
             return Ok(());
         }
@@ -262,7 +277,8 @@ fn flatten_group(
         for r in &regions {
             path.extend(r.path.iter());
         }
-        whole(out, path, ComplexReason::TooManyRegions(regions.len()));
+        let piece = shown_somewhere(&nodes, &b, &regions, MAX_SHOWN_WORK);
+        whole(out, &mut cut.trace, path, ComplexReason::TooManyRegions(regions.len()), piece);
         out.report.flattened += members.len();
         return Ok(());
     }
@@ -301,17 +317,19 @@ fn flatten_group(
     }
 
     let mut complex = Vec::new();
-    let mut fills: Vec<(Option<usize>, FillItem)> = Vec::new();
+    let mut fills: Vec<(Option<usize>, FillItem, FillTrace)> = Vec::new();
     for sources in order {
         let Some(path) = by_visible.remove(&sources) else { continue };
         let r = geom::Region { path, area: 0.0, sources };
+        let c = Composer { sources: &r.sources, paints: &b.paints };
+        let shown = |by| Piece::of(c.shown(&nodes, by, &b.leaves).iter().filter_map(|&s| b.leaves.get(s)));
+        let piece = shown(MadeBy::Plates);
         if r.sources.iter().any(|&s| b.paints[s].is_none()) {
             let mut items: Vec<usize> = r.sources.iter().map(|&s| b.owners[s]).collect();
             items.dedup();
-            complex.push(ComplexRegion { path: r.path, items, at: 0, whole: None });
+            complex.push((ComplexRegion { path: r.path, items, at: 0, whole: None }, RegionTrace { step, piece }));
             continue;
         }
-        let c = Composer { sources: &r.sources, paints: &b.paints };
         if nodes.iter().fold(0.0, |a, n| union(a, c.alpha(n))) < 0.5 / 255.0 {
             continue;
         }
@@ -324,19 +342,29 @@ fn flatten_group(
             _ => (ink_color(&px.c, &list.inks), Overprint::default()),
         };
         let tag = r.sources.iter().rev().find_map(|&s| b.tags[s]);
-        fills.push((tag, FillItem { path: r.path, rule: FillRule::NonZero, paint: Paint::Solid(color), overprint }));
+        // Compositing here hides all that plates hide, and more.
+        let overlap = piece.overlap && shown(MadeBy::Compositing).overlap;
+        let trace = FillTrace { overlap, piece };
+        fills.push((tag, FillItem { path: r.path, rule: FillRule::NonZero, paint: Paint::Solid(color), overprint }, trace));
     }
     // Region fills are disjoint and nothing else of the page is under them, so they can be
     // reordered: those showing tagged text go into one plain group per text.
     out.report.fills += fills.len();
-    let mut tagged: Vec<Vec<Item>> = vec![Vec::new(); b.texts.len()];
-    for (tag, fill) in fills {
+    let mut tagged: Vec<(Vec<Item>, Vec<FillTrace>)> = vec![Default::default(); b.texts.len()];
+    for (tag, fill, trace) in fills {
         match tag.and_then(|t| tagged.get_mut(t)) {
-            Some(children) => children.push(Item::Fill(fill)),
-            None => out.items.push(Item::Fill(fill)),
+            Some((children, traces)) => {
+                children.push(Item::Fill(fill));
+                traces.push(trace);
+            }
+            None => {
+                out.items.push(Item::Fill(fill));
+                cut.trace.items.push(ItemTrace::Fills(vec![trace]));
+            }
         }
     }
-    for (text, children) in b.texts.into_iter().zip(tagged).filter(|(_, c)| !c.is_empty()) {
+    for (text, (children, traces)) in b.texts.into_iter().zip(tagged).filter(|(_, (c, _))| !c.is_empty()) {
+        cut.trace.items.push(ItemTrace::Fills(traces));
         out.items.push(Item::Group(GroupItem {
             opacity: 1.0,
             blend: BlendMode::Normal,
@@ -350,13 +378,39 @@ fn flatten_group(
         }));
     }
     let at = out.items.len();
-    out.complex.extend(merge_touching(complex).into_iter().map(|c| ComplexRegion { at, ..c }));
+    let mut classes = BTreeMap::new();
+    for region in complex {
+        classes.entry(cut.class(&region.1)).or_insert_with(Vec::new).push(region);
+    }
+    for (region, trace) in classes.into_values().flat_map(merge_touching) {
+        out.complex.push(ComplexRegion { at, ..region });
+        cut.trace.complex.push(trace);
+    }
     for &i in &kept {
+        cut.trace.list[i].cut = false;
         out.items.push(without_groups(&list.items[i]));
+        cut.trace.items.push(ItemTrace::Kept);
     }
     out.report.kept += kept.len();
     out.report.flattened += members.len() - kept.len();
     Ok(())
+}
+
+/// The most work [`shown_somewhere`] does for a group.
+const MAX_SHOWN_WORK: usize = 100_000_000;
+
+/// What shows of a group in at least one of its `regions`, for one picture of all of it. Every
+/// shape counts when that takes more than `work`, in regions times shapes.
+fn shown_somewhere(nodes: &[Node], b: &Builder<'_>, regions: &[geom::Region], work: usize) -> Piece {
+    if regions.len().saturating_mul(b.leaves.len()) > work {
+        return Piece::of(&b.leaves);
+    }
+    let mut shows = vec![false; b.leaves.len()];
+    for r in regions {
+        let c = Composer { sources: &r.sources, paints: &b.paints };
+        c.shown(nodes, MadeBy::Plates, &b.leaves).into_iter().for_each(|s| shows[s] = true);
+    }
+    Piece::of(b.leaves.iter().zip(shows).filter(|(_, shows)| *shows).map(|(leaf, _)| leaf))
 }
 
 /// The members of a group that can be drawn as they are ([`flatten_group`]), ascending: not
@@ -402,22 +456,26 @@ fn oriented(path: BezPath) -> BezPath {
 /// Complex regions whose boxes touch, merged, so that one image spans their shared edges. A
 /// merged region lists the items of all its parts: an item paints nothing in a part that
 /// doesn't list it, so rendering it there changes nothing.
-fn merge_touching(regions: Vec<ComplexRegion>) -> Vec<ComplexRegion> {
+fn merge_touching(regions: Vec<(ComplexRegion, RegionTrace)>) -> Vec<(ComplexRegion, RegionTrace)> {
     if regions.len() < 2 {
         return regions;
     }
-    let boxes: Vec<Rect> = regions.iter().map(|r| r.path.bounding_box().inflate(1e-6, 1e-6)).collect();
+    let boxes: Vec<Rect> = regions.iter().map(|(r, _)| r.path.bounding_box().inflate(1e-6, 1e-6)).collect();
     geom::overlap_groups(&boxes)
         .into_iter()
         .map(|g| {
             let (mut path, mut items) = (BezPath::new(), Vec::new());
+            let mut trace = RegionTrace { step: 0, piece: Piece::default() };
             for i in g {
-                path.extend(regions[i].path.iter());
-                items.extend_from_slice(&regions[i].items);
+                let (region, from) = &regions[i];
+                path.extend(region.path.iter());
+                items.extend_from_slice(&region.items);
+                trace.step = from.step;
+                trace.piece.join(&from.piece);
             }
             items.sort_unstable();
             items.dedup();
-            ComplexRegion { path, items, at: 0, whole: None }
+            (ComplexRegion { path, items, at: 0, whole: None }, trace)
         })
         .collect()
 }
@@ -431,7 +489,7 @@ fn ink_color(c: &[f32], inks: &InkSet) -> InkColor {
     InkColor::Tints(tints)
 }
 
-fn bounds(item: &Item) -> Option<Rect> {
+pub(super) fn bounds(item: &Item) -> Option<Rect> {
     let path = |p: &BezPath| (!p.elements().is_empty()).then(|| p.bounding_box());
     match item {
         Item::Fill(f) => path(&f.path),
@@ -535,6 +593,8 @@ struct GroupNode {
     blend: BlendMode,
     isolated: bool,
     knockout: bool,
+    /// A soft mask acts on the finished group.
+    masked: bool,
     /// [`is_plain`].
     plain: bool,
     /// The shapes of every leaf inside, which come in this range by construction.
@@ -557,18 +617,21 @@ impl GroupNode {
 }
 
 /// A group that only clips: it composites nothing of its own.
-fn is_plain(item: &Item) -> bool {
+pub(super) fn is_plain(item: &Item) -> bool {
     matches!(item, Item::Group(g) if g.opacity >= 1.0 && g.blend == BlendMode::Normal && !g.isolated && !g.knockout && g.mask.is_none())
 }
 
 /// Turns items into the region sweep's shapes and the compositor's tree.
 struct Builder<'a> {
     inks: &'a InkSet,
+    notes: &'a PageNotes,
     shapes: Vec<Shape>,
     clips: Vec<ClipPath>,
     clip_stack: Vec<usize>,
     /// Per shape: its flat paint, `None` for art without one (gradients, images, masked art).
     paints: Vec<Option<Source>>,
+    /// Per shape: what it holds.
+    leaves: Vec<Leaf>,
     /// Per shape: the top-level item it is part of.
     owners: Vec<usize>,
     top: usize,
@@ -586,13 +649,15 @@ struct Builder<'a> {
 }
 
 impl<'a> Builder<'a> {
-    fn new(inks: &'a InkSet) -> Self {
+    fn new(inks: &'a InkSet, notes: &'a PageNotes) -> Self {
         Self {
             inks,
+            notes,
             shapes: Vec::new(),
             clips: Vec::new(),
             clip_stack: Vec::new(),
             paints: Vec::new(),
+            leaves: Vec::new(),
             owners: Vec::new(),
             top: 0,
             tags: Vec::new(),
@@ -604,7 +669,7 @@ impl<'a> Builder<'a> {
         }
     }
 
-    fn leaf(&mut self, path: BezPath, rule: FillRule, paint: Option<Source>) -> Option<Node> {
+    fn leaf(&mut self, path: BezPath, rule: FillRule, paint: Option<Source>, holds: Leaf) -> Option<Node> {
         if path.elements().is_empty() {
             return None;
         }
@@ -614,20 +679,21 @@ impl<'a> Builder<'a> {
         // element there composites over the group's backdrop, so what is under the paint shows.
         self.covers.push(self.plain_path && !self.knockout_path && paint.as_ref().is_some_and(|p| p.named.is_none()));
         self.paints.push(paint);
+        self.leaves.push(holds);
         self.owners.push(self.top);
         self.tags.push(self.tag);
         Some(Node::Leaf(self.shapes.len() - 1))
     }
 
-    fn painted(&mut self, path: &BezPath, rule: FillRule, paint: &Paint, overprint: Overprint, masked: bool) -> Result<Option<Node>, FlattenError> {
+    fn painted(&mut self, path: &BezPath, rule: FillRule, paint: &Paint, overprint: Overprint, around: Around) -> Result<Option<Node>, FlattenError> {
         let source = match paint {
             Paint::Solid(color) => match Source::new(color, overprint, self.inks)? {
-                Some(s) => (!masked).then_some(s),
+                Some(s) => (!around.mask).then_some(s),
                 None => return Ok(None),
             },
             Paint::Gradient { .. } => None,
         };
-        Ok(self.leaf(path.clone(), rule, source))
+        Ok(self.leaf(path.clone(), rule, source, Leaf::paint(paint, overprint, around, self.inks)))
     }
 
     /// Makes `text` the current tag unless one is set; returns the tag to restore.
@@ -640,16 +706,19 @@ impl<'a> Builder<'a> {
         outer
     }
 
-    fn node(&mut self, item: &Item, masked: bool) -> Result<Option<Node>, FlattenError> {
+    fn node(&mut self, item: &Item, around: Around) -> Result<Option<Node>, FlattenError> {
         match item {
-            Item::Fill(f) => self.painted(&f.path, f.rule, &f.paint, f.overprint, masked),
+            Item::Fill(f) => self.painted(&f.path, f.rule, &f.paint, f.overprint, around),
             Item::Text(t) => {
                 let outer = self.push_tag(t.text.as_deref());
-                let node = self.painted(&t.outlines, FillRule::NonZero, &t.paint, t.overprint, masked);
+                let node = self.painted(&t.outlines, FillRule::NonZero, &t.paint, t.overprint, around);
                 self.tag = outer;
                 node
             }
-            Item::Image(im) => Ok(self.leaf(im.transform * Rect::new(0.0, 0.0, 1.0, 1.0).to_path(0.1), FillRule::NonZero, None)),
+            Item::Image(im) => {
+                let holds = Leaf::image(im, around, self.inks, self.notes);
+                Ok(self.leaf(im.transform * Rect::new(0.0, 0.0, 1.0, 1.0).to_path(0.1), FillRule::NonZero, None, holds))
+            }
             Item::Group(g) => {
                 let start = self.shapes.len();
                 let outer = self.push_tag(g.actual_text.as_deref());
@@ -657,13 +726,13 @@ impl<'a> Builder<'a> {
                     self.clip_stack.push(self.clips.len());
                     self.clips.push(ClipPath { path: clip.clone(), rule: g.clip_rule });
                 }
-                let masked = masked || g.mask.is_some();
+                let around = around.within(g, self.notes);
                 let (plain_path, knockout_path) = (self.plain_path, self.knockout_path);
                 self.plain_path &= g.opacity >= 1.0 && g.blend == BlendMode::Normal;
                 self.knockout_path |= g.knockout;
                 let mut children = Vec::with_capacity(g.children.len());
                 for c in &g.children {
-                    match self.node(c, masked)? {
+                    match self.node(c, around)? {
                         // A clip (or a plain form) is not an element of a knockout group: the
                         // elements inside it are, and knock each other out.
                         Some(Node::Group(inner)) if g.knockout && is_plain(c) => children.extend(inner.elements()),
@@ -682,6 +751,7 @@ impl<'a> Builder<'a> {
                         blend: g.blend,
                         isolated: g.isolated,
                         knockout: g.knockout,
+                        masked: g.mask.is_some(),
                         plain: is_plain(item),
                         shapes: start..self.shapes.len(),
                         children,
@@ -707,6 +777,16 @@ struct Composer<'a> {
     paints: &'a [Option<Source>],
 }
 
+/// What makes the look of a region.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MadeBy {
+    /// [`Composer::draw`], for a region fill.
+    Compositing,
+    /// The plates of the region's art, for a picture. In them, the inks that overprinting paints of
+    /// an isolated group leave out can be those under the group.
+    Plates,
+}
+
 impl Composer<'_> {
     fn covers(&self, n: &Node) -> bool {
         match n {
@@ -715,6 +795,61 @@ impl Composer<'_> {
                 let i = self.sources.partition_point(|&s| s < g.shapes.start);
                 self.sources.get(i).is_some_and(|&s| s < g.shapes.end)
             }
+        }
+    }
+
+    /// The shapes of `nodes` that show in the region, from the top down.
+    fn shown(&self, nodes: &[Node], by: MadeBy, leaves: &[Leaf]) -> Vec<usize> {
+        let mut out = Vec::new();
+        for n in nodes.iter().rev() {
+            if self.hides(n, by, leaves, &mut out) {
+                break;
+            }
+        }
+        out
+    }
+
+    /// Adds the shapes of `n` that show to `out`. Returns whether nothing under `n`
+    /// shows. An opaque element hides the earlier ones of its own group whatever the group
+    /// composites like and is masked by, and in a knockout group so does any element that
+    /// [`Self::knocks_out`]. What is under a knockout group shows unless its last element hides
+    /// it: that element composites with it, not with the earlier ones.
+    ///
+    /// [`Self::draw`] starts an isolated group without ink, so its overprinting paints hide
+    /// what is under the group too.
+    fn hides(&self, n: &Node, by: MadeBy, leaves: &[Leaf], out: &mut Vec<usize>) -> bool {
+        if !self.covers(n) {
+            return false;
+        }
+        match n {
+            Node::Leaf(s) => leaves.get(*s).is_some_and(|leaf| {
+                out.push(*s);
+                leaf.hides
+            }),
+            Node::Group(g) if g.opacity <= 0.0 => false,
+            Node::Group(g) => {
+                let mut hides = false;
+                for (i, c) in g.children.iter().rev().filter(|c| self.covers(c)).enumerate() {
+                    let opaque = self.hides(c, by, leaves, out);
+                    if i == 0 || !g.knockout {
+                        hides = opaque;
+                    }
+                    if opaque || (g.knockout && self.knocks_out(c, leaves)) {
+                        break;
+                    }
+                }
+                let covered = by == MadeBy::Compositing && g.isolated && self.group_alpha(g) >= 1.0 - 1e-6;
+                (hides || covered) && g.opacity >= 1.0 && g.blend == BlendMode::Normal && !g.masked
+            }
+        }
+    }
+
+    /// Whether `n`, which covers the region, clears all of it in a knockout group. A group without
+    /// a soft mask does where one of its elements does ([`Leaf::knocks_out`]).
+    fn knocks_out(&self, n: &Node, leaves: &[Leaf]) -> bool {
+        match n {
+            Node::Leaf(s) => leaves.get(*s).is_some_and(|leaf| leaf.knocks_out),
+            Node::Group(g) => !g.masked && g.children.iter().any(|c| self.covers(c) && self.knocks_out(c, leaves)),
         }
     }
 
@@ -1040,6 +1175,19 @@ mod tests {
         assert_eq!((f.report.kept, f.report.flattened), (0, 3));
         assert_eq!(at(&f, 20.0, 15.0, &[Y, K]).1, [0.0, 1.0]);
         assert_eq!(at(&f, 45.0, 15.0, &[Y, K]).1, [1.0, 0.0]);
+    }
+
+    #[test]
+    fn hidden_art_of_a_whole_group_counts_only_past_the_work_limit() {
+        let (inks, notes) = (InkSet::new(), PageNotes::default());
+        let mut b = Builder::new(&inks, &notes);
+        let area = Rect::new(0.0, 0.0, 100.0, 100.0);
+        let nodes: Vec<Node> = [C, K].iter().map(|id| b.node(&solid(area, &[(*id, 1.0)]), Around::default()).unwrap().unwrap()).collect();
+        let limits = FlattenSweepLimits::default();
+        let regions = geom::regions_with_limits(&b.shapes, &b.clips, geom::DEFAULT_SLIVER, limits.max_sweep_work, limits.max_sweep_units).unwrap();
+        let inks_within = |work| shown_somewhere(&nodes, &b, &regions, work).leaf.inks.into_iter().collect::<Vec<_>>();
+        assert_eq!(inks_within(MAX_SHOWN_WORK), [K]);
+        assert_eq!(inks_within(0), [C, K]);
     }
 
     #[test]
