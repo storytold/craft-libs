@@ -1,5 +1,6 @@
 use crate::function::{
-    Clamper, Function, MAX_LINEAR_BREAKS, StitchingBounds, TupleVec, Values, in_domain, interpolate,
+    Clamper, Function, MAX_LINEAR_BREAKS, StitchingBounds, StitchingLimits, TupleVec, Values, in_domain,
+    interpolate,
 };
 use hayro_syntax::object::Array;
 use hayro_syntax::object::Dict;
@@ -47,12 +48,11 @@ impl Type3 {
             return None;
         }
         let domain = *clamper.domain.first()?;
-        let mut bounds = vec![domain.0 - 0.0001];
+        let mut bounds = vec![domain.0];
         if let Some(a) = dict.get::<Array<'_>>(BOUNDS) {
             bounds.extend(a.iter::<f32>());
         }
-        // Add a small delta so that the interval is considered to be closed on the right.
-        bounds.push(domain.1 + 0.0001);
+        bounds.push(domain.1);
 
         let encode = dict.get::<TupleVec>(ENCODE)?;
 
@@ -74,16 +74,26 @@ impl Type3 {
         let bounds_i = *self.bounds.get(index + 1)?;
         let bounds_i_minus_1 = *self.bounds.get(index)?;
 
-        // - 1 because we inserted a dummy bound in the constructor.
         let encoding = self.encode.get(index)?;
         let function = self.functions.get(index)?;
-        let encoded = interpolate(input[0], bounds_i_minus_1, bounds_i, encoding.0, encoding.1);
+        let encoded = if input[0] == bounds_i {
+            encoding.1
+        } else {
+            interpolate(input[0], bounds_i_minus_1, bounds_i, encoding.0, encoding.1)
+        };
 
         let mut evaluated = function.eval(smallvec![encoded])?;
 
         self.clamper.clamp_output(&mut evaluated);
 
         Some(evaluated)
+    }
+
+    pub(super) fn limits(&self) -> Option<StitchingLimits<'_>> {
+        Some(StitchingLimits {
+            domain: *self.clamper.domain.first()?,
+            ranges: self.clamper.range.as_deref(),
+        })
     }
 
     // PdfCraft patch (backport of hayro 0.8).
@@ -156,20 +166,12 @@ impl Type3 {
 }
 
 fn find_interval(bounds: &[f32], x: f32) -> Option<usize> {
-    if x < *bounds.first()? || x >= *bounds.last()? {
+    if !(*bounds.first()?..=*bounds.last()?).contains(&x) {
         return None;
     }
 
-    match bounds.binary_search_by(|val| {
-        if *val <= x {
-            std::cmp::Ordering::Less
-        } else {
-            std::cmp::Ordering::Greater
-        }
-    }) {
-        Ok(i) => Some(i - 1),
-        Err(i) => Some(i - 1),
-    }
+    // Each interval excludes its upper bound except the last interval.
+    Some(bounds.get(1..bounds.len().checked_sub(1)?)?.partition_point(|bound| *bound <= x))
 }
 
 #[cfg(test)]

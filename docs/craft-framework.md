@@ -144,7 +144,7 @@ An app with its own eframe `App` calls the hooks in `craft::ui::shell::embed`. `
 
 | When | eframe method | Call |
 | --- | --- | --- |
-| Once, when the app is created | with the `CreationContext` | `embed::install(ctx, InstallSpec, &UiFonts)`: the runtime, then the app's fonts. Returns the font `Stack`. With feature `app`, `listed_monitors(cc)` supplies the optional window system passed in `InstallSpec`: it lists the monitors again each second, with the work area the taskbar leaves free on Windows, and lists none on macOS while the displays have different scales. |
+| Once, when the app is created | with the `CreationContext` | `embed::install(ctx, InstallSpec, &UiFonts)`: the runtime, then the app's fonts. Returns the font `Stack`. With feature `app`, `listed_monitors(cc)` supplies the optional window system passed in `InstallSpec`: it lists the monitors again each second, with the work area the taskbar leaves free on Windows and the menu bar and the Dock leave free on macOS, and lists none on macOS while the displays have different scales. |
 | Each frame | `raw_input_hook` | `embed::before_input(ctx, \|output\| { ...; input })`: the closure receives the `FrameOutput` of the frame before (fired commands, announcements, chrome toggles) and returns the `FrameInput` for this frame (`RootEnv`, command states, the `Host`). The hook first opens the requests the passes made (`Cx::open_url`, `open::request_open`) through `open::run`, which opens only `http`, `https` and `mailto` URLs; every failed open, a refused scheme or a `Reveal` worker's late failure, arrives in `FrameOutput::open_failures`, and `opened` arrives empty. The `Driver` logs the failures before `ShellApp::output`; a host with its own loop shows them here. eframe runs the hook for the main window only: an app that drops the window system's input there (an agent-driven session) sets `FrameInput::window_input(WindowInput::Dropped)` too, and the runtime drops it in every OS window it hosts, including the root, before injected input joins. macOS Control+Click is the runtime's in every window; the app does not map it. |
 | Each frame | `logic`, after the app's own logic | `embed::logic(ctx, \|\| decision)`: the root window's close path. The closure runs only when the root window was asked to close, and returns `CloseDecision::Close` or `Hold`. |
 | Each pass | `ui`, before the app's UI | `embed::before_ui(ctx, frame)`: hands the runtime the root's native window (eframe's `Frame`, or any `raw_window_handle::HasWindowHandle`) on Windows, where the runtime answers the window's hit test (resize edges, the title bar's move area, snap layouts on the maximize button), and fits the root window to its monitor once. Native only; it needs no eframe feature of the facade. |
@@ -284,12 +284,12 @@ Native-only modules use `#[cfg(not(target_arch = "wasm32"))]`. A crate that cann
 | Facade | One dependency for apps | `craft` |
 | UI library | Shared UI infrastructure ([3.2](#32-the-ui-library-crates)) | `craft-ui` (facade), `craft-ui-contract`, `craft-ui-widgets`, `craft-ui-panels`, `craft-ui-canvas`, `craft-ui-patterns`, `craft-ui-shell`, `craft-ui-macros`, `craft-behavior` |
 | Domain families | Features with core logic and egui UI | `craft-color-ui`, `craft-draw`, `craft-imaging`, `craft-layers`, `craft-browse`, `craft-text`, `craft-font-manager`, `craft-pages`, `craft-review`, `craft-table`, `craft-timeline`; planned: `craft-code` |
-| Infrastructure services | Egui-free logic that families and apps share | `craft-theme`, `craft-theme-store`, `craft-host`, `craft-i18n`, `craft-settings`, `craft-keymap`, `craft-menu`, `craft-automation`, `craft-update`, `craft-cms`, `craft-ai-core`, `craft-atomic`, `craft-docpath`, `craft-font-catalog`, `craft-font-store`, `craft-font-subset`, `craft-pdf`, `craft-prepress`, `craft-proof` |
+| Infrastructure services | Egui-free logic that families and apps share | `craft-theme`, `craft-theme-store`, `craft-host`, `craft-i18n`, `craft-settings`, `craft-keymap`, `craft-menu`, `craft-automation`, `craft-update`, `craft-cms`, `craft-ai-core`, `craft-atomic`, `craft-docpath`, `craft-font-catalog`, `craft-font-marks`, `craft-font-store`, `craft-font-subset`, `craft-pdf`, `craft-prepress`, `craft-proof` |
 | Formats and codecs | Clean-room readers and writers | `craft-audio`, `craft-crw`, `craft-jpeg`, `craft-media`, `craft-doc`, `craft-ecproj-format`, `craft-pcraft-format`, `craft-vectorcraft-format` |
 | Platform adapters | One operating-system, window-system or browser service each | `craft-platform`, `craft-dialogs`, `craft-window`, `craft-win32`, `craft-font-os-fontconfig`, `craft-font-os-windows`, `craft-quit`, `craft-print`, `craft-web-api`, `craft-web-host`; next: `craft-gpu` |
 | Tooling | Not shipped in apps | `craft-ui-gallery`, `story-render`, `feature-root`, `craft-ui-bench`, `craft-ui-test-kit`, `craft-design-lint`, `craft-plate-test`, `craft-fonts-build`, `craft-media-testkit` |
 
-Three crates allow `unsafe` code, wrapping foreign calls behind a safe API so no other crate needs `unsafe`: `craft-win32` (the Win32 window-procedure subclassing and window-handle calls), `craft-font-os-windows` (the Win32 font registration calls) and `craft-font-os-fontconfig` (the fontconfig calls that read its font set). The workspace lint table sets `unsafe_code = "forbid"`; the three set it to `deny` and allow it in `lib.rs`, and the design-lint rule `contract/unsafe-allow` names craft-win32 (the two font crates are not among the paths it checks). The benchmark's counting allocator (`craft-ui-bench`, `src/alloc.rs`) is the other allowed site. The HarfBuzz FFI behind `craft-font-subset` is outside the workspace ([craft-font-subset](#craft-font-subset)).
+Five crates allow `unsafe` code, wrapping foreign calls behind a safe API so no other crate needs `unsafe`: `craft-win32` (the Win32 window-procedure subclassing, window-handle, file security and caret blink calls), `craft-appkit` (the AppKit, Core Graphics and Accessibility calls), `craft-wayland` (the Wayland window, clipboard and tablet calls), `craft-font-os-windows` (the Win32 font registration calls) and `craft-font-os-fontconfig` (the fontconfig calls that read its font set). The workspace lint table sets `unsafe_code = "forbid"`. These five crates set it to `deny`. The design-lint rule `contract/unsafe-allow` names the `lib.rs` allowances in craft-win32, craft-appkit and craft-wayland. The font crates allow unsafe code on individual functions in `lib.rs` and, in craft-font-os-windows, in `gdi.rs`. The benchmark's counting allocator (`craft-ui-bench`, `src/alloc.rs`) is the other allowed site. The HarfBuzz FFI behind `craft-font-subset` is outside the workspace ([craft-font-subset](#craft-font-subset)).
 
 Services and adapters may carry a `ui` feature (`craft-keymap`, `craft-update`, `craft-dialogs`) but name no document concept. Module tables: [Appendix B](#appendix-b-crate-and-module-layout).
 
@@ -576,7 +576,7 @@ Shadow levels exist for popups, dialogs, floating panels and knobs. A bevel edge
 
 ### 5.6 Motion
 
-Durations are Fast (80 ms, hover and press feedback), Normal (150 ms, most state changes) and Slow (250 ms, large surfaces opening or moving). Easings are Standard, Enter and Exit. Reduced motion sets every duration to zero.
+Durations are Fast (80 ms, hover and press feedback), Normal (150 ms, most state changes) and Slow (250 ms, large surfaces opening or moving). Easings are Standard, Enter and Exit. `MotionMode::Reduced` runs fades, snaps travel to its end, paints a still frame for loops, and keeps the caret shown. A text caret uses the system's blink rate and stays shown when the system disables blinking.
 
 ### 5.7 Appearance and contrast
 
@@ -655,7 +655,7 @@ A component is not complete until each item has a story or test.
 - [ ] **Visible focus.** A keyboard-only focus ring, always visible.
 - [ ] **AccessKit.** Roles, names and values on every widget (button, spin button, slider, text input, combo box, list option, radio, dialog, menu item, tab, tree item).
 - [ ] **RTL.** Chrome mirrors. Sliders, number fields and key chords never mirror.
-- [ ] **Reduced motion.** Animations resolve to zero.
+- [ ] **Reduced motion.** Fades run, travel snaps, loops show a still frame, and carets stay visible.
 - [ ] **Translation.** Words come from the catalog ([7.2](#72-translation-rules)).
 - [ ] **Edit lifecycle.** Value controls report begin, update, commit, cancel and set. Esc restores the value held before the gesture. A drag or typing run is one undo step.
 
@@ -959,7 +959,7 @@ The accent fill pair (`accent.fill` under `text.on_accent_fill`) fills every acc
 | Contrast | standard, high, system (default) | Contrast minimums | Suite |
 | Size | Compact, Comfortable | Heights, padding, gaps, type, corners | Suite |
 | Text size | 0.83x, 1x, 1.17x, 1.33x | Type only | Suite |
-| Reduced motion | full, reduced, system (default) | Animations to zero | Suite |
+| Reduced motion | full, reduced, system (default) | Fades run, travel snaps, loops show a still frame, and carets stay visible | Suite |
 | Interface font | Suite face, System | UI face | App |
 | Direction | Language (default), LTR, RTL | Mirroring; sliders, number fields and key chords never mirror | App |
 | UI scaling | Auto, or 75 to 300 % (steps of 5 from 75 to 125, then 150, 175, 200, 250, 300) | Whole-interface zoom | App |
@@ -1036,6 +1036,8 @@ A theme with its own shape replaces the radii or adds an offset to control, surf
 | `size.icon.sm`, `size.icon.md`, `size.icon.lg` | Icons; `md` is the glyph of a tool strip and of a panel footer's actions (`GlyphRole::Tool`), `lg` of a tool rail (`GlyphRole::ToolRail`). A stroke-set icon draws its line `stroke.icon` of its side |
 | `size.icon.glyph_sm`, `size.icon.glyph_md` | The glyph in an icon-only button (`GlyphRole::Control`, the default; a container sets another with `ContainerProps::child_glyphs`) |
 | `size.bar.title`, `size.bar.tab`, `size.bar.tab_large`, `size.bar.status`, `size.bar.options`, `size.bar.options_narrow`, `size.bar.column` | Title bar, document tab bar, document tab bar with large tabs, status bar, options bar, a dock column's bar (`size.control.sm` in the built-in sets) |
+| `size.card.width` | A card that stands over the content at a corner, padding included where the room allows: every toast card, and a job strip's least width (`LeastWidth::Card`) |
+| `size.bar.overview` | A timeline's overview strip (`TimelineOverview`); an app that wants another height sets it |
 | `size.panel_header` | Panel headers |
 | `size.popup_min` | Least width of a popup surface (menus only; popup lists such as Select and ComboBox take their anchor's width) |
 | `size.popover_max` | Most width of a popover that names it (`Popover::max_width(LeastWidth::Popover)`): its content elides or wraps to it |
@@ -1046,7 +1048,10 @@ A theme with its own shape replaces the radii or adds an offset to control, surf
 | `size.length.field.sm`, `size.length.field.md` | Text or value field, one width per control size: a field in a small options bar is narrower than one in a dialog |
 | `size.length.number.sm`, `size.length.number.md` | Number field and the number cell over a slider, one width per control size |
 | `size.length.track`, `size.length.short` | Value track, short field |
-| `size.length.strip` | A mixer's channel strip width |
+| `size.length.strip` | A mixer console's channel strip width |
+| `size.length.strip_narrow`, `size.length.strip_wide`, `size.length.strip_large` | A mixer desk's channel strip widths |
+| `size.length.strip_master_narrow`, `size.length.strip_master_wide`, `size.length.strip_master_large` | The width of the master's strip beside strips of each desk width |
+| `size.length.strip_name` | The most length of a channel strip's upward name (64 in the comfortable density) |
 | `size.row.text` | A row that shows text only: one body line and `space.gap.tight`; read-only display tables take it, lists the user picks from keep control-high rows |
 | `size.row.menu` | A menu row's height at the medium control size (`MenuItem`); follows an app's `size.control.md` unless the app sets it |
 | `size.dialog.least`, `size.dialog.wrap` | A dialog's content: the least width it opens at, and the line length its paragraphs wrap at (`LeastWidth::Dialog`, `WrapWidth::Dialog`); content that cannot wrap widens it past that |
@@ -1156,11 +1161,16 @@ Audio file I/O and codecs (WAV and AIFF read and write, FLAC encoding) and wavef
 | `db` | dB value text | planned, step 8 |
 | `output` | Output stream and device setup | planned, step 8 |
 | `ui::controls` | Fader and pan knob | exists |
+| `ui::launcher` | Clip launcher: scenes, track headers and clip slots | exists |
+| `ui::load` | History of engine load readings, drawn as columns | exists |
 | `ui::meter` | Level meters and the dB-scale bridge of several (upstream's `LevelMeter` is in `craft-ui-widgets`, `meter`) | exists |
 | `ui::mixer` | Channel strip mixer | exists |
+| `ui::pads` | Pad grid that sounds while held | exists |
 | `ui::panner` | Surround panner | exists |
-| `ui::piano_roll` | Piano-roll note editor | planned, step 8 |
+| `ui::piano_keys` | Piano key gutter, vertical beside a piano roll or horizontal as a playing keyboard | exists |
+| `ui::piano_roll` | Piano-roll note editor | exists |
 | `ui::response` | Frequency response plot and editor | exists |
+| `ui::step_lane` | A row of steps, toggles or bars, grouped in beats and bars | exists |
 | `ui::waveform` | Waveform view | planned, step 8 |
 
 #### craft-automation
@@ -1183,7 +1193,7 @@ Control channel, screenshot queue, profiler and recorded actions for tests and s
 | `screenshot` | Screenshot request queue | exists |
 | `trace` | Frame timing trace | exists |
 
-Agents in the open window. The ArtCraft Launcher's *Settings › AI agents › Let AI agents use Craft apps* is the one switch for every Craft app: with the suite's `AI-MCP` flag on, an app lets agents in when the launcher's app list (`craft-ai-agents`) names it, which `AgentSwitch` watches on a thread; without the flag, the app's own earlier consent decides. While agents may connect, the app's `AgentLink` runs a control server on loopback with the settings' port and the token kept in the settings folder, and publishes `agent-connection.json` there (port, process id, token file, app version). The app's `<id>-cli mcp` reads that file on every tool call and authenticates with the challenge handshake, so an MCP client's configuration holds no port and no token. The handshake's proof labels are `photocraft-control-v1 server` and `photocraft-control-v1 client`, the wire label of version 1 of the protocol. The Agents page of Preferences (`AgentsPage`) is a custom page over the same settings; it has no switch of its own.
+Agents in the open window. The ArtCraft Launcher's *Settings › AI agents › Let AI agents use Craft apps* is the one switch for every Craft app: with the suite's `AI-MCP` flag on, an app lets agents in when the launcher's app list (`craft-ai-agents`) names it, which `AgentSwitch` watches on a thread; without the flag, the app's own earlier consent decides. While agents may connect, the app's `AgentLink` runs a control server on loopback with the settings' port and the token kept in the settings folder, and publishes `agent-connection.json` there (port, process id, token file, app version). It reads and writes these files off the UI thread, and the frame after a start gives the app the server's requests. The app's `<id>-cli mcp` reads that file on every tool call and authenticates with the challenge handshake, so an MCP client's configuration holds no port and no token. The handshake's proof labels are `photocraft-control-v1 server` and `photocraft-control-v1 client`, the wire label of version 1 of the protocol. The Agents page of Preferences (`AgentsPage`) is a custom page over the same settings; it has no switch of its own.
 
 #### craft-behavior
 
@@ -1345,6 +1355,18 @@ Search and filters over font indexes, installed fonts by family, and the font ma
 | `panel`, `ui` | The egui `FontsPanel` and its story | exists |
 | `picker` | Font picker: families, filters, previews, stars, recents, similar fonts (feature `font-picker`) | exists |
 | `store` | What the panel needs from the font store | exists |
+
+#### craft-font-marks
+
+The user's font library data, read only, and matching it to installed fonts. Exists.
+
+| Module | Holds | State |
+| --- | --- | --- |
+| `data`, `ids` | Collections, tags, favorites, folders and smart filters as stored | exists |
+| `id` | A face's identity by content, a file's by place and stamp | exists |
+| `index` | The collections and tags a face is in | exists |
+| `installed` | The faces of a font catalog by identity | exists |
+| `reader` | Finding and reading the file, and noticing changes | exists |
 
 #### craft-font-os-fontconfig
 
@@ -1861,7 +1883,7 @@ Release checking, downloading, installing and self-updating for the app suite an
 
 #### craft-win32
 
-The Win32 window-procedure subclassing and window-handle calls that need `unsafe`, behind a safe API; empty on other platforms. It is one of the three crates that allow `unsafe` code ([3.4](#34-crate-taxonomy)).
+The Win32 window-procedure subclassing, window-handle, file security and caret blink calls that need `unsafe`, behind a safe API; empty on other platforms. It is one of the five crates that allow `unsafe` code ([3.4](#34-crate-taxonomy)).
 
 #### craft-window
 

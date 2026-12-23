@@ -14,6 +14,7 @@
 //! language-packs/      installed Language packs, one folder per locale (`crate::language_packs`)
 //! language-packs.json  which Language packs are installed, from which index entry
 //! .staging/            downloads being installed; nothing a font scan picks up
+//! .removing/           staged font removals and backups kept after a failed rollback
 //! .lock                held while the store changes
 //! ```
 
@@ -27,7 +28,8 @@ use std::time::{Duration, SystemTime};
 use craft_font_catalog::{Catalog, FontEnv, font_store_dir};
 use serde::{Deserialize, Serialize};
 
-use crate::http::{Cancel, Client, FetchError};
+use crate::cancel::Cancel;
+use crate::http::{Client, FetchError};
 use crate::index::{
     Face, Family, FontFile, GOOGLE_FONTS, Index, IndexError, LicenseFile, MAX_INDEX_BYTES, MAX_LICENSE_BYTES, ProblemKind, SourceProblem, Unavailable,
 };
@@ -57,6 +59,7 @@ pub(crate) const INDEX_CACHE: &str = "indexes";
 const PREVIEWS: &str = "previews";
 const SOURCES_CACHE: &str = "sources.json";
 const STAGING: &str = ".staging";
+const REMOVING: &str = ".removing";
 const LOCK: &str = ".lock";
 const MAX_MANIFEST_BYTES: u64 = 16 << 20;
 const MAX_SETTINGS_BYTES: u64 = 1 << 20;
@@ -212,9 +215,9 @@ pub struct InstalledFamily {
     pub license_file: Option<String>,
     /// The installed files: all of the family's, or some faces.
     pub files: Vec<InstalledFile>,
-    /// The user's choice for this family: copied into the OS user font folder for all apps
-    /// (`true`) or kept in Craft apps only (`false`). `None` when none is recorded (installed
-    /// before the choice existed, or by an agent): [`FontStore::craft_apps_only`] decides.
+    /// Whether to copy this family into the OS user font folder (`true`) or keep it in Craft
+    /// apps only (`false`). New families installed by an agent start with `false`.
+    /// With no recorded value, [`FontStore::craft_apps_only`] decides.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub available_to_all: Option<bool>,
 }
@@ -299,6 +302,10 @@ fn check_license(file: Option<&LicenseFile>, bytes: &[u8]) -> Result<(), VerifyE
     }
 }
 
+/// Called with the path of a file about to be written.
+#[cfg(test)]
+pub(crate) type WriteHook = Box<dyn Fn(&Path) + Send + Sync>;
+
 /// The suite's font store.
 ///
 /// Nothing here touches the network on its own: only [`FontStore::fetch_indexes`] and the installs
@@ -321,6 +328,15 @@ pub struct FontStore {
     /// Tests: stands in for the environment variable.
     #[cfg(test)]
     preview_env: Option<Option<String>>,
+    /// Signals that an install tried the lock while it was held.
+    #[cfg(test)]
+    pub(crate) lock_contended: Option<std::sync::mpsc::Sender<()>>,
+    /// Runs after sharing finishes copying the files.
+    #[cfg(test)]
+    pub(crate) after_share: Option<fn(&Cancel)>,
+    /// Runs immediately before the store attempts an atomic write.
+    #[cfg(test)]
+    pub(crate) before_write: Option<WriteHook>,
 }
 
 impl std::fmt::Debug for FontStore {
@@ -360,6 +376,12 @@ impl FontStore {
             ledger_cache: os_fonts::LedgerCache::default(),
             #[cfg(test)]
             preview_env: None,
+            #[cfg(test)]
+            lock_contended: None,
+            #[cfg(test)]
+            after_share: None,
+            #[cfg(test)]
+            before_write: None,
         }
     }
 
@@ -466,7 +488,7 @@ impl FontStore {
         let wanted: Vec<&FontFile> = files.iter().copied().filter(|f| !have(f) || !folder.join(f.file_name()).is_file()).collect();
         let license_missing = family.license_file_name().is_some_and(|name| !folder.join(name).is_file());
         if wanted.is_empty() && !license_missing {
-            self.reshare(&family.source, &family.family);
+            self.reshare(&family.source, &family.family, Some(cancel))?;
             return installed.ok_or_else(|| Error::NotInstalled(family.family.clone()));
         }
         self.require_network()?;
@@ -499,15 +521,15 @@ impl FontStore {
             let bytes = self.fetch_or_unpack(&want, &mut archives, cancel, &mut |_| {}, &check)?;
             staged.push((name.to_string(), stage.write(name, &bytes)?));
         }
-        if cancel.is_cancelled() {
-            return Err(Error::Cancelled);
-        }
-
         let result = {
-            let _lock = self.lock()?;
+            let _lock = self.lock_with_cancel(Some(cancel))?;
+            if !cancel.begin_commit() {
+                return Err(Error::Cancelled);
+            }
             let mut manifest = self.read_manifest();
             let commit = Commit::apply(&folder, &stage.dir, &staged)?;
-            let entry = merge_entry(&mut manifest, index, family, &wanted);
+            let initial_choice = (self.caller == Caller::Agent).then_some(false);
+            let entry = merge_entry(&mut manifest, index, family, &wanted, initial_choice);
             match self.write_manifest(&manifest) {
                 Ok(()) => {
                     commit.keep();
@@ -522,7 +544,7 @@ impl FontStore {
         drop(stage);
         self.rescan();
         if result.is_ok() {
-            self.reshare(&family.source, &family.family);
+            let _ = self.reshare(&family.source, &family.family, None);
         }
         result
     }
@@ -664,24 +686,13 @@ impl FontStore {
             let _lock = self.lock()?;
             let mut manifest = self.read_manifest();
             let pos = manifest.families.iter().position(|f| f.is(source, name)).ok_or_else(|| Error::NotInstalled(name.to_string()))?;
-            self.withdraw_for_removal(source, name, None)?;
+            // The stage comes first: a removal that can't start leaves the copies in the OS folder.
+            let stage = Stage::in_dir(&self.dir.join(REMOVING))?;
+            let ledger = self.withdraw_for_removal(source, name, None)?;
             let entry = manifest.families.remove(pos);
             let folder = self.dir.join(&entry.dir);
-            let stage = Stage::new(&self.dir)?;
-            let moved = stage.dir.join("removed");
-            let had_folder = folder.exists();
-            if had_folder {
-                std::fs::rename(&folder, &moved).map_err(io(format!("removing {}", entry.family)))?;
-            }
-            match self.write_manifest(&manifest) {
-                Ok(()) => Ok(()),
-                Err(e) => {
-                    if had_folder {
-                        let _ = std::fs::rename(&moved, &folder);
-                    }
-                    Err(e)
-                }
-            }
+            let backup = stage.dir.join("removed");
+            self.commit_removal(stage, &[(folder, backup)], ledger.as_ref(), &manifest)
         };
         self.rescan();
         result
@@ -703,10 +714,10 @@ impl FontStore {
             if removing.is_empty() {
                 return Ok(());
             }
-            self.withdraw_for_removal(source, name, Some(removing.as_slice()))?;
+            let stage = Stage::in_dir(&self.dir.join(REMOVING))?;
+            let ledger = self.withdraw_for_removal(source, name, Some(removing.as_slice()))?;
             entry.files.retain(|f| !removing.contains(&f.name));
             let folder = self.dir.join(&entry.dir);
-            let stage = Stage::new(&self.dir)?;
             let mut moving: Vec<(PathBuf, PathBuf)> = removing.iter().map(|f| (folder.join(f), stage.dir.join(f))).collect();
             let last = entry.files.is_empty();
             if last {
@@ -717,27 +728,11 @@ impl FontStore {
                 }
                 manifest.families.remove(pos);
             }
-            let mut moved = Vec::new();
-            for (from, to) in &moving {
-                if from.exists() {
-                    std::fs::rename(from, to).map_err(io(format!("removing {}", from.display())))?;
-                    moved.push((from, to));
-                }
+            let result = self.commit_removal(stage, &moving, ledger.as_ref(), &manifest);
+            if result.is_ok() && last {
+                let _ = std::fs::remove_dir(&folder);
             }
-            match self.write_manifest(&manifest) {
-                Ok(()) => {
-                    if last {
-                        let _ = std::fs::remove_dir(&folder);
-                    }
-                    Ok(())
-                }
-                Err(e) => {
-                    for (from, to) in moved {
-                        let _ = std::fs::rename(to, from);
-                    }
-                    Err(e)
-                }
-            }
+            result
         };
         self.rescan();
         result
