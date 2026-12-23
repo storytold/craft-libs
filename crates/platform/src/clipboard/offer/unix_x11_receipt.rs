@@ -146,8 +146,10 @@ fn observe(state: &AtomicUsize, pending: &mpsc::Receiver<Barrier>) {
 }
 
 /// Count selection notifications instead of comparing owner window IDs: a new copy can reuse the same owner.
+/// Reads what has arrived without waiting, so the wait before it may have used up the stream's deadline.
 fn drain(conn: &Connection, root: u32, selection: u32, generation: &mut usize) -> bool {
     for _ in 0..MAX_EVENTS {
+        conn.stream().deadline(Instant::now() + SETUP_WAIT);
         match conn.poll_for_event() {
             Ok(Some(Event::XfixesSelectionNotify(event))) if event.window == root && event.selection == selection => {
                 let Some(next) = generation.checked_add(1) else { return false };
@@ -210,6 +212,18 @@ mod tests {
         assert_eq!(tracker.validate(&first, Instant::now() + SETUP_WAIT), Ok(false));
         let second = tracker.snapshot().unwrap();
         assert_eq!(tracker.validate(&second, Instant::now() + SETUP_WAIT), Ok(true));
+    }
+
+    #[test]
+    fn a_wait_that_used_up_its_deadline_does_not_stop_the_observer() {
+        let (client, server) = std::os::unix::net::UnixStream::pair().unwrap();
+        let conn = super::super::x11_wire::connected(client);
+        conn.stream().deadline(Instant::now());
+        let mut generation = 1;
+        assert!(drain(&conn, 1, 1, &mut generation), "nothing has arrived, and the server is still there");
+        drop(server);
+        assert!(!drain(&conn, 1, 1, &mut generation), "the server closed the connection");
+        assert_eq!(generation, 1);
     }
 
     /// Far enough away that no check in a test reaches it.
