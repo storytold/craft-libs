@@ -35,7 +35,9 @@ hostile file can declare very large internal sections, size checks alone cannot 
 allocation failure inside the decoder. On native applications, call `use_own_worker()` during
 startup and call `serve_if_asked()` before normal argument handling. Subsequent `decode` and
 `encode_*` calls then run in a child process with a 30-minute timeout; a crash or stack overflow
-is contained to that child. The worker has no operating-system memory limit yet. Without a
+is contained to that child. One request to the worker holds at most 8 GiB and 1 KiB with its
+header, whatever larger limits a caller sets: a larger input is refused, naming what fits after the
+header. The worker has no operating-system memory limit yet. Without a
 configured worker, conversions are refused rather than run in the current process: call
 `allow_in_process()` only for input that is known to be trusted (tests, or bytes this process
 produced itself). Conversions, once a worker is configured but cannot start, also fail closed.

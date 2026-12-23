@@ -103,6 +103,10 @@ pub fn decode(bytes: &[u8], limits: Limits) -> Result<(Vec<u8>, Vec<String>), St
 
 /// [`decode`] within `options` ([`super::dwg_to_dxf_noted_options`]): the worker is given what the
 /// options know of the memory, so its error says what the app knew, as it would here.
+///
+/// One request to the worker holds at most [`Limits::MAX_DXF_BYTES`] and 1 KiB, its header
+/// included, whatever `options` allow: a larger input is refused, naming what fits after the
+/// header, and is not converted in this process instead.
 pub fn decode_options(bytes: &[u8], options: LimitOptions) -> Result<(Vec<u8>, Vec<String>), String> {
     // Before starting a process, and so the same limit holds with or without one.
     if bytes.len() > options.max_dwg_bytes() {
@@ -141,6 +145,8 @@ pub fn encode_kept_noted_with(dxf: &[u8], version: &str, kept: Option<&str>, lim
 
 /// [`encode_kept_noted`] within `options` ([`super::dxf_to_dwg_noted_options`]): saving a drawing
 /// as DWG takes [`LimitOptions::for_saving`], so a drawing that opened can be saved.
+///
+/// The worker's request size bounds the DXF as in [`decode_options`], whatever `options` allow.
 pub fn encode_kept_noted_options(
     dxf: &[u8],
     version: &str,
@@ -213,6 +219,20 @@ fn fits_request(header: u64, payload: u64) -> bool {
     header.saturating_add(payload) <= MAX_REQUEST
 }
 
+/// Why a `payload` after a `header` is not sent, or `None` when it fits ([`fits_request`]). It
+/// names what the worker takes after that header, [`MAX_REQUEST`] less the header, the same way in
+/// both directions (a DWG to read, a DXF to write). That differs from the DXF limit by under 1 KiB,
+/// so it is given in bytes: in megabytes the two would read the same.
+fn too_long(header: u64, payload: u64, doing: &str) -> Option<String> {
+    (!fits_request(header, payload)).then(|| {
+        format!(
+            "DWG: {} ({payload} bytes) is more than the worker accepts for {doing}: {} bytes at most, after the request's {header}-byte header",
+            super::mb(payload),
+            MAX_REQUEST.saturating_sub(header)
+        )
+    })
+}
+
 /// `text` with a one-byte length before it; callers keep it under 256 bytes.
 fn push_str(r: &mut Vec<u8>, text: &str) {
     r.push(u8::try_from(text.len()).unwrap_or(0));
@@ -232,12 +252,8 @@ fn call(header: &[u8], payload: &[u8], reply_limit: u64, doing: &str) -> Option<
         c.args(&worker.args);
         c
     };
-    if !fits_request(header.len() as u64, payload.len() as u64) {
-        return Some(Err(format!(
-            "DWG: {} is more than the worker accepts for {doing} ({} at most)",
-            super::mb(payload.len() as u64),
-            super::mb(Limits::MAX_DXF_BYTES)
-        )));
+    if let Some(refusal) = too_long(header.len() as u64, payload.len() as u64, doing) {
+        return Some(Err(refusal));
     }
     command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
     #[cfg(windows)]
@@ -525,6 +541,26 @@ mod tests {
         assert!(fits_request(547, Limits::MAX_DXF_BYTES));
         assert!(!fits_request(547, Limits::MAX_DXF_BYTES + 1024));
         assert!(!fits_request(u64::MAX, 1), "no overflow");
+    }
+
+    /// The refusal names what the worker takes after the request's own header, for a DWG to read
+    /// and for a DXF to write, rather than the DXF limit.
+    #[test]
+    fn a_refused_request_names_what_fits_after_its_header() {
+        let fixed = LimitOptions::fixed(Limits::DEFAULT);
+        let decode = self::request(DECODE, fixed, "").len() as u64;
+        let mut encode = self::request(ENCODE, fixed, &" ".repeat(255));
+        push_str(&mut encode, &" ".repeat(255));
+        let encode = encode.len() as u64;
+        assert_eq!(encode, 547, "both version strings at their longest");
+        for (header, doing) in [(decode, "reading this file"), (encode, "writing this file")] {
+            let fits = MAX_REQUEST - header;
+            assert_eq!(too_long(header, fits, doing), None, "{doing}");
+            let e = too_long(header, fits + 1, doing).unwrap_or_default();
+            assert!(e.contains(&format!("for {doing}: {fits} bytes at most, after the request's {header}-byte header")), "{e}");
+            assert!(e.contains(&format!("({} bytes)", fits + 1)), "{e}");
+        }
+        assert_ne!(MAX_REQUEST - decode, Limits::MAX_DXF_BYTES, "not the DXF limit");
     }
 
     /// A request the worker receives longer than it reads is refused, not handed over cut short:
