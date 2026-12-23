@@ -989,23 +989,30 @@ impl BoxState {
     /// The box's columns: where `rect`'s unit X and Y edges went. A box that is no longer a parallelogram reads the
     /// longer of its top and bottom (the top when equal) and the longer of its left and right (the right when equal).
     fn columns(&self, rect: Rect) -> Option<[Vec2; 2]> {
+        let (bottom, right) = self.sides_read();
+        self.columns_of(rect, bottom, right)
+    }
+
+    /// Whether the box is read from its bottom instead of its top, and from its right instead of its left.
+    fn sides_read(&self) -> (bool, bool) {
+        if self.is_parallelogram() {
+            return (false, false);
+        }
+        let q = &self.quad;
+        // Longer by more than rounding, so that turning a box with two equal sides does not change the side read.
+        let longer = |a: Vec2, b: Vec2| a.hypot() > b.hypot() * (1.0 + 1e-9);
+        (longer(q[2] - q[3], q[1] - q[0]), !longer(q[3] - q[0], q[2] - q[1]))
+    }
+
+    /// The columns of the bottom or the top and of the right or the left.
+    fn columns_of(&self, rect: Rect, bottom: bool, right: bool) -> Option<[Vec2; 2]> {
         let (w, h) = (rect.width(), rect.height());
         if w.abs() < 1e-9 || h.abs() < 1e-9 {
             return None;
         }
         let q = &self.quad;
-        let (mut x, mut y) = (q[1] - q[0], q[3] - q[0]);
-        if !self.is_parallelogram() {
-            // Longer by more than rounding, so that turning a box with two equal sides does not change the side read.
-            let longer = |a: Vec2, b: Vec2| a.hypot() > b.hypot() * (1.0 + 1e-9);
-            let (bottom, right) = (q[2] - q[3], q[2] - q[1]);
-            if longer(bottom, x) {
-                x = bottom;
-            }
-            if !longer(y, right) {
-                y = right;
-            }
-        }
+        let x = if bottom { q[2] - q[3] } else { q[1] - q[0] };
+        let y = if right { q[2] - q[1] } else { q[3] - q[0] };
         let m = [x / w, y / h];
         m.iter().all(|c| c.is_finite()).then_some(m)
     }
@@ -1033,9 +1040,37 @@ impl BoxState {
 
     /// With H and V skews set (degrees), keeping the scale, angle and reference point. `skew_v`
     /// is the V skew the box reads with now.
+    ///
+    /// Leaning a distorted box can make another of its sides the longer one, which is then the side it is read from. So
+    /// the side that gets the skew is the one whose result reads the skew asked for: the side read now when that does,
+    /// else the one that comes nearest. Where the longer side changes, a few skews are read by no such box.
     fn skewed_about_pivot(&self, rect: Rect, skew_v: f64, to_h: f64, to_v: f64) -> Self {
-        let Some(m) = self.columns(rect) else { return *self };
         let (to_h, to_v) = (to_h.clamp(-SKEW_LIMIT, SKEW_LIMIT), to_v.clamp(-SKEW_LIMIT, SKEW_LIMIT));
+        let (bottom, right) = self.sides_read();
+        let skewed = |(bottom, right)| self.columns_of(rect, bottom, right).map_or(*self, |m| self.skewed_from(m, skew_v, to_h, to_v));
+        let first = skewed((bottom, right));
+        if self.is_parallelogram() {
+            return first;
+        }
+        let angle = self.parts(rect, skew_v).angle;
+        let off = |s: &Self| {
+            let got = s.parts(rect, to_v);
+            let turned = (got.angle - angle + 180.0).rem_euclid(360.0) - 180.0;
+            (got.skew_h - to_h).abs().max(turned.abs())
+        };
+        let mut best = (first, off(&first));
+        for sides in [(bottom, !right), (!bottom, right), (!bottom, !right)] {
+            let other = skewed(sides);
+            let other_off = off(&other);
+            if other_off + 1e-6 < best.1 {
+                best = (other, other_off);
+            }
+        }
+        best.0
+    }
+
+    /// The box mapped so that the side pair with the columns `m` gets the H and V skews (degrees).
+    fn skewed_from(&self, m: [Vec2; 2], skew_v: f64, to_h: f64, to_v: f64) -> Self {
         let from = Frame::from_columns(m, skew_v.to_radians());
         let to = Frame { skew_h: to_h.to_radians(), skew_v: to_v.to_radians(), ..from }.columns();
         // The map from the old box to the new one: to · m⁻¹.

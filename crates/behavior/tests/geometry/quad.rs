@@ -209,6 +209,21 @@ fn turning_a_distorted_box_keeps_its_other_readings() {
     }
 }
 
+/// A skew typed on a distorted box reads back as typed, also when leaning the box makes its other side the longer one.
+#[test]
+fn a_skew_set_on_a_distorted_box_reads_back() {
+    let rect = Rect::new(0.0, 0.0, 100.0, 100.0);
+    let start = BoxState::new([p(0.0, 0.0), p(100.0, 0.0), p(80.0, 100.0), p(20.0, 100.0)], p(50.0, 50.0));
+    let now = start.parts(rect, 0.0);
+    for degrees in [-60.0, -30.0, 30.0, 60.0] {
+        let mut to = now;
+        to.skew_h = degrees;
+        let got = start.with_parts(rect, 0.0, to).parts(rect, 0.0);
+        assert!((got.skew_h - degrees).abs() < 1e-9, "{degrees} reads back as {got:?}");
+        assert!((got.w - now.w).abs() < 1e-9 && (got.h - now.h).abs() < 1e-9 && (got.angle - now.angle).abs() < 1e-9, "{got:?} from {now:?}");
+    }
+}
+
 #[test]
 fn a_scale_about_the_reference_point_keeps_it_still() {
     let mut start = session();
