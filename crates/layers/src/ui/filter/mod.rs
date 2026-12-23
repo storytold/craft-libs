@@ -504,7 +504,8 @@ pub struct LayerFilter {
     pub by: FilterBy,
     /// Kind: the kinds toggled on, in the order they were toggled.
     pub kinds: Vec<FilterKind>,
-    /// Name: the text as typed; matched trimmed and ignoring case.
+    /// Name: the text as typed, matched ignoring case; spaces around it count, and only spaces filter nothing. Objects
+    /// matches it trimmed.
     pub name: String,
     /// Effect: the effect kind; Bevel & Emboss at first.
     pub effect: EffectKind,
@@ -577,13 +578,13 @@ impl LayerFilter {
 
     /// Whether a layer is listed under this filter, from its row alone: always when the filter
     /// isn't [`active`](Self::active). Kind: its [`LayerKind::filter_kind`] is one of `kinds` (a
-    /// group matches none). Name: `info.name` lowercased contains the trimmed `name` lowercased.
+    /// group matches none). Name: `info.name` lowercased contains `name` lowercased, spaces around it included.
     /// Effect: `effect` is one of its [`effect_kinds`](LayerInfo::effect_kinds). Mode:
     /// `info.blend_key == mode`. Attribute: [`LayerAttribute::shows`]. Color: its label is
     /// `color`. Smart Object: its [`smart`](LayerInfo::smart) source is toggled on (Library, Out of Date
     /// and Missing list none here). Selected, Artboard and Group read the tree, so this lists every layer for them; use
     /// [`LayerFilter::lists`]. Objects: one of the ticked `objects` and one of the ticked `states` (each
-    /// group takes every row while nothing is ticked in it) and the name, all AND-ed.
+    /// group takes every row while nothing is ticked in it) and the trimmed name, all AND-ed.
     pub fn shows(&self, info: &LayerInfo) -> bool {
         // pc: crates/ui-egui/src/panels/layer_filter_ui.rs `Filter::shows`.
         if !self.active() {
@@ -591,7 +592,7 @@ impl LayerFilter {
         }
         match self.by {
             FilterBy::Kind => info.kind.filter_kind().is_some_and(|kind| self.kinds.contains(&kind)),
-            FilterBy::Name => info.name.to_lowercase().contains(&self.name.trim().to_lowercase()),
+            FilterBy::Name => info.name.to_lowercase().contains(&self.name.to_lowercase()),
             FilterBy::Effect => info.effect_kinds.contains(&self.effect),
             FilterBy::Mode => info.blend_key == self.mode,
             FilterBy::Attribute => self.attribute.shows(info),
