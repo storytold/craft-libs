@@ -1801,7 +1801,10 @@ impl Component for BezierOverlay<'_> {
             let keyboard = item.kind != Kind::Segment && item.shown;
             let selected = item.kind == Kind::Anchor && scene.selected.has_anchor(item.key, item.knot);
             let part = cx.part(item.part(), item.shape.clone()).priority(item.priority());
-            let part = if press { part.sense(PRESS) } else { part };
+            // A click on a handle's end changes nothing and a drag moves it by the pointer's travel, so a long hold may
+            // start the drag; a click on an anchor or a segment selects or edits it.
+            let hold = if matches!(item.kind, Kind::Handle(_)) { Sense::HOLD_DRAGS } else { Sense::empty() };
+            let part = if press { part.sense(PRESS | hold) } else { part };
             let part = if keyboard {
                 part.focusable().deletes()
             } else if press {

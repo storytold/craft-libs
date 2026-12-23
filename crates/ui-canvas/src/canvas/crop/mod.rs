@@ -711,8 +711,11 @@ impl Component for CropOverlay<'_> {
         // A small frame keeps a movable middle: the reach inside is at most a quarter of the shortest side.
         let reach = cx.style.reach.min(lu.min(lv) / 4.0);
         let body = if self.default_frame { self.draw_cursor(&space) } else { CursorIcon::Grab.into() };
+        // A drag that moves the frame may start by a long hold; one that draws a new frame may not, as a slow click would
+        // draw one the size of its drift.
+        let hold = if self.draws() { Sense::empty() } else { Sense::HOLD_DRAGS };
         cx.part(FRAME.at(BoxPart::Inside.index()), HitShape::Polygon(q.to_vec()))
-            .sense(Sense::DRAG | Sense::CLICK | Sense::CONTEXT_CLICK | Sense::TAKE_FOCUS)
+            .sense(Sense::DRAG | Sense::CLICK | hold | Sense::CONTEXT_CLICK | Sense::TAKE_FOCUS)
             .priority(HitPriority::BODY)
             .cursor(body)
             .focusable()

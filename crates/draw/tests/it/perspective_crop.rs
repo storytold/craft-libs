@@ -187,8 +187,19 @@ fn rectangle((a, b): (Point, Point)) -> [(f64, f64); 4] {
     [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
 }
 
+/// A quad shared with the canvas that shows it.
+type SharedQuad = Rc<RefCell<Option<[Point; 4]>>>;
+
 /// The quad alone on a canvas, kept inside [`BOUNDS`], starting at `start`; and its value.
-fn bounded(start: [Point; 4]) -> (Fixture, Rc<RefCell<Option<[Point; 4]>>>) {
+fn bounded(start: [Point; 4]) -> (Fixture, SharedQuad) {
+    let (fixture, quad, _) = bounded_counting(start);
+    (fixture, quad)
+}
+
+/// [`bounded`] and the count of its edit events.
+fn bounded_counting(start: [Point; 4]) -> (Fixture, SharedQuad, Rc<Cell<usize>>) {
+    let edits = Rc::new(Cell::new(0));
+    let count = Rc::clone(&edits);
     let quad = Rc::new(RefCell::new(Some(start)));
     let shown = Rc::clone(&quad);
     let mut fixture = Fixture::new(move |ui| {
@@ -196,11 +207,12 @@ fn bounded(start: [Point; 4]) -> (Fixture, Rc<RefCell<Option<[Point; 4]>>>) {
         let view = CanvasView::new(room, Point::new(200.0, 150.0), 1.0);
         let _ = Canvas::new("Document").document(SIZE).view(view).show(ui, |ui, body| {
             let mut quad = shown.borrow_mut();
-            let _ = PerspectiveCropQuad::new("Perspective crop", Bind::bound(&mut *quad)).bounds(BOUNDS).show_at(ui, body.rect);
+            let out = PerspectiveCropQuad::new("Perspective crop", Bind::bound(&mut *quad)).bounds(BOUNDS).show_at(ui, body.rect);
+            count.set(count.get() + out.edit.events.len());
         });
     });
     fixture.settle();
-    (fixture, quad)
+    (fixture, quad, edits)
 }
 
 fn inside(q: &[Point; 4]) -> bool {
@@ -327,7 +339,7 @@ fn perspective_box_and_corner_modifiers_and_clicks() {
 fn a_bounded_quad_stays_inside_its_bounds_whatever_moves_it() {
     let upright = [(100.0, 80.0), (300.0, 80.0), (300.0, 220.0), (100.0, 220.0)].map(|(x, y)| Point::new(x, y));
     let (mut fixture, quad) = bounded(upright);
-    let value = |quad: &Rc<RefCell<Option<[Point; 4]>>>| quad.borrow().expect("a quad");
+    let value = |quad: &SharedQuad| quad.borrow().expect("a quad");
 
     // An Alt corner drag past the bounds' corner: the corner and its moved neighbours stop at the edges.
     drag_on(&mut fixture, (300.0, 220.0), (370.0, 270.0), ALT, ALT);
@@ -530,4 +542,26 @@ fn ctrl_on_a_corner_drag_inverts_snap_for_that_drag_only() {
         expected[0] = kept;
         assert!(near(rig.quad(), expected), "snap {}, bounds {}, {first:?} then {last:?}: {:?}", options.on, options.document_bounds, rig.quad());
     }
+}
+
+/// A slow drag smaller than slop moves the whole quad by the drag, wherever inside it begins; a click leaves the quad
+/// where it is, a slow one included.
+#[trial]
+fn a_slow_small_drag_moves_the_quad() {
+    let start = [Point::new(120.0, 100.0), Point::new(280.0, 100.0), Point::new(280.0, 200.0), Point::new(120.0, 200.0)];
+    let (mut fixture, quad) = bounded(start);
+    let (at, by) = (screen(&fixture, 200.0, 130.0), Vec2::new(2.0, 2.0));
+    fixture.drag_at(at, by).settle();
+    assert_eq!(*quad.borrow(), Some(start), "a click moves nothing");
+    fixture.advance(1.0).drag_slowly_at(at, by).settle();
+    let moved = quad.borrow().expect("the quad");
+    assert!(moved != start && same_shape(&start, &moved), "{moved:?}");
+
+    let (mut fixture, quad, edits) = bounded_counting(start);
+    let elsewhere = at + Vec2::new(40.0, 30.0);
+    fixture.drag_slowly_at(elsewhere, Vec2::ZERO).settle();
+    assert_eq!(edits.get(), 0, "a slow click edits nothing");
+    fixture.advance(1.0).drag_slowly_at(elsewhere, by).settle();
+    let again = quad.borrow().expect("the quad");
+    assert!((again[0] - moved[0]).hypot() < 0.01, "the quad moves by the drag alone: {again:?} and {moved:?}");
 }

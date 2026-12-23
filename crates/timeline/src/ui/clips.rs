@@ -1537,7 +1537,9 @@ impl<'a> ClipLane<'a> {
         let geometry = self.geometry(axis, lane, look);
         // Under `LockedClips::Pickable` a locked clip still takes clicks and menus (picks are no edits), and its drags,
         // which the lane refuses; an inert one takes hover alone.
-        let sense = Sense::CLICK | Sense::DRAG | Sense::CONTEXT_CLICK;
+        // The Hand's click does nothing and its drag pans by the pointer's travel, so a long hold may start the pan.
+        let hold = if self.tool == TimelineTool::Hand { Sense::HOLD_DRAGS } else { Sense::empty() };
+        let sense = Sense::CLICK | Sense::DRAG | hold | Sense::CONTEXT_CLICK;
         let sense = match (self.locked, look.locked_picks) {
             (false, _) => sense | Sense::TAKE_FOCUS,
             (true, true) => sense,
@@ -1546,7 +1548,7 @@ impl<'a> ClipLane<'a> {
         if !self.locked {
             let backdrop = cx
                 .part(BACKDROP, lane)
-                .sense(Sense::CLICK | Sense::DRAG | Sense::CONTEXT_CLICK)
+                .sense(Sense::CLICK | Sense::DRAG | hold | Sense::CONTEXT_CLICK)
                 .priority(BACKDROP_PRIORITY)
                 .pointer_only("the clips' own keys and the selection commands pick without the pointer");
             if let Some(cursor) = self.tool.body_cursor(false).filter(|_| matches!(self.tool, TimelineTool::Hand | TimelineTool::Zoom)) {
@@ -1642,7 +1644,7 @@ impl<'a> ClipLane<'a> {
                         (false, false) => continue,
                     };
                     cx.part(handle.key().at(clip.id.0), area)
-                        .sense(Sense::CLICK | Sense::DRAG)
+                        .sense(Sense::CLICK | Sense::DRAG | Sense::HOLD_DRAGS)
                         .priority(HANDLE_PRIORITY)
                         .cursor(handle.cursor())
                         .pointer_only("the host's gain and fade commands change them without the pointer");
@@ -1865,7 +1867,7 @@ impl<'a> ClipLane<'a> {
     /// - A double click on the gain handle is one `Set` of [`ClipHandleEdit::GainReset`]; a click with no drag on any
     ///   handle changes nothing.
     /// - A drag begins at its start, from the handle's value ([`Handle::rest`]); each move whose edit changed updates
-    ///   it, the release commits the last edit, and a cancel (Escape) restores the one it began from.
+    ///   it, the release commits the edit at its position, and a cancel (Escape) restores the one it began from.
     /// - A fade drag reports [`ClipHandleEdit::FadeBend`] in a pass whose press holds Alt, else
     ///   [`ClipHandleEdit::FadeLength`]: the modifier is the press's own in the pass, kept nowhere.
     ///
@@ -1908,9 +1910,11 @@ impl<'a> ClipLane<'a> {
                 }
                 Some(EditEvent::update(drag.id, now))
             }
-            PressPhase::Release { click: false, .. } => {
+            // The edit where the button came up: a drag of one move is begun by it and has no update.
+            PressPhase::Release { pos, click: false, .. } => {
                 *cx.press_slot::<HandleDrag>() = None;
-                Some(EditEvent::commit(drag.id, Mixed::Same(drag.rest), drag.now))
+                let (last, _) = geometry.handle_edit(clip, &drag, pos, press.mods.alt);
+                Some(EditEvent::commit(drag.id, Mixed::Same(drag.rest), last))
             }
             PressPhase::Cancel { reason, .. } => {
                 *cx.press_slot::<HandleDrag>() = None;

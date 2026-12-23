@@ -862,3 +862,15 @@ fn a_marked_distance_end_gets_an_open_arrowhead_of_one_size_at_every_zoom() {
     }
     assert!(reach.iter().all(|r| *r > 2.0 && (r - reach[0]).abs() < 0.05), "one size in points at every zoom and scale: {reach:?}");
 }
+
+/// A slow click on a guide leaves it where it is, a drift within slop included.
+#[trial]
+fn a_slow_click_on_a_guide_moves_nothing() {
+    let guides: Shared<Vec<Guide>> = Rc::new(RefCell::new(vec![guide(1, Axis::Y, 200.0)]));
+    let shown = Rc::clone(&guides);
+    let mut fixture = ToolFixture::with_view("Document", Recorder::default(), view_at(1.0), move |ui, cx| {
+        let _ = Guides::new("Guides", canvas_of(cx), Bind::bound(&mut *shown.borrow_mut())).interactive(true).show_at(ui, cx.rect);
+    });
+    fixture.fixture().drag_slowly_at(pos2(200.0, 300.0), vec2(2.0, 0.0)).settle();
+    assert!(at(&guides, Axis::Y, 200.0).is_some(), "{:?}", guides.borrow());
+}

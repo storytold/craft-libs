@@ -12,6 +12,7 @@ pub(crate) mod full_window_parts;
 // end of full-window parts
 
 mod detail_plan;
+pub(crate) mod slow_press;
 
 craft_ui::registry!();
 

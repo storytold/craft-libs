@@ -715,18 +715,21 @@ impl<'a> ValueLine<'a> {
         }
         for (bend, rect) in self.shown_bends(axis, look) {
             hinted(cx.part(self.bend_part(bend.segment), rect), hint)
-                .sense(Sense::CLICK | Sense::DRAG | Sense::CONTEXT_CLICK)
+                .sense(Sense::CLICK | Sense::DRAG | Sense::HOLD_DRAGS | Sense::CONTEXT_CLICK)
                 .priority(BEND_PRIORITY)
                 .cursor(CursorIcon::ResizeVertical)
                 .pointer_only("the host's bend commands change a bend without the pointer");
         }
+        // Only the Select tool's click picks a key. Under the others it changes nothing, and a drag moves the key by the
+        // pointer's travel, so a long hold may start it.
+        let hold = if self.tool == ValueTool::Select { Sense::empty() } else { Sense::HOLD_DRAGS };
         for (n, key) in self.sorted().iter().enumerate().take(KEYS_PER_LINE as usize) {
             let rect = self.key_rect(axis, look, key);
             if !self.key_shown(rect) {
                 continue;
             }
             hinted(cx.part(self.key_part(n), rect), hint)
-                .sense(Sense::CLICK | Sense::DRAG | Sense::CONTEXT_CLICK | Sense::TAKE_FOCUS)
+                .sense(Sense::CLICK | Sense::DRAG | hold | Sense::CONTEXT_CLICK | Sense::TAKE_FOCUS)
                 .priority(KEY_PRIORITY)
                 .cursor(CursorIcon::Move)
                 .focusable()
@@ -1034,9 +1037,11 @@ impl<'a> ValueLine<'a> {
                 }
                 Some(EditEvent::update(drag.id, now))
             }
-            PressPhase::Release { click: false, .. } => {
+            // The edit where the button came up: a drag of one move is begun by it and has no update.
+            PressPhase::Release { pos, click: false, .. } => {
                 *cx.press_slot::<LineDrag>() = None;
-                Some(EditEvent::commit(drag.id, Mixed::Same(drag.rest), drag.now))
+                let last = self.edit_at(drag.grab, &drag.now, pos, axis);
+                Some(EditEvent::commit(drag.id, Mixed::Same(drag.rest), last))
             }
             PressPhase::Cancel { reason, .. } => {
                 *cx.press_slot::<LineDrag>() = None;

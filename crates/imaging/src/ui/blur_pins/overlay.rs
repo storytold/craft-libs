@@ -420,8 +420,11 @@ impl Component for BlurPinsOverlay<'_> {
                         .pointer_only("BlurPinsCommand::AddPin adds a pin at the middle of the bounds");
                 }
                 _ => {
+                    // A click on the ring or a handle changes nothing. The ring turns by the pointer's travel, so a long
+                    // hold may start its drag; a handle goes to the pointer, so a slow click off its middle would move it.
+                    let hold = if matches!(mark.grab, BlurGrab::Ring { .. }) { Sense::HOLD_DRAGS } else { Sense::empty() };
                     cx.part(mark.part, mark.shape)
-                        .sense(sense)
+                        .sense(sense | hold)
                         .priority(mark.priority)
                         .cursor(cursor)
                         .drag_cursor(cursor)

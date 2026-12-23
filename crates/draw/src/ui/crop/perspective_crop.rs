@@ -586,7 +586,7 @@ impl Component for PerspectiveCropQuad<'_> {
         let Some(quad) = shown(cx.value()) else { return };
         let screen = quad.map(|p| space.view.to_screen(p));
         cx.part(INSIDE, HitShape::Polygon(screen.to_vec()))
-            .sense(Sense::DRAG | Sense::CLICK | Sense::TAKE_FOCUS)
+            .sense(Sense::DRAG | Sense::CLICK | Sense::HOLD_DRAGS | Sense::TAKE_FOCUS)
             .priority(HitPriority::BODY)
             .cursor(CursorIcon::Move)
             .focusable()

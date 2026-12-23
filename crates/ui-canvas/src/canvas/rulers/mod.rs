@@ -639,6 +639,8 @@ impl Component for Rulers<'_> {
         for (part, strip) in [(RulerPart::Horizontal, top), (RulerPart::Vertical, left)] {
             let declared = cx.part(part.part(), strip).priority(handle).pointer_only("the New Guide... command places a guide by number");
             if self.interactive {
+                // A drag begins a guide under the pointer, so a long hold starts none: a slow click at the strip's edge
+                // would place one.
                 let declared = declared.sense(Sense::DRAG | Sense::CLICK | Sense::CONTEXT_CLICK);
                 if let Some(space) = space.filter(|_| !self.arrow_pointer) {
                     declared.cursor(resize_cursor(&space.view, motion_across(part.guide_along())));
@@ -647,6 +649,7 @@ impl Component for Rulers<'_> {
         }
         let declared = cx.part(CORNER, corner).priority(handle);
         if self.interactive {
+            // A drag puts the zero point under the pointer, so a long hold starts none.
             let sense = if self.origin_locked {
                 Sense::CLICK | Sense::CONTEXT_CLICK
             } else {

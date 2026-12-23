@@ -293,6 +293,39 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - A narrow channel that runs from a near approach to a place where the contours touch is already closed and gets no
   bridge, nor does a channel that an open path already runs across.
 
+### craft-behavior: a slow click on a part that also drags is a click
+
+- A press held within slop for longer than `press::MAX_CLICK_TIME` (0.8 s) used to start a drag on every part that
+  senses one, so a slow click on a checkbox, a list row, a tab, a swatch or a canvas did nothing. A part that senses
+  `CLICK | DRAG` now keeps the click however long the press lasts, and a slow secondary or middle click stays a click
+  too.
+- A long hold still starts the drag at once on a part that senses no `CLICK` and on one that senses `SETS_ON_PRESS`:
+  slider thumbs move by a slow small drag as before, and the bars of a step lane and a waveform's playhead, which the
+  press sets, follow one too. Over a waveform with a drag source the playhead stays where the press set it.
+- A part that asks with the new `Sense::HOLD_DRAGS` starts its drag within slop once the press was held that long and the
+  pointer is off the press point; a press that stays still is a click. Parts whose click changes nothing and whose drag
+  moves the value by the pointer's travel ask for it: relative dials and point pickers, a scrubbing label inside a field,
+  column and row resize edges, the crop frame and the perspective crop's inside, a line's free ends, path handles, the
+  line of a gradient, the ring of a blur pin, tone zones, and in a timeline the gain and fade handles, line keys and
+  bends, the work area bar, a transition in its own lane and the Hand tool. An app's own part of that kind adds the bit.
+- A slow movement smaller than slop does nothing on a part whose drag puts the value under the pointer or begins
+  something new, where a slow click made the value jump: the compass, a default crop frame, the canvas rulers, split view
+  dividers, equaliser nodes, blur pin handles, waveform grips and the waveform's Draw tool, and the rail of a slider with
+  `TrackPress::DragOnly` or `DesktopDragOnly`.
+- The second press of a double click stays a click on a part with `HOLD_DRAGS`, however long it is held.
+- `testing::Fixture::drag_slowly_at` presses, holds past the longest click, moves and releases.
+
+### craft-timeline: a handle or line drag commits where the button came up
+
+- Gain and fade handles, line keys, bends, levels and strokes commit the edit at the release, so a last move in the
+  release's own frame counts. A handle, key, bend or level dragged by a single move used to commit no change.
+
+### craft-audio: a key, pad or clip slot releases what it struck
+
+- `PianoKeys`, `PadGrid` and `ClipLauncher` release the key the pointer struck. A press on a piano key that came up over
+  the next key, after a drift within slop or in the frame of its last move, released that key and left the struck one
+  sounding.
+
 ### craft-behavior: a corner that shears a box which refuses distorting
 
 - `BoxAllow::with_corner_shear`: in Free Transform, ⌘ on a corner of a box that refuses distorting moves the whole

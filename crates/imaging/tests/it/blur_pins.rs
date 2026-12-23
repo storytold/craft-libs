@@ -101,6 +101,8 @@ fn pins_of(kind: BlurKind, amounts: &[f64]) -> BlurPins {
 struct Overlay {
     fixture: Fixture,
     pins: Rc<RefCell<BlurPins>>,
+    /// How many edit events the overlay reported.
+    edits: Rc<Cell<usize>>,
     view: Rc<Cell<Option<CanvasView>>>,
     /// The presses the overlay left to the host.
     ignored: Rc<RefCell<Vec<Pos2>>>,
@@ -110,6 +112,8 @@ fn overlay(pins: BlurPins) -> Overlay {
     let pins = Rc::new(RefCell::new(pins));
     let view = Rc::new(Cell::new(None));
     let ignored = Rc::new(RefCell::new(Vec::new()));
+    let edits = Rc::new(Cell::new(0));
+    let count = Rc::clone(&edits);
     let (shown_pins, shown_view, seen) = (Rc::clone(&pins), Rc::clone(&view), Rc::clone(&ignored));
     let mut fixture = Fixture::new(move |ui| {
         let room = ui.available_rect_before_wrap();
@@ -119,12 +123,13 @@ fn overlay(pins: BlurPins) -> Overlay {
             let mut held = shown_pins.borrow_mut();
             BlurPinsOverlay::new("Blur pins", Bind::bound(&mut *held)).show_at(ui, body.rect)
         });
+        count.set(count.get() + shown.inner.as_ref().map_or(0, |output| output.edit.events.len()));
         if let Some(press) = shown.inner.and_then(|output| output.ignored_press) {
             seen.borrow_mut().push(press.pos);
         }
     });
     fixture.settle();
-    Overlay { fixture, pins, view, ignored }
+    Overlay { fixture, pins, edits, view, ignored }
 }
 
 impl Overlay {
@@ -198,4 +203,58 @@ fn blur_pins_leave_a_cmd_press_to_the_host() {
     o.press(empty);
     o.release(empty);
     assert_eq!(o.pins.borrow().pins.len(), 2, "a plain press adds a pin");
+}
+
+/// A slow drag smaller than slop turns the ring of the selected pin by the drag, wherever on the ring it begins; a click
+/// does nothing, a slow one included. A slow click on another pin selects it and moves nothing.
+#[trial]
+fn blur_pins_slow_press_turns_the_ring_and_selects_a_pin() {
+    let mut o = overlay(pins_of(BlurKind::Field, &[15.0, 15.0]));
+    let centre = o.at(100.0, 150.0);
+    let radius = (1..=200u16).map(|step| f32::from(step) / 2.0).find(|distance| {
+        o.move_to(centre + egui::Vec2::new(*distance, 0.0));
+        craft_ui::runtime::cursor::current(o.fixture.ctx()) == Some(Cursor::System(CursorIcon::Alias))
+    });
+    let at = centre + egui::Vec2::new(radius.expect("the pointer meets the ring"), 0.0);
+    let by = egui::Vec2::new(0.0, 2.5);
+    o.fixture.drag_at(at, by).settle();
+    assert_eq!(o.pins.borrow().pins[0].amount, 15.0, "a click turns nothing");
+    o.fixture.advance(1.0).drag_slowly_at(at, by).settle();
+    let turned = o.pins.borrow().pins[0].amount;
+    assert!(turned > 15.0, "a slow small drag turns it: {turned}");
+    // The far side of the ring, dragged the other way: the same turn.
+    let far = centre - (at - centre);
+    o.edits.set(0);
+    o.fixture.advance(1.0).drag_slowly_at(far, egui::Vec2::ZERO).settle();
+    assert_eq!(o.edits.get(), 0, "a slow click edits nothing");
+    o.fixture.advance(1.0).drag_slowly_at(far, -by).settle();
+    let again = o.pins.borrow().pins[0].amount;
+    assert!((again - turned - (turned - 15.0)).abs() < 0.01, "the ring turns by the drag alone: {again} after {turned}");
+
+    let before = o.pins.borrow().pins[1];
+    let other = o.at(200.0, 150.0);
+    o.fixture.drag_slowly_at(other, by).settle();
+    assert_eq!(o.pins.borrow().selected, Some(1), "a slow click selects the pin");
+    assert_eq!(o.pins.borrow().pins[1].y, before.y, "and moves nothing");
+}
+
+/// A slow click on an iris handle beside its middle leaves the shape as it is, still or with a drift smaller than slop: a
+/// drag puts the handle under the pointer. A drag past slop shapes the pin.
+#[trial]
+fn blur_pins_slow_click_on_a_handle_changes_nothing() {
+    let start = pins_of(BlurKind::Iris, &[15.0]);
+    let pin = start.pins[0];
+    let shape = pin.iris.expect("an Iris pin has a shape");
+    let handles = [("axis", AXIS_HANDLES[0]), ("round", round_handle(shape)), ("feather", feather_handles(shape)[0])];
+    for (name, (u, v)) in handles {
+        let mut o = overlay(start.clone());
+        let handle = iris_point(&start, &pin, shape, u, v);
+        let at = o.at(handle.x, handle.y) + egui::Vec2::new(2.0, 2.0);
+        for drift in [egui::Vec2::ZERO, egui::Vec2::new(2.0, 1.0)] {
+            o.fixture.advance(1.0).drag_slowly_at(at, drift).settle();
+            assert_eq!(o.pins.borrow().pins[0], pin, "{name}: a slow click that drifts by {drift:?}");
+        }
+        o.fixture.advance(1.0).drag_at(at, egui::Vec2::new(-20.0, 16.0)).settle();
+        assert_ne!(o.pins.borrow().pins[0].iris, pin.iris, "{name}: a drag past slop");
+    }
 }

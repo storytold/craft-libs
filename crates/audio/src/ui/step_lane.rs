@@ -675,9 +675,10 @@ impl Component for StepLane<'_> {
     /// The press is the lane's, so one press sweeps every step it crosses; the steps carry focus, keys and access only.
     /// A toggle lane also takes the secondary press, which erases (the press machine gives a secondary press only to a
     /// target that senses `CONTEXT_CLICK`, `craft_behavior::press`); a bar lane leaves it to the context target under it.
+    /// A press on a bar sets its value; one on a toggle is a click on that step, so a slow click never sweeps on.
     fn sense(&self) -> Sense {
         match self.bars() {
-            Some(_) => Sense::CLICK | Sense::DRAG,
+            Some(_) => Sense::CLICK | Sense::DRAG | Sense::SETS_ON_PRESS,
             None => Sense::CLICK | Sense::DRAG | Sense::CONTEXT_CLICK,
         }
     }

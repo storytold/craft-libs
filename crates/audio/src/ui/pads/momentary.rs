@@ -11,11 +11,23 @@ use egui::{Pos2, Rect, Vec2};
 const STRIKE_KEYS: [Key; 2] = [Key::Enter, Key::Space];
 
 /// Reads a press as a strike and a release, once each however long the hold. Each host calls [`Momentary::read`] once per
-/// pass from its update step and maps the events to its own output. It keeps nothing between passes: each pass reads the
-/// keys from the press's origin, position and movement.
+/// pass from its update step and maps the events to its own output. The key the pointer holds is the host's to keep
+/// between passes ([`Struck`]).
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct Momentary {
     slides: bool,
+}
+
+/// The key the pointer struck and has not released, kept by the host in its session memory. The release names this key,
+/// not one looked up where the button came up: the press may drift onto another key within slop, or move onto it in the
+/// pass of its release.
+#[derive(Clone, Debug)]
+pub(crate) struct Struck<K>(Option<K>);
+
+impl<K> Default for Struck<K> {
+    fn default() -> Self {
+        Struck(None)
+    }
 }
 
 /// One strike or release of a key.
@@ -44,12 +56,13 @@ impl Momentary {
         self
     }
 
-    /// The strikes and releases of this pass. `delta` is the pass's pointer movement, `key_at` the key under a point and
-    /// its rect, `lead` the lead member and its rect, and `activated` whether Enter or Space activated the lead.
+    /// The strikes and releases of this pass. `struck` is the host's kept key, `key_at` the key under a point and its
+    /// rect, `lead` the lead member and its rect, and `activated` whether Enter or Space activated the lead.
     ///
-    /// The pointer strikes once in the pass of its `Down` and releases once on its `Release` or `Cancel`; the press
-    /// machine reports each of those phases in one pass only, so a hold of any length gives one of each. A pass run
-    /// again in the same frame has no input: its phase is `Held` or `Drag` with no movement, and it reports nothing.
+    /// The pointer strikes once in the pass of its `Down` and releases that key once on its `Release` or `Cancel`; the
+    /// press machine reports each of those phases in one pass only, so a hold of any length gives one of each. A pass
+    /// run again in the same frame has no input: its phase is `Held` or `Drag` with no movement, and it reports nothing.
+    /// A press that is gone without either phase releases its key in the next pass that reads none.
     ///
     /// A key strikes the lead at its centre in the pass of a fresh key press (an auto-repeat activates nothing new) and
     /// releases it on the key's release. An activation with no key down and none released in the pass (an assistive
@@ -60,13 +73,13 @@ impl Momentary {
         &self,
         ctx: &egui::Context,
         press: &PressState,
-        delta: Vec2,
+        struck: &mut Struck<K>,
         key_at: impl Fn(Pos2) -> Option<(K, Rect)>,
         lead: Option<(K, Rect)>,
         activated: bool,
     ) -> Vec<MomentaryEvent<K>> {
         let mut events = Vec::new();
-        self.pointer(ctx, press, delta, &key_at, &mut events);
+        self.pointer(press, struck, &key_at, &mut events);
         keyed(ctx, lead, activated, &mut events);
         events
     }
@@ -92,55 +105,29 @@ impl Momentary {
     /// The pointer's strikes and releases this pass, primary button only: a secondary press asks for a menu.
     fn pointer<K: Clone + Eq>(
         &self,
-        ctx: &egui::Context,
         press: &PressState,
-        delta: Vec2,
+        Struck(struck): &mut Struck<K>,
         key_at: &impl Fn(Pos2) -> Option<(K, Rect)>,
         out: &mut Vec<MomentaryEvent<K>>,
     ) {
-        let Some(start) = press.phase.start().filter(|start| start.button == PointerButton::Primary) else { return };
-        match press.phase {
-            PressPhase::Down { .. } => {
-                if let Some((key, rect)) = key_at(start.origin) {
-                    out.push(MomentaryEvent::Strike { key, at: across(rect, start.origin) });
-                }
-            }
-            // The passes between `Down` and `DragStart` stay within slop of the origin and change no key.
-            PressPhase::DragStart { pos, .. } if self.slides => slide(key_at, start.origin, pos, out),
-            PressPhase::Drag { pos, .. } if self.slides => slide(key_at, pos - delta, pos, out),
-            PressPhase::Release { pos, .. } => {
-                let at = if self.slides { pos } else { start.origin };
-                if let Some((key, _)) = key_at(at) {
-                    out.push(MomentaryEvent::Release(key));
-                }
-            }
-            PressPhase::Cancel { .. } => {
-                // `PressPhase::Cancel` carries no position and `PressState` keeps none, so a sliding press that moved
-                // past slop finds the key it holds under egui's latest pointer position: the one read here that the
-                // press state does not give. A press that never passed slop still holds the key at its origin.
-                let moved = self.slides && press.passed_slop();
-                let at = if moved { ctx.pointer_latest_pos().unwrap_or(start.origin) } else { start.origin };
-                if let Some((key, _)) = key_at(at) {
-                    out.push(MomentaryEvent::Release(key));
-                }
-            }
-            _ => {}
+        let primary = press.phase.start().is_some_and(|start| start.button == PointerButton::Primary);
+        let (ends, reached) = match press.phase {
+            PressPhase::Down { start, .. } if primary => (true, Some(start.origin)),
+            PressPhase::DragStart { pos, .. } if primary && self.slides => (false, Some(pos)),
+            PressPhase::Drag { pos, delta, .. } if primary && self.slides && delta != Vec2::ZERO => (false, Some(pos)),
+            PressPhase::Held { .. } | PressPhase::DragStart { .. } | PressPhase::Drag { .. } if primary => return,
+            // A release, a cancel, or no primary press at all.
+            _ => (true, None),
+        };
+        let next = reached.and_then(|at| key_at(at).map(|(key, rect)| (key, across(rect, at))));
+        if !ends && struck.as_ref() == next.as_ref().map(|(key, _)| key) {
+            return;
         }
-    }
-}
-
-/// A sliding press that moved from `from` to `to` this pass: the key left is released and the key reached struck, in
-/// that order; nothing when both points are on one key, or both on none.
-fn slide<K: Clone + Eq>(key_at: &impl Fn(Pos2) -> Option<(K, Rect)>, from: Pos2, to: Pos2, out: &mut Vec<MomentaryEvent<K>>) {
-    let (was, now) = (key_at(from), key_at(to));
-    if was.as_ref().map(|(key, _)| key) == now.as_ref().map(|(key, _)| key) {
-        return;
-    }
-    if let Some((key, _)) = was {
-        out.push(MomentaryEvent::Release(key));
-    }
-    if let Some((key, rect)) = now {
-        out.push(MomentaryEvent::Strike { key, at: across(rect, to) });
+        out.extend(struck.take().map(MomentaryEvent::Release));
+        if let Some((key, at)) = next {
+            *struck = Some(key.clone());
+            out.push(MomentaryEvent::Strike { key, at });
+        }
     }
 }
 

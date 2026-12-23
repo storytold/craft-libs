@@ -1242,7 +1242,7 @@ impl Component for TimelineRuler<'_> {
             if bar.width() > 0.0 {
                 let part = cx
                     .part(WORK_BAR, bar)
-                    .sense(Sense::DRAG | Sense::CLICK | Sense::TAKE_FOCUS | Sense::CONTEXT_CLICK)
+                    .sense(Sense::DRAG | Sense::CLICK | Sense::HOLD_DRAGS | Sense::TAKE_FOCUS | Sense::CONTEXT_CLICK)
                     .priority(handle)
                     .cursor(CursorIcon::Grab)
                     .pointer_only(reason);

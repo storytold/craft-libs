@@ -1477,3 +1477,23 @@ fn a_marker_end_dragged_to_no_length_still_commits() {
     });
     assert_eq!(committed.map(|span| span.duration), Some(Tick::ZERO), "the drag commits the marker with no length: {spans:?}");
 }
+
+/// A slow drag smaller than slop moves the work area by the drag, wherever on its bar it begins; a click does nothing, a
+/// slow one included.
+#[trial]
+fn a_slow_small_drag_moves_the_work_area() {
+    let mut ruler = ruler_with(Setup { work_area: Some(TimeRange::from_bounds(secs(2.0), secs(6.0))), ..Setup::default() });
+    let bar = ruler.fixture.tree().find_key("ruler.workBar");
+    let at = ruler.fixture.target(bar[0]).expect("the bar").center();
+    ruler.fixture.drag_at(at, vec2(2.5, 0.0)).settle();
+    assert!(ruler.seen.borrow().work_area.is_empty(), "a click changes nothing");
+    ruler.fixture.advance(1.0).drag_slowly_at(at, vec2(2.5, 0.0)).settle();
+    let moved = ruler.seen.borrow().work_area.last().cloned();
+    assert!(matches!(moved, Some(DragEvent::Commit(_))), "{moved:?}");
+    ruler.seen.borrow_mut().work_area.clear();
+    let elsewhere = at + vec2(40.0, 0.0);
+    ruler.fixture.advance(1.0).drag_slowly_at(elsewhere, vec2(0.0, 0.0)).settle();
+    assert!(ruler.seen.borrow().work_area.is_empty(), "a slow click changes nothing: {:?}", ruler.seen.borrow().work_area);
+    ruler.fixture.advance(1.0).drag_slowly_at(elsewhere, vec2(2.5, 0.0)).settle();
+    assert_eq!(ruler.seen.borrow().work_area.last(), moved.as_ref(), "the area moves by the drag alone");
+}

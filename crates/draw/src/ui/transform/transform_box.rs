@@ -1320,7 +1320,7 @@ impl<'a> TransformBox<'a> {
     }
 
     /// The pointer on a line's free ends: a drag of an end reports [`LineEndDrag`] (`Begin` with its first position
-    /// once the press passes the slop, `Update`, `Commit` on the release, `Cancel` when the press is cancelled) with
+    /// once the press drags, `Update`, `Commit` on the release, `Cancel` when the press is cancelled) with
     /// the end snapped through the canvas's snap, and leaves the box's value alone: the host moves the end. A click
     /// moves nothing.
     fn run_line_ends(&mut self, cx: &mut Cx<'_, Self>, space: &CanvasSpace, line: &LineLook) {
@@ -1892,7 +1892,11 @@ impl Component for TransformBox<'_> {
         let context = if self.own_context_menu { Sense::CONTEXT_CLICK } else { Sense::empty() };
         let mut any = false;
         self.screen_parts(&state, &space.view, rect, style, |reference, part, shape, priority| {
-            let sense = Sense::DRAG | Sense::CLICK | context | part.map_or(Sense::empty(), slop_sense);
+            // A click on a line's free end moves nothing and a drag moves it by the pointer's travel, so a long hold may
+            // start the drag. The box's parts follow the pointer within slop already, and read a double click or a click
+            // outside on the release.
+            let hold = if reference.key == LINE_END { Sense::HOLD_DRAGS } else { Sense::empty() };
+            let sense = Sense::DRAG | Sense::CLICK | context | hold | part.map_or(Sense::empty(), slop_sense);
             let builder = cx.part(reference, shape).sense(sense).priority(priority);
             // Explicit measured bands must not grow into adjacent resize/rotate zones.
             let builder = if self.uses_control_bands() { builder.exact_hit() } else { builder };

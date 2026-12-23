@@ -586,3 +586,61 @@ fn a_strip_shades_the_span_a_monitor_ruler_marks() {
         "the strip's shade {shade:?} and the ruler's band {band:?} share both edges"
     );
 }
+
+/// A slow click on a grip beside its middle leaves it where it is, still or with a drift smaller than slop: a drag puts
+/// the grip under the pointer. A drag past slop moves it, and a double click resets it however long its second press is
+/// held.
+#[trial]
+fn a_slow_click_moves_no_grip_and_a_slow_double_click_resets_it() {
+    let mut grips = grip_rig(vec![0.9, 0.9, 0.5]);
+    let beside = grips.at(0.5) + vec2(2.0, 0.0);
+    for drift in [egui::Vec2::ZERO, vec2(1.0, 0.0)] {
+        grips.fixture.advance(1.0).drag_slowly_at(beside, drift).settle();
+        assert!(grips.events.borrow().is_empty(), "a slow click that drifts by {drift:?} edits nothing: {:?}", grips.events.borrow());
+    }
+    grips.fixture.advance(1.0).drag_at(beside, vec2(30.0, 0.0)).settle();
+    let moved = grips.values.borrow()[2];
+    assert!(moved > 0.5, "a drag past slop moves it");
+    let at = grips.at(moved as f32);
+    grips.fixture.advance(1.0).click_at(at).drag_slowly_at(at, egui::Vec2::ZERO).settle();
+    assert_eq!(grips.values.borrow()[2], RESET, "a slow double click resets it");
+}
+
+/// The middle of the strip a fixture shows.
+fn middle(fixture: &Fixture) -> Pos2 {
+    fixture.by_label("Waveform").expect("waveform").center()
+}
+
+/// A slow drag smaller than slop scrubs on from where the press set the playhead; over a drag source it is a click that
+/// sets the playhead and begins no drag of the source.
+#[trial]
+fn a_slow_small_drag_scrubs() {
+    let by = vec2(2.0, 0.0);
+    let (mut fixture, _, playhead) = rig(0.0, 1.0, false, false);
+    let at = middle(&fixture);
+    fixture.click_at(at).settle();
+    let clicked = playhead.get();
+    assert!(clicked > Tick::ZERO, "premise: a click sets the playhead");
+    fixture.advance(1.0).drag_slowly_at(at, by).settle();
+    assert!(playhead.get() > clicked, "a slow small drag scrubs on");
+    let (mut fixture, _, playhead) = rig(0.0, 1.0, true, false);
+    fixture.drag_slowly_at(at, vec2(0.0, 2.0)).settle();
+    assert_eq!(playhead.get(), clicked, "a slow click sets the playhead over a drag source");
+}
+
+/// A slow click draws no stroke and selects no range, still or with a drift smaller than slop; a drag past slop draws.
+#[trial]
+fn a_slow_click_draws_and_selects_nothing() {
+    let by = vec2(2.0, 0.0);
+    let mut draw = lane_rig(WaveTool::Draw);
+    let at = middle(&draw.fixture);
+    for drift in [egui::Vec2::ZERO, by] {
+        draw.fixture.advance(1.0).drag_slowly_at(at, drift).settle();
+        assert!(draw.stroke.borrow().is_empty(), "a slow click that drifts by {drift:?} draws nothing: {:?}", draw.stroke.borrow());
+    }
+    draw.fixture.advance(1.0).drag_at(at, vec2(30.0, 0.0)).settle();
+    assert!(draw.stroke.borrow().iter().any(|event| matches!(event, DragEvent::Commit(_))), "a drag past slop draws");
+    let mut select = lane_rig(WaveTool::Select);
+    select.fixture.drag_slowly_at(at, by).settle();
+    assert!(select.selection.borrow().is_empty(), "a slow click selects no range: {:?}", select.selection.borrow());
+}

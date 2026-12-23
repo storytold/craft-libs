@@ -180,6 +180,7 @@ impl Component for RotateView<'_> {
 
     /// The rim: one part that drags and takes the keyboard.
     fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
+        // A drag points the needle at the pointer, so a long hold starts none: a slow click on the rim would turn it.
         cx.part(RIM, HitShape::circle(rect.center(), rect.width() / 2.0))
             .sense(Sense::DRAG | Sense::CLICK | Sense::TAKE_FOCUS)
             .priority(HitPriority::new(HitLevel::Handle, 0))
