@@ -851,19 +851,27 @@ impl BoxState {
         BoxState { quad: self.quad.map(|q| q + by), pivot: self.pivot + by }
     }
 
+    /// How far rounding can put a difference of two corners off, where the box lies.
+    fn rounding(&self) -> f64 {
+        self.quad.iter().flat_map(|p| [p.x, p.y]).fold(0.0f64, |m, v| m.max(v.abs())) * 16.0 * f64::EPSILON
+    }
+
     /// Whether the box is still an affine image of its rect (opposite sides parallel), so W and H
-    /// describe it; a distorted or perspective box is not.
+    /// describe it; a distorted or perspective box is not. Where the box lies makes no difference beyond the
+    /// rounding of its coordinates.
     pub fn is_parallelogram(&self) -> bool {
         let q = &self.quad;
-        let scale = q.iter().flat_map(|p| [p.x, p.y]).fold(1.0f64, |m, v| m.max(v.abs()));
-        let d = (q[0].to_vec2() + q[2].to_vec2()) - (q[1].to_vec2() + q[3].to_vec2());
-        d.x.abs() <= scale * 1e-9 && d.y.abs() <= scale * 1e-9
+        let size = q.iter().map(|p| (*p - q[0]).hypot()).fold(1.0f64, f64::max);
+        let tolerance = size * 1e-9 + self.rounding();
+        let d = (q[1] - q[0]) - (q[2] - q[3]);
+        d.x.abs() <= tolerance && d.y.abs() <= tolerance
     }
 
     /// The box read as the options bar shows it, `rect` being the box before the transform and
     /// `skew_v` the V skew the host keeps (degrees). A mirrored box reads as a negative W or H,
     /// whichever keeps the angle nearer 0 (Flip Horizontal is W −100 % at 0°); flipped both ways
     /// is a half turn.
+    /// A distorted box reads the parallelogram of its longer sides.
     pub fn parts(&self, rect: Rect, skew_v: f64) -> Parts {
         let f = self.frame(rect, skew_v.to_radians());
         let wrap = |a: f64| {
@@ -985,14 +993,36 @@ impl BoxState {
         if d.is_finite() && d.hypot() > 1e-9 { d.atan2().to_degrees() } else { 0.0 }
     }
 
-    /// The box's columns: where `rect`'s unit X and Y edges went.
+    /// The box's columns: where `rect`'s unit X and Y edges went. A box that is no longer a parallelogram reads the
+    /// longer of its top and bottom (the top when equal) and the longer of its left and right (the right when equal).
     fn columns(&self, rect: Rect) -> Option<[Vec2; 2]> {
+        let (bottom, right) = self.sides_read();
+        self.columns_of(rect, bottom, right)
+    }
+
+    /// Whether the box is read from its bottom instead of its top, and from its right instead of its left.
+    fn sides_read(&self) -> (bool, bool) {
+        if self.is_parallelogram() {
+            return (false, false);
+        }
+        let q = &self.quad;
+        // Longer by more than rounding, so that turning or moving a box with two equal sides does not change the side
+        // read.
+        let rounding = self.rounding();
+        let longer = |a: Vec2, b: Vec2| a.hypot() > b.hypot() * (1.0 + 1e-9) + rounding;
+        (longer(q[2] - q[3], q[1] - q[0]), !longer(q[3] - q[0], q[2] - q[1]))
+    }
+
+    /// The columns of the bottom or the top and of the right or the left.
+    fn columns_of(&self, rect: Rect, bottom: bool, right: bool) -> Option<[Vec2; 2]> {
         let (w, h) = (rect.width(), rect.height());
         if w.abs() < 1e-9 || h.abs() < 1e-9 {
             return None;
         }
         let q = &self.quad;
-        let m = [(q[1] - q[0]) / w, (q[3] - q[0]) / h];
+        let x = if bottom { q[2] - q[3] } else { q[1] - q[0] };
+        let y = if right { q[2] - q[1] } else { q[3] - q[0] };
+        let m = [x / w, y / h];
         m.iter().all(|c| c.is_finite()).then_some(m)
     }
 
@@ -1019,9 +1049,58 @@ impl BoxState {
 
     /// With H and V skews set (degrees), keeping the scale, angle and reference point. `skew_v`
     /// is the V skew the box reads with now.
+    ///
+    /// Leaning a distorted box leans the sides it is read from, so W, H and the angle stay and the skews read as typed.
+    /// The lean also moves the corner on neither of those sides, and where that makes another side the longer one, the
+    /// box would be read from that side instead. Then the corner is eased back towards where it makes the box a
+    /// parallelogram, as far as it takes for the box to be read from the same sides again: part of the distortion goes
+    /// where the typed skew cannot be read otherwise.
     fn skewed_about_pivot(&self, rect: Rect, skew_v: f64, to_h: f64, to_v: f64) -> Self {
-        let Some(m) = self.columns(rect) else { return *self };
         let (to_h, to_v) = (to_h.clamp(-SKEW_LIMIT, SKEW_LIMIT), to_v.clamp(-SKEW_LIMIT, SKEW_LIMIT));
+        let sides = self.sides_read();
+        let Some(m) = self.columns_of(rect, sides.0, sides.1) else { return *self };
+        let leaned = self.skewed_from(m, skew_v, to_h, to_v);
+        if self.is_parallelogram() {
+            return leaned;
+        }
+        let read_as_before = |s: &Self| s.is_parallelogram() || s.sides_read() == sides;
+        if read_as_before(&leaned) {
+            return leaned;
+        }
+        // Eased all the way it is a parallelogram, which reads as before; leaned all the way it does not.
+        let (mut eased, mut beyond) = (0.0, 1.0);
+        for _ in 0..48 {
+            let mid = (eased + beyond) / 2.0;
+            if read_as_before(&leaned.eased(sides, mid)) {
+                eased = mid;
+            } else {
+                beyond = mid;
+            }
+        }
+        // Where only a box within rounding of a parallelogram is read as before, it is made one, so that its sides read
+        // exactly.
+        let eased = leaned.eased(sides, eased);
+        if eased.is_parallelogram() { leaned.eased(sides, 0.0) } else { eased }
+    }
+
+    /// The box with the corner on neither of the read `sides` (bottom, right) moved to `at` of the way from where it
+    /// makes a parallelogram (0) to where it is (1).
+    fn eased(&self, (bottom, right): (bool, bool), at: f64) -> Self {
+        let free = match (bottom, right) {
+            (false, false) => 2,
+            (true, false) => 1,
+            (false, true) => 3,
+            (true, true) => 0,
+        };
+        let q = &self.quad;
+        let flat = q[(free + 1) % 4] + (q[(free + 3) % 4] - q[(free + 2) % 4]);
+        let mut quad = self.quad;
+        quad[free] = flat + (q[free] - flat) * at;
+        BoxState { quad, pivot: self.pivot }
+    }
+
+    /// The box mapped so that the side pair with the columns `m` gets the H and V skews (degrees).
+    fn skewed_from(&self, m: [Vec2; 2], skew_v: f64, to_h: f64, to_v: f64) -> Self {
         let from = Frame::from_columns(m, skew_v.to_radians());
         let to = Frame { skew_h: to_h.to_radians(), skew_v: to_v.to_radians(), ..from }.columns();
         // The map from the old box to the new one: to · m⁻¹.

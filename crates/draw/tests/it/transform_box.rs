@@ -798,6 +798,38 @@ fn a_scale_drag_reads_its_size_in_the_ruler_unit_and_percent_only_in_percent_rul
     assert!(width.contains("150.0") && width.contains('%'), "the scale in percent: {width:?} in {texts:?}");
 }
 
+/// The bubble of a rotate drag shows the Angle field's value: a distorted box is read from its longer bottom.
+#[trial]
+fn a_rotate_drag_of_a_distorted_box_reads_the_angle_fields_value() {
+    let quad = [Point::new(100.0, 80.0), Point::new(300.0, 80.0), Point::new(360.0, 260.0), Point::new(100.0, 220.0)];
+    let mut h = harness(BoxState::new(quad, Point::new(215.0, 160.0)), |config| config.zone = RotateZone::Handle);
+    let grab = (1..80)
+        .map(|up| Point::new(200.0, 80.0 - f64::from(up)))
+        .filter(|&point| {
+            hover(&mut h, point);
+            h.host.borrow().hovered == Some(BoxPart::Outside)
+        })
+        .collect::<Vec<_>>();
+    let at = h.screen(grab[grab.len() / 2]);
+    frame(&mut h, vec![pointer::moved(at)]);
+    frame(&mut h, vec![pointer::press(at)]);
+    frame(&mut h, vec![pointer::moved(at + by(15.0, 0.0))]);
+    frame(&mut h, vec![pointer::moved(at + by(30.0, 0.0))]);
+    let texts: Vec<String> = h.fixture.texts().iter().map(|run| run.text.clone()).collect();
+    let label = texts.iter().position(|text| text == "Angle:").unwrap_or_else(|| panic!("no angle row: {texts:?}"));
+    let shown: f64 = texts[label + 1]
+        .replace(',', ".")
+        .chars()
+        .filter(|c| c.is_ascii_digit() || matches!(c, '.' | '-'))
+        .collect::<String>()
+        .parse()
+        .expect("a number");
+    let state = h.state();
+    let field = state.parts(RECT, 0.0).angle;
+    assert!((field - state.angle()).abs() > 1.0, "the top edge turns another way: {state:?}");
+    assert!((shown - field).abs() < 0.11, "the bubble shows {shown}, the field {field}");
+}
+
 #[trial]
 fn the_whole_enlarged_overflow_handle_grabs_in_a_turned_view_and_a_short_box_keeps_its_middle_handles() {
     let turned = |state: BoxState| {
