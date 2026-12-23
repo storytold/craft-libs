@@ -157,10 +157,12 @@ struct Pass<'a> {
     input_marked: bool,
     /// In a dimension context.
     dim: bool,
-    /// In a multileader context: whether its scale was passed and its body opened.
+    /// In a multileader context: whether its scale was passed, and whether its body is open or
+    /// was closed (by the input's own braces too).
     mleader: bool,
     mleader_scaled: bool,
     mleader_open: bool,
+    mleader_closed: bool,
 }
 
 impl<'a> Pass<'a> {
@@ -177,6 +179,7 @@ impl<'a> Pass<'a> {
             mleader: false,
             mleader_scaled: false,
             mleader_open: false,
+            mleader_closed: false,
         }
     }
 
@@ -211,26 +214,32 @@ impl<'a> Pass<'a> {
     /// A new record starts (`0` and its type): a multileader context body left open closes first,
     /// as acadrust writes it.
     fn record(&mut self, code_line: &str, value_line: &str, kind: &str) {
-        if self.mleader_open {
+        if self.to_acadrust && self.mleader_open {
             self.out.line_like("301", code_line);
             self.out.line_like("}", value_line);
         }
         self.marker = MARKED.iter().find(|(k, _)| *k == kind).map(|(_, m)| *m);
         (self.scaled, self.marked, self.input_marked) = (false, false, false);
         self.dim = kind.starts_with("ACDB_") && kind.ends_with(DIM);
-        (self.mleader, self.mleader_scaled, self.mleader_open) = (kind == MLEADER, false, false);
+        (self.mleader, self.mleader_scaled) = (kind == MLEADER, false);
+        (self.mleader_open, self.mleader_closed) = (false, false);
     }
 
     /// A group of a multileader context. Back to AutoCAD's layout, acadrust's marker and braces
-    /// go (true: the group is left out). To acadrust's, the body opens after the scale.
+    /// go (true: the group is left out). To acadrust's, the body opens after the scale, unless the
+    /// record has the marker and braces already: those are kept, and nothing is added to them.
     fn mleader_group(&mut self, code_line: &str, value_line: &str, code: &str, value: &str) -> bool {
-        let theirs = (code == "100" && value == "AcDbMLeaderObjectContextData")
-            || (code == "300" && value.starts_with("CONTEXT_DATA"))
-            || (code == "301" && value == "}");
-        if theirs && !self.to_acadrust {
-            return true;
+        let opens = code == "300" && value.starts_with("CONTEXT_DATA");
+        let closes = code == "301" && value == "}";
+        if opens || closes || (code == "100" && value == "AcDbMLeaderObjectContextData") {
+            if opens {
+                self.mleader_open = true;
+            } else if closes && self.mleader_open {
+                (self.mleader_open, self.mleader_closed) = (false, true);
+            }
+            return !self.to_acadrust;
         }
-        if self.to_acadrust && self.mleader_scaled && !self.mleader_open {
+        if self.to_acadrust && self.mleader_scaled && !self.mleader_open && !self.mleader_closed {
             self.out.line_like("300", code_line);
             self.out.line_like("CONTEXT_DATA{", value_line);
             self.mleader_open = true;
@@ -351,6 +360,20 @@ mod tests {
         let next = lines.iter().position(|l| *l == "ENDSEC").unwrap();
         assert!(open < close && close < next && lines.get(close - 1) == Some(&"301"), "{ours}");
         assert_eq!(to(&ours, false), autocad);
+    }
+
+    /// A multileader context already in acadrust's layout is left alone: its body isn't opened or
+    /// closed a second time, with or without the marker, and groups after its end stay outside.
+    #[test]
+    fn a_multileader_context_with_its_braces_is_left_alone() {
+        for marker in ["", "100\nAcDbMLeaderObjectContextData\n"] {
+            for after in ["", "340\n52\n 70\n1\n"] {
+                let text = format!(
+                    "  0\nACDB_MLEADEROBJECTCONTEXTDATA_CLASS\n  5\n90\n340\n51\n{marker}300\nCONTEXT_DATA{{\n 40\n1\n340\n11\n301\n}}\n{after}  0\nEOF"
+                );
+                assert_eq!(to(&text, true), text);
+            }
+        }
     }
 
     /// Text without a context, or that isn't UTF-8, is left as it is.
