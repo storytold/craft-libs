@@ -20,7 +20,7 @@ use crate::Format;
 use crate::error::CodecError;
 use crate::fidelity::Plan;
 use crate::image::{ChannelLayout, DecodeWarning, Image, Metadata, SampleType};
-use crate::options::{EncodeOptions, JpegFormat, Limits};
+use crate::options::{EncodeOptions, JpegFormat, Limits, alloc_empty, alloc_zeroed};
 use crate::resolution::{exif_resolution, export_exif, export_xmp, photoshop_resolution, xmp_resolution};
 
 const F: Format = Format::Jpeg;
@@ -59,6 +59,8 @@ pub(crate) struct JpegMeta {
     pub frame: Option<(u32, u32, u8)>,
     /// [`crate::JpegInfo::held_coefficients`] of the first SOFn and the first scan.
     pub held_coefficients: u64,
+    /// The part of [`Self::held_coefficients`] each component of that frame takes.
+    pub component_coefficients: Vec<u64>,
     /// Whether a component after the first in that frame has a larger horizontal or vertical
     /// sampling factor than the first (#12588).
     pub later_component_sampled_larger: bool,
@@ -95,12 +97,37 @@ fn validate_jpeg_rgba8_with_panic_policy(bytes: &[u8], max_pixels: u64, panic_ab
         if decoder.output_colorspace() != Some(ColorSpace::RGBA) || decoder.output_buffer_size() != Some(length) {
             return Err(CodecError::malformed(F, "unexpected RGBA output"));
         }
-        let mut output = Vec::new();
-        output.try_reserve_exact(length).map_err(|_| CodecError::LimitExceeded("could not allocate JPEG RGBA output".into()))?;
-        output.resize(length, 0);
+        let mut output = alloc_zeroed::<u8>(length)?;
+        check_room(&scan_metadata(bytes).component_coefficients)?;
         decoder.decode_into(&mut output).map_err(|error| CodecError::malformed(F, format_args!("{error:?}")))
     };
     std::panic::catch_unwind(decode).map_err(|_| CodecError::malformed(F, "JPEG decoder failed on this frame"))?
+}
+
+/// Checks that the system has the memory for `held`, the bytes of each component's coefficients
+/// ([`component_coefficients`]), by reserving a buffer for each, together, and giving them back.
+/// `zune-jpeg` allocates those buffers itself and unchecked, and a refused allocation there ends
+/// the process. Another thread can still take the memory in between.
+fn check_room(held: &[u64]) -> Result<(), CodecError> {
+    let room = |&bytes: &u64| alloc_empty::<u8>(usize::try_from(bytes).unwrap_or(usize::MAX));
+    held.iter().map(room).collect::<Result<Vec<_>, _>>().map(drop)
+}
+
+/// The samples of the frame whose headers `dec` has read, decoded into a buffer allocated
+/// fallibly. `held` is the frame's [`component_coefficients`], for which there must be room as
+/// well. `None` when `zune-jpeg` panics on the frame; its errors go through `map`.
+pub(crate) fn decode_samples(
+    dec: &mut zune_jpeg::JpegDecoder<ZCursor<&[u8]>>,
+    held: &[u64],
+    map: impl Fn(zune_jpeg::errors::DecodeErrors) -> CodecError,
+) -> Result<Option<Vec<u8>>, CodecError> {
+    let size = dec.output_buffer_size().ok_or_else(|| err("the frame has no size"))?;
+    let mut out = alloc_zeroed::<u8>(size)?;
+    check_room(held)?;
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| dec.decode_into(&mut out))) {
+        Ok(decoded) => decoded.map(|()| Some(out)).map_err(map),
+        Err(_) => Ok(None),
+    }
 }
 
 /// The first frame of `b` as [`crate::JpegInfo`], from its markers alone (see [`crate::jpeg_info`]).
@@ -121,9 +148,9 @@ pub(crate) fn info(b: &[u8]) -> Option<crate::JpegInfo> {
 /// rows as it reads (see [`crate::JpegInfo::held_coefficients`]), from the frame's header
 /// segment `seg` and the number of components in its first scan: per component, a 64-value
 /// block of `i16`s for each of its H × V blocks in every MCU (A.2), the MCUs covering the frame
-/// at the largest sampling factors. 0 for any other frame.
-fn held_coefficients(marker: u8, seg: &[u8], scan_components: Option<u8>) -> u64 {
-    let &[8, h0, h1, w0, w1, n, ref comps @ ..] = seg else { return 0 };
+/// at the largest sampling factors. Empty for any other frame.
+fn component_coefficients(marker: u8, seg: &[u8], scan_components: Option<u8>) -> Vec<u64> {
+    let &[8, h0, h1, w0, w1, n, ref comps @ ..] = seg else { return Vec::new() };
     // Progressive scans refine every block in turn; a sequential first scan without every
     // component leaves its rows unfinished until the scans that bring the others.
     let held = match marker {
@@ -132,7 +159,7 @@ fn held_coefficients(marker: u8, seg: &[u8], scan_components: Option<u8>) -> u64
         _ => false,
     };
     if !held {
-        return 0;
+        return Vec::new();
     }
     let (h, w) = (u64::from(u16::from_be_bytes([h0, h1])), u64::from(u16::from_be_bytes([w0, w1])));
     let factors: Vec<(u64, u64)> =
@@ -140,7 +167,7 @@ fn held_coefficients(marker: u8, seg: &[u8], scan_components: Option<u8>) -> u64
     let hmax = factors.iter().map(|f| f.0).max().unwrap_or(1).max(1);
     let vmax = factors.iter().map(|f| f.1).max().unwrap_or(1).max(1);
     let mcus = w.div_ceil(8 * hmax) * h.div_ceil(8 * vmax);
-    factors.iter().map(|&(fh, fv)| mcus * fh * fv * 64 * 2).sum()
+    factors.iter().map(|&(fh, fv)| mcus * fh * fv * 64 * 2).collect()
 }
 
 /// Bytes of DCT coefficients to budget for before decoding hostile `b`: the larger of
@@ -352,7 +379,8 @@ pub(crate) fn scan_metadata(b: &[u8]) -> JpegMeta {
         }
         i += 2 + len;
     }
-    m.held_coefficients = sof.map_or(0, |(marker, seg)| held_coefficients(marker, seg, scan_components));
+    m.component_coefficients = sof.map_or_else(Vec::new, |(marker, seg)| component_coefficients(marker, seg, scan_components));
+    m.held_coefficients = m.component_coefficients.iter().sum();
     m.dpi = photoshop_resolution(&photoshop)
         .filter(|&d| crate::resolution_probe::usable(d))
         .or_else(|| m.xmp.as_deref().and_then(xmp_resolution).filter(|&d| crate::resolution_probe::usable(d)))
@@ -741,10 +769,9 @@ pub(crate) fn decode(bytes: &[u8], limits: &Limits) -> Result<Image, CodecError>
     dec.set_options(dec.options().jpeg_set_out_colorspace(out_cs));
     // zune-jpeg 0.5 asserts on some subsampled four-component frames whose first component isn't
     // the largest (its upsampler's scratch row is sized from that component): craft-jpeg reads them.
-    let Ok(decoded) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| dec.decode())) else {
+    let Some(mut px) = decode_samples(&mut dec, &meta.component_coefficients, err)? else {
         return decode_whole(bytes, limits, meta, end, scan_bytes);
     };
-    let mut px = decoded.map_err(err)?;
     let expected = w as usize * h as usize * layout.channels();
     if px.len() < expected {
         return Err(err("short pixel buffer"));
@@ -1421,6 +1448,34 @@ mod tests {
     /// Return whether the JPEG begins with a JFIF APP0 segment.
     fn has_jfif_app0(bytes: &[u8]) -> bool {
         bytes.get(2..11) == Some(b"\xff\xe0\0\x10JFIF\0")
+    }
+
+    /// A JPEG whose pixels the system has no memory for is an error in each reader, not the end of
+    /// the process, and so is one whose coefficients `zune-jpeg` would hold for the whole picture
+    /// (a progressive one's) on top of them.
+    #[test]
+    fn a_refused_allocation_is_an_error_in_every_reader() {
+        use crate::options::refusal;
+        let limits = Limits::default();
+        let written = |components: u8, ty, progressive| {
+            let mut out = Vec::new();
+            let mut enc = jpeg_encoder::Encoder::new(&mut out, 90);
+            enc.set_progressive(progressive);
+            enc.encode(&vec![90; 40 * 24 * usize::from(components)], 40, 24, ty).unwrap();
+            out
+        };
+        let more_when_progressive = |components: u8, ty, read: &dyn Fn(&[u8]) -> Result<(), CodecError>| {
+            let [baseline, progressive] = [false, true].map(|p| {
+                let file = written(components, ty, p);
+                refusal::count(|| read(&file))
+            });
+            assert!(baseline > 0, "the pixels");
+            // Each component's coefficients are a buffer of their own.
+            assert_eq!(progressive, baseline + usize::from(components), "the coefficients");
+        };
+        more_when_progressive(4, jpeg_encoder::ColorType::Cmyk, &|b| crate::jpeg_inks::decode_jpeg_inks(b, &limits).map(drop));
+        more_when_progressive(4, jpeg_encoder::ColorType::Cmyk, &|b| decode(b, &limits).map(drop));
+        more_when_progressive(3, jpeg_encoder::ColorType::Rgb, &|b| validate_jpeg_rgba8(b, 40 * 24));
     }
 
     /// `info` reads the frame from the markers, and which decoder the file goes to.

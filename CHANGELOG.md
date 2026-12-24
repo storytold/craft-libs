@@ -1711,6 +1711,17 @@ Breaking (migrate as shown):
   frames it decodes, hidden ones included. `Decoder::frame_budget` returns what is left, and `Decoder::frame_samples`
   what a frame counts for.
 
+### craft-image-codecs, craft-jpeg: JPEG decoding and TIFF encoding report memory they cannot get
+
+- `decode` of a JPEG, `decode_jpeg_inks`, `validate_jpeg_rgba8`, `convert_samples`, `Image::from_u16`, `from_f16`,
+  `from_f32` and `from_normalized`, and `encode` to TIFF return `CodecError::LimitExceeded`, with a message that starts
+  with "cannot allocate", when the system refuses the memory for the picture. Such a refusal used to end the process.
+  For a JPEG whose coefficients the decoder holds for the whole picture, as for a progressive one, there must be room
+  for those as well.
+- `craft_jpeg::decode` and `decode_reduced` return `Error::LimitExceeded` the same way.
+- Converting an `Image` through floating point no longer makes two `f32` copies of the whole picture. The bytes it
+  returns are the same.
+
 ### craft-image-codecs, craft-heif: grid tiles are decoded once
 
 - A picture that several cells of an AVIF or HEIF grid show is decoded once, so a small file that lists one tile
