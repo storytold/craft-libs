@@ -12,6 +12,8 @@
 //! printer DC created with the ticket's DEVMODE, and the job is followed in the spooler until it
 //! prints. `winprint` and `winsafe` wrap the Win32 and WinRT calls, so there is no `unsafe` here.
 
+pub(crate) mod drawn;
+
 use std::borrow::Cow;
 use std::io::Write as _;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
