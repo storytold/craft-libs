@@ -568,8 +568,8 @@ impl<'a> ToolContext<'a> {
 
     /// [`set_view`](Self::set_view) for a change that eases to `view` as a zoom step
     /// ([`ZoomAnimation`](super::ZoomAnimation), [`spec::ZOOM_STEP`](crate::runtime::motion::spec::ZOOM_STEP)),
-    /// keeping `anchor` (a document point and the screen point it stays at) fixed on the way. It returns nothing, as it
-    /// always has; [`ease_view_token`](Self::ease_view_token) is the same call that returns the ease's token.
+    /// keeping `anchor` (a document point and the screen point it stays at) fixed on the way.
+    /// [`ease_view_token`](Self::ease_view_token) is the same call that returns the ease's token.
     pub fn ease_view(&mut self, view: CanvasView, anchor: Option<(Point, Pos2)>) {
         self.ease_view_token(view, anchor);
     }
@@ -1275,7 +1275,7 @@ pub(crate) mod rotation_request_trials {
     #[trial]
     fn ease_view_returns_nothing_and_ease_view_token_numbers_each_ease() {
         let view = CanvasView::new(Rect::NOTHING, Point::ZERO, 1.0);
-        // The public signature of `ease_view` is unchanged: a function pointer of the old type still accepts it.
+        // `ease_view` returns `()`: a function pointer of that type accepts it.
         let old: fn(&mut ToolContext<'static>, CanvasView, Option<(Point, Pos2)>) = ToolContext::ease_view;
         let mut cx = ToolContext::new(Rect::NOTHING, None);
         old(&mut cx, view, None);
