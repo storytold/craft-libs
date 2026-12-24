@@ -717,9 +717,13 @@ impl Container for Dialog<'_> {
     }
 
     /// The refusal notice, under the body and above the footer: the reason is read in every run, after the body ran.
+    /// Then, in an OS window of its own, the dialogs a host opened over this one.
     fn body_end(&mut self, ui: &mut Ui, _cx: &mut BodyCx<'_>) {
         if let Some(reason) = self.refusal.as_mut().and_then(|reason| reason()) {
             Notice::new(Tone::Bad, reason).layout(NoticeLayout::Inline).show(ui);
+        }
+        if matches!(self.props.mount, Mount::Viewport { .. }) {
+            super::host::show_in_window(ui);
         }
     }
 

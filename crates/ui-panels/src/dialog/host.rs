@@ -5,11 +5,12 @@
 //! reads them. A dialog's own container binds its open state to the dialog's entry in the host.
 
 use std::any::{Any, TypeId};
+use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::fmt;
 use std::ops::{Deref, DerefMut};
 
-use egui::{Context, Ui};
+use egui::{Context, Ui, ViewportId};
 use serde_json::Value;
 
 use super::held::HeldOk;
@@ -533,6 +534,76 @@ impl DerefMut for OpenedDialog {
     }
 }
 
+thread_local! {
+    /// The dialogs opened over the dialog the host shows now, for that dialog's own OS window to show
+    /// ([`show_in_window`]). A window's pass runs inside the host's, on this thread.
+    static OVER_WINDOW: RefCell<Option<OverWindow>> = const { RefCell::new(None) };
+}
+
+/// The dialogs opened over one dialog, off the host's list while that dialog shows.
+struct OverWindow {
+    /// The window the host runs in: a dialog drawn there leaves these to the host.
+    host: ViewportId,
+    stack: DialogStack,
+    /// Bottom first.
+    dialogs: Vec<OverDialog>,
+    /// Whether the dialog's own window showed them in this pass.
+    shown: bool,
+}
+
+/// One of [`OverWindow`]'s dialogs, and how its shows of this pass ended.
+struct OverDialog {
+    /// Its index in the host's list.
+    at: usize,
+    opened: OpenedDialog,
+    id: DialogId,
+    place: usize,
+    values: Option<crate::runtime::env::AppValues>,
+    result: Option<Box<dyn Any + Send>>,
+    child: Option<Box<dyn AnyStackDialog>>,
+}
+
+/// Shows the dialogs opened over the running host dialog in that dialog's own OS window, from its body: the host's
+/// window lies under it and would show them covered. Does nothing in the host's window, where the host shows them.
+pub(super) fn show_in_window(ui: &mut Ui) {
+    if ui.is_sizing_pass() {
+        return;
+    }
+    let ctx = ui.ctx().clone();
+    let (window, opener) = (ctx.viewport_id(), ctx.parent_viewport_id());
+    // The window opened from the host's is the dialog's own; one opened from inside the dialog is not.
+    let Some(mut over) = OVER_WINDOW.with(|slot| slot.borrow_mut().take_if(|over| window != over.host && opener == over.host)) else { return };
+    over.shown = true;
+    let stack = &over.stack;
+    // A dialog that finished in an earlier run of the body in this frame stays closed.
+    for dialog in over.dialogs.iter_mut().filter(|dialog| dialog.result.is_none()) {
+        let OverDialog { opened, id, place, values, .. } = dialog;
+        let shown = crate::runtime::overlay::stack_place(ui, *place, *id, id.with(0_usize), |ui| show_with(ui, values.clone(), &mut **opened, stack));
+        if let Some(child) = dialog.opened.take_child_erased() {
+            dialog.child = Some(child);
+        }
+        if shown.is_some() {
+            // Its layers are this window's, so they end here.
+            crate::runtime::overlay::end_stack_dialog(&ctx, dialog.id);
+            dialog.result = shown;
+        }
+    }
+    OVER_WINDOW.with(|slot| *slot.borrow_mut() = Some(over));
+}
+
+/// Shows `dialog` with `values`, those its key has over the app's own.
+fn show_with(
+    ui: &mut Ui,
+    values: Option<crate::runtime::env::AppValues>,
+    dialog: &mut dyn AnyStackDialog,
+    stack: &DialogStack,
+) -> Option<Box<dyn Any + Send>> {
+    match values {
+        Some(values) => crate::runtime::env::with_env(ui, |overrides| overrides.values = values, |ui| dialog.show_erased(ui, stack)),
+        None => dialog.show_erased(ui, stack),
+    }
+}
+
 /// One open dialog as automation sees it ([`DialogHost::open_dialogs`]).
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
@@ -671,7 +742,8 @@ impl DialogHost {
     }
 
     /// Opens `dialog` as a child of `parent`: shown over it, disabled with it, closed when the
-    /// parent closes (a contour editor from Layer Style).
+    /// parent closes (a contour editor from Layer Style). Over a [`Dialog`](super::Dialog) in an OS window of its own
+    /// it shows in that window, which would cover it in the host's.
     pub fn open_child<D: StackDialog>(&mut self, dialog: D, parent: DialogId) -> DialogId {
         self.open_with_parent(Box::new(dialog), Some(parent))
     }
@@ -713,17 +785,21 @@ impl DialogHost {
             let Some(at) = self.position_by_id(id) else { continue };
             // The dialog's own ids: by its id, and by how many dialogs of the same id are under it.
             let scope = id.with(shown_ids[..place].iter().filter(|&&under| under == id).count());
+            let over = self.take_over_window(&ctx, at, shown_ids.len(), &pending);
+            // A host run inside a dialog's body puts its own dialogs here for its run.
+            let outer = OVER_WINDOW.with(|slot| slot.replace(over));
+            let values = self.values_of(at);
             let stack = &self.stack;
             let dialog = &mut self.open[at];
             let opener = dialog.opener;
-            let values = dialog.look_key().and_then(|key| self.key_values.iter().find(|(at, _)| *at == key)).map(|(_, values)| values.clone());
-            let shown = crate::runtime::overlay::stack_place_from(ui, place, id, scope, opener, |ui| match values {
-                Some(values) => crate::runtime::env::with_env(ui, |overrides| overrides.values = values, |ui| dialog.show_erased(ui, stack)),
-                None => dialog.show_erased(ui, stack),
-            });
+            let shown = crate::runtime::overlay::stack_place_from(ui, place, id, scope, opener, |ui| show_with(ui, values, &mut **dialog, stack));
             // The child is taken after every show, so a request is never left for a later pass; a dialog that just
             // finished would close its child with it, so its request is dropped.
             let child = dialog.take_child_erased();
+            if let Some(over) = OVER_WINDOW.with(|slot| slot.replace(outer)) {
+                shown_ids.extend(self.put_back(&ctx, over));
+                pending = self.stack.ids().filter(|id| pending.contains(id) && !shown_ids.contains(id)).collect();
+            }
             let Some(result) = shown else {
                 if let Some(child) = child {
                     // The child is not on this run's `ids`, so it shows from the next pass, as any open during the run.
@@ -745,6 +821,69 @@ impl DialogHost {
         if self.open_next_queued() {
             crate::runtime::frame::request_repaint(&ctx);
         }
+    }
+
+    /// The app values the dialogs of the dialog's key show with ([`key_env`](DialogHost::key_env)).
+    fn values_of(&self, at: usize) -> Option<crate::runtime::env::AppValues> {
+        let key = self.open[at].look_key()?;
+        self.key_values.iter().find(|(at, _)| *at == key).map(|(_, values)| values.clone())
+    }
+
+    /// Takes the dialogs opened over the one at `at`, its children and theirs, off the list while it shows, as far as
+    /// they are still to show in this pass; their places start at `place`. `None` when there is none. Every one comes
+    /// after its parent on the list, so `at` stays the parent's index.
+    fn take_over_window(&mut self, ctx: &Context, at: usize, place: usize, pending: &VecDeque<DialogId>) -> Option<OverWindow> {
+        let mut family = vec![self.open[at].serial];
+        let mut taken = Vec::new();
+        for next in at + 1..self.open.len() {
+            let dialog = &self.open[next];
+            if dialog.parent.and_then(|(_, serial)| serial).is_some_and(|parent| family.contains(&parent)) {
+                family.push(dialog.serial);
+                if pending.contains(&dialog.id()) && self.position_by_id(dialog.id()) == Some(next) {
+                    taken.push((next, self.values_of(next)));
+                }
+            }
+        }
+        if taken.is_empty() {
+            return None;
+        }
+        let last = place + taken.len();
+        // From the last one down, so the indexes before it hold.
+        let mut dialogs: Vec<OverDialog> = Vec::with_capacity(taken.len());
+        for (back, (at, values)) in taken.into_iter().rev().enumerate() {
+            let opened = self.open.remove(at);
+            dialogs.push(OverDialog { at, id: opened.id(), opened, place: last - 1 - back, values, result: None, child: None });
+        }
+        dialogs.reverse();
+        Some(OverWindow { host: ctx.viewport_id(), stack: self.stack.clone(), dialogs, shown: false })
+    }
+
+    /// Puts the dialogs of [`take_over_window`](DialogHost::take_over_window) back where they stood and settles those
+    /// their parent's window showed. Returns the ids it showed; none when the host is to show them itself.
+    fn put_back(&mut self, ctx: &Context, over: OverWindow) -> Vec<DialogId> {
+        let mut settled = Vec::new();
+        for dialog in over.dialogs {
+            settled.push((dialog.id, dialog.opened.serial, dialog.result, dialog.child));
+            self.open.insert(dialog.at, dialog.opened);
+        }
+        if !over.shown {
+            return Vec::new();
+        }
+        let shown = settled.iter().map(|(id, ..)| *id).collect();
+        for (id, serial, result, child) in settled {
+            // A dialog whose parent finished in this pass closed with it.
+            let Some(at) = self.open.iter().position(|dialog| dialog.serial == serial) else { continue };
+            match (result, child) {
+                (Some(result), _) => {
+                    let (mut dialog, _) = self.remove_at(at);
+                    self.store_result(&mut dialog, result);
+                    self.cancel_orphans(Some(ctx));
+                }
+                (None, Some(child)) => _ = self.open_with_parent(child, Some(id)),
+                (None, None) => {}
+            }
+        }
+        shown
     }
 
     /// Takes the open dialog at `at` off the host and the stack; [`cancel_orphans`](DialogHost::cancel_orphans) then
@@ -771,8 +910,8 @@ impl DialogHost {
                 && self.position_by_id(dialog.id()) != Some(at)
                 && !self.finishing_ancestor(at)
         }) {
+            let values = self.values_of(at);
             let dialog = &mut self.open[at];
-            let values = dialog.look_key().and_then(|key| self.key_values.iter().find(|(at, _)| *at == key)).map(|(_, values)| values.clone());
             let result = match values {
                 Some(values) => crate::runtime::env::with_env(ui, |overrides| overrides.values = values, |ui| dialog.confirm_in_erased(ui)),
                 None => dialog.confirm_in_erased(ui),
