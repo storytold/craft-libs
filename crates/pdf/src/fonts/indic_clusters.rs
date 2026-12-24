@@ -193,9 +193,10 @@ fn is_cluster(text: &str) -> bool {
     }
 }
 
-/// Whether `c` is a nukta: every Indic block has one at offset 0x3C, and Gujarati three more.
+/// Whether `c` is a nukta: at offset 0x3C of an Indic block, except in Malayalam, which has a kind
+/// of virama there; Gujarati has three more.
 fn is_nukta(c: char) -> bool {
-    (IndicClusters::may_start(c) && u32::from(c) & 0x7F == 0x3C) || matches!(c, '\u{0AFD}'..='\u{0AFF}')
+    (IndicClusters::may_start(c) && u32::from(c) & 0x7F == 0x3C && c != '\u{0D3C}') || matches!(c, '\u{0AFD}'..='\u{0AFF}')
 }
 
 /// Whether `c` is a virama, at offset 0x4D of every Indic block.
@@ -236,7 +237,8 @@ fn is_consonant(c: char) -> bool {
 /// can give that text to the plain क it draws beside the reph. A half form (a cluster ending in a virama) belongs only before a
 /// consonant other than RA, or an explicit ZWJ: at the end of a word (पश्चात्) the halant shows,
 /// and before RA (क्र) the font draws RA below. Neither belongs before a ZWJ or ZWNJ that makes
-/// an eyelash RA or an explicit halant form; a glyph whose own text has the joiner is that form.
+/// an eyelash RA or an explicit halant form; a glyph whose own text has the joiner is that form,
+/// except in Telugu, where RA + virama + ZWJ is how a reph is written.
 fn cluster_fits(cluster: &str, next: Option<char>, reph: bool) -> bool {
     let offset = |c: char| u32::from(c) & 0x7F;
     let same_block = |c: char, of: char| u32::from(c) & !0x7F == u32::from(of) & !0x7F;
@@ -244,6 +246,9 @@ fn cluster_fits(cluster: &str, next: Option<char>, reph: bool) -> bool {
     let (Some(first), Some(last)) = (chars.next(), cluster.chars().last()) else { return false };
     let reph_start = has_reph(first) && chars.next().is_some_and(is_virama);
     let third = chars.next();
+    if !reph && cluster.starts_with("\u{0C30}\u{0C4D}\u{200D}") {
+        return false;
+    }
     if reph_start && !third.is_some_and(is_joiner) {
         if !reph {
             return false;
@@ -339,6 +344,26 @@ mod tests {
             assert_eq!(clusters.find(&format!("{reph}{ka}"), false, [], |_, _| true), None, "{reph}");
             assert_eq!(clusters.find(reph, true, [], |_, _| true), Some((7, reph.len())), "{reph}");
         }
+    }
+
+    /// Telugu writes its reph with a ZWJ; without one, RA joins a cluster like any consonant.
+    #[test]
+    fn telugus_reph_has_a_joiner() {
+        let (reph, longer, ka) = ("\u{0C30}\u{0C4D}\u{200D}", "\u{0C30}\u{0C4D}\u{200D}\u{0C15}", "\u{0C30}\u{0C4D}\u{0C15}");
+        for text in [reph, longer] {
+            let clusters = IndicClusters::new([(7, text)], std::iter::empty(), |_, _| true);
+            assert_eq!(clusters.find(longer, false, [], |_, _| true), None);
+            assert_eq!(clusters.find(longer, true, [], |_, _| true), Some((7, text.len())));
+        }
+        let clusters = IndicClusters::new([(7, ka)], std::iter::empty(), |_, _| true);
+        assert_eq!(clusters.find(ka, false, [], |_, _| true), Some((7, ka.len())));
+    }
+
+    /// Malayalam's sign at the usual place of a nukta is a virama, so it makes no nukta form.
+    #[test]
+    fn malayalams_circular_virama_is_no_nukta() {
+        assert!(!is_cluster("\u{0D15}\u{0D3C}"));
+        assert!(is_cluster("\u{0D15}\u{0D4D}\u{0D15}"));
     }
 
     /// Gujarati's extra nuktas join clusters, from an entry and from ranges of two and three units.
