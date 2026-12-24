@@ -5,15 +5,15 @@
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
 
-use craft_behavior::geometry::quad::{self, BoxAllow, BoxDrag, BoxPart, BoxRules, BoxState, Reading, ScaleRule, TransformMode};
+use craft_behavior::geometry::quad::{self, BoxAllow, BoxDrag, BoxPart, BoxRules, BoxState, Parts, Reading, ScaleRule, TransformMode};
 use craft_behavior::geometry::{SNAP_PX, SnapKind, SnapKinds, SnapLine, SnapSuspend};
 use craft_behavior::kurbo::{Point, Rect as DocRect, Vec2 as DocVec};
 use craft_behavior::{
-    Axis, CancelReason, CanvasView, Cursor, CursorBadge, CursorIcon, CursorPriority, GesturePhase, HitLevel, HitPriority, HitShape, Intent, Metrics,
-    NavShape, PaintedCursor, PartKey, PartRef, PointerButton, PressPhase, Roving, Sense, resize_cursor,
+    Axis, CancelReason, CanvasView, Cursor, CursorBadge, CursorIcon, CursorPriority, GesturePhase, HitLevel, HitPriority, HitShape, IconId, Intent,
+    Metrics, NavShape, PaintedCursor, PartKey, PartRef, PointerButton, PressPhase, Roving, Sense, resize_cursor,
 };
 use craft_keymap::Mods;
-use craft_ui::canvas::{CanvasSpace, GestureSnap, Snap, canvas_snap, canvas_space, readout};
+use craft_ui::canvas::{CanvasSpace, GestureSnap, ReadoutLead, Snap, canvas_snap, canvas_space, readout};
 use craft_ui::contract::{
     Access, Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, Focus as _, MeasureCx, Name, Outcome, PaintUi, PartsCx, Pointer as _,
     Props as _, Remember as _, Role, Styled as _, WordSetCx as _,
@@ -1159,17 +1159,28 @@ impl<'a> TransformBox<'a> {
         self.held_reading.map_or(Reading::new(self.skew_v, false), |held| now.reading_after(at_press, held, self.start))
     }
 
-    /// The rows of the readout of a drag of `part`: the box `now` against the box `at_press`.
-    fn readout_rows(&self, cx: &Cx<'_, Self>, space: &CanvasSpace, part: BoxPart, now: &BoxState, at_press: &BoxState) -> Vec<(Label, String)> {
+    /// The rows of the readout of a drag of `part` that does `kind`: the box `now` against the box `at_press`.
+    fn readout_rows(
+        &self,
+        cx: &Cx<'_, Self>,
+        space: &CanvasSpace,
+        (part, kind): (BoxPart, Option<BoxDrag>),
+        now: &BoxState,
+        at_press: &BoxState,
+    ) -> Vec<(ReadoutLead, String)> {
         let words = cx.words::<TransformBoxWords>();
         let units = cx.env.units();
-        let row = |label: &Label, value: String| (label.clone(), value);
+        let row = |label: &Label, value: String| (ReadoutLead::from(label.clone()), value);
         let rotating = part == BoxPart::Outside
             || (matches!(part, BoxPart::Corner(_) | BoxPart::Edge(_)) && self.rules.effective_mode() == TransformMode::Rotate);
         if rotating {
             // The Angle field's reading, which a distorted box takes from its longer side.
             let angle = now.parts_read(self.start, self.reading(now, at_press)).angle;
             return vec![row(&words.readout_angle, units.text(UnitKind::Degrees, fixed(angle, 1), 1..=1))];
+        }
+        if matches!(kind, Some(BoxDrag::Skew | BoxDrag::SlideCorner | BoxDrag::Distort | BoxDrag::Perspective)) {
+            let skew = shown_skew(&now.parts_read(self.start, self.reading(now, at_press)));
+            return vec![(SKEW_ICON.into(), units.text(UnitKind::Degrees, fixed(skew, 1), 1..=1))];
         }
         match part {
             BoxPart::Inside => {
@@ -1368,7 +1379,8 @@ impl<'a> TransformBox<'a> {
         let style = cx.style;
         let (next, lines) = self.proposal(space, snap, grip, pos, mods);
         self.report.snapped = lines;
-        grip.rotating = self.rules.drag_kind(grip.part, drag_mods(mods, suspend_key(snap))) == Some(BoxDrag::Rotate);
+        let kind = self.rules.drag_kind(grip.part, drag_mods(mods, suspend_key(snap)));
+        grip.rotating = kind == Some(BoxDrag::Rotate);
         if grip.rotating {
             // Only this pass's pointer phase advances the sum; a second pass has no movement event.
             let step = (next.angle() - grip.last.angle() + 180.0).rem_euclid(360.0) - 180.0;
@@ -1377,7 +1389,7 @@ impl<'a> TransformBox<'a> {
         }
         grip.last = next;
         cx.propose(next);
-        let rows = self.readout_rows(cx, space, grip.part, &next, &grip.start);
+        let rows = self.readout_rows(cx, space, (grip.part, kind), &next, &grip.start);
         readout(&*cx, pos, &rows);
         let acting = drag_mods(mods, suspend_key(snap));
         let cursor = self.cursor(&CursorLook { space, screen: &on_screen(&space.view, &next), style }, grip.part, pos, acting, true);
@@ -2766,6 +2778,15 @@ fn on_pixel_grid(state: BoxState) -> BoxState {
         && (rounded[1].x - rounded[0].x).abs() >= 1.0
         && (rounded[3].y - rounded[0].y).abs() >= 1.0;
     if upright && ok { BoxState::new(rounded, state.pivot) } else { state }
+}
+
+/// The icon of the skew angle in the readout of a drag: the suite's slanted box.
+const SKEW_ICON: IconId = IconId::new("skew_horizontal");
+
+/// The skew a drag's readout shows, in degrees: the H skew, or the V skew while the H skew field, which has two
+/// decimals, shows 0.
+fn shown_skew(parts: &Parts) -> f64 {
+    if fixed(parts.skew_h, 2) == 0.0 { parts.skew_v } else { parts.skew_h }
 }
 
 /// `v` rounded to `places` decimals, with no negative zero (a hair below zero never reads "-0").

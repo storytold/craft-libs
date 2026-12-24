@@ -811,6 +811,29 @@ fn a_scale_drag_reads_its_size_in_the_ruler_unit_and_percent_only_in_percent_rul
     assert!(width.contains("150.0") && width.contains('%'), "the scale in percent: {width:?} in {texts:?}");
 }
 
+/// A skew, distort or perspective drag has one row, the skew angle behind an icon, and follows the pointer.
+#[trial]
+fn a_drag_that_leans_the_box_reads_its_skew_angle() {
+    let cases = [
+        (TransformMode::Skew, Point::new(200.0, 80.0), (28.0, 0.0), "-11.3°"),
+        (TransformMode::Distort, Point::new(100.0, 80.0), (28.0, 14.0), "0.0°"),
+        (TransformMode::Perspective, Point::new(100.0, 80.0), (28.0, 0.0), "11.3°"),
+    ];
+    for (mode, from, (dx, dy), want) in cases {
+        let mut h = harness(BoxState::from_rect(RECT), |config| config.rules.mode = mode);
+        let start = h.screen(from);
+        frame(&mut h, vec![pointer::moved(start)]);
+        frame(&mut h, vec![pointer::press(start)]);
+        let texts = |h: &Harness| h.fixture.texts().iter().map(|run| run.text.clone()).collect::<Vec<_>>();
+        frame(&mut h, vec![pointer::moved(start + by(dx / 2.0, dy / 2.0))]);
+        let halfway = texts(&h);
+        frame(&mut h, vec![pointer::moved(start + by(dx, dy))]);
+        let shown = texts(&h);
+        assert_eq!(shown, [want], "{mode:?}");
+        assert_eq!(halfway != shown, want != "0.0°", "{mode:?} is live: {halfway:?}");
+    }
+}
+
 /// The bubble of a rotate drag shows the Angle field's value: a distorted box is read from its longer bottom.
 #[trial]
 fn a_rotate_drag_of_a_distorted_box_reads_the_angle_fields_value() {

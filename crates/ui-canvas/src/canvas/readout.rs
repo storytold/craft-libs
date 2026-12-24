@@ -1,7 +1,7 @@
 //! The readout: values beside the pointer during a canvas gesture ("W 120 px", "Angle 15 deg").
 
 use super::words::CanvasWords;
-use crate::contract::ghost::ReadoutCorner;
+use crate::contract::ghost::{ReadoutCorner, ReadoutLead};
 use crate::contract::{CxCore, ghost};
 use crate::runtime::env::{Env, EnvValue, Label, Units};
 use egui::{Context, Pos2};
@@ -17,10 +17,10 @@ impl EnvValue for ShowReadouts {
     }
 }
 
-/// Paints rows of a label and a value beside the pointer at `at` ([`ghost::readout_at`]), at the root env's
+/// Paints rows of a label or icon and a value beside the pointer at `at` ([`ghost::readout_at`]), at the root env's
 /// [`ReadoutCorner`], in the env of `cx`'s region, for this pass only: a gesture calls it each pass it runs. The readout
 /// takes no input. No rows paint nothing.
-pub fn readout(cx: &CxCore<'_>, at: Pos2, rows: &[(Label, String)]) {
+pub fn readout<L: Clone + Into<ReadoutLead>>(cx: &CxCore<'_>, at: Pos2, rows: &[(L, String)]) {
     if !shown(&cx.ctx) {
         return;
     }
