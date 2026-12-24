@@ -717,6 +717,69 @@ fn a_value_control_completes_a_notch_in_a_pass_whose_next_turn_is_anothers() {
     assert_eq!(seen.borrow().iter().map(|share: &Wheel| share.lines.y).collect::<Vec<_>>(), [-1.0], "two halves make a notch: {seen:?}");
 }
 
+/// A point on the lone [`Stepper`] of a window.
+const ON_STEPPER: Pos2 = Pos2::new(100.0, 60.0);
+
+/// The notches a held value control steps by over `frames`, after half a notch down in an earlier one, and whether the
+/// last share it takes ends its turn. A notch under Shift is ten.
+fn steps_after_half_a_notch(frames: &[&[Event]]) -> (f32, bool) {
+    let seen = RefCell::new(Vec::new());
+    let mut show_frame = |ui: &mut Ui| {
+        let control = Stepper { common: Common::new(), took: &seen }.id_salt("ending_turn_control").show(ui);
+        assert!(control.rect.contains(ON_STEPPER), "CONTROL: the pointer is on the control: {:?}", control.rect);
+        register(ui.ctx(), WheelTaker::new(control.id, control.rect).vertical(true).value(true).notch(WheelNotch::Points(NOTCH)));
+    };
+    let mut runner = Frames::new();
+    runner.idle(2, &mut show_frame);
+    let part = swipe(-NOTCH / 2.0, TouchPhase::Move, MouseWheelSource::Unknown);
+    for event in [pointer::moved(ON_STEPPER), pointer::press(ON_STEPPER), part] {
+        runner.frame(vec![event], &mut show_frame);
+    }
+    for events in frames {
+        runner.frame(events.to_vec(), &mut show_frame);
+    }
+    // An end that a step of its pass holds back comes in the next one.
+    runner.frame(Vec::new(), &mut show_frame);
+    let seen = seen.borrow();
+    let steps = |share: &Wheel| match share.phase {
+        WheelPhase::End | WheelPhase::Cancel => 0.0,
+        _ if share.scroll.y == 0.0 => 0.0,
+        _ => share.lines.y.abs() * share.scroll.y.signum() * if share.mods.shift { 10.0 } else { 1.0 },
+    };
+    (seen.iter().map(steps).sum(), seen.last().is_some_and(|share| share.phase == WheelPhase::End))
+}
+
+/// A value control counts each turn's notches on its own, whether the end of one and the start of the next come in one
+/// pass or in passes of their own: the turn that ends completes the part notch it left before, and the next turn starts
+/// from no part.
+#[trial]
+fn a_turn_that_ends_in_a_pass_with_the_next_one_completes_its_own_part_notch() {
+    let (go, end) = (TouchPhase::Move, TouchPhase::End);
+    let turn = |notches: f32, phase| swipe(notches * NOTCH, phase, MouseWheelSource::Unknown);
+    let momentum = |notches: f32| swipe(notches * NOTCH, go, MouseWheelSource::Momentum);
+    let shifted = |notches: f32| wheel_event(MouseWheelUnit::Point, Vec2::new(0.0, notches * NOTCH), go, Modifiers::SHIFT);
+    for (name, passes, count) in [
+        ("an end with motion", vec![vec![turn(-0.5, end), turn(-0.25, go)]], -1.0),
+        ("a part under Shift after the end", vec![vec![turn(-0.5, end), shifted(-0.25)]], -1.0),
+        ("a notch under Shift after parts", vec![vec![turn(-0.25, end), shifted(-1.0)]], -10.0),
+        ("motion before the end", vec![vec![turn(-0.5, go), turn(0.0, end), turn(-0.25, go)]], -1.0),
+        ("a turn back after the end", vec![vec![turn(-0.5, end), turn(0.25, go)]], -1.0),
+        ("a whole notch back after the end", vec![vec![turn(-0.5, end), turn(1.0, go)]], 0.0),
+        ("parts of two turns", vec![vec![turn(-0.25, end), turn(-0.75, go)]], 0.0),
+        ("the next turn's part in a later pass", vec![vec![turn(-0.5, end), turn(-0.25, go)], vec![turn(-0.75, go)]], -2.0),
+        ("momentum after the end", vec![vec![turn(-0.5, end), momentum(-0.75)], vec![momentum(-0.25)]], -2.0),
+        ("three turns", vec![vec![turn(-0.5, end), turn(-1.25, end), turn(-0.75, go)], vec![turn(-0.25, go)]], -3.0),
+        // The motion of the two turns cancels in their share, and the end after the release still waits for the step.
+        ("a turn back that ends too", vec![vec![turn(-0.5, end), turn(0.5, go), pointer::release(ON_STEPPER), turn(0.0, end)]], -1.0),
+    ] {
+        let apart: Vec<&[Event]> = passes.iter().flat_map(|events| events.chunks(1)).collect();
+        let (steps, ends) = steps_after_half_a_notch(&apart);
+        assert_eq!(steps, count, "CONTROL: {name}, each event in a pass of its own");
+        let together: Vec<&[Event]> = passes.iter().map(Vec::as_slice).collect();
+        assert_eq!(steps_after_half_a_notch(&together), (count, ends), "{name}, in one pass");
+    }
+}
+
 /// Two swipes of one view in a pass are one share of it, which gathers the motion of both and is claimed whole, also
 /// when the mouse wheel stepped a value control between them.
 #[trial]

@@ -3,7 +3,7 @@
 use std::borrow::Cow;
 use std::collections::BTreeSet;
 
-use skrifa::charmap::Charmap;
+use craft_font_cmap::CharacterMap;
 use skrifa::raw::ps::cff::CffFontRef;
 use skrifa::raw::tables::cmap::{Cmap, CmapSubtable, DefaultUvs, NonDefaultUvs, PlatformId, SequentialMapGroup, SubHeader};
 use skrifa::raw::tables::glyf::{CompositeGlyphFlags, Glyph};
@@ -11,7 +11,7 @@ use skrifa::raw::tables::name::{Encoding, Name, NameRecord};
 use skrifa::raw::types::{BigEndian, Version16Dot16};
 use skrifa::raw::{FontData, FontRead, TableProvider, tables::compute_checksum};
 use skrifa::string::{LocalizedString, StringId};
-use skrifa::{FontRef, GlyphId, MetadataProvider, Tag};
+use skrifa::{FontRef, GlyphId, Tag};
 
 use crate::{MAX_FILE_BYTES, Woff2DecodeError, WoffDecodeError, decode_woff, decode_woff2};
 
@@ -96,9 +96,10 @@ pub struct FontInspection {
     pub names_partial: bool,
     pub units_per_em: u16,
     /// The text reader's nominal Unicode mappings, at most 131,072. Unmapped glyphs and variation
-    /// sequences are outside this list. Symbol-only fonts have no Unicode mappings here.
+    /// sequences are outside this list. A font with only a Mac Roman map lists the characters of its
+    /// codes. Symbol-only fonts have no Unicode mappings here.
     pub mappings: Vec<FontMapping>,
-    /// The font has no supported Unicode map, has a further Unicode map in an unsupported format, or maps
+    /// The font has no supported character map, has a further Unicode map in an unsupported format, or maps
     /// an invalid scalar, or the mapping limit was reached. Absence from a partial mapping list is inconclusive.
     pub coverage_partial: bool,
     /// Feature tags reported by the shared OpenType feature reader, sorted and deduplicated.
@@ -171,9 +172,30 @@ pub fn inspect_font(bytes: &[u8]) -> Result<FontInspection, FontPreflightError> 
     let style = name(17).or_else(|| name(2));
     let postscript_name = name(6);
     let units_per_em = font.head().map_err(|_| TableData(HEAD))?.units_per_em();
+    let (mappings, coverage_partial) = nominal_mappings(&font, preflight.glyphs)?;
+    let layout = craft_font_info::read_layout_tags(&sfnt, 0).map_err(|_| Directory)?;
+    Ok(FontInspection {
+        preflight,
+        sfnt_format,
+        family,
+        style,
+        postscript_name,
+        names_partial,
+        units_per_em,
+        mappings,
+        coverage_partial,
+        layout_features: layout.tags,
+        layout_features_partial: layout.partial,
+    })
+}
+
+/// Read the validated nominal mapping and default advance, bounded for a character browser or inspection report.
+pub(super) fn nominal_mappings(font: &FontRef<'_>, glyphs: u16) -> Result<(Vec<FontMapping>, bool), FontPreflightError> {
+    use FontPreflightError::TableData;
+
     let hmtx = font.hmtx().map_err(|_| TableData(HMTX))?;
     let metrics = hmtx.h_metrics();
-    let charmap = font.charmap();
+    let charmap = CharacterMap::new(font);
     let cmap = font.cmap().map_err(|_| TableData(CMAP))?;
     let mut coverage_partial = !charmap.has_map() || charmap.is_symbol() || has_unlisted_mappings(&cmap, &charmap);
     let mut mappings = Vec::new();
@@ -191,32 +213,19 @@ pub fn inspect_font(bytes: &[u8]) -> Result<FontInspection, FontPreflightError> 
                 continue;
             };
             let glyph = u16::try_from(glyph.to_u32()).map_err(|_| TableData(CMAP))?;
-            if glyph >= preflight.glyphs {
+            if glyph >= glyphs {
                 return Err(TableData(CMAP));
             }
             let advance = metrics.get(usize::from(glyph)).or_else(|| metrics.last()).ok_or(TableData(HMTX))?.advance();
             mappings.push(FontMapping { character, glyph, advance });
         }
     }
-    let layout = craft_font_info::read_layout_tags(&sfnt, 0).map_err(|_| Directory)?;
-    Ok(FontInspection {
-        preflight,
-        sfnt_format,
-        family,
-        style,
-        postscript_name,
-        names_partial,
-        units_per_em,
-        mappings,
-        coverage_partial,
-        layout_features: layout.tags,
-        layout_features_partial: layout.partial,
-    })
+    Ok((mappings, coverage_partial))
 }
 
-/// Whether a Unicode subtable holds mappings that [`skrifa::charmap::Charmap::mappings`] leaves out: the subtable has
+/// Whether a Unicode subtable holds mappings that [`CharacterMap::mappings`] leaves out: the subtable has
 /// a format the text reader does not support, or the reader's own map goes past the last Unicode scalar.
-fn has_unlisted_mappings(cmap: &Cmap<'_>, charmap: &Charmap<'_>) -> bool {
+fn has_unlisted_mappings(cmap: &Cmap<'_>, charmap: &CharacterMap<'_>) -> bool {
     // Encodings can share a subtable. Distinct ones have disjoint payloads, so each group is visited once.
     let mut seen = BTreeSet::new();
     cmap.encoding_records().iter().any(|record| {
@@ -333,13 +342,10 @@ fn decode_font(bytes: &[u8]) -> Result<(FontBinaryFormat, Cow<'_, [u8]>), FontPr
     Ok((format, sfnt))
 }
 
-fn check_sfnt(bytes: &[u8], format: FontBinaryFormat) -> Result<FontPreflight, FontPreflightError> {
-    use FontPreflightError::{Collection, Directory, FontChecksum, MissingTable, TableChecksum, TableData, TableRange};
+/// Check the standalone SFNT directory without requiring checksums or outline tables.
+pub(super) fn check_standalone_directory(font: &FontRef<'_>, bytes_len: usize) -> Result<(), FontPreflightError> {
+    use FontPreflightError::{Directory, TableRange};
 
-    if bytes.starts_with(&COLLECTION) {
-        return Err(Collection);
-    }
-    let font = FontRef::new(bytes).map_err(|_| Directory)?;
     let directory = font.table_directory();
     let records = directory.table_records();
     if records.is_empty() || records.windows(2).any(|pair| pair[0].tag() >= pair[1].tag()) {
@@ -351,7 +357,7 @@ fn check_sfnt(bytes: &[u8], format: FontBinaryFormat) -> Result<FontPreflight, F
         let tag = record.tag();
         let start = record.offset() as usize;
         let end = start.checked_add(record.length() as usize).ok_or(TableRange(tag))?;
-        if start < data_start || !start.is_multiple_of(4) || end > bytes.len() {
+        if start < data_start || !start.is_multiple_of(4) || end > bytes_len {
             return Err(TableRange(tag));
         }
         if start != end {
@@ -364,6 +370,19 @@ fn check_sfnt(bytes: &[u8], format: FontBinaryFormat) -> Result<FontPreflight, F
             return Err(TableRange(pair[1].2));
         }
     }
+    Ok(())
+}
+
+fn check_sfnt(bytes: &[u8], format: FontBinaryFormat) -> Result<FontPreflight, FontPreflightError> {
+    use FontPreflightError::{Collection, Directory, FontChecksum, MissingTable, TableChecksum, TableData};
+
+    if bytes.starts_with(&COLLECTION) {
+        return Err(Collection);
+    }
+    let font = FontRef::new(bytes).map_err(|_| Directory)?;
+    check_standalone_directory(&font, bytes.len())?;
+    let directory = font.table_directory();
+    let records = directory.table_records();
 
     for record in records {
         let tag = record.tag();
@@ -422,23 +441,7 @@ fn check_sfnt(bytes: &[u8], format: FontBinaryFormat) -> Result<FontPreflight, F
 fn check_required_records(font: &FontRef<'_>, glyphs: u16) -> Result<(), FontPreflightError> {
     use FontPreflightError::TableData;
 
-    let cmap = font.cmap().map_err(|_| TableData(CMAP))?;
-    let encodings = cmap.encoding_records();
-    if encodings.is_empty() || encodings.len() != usize::from(cmap.num_tables()) {
-        return Err(TableData(CMAP));
-    }
-    let offsets: BTreeSet<_> = encodings.iter().map(|row| row.subtable_offset().to_u32() as usize).collect();
-    let data = cmap.offset_data();
-    let records_end = cmap.encoding_records_byte_range().end;
-    let mut offsets = offsets.into_iter().peekable();
-    while let Some(start) = offsets.next() {
-        // Encodings can share the same start. Distinct subtables have disjoint payloads.
-        let end = offsets.peek().copied().unwrap_or(data.len());
-        if start < records_end {
-            return Err(TableData(CMAP));
-        }
-        check_cmap_subtable(data.slice(start..end).ok_or(TableData(CMAP))?, glyphs)?;
-    }
+    check_cmap_records(font, glyphs)?;
     let name = font.name().map_err(|_| TableData(NAME))?;
     if name.version() > 1 || name.count() == 0 || name.name_record().len() != usize::from(name.count()) {
         return Err(TableData(NAME));
@@ -458,6 +461,11 @@ fn check_required_records(font: &FontRef<'_>, glyphs: u16) -> Result<(), FontPre
         return Err(TableData(NAME));
     }
 
+    check_horizontal_metrics(font, glyphs)
+}
+
+pub(super) fn check_horizontal_metrics(font: &FontRef<'_>, glyphs: u16) -> Result<(), FontPreflightError> {
+    use FontPreflightError::TableData;
     let h_metrics = font.hhea().map_err(|_| TableData(HHEA))?.number_of_h_metrics();
     if h_metrics == 0 || h_metrics > glyphs {
         return Err(TableData(HHEA));
@@ -465,6 +473,29 @@ fn check_required_records(font: &FontRef<'_>, glyphs: u16) -> Result<(), FontPre
     let hmtx = font.hmtx().map_err(|_| TableData(HMTX))?;
     if hmtx.h_metrics().len() != usize::from(h_metrics) || hmtx.left_side_bearings().len() != usize::from(glyphs - h_metrics) {
         return Err(TableData(HMTX));
+    }
+    Ok(())
+}
+
+/// Validate disjoint cmap subtables before the bounded Unicode enumeration; checks shared subtables just once.
+pub(super) fn check_cmap_records(font: &FontRef<'_>, glyphs: u16) -> Result<(), FontPreflightError> {
+    use FontPreflightError::TableData;
+
+    let cmap = font.cmap().map_err(|_| TableData(CMAP))?;
+    let encodings = cmap.encoding_records();
+    if encodings.is_empty() || encodings.len() != usize::from(cmap.num_tables()) {
+        return Err(TableData(CMAP));
+    }
+    let offsets: BTreeSet<_> = encodings.iter().map(|row| row.subtable_offset().to_u32() as usize).collect();
+    let data = cmap.offset_data();
+    let records_end = cmap.encoding_records_byte_range().end;
+    let mut offsets = offsets.into_iter().peekable();
+    while let Some(start) = offsets.next() {
+        let end = offsets.peek().copied().unwrap_or(data.len());
+        if start < records_end {
+            return Err(TableData(CMAP));
+        }
+        check_cmap_subtable(data.slice(start..end).ok_or(TableData(CMAP))?, glyphs)?;
     }
     Ok(())
 }
@@ -850,6 +881,81 @@ mod tests {
     }
 
     #[test]
+    fn character_coverage_agrees_with_inspection_and_can_browse_before_outline_import() -> Result<(), String> {
+        use crate::{FontCoverageError, font_character_coverage};
+
+        let bytes = standalone(Some(LOCATIONS))?;
+        let report = inspect_font(&bytes).map_err(|error| error.to_string())?;
+        let coverage = font_character_coverage(&bytes, 0, bytes.len()).map_err(|error| error.to_string())?;
+        assert_eq!(coverage.mappings, report.mappings);
+        assert_eq!(coverage.coverage_partial, report.coverage_partial);
+        assert_eq!(coverage.units_per_em, report.units_per_em);
+        let without_outlines = standalone(None)?;
+        assert!(inspect_font(&without_outlines).is_err());
+        let browse = font_character_coverage(&without_outlines, 0, without_outlines.len()).map_err(|error| error.to_string())?;
+        assert_eq!(browse, coverage);
+        assert!(matches!(font_character_coverage(&bytes, 1, bytes.len()), Err(FontCoverageError::FaceIndex)));
+        assert!(matches!(font_character_coverage(&bytes, 0, bytes.len() - 1), Err(FontCoverageError::TooLarge)));
+        Ok(())
+    }
+
+    #[test]
+    fn character_coverage_uses_the_selected_physical_collection_face() -> Result<(), String> {
+        use crate::{FontCoverageError, encode_font_collection, font_character_coverage};
+
+        let first = standalone(Some(LOCATIONS))?;
+        let map = cmap_with_encodings(&[([3, 10], &grouped_map(12, &[[0x4e00, 0x4e00, 2]]))]);
+        let second = with_table(&first, CMAP, &map)?;
+        let collection = encode_font_collection(&[&first, &second], 32 * 1024).map_err(|error| error.to_string())?;
+        let face_a = font_character_coverage(&collection, 0, collection.len()).map_err(|error| error.to_string())?;
+        let face_b = font_character_coverage(&collection, 1, collection.len()).map_err(|error| error.to_string())?;
+        assert_eq!(face_a.face_index, 0);
+        assert_eq!(face_b.face_index, 1);
+        assert_eq!(face_a.mappings, [FontMapping { character: 'A', glyph: 1, advance: 600 }]);
+        assert_eq!(face_b.mappings, [FontMapping { character: '\u{4e00}', glyph: 2, advance: 600 }]);
+        assert!(matches!(font_character_coverage(&collection, 2, collection.len()), Err(FontCoverageError::FaceIndex)));
+        Ok(())
+    }
+
+    #[test]
+    fn character_coverage_rejects_broken_maps_and_marks_bounded_results_partial() -> Result<(), String> {
+        use crate::{FontCoverageError, font_character_coverage};
+
+        let font = standalone(Some(LOCATIONS))?;
+        let damaged = cmap_with_encodings(&[([3, 10], &grouped_map(12, &[[0x41, 0x41, 3]]))]);
+        let bytes = with_table(&font, CMAP, &damaged)?;
+        assert!(
+            matches!(font_character_coverage(&bytes, 0, bytes.len()), Err(FontCoverageError::Font(FontPreflightError::TableData(tag))) if tag == CMAP)
+        );
+
+        // One compact format 13 group aliases more Unicode scalars than the browser's mapping budget.
+        let compact = cmap_with_encodings(&[([3, 10], &grouped_map(13, &[[0x10000, 0x10000 + MAX_INSPECTION_MAPPINGS as u32, 1]]))]);
+        let bytes = with_table(&font, CMAP, &compact)?;
+        let coverage = font_character_coverage(&bytes, 0, bytes.len()).map_err(|error| error.to_string())?;
+        assert_eq!(coverage.mappings.len(), MAX_INSPECTION_MAPPINGS);
+        assert_eq!(coverage.mappings.first().map(|mapping| mapping.character), Some('\u{10000}'));
+        assert!(coverage.coverage_partial);
+        Ok(())
+    }
+
+    #[test]
+    fn character_coverage_rejects_ambiguous_standalone_directory() -> Result<(), String> {
+        use crate::{FontCoverageError, font_character_coverage};
+
+        let font = standalone(Some(LOCATIONS))?;
+        let extra_tag = Tag::new(b"cmbp");
+        let extra_map = cmap_with_encodings(&[([3, 10], &grouped_map(12, &[[0x42, 0x42, 2]]))]);
+        let mut bytes = with_table(&font, extra_tag, &extra_map)?;
+        let font = FontRef::new(&bytes).map_err(|error| error.to_string())?;
+        let directory = font.table_directory();
+        let index = directory.table_records().iter().position(|record| record.tag() == extra_tag).ok_or("Missing fixture table")?;
+        let tag_start = directory.table_records_byte_range().start + index * 16;
+        bytes[tag_start..tag_start + 4].copy_from_slice(b"cmap");
+        assert!(matches!(font_character_coverage(&bytes, 0, bytes.len()), Err(FontCoverageError::Font(FontPreflightError::Directory))));
+        Ok(())
+    }
+
+    #[test]
     fn inspection_uses_typographic_names_and_inherited_advances() -> Result<(), String> {
         let mut bytes = standalone(Some(LOCATIONS))?;
         let names = Name::new(vec![
@@ -906,6 +1012,27 @@ mod tests {
         let report = inspect_font(&bytes).map_err(|error| error.to_string())?;
         assert!(report.mappings.is_empty());
         assert!(report.coverage_partial, "the text reader only supplies nominal format 4 and 12 maps");
+        Ok(())
+    }
+
+    /// Mac code 0x8E is `é`. Code 0xE7 is `Á`, which comes before `é` in code point order.
+    #[test]
+    fn inspection_lists_the_characters_of_a_mac_roman_only_font() -> Result<(), String> {
+        let font = standalone(Some(LOCATIONS))?;
+        let mut roman = vec![0; 262];
+        roman[2..4].copy_from_slice(&262_u16.to_be_bytes());
+        for (code, glyph) in [(b'A', 1), (0x8E, 1), (0xE7, 2)] {
+            roman[6 + usize::from(code)] = glyph;
+        }
+        let bytes = with_table(&font, CMAP, &cmap_with_encodings(&[([1, 0], &roman)]))?;
+        let report = inspect_font(&bytes).map_err(|error| error.to_string())?;
+        assert_eq!(report.mappings.iter().map(|m| (m.character, m.glyph)).collect::<Vec<_>>(), [('A', 1), ('Á', 2), ('é', 1)]);
+        assert!(!report.coverage_partial);
+        let coverage = crate::font_character_coverage(&bytes, 0, bytes.len()).map_err(|error| error.to_string())?;
+        assert_eq!((coverage.mappings, coverage.coverage_partial), (report.mappings, false));
+        let japanese = with_table(&font, CMAP, &cmap_with_encodings(&[([1, 1], &roman)]))?;
+        let report = inspect_font(&japanese).map_err(|error| error.to_string())?;
+        assert!(report.mappings.is_empty() && report.coverage_partial, "Mac Japanese codes are not read");
         Ok(())
     }
 

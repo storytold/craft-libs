@@ -56,8 +56,8 @@ pub use adjust::{
     AdjustmentsPanelOutput, BlackWhite, BlackWhiteEditor, BrightnessContrast, BrightnessContrastEditor, ChannelMixer, ChannelMixerEditor,
     ColorBalance, ColorBalanceEditor, CurvesMode, CurvesPanel, CurvesPanelOutput, HostedAdjustDialog, HueSaturation, HueSaturationEditor, Levels,
     LevelsClip, LevelsEditor, LevelsEditorOutput, LevelsFields, LevelsOutputs, LevelsPanel, LevelsPanelOutput, LevelsPart, LevelsWords, PhotoFilter,
-    PhotoFilterEditor, SelectiveColor, SelectiveColorEditor, ThresholdEditor, ToneChannelCommands, ToneCurves, TonePick, TonePickTool, TonePicker,
-    TonePickerRow, TonePickerRowOutput,
+    PhotoFilterEditor, SelectiveColor, SelectiveColorEditor, ThresholdEditor, ToneAutoCommands, ToneChannelCommands, ToneCurves, TonePick,
+    TonePickTool, TonePicker, TonePickerRow, TonePickerRowOutput,
 };
 
 pub use blur_pins::{

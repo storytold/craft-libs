@@ -24,9 +24,14 @@ impl IndexPin {
     /// Where a file of the repository at the pinned commit is downloaded from (an index's
     /// `path` or `gz_path`): jsDelivr, then raw GitHub.
     pub fn file_urls(&self, path: &str) -> Vec<String> {
-        let (repo, commit, path) = (self.repo, self.commit, encode_path(path));
-        vec![format!("https://cdn.jsdelivr.net/gh/{repo}@{commit}/{path}"), format!("https://raw.githubusercontent.com/{repo}/{commit}/{path}")]
+        file_urls(self.repo, self.commit, path)
     }
+}
+
+/// [`IndexPin::file_urls`] for a repository and commit that aren't compiled in (a signed record's).
+pub(crate) fn file_urls(repo: &str, commit: &str, path: &str) -> Vec<String> {
+    let path = encode_path(path);
+    vec![format!("https://cdn.jsdelivr.net/gh/{repo}@{commit}/{path}"), format!("https://raw.githubusercontent.com/{repo}/{commit}/{path}")]
 }
 
 /// The built-in sources of this build: storytold/craft-font-index at `96acbe2` (Google Fonts at

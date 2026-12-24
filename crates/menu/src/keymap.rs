@@ -66,6 +66,20 @@ impl ItemState {
     }
 }
 
+impl ItemState {
+    /// The kind an item of `kind` shows with this state: `checked: Some(..)` makes a plain item a check item and
+    /// selects or clears a radio item; `None` leaves the kind as it is.
+    pub(crate) fn kind_of(&self, kind: ItemKind) -> ItemKind {
+        match (self.checked, kind) {
+            (None, kind) => kind,
+            (Some(on), ItemKind::Radio(_)) => ItemKind::Radio(on),
+            // A frame's bool state cannot say mixed: the item keeps the dash the app gave it.
+            (Some(_), ItemKind::Mixed) => ItemKind::Mixed,
+            (Some(on), ItemKind::Plain | ItemKind::Check(_)) => ItemKind::Check(on),
+        }
+    }
+}
+
 impl Default for ItemState {
     /// Enabled, the kind left as it is.
     fn default() -> ItemState {
@@ -78,6 +92,9 @@ impl Default for ItemState {
 /// selection. A title replaces the label while it is given, and the model's label comes back when it goes. The
 /// built-in items and the open documents are left alone. The bar is written, and its revision moves, only when an
 /// item changes.
+///
+/// The in-window menus can ask the state of only the rows they draw instead ([`crate::MenuBarUi::state`],
+/// [`crate::context::rows_with_state`]).
 pub fn apply_state(bar: &mut Tracked<MenuBar>, mut state: impl FnMut(&CommandRef) -> ItemState) {
     let skipped = |it: &Item| Builtin::of(&it.command).is_some() || bar.is_document(&it.command);
     // One entry per item, depth first, as `for_each_item_mut` walks them: enabled, kind and the label to show.
@@ -89,13 +106,7 @@ pub fn apply_state(bar: &mut Tracked<MenuBar>, mut state: impl FnMut(&CommandRef
                 return None;
             }
             let s = state(&it.command);
-            let kind = match (s.checked, it.kind) {
-                (None, kind) => kind,
-                (Some(on), ItemKind::Radio(_)) => ItemKind::Radio(on),
-                // A frame's bool state cannot say mixed: the item keeps the dash the app gave it.
-                (Some(_), ItemKind::Mixed) => ItemKind::Mixed,
-                (Some(on), ItemKind::Plain | ItemKind::Check(_)) => ItemKind::Check(on),
-            };
+            let kind = s.kind_of(it.kind);
             let label = s.title.or_else(|| it.base_label.clone()).unwrap_or_else(|| it.label.clone());
             Some((s.enabled, kind, label))
         })

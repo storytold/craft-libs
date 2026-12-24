@@ -2,8 +2,8 @@
 //! in the canvas's arena, so a press on an end or a bend stays with the handles and one elsewhere
 //! reaches the Connector tool.
 
-use craft_behavior::geometry::turn_to_45;
-use craft_behavior::{Axis, CancelReason, CursorIcon, HitLevel, HitPriority, HitShape, Metrics, NavShape, PartKey, PressPhase, Roving, Sense};
+use craft_behavior::geometry::{SnapKinds, turn_to_45};
+use craft_behavior::{CancelReason, CursorIcon, HitLevel, HitPriority, HitShape, Metrics, NavShape, PartKey, PressPhase, Roving, Sense};
 use craft_keymap::Mods;
 use craft_ui::canvas::{CanvasSpace, NUDGE, NUDGE_FAR, canvas_snap, canvas_space};
 use craft_ui::contract::{
@@ -106,7 +106,7 @@ impl<'a> ConnectorHandles<'a> {
         let placed = end_at(targets, space.view.to_doc(pos), &space.view, cx.style.reach, mods);
         let ConnectorEnd::Free(raw) = placed.end else { return placed };
         let mut at = match canvas_snap(&cx.env) {
-            Some(snap) => Point::new(snap.apply(Axis::Y, raw.x, mods), snap.apply(Axis::X, raw.y, mods)),
+            Some(snap) => snap.apply_point(raw, mods, SnapKinds::ALL),
             None => raw,
         };
         if mods.shift {

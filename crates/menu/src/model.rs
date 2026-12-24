@@ -244,6 +244,14 @@ pub struct Item {
     pub swatch: Option<Srgba>,
     /// The automation key of the row in the in-window bar; native menus ignore it.
     pub key: Option<String>,
+    /// A muted second line under the label (a recent file that is gone: "Missing"). The in-window bar shows it and
+    /// reports it as the row's accessible description while the row shows no tooltip; the native macOS menu ignores it.
+    pub detail: Option<String>,
+    /// Choosing the row in the in-window bar leaves the menus open, for a row that changes what the open menu shows
+    /// (Show All Menu Items). Focus stays in the menu, so the command does not reach the control that had focus before
+    /// the menu opened: keep it for commands that don't act on the focused control (not Copy or Paste). The native
+    /// macOS menu ignores it: AppKit closes the menu on every choice.
+    pub keep_open: bool,
 }
 
 /// A plain item, or one with a checked state.
@@ -255,9 +263,8 @@ pub enum ItemKind {
     Plain,
     /// A check item, and whether it is checked.
     Check(bool),
-    /// A check item in the mixed state: the in-window bar shows the mixed dash and reports the mixed state, for a
-    /// command that is on for some of the targets and off for others. The native macOS menu has no dash and shows it
-    /// as a checked item.
+    /// A check item in the mixed state: the menus, the native macOS one too, show the mixed dash and report the
+    /// mixed state, for a command that is on for some of the targets and off for others.
     Mixed,
     /// One choice of a group: the radio items next to each other between separators. Whether it
     /// is the selected one. macOS shows it as a check item.
@@ -266,7 +273,7 @@ pub enum ItemKind {
 
 impl ItemKind {
     /// The checked or selected state, `None` for a plain item. A mixed item reads as checked: its dash is how the
-    /// in-window bar shows that state, and the native menu has no dash.
+    /// menus show that state.
     pub fn checked(self) -> Option<bool> {
         match self {
             ItemKind::Plain => None,
@@ -423,7 +430,21 @@ impl Item {
             base_label: None,
             swatch: None,
             key: None,
+            detail: None,
+            keep_open: false,
         }
+    }
+
+    /// Show `text` as a muted line under the label in the in-window bar ([`Item::detail`](Item#structfield.detail)).
+    pub fn detail(mut self, text: impl Into<String>) -> Item {
+        self.detail = Some(text.into());
+        self
+    }
+
+    /// Leave the in-window menus open when the row is chosen ([`Item::keep_open`](Item#structfield.keep_open)).
+    pub fn keep_open(mut self, keep_open: bool) -> Item {
+        self.keep_open = keep_open;
+        self
     }
 
     /// Mark the row with `color` in the in-window bar's mark column.
