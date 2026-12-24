@@ -831,6 +831,47 @@ fn a_shell_over_the_desktop_paints_its_bars_and_no_window_background() {
     assert_eq!(painted(), (true, true), "a window again, it is filled");
 }
 
+/// A dialog in an embedded shell dims that shell alone, so it dims it in a root over the desktop too.
+#[trial]
+fn a_dialog_in_an_embedded_shell_dims_that_shell_over_the_desktop() {
+    // Whether a see-through fill covers the embedded shell, and whether one covers the window.
+    let dimmed = |over: bool, open: bool| {
+        let windows = Windows::with(InstallSpec::new(ShellInfo::default().os(Os::Mac), Arc::new(NoWindows)));
+        WindowHost::of(&windows.ctx).set_root_over_desktop(over);
+        let (shell, room) = (Cell::new(Rect::NOTHING), Cell::new(Rect::NOTHING));
+        let frame = || {
+            windows.frame(vec![], vec![], |ui| {
+                room.set(ui.ctx().content_rect());
+                ui.columns(2, |columns| {
+                    let out = AppShell::embedded(WindowKey::new("preview"))
+                        .body(|ui, _, ()| {
+                            Dialog::new("Setup").opened(Bind::given(open)).show(ui, |ui, _| {
+                                Text::new("Setup").show(ui);
+                            });
+                        })
+                        .show(&mut columns[0], &mut ());
+                    shell.set(out.response.rect);
+                });
+            })
+        };
+        for _ in 0..3 {
+            frame();
+        }
+        let out = frame();
+        let covers = |whole: Rect| {
+            let mut shapes = out.shapes.iter().filter(|(viewport, _)| *viewport == ViewportId::ROOT).flat_map(|(_, shapes)| shapes);
+            shapes.any(
+                |shape| matches!(shape, egui::Shape::Rect(part) if (1..255).contains(&part.fill.a()) && part.rect.expand(1.0).contains_rect(whole)),
+            )
+        };
+        (covers(shell.get()), covers(room.get()))
+    };
+    for over in [false, true] {
+        assert_eq!(dimmed(over, false), (false, false), "nothing is dimmed without the dialog, over the desktop: {over}");
+        assert_eq!(dimmed(over, true), (true, false), "the dialog dims its shell alone, over the desktop: {over}");
+    }
+}
+
 /// The title bar's title shows over the desktop too, and a title slot whose version holds gives up the room of the frame
 /// buttons there and takes it again as a window.
 #[trial]

@@ -16,8 +16,8 @@ use craft_host::target::{Backend, Caps, Os, ShellInfo, WindowChrome, WindowInfo,
 use craft_keymap::{Key, Mods};
 use craft_ui::contract::overlay::{Dismiss, Outside};
 use craft_ui::contract::{
-    Bind, BindMut, Common, Component, Container, ContainerProps, Cx, Mount, Overlay, Props as _, Role, Scroll, Show as _, ShowContainer as _, Sizing,
-    THUMB,
+    Bind, BindMut, Common, Component, Container, ContainerProps, Cx, MemoView, Mount, Overlay, Props as _, Role, Scroll, Show as _,
+    ShowContainer as _, Sizing, THUMB,
 };
 use craft_ui::runtime::InstallSpec;
 use craft_ui::runtime::env::{Direction, RootEnv, Scale, with_env};
@@ -29,7 +29,7 @@ use craft_ui::testing::input::key_press;
 use craft_ui::testing::pointer::{moved, part_rect_of_node, press, release, trackpad, wheel};
 use craft_ui::testing::style::os_activation_count;
 use craft_ui::testing::windows::{FakeSystem, NoWindows};
-use craft_ui::testing::{Fixture, Frames, forget_measurements, trial};
+use craft_ui::testing::{Fixture, Frames, MemoRun, forget_measurements, last_frame_memo_runs, trial};
 use craft_ui_test_kit::body::Slab;
 use craft_ui_test_kit::contract::{PlainStyle, Probe, Seen};
 use craft_ui_test_kit::windows::{FilesOver, Out, Windows};
@@ -660,6 +660,44 @@ fn a_root_over_the_desktop_gives_way_to_other_windows_and_its_modal_dims_nothing
     let found = under();
     assert!(found.is_some() && found != Some(ViewportId::ROOT), "the other window shows through the root: {found:?}");
     assert!(!dims(), "over the desktop nothing is dimmed");
+}
+
+/// A memoized view that shows a modal runs when the root goes over the desktop or comes back, also where the window's
+/// frame was native all along, so the dimming it replays is never the one of before.
+#[trial]
+fn a_memoized_modal_follows_the_root_over_the_desktop_and_back() {
+    fn view(_: &mut (), ui: &mut egui::Ui) {
+        let props = ContainerProps::new().mount(Mount::Layer(Overlay::dialog()));
+        Modal { common: Common::new(), props }.id_salt("modal").show(ui, |_, _| {});
+    }
+    for chrome in [WindowChrome::Native, WindowChrome::Integrated] {
+        let window = WindowInfo::new(WindowKind::Main).chrome(chrome);
+        let windows = Windows::with(InstallSpec::new(ShellInfo::default().os(Os::Mac).window(window), Arc::new(NoWindows)));
+        // Whether a fill covers the whole root, and whether the view replayed in the frame.
+        let settled = || {
+            let room = Cell::new(Rect::NOTHING);
+            let frame = || {
+                windows.frame(vec![], vec![], |ui| {
+                    room.set(ui.ctx().content_rect());
+                    MemoView::new("held", (), view).show(ui);
+                })
+            };
+            for _ in 0..30 {
+                frame();
+            }
+            let out = frame();
+            let replayed = last_frame_memo_runs(&windows.ctx).iter().any(|(_, _, run)| *run == MemoRun::Replayed);
+            let mut root = out.shapes.iter().filter(|(viewport, _)| *viewport == ViewportId::ROOT).flat_map(|(_, shapes)| shapes);
+            let covers =
+                root.any(|shape| matches!(shape, egui::Shape::Rect(part) if part.fill.a() > 0 && part.rect.expand(1.0).contains_rect(room.get())));
+            (covers, replayed)
+        };
+        assert_eq!(settled(), (true, true), "{chrome:?}: a window's modal dims it");
+        WindowHost::of(&windows.ctx).set_root_over_desktop(true);
+        assert_eq!(settled(), (false, true), "{chrome:?}: over the desktop nothing is dimmed");
+        WindowHost::of(&windows.ctx).set_root_over_desktop(false);
+        assert_eq!(settled(), (true, true), "{chrome:?}: a window again, it is dimmed");
+    }
 }
 
 /// The `main` entry of `store`.

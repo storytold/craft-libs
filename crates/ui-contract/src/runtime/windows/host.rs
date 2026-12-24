@@ -13,6 +13,7 @@ use crate::runtime::egui::input_filter;
 use crate::runtime::egui::screenshot::{ScreenshotFacts, ScreenshotSlot};
 use crate::runtime::egui::{pass, screenshot, viewports};
 use crate::runtime::frame::PerViewport;
+use crate::runtime::{inputs, replay};
 use craft_behavior::placement::Placement;
 use craft_behavior::{Monitor, PointerButton};
 use craft_host::target::{Caps, Os, Runtime, ShellInfo, WindowKind, WindowState};
@@ -350,14 +351,15 @@ impl WindowHost {
     /// for an app whose documents show in windows of their own while its bars and docks stay at the edges of the screen.
     ///
     /// While it is on, the root's `AppShell` paints no window background, so what no bar, dock or body paints shows the
-    /// desktop, and a modal layer in the root dims nothing; the root reports a native frame, with no room kept for frame
-    /// buttons; [`act`](Self::act) refuses to move, resize, maximize or fill the screen with the root window or to set
-    /// its smallest size, and a full-screen mode reaches it once this is off; and the placement store keeps the
-    /// placement the root had as a window. Once this is off, the store records the root again when the OS reports it
-    /// somewhere else than in the pass that turned this off, or in full screen. A root that had no placement as a window
-    /// yet is recorded as soon as the OS reports it somewhere else than over the desktop. A new place reported in the pass
-    /// that turns this off can be either: it is kept out while the root has a placement as a window, also from the size a
-    /// restart from full screen gets, and recorded when it has none.
+    /// desktop, and a modal layer in the root dims nothing, except in an embedded shell, where it dims that shell; the
+    /// root reports a native frame, with no room kept for frame buttons; [`act`](Self::act) refuses to move, resize,
+    /// maximize or fill the screen with the root window or to set its smallest size, and a full-screen mode reaches it
+    /// once this is off; and the placement store keeps the placement the root had as a window. Once this is off, the
+    /// store records the root again when the OS reports it somewhere else than in the pass that turned this off, or in
+    /// full screen. A root that had no placement as a window yet is recorded as soon as the OS reports it somewhere else
+    /// than over the desktop. A new place reported in the pass that turns this off can be either: it is kept out while
+    /// the root has a placement as a window, also from the size a restart from full screen gets, and recorded when it
+    /// has none.
     ///
     /// The app takes the window out of full screen and waits until the OS reports that it left, then turns this on. It
     /// makes the OS window transparent and immovable, clears its frames to a transparent color
@@ -376,6 +378,8 @@ impl WindowHost {
         }
         let changed = shared(&self.ctx, |shared| std::mem::replace(&mut shared.over_desktop, over) != over);
         if changed {
+            // A window whose frame was native before has the same facts, so the memoized views that read this run by it.
+            inputs::bump_in(&self.ctx, ViewportId::ROOT, inputs::Input::Shell);
             self.ctx.request_repaint_of(ViewportId::ROOT);
         }
     }
@@ -383,6 +387,7 @@ impl WindowHost {
     /// Whether the running viewport is the root window and lies over the desktop
     /// ([`set_root_over_desktop`](Self::set_root_over_desktop)).
     pub fn over_desktop(&self) -> bool {
+        replay::note_input(&self.ctx, inputs::Input::Shell);
         super::lies_over_desktop(&self.ctx, pass::current_viewport(&self.ctx))
     }
 

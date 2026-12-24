@@ -242,9 +242,11 @@ pub(crate) fn host(ctx: &Context, layer: &Layer<'_>, body: &mut dyn FnMut(&mut U
     let cover_id = sub(layer.id, "cover");
     let cover = match overlay.rank {
         Rank::Modal { backdrop } => {
+            // Over the desktop a cover of the whole window would dim the desktop and the windows behind it. One in the
+            // region of an embedded shell dims only that shell, which paints its own background.
+            let dims = layer.region.is_some() || !windows::WindowHost::of(ctx).over_desktop();
             let scrim = match backdrop {
-                // Over the desktop the cover would dim the desktop and the windows behind it.
-                Backdrop::Scrim if !windows::WindowHost::of(ctx).over_desktop() => crate::style::scrim_color(layer.env).gamma_multiply(layer.fade),
+                Backdrop::Scrim if dims => crate::style::scrim_color(layer.env).gamma_multiply(layer.fade),
                 Backdrop::Scrim | Backdrop::None => egui::Color32::TRANSPARENT,
             };
             let through = crate::runtime::sampler::through(ctx, crate::runtime::egui::pass::current_viewport(ctx), layer.id);
