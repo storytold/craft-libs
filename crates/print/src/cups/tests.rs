@@ -103,7 +103,12 @@ fn serve(mut stream: impl Read + Write, replies: &Mutex<VecDeque<Vec<u8>>>, requ
     // A list out of replies is a server that hangs up before answering.
     let Ok(mut replies) = replies.lock() else { return };
     if let Some(mut reply) = replies.pop_front() {
-        if let Some(body) = reply.windows(4).position(|w| w == b"\r\n\r\n").map(|at| at + 4)
+        // A chunked reply's body starts after its first chunk's size.
+        let start = |at: usize| match reply[..at].windows(7).any(|w| w == b"chunked") {
+            true => at + reply[at..].windows(2).position(|w| w == b"\r\n").map_or(0, |size| size + 2),
+            false => at,
+        };
+        if let Some(body) = reply.windows(4).position(|w| w == b"\r\n\r\n").map(|at| start(at + 4))
             && reply.get(body..body + 2) == Some(&[1, 1])
             && let Some(id) = request_id
             && let Some(destination) = reply.get_mut(body + 4..body + 8)
@@ -755,7 +760,7 @@ fn stalled_unix_peer_still_fails_within_the_absolute_read_deadline() {
     assert_eq!(client.read_timeout().unwrap(), Some(Duration::from_millis(80)), "the socket waits only for the time left");
 }
 
-#[test]
+#[trial]
 fn fleet_discovery_opt_in_preserves_all_257_queues_and_default_limit() {
     let mut body = vec![1, 1, 0, 0, 0, 0, 0, 1];
     for index in 0..257 {
@@ -764,8 +769,8 @@ fn fleet_discovery_opt_in_preserves_all_257_queues_and_default_limit() {
     }
     body.push(3);
     assert!(parse_reply(&body).is_err());
-    assert_eq!(parse_reply_with_limit(&body, 257).unwrap().queues.len(), 257);
-    assert!(parse_reply_with_limit(&body, 256).is_err());
+    assert_eq!(parse_reply_within(&body, DiscoveryLimits::default().max_queues(257)).unwrap().queues.len(), 257);
+    assert!(parse_reply_within(&body, DiscoveryLimits::default().max_queues(256)).is_err());
     for is_class in [false, true] {
         let server = FakeCups::on_tcp(vec![http_reply(&body)]).unwrap();
         let queues = queues_at_with_limit(server.endpoint(), is_class, 257).unwrap();
@@ -777,14 +782,57 @@ fn fleet_discovery_opt_in_preserves_all_257_queues_and_default_limit() {
     }
 }
 
-#[test]
+#[trial]
 fn fleet_discovery_keeps_absolute_resource_limits() {
     for limit in [0, MAX_DISCOVERY_QUEUES + 1, usize::MAX] {
         assert!(queues_at_with_limit(&[], false, limit).is_err());
     }
-    assert!(parse_reply_with_limit(&vec![0; MAX_BODY + 1], MAX_DISCOVERY_QUEUES).is_err());
+    assert!(parse_reply_within(&vec![0; MAX_BODY + 1], DiscoveryLimits::default().max_queues(MAX_DISCOVERY_QUEUES)).is_err());
     let mut body = vec![1, 1, 0, 0, 0, 0, 0, 1, 4];
     body.extend(attr(0x42, &"x".repeat(MAX_NAME + 1), b"value"));
     body.push(3);
-    assert!(parse_reply_with_limit(&body, MAX_DISCOVERY_QUEUES).is_err());
+    assert!(parse_reply_within(&body, DiscoveryLimits::default().max_queues(MAX_DISCOVERY_QUEUES)).is_err());
+}
+
+/// The HTTP reply that carries `body` in chunks of 64 KiB.
+fn chunked_reply(body: &[u8]) -> Vec<u8> {
+    let mut out = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n".to_vec();
+    for chunk in body.chunks(64 << 10) {
+        out.extend(format!("{:x}\r\n", chunk.len()).into_bytes());
+        out.extend(chunk);
+        out.extend(b"\r\n");
+    }
+    out.extend(b"0\r\n\r\n");
+    out
+}
+
+/// A list over one MiB, with a Content-Length and in chunks, is read whole within a budget of exactly its size, and
+/// refused by a budget one byte smaller and by the default one.
+#[trial]
+fn a_reply_budget_takes_a_list_over_one_mib_and_refuses_one_byte_more() {
+    let info = "Building 4, floor 2 ".repeat(20);
+    let mut body = vec![1, 1, 0, 0, 0, 0, 0, 1];
+    let count = MAX_BODY / info.len() + 1;
+    for index in 0..count {
+        body.push(4);
+        body.extend(printer_name(&format!("Printer{index}")));
+        body.extend(attr(0x41, "printer-info", info.as_bytes()));
+    }
+    body.push(3);
+    assert!(body.len() > MAX_BODY && count < MAX_DISCOVERY_QUEUES);
+    let limits = DiscoveryLimits::default().max_queues(count);
+    for (reply, refusal) in [(http_reply(&body), "too large"), (chunked_reply(&body), "exceeds limit")] {
+        let server = FakeCups::on_tcp(vec![reply.clone(), reply.clone(), reply]).unwrap();
+        let queues = queues_at_within(server.endpoint(), false, limits.max_reply_bytes(body.len())).unwrap();
+        assert_eq!(queues.len(), count);
+        assert!(queues.iter().all(|queue| queue.info == info));
+        let short = queues_at_within(server.endpoint(), false, limits.max_reply_bytes(body.len() - 1)).unwrap_err();
+        assert!(short.to_string().contains(refusal), "{short}");
+        let default = queues_at_with_limit(server.endpoint(), false, count).unwrap_err();
+        assert!(default.to_string().contains(refusal), "the queue budget alone keeps the one MiB reply limit: {default}");
+    }
+    for bytes in [0, MAX_DISCOVERY_BODY + 1, usize::MAX] {
+        let error = queues_at_within(&[], false, limits.max_reply_bytes(bytes)).unwrap_err();
+        assert!(error.to_string().contains("reply limit"), "{bytes}: {error}");
+    }
 }

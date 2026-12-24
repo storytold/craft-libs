@@ -4,6 +4,10 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-print: A queue discovery can take a reply over 1 MiB
+
+- `cups::queues_at_within` lists queues or classes within `cups::DiscoveryLimits`: up to 65,536 queues in a reply of up to 16 MiB. `queues_at` and `queues_at_with_limit` keep the 1 MiB reply limit, and so does print submission.
+
 ### craft-dialogs: a file dialog that can't be used no longer asks for Linux packages on macOS and Windows
 
 - `UnavailableWords::sentence` names the packages to install (xdg-desktop-portal, libdbus, zenity) only on Linux and the

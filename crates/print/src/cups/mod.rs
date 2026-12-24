@@ -43,8 +43,9 @@ const CUPS_SOCKET: &str = "/run/cups/cups.sock";
 const MAX_BODY: usize = 1 << 20;
 const MAX_HEADERS: usize = 8 << 10;
 const MAX_PRINTERS: usize = 256;
-// Even opted-in fleet discovery has a fixed record ceiling in addition to MAX_BODY.
+// Even opted-in fleet discovery has a fixed record ceiling and a fixed reply ceiling.
 const MAX_DISCOVERY_QUEUES: usize = 65_536;
+const MAX_DISCOVERY_BODY: usize = 16 << 20;
 const MAX_NAME: usize = 256;
 /// A job's title on the wire; IPP values are u16-length, and no real title is this long.
 const MAX_JOB_NAME: usize = 255;
@@ -387,10 +388,52 @@ pub fn queues_at(endpoints: &[Server], is_class: bool) -> Result<Vec<Queue>, Err
     queues_at_with_limit(endpoints, is_class, MAX_PRINTERS)
 }
 
+/// The budgets of one queue discovery: how many queues the reply may list and how many bytes it may take. The defaults
+/// are those of [`queues_at`], 256 queues in one MiB.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct DiscoveryLimits {
+    max_queues: usize,
+    max_reply_bytes: usize,
+}
+
+impl Default for DiscoveryLimits {
+    fn default() -> Self {
+        Self { max_queues: MAX_PRINTERS, max_reply_bytes: MAX_BODY }
+    }
+}
+
+impl DiscoveryLimits {
+    /// The most queues the reply may list, 1 through 65,536.
+    #[must_use]
+    pub fn max_queues(mut self, queues: usize) -> Self {
+        self.max_queues = queues;
+        self
+    }
+
+    /// The most bytes the reply's body may take, 1 through 16 MiB. The body is held in memory whole.
+    #[must_use]
+    pub fn max_reply_bytes(mut self, bytes: usize) -> Self {
+        self.max_reply_bytes = bytes;
+        self
+    }
+
+    fn check(self) -> Result<(), Error> {
+        if !(1..=MAX_DISCOVERY_QUEUES).contains(&self.max_queues) {
+            return Err(Error::Spool("CUPS discovery queue limit must be 1 through 65536".into()));
+        }
+        if !(1..=MAX_DISCOVERY_BODY).contains(&self.max_reply_bytes) {
+            return Err(Error::Spool("CUPS discovery reply limit must be 1 byte through 16 MiB".into()));
+        }
+        Ok(())
+    }
+}
+
 /// List queues or classes with an explicit fleet-size budget (1 through 65,536).
 ///
 /// The existing [`queues_at`] API keeps its 256-queue default. Increasing this budget does
-/// not increase the one-MiB response, HTTP header, name-length or exchange-time limits.
+/// not increase the one-MiB response, HTTP header, name-length or exchange-time limits;
+/// [`queues_at_within`] also takes a larger response.
 /// An excessive response is refused in full, never silently truncated. This changes only
 /// local parsing: it does not invent pagination or retry a possibly submitted print job.
 ///
@@ -398,10 +441,23 @@ pub fn queues_at(endpoints: &[Server], is_class: bool) -> Result<Vec<Queue>, Err
 /// Returns an error for an invalid budget, an over-budget or malformed response, or a
 /// transport/server error, with the same absent-list handling as [`queues_at`].
 pub fn queues_at_with_limit(endpoints: &[Server], is_class: bool, max_queues: usize) -> Result<Vec<Queue>, Error> {
-    check_queue_limit(max_queues)?;
+    queues_at_within(endpoints, is_class, DiscoveryLimits::default().max_queues(max_queues))
+}
+
+/// List queues or classes within explicit budgets for the queues and for the reply's size, for a server whose list is
+/// larger than one MiB.
+///
+/// The HTTP header, name-length and exchange-time limits stay as they are, and so do the limits of print submission.
+/// An excessive response is refused in full, never silently truncated.
+///
+/// # Errors
+/// Returns an error for an invalid budget, an over-budget or malformed response, or a
+/// transport/server error, with the same absent-list handling as [`queues_at`].
+pub fn queues_at_within(endpoints: &[Server], is_class: bool, limits: DiscoveryLimits) -> Result<Vec<Queue>, Error> {
+    limits.check()?;
     let operation = if is_class { 0x4005 } else { OPERATION_CUPS_GET_PRINTERS };
-    let reply = post(endpoints, "/", &discovery_request(operation), DISCOVERY_TIMEOUT, true)?;
-    let parsed = parse_reply_with_limit(&reply, max_queues)?;
+    let reply = post_within(endpoints, "/", &discovery_request(operation), DISCOVERY_TIMEOUT, true, limits.max_reply_bytes)?;
+    let parsed = parse_reply_within(&reply, limits)?;
     if !status_ok(parsed.status) {
         if parsed.status == 0x0406 || (is_class && parsed.status == 0x0501) {
             return Ok(Vec::new());
@@ -495,7 +551,7 @@ pub fn submit_with_receipt_at(endpoints: &[Server], destination: &Destination, p
         let authority = endpoint.authority();
         let request = print_job_request_for(&authority, &path, pdf, job, user);
         // Never retry exchange errors: the scheduler may already have accepted the job.
-        let reply = exchange(&mut stream, &authority, &path, &request, JOB_TIMEOUT).map_err(|e| Failure::unknown(e.to_string()))?;
+        let reply = exchange(&mut stream, &authority, &path, &request, JOB_TIMEOUT, MAX_BODY).map_err(|e| Failure::unknown(e.to_string()))?;
         let parsed = parse_reply(&reply).map_err(|e| Failure::unknown(e.to_string()))?;
         let status = Some(NativeStatus::Ipp(parsed.status));
         let id = parsed.job_id.filter(|id| *id != 0 && *id <= i32::MAX as u32);
@@ -559,6 +615,11 @@ fn is_queue_name(name: &str) -> bool {
 /// One IPP request and its reply body. Discovery may try each endpoint in turn; a job is given
 /// to the first endpoint that accepts a connection, once: a retry could print it twice.
 pub(crate) fn post(endpoints: &[Server], path: &str, body: &[u8], timeout: Duration, retry: bool) -> Result<Vec<u8>, Error> {
+    post_within(endpoints, path, body, timeout, retry, MAX_BODY)
+}
+
+/// [`post`] with a reply body of at most `max_reply` bytes.
+fn post_within(endpoints: &[Server], path: &str, body: &[u8], timeout: Duration, retry: bool, max_reply: usize) -> Result<Vec<u8>, Error> {
     let mut failed: Option<Error> = None;
     for server in endpoints {
         let mut stream = match connect(server) {
@@ -568,7 +629,7 @@ pub(crate) fn post(endpoints: &[Server], path: &str, body: &[u8], timeout: Durat
                 continue;
             }
         };
-        match exchange(&mut stream, &server.authority(), path, body, timeout) {
+        match exchange(&mut stream, &server.authority(), path, body, timeout, max_reply) {
             Ok(reply) => return Ok(reply),
             Err(e) => {
                 failed = Some(e);
@@ -581,8 +642,8 @@ pub(crate) fn post(endpoints: &[Server], path: &str, body: &[u8], timeout: Durat
     Err(failed.unwrap_or_else(|| Error::Spool("the print server could not be reached".into())))
 }
 
-/// Send one IPP request and read the reply's body.
-fn exchange(stream: &mut Stream, authority: &str, path: &str, body: &[u8], timeout: Duration) -> Result<Vec<u8>, Error> {
+/// Send one IPP request and read the reply's body, at most `max_reply` bytes.
+fn exchange(stream: &mut Stream, authority: &str, path: &str, body: &[u8], timeout: Duration, max_reply: usize) -> Result<Vec<u8>, Error> {
     let mut stream = DeadlineReader { stream, end: Instant::now() + timeout, now: &Instant::now };
     let head = format!(
         "POST {path} HTTP/1.1\r\nHost: {authority}\r\nContent-Type: application/ipp\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
@@ -593,7 +654,7 @@ fn exchange(stream: &mut Stream, authority: &str, path: &str, body: &[u8], timeo
         .and_then(|()| stream.write_all(body))
         .and_then(|()| stream.flush())
         .map_err(|e| Error::Spool(format!("the request could not be sent to the print server: {e}")))?;
-    let reply = read_reply(&mut stream)?;
+    let reply = read_reply_within(&mut stream, max_reply)?;
     validate_reply_identity(body, &reply)?;
     Ok(reply)
 }
@@ -641,7 +702,13 @@ impl<S: Connection> Read for DeadlineReader<'_, S> {
     }
 }
 
+#[cfg(unix)]
 fn read_reply(stream: &mut impl Read) -> Result<Vec<u8>, Error> {
+    read_reply_within(stream, MAX_BODY)
+}
+
+/// The body of the HTTP reply on `stream`; an error when it takes more than `max_body` bytes.
+fn read_reply_within(stream: &mut impl Read, max_body: usize) -> Result<Vec<u8>, Error> {
     let mut head = Vec::new();
     let mut byte = [0u8; 1];
     loop {
@@ -702,10 +769,10 @@ fn read_reply(stream: &mut impl Read) -> Result<Vec<u8>, Error> {
         if content_length.is_some() {
             return Err(Error::Spool("ambiguous reply framing".into()));
         }
-        return read_chunks(stream);
+        return read_chunks(stream, max_body);
     }
     let Some(len) = content_length else { return Err(Error::Spool("the print server sent no Content-Length".into())) };
-    if len > MAX_BODY {
+    if len > max_body {
         return Err(Error::Spool(format!("the print server's reply is too large ({len} bytes)")));
     }
     let mut body = vec![0u8; len];
@@ -713,7 +780,7 @@ fn read_reply(stream: &mut impl Read) -> Result<Vec<u8>, Error> {
     Ok(body)
 }
 
-fn read_chunks(stream: &mut impl Read) -> Result<Vec<u8>, Error> {
+fn read_chunks(stream: &mut impl Read, max_body: usize) -> Result<Vec<u8>, Error> {
     fn line(stream: &mut impl Read) -> Result<Vec<u8>, Error> {
         let mut out = Vec::new();
         for _ in 0..MAX_HEADERS {
@@ -754,7 +821,7 @@ fn read_chunks(stream: &mut impl Read) -> Result<Vec<u8>, Error> {
                 }
             }
         }
-        let end = body.len().checked_add(len).filter(|n| *n <= MAX_BODY).ok_or_else(|| Error::Spool("chunked reply exceeds limit".into()))?;
+        let end = body.len().checked_add(len).filter(|n| *n <= max_body).ok_or_else(|| Error::Spool("chunked reply exceeds limit".into()))?;
         let start = body.len();
         body.resize(end, 0);
         stream.read_exact(&mut body[start..]).map_err(|e| Error::Spool(format!("truncated chunk: {e}")))?;
@@ -934,20 +1001,14 @@ impl<'a> Reader<'a> {
     }
 }
 
-fn check_queue_limit(max_queues: usize) -> Result<(), Error> {
-    if !(1..=MAX_DISCOVERY_QUEUES).contains(&max_queues) {
-        return Err(Error::Spool("CUPS discovery queue limit must be 1 through 65536".into()));
-    }
-    Ok(())
-}
-
 fn parse_reply(reply: &[u8]) -> Result<Reply, Error> {
-    parse_reply_with_limit(reply, MAX_PRINTERS)
+    parse_reply_within(reply, DiscoveryLimits::default())
 }
 
-fn parse_reply_with_limit(reply: &[u8], max_queues: usize) -> Result<Reply, Error> {
-    check_queue_limit(max_queues)?;
-    if reply.len() > MAX_BODY {
+fn parse_reply_within(reply: &[u8], limits: DiscoveryLimits) -> Result<Reply, Error> {
+    limits.check()?;
+    let max_queues = limits.max_queues;
+    if reply.len() > limits.max_reply_bytes {
         return Err(Error::Spool("CUPS reply exceeds limit".into()));
     }
     let malformed = || Error::Spool("the print server sent a malformed reply".into());
