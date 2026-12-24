@@ -2701,8 +2701,18 @@ fn a_live_line_can_hide_only_its_midpoint_widget() {
                 config.line = Some(LineLook::new(from, to).with_outline(outline).midpoint(shown));
             });
             let mid = h.screen(from.midpoint(to));
-            let has_widget = h.fixture.frame_shapes().iter().any(|shape| matches!(shape, Shape::Circle(circle) if circle.center.distance(mid) < 0.5));
+            let corners = BoxState::from_rect(RECT).quad.map(|corner| h.screen(corner));
+            let shapes = h.fixture.frame_shapes();
+            let has_widget = shapes.iter().any(|shape| matches!(shape, Shape::Circle(circle) if circle.center.distance(mid) < 0.5));
             assert_eq!(has_widget, shown, "outline {outline:?}: only the enabled midpoint is painted");
+            let has_outline = shapes.iter().any(|shape| {
+                matches!(shape, Shape::Path(path) if path.closed
+                    && path.points.len() == corners.len()
+                    && path.stroke.width > 0.0
+                    && solid(&path.stroke.color).is_some_and(|color| color.a() > 0)
+                    && path.points.iter().zip(corners).all(|(point, corner)| point.distance(corner) < 0.5))
+            });
+            assert_eq!(has_outline, outline.is_some(), "midpoint shown {shown}: only the requested outline is painted");
             for end in [from, to] {
                 let at = h.screen(end);
                 assert!(
