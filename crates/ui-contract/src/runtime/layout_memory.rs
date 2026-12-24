@@ -976,15 +976,16 @@ impl PartialEq for Handing {
 
 pub(crate) type AppValueReads = SmallVec<[TypeId; 2]>;
 
-/// Adds the types of the values keyed when read that a run read. A read of the whole scope stands for each of them.
+/// Adds the types of the values keyed when read that a run read. A read of the whole scope stands for each of them, but
+/// not for a read of the panel around it.
 pub(crate) fn extend_app_value_reads(reads: &mut AppValueReads, extra: &[TypeId]) {
-    let whole = crate::runtime::env::AppValues::whole_scope();
+    let (whole, panel) = (crate::runtime::env::AppValues::whole_scope(), crate::runtime::env::AppValues::enclosing_panel());
     for &ty in extra {
-        if reads.contains(&ty) || reads.contains(&whole) {
+        if reads.contains(&ty) || (ty != panel && reads.contains(&whole)) {
             continue;
         }
         if ty == whole {
-            reads.clear();
+            reads.retain(|read| *read == panel);
         }
         reads.push(ty);
     }
@@ -2041,9 +2042,9 @@ pub(crate) fn note_app_values(ctx: &Context, reads: &[TypeId]) {
 }
 
 /// Whether a read of `input` can see another value in a rerun of the same frame: every input but the keymap, the
-/// keyboard layout and the window facts, which stay for the frame.
+/// keyboard layout, the caret blink and the window facts, which stay for the frame.
 pub(crate) fn senses(input: Input) -> bool {
-    !matches!(input, Input::Keymap | Input::Keyboard | Input::Shell)
+    !matches!(input, Input::Keymap | Input::Keyboard | Input::Caret | Input::Shell)
 }
 
 /// Notes that the running code read the framework input `input`: when it [`senses`] it, a rerun measures every body

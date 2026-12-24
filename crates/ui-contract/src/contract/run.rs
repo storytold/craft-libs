@@ -405,6 +405,7 @@ fn blank_core<'a>(
         state: StateSet::default(),
         stated: false,
         hover_report: Default::default(),
+        enabled_changed: false,
         on_look: false,
         parted: false,
         ink,
@@ -1618,6 +1619,14 @@ fn paint_over_step(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, env: &Env, h: &HostSte
     e.paint_over(ui, env);
     steps::unfade(ui, e.core(), fade);
     ui.set_clip_rect(h.outer_clip);
+    // A collection takes the presses of its items, so an item declares none itself. The parts of a data control that
+    // fades (a color wheel, a curve) take its presses; those of a composite show their own disabled look.
+    let part_pressed = || p.facts.faded && decls.iter().any(|part| part.sense.takes_press());
+    if e.shape() == ShapeKind::Item || e.comp_sense().takes_press() || part_pressed() {
+        // A collection gives its focus ring the shape of its lead item, not its own.
+        let shape = if e.shape() == ShapeKind::Item { None } else { steps::own_shape(e.core_ref(), decls) };
+        steps::paint_disabled_outline(ui, env, e.core_ref(), p.style, shape, None);
+    }
     if e.shape() == ShapeKind::Item && h.line.filter(|_| p.facts.rule && !h.cut).is_none() {
         steps::paint_focus(ui, e.core_ref(), p.style);
     }
@@ -2230,7 +2239,7 @@ fn run_passes(
     let env = begun.env();
     let id = resolved.id;
     let mut core = blank_core(env.view(), resolved, stage, begun.ctx.clone(), env.ink, steps::inert_response(ui, id), begun.step1.command.clone());
-    core.pointer_group = Some(ui.scope_id());
+    core.pointer_group = Some(env.sweep_group.unwrap_or_else(|| ui.scope_id()));
     core.faded = begun.facts.faded && !resolved.enabled;
     // 6 to 16, in the host's `Ui`, once per call of the host.
     let mut host: Box<dyn Host> =
@@ -2407,6 +2416,8 @@ pub(crate) struct FaceSource<'a> {
     /// The muted text colour of the host part, which a face reads through `StyleCx::host_muted_ink`; `None` when the
     /// host has no muted text look.
     pub muted: Option<&'a crate::style::Stateful<crate::style::StyleColor>>,
+    /// `ink` is the ink of a fill the host painted under the face (`PaintUi::face_on_fill`).
+    pub on_fill: bool,
     /// The flags the host owns for its faces: whether its value is invalid or warns.
     pub flags: crate::style::Flags,
     /// The host asked for the `on` look of its style: its faces take it.

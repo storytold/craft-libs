@@ -454,7 +454,7 @@ mod tests {
         let mut ys: Vec<f64> = (0..pts.len())
             .filter_map(|i| {
                 let (p, q) = (pts[i], pts[(i + 1) % pts.len()]);
-                ((p.x - x) * (q.x - x) <= 0.0 && p.x != q.x).then(|| p.y + (q.y - p.y) * (x - p.x) / (q.x - p.x))
+                ((p.x - x) * (q.x - x) <= 0.0 && p.x != q.x).then_some(p.y + (q.y - p.y) * (x - p.x) / (q.x - p.x))
             })
             .collect();
         ys.sort_by(f64::total_cmp);

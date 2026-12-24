@@ -47,6 +47,8 @@ const EDGE: PartKey = PartKey::new("edge");
 const ICON_MENU_AT: &str = "icon_menu_at";
 /// The panel and point of a context request on an icon in the last pass, which opens its icon menu.
 const ICON_MENU_ASKED: &str = "icon_menu_asked";
+/// The panel whose flyout `overlay::end_popups` closed and which a read-only or disabled column's value still names.
+const ENDED_FLYOUT: &str = "ended_flyout";
 
 #[derive(Clone, Copy, Default)]
 struct IconMenuAt(Option<(PanelKey, Pos2)>);
@@ -54,8 +56,14 @@ struct IconMenuAt(Option<(PanelKey, Pos2)>);
 #[derive(Clone, Copy, Default)]
 struct IconMenuAsked(Option<(PanelKey, Pos2)>);
 
+#[derive(Clone, Copy, Default)]
+struct EndedFlyout(Option<PanelKey>);
+
 /// The rows a host adds to the top of an icon's menu, for the icon's panel.
 type IconRowsFn<'a, P> = &'a dyn Fn(&P) -> Vec<PanelRow>;
+
+/// Whether a dock command may run on an icon's panel.
+type IconRunsFn<'a, P> = &'a dyn Fn(&P, super::DockCommands) -> bool;
 
 /// The sizes of an iconic column on top of the column sizes.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -97,6 +105,11 @@ impl IconicSizes {
     /// `StyleCx::with_root(ctx, IconicSizes::style)`.
     pub fn of(ctx: &egui::Context) -> Self {
         StyleCx::with_root(ctx, IconicSizes::style)
+    }
+
+    /// The sizes in the style of the scope `ui` is in: what a collapsed column shown in `ui` sizes with.
+    pub fn of_scope(ui: &egui::Ui) -> Self {
+        Self::style(&StyleCx::of_env(ui.ctx(), &crate::runtime::env::Env::of(ui)))
     }
 
     /// The height of the icons of `column` under its bar: a grip strip per group, a cell per panel and the room between
@@ -337,6 +350,10 @@ pub struct IconicColumn<'a, P: Value + Hash + 'static> {
     /// the menu is open.
     #[prop]
     icon_menu_after: Option<IconRowsFn<'a, P>>,
+    /// Whether the host lets a dock command run on the icon's panel: `false` greys the column's own row for it in the
+    /// icon's menu (`CollapseToIcons`, `AutoCollapse`). Every command runs without one.
+    #[prop]
+    icon_command_enabled: Option<IconRunsFn<'a, P>>,
     /// The row picked in an icon's menu this pass, with the icon's panel.
     icon_picked: Option<(P, GroupItem)>,
 }
@@ -417,6 +434,7 @@ impl<'a, P: Value + Hash + Debug + 'static> IconicColumn<'a, P> {
             front: None,
             icon_menu: None,
             icon_menu_after: None,
+            icon_command_enabled: None,
             icon_picked: None,
         }
         .label(label)
@@ -432,8 +450,12 @@ impl<'a, P: Value + Hash + Debug + 'static> IconicColumn<'a, P> {
         }
         let toggle = if self.expanded() { &words.panel_collapse_to_icons } else { &words.panel_expand_panels };
         let auto = Label::from(words.panel_auto_collapse.as_str().to_owned());
-        rows.push(PanelRow::Item(crate::contract::Entry::new(GroupItem::CollapseToIcons, Label::from(toggle.as_str().to_owned()))));
-        rows.push(PanelRow::Item(crate::contract::Entry::new(GroupItem::AutoCollapse, auto).checked(self.auto_collapse)));
+        let toggle = Label::from(toggle.as_str().to_owned());
+        let runs = |command| self.icon_command_enabled.is_none_or(|runs| runs(panel, command));
+        let toggle = crate::contract::Entry::new(GroupItem::CollapseToIcons, toggle);
+        rows.push(PanelRow::Item(toggle.enabled(runs(super::DockCommands::CollapseToIcons))));
+        let auto = crate::contract::Entry::new(GroupItem::AutoCollapse, auto).checked(self.auto_collapse);
+        rows.push(PanelRow::Item(auto.enabled(runs(super::DockCommands::AutoCollapse))));
         if let Some(after) = self.icon_menu_after {
             rows.extend(after(panel));
         }
@@ -807,11 +829,28 @@ impl<P: Value + Hash + Debug + 'static> Component for IconicColumn<'_, P> {
         let toggled = handles.iter().filter(|handle| handle.changed(cx)).count() > 0;
         let open_at =
             |panel: &Option<P>| panel.as_ref().and_then(|open| flat.iter().position(|(group, panel)| self.panel(*group, *panel) == Some(open)));
-        let mut opens: Vec<bool> = handles.iter().map(|handle| handle.is_open(cx)).collect();
+        // A flyout that `overlay::end_popups` closed counts as closed, unless the user toggled it in this pass; the bound
+        // value that still names it is cleared instead of opening it again.
+        let ended: Vec<bool> = handles.iter().map(|handle| handle.ended(cx) && !handle.changed(cx)).collect();
+        let mut opens: Vec<bool> = handles.iter().zip(&ended).map(|(handle, ended)| !ended && handle.is_open(cx)).collect();
+        let bound = cx.value().cloned().flatten();
+        let bound_at = open_at(&bound);
+        let bound_key = bound.as_ref().map(PanelKey::of);
+        let kept = sub(cx.core.id, ENDED_FLYOUT);
+        let held = cx.core.memory.shown::<EndedFlyout>(kept).0;
+        let still_held = held.is_some() && held == bound_key && !bound_at.is_some_and(|at| handles[at].changed(cx));
+        let bound_ended = still_held || bound_at.is_some_and(|at| ended[at]);
+        // A read-only or disabled column refuses the clear, so its value names the ended panel in later passes too: the
+        // panel counts as ended until the column takes the clear, the value names another panel or none, or the user
+        // toggles its icon.
+        let refuses = cx.resolved.read_only || !cx.resolved.enabled;
+        cx.core.memory.shown::<EndedFlyout>(kept).0 = bound_key.filter(|_| bound_ended && refuses);
         let chosen = if began {
             Some(None)
         } else if toggled {
             Some(opens.iter().position(|open| *open).and_then(|at| flat.get(at)).and_then(|(group, panel)| self.panel(*group, *panel)).cloned())
+        } else if bound_ended {
+            Some(None)
         } else {
             None
         };
@@ -820,7 +859,7 @@ impl<P: Value + Hash + Debug + 'static> Component for IconicColumn<'_, P> {
         {
             cx.set(chosen);
         }
-        let at = open_at(&cx.value().cloned().flatten());
+        let at = open_at(&cx.value().cloned().flatten()).filter(|at| !(bound_ended && bound_at == Some(*at)));
         for (index, handle) in handles.iter().enumerate() {
             let want = at == Some(index);
             if opens[index] != want {

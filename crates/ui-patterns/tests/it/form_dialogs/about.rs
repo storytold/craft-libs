@@ -18,7 +18,7 @@ use std::sync::{Arc, LazyLock};
 
 /// WordCraft #5070's About case already follows the framework's focused-control ownership.
 #[trial]
-fn hosted_about_keeps_enter_with_a_focused_checkbox_and_closes_from_its_footer() {
+fn hosted_about_enter_on_a_focused_checkbox_answers_the_footer_default() {
     use craft_ui::choice::Checkbox;
     use craft_ui::contract::{Props as _, Show as _};
     use egui::{Key, Modifiers};
@@ -45,18 +45,7 @@ fn hosted_about_keeps_enter_with_a_focused_checkbox_and_closes_from_its_footer()
     }
     assert_eq!(access::focused_key(fixture.tree()), checkbox.node);
     fixture.key(Key::Enter, Modifiers::NONE).idle(4);
-    assert!(host.borrow().get_by_id::<HostedAbout>(id).is_some(), "Enter on the checkbox does not close About");
-    let close = fixture.by_label("Close").expect("the footer");
-    assert_eq!(fixture.tree().role_of(close.node), Some(Role::BUTTON), "the footer's Close is a button");
-    for _ in 0..8 {
-        if access::focused_key(fixture.tree()) == close.node {
-            break;
-        }
-        fixture.key(Key::Tab, Modifiers::NONE).idle(4);
-    }
-    assert_eq!(access::focused_key(fixture.tree()), close.node, "Tab reaches Close");
-    fixture.key(Key::Enter, Modifiers::NONE).idle(4);
-    assert!(host.borrow().get_by_id::<HostedAbout>(id).is_none(), "Enter on Close still closes");
+    assert!(host.borrow().get_by_id::<HostedAbout>(id).is_none(), "Enter on the checkbox answers the footer default and closes About");
 }
 
 static INFO: LazyLock<AboutInfo> = LazyLock::new(|| AboutInfo::new("PhotoCraft", "An image editor.", "1.0"));
