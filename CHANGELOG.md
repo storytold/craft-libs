@@ -4,6 +4,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-widgets: large document tabs are only taller
+
+- `DocumentTabs::large(true)` makes the tabs taller and nothing else. Their titles keep the type of standard-size tabs,
+  and the tabs keep their widths, so an app that shows large document tabs gets smaller titles and narrower tabs.
+  `TabTitleWidth` applies to them in the semibold look. Panel tabs and text tabs keep their large type.
+
 ### craft-ui-widgets: a picked segment has the accent edge at high contrast
 
 - Under `ActiveLook::Accent`, the default, the picked segment of a `Segmented` row has the edge `accent.border` at high
@@ -1139,11 +1145,10 @@ even when the embedding binary disables defaults.
 
 ### craft-ui-widgets: semibold document tab titles can use the regular-width face
 
-- `TabTitleWidth`, an env value an app sets at its root, picks the face of a standard-size document tab's title under
+- `TabTitleWidth`, an env value an app sets at its root, picks the face of a document tab's title under
   `DocumentTabLook::Semibold`. The default, `Condensed`, keeps the tab-title family's condensed face where the font
   stack has it. `Regular` draws the title and its `*` in the label's semibold face at the label's size, and the strip
-  widens the tabs to fit. An app can offer it as a preference. Large tabs and the other document tab looks are
-  unaffected.
+  widens the tabs to fit. An app can offer it as a preference. The other document tab looks are unaffected.
 
 ### egui pin on egui's next branch; right-to-left menus align their items to the right
 
