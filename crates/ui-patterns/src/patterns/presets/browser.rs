@@ -1164,12 +1164,16 @@ impl<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser<'_,
             };
             let mut local = before.clone();
             local.zoom = local.zoom_in(&thumb_range);
-            // A measuring run writes no memory back, so it leaves the moves to the pass that shows the browser.
+            // A measuring run writes no memory back and may not read the moves: they wait for the pass that shows the browser.
             let measuring = ui.is_sizing_pass() || crate::runtime::measure::active(ui.ctx());
-            let moves = crate::runtime::egui::memory::with::<Rekeyed<K>, _>(ui.ctx(), |all| {
-                let at = all.0.iter().position(|(id, _)| *id == list_id)?;
-                Some(if measuring { all.0[at].1.clone() } else { all.0.swap_remove(at).1 })
-            });
+            let moves = if measuring {
+                None
+            } else {
+                crate::runtime::egui::memory::with::<Rekeyed<K>, _>(ui.ctx(), |all| {
+                    let at = all.0.iter().position(|(id, _)| *id == list_id)?;
+                    Some(all.0.swap_remove(at).1)
+                })
+            };
             let menu_target = {
                 let memory = cx.keep::<BrowserMemory<K>>();
                 if let Some(moves) = moves {
