@@ -19,6 +19,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `NumberOutput::stepped` reports that a key, a step button or an assistive step ran in the pass and that no value was
   set whole after it.
 
+### craft-psd: a new Clipping Path Name resource ends in `00 01`
+
+- `path::clipping_path_resource` writes the two bytes `00 01` after the flatness, so its result is two bytes longer.
+  Resources with and without them are read as before.
+- Converting image resources between TIFF byte orders reorders only the flatness of this resource. Before, a long
+  enough one was converted as path records, which scrambled the name.
+
 ### craft-ui-contract, craft-behavior: the mouse pointer no longer covers a tooltip
 
 - A tooltip opened by a hover stands clear of the mouse pointer: under the pointer's picture, or over the control when

@@ -1009,6 +1009,22 @@ fn resources_both_orders() {
 }
 
 #[test]
+fn clipping_path_resource_keeps_its_name_in_both_orders() {
+    for name in ["A".to_string(), "A".repeat(19), "A".repeat(40)] {
+        let data = crate::path::clipping_path_resource(&name, 1.5);
+        let res = vec![ImageResource::new(2999, data.clone())];
+        let big = resources_to_bytes(&res).unwrap();
+        let (little, w) = transcode_resources(&big, ByteOrder::Big, ByteOrder::Little).unwrap();
+        assert!(w.is_empty());
+        // Only the flatness changes order: the name before it and the bytes after it stay.
+        let mut expected = data;
+        expected[1 + name.len()..5 + name.len()].reverse();
+        assert!(little.windows(expected.len()).any(|w| w == expected));
+        assert_eq!(resources_from_bytes(&little).unwrap().0, res);
+    }
+}
+
+#[test]
 fn malformed_input_errors_without_panicking() {
     assert!(ImageSourceData::from_bytes(b"").is_err());
     assert!(ImageSourceData::from_bytes(b"Adobe Photoshop Document Data Block").is_err());

@@ -261,12 +261,13 @@ pub fn clipping_path_name(data: &[u8]) -> Option<&[u8]> {
 }
 
 /// Encode a Clipping Path Name resource (2999): legacy Pascal name followed by 16.16 unsigned
-/// fixed-point flatness.
+/// fixed-point flatness and the two bytes `00 01`.
 pub fn clipping_path_resource(name: &str, flatness: f32) -> Vec<u8> {
     let legacy = crate::io::encode_legacy_name(name);
-    let mut out = Vec::with_capacity(1 + legacy.len() + 4);
+    let mut out = Vec::with_capacity(1 + legacy.len() + 6);
     crate::io::write_pascal(&mut out, &legacy, 1);
     out.extend_from_slice(&((flatness.max(0.0) * 65536.0) as u32).to_be_bytes());
+    out.extend_from_slice(&[0, 1]);
     out
 }
 
@@ -334,6 +335,11 @@ mod tests {
         // Without the Clipping Path Name resource, no path is the clipping path.
         let (_, clipping) = saved_paths(&resources[..3]);
         assert_eq!(clipping, None);
+        // A resource that stops after the flatness names the path too.
+        let mut short = resources.clone();
+        let kept = short[3].data.len() - 2;
+        short[3].data.truncate(kept);
+        assert_eq!(saved_paths(&short).1, Some(1));
     }
 
     #[test]
@@ -423,7 +429,7 @@ mod tests {
     #[test]
     fn clipping_path_resource_roundtrip_and_truncation() {
         let bytes = clipping_path_resource("Outline", 1.5);
-        assert_eq!(bytes, b"\x07Outline\x00\x01\x80\x00");
+        assert_eq!(bytes, b"\x07Outline\x00\x01\x80\x00\x00\x01");
         assert_eq!(clipping_path_name(&bytes), Some(b"Outline".as_slice()));
         assert_eq!(clipping_path_name(&[]), None);
         assert_eq!(clipping_path_name(&[5, b'a', b'b']), None);

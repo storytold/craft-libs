@@ -398,7 +398,16 @@ impl<'a> Tx<'a> {
                 }
             }
             // Path resources: 26-byte records.
-            2000..=2997 | 2999 => self.path_records()?,
+            2000..=2997 => self.path_records()?,
+            // Clipping path name: a Pascal string, the u32 flatness, then bytes copied as they are.
+            // A payload too short for both is copied whole.
+            2999 => {
+                let rest = self.r.peek_rest();
+                if rest.first().is_some_and(|&n| rest.len() >= 5 + usize::from(n)) {
+                    self.pascal(1)?;
+                    self.u32()?;
+                }
+            }
             _ => {}
         }
         Ok(())
