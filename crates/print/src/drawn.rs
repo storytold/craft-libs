@@ -1,3 +1,5 @@
+// Portions adapted from pdfcer (https://github.com/KenM76/pdfcer).
+// Copyright (c) 2026 Ken Mantle. MIT License; the permission notice is in LICENSE-MIT.
 //! Printing sheets the application draws itself, through GDI on Windows. The default Windows
 //! route hands the PDF to the system's own renderer; this one hands each sheet to a
 //! [`SheetPainter`], which draws it into the page as pixels at the printer's resolution or as a
