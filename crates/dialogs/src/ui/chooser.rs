@@ -202,8 +202,8 @@ pub struct FileChooser {
     /// The type picked: an index into the request's filters; past them, every file.
     filter: usize,
     selection: Selection<PathBuf>,
-    /// The file whose name the selection put in the name field: its exact path stays the answer while the field
-    /// holds that name, even after a relisting leaves it out.
+    /// The file whose name the selection, or the native dialog that opened before, put in the name field: its exact
+    /// path stays the answer while the field holds that name, even when no listing has it.
     chosen: Option<Entry>,
     /// Typed text waiting on a listing (or on the home folder) before it is accepted.
     pending: Option<String>,
@@ -257,9 +257,14 @@ impl FileChooser {
     }
 
     /// Says whether the native dialog opened before it could not be used, so the cause comes without the packages to
-    /// install.
+    /// install. The name it was given is then a file's exact name, kept as a selected file's is, leading spaces and all.
     pub(crate) fn dialog_opened(mut self, opened: bool) -> Self {
         self.dialog_opened = opened;
+        self.chosen = self.folder.as_deref().filter(|_| opened && !self.name.is_empty()).map(|folder| Entry {
+            path: folder.join(&self.name),
+            name: self.name.clone(),
+            folder: false,
+        });
         self
     }
 

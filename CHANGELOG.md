@@ -10,12 +10,20 @@ All crates share the workspace version. See [the versioning policy](docs/version
   BSDs. Elsewhere, and in the in-app chooser after a dialog that did open, it is the new text
   `fileService.unavailableNoInstall`.
 - The in-app chooser that replaces a refused Save panel starts with the name, the folder and the file type the user gave
-  that panel. It started with the request's own before.
+  that panel. It started with the request's own before. A leading space in that name is kept.
 - A Save in the in-app chooser starts on the file type of the suggested name, as in a system panel, instead of the first.
 - The in-app chooser lists `backup.tar.gz` under a type with the extension `tar.gz`.
 - A Save in the in-app chooser asks before it replaces a file that the picked type leaves out of the list. It no longer
   asks about a listed file when the type's extension goes onto its name and another file is written. A file that appears
   after Save is pressed in the chooser, and before the app takes the answer, is asked about too.
+- Forgetting a save closes its Replace question on the app's dialog host, and no question or second panel opens for a
+  save forgotten while its answer is settled.
+
+### craft-atomic: a new file on a volume without hard links is never partly written
+
+- `write_new` and its variants rename the finished file into place on a volume without hard links (exFAT, FAT, some
+  network shares), over an empty file that holds the name. They copied the content into the new file, so a reader could
+  see a part of it, and a crash could leave a part. The copy stays for a volume that refuses the rename too.
 
 ### craft-ui-widgets: a picked segment has the accent edge at high contrast
 

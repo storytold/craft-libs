@@ -35,7 +35,8 @@ pub(crate) enum Accept {
 /// - A selected folder that is still listed is entered (a folder pick answers it); a selected folder never becomes
 ///   the typed name.
 /// - Several selected files of an Open Many answer all of them.
-/// - A selected file whose name is in the field keeps its exact path, leading spaces and all, listed or not.
+/// - A selected file, or the one a native dialog was given, keeps its exact path while its name is in the field, leading
+///   spaces and all, listed or not.
 /// - Otherwise the typed text, trimmed: `~` stands for `home`; a path outside `folder` is a [`Accept::Look`]; a
 ///   name in `folder` is entered when it is a listed folder, opened (or asked about on Save) when it is a listed
 ///   file, saved to when nothing is listed under it, and refused as not found on Open.

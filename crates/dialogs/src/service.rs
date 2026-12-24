@@ -526,9 +526,33 @@ struct Inner {
     last_folder: HashMap<String, PathBuf>,
     /// The answers `Files::answer_next` gave, which the panels answer the next requests with.
     forced: VecDeque<Answer>,
+    /// The pick whose answer is being settled, out of `pending` while its file is checked and written; `None` again
+    /// once its owner forgets it, so it is neither asked about nor answered.
+    settling: Option<PickId>,
 }
 
 impl Inner {
+    /// Takes pick `id` out of `pending` to settle its answer.
+    fn start_settling(&mut self, id: PickId) -> Option<Pending> {
+        let pending = self.pending.remove(&id)?;
+        self.settling = (!pending.forgotten).then_some(id);
+        Some(pending)
+    }
+
+    /// Ends the settling of pick `id`: whether its owner still waits for the answer.
+    fn end_settling(&mut self, id: PickId) -> bool {
+        self.settling.take() == Some(id)
+    }
+
+    /// Puts pick `id` back to wait for one more answer, `false` when it was forgotten while its answer was settled.
+    fn wait_again(&mut self, id: PickId, pending: Pending) -> bool {
+        let wanted = self.end_settling(id);
+        if wanted {
+            self.pending.insert(id, pending);
+        }
+        wanted
+    }
+
     /// Whether pick `id` is pending and its owner still waits for the answer.
     fn wanted(&self, id: &PickId) -> bool {
         self.pending.get(id).is_some_and(|p| !p.forgotten)
@@ -546,6 +570,7 @@ impl FileService {
             answered: VecDeque::new(),
             last_folder: HashMap::new(),
             forced: VecDeque::new(),
+            settling: None,
         }));
         let (to_panels, requests) = std::sync::mpsc::channel();
         let panels = FilePanels {
@@ -759,7 +784,7 @@ impl FilePanels {
     /// with (`ask_again`), else from the request. The pending request takes that name when the dialog was opened with it
     /// or a type lists its extension, since the chooser's answer is settled against the name it showed. An ending no
     /// type lists is part of any other name (`logo.v2`) and must not be replaced, so the pending request has no name
-    /// when its own has the same ending (`art.v2`). A folder in the document portal holds only the name the panel
+    /// when its own has such an ending (`art.v3`). A folder in the document portal holds only the name the panel
     /// answered, so the chooser does not start there. `Err(why)` when the pick was forgotten or is settling a replace
     /// question.
     #[cfg(feature = "ui")]
@@ -779,11 +804,10 @@ impl FilePanels {
         let mut request = pending.request.clone();
         if let Some(name) = name {
             let left_alone = pending.asked_name.as_ref().or(request.file_name.as_ref()) == Some(&name);
-            let listed = || suggested_type(request.filters.iter().map(|filter| filter.extensions.as_slice()), &name).is_some();
-            let ending = |name: &str| Path::new(name).extension().map(std::ffi::OsStr::to_ascii_lowercase);
-            if left_alone || listed() {
+            let listed = |name: &str| suggested_type(request.filters.iter().map(|filter| filter.extensions.as_slice()), name).is_some();
+            if left_alone || listed(&name) {
                 pending.request.file_name = Some(name.clone());
-            } else if ending(&name).is_some() && ending(&name) == request.file_name.as_deref().and_then(ending) {
+            } else if !request.file_name.as_deref().is_some_and(listed) {
                 pending.request.file_name = None;
             }
             request.file_name = Some(name);
@@ -886,20 +910,28 @@ impl FilePanels {
 
     /// Settles the picks whose replace prompt has finished. A prompt that is neither open nor
     /// holding a result was closed from outside (the app cleared its dialogs): the pick ends as
-    /// `Cancelled`.
+    /// `Cancelled`. The prompt of a forgotten pick closes, or does not open.
     #[cfg(feature = "ui")]
     fn collect_prompt_answers(&mut self, dialogs: &mut craft_ui::dialog::DialogHost) {
         use craft_ui::dialog::{DialogResult, PromptChoice, StandardPrompt};
         for asked in std::mem::take(&mut self.prompts) {
             let replace = match asked.dialog {
                 None => {
-                    self.prompts.push(asked);
+                    let mut inner = lock(&self.inner);
+                    if inner.wanted(&asked.id) {
+                        self.prompts.push(asked);
+                    } else {
+                        inner.pending.remove(&asked.id);
+                    }
                     continue;
                 }
                 Some(dialog) => match dialogs.take_by_id::<StandardPrompt>(dialog) {
                     Some(DialogResult::Ok(answer)) => answer.choice == PromptChoice::Proceed,
                     Some(_) => false,
                     None if dialogs.get_by_id::<StandardPrompt>(dialog).is_some() => {
+                        if !lock(&self.inner).wanted(&asked.id) {
+                            dialogs.close_by_id(dialog);
+                        }
                         self.prompts.push(asked);
                         continue;
                     }
@@ -1086,7 +1118,7 @@ impl FilePanels {
     /// existing one gets the question even under the name that was answered. A save's bytes that go to a path nothing
     /// asked about are written here, as a new file.
     fn settle(&mut self, id: PickId, answer: DialogAnswer, from_panel: bool, unasked: bool) -> Option<ReplaceQuestion> {
-        let Pending { request, forgotten, awaiting_replace, mut bytes, asked_name, asked_filter, .. } = lock(&self.inner).pending.remove(&id)?;
+        let Pending { request, forgotten, awaiting_replace, mut bytes, asked_name, asked_filter, .. } = lock(&self.inner).start_settling(id)?;
         if forgotten {
             return None;
         }
@@ -1144,8 +1176,7 @@ impl FilePanels {
                         asked_name: None,
                         asked_filter: None,
                     };
-                    lock(&self.inner).pending.insert(id, pending);
-                    return Some(question);
+                    return lock(&self.inner).wait_again(id, pending).then_some(question);
                 }
                 if created.is_some() {
                     // Written, or failed: `complete` has nothing left to write.
@@ -1172,8 +1203,7 @@ impl FilePanels {
                             asked_name: None,
                             asked_filter: None,
                         };
-                        lock(&self.inner).pending.insert(id, pending);
-                        return Some(question);
+                        return lock(&self.inner).wait_again(id, pending).then_some(question);
                     }
                     Picked::Paths(vec![settled])
                 } else {
@@ -1202,17 +1232,17 @@ impl FilePanels {
         dialog.file_name = name.clone();
         let asked_filter = chosen_type(&request.filters, picked);
         let hint = SaveHint { keeps_extension: true, filter: asked_filter, picked_type: self.request_extension_policy(&request).picked_type };
-        lock(&self.inner)
-            .pending
-            .insert(id, Pending { request, forgotten: false, set_aside: false, awaiting_replace: None, bytes, asked_name: name, asked_filter });
-        self.dialogs.ask_save(dialog, hint, id);
+        let pending = Pending { request, forgotten: false, set_aside: false, awaiting_replace: None, bytes, asked_name: name, asked_filter };
+        if lock(&self.inner).wait_again(id, pending) {
+            self.dialogs.ask_save(dialog, hint, id);
+        }
     }
 
     /// Ends the pick whose replace question has been answered: the settled path on Replace,
     /// `Cancelled` otherwise. A forgotten pick has nothing to settle.
     #[cfg(feature = "ui")]
     fn settle_replace(&mut self, id: PickId, replace: bool) {
-        let Some(Pending { request, forgotten: false, awaiting_replace: Some(question), bytes, .. }) = lock(&self.inner).pending.remove(&id) else {
+        let Some(Pending { request, forgotten: false, awaiting_replace: Some(question), bytes, .. }) = lock(&self.inner).start_settling(id) else {
             return;
         };
         let picked = if replace { Picked::Saved { path: question.settled, file_type: question.file_type } } else { Picked::Cancelled };
@@ -1238,7 +1268,10 @@ impl FilePanels {
                 inner.last_folder.insert(request.purpose.clone(), folder.to_path_buf());
             }
         }
-        inner.answered.push_back(PickAnswer { id, request, picked });
+        // Nothing takes the answer of a pick forgotten while its file was written.
+        if inner.end_settling(id) {
+            inner.answered.push_back(PickAnswer { id, request, picked });
+        }
     }
 }
 
@@ -1282,12 +1315,14 @@ impl Files for FileService {
     }
 
     // A ticket still pending stays in `pending`, marked: its panel may be on screen, `finish` drops the answer it gives
-    // later, and the next pump closes its portal Save or chooser (`cancel_forgotten`, `collect_chooser_answers`).
+    // later, and the next pump closes its portal Save, its chooser or its replace prompt (`cancel_forgotten`,
+    // `collect_chooser_answers`, `collect_prompt_answers`).
     fn forget(&self, id: PickId) {
         let mut inner = lock(&self.inner);
         if let Some(pending) = inner.pending.get_mut(&id) {
             pending.forgotten = true;
         }
+        inner.settling = inner.settling.filter(|settling| *settling != id);
         inner.answered.retain(|a| a.id != id);
     }
 
@@ -1756,6 +1791,44 @@ pub(crate) mod service_tests {
         }
     }
 
+    // The owner forgets a save while its file is created: no question is asked about a file that is there by then, and
+    // nothing is answered for the ticket.
+    #[trial]
+    fn a_save_forgotten_while_it_is_written_is_neither_asked_about_nor_answered() {
+        thread_local! {
+            static OWNER: RefCell<Option<(Rc<FileService>, PickId)>> = const { RefCell::new(None) };
+        }
+        fn forget() {
+            let (service, id) = OWNER.take().expect("one save is written");
+            service.forget(id);
+        }
+        let scratch = scratch_dir("craft-dialogs-forgotten-write");
+        let path = scratch.path().join("New.png");
+        for (create, kept) in [
+            ((|path, bytes| craft_atomic::write_new(path, bytes).inspect(|()| forget())) as fn(&Path, &[u8]) -> std::io::Result<()>, &b"ours"[..]),
+            (
+                |path, bytes| {
+                    forget();
+                    std::fs::write(path, b"theirs")?;
+                    craft_atomic::write_new(path, bytes)
+                },
+                &b"theirs"[..],
+            ),
+        ] {
+            let (service, mut panels, log) = service_with(vec![Answer::Saved { path: path.with_extension(""), filter: None }]);
+            let service = Rc::new(service);
+            panels.create_file = create;
+            let id = service.save(PickRequest::save("export").suggested_extension("png"), b"ours".to_vec());
+            OWNER.set(Some((service.clone(), id)));
+            panels.pump(NONE);
+            assert_eq!(log.borrow().len(), 1, "the save panel and no question");
+            assert!(service.pending_pick().is_none(), "nothing waits for the forgotten save");
+            assert_eq!(service.take_answer(id), None);
+            assert_eq!(std::fs::read(&path).expect("the file is there"), kept);
+            std::fs::remove_file(&path).expect("the path is free again");
+        }
+    }
+
     // A path nothing asked about and no file at it: the save creates the file, and a failed one answers `Failed`.
     #[trial]
     fn a_save_nothing_asked_about_creates_its_file() {
@@ -1903,6 +1976,37 @@ pub(crate) mod service_tests {
         assert!(service.take_answer(id).is_none());
     }
 
+    // The same for the Replace question on the app's dialog host: the open one closes, and the one waiting behind it
+    // does not open.
+    #[cfg(feature = "ui")]
+    #[trial]
+    fn forgetting_a_pending_save_closes_its_replace_question() {
+        use craft_ui::dialog::StandardPrompt;
+        use craft_ui::testing::Fixture;
+        let scratch = scratch_dir("craft-dialogs-forgotten-question");
+        let path = scratch.path().join("Photo.png");
+        std::fs::write(&path, b"old").expect("existing file");
+        let typed = || Answer::Saved { path: path.with_extension(""), filter: None };
+        let (service, mut panels) = FileService::scripted(Wake::none(), [typed(), typed()]);
+        let host = Rc::new(RefCell::new(craft_ui::dialog::DialogHost::new()));
+        let shown = host.clone();
+        let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+        let save = || service.save(PickRequest::save("export").suggested_extension("png"), b"new".to_vec());
+        let ids = [save(), save()];
+        panels.pump_with(&mut host.borrow_mut(), NONE);
+        assert_eq!((panels.open_questions().count(), panels.prompts.len()), (1, 2), "one question is open, one waits");
+        for id in ids {
+            service.forget(id);
+        }
+        panels.pump_with(&mut host.borrow_mut(), NONE);
+        fixture.idle(2);
+        panels.pump_with(&mut host.borrow_mut(), NONE);
+        assert!(!host.borrow().is_open::<StandardPrompt>(), "the forgotten save's question is closed");
+        assert!(panels.prompts.is_empty() && service.pending_pick().is_none(), "nothing waits for either save");
+        assert_eq!(ids.map(|id| service.take_answer(id)), [None, None]);
+        assert_eq!(std::fs::read(&path).expect("the file is there"), b"old");
+    }
+
     /// The chooser that stands in for the native dialog of `request` after `answers`: the request it shows and the type
     /// it starts on, whether the dialog had opened, and the pick with its panels.
     #[cfg(feature = "ui")]
@@ -1934,14 +2038,17 @@ pub(crate) mod service_tests {
         assert_eq!(panels.finish(id, Answer::Saved { path: "/chosen/logo.svgz".into(), filter: Some(0) }, false), None);
         assert_eq!(answered(&service, id), Picked::Saved { path: "/chosen/logo.svg".into(), file_type: Some(0) });
 
-        // An ending no type lists is part of a name the user typed: the type's extension goes after it, even when the
-        // suggestion had the same ending. Only the suggestion itself, left alone, has its ending replaced.
-        // A name without an ending leaves the suggested one as the ending that another type replaces.
+        // An ending no type lists is part of a name the user typed, in the panel or then in the chooser: the type's
+        // extension goes after it, even when the suggestion had the same ending. Only the suggestion itself, left
+        // alone, has its ending replaced. A listed ending of the suggestion stays the one that another type replaces.
         for (suggested, given, saved, file_type, settled) in [
             ("art.svg", "logo.v2", "logo.v2", 0, "logo.v2.svg"),
             ("art.v2", "logo.v2", "logo.v2", 0, "logo.v2.svg"),
+            ("art.v3", "logo.v2", "final.v3", 0, "final.v3.svg"),
+            ("art.v3", "logo", "final.v3", 0, "final.v3.svg"),
             ("art.v2", "art.v2", "art.v2", 0, "art.svg"),
             ("art.svg", "logo", "old.svg", 1, "old.svgz"),
+            ("art.svg", "logo.v2", "old.svg", 1, "old.svgz"),
         ] {
             let folder = Path::new("/chosen");
             let given_path = folder.join(given);

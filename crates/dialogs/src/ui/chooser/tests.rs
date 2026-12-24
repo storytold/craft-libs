@@ -249,6 +249,18 @@ fn a_removed_selected_file_keeps_its_exact_save_path() {
     assert_eq!(removed.answer(), saved("/d/ report.docx"), "the removed selection keeps its path, not `report.docx`");
 }
 
+/// The name a refused Save panel was given is a file's exact name; a name the app suggests is trimmed as typed text is.
+#[trial]
+fn the_name_of_a_refused_panel_keeps_its_leading_space() {
+    for (opened, name) in [(true, " logo.docx"), (false, "logo.docx")] {
+        let request = PickRequest::save("document").file_name(" logo.docx").directory("/d");
+        let mut save = Chooser::open_as(request, None, |chooser| chooser.dialog_opened(opened));
+        save.click("Save");
+        let answer = Answer::Saved { path: Path::new("/d").join(name), filter: None };
+        assert_eq!(save.answer(), Some(DialogResult::Ok(answer)), "the dialog opened: {opened}");
+    }
+}
+
 #[trial]
 fn a_selected_folder_is_entered_and_never_becomes_the_save_name() {
     // A selected folder is entered and never becomes the save name; once it is gone, the typed name is saved to.
@@ -409,6 +421,8 @@ fn an_unavailable_or_forced_pick_opens_the_chooser_and_settles_its_answer() {
     let id = service.pick(types.directory(&dir).fallback(true));
     listed(&mut fixture);
     host.borrow_mut().get_mut::<FileChooser>().expect("the chooser is open").filter = 0;
+    // The other type lists fewer files, so the footer moves: a click reads where the controls rest.
+    fixture.settle();
     panels.borrow_mut().set_extension_policy(ExtensionPolicy::AS_TYPED);
     click(&mut fixture, "Save");
     assert_eq!(service.take_answer(id), Some(Picked::Saved { path: dir.join("report.txt"), file_type: Some(0) }));
