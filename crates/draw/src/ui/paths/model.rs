@@ -48,7 +48,7 @@ pub struct PathRow<K> {
     pub name: String,
     /// The outline the thumbnail draws, in document pixels.
     pub outline: kurbo::BezPath,
-    /// The row is the selected path.
+    /// The row is the selected path, or one of them.
     pub selected: bool,
     /// The path is the document's active painting symmetry: its name is italic and its thumbnail carries the
     /// symmetry badge, as the work path's name is italic.
@@ -68,6 +68,9 @@ impl<K> PathRow<K> {
 pub enum PathsEvent<K> {
     /// A row was selected; `None` for a click on the empty area, which deselects.
     Select(Option<K>),
+    /// Several rows are selected, in the rows' order; only from a panel with
+    /// [`multi_select`](super::PathsPanel::multi_select). One row or none is a [`Select`](Self::Select).
+    SelectSeveral(Vec<K>),
     /// A rename committed: never empty after trimming, never unchanged.
     #[non_exhaustive]
     Rename {

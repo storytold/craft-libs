@@ -30,12 +30,12 @@ pub enum PathsFooterButton {
     Delete,
 }
 
-/// What a row drag carries for the footer's Delete button: the list it started in, the row the pointer grabbed and
-/// that row's kind.
+/// What a row drag carries for the footer's Delete button: the list it started in, the dragged rows whose kind drags
+/// (the selected ones when the grabbed row is among them) and the grabbed row's kind.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct PathDrag<K> {
     pub(super) list: Id,
-    pub(super) grabbed: K,
+    pub(super) rows: Vec<K>,
     pub(super) kind: PathKind,
 }
 
@@ -67,7 +67,7 @@ fn icon_name(button: PathsFooterButton) -> &'static str {
 ///
 /// - A click reports [`PathsEvent::Footer`] with the selected rows and the modifiers held.
 /// - Delete takes a dragged row of the panel's list whose kind drags: a drop reports [`PathsEvent::FooterDrop`] with
-///   the row the pointer grabbed. Delete's tooltip names the vector mask while the selected row is one.
+///   the dragged rows. Delete's tooltip names the vector mask while the selected row is one.
 pub(super) fn show_footer<K: Clone + Eq + Hash + Debug + Send + Sync + 'static>(
     ui: &mut Ui,
     rows: &[PathRow<K>],
@@ -102,7 +102,7 @@ pub(super) fn show_footer<K: Clone + Eq + Hash + Debug + Send + Sync + 'static>(
     if let Some(dropped) = &out.dropped
         && let (Some(button), Some(drag)) = (FROM_END.get(dropped.index).copied(), dropped.payload::<PathDrag<K>>())
     {
-        events.push(PathsEvent::footer_drop(button, vec![drag.grabbed.clone()]));
+        events.push(PathsEvent::footer_drop(button, drag.rows.clone()));
     }
     events
 }

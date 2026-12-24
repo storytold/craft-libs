@@ -243,3 +243,78 @@ fn the_active_symmetry_row_is_described_and_a_plain_row_is_not() {
     assert!(described(&fixture, "Vertical Symmetry 1").contains("Active symmetry path"), "the symmetry row is described as the active symmetry");
     assert!(!described(&fixture, "Outline").contains("Active symmetry path"), "a plain row is not");
 }
+
+/// A panel over three saved rows (1 to 3) and a work row (4) that selects several rows; the app keeps what the events
+/// select. Returns the fixture, the events reported since the last take and the selected keys.
+fn several_panel() -> (Fixture, Seen, Asked) {
+    let events: Seen = Rc::default();
+    let selected: Asked = Rc::default();
+    let (sink, picked) = (Rc::clone(&events), Rc::clone(&selected));
+    let mut fixture = Fixture::new(move |ui| {
+        let rows: Vec<PathRow<u32>> = [("One", PathKind::Saved), ("Two", PathKind::Saved), ("Three", PathKind::Saved), ("Work Path", PathKind::Work)]
+            .into_iter()
+            .zip(1..)
+            .map(|((name, kind), key)| PathRow { selected: picked.borrow().contains(&key), ..PathRow::new(key, kind, name, outline()) })
+            .collect();
+        let out = PathsPanel::new(&rows, kurbo::Size::new(100.0, 100.0)).multi_select(None).show(ui);
+        for event in &out.events {
+            match event {
+                PathsEvent::Select(key) => *picked.borrow_mut() = key.iter().copied().collect(),
+                PathsEvent::SelectSeveral(keys) => picked.borrow_mut().clone_from(keys),
+                _ => {}
+            }
+        }
+        sink.borrow_mut().extend(out.events);
+    });
+    fixture.room(ROOM).settle();
+    (fixture, events, selected)
+}
+
+/// Clicks the row `name` with `held` down.
+fn click_row(fixture: &mut Fixture, name: &str, held: Modifiers) {
+    fixture.hold(held);
+    fixture.click(&fixture.by_label(name).expect("the row shows"));
+    fixture.hold(Modifiers::NONE);
+    fixture.idle(2);
+}
+
+/// Cmd/Ctrl-click adds and removes a row, Shift-click selects the range from the row clicked before, and a plain click
+/// goes back to one row.
+#[trial]
+fn modified_clicks_select_several_rows_and_a_plain_click_one() {
+    let (mut fixture, _, selected) = several_panel();
+    click_row(&mut fixture, "One", Modifiers::NONE);
+    click_row(&mut fixture, "Work Path", Modifiers::COMMAND);
+    assert_eq!(*selected.borrow(), [1, 4], "a command click adds the row");
+    click_row(&mut fixture, "One", Modifiers::COMMAND);
+    assert_eq!(*selected.borrow(), [4], "and takes a selected one out");
+    click_row(&mut fixture, "Two", Modifiers::NONE);
+    assert_eq!(*selected.borrow(), [2], "a plain click selects that row alone");
+    click_row(&mut fixture, "Work Path", Modifiers::SHIFT);
+    assert_eq!(*selected.borrow(), [2, 3, 4], "a Shift-click selects the range");
+}
+
+/// With several rows selected, a command click on a thumbnail still only loads its path, and the footer's Delete gets
+/// every selected row.
+#[trial]
+fn several_rows_keep_through_a_thumbnail_load_and_all_reach_the_footer() {
+    let (mut fixture, events, selected) = several_panel();
+    click_row(&mut fixture, "One", Modifiers::NONE);
+    click_row(&mut fixture, "Three", Modifiers::COMMAND);
+    events.borrow_mut().clear();
+    for name in ["Two", "Three"] {
+        let row = fixture.by_label(name).expect("the row shows").rect;
+        fixture.hold(Modifiers::COMMAND);
+        fixture.click_at(egui::pos2(row.left() + 20.0, row.center().y));
+        fixture.hold(Modifiers::NONE);
+    }
+    let loads = [2, 3].map(|key| PathsEvent::load_selection(key, SelectionOperation::New));
+    assert_eq!(*events.borrow(), loads, "a thumbnail command click only loads, on a selected row too");
+    assert_eq!(*selected.borrow(), [1, 3], "the selected rows stay");
+
+    events.borrow_mut().clear();
+    fixture.click(&fixture.by_label("Delete current path").expect("the footer's Delete shows"));
+    let deleted: Vec<Vec<u32>> =
+        events.borrow().iter().filter_map(|event| if let PathsEvent::Footer { rows, .. } = event { Some(rows.clone()) } else { None }).collect();
+    assert_eq!(deleted, [vec![1, 3]], "Delete gets both selected rows");
+}
