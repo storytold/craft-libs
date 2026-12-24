@@ -20,7 +20,7 @@ fn a_blocked_style_button_reports_disabled_and_opens_no_menu() {
         let mut tree = FakeLayers::sample();
         tree.style_blocked = shared.get();
         let tree = craft_ui::contract::Tracked::new(tree);
-        LayersPanel::new(&tree).show(ui);
+        let _ = LayersPanel::new(&tree).show(ui);
     });
     fixture.room(PANEL);
     fixture.settle();
