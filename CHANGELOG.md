@@ -745,12 +745,6 @@ even when the embedding binary disables defaults.
   `RingWell::hole_corners` the corners of the open middle. `ring_band(well)`, the band before it is rounded to whole
   pixels, is deprecated: read `RingWell::new(draw, well).band`.
 
-### craft-ui-contract: Tab hides the panels while no document is open
-
-- `runtime::focus::host_empty_canvas(ctx)`, called in each pass that shows the document area with no document in it, lets
-  Tab toggle the window's panels as over a document canvas (`RootEnv::tab_toggles_chrome`). Shift+Tab, and Tab from a
-  text field or a control the keyboard focused, still move the focus.
-
 ### craft-color-ui, craft-ui-panels: the Color panel keeps its size in a flyout
 
 - The Recent Colors of a `FillStroke` `ColorPanel` in a dock flyout take the panel's width. They took the width of one
@@ -1213,6 +1207,12 @@ Breaking (migrate as shown):
   and leaves the flow where it was when shown with `show_at_taking_room`. A labelled inert leaf shows no label.
 - Collection items, members included, ignore `inert`. A read-only numeric collection member keeps its read-only state
   on its accessibility sub-node.
+
+### craft-ui-contract: Tab hides the panels while no document is open
+
+- `runtime::focus::host_empty_canvas(ctx)`, called in each pass that shows the document area with no document in it, lets
+  Tab toggle the window's panels as over a document canvas (`RootEnv::tab_toggles_chrome`). Shift+Tab, and Tab from a
+  text field or a control the keyboard focused, still move the focus.
 
 ### craft-ui-widgets: audio level meter
 
