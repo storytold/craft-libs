@@ -57,8 +57,8 @@ pub struct ImageSizeResult {
 /// What Image Size reports: its response, how it closed and the [`ImageSizeResult`] at OK.
 pub type ImageSizeOutput = SizingOutput<ImageSizeResult>;
 
-/// The values Image Size edits: the linked size, the Resample method and Scale Styles. The app builds them when it
-/// opens the dialog and keeps them in the binding the dialog edits.
+/// The values Image Size edits: the linked size, the Resample method, Scale Styles and the opted-in noise reduction.
+/// The app builds them when it opens the dialog and keeps them in the binding the dialog edits.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ImageSizeValues {
     size: LinkedSize,
@@ -253,7 +253,8 @@ impl SizeForm for ImageSizeValues {
 }
 
 /// Image Size: the width, height and resolution with a unit each, the chain that keeps the proportions, Resample with
-/// its method list and Scale Styles, over a readout of the file size and the dimensions.
+/// its method list and Scale Styles, over a readout of the file size and the dimensions. An opt-in Reduce Noise row
+/// ([`ImageSizeValues::noise_reduction`]) appears under Resample while Resample is on with Preserve Details.
 ///
 /// - Keys: Tab walks the fields, Enter is OK unless a field owns it, Escape cancels. Holding Alt turns Cancel into
 ///   Reset, which restores the values from when the dialog opened and keeps the dialog open. Ctrl/Cmd+Z steps the
@@ -537,7 +538,9 @@ impl StackDialog for HostedImageSize {
     }
 
     /// Sets a field through the setter its row calls. The chain and Scale Styles refuse as inactive while their
-    /// rows are disabled; `resample` takes a method the dialog lists or `null` (Resample off).
+    /// rows are disabled; `resample` takes a method the dialog lists or `null` (Resample off). `noise` (only after
+    /// [`ImageSizeValues::noise_reduction`]) takes a whole percent from 0 to 100 and refuses as inactive unless
+    /// Resample is on with Preserve Details; without the opt-in it is an unknown field.
     fn set_json_field(&mut self, _ctx: &egui::Context, field: &str, value: serde_json::Value) -> Result<(), String> {
         let methods = (self.build)(Bind::bound(&mut self.values)).methods;
         let values = &mut self.values;
@@ -604,7 +607,8 @@ impl StackDialog for HostedImageSize {
                 return Err(refusal);
             }
             // The builder can update another clone between fields. Remember which shared
-            // choice this field superseded, only when it actually selected a physical unit.
+            // choice this field superseded. Any accepted size field (width and height too) re-notes
+            // the dialog's current unit, which bumps the staged revision when that unit is physical.
             if let Some(staged) = self.values.physical.snapshot()
                 && staged.revision != staged_revision
             {
