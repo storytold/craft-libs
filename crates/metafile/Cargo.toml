@@ -13,8 +13,14 @@ workspace = true
 [features]
 # The EMF, WMF and PICT writers.
 write = []
+# Merges the outlines of overlapping clip shapes (RGN_OR on clip paths, EMF+ unions). It needs the
+# `linesweeper` patch of the workspace that builds it, so it is off by default. Without it a clip that
+# has to be merged is counted in `Picture::ignored_clips`.
+clip-ops = ["dep:craft-geom", "dep:craft-pathops"]
 
 [dependencies]
+craft-geom = { workspace = true, optional = true }
+craft-pathops = { workspace = true, optional = true }
 kurbo = { workspace = true }
 thiserror = { workspace = true }
 # The Windows code pages of 8-bit text.

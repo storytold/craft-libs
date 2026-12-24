@@ -8,6 +8,7 @@ pub(crate) mod gradient_bar;
 pub(crate) mod info_units;
 pub(crate) mod ink_decimals;
 pub(crate) mod lut_picker;
+pub(crate) mod mixed_ring;
 pub(crate) mod paint_chip;
 pub(crate) mod paint_list;
 pub(crate) mod pair;

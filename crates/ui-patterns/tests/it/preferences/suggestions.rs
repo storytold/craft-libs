@@ -69,12 +69,12 @@ fn window(layout: PreferencesLayout) -> (Fixture, Rc<RefCell<PreferencesState>>,
 }
 
 /// Types `text` into the search field.
-fn search(fixture: &mut Fixture, text: &str) {
+pub(super) fn search(fixture: &mut Fixture, text: &str) {
     let field = fixture.by_label("Search settings").expect("the search field");
     fixture.click(&field).type_text(text).settle();
 }
 
-fn key(fixture: &mut Fixture, key: Key) {
+pub(super) fn key(fixture: &mut Fixture, key: Key) {
     fixture.key(key, Modifiers::NONE).settle();
 }
 
@@ -94,7 +94,7 @@ fn options(fixture: &Fixture) -> (Vec<String>, Option<String>) {
 }
 
 /// Whether the suggestion list shows.
-fn listing(fixture: &Fixture) -> bool {
+pub(super) fn listing(fixture: &Fixture) -> bool {
     fixture.by_label("grid - see all results").is_some()
 }
 
@@ -250,10 +250,10 @@ fn the_search_text_alone_decides_the_dismissal_and_the_highlight() {
             highlight: Some("grid - see all results"),
         },
         QueryCase {
-            name: "pick Grid Colors, add a space, then Enter",
+            name: "pick Grid Colors, add a space, then Enter on the see-all row",
             steps: &[Type("grid"), Press(Key::ArrowDown), Press(Key::ArrowDown), Press(Key::Enter), Type(" "), Press(Key::Enter)],
-            open: true,
-            highlight: Some("grid - see all results"),
+            open: false,
+            highlight: None,
         },
         QueryCase {
             name: "Down twice with no edit",
@@ -299,8 +299,8 @@ struct SamePassCase {
     /// The typed text, or `None` for a Backspace, then the key, all in one pass.
     edit: Option<&'static str>,
     pressed: Key,
-    /// The highlighted option once the pass ran.
-    highlight: &'static str,
+    /// The highlighted option once the pass ran; `None` when Enter took the see-all row to the results panel.
+    highlight: Option<&'static str>,
 }
 
 #[trial]
@@ -312,28 +312,28 @@ fn a_key_in_the_same_pass_as_an_edit_acts_on_the_edited_text() {
             steps: &[Type("grid"), Press(Key::ArrowDown), Press(Key::ArrowDown)],
             edit: Some(" "),
             pressed: Key::Enter,
-            highlight: "grid - see all results",
+            highlight: None,
         },
         SamePassCase {
             name: "Gridline Every highlighted, then Backspace and Down in one pass",
             steps: &[Type("gridl"), Press(Key::ArrowDown)],
             edit: None,
             pressed: Key::ArrowDown,
-            highlight: "Grid",
+            highlight: Some("Grid"),
         },
         SamePassCase {
             name: "no results, then Backspace and Down in one pass",
             steps: &[Type("gridz")],
             edit: None,
             pressed: Key::ArrowDown,
-            highlight: "Grid",
+            highlight: Some("Grid"),
         },
         SamePassCase {
             name: "no results, then Backspace and Enter in one pass",
             steps: &[Type("gridz")],
             edit: None,
             pressed: Key::Enter,
-            highlight: "grid - see all results",
+            highlight: None,
         },
     ];
     let mut wrong = Vec::new();
@@ -371,8 +371,12 @@ fn a_key_in_the_same_pass_as_an_edit_acts_on_the_edited_text() {
             wrong.push(format!("{}: values changed: {}", case.name, model.borrow().edits));
         }
         let highlight = options(&fixture).1;
-        if highlight.as_deref() != Some(case.highlight) {
+        if highlight.as_deref() != case.highlight {
             wrong.push(format!("{}: the highlighted option: {highlight:?}", case.name));
+        }
+        let results = fixture.by_label("Results for \"grid\"").is_some();
+        if results != case.highlight.is_none() {
+            wrong.push(format!("{}: the results panel shows: {results}", case.name));
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");

@@ -7,14 +7,16 @@ use craft_draw::ui::{
     Arrowheads, ArrowheadsPopover, BoxConstraint, BoxConstraints, BoxConstraintsPopover, LiveShape, ShapeAppearance, ShapeBar, ShapeChange,
     ShapeKind, ShapePanel, ShapeToolSettings,
 };
+use craft_host::{AppInfo, Host};
 use craft_ui::bars::{Bar, BarKind};
 use craft_ui::contract::{Bind, Role, ShowContainer as _};
 use craft_ui::runtime::env::{Env, UnitKind};
 use craft_ui::testing::{Fixture, Target, pointer, trial};
 use craft_ui::text::RangeAlert;
-use egui::{Key, Modifiers, Ui, vec2};
+use egui::{Event, Key, Modifiers, Ui, vec2};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::sync::Arc;
 
 fn start_value() -> Arrowheads {
     let mut arrows = Arrowheads::new();
@@ -574,6 +576,79 @@ fn star_points_take_3_to_20_and_polygon_sides_keep_3_to_100() {
     type_into(&mut fixture, "Sides", "101");
     assert_eq!(host.borrow().settings.sides, 100, "polygon: 101 keeps 100");
     assert_eq!(host.borrow().alerts.last().map(|a| a.range.clone()), Some(3.0..=100.0), "polygon: the alert names 3 to 100");
+}
+
+/// A host whose numbers are written as the region `tag` writes them.
+fn region_host(tag: &str) -> Arc<Host> {
+    let (i18n, _) = craft_i18n::I18n::from_owned(Vec::new(), &["en"]);
+    i18n.set_format(craft_i18n::Format::from_tag(tag));
+    Arc::new(Host::builder(AppInfo { id: "trial", name: "Trial", version: "0" }).i18n(Arc::new(i18n)).build())
+}
+
+/// Puts `event` over the whole text of the Sides field of `kind`'s bar in the region `tag`: the sides before and after
+/// Enter, the text before Enter and the alerts.
+fn enter_sides(kind: ShapeKind, tag: &str, event: Event) -> (u32, u32, String, Vec<RangeAlert>) {
+    let (mut fixture, host) = sides_bar(kind);
+    fixture.host(region_host(tag));
+    fixture.settle();
+    type_into(&mut fixture, "Sides", if kind == ShapeKind::Star { "15" } else { "50" });
+    let field = fixture.by_label("Sides").expect("the Sides field");
+    fixture.click(&field).settle();
+    fixture.key(Key::A, Modifiers::COMMAND);
+    // Typed text arrives key by key.
+    if let Event::Text(text) = &event {
+        for c in text.chars() {
+            fixture.type_text(&c.to_string());
+        }
+    } else {
+        fixture.frame(vec![event]);
+    }
+    fixture.settle();
+    let typing = host.borrow().settings.sides;
+    let field = fixture.by_label("Sides").expect("the Sides field");
+    let text = fixture.tree().value_of(field.node).unwrap_or_default().to_owned();
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    let host = host.borrow();
+    (typing, host.settings.sides, text, host.alerts.clone())
+}
+
+/// photocraft#28393: the Polygon's Sides drops letters and the separator the locale does not write as they are typed.
+/// Its own separator types: the sides stay at the whole number typed so far until Enter, which rounds to the nearest
+/// one and gives the range alert.
+#[trial]
+fn polygon_sides_drops_letters_and_the_other_separator_and_reports_a_rounded_decimal() {
+    for (tag, own, other) in [("en-US", "5.5", "5,5"), ("de-DE", "5,5", "5.5")] {
+        let typed = |text: &str| enter_sides(ShapeKind::Polygon, tag, Event::Text(text.to_owned()));
+        let (typing, kept, _, alerts) = typed(own);
+        assert_eq!((typing, kept), (5, 6), "{tag}: {own} is 5 while typing and 6 after Enter");
+        assert_eq!(alerts.len(), 1, "{tag}: {own} is reported once");
+        assert!(alerts[0].whole && alerts[0].range == (3.0..=100.0), "{tag}: {:?}", alerts[0]);
+        for (text, shown, sides) in [(other, "55", 55), ("a7b", "7", 7), ("abc", "50", 50), ("30", "30", 30)] {
+            let (_, kept, field, alerts) = typed(text);
+            assert_eq!((field.as_str(), kept), (shown, sides), "{tag}: {text}");
+            assert!(alerts.is_empty(), "{tag}: {text} reports nothing: {alerts:?}");
+        }
+        for (text, sides) in [("2", 3), ("200", 100)] {
+            let (_, kept, _, alerts) = typed(text);
+            assert_eq!((kept, alerts.len()), (sides, 1), "{tag}: {text} keeps the closest value and is reported once");
+        }
+    }
+}
+
+/// Only typed keys meet the Polygon's rule: a pasted letter still reaches the text, typed arithmetic still computes (`x`
+/// multiplies), and the Star's points, built from the same cell, take letters and round a decimal without an alert as before.
+#[trial]
+fn the_sides_typing_rule_leaves_pastes_arithmetic_and_the_star_alone() {
+    let (_, kept, text, alerts) = enter_sides(ShapeKind::Polygon, "en-US", Event::Paste("a7b".to_owned()));
+    assert_eq!((kept, text.as_str(), alerts.len()), (50, "a7b", 0), "a pasted letter is not dropped");
+    let (_, kept, _, alerts) = enter_sides(ShapeKind::Polygon, "en-US", Event::Text("30/2".to_owned()));
+    assert_eq!((kept, alerts.len()), (15, 0), "typed arithmetic computes");
+    let (_, kept, _, alerts) = enter_sides(ShapeKind::Polygon, "en-US", Event::Text("4x5".to_owned()));
+    assert_eq!((kept, alerts.len()), (20, 0), "a typed x multiplies");
+    let (_, kept, text, _) = enter_sides(ShapeKind::Star, "en-US", Event::Text("a7b".to_owned()));
+    assert_eq!((kept, text.as_str()), (15, "a7b"), "the Star keeps a typed letter");
+    let (_, kept, _, alerts) = enter_sides(ShapeKind::Star, "en-US", Event::Text("5.5".to_owned()));
+    assert_eq!((kept, alerts.len()), (6, 0), "the Star rounds without an alert");
 }
 
 #[trial]
