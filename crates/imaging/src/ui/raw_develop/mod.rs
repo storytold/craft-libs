@@ -834,7 +834,7 @@ impl RawDevelopWorkspace {
                 }
             }
         };
-        let extension = std::path::Path::new(name).extension().and_then(std::ffi::OsStr::to_str);
+        let extension = std::path::Path::new(name).extension().and_then(std::ffi::OsStr::to_str).filter(|extension| !extension.is_empty());
         match extension {
             Some(extension) if self.target == RawTarget::OpenRaw => {
                 words.title_format.fill(&[("subject", label.as_str()), ("format", extension.to_uppercase().as_str())])

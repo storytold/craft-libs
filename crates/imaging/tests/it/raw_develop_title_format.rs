@@ -116,3 +116,10 @@ fn the_title_of_a_single_raw_names_its_format() {
     let fixture = shown(open("photo.nef", RawTarget::OpenRaw));
     assert!(shows(&fixture, "photo.nef - NEF"));
 }
+
+#[trial]
+fn a_name_ending_in_a_dot_gets_no_format() {
+    let fixture = shown(open("photo.", RawTarget::OpenRaw));
+    assert!(shows(&fixture, "photo."));
+    assert!(!shows(&fixture, "photo. - "));
+}
