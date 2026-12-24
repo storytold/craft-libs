@@ -218,6 +218,19 @@ impl NumberCell {
         Self::length(units, pixels_per_inch, PIXEL_DECIMALS, key, caption, value.into(), range)
     }
 
+    /// A length in pixels with up to three decimals, in a document of `pixels_per_inch`: the options bar's Radius of a
+    /// rectangle and Weight of a line.
+    pub fn fine_pixels(
+        units: &Units,
+        pixels_per_inch: f64,
+        key: &'static str,
+        caption: &Label,
+        value: impl Into<Option<f64>>,
+        range: RangeInclusive<f64>,
+    ) -> Self {
+        Self::length(units, pixels_per_inch, FINE_PIXEL_DECIMALS, key, caption, value.into(), range)
+    }
+
     /// A length in whole pixels, in a document of `pixels_per_inch`.
     pub fn whole_pixels(
         units: &Units,
@@ -377,6 +390,8 @@ impl NumberCell {
 
 /// The most decimals a length in pixels shows.
 const PIXEL_DECIMALS: usize = 2;
+/// The most decimals the options bar's Radius of a rectangle and Weight of a line show in pixels.
+const FINE_PIXEL_DECIMALS: usize = 3;
 /// The most decimals a percentage shows.
 const PERCENT_DECIMALS: usize = 1;
 

@@ -176,7 +176,8 @@ impl<'a> ShapeBar<'a> {
             }
             let cell = match kind {
                 ShapeKind::Rectangle | ShapeKind::RoundedRectangle => Some((
-                    NumberCell::pixels(&units, pixels_per_inch, "radius", &words.radius, settings.corner_radius, RADIUS_RANGE).step_keeps_decimals(),
+                    NumberCell::fine_pixels(&units, pixels_per_inch, "radius", &words.radius, settings.corner_radius, RADIUS_RANGE)
+                        .step_keeps_decimals(),
                     ShapeChange::CornerRadius as fn(f64) -> ShapeChange,
                 )),
                 ShapeKind::Triangle => Some((
@@ -194,7 +195,7 @@ impl<'a> ShapeBar<'a> {
                     star_points_change as fn(f64) -> ShapeChange,
                 )),
                 ShapeKind::Line => Some((
-                    NumberCell::pixels(&units, pixels_per_inch, "weight", &words.weight, settings.line_weight, LINE_WEIGHT_RANGE)
+                    NumberCell::fine_pixels(&units, pixels_per_inch, "weight", &words.weight, settings.line_weight, LINE_WEIGHT_RANGE)
                         .step_keeps_decimals(),
                     ShapeChange::Weight as fn(f64) -> ShapeChange,
                 )),

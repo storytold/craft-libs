@@ -22,6 +22,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
   buttons at their old width: the last ones stood outside the dialog, where a click did not reach them. On Windows this
   was a footer toggle of a properties form with extra buttons; on Linux and macOS it was OK and Cancel.
 
+### craft-draw: the Shape bar's Radius and Weight show three decimals
+
+- `ShapeBar` shows a Rectangle's Radius and a Line's Weight in pixels with up to three decimals: 2.3456 shows 2.346
+  (storytold/photocraft#28399). The value is still kept whole. The stroke width, the Triangle's Radius, a Radius shown
+  in another unit and the Shape panel's cells keep the decimals they had.
+
 ### craft-ui-panels, craft-ui-patterns: a panel floated from an open flyout stays open
 
 - Dragging the open flyout of a column collapsed to icons into empty room, by its tab or by the band beside the tabs,
