@@ -12,7 +12,9 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - Show adds and drops its entries as those rules answer. It kept the entries the dialog opened with. When the area on
   screen goes, the dialog moves to the area that lists the selected command, or to the first one. A `ShortcutsPage`,
   which has no Show, stays on its area.
-- A recording ends when a rule takes the row it records in out of the table.
+- A recording ends when its cell leaves the table, because a rule hides the row or a click moves to or from the Mouse
+  column. With `CellEdit::Pending`, a chord waiting in a row that no area lists any more is dropped.
+- The arrow keys go on from the shown category, and not from its old place, when entries or `fixed` rows come or go.
 
 ### craft-dialogs: a file dialog that can't be used no longer asks for Linux packages on macOS and Windows
 

@@ -17,7 +17,7 @@ use super::page::{BindingEdit, ShortcutEdit};
 use super::pages::TabSet;
 use super::rows::{self, AreaEntry, AreaId, Built, Filter, RowCache, View};
 use super::words::{Say, around_chord};
-use super::{CellEdit, ConflictMode, HoldSetting, JSON_FORMAT, Layout, Options, Outcome, summary};
+use super::{CellEdit, ClickCells, ConflictMode, HoldSetting, JSON_FORMAT, Layout, Options, Outcome, summary};
 
 /// What the dialog edits this frame.
 pub(crate) struct Env<'e> {
@@ -392,6 +392,8 @@ pub struct DialogState {
     pub(crate) recording: Option<Recording>,
     /// [`CellEdit::Pending`]: the chord waiting in a shortcut cell.
     pub(crate) pending: Option<PendingCell>,
+    /// The command of the open shortcut cell, when an entry of Show listed it at the last pass.
+    cell_in_show: Option<CommandRef>,
     pub(crate) field: Option<FieldChord>,
     pub(crate) conflict: Option<ConflictBar>,
     conflict_revision: u64,
@@ -466,6 +468,7 @@ impl DialogState {
             context: None,
             recording: None,
             pending: None,
+            cell_in_show: None,
             field: None,
             conflict: None,
             conflict_revision: 0,
@@ -616,7 +619,8 @@ impl DialogState {
 
     /// Reads the Show entries. When Show does not list the shown area, because the dialog opens without All Commands in
     /// Show or because the area's entry went, the dialog moves to the area that lists the selected command, else the
-    /// first. A page has no Show to come back with, so it stays on the area it opened on, listed or not.
+    /// first. A page has no Show to come back with, so it stays on the area it shows once Show has listed that one; a
+    /// page that opened while Show had no entry takes the first entry Show gets.
     fn sync_areas(&mut self, env: &Env) {
         self.areas = rows::areas(env.keymap, env.options, env.text);
         if self.shows_entry() {
@@ -650,16 +654,32 @@ impl DialogState {
     }
 
     /// Ends the recording in a row's cell, as leaving the cell does, once the dialog `moved` to another area or the
-    /// app's rules took that row out of the shown one: the cell is gone, so it cannot report that it lost focus.
+    /// app's options took that cell out of the shown one: the cell is gone, so it cannot report that it lost focus. A
+    /// chord that waits in a row the rules took out of every area is dropped: no cell could show what committing it does.
     fn leave_gone_cell(&mut self, env: &mut Env, moved: bool) {
-        let Some(Target::Cell { command, .. } | Target::HoldCell { command, .. } | Target::ClickCell { command, .. }) =
-            self.recording.as_ref().map(|recording| &recording.target)
-        else {
-            return;
+        let lists = |area: &AreaId, command: &CommandRef| env.keymap.bindable(command).is_some_and(|b| rows::lists(area, b, env.options));
+        let click_column = env.options.clicks == ClickCells::Column;
+        let gone = match self.recording.as_ref().map(|recording| &recording.target) {
+            // A click has its chip in the Mouse column while there is one.
+            Some(Target::Cell { command, old }) => {
+                moved || !lists(&self.area, command) || click_column && old.as_ref().is_some_and(|old| old.trigger.is_click())
+            }
+            Some(Target::HoldCell { command, .. }) => moved || !lists(&self.area, command),
+            Some(Target::ClickCell { command, .. }) => moved || !lists(&self.area, command) || !click_column,
+            _ => false,
         };
-        if moved || env.keymap.bindable(command).is_none_or(|b| !rows::lists(&self.area, b, env.options)) {
+        let target = self.pending.as_ref().map(|pending| &pending.target).or(self.recording.as_ref().map(|recording| &recording.target));
+        let cell = target.and_then(Target::command);
+        let in_show = cell.filter(|command| self.areas.iter().any(|area| lists(&area.id, command))).cloned();
+        // A command that no entry listed before either (`AreaFrom::GoTo`) keeps its chord when the user moves on.
+        let lost = cell.is_some_and(|command| !lists(&AreaId::All, command) || self.cell_in_show.as_ref() == Some(command) && in_show.is_none());
+        self.cell_in_show = in_show;
+        if gone {
             self.stop_pending_recording(env);
             self.stop_recording();
+        }
+        if lost {
+            self.pending = None;
         }
     }
 

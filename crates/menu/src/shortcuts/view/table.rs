@@ -1036,8 +1036,18 @@ fn apply(env: &mut Env<'_>, state: &mut DialogState, now: f64, lines: &[Line], o
 pub(super) fn row_keys(lines: &[Line]) -> impl Iterator<Item = (usize, &str, Option<&str>)> {
     lines.iter().enumerate().filter_map(|(at, line)| match line {
         Line::Row(row) => Some((at, row.key.as_str(), row.shown.and_then(|n| row.chips.get(n)).map(|chip| chip.text.as_str()))),
-        _ => None,
+        Line::Fixed(fixed) => Some((at, fixed.label.as_str(), Some(fixed.keys.as_str()))),
+        Line::Header { .. } => None,
     })
+}
+
+/// Identifies the entries of a list keyed by position over `titles`, so its lead starts over from the selected entry
+/// when entries come or go.
+pub(super) fn titles_stamp(titles: &[String]) -> u64 {
+    use std::hash::{Hash as _, Hasher as _};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    titles.hash(&mut hasher);
+    hasher.finish()
 }
 
 /// Identifies what the rows are, so the lead starts over when the area, the filter, the query or the rows' order changes.

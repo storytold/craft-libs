@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use craft_host::{AppInfo, Host};
 use craft_keymap::{Binding, CommandDef, CommandKind, CommandRef, Platform, Policy};
-use craft_menu::shortcuts::{Area, ClickCells, DialogState, FixedRow, Options, ShortcutsDialog};
+use craft_menu::shortcuts::{Area, CellEdit, ClickCells, DialogState, FixedRow, Layout, Options, ShortcutsDialog};
 use craft_ui::contract::Role;
 use craft_ui::testing::{Fixture, trial};
 use serde_json::json;
@@ -337,6 +337,110 @@ fn the_mouse_column_takes_the_clicks_at_once() {
     rig.pass();
     let column = rig.named("Mouse", Role::COLUMN_HEADER).rect;
     assert!(column.x_range().contains(rig.find(click).rect.center().x), "the click is in the Mouse column");
+}
+
+/// A recording over a click ends when the click moves to the other column: neither column shows a recorder for it.
+#[trial]
+fn moving_the_clicks_to_another_column_ends_a_recording_over_one() {
+    for (from, to) in [(ClickCells::None, ClickCells::Column), (ClickCells::Column, ClickCells::None)] {
+        let mut rig = Rig::tuned(Platform::Windows, |options| options.clicks = from);
+        let click = Binding::parse("Shift+LMB").expect("a click");
+        rig.shared.borrow_mut().km.assign(&CommandRef::from("file.save"), click, Policy::Keep).expect("assigns");
+        rig.pass();
+        rig.click("Save: Shift + LMB");
+        assert!(rig.shared.borrow().state.is_recording(), "a press on the click records over it: {from:?}");
+        rig.shared.borrow_mut().options.clicks = to;
+        rig.pass();
+        assert!(!rig.shared.borrow().state.is_recording(), "its cell went: {from:?} to {to:?}");
+    }
+}
+
+/// A chord that waits in a cell for Accept goes with its row: OK does not give it to a command no area lists. One that
+/// waits in a row that stays is committed.
+#[trial]
+fn a_chord_waiting_in_a_hidden_row_is_dropped() {
+    // Either rule can take the row away: the one for the whole table, or the one of its only area.
+    for whole_table in [true, false] {
+        let mut rig = rig(|options| {
+            options.cell_edit = CellEdit::Pending;
+            if whole_table {
+                options.visible = Some(no_tools_when_switched);
+            } else {
+                options.own_areas = true;
+                options.areas = vec![Area::new("main", "Main", |def| def.scope.is_app() && no_tools_when_switched(def))];
+            }
+        });
+        rig.click("Marquee Tool: M");
+        rig.press(egui::Modifiers::NONE, egui::Key::F11);
+        switch(&mut rig, true);
+        rig.click("Save: ⌘S");
+        assert_eq!(rig.bindings("tool.marquee"), ["M"], "recording elsewhere commits a waiting chord, and none waits");
+        rig.press(egui::Modifiers::NONE, egui::Key::F12);
+        switch(&mut rig, false);
+        rig.click("OK");
+        assert_eq!(rig.bindings("tool.marquee"), ["M"]);
+        assert_eq!(rig.bindings("file.save"), ["F12"], "Save's row stayed");
+    }
+}
+
+/// A chord waiting in the row of a command that no area lists, reached with Go to Conflict, is still there for OK after
+/// the user picks another area: no rule took its row away.
+#[trial]
+fn a_waiting_chord_outlives_a_change_of_area() {
+    let mut rig = rig(|options| {
+        options.cell_edit = CellEdit::Pending;
+        options.own_areas = true;
+        options.areas = vec![Area::new("tools", "Tool List", is_tool)];
+    });
+    rig.click("Marquee Tool: M");
+    rig.press(egui::Modifiers::COMMAND, egui::Key::E);
+    rig.click("Accept and Go to Conflict");
+    rig.click("Export…: None");
+    rig.press(egui::Modifiers::NONE, egui::Key::F11);
+    rig.choose("Show:", "Tool List");
+    rig.click("OK");
+    assert_eq!(rig.bindings("file.export"), ["F11"]);
+}
+
+/// The arrow keys go on from the shown category when a rule takes one above it away.
+#[trial]
+fn the_categories_keep_the_keyboard_on_the_shown_one() {
+    let mut rig = rig(|options| {
+        options.layout = Layout::CommandLists;
+        options.own_areas = true;
+        options.visible = Some(no_tools_when_switched);
+        options.areas = vec![
+            Area::new("tools", "Tool List", is_tool),
+            Area::new("panels", "Panel List", |def| !def.scope.is_app()),
+            Area::new("menus", "Menu List", |def| !def.paths.is_empty()),
+            Area::new("all", "Everything", |_| true),
+        ];
+    });
+    rig.click("Menu List");
+    switch(&mut rig, true);
+    rig.press(egui::Modifiers::NONE, egui::Key::ArrowUp);
+    assert_eq!(area(&rig), "panels", "the one above it");
+}
+
+/// The keyboard does not stay at the old place when the app's fixed rows change under it: Enter would close the group
+/// that came there.
+#[trial]
+fn changed_fixed_rows_start_the_keyboard_over() {
+    let mut rig = rig(|options| {
+        options.own_areas = true;
+        options.fixed = [("Canvas", "Pan", "Space"), ("Canvas", "Turn", "F4"), ("Text", "Next Word", "F2"), ("View", "Zoom", "F3")]
+            .map(|(group, label, keys)| FixedRow::new(group, label, keys))
+            .to_vec();
+    });
+    let painted = |rig: &Rig, text: &str| rig.fixture.texts().iter().any(|painted| painted.text == text);
+    rig.fixture.click(&rig.named("Text", Role::HEADING));
+    rig.pass();
+    assert!(!painted(&rig, "Next Word"), "a press on the header closes the group");
+    // One line fewer above: the View header comes to the place of the Text header.
+    rig.shared.borrow_mut().options.fixed.remove(0);
+    rig.pass();
+    rig.press(egui::Modifiers::NONE, egui::Key::Enter);
+    assert!(painted(&rig, "Zoom"), "the View group, now where Text was, stays open");
 }
 
 /// The table's texts follow the interface language, also between languages that fold search text alike.

@@ -147,6 +147,25 @@ fn a_page_stays_on_its_area_while_the_area_lists_nothing() {
     assert!(listed(&rig, "Loop: L"), "the area's command is back");
 }
 
+/// A page that opened while no area had a command has no area to stay on: it takes the first one that gets a command.
+#[trial]
+fn a_page_opened_on_no_area_takes_the_first_one() {
+    thread_local!(static LISTED: Cell<bool> = const { Cell::new(false) });
+    LISTED.set(false);
+    let mut rig = PageRig::new(fixture::keymap(Platform::Windows));
+    {
+        let mut shared = rig.shared.borrow_mut();
+        shared.options.own_areas = true;
+        shared.options.areas = vec![Area::new("panels", "Panels", |def| !def.scope.is_app() && LISTED.get())];
+        shared.state = DialogState::new();
+    }
+    rig.fixture.settle();
+    LISTED.set(true);
+    rig.fixture.settle();
+    assert!(rig.fixture.by_label("Loop: L").is_some(), "the area's command shows");
+    assert!(rig.fixture.by_label("Save: Ctrl+S").is_none(), "and no command of another area");
+}
+
 #[trial]
 fn a_recorded_chord_is_reported_once_and_runs_no_command() {
     let save = CommandRef::from("file.save");
