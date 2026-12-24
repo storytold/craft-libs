@@ -1068,7 +1068,8 @@ impl BoxState {
 
     /// The two sides the box is read from, along its width and along its height; `None` when either has no length.
     fn sides(&self) -> Option<[Vec2; 2]> {
-        let sides = self.columns(Rect::new(0.0, 0.0, 1.0, 1.0))?;
+        let (bottom, right) = self.sides_read();
+        let sides = self.columns_of(Rect::new(0.0, 0.0, 1.0, 1.0), bottom, right)?;
         sides.iter().all(|side| side.hypot() > 1e-9).then_some(sides)
     }
 
