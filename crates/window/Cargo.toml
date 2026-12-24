@@ -16,7 +16,7 @@ ui = ["dep:egui"]
 appkit = ["dep:objc2", "dep:objc2-app-kit", "dep:objc2-core-graphics", "dep:objc2-foundation", "dep:muda", "dep:craft-appkit"]
 # `watch_caps_lock`: Caps Lock in a native Wayland window, read on the window's own connection (Linux). It links
 # libwayland-client, so a build without it needs no Wayland development files and reads Caps Lock on X11 only.
-wayland = ["dep:craft-wayland", "dep:raw-window-handle"]
+wayland = ["dep:craft-wayland"]
 
 [dependencies]
 egui = { workspace = true, optional = true }
@@ -24,6 +24,7 @@ craft-atomic = { workspace = true }
 craft-behavior = { workspace = true }
 craft-host = { workspace = true }
 craft-settings = { workspace = true }
+raw-window-handle = "0.6"
 serde = { workspace = true }
 serde_json = { workspace = true }
 
@@ -33,12 +34,10 @@ serde_json = { workspace = true }
 [target.'cfg(any(target_os = "linux", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd"))'.dependencies]
 wayland-client = "0.31"
 x11rb = { version = "0.13", default-features = false, features = ["xkb"] }
-raw-window-handle = "0.6"
 
 # `watch_caps_lock` (feature `wayland`); craft-wayland holds the `unsafe` calls.
 [target.'cfg(target_os = "linux")'.dependencies]
 craft-wayland = { workspace = true, optional = true }
-raw-window-handle = { version = "0.6", optional = true }
 
 # `mac::set_movable` (`NSWindow.movable`), `mac::measure` (button frames, OS version), `system::SystemWindows`
 # (`NSEvent` pointer, buttons and modifiers, `NSScreen` for the primary screen, `CGEventSourceKeyState` for a key),
@@ -57,7 +56,6 @@ objc2-foundation = { version = "0.3.2", default-features = false, features = ["s
 [target.'cfg(windows)'.dependencies]
 winsafe = { version = "0.0.29", default-features = false, features = ["user", "gdi"] }
 craft-win32 = { workspace = true }
-raw-window-handle = "0.6"
 
 [dev-dependencies]
 tempfile = "3"

@@ -73,6 +73,7 @@ pub mod native;
 pub mod native_menu;
 pub mod policy;
 pub mod system;
+mod title_bar_icon;
 #[cfg(windows)]
 mod win32;
 #[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd"))]
@@ -89,6 +90,7 @@ pub use lock_state::caps_lock;
 #[cfg(all(feature = "wayland", target_os = "linux"))]
 pub use lock_state::{CapsLockWatch, watch_caps_lock};
 pub use menu::{Document, MenuEntry, WindowMenu};
+pub use title_bar_icon::{MAX_ICON_DIMENSION, RgbaIcon, TitleBarIcon, rgba_to_top_down_bgra};
 
 /// The environment-variable prefix an app overrides the frame with: `<PREFIX>_TITLEBAR`.
 ///
