@@ -157,12 +157,13 @@ fn the_rows_name_stays_in_place_without_the_credits() {
     assert!((known.0 - unknown.0).length() <= 0.5 && (known.1 - unknown.1).length() <= 0.5, "{known:?} and {unknown:?}");
 }
 
-/// Refresh ends where the buttons and notices of the panel end.
+/// Refresh ends where the buttons and notices of the panel end, with no room of a square box beside its glyph.
 #[trial]
 fn the_rows_refresh_ends_at_the_panels_edge() {
     let rig = AccountRig::new(Shows::Row, signed_in(512));
     let (refresh, shown) = (refreshes(&rig)[0].rect, rig.fixture.shown());
     assert!((refresh.right() - shown.right()).abs() <= 0.5, "{refresh:?} in {shown:?}");
+    assert!(refresh.width() < refresh.height(), "{refresh:?} is narrower than a square button");
 }
 
 #[trial]
