@@ -3202,8 +3202,8 @@ fn fitting_tabs_without_source_text_shrink_to_their_own_leasts() {
 #[trial]
 fn the_shown_fitting_title_never_gives_way_to_the_peek() {
     let natural = natural_widths(12)[11];
-    for step in 0..48 {
-        let room = natural + 30.0 + step as f32 * 1.375;
+    for step in 0..264 {
+        let room = natural + 30.0 + step as f32 * 0.25;
         let strip = fitted(&fitting_rig(12, 11, room, &[], Rc::default()), 12, &[]);
         let shown = strip.tab(11).expect("the shown tab stays in the strip");
         assert!(shown.width() > natural - 0.1, "whole in {room}: {} against {natural}", shown.width());
