@@ -121,10 +121,13 @@ fn the_canvas_bottom_edge_resizes_every_row_under_it() {
         let [_, tall_b, tall_c] = heights(&root, &rules);
         assert!(tall_b > b + 50.0 && tall_c > c + 50.0, "both rows grow: {b} to {tall_b}, {c} to {tall_c}");
         assert!((tall_b + tall_c - b - c - 200.0).abs() < EPS, "the edge is where it was dragged");
+        let change = |from: f32, to: f32| (to - from) / from;
+        assert!((change(b, tall_b) - change(c, tall_c)).abs() < EPS, "each grows in proportion to its height: {tall_b}, {tall_c}");
 
         drag(&mut root, &rules, &edge, 100.0);
         let [_, low_b, low_c] = heights(&root, &rules);
         assert!(low_b < tall_b - 20.0 && low_c < tall_c - 20.0, "both rows shrink again: {low_b}, {low_c}");
+        assert!((change(tall_b, low_b) - change(tall_c, low_c)).abs() < EPS, "in proportion too: {low_b}, {low_c}");
 
         drag(&mut root, &rules, &edge, 2000.0);
         let [_, least_b, least_c] = heights(&root, &rules);
@@ -217,7 +220,7 @@ fn each_column_under_the_canvas_shares_the_room_among_its_rows() {
     );
     drag(&mut root, &rules, &[], -2000.0);
     let [_, b, c] = heights(&root, &rules);
-    assert!(b + c < most + HEADER + EPS && (b - c).abs() < 1.0, "the full column stops the other: {b}, {c}");
+    assert!((b + c - most - HEADER).abs() < EPS && (b - c).abs() < 1.0, "the full column stops the other: {b}, {c}");
 }
 
 /// An accordion touches the divider under it with its last section only.
@@ -239,7 +242,7 @@ fn a_canvas_at_the_bottom_of_an_accordion_shares_the_room() {
     }
 }
 
-/// A split above the canvas that a drag does not move keeps its stored size, also while its limits hold it back.
+/// A split above the canvas's edge that a drag does not move keeps its stored size, also while its limits hold it back.
 #[trial]
 fn a_row_above_the_canvas_that_stays_keeps_its_stored_size() {
     let canvas = |panel: &usize| *panel == A;
@@ -250,6 +253,18 @@ fn a_row_above_the_canvas_that_stays_keeps_its_stored_size() {
         let edits = tree::drag_sizes(&root, ROOM, &sizes(), &rules, &[true], delta);
         assert!(edits.iter().any(|(path, _)| path.as_slice() == [true]), "the dragged split changes");
         assert!(edits.iter().all(|(path, _)| !path.is_empty()), "the split above it does not: {edits:?}");
+    }
+
+    // The canvas and the row on it are both at their least height, first with a row above them that gives way inside
+    // the part over the dragged edge, then with one beyond it.
+    let stuck = || rows(SplitSize::Ratio(0.02), tabs(4), tabs(A));
+    let below = || rows(SplitSize::Ratio(0.5), tabs(B), tabs(C));
+    let inside = rows(SplitSize::FixedFirst(400.0), rows(SplitSize::FixedSecond(100.0), tabs(3), stuck()), below());
+    let beyond = rows(SplitSize::FixedFirst(200.0), tabs(3), rows(SplitSize::FixedFirst(100.0), stuck(), below()));
+    for (root, edge, still) in [(inside, vec![], vec![false, true]), (beyond, vec![true], vec![true, false])] {
+        let edits = tree::drag_sizes(&root, ROOM, &sizes(), &rules, &edge, -40.0);
+        assert!(edits.iter().any(|(path, _)| *path == edge), "the dragged split changes");
+        assert!(edits.iter().all(|(path, _)| *path != still), "the one that stays does not: {edits:?}");
     }
 }
 

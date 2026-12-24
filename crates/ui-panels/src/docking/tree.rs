@@ -552,8 +552,12 @@ impl<P> Sizer<'_, '_, P> {
 
     /// The sizes that move the end (`end`) or start edge of `node` drawn in `rect` outward by `grow` points.
     /// Growing, only the groups touching that edge change. Shrinking, the group at the edge gives way down to its
-    /// minimum, then the next one along the axis, and so on. Paths are relative to `path`.
+    /// minimum, then the next one along the axis, and so on. A `node` that does not move keeps its stored sizes.
+    /// Paths are relative to `path`.
     fn follow(&self, (node, rect): (&Node<P>, Rect), axis: Axis, end: bool, grow: f32, path: &mut Vec<bool>, out: &mut Vec<(Vec<bool>, SplitSize)>) {
+        if grow.abs() <= UNMOVED {
+            return;
+        }
         let Some([a, b]) = self.children(node, rect) else { return };
         let Node::Split { axis: split_axis, size, first, second, .. } = node else { return };
         let docked = is_dock(first) || is_dock(second);
@@ -677,7 +681,7 @@ impl<P> Sizer<'_, '_, P> {
             path.push(true);
             let b_grow = self.resize_rows(b, grows, path, out);
             path.pop();
-            if a_grow != 0.0 || b_grow != 0.0 {
+            if a_grow.abs() > UNMOVED || b_grow.abs() > UNMOVED {
                 let first_size = a.1.height() + a_grow;
                 push_size(path, *size, first_size, first_size + b.1.height() + b_grow, out);
             }
