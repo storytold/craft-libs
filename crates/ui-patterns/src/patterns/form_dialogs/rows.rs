@@ -18,6 +18,7 @@ use crate::contract::{
     Bind, BodyCx, CanvasGesture, CaptionColumn, Entry, FieldLayout, Gap, LabelKind, LabelScheme, LeastWidth, NoValue, Outcome, Pad, Props as _,
     Remember as _, Sampler as _, Scroll, Show as _, ShowContainer as _, SideLabel, Sizing, TooltipSpec, Validity, WrapWidth, clicked,
 };
+use crate::dialog::DrawnColors;
 use crate::display::{Divider, Shade, Text};
 use crate::form::{AfterSlider, Field, FieldDecimals, FieldGroup, Help, SliderField, SliderFieldLayout};
 
@@ -181,6 +182,7 @@ pub struct ParamRows<'a> {
     canvas: Option<Id>,
     patterns: Option<&'a PresetSource<'a, String>>,
     preview_colors: &'a [(String, Srgba)],
+    drawn_colors: Option<&'a DrawnColors>,
     field_refusals: &'a [(String, Label)],
     sliders: SliderFieldLayout,
     after_slider: AfterSlider,
@@ -217,6 +219,7 @@ impl<'a> ParamRows<'a> {
             canvas: None,
             patterns: None,
             preview_colors: &[],
+            drawn_colors: None,
             field_refusals: &[],
             sliders: SliderFieldLayout::Inline,
             after_slider: AfterSlider::Stay,
@@ -268,6 +271,15 @@ impl<'a> ParamRows<'a> {
     /// its value and writes nothing, so the values stay as they were when the picker closes.
     pub fn preview_colors(mut self, colors: &'a [(String, Srgba)]) -> Self {
         self.preview_colors = colors;
+        self
+    }
+
+    /// The color each color row draws in place of its color or its previewed color, for a host that previews how a
+    /// color comes out (its nearest printable one). The row keeps its opacity. Display only: the values, the color
+    /// requests and the accessible values keep the rows' own colors, or the previewed color while a preview shows.
+    /// A custom row draws it only for the colors it passes to [`CustomContext::drawn_color`].
+    pub fn drawn_colors(mut self, drawn: &'a DrawnColors) -> Self {
+        self.drawn_colors = Some(drawn);
         self
     }
 
@@ -335,6 +347,7 @@ impl<'a> ParamRows<'a> {
             canvas,
             patterns,
             preview_colors,
+            drawn_colors,
             field_refusals,
             sliders,
             after_slider,
@@ -352,6 +365,7 @@ impl<'a> ParamRows<'a> {
         let mut pass = Pass::new(&words, &units, patterns, canvas);
         pass.prefix = automation_prefix;
         pass.previews = preview_colors;
+        pass.drawn = drawn_colors;
         pass.refusals = field_refusals;
         pass.sliders = sliders;
         pass.after_slider = after_slider;
@@ -502,6 +516,8 @@ struct Pass<'p> {
     canvas: Option<Id>,
     /// The colours shown in colour rows in place of their values (`ParamRows::preview_colors`).
     previews: &'p [(String, Srgba)],
+    /// The color the color rows draw in place of theirs (`ParamRows::drawn_colors`).
+    drawn: Option<&'p DrawnColors>,
     /// The values the host refuses, by row key (`ParamRows::field_refusals`).
     refusals: &'p [(String, Label)],
     /// How range rows arrange their slider and number field (`ParamRows::sliders`).
@@ -737,6 +753,7 @@ impl<'p> Pass<'p> {
             patterns,
             canvas,
             previews: &[],
+            drawn: None,
             refusals: &[],
             sliders: SliderFieldLayout::Inline,
             after_slider: AfterSlider::Stay,
@@ -1207,7 +1224,9 @@ impl<'p> Pass<'p> {
             if let Some(key) = &line.automation_key {
                 slider = slider.automation_key(key.clone());
             }
-            if let Some(revision) = history_target(ui) {
+            if let Some(target) = option.range_edit_target() {
+                slider = slider.edit_target(target.with(history_target(ui).unwrap_or_default()));
+            } else if let Some(revision) = history_target(ui) {
                 slider = slider.edit_target(revision);
             }
             if short {
@@ -1219,6 +1238,9 @@ impl<'p> Pass<'p> {
             // An arrow step leaves typed values at the row's decimals; they commit when the field does, as snapped ones do.
             if let Some(typed) = typed_places(&option, places, step) {
                 slider = slider.typed_decimals(typed).commit_typed(true).stored_offsets(places.map(|places| places as usize));
+            }
+            if let Some(typed) = option.range_typed_decimals {
+                slider = slider.typing_decimals(typed).commit_typed(true);
             }
             if !option.marks().is_empty() {
                 slider = slider.marks_labelled(option.marks().iter().cloned());
@@ -1364,11 +1386,19 @@ impl<'p> Pass<'p> {
                 if symbol.is_some() {
                     field = field.unit_placement(UnitPlacement::After);
                 }
-                // The field and the popup's thumb cover the row, so they carry its tooltip themselves.
+                // The popup is a layer of its own, outside the row's field and its tooltip.
                 if let Some(tip) = line.param.tooltip_text() {
-                    field = field.tooltip(tip.clone()).popup_slider_tooltip(tip.clone());
+                    field = field.popup_slider_tooltip(tip.clone());
                 }
-                let shown = number_after_undo(ui, field).show(ui);
+                let field = match option.range_typed_decimals {
+                    Some(typed) => field.typing_decimals(typed).commit_typed(true).snap_typed(false),
+                    None => field,
+                };
+                let field = match option.range_edit_target() {
+                    Some(target) => field.edit_target(target.with(history_target(ui).unwrap_or_default())),
+                    None => number_after_undo(ui, field),
+                };
+                let shown = field.show(ui);
                 if let Some(symbol) = &symbol {
                     Text::new(symbol.clone()).show(ui);
                 }
@@ -1422,6 +1452,10 @@ impl<'p> Pass<'p> {
             let alert = shown.out_of_range.map(|mut alert| {
                 if let Some(places) = option.alert_decimals() {
                     alert.decimals = places..=places;
+                }
+                if option.alert_without_unit() {
+                    alert.unit = None;
+                    alert.unit_kind = None;
                 }
                 alert
             });
@@ -1645,7 +1679,8 @@ impl<'p> Pass<'p> {
                 })
                 .collect();
         line.show(ui, |ui| {
-            let mut select = Select::new(line.name.clone(), line.bind(value.clone(), None), &entries);
+            let mut select =
+                Select::new(line.name.clone(), line.bind(value.clone(), None), &entries).enter_submits(line.param.option().choice_submits_on_enter());
             if let Some(label) = unlisted_label {
                 select = select.unlisted_label(label.clone());
             }
@@ -1941,7 +1976,8 @@ impl<'p> Pass<'p> {
     }
 
     /// A colour row: a swatch that asks the host's picker (mixed while the row has no colour), and the eyedropper
-    /// toggle when the row has one.
+    /// toggle when the row has one. The swatch draws the host's drawn color ([`ParamRows::drawn_colors`]) when it gives
+    /// one.
     fn color(&mut self, ui: &mut Ui, line: &Line<'_>) {
         let alpha = match line.param.kind {
             ParamKind::Color { alpha, .. } => alpha,
@@ -1971,6 +2007,9 @@ impl<'p> Pass<'p> {
         line.show(ui, |ui| {
             beside(ui, |ui| {
                 let mut swatch = Swatch::new(line.name.clone(), shown).picker(line.key).id_salt("choose");
+                if let (Some(drawn), Mixed::Same(color)) = (self.drawn, shown) {
+                    swatch = swatch.drawn(Srgba { a: color.a, ..drawn(color) });
+                }
                 if let Some(key) = &line.automation_key {
                     swatch = swatch.automation_key(key.clone());
                 }
@@ -2194,7 +2233,7 @@ impl<'p> Pass<'p> {
 
     fn custom(&mut self, ui: &mut Ui, line: &Line<'_>) {
         let ParamKind::Custom(row) = &line.param.kind else { return };
-        let mut context = CustomContext::new(line.name.clone(), self.canvas, self.ended_prev, self.prefix.clone());
+        let mut context = CustomContext::new(line.name.clone(), self.canvas, self.ended_prev, self.prefix.clone(), self.drawn.cloned());
         let before = self.work.clone();
         // In a document dialog a group under a heading of the same name shows no caption of its own, as a radio row's.
         let inline = Env::of(ui).view().get::<LabelScheme>() == LabelScheme::Inline;

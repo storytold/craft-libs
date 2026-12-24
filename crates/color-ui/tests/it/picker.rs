@@ -928,6 +928,11 @@ const SWATCH_BLUE: Srgba = Srgba { r: 0.0, g: 0.0, b: 1.0, a: 1.0 };
 
 /// A picker opened on red over two libraries, showing library 1: two swatches of one blue, and red.
 fn swatch_picker() -> (Rc<RefCell<DialogHost>>, Fixture) {
+    swatch_picker_with(|dialog| dialog)
+}
+
+/// [`swatch_picker`] with the dialog set up by `setup` before it opens.
+fn swatch_picker_with(setup: impl FnOnce(ColorPickerDialog) -> ColorPickerDialog) -> (Rc<RefCell<DialogHost>>, Fixture) {
     let (red, blue) = (SWATCH_RED, SWATCH_BLUE);
     let id = dialog_id(("color-picker", "fill"));
     let dialogs = Rc::new(RefCell::new(DialogHost::new()));
@@ -938,7 +943,8 @@ fn swatch_picker() -> (Rc<RefCell<DialogHost>>, Fixture) {
         PickerLibrary::new("Basic", vec![(Label::from("Red"), red)]),
         PickerLibrary::new("Inks", vec![(Label::from("Blue A"), blue), (Label::from("Blue B"), blue), (Label::from("Ink Red"), red)]),
     ];
-    dialogs.borrow_mut().open(ColorPickerDialog::new("fill", "Fill", red).swatch_view(PickerSwatches::new(libraries, "No swatches")));
+    let dialog = ColorPickerDialog::new("fill", "Fill", red).swatch_view(PickerSwatches::new(libraries, "No swatches"));
+    dialogs.borrow_mut().open(setup(dialog));
     fixture.idle(6);
     let ctx = fixture.ctx().clone();
     assert_eq!(dialogs.borrow_mut().set_json_field(&ctx, id, "swatches", serde_json::json!(true)), Ok(()));
@@ -990,6 +996,34 @@ fn the_color_picker_dialog_answers_the_swatch_its_colour_was_picked_from() {
 
     let (dialogs, fixture) = open();
     assert_eq!(answer(&dialogs, &fixture), Some((red.to_hex(), None)), "the opening colour was picked from no swatch");
+}
+
+/// The Color Swatches view draws the colors the host gives, asked for by library and place, and a click on such a cell
+/// picks the swatch's own color, which is also the cell's accessible value.
+#[trial]
+fn the_swatch_view_draws_the_hosts_colors_and_picks_its_own() {
+    fn fills(shapes: &[egui::Shape], rect: Rect) -> Vec<egui::Color32> {
+        let mut found = Vec::new();
+        for shape in shapes {
+            match shape {
+                egui::Shape::Vec(inner) => found.extend(fills(inner, rect)),
+                egui::Shape::Rect(painted) if rect.expand(SLACK).contains_rect(painted.rect) => found.push(painted.fill),
+                _ => {}
+            }
+        }
+        found
+    }
+    let muted = Srgba::rgb(0.2, 0.25, 0.5);
+    let (dialogs, mut fixture) = swatch_picker_with(move |dialog| dialog.swatches_drawn(move |at| (at == PickedSwatch::new(1, 1)).then_some(muted)));
+    let shapes = fixture.frame_shapes();
+    let cell = |fixture: &Fixture, name: &str| fixture.by_label(name).unwrap_or_else(|| panic!("the swatch view shows {name}"));
+    let paints = |name: &str, color: Srgba| fills(&shapes, cell(&fixture, name).rect).contains(&egui::Color32::from(color));
+    assert!(paints("Blue B", muted) && !paints("Blue B", SWATCH_BLUE), "the swatch the host gives a color draws it");
+    assert!(paints("Blue A", SWATCH_BLUE) && !paints("Blue A", muted), "another swatch of the same color draws its own");
+    let target = cell(&fixture, "Blue B");
+    assert_eq!(fixture.tree().value_of(target.node), Some(SWATCH_BLUE.to_hex().as_str()));
+    fixture.click(&target).idle(4);
+    assert_eq!(swatch_answer(&dialogs, &fixture), Some((SWATCH_BLUE.to_hex(), Some(PickedSwatch::new(1, 1)))), "OK answers the swatch's own color");
 }
 
 /// Automation picks a swatch by its place, as a click does, is refused a place the view does not have, and clears the

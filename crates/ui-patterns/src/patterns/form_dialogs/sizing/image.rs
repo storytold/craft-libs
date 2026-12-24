@@ -8,7 +8,7 @@ use crate::layout_components::Row;
 use crate::patterns::form_dialogs::TypedSide;
 use crate::pickers::Select;
 use crate::runtime::env::{ColumnSize, Label, UnitKind};
-use crate::runtime::focus::Initial;
+use crate::runtime::focus::{self, Initial};
 use crate::runtime::{keys, overlay};
 use craft_behavior::PixelSize;
 use craft_keymap::{Chord, Mods};
@@ -38,6 +38,8 @@ pub struct ImageSizeResult {
     /// The width or height the user typed, while the size it made stands ([`LinkedSize::typed`]): an app that records
     /// the step keeps that side (or a percentage) rather than both sides of this image's new size.
     pub typed: Option<TypedSide>,
+    /// The accepted edit and its original constraint, even if the link changed before OK.
+    pub accepted_typed: Option<TypedSide>,
     /// Whether Constrain Proportions linked the sides at OK (always, with Resample off).
     pub linked: bool,
 }
@@ -127,6 +129,7 @@ impl ImageSizeValues {
             scale_styles: self.scale_styles,
             resolution_changed: self.size.resolution_changed(),
             typed: self.size.typed(),
+            accepted_typed: self.size.accepted_typed(),
             linked: self.size.is_linked(),
         }
     }
@@ -275,13 +278,21 @@ impl<'a> ImageSize<'a> {
                 } else {
                     words.size_was.fill(&[("size", size.as_str()), ("old", kit.file_size(original, bytes_per_pixel).as_str())])
                 };
+                // An unfocused dialog enters the size fields on Tab. Keep the options menu in the cycle
+                // after the dimensions without moving its button from the Image Size readout.
+                let fields = ui.scope_id().with("image-size-fields");
+                if initial_focus == Initial::Keep {
+                    focus::reserve_slot(ui.ctx(), fields);
+                }
                 show_image_size_options(ui, words, shown, tone, &mut state.scale_styles);
                 // Without resampling the pixel dimensions cannot change, so their line is greyed.
                 kit.readout_enabled(ui, &words.dimensions, kit.dimensions(now), tone, state.size.is_resampling());
                 kit.refusal(ui, now);
-                kit.sides(ui, &mut state.size);
-                state.note_unit();
-                kit.resolution(ui, &mut state.size);
+                focus::fill_slot(&ui.ctx().clone(), fields, || {
+                    kit.sides(ui, &mut state.size);
+                    state.note_unit();
+                    kit.resolution(ui, &mut state.size);
+                });
 
                 if !ui.is_sizing_pass() && overlay::drawing_top_modal(ui.ctx()) {
                     let owner = ui.scope_id().with("resample-keys");

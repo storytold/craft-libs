@@ -81,9 +81,13 @@ pub(crate) enum RowAct {
 }
 
 /// The lines as the table's source, keyed by position.
-struct Lines<'a>(&'a [Line]);
+struct Lines<'a>(&'a [Line], u64);
 
 impl DisplayOrder<usize> for Lines<'_> {
+    fn revision(&self) -> Option<u64> {
+        Some(self.1)
+    }
+
     fn len(&self) -> usize {
         self.0.len()
     }
@@ -356,6 +360,22 @@ pub(crate) struct RowEnv<'r> {
     cells_key: Option<std::sync::Arc<str>>,
 }
 
+impl RowEnv<'_> {
+    /// Refit the columns when a binding or the recorder changes. The query stamp stays put so
+    /// the keyboard lead survives starting and ending a recording on the current row.
+    fn measure_revision(&self, rows: u64) -> u64 {
+        use std::hash::{Hash as _, Hasher as _};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        (rows, self.editable, self.cap, self.holds, self.clicks).hash(&mut hasher);
+        if let Some((target, shown)) = &self.recording {
+            std::mem::discriminant(*target).hash(&mut hasher);
+            target.command().map(|command| command.key_text()).hash(&mut hasher);
+            shown.hash(&mut hasher);
+        }
+        hasher.finish()
+    }
+}
+
 /// One row of the table: a command with its chips, or a read-only fixed row.
 #[derive(craft_ui::contract::Component)]
 pub(crate) struct CommandRow<'r> {
@@ -405,6 +425,10 @@ impl<'r> CommandRow<'r> {
             && !line.continued()
         {
             row = row.automation_key(craft_ui::runtime::access::part_key(rows, &line.key));
+        }
+        // An editable command's row, and its cell below, say how to record a shortcut, as LoopCraft's cells did.
+        if matches!(line, Line::Row(_)) && env.editable {
+            row = row.tooltip(words.record_hint.clone());
         }
         if conflict { row.description(words.shares_a_shortcut.as_str().to_owned()).label(name) } else { row.label(name) }
     }
@@ -700,32 +724,15 @@ impl CommandRow<'_> {
             let rect = band(&flow, cell, at, width);
             at += width + gap;
             if recording_here {
-                let start = self.env.start;
-                let recorder = if kind == CellKind::Clicks {
-                    ChordRecorder::new(words.label_press_a_button.fill(&[("label", &line.label)]), true, shown).clicks(line.gesture)
-                } else {
-                    ChordRecorder::new(words.label_press_keys.fill(&[("label", &line.label)]), true, shown)
-                };
-                let recorder = recorder.take_focus(self.env.focus);
-                let recorder = match cell_key.clone() {
-                    Some(key) => recorder.automation_key(key),
-                    None => recorder,
-                };
-                let out: RecorderOutput = recorder.child(ui, ("record", line.key.as_str()), rect);
-                if !out.clicks.is_empty() {
-                    act = Some(RowAct::Clicks(out.clicks));
-                } else if !out.chords.is_empty() {
-                    act = Some(RowAct::Chords(out.chords));
-                } else if out.response.lost_focus() {
-                    act = Some(RowAct::Stopped);
-                } else if start {
-                    act = Some(RowAct::Started);
-                }
+                act = self.paint_recorder(ui, line, kind, rect, shown, cell_key.clone()).or(act);
                 continue;
             }
             let Some(chip) = chip else { continue };
             let name = words.label_chord.fill(&[("label", &line.label), ("chord", &chip.text)]);
             let mut chip = ChordChip::new(chip.text.clone()).label(name).id_salt((salt, line.key.as_str(), n)).enabled(editable);
+            if editable {
+                chip = chip.tooltip(words.record_hint.clone());
+            }
             if let Some(key) = chip_key(n) {
                 chip = chip.automation_key(key);
             }
@@ -739,6 +746,9 @@ impl CommandRow<'_> {
             let rect = band(&flow, cell, 0.0, width);
             let name = words.label_chord.fill(&[("label", &line.label), ("chord", none)]);
             let mut chip = ChordChip::new(none.to_owned()).label(name).id_salt(("chip", line.key.as_str(), 0)).enabled(editable);
+            if editable {
+                chip = chip.tooltip(words.record_hint.clone());
+            }
             if let Some(key) = chip_key(0) {
                 chip = chip.automation_key(key);
             }
@@ -771,31 +781,75 @@ impl CommandRow<'_> {
                 act = Some(record(None));
             }
         }
-        // Restore belongs to the command's own row: a gesture's Shortcut cell records nothing, and its clicks still
-        // restore here.
-        if resets {
-            let rect = band(&flow, cell, reset_at, height);
-            let name = words.restore_the_default_for_label.fill(&[("label", &line.label)]);
-            let reset = IconButton::new(IconSpec::svg(craft_behavior::IconId::new("reset")))
-                .id_salt(("reset", line.key.as_str()))
-                .label(name.clone())
-                .tooltip(name)
-                .enabled(line.changed);
-            if clicked(&ui.child(("reset", line.key.as_str()), rect, reset)) {
-                act = Some(RowAct::Reset);
-            }
+        // Restore belongs to the row: a gesture's Shortcut cell records nothing, and its clicks still restore here.
+        if resets && self.paint_reset(ui, line, band(&flow, cell, reset_at, height)) {
+            act = Some(RowAct::Reset);
         }
         if act.is_some() {
             self.act = act;
         }
+    }
+
+    /// The recorder of the `kind` cell at `rect`, in place of the chip it replaces or after the chips when it adds one,
+    /// showing `shown` and keyed `cell_key` when the cell has a key: the clicks or chords it took, its stop when it lost
+    /// focus, or its start. The Mouse cell's recorder takes clicks.
+    fn paint_recorder(
+        &self,
+        ui: &mut PaintUi<'_>,
+        line: &Row,
+        kind: CellKind,
+        rect: Rect,
+        shown: String,
+        cell_key: Option<std::sync::Arc<str>>,
+    ) -> Option<RowAct> {
+        let words = self.env.words;
+        let recorder = if kind == CellKind::Clicks {
+            ChordRecorder::new(words.label_press_a_button.fill(&[("label", &line.label)]), true, shown).clicks(line.gesture)
+        } else {
+            ChordRecorder::new(words.label_press_keys.fill(&[("label", &line.label)]), true, shown)
+        };
+        let recorder = recorder.take_focus(self.env.focus).tooltip(words.record_hint.clone());
+        let recorder = match cell_key {
+            Some(key) => recorder.automation_key(key),
+            None => recorder,
+        };
+        let out: RecorderOutput = recorder.child(ui, ("record", line.key.as_str()), rect);
+        if !out.clicks.is_empty() {
+            Some(RowAct::Clicks(out.clicks))
+        } else if !out.chords.is_empty() {
+            Some(RowAct::Chords(out.chords))
+        } else if out.response.lost_focus() {
+            Some(RowAct::Stopped)
+        } else if self.env.start {
+            Some(RowAct::Started)
+        } else {
+            None
+        }
+    }
+
+    /// The restore button at `rect`, the end of the row's shortcut cell, enabled while the command is overridden:
+    /// whether it was clicked.
+    fn paint_reset(&self, ui: &mut PaintUi<'_>, line: &Row, rect: Rect) -> bool {
+        let name = self.env.words.restore_the_default_for_label.fill(&[("label", &line.label)]);
+        let reset = IconButton::new(IconSpec::svg(craft_behavior::IconId::new("reset")))
+            .id_salt(("reset", line.key.as_str()))
+            .label(name.clone())
+            .tooltip(name)
+            .enabled(line.changed);
+        let reset = match self.env.cells_key.as_deref() {
+            Some(cells) => reset.automation_key(craft_ui::runtime::access::part_key(&craft_ui::runtime::access::part_key(cells, &line.key), "reset")),
+            None => reset,
+        };
+        clicked(&ui.child(("reset", line.key.as_str()), rect, reset))
     }
 }
 
 /// The table for one pass.
 ///
 /// Rows come from `state.lines(env)`; a press on a chip or the add button starts a recording on that cell, Enter
-/// records into the selected row, Delete removes its current chip, and a group header opens and closes.
-pub(super) fn show(ui: &mut Ui, now: f64, env: &mut Env<'_>, state: &mut DialogState) {
+/// records into the selected row, Delete removes its current chip, and a group header opens and closes. The dialog and
+/// the shortcuts page both draw it; in the page's report mode the state reports each edit instead of making it.
+pub(in crate::shortcuts) fn show(ui: &mut Ui, now: f64, env: &mut Env<'_>, state: &mut DialogState) {
     let words = env.text.words();
     // A selection made from outside ("Edit Shortcut…", Go To) opens the menus over it in a tree, once: the request
     // lasts a frame, so a menu closed afterwards stays closed.
@@ -858,7 +912,7 @@ pub(super) fn show(ui: &mut Ui, now: f64, env: &mut Env<'_>, state: &mut DialogS
     }
     let mut selection = Selection::new(position.into_iter().collect(), position, position);
     let reveal = if state.reveal { position } else { None };
-    let source = Lines(&built.lines);
+    let source = Lines(&built.lines, row_env.measure_revision(built.revision));
     // A key the selected command gains or loses with a line per shortcut moves the lines after it, which the rows'
     // positions in the stamp catch: the lead starts over from the selection.
     let stamp = stamp_of(&state.area, &state.query, &format!("{:?}", state.filter), row_keys(&built.lines));

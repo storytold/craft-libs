@@ -215,3 +215,25 @@ fn none_installed_shows_inside_the_list() {
     rig.click("None installed.");
     assert_eq!(*rig.draft.borrow(), before, "the note picks nothing");
 }
+
+// An app that shows UI Font Size in a group of its own leaves the group's row out; the rows around it stay.
+#[trial]
+fn text_size_off_leaves_the_ui_font_size_row_out() {
+    let mut client = SuiteClient::memory();
+    client.sync();
+    let view = client.app_view(&photocraft());
+    for shown in [true, false] {
+        let view = view.clone();
+        let draft = RefCell::new(AppearanceDraft::default());
+        let mut fixture = Fixture::new(move |ui| {
+            FieldGroup::new("Interface").show(ui, |ui, _| {
+                AppearanceGroup::new(&view, Bind::bound(&mut draft.borrow_mut())).text_size(shown).show(ui);
+            });
+        });
+        fixture.settle();
+        assert_eq!(fixture.by_label("UI Font Size").is_some(), shown, "UI Font Size is shown: {shown}");
+        for row in ["Size", "Contrast"] {
+            assert!(fixture.by_label(row).is_some(), "{row} stays");
+        }
+    }
+}

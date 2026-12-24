@@ -215,6 +215,8 @@ pub struct BarSizes {
     pub options_narrow: f32,
     /// A dock column's bar, with its collapse chevron: a small control's height in the built-in sets.
     pub column: f32,
+    /// A timeline's overview strip: the whole timeline in miniature, with the shown window on it.
+    pub overview: f32,
 }
 
 /// Fixed sizes of controls and chrome.
@@ -279,6 +281,15 @@ pub struct SizeTokens {
     pub page: PageSizes,
     /// The small labels a canvas draws on its marks: a smart guide's distance.
     pub tag: TagSizes,
+    /// The cards that stand over the content at a corner: toasts and a job strip.
+    pub card: CardSizes,
+}
+
+/// The cards that stand over the content at a corner (a toast stack, a job strip), one width for all of them.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct CardSizes {
+    /// The width of a card, padding included, where the room allows.
+    pub width: f32,
 }
 
 /// The small labels a canvas draws on its marks (a smart guide's distance), constant on screen at every zoom.
@@ -463,6 +474,20 @@ pub struct LengthSizes {
     pub number: ControlSizes,
     /// The width of a mixer's channel strip.
     pub strip: f32,
+    /// The width of a mixer desk's narrow channel strip.
+    pub strip_narrow: f32,
+    /// The width of a mixer desk's wide channel strip.
+    pub strip_wide: f32,
+    /// The width of a mixer desk's large channel strip.
+    pub strip_large: f32,
+    /// The width of the master's strip beside narrow strips.
+    pub strip_master_narrow: f32,
+    /// The width of the master's strip beside wide strips.
+    pub strip_master_wide: f32,
+    /// The width of the master's strip beside large strips.
+    pub strip_master_large: f32,
+    /// The longest run of a channel strip's name turned to read upward, before it elides.
+    pub strip_name: f32,
 }
 
 impl LengthSizes {
@@ -514,6 +539,14 @@ pub struct PlotSizes {
     pub editor: f32,
     /// The greatest height of a plot that grows with the width it is given (a curve as wide as its panel).
     pub grown: f32,
+    /// The height of a level lane docked under a note grid (a piano roll's velocity lane).
+    pub lane: f32,
+    /// The height of a note grid's key row (a piano roll's) unless its host zooms the rows.
+    pub key_row: f32,
+    /// The least height a note grid's zoom gives its key rows.
+    pub key_row_least: f32,
+    /// The greatest height a note grid's zoom gives its key rows.
+    pub key_row_most: f32,
 }
 
 /// How tall a plot is, in control heights: the one plot-height measure, so a histogram and a property row's graph

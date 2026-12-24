@@ -40,8 +40,9 @@ pub use pathfinder::{
 pub use planar::{
     Adjacency, BuilderArrangement, GapSearchReport, MapEdge, MapFace, MapOutline, SHAPE_BUILDER_MAX_GAP, SHAPE_BUILDER_MAX_MAP_EDGES,
     SHAPE_BUILDER_MAX_SEGMENTS, TooManyPieces, adjacency, cut_out, encloses_area, find_gaps, find_gaps_with_report, has_open_path, interior_point,
-    live_paint, live_paint_with_gaps, run_around, shape_builder, shape_builder_with_gap, shape_builder_with_gap_report, try_find_gaps,
-    try_live_paint, try_live_paint_with_gaps, try_shape_builder_with_gap_report,
+    live_paint, live_paint_with_gaps, run_around, shape_builder, shape_builder_with_gap, shape_builder_with_gap_report,
+    shape_builder_with_mixed_lines, try_find_gaps, try_live_paint, try_live_paint_with_gaps, try_shape_builder_with_gap_report,
+    try_shape_builder_with_mixed_lines,
 };
 pub use thickness::{MAX_DOCUMENT_THICKNESS_WORK, MAX_THICKNESS_PIECES, ThicknessBudget, thinner_than, thinner_than_within};
 pub use trap::{TRAP_HEIGHT_WIDTH_RANGE, TRAP_MAX_WIDTH, TRAP_MIN_WIDTH, trap_band};

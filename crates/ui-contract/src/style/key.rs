@@ -117,6 +117,11 @@ impl EnvKey {
         self.folded(generation)
     }
 
+    /// This key with the key of the scope `env` folded in, for a context that takes an input from that scope.
+    pub(crate) fn with_env(self, env: EnvKey) -> Self {
+        self.folded(env.0)
+    }
+
     /// This key with one more input folded in: a face's styles depend on the host's ink as well.
     pub(crate) fn folded(self, input: u64) -> Self {
         let mut hasher = std::collections::hash_map::DefaultHasher::new();

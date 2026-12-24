@@ -417,6 +417,11 @@ impl MenuLevel {
         })
     }
 
+    /// Clears the level's active row. Returns whether it had one.
+    pub(super) fn clear_active(&self) -> bool {
+        self.with(|state| state.active.take().is_some())
+    }
+
     /// Makes the enabled row `under` names, among the rows as the user last saw them, the active row: the row the
     /// pointer moved onto. Returns whether that changed it.
     pub(super) fn follow_pointer(&self, under: impl Fn(Id) -> bool) -> bool {
