@@ -4,6 +4,68 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-dialogs: a file dialog that can't be used no longer asks for Linux packages on macOS and Windows
+
+- `UnavailableWords::sentence` names the packages to install (xdg-desktop-portal, libdbus, zenity) only on Linux and the
+  BSDs. Elsewhere, and in the in-app chooser after a dialog that did open, it is the new text
+  `fileService.unavailableNoInstall`.
+- The in-app chooser that replaces a refused Save panel starts with the name, the folder and the file type the user gave
+  that panel. It started with the request's own before. A leading space in that name is kept.
+- A Save in the in-app chooser starts on the file type of the suggested name, as in a system panel, instead of the first.
+- The in-app chooser lists `backup.tar.gz` under a type with the extension `tar.gz`.
+- A Save in the in-app chooser asks before it replaces a file that the picked type leaves out of the list. It no longer
+  asks about a listed file when the type's extension goes onto its name and another file is written. A file that appears
+  after Save is pressed in the chooser, and before the app takes the answer, is asked about too.
+- Forgetting a save closes its Replace question on the app's dialog host, and no question or second panel opens for a
+  save forgotten while its answer is settled.
+
+### craft-atomic: a new file on a volume without hard links is never partly written
+
+- `write_new` and its variants rename the finished file into place on a volume without hard links (exFAT, FAT, some
+  network shares), over an empty file that holds the name. They copied the content into the new file, so a reader could
+  see a part of it, and a crash could leave a part. The copy stays for a volume that refuses the rename too.
+
+### craft-print: list every paper size of a Windows printer
+
+- `windows_paper_sizes(printer)` lists the sizes in the driver's PrintCapabilities as `WindowsPaperSize`, up to 1024.
+  Sides under 1 inch are included, and no margins are read. A custom size, the PostScript custom size included, has the
+  size of the paper in the user's Printing Preferences and is marked `custom`. It is left out when the driver gives no
+  usable size for those settings, and a roll is left out when their paper does not have its fixed side. Sizes with a
+  side that is missing, zero, negative or over 200 inches are left out too. It returns `None` on other systems and when
+  the driver can't be read. `printer_papers`, `windows_paper_choices` and `windows_paper_catalog` give the same
+  results as before.
+- `mac_custom_papers` gives a space for each Unicode line or paragraph separator inside a paper's name.
+
+### craft-draw, craft-ui-widgets: the transform fields can step by their unit, and a step no longer stalls
+
+- `TransformFields::length_steps` sets what an arrow key, a wheel notch or a scrubbed point changes X, Y and a length W
+  or H by, for each field's own unit. With `UnitKind::step`, a field in centimeters moves by 0.1 cm and one in
+  millimeters by 1 mm. Without it the fields move by one whole unit, as before.
+- An arrow key moves a field whose value lies just below or above the next step. X at 100.7 pixels, shown as 101, used
+  to stay there however often Up was pressed. A side too thin to show still takes no such step.
+- Up and Down that arrive in one frame both apply, so the field ends where it began. An arrow key that takes a running
+  wheel turn back to the value it began from applies too.
+- A wheel turn that begins in the frame another one ends, or in the frame of an arrow key, is no longer canceled.
+- A W or H left at 0 takes the next value, stepped, typed or dragged. The box used to stay collapsed.
+  It also opens after the app moved it or an undo made it flat again.
+- `NumberOutput::stepped` reports that a key, a step button or an assistive step ran in the pass and that no value was
+  set whole after it.
+
+### craft-ui-contract, craft-behavior: the mouse pointer no longer covers a tooltip
+
+- A tooltip opened by a hover stands clear of the mouse pointer: under the pointer's picture, or over the control when
+  there is no room below. It used to hang at the control's lower edge, or start at the pointer with
+  `TooltipAt::Pointer`, so the arrow lay over its text. It stays where it opened while the pointer moves on the control.
+  A tooltip opened by keyboard focus keeps its place at the control. A card painted with `TipStyle::paint` clears the
+  pointer too. One that fits whole on neither side of the pointer's picture stays where it was before, and the pointer
+  can cover part of it.
+- `runtime::cursor::PointerExtent` is the room kept for the pointer. The default fits the standard arrow and hand. A
+  host that knows the size of the system's pointer sets it in `RootEnv::values` with `PointerExtent::new`.
+- `PlaceRequest::avoid` and `Place::avoiding` name a rect at the anchor an overlay stands off where it would cover it.
+  Its body is offered the room past that rect.
+- `overlay::Placement` also holds the `size` the overlay was given and the `anchor` it hangs from, which reaches out to
+  the avoided rect when the overlay stands off it.
+
 ### craft-artcraft-ui: the ArtCraft account screens
 
 - New crate, `craft::artcraft_ui` behind the feature `artcraft-ui`. `SignInDialog` shows the code to compare with the
@@ -58,36 +120,6 @@ All crates share the workspace version. See [the versioning policy](docs/version
 ### craft-ui-panels: `FooterButton::focus_without_enter` is public
 
 - An app's own dialog can give a footer button the first focus while Enter answers nothing.
-
-### craft-draw, craft-ui-widgets: the transform fields can step by their unit, and a step no longer stalls
-
-- `TransformFields::length_steps` sets what an arrow key, a wheel notch or a scrubbed point changes X, Y and a length W
-  or H by, for each field's own unit. With `UnitKind::step`, a field in centimeters moves by 0.1 cm and one in
-  millimeters by 1 mm. Without it the fields move by one whole unit, as before.
-- An arrow key moves a field whose value lies just below or above the next step. X at 100.7 pixels, shown as 101, used
-  to stay there however often Up was pressed. A side too thin to show still takes no such step.
-- Up and Down that arrive in one frame both apply, so the field ends where it began. An arrow key that takes a running
-  wheel turn back to the value it began from applies too.
-- A wheel turn that begins in the frame another one ends, or in the frame of an arrow key, is no longer canceled.
-- A W or H left at 0 takes the next value, stepped, typed or dragged. The box used to stay collapsed.
-  It also opens after the app moved it or an undo made it flat again.
-- `NumberOutput::stepped` reports that a key, a step button or an assistive step ran in the pass and that no value was
-  set whole after it.
-
-### craft-ui-contract, craft-behavior: the mouse pointer no longer covers a tooltip
-
-- A tooltip opened by a hover stands clear of the mouse pointer: under the pointer's picture, or over the control when
-  there is no room below. It used to hang at the control's lower edge, or start at the pointer with
-  `TooltipAt::Pointer`, so the arrow lay over its text. It stays where it opened while the pointer moves on the control.
-  A tooltip opened by keyboard focus keeps its place at the control. A card painted with `TipStyle::paint` clears the
-  pointer too. One that fits whole on neither side of the pointer's picture stays where it was before, and the pointer
-  can cover part of it.
-- `runtime::cursor::PointerExtent` is the room kept for the pointer. The default fits the standard arrow and hand. A
-  host that knows the size of the system's pointer sets it in `RootEnv::values` with `PointerExtent::new`.
-- `PlaceRequest::avoid` and `Place::avoiding` name a rect at the anchor an overlay stands off where it would cover it.
-  Its body is offered the room past that rect.
-- `overlay::Placement` also holds the `size` the overlay was given and the `anchor` it hangs from, which reaches out to
-  the avoided rect when the overlay stands off it.
 
 ### craft-ui-contract, craft-window: a bar clears the macOS window buttons at every interface zoom
 
