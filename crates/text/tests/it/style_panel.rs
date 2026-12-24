@@ -377,12 +377,18 @@ fn neither_a_double_click_nor_f2_starts_a_rename() {
 /// An app that turns renaming off while the field is open gets no name from it.
 #[trial]
 fn turning_renaming_off_closes_the_open_field_without_a_name() {
-    let (mut fixture, state) = renaming_panel(true);
-    assert!(rename(&mut fixture, &state, &[2]));
-    fixture.type_text("Loud").idle(2);
-    state.borrow_mut().renamable = false;
-    fixture.idle(4);
-    assert!(!renaming(&fixture), "the field closed");
-    fixture.key(Key::Enter, Modifiers::NONE).idle(4);
-    assert_eq!(state.borrow().names, vec![]);
+    // A Rename still queued from the pass before must not keep the field open.
+    for queued in [false, true] {
+        let (mut fixture, state) = renaming_panel(true);
+        assert!(rename(&mut fixture, &state, &[2]));
+        fixture.type_text("Loud").idle(2);
+        if queued {
+            assert!(commands::fire(fixture.ctx(), TextStyleCommand::Rename, FireSource::Menu));
+        }
+        state.borrow_mut().renamable = false;
+        fixture.idle(4);
+        assert!(!renaming(&fixture), "the field closed, Rename queued: {queued}");
+        fixture.key(Key::Enter, Modifiers::NONE).idle(4);
+        assert_eq!(state.borrow().names, vec![], "Rename queued: {queued}");
+    }
 }

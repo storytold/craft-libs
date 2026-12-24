@@ -484,7 +484,7 @@ impl<'a> TextStylesPanel<'a> {
                 }
                 while let Some((command, _)) = cx.take_command::<TextStyleCommand>() {
                     if command == TextStyleCommand::Rename {
-                        if let Some(id) = before.renames {
+                        if let Some(id) = before.renames.filter(|_| renamable) {
                             request_rename(ui.ctx(), list_id, &id);
                         }
                     } else if let Some(found) = before.action(command) {
