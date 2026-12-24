@@ -3360,6 +3360,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-http-server"
+version = "0.1.0"
+dependencies = [
+ "httparse",
+ "serde_json",
+ "subtle",
+]
+
+[[package]]
 name = "craft-http-url"
 version = "0.1.0"
 
