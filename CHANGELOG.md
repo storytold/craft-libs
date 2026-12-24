@@ -336,6 +336,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
   `Side::Above` has its bottom edge flush at the pointer, and opens below only when that side alone holds it. Menus
   keep opening below by default.
 
+### craft-draw: a reference point placed by hand picks no grid cell
+
+- `TransformFields` and `TransformBar` pick no cell of the reference point grid while the point is on none of the box's
+  nine places; they used to show the centre. The relative-position toggle is disabled meanwhile and keeps its state
+  (storytold/photocraft#28333).
+- A `TransformBox` drag that rounds the box to the pixel grid keeps a reference point on its place of the box. It could
+  end up to half a unit beside it.
+
 ### craft-gcode
 
 - `Writer::scan_line` writes one scan line of a sweep or raster pass: a rapid start followed by

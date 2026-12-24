@@ -395,6 +395,31 @@ fn a_pixel_grid_box_fed_back_as_state_does_not_drift_over_a_drag() {
     assert!((h.state().quad[2].x - held.quad[2].x).abs() <= 1.0, "no drift from the held box to the committed one");
 }
 
+/// Rounding the box moves its sides, so a reference point on one of its nine points goes with them; a point placed by
+/// hand keeps its place.
+#[trial]
+fn a_box_rounded_to_the_pixel_grid_keeps_its_reference_point_on_its_place() {
+    use craft_behavior::Anchor9;
+    for anchor in Anchor9::ALL {
+        let start = BoxState::from_rect(RECT);
+        let start = BoxState::new(start.quad, start.point_at(anchor));
+        let mut h = harness(start, |config| config.pixel_grid = true);
+        // Shift frees the proportions, so width and height round on their own.
+        h.config.borrow_mut().mods = Some(Mods::SHIFT);
+        let from = h.screen(start.quad[2]);
+        frame(&mut h, vec![pointer::moved(from)]);
+        frame(&mut h, vec![pointer::press(from)]);
+        frame(&mut h, vec![pointer::moved(from + by(20.4, 15.4))]);
+        frame(&mut h, vec![pointer::moved(from + by(23.4, 17.4))]);
+        frame(&mut h, vec![pointer::release(from + by(23.4, 17.4))]);
+        frame(&mut h, Vec::new());
+        let state = h.state();
+        assert_ne!(state.quad[2], start.quad[2], "{anchor:?}: the drag scaled the box");
+        assert_eq!(state.quad[2], Point::new(state.quad[2].x.round(), state.quad[2].y.round()), "{anchor:?}: on whole units");
+        assert_eq!(state.anchor_of_pivot(), Some(anchor), "the reference point stays on its place of the box");
+    }
+}
+
 #[trial]
 fn a_release_with_the_pointer_gone_is_not_a_click_outside() {
     let mut h = upright();

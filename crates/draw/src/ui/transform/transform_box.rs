@@ -2657,7 +2657,7 @@ fn band_rings(screen: &BoxState, style: &TransformBoxStyle) -> [Vec<Pos2>; 4] {
 }
 
 /// `state` with its corners on whole units, when it is an upright rectangle of at least one unit each way;
-/// otherwise as it is. The reference point stays where it is.
+/// otherwise as it is. A reference point on one of the box's nine points stays on it; any other stays where it is.
 fn on_pixel_grid(state: BoxState) -> BoxState {
     let q = state.quad;
     let near = |a: f64, b: f64| (a - b).abs() < 1e-6;
@@ -2666,7 +2666,11 @@ fn on_pixel_grid(state: BoxState) -> BoxState {
     let ok = rounded.iter().all(|p| p.x.is_finite() && p.y.is_finite())
         && (rounded[1].x - rounded[0].x).abs() >= 1.0
         && (rounded[3].y - rounded[0].y).abs() >= 1.0;
-    if upright && ok { BoxState::new(rounded, state.pivot) } else { state }
+    if !(upright && ok) {
+        return state;
+    }
+    let snapped = BoxState::new(rounded, state.pivot);
+    state.anchor_of_pivot().map_or(snapped, |anchor| BoxState::new(rounded, snapped.point_at(anchor)))
 }
 
 /// `v` rounded to `places` decimals, with no negative zero (a hair below zero never reads "-0").
