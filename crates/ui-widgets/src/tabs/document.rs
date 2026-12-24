@@ -5,7 +5,7 @@
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
 
-use super::{Tab, TabAlign, TabStrip};
+use super::{Tab, TabAlign, TabMark, TabStrip};
 use crate::contract::{
     CollectionEvent, ContextMenuRequest, DropAt, DropKind, DropPlace, ListDrag, OsFiles, Props as _, ReorderRule, ShowCollection as _,
     ShowContainer as _, Sizing,
@@ -415,6 +415,11 @@ impl<'a, D: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> Documen
                 .takes_drop(DropKind::new(DropPlace::Between, |_: &ListDrag<D>, _| true))
                 .can_close(move |key: &D| tabs.iter().any(|tab| &tab.id == key && tab.closable))
                 .entry_key(move |key: &D| tabs.iter().find(|tab| &tab.id == key).and_then(|tab| tab.list_key.clone()))
+                .marks(move |key: &D| match tabs.iter().find(|tab| &tab.id == key) {
+                    Some(tab) if tab.modified && tab.spaced_mark => TabMark::Spaced,
+                    Some(tab) if tab.modified => TabMark::Plain,
+                    _ => TabMark::None,
+                })
                 .align(align);
             if let Some(key) = &strip_key {
                 strip = strip.automation_key(key.clone());

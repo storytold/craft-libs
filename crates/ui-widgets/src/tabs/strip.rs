@@ -16,7 +16,7 @@ use end::EndPick;
 pub use end::StripEnd;
 
 use super::rules::{FitMode, OverflowMenu, OverflowPlace, TabAlign, TabKind};
-use super::words::StripWords;
+use super::words::{StripWords, TabWords};
 use super::{Tab, TabPartEvent, TabRole};
 use crate::buttons::IconButton;
 use crate::contract::{
@@ -348,6 +348,8 @@ struct Fitting {
     ghosts: Vec<Reserved>,
     /// How many contextual tabs are fading out, those without a slot included.
     departed: usize,
+    /// Each tab shrinks to its own least width, not to the widest tab's ([`TabKind::peeks_in`]).
+    own_least: bool,
     /// Overflowing, the first hidden tab peeks out before the overflow button ([`TabKind::peeks_in`]).
     peeks: bool,
 }
@@ -460,7 +462,7 @@ impl StripLayout {
         let StripLayout { ideal, min, width, trail, height, tab_gap, even, fitting, shown, left, wide, report, measuring, .. } = self;
         let tab_gap = *tab_gap;
         let widest = if *even { ideal.iter().copied().fold(0.0, f32::max) } else { 0.0 };
-        let Fitting { selected, mode, align, kept, ghosts, departed, peeks, .. } = &*fitting;
+        let Fitting { selected, mode, align, kept, ghosts, departed, own_least, peeks, .. } = &*fitting;
         let mut lane = Vec::with_capacity(count + ghosts.len());
         for at in 0..=count {
             lane.extend(ghosts.iter().enumerate().filter(|(_, ghost)| ghost.before == at).map(|(k, _)| Lane::Ghost(k)));
@@ -489,16 +491,16 @@ impl StripLayout {
         let minimum = min.iter().copied().fold(0.0, f32::max);
         let available = (*width - ends_room).max(0.0) + tab_gap;
         let peek_room = if *peeks { (minimum / 2.0).max(*height) } else { 0.0 };
-        // The least width of each place in the lane: a peeking strip's tabs differ in it by their first letters.
+        // The least width of each place in the lane: tabs with a least of their own differ in it by their first letters.
         let floors: Vec<f32> = lane
             .iter()
             .map(|place| match *place {
-                Lane::Tab(at) if *peeks => min.get(at).copied().unwrap_or(minimum) + tab_gap,
+                Lane::Tab(at) if *own_least => min.get(at).copied().unwrap_or(minimum) + tab_gap,
                 _ => minimum + tab_gap,
             })
             .collect();
         let fit_from = |start: usize, selected: usize, held: &[bool], room: f32, overflow: f32| {
-            if *peeks {
+            if *own_least {
                 fit_each(&padded[start..], &floors[start..], selected, room, overflow)
             } else {
                 mode.fit(&padded[start..], selected, held, room, minimum + tab_gap, overflow)
@@ -507,7 +509,7 @@ impl StripLayout {
         let mut fit = fit_from(0, selected, &held, available, *height + peek_room);
         // The shown tab's whole title comes before the peek: where the peek's room would cut it, the peek takes only
         // what is left.
-        let cut = |fit: &TabFit| fit.shown.iter().any(|&(at, extent)| at == selected && padded.get(at).is_some_and(|&whole| extent + 0.5 < whole));
+        let cut = |fit: &TabFit| fit.shown.iter().any(|&(at, extent)| at == selected && padded.get(at).is_some_and(|&whole| extent < whole));
         if peek_room > 0.0 && cut(&fit) {
             fit = fit_from(0, selected, &held, available, *height);
         }
@@ -759,6 +761,36 @@ impl<K> TabRoles<'_, K> {
     }
 }
 
+/// The modified mark a tab shows after its title.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum TabMark {
+    /// No mark: the tab is not modified.
+    #[default]
+    None,
+    /// The mark right after the title ([`Tab::modified`]).
+    Plain,
+    /// The mark set off from the title by a space ([`Tab::spaced_mark`]).
+    Spaced,
+}
+
+/// The modified mark of the tab of a key: `TabStrip::marks`.
+pub struct TabMarks<'a, K>(Box<dyn Fn(&K) -> TabMark + 'a>);
+
+impl<'a, K> TabMarks<'a, K> {
+    /// The marks `marks` gives.
+    pub fn new(marks: impl Fn(&K) -> TabMark + 'a) -> Self {
+        TabMarks(Box::new(marks))
+    }
+}
+
+impl<K> TabMarks<'_, K> {
+    #[doc(hidden)]
+    pub fn mark(&self, key: &K) -> TabMark {
+        (self.0)(key)
+    }
+}
+
 /// The key of the overflow list's entry of the tab of a key: `TabStrip::entry_key`.
 pub struct TabEntryKeys<'a, K>(EntryKeyFn<'a, K>);
 
@@ -844,6 +876,10 @@ pub struct TabStrip<'a, K: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + '
     /// The role of each tab, an input of the fit: contextual tabs are kept ahead of plain tabs.
     #[prop(func = "Fn(&K) -> TabRole")]
     roles: Option<TabRoles<'a, K>>,
+    /// The modified mark of each tab, for a hidden tab that peeks out before the overflow button: the strip paints that
+    /// one itself, without the host's item. Unset, no such tab shows a mark.
+    #[prop(func = "Fn(&K) -> TabMark")]
+    marks: Option<TabMarks<'a, K>>,
     /// The key of each tab's entry in the overflow list, which names the entry's node `<strip key>.list.<key>`.
     #[prop(func = "Fn(&K) -> Option<std::sync::Arc<str>>")]
     entry_key: Option<TabEntryKeys<'a, K>>,
@@ -914,6 +950,7 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> TabStri
             can_drag: None,
             can_close: None,
             roles: None,
+            marks: None,
             entry_key: None,
             drops: Vec::new(),
             accepts: None,
@@ -1102,6 +1139,11 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> TabStri
 
     fn report(&self) -> Report {
         self.report.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
+    /// The modified mark of the tab `key`.
+    fn mark(&self, key: &K) -> TabMark {
+        self.marks.as_ref().map_or(TabMark::None, |marks| marks.mark(key))
     }
 
     /// Whether the tab `key` can be shown: neither disabled nor a section.
@@ -1348,7 +1390,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> Component f
         // click on that part shows it. The keyboard reaches it through the overflow menu.
         if let Some(peek) = report.peek {
             let (name, enabled) = self.texts.borrow().get(peek.index).map(|(key, text)| (text.clone(), self.leads(key))).unwrap_or_default();
-            let _ = cx.part(PEEK_FACE, flow.span(peek.start, peek.extent));
+            let _ = cx.part(PEEK_FACE, flow.span(peek.start, peek.extent)).inactive(!enabled);
             let _ = cx
                 .part(PEEK, flow.span(peek.start, peek.width))
                 .inactive(!enabled)
@@ -1468,7 +1510,8 @@ impl<K: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> Component f
             && let Some((key, text)) = self.texts.borrow().get(peek.index)
         {
             let node = access.node(PEEK, Role::BUTTON);
-            node.name = Name::Text(text.clone());
+            let words = cx.words::<TabWords>();
+            node.name = Name::Text(if self.mark(key) == TabMark::None { text.clone() } else { words.modified.fill(&[("tab", text)]) });
             node.enabled = self.leads(key);
         }
         for slot in self.report().ends {
@@ -1498,9 +1541,15 @@ impl<K: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> Component f
         }
         self.paint_ghosts(ui, &report);
         if let Some(peek) = report.peek
-            && let Some((_, text)) = self.texts.borrow().get(peek.index)
+            && let Some((key, text)) = self.texts.borrow().get(peek.index)
         {
-            let tab = Collection::dress(self, Tab::new(text.clone()).closable(false), &RowState::default());
+            let tab = Tab::new(text.clone()).closable(false);
+            let tab = match self.mark(key) {
+                TabMark::None => tab,
+                TabMark::Plain => tab.modified(),
+                TabMark::Spaced => tab.modified().spaced_mark(),
+            };
+            let tab = Collection::dress(self, tab, &RowState::default());
             let sight = Flow::new(cx.core.content_rect, cx.flow.is_rtl()).span(peek.start, peek.width);
             ui.clipped(sight, |ui| ui.face_faded(PEEK_FACE, tab, 1.0));
         }
@@ -1623,6 +1672,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> Collection 
             gap: cx.tokens.space.gap.inline,
             ghosts,
             departed,
+            own_least: self.kind.peeks_in(look),
             // A tab whose source names it by nothing has no title to peek out with.
             peeks: self.kind.peeks_in(look) && self.texts.borrow().iter().all(|(_, text)| !text.is_empty()),
         };

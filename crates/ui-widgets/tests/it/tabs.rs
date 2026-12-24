@@ -3109,3 +3109,70 @@ fn a_disabled_tab_that_peeks_out_takes_no_click() {
     fixture.click(&at).settle();
     assert!(picked.get().is_some_and(|key: usize| key > 0), "the enabled tab is picked: {:?}", picked.get());
 }
+
+/// The hidden tab that peeks out keeps its modified mark, painted after its title and told in its name.
+#[trial]
+fn a_modified_tab_that_peeks_out_keeps_its_mark() {
+    let peek_of = |modified: &'static [usize]| {
+        let fixture = fitting_rig(12, 0, 700.0, modified, Rc::default());
+        let strip = fitted(&fixture, 12, modified);
+        let hidden = strip.tabs.iter().map(|(at, _)| *at).max().expect("some tabs show") + 1;
+        let title = view_title(hidden);
+        let peek = fixture
+            .by_role(Role::BUTTON)
+            .into_iter()
+            .filter_map(|node| fixture.tree().name_of(node.node).map(str::to_owned))
+            .find(|name| name.starts_with(&title))
+            .expect("the first hidden tab peeks out");
+        (peek == title, strip.texts.iter().filter(|run| run.text == "*").count(), hidden)
+    };
+    let (plain, marks, hidden) = peek_of(&[]);
+    assert!(plain && marks == 0, "an unmodified tab peeks out under its title alone");
+    // Every document from the first hidden one on is modified, so the only mark painted is the peek's.
+    const LATER: [usize; 12] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11];
+    let (plain, marks, still) = peek_of(&LATER[hidden..]);
+    assert_eq!(still, hidden, "the same tab peeks out");
+    assert!(!plain, "its name says it is modified");
+    assert_eq!(marks, 1, "its mark is painted");
+}
+
+/// Tabs a source gives no text for shrink each to its own least width too; only the tab that peeks out is left out,
+/// having no title.
+#[trial]
+fn fitting_tabs_without_source_text_shrink_to_their_own_leasts() {
+    const NAMES: [&str; 3] =
+        ["WWWWWWWWWWWWWWWWWWWWWWWW", "iiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiii", "llllllllllllllllllllllllllllllllllllllllllllllll"];
+    let lay = |names: &'static [&'static str], room: f32| {
+        let mut fixture = Fixture::new(move |ui| {
+            ui.set_max_width(room);
+            let keys: Vec<usize> = (0..names.len()).collect();
+            let source = keyed(&keys, |key: &usize| *key);
+            let strip = TabStrip::new("Documents").kind(TabKind::Document).shown(0);
+            let _ = strip.show_items(ui, &source, &mut |key, _| Tab::new(names[*key]));
+        });
+        fixture.root_value(DocumentTabLook::Fitting);
+        fixture.room(egui::vec2(room + 100.0, 100.0)).settle();
+        let widths: Vec<f32> = fixture.by_role(Role::TAB).iter().map(|tab| tab.rect.width()).collect();
+        (widths, fixture.by_label("More tabs").is_some())
+    };
+    let whole = |name: &'static [&'static str]| lay(name, 4000.0).0[0];
+    let (shown, wide, narrow) = (whole(&NAMES[..1]), whole(&["WWW…"]), whole(&["iii…"]));
+    assert!(wide > narrow + 4.0, "the first letters make different leasts: {wide} against {narrow}");
+    // Room for the two narrow tabs at their own leasts, but not at the shown tab's.
+    let (widths, more) = lay(&NAMES, shown + narrow * 2.0 + 6.0);
+    assert!(!more && widths.len() == 3, "every tab stays in the strip: {widths:?}");
+    let (widths, more) = lay(&NAMES, shown + narrow * 1.2);
+    assert!(more && widths.len() < 3, "with less room a tab overflows, and none peeks out unnamed: {widths:?}");
+}
+
+/// The tab that peeks out gives up its room before the shown title loses any of its own, however little that is.
+#[trial]
+fn the_shown_fitting_title_never_gives_way_to_the_peek() {
+    let natural = natural_widths(12)[11];
+    for step in 0..48 {
+        let room = natural + 30.0 + step as f32 * 1.375;
+        let strip = fitted(&fitting_rig(12, 11, room, &[], Rc::default()), 12, &[]);
+        let shown = strip.tab(11).expect("the shown tab stays in the strip");
+        assert!(shown.width() > natural - 0.1, "whole in {room}: {} against {natural}", shown.width());
+    }
+}
