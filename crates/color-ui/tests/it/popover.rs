@@ -147,7 +147,7 @@ fn a_window_popover_of_a_well_inside_its_panel_leaves_the_panel_uncovered() {
     let mut color = PickedColor::rgb(Srgba::rgb(0.2, 0.4, 0.6));
     let mut fixture = Fixture::new(move |ui| {
         let _ = Stack::new().surface(SurfaceKind::Panel).pad(Pad::Regular).show_at(ui, PANEL, |ui, _| {
-            ColorPopover::new("Fill", Bind::bound(&mut color)).kind(ColorPopoverKind::Window).show(ui);
+            let _ = ColorPopover::new("Fill", Bind::bound(&mut color)).kind(ColorPopoverKind::Window).show(ui);
         });
     });
     fixture.room(vec2(1000.0, 700.0));
