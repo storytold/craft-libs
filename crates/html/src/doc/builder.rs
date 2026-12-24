@@ -50,8 +50,8 @@ struct El {
     used: bool,
     /// An inline element CSS `display` makes a block.
     css_block: bool,
-    /// An `inline-*` or `table-cell` box: a block inside it stays on its line.
-    inline_box: bool,
+    /// What its CSS `display` resolves to (what a child's `inherit` takes).
+    display: Display,
 }
 
 struct TableB {
@@ -239,6 +239,72 @@ pub(super) fn block_kind(n: &str) -> Option<ElKind> {
         "head" => ElKind::Head,
         _ => return None,
     })
+}
+
+/// What a `display` value makes of an element.
+#[derive(Clone, Copy, Debug, Default)]
+struct Display {
+    /// Its outer type is block.
+    block: bool,
+    /// An inline-level or cell box: a block inside it stays on its line.
+    inline_box: bool,
+}
+
+/// `value` (lower case) as CSS Display 3 reads it; `None` when it is invalid. The CSS-wide
+/// `inherit`, `revert` and `revert-layer` are left to [`Builder::display_of`].
+fn display_value(value: &str) -> Option<Display> {
+    let made = |block, inline_box| Some(Display { block, inline_box });
+    match value {
+        "block" | "flow" | "flow-root" | "list-item" | "flex" | "grid" | "table" | "-webkit-box" | "-webkit-flex" | "-moz-box" | "-ms-flexbox"
+        | "-ms-grid" => made(true, false),
+        "inline-block"
+        | "inline-flex"
+        | "inline-grid"
+        | "inline-table"
+        | "table-cell"
+        | "-webkit-inline-box"
+        | "-webkit-inline-flex"
+        | "-moz-inline-box"
+        | "-ms-inline-flexbox"
+        | "-ms-inline-grid" => made(false, true),
+        "inline"
+        | "initial"
+        | "unset"
+        | "none"
+        | "contents"
+        | "run-in"
+        | "ruby"
+        | "ruby-base"
+        | "ruby-text"
+        | "ruby-base-container"
+        | "ruby-text-container"
+        | "table-row"
+        | "table-caption"
+        | "table-row-group"
+        | "table-header-group"
+        | "table-footer-group"
+        | "table-column"
+        | "table-column-group" => made(false, false),
+        _ => {
+            // Two or three words: an outer and an inner type, or `list-item` with either. An
+            // omitted outer type is `block` (`inline` for `ruby`).
+            let (mut outer, mut inner, mut list_item) = (None, None, false);
+            for word in value.split_whitespace() {
+                match word {
+                    "block" | "inline" | "run-in" if outer.is_none() => outer = Some(word),
+                    "flow" | "flow-root" | "table" | "flex" | "grid" | "ruby" if inner.is_none() => inner = Some(word),
+                    "list-item" if !list_item => list_item = true,
+                    _ => return None,
+                }
+            }
+            let words = usize::from(outer.is_some()) + usize::from(inner.is_some()) + usize::from(list_item);
+            if words < 2 || list_item && inner.is_some_and(|i| !matches!(i, "flow" | "flow-root")) {
+                return None;
+            }
+            let block = outer.map_or(inner != Some("ruby"), |o| o == "block");
+            made(block, outer == Some("inline") && matches!(inner, Some("flow-root" | "table" | "flex" | "grid")))
+        }
+    }
 }
 
 /// Closes an open `p` (HTML's "close a p element" on block starts).
@@ -1337,6 +1403,30 @@ impl<'r> Builder<'r> {
         ElementStyle { fmt, block_background, align, preserve, page_break, page_break_after }
     }
 
+    /// The `display` of an element whose CSS is `css` ([`Builder::css_of`]): its last valid
+    /// declaration, else `default`.
+    fn display_of(&mut self, name: &str, attrs: &[(String, String)], css: &str, default: Display) -> Display {
+        let last = |css: &str| {
+            decls(css)
+                .filter(|(k, _)| k == "display")
+                .map(|(_, v)| v.to_ascii_lowercase())
+                .filter(|v| matches!(v.as_str(), "inherit" | "revert" | "revert-layer") || display_value(v).is_some())
+                .last()
+        };
+        let mut value = last(css);
+        // `revert-layer` in the `style` attribute rolls back to the style sheet's declarations (one
+        // in the sheet itself wins there too, and ends as the default below).
+        if value.as_deref() == Some("revert-layer") {
+            let unstyled: Vec<_> = attrs.iter().filter(|(k, _)| k != "style").cloned().collect();
+            value = last(&self.css_of(name, &unstyled));
+        }
+        match value.as_deref() {
+            Some("inherit") => self.stack.last().map_or_else(Display::default, |e| e.display),
+            // `revert` (and a sheet's `revert-layer`) is the element's default.
+            value => value.and_then(display_value).unwrap_or(default),
+        }
+    }
+
     pub(super) fn start(&mut self, name: &str, attrs: &[(String, String)], self_close: bool) {
         if self.start_head_metadata(name, attrs) {
             return;
@@ -1370,13 +1460,13 @@ impl<'r> Builder<'r> {
         }
         let css = self.css_of(name, attrs);
         let ElementStyle { mut fmt, block_background, align, preserve, page_break, page_break_after } = self.element_style(name, attrs, kind, &css);
-        let display = decls(&css).filter(|(k, _)| k == "display").last().map(|(_, v)| v.to_ascii_lowercase()).unwrap_or_default();
-        let inline_box = display.contains("inline-") || display.starts_with("inline ") || display == "table-cell";
+        let default = Display { block: !matches!(kind, ElKind::Inline | ElKind::Tr | ElKind::Cell | ElKind::Head), inline_box: false };
+        let display = self.display_of(name, attrs, &css, default);
         // `<span style="display: block">` starts and ends a paragraph, as a `div` does. It is
         // styled above as the inline element it is: it keeps its link, highlight and shading.
         let css_block = kind == ElKind::Inline
-            && display == "block"
-            && !self.stack.iter().rev().take_while(|e| !matches!(e.kind, ElKind::Cell | ElKind::Table)).any(|e| e.inline_box);
+            && display.block
+            && !self.stack.iter().rev().take_while(|e| !matches!(e.kind, ElKind::Cell | ElKind::Table)).any(|e| e.display.inline_box);
         if css_block {
             kind = ElKind::Block;
             self.break_for_display();
@@ -1488,7 +1578,7 @@ impl<'r> Builder<'r> {
             page_break_after,
             used: false,
             css_block,
-            inline_box,
+            display,
         });
         // A block's anchor goes into the paragraph the block starts.
         if let Some(a) = anchor {

@@ -2885,3 +2885,44 @@ fn display_block_makes_inline_elements_paragraphs() {
     assert_eq!((props[0].space_before_auto, props[0].space_after_auto), (Some(true), Some(true)));
     assert_eq!((props[1].space_before, props[2].line_spacing), (Some(2.0), Some(LineSpacing::Multiple(2.0))));
 }
+
+/// The other `display` values and the CSS-wide keywords, as [`display_block_makes_inline_elements_paragraphs`] reads them.
+#[test]
+fn display_reads_every_value_and_css_wide_keyword() {
+    let two = |outer: &str, css: &str| format!("<{outer}><span style=\"{css}\">one</span><span style=\"{css}\">two</span>");
+    #[rustfmt::skip]
+    let blocks = [
+        "flex", "GRID", "list-item", "table", "flow", "flow-root", "-webkit-box", "-ms-flexbox", "block flow", "block flow-root",
+        "flow-root list-item", "block flex", "block;display:foo", "block;display:inline inline", "block;display:block inline",
+    ];
+    #[rustfmt::skip]
+    let inlines = [
+        "inline flow", "inline flow-root", "inline flex", "inline list-item", "inline;display:foo", "inline;display:block inline",
+        "inline;display:flex list-item", "block;display:revert-layer", "block;display:revert-layer!important",
+    ];
+    for (values, want) in [(&blocks[..], &["one", "two"][..]), (&inlines, &["onetwo"])] {
+        for value in values {
+            let html = two("div", &format!("display:{value}"));
+            assert_eq!(shown(&parse(&html).blocks), want, "{html}");
+        }
+    }
+    let t = |css: &str, style: &str| {
+        format!(
+            "<style>.t{{display:{css}}}</style><span class=t style=\"display:{style}\">one</span><span class=t style=\"display:{style}\">two</span>"
+        )
+    };
+    for (html, want) in [
+        (two("div", "display:inherit"), "one|two"),
+        (two("span", "display:block;display:inherit"), "onetwo"),
+        (two("span style=\"display:block\"", "display:inherit"), "one|two"),
+        (two("div style=\"display:inline;display:revert\"", "display:inherit"), "one|two"),
+        (two("div style=\"display:inline\"", "display:inherit"), "onetwo"),
+        (two("table><tr><td", "display:inherit"), "onetwo"),
+        (t("block!important", "revert!important"), "onetwo"),
+        (t("block!important", "revert-layer!important"), "one|two"),
+        (t("block", "/**/revert-layer"), "one|two"),
+        (t("revert-layer!important", "block"), "onetwo"),
+    ] {
+        assert_eq!(shown(&parse(&html).blocks).join("|"), want, "{html}");
+    }
+}
