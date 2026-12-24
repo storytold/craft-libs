@@ -48,9 +48,21 @@ fn sandbox_detection_matches_flatpak_and_snap() {
 
 #[trial]
 fn combines_single_file_and_directory_portal_roots() {
-    assert_eq!(combine_host_path(Path::new("/mnt/data/report.docx"), Path::new("report.docx"), false), PathBuf::from("/mnt/data/report.docx"));
-    assert_eq!(combine_host_path(Path::new("/mnt/data"), Path::new("report.docx"), true), PathBuf::from("/mnt/data/report.docx"));
-    assert_eq!(combine_host_path(Path::new("/mnt/data"), Path::new("sub/report.docx"), true), PathBuf::from("/mnt/data/sub/report.docx"));
+    // Single-file export keeps the host file path unchanged when the tail matches its basename.
+    assert_eq!(combine_host_path(Path::new("/mnt/data/report.docx"), Path::new("report.docx"), false), Some(PathBuf::from("/mnt/data/report.docx")));
+
+    // Directory exports mount the exported directory's basename directly under `<doc-id>/`.
+    assert_eq!(combine_host_path(Path::new("/mnt/Work"), Path::new("Work/report.docx"), true), Some(PathBuf::from("/mnt/Work/report.docx")));
+    assert_eq!(combine_host_path(Path::new("/mnt/Work"), Path::new("Work/sub/report.docx"), true), Some(PathBuf::from("/mnt/Work/sub/report.docx")));
+    assert_eq!(
+        combine_host_path(Path::new("/mnt/Work"), Path::new("Work/Work/report.docx"), true),
+        Some(PathBuf::from("/mnt/Work/Work/report.docx"))
+    );
+    assert_eq!(combine_host_path(Path::new("/mnt/Work"), Path::new("Work"), true), Some(PathBuf::from("/mnt/Work")));
+
+    // A mismatched leading segment or missing basename must not produce a bogus joined path.
+    assert_eq!(combine_host_path(Path::new("/mnt/Work"), Path::new("Other/report.docx"), true), None);
+    assert_eq!(combine_host_path(Path::new("/mnt/Work"), Path::new("report.docx"), true), None);
 }
 
 #[trial]
@@ -60,6 +72,15 @@ fn resolve_with_respects_sandbox_lookup_and_accessibility() {
 
     let resolved = resolve_with(portal, AccessMode::Open, false, |_| Some(host.clone()), |_| false, |_, _| true);
     assert_eq!(resolved, host);
+
+    let dir_portal = Path::new("/run/user/1000/doc/abc123/Work/report.docx");
+    let dir_host = PathBuf::from("/mnt/d/Work");
+    let dir_resolved = resolve_with(dir_portal, AccessMode::Open, false, |_| Some(dir_host.clone()), |_| true, |_, _| true);
+    assert_eq!(dir_resolved, PathBuf::from("/mnt/d/Work/report.docx"));
+
+    let dir_mismatch = Path::new("/run/user/1000/doc/abc123/Other/report.docx");
+    let dir_fallback = resolve_with(dir_mismatch, AccessMode::Open, false, |_| Some(dir_host), |_| true, |_, _| true);
+    assert_eq!(dir_fallback, dir_mismatch);
 
     let sandboxed = resolve_with(portal, AccessMode::Open, true, |_| Some(host.clone()), |_| false, |_, _| true);
     assert_eq!(sandboxed, portal);
@@ -90,9 +111,8 @@ fn non_utf8_host_path_falls_back_to_original_portal_path() {
 #[cfg(target_os = "linux")]
 #[trial]
 fn linux_host_accessible_checks_open_and_save_targets() {
-    let dir = std::env::temp_dir().join(format!("craft-dialogs-portal-path-test-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    assert!(std::fs::create_dir_all(&dir).is_ok());
+    let tmp = craft_testkit::TempDir::new("craft-dialogs-portal-path").expect("create temp dir");
+    let dir = tmp.path();
 
     let existing = dir.join("doc.docx");
     assert!(std::fs::write(&existing, b"hello").is_ok());
@@ -106,5 +126,9 @@ fn linux_host_accessible_checks_open_and_save_targets() {
     let missing_parent = dir.join("no_such_dir").join("new.docx");
     assert!(!host_accessible(&missing_parent, AccessMode::Save));
 
-    let _ = std::fs::remove_dir_all(&dir);
+    // A FIFO must be rejected without blocking on either Open or Save.
+    let fifo = dir.join("pipe");
+    assert!(rustix::fs::mknodat(rustix::fs::CWD, &fifo, rustix::fs::FileType::Fifo, rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR, 0).is_ok());
+    assert!(!host_accessible(&fifo, AccessMode::Open));
+    assert!(!host_accessible(&fifo, AccessMode::Save));
 }

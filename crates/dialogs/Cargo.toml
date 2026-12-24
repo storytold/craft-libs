@@ -53,6 +53,14 @@ futures-lite = "2"
 log = "0.4"
 zbus = { version = "5", default-features = false, features = ["async-io", "blocking-api"] }
 
+# Unsandboxed Linux document-portal host-path resolution (`src/portal_path.rs`): `async-io` bounds
+# the whole D-Bus session setup + `Info` call with one deadline; `rustix` gives safe `O_NONBLOCK`
+# probes and effective directory write-access checks without `unsafe`. Both are already in the
+# workspace lockfile (`craft-platform` and `craft-atomic`).
+[target.'cfg(target_os = "linux")'.dependencies]
+async-io = "2"
+rustix = { version = "1.1.6", default-features = false, features = ["std", "fs"] }
+
 [features]
 suite = ["screen-testing", "craft-ui/suite"]
 default = []

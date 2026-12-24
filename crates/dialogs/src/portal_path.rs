@@ -8,7 +8,9 @@
 //!
 //! On non-Linux targets the resolution functions are pass-throughs. Inside Flatpak or Snap
 //! sandboxes, or when the lookup fails or the host target is not directly accessible, the
-//! original portal path is returned unchanged.
+//! original portal path is returned unchanged. Host-path resolution is best-effort/advisory: the
+//! filesystem may change between probing and the caller's actual I/O, so callers should still
+//! handle I/O errors directly.
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
@@ -162,17 +164,32 @@ pub(crate) fn in_sandbox() -> bool {
 }
 
 /// Combines the portal's exported `host_root` with the relative `tail` under `<doc-id>/`.
-pub fn combine_host_path(host_root: &Path, tail: &Path, root_is_dir: bool) -> PathBuf {
+///
+/// For directory exports (`root_is_dir == true`), `xdg-document-portal` places the exported
+/// directory's basename as the first segment of `tail` (for example,
+/// `/run/user/1000/doc/<id>/Work/report.docx` for `host_root = /mnt/Work`). That leading segment
+/// is validated against `host_root.file_name()` and stripped before joining the remainder; a
+/// mismatched leading segment returns `None`.
+pub fn combine_host_path(host_root: &Path, tail: &Path, root_is_dir: bool) -> Option<PathBuf> {
     if root_is_dir {
-        return host_root.join(tail);
+        let dir_name = host_root.file_name()?;
+        let mut parts = tail.components();
+        let std::path::Component::Normal(first) = parts.next()? else {
+            return None;
+        };
+        if first != dir_name {
+            return None;
+        }
+        let rest = parts.as_path();
+        return Some(if rest.as_os_str().is_empty() { host_root.to_path_buf() } else { host_root.join(rest) });
     }
     let single_name = tail.parent().is_some_and(|parent| parent.as_os_str().is_empty()).then(|| tail.file_name()).flatten();
     if let Some(name) = single_name
         && host_root.file_name() == Some(name)
     {
-        return host_root.to_path_buf();
+        return Some(host_root.to_path_buf());
     }
-    host_root.join(tail)
+    Some(host_root.join(tail))
 }
 
 /// Testable resolution pipeline: keeps `path` when sandboxed, non-portal, unresolvable, or when
@@ -192,7 +209,9 @@ where
     let Some(host_root) = lookup(parsed.doc_id) else {
         return path.to_path_buf();
     };
-    let candidate = combine_host_path(&host_root, &parsed.tail, root_is_dir(&host_root));
+    let Some(candidate) = combine_host_path(&host_root, &parsed.tail, root_is_dir(&host_root)) else {
+        return path.to_path_buf();
+    };
     if is_accessible(&candidate, mode) { candidate } else { path.to_path_buf() }
 }
 
@@ -202,33 +221,51 @@ fn lookup_host_path(doc_id: &str) -> Option<PathBuf> {
     use std::os::unix::ffi::OsStrExt;
     use std::time::Duration;
 
+    use futures_lite::future::{block_on, or};
+
     const DBUS_TIMEOUT: Duration = Duration::from_millis(250);
-    let connection = zbus::blocking::connection::Builder::session().and_then(|b| b.method_timeout(DBUS_TIMEOUT).build()).ok()?;
-    let reply = connection
-        .call_method(
-            Some("org.freedesktop.portal.Documents"),
-            "/org/freedesktop/portal/documents",
-            Some("org.freedesktop.portal.Documents"),
-            "Info",
-            &(doc_id,),
-        )
-        .ok()?;
-    let (mut origin, _apps): (Vec<u8>, HashMap<String, Vec<String>>) = reply.body().deserialize().ok()?;
-    while origin.last() == Some(&0) {
-        origin.pop();
-    }
-    (!origin.is_empty()).then(|| PathBuf::from(OsStr::from_bytes(&origin)))
+    // Single deadline covering session connection setup, SASL handshake, and `Documents.Info`.
+    // Racing against `async_io::Timer` cancels and drops the zbus future on timeout without
+    // leaving a blocked worker thread behind.
+    block_on(or(
+        async {
+            let connection = zbus::connection::Builder::session().ok()?.build().await.ok()?;
+            let reply = connection
+                .call_method(
+                    Some("org.freedesktop.portal.Documents"),
+                    "/org/freedesktop/portal/documents",
+                    Some("org.freedesktop.portal.Documents"),
+                    "Info",
+                    &(doc_id,),
+                )
+                .await
+                .ok()?;
+            let (mut origin, _apps): (Vec<u8>, HashMap<String, Vec<String>>) = reply.body().deserialize().ok()?;
+            while origin.last() == Some(&0) {
+                origin.pop();
+            }
+            (!origin.is_empty()).then(|| PathBuf::from(OsStr::from_bytes(&origin)))
+        },
+        async {
+            async_io::Timer::after(DBUS_TIMEOUT).await;
+            None
+        },
+    ))
 }
 
 #[cfg(target_os = "linux")]
 fn host_accessible(path: &Path, mode: AccessMode) -> bool {
+    use rustix::fs::{Access, Mode, OFlags, access, open};
+    use rustix::io::Errno;
+
+    let probe_flags = OFlags::NONBLOCK | OFlags::CLOEXEC;
     match mode {
-        AccessMode::Open => std::fs::metadata(path).ok().is_some_and(|meta| meta.is_file()) && std::fs::File::open(path).is_ok(),
-        AccessMode::Save => match std::fs::metadata(path) {
-            Ok(meta) => meta.is_file() && std::fs::OpenOptions::new().write(true).open(path).is_ok(),
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                path.parent().and_then(|parent| std::fs::metadata(parent).ok()).is_some_and(|meta| meta.is_dir() && !meta.permissions().readonly())
-            }
+        AccessMode::Open => open(path, OFlags::RDONLY | probe_flags, Mode::empty())
+            .ok()
+            .is_some_and(|fd| std::fs::File::from(fd).metadata().ok().is_some_and(|meta| meta.is_file())),
+        AccessMode::Save => match open(path, OFlags::WRONLY | probe_flags, Mode::empty()) {
+            Ok(fd) => std::fs::File::from(fd).metadata().ok().is_some_and(|meta| meta.is_file()),
+            Err(Errno::NOENT) => path.parent().is_some_and(|parent| parent.is_dir() && access(parent, Access::WRITE_OK | Access::EXEC_OK).is_ok()),
             Err(_) => false,
         },
     }

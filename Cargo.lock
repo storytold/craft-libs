@@ -2601,6 +2601,7 @@ dependencies = [
 name = "craft-dialogs"
 version = "0.1.0"
 dependencies = [
+ "async-io",
  "block2 0.6.2",
  "craft-appkit",
  "craft-atomic",
@@ -2620,6 +2621,7 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "raw-window-handle",
  "rfd",
+ "rustix 1.1.6",
  "serde_json",
  "winsafe",
  "zbus",
