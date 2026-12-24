@@ -721,9 +721,28 @@ fn keep_convex(from: [Point; 4], to: [Point; 4]) -> [Point; 4] {
     lerp(lo)
 }
 
-/// Where the reference point lands when the box goes from `quad0` to `quad`: the same place within
-/// the box. A box that has collapsed leaves it where it was.
+/// The centre of a box: the mean of its four corners. On a distorted box that is not where the diagonals cross.
+fn centre(quad: &[Point; 4]) -> Point {
+    quad[0].midpoint(quad[2]).midpoint(quad[1].midpoint(quad[3]))
+}
+
+/// How far rounding can put a difference of two corners of `quad` off, where the box lies.
+fn rounding(quad: &[Point; 4]) -> f64 {
+    quad.iter().flat_map(|p| [p.x, p.y]).fold(0.0f64, |m, v| m.max(v.abs())) * 16.0 * f64::EPSILON
+}
+
+/// Whether `p` is the box's [`centre`], within rounding.
+fn is_centre(quad: &[Point; 4], p: Point) -> bool {
+    let size = quad.iter().map(|q| (*q - quad[0]).hypot()).fold(1.0f64, f64::max);
+    p.distance(centre(quad)) <= size * 1e-9 + rounding(quad)
+}
+
+/// Where the reference point lands when the box goes from `quad0` to `quad`: a centred one stays at the [`centre`],
+/// any other keeps its place within the box. A box that has collapsed leaves such a one where it was.
 fn carry_pivot(quad0: [Point; 4], quad: [Point; 4], pivot0: Point) -> Point {
+    if is_centre(&quad0, pivot0) {
+        return centre(&quad);
+    }
     let (Some(h0), Some(h1)) = (Homography::unit_to_quad(quad0), Homography::unit_to_quad(quad)) else { return pivot0 };
     let Some(inv) = h0.inverse() else { return pivot0 };
     let p = h1.apply(inv.apply(pivot0));
@@ -798,11 +817,14 @@ fn unturn(c: Vec2, angle: f64) -> Vec2 {
 impl BoxState {
     /// The reference point's place within the box, carried to `rect`: the pivot through the
     /// inverse homography onto the unit square, then onto `rect` (the relative X and Y fields'
-    /// origin). A flattened box with no inverse is read through the affine map that fits its
+    /// origin). A centred one is at `rect`'s centre, also on a distorted box. A flattened box with no inverse is read through the affine map that fits its
     /// four corners best; an empty `rect` gives its origin.
     pub fn origin_of_pivot(&self, rect: Rect) -> Point {
         if rect.is_zero_area() {
             return rect.origin();
+        }
+        if is_centre(&self.quad, self.pivot) {
+            return rect.center();
         }
         let unit = Homography::unit_to_quad(self.quad)
             .and_then(|h| h.inverse())
@@ -853,7 +875,7 @@ impl BoxState {
 
     /// How far rounding can put a difference of two corners off, where the box lies.
     fn rounding(&self) -> f64 {
-        self.quad.iter().flat_map(|p| [p.x, p.y]).fold(0.0f64, |m, v| m.max(v.abs())) * 16.0 * f64::EPSILON
+        rounding(&self.quad)
     }
 
     /// Whether the box is still an affine image of its rect (opposite sides parallel), so W and H
@@ -927,9 +949,12 @@ impl BoxState {
         if axis == 0 { (typed, other) } else { (other, typed) }
     }
 
-    /// One of the box's nine points, through the box's own frame (a distorted box's centre is
-    /// where its diagonals' frame puts it).
+    /// One of the box's nine points, through the box's own frame; the centre is the mean of the four corners, which on
+    /// a distorted box is not where its diagonals cross.
     pub fn point_at(&self, at: Anchor9) -> Point {
+        if at == Anchor9::Centre {
+            return centre(&self.quad);
+        }
         let (u, v) = at.uv();
         if let Some(h) = Homography::unit_to_quad(self.quad) {
             let p = h.apply(Point::new(u, v));

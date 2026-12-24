@@ -1,5 +1,6 @@
 //! The transform box: corner, edge, turn and distort drags.
 
+use craft_behavior::Anchor9;
 use craft_behavior::geometry::{BoxPart, BoxRules, BoxState, ScaleOrigin, ScaleRule, TransformMode, drag};
 use craft_keymap::Mods;
 use kurbo::{Point, Rect, Vec2};
@@ -287,4 +288,45 @@ fn a_scale_about_the_reference_point_keeps_it_still() {
     assert!(near(edge.pivot, start.pivot));
     assert!((edge.quad[0].y - (start.pivot.y + (start.quad[0].y - start.pivot.y) * factor)).abs() < 1e-6);
     assert!((edge.quad[3].y - (start.pivot.y + (start.quad[3].y - start.pivot.y) * factor)).abs() < 1e-6);
+}
+
+/// Drags `part` of `start` by `by` in `mode`.
+fn dragged_in(start: &BoxState, part: BoxPart, by: Vec2, mode: TransformMode) -> BoxState {
+    let mut rules = BoxRules::default();
+    rules.mode = mode;
+    let press = match part {
+        BoxPart::Corner(i) => start.quad[usize::from(i)],
+        BoxPart::Edge(i) => start.quad[usize::from(i)].midpoint(start.quad[(usize::from(i) + 1) % 4]),
+        _ => start.pivot,
+    };
+    drag(start, start, part, press, press + by, Mods::default(), &rules)
+}
+
+/// Measured in the reference application.
+#[test]
+fn a_centred_reference_point_stays_at_the_mean_of_a_distorted_boxs_corners() {
+    let start = BoxState::from_rect(Rect::new(100.0, 100.0, 800.0, 500.0));
+    let distorted = dragged_in(&start, BoxPart::Corner(0), Vec2::new(100.0, 50.0), TransformMode::Distort);
+    assert!(near(distorted.pivot, p(475.0, 312.5)), "{:?}", distorted.pivot);
+    let perspective = dragged_in(&start, BoxPart::Corner(0), Vec2::new(100.0, 0.0), TransformMode::Perspective);
+    assert!(near(perspective.pivot, p(450.0, 300.0)), "{:?}", perspective.pivot);
+
+    let skewed = dragged_in(&BoxState::from_rect(Rect::new(100.0, 75.0, 300.0, 225.0)), BoxPart::Edge(0), Vec2::new(40.0, 0.0), TransformMode::Skew);
+    assert!(near(skewed.pivot, p(220.0, 150.0)), "{:?}", skewed.pivot);
+    let slid = dragged_in(&skewed, BoxPart::Corner(1), Vec2::new(0.0, -30.0), TransformMode::Skew);
+    assert!((slid.pivot - p(221.87, 143.0)).hypot() < 0.01, "{:?}", slid.pivot);
+}
+
+#[test]
+fn a_distorted_boxs_centre_is_one_point_for_the_picker_and_the_relative_fields() {
+    let rect = Rect::new(100.0, 100.0, 800.0, 500.0);
+    let distorted = dragged_in(&BoxState::from_rect(rect), BoxPart::Corner(0), Vec2::new(100.0, 50.0), TransformMode::Distort);
+    assert_eq!(distorted.anchor_of_pivot(), Some(Anchor9::Centre));
+    assert!(near(distorted.origin_of_pivot(rect), rect.center()));
+
+    // A reference point on a corner still goes with the corner.
+    let mut held = BoxState::from_rect(rect);
+    held.pivot = held.quad[0];
+    let held = dragged_in(&held, BoxPart::Corner(2), Vec2::new(-60.0, -40.0), TransformMode::Distort);
+    assert!(near(held.pivot, held.quad[0]));
 }
