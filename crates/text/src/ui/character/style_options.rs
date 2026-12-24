@@ -231,7 +231,8 @@ pub struct TextStyleOptions<'a> {
     renamable: bool,
     /// The editor is the page of this name in a dialog, which has the title and the close button: no title row, the
     /// page's name as a heading with a line under it between the name field and the rows, and the Enter that ends an
-    /// edit stays in its field, so only the next one reaches the dialog's OK.
+    /// edit, or that the field refuses, stays in its field; an Enter with no edit under way reaches the dialog's OK.
+    /// Under the app's [`NumberEnter::Commits`] the number fields keep every Enter.
     #[prop(into)]
     page: Option<Label>,
     /// The family field is craft-font-manager's font picker over `source`.
@@ -486,10 +487,15 @@ impl<'a> TextStyleOptions<'a> {
         };
         let shown = Stack::new().label(label.clone()).show(ui, |ui, _| {
             if page.is_some() {
+                // An app that keeps every Enter in its number fields (`Commits`) keeps that on the page.
+                let enter = match Env::of(ui).get::<NumberEnter>() {
+                    NumberEnter::DefaultAction => NumberEnter::EndsEdit,
+                    apps => apps,
+                };
                 with_env(
                     ui,
                     |env| {
-                        env.values.set(NumberEnter::EndsEdit);
+                        env.values.set(enter);
                         env.values.set(OnPage(true));
                     },
                     &mut body,
