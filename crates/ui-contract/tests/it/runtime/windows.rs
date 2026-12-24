@@ -6242,6 +6242,105 @@ fn a_raised_window_lies_in_front_until_the_focus_moves() {
     assert_eq!(under(), [first, second, ViewportId::ROOT], "after the focused first window moved");
 }
 
+/// A press in the focused window, and a move of it, ends another window's raise from the focused window's own pass on:
+/// what it asks in that pass already sees itself in front.
+#[trial]
+fn a_press_or_a_move_ends_a_raise_in_the_focused_windows_own_pass() {
+    let shell = ShellInfo::default().os(Os::Linux).caps(Caps::native(Os::Linux));
+    let windows = Windows::with(InstallSpec::new(shell, Arc::new(FakeSystem::new())));
+    let (first, second) = (ViewportId::from_hash_of("first"), ViewportId::from_hash_of("second"));
+    let info = |at: f32, size: f32| {
+        let rect = Some(Rect::from_min_size(Pos2::new(at, at), Vec2::splat(size)));
+        ViewportInfo { inner_rect: rect, outer_rect: rect, focused: Some(false), ..ViewportInfo::default() }
+    };
+    windows.root_info(info(0.0, 600.0));
+    windows.child_info(info(0.0, 300.0));
+    // The front window at a point both cover, as the first window's own pass finds it.
+    let front_in_pass = || {
+        let front = Cell::new(None);
+        windows.frame(vec![], vec![], |ui| {
+            for window in [first, second] {
+                ui.ctx().show_viewport_immediate(window, ViewportBuilder::default(), |ui, _| {
+                    if window == first {
+                        front.set(WindowHost::of(ui.ctx()).viewports_under(ViewportId::ROOT, Pos2::new(100.0, 100.0)).first().copied());
+                    }
+                });
+            }
+        });
+        front.get()
+    };
+    let raise_second = || {
+        assert!(WindowHost::of(&windows.ctx).act(second, WindowAction::Raise), "the window is raised");
+        front_in_pass();
+        assert_eq!(front_in_pass(), Some(second), "the raised window lies over the focused first one");
+    };
+    front_in_pass();
+    windows.focus(first);
+    front_in_pass();
+    raise_second();
+    windows.send(first, vec![press(Pos2::new(20.0, 20.0)), release(Pos2::new(20.0, 20.0))]);
+    assert_eq!(front_in_pass(), Some(first), "in the pass that brings the press");
+    raise_second();
+    windows.child_info(info(10.0, 300.0));
+    assert_eq!(front_in_pass(), Some(first), "in the pass that reports the move");
+}
+
+/// A focused window that moves to a display of another scale comes in front of a window raised over it. One whose scale
+/// changes while the corner of its frame stays where it is on the desktop does not, though its rects in points, its size
+/// and the height of its title bar change.
+#[trial]
+fn a_focused_window_moved_to_a_display_of_another_scale_ends_a_raise() {
+    let shell = ShellInfo::default().os(Os::Linux).caps(Caps::native(Os::Linux));
+    let windows = Windows::with(InstallSpec::new(shell, Arc::new(FakeSystem::new())));
+    let (first, second) = (ViewportId::from_hash_of("first"), ViewportId::from_hash_of("second"));
+    // The frame's corner is at the pixel `corner` of the desktop, with a title bar 30 points high.
+    let info = |corner: f32, size: f32, scale: f32| {
+        let outer = Rect::from_min_size(Pos2::new(corner, corner) / scale, Vec2::splat(size));
+        let inner = Rect::from_min_max(outer.min + Vec2::new(0.0, 30.0), outer.max);
+        ViewportInfo {
+            inner_rect: Some(inner),
+            outer_rect: Some(outer),
+            native_pixels_per_point: Some(scale),
+            focused: Some(false),
+            ..ViewportInfo::default()
+        }
+    };
+    windows.root_info(info(0.0, 900.0, 1.0));
+    windows.child_info(info(40.0, 300.0, 1.0));
+    let under = || {
+        after_frames(3, || {
+            windows.frame(vec![], vec![], |ui| {
+                for window in [first, second] {
+                    ui.ctx().show_viewport_immediate(window, ViewportBuilder::default(), |_, _| {});
+                }
+            })
+        });
+        WindowHost::of(&windows.ctx).viewports_under(ViewportId::ROOT, Pos2::new(200.0, 200.0)).first().copied()
+    };
+    let raise_second = || {
+        assert!(WindowHost::of(&windows.ctx).act(second, WindowAction::Raise), "the window is raised");
+        assert_eq!(under(), Some(second), "the raised window lies over the focused first one");
+    };
+    under();
+    windows.focus(first);
+    under();
+    raise_second();
+    // Without the frame, the content's corner alone does not tell a move: the title bar's height follows the scale.
+    for (scale, framed) in [(2.0, true), (2.0, false), (1.0, false), (1.0, true)] {
+        let placed = info(40.0, 300.0, scale);
+        windows.child_info(ViewportInfo { outer_rect: placed.outer_rect.filter(|_| framed), ..placed });
+        assert_eq!(under(), Some(second), "the corner stayed at scale {scale} (frame reported: {framed})");
+    }
+    windows.child_info(info(120.0, 300.0, 2.0));
+    assert_eq!(under(), Some(first), "the corner moved with the scale");
+    // A maximized window's frame starts 8 points outside its display.
+    windows.child_info(info(-8.0, 300.0, 1.0));
+    under();
+    raise_second();
+    windows.child_info(info(-16.0, 300.0, 2.0));
+    assert_eq!(under(), Some(second), "only the border around the maximized window grew with the scale");
+}
+
 /// On Windows a window raised without the focus brings the windows it owns to the front with it, over the focused main
 /// window. On Linux it comes to the front alone.
 #[trial]

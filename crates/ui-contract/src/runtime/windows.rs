@@ -224,21 +224,53 @@ struct Raised {
     fresh: bool,
 }
 
-/// Where the content of a window with the focus lies.
+/// Where a window with the focus lies, in its own points.
 #[derive(Clone, Copy)]
 struct FocusedAt {
-    /// In the window's own points.
+    /// Its content.
     inner: Rect,
-    /// Desktop pixels per point.
+    /// The top-left corner of its frame, where the platform tells it.
+    corner: Option<Pos2>,
+    /// Units of the desktop the app's windows share per point ([`host::desktop_scale_of`]), with the interface zoom.
     scale: f32,
+    /// The interface zoom alone.
+    zoom: f32,
 }
 
 impl FocusedAt {
-    /// Whether the window was moved or resized since `before`. A change of its scale alone changes its rect in points.
+    /// The width, in points, of the border Windows has around a window: a maximized window's frame starts that far outside
+    /// its display.
+    const BORDER: f32 = 8.0;
+
+    /// Where `viewport`'s window last reported itself.
+    fn of(ctx: &Context, viewport: ViewportId) -> Option<Self> {
+        let facts = PerViewport::<Record>::with_existing(ctx, viewport, |record| record.facts).flatten()?;
+        let inner = facts.inner?;
+        let zoom = facts.zoom.unwrap_or_else(|| ctx.zoom_factor());
+        Some(Self { inner, corner: facts.outer.map(|outer| outer.min), scale: host::desktop_scale_of(ctx, &facts) * zoom, zoom })
+    }
+
+    /// Whether the window was moved or resized since `before`. A change of its scale alone changes its rects in points
+    /// and the size of its content and title bar on the desktop, but leaves the corner of its frame where it was, a
+    /// maximized window's but for its border: across such a change only that corner tells a move. Across a change of the
+    /// interface zoom nothing does: the rects can still be the ones measured at the zoom before it.
     fn moved(self, before: Self) -> bool {
-        let same_scale = (self.scale - before.scale).abs() <= f32::EPSILON;
+        if (self.zoom - before.zoom).abs() > f32::EPSILON {
+            return false;
+        }
+        let rescaled = (self.scale - before.scale).abs();
+        if rescaled > f32::EPSILON {
+            let slack = Self::BORDER * rescaled + 1.0;
+            let corners = self.corner.zip(before.corner);
+            return corners.is_some_and(|(now, then)| (now * self.scale - then * before.scale).abs().max_elem() > slack);
+        }
         let by = (self.inner.min - before.inner.min).length().max((self.inner.max - before.inner.max).length());
-        same_scale && by * self.scale > 0.5
+        by * self.scale > 0.5
+    }
+
+    /// Whether a window that lies at `now` was moved or resized since it lay at `before`; not where either is unknown.
+    fn changed(before: Option<Self>, now: Option<Self>) -> bool {
+        before.zip(now).is_some_and(|(before, now)| now.moved(before))
     }
 }
 
@@ -1018,6 +1050,9 @@ pub(crate) fn begin(ctx: &Context) {
             false => (on, now),
         });
     });
+    if facts.focused {
+        end_raises_under(ctx, viewport);
+    }
     viewport::take_pending_focus_return(ctx, viewport, &facts);
     let title = PerViewport::<Record>::with(ctx, viewport, |record| {
         (facts.focus_reported && std::mem::take(&mut record.announce_focus)).then(|| record.title.clone()).flatten()
@@ -1066,20 +1101,49 @@ fn note_raised(ctx: &Context, viewport: ViewportId, level: egui::WindowLevel) {
             shared.raised.retain(|raised| raised.window != viewport);
         });
     }
+    stack_in_front(ctx, &[viewport]);
+    let raised = Raised { window: viewport, level, fresh: true };
+    shared(ctx, |shared| {
+        shared.raised.retain(|raised| raised.window != viewport);
+        shared.raised.push(raised);
+    });
+}
+
+/// Brings `fronts` to the front of the stacking order ([`Shared::stacking`]), the last one in front.
+fn stack_in_front(ctx: &Context, fronts: &[ViewportId]) {
     let mut windows = shared(ctx, |shared| shared.stacking.clone());
     let open = viewports::reported(ctx).into_iter().map(|(window, _)| window);
-    for window in open.chain([viewport]) {
+    for window in open.chain(fronts.iter().copied()) {
         if !windows.contains(&window) {
             windows.push(window);
         }
     }
-    let stacking = restacked(ctx, &windows, &[viewport]);
-    let raised = Raised { window: viewport, level, fresh: true };
-    shared(ctx, |shared| {
-        shared.stacking = stacking;
-        shared.raised.retain(|raised| raised.window != viewport);
-        shared.raised.push(raised);
+    let stacking = restacked(ctx, &windows, fronts);
+    shared(ctx, |shared| shared.stacking = stacking);
+}
+
+/// Puts the running `viewport`, which has the focus, back in front of the windows raised over it when its input presses,
+/// moves or resizes it, so its own pass already reads that order; [`follow_activity`] decides the same for every window
+/// at the end of the root pass. A window raised in this root frame stays in front: its command runs after the input. A
+/// window that just took the focus is left to [`WindowHost::viewports_at`].
+fn end_raises_under(ctx: &Context, viewport: ViewportId) {
+    if shared(ctx, |shared| shared.raised.iter().all(|raised| raised.fresh)) {
+        return;
+    }
+    let (frame, at) = (pass::root_frame_nr(ctx), FocusedAt::of(ctx, viewport));
+    let still_raised = shared(ctx, |shared| {
+        let (_, before) = shared.had_focus.iter().find(|(held, _)| *held == viewport)?;
+        let pressed = shared.presses.iter().any(|(window, _, (pressed_in, _))| *window == viewport && *pressed_in == frame);
+        if !pressed && !FocusedAt::changed(*before, at) {
+            return None;
+        }
+        shared.raised.retain(|raised| raised.fresh);
+        Some(shared.raised.iter().map(|raised| raised.window).collect::<Vec<_>>())
     });
+    if let Some(still_raised) = still_raised {
+        let fronts: Vec<ViewportId> = std::iter::once(viewport).chain(still_raised).collect();
+        stack_in_front(ctx, &fronts);
+    }
 }
 
 /// The output hook: records the level, the visibility and the pointer passthrough that a pass's commands give the
@@ -1876,20 +1940,11 @@ fn follow_activity(ctx: &Context) -> bool {
     let in_front: Vec<ViewportId> = focused.iter().copied().chain(own.filter(has_focus)).collect();
     // A window that takes the focus comes in front of the ones raised before it, and so does the focused one when it is
     // pressed, moved or resized: the app sees no press on a frame the system draws.
-    let zoom = ctx.zoom_factor();
-    let place = |viewport: &ViewportId| {
-        PerViewport::<Record>::with_existing(ctx, *viewport, |record| {
-            let facts = record.facts?;
-            let scale = facts.native_scale.unwrap_or(1.0) * facts.zoom.unwrap_or(zoom);
-            Some(FocusedAt { inner: facts.inner?, scale })
-        })
-        .flatten()
-    };
-    let has_focus_at: Vec<_> = in_front.iter().map(|viewport| (*viewport, place(viewport))).collect();
+    let has_focus_at: Vec<_> = in_front.iter().map(|viewport| (*viewport, FocusedAt::of(ctx, *viewport))).collect();
     let raised = shared(ctx, |shared| {
         let came = |(window, at): &(ViewportId, Option<FocusedAt>)| {
             let before = shared.had_focus.iter().find(|(held, _)| held == window);
-            before.is_none_or(|(_, before)| before.zip(*at).is_some_and(|(before, at)| at.moved(before)))
+            before.is_none_or(|(_, before)| FocusedAt::changed(*before, *at))
         };
         let took_or_moved = has_focus_at.iter().any(came);
         let pressed = shared.presses.iter().any(|(window, _, (at, _))| *at == frame && in_front.contains(window));
