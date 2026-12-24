@@ -759,7 +759,7 @@ impl Component for MenuBar<'_> {
             let popup = Self::popup(cx, *slot, found);
             let mut layer = super::layer(false).anchor(ui.anchor_part(Self::slot_part(*slot)));
             if self.right_aligned
-                && !cx.flow.is_rtl()
+                && !ui.is_rtl()
                 && let Place::Anchored { align, .. } = &mut layer.place
             {
                 *align = Align::End;
