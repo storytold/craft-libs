@@ -13,7 +13,7 @@ use wayland_protocols_wlr::data_control::v1::client::{
     zwlr_data_control_device_v1 as wlr_device, zwlr_data_control_manager_v1 as wlr_manager, zwlr_data_control_offer_v1 as wlr_offer,
 };
 
-use super::{MAX_OFFER_MIMES, State};
+use super::{MAX_RECORDED_OFFER_MIMES, State};
 
 /// The manager interface of each protocol.
 pub(super) const PROTOCOLS: [fn() -> &'static wayland_backend::protocol::Interface; 2] =
@@ -176,7 +176,7 @@ impl DataControl {
 
     fn add_format(&mut self, offer: ObjectId, mime: String) {
         if let Some((_, formats)) = self.seats.values_mut().filter_map(|seat| seat.pending.as_mut()).find(|(pending, _)| pending.id() == offer)
-            && formats.len() < MAX_OFFER_MIMES
+            && formats.len() < MAX_RECORDED_OFFER_MIMES
             && !formats.contains(&mime)
         {
             formats.push(mime);

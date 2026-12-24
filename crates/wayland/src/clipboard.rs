@@ -42,6 +42,9 @@ mod data_control_receipts;
 
 /// Read a marked regular selection through a single ext or wlr data-control offer, if supported.
 pub fn read_data_control_marked(mime: &str, marker: &str, limit: u64, end: Instant) -> Result<Option<Vec<u8>>, ReadError> {
+    if is_source_marker(mime) {
+        return Ok(None);
+    }
     data_control::read_marked(mime, marker, limit, end)
 }
 
@@ -639,7 +642,8 @@ impl State {
             return;
         }
         let generation = self.generation.wrapping_add(1);
-        let published = formats.map(|formats| Published { generation, formats: formats.into() });
+        let published =
+            formats.map(|formats| Published { generation, formats: formats.iter().filter(|mime| !is_source_marker(mime)).cloned().collect() });
         self.generation = generation;
         *self.published.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = published;
         self.published_identity = identity;
@@ -1078,13 +1082,16 @@ fn read_captured_offer(
 }
 
 /// Resolve the protocol's advertised spelling, preferring exact matches. A full format list may
-/// have lost an exact match past the cap, so it only authorizes exact matches.
+/// have lost an exact match past the cap, so it only authorizes exact matches. A source's marker is no format of the
+/// offer: it is never read, and does not count as one of the 512.
 fn offered_mime<'a>(formats: &'a [String], mime: &str) -> Option<&'a str> {
+    if is_source_marker(mime) {
+        return None;
+    }
+    let payload = formats.iter().filter(|name| !is_source_marker(name)).count();
+    let whole = formats.len() < MAX_RECORDED_OFFER_MIMES && payload < MAX_OFFER_MIMES;
     let mut names = formats.iter().map(String::as_str);
-    names
-        .clone()
-        .find(|name| *name == mime)
-        .or_else(|| if formats.len() < MAX_OFFER_MIMES { names.find(|name| name.eq_ignore_ascii_case(mime)) } else { None })
+    names.clone().find(|name| *name == mime).or_else(|| if whole { names.find(|name| name.eq_ignore_ascii_case(mime)) } else { None })
 }
 
 fn receive_offer(
@@ -2370,6 +2377,22 @@ mod tests {
 
         stop.store(true, Ordering::SeqCst);
         let _ = server_thread.join();
+    }
+
+    /// A source's marker is not read as a format, and takes none of the 512 places of the offer it is in.
+    #[test]
+    fn a_marker_is_no_format_of_an_offer() {
+        let offer = |payload: usize, marker: bool| {
+            let names = std::iter::once("TEXT/URI-LIST".to_owned()).chain((1..payload).map(|i| format!("application/x-{i}")));
+            names.chain(marker.then(new_source_marker)).collect::<Vec<_>>()
+        };
+        for (payload, marker, found) in [(511, true, true), (511, false, true), (512, true, false), (512, false, false)] {
+            let formats = offer(payload, marker);
+            assert_eq!(offered_mime(&formats, "text/uri-list").is_some(), found, "{payload} formats, marker: {marker}");
+            assert_eq!(offered_mime(&formats, "application/x-7"), Some("application/x-7"));
+        }
+        let formats = offer(2, true);
+        assert_eq!(offered_mime(&formats, &formats[2]), None, "the marker itself is not read");
     }
 
     #[test]
