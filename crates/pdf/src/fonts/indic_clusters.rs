@@ -83,7 +83,7 @@ impl IndicClusters {
     ///
     /// In a range only the last unit moves on. With two units, only the codes whose second unit is
     /// a nukta or virama can be a cluster, at most two a range; with more, the second must be one,
-    /// and up to 128 codes (one block) are read.
+    /// and the up to 128 codes whose last unit is in the first character's block are read.
     pub fn new<'a>(
         explicit: impl IntoIterator<Item = (u32, &'a str)>,
         ranges: impl Iterator<Item = BfRange<'a>> + Clone,
@@ -96,7 +96,13 @@ impl IndicClusters {
             // The nukta and virama of the first character's block.
             [0x3C, 0x4D].into_iter().filter_map(move |offset| r.entry(((first & !0x7F) | offset).checked_sub(last)?))
         });
-        let mut longer = ranges.filter(BfRange::is_long_cluster).flat_map(|r| (0..=0x7F).map_while(move |offset| r.entry(offset)));
+        let mut longer = ranges.filter(BfRange::is_long_cluster).flat_map(|r| {
+            // The last unit can start below the first character's block and reach it later.
+            let first = r.units.first().copied().unwrap_or_default();
+            let last = r.units.last().copied().unwrap_or_default();
+            let start = (first & !0x7F).saturating_sub(last);
+            (0..=0x7F).map_while(move |k| r.entry(start.checked_add(k)?))
+        });
         let longer_codes: Vec<(u32, String)> = longer.by_ref().take(MAX_CANDIDATES).collect();
         let truncated = longer.next().is_some();
         let mut clusters: HashMap<String, u32> = HashMap::new();
@@ -145,7 +151,7 @@ fn find_in_ranges<'a>(text: &str, ranges: impl IntoIterator<Item = BfRange<'a>>,
         let (&last, fixed) = r.units.split_last()?;
         let prefix: String = char::decode_utf16(fixed.iter().copied()).collect::<Result<_, _>>().ok()?;
         let next = text.strip_prefix(prefix.as_str())?.chars().next()?;
-        let offset = u32::from(next).checked_sub(u32::from(last)).filter(|&k| k <= 0x7F)?;
+        let offset = u32::from(next).checked_sub(u32::from(last))?;
         let (code, cluster) = r.entry(u16::try_from(offset).ok()?)?;
         (is_cluster(&cluster) && accepts(code, &cluster)).then_some((code, cluster.len()))
     });
@@ -157,9 +163,7 @@ fn find_in_ranges<'a>(text: &str, ranges: impl IntoIterator<Item = BfRange<'a>>,
 /// (each optionally followed by ZWJ or ZWNJ), optionally ending in a virama: क्ष, त्र, श्र, क्
 /// (half form), र् (reph), ड़ (with a nukta). Vowel signs are left out: a producer that maps a
 /// glyph to a whole syllable (कि) gives that text to one of its glyphs, not to what it draws.
-/// Every Indic block puts its nukta at offset 0x3C, its virama at 0x4D and its consonants at
-/// 0x15–0x39 (Devanagari, Bengali, Gurmukhi and Oriya also 0x58–0x5F; Assamese ৰ and ৱ are in the
-/// Bengali block at 0x70 and 0x71).
+/// Every Indic block puts its nukta at offset 0x3C and its virama at 0x4D.
 fn is_cluster(text: &str) -> bool {
     let mut chars = text.chars().peekable();
     let Some(first) = chars.peek().copied() else { return false };
@@ -168,8 +172,7 @@ fn is_cluster(text: &str) -> bool {
         return false;
     }
     let offset = |c: char| (u32::from(c) & !0x7F == block).then_some(u32::from(c) & 0x7F);
-    let consonant =
-        |c: char| offset(c).is_some_and(|o| (0x15..=0x39).contains(&o) || (block <= 0x0B00 && (0x58..=0x5F).contains(&o)) || is_assamese(c));
+    let consonant = |c: char| offset(c).is_some() && is_consonant(c);
     let mut count = 0usize;
     loop {
         match chars.next() {
@@ -192,9 +195,20 @@ fn is_cluster(text: &str) -> bool {
     }
 }
 
-/// Assamese RA and WA, the consonants outside their block's usual places.
-fn is_assamese(c: char) -> bool {
-    matches!(c, '\u{09F0}' | '\u{09F1}')
+/// Whether `c` is an Indic consonant: every block has its own at offsets 0x15–0x39, and most have
+/// a few more elsewhere (Unicode's `Indic_Syllabic_Category=Consonant`).
+fn is_consonant(c: char) -> bool {
+    (IndicClusters::may_start(c) && (0x15..=0x39).contains(&(u32::from(c) & 0x7F)))
+        || matches!(c,
+            '\u{0958}'..='\u{095F}' | '\u{0978}'..='\u{097F}' // Devanagari
+            | '\u{09DC}' | '\u{09DD}' | '\u{09DF}' | '\u{09F0}' | '\u{09F1}' // Bengali and Assamese
+            | '\u{0A59}'..='\u{0A5C}' | '\u{0A5E}' // Gurmukhi
+            | '\u{0AF9}' // Gujarati
+            | '\u{0B5C}' | '\u{0B5D}' | '\u{0B5F}' | '\u{0B71}' // Oriya
+            | '\u{0C58}'..='\u{0C5A}' // Telugu
+            | '\u{0CDE}' // Kannada
+            | '\u{0D3A}' // Malayalam
+        )
 }
 
 /// Whether a cluster glyph ([`is_cluster`]) draws `cluster` where `next` follows it. A reph
@@ -210,16 +224,18 @@ fn cluster_fits(cluster: &str, next: Option<char>, reph: bool) -> bool {
     let mut chars = cluster.chars();
     let (Some(first), Some(last)) = (chars.next(), cluster.chars().last()) else { return false };
     let reph_start = matches!(first, '\u{0930}' | '\u{0AB0}') && chars.next().is_some_and(|c| same_block(c, first) && offset(c) == 0x4D);
-    if reph_start {
-        return reph && !next.is_some_and(|c| matches!(c, '\u{200C}' | '\u{200D}'));
+    if reph_start && !reph {
+        return false;
+    }
+    if reph_start && chars.next().is_none() {
+        return !next.is_some_and(|c| matches!(c, '\u{200C}' | '\u{200D}'));
     }
     if !(same_block(last, first) && offset(last) == 0x4D) {
         return true;
     }
     next.is_some_and(|c| {
-        let consonant = (0x15..=0x39).contains(&offset(c)) || (0x58..=0x5F).contains(&offset(c)) || is_assamese(c);
         let ra = offset(c) == 0x30 || c == '\u{09F0}';
-        c == '\u{200D}' || (same_block(c, first) && consonant && !ra)
+        c == '\u{200D}' || (same_block(c, first) && is_consonant(c) && !ra)
     })
 }
 
@@ -269,6 +285,48 @@ mod tests {
         for text in ["त्", "त् म", "त्र", "त्\u{200C}म"] {
             assert_eq!(clusters.find(text, false, [], |_, _| true), None, "{text}");
         }
+    }
+
+    /// Where a reph is allowed, a longer cluster that starts with one still follows the half form rule.
+    #[test]
+    fn a_half_form_after_a_reph_only_before_a_consonant() {
+        let clusters = IndicClusters::new([(7, "र्क्"), (8, "र्ग")], std::iter::empty(), |_, _| true);
+        assert_eq!(clusters.find("र्क्", true, [], |_, _| true), None);
+        assert_eq!(clusters.find("र्क्ष", true, [], |_, _| true).map(|f| f.0), Some(7));
+        assert_eq!(clusters.find("र्ग", true, [], |_, _| true).map(|f| f.0), Some(8));
+        assert_eq!(clusters.find("र्ग", false, [], |_, _| true), None);
+    }
+
+    /// Consonants outside the places every block shares join clusters too, and a vowel there does not.
+    #[test]
+    fn each_scripts_own_consonants_join_clusters() {
+        for text in [
+            "\u{0915}\u{094D}\u{097B}",
+            "\u{0A95}\u{0ACD}\u{0AF9}",
+            "\u{0B15}\u{0B4D}\u{0B71}",
+            "\u{0C15}\u{0C4D}\u{0C58}",
+            "\u{0C95}\u{0CCD}\u{0CDE}",
+        ] {
+            let clusters = IndicClusters::new([(7, text)], std::iter::empty(), |_, _| true);
+            assert_eq!(clusters.find(text, false, [], |_, _| true), Some((7, text.len())), "{text}");
+        }
+        assert!(!is_cluster("\u{0D15}\u{0D4D}\u{0D5F}"));
+    }
+
+    /// A range whose last unit starts below the cluster's block is read from where it reaches the
+    /// block, by the index and by the lookup past its limit.
+    #[test]
+    fn a_range_that_reaches_its_block_late_is_read() {
+        let (many, late) = (units("क्क"), units("\u{0995}\u{09CD}\u{0915}"));
+        let kka = "\u{0995}\u{09CD}\u{0995}";
+        let range = BfRange::new(0x100, 0x180, &late);
+        let clusters = IndicClusters::new([], std::iter::once(range), |_, _| true);
+        assert_eq!(clusters.find(kka, false, [], |_, _| true), Some((0x180, kka.len())));
+        let mut ranges: Vec<BfRange<'_>> = (0..33).map(|i| BfRange::new(0x1000 + i * 0x80, 0x107F + i * 0x80, &many)).collect();
+        ranges.push(range);
+        let clusters = IndicClusters::new([], ranges.iter().copied(), |_, _| true);
+        assert!(clusters.truncated);
+        assert_eq!(clusters.find(kka, false, ranges, |_, _| true), Some((0x180, kka.len())));
     }
 
     /// A code the font does not draw is left out, and the lowest of the others is kept.
