@@ -127,7 +127,7 @@ impl Component for Divider {
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
-        let rect = cx.rect;
+        let rect = cx.content_rect;
         let (from, to) = match self.axis {
             Axis::Horizontal => (rect.left_center(), rect.right_center()),
             Axis::Vertical => (rect.center_top(), rect.center_bottom()),

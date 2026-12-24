@@ -300,9 +300,8 @@ pub struct NodeGraphStyle {
     pub label_gap: f32,
     /// The margin of that plate around an outside port name: half the control's side padding.
     pub label_pad: f32,
-    /// The size of a footer's caption role, which `NodeTextBounds` keeps on screen.
-    caption_size: f32,
-    /// The ink of a footer's caption.
+    /// The ink of the caption of a footer below its card (`NodeFooter::below`).
+    #[style(closed = "the text has no `TextLook` yet, by which an app changes its type and ink together")]
     caption: StyleColor,
 }
 
@@ -689,7 +688,6 @@ impl<E: 'static> Component for NodeGraph<'_, E> {
             dimmed: cx.color(color.line.mark.faded(Opacity::DISABLED)),
             label_gap: cx.handle().side / 2.0 + cx.control().pad_x,
             label_pad: cx.control().pad_x / 2.0,
-            caption_size: cx.tokens.typography.get(TypeRole::Caption).size,
             caption: cx.color(color.text.muted),
         }
     }
@@ -952,7 +950,8 @@ impl<E: 'static> Collection for NodeGraph<'_, E> {
         let style = cx.style;
         {
             let draw = ui.draw();
-            let scale = self.text_bounds.scale(self.text_bounds.footer, style.caption_size, self.zoom.scale);
+            let size = ui.with_style(cx.resolved.variant, |scx| scx.tokens.typography.get(TypeRole::Caption).size);
+            let scale = self.text_bounds.scale(self.text_bounds.footer, size, self.zoom.scale);
             for (kind, rect) in self.kinds.iter().zip(self.positions) {
                 let Some(footer) = kind.footer().filter(|footer| footer.below) else { continue };
                 let band = Rect::from_min_size(rect.left_bottom() + origin, Vec2::new(rect.width(), footer.height));

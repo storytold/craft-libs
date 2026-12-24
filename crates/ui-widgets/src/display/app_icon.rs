@@ -52,8 +52,6 @@ pub struct AppIconStyle {
     /// The placeholder's letter: `text.on_accent_fill`.
     #[style(closed = "the text has no `TextLook` yet, by which an app changes its type and ink together")]
     ink: StyleColor,
-    /// The scale of [`INITIAL_ROLE`] that sets the placeholder's letter at [`INITIAL_SHARE`] of the side.
-    initial_scale: f32,
 }
 
 /// Whose icon an `AppIcon` shows.
@@ -126,7 +124,10 @@ impl AppIcon {
         draw.fill(&PaintShape::Rect(tile, egui::CornerRadius::same(rounding(style.side * TILE_ROUNDING))), style.tile);
         let initial = self.initial(&cx.env, cx.resolved.label);
         if !initial.is_empty() {
-            let run = TextRun::new(initial).role(INITIAL_ROLE).size_scale(style.initial_scale).color(style.ink).align(HAlign::Center);
+            // The letter's size as a scale of its role's.
+            let role_size = ui.with_style(cx.resolved.variant, |scx| scx.tokens.typography.get(INITIAL_ROLE).size);
+            let scale = if role_size > 0.0 { style.side * INITIAL_SHARE / role_size } else { 1.0 };
+            let run = TextRun::new(initial).role(INITIAL_ROLE).size_scale(scale).color(style.ink).align(HAlign::Center);
             draw.text(tile, &run);
         }
     }
@@ -157,9 +158,7 @@ impl Component for AppIcon {
             AppIconSize::Real(points) => f32::from(points),
         };
         let color = &cx.tokens.color;
-        let role_size = cx.tokens.typography.get(INITIAL_ROLE).size;
-        let initial_scale = if role_size > 0.0 { side * INITIAL_SHARE / role_size } else { 1.0 };
-        AppIconStyle { metrics: Metrics::new(), side, tile: cx.color(color.accent.fill), ink: cx.color(color.text.on_accent_fill), initial_scale }
+        AppIconStyle { metrics: Metrics::new(), side, tile: cx.color(color.accent.fill), ink: cx.color(color.text.on_accent_fill) }
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {

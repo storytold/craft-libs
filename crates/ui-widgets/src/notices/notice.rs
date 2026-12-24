@@ -258,6 +258,9 @@ pub struct NoticeStyle {
     pub byline: TextLook,
     /// How far a byline beside a brand title sits above the title's bottom edge.
     pub byline_lift: f32,
+    /// The type roles of `brand` and `byline` and the lift by the tokens.
+    #[style(closed = "it is what the three start from, which tells a byline an adjustment moved past the title")]
+    own_brand: (TypeRole, TypeRole, f32),
     /// Between the rows of an inline or card notice: its head, each bullet line, the "…and n more" line and the
     /// actions (at least the gap before the actions); between a centered notice's icon, title, message and hosted leaves,
     /// where it is at least the gap of `metrics`.
@@ -291,6 +294,17 @@ pub struct NoticeStyle {
     pub card_width: f32,
     /// The least width of a centred notice's buttons; 0 keeps them as wide as the widest label.
     pub actions_least: f32,
+}
+
+impl NoticeStyle {
+    /// How far a byline `byline` high reaches above and below the title `title` high it sits beside, where an adjustment moved
+    /// it there: the title's block holds both.
+    fn byline_reach(&self, title: f32, byline: f32) -> [f32; 2] {
+        if (self.brand.role, self.byline.role, self.byline_lift) == self.own_brand {
+            return [0.0; 2];
+        }
+        [(byline + self.byline_lift - title).max(0.0), (-self.byline_lift).max(0.0)]
+    }
 }
 
 /// The widest column of a centred notice, in body text sizes: about 460 at the 12 point body, the empty states'
@@ -386,8 +400,9 @@ struct Plan {
     icon: Option<f32>,
     /// The title's block: a brand title and its byline together.
     title: Option<Vec2>,
-    /// A brand title's size, its byline's, and whether the byline sits beside the title.
-    brand: Option<(Vec2, Vec2, bool)>,
+    /// A brand title's size, its byline's, and how far the byline reaches above and below the title it sits beside; `None`
+    /// where it stands under the title.
+    brand: Option<(Vec2, Vec2, Option<[f32; 2]>)>,
     message: Vec2,
     /// The bullet's width, each shown line's height and the "…and n more" line's height.
     bullet: f32,
@@ -617,11 +632,14 @@ impl<'a> Notice<'a> {
         let mut title = title_layout.as_ref().map(|layout| layout.size());
         let brand = title.zip(texts.byline.as_deref()).map(|(name, byline)| {
             let byline = run(byline, cx.style.byline.role);
-            let beside = name.x + gap + byline.x <= column;
+            let beside = (name.x + gap + byline.x <= column).then(|| cx.style.byline_reach(name.y, byline.y));
             (name, byline, beside)
         });
         if let Some((name, byline, beside)) = brand {
-            title = Some(if beside { Vec2::new(name.x + gap + byline.x, name.y) } else { Vec2::new(name.x.max(byline.x), name.y + gap + byline.y) });
+            title = Some(match beside {
+                Some([above, below]) => Vec2::new(name.x + gap + byline.x, name.y + above + below),
+                None => Vec2::new(name.x.max(byline.x), name.y + gap + byline.y),
+            });
         }
         let message_role = if self.titled() { cx.style.detail.role } else { cx.style.message.role };
         let message_layout = (!texts.message.is_empty()).then(|| cx.layout_at(&self.run(texts.message, message_role), column));
@@ -878,6 +896,7 @@ impl Component for Notice<'_> {
             brand,
             byline,
             byline_lift: cx.tokens.space.gap.stack,
+            own_brand: (TypeRole::Display, TypeRole::Label, cx.tokens.space.gap.stack),
             stack,
             lead,
             title_gap: if window { cx.tokens.space.gap.item } else { 0.0 },
@@ -970,10 +989,10 @@ impl Component for Notice<'_> {
             placed.title = plan.title.map(|size| put(size, step));
             if let (Some(block), Some((name, byline, beside))) = (placed.title, plan.brand) {
                 let (title, rest) = Flow::new(block, rtl).take_start(name.x.min(block.width()));
-                if beside {
+                if let Some([above, below]) = beside {
                     let byline_rect = rest.take_start(gap).1.rect();
-                    let bottom = block.bottom() - cx.style.byline_lift;
-                    placed.title = Some(Rect::from_min_size(title.min, name));
+                    let bottom = block.bottom() - below - cx.style.byline_lift;
+                    placed.title = Some(Rect::from_min_size(title.min + Vec2::new(0.0, above), name));
                     placed.byline =
                         Some(Rect::from_min_max(Pos2::new(byline_rect.left(), bottom - byline.y), Pos2::new(byline_rect.right(), bottom)));
                 } else {

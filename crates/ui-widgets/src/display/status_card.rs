@@ -143,7 +143,9 @@ impl Component for StatusCard {
         };
         let scale = cx.style.title_scale;
         let size = |text: &str, role| cx.layout_at(&run(text, role, scale), width).size();
-        self.reserve.iter().fold(size(cx.resolved.label, self.role), |most, (text, role)| most.max(size(cx.env.resolve(text).as_str(), *role)))
+        self.reserve
+            .iter()
+            .fold(size(cx.resolved.label, cx.style.text.role), |most, (text, role)| most.max(size(cx.env.resolve(text).as_str(), *role)))
     }
 
     fn sense(&self) -> Sense {
@@ -157,7 +159,8 @@ impl Component for StatusCard {
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
-        ui.draw().text(cx.content_rect, &run(cx.resolved.label, self.role, cx.style.title_scale).color(cx.resolve(&cx.style.text.color)));
+        let look = &cx.style.text;
+        ui.draw().text(cx.content_rect, &run(cx.resolved.label, look.role, cx.style.title_scale).color(cx.resolve(&look.color)));
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> Response {

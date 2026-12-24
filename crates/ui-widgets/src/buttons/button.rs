@@ -2,7 +2,7 @@
 
 use super::face::{self, Arrangement, Aside, FaceLook, FaceSpec};
 use crate::contract::{
-    Access, Common, Component, Cx, Hover, LeastWidth, MeasureCx, NoValue, Outcome, PaintUi, PartsCx, Pointer as _, PopupKind, Props, Role,
+    Access, Common, Component, Cx, Hover, LeastWidth, MeasureCx, Meta as _, NoValue, Outcome, PaintUi, PartsCx, Pointer as _, PopupKind, Props, Role,
     Styled as _, WordSetCx as _,
 };
 use crate::display::{ChordWrite, DisplayWords, Kbd, Picture, Spinner};
@@ -10,7 +10,7 @@ use crate::list::ThumbAspect;
 use crate::primitives::{HAlign, IconSpec, PaintShape, StrokeWidth, Wrap};
 use crate::runtime::commands::{CommandRef, ResolvedCommand};
 use crate::runtime::env::Label;
-use crate::style::{ComponentStyle, DataColor, FocusLook, IconLook, Ink, StyleColor, StyleCx, SurfaceLook, TextInk, TextLook, TypeRole};
+use crate::style::{ComponentStyle, DataColor, FocusLook, IconLook, Ink, StyleColor, StyleCx, SurfaceLook, TextInk, TextLook, TypeRole, grown};
 use craft_behavior::{Flow, GesturePhase, Insets, Metrics, PartKey, PointerButton, PressPhase, Proposal, Sense};
 use craft_host::target::Os;
 use craft_keymap::{Mods, Trigger};
@@ -78,6 +78,18 @@ impl ButtonStyle {
             face: FaceLook::of(cx),
             overlay: cx.state_layer(),
         }
+    }
+
+    /// The height of a push button in `cx` where an app's adjustment makes it higher than the tokens do, else 0 ([`grown`]): a
+    /// component that gives its buttons a height of its own makes room by it.
+    pub(crate) fn grown_height(cx: &StyleCx<'_>) -> f32 {
+        let height = |style: &ButtonStyle| {
+            let (padding, line) = (style.metrics.padding, cx.tokens.typography.get(style.text.role).line_height);
+            (style.icon.side.max(line) + padding.top + padding.bottom).max(style.metrics.min_size.y)
+        };
+        let own = Button::style(cx, Button::new("").style_key());
+        let own_height = height(&own);
+        grown(height(&cx.adjusted_style(own)), own_height)
     }
 
     /// The style of a button whose face is filled with `tint`: the label and icons read on it.
