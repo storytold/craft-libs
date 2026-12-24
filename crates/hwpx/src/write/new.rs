@@ -1000,11 +1000,21 @@ impl Builder<'_> {
         let heading = self.list_heading(p, &mut rp);
         // A line height becomes a percentage of the size the reader measured it from (see
         // `line_basis`), for the text up to the first break; each break's rest has its own.
+        // a deleted break isn't written, so it doesn't end a part
         let next_break = |from: usize| {
-            p.text
-                .get(from..)
-                .and_then(|t| t.find([craft_wordmodel::para::PAGE_BREAK, craft_wordmodel::para::COLUMN_BREAK]))
-                .map_or(p.text.len(), |i| from + i)
+            let mut at = 0usize;
+            for r in &p.runs {
+                let (start, end) = (at.max(from), at.saturating_add(r.len).min(p.text.len()));
+                at = at.saturating_add(r.len);
+                if r.props.del.is_some() || start >= end {
+                    continue;
+                }
+                if let Some(i) = p.text.get(start..end).and_then(|t| t.find([craft_wordmodel::para::PAGE_BREAK, craft_wordmodel::para::COLUMN_BREAK]))
+                {
+                    return start + i;
+                }
+            }
+            p.text.len()
         };
         let line_size = self.line_basis(p, ts, 0, next_break(0), mark_rc.size);
         let para_pr = self.t.para_id_in(&rp, line_size, heading);
