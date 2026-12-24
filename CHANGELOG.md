@@ -469,6 +469,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
   where a drag moves the group, and the drag band narrows before any title is cut.
 - Tab and assistive technology reach end-placed items after the tabs.
 
+### craft-ui-panels: a press on a tool slot closes its open flyout
+
+- A left press on a `FlyoutButton` or a `ToolRail` slot whose flyout is open closes the flyout, and the release is the
+  slot's normal click. Before, the flyout stayed open, and a button with a `click` command ignored that click. A press
+  held on opens the flyout again, except on a one-tool button. Where a double-click opens the flyout, it still ends
+  with it open, unless it follows a right click at once; on other buttons, such as the rail's "…" slot, a double-click
+  closes it (photocraft#28432).
+
 ### craft-ui-contract: `EguiStyle::Theme` gives egui's text and outlines the theme's colors, and holds in every OS mode
 
 - Under `EguiStyle::Theme`, labels, weak text, links, warnings, errors, widget text and outlines drawn with egui take the
