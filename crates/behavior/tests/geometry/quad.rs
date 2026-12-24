@@ -452,4 +452,11 @@ fn an_edge_reference_point_of_a_thin_box_is_not_its_centre() {
     assert!(thin.origin_of_pivot(rect).y < rect.center().y / 2.0);
     let held = dragged_in(&thin, BoxPart::Corner(2), Vec2::new(0.0, 128.0), TransformMode::Distort);
     assert!(near(held.pivot, p(held.pivot.x, 0.0)), "on the top edge, which did not move: {:?}", held.pivot);
+
+    // Far from the origin the rounding of the coordinates is larger than half the box's thickness.
+    let far = Rect::new(262144.0, 0.0, 262144.0 + 1024.0, 2f64.powi(-30));
+    let mut far_thin = BoxState::from_rect(far);
+    far_thin.pivot = far_thin.point_at(Anchor9::Top);
+    let held = dragged_in(&far_thin, BoxPart::Corner(2), Vec2::new(0.0, 128.0), TransformMode::Distort);
+    assert!(held.pivot.y.abs() < 1e-6, "on the top edge, which did not move: {:?}", held.pivot);
 }

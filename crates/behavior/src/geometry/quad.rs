@@ -630,8 +630,9 @@ fn apply_drag(g: &Gesture, p: Point, mods: Mods, rules: &BoxRules) -> BoxState {
 }
 
 /// A plain corner or edge drag: scaling in the box's own frame (the unit square through the
-/// homography), so rotated and skewed boxes scale along their axes. A proportional corner follows
-/// the pointer's projection on the diagonal, or the larger relative axis change when selected. Past the anchor
+/// homography), so rotated and skewed boxes scale along their axes. A distorted box scaled about its centre is the
+/// exception: it scales in the document along the mean directions of its sides ([`scale_about_centre`]). A
+/// proportional corner follows the pointer's projection on the diagonal, or the larger relative axis change when selected. Past the anchor
 /// the factor turns negative and the box flips. Each scaled side keeps at least `min_side`
 /// ([`scale_floor`]). `about_pivot` selects the reference point as anchor. A click without a drag leaves the box
 /// unchanged. `None` for a collapsed box.
@@ -873,7 +874,9 @@ fn is_centre(quad: &[Point; 4], p: Point) -> bool {
     let state = BoxState::new(*quad, p);
     let others = Anchor9::ALL.into_iter().filter(|&at| at != Anchor9::Centre);
     let nearest = others.map(|at| state.point_at(at).distance(c)).fold(f64::INFINITY, f64::min);
-    p.distance(c) <= nearest * 1e-6 + rounding(quad)
+    // Rounding may not reach half way to the nearest point, or a far-off thin box takes its edge point for the centre.
+    let slack = if nearest > 0.0 { rounding(quad).min(nearest / 2.0) } else { rounding(quad) };
+    p.distance(c) <= nearest * 1e-6 + slack
 }
 
 /// Whether `quad` is distorted and `pivot` is its [`centre`]. Such a box scales in the document ([`scaled_along_sides`]):
@@ -882,8 +885,8 @@ fn is_distorted_centre(quad: &[Point; 4], pivot: Point) -> bool {
     is_centre(quad, pivot) && !BoxState::new(*quad, pivot).is_parallelogram()
 }
 
-/// Where the reference point lands when the box goes from `quad0` to `quad`: a centred one stays at the [`centre`],
-/// any other keeps its place within the box. A box that has collapsed leaves such a one where it was.
+/// Where the reference point lands when the box goes from `quad0` to `quad`: a centred one goes to the new box's
+/// [`centre`], any other keeps its place within the box, or stays where it was when either box has collapsed.
 fn carry_pivot(quad0: [Point; 4], quad: [Point; 4], pivot0: Point) -> Point {
     if is_centre(&quad0, pivot0) {
         return centre(&quad);
@@ -1051,7 +1054,8 @@ impl BoxState {
         Parts { w, h, angle: angle.to_degrees(), skew_h: f.skew_h.to_degrees(), skew_v }
     }
 
-    /// The box with the options bar's fields set to `to`: W and H scale it along its own axes, the
+    /// The box with the options bar's fields set to `to`: W and H scale it along its own axes (a distorted box about its
+    /// centre along the mean directions of its sides, see [`scaled_about_pivot`](Self::scaled_about_pivot)), the
     /// angle turns it and the skews lean it, each about the reference point, which stays put.
     /// `skew_v` is the V skew the box reads with now ([`parts`](Self::parts)); fields equal to the
     /// current reading change nothing. Skews stop at ±[`SKEW_LIMIT`].
@@ -1065,9 +1069,11 @@ impl BoxState {
         let now = s.parts(rect, skew_v);
         if to.w != now.w || to.h != now.h {
             s = s.scaled_about_pivot(to.w / nonzero(now.w), to.h / nonzero(now.h));
-            // A distorted box scaled through its homography keeps its perspective, so its affine
-            // reading moves with the corners. When only W and H were asked to change, that drift
-            // is not an angle or skew edit and must not be undone.
+            // A distorted box scaled about a reference point other than its centre goes through its
+            // homography and keeps its perspective; about its centre it scales in the document along
+            // the mean directions of its sides. Either way its affine reading moves with the corners.
+            // When only W and H were asked to change, that drift is not an angle or skew edit and
+            // must not be undone.
             let same_sides = (to.w < 0.0) == (now.w < 0.0) && (to.h < 0.0) == (now.h < 0.0);
             if !self.is_parallelogram() && same_sides && to.angle == now.angle && to.skew_h == now.skew_h && to.skew_v == skew_v {
                 return s;
