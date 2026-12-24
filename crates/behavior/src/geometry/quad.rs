@@ -818,17 +818,20 @@ pub struct Reading {
     pub skew_v: f64,
     /// Whether W and H are read with the opposite signs and the angle half a turn on.
     pub half_turn: bool,
+    /// Whether a typed angle or skew set it: the box keeps it while it is only moved, scaled or turned.
+    pub typed: bool,
 }
 
 impl Reading {
     /// Read with the V skew `skew_v` in degrees, and as the half turn with both sides negative when `half_turn`.
     pub const fn new(skew_v: f64, half_turn: bool) -> Self {
-        Reading { skew_v, half_turn }
+        Reading { skew_v, half_turn, typed: false }
     }
 
-    /// The same reading but for rounding.
-    fn matches(self, other: Reading) -> bool {
-        self.half_turn == other.half_turn && (self.skew_v - other.skew_v).abs() < 1e-6
+    /// The reading with [`typed`](Self::typed) as given.
+    #[must_use]
+    pub const fn as_typed(self, typed: bool) -> Self {
+        Reading { typed, ..self }
     }
 }
 
@@ -983,7 +986,7 @@ impl BoxState {
         } else {
             (0.0, true)
         };
-        Reading { skew_v, half_turn: (self.parts(rect, skew_v).w > 0.0) != positive }
+        Reading::new(skew_v, (self.parts(rect, skew_v).w > 0.0) != positive)
     }
 
     /// How to read this box after a drag took it from `before`, which was read as `held`.
@@ -992,14 +995,15 @@ impl BoxState {
     /// what the host had: a box with square corners, whose angle shows as it was turned, and a box leaned by typed
     /// fields that the drag only moved, scaled or turned.
     pub fn reading_after(&self, before: &BoxState, held: Reading, rect: Rect) -> Reading {
-        let leaned_as_before = self.leans_like(before);
-        if self.is_square_cornered() {
-            return Reading { skew_v: if leaned_as_before { held.skew_v } else { 0.0 }, half_turn: false };
-        }
         let by = self.quad[0] - before.quad[0];
         let rounding = self.rounding() + before.rounding();
+        // Asked of the corners, since a box with a side of no length has no lean to compare.
         let only_moved = self.quad.iter().zip(before.quad).all(|(now, was)| (*now - was - by).hypot() <= rounding);
-        if only_moved || (leaned_as_before && !held.matches(before.corner_reading(rect))) {
+        let leaned_as_before = only_moved || self.leans_like(before);
+        if self.is_square_cornered() {
+            return if leaned_as_before { Reading { half_turn: false, ..held } } else { Reading::default() };
+        }
+        if only_moved || (leaned_as_before && held.typed) {
             return held;
         }
         self.corner_reading(rect)

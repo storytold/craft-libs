@@ -173,16 +173,18 @@ struct TransformDraft<W> {
     /// Consecutive same-direction quarter turns, modulo a full turn; restored by session undo.
     quarter_turns: i8,
     half_turn_scales: bool,
+    /// Whether a typed angle or skew set the reading ([`Reading::typed`]).
+    typed_reading: bool,
     warp: Option<W>,
 }
 
 impl<W> TransformDraft<W> {
     fn reading(&self) -> Reading {
-        Reading::new(self.skew_v, self.half_turn_scales)
+        Reading::new(self.skew_v, self.half_turn_scales).as_typed(self.typed_reading)
     }
 
     fn set_reading(&mut self, reading: Reading) {
-        (self.skew_v, self.half_turn_scales) = (reading.skew_v, reading.half_turn);
+        (self.skew_v, self.half_turn_scales, self.typed_reading) = (reading.skew_v, reading.half_turn, reading.typed);
     }
 
     /// Reads a leaned or distorted box from its corners.
@@ -281,7 +283,16 @@ impl<W: TransformWarp> TransformSession<W> {
     /// A session on `rect` whose box starts at `state`: Content-Aware Move's placed box, a box
     /// reopened after a failed commit.
     pub fn with_state(rect: Rect, state: BoxState) -> Self {
-        let mut draft = TransformDraft { frame: rect, unwarped: None, state, skew_v: 0.0, quarter_turns: 0, half_turn_scales: false, warp: None };
+        let mut draft = TransformDraft {
+            frame: rect,
+            unwarped: None,
+            state,
+            skew_v: 0.0,
+            quarter_turns: 0,
+            half_turn_scales: false,
+            typed_reading: false,
+            warp: None,
+        };
         draft.read_corners();
         Self {
             allow: BoxAllow::default(),
@@ -308,6 +319,11 @@ impl<W: TransformWarp> TransformSession<W> {
     pub fn paired_quarter_turn_readout(mut self) -> Self {
         self.paired_quarter_turn_readout = true;
         self
+    }
+
+    /// How the box without the running gesture's preview is read ([`applied_state`](Self::applied_state)).
+    pub(super) fn reading_at_rest(&self) -> Reading {
+        self.before.as_ref().unwrap_or(&self.draft).reading()
     }
 
     pub(super) fn half_turn_scales(&self) -> bool {
@@ -523,14 +539,21 @@ impl<W: TransformWarp> TransformSession<W> {
                     draft.set_reading(state.reading_after(&before, held, draft.frame));
                 });
             }
-            TransformEdit::Fields(event) => self.gesture(event, now, false, |draft, row| {
-                if draft.state != row.state || draft.skew_v != row.skew_v {
-                    draft.quarter_turns = 0;
-                }
-                draft.state = row.state;
-                draft.skew_v = row.skew_v;
-                draft.half_turn_scales = row.half_turn_scales;
-            }),
+            TransformEdit::Fields(event) => {
+                let from = self.before.as_ref().unwrap_or(&self.draft);
+                let (was, held) = (from.state.parts_read(from.frame, from.reading()), from.reading());
+                self.gesture(event, now, false, |draft, row| {
+                    if draft.state != row.state || draft.skew_v != row.skew_v {
+                        draft.quarter_turns = 0;
+                    }
+                    draft.state = row.state;
+                    let reading = Reading::new(row.skew_v, row.half_turn_scales);
+                    // A typed position or size leaves the origin of the angle and the skews.
+                    let to = row.state.parts_read(draft.frame, reading);
+                    let turned = [to.angle - was.angle, to.skew_h - was.skew_h, to.skew_v - was.skew_v].iter().any(|by| by.abs() > 1e-6);
+                    draft.set_reading(reading.as_typed(held.typed || turned));
+                });
+            }
             TransformEdit::Mode(mode) => self.mode = mode,
             TransformEdit::Preset(preset) => {
                 if let Some(state) = self.preset_state(preset) {

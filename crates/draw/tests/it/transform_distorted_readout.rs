@@ -165,6 +165,31 @@ fn a_typed_v_skew_stays_until_a_drag_leans_the_box() {
     let turned = s.state().turned_about_pivot(20f64.to_radians());
     drag_to(&mut s, &[turned]);
     assert_reads(&s, [100.0, 100.0, 50.0, typed.skew_h, 10.0], "turned");
+
+    // On an unturned box the typed V skew is also what the corners give. Turned, it is still the typed one.
+    let mut s = session();
+    type_fields(&mut s, |to| to.skew_v = 10.0);
+    let turned = s.state().turned_about_pivot(20f64.to_radians());
+    drag_to(&mut s, &[turned]);
+    assert_reads(&s, [100.0, 100.0, 20.0, 0.0, 10.0], "typed, then turned");
+
+    // The same box leaned by a drag reads its corners once turned, also after a typed width.
+    let mut s = session();
+    drag(&mut s, [STAY, (0.0, 50.0), (0.0, 50.0), STAY]);
+    type_fields(&mut s, |to| to.w = 1.5);
+    assert!(s.parts().skew_v > 1.0, "the slope is the V skew: {:?}", s.parts());
+    let turned = s.state().turned_about_pivot(20f64.to_radians());
+    drag_to(&mut s, &[turned]);
+    assert!(s.skew_v() == 0.0 && s.parts().angle > 21.0, "the slope went into the angle: {:?}", s.parts());
+}
+
+#[trial]
+fn a_box_without_a_width_keeps_its_typed_v_skew_when_moved() {
+    let mut s = session();
+    type_fields(&mut s, |to| to.skew_v = 10.0);
+    type_fields(&mut s, |to| to.w = 0.0);
+    drag(&mut s, [(13.0, -7.0); 4]);
+    assert_eq!(s.skew_v(), 10.0);
 }
 
 #[trial]
