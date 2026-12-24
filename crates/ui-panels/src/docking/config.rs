@@ -111,6 +111,9 @@ pub struct DockConfig {
     /// A transient side reveal draws over the body while leaving its original dock allocation in place.
     /// During Shift+Tab, the host's `HidePanels::Except` identifies the panels visible before the reveal.
     pub overlay_edge_reveals: bool,
+    /// The docks at the start and end edges lie over the canvas, which keeps the whole room, instead of beside it: a
+    /// full-screen mode that keeps its panels. In body-only mode they always do.
+    pub docks_over_canvas: bool,
     /// Shows a close button on the tabs of closable panels in docked and floating groups, where a middle click also
     /// closes them, for tabs that act as documents. Off: panels close from their menu. Accordion headers and iconic
     /// columns never show it.
@@ -213,6 +216,7 @@ impl Default for DockConfig {
             column_cards: ColumnCards::None,
             flush_docks: false,
             overlay_edge_reveals: false,
+            docks_over_canvas: false,
             tab_close_buttons: false,
             titled_headers: false,
             centered_titled_headers: false,
@@ -288,6 +292,13 @@ impl DockConfig {
     #[must_use]
     pub fn overlay_edge_reveals(mut self, on: bool) -> Self {
         self.overlay_edge_reveals = on;
+        self
+    }
+
+    /// The start and end docks over the canvas or beside it ([`docks_over_canvas`](Self::docks_over_canvas)).
+    #[must_use]
+    pub fn docks_over_canvas(mut self, on: bool) -> Self {
+        self.docks_over_canvas = on;
         self
     }
 

@@ -270,12 +270,59 @@ fn a_tab_drag_into_a_revealed_dock_joins_that_dock() {
     assert!(target.panels.contains(&TOOLBAR), "the dragged tab joined Layers: {target:?}");
 }
 
-/// Drags the toolbar's tab (kept by Shift+Tab) to the point `to` picks in the body of the revealed end dock, over the
-/// canvas the reveal covers, and returns the layout after the release.
-fn release_in_revealed_dock(to: impl Fn(Rect) -> Pos2) -> Layout<usize> {
+/// `DockConfig::docks_over_canvas` in a normal window: every panel shows, the canvas keeps the whole room and the docks
+/// take the pointer over it.
+#[trial]
+fn docks_over_the_canvas_leave_it_the_whole_room_and_take_the_pointer() {
     let size = Vec2::new(780.0, 400.0);
     let room = Rect::from_min_size(Pos2::ZERO, size);
-    let shell = ShellCx::detached(WindowKey::main(), BodyMode::Normal, room).with_panels_hidden(true).with_edge_reveal(RevealEdge::End, true);
+    let shell = ShellCx::detached(WindowKey::main(), BodyMode::Normal, room);
+    let clicks = Rc::new(RefCell::new(Vec::new()));
+    let seen = Rc::clone(&clicks);
+    let over = Rc::new(Cell::new(false));
+    let lies_over = Rc::clone(&over);
+    let workspace = Arc::new(Workspace::new(layout()));
+    let specs = Tracked::new(Specs);
+    let mut fixture = Fixture::new(move |ui| {
+        let mut panels = ClickPanels(Rc::clone(&seen));
+        let config = DockConfig::default().docks_over_canvas(lies_over.get());
+        DockArea::new("Docks over", Bind::given(Arc::clone(&workspace)), &specs, &mut panels, config).show(ui);
+    });
+    fixture.room(size).root_value(ShellEntry(Some(shell))).settle();
+    let rect = |fixture: &Fixture, label: &str| fixture.by_label(label).expect("the panel shows").rect;
+    let beside = (rect(&fixture, "Canvas action"), rect(&fixture, "Revealed action"));
+    assert!(!beside.0.intersects(beside.1), "the dock stands beside the canvas");
+    let tools = rect(&fixture, "Panel 2");
+
+    over.set(true);
+    fixture.settle();
+    let (canvas, layers) = (rect(&fixture, "Canvas action"), rect(&fixture, "Revealed action"));
+    assert_eq!(layers, beside.1, "the dock keeps its place");
+    assert_eq!(rect(&fixture, "Panel 2"), tools, "the start dock too");
+    assert!(canvas.contains_rect(layers) && canvas.contains_rect(tools), "the canvas runs under both docks: {canvas:?}");
+    fixture.click_at(layers.center()).settle();
+    assert_eq!(clicks.borrow().as_slice(), &[LAYERS], "the dock takes the click, not the canvas under it");
+
+    over.set(false);
+    fixture.settle();
+    assert_eq!((rect(&fixture, "Canvas action"), rect(&fixture, "Revealed action")), beside, "and back beside it");
+}
+
+/// The shell and the config of an end dock that covers the canvas: revealed at its edge after Shift+Tab, or over it in
+/// a normal window (`DockConfig::docks_over_canvas`).
+fn covering_docks(room: Rect) -> [(ShellCx, DockConfig); 2] {
+    let normal = ShellCx::detached(WindowKey::main(), BodyMode::Normal, room);
+    let revealed = normal.clone().with_panels_hidden(true).with_edge_reveal(RevealEdge::End, true);
+    [(revealed, DockConfig::default().overlay_edge_reveals(true)), (normal, DockConfig::default().docks_over_canvas(true))]
+}
+
+/// Drags the toolbar's tab (kept by Shift+Tab) to the point `to` picks in the body of the end dock that covers the
+/// canvas (`covering_docks`'s at `covering`), and returns the layout after the release.
+fn release_in_covering_dock(covering: usize, to: impl Fn(Rect) -> Pos2) -> Layout<usize> {
+    let size = Vec2::new(780.0, 400.0);
+    let room = Rect::from_min_size(Pos2::ZERO, size);
+    let (shell, config) = covering_docks(room)[covering].clone();
+    let keeps = covering == 0;
     let workspace = Rc::new(RefCell::new(Arc::new(Workspace::new(layout()))));
     let shown = Rc::clone(&workspace);
     let specs = Tracked::new(Specs);
@@ -284,8 +331,11 @@ fn release_in_revealed_dock(to: impl Fn(Rect) -> Pos2) -> Layout<usize> {
     let mut fixture = Fixture::new(move |ui| {
         let mut workspace = shown.borrow_mut();
         let mut panels = ClickPanels(Rc::clone(&clicks));
-        let config = DockConfig::default().overlay_edge_reveals(true);
-        DockArea::new("Reveal drop", Bind::bound(&mut *workspace), &specs, &mut panels, config).hide(HidePanels::Except(&keep)).show(ui);
+        let mut area = DockArea::new("Reveal drop", Bind::bound(&mut *workspace), &specs, &mut panels, config.clone());
+        if keeps {
+            area = area.hide(HidePanels::Except(&keep));
+        }
+        area.show(ui);
     });
     fixture.room(size).root_value(ShellEntry(Some(shell))).settle();
     let from = fixture.by_label("Panel 2").expect("the toolbar tab stayed open").center();
@@ -301,17 +351,17 @@ fn release_in_revealed_dock(to: impl Fn(Rect) -> Pos2) -> Layout<usize> {
 /// A named release point, picked in the revealed dock's body rect.
 type ReleasePoint = (&'static str, fn(Rect) -> Pos2);
 
-/// A release anywhere over a revealed dock lands in that dock, also where the canvas group it covers has a side zone
+/// A release anywhere over a dock that covers the canvas lands in that dock, also where the canvas group it covers has a side zone
 /// (its end edge, under the dock's end edge) or its body's centre.
 #[trial]
-fn a_release_over_a_revealed_dock_never_lands_in_the_covered_canvas() {
+fn a_release_over_a_covering_dock_never_lands_in_the_covered_canvas() {
     let points: [ReleasePoint; 3] = [
         ("the canvas's end side", |body| Pos2::new(body.right() - 2.0, body.center().y)),
         ("the dock body's centre", |body| body.center()),
         ("the dock's start edge", |body| Pos2::new(body.left() + 2.0, body.center().y)),
     ];
-    for (name, to) in points {
-        let layout = release_in_revealed_dock(to);
+    for (covering, (name, to)) in [0, 1].into_iter().flat_map(|covering| points.map(|point| (covering, point))) {
+        let layout = release_in_covering_dock(covering, to);
         let end = layout.dock_path(DockEdge::End).expect("the end dock stays");
         match layout.place(&TOOLBAR) {
             Some(craft_behavior::dock::PanelPlace::Dock { path, .. }) => assert_eq!(path, end, "{name}: the toolbar joined the end dock"),
