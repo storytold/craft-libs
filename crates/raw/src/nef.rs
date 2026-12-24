@@ -1242,12 +1242,13 @@ mod tests {
         assert!(shared.white[0] > white && shared.white[0] >= 16300.0, "{:?}", shared.white);
     }
 
-    /// Twelve saturated samples of each colour are too few for a plateau of their own, but make one together.
+    /// Twelve saturated samples of each colour are too few for a plateau of their own, but make one together, also in
+    /// two rows of many.
     #[test]
     fn a_few_saturated_samples_of_each_colour_set_the_white_level() {
         let level = |x: usize, y: usize| if x < 24 && (y == 1 || y == 2 && x.is_multiple_of(2)) { 3994u16 } else { 300 };
-        let strip = (0..64).flat_map(|y| (0..64).map(move |x| (x, y))).flat_map(|(x, y)| level(x, y).to_be_bytes()).collect();
-        let raw = decode(&nef(1, 12, vec![strip], 64, 64, 64), Mode::Full, &Limits::default()).unwrap();
+        let strip = (0..1536).flat_map(|y| (0..64).map(move |x| (x, y))).flat_map(|(x, y)| level(x, y).to_be_bytes()).collect();
+        let raw = decode(&nef(1, 12, vec![strip], 64, 1536, 1536), Mode::Full, &Limits::default()).unwrap();
         assert_eq!(raw.level_sources.white, crate::LevelSource::Inferred);
         assert!(raw.white[0] <= 3994.0, "{:?}", raw.white);
     }
