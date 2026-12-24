@@ -9,11 +9,11 @@ use craft_behavior::Mixed;
 use craft_theme::{Contrast, ControlSize, Mode, Srgba};
 use craft_ui::choice::{CellMarks, RadioGroup, RingWell, Swatch, SwatchShape, paint_ring, paint_ring_edges};
 use craft_ui::contract::{Bind, Component as _, Meta as _, Props as _, Role, Show as _, ShowContainer as _};
-use craft_ui::layout_components::Row;
+use craft_ui::layout_components::{Row, Stack};
 use craft_ui::primitives::{MixedMark, StrokeWidth};
 use craft_ui::runtime::drag;
 use craft_ui::runtime::env::Direction;
-use craft_ui::style::{DataChannel, Flags, Ink, State, StateMix, StateSet, UiTokens, Variant};
+use craft_ui::style::{DataChannel, Flags, Ink, State, StateMix, StateSet, SurfaceKind, UiTokens, Variant};
 use craft_ui::testing::style::{paint_frame, tokens, with_cx};
 use craft_ui::testing::{Fixture, Frames, pointer, trial};
 use egui::emath::GuiRounding as _;
@@ -343,13 +343,17 @@ fn a_ring_swatchs_caption_has_the_open_middle_to_itself() {
 
 /// A round ring keeps its shape, so a caption wider than its open middle crosses the band. Every part of it is drawn
 /// once, and reads on what it lies on: the panel in the round opening and the ring's color, or the white of
-/// `QuestionOnWhite`, on the band.
+/// `QuestionOnWhite`, on the band. A band less than half opaque can be too far from the panel for the panel's ink.
 #[trial]
 fn a_caption_wider_than_a_round_rings_middle_reads_on_its_band_and_in_the_middle() {
     let (dark, light) = (Srgba::rgb(0.05, 0.05, 0.4), Srgba::rgb(0.9, 0.9, 0.6));
-    for (mode, color, band, scale) in
-        [(Mode::Light, Mixed::Same(dark), dark, 1.0), (Mode::Dark, Mixed::Same(light), light, 2.0), (Mode::Dark, Mixed::Mixed, Srgba::WHITE, 3.0)]
-    {
+    let translucent = Srgba { a: 0.49, ..Srgba::WHITE };
+    for (mode, color, band, scale) in [
+        (Mode::Light, Mixed::Same(dark), dark, 1.0),
+        (Mode::Dark, Mixed::Same(light), light, 2.0),
+        (Mode::Dark, Mixed::Same(translucent), translucent, 2.0),
+        (Mode::Dark, Mixed::Mixed, Srgba::WHITE, 3.0),
+    ] {
         let mut fixture = Fixture::new(move |ui| {
             Swatch::new("Shadows", color).shape(SwatchShape::Round).stroke().mixed_mark(MixedMark::QuestionOnWhite).caption("RGB").show(ui);
         });
@@ -379,7 +383,7 @@ fn a_caption_wider_than_a_round_rings_middle_reads_on_its_band_and_in_the_middle
         let letters = parts.first().expect("the caption").0;
         assert!((area - letters.area()).abs() < 0.01 * letters.area(), "{mode:?}, {color:?}: every part is drawn once: {area} of {letters:?}");
         let panel = tokens(mode, Contrast::Standard).color.surface.panel;
-        let band = craft_theme::Rgba::from(egui::Color32::from(band));
+        let band = craft_theme::over(band.to_rgba(), panel);
         let (mut on_panel, mut on_band) = (0, 0);
         for (_, shown, ink) in parts {
             let behind = if shown.center().distance(well.center()) < radius {
@@ -398,6 +402,79 @@ fn a_caption_wider_than_a_round_rings_middle_reads_on_its_band_and_in_the_middle
     }
 }
 
+/// The open middle of a square ring has rounded corners when the theme's corners are rounder than the band is thick. A
+/// caption as high as the middle is drawn in the panel's ink inside those corners only, and in the band's outside them.
+#[trial]
+fn a_caption_across_a_square_rings_rounded_middle_keeps_the_panels_ink_inside_its_corners() {
+    let mut fixture = Fixture::new(|ui| {
+        Swatch::new("Ink", Srgba::rgb(0.05, 0.05, 0.4)).stroke().caption("Tint").show(ui);
+    });
+    let mut sizes = craft_theme::AppSizes::default();
+    for (path, value) in [("radius.control", 40.0), ("size.control.md", 28.0), ("typography.caption.size", 22.0)] {
+        sizes.all.insert(path.to_owned(), craft_theme::SizeValue::Number(value));
+    }
+    let mut root = craft_ui::runtime::env::RootEnv::default();
+    root.sizes = std::sync::Arc::new(sizes);
+    fixture.root(root).theme(Mode::Light, Contrast::Standard).pixels_per_point(2.0).room(vec2(300.0, 100.0)).settle();
+    let well = fixture.by_role(Role::COLOR_WELL).first().expect("the swatch").rect;
+    let shapes = fixture.frame_clipped_shapes();
+    let middles = shapes.iter().filter_map(|(_, shape)| match shape {
+        Shape::Rect(rect) if rect.stroke.width > 0.0 && rect.stroke.color.a() > 0 && rect.rect.center().distance(well.center()) < 1.0 => {
+            Some((rect.rect.shrink(rect.stroke.width), f32::from(rect.corner_radius.nw) - rect.stroke.width))
+        }
+        _ => None,
+    });
+    let (hole, corner) = middles.min_by(|a, b| a.0.area().total_cmp(&b.0.area())).expect("the swatch is a ring");
+    // A hair under half its height: the rect of the corners' centers stays positive.
+    let corner = corner.min(hole.height() / 2.0 - 0.01);
+    assert!(corner > 3.0, "the open middle {hole:?} has round corners: {corner}");
+    let text = tokens(Mode::Light, Contrast::Standard).color.text.normal;
+    let (mut on_panel, mut on_band) = (0, 0);
+    for (clip, shape) in shapes {
+        let Shape::Text(caption) = shape else { continue };
+        let shown = caption.galley.mesh_bounds.translate(caption.pos.to_vec2()).intersect(clip);
+        let ink = caption.galley.job.sections.first().map(|section| craft_theme::Rgba::from(section.format.color));
+        if !shown.is_positive() {
+            continue;
+        }
+        if ink != Some(text) {
+            on_band += 1;
+            continue;
+        }
+        on_panel += 1;
+        // The opening is as wide as it is half a pixel into a part's first and last row.
+        let part = shown.shrink2(vec2(0.0, 0.25));
+        for at in [part.left_top(), part.right_top(), part.left_bottom(), part.right_bottom()] {
+            let off = at.distance(hole.shrink(corner).clamp(at));
+            assert!(off <= corner + 0.3, "the part {shown:?} in the panel's ink leaves the open middle {hole:?} at {at:?}: {off} of {corner}");
+        }
+    }
+    assert!(on_panel > 0 && on_band > 0, "the caption lies on both");
+}
+
+/// The global mark of a faint white ring in the dark theme stands out from the band as it shows over the panel. No
+/// checker lies under a ring, whose light squares would call for a dark mark.
+#[trial]
+fn a_global_mark_on_a_faint_ring_reads_on_the_band_over_the_panel() {
+    let faint = Srgba { a: 0.2, ..Srgba::WHITE };
+    let mut fixture = Fixture::new(move |ui| {
+        Swatch::new("Ink", faint).stroke().marks(CellMarks::default().global(true)).show(ui);
+    });
+    fixture.theme(Mode::Dark, Contrast::Standard).room(vec2(300.0, 100.0)).settle();
+    let band = craft_theme::over(faint.to_rgba(), tokens(Mode::Dark, Contrast::Standard).color.surface.panel);
+    let mut inks = Vec::new();
+    for shape in flat(fixture.frame_shapes()) {
+        if let Shape::Mesh(mesh) = shape {
+            inks.extend(mesh.vertices.iter().map(|vertex| vertex.color).filter(|color| color.a() == 255));
+        }
+    }
+    assert!(!inks.is_empty(), "the mark is drawn");
+    for ink in inks {
+        let ratio = craft_theme::contrast_ratio(craft_theme::Rgba::from(ink), band);
+        assert!(ratio >= 4.5, "the mark {ink:?} has {ratio}:1 on the band {band:?}");
+    }
+}
+
 /// The panel shows through the band of a nearly clear ring, so a caption that crosses it reads on the panel throughout.
 #[trial]
 fn a_caption_across_a_nearly_clear_ring_reads_on_the_panel() {
@@ -413,6 +490,26 @@ fn a_caption_across_a_nearly_clear_ring_reads_on_the_panel() {
     });
     let ratios: Vec<f64> = inks.map(|ink| craft_theme::contrast_ratio(craft_theme::Rgba::from(ink), panel)).collect();
     assert!(!ratios.is_empty() && ratios.iter().all(|ratio| *ratio >= 4.5), "the caption reads on the panel: {ratios:?}");
+}
+
+/// White ink has less than text contrast on a scrim over a light surface. A nearly clear ring looks like the scrim there,
+/// so its caption is white on the band as well as in the open middle.
+#[trial]
+fn a_caption_across_a_nearly_clear_ring_on_a_scrim_keeps_one_ink() {
+    let mut fixture = Fixture::new(|ui| {
+        Stack::new().surface(SurfaceKind::Scrim).show(ui, |ui, _| {
+            let faint = Srgba { a: 0.1, ..Srgba::rgb(0.9, 0.9, 0.6) };
+            Swatch::new("Shadows", faint).shape(SwatchShape::Round).stroke().caption("RGB").show(ui);
+        });
+    });
+    fixture.theme(Mode::Light, Contrast::Standard).room(vec2(300.0, 100.0)).settle();
+    let white = tokens(Mode::Light, Contrast::Standard).color.text.on_picture;
+    let inks = flat(fixture.frame_shapes()).into_iter().filter_map(|shape| match shape {
+        Shape::Text(text) => text.galley.job.sections.first().map(|section| craft_theme::Rgba::from(section.format.color)),
+        _ => None,
+    });
+    let inks: Vec<_> = inks.collect();
+    assert!(!inks.is_empty() && inks.iter().all(|ink| *ink == white), "the whole caption is in the scrim's ink: {inks:?}");
 }
 
 /// A toggle chip is a ring when off, so its caption lies inside the band then, and the chip keeps its size when it is

@@ -979,7 +979,10 @@ even when the embedding binary disables defaults.
 - The channel bar and the caption of a `Swatch` with `stroke()` are drawn over its ring, which used to cover the bar. The
   caption takes the ink that reads on the surface behind the open middle, the ring widens to hold it there, and a mixed
   ring shows it in place of its mark. The parts of a caption that cross the band, as in a ring of a fixed size, take the
-  ink that stands out from the band.
+  ink that stands out from the band where the surface's ink does not read on it. The open middle ends at its rounded
+  corners.
+- The caption and corner marks of a `Swatch` with `stroke()` take the ink that reads on a translucent color over the
+  surface behind the well, and on the white of `MixedMark::QuestionOnWhite`.
 - A toggle chip with a caption, which is a ring when off, takes a ring's width on and off.
 - A lone square `Swatch` is measured with its caption in capitals, as it is drawn, so a long caption is no longer cut.
 
