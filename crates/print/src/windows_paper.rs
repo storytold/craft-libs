@@ -175,15 +175,16 @@ pub fn windows_paper_catalog(printer: &str) -> Option<WindowsPaperCatalog> {
     }
 }
 
-/// List every paper size of one Windows queue's driver, in the driver's order and with repeats:
+/// List the paper sizes of one Windows queue's driver, in the driver's order and with repeats:
 /// sides under 1 inch are included, and no margins are read. A custom size
 /// ([`WindowsPaperSize::custom`]) has the size the user's default settings give, so it takes a
-/// second query of the driver; it is left out when the driver gives no ticket for those settings.
-/// Left out as well are papers with a side that is missing, zero, negative or over 200 inches, and
-/// papers past the first 1024.
+/// second query of the driver; it is left out when the driver gives no usable size for those
+/// settings. A roll, which fixes one side, is left out when the settings' paper does not have that
+/// side. Left out as well are papers with a side that is missing, zero, negative or over 200
+/// inches, and papers past the first 1024.
 /// This is synchronous. Call it off the UI thread, since a driver can hold the query.
 /// Returns `None` on other platforms or when the queue or its capabilities are unavailable, and an
-/// empty list when the driver lists no paper with a size.
+/// empty list when the driver lists no paper or every one is left out.
 pub fn windows_paper_sizes(printer: &str) -> Option<Vec<WindowsPaperSize>> {
     #[cfg(windows)]
     {

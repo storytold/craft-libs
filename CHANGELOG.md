@@ -6,10 +6,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ### craft-print: list every paper size of a Windows printer
 
-- `windows_paper_sizes(printer)` lists every size in the driver's PrintCapabilities as `WindowsPaperSize`, up to 1024.
+- `windows_paper_sizes(printer)` lists the sizes in the driver's PrintCapabilities as `WindowsPaperSize`, up to 1024.
   Sides under 1 inch are included, and no margins are read. A custom size, the PostScript custom size included, has the
-  size of the paper in the user's Printing Preferences and is marked `custom`. It returns `None` on other systems and
-  when the driver can't be read. `printer_papers`, `windows_paper_choices` and `windows_paper_catalog` give the same
+  size of the paper in the user's Printing Preferences and is marked `custom`. It is left out when the driver gives no
+  usable size for those settings, and a roll is left out when their paper does not have its fixed side. Sizes with a
+  side that is missing, zero, negative or over 200 inches are left out too. It returns `None` on other systems and when
+  the driver can't be read. `printer_papers`, `windows_paper_choices` and `windows_paper_catalog` give the same
   results as before.
 - `mac_custom_papers` gives a space for each Unicode line or paragraph separator inside a paper's name.
 
