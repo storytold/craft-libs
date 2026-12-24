@@ -1,9 +1,11 @@
 //! `show_viewport_immediate`, viewport-builder conversion, viewport facts and window commands.
 
+use crate::runtime::overlay;
 use craft_host::target::{Backend, WindowChrome};
 use egui::{
     Context, Pos2, Rect, Ui, UserAttentionType, Vec2, ViewportBuilder, ViewportCommand, ViewportId, ViewportInfo, WindowLevel, X11WindowType,
 };
+use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 
 /// Whether the integration opens OS viewports: false where egui embeds them in the root (web, tests).
 pub(crate) fn available(ctx: &Context) -> bool {
@@ -115,9 +117,27 @@ pub(crate) fn builder(spec: &Spec<'_>) -> ViewportBuilder {
 
 /// Opens (or keeps) the OS viewport `id` with `builder` and runs `body` once for each pass the viewport gets in this
 /// call; `None` when the window could not be opened.
+///
+/// A panic of `body` goes on to the caller once egui has ended the window's pass. Unwinding through egui would leave the
+/// window on its stack of running viewports, and a host that catches the panic would then end the window's pass where it
+/// means its own.
 pub(crate) fn show_immediate<T>(ctx: &Context, id: ViewportId, builder: ViewportBuilder, mut body: impl FnMut(&mut Ui) -> T) -> Option<T> {
+    let mut panicked = None;
     // A window or surface that fails to attach never runs the body: None, not a panic.
-    ctx.try_show_viewport_immediate(id, builder, |ui, _| body(ui))
+    let shown = ctx.try_show_viewport_immediate(id, builder, |ui, _| {
+        // egui may run the window again to lay it out: a body that panicked does not run twice.
+        if panicked.is_some() {
+            return None;
+        }
+        let outside = overlay::begin_window_run(ctx);
+        let ran = catch_unwind(AssertUnwindSafe(|| body(ui))).map_err(|payload| panicked = Some(payload)).ok();
+        overlay::end_window_run(ctx, outside);
+        ran
+    });
+    if let Some(payload) = panicked {
+        resume_unwind(payload);
+    }
+    shown.flatten()
 }
 
 /// Shows or hides the window of viewport `id`.

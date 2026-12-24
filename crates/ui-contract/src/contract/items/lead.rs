@@ -15,12 +15,22 @@ use std::collections::HashSet;
 /// searches the selected keys.
 const RANGE_SET_ABOVE: usize = 8;
 
-/// What made a selection change, reported with it (`CollectionEvent::Selection`): a key, or a pointer pick with the
-/// modifiers it was made with.
+/// What made a pick, reported with it (`CollectionEvent::Selection`, `CollectionEvent::Picked`): a key or an access
+/// action, or a pointer pick with the modifiers it was made with.
 #[derive(Clone, Copy, Debug)]
 pub(super) enum PickBy {
     Keys,
     Pointer(Mods),
+}
+
+impl PickBy {
+    /// The source and the modifiers an event reports.
+    fn reported(self) -> (LeadSource, Mods) {
+        match self {
+            PickBy::Keys => (LeadSource::Keys, Mods::NONE),
+            PickBy::Pointer(mods) => (LeadSource::Pointer, mods),
+        }
+    }
 }
 
 /// What the rest timer of `drag_select` last saw: the drag's pointer and the row that came under it by a move, which
@@ -37,7 +47,7 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
     }
 
     /// [`change_by`](Self::change_by) for a pointer change with no modifiers.
-    // PLAN: plan error: marquee.rs and access.rs still report selection changes without their source.
+    // PLAN: plan error: marquee.rs still reports selection changes without their source.
     pub(super) fn change(&mut self, change: SelectionChange<C::Key>) {
         self.change_by(change, PickBy::Pointer(Mods::NONE));
     }
@@ -48,10 +58,7 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
         let before = self.selection.clone();
         self.selection.apply(change.clone());
         if self.selection != before {
-            let (by, mods) = match by {
-                PickBy::Keys => (LeadSource::Keys, Mods::NONE),
-                PickBy::Pointer(mods) => (LeadSource::Pointer, mods),
-            };
+            let (by, mods) = by.reported();
             self.events.push(CollectionEvent::Selection { change, by, mods });
         }
     }
@@ -127,10 +134,21 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
     /// A primary click with `mods` held that selects row `at` as `pick_by` does. A plain pick that leaves the selection
     /// as it was reports `CollectionEvent::Picked`.
     pub(super) fn click_pick(&mut self, comp: &C, at: usize, extend: bool, toggle: bool, mods: Mods) {
+        if extend || toggle {
+            self.pick_by(comp, at, extend, toggle, PickBy::Pointer(mods));
+        } else {
+            self.plain_pick(comp, at, PickBy::Pointer(mods));
+        }
+    }
+
+    /// Selects row `at` alone as `pick_by` does; a pick that leaves the selection as it was reports
+    /// `CollectionEvent::Picked` with what made it.
+    pub(super) fn plain_pick(&mut self, comp: &C, at: usize, by: PickBy) {
         let before = self.selection.clone();
-        self.pick_by(comp, at, extend, toggle, PickBy::Pointer(mods));
-        if !(extend || toggle) && self.selection == before && self.holds(at) {
-            self.events.push(CollectionEvent::Picked { key: self.source.key(at), mods });
+        self.pick_by(comp, at, false, false, by);
+        if self.selection == before && self.holds(at) {
+            let (by, mods) = by.reported();
+            self.events.push(CollectionEvent::Picked { key: self.source.key(at), by, mods });
         }
     }
 
