@@ -438,7 +438,9 @@ const SCREEN_FREQUENCY: f64 = 60.0;
 const SCREEN_ANGLE: f64 = 45.0;
 
 fn spot_function() -> Obj {
-    Obj::proc(vec![Obj::Op(crate::read::ops::op_id(b"pop").unwrap_or(0)), Obj::Real(0.0)])
+    // Takes the two coordinates and leaves one gray value.
+    let pop = Obj::Op(crate::read::ops::op_id(b"pop").unwrap_or(0));
+    Obj::proc(vec![pop.clone(), pop, Obj::Real(0.0)])
 }
 
 pub fn currentscreen(ip: &mut Interp) -> R {
