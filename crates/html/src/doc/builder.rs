@@ -1382,6 +1382,8 @@ impl<'r> Builder<'r> {
         let css = self.css_of(name, attrs);
         let ElementStyle { mut fmt, block_background, align, preserve, page_break, page_break_after } = self.element_style(name, attrs, kind, &css);
         let display = decls(&css).filter(|(k, _)| k == "display").last().map(|(_, v)| v.to_ascii_lowercase()).unwrap_or_default();
+        // The words of a value can stand apart by a tab or a line break too.
+        let display = display.split_ascii_whitespace().collect::<Vec<_>>().join(" ");
         let inline_box = display.contains("inline-") || display.starts_with("inline ") || display == "table-cell";
         // `<span style="display: block">` starts and ends a paragraph, as a `div` does. It is
         // styled above as the inline element it is: it keeps its link, highlight and shading.
