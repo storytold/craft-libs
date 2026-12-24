@@ -4,11 +4,11 @@ use super::button::ButtonOutput;
 use super::face::{self, tinted};
 use crate::contract::{Access, Common, Component, Cx, MeasureCx, PaintUi, Pointer as _, PopupKind, Props, Role, Styled as _};
 use crate::controls::disclosure::{DisclosureGlyph, DropdownArrow};
-use crate::primitives::{Draw, IconSpec, PaintShape, StrokeWidth};
+use crate::primitives::{Draw, HAlign, IconSpec, PaintShape, StrokeWidth};
 use crate::runtime::commands::{CommandRef, ResolvedCommand};
 use crate::runtime::env::Label;
 use crate::style::{ComponentStyle, FocusLook, IconLook, StyleColor, StyleCx, SurfaceLook, UiTokens};
-use craft_behavior::{Metrics, PointerButton, PressPhase, Sense};
+use craft_behavior::{Flow, Metrics, PointerButton, PressPhase, Sense};
 use craft_i18n::Direction;
 use craft_theme::{
     Stateful, States, Variant,
@@ -177,6 +177,10 @@ pub struct IconButton<'a> {
     #[style_key]
     #[prop]
     shape: IconButtonShape,
+    /// Where the glyph and the marks on it sit in a button wider than it is high: centred unless set, else in the square
+    /// at the reading start or end.
+    #[prop]
+    align: HAlign,
     /// The kind of popup the button opens: AccessKit reports it, and [`popup_mark`](Self::popup_mark) shows it.
     #[prop(into)]
     popup: Option<PopupKind>,
@@ -206,6 +210,7 @@ impl<'a> IconButton<'a> {
             focusable: true,
             press_focus: PressFocus::Standard,
             shape: IconButtonShape::Square,
+            align: HAlign::Center,
             popup: None,
             popup_mark: PopupMark::None,
             expanded: None,
@@ -319,7 +324,17 @@ impl Component for IconButton<'_> {
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         let mark = self.popup.map(|_| self.popup_mark);
         let rtl = cx.flow.is_rtl();
-        let mut glyph = egui::Rect::from_center_size(cx.rect.center(), Vec2::splat(cx.style.glyph.side.min(cx.rect.width()).min(cx.rect.height())));
+        // The square of the button's height at the aligned edge, wider only for an arrow beside the glyph.
+        let slot = match self.align {
+            HAlign::Center => cx.rect,
+            align => {
+                let beside = if mark == Some(PopupMark::Beside) { cx.style.glyph.side + cx.style.mark_inset + cx.style.arrow } else { 0.0 };
+                let extent = cx.rect.height().max(beside).min(cx.rect.width());
+                let flow = Flow::new(cx.rect, rtl);
+                if align == HAlign::Start { flow.take_start(extent).0 } else { flow.take_end(extent).0 }
+            }
+        };
+        let mut glyph = egui::Rect::from_center_size(slot.center(), Vec2::splat(cx.style.glyph.side.min(cx.rect.width()).min(cx.rect.height())));
         let draw = ui.draw();
         if let Some(overlay) = &cx.style.overlay {
             draw.fill(&PaintShape::Rect(cx.rect, cx.style.surface.radius), cx.resolve(overlay));
@@ -329,9 +344,9 @@ impl Component for IconButton<'_> {
             let side = glyph.width();
             let gap = cx.style.mark_inset;
             let arrow = cx.style.arrow;
-            let fit = (cx.rect.width() / (side + gap + arrow)).min(1.0);
+            let fit = (slot.width() / (side + gap + arrow)).min(1.0);
             let direction = if rtl { -1.0 } else { 1.0 };
-            let center = cx.rect.center();
+            let center = slot.center();
             let icon_center = center - Vec2::new(direction * (gap + arrow) * fit / 2.0, 0.0);
             let arrow_center = center + Vec2::new(direction * (side + gap) * fit / 2.0, 0.0);
             glyph = egui::Rect::from_center_size(icon_center, Vec2::splat(side * fit));

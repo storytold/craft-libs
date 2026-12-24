@@ -583,6 +583,36 @@ fn a_round_icon_buttons_surface_is_a_circle_on_its_square() {
     assert!(square < round, "a square button keeps tighter corners: {square} against {round}");
 }
 
+/// An icon button aligned to the reading end of a wide rect paints its glyph and a marked command's dot in the square
+/// at that end, in both reading directions; one with no alignment keeps them at the middle.
+#[trial]
+fn an_aligned_icon_button_keeps_its_glyph_and_marker_in_the_end_square() {
+    use craft_ui::primitives::HAlign;
+    use craft_ui::runtime::env::Direction;
+
+    for direction in [Direction::Ltr, Direction::Rtl] {
+        let painted = |align: HAlign| {
+            let mut fixture = Fixture::new(move |ui| {
+                let at = Rect::from_min_size(ui.max_rect().min, vec2(200.0, 24.0));
+                IconButton::command(IconId::new("list"), CommandRef::new("trial.open")).label("Open").align(align).show_at(ui, at);
+            });
+            fixture.command_state(CommandRef::new("trial.open"), CommandState::new().marked(true));
+            fixture.direction(direction).room(vec2(300.0, 100.0)).settle();
+            let button = fixture.by_label("Open").expect("the button").rect;
+            let shapes = fixture.frame_shapes();
+            assert!(shapes.iter().any(|shape| matches!(shape, egui::Shape::Circle(_))), "the marker paints");
+            let bounds = shapes.iter().map(egui::Shape::visual_bounding_rect).filter(|rect| rect.is_positive()).reduce(|all, rect| all.union(rect));
+            (button, bounds.expect("the glyph paints"))
+        };
+        let (button, glyph) = painted(HAlign::End);
+        let from = if direction.is_rtl() { button.left() } else { button.right() - button.height() };
+        let end = Rect::from_min_size(pos2(from, button.top()), Vec2::splat(button.height()));
+        assert!(end.expand(0.5).contains_rect(glyph), "{direction:?}: the glyph and marker {glyph:?} sit in the end square {end:?}");
+        let (button, glyph) = painted(HAlign::Center);
+        assert!((glyph.center().x - button.center().x).abs() < button.height() / 2.0, "unaligned, {glyph:?} is at the middle of {button:?}");
+    }
+}
+
 /// Shows `show` where a ribbon group shows its content.
 fn in_ribbon(ui: &mut Ui, show: impl FnOnce(&mut Ui)) {
     with_env(
