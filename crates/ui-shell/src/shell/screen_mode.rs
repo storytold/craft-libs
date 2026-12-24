@@ -177,6 +177,9 @@ pub(super) struct FollowBy {
 pub(super) struct ScreenModeFollow {
     /// The mode last sent to the window.
     applied: ScreenMode,
+    /// The window was last brought to full screen. A window over the desktop ([`WindowHost::set_root_over_desktop`]) is
+    /// not brought anywhere, so it goes to the target's state once it is a window again.
+    window_full: bool,
     /// An OS exit releases a held mode until the hold ends.
     released: bool,
     /// The window was in OS full screen in the last pass that had its facts.
@@ -236,6 +239,8 @@ impl ScreenModeFollow {
             let in_full_screen = state == WindowState::Fullscreen;
             let left = self.os_full && !in_full_screen;
             self.os_full = in_full_screen;
+            // The app took a window over the desktop out of full screen, whatever the binding says.
+            self.window_full &= !(left && host.over_desktop());
             if left && target.is_full_screen() && self.applied.is_full_screen() {
                 if held && !self.released {
                     self.released = true;
@@ -244,9 +249,11 @@ impl ScreenModeFollow {
                     target = ScreenMode::Standard;
                 }
                 self.applied = ScreenMode::Standard;
+                self.window_full = false;
             }
         }
-        if target.is_full_screen() != self.applied.is_full_screen() {
+        if target.is_full_screen() != self.window_full && !host.over_desktop() {
+            self.window_full = target.is_full_screen();
             let keep_apart = os_of(ctx) == Os::Windows;
             let (actions, was_maximized) = sequence(keep_apart, state.unwrap_or(WindowState::Normal), self.was_maximized, target.is_full_screen());
             self.was_maximized = was_maximized;

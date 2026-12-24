@@ -3,7 +3,7 @@
 use super::hit::{CaptionRegions, HitSink, with_exclusive};
 use super::native::{WindowAction, act};
 use super::placement::{StandardRestart, placement_of};
-use super::shell::{base_shell, shell_of, window_info};
+use super::shell::{base_shell, os_of, shell_of, window_info};
 use super::spec::frame_of;
 use super::{Record, keep_root_frame, shared};
 use crate::runtime::egui::access::{AccessTree, Declared, NodeKey};
@@ -14,7 +14,7 @@ use crate::runtime::egui::{pass, screenshot, viewports};
 use crate::runtime::frame::PerViewport;
 use craft_behavior::placement::Placement;
 use craft_behavior::{Monitor, PointerButton};
-use craft_host::target::{Caps, ShellInfo, WindowKind, WindowState};
+use craft_host::target::{Caps, Os, ShellInfo, WindowKind, WindowState};
 use craft_keymap::{Chord, Key, Mods};
 use craft_window::desktop::Desktop;
 use craft_window::policy::{Decision, Frame, LayoutWatch};
@@ -302,6 +302,34 @@ impl WindowHost {
         true
     }
 
+    /// macOS: makes the root window a see-through layer over the desktop (`true`) or an ordinary window again (`false`),
+    /// for an app whose documents show in windows of their own while its bars and docks stay at the edges of the screen.
+    ///
+    /// While it is on, the root's `AppShell` paints no window background, so what no bar, dock or body paints shows the
+    /// desktop, and a modal layer in the root dims nothing; the root reports a native frame, with no room kept for frame
+    /// buttons; [`act`](Self::act) refuses to move, resize, maximize or fill the screen with the root window, and a
+    /// full-screen mode reaches it once this is off; and the placement store keeps the placement the root had as a
+    /// window until the OS reports another one than it had over the desktop.
+    ///
+    /// The app takes the window out of full screen and waits until the OS reports that it left, then turns this on. It
+    /// makes the OS window transparent and immovable, clears its frames to a transparent color
+    /// (`eframe::App::clear_color`), places it over the screen and lets clicks through where nothing shows. It turns
+    /// this off before the first frame at the window's own place. Other platforms, and a root without a window of its
+    /// own, ignore this.
+    pub fn set_root_over_desktop(&self, over: bool) {
+        let over = over && os_of(&self.ctx) == Os::Mac && !crate::runtime::egui::root::windowless(&self.ctx);
+        let changed = shared(&self.ctx, |shared| std::mem::replace(&mut shared.over_desktop, over) != over);
+        if changed {
+            self.ctx.request_repaint_of(ViewportId::ROOT);
+        }
+    }
+
+    /// Whether the running viewport is the root window and lies over the desktop
+    /// ([`set_root_over_desktop`](Self::set_root_over_desktop)).
+    pub fn over_desktop(&self) -> bool {
+        super::lies_over_desktop(&self.ctx, pass::current_viewport(&self.ctx))
+    }
+
     /// Withdraws the stale injected input of `viewport` (the document or layout changed) at its next input hook: the
     /// requests aimed at a screen point and the node actions whose node is gone. Keys, text and input-method steps go to
     /// the focus current when they run, and the other node actions to their nodes. What is dropped counts as withdrawn
@@ -516,7 +544,8 @@ impl WindowHost {
     }
 
     /// The shown window under the desktop point `at`: where windows overlap, the focused one, else the one focused
-    /// last, else the smallest.
+    /// last, else the smallest. A root over the desktop ([`set_root_over_desktop`](Self::set_root_over_desktop)) comes
+    /// after every other window, also where one of its bars shows: an app that drops on those asks its own shell first.
     pub fn viewport_at(&self, at: Pos2) -> Option<ViewportId> {
         self.viewports_at(at).first().copied()
     }
@@ -542,7 +571,12 @@ impl WindowHost {
             rect.width() * rect.height()
         };
         let height = |viewport: &ViewportId| stacking.iter().position(|stacked| stacked == viewport).map_or(0, |at| at + 1);
-        under.sort_by(|(a_id, a), (b_id, b)| b.focused.cmp(&a.focused).then(height(b_id).cmp(&height(a_id))).then(area(a).total_cmp(&area(b))));
+        // A root over the desktop is see-through between its bars, so it gives way to every window there.
+        let behind = |viewport: &ViewportId| super::lies_over_desktop(&self.ctx, *viewport);
+        under.sort_by(|(a_id, a), (b_id, b)| {
+            let by_place = behind(a_id).cmp(&behind(b_id)).then(b.focused.cmp(&a.focused));
+            by_place.then(height(b_id).cmp(&height(a_id))).then(area(a).total_cmp(&area(b)))
+        });
         under.into_iter().map(|(viewport, _)| viewport).collect()
     }
 
@@ -550,6 +584,9 @@ impl WindowHost {
     /// measured with the traffic lights at the right end says so ([`MacInset::lights_right`](craft_window::policy::MacInset)).
     pub fn frame(&self) -> Frame {
         let viewport = pass::current_viewport(&self.ctx);
+        if super::lies_over_desktop(&self.ctx, viewport) {
+            return Frame::Native;
+        }
         let frame = match shared(&self.ctx, |shared| shared.root_frame.clone()) {
             Some(frame) if viewport == ViewportId::ROOT => frame,
             _ => frame_in(&self.ctx, viewport),

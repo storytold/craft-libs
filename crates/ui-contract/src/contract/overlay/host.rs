@@ -243,8 +243,9 @@ pub(crate) fn host(ctx: &Context, layer: &Layer<'_>, body: &mut dyn FnMut(&mut U
     let cover = match overlay.rank {
         Rank::Modal { backdrop } => {
             let scrim = match backdrop {
-                Backdrop::Scrim => crate::style::scrim_color(layer.env).gamma_multiply(layer.fade),
-                Backdrop::None => egui::Color32::TRANSPARENT,
+                // Over the desktop the cover would dim the desktop and the windows behind it.
+                Backdrop::Scrim if !windows::WindowHost::of(ctx).over_desktop() => crate::style::scrim_color(layer.env).gamma_multiply(layer.fade),
+                Backdrop::Scrim | Backdrop::None => egui::Color32::TRANSPARENT,
             };
             let through = crate::runtime::sampler::through(ctx, crate::runtime::egui::pass::current_viewport(ctx), layer.id);
             // Work-area constraints place the dialog. Its modal cover spans the whole

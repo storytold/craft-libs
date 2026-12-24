@@ -85,6 +85,22 @@ pub fn double_click_action(frame: &Frame, setting: DoubleClick, maximized: bool)
     }
 }
 
+/// Whether `action` changes where its window is or how large it is. The app places a root window that lies over the
+/// desktop, so [`act`] refuses these for it.
+fn places_window(action: &WindowAction) -> bool {
+    matches!(
+        action,
+        WindowAction::ToggleMaximize
+            | WindowAction::ToggleFullscreen
+            | WindowAction::SetFullscreen(_)
+            | WindowAction::SetMaximized(_)
+            | WindowAction::StartMove
+            | WindowAction::StartResize(_)
+            | WindowAction::SetOuterPosition(_)
+            | WindowAction::SetInnerSize(_)
+    )
+}
+
 /// Sends `action` to `viewport`. It is the only sender of window commands: it checks the capabilities and the
 /// window's state; a root `Close` reaches the app's close decision and the platform quit in [`logic`]. Returns
 /// whether a command went out.
@@ -94,6 +110,9 @@ pub fn act(ctx: &Context, viewport: ViewportId, action: WindowAction) -> bool {
     let viewport = if matches!(action, WindowAction::Close) { viewport } else { crate::runtime::egui::root::target(ctx, viewport) };
     if let WindowAction::SetOpacity(opacity) = action {
         return set_opacity(ctx, viewport, opacity);
+    }
+    if places_window(&action) && super::lies_over_desktop(ctx, viewport) {
+        return false;
     }
     let base = base_shell(ctx);
     let commands = base.caps.contains(Caps::WINDOW_COMMANDS);

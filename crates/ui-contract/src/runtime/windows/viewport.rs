@@ -5,7 +5,7 @@ use super::native::{WindowAction, act, keep_borderless, native_of, route_hit_tes
 use super::placement::{content_room, record_placement, saved_placement};
 use super::shell::{app_id, base_shell, os_of, refresh, shell_of, window_icon, window_info};
 use super::spec::{AppState, Standing, WindowLevel, WindowSpec, frame_of_spec, owned_by_opener};
-use super::{Record, in_family, modal_family, refuse_close_under_modal, shared};
+use super::{Record, in_family, lies_over_desktop, modal_family, refuse_close_under_modal, shared};
 use crate::runtime::egui::viewports;
 use crate::runtime::frame::PerViewport;
 use craft_behavior::Monitor;
@@ -934,8 +934,9 @@ fn opening_geometry(ctx: &Context, open: &ViewportOpen<'_>, chrome: WindowChrome
     let monitor = monitor_of(&monitors, outer_px)?;
     let (frame, corner) = if chrome == WindowChrome::Native {
         let measured = (outer.size() - inner.size()).max(Vec2::ZERO);
-        let opener_chrome = window_info(ctx, opener, &base_shell(ctx)).chrome;
-        (if opener_chrome == WindowChrome::Native { measured } else { measured.max(NATIVE_FRAME) }, outer.min)
+        // A root over the desktop reports a native frame, and has none to measure.
+        let framed = window_info(ctx, opener, &base_shell(ctx)).chrome == WindowChrome::Native && !lies_over_desktop(ctx, opener);
+        (if framed { measured } else { measured.max(NATIVE_FRAME) }, outer.min)
     } else {
         (Vec2::ZERO, inner.min)
     };

@@ -252,8 +252,10 @@ impl<'a> TitleBar<'a> {
         mut leading: impl FnMut(&mut Ui, &mut BodyCx<'_>) + 'a,
         trailing: impl FnMut(&mut Ui, &mut BodyCx<'_>) + 'a,
     ) -> TitleBarOutput {
+        // A root over the desktop has no title bar of the OS to show the title in.
+        let host = WindowHost::of(ui.ctx());
         let native_hidden =
-            !self.title_when_native && matches!(self.frame.clone().unwrap_or_else(|| WindowHost::of(ui.ctx()).frame()), Frame::Native);
+            !self.title_when_native && !host.over_desktop() && matches!(self.frame.clone().unwrap_or_else(|| host.frame()), Frame::Native);
         self.title = Some(title.clone());
         let centre = self.title_centre;
         let below = self.popups_below;

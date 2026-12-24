@@ -140,6 +140,10 @@ pub(crate) struct Shared {
     saving: Option<std::thread::JoinHandle<std::io::Result<u64>>>,
     /// The root window's frame and its caption layout watch, from `InstallSpec::frame`.
     root_frame: Option<Frame>,
+    /// Whether the root window lies over the desktop as a see-through layer ([`WindowHost::set_root_over_desktop`]).
+    over_desktop: bool,
+    /// Where the root window last lay over the desktop, until the OS reports it somewhere else as a window again.
+    over_desktop_at: Option<Rect>,
     layouts: Option<LayoutWatch>,
     /// The desktop the installed frame decision was made for (`Decision::desktop`); `None` without a decision.
     desktop: Option<Desktop>,
@@ -1300,8 +1304,12 @@ pub(crate) fn end(ctx: &Context) {
     follow_overlays(ctx);
     follow_layout(ctx, viewports::current(ctx).focused);
     follow_system_reader(ctx, app_focused);
-    // The root window's placement is the app's `main` entry; a windowless root has no window to place.
-    if !root::windowless(ctx) {
+    // The root window's placement is the app's `main` entry; a windowless root has no window to place, and one that lies
+    // over the desktop keeps the placement it had as a window.
+    follow_desktop_place(ctx);
+    if stands_over_desktop(ctx) {
+        placement::left_full_screen_for_desktop(ctx);
+    } else if !root::windowless(ctx) {
         placement::observe_root_standard(ctx);
         if shared(ctx, |shared| shared.store.is_some()) {
             record_placement(ctx, ViewportId::ROOT, craft_window::restore::MAIN, &viewports::current(ctx));
@@ -1472,6 +1480,31 @@ pub fn logic(ctx: &Context) {
     }
 }
 
+/// Whether `viewport` is the root window and lies over the desktop ([`WindowHost::set_root_over_desktop`]).
+fn lies_over_desktop(ctx: &Context, viewport: ViewportId) -> bool {
+    viewport == ViewportId::ROOT && shared(ctx, |shared| shared.over_desktop)
+}
+
+/// Whether the root window is where it lay over the desktop: while it does, and after it stopped until the OS reports
+/// it somewhere else. Call in the root's pass.
+fn stands_over_desktop(ctx: &Context) -> bool {
+    let at = viewports::current(ctx).inner;
+    shared(ctx, |shared| shared.over_desktop || shared.over_desktop_at.is_some_and(|held| at.is_none_or(|at| at == held)))
+}
+
+/// Keeps where the root window lies over the desktop, and forgets it once the OS reports the window somewhere else. A
+/// minimized window reports no place.
+fn follow_desktop_place(ctx: &Context) {
+    let Some(at) = viewports::current(ctx).inner else { return };
+    shared(ctx, |shared| {
+        if shared.over_desktop {
+            shared.over_desktop_at = Some(at);
+        } else if shared.over_desktop_at != Some(at) {
+            shared.over_desktop_at = None;
+        }
+    });
+}
+
 /// Sets the `movable` flag of the running viewport's OS window from this pass's [`viewports::movable`]: the one place
 /// AppKit's flag is set, after the window's UI has run. A window is told apart by its viewport: the key window is the one
 /// whose viewport has focus, so an unfocused viewport is left as it is. AppKit is only called when the flag changes.
@@ -1482,8 +1515,8 @@ fn sync_movable(ctx: &Context) {
     if !viewports::current(ctx).focus_reported {
         return;
     }
-    let movable = viewports::movable(ctx);
     let viewport = pass::current_viewport(ctx);
+    let movable = viewports::movable(ctx) && !lies_over_desktop(ctx, viewport);
     PerViewport::<Record>::with(ctx, viewport, |record| {
         if !record.moved_by_app && record.movable_applied != Some(movable) {
             craft_window::mac::set_movable(movable, &mut record.movable_applied);
