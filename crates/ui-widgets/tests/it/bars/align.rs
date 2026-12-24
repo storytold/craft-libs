@@ -1,12 +1,12 @@
 //! `AlignBar`: "More" opens a panel of icons in headed groups, which the user works in until they leave it.
 
-use craft_ui::bars::{AlignBar, BarItem, BarItems, FitKeep, MoreMenu, PanelGroup};
+use craft_ui::bars::{AlignAction, AlignBar, BarItem, BarItems, FitKeep, MoreMenu, PanelGroup};
 use craft_ui::contract::{Bind, Role, Show as _};
 use craft_ui::runtime::commands::{CommandRef, CommandState, EditCommands, FireSource};
 use craft_ui::runtime::frame;
 use craft_ui::testing::{Fixture, pointer, trial};
 use craft_ui::text::TextField;
-use egui::{Event, Key, Modifiers, Vec2, pos2};
+use egui::{Event, Key, Modifiers, Pos2, Rect, Vec2, pos2};
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -45,6 +45,18 @@ fn click_more(fixture: &mut Fixture) {
 
 fn open(fixture: &Fixture) -> bool {
     fixture.by_label(DISTRIBUTE[0]).is_some()
+}
+
+/// Clicks the panel's last icon where a window of `window` shows it, and checks that its command runs.
+fn run_the_last_icon(fixture: &mut Fixture, window: Vec2) {
+    let last = fixture.by_label(DISTRIBUTE[5]).expect("the last icon");
+    // The platform's bounds are clamped into the clip the node shows under, so a hidden button has none to speak of.
+    let shown = fixture.platform_tree().bounds_of(last.node).expect("its bounds on screen");
+    assert!(shown.is_positive() && Rect::from_min_size(Pos2::ZERO, window).contains_rect(shown), "in the window: {shown:?}");
+    frame::take_output(fixture.ctx());
+    fixture.click_at(shown.center()).settle();
+    let command = CommandRef::from(AlignAction::DistributeRightEdges);
+    assert!(frame::take_output(fixture.ctx()).fired.iter().any(|fired| fired.command == command), "a click on it runs its command");
 }
 
 #[trial]
@@ -134,6 +146,7 @@ fn a_window_too_short_for_the_panel_scrolls_it_to_its_last_row() {
     let heading = fixture.texts().iter().find(|run| run.text == "Align").expect("the first heading").rect.center();
     fixture.frame(vec![Event::PointerMoved(heading)]).frame(vec![pointer::wheel(-400.0)]).settle();
     assert!(last(&fixture).bottom() <= window.y, "the wheel brings it into the window: {:?}", last(&fixture));
+    run_the_last_icon(&mut fixture, window);
 }
 
 #[trial]
@@ -223,9 +236,21 @@ fn a_panels_edit_command_reaches_the_text_field_that_had_the_focus() {
 #[trial]
 fn the_panel_shows_every_item_as_an_icon_however_little_room_it_has() {
     let mut narrow = align_bar();
-    narrow.window(Vec2::new(150.0, 400.0)).settle();
+    let window = Vec2::new(150.0, 400.0);
+    narrow.window(window).settle();
     click_more(&mut narrow);
-    assert!(narrow.by_label(DISTRIBUTE[5]).is_some(), "a window narrower than a row");
+    let last = narrow.by_label(DISTRIBUTE[5]).expect("a window narrower than a row");
+    assert!(last.rect.right() > window.x, "the last icon starts past the window: {:?}", last.rect);
+    let first = narrow.by_label(DISTRIBUTE[0]).expect("the first icon of the row").rect.center();
+    let sideways = Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: Vec2::new(-400.0, 0.0),
+        phase: egui::TouchPhase::Move,
+        modifiers: Modifiers::NONE,
+        source: egui::MouseWheelSource::Wheel,
+    };
+    narrow.frame(vec![Event::PointerMoved(first)]).frame(vec![sideways]).settle();
+    run_the_last_icon(&mut narrow, window);
 
     let mut kept = Fixture::new(|ui| {
         let items = vec![BarItem::new(EditCommands::Cut).keep(FitKeep::Menu)];
@@ -253,4 +278,25 @@ fn a_groups_item_stands_for_the_strips_item_of_its_command() {
             fixture.by_role(Role::BUTTON).into_iter().filter(|button| fixture.tree().name_of(button.node) == Some("Copy")).collect();
         assert!(!buttons.is_empty() && buttons.iter().all(|button| fixture.tree().is_disabled_key(button.node)), "Copy is greyed at width {width}");
     }
+}
+
+#[trial]
+fn a_strip_item_that_can_run_stays_in_the_panel_beside_a_disabled_one_of_its_command() {
+    let mut fixture = Fixture::new(|ui| {
+        let off = BarItem::new(EditCommands::Copy).automation_key("off").enabled(false);
+        let on = BarItem::new(EditCommands::Copy).section(1).automation_key("on");
+        let panel = vec![PanelGroup::new("Edit", vec![BarItem::new(EditCommands::Copy)])];
+        BarItems::new(vec![off, on]).panel(panel).show(ui);
+    });
+    fixture.room(Vec2::new(70.0, 300.0)).settle();
+    assert!(fixture.tree().find_key("on").is_empty(), "the enabled item has no room on the strip");
+    click_more(&mut fixture);
+    let keyed = fixture.tree().find_key("on");
+    assert_eq!(keyed.len(), 1, "its key names one button of the panel");
+    let button = fixture.target(keyed[0]).expect("the button's bounds");
+    assert!(!fixture.tree().is_disabled_key(button.node), "it can run");
+    frame::take_output(fixture.ctx());
+    fixture.click(&button).settle();
+    let command = CommandRef::from(EditCommands::Copy);
+    assert!(frame::take_output(fixture.ctx()).fired.iter().any(|fired| fired.command == command), "a click runs the command");
 }

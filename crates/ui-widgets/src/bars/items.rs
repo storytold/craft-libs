@@ -359,11 +359,12 @@ pub struct BarItems {
     /// Makes "More" open a compact panel of these groups, each a heading over a row of icons, in place of the menu.
     /// "More" then always shows. An item the strip has no room for that is in no group follows them in a row of its
     /// own. Every item of a row shows in it, whatever its `keep`; a row wider than the panel scrolls sideways. A
-    /// group's item is disabled where a strip item of its command is, and takes the automation key of one the strip
-    /// hides. The panel stays open while its commands run and on Escape; "More", a press outside or the focus leaving
-    /// closes it. Its commands fire as the menu's rows did (from the menu, whether clicked or keyed), not as a press of
-    /// a strip button, so a focused component that claims a command's chord is offered it first, and a paste asks
-    /// for the clipboard first.
+    /// group's item is disabled where a strip item of its command is. An item the strip has no room for that can run
+    /// where its group's item can't also shows in that last row. A group's item takes the automation key of a hidden
+    /// strip item of its command that is enabled as it is. The panel stays open while its commands run and on Escape;
+    /// "More", a press outside or the focus leaving closes it. Its commands fire as the menu's rows did (from the
+    /// menu, whether clicked or keyed), not as a press of a strip button, so a focused component that claims a
+    /// command's chord is offered it first, and a paste asks for the clipboard first.
     #[prop]
     panel: Vec<PanelGroup>,
     /// The source every command of this strip fires with, in place of where the activation came from: the menu for
@@ -587,28 +588,35 @@ impl Component for BarItems {
         let popup = cx.popup("menu");
         let (present, overflow) = (&laid.present, &laid.overflow);
         if !self.panel.is_empty() {
-            let grouped = |command: &CommandRef| self.panel.iter().any(|group| group.items.iter().any(|item| item.command == *command));
-            let mut rest: Vec<BarItem> = overflow.iter().map(|&index| &present[index].item).filter(|item| !grouped(&item.command)).cloned().collect();
             let on_strip = |index: usize| laid.shown.iter().any(|&(shown, _)| shown == index);
-            // A key names one button: the strip's while it shows the item, else the first in the panel that takes it.
+            // A group's item can't run where a strip item of its command can't.
+            let mut groups = self.panel.clone();
+            for item in groups.iter_mut().flat_map(|group| &mut group.items) {
+                item.enabled &= present.iter().filter(|present| present.item.command == item.command).all(|present| present.item.enabled);
+            }
+            // A group's item stands for the strip's items of its command that are enabled as it is. Any other item the
+            // menu would list, one that can run where the group's can't among them, keeps a button of its own.
+            let stands_for = |grouped: &BarItem, item: &BarItem| grouped.command == item.command && grouped.enabled == item.enabled;
+            let ungrouped = |item: &&BarItem| !groups.iter().flat_map(|group| &group.items).any(|grouped| stands_for(grouped, item));
+            let mut rest: Vec<BarItem> = overflow.iter().map(|&index| &present[index].item).filter(ungrouped).cloned().collect();
+            // A key names one button: the strip's while it shows the item, else the panel's button for that item.
             let mut keys: Vec<_> = laid.shown.iter().filter_map(|&(index, _)| present[index].item.automation_key.clone()).collect();
             let mut claim = |key: Option<std::sync::Arc<str>>| {
                 let key = key.filter(|key| !keys.contains(key))?;
                 keys.push(key.clone());
                 Some(key)
             };
-            // A group's item stands for the strip's items of its command: it can't run where one of them can't, and takes
-            // the key of one the strip hides.
-            let mut groups = self.panel.clone();
-            for item in groups.iter_mut().flat_map(|group| &mut group.items) {
-                let command = item.command.clone();
-                let same = || present.iter().enumerate().filter(|(_, present)| present.item.command == command);
-                item.enabled &= same().all(|(_, present)| present.item.enabled);
-                let hidden = same().filter(|&(index, _)| !on_strip(index)).find_map(|(_, present)| claim(present.item.automation_key.clone()));
-                item.automation_key = hidden.or_else(|| claim(item.automation_key.take()));
-            }
             for item in &mut rest {
                 item.automation_key = claim(item.automation_key.take());
+            }
+            // A group's item takes the key of a hidden item it stands for.
+            for item in groups.iter_mut().flat_map(|group| &mut group.items) {
+                let hidden = present
+                    .iter()
+                    .enumerate()
+                    .filter(|&(index, present)| !on_strip(index) && stands_for(item, &present.item))
+                    .find_map(|(_, present)| claim(present.item.automation_key.clone()));
+                item.automation_key = hidden.or_else(|| claim(item.automation_key.take()));
             }
             // Every item shows in its row, none behind a "More" of the row's own; a row wider than the panel scrolls
             // sideways.
