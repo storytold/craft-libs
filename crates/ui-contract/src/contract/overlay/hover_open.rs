@@ -15,7 +15,7 @@ use egui::{Context, Id};
 const AWAY: f64 = 0.1;
 
 /// The state of one opener whose popup opens under the pointer, which the opener keeps between passes. Such openers take
-/// turns: opening one popup closes the one another of them showed, however that one was opened.
+/// turns: opening one popup closes the one another of them showed, in any window and however that one was opened.
 ///
 /// A popup the pointer opened leaves the focus where it was, so the keys keep going where they went; Up and Down move
 /// into it (unless text is being typed) and Escape closes it. A popup opened any other way ignores the pointer leaving.
@@ -88,6 +88,7 @@ impl HoverOpen {
             return None;
         }
         let HoverOpener { id, popup, over, pressed, open } = *opener;
+        let viewport = pass::current_viewport(ctx);
         // Closed under the pointer by something other than this rule: Escape, or the press that began in this pass.
         self.stays_closed = over && (self.stays_closed || (self.was_open && !open)) || pressed;
         self.by_pointer &= open;
@@ -100,9 +101,13 @@ impl HoverOpen {
         };
         match step {
             Some(HoverStep::Open) => {
-                let shown = with_popups(ctx, |popups| std::mem::replace(&mut popups.hover_shown, popup));
-                if let Some(other) = shown.filter(|other| Some(*other) != popup && overlay::is_open(ctx, *other)) {
-                    overlay::request_close(ctx, other, CloseReason::Requested);
+                let shown = with_popups(ctx, |popups| std::mem::take(&mut popups.hover_shown));
+                for (shown_in, other) in shown.into_iter().filter(|(_, other)| Some(*other) != popup) {
+                    if shown_in != viewport {
+                        overlay::request_close_in(ctx, shown_in, other, CloseReason::Requested);
+                    } else if overlay::is_open(ctx, other) {
+                        overlay::request_close(ctx, other, CloseReason::Requested);
+                    }
                 }
                 (self.by_pointer, self.was_open, self.away) = (true, true, None);
             }
@@ -111,8 +116,8 @@ impl HoverOpen {
             Some(HoverStep::Enter) => (self.by_pointer, self.away) = (false, None),
             None => self.was_open = open,
         }
-        if self.was_open && popup.is_some() {
-            with_popups(ctx, |popups| popups.hover_shown = popup);
+        if let Some(popup) = popup.filter(|_| self.was_open) {
+            with_popups(ctx, |popups| popups.hover_shown.insert(viewport, popup));
         }
         step
     }
@@ -171,11 +176,12 @@ impl HoverOpen {
 fn may_open(ctx: &Context, popup: Option<Id>) -> bool {
     let mouse =
         pointer::with_pass_raw(ctx, |pass| pass.frame.as_ref().is_some_and(|frame| frame.kind == PointerKind::Mouse && frame.buttons.is_empty()));
-    let turn = with_popups(ctx, |popups| popups.hover_shown);
+    let viewport = pass::current_viewport(ctx);
+    let turn = with_popups(ctx, |popups| popups.hover_shown.get(&viewport).copied());
     mouse
         && !drag::running(ctx)
         && !windows::app_away(ctx)
-        && !overlay::modal_elsewhere(ctx, pass::current_viewport(ctx))
+        && !overlay::modal_elsewhere(ctx, viewport)
         && overlay::popup_layers(ctx).into_iter().all(|open| Some(open) == turn || Some(open) == popup)
 }
 
