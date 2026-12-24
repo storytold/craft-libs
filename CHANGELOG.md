@@ -415,6 +415,15 @@ All crates share the workspace version. See [the versioning policy](docs/version
   A status line that changes while the page is open is announced to screen readers.
 - `AgentLink::jobs` takes the app's `Jobs`. An app test that reads the link right after one `sync` passes `InlineJobs`.
 
+### New Document: print and screen presets show their resolution in pixels per inch or per centimetre
+
+- `NewDocumentDialog::print_resolution_unit` and `screen_resolution_unit` set the unit the preset cards read
+  ("4 × 6 in @ 250 ppcm") and the Resolution field takes with a card. The default is pixels per inch, and the
+  resolutions themselves stay in pixels per inch.
+- A recent document or saved preset reads its resolution in the unit it was made in.
+- For an app with its own settings type, `DocumentSettings::set_resolution_units` hands the units to its setup; it does
+  nothing by default.
+
 ### craft-ui-contract: measuring keeps the focus of an app's own widget
 
 - An app's own egui widget that holds the keyboard focus keeps it while a container measures its body and while
