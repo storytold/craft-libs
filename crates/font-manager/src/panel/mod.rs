@@ -12,6 +12,7 @@ pub(crate) mod fixtures;
 pub(crate) mod installs;
 pub(crate) mod jobs;
 pub(crate) mod legal;
+mod lines;
 pub(crate) mod samples;
 pub(crate) mod sources;
 pub(crate) mod specimen;

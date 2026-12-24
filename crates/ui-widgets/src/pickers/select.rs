@@ -203,6 +203,10 @@ pub struct Select<'a, T: Value + 'static> {
     /// opens the list. Space and Alt+Down still open it, and Enter in the open list still picks.
     #[prop]
     enter_submits: bool,
+    /// Tab moves the focus on from the closed field also after a press focused it, in an app whose Tab otherwise hides
+    /// the panels then (`RootEnv::tab_toggles_chrome`). Off by default.
+    #[prop(flag)]
+    tab_moves_on: bool,
     /// The search field's name; "{label} Search" without it.
     #[prop(into)]
     search_label: Option<Label>,
@@ -323,6 +327,7 @@ impl<'a, T: Value + 'static> Select<'a, T> {
             entries,
             searchable: false,
             enter_submits: false,
+            tab_moves_on: false,
             search_label: None,
             no_matches: None,
             search_kept: None,
@@ -382,11 +387,11 @@ impl<'a, T: Value + 'static> Select<'a, T> {
         self.look.fits_pick() || fits(sizing, in_bar)
     }
 
-    /// The face of `text`, with the face icon's and the picture's room before it, or the picture alone, when the select
-    /// has a picture.
-    fn sized_face(&self, text: Label, picture: bool, fit: bool) -> SelectFace<'static> {
+    /// The face of `text`, with the room before it of the face icon, else of the entry's own `icon`, and of the picture,
+    /// or the picture alone, when the select has a picture.
+    fn sized_face(&self, text: Label, icon: Option<IconSpec<'static>>, picture: bool, fit: bool) -> SelectFace<'static> {
         let face = self.marked(SelectFace::new(text).fit(fit).role(self.look.role()));
-        let face = match self.face_icon.clone() {
+        let face = match self.face_icon.clone().or(icon) {
             Some(icon) => face.leading(icon),
             None => face,
         };
@@ -496,7 +501,8 @@ impl<T: Value + 'static> Component for Select<'_, T> {
     const KEYS: crate::runtime::focus::KeyUse = crate::runtime::focus::KeyUse::of(crate::contract::Input::Pointer).with_moves().with_type_ahead();
 
     fn keys(&self) -> crate::runtime::focus::KeyUse {
-        if self.enter_submits { Self::KEYS.with_activate(crate::runtime::focus::ActivateKeys::Space) } else { Self::KEYS }
+        let keys = if self.enter_submits { Self::KEYS.with_activate(crate::runtime::focus::ActivateKeys::Space) } else { Self::KEYS };
+        if self.tab_moves_on { keys.with_tab_moves_on() } else { keys }
     }
     type Style = SelectStyle;
     type Output = EditResponse<T>;
@@ -532,24 +538,29 @@ impl<T: Value + 'static> Component for Select<'_, T> {
         Sense::CLICK | Sense::FOCUS | Sense::WHEEL_Y
     }
 
-    /// The widest face of an entry (its closed label, or its picture), the placeholder and the mixed word, so the field
-    /// keeps its size whichever is shown; a quiet select's face as it shows now, which the style's metrics floor; a
-    /// number cell's width with [`number_cell`](Select::number_cell). The widest face is kept across passes while the faces'
-    /// texts and pictures stay the same (`MeasureCx::kept`).
+    /// The widest face of an entry (its closed label with its icon, or its picture), the placeholder and the mixed word,
+    /// so the field keeps its size whichever is shown; a quiet select's face as it shows now, which the style's metrics
+    /// floor; a number cell's width with [`number_cell`](Select::number_cell). The widest face is kept across passes while
+    /// the faces' texts and pictures stay the same, and which of them have icons (`MeasureCx::kept`).
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
         let mixed = self.mixed_word(&cx.words::<PickerWords>());
         let fit = self.fits(cx.resolved.sizing(), cx.env.get::<InBar>().0);
-        let face = |(text, picture): (Label, bool)| cx.face(self.sized_face(text, picture, fit));
+        let face = |(text, icon, picture): (Label, Option<IconSpec<'static>>, bool)| cx.face(self.sized_face(text, icon, picture, fit));
         let size = if self.look.fits_pick() {
             let (text, muted) = self.shown(cx.value(), &mixed);
-            face((cx.env.resolve(text.unwrap_or(&Label::Empty)), !muted))
+            let icon = self.position(cx.value()).and_then(|at| self.entries[at].icon_spec()).cloned();
+            face((cx.env.resolve(text.unwrap_or(&Label::Empty)), icon, !muted))
         } else {
-            let entries = self.entries.iter().filter(|entry| entry.is_item()).map(|entry| (entry.face_label(), true));
+            // Only a box that fits its text grows by an entry's icon; any other keeps its field width.
+            let icon = |entry: &Entry<T>| entry.icon_spec().filter(|_| fit).cloned();
+            let entries = self.entries.iter().filter(|entry| entry.is_item()).map(|entry| (entry.face_label(), icon(entry), true));
             let (unlisted, muted) = self.unlisted_face();
-            let texts = entries.chain(unlisted.map(|text| (text, !muted))).chain(std::iter::once((&mixed, false)));
-            let faces: Vec<(Label, bool)> = texts.map(|(text, picture)| (cx.env.resolve(text), picture)).collect();
+            let texts = entries.chain(unlisted.map(|text| (text, None, !muted))).chain(std::iter::once((&mixed, None, false)));
+            let faces: Vec<(Label, Option<IconSpec<'static>>, bool)> =
+                texts.map(|(text, icon, picture)| (cx.env.resolve(text), icon, picture)).collect();
             let picture = self.picture.is_some().then(|| (self.picture_only, self.picture_aspect.of(1.0).to_bits()));
-            let key = (faces.iter().map(|(text, picture)| (text.as_str(), *picture)).collect::<Vec<_>>(), fit, picture, self.face_icon.is_some());
+            let texts = faces.iter().map(|(text, icon, picture)| (text.as_str(), icon.is_some(), *picture)).collect::<Vec<_>>();
+            let key = (texts, fit, picture, self.face_icon.is_some());
             cx.kept(key, || faces.iter().cloned().map(face).fold(Vec2::ZERO, Vec2::max))
         };
         Vec2::new(if self.number_cell { cx.style.cell } else { size.x }, size.y)
@@ -602,7 +613,7 @@ impl<T: Value + 'static> Component for Select<'_, T> {
                 cx.wheel_run(wheel.phase, None);
             } else if !wheel_held
                 && let StepResult::Set(along) =
-                    wheel_step(&ValueSteps::new(0.0, -f64::MAX, f64::MAX, 1.0, 1.0).fine(1.0), ValueAxes::Both, &wheel, cx.env.direction().is_rtl())
+                    wheel_step(&ValueSteps::new(0.0, -f64::MAX, f64::MAX, 1.0, 1.0).fine(1.0), ValueAxes::Both, &wheel, cx.flow.is_rtl())
                 && along != 0.0
             {
                 let notches = (along.abs().round() as usize, along < 0.0);

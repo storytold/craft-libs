@@ -847,6 +847,73 @@ fn a_ranked_part_leaves_before_its_ranked_group() {
     }
 }
 
+/// A bar in a `Stack` measures its ranked group in the bar's own room, where the part ranked inside the group leaves
+/// before the group reports its width. The bar takes that part's width out once: a bar too narrow for the group leaves
+/// it out whole, and no width keeps it as a sliver with its button cut away.
+#[trial]
+fn a_ranked_group_leaves_a_bar_in_a_stack_whole() {
+    let mut shown = Vec::new();
+    for width in (60..=480).step_by(12) {
+        let texts = shown_in_group_bar(true, false, width as f32);
+        let cut = texts.iter().find(|(text, _)| text == "Volume").map(|(_, cut)| *cut);
+        assert_ne!(cut, Some(true), "a stacked bar {width} wide keeps its group cut short");
+        assert!(texts.iter().any(|(text, _)| text == "Play"), "the unranked button left a stacked bar {width} wide");
+        shown.push(cut.is_some());
+    }
+    let first = shown.iter().position(|shown| *shown).expect("a wide bar shows the group");
+    assert!(first > 0, "the narrowest bar leaves the group out");
+    assert!(shown[first..].iter().all(|shown| *shown), "the group stays once it fits: {shown:?}");
+}
+
+/// A bar in a `Stack` shows what the bar alone shows at every width, with the group's ranked part a direct member of the
+/// group or in a row of its own inside it.
+#[trial]
+fn a_bar_in_a_stack_shows_what_the_bar_alone_shows() {
+    for deep in [false, true] {
+        for width in (60..=480).step_by(12) {
+            let [stacked, alone] = [true, false].map(|stacked| shown_in_group_bar(stacked, deep, width as f32));
+            assert_eq!(stacked, alone, "a bar {width} wide (ranked part in its own row: {deep})");
+        }
+    }
+}
+
+/// The texts a bar `width` wide paints, each with whether it was cut: a ranked group of the button "Volume" and a ranked
+/// part, then the unranked button "Play". `deep` puts the part in a row at the group's start, after the button "Key", so
+/// the group's own step drops it once "Volume" has no room. `stacked` shows the bar in a `Stack`.
+fn shown_in_group_bar(stacked: bool, deep: bool, width: f32) -> Vec<(String, bool)> {
+    let bar = move |ui: &mut egui::Ui| {
+        let pitch = |ui: &mut egui::Ui| {
+            Row::new().fit_rank(1).show(ui, |ui, _| {
+                Button::new("Pitch").show(ui);
+            });
+        };
+        Bar::new("Transport", BarKind::Tool).show(ui, |ui, _| {
+            Row::new().fit_rank(3).show(ui, |ui, _| {
+                if deep {
+                    Row::new().show(ui, |ui, _| {
+                        Button::new("Key").show(ui);
+                        pitch(ui);
+                    });
+                }
+                Button::new("Volume").show(ui);
+                if !deep {
+                    pitch(ui);
+                }
+            });
+            Button::new("Play").show(ui);
+        });
+    };
+    let mut fixture = Fixture::new(move |ui| {
+        if stacked {
+            Stack::new().show(ui, |ui, _| bar(ui));
+        } else {
+            bar(ui);
+        }
+    });
+    fixture.room(Vec2::new(width, 80.0)).settle();
+    fixture.texts().iter().map(|text| (text.text.clone(), text.elided)).collect()
+}
+
 /// The texts a bar `width` wide paints, each with whether it was cut: a short text, a ranked row of one button, then a
 /// row of two that leaves first. The two stand in a row of their own when `nested`.
 fn ranked_texts(width: f32, nested: bool, counted: RowUnitCount) -> Vec<(String, bool)> {
