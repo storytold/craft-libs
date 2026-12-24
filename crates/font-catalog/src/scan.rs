@@ -212,6 +212,9 @@ pub(crate) struct Face {
     /// Whether it is in a font store file that the store's manifest doesn't list, such as an
     /// earlier build of a font that another program held open during the update.
     pub unlisted: bool,
+    /// Whether the system failed to read a part of its file, which can hold more faces then. Such a file isn't in the
+    /// saved font list.
+    pub partly_read: bool,
 }
 
 /// Every name a face answers to besides its family and style, normalized ([`norm`]).
@@ -615,7 +618,7 @@ pub(crate) fn font_faces(font: &skrifa::FontRef<'_>, outlines: Outlines, index: 
     };
     let mut keys = Keys { families, styles, legacy, full_names, postscript };
     let instances = named_instances(font, &info, &mut keys);
-    std::iter::once(Face { info, keys, unlisted: false }).chain(instances).collect()
+    std::iter::once(Face { info, keys, unlisted: false, partly_read: false }).chain(instances).collect()
 }
 
 /// The named instances of a variable face (its `fvar` table) as faces of its family, without the
@@ -679,7 +682,7 @@ fn named_instances(font: &skrifa::FontRef<'_>, face: &FaceInfo, keys: &mut Keys)
             ..face.clone()
         };
         let keys = Keys { families: keys.families.clone(), styles, legacy: vec![], full_names: vec![], postscript };
-        out.push(Face { info, keys, unlisted: false });
+        out.push(Face { info, keys, unlisted: false, partly_read: false });
     }
     sort_dedup(&mut keys.styles);
     sort_dedup(&mut keys.postscript);
@@ -730,8 +733,14 @@ pub(crate) fn file_faces(path: &Path, max_read: u64, source: Source) -> Vec<Face
     confined_faces(path, max_read, source, None).unwrap_or_default()
 }
 
+/// Every font file the tests' catalogs read, on any thread, in order. A test counts the ones in its own folder.
+#[cfg(test)]
+pub(crate) static FILES_READ: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+
 /// [`file_faces`] of a file found under `confinement`: an error when the file can't be opened or is outside its folders.
 pub(crate) fn confined_faces(path: &Path, max_read: u64, source: Source, confinement: Option<&Confinement>) -> Result<Vec<Face>, FontFileError> {
+    #[cfg(test)]
+    FILES_READ.lock().unwrap().push(path.to_path_buf());
     if crate::suitcase::is_suitcase(path) {
         if crate::suitcase::fork_len(path) > max_read {
             return Ok(vec![]);
@@ -762,15 +771,17 @@ pub(crate) fn open_nonblocking(path: &Path) -> std::io::Result<std::fs::File> {
     o.open(path)
 }
 
-fn reader_faces(mut file: impl std::io::Read + std::io::Seek, max_faces: u32, max_read: u64, path: &Path, source: Source) -> Vec<Face> {
+pub(crate) fn reader_faces(mut file: impl std::io::Read + std::io::Seek, max_faces: u32, max_read: u64, path: &Path, source: Source) -> Vec<Face> {
     use std::io::SeekFrom;
     let mut read = 0u64;
     let file_len = file.seek(SeekFrom::End(0)).unwrap_or(0);
+    // The system failed to read a part that is in the file; reading past a damaged file's end is no such failure.
+    let failed = std::cell::Cell::new(false);
     let mut read_at = |offset: u64, len: usize| -> Option<Vec<u8>> {
         read = read.checked_add(u64::try_from(len).ok()?).filter(|r| *r <= max_read)?;
         let mut buf = vec![0; len];
         file.seek(SeekFrom::Start(offset)).ok()?;
-        file.read_exact(&mut buf).ok()?;
+        file.read_exact(&mut buf).inspect_err(|e| failed.set(failed.get() || e.kind() != std::io::ErrorKind::UnexpectedEof)).ok()?;
         Some(buf)
     };
     let be32 = |b: &[u8], at: usize| b.get(at..at + 4).and_then(|s| s.try_into().ok()).map(u32::from_be_bytes);
@@ -783,7 +794,7 @@ fn reader_faces(mut file: impl std::io::Read + std::io::Seek, max_faces: u32, ma
     } else {
         vec![0]
     };
-    (0u32..)
+    let mut faces: Vec<Face> = (0u32..)
         .zip(starts)
         .filter_map(|(index, start)| {
             let dir = read_at(start.into(), 12)?;
@@ -815,7 +826,11 @@ fn reader_faces(mut file: impl std::io::Read + std::io::Seek, max_faces: u32, ma
             face.info.file_bytes = Some(file_len);
             face
         })
-        .collect()
+        .collect();
+    for face in &mut faces {
+        face.partly_read = failed.get();
+    }
+    faces
 }
 
 /// A font file holding `tables` (tag, data), sorted by tag as table directories are.
