@@ -407,6 +407,16 @@ fn an_app_sets_menu_headings_in_capitals_and_keeps_their_name() {
     assert!(fixture.by_label("Add effect").is_some(), "its name stays as written");
 }
 
+static HUGE: Adjust<FieldStyle> = Adjust::new("test.huge", |style, _| style.text.scale = 1e30);
+
+#[trial]
+fn a_text_scale_beyond_any_text_stops_neither_a_value_nor_a_placeholder() {
+    for value in ["", "Wide"] {
+        let show = |ui: &mut egui::Ui| drop(TextField::new("Name", Bind::given(value.to_owned())).placeholder("Hint").show(ui));
+        Fixture::new(move |ui| with_env(ui, |scope| _ = scope.adjust(&HUGE), show)).settle();
+    }
+}
+
 static ROW_STRONG: Adjust<ListRowStyle> = Adjust::new("test.row-strong", |style, _| style.text.role = TypeRole::BodyStrong);
 static ROW_REGULAR: Adjust<ListRowStyle> = Adjust::new("test.row-regular", |style, _| style.text.weight = Some(TextWeight::Regular));
 static FIELD_STRONG: Adjust<FieldStyle> = Adjust::new("test.field-strong", |style, _| style.text.role = TypeRole::BodyStrong);

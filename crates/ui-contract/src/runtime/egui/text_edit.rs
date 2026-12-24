@@ -157,7 +157,8 @@ pub(crate) fn show(ui: &mut Ui, env: &crate::runtime::env::Env, edit: Edit<'_>) 
     // A size of the caller's own keeps the role's face, and the optical size follows it. A look's factor on the size
     // leaves the optical size alone, as it does in a label.
     let optical_size = tokens.optical_size(facts, role, mono).map(|role_size| size.unwrap_or(role_size));
-    font_id.size = size.unwrap_or(font_id.size) * scale;
+    // egui lays the placeholder out itself, so the size is made drawable here and not only where the value is laid out.
+    font_id.size = super::text_layout::drawable_size(size.unwrap_or(font_id.size) * crate::style::usable_factor(scale));
     let had_focus = ui.memory(|memory| memory.has_focus(id));
     // Tab, Shift+Tab or F6 moved the focus in this pass, to this widget's `holder` or away from every stop.
     let keyed_to = (!had_focus && crate::runtime::focus::move_this_pass(ui.ctx()) == crate::runtime::focus::FocusMove::Keys)
