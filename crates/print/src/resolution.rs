@@ -1,3 +1,5 @@
+// Portions adapted from pdfcer (https://github.com/KenM76/pdfcer).
+// Copyright (c) 2026 Ken Mantle. MIT License; the permission notice is in LICENSE-MIT.
 //! The printer's resolution and the resolution a job is drawn at.
 //!
 //! [`printer_resolution`](crate::resolution::printer_resolution) reads what the queue's driver
