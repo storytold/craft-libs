@@ -373,10 +373,11 @@ pub(super) struct RegionPatch<'a> {
     pub(super) cancelled: Option<&'a std::sync::atomic::AtomicBool>,
 }
 
-/// The outcome of a packed upload attempt.
+/// The outcome of a packed upload attempt. A cancellation seen before the upload gives the image back as a
+/// `Fallback`: the caller's unpacked path rechecks the token before every publication point and aborts there,
+/// so a cancelled result is never stored by either path.
 enum PackedOutcome {
     Stored(CachedTexture, Picture),
-    Cancelled,
     Fallback(ColorImage),
 }
 
@@ -731,13 +732,6 @@ impl<K: TextureKey> TextureStore<K> {
         let factor = texture_factor(source, side);
         let image = fit_image(image, side);
         let (texture, picture) = match self.put_packed(ctx, image, frame, side, cancelled_flag) {
-            PackedOutcome::Cancelled => {
-                // Reached only when a cancellation token was set (`put_packed` checks it at every step).
-                return match cancelled {
-                    Some((_, make_err)) => Err(make_err()),
-                    None => Ok(CachedTexture { id: TextureId::default(), size: source, origin: [0, 0], page: source }),
-                };
-            }
             PackedOutcome::Stored(texture, picture) => (texture, picture),
             PackedOutcome::Fallback(image) => {
                 let size = texels(image.size);
@@ -817,8 +811,9 @@ impl<K: TextureKey> TextureStore<K> {
 
     /// Uploads `image` onto a packed page without installing its entry; gives it back when it needs a texture of its
     /// own. Two passes of one frame share its number, so a page drawn from in the first pass is kept in the second.
-    /// A set `cancelled` token stops the upload before its pixels are written or its entry could be published by
-    /// the caller, never falling through to an unpacked upload.
+    /// A set `cancelled` token stops the upload before its pixels are written and gives the image back; the
+    /// caller's unpacked path rechecks the token at every publication point, and its final check also covers a
+    /// cancellation landing during the upload itself (the entry is then simply never stored).
     fn put_packed(
         &self,
         ctx: &Context,
@@ -850,7 +845,7 @@ impl<K: TextureKey> TextureStore<K> {
                 None => SpotStep::None,
             }
         }) {
-            SpotStep::Cancelled => return PackedOutcome::Cancelled,
+            SpotStep::Cancelled => return PackedOutcome::Fallback(image),
             SpotStep::Found(spot) => spot,
             SpotStep::None => return PackedOutcome::Fallback(image),
         };
@@ -878,20 +873,17 @@ impl<K: TextureKey> TextureStore<K> {
                         None => AddPageStep::None,
                     }
                 }) {
-                    AddPageStep::Cancelled => return PackedOutcome::Cancelled,
+                    AddPageStep::Cancelled => return PackedOutcome::Fallback(image),
                     AddPageStep::Added(page, origin) => (page, origin, handle, page_side),
                     AddPageStep::None => return PackedOutcome::Fallback(image),
                 }
             }
         };
         if cancelled_now() {
-            return PackedOutcome::Cancelled;
+            return PackedOutcome::Fallback(image);
         }
         textures::replace_region(&mut handle, origin, image, self.options.filter);
         let texture = CachedTexture { id: handle.id(), size, origin, page: PixelSize::new(page_side, page_side) };
-        if cancelled_now() {
-            return PackedOutcome::Cancelled;
-        }
         PackedOutcome::Stored(texture, Picture::Packed { page, origin, size })
     }
 
