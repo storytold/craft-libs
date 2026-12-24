@@ -219,6 +219,8 @@ impl<'a> PreferencesPage<'a> {
                 work.error = None;
                 work.suggestions = SuggestionMemory::default();
                 work.results = None;
+                // A pick the panel made before the window was hidden must not start its highlight in this session.
+                results::forget_session(&mut work);
             }
             let now = results::expire(cx, &mut work);
             if !matches!(layout, PreferencesLayout::Paged | PreferencesLayout::Classic | PreferencesLayout::ClassicFooter) {

@@ -32,12 +32,27 @@ pub(super) struct Located {
     key: String,
     /// When the highlight ends, in pass time; `None` until its page first shows.
     until: Option<f64>,
+    /// Whether the results panel made the pick, in the window's session. A pick the host queues from code, before
+    /// the window shows or while it is hidden, is not.
+    in_session: bool,
 }
 
 impl Located {
     pub(super) fn new(page: &str, key: &str) -> Self {
-        Located { page: page.to_owned(), key: key.to_owned(), until: None }
+        Located { page: page.to_owned(), key: key.to_owned(), until: None, in_session: false }
     }
+
+    /// Ties the pick to the session that made it: `forget_session` drops it when the window appears again.
+    fn in_session(mut self) -> Self {
+        self.in_session = true;
+        self
+    }
+}
+
+/// Drops the pick the results panel made in an earlier session of the window, which the host stopped showing before
+/// the pick's reveal began. A pick the host queued from code stays.
+pub(super) fn forget_session(state: &mut PreferencesState) {
+    state.located.take_if(|located| located.in_session);
 }
 
 /// The row to highlight in this pass.
@@ -226,6 +241,7 @@ pub(super) fn show<H: PreferencesModel + ?Sized>(ui: &mut Ui, field: &Response, 
     let found = Results(&results);
     if let Some(result) = picked.and_then(|key| found.find(&key)) {
         state.pick_result(&result.page, &result.key);
+        state.located = state.located.take().map(Located::in_session);
         crate::runtime::frame::request_repaint(ui.ctx());
     }
 }

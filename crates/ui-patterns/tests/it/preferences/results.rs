@@ -254,6 +254,36 @@ fn the_panel_opens_on_its_first_result_after_an_earlier_pick() {
 }
 
 #[trial]
+fn a_pick_whose_window_closed_before_its_reveal_starts_no_highlight_when_it_reopens() {
+    let model = Rc::new(RefCell::new(Model::default()));
+    let state = Rc::new(RefCell::new(PreferencesState::default()));
+    state.borrow_mut().selected = "general".to_owned();
+    // The host stops showing the window in the pass that takes the pick, before any pass draws the picked page.
+    let hidden = Rc::new(Cell::new(false));
+    let closed = Cell::new(false);
+    let (shown, bound, hide) = (model.clone(), state.clone(), hidden.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        if hide.get() {
+            return;
+        }
+        let mut state = bound.borrow_mut();
+        let _ = PreferencesWindow::new(Bind::bound(&mut *state)).layout(PreferencesLayout::Classic).embedded().show(ui, &mut *shown.borrow_mut());
+        if state.selected == "tools" && !closed.replace(true) {
+            hide.set(true);
+        }
+    });
+    fixture.settle();
+    search(&mut fixture, "snap");
+    key(&mut fixture, Key::Enter);
+    fixture.key(Key::Enter, Modifiers::NONE).idle(3);
+    assert!(hidden.get(), "the window closed with the pick");
+    hidden.set(false);
+    fixture.idle(3);
+    assert_eq!(state.borrow().selected, "tools");
+    assert!(!highlighted(&mut fixture, "Snap to Pixel Grid"), "a pick of the earlier session starts nothing");
+}
+
+#[trial]
 fn a_setting_of_a_custom_page_is_a_result_and_gets_the_highlight() {
     let (mut fixture, state, _) = results("outline");
     assert!(fixture.texts().iter().any(|text| text.text.contains("How thick")), "with its description");
