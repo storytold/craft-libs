@@ -124,6 +124,40 @@ fn blocks_fade_down_a_list() {
     assert!(alphas[0] > alphas[1] && alphas[1] > alphas[2] && alphas[2] > 0, "each is fainter than the one above: {alphas:?}");
 }
 
+/// The opacity of each edge in `shapes`, from the top down.
+fn edge_alphas(shapes: &[Shape]) -> Vec<u8> {
+    let mut edges: Vec<(f32, u8)> = shapes
+        .iter()
+        .filter_map(|shape| match shape {
+            Shape::Rect(rect) if rect.stroke.width > 0.0 && rect.stroke.color.a() > 0 => Some((rect.rect.top(), rect.stroke.color.a())),
+            _ => None,
+        })
+        .collect();
+    edges.sort_by(|(a, _), (b, _)| a.total_cmp(b));
+    edges.into_iter().map(|(_, alpha)| alpha).collect()
+}
+
+/// In high contrast the fills fade down a list and every edge stays as strong as a block's that does not fade, down to
+/// the last item of a long list. An item past the list has no edge.
+#[trial]
+fn faded_blocks_keep_their_whole_edge_in_high_contrast() {
+    for mode in [Mode::Light, Mode::Dark] {
+        let mut fixture = stack(300.0, |ui| {
+            for at in [0, 50, 99, 100] {
+                PlaceholderBlock::new(PlaceholderSize::Control).nth(at, 100).id_salt(at).show(ui);
+            }
+        });
+        fixture.theme(mode, Contrast::High).settle();
+        let shapes = fixture.frame_shapes();
+        let edges = edge_alphas(&shapes);
+        assert_eq!(edges, [u8::MAX; 3], "{mode:?}: each item of the list has its whole edge, and the one past it none");
+        let mut fills = blocks(&shapes);
+        fills.sort_by(|(a, _), (b, _)| a.top().total_cmp(&b.top()));
+        let fills: Vec<u8> = fills.iter().map(|(_, alpha)| *alpha).collect();
+        assert!(fills.len() == 3 && fills[0] > fills[1] && fills[1] > fills[2], "{mode:?}: the fills still fade: {fills:?}");
+    }
+}
+
 /// Whether a block on `ground` has an edge in a root of `root`.
 fn has_edge(root: RootEnv, ground: SurfaceKind, mode: Mode, contrast: Contrast) -> bool {
     let place = Rc::new(Cell::new(Rect::NOTHING));
