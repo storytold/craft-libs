@@ -10,7 +10,7 @@ use craft_imaging::ui::raw_develop::{
 };
 use craft_ui::dialog::{DialogHost, DialogResult, FullWindowWorkspace as _, HostedWorkspace, StackDialog as _, dialog_id};
 use craft_ui::runtime::access::Role;
-use craft_ui::testing::{Fixture, trial};
+use craft_ui::testing::{Fixture, pointer, trial};
 use egui::{Key, Modifiers};
 use serde_json::{Value, json};
 
@@ -152,7 +152,7 @@ fn the_strip_turns_horizontal_and_its_tiles_hide_names_and_marks() {
     };
     assert!(rated(&fixture), "the tile names its label");
     set(&host, &mut fixture, "browse", json!({"showMarks": false, "showNames": false}));
-    assert!(!rated(&fixture), "Show Ratings & Color Labels off: the tile shows neither");
+    assert!(!rated(&fixture), "`showMarks` off: the tile shows neither");
     assert!(fixture.by_label("a.NEF").is_some(), "the hidden name is still the tile's accessible name");
 }
 
@@ -190,4 +190,56 @@ fn order_and_filter_rules() {
     assert!(!filter.shows(&items[0]) && filter.shows(&items[1]));
     let dated = RawFilter { date: Some("2026-05-01".into()), ..RawFilter::default() };
     assert!(dated.shows(&items[2]) && !dated.shows(&items[0]), "the Date filter matches the day");
+}
+
+#[trial]
+fn star_ratings_and_colour_labels_show_and_hide_apart_and_the_older_switch_still_sets_both() {
+    let (host, mut fixture) = opened();
+    // The second photo has three stars and the Review label; the bar under the preview is the shown photo's.
+    let named = |fixture: &Fixture, part: &str| {
+        let tree = fixture.tree();
+        tree.keys().into_iter().filter_map(|key| tree.name_of(key)).any(|name| name.starts_with("a.NEF") && name.contains(part))
+    };
+    let shows = |host: &Rc<RefCell<DialogHost>>| {
+        let browse = fields(host)["browse"].clone();
+        (browse["showRatings"].clone(), browse["showLabels"].clone())
+    };
+    assert!(named(&fixture, "3 stars") && named(&fixture, "Review"), "both show at first");
+    assert!(fixture.by_label("Star Rating").is_some() && fixture.by_label("Review").is_some(), "and the bar has both");
+
+    set(&host, &mut fixture, "browse", json!({"showLabels": false}));
+    assert!(named(&fixture, "3 stars") && !named(&fixture, "Review"), "labels off: the stars stay on the tile");
+    assert!(fixture.by_label("Star Rating").is_some() && fixture.by_label("Review").is_none(), "and in the bar");
+    set(&host, &mut fixture, "browse", json!({"showRatings": false, "showLabels": true}));
+    assert!(!named(&fixture, "3 stars") && named(&fixture, "Review"), "stars off: the label stays on the tile");
+    assert!(fixture.by_label("Star Rating").is_none() && fixture.by_label("Review").is_some(), "and in the bar");
+
+    // The filmstrip's menu has a row for each.
+    for (row, after) in [("Show Star Ratings", (json!(true), json!(true))), ("Show Color Labels", (json!(true), json!(false)))] {
+        let tile = fixture.by_label("b.CR3").expect("a tile");
+        fixture.frame(vec![pointer::secondary(tile.center(), true)]);
+        fixture.frame(vec![pointer::secondary(tile.center(), false)]);
+        fixture.idle(4);
+        let row = fixture.by_label(row).expect("the menu row");
+        fixture.click(&row).idle(6);
+        assert_eq!(shows(&host), after);
+    }
+    set(&host, &mut fixture, "browse", json!({"grid": true}));
+    assert!(named(&fixture, "3 stars") && !named(&fixture, "Review"), "the grid view follows the same two");
+
+    // The switch that stood for both still sets both, and does not go with either of their own.
+    set(&host, &mut fixture, "browse", json!({"showMarks": true}));
+    assert_eq!(shows(&host), (json!(true), json!(true)));
+    let ctx = fixture.ctx().clone();
+    let mixed = json!({"showMarks": false, "showLabels": true});
+    assert!(host.borrow_mut().set_json_field(&ctx, dialog_id(RawDevelopWorkspace::KEY), "browse", mixed).is_err());
+    assert_eq!(shows(&host), (json!(true), json!(true)), "a refused update changes nothing");
+
+    // A value saved before the two were apart hides both; one saved since reads each by its own name.
+    let read = |value: Value| serde_json::from_value::<RawBrowse>(value).expect("a browse value");
+    let older = read(json!({"showMarks": false}));
+    assert!(!older.show_marks && !older.show_labels);
+    let newer = read(json!({"showRatings": false}));
+    assert!(!newer.show_marks && newer.show_labels);
+    assert_eq!(read(json!({})), RawBrowse::default());
 }

@@ -629,6 +629,7 @@ impl RawDevelopWorkspace {
             }
             RawDevelopCommands::ShowFilenames => browse.show_names = !browse.show_names,
             RawDevelopCommands::ShowRatings => browse.show_marks = !browse.show_marks,
+            RawDevelopCommands::ShowLabels => browse.show_labels = !browse.show_labels,
             _ => {}
         }
     }
@@ -664,6 +665,7 @@ impl RawDevelopWorkspace {
             (RawDevelopCommands::FilmstripOrientation, CommandState::new().enabled(strip)),
             (RawDevelopCommands::ShowFilenames, checked(browse.show_names).enabled(strip)),
             (RawDevelopCommands::ShowRatings, checked(browse.show_marks).enabled(strip)),
+            (RawDevelopCommands::ShowLabels, checked(browse.show_labels).enabled(strip)),
         ];
         for command in RawDevelopCommands::RATINGS {
             states.push((command, checked(shown.is_some_and(|item| Some(item.rating) == command.stars())).enabled(marks)));
@@ -1419,6 +1421,7 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                         .order(&order)
                         .orientation(browse_now.orientation)
                         .shows(browse_now.show_names, browse_now.show_marks)
+                        .shows_labels(browse_now.show_labels)
                         .save_rows(offers_save)
                         .show(ui);
                     current.set(at);
@@ -1445,8 +1448,12 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                                     && (!grid_on || order.contains(&current.get()))
                                     && let Some(item) = items.get(current.get())
                                 {
+                                    // With a filmstrip, the bar has the stars and the label toggles its tiles show. One
+                                    // raw has no filmstrip menu to turn them back on with: it has both.
+                                    let shows =
+                                        if show_strip { browse.borrow().tile_shows() } else { filmstrip::TileShows { stars: true, labels: true } };
                                     Row::new().fill_width().align(craft_ui::layout::RowAlign::Center).show(ui, |ui, _| {
-                                        if let Some(mark) = grid::star_bar(ui, &words, item) {
+                                        if let Some(mark) = grid::star_bar(ui, &words, item, shows) {
                                             star_mark.set(Some(mark));
                                         }
                                     });
@@ -1854,6 +1861,10 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                 let (serde_json::Value::Object(into), serde_json::Value::Object(given)) = (&mut merged, &value) else {
                     return Err(FieldRefusal::Rejects(&value).message(field));
                 };
+                // `showMarks` sets the stars and the colour labels together, so it does not go with either of their own.
+                if given.contains_key("showMarks") && (given.contains_key("showRatings") || given.contains_key("showLabels")) {
+                    return Err(FieldRefusal::Rejects(&value).message(field));
+                }
                 into.extend(given.iter().filter(|(key, _)| key.as_str() != "filter").map(|(key, v)| (key.clone(), v.clone())));
                 let mut next: RawBrowse = serde_json::from_value(merged).map_err(|_| FieldRefusal::Rejects(&value).message(field))?;
                 next.filter = held.filter;

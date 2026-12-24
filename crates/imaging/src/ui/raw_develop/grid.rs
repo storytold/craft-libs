@@ -18,7 +18,7 @@ use craft_ui::tile_grid::{GridEvent, GridZoom, ThumbnailSlider, TileGrid, TileZo
 use egui::Ui;
 
 use super::commands::RawDevelopCommands;
-use super::filmstrip::{Order, RawFilmItem, keep_current, tile_of};
+use super::filmstrip::{Order, RawFilmItem, TileShows, keep_current, tile_of};
 use super::words::RawDevelopWords;
 
 /// A photo's colour label, with the reference application's names and keys (6 to 9, Ctrl+Shift+0).
@@ -330,7 +330,7 @@ pub(crate) const GRID_ZOOM: TileZoom = TileZoom::bounded(0.6, 3.0, 0.2, 1.2);
 /// How the raws are browsed: the grid view and its tile size, the sort, the filmstrip's orientation and what its
 /// tiles show are kept between openings; the filter starts empty each time.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "camelCase", default)]
+#[serde(rename_all = "camelCase", from = "SavedBrowse")]
 #[non_exhaustive]
 pub struct RawBrowse {
     /// The grid view replaces the preview.
@@ -345,8 +345,12 @@ pub struct RawBrowse {
     pub orientation: StripOrientation,
     /// Tiles show the raws' names.
     pub show_names: bool,
-    /// Tiles show the stars and the colour label.
+    /// Tiles show the stars, and the bar under the preview has them. The field is named from when one switch stood for
+    /// the stars and the colour labels together; it is written as `showRatings`.
+    #[serde(rename = "showRatings")]
     pub show_marks: bool,
+    /// Tiles show the colour label, and the bar under the preview has the label toggles.
+    pub show_labels: bool,
     /// The filter row shows under the bar.
     #[serde(skip)]
     pub filter_bar: bool,
@@ -365,6 +369,47 @@ impl Default for RawBrowse {
             orientation: StripOrientation::Vertical,
             show_names: true,
             show_marks: true,
+            show_labels: true,
+            filter_bar: false,
+            filter: RawFilter::default(),
+        }
+    }
+}
+
+/// What [`RawBrowse`] is read from: its kept fields, each with its default when absent, and `showMarks`, the one
+/// switch older values had for the stars and the colour labels together. When it is present both take its value.
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+struct SavedBrowse {
+    grid: bool,
+    grid_size: f64,
+    sort: RawSortBy,
+    reverse: bool,
+    orientation: StripOrientation,
+    show_names: bool,
+    show_ratings: bool,
+    show_labels: bool,
+    show_marks: Option<bool>,
+}
+
+impl Default for SavedBrowse {
+    fn default() -> Self {
+        let RawBrowse { grid, grid_size, sort, reverse, orientation, show_names, show_marks: show_ratings, show_labels, .. } = RawBrowse::default();
+        SavedBrowse { grid, grid_size, sort, reverse, orientation, show_names, show_ratings, show_labels, show_marks: None }
+    }
+}
+
+impl From<SavedBrowse> for RawBrowse {
+    fn from(saved: SavedBrowse) -> Self {
+        RawBrowse {
+            grid: saved.grid,
+            grid_size: saved.grid_size,
+            sort: saved.sort,
+            reverse: saved.reverse,
+            orientation: saved.orientation,
+            show_names: saved.show_names,
+            show_marks: saved.show_marks.unwrap_or(saved.show_ratings),
+            show_labels: saved.show_marks.unwrap_or(saved.show_labels),
             filter_bar: false,
             filter: RawFilter::default(),
         }
@@ -372,6 +417,11 @@ impl Default for RawBrowse {
 }
 
 impl RawBrowse {
+    /// Which of a photo's marks the tiles show.
+    pub(crate) fn tile_shows(&self) -> TileShows {
+        TileShows { stars: self.show_marks, labels: self.show_labels }
+    }
+
     /// The indexes of `items` the filter shows, in the sort's order (ties keep the order they were opened in).
     pub fn order(&self, items: &[RawFilmItem]) -> Vec<usize> {
         let sort = if self.sort.has_data(items) { self.sort } else { RawSortBy::Added };
@@ -433,14 +483,17 @@ fn each(items: &mut [RawFilmItem], targets: &[usize], mut f: impl FnMut(&mut Raw
 }
 
 /// The star bar centred under the preview: the shown photo's stars, its Set as Reject and Mark for Deletion buttons and
-/// a toggle per colour label. What the stars, the trash button and the labels set; Set as Reject runs its command, as
-/// its key does. The row wraps where the preview is narrow.
-pub(crate) fn star_bar(ui: &mut Ui, words: &RawDevelopWords, item: &RawFilmItem) -> Option<Mark> {
+/// a toggle per colour label; the stars and the label toggles only where `shows` has them. What the stars, the trash
+/// button and the labels set; Set as Reject runs its command, as its key does. The row wraps where the preview is
+/// narrow.
+pub(crate) fn star_bar(ui: &mut Ui, words: &RawDevelopWords, item: &RawFilmItem, shows: TileShows) -> Option<Mark> {
     let mut mark = None;
     Row::new().wrap(true).show(ui, |ui, _| {
-        let rated = Rating::new(Bind::given(item.rating), 5).label(words.star_rating.clone()).show(ui);
-        if let Some(stars) = rated.value() {
-            mark = Some(Mark::Rating(*stars));
+        if shows.stars {
+            let rated = Rating::new(Bind::given(item.rating), 5).label(words.star_rating.clone()).show(ui);
+            if let Some(stars) = rated.value() {
+                mark = Some(Mark::Rating(*stars));
+            }
         }
         ToggleButton::command(RawDevelopCommands::Reject).icon(IconSpec::svg(IconId::new("ban"))).icon_only().show(ui);
         let trash =
@@ -448,7 +501,7 @@ pub(crate) fn star_bar(ui: &mut Ui, words: &RawDevelopWords, item: &RawFilmItem)
         if trash.value().is_some() {
             mark = Some(Mark::Delete);
         }
-        for label in RawLabel::ALL {
+        for label in RawLabel::ALL.into_iter().filter(|_| shows.labels) {
             let toggle = ToggleButton::new(label.word(words), Bind::given(item.label == Some(label)))
                 .id_salt(label.xmp_name())
                 .icon(IconSpec::swatch(label.swatch()))
@@ -578,7 +631,7 @@ pub(crate) fn grid_view(
 ) -> GridOutput {
     let words = Env::of(ui).words::<RawDevelopWords>();
     let mut out = GridOutput::default();
-    let show_marks = browse.show_marks;
+    let shows = browse.tile_shows();
     Stack::new().fill().label(words.grid_view.clone()).show(ui, |ui, _| {
         let mut size = browse.grid_size;
         let _ = ThumbnailSlider::new(words.thumbnail_size.clone(), Bind::bound(&mut size), GRID_ZOOM).show(ui);
@@ -590,7 +643,7 @@ pub(crate) fn grid_view(
             .current(Some(current))
             .activate(craft_ui::contract::ActivateOn::Click)
             .selection(Bind::bound(&mut *selection))
-            .show_items(ui, &Order::new(items, order), &mut |key, _| tile_of(&items[*key], &words, show_marks));
+            .show_items(ui, &Order::new(items, order), &mut |key, _| tile_of(&items[*key], &words, shows));
         // A Shift- or Cmd/Ctrl-click changes the selection only: the raw shown stays.
         let held = craft_ui::runtime::pointer::mods(ui.ctx());
         let modified = held.shift || held.cmd;
