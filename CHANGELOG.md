@@ -1329,6 +1329,13 @@ even when the embedding binary disables defaults.
   (`TypeRole::SectionCaption`), overline and band section headings (`craft-ui-panels`, `craft-ui-contract`) and the
   dock switcher's capitals use it, so a Georgian heading stays as written while other scripts become capitals.
 
+### craft-imaging: the Single Row and Single Column Marquees snap to guides and the grid only
+
+- A click or drag of `MarqueeTool` with `MarqueeKind::SingleRow` or `MarqueeKind::SingleColumn` selects the line under
+  the pointer beside a layer's edge or centre and the document's edge or centre, which used to pull it onto themselves.
+  Guides and the grid still pull it. The rectangle, the ellipse and a dragged selection snap as before
+  (storytold/photocraft#28579).
+
 ### craft-imaging: the Layer Style host names and picks the Blend If entries
 
 - New `LayerStyleDialog::blend_if_entries` and `HostedLayerStyle::blend_if_entries`, beside `blend_if_names` (one
