@@ -226,9 +226,9 @@ fn a_canvas_at_the_bottom_of_an_accordion_shares_the_room() {
     let canvas = |panel: &usize| *panel == A;
     let rules = FrameRules::new(&row_limits).canvas(&canvas);
     for (panels, together) in [(vec![A], true), (vec![3, A], true), (vec![A, 3], false)] {
-        let entries = panels.iter().map(|&panel| StackEntry { panel, open: true, height: None }).collect();
+        let entries = panels.iter().map(|&panel| StackEntry::new(panel)).collect();
         let below = rows(SplitSize::Ratio(0.5), tabs(B), tabs(C));
-        let mut root = rows(SplitSize::FixedFirst(480.0), Node::Stack { entries }, below);
+        let mut root = rows(SplitSize::FixedFirst(480.0), Node::stack(entries), below);
         let height = |root: &Node<usize>| {
             let frames = tree::frames(root, ROOM, &sizes(), &rules, false);
             frames.groups.iter().find(|group| group.anchor() == Some(&C)).expect("the last row shows").rect.height()
