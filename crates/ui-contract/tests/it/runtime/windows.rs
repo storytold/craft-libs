@@ -2474,6 +2474,48 @@ fn a_menu_of_a_palette_closes_when_the_app_loses_the_focus() {
     }
 }
 
+/// Opens `overlay` from a palette on `os`, gives its new popup window the focus for a frame, then runs `away` frames in
+/// which no window of the app has the focus. Returns the bed with the focus still away.
+fn opened_then_without_focus(os: Os, overlay: Overlay, away: usize) -> PaletteLayer {
+    let mut bed = PaletteLayer::with_the_layer_closed(os, WindowSpec::tool(), overlay);
+    bed.open.set(true);
+    bed.popup = popup_window(&bed.frame(vec![]), bed.palette).expect("the layer opened in the palette shows in a popup window");
+    bed.focus(bed.popup);
+    bed.frame(vec![]);
+    bed.leave_the_app();
+    bed.frames(away);
+    bed
+}
+
+/// A menu or a list of choices whose new window has the focus, loses it for a moment and gets it back, or gives it back
+/// to the palette, stays open: the focus settles among the app's windows, and the user went nowhere.
+#[trial]
+fn a_menu_of_a_palette_stays_open_while_the_focus_settles_after_it_opens() {
+    for os in [Os::Windows, Os::Linux, Os::Mac] {
+        for overlay in [Overlay::menu(), Overlay::dropdown().dismiss(Dismiss::new())] {
+            let keys = overlay.keys;
+            for to_the_palette in [false, true] {
+                let bed = opened_then_without_focus(os, overlay.clone(), 2);
+                bed.focus(if to_the_palette { bed.palette } else { bed.popup });
+                let out = bed.frames(PAST_THE_WAIT);
+                assert_eq!(*bed.closed.borrow(), [], "{os:?} {keys:?}, to the palette: {to_the_palette}: no rule closes the layer");
+                assert_eq!(popup_window(&out, bed.palette), Some(bed.popup), "{os:?} {keys:?}: its window shows");
+            }
+        }
+    }
+}
+
+/// A menu or a list of choices closes when the user switches to another app right after it opened: the focus that stays
+/// away past the wait closes it.
+#[trial]
+fn a_menu_of_a_palette_closes_when_the_app_loses_the_focus_right_after_it_opens() {
+    for overlay in [Overlay::menu(), Overlay::dropdown().dismiss(Dismiss::new())] {
+        let keys = overlay.keys;
+        let bed = opened_then_without_focus(Os::Windows, overlay, PAST_THE_WAIT);
+        assert_eq!(*bed.closed.borrow(), [CloseReason::Outside], "{keys:?}: the app losing the focus closes the layer");
+    }
+}
+
 /// A menu opened from inside a palette's popover closes with the app's focus and leaves the popover open.
 #[trial]
 fn a_menu_in_a_palettes_popover_closes_alone_when_the_app_loses_the_focus() {
