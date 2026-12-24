@@ -13,7 +13,7 @@ mod dismissal;
 mod host;
 mod opener;
 mod place;
-mod placement;
+pub(crate) mod placement;
 pub(crate) mod popups;
 pub(crate) mod props;
 mod toggles;
