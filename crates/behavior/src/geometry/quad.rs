@@ -636,6 +636,17 @@ fn apply_drag(g: &Gesture, p: Point, mods: Mods, rules: &BoxRules) -> BoxState {
 /// ([`scale_floor`]). `about_pivot` selects the reference point as anchor. A click without a drag leaves the box
 /// unchanged. `None` for a collapsed box.
 fn scale_drag(g: &Gesture, p: Point, mods: Mods, about_pivot: bool, min_side: f64, larger_axis: bool) -> Option<BoxState> {
+    let recentre = about_pivot && is_distorted_centre(&g.quad0, g.pivot0);
+    let scaled = |p: Point| scaled_corners(g, p, mods, about_pivot, recentre, min_side, larger_axis);
+    let quad = if recentre { scaled_in_place(p, g.pivot0, scaled)? } else { scaled(p)? };
+    // The reference point stays put when it is the anchor; otherwise it rides along.
+    let pivot = if about_pivot { g.pivot0 } else { carry_pivot(g.quad0, quad, g.pivot0) };
+    Some(BoxState { quad, pivot })
+}
+
+/// The corners a [`scale_drag`] gives. `middle` puts the anchor of a scale about the reference point at the middle of
+/// the box's own frame.
+fn scaled_corners(g: &Gesture, p: Point, mods: Mods, about_pivot: bool, middle: bool, min_side: f64, larger_axis: bool) -> Option<[Point; 4]> {
     let p = match g.part {
         BoxPart::Corner(i) => g.quad0[usize::from(i) % 4] + (p - g.start),
         _ => p,
@@ -643,8 +654,7 @@ fn scale_drag(g: &Gesture, p: Point, mods: Mods, about_pivot: bool, min_side: f6
     let h = Homography::unit_to_quad(g.quad0)?;
     let inv = h.inverse()?;
     let Point { x: u, y: v } = inv.apply(p);
-    let recentre = about_pivot && is_distorted_centre(&g.quad0, g.pivot0);
-    let Point { x: pu, y: pv } = if recentre { Point::new(0.5, 0.5) } else { inv.apply(g.pivot0) };
+    let Point { x: pu, y: pv } = if middle { Point::new(0.5, 0.5) } else { inv.apply(g.pivot0) };
     // Which sides of the unit box move: (u = 0, u = 1) and (v = 0, v = 1).
     let (mu, mv) = match g.part {
         BoxPart::Corner(0) => ((true, false), (true, false)),
@@ -711,11 +721,7 @@ fn scale_drag(g: &Gesture, p: Point, mods: Mods, about_pivot: bool, min_side: f6
     }
     let r = [au - au * ku, av - av * kv, au + (1.0 - au) * ku, av + (1.0 - av) * kv];
     let at = |a: f64, b: f64| h.apply(Point::new(a, b));
-    let quad = [at(r[0], r[1]), at(r[2], r[1]), at(r[2], r[3]), at(r[0], r[3])];
-    let quad = if recentre { recentred(quad, g.pivot0) } else { quad };
-    // The reference point stays put when it is the anchor; otherwise it rides along.
-    let pivot = if about_pivot { g.pivot0 } else { carry_pivot(g.quad0, quad, g.pivot0) };
-    Some(BoxState { quad, pivot })
+    Some([at(r[0], r[1]), at(r[2], r[1]), at(r[2], r[3]), at(r[0], r[3])])
 }
 
 /// The smallest factor a scale drag may give `quad`'s `axis` (0: u, 1: v) so its sides along that
@@ -785,7 +791,7 @@ fn rounding(quad: &[Point; 4]) -> f64 {
 fn is_centre(quad: &[Point; 4], p: Point) -> bool {
     let c = centre(quad);
     let nearest = (0..4).flat_map(|k| [quad[k], quad[k].midpoint(quad[(k + 1) % 4])]).map(|q| q.distance(c)).fold(f64::INFINITY, f64::min);
-    p.distance(c) <= nearest * 1e-9 + rounding(quad)
+    p.distance(c) <= nearest * 1e-6 + rounding(quad)
 }
 
 /// Whether `quad` is distorted and `pivot` is its [`centre`]. Such a box scales about the middle of its own frame and is
@@ -799,6 +805,30 @@ fn is_distorted_centre(quad: &[Point; 4], pivot: Point) -> bool {
 fn recentred(quad: [Point; 4], at: Point) -> [Point; 4] {
     let by = at - centre(&quad);
     quad.map(|q| q + by)
+}
+
+/// A [`scale_drag`] of a distorted box about its centre: `scaled` gives the corners for a pointer position, scaled about
+/// the middle of the box's own frame, and the box is put back on the centre. Doing that moves the dragged side too, so
+/// the pointer position is corrected by as much until the side is under the pointer. Where the correction does not
+/// settle, the closest one is used.
+fn scaled_in_place(p: Point, at: Point, scaled: impl Fn(Point) -> Option<[Point; 4]>) -> Option<[Point; 4]> {
+    let mut quad = scaled(p)?;
+    let mut by = at - centre(&quad);
+    let (mut best, mut best_off) = (quad, by.hypot());
+    for _ in 0..64 {
+        if best_off <= 1e-9 {
+            break;
+        }
+        quad = scaled(p - by)?;
+        let next = at - centre(&quad);
+        // The side is where the corrected pointer was, moved by `next`.
+        let off = (next - by).hypot();
+        if off < best_off {
+            (best, best_off) = (quad, off);
+        }
+        by = next;
+    }
+    Some(recentred(best, at))
 }
 
 /// Where the reference point lands when the box goes from `quad0` to `quad`: a centred one stays at the [`centre`],

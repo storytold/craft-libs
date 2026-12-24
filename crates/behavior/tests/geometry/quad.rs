@@ -357,6 +357,7 @@ fn a_distorted_box_scaled_about_its_centre_keeps_it_there() {
         let rules = BoxRules::default().with_scale_origin(ScaleOrigin::Reference);
         let press = start.quad[2];
         let dragged = drag(&start, &start, BoxPart::Corner(2), press, press + Vec2::new(-90.0, -40.0), Mods::SHIFT, &rules);
+        assert!(near(dragged.quad[2], press + Vec2::new(-90.0, -40.0)), "the corner is under the pointer: {dragged:?}");
         for scaled in [start.scaled_about_pivot(1.0, 0.5), dragged] {
             assert!(!near(scaled.quad[2], start.quad[2]));
             assert_eq!(scaled.pivot, start.pivot);
@@ -373,6 +374,11 @@ fn an_edge_reference_point_of_a_thin_box_is_not_its_centre() {
     let mut thin = BoxState::from_rect(rect);
     let centred = dragged_in(&thin, BoxPart::Corner(2), Vec2::new(0.0, 128.0), TransformMode::Distort);
     assert!(centred.pivot.y > 1.0, "the centre follows the corners: {:?}", centred.pivot);
+
+    // Moving it rounds the corners and the reference point apart by more than a much smaller box's own rounding.
+    let moved = BoxState::from_rect(Rect::new(10000.1, 0.0, 10100.2, 0.0001)).moved(Vec2::new(-10000.1, 0.0));
+    let centred = dragged_in(&moved, BoxPart::Corner(2), Vec2::new(0.0, 128.0), TransformMode::Distort);
+    assert!(centred.pivot.y > 1.0, "still the centre after a move: {:?}", centred.pivot);
 
     thin.pivot = thin.point_at(Anchor9::Top);
     assert!(thin.origin_of_pivot(rect).y < rect.center().y / 2.0);
