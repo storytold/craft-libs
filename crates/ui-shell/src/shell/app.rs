@@ -468,6 +468,8 @@ fn create<A: ShellApp + 'static>(
         }
         // The suite's interface face; an app that installs its own fonts in `make` replaces it.
         let fonts = crate::fonts::UiFonts::new(&crate::fonts::I18nScripts);
+        #[cfg(not(target_arch = "wasm32"))]
+        let fonts = fonts.on_demand(std::sync::Arc::new(crate::fonts::SystemCandidates));
         embed::install(&cc.egui_ctx, install, &fonts).map_err(|error| format!("the runtime could not be installed: {error}"))?;
         #[cfg(not(target_arch = "wasm32"))]
         let _ = requests.ctx.set(cc.egui_ctx.clone());

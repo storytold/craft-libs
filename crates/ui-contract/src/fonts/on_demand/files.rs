@@ -122,6 +122,8 @@ fn linux_cjk_files(region: Cjk) -> Vec<PathBuf> {
     // One Noto Sans CJK collection covers all four regions; the loader picks the face.
     let mut files: Vec<PathBuf> = [
         "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/noto/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/noto/NotoSansCJK-VF.ttc",
         "/usr/local/share/fonts/noto/NotoSansCJK-Regular.ttc",
         "/usr/local/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
         "/usr/local/share/fonts/noto/NotoSansCJK-VF.ttc",

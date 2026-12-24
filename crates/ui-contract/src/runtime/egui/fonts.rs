@@ -24,16 +24,24 @@ use crate::runtime::frame;
 /// Gives egui `definitions`; the next pass lays text out with them. The first definitions bring the served faces'
 /// provider with them, so the served faces are found from the first pass that lays text out.
 pub(crate) fn set_definitions(ctx: &Context, definitions: FontDefinitions) {
-    let (served, providers) = memory::with::<Providers, _>(ctx, |providers| {
+    let (served, action) = memory::with::<Providers, _>(ctx, |providers| {
         let first = providers.served_since.is_none();
-        (Arc::clone(&providers.served), first.then(|| providers.all(ctx)))
+        let action = first.then(|| {
+            if providers.replaced {
+                ProviderAction::Replace(providers.all(ctx))
+            } else {
+                providers.mark_served(ctx);
+                ProviderAction::Append(Arc::clone(&providers.served) as Arc<dyn FontProvider>)
+            }
+        });
+        (Arc::clone(&providers.served), action)
     });
     refresh_system_rows(ctx, &definitions);
     let queued = crate::fonts::on_demand::queued_name(ctx);
     served.interface.write().unwrap_or_else(PoisonError::into_inner).seed(&definitions, queued.as_deref());
     ctx.set_fonts(definitions);
-    if let Some(providers) = providers {
-        ctx.set_font_providers(providers);
+    if let Some(action) = action {
+        apply_provider_action(ctx, action);
     }
 }
 
@@ -112,6 +120,27 @@ struct Providers {
     served: Arc<Served>,
     /// The root frame in which the served faces' provider was given to egui, and whether that was inside a pass.
     served_since: Option<(u64, bool)>,
+    /// Whether [`set_providers`] has taken ownership of the context's provider list. While false, pre-existing
+    /// context providers (such as eframe's system font provider) are preserved by appending instead of replacing.
+    replaced: bool,
+}
+
+/// How to update egui's font providers on the context.
+enum ProviderAction {
+    Replace(Vec<Arc<dyn FontProvider>>),
+    Append(Arc<dyn FontProvider>),
+}
+
+/// No-op provider used to force egui to reload its fonts without replacing pre-existing providers.
+struct Reload;
+
+impl FontProvider for Reload {}
+
+fn apply_provider_action(ctx: &Context, action: ProviderAction) {
+    match action {
+        ProviderAction::Replace(providers) => ctx.set_font_providers(providers),
+        ProviderAction::Append(provider) => ctx.add_font_provider(provider),
+    }
 }
 
 impl Providers {
@@ -139,6 +168,7 @@ struct Steps(Vec<fn(&Context)>);
 /// Sets the context's font providers and remembers them for [`reload_providers`].
 pub(crate) fn set_providers(ctx: &Context, providers: Vec<Arc<dyn FontProvider>>) {
     let all = memory::with::<Providers, _>(ctx, |kept| {
+        kept.replaced = true;
         kept.kept.clone_from(&providers);
         kept.all(ctx)
     });
@@ -147,18 +177,27 @@ pub(crate) fn set_providers(ctx: &Context, providers: Vec<Arc<dyn FontProvider>>
 
 /// Adds a font provider after the context's others.
 pub(crate) fn add_provider(ctx: &Context, provider: Arc<dyn FontProvider>) {
-    let all = memory::with::<Providers, _>(ctx, |kept| {
+    let action = memory::with::<Providers, _>(ctx, |kept| {
         kept.kept.push(Arc::clone(&provider));
-        kept.all(ctx)
+        if kept.replaced { ProviderAction::Replace(kept.all(ctx)) } else { ProviderAction::Append(provider) }
     });
-    ctx.set_font_providers(all);
+    apply_provider_action(ctx, action);
 }
 
 /// Sets the context's providers again, so egui forgets the characters they had no font for, drops the faces it
 /// parsed (the served faces no longer served among them) and repaints. Callable from any thread.
 pub(crate) fn reload_providers(ctx: &Context) {
-    let providers = memory::with::<Providers, _>(ctx, |kept| kept.all(ctx));
-    ctx.set_font_providers(providers);
+    let action = memory::with::<Providers, _>(ctx, |kept| {
+        if kept.replaced {
+            ProviderAction::Replace(kept.all(ctx))
+        } else if kept.served_since.is_none() {
+            kept.mark_served(ctx);
+            ProviderAction::Append(Arc::clone(&kept.served) as Arc<dyn FontProvider>)
+        } else {
+            ProviderAction::Append(Arc::new(Reload))
+        }
+    });
+    apply_provider_action(ctx, action);
 }
 
 /// Adds a face to every family using the name and data `place` gives for each family. In replacement definitions,

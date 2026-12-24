@@ -940,3 +940,49 @@ fn face_list_checks_variable_outlines_at_effective_variation_location() {
     assert_eq!(lookup(&mut faces, vec!["VarCollapseDefault", "Arabic"]).as_deref(), Some("VarCollapseDefault"));
     assert_eq!(lookup(&mut faces, vec!["VarCollapseWeighted", "Arabic"]).as_deref(), Some("Arabic"));
 }
+
+/// Without the `system_fonts` feature or an explicit `.system_provider(...)`, installing a stack
+/// preserves font providers the context already had (such as eframe's system font provider), across
+/// reinstalls on language change; [`SystemFonts::Off`] still replaces them.
+#[trial]
+fn install_without_system_provider_keeps_existing_context_providers() {
+    if cfg!(feature = "system_fonts") {
+        return;
+    }
+    let existing = |request: &FallbackRequest<'_>| {
+        request.cluster.contains('中').then(|| {
+            FontInsert::new(
+                "host:CJK",
+                FontData::from_static(CJK),
+                vec![InsertFontFamily { family: request.family.clone(), priority: FontPriority::Lowest }],
+            )
+        })
+    };
+    let mut frames = Frames::new();
+    frames.ctx.add_font_provider(Arc::new(existing));
+
+    UiFonts::new(&I18nScripts).app_face("ui", egui_face("Ubuntu-Light"), &[FontRef::proportional()]).ui_language("zh-CN").install(&frames.ctx);
+    frames.frame(vec![], |ui| {
+        ui.label("中");
+    });
+    let font = FontId::proportional(14.0);
+    assert!(frames.ctx.fonts_mut(|f| f.has_glyph(&font, '中')), "a pre-existing context font provider survives Stack::install");
+
+    // Reinstalling for another language keeps the pre-existing provider intact too.
+    UiFonts::new(&I18nScripts).app_face("ui", egui_face("Ubuntu-Light"), &[FontRef::proportional()]).ui_language("ja").install(&frames.ctx);
+    frames.frame(vec![], |ui| {
+        ui.label("中");
+    });
+    assert!(frames.ctx.fonts_mut(|f| f.has_glyph(&font, '中')), "reinstalling a stack still keeps the pre-existing provider");
+
+    // SystemFonts::Off explicitly replaces the context's providers.
+    UiFonts::new(&I18nScripts)
+        .app_face("ui", egui_face("Ubuntu-Light"), &[FontRef::proportional()])
+        .ui_language("zh-CN")
+        .system_fonts(SystemFonts::Off)
+        .install(&frames.ctx);
+    frames.frame(vec![], |ui| {
+        ui.label("中");
+    });
+    assert!(!frames.ctx.fonts_mut(|f| f.has_glyph(&font, '中')), "SystemFonts::Off still drops pre-existing providers");
+}
