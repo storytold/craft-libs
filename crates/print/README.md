@@ -14,6 +14,10 @@ opens Windows printer preferences, takes a Windows driver's own settings for one
 submits jobs with copies, collation, duplex and color.
 `command_preview` returns diagnostics without creating files or starting a process.
 
+`sheet_text` gives the content-stream operators for text an imposition prints on the sheet
+itself, such as a poster tile's label (see `craft_pages::poster::label`): Helvetica in WinAnsi,
+with no embedded font. It also says which characters that font can draw and how wide a line is.
+
 For **manual two-sided printing**, `manual_duplex::plan` splits already-imposed sides into
 one-sided passes. It preserves a blank final back when needed, reverses back order for the
 reloaded stack, and flags backs that need a half-turn. The caller assembles each pass PDF,
