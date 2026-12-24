@@ -618,6 +618,7 @@ impl Component for Tab<'_> {
         let ribbon = key.kind == TabKind::Ribbon;
         let filled = key.kind == TabKind::Filled;
         let icon_tab = key.kind == TabKind::Icon;
+        let block = key.kind == TabKind::Panel && key.panel_look == PanelTabLook::Block;
         // An icon tab's face is a tool button's square (`GlyphRole::Tool`).
         let face_side = crate::buttons::row_height(cx, cx.control().height);
         // A filled tab is the chosen one of its categories: the fill and ink of the app's chosen option.
@@ -650,7 +651,7 @@ impl Component for Tab<'_> {
             Stateful::new(c(clear)).off(States::new(c(clear), hover, hover, c(clear))).on(States::new(selected, selected, selected, selected))
         } else if text_only || bare_underlined || icon_tab {
             Stateful::new(c(clear))
-        } else if key.kind == TabKind::Panel && key.panel_look == PanelTabLook::Block {
+        } else if block {
             let control = c(colors.surface.control);
             Stateful::new(c(clear)).off(States::new(c(clear), hover, hover, c(clear))).on(States::new(control, control, control, control))
         } else if shrinking || strong {
@@ -683,8 +684,11 @@ impl Component for Tab<'_> {
             SurfaceLook::new(fill)
         };
         let disabled = c(colors.text.disabled);
+        // A block tab stands on the canvas, and a filled tab's chosen fill covers the panel: the disabled ink reads there too.
+        let disabled_off = if block { cx.disabled_ink_on(colors.surface.canvas) } else { disabled };
+        let disabled_on = if filled { cx.disabled_ink_on(chosen.0) } else { disabled };
         let ink = |off: Rgba, on: Rgba| {
-            Stateful::new(c(off)).off(States::new(c(off), c(off), c(off), disabled)).on(States::new(c(on), c(on), c(on), disabled))
+            Stateful::new(c(off)).off(States::new(c(off), c(off), c(off), disabled_off)).on(States::new(c(on), c(on), c(on), disabled_on))
         };
         let label_ink = match (ribbon, key.role) {
             (true, TabRole::Contextual) => ink(colors.accent.text, colors.accent.text),

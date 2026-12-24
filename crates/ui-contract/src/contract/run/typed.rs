@@ -917,6 +917,11 @@ pub(crate) fn paint_face<C: Show>(
         };
         face.paint(&mut pui, &cx);
     });
+    // The faces of a disabled composite lie inside its own outline; one disabled alone draws its own.
+    if source.enabled && face.sense().takes_press() {
+        let ink = source.ink.filter(|_| source.on_fill).map(|ink| state.resolve(ink));
+        steps::paint_disabled_outline(ui, env, cx.core, &*style, None, ink);
+    }
     let (baseline, elided) = {
         let paint = cx.core.paint.borrow();
         (paint.baseline, paint.elided.clone())
@@ -1112,6 +1117,11 @@ pub(crate) fn member_show<C: Show>(
     });
     steps::unfade(ui, cx.core, fade);
     ui.set_clip_rect(outer_clip);
+    // A separator, a spacer or a caption is no control, so it has no outline.
+    let part_pressed = || cx.core.faded && decls.parts().iter().any(|part| part.sense.takes_press());
+    if !enabled && (node.item_sense.takes_press() || part_pressed()) {
+        steps::paint_disabled_outline(ui, env, cx.core, &*style, steps::own_shape(cx.core, decls.parts()), None);
+    }
     if node.reported {
         let mut access = Access::default();
         #[cfg(feature = "testing")]

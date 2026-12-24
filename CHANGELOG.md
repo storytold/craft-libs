@@ -65,6 +65,25 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `NumberOutput::stepped` reports that a key, a step button or an assistive step ran in the pass and that no value was
   set whole after it.
 
+### craft-theme, craft-ui-contract, craft-ui-widgets, craft-color-ui, craft-layers: disabled controls stand apart at high contrast
+
+- At high contrast a disabled control has a broken outline in place of its solid edge, and no solid fill. That covers
+  buttons, icon buttons, fields, check boxes, radio buttons, switches, lamps, segments, tabs, menu and list rows,
+  ratings, calendar days, radial menu items, and controls that show data, such as a swatch or a gradient. The knob of a
+  slider or a switch is hollow, a link loses its underline, and a disclosure triangle is an outline. A toggle that is on
+  has a second, whole line inside the broken one. A disabled button used to look almost like an enabled one, since only
+  its color changed. Standard contrast is unchanged.
+- `text.disabled` is held to 4.5:1 at high contrast on the background, panel, chrome, raised, sunken, title and control
+  surfaces and on the disabled fill, so a disabled label can be read. Enabled text is held to 7:1. A disabled label on a
+  selection or on the canvas takes `StyleCx::disabled_ink_on`, which moves the ink where it does not read.
+- A disabled segmented row outlines each segment, and a disabled calendar has one outline around it. A tinted button
+  loses its tint while it is disabled. A disabled part of a selected list row is in an ink that reads on the selection.
+- The outline follows a round or many-sided control, such as a round swatch or a color wheel.
+- A split button with one disabled half shows that half's outline, label and chevron in an ink that reads on the
+  button's own fill.
+- `Draw::disabled_outline`, `Draw::disabled_outline_in` and `StyleCx::disabled_surface` give the same look to a part that
+  a component paints itself.
+
 ### craft-ui-contract, craft-behavior: the mouse pointer no longer covers a tooltip
 
 - A tooltip opened by a hover stands clear of the mouse pointer: under the pointer's picture, or over the control when

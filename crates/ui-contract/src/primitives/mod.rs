@@ -6,6 +6,7 @@ mod auto_scroll_mark;
 pub mod backdrop;
 mod color_ranges;
 mod content;
+mod disabled_outline;
 mod draw;
 mod face;
 mod faces;
@@ -93,6 +94,7 @@ pub use textures::{
     texture_side, thumb_image,
 };
 
+pub(crate) use disabled_outline::DisabledOutline;
 pub(crate) use draw::DataMode;
 #[doc(hidden)]
 pub use draw::DrawEnv;
