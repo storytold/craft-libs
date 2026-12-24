@@ -274,6 +274,7 @@ craft-font-cmap = { workspace = true, optional = true }
 craft-font-color = { workspace = true, optional = true }
 craft-font-instructions = { workspace = true, optional = true }
 craft-font-marks = { workspace = true, optional = true }
+craft-artcraft-account = { workspace = true, optional = true }
 craft-haptics = { workspace = true, optional = true }
 
 [features]
@@ -363,6 +364,8 @@ ai-core = ["dep:craft-ai-core"]
 android-res = ["dep:craft-android-res"]
 
 anicraft-format = ["dep:craft-anicraft-format"]
+
+artcraft-account = ["dep:craft-artcraft-account"] # native only: HTTPS through ring, the keychain and a lock file
 
 asr = ["dep:craft-asr"]
 asr-candle = ["asr", "craft-asr/candle"]
