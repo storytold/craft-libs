@@ -700,6 +700,41 @@ fn a_memoized_modal_follows_the_root_over_the_desktop_and_back() {
     }
 }
 
+/// A memoized view that reads only the window's frame runs when the root goes over the desktop, where the frame is
+/// native, and when it comes back.
+#[trial]
+fn a_memoized_view_follows_the_frame_of_a_root_over_the_desktop() {
+    fn view(_: &mut (), ui: &mut egui::Ui) {
+        let (rect, _) = ui.allocate_exact_size(Vec2::splat(20.0), egui::Sense::hover());
+        if WindowHost::of(ui.ctx()).frame() != Frame::Native {
+            ui.painter().circle_filled(rect.center(), 5.0, egui::Color32::WHITE);
+        }
+    }
+    let desktop = Desktop { kind: DesktopKind::Other, ssd: None, gtk_theme: None, icon_theme: None };
+    let decision = Decision { frame: Frame::Inset(MacInset::default()), overridden: None, desktop };
+    let windows = Windows::with(InstallSpec::new(ShellInfo::default().os(Os::Mac), Arc::new(FakeSystem::new())).frame(decision));
+    // Whether the view shows a frame of its own, and whether it replayed in the frame.
+    let settled = || {
+        let frame = || {
+            windows.frame(vec![], vec![], |ui| {
+                MemoView::new("held", (), view).show(ui);
+            })
+        };
+        for _ in 0..30 {
+            frame();
+        }
+        let out = frame();
+        let replayed = last_frame_memo_runs(&windows.ctx).iter().any(|(_, _, run)| *run == MemoRun::Replayed);
+        let framed = out.shapes.iter().flat_map(|(_, shapes)| shapes).any(|shape| matches!(shape, egui::Shape::Circle(_)));
+        (framed, replayed)
+    };
+    assert_eq!(settled(), (true, true), "a window's frame");
+    WindowHost::of(&windows.ctx).set_root_over_desktop(true);
+    assert_eq!(settled(), (false, true), "over the desktop the frame is native");
+    WindowHost::of(&windows.ctx).set_root_over_desktop(false);
+    assert_eq!(settled(), (true, true), "a window again, its frame is back");
+}
+
 /// The `main` entry of `store`.
 fn main_entry(store: &Mutex<Store>) -> Option<Placement> {
     store.lock().unwrap().get(craft_window::restore::MAIN)

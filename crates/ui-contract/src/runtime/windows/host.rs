@@ -711,6 +711,7 @@ impl WindowHost {
     /// and gives the lights' place in the interface's points at its current zoom.
     pub fn frame(&self) -> Frame {
         let viewport = pass::current_viewport(&self.ctx);
+        replay::note_input(&self.ctx, inputs::Input::Shell);
         if super::lies_over_desktop(&self.ctx, viewport) {
             return Frame::Native;
         }
