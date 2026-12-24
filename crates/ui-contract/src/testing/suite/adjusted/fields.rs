@@ -2,7 +2,7 @@
 
 use crate::style::{
     Adjust, AnyAdjust, ComponentStyle, FocusLook, HandleLook, IconLook, Insets, LetterCase, MarkerLook, Metrics, ResetMarkLook, ResizeLineLook,
-    RuleLook, RuleWidth, ScrollBarLook, StyleColor, StyleCx, SurfaceLook, SurfaceStyle, TextLook, TrackLook, TypeRole,
+    RuleLook, RuleWidth, ScrollBarLook, StyleColor, StyleCx, SurfaceLook, SurfaceStyle, TextLook, TextWeight, TrackLook, TypeRole,
 };
 use craft_theme::{Stateful, TypeTokens};
 use egui::{Color32, CornerRadius, Vec2};
@@ -333,6 +333,8 @@ pub(super) enum How {
     Wider,
     /// Sets a text in semibold capitals and [`LOUDER`].
     Loud,
+    /// Sets a text in the regular weight, its letters as written.
+    Plain,
     /// Takes a text role this many sizes up, at most to the largest.
     Up(usize),
     /// Changes what has no size: a colour, corners, a switch.
@@ -347,6 +349,7 @@ impl std::fmt::Display for How {
             How::Larger => write!(f, "enlarged"),
             How::Wider => write!(f, "+ {EDGE}"),
             How::Loud => write!(f, "in larger capitals"),
+            How::Plain => write!(f, "in the regular weight as written"),
             How::Up(steps) => write!(f, "{steps} sizes up"),
             How::Other => write!(f, "changed"),
         }
@@ -369,7 +372,7 @@ impl Kind {
             Kind::Size => &[How::Larger],
             Kind::Edge => &[How::Wider],
             Kind::Role => &[How::Up(1), How::Up(2)],
-            Kind::Setting => &[How::Loud],
+            Kind::Setting => &[How::Loud, How::Plain],
             Kind::Corners | Kind::Ink | Kind::Switch => &[],
         }
     }
@@ -418,8 +421,9 @@ impl How {
             }
             (Leaf::Setting(look), How::To(value)) => look.scale = value,
             (Leaf::Setting(look), How::Huge) => look.scale *= TIMES,
+            (Leaf::Setting(look), How::Plain) => (look.case, look.weight) = (Some(LetterCase::AsWritten), Some(TextWeight::Regular)),
             (Leaf::Setting(look), _) => {
-                (look.case, look.strong) = (Some(LetterCase::Upper), true);
+                (look.case, look.weight) = (Some(LetterCase::Upper), Some(TextWeight::Semibold));
                 look.scale *= LOUDER;
             }
             (Leaf::Role(role), How::Up(steps)) => *role = role_above(types, *role, steps),

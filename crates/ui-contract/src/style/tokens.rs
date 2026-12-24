@@ -1,6 +1,6 @@
 //! `UiTokens`: the runtime's egui-ready view of one resolved token set.
 
-use super::{AppIconSet, AppIconSets, IconPacks, Icons};
+use super::{AppIconSet, AppIconSets, IconPacks, Icons, TextWeight};
 use crate::fonts::{SEMIBOLD, StackFacts, TAB_TITLE};
 use crate::primitives::IconSet;
 use craft_theme::{
@@ -166,14 +166,18 @@ impl UiTokens {
     /// otherwise.
     #[cfg(all(feature = "testing", any(test, feature = "suite")))]
     pub(crate) fn font(&self, facts: StackFacts, role: TypeRole, mono: bool) -> FontId {
-        self.font_weighted(facts, role, mono, false)
+        self.font_weighted(facts, role, mono, None)
     }
 
-    /// The font of `role` as [`Self::font`] gives it, in the semibold slot when `strong` and the run is not mono: a
-    /// strong span keeps its role's size.
-    pub(crate) fn font_weighted(&self, facts: StackFacts, role: TypeRole, mono: bool, strong: bool) -> FontId {
+    /// The font of `role` as [`Self::font`] gives it, in the slot of `weight` when there is one and the run is not mono: the
+    /// text keeps its role's size. A condensed face is semibold already.
+    pub(crate) fn font_weighted(&self, facts: StackFacts, role: TypeRole, mono: bool, weight: Option<TextWeight>) -> FontId {
         let style = if mono { self.typography.mono } else { self.typography.get(role) };
-        let slot = if strong && style.font == craft_theme::FontSlot::Ui { craft_theme::FontSlot::UiSemibold } else { style.font };
+        let slot = match (weight, style.font) {
+            (Some(TextWeight::Regular), craft_theme::FontSlot::UiSemibold | craft_theme::FontSlot::UiCondensed) => craft_theme::FontSlot::Ui,
+            (Some(TextWeight::Semibold), craft_theme::FontSlot::Ui) => craft_theme::FontSlot::UiSemibold,
+            (_, slot) => slot,
+        };
         let family = match slot {
             craft_theme::FontSlot::Mono => FontFamily::Monospace,
             craft_theme::FontSlot::Ui => FontFamily::Proportional,

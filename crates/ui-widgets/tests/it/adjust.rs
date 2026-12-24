@@ -7,13 +7,15 @@ use craft_ui::buttons::{Button, ButtonStyle};
 use craft_ui::choice::{SegmentStyle, Segmented};
 use craft_ui::contract::{Bind, Entry, Looks, MemoProps, MemoView, Props as _, Show as _, ShowContainer as _, Sizing};
 use craft_ui::layout_components::{LayoutStyle, Stack};
+use craft_ui::list::{ListRow, ListRowStyle};
 use craft_ui::menu::{MenuItem, MenuItemStyle};
 use craft_ui::pickers::{Select, SelectStyle};
 use craft_ui::popover::Popover;
 use craft_ui::runtime::env::{Env, Overrides, ThemeScope, with_env};
-use craft_ui::style::{Adjust, LetterCase, Stateful, TokenAdjust};
+use craft_ui::style::{Adjust, LetterCase, Stateful, TextWeight, TokenAdjust, TypeRole};
 use craft_ui::testing::windows::FakeSystem;
 use craft_ui::testing::{Fixture, trial};
+use craft_ui::text::{FieldStyle, TextField};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -403,4 +405,36 @@ fn an_app_sets_menu_headings_in_capitals_and_keeps_their_name() {
     let painted: Vec<&str> = fixture.texts().iter().map(|text| text.text.as_str()).collect();
     assert!(painted.contains(&"ADD EFFECT") && painted.contains(&"Blur"), "only the heading is in capitals: {painted:?}");
     assert!(fixture.by_label("Add effect").is_some(), "its name stays as written");
+}
+
+static ROW_STRONG: Adjust<ListRowStyle> = Adjust::new("test.row-strong", |style, _| style.text.role = TypeRole::BodyStrong);
+static ROW_REGULAR: Adjust<ListRowStyle> = Adjust::new("test.row-regular", |style, _| style.text.weight = Some(TextWeight::Regular));
+static FIELD_STRONG: Adjust<FieldStyle> = Adjust::new("test.field-strong", |style, _| style.text.role = TypeRole::BodyStrong);
+static FIELD_REGULAR: Adjust<FieldStyle> = Adjust::new("test.field-regular", |style, _| style.text.weight = Some(TextWeight::Regular));
+
+/// A text in a semibold role that an app sets regular measures and paints as one in the regular role of that size.
+#[trial]
+fn an_app_sets_a_semibold_role_in_the_regular_weight() {
+    let shown = |change: fn(&mut Overrides), show: fn(&mut egui::Ui) -> egui::Rect| {
+        let rect = Rc::new(Cell::new(egui::Rect::NOTHING));
+        let out = rect.clone();
+        let mut fixture = Fixture::new(move |ui| out.set(with_env(ui, change, show)));
+        // Loaded as an app loads them, so there is a semibold face.
+        craft_ui::fonts::load(fixture.ctx(), craft_ui::fonts::deflated_default_definitions());
+        fixture.settle();
+        let text = fixture.texts().iter().find(|text| text.text == "Wavelength").expect("the text is painted").rect;
+        (rect.get().size(), text.width())
+    };
+    let row: fn(&mut egui::Ui) -> egui::Rect = |ui| ListRow::new("Wavelength").show(ui).response.rect;
+    let field: fn(&mut egui::Ui) -> egui::Rect = |ui| TextField::new("Name", Bind::given("Wavelength".to_owned())).show(ui).response.rect;
+    type Case = (fn(&mut egui::Ui) -> egui::Rect, fn(&mut Overrides), fn(&mut Overrides));
+    let cases: [Case; 2] = [
+        (row, |scope| _ = scope.adjust(&ROW_STRONG), |scope| _ = scope.adjust(&ROW_STRONG).adjust(&ROW_REGULAR)),
+        (field, |scope| _ = scope.adjust(&FIELD_STRONG), |scope| _ = scope.adjust(&FIELD_STRONG).adjust(&FIELD_REGULAR)),
+    ];
+    for (show, strong, regular) in cases {
+        let (plain, strong, regular) = (shown(|_| {}, show), shown(strong, show), shown(regular, show));
+        assert_eq!(regular, plain);
+        assert!(strong.1 > plain.1, "{strong:?} in the semibold role, {plain:?} in the regular one");
+    }
 }

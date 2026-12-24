@@ -240,7 +240,7 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ### craft-ui: an app sets a text's capitals, weight and size, and the options of inner controls
 
-- `TextLook` has `case`, `strong` and `scale`, and `TextRun::look` applies them with the role. Every component that has a
+- `TextLook` has `case`, `weight` and `scale`, and `TextRun::look` applies them with the role. Every component that has a
   `TextLook` for a text in its style measures and draws the text with all of it, so an `Adjust` can set menu headings in
   capitals or a tab's label larger. The accessible name stays as written, and text a user edits or copies keeps its
   letters. A look that sets none of the three measures and paints as before.

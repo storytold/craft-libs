@@ -36,8 +36,8 @@ pub(crate) struct Edit<'a> {
     pub role: TypeRole,
     /// The text size in points in place of the role's (`TextOptions::size`).
     pub size: Option<f32>,
-    /// The text is set in the role's semibold face (`TextOptions::strong`).
-    pub strong: bool,
+    /// How heavy the text is set (`TextOptions::weight`).
+    pub weight: Option<crate::style::TextWeight>,
     /// A factor on the size (`TextOptions::scale`).
     pub scale: f32,
     /// A multi-line text starts at the top of the rect (`TextOptions::top`).
@@ -126,7 +126,7 @@ pub(crate) fn show(ui: &mut Ui, env: &crate::runtime::env::Env, edit: Edit<'_>) 
         inline_underline,
         role,
         size,
-        strong,
+        weight,
         scale,
         top,
         ink,
@@ -153,7 +153,7 @@ pub(crate) fn show(ui: &mut Ui, env: &crate::runtime::env::Env, edit: Edit<'_>) 
     // Behind selected text and the selected text itself: the selected-text roles every text surface reads.
     let selection = (tokens.color.state.text_selection, tokens.color.state.text_selection_ink);
     let facts = crate::fonts::stack_facts(ui.ctx());
-    let mut font_id = tokens.font_weighted(facts, role, mono, strong);
+    let mut font_id = tokens.font_weighted(facts, role, mono, weight);
     // A size of the caller's own keeps the role's face, and the optical size follows it. A look's factor on the size
     // leaves the optical size alone, as it does in a label.
     let optical_size = tokens.optical_size(facts, role, mono).map(|role_size| size.unwrap_or(role_size));
@@ -227,7 +227,8 @@ pub(crate) fn show(ui: &mut Ui, env: &crate::runtime::env::Env, edit: Edit<'_>) 
         elided.set(cut);
         galley
     };
-    let hint_family = if mono || !strong { egui::FontFamily::Proportional } else { font_id.family.clone() };
+    let hint_family =
+        if mono || weight != Some(crate::style::TextWeight::Semibold) { egui::FontFamily::Proportional } else { font_id.family.clone() };
     let hint_text = hint.map(|hint| egui::RichText::new(hint).font(FontId::new(font_id.size, hint_family)));
     // A single-line edit runs in a rect one text row tall, or the part's height when that is taller, placed so the
     // text's baseline is `baseline`, else centred on the part's centre line. egui centres the row in the rect, whatever

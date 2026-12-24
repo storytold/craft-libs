@@ -5,7 +5,7 @@ use super::{NodeGraph, NodeGraphStyle};
 use crate::contract::{Bind, Cx, PaintUi, PartsCx, Pointer as _, Remember as _, Role, Styled as _};
 use crate::fonts::FontRef;
 use crate::primitives::{DocRun, DocText, Draw, IconSpec, PaintShape, StrokeWidth, TextRun};
-use crate::style::{DataColor, Flags, StyleColor, TextLook};
+use crate::style::{DataColor, Flags, StyleColor, TextLook, TextWeight};
 use craft_behavior::{
     CancelReason, CanvasTransform, EditEvent, GestureId, HitLevel, HitPriority, IconId, Mixed, PartKey, PointerButton, PressPhase, PressStart,
     PressState, Selection, Sense,
@@ -175,7 +175,7 @@ fn grip_rect(frame: Rect, side: f32) -> Rect {
 /// One run of annotation text in the letter case and weight of `look`, at `size`, in `ink`.
 fn run<'t>(text: &'t str, look: &TextLook, size: f32, ink: StyleColor) -> [DocRun<'t>; 1] {
     let run = DocRun::new(look.cased(text), FontRef::proportional(), size, DataColor::new(ink.egui()));
-    [if look.strong { run.bold() } else { run }]
+    [if look.weight == Some(TextWeight::Semibold) { run.bold() } else { run }]
 }
 
 /// Where a note shown at `frame` covers: its rect, taller where its text wrapped to the rect's width runs on.

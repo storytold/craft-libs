@@ -449,6 +449,22 @@ impl SurfaceLook {
     }
 }
 
+/// How heavy a text is set.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum TextWeight {
+    /// The interface face's regular weight.
+    Regular,
+    /// Its semibold weight.
+    Semibold,
+}
+
+/// `scale` as a factor on a text's size, or 1 for one no text can be set at.
+#[inline]
+pub(crate) fn usable_factor(scale: f32) -> f32 {
+    if scale.is_finite() && scale > 0.0 { scale } else { 1.0 }
+}
+
 /// A component's text. The component lays it out and draws it with `TextRun::look`, which applies all of it but the
 /// colour.
 #[derive(Clone, Debug, PartialEq)]
@@ -464,8 +480,9 @@ pub struct TextLook {
     /// or copies (a text or number field's value, a selectable text) takes no capitals from here, as its letters are the
     /// value; a field's placeholder, unit and other fixed text do.
     pub case: Option<craft_theme::LetterCase>,
-    /// Set in the role's semibold face. A monospace text has one weight and stays as it is.
-    pub strong: bool,
+    /// How heavy the text is set; `None` sets it as the role does. A stretch that a component sets apart in semibold stays
+    /// so. A monospace text has one weight and stays as it is.
+    pub weight: Option<TextWeight>,
     /// A factor on the role's size. One that is not above zero, or not finite, counts as 1.
     pub scale: f32,
 }
@@ -473,7 +490,7 @@ pub struct TextLook {
 impl TextLook {
     /// A text look.
     pub fn new(role: TypeRole, color: Stateful<StyleColor>) -> Self {
-        TextLook { role, color, ground: None, case: None, strong: false, scale: 1.0 }
+        TextLook { role, color, ground: None, case: None, weight: None, scale: 1.0 }
     }
 
     /// This look in `role`: its colour, case, weight and factor on the size stay.
@@ -495,16 +512,16 @@ impl TextLook {
         TextLook { case: self.case.filter(|case| *case != craft_theme::LetterCase::Upper), ..self.clone() }
     }
 
-    /// This look for a text that a component shows among a host's own, set in `host`: the host's case where this look
-    /// names none, its weight, and its size on top of this look's. The role and the colour stay this look's.
+    /// This look for a text that a component shows among a host's own, set in `host`: the host's case and weight where
+    /// this look names none, and its size on top of this look's. The role and the colour stay this look's.
     #[must_use]
     pub fn set_in(&self, host: &TextLook) -> Self {
-        TextLook { case: self.case.or(host.case), strong: self.strong || host.strong, scale: self.factor() * host.factor(), ..self.clone() }
+        TextLook { case: self.case.or(host.case), weight: self.weight.or(host.weight), scale: self.factor() * host.factor(), ..self.clone() }
     }
 
     /// The factor the text's size takes: [`scale`](Self::scale), or 1 for one no text can be set at.
     pub fn factor(&self) -> f32 {
-        if self.scale.is_finite() && self.scale > 0.0 { self.scale } else { 1.0 }
+        usable_factor(self.scale)
     }
 
     /// The height of a line of the text: the role's line height at the look's size.
@@ -526,7 +543,7 @@ impl TextLook {
     /// What the size of a laid-out text depends on, as the key of a size a component keeps: all of the look but its
     /// colours.
     pub fn layout_key(&self) -> impl std::hash::Hash + Eq + 'static {
-        (self.role, self.case, self.strong, self.factor().to_bits())
+        (self.role, self.case, self.weight, self.factor().to_bits())
     }
 
     /// How the letters are set: the look's own case, or the role's.

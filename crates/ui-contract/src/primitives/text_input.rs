@@ -2,7 +2,7 @@
 
 use crate::primitives::{ColorRanges, TextLayout, Wrap};
 use crate::runtime::env::{Label, Message};
-use crate::style::{Ink, LetterCase, Stateful, StyleColor, TextLook};
+use crate::style::{Ink, LetterCase, Stateful, StyleColor, TextLook, TextWeight};
 use craft_behavior::{PartKey, TextPos};
 use craft_theme::TypeRole;
 use egui::Rect;
@@ -100,8 +100,8 @@ pub struct TextOptions {
     /// it, since a role's line height no longer measures the text: a single-line part centres that row on the part
     /// rather than on the role's baseline, which a row taller than the role's would leave.
     pub size: Option<f32>,
-    /// The text is set in the role's semibold face; a monospace text has one weight.
-    pub strong: bool,
+    /// How heavy the text is set; `None` sets it as the role does. A monospace text has one weight.
+    pub weight: Option<TextWeight>,
     /// A factor on the text's size, the role's or [`size`](Self::size).
     pub scale: f32,
     /// The text's colour per state; `None` takes the surface's ink. [`ink`](Self::ink) and a disabled part's colour come
@@ -311,7 +311,7 @@ impl Default for TextOptions {
             mono: false,
             role: TypeRole::Body,
             size: None,
-            strong: false,
+            weight: None,
             scale: 1.0,
             color: None,
             placeholder_case: None,
@@ -378,7 +378,7 @@ impl TextOptions {
             TypeRole::Mono => self.mono = true,
             role => self.role = role,
         }
-        self.strong = look.strong;
+        self.weight = look.weight;
         self.scale = look.factor();
         self.color = Some(Box::new(look.color.clone()));
         self.placeholder_case = Some(look.letter_case());

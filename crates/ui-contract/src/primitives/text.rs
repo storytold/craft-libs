@@ -5,7 +5,7 @@ use crate::runtime::egui::memory::{self, FastMap};
 use crate::runtime::egui::text_layout;
 pub use crate::style::Span;
 use crate::style::text_measure::{paragraph_job, span_format};
-use crate::style::{DataColor, LetterCase, StyleColor, TypeRole, UiTokens};
+use crate::style::{DataColor, LetterCase, StyleColor, TextWeight, TypeRole, UiTokens};
 use craft_behavior::layout_memory::measure_tolerance;
 use craft_i18n::Direction;
 use craft_theme::variant::Tone;
@@ -58,6 +58,8 @@ pub struct TextRun<'a> {
     pub size_scale: f32,
     /// The look's own factor on the role's size ([`look`](Self::look)).
     pub(super) look_scale: f32,
+    /// The weight the look sets the run in, but for the spans that are semibold themselves.
+    pub(super) weight: Option<TextWeight>,
     /// Each span's text as it is written, where the look set capitals that its role does not: what a tooltip and assistive
     /// technology get of a run that is cut, and what a selection copies.
     pub(super) written: Option<Vec<String>>,
@@ -82,6 +84,7 @@ impl<'a> TextRun<'a> {
             link_color: None,
             size_scale: 1.0,
             look_scale: 1.0,
+            weight: None,
             written: None,
         }
     }
@@ -116,16 +119,22 @@ impl<'a> TextRun<'a> {
         // design: allow[style/text-role](the one place a run takes a look apart)
         self.role = look.role;
         self.look_scale = look.factor();
-        for span in &mut self.spans {
-            span.strong |= look.strong;
+        self.weight = look.weight;
+        if self.written.is_some() || look.letter_case() == LetterCase::Upper {
+            self.set_case(look.letter_case());
         }
-        self = self.as_written().into_owned();
-        if look.letter_case() == LetterCase::Upper {
+        self
+    }
+
+    // Apart from `look`, which every text passes through and few set in capitals.
+    #[cold]
+    fn set_case(&mut self, case: LetterCase) {
+        self.uncapitalize();
+        if case == LetterCase::Upper {
             let written = (self.role.letter_case() != LetterCase::Upper).then(|| self.spans.iter().map(|span| span.text.to_string()).collect());
             self.capitalize();
             self.written = written;
         }
-        self
     }
 
     fn capitalize(&mut self) {
@@ -137,13 +146,18 @@ impl<'a> TextRun<'a> {
     /// This run without the capitals its look set: a text the user selects and copies is its letters. The capitals of its
     /// role stay.
     pub(crate) fn as_written(&self) -> Cow<'_, TextRun<'a>> {
-        let Some(written) = &self.written else { return Cow::Borrowed(self) };
-        let mut run = self.clone();
-        for (span, written) in run.spans.iter_mut().zip(written) {
-            span.text = Cow::Owned(written.clone());
+        if self.written.is_none() {
+            return Cow::Borrowed(self);
         }
-        run.written = None;
+        let mut run = self.clone();
+        run.uncapitalize();
         Cow::Owned(run)
+    }
+
+    fn uncapitalize(&mut self) {
+        for (span, written) in self.spans.iter_mut().zip(self.written.take().into_iter().flatten()) {
+            span.text = Cow::Owned(written);
+        }
     }
 
     /// Sets the colour of the run's link spans.
@@ -528,6 +542,7 @@ impl LayoutQuery<'_> {
                 link_color: self.run.link_color,
                 size_scale: self.run.size_scale,
                 look_scale: self.run.look_scale,
+                weight: self.run.weight,
                 written: self.run.written.clone(),
             },
             tokens: self.tokens,
@@ -774,7 +789,7 @@ impl TextRun<'_> {
                 base
             };
             let background = if span.highlight { to_color(env.tokens.color.state.r#match) } else { Color32::TRANSPARENT };
-            let mut format = span_format(env.tokens, env.fonts, self.role, span, color, background);
+            let mut format = span_format(env.tokens, env.fonts, (self.role, self.weight), span, color, background);
             format.font_id.size *= self.scale();
             if span.underline {
                 format.underline = egui::Stroke::new(env.tokens.stroke.thin, color);
