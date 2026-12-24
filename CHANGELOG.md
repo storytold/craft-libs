@@ -673,6 +673,13 @@ even when the embedding binary disables defaults.
   with `StrokeCells::invalid_entries`, off by default; the Shape panel is unchanged.
 - `NumberCodec::keeps_leading_number`, off by default, and `Reader::leading_number` read that number.
 
+### craft-draw: an emptied Brush or Shape bar field is reported
+
+- The Brush's Flow and Smoothing and the Shape bar's stroke width, Rectangle Radius and Weight, emptied and committed,
+  keep their value as before and now report it in `out_of_range`, so an app that shows its range alert for that shows
+  it here too (storytold/photocraft#28397). An emptied Polygon Sides is in the new `ShapeBarOutput::emptied`, and
+  `StrokeCells` reports an emptied width in the new `StrokeCellsOutput::emptied`.
+
 ### craft-ui-contract: a layer that resizes by its corners only
 
 - New `Resize::corners_only` field and `Overlay::resize_corners_only`, off by default, so existing layers are

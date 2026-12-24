@@ -477,15 +477,16 @@ fn a_drag_on_a_shape_bar_field_leaves_the_value_and_its_caption_scrubs() {
 struct SidesHost {
     settings: ShapeToolSettings,
     alerts: Vec<RangeAlert>,
+    emptied: Vec<RangeAlert>,
 }
 
 /// The options bar of `kind` with its Sides field bound to the host's settings.
 fn sides_bar(kind: ShapeKind) -> (Fixture, Rc<RefCell<SidesHost>>) {
-    let host = Rc::new(RefCell::new(SidesHost { settings: ShapeToolSettings::default(), alerts: Vec::new() }));
+    let host = Rc::new(RefCell::new(SidesHost { settings: ShapeToolSettings::default(), alerts: Vec::new(), emptied: Vec::new() }));
     let shown = Rc::clone(&host);
     let mut fixture = Fixture::new(move |ui| {
         let mut held = shown.borrow_mut();
-        let SidesHost { settings, alerts } = &mut *held;
+        let SidesHost { settings, alerts, emptied } = &mut *held;
         let look = ShapeAppearance::new(Paint::None, Paint::None, 0.0);
         let out = Bar::new("Shape options", BarKind::Options).show(ui, |ui, _| ShapeBar::new(kind, settings, &look, 72.0).show(ui)).inner;
         let Some(out) = out else { return };
@@ -493,6 +494,7 @@ fn sides_bar(kind: ShapeKind) -> (Fixture, Rc<RefCell<SidesHost>>) {
             settings.sides = *n;
         }
         alerts.extend(out.out_of_range);
+        emptied.extend(out.emptied);
     });
     fixture.settle();
     (fixture, host)
@@ -605,6 +607,28 @@ fn the_bar_s_weight_reports_text_it_cannot_read_and_keeps_its_leading_number() {
     }
     type_into(&mut fixture, "Weight", "25");
     assert_eq!((host.borrow().weight, host.borrow().invalid.len()), (25.0, 3), "a number reports nothing");
+}
+
+/// photocraft#28397: a cell emptied and committed keeps its value. The stroke width, the Rectangle's Radius and the
+/// Weight report that as out of range, the Polygon's Sides as emptied; the Triangle's Radius and the Star's points were
+/// not measured and report nothing.
+#[trial]
+fn an_emptied_shape_bar_cell_keeps_its_value_and_reports_it_once() {
+    for (kind, label, out_of_range, emptied) in [
+        (ShapeKind::Rectangle, "Stroke width", 1, 0),
+        (ShapeKind::Rectangle, "Radius", 1, 0),
+        (ShapeKind::Line, "Weight", 1, 0),
+        (ShapeKind::Polygon, "Sides", 0, 1),
+        (ShapeKind::Triangle, "Radius", 0, 0),
+        (ShapeKind::Star, "Sides", 0, 0),
+    ] {
+        let (mut fixture, host) = sides_bar(kind);
+        let before = shown(&fixture, label);
+        type_into(&mut fixture, label, "");
+        assert_eq!(shown(&fixture, label), before, "{kind:?} {label}: the value is back");
+        let host = host.borrow();
+        assert_eq!((host.alerts.len(), host.emptied.len()), (out_of_range, emptied), "{kind:?} {label}: {:?} {:?}", host.alerts, host.emptied);
+    }
 }
 
 #[trial]
