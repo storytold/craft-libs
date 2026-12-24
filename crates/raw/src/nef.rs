@@ -12,7 +12,7 @@
 //! is exactly three bytes per pixel, Nikon small raw ([`small_raw`]); the D1X's genuinely Huffman-coded strip stays
 //! refused.
 
-use crate::shared::white_from_data_sourced;
+use crate::shared::{active_rows, white_from_data_sourced};
 use crate::tiffraw::{Packing, check_image, read_image};
 use crate::{BlackLevel, Camera, Cfa, ColorData, Limits, Mode, OpcodeLists, Orientation, RawData, RawError, RawFormat, RawImage, Rect, Result};
 use crate::{coolpix, nefc};
@@ -421,10 +421,9 @@ pub(crate) fn decode(bytes: &[u8], mode: Mode, limits: &Limits) -> Result<RawIma
         // fixed, so the header probe and the full decode agree
         _ if cygm => (coolpix::CYGM_WHITE, crate::LevelSource::Fallback),
         (Some(white), _) => (white, crate::LevelSource::Fallback),
-        (None, Mode::Full) => lowest_colour_white(samples, w, crop, &cfa, bits).unwrap_or_else(|| {
-            let inside = samples.chunks_exact(w.max(1)).skip(crop.y).take(crop.height).filter_map(|row| row.get(crop.x..crop.x + crop.width));
-            white_from_data_sourced(&inside.flatten().copied().collect::<Vec<u16>>(), bits)
-        }),
+        (None, Mode::Full) => {
+            lowest_colour_white(samples, w, crop, &cfa, bits).unwrap_or_else(|| white_from_data_sourced(&active_rows(samples, w, crop), bits))
+        }
         (None, Mode::Header) => (((1u32 << bits.clamp(1, 16)) - 1) as f32, crate::LevelSource::Fallback),
     };
     let pixel_aspect = pixel_aspect_of(raw);
