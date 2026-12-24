@@ -10,6 +10,7 @@ use crate::geometry::path_of;
 use crate::limits::Budget;
 use crate::model::{Arrowhead, Pt};
 use crate::riff::Chunk;
+use crate::tiles::path_box;
 
 /// Head units in one outline width (R96).
 const UNITS: f64 = 127_000.0;
@@ -56,10 +57,9 @@ impl<'b> HeadChunk<'b> {
         while let (Some(x), Some(y)) = (r.i32(), r.i32()) {
             at.push(Pt { x: f64::from(x) / UNITS, y: f64::from(y) / UNITS });
         }
-        // The line ends at its own end or under the head, whatever the record says.
-        let back = at.iter().map(|p| -p.x).fold(0.0, f64::max);
         let path = path_of(&at, types);
-        Ok((!path.subpaths.is_empty()).then(|| Arrowhead { path, stop: (f64::from(stop) / UNITS).clamp(0.0, back) }))
+        // The line ends at its own end or under the head, whatever the record says.
+        Ok(path_box(&path).map(|[left, ..]| Arrowhead { path, stop: (f64::from(stop) / UNITS).clamp(0.0, (-left).max(0.0)) }))
     }
 
     /// The bytes of the points, their type bytes, and how far the line stops from its end: the
@@ -113,6 +113,25 @@ mod tests {
             let b = arrow(9, false, stored, &points, 1);
             let head = HeadChunk::new(b"arrw", &b).unwrap().1.read(&mut budget()).unwrap().unwrap();
             assert_eq!(head.stop, stop, "{stored}");
+        }
+    }
+
+    /// Points that the head's path leaves out, and the control points of a curve, may lie behind
+    /// the back of what it draws.
+    #[test]
+    fn the_back_of_the_head_is_where_its_path_reaches() {
+        let triangle = [(-6.0, 3.0, 0x04), (0.0, 0.0, 0x44), (-6.0, -3.0, 0x44), (-6.0, 3.0, 0x4C)];
+        // A move without a segment, and a control point that no curve ends.
+        let alone = [&triangle[..], &[(-100.0, 0.0, 0x04)]].concat();
+        let unended = [&triangle[..], &[(-100.0, 0.0, 0xC4)]].concat();
+        // A curve that reaches three quarters of the way to its control points.
+        let bow = vec![(0.0, 3.0, 0x04), (-8.0, 3.0, 0xC4), (-8.0, -3.0, 0xC4), (0.0, -3.0, 0x84)];
+        for (points, back) in [(alone, 6.0), (unended, 6.0), (bow, 6.0)] {
+            for (stored, stop) in [(5.0, 5.0), (7.0, back), (50.0, back)] {
+                let b = arrow(9, false, stored, &points, 1);
+                let head = HeadChunk::new(b"arrw", &b).unwrap().1.read(&mut budget()).unwrap().unwrap();
+                assert_eq!((head.stop, head.path.subpaths.len()), (stop, 1), "{stored} {points:?}");
+            }
         }
     }
 
