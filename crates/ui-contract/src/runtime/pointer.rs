@@ -799,6 +799,16 @@ pub fn mods(ctx: &Context) -> Mods {
     with_pass_raw(ctx, |pointer| pointer.frame.as_ref().map_or(Mods::NONE, |frame| frame.mods))
 }
 
+/// The modifiers held in `viewport` in its latest pass, as [`mods`] gives those of the running one; none once the viewport
+/// is closed. A canvas asks it for a momentary hold that began in another window.
+#[doc(hidden)]
+pub fn mods_in(ctx: &Context, viewport: ViewportId) -> Mods {
+    crate::runtime::replay::note_input(ctx, Input::Modifiers);
+    PerViewport::<Stamped<Arc<PassPointer>>>::with_existing(ctx, viewport, |record| record.value().frame.as_ref().map(|frame| frame.mods))
+        .flatten()
+        .unwrap_or(Mods::NONE)
+}
+
 /// The press state of a pass: the buttons held, and the primary press and the release the pass brought.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]

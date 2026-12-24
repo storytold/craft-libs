@@ -475,10 +475,11 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         }
     }
 
-    /// Where the item `key` shows its label this pass: a slow click waiting on it counts only when it landed there.
-    pub(super) fn slow_click_label(&mut self, key: &C::Key, label: Rect) {
+    /// Where the item `key` shows its label this pass, if it has one: a slow click waiting on it counts only when it
+    /// landed there, so a tile without a caption opens no rename.
+    pub(super) fn slow_click_label(&mut self, key: &C::Key, label: Option<Rect>) {
         if let Some(slow) = self.drags.slow.as_mut().filter(|slow| slow.key == *key && slow.released.is_none()) {
-            slow.on_label = label.contains(slow.at);
+            slow.on_label = label.is_some_and(|label| label.contains(slow.at));
         }
     }
 

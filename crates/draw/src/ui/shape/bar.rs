@@ -185,7 +185,7 @@ impl<'a> ShapeBar<'a> {
                     ShapeChange::CornerRadius as fn(f64) -> ShapeChange,
                 )),
                 ShapeKind::Polygon => Some((
-                    NumberCell::count(&units, "sides", &words.sides, f64::from(settings.sides), SIDES_RANGE),
+                    NumberCell::count(&units, "sides", &words.sides, f64::from(settings.sides), SIDES_RANGE).whole_typing(),
                     sides_change as fn(f64) -> ShapeChange,
                 )),
                 // A star's points: 3 to 20, as Photoshop's bar (photocraft#16867).

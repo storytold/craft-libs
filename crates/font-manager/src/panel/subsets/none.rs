@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use craft_host::Wake;
 
-use super::{Row, SubsetFont};
+use super::{PreviewText, Row, SubsetFont};
 use crate::index::{Family, FontFile, Index};
 use crate::store::Installer;
 
@@ -34,7 +34,7 @@ impl Subsets {
         false
     }
 
-    pub(crate) fn draws_detail(&self, _: &Index, _: &Family, _: &str) -> bool {
+    pub(crate) fn draws_detail(&self, _: &Index, _: &Family, _: PreviewText<'_>) -> bool {
         false
     }
 
@@ -50,11 +50,11 @@ impl Subsets {
 
     pub(crate) fn typed(&mut self, _: String) {}
 
-    pub(crate) fn font(&self, _: &Index, _: &Row<'_>) -> Option<SubsetFont> {
+    pub(crate) fn font(&self, _: &Index, _: &Row<'_>) -> Option<(SubsetFont, bool)> {
         None
     }
 
-    pub(crate) fn detail_font(&self, _: &Index, _: &Family, _: &FontFile, _: &str) -> Option<SubsetFont> {
+    pub(crate) fn detail_font(&self, _: &Index, _: &Family, _: &FontFile, _: PreviewText<'_>) -> Option<(SubsetFont, bool)> {
         None
     }
 
@@ -64,7 +64,7 @@ impl Subsets {
 
     pub(crate) fn request(&mut self, _: &Index, _: usize, _: &[Option<Row<'_>>], _: Range<usize>) {}
 
-    pub(crate) fn request_detail(&mut self, _: Option<(&Index, &Family, &str)>, _: &[usize]) {}
+    pub(crate) fn request_detail(&mut self, _: Option<(&Index, &Family, PreviewText<'_>)>, _: &[usize]) {}
 
     pub(crate) fn cancel_all(&mut self) {}
 }
