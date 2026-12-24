@@ -108,8 +108,25 @@ fn boxes_outside_the_page_or_empty_as_written_are_refused() {
     for trim in [[-1.0, 0.0, 100.0, 80.0], [0.0, 0.0, 101.0, 80.0], [50.0, 0.0, 50.004, 80.0], [f64::NAN, 0.0, 100.0, 80.0]] {
         assert!(with([100.0, 80.0], trim).is_err(), "{trim:?}");
     }
-    for size in [[0.0, 80.0], [f64::INFINITY, 80.0], [f64::NAN, 80.0]] {
+    for size in [[0.0, 80.0], [f64::INFINITY, 80.0], [f64::NAN, 80.0], [1e40, 80.0]] {
         assert!(with(size, [0.0, 0.0, 1.0, 1.0]).is_err(), "{size:?}");
+    }
+}
+
+/// What would be written as a broken date, integer or empty title is refused instead.
+#[test]
+fn values_the_file_cannot_hold_are_refused() {
+    for standard in EVERY {
+        let (p, i) = (page(image(4, None)), info(standard));
+        for title in ["", " \n"] {
+            assert!(write(&p, &Info { title: title.into(), ..i.clone() }, Limits::default()).is_err(), "{standard:?}: title {title:?}");
+        }
+        for created in [DateTime::<Utc>::MIN_UTC, DateTime::<Utc>::MAX_UTC] {
+            assert!(write(&p, &Info { created, ..i.clone() }, Limits::default()).is_err(), "{standard:?}: {created}");
+        }
+        let packed = |width| PdfImage { width, height: 1, channels: 1, data: ImageData::Flate { bits: 8, data: vec![0] }, icc: None };
+        assert!(write(&page(packed(i32::MAX as u32)), &i, Limits::default()).is_ok());
+        assert!(write(&page(packed(i32::MAX as u32 + 1)), &i, Limits::default()).is_err(), "{standard:?}: width");
     }
 }
 
@@ -117,7 +134,8 @@ fn boxes_outside_the_page_or_empty_as_written_are_refused() {
 fn byte_budgets_hold() {
     let (p, i) = (page(image(4, None)), info(Standard::PdfX4));
     let all = write(&p, &i, Limits::default()).unwrap();
-    let input = 24 + i.output_intent.icc.len();
+    let input =
+        24 + i.output_intent.icc.len() + [&i.title, &i.creator, &i.producer, &i.output_intent.condition].map(|s| s.len()).iter().sum::<usize>();
     let limited = |input_bytes, output_bytes| write(&p, &i, Limits { input_bytes, output_bytes });
     assert_eq!(limited(input, all.len()).unwrap(), all);
     assert!(limited(input - 1, all.len()).is_err() && limited(input, all.len() - 1).is_err());

@@ -13,7 +13,7 @@
 //! Sources: ISO 15930-1, -3 and -7, ISO 32000-1:2008 (§14.11.2 page boxes, §14.11.5 output
 //! intents, §14.4 file identifiers). Own design.
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Datelike, Utc};
 
 use super::print::{ImageData, Limits, OutputIntent, PdfImage, Writer, account, deflate_at, text};
 use crate::settings::Standard;
@@ -35,6 +35,7 @@ pub struct Info {
     pub standard: Standard,
     /// The printing condition: a CMYK output profile.
     pub output_intent: OutputIntent,
+    /// Not empty: every PDF/X file has a title.
     pub title: String,
     /// The application the page was made in.
     pub creator: String,
@@ -113,7 +114,9 @@ fn xmp_packet(info: &Info, title: &str, version: &str, id: &str) -> String {
 fn check(page: &Page, info: &Info) -> Result<(), String> {
     let name = info.standard.label();
     let [width, height] = page.size;
-    if !(width.is_finite() && height.is_finite() && width > 0.0 && height > 0.0) {
+    // The largest number a PDF reader has to know is a single-precision one.
+    let usable = |v: f64| v > 0.0 && v <= f64::from(f32::MAX);
+    if !(usable(width) && usable(height)) {
         return Err("the page has no usable size".into());
     }
     // As written: a box that is positive only before rounding would be empty in the file.
@@ -123,7 +126,17 @@ fn check(page: &Page, info: &Info) -> Result<(), String> {
     if x0 < 0.0 || y0 < 0.0 || x1 <= x0 || y1 <= y0 || x1 > written(width)? || y1 > written(height)? {
         return Err("the trim box must be a rectangle inside the page".into());
     }
+    // A PDF integer has 32 bits with its sign.
+    if [page.image.width, page.image.height].iter().any(|side| i32::try_from(*side).is_err()) {
+        return Err(format!("{name}: the image is larger than a PDF file can say"));
+    }
     page.image.check_samples()?;
+    if info_text(&info.title).trim().is_empty() {
+        return Err(format!("{name}: the document needs a title"));
+    }
+    if !(0..=9999).contains(&info.created.year()) {
+        return Err(format!("{name}: the creation date needs a year of four digits"));
+    }
     if info.output_intent.channels != 4 {
         return Err(format!("{name}: the output profile must be CMYK"));
     }
@@ -153,7 +166,8 @@ pub fn write(page: &Page, info: &Info, limits: Limits) -> Result<Vec<u8>, String
         ImageData::Raw { samples, .. } => samples,
         ImageData::Jpeg(data) | ImageData::Flate { data, .. } => data,
     };
-    for bytes in [samples.len(), image.icc.as_ref().map_or(0, |icc| icc.len()), info.output_intent.icc.len()] {
+    let texts = [&info.title, &info.creator, &info.producer, &info.output_intent.condition].map(|text| text.len());
+    for bytes in [samples.len(), image.icc.as_ref().map_or(0, |icc| icc.len()), info.output_intent.icc.len()].into_iter().chain(texts) {
         account(&mut input, bytes, limits.input_bytes)?;
     }
     // Level 3: level 1 writes static Huffman blocks only, which are much bigger on photos, and
