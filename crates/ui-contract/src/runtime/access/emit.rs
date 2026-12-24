@@ -380,6 +380,11 @@ pub(crate) fn report(ctx: &Context, own: &Own<'_>) {
     declare_actions(&mut spec, own.focusable, own.clickable, own.context_menu, numeric, access.variable_steps);
     declare_scroll_actions(&mut spec, (own.scrolls.0 || access.pans.0, own.scrolls.1 || access.pans.1));
     custom_actions(&mut spec, &access.custom_actions);
+    // Assistive technology passes over a generic container, so it offers no action: the parts under it carry theirs.
+    if own.role == NodeRole::GenericContainer {
+        spec.actions.clear();
+        spec.custom_actions.clear();
+    }
     write_node(ctx, own.id, &spec);
     // The flag rides beside the node, not in it: the description merges the tip with other texts and hides whether
     // one was there.

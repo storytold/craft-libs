@@ -25,8 +25,8 @@ icu_provider_blob = { version = "~2.3", default-features = false, features = ["a
 writeable = "0.6"
 log = "0.4"
 sys-locale = "0.3"
-# The system's UTC offset at a moment (`DateTime::from_unix` with `TimeZone::Local`).
-chrono = { workspace = true, features = ["clock"] }
+# Calendar days (`CalendarDate`).
+jiff = { workspace = true }
 icu_normalizer = "~2.3"
 icu_properties = "~2.3"
 # Generated data fits one ICU4X minor version; data/generate-collation.sh names its datagen.
@@ -35,6 +35,10 @@ unicode-bidi = "0.3"
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 brotli-decompressor = { version = "6", default-features = false, features = ["std"] }
+
+# The browser's `Date`, for the local offset.
+[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
+js-sys = { version = "0.3", optional = true }
 
 [build-dependencies]
 brotli = { version = "9", default-features = false, features = ["std"] }
@@ -47,8 +51,20 @@ brotli-decompressor = { version = "6", default-features = false, features = ["st
 craft-testkit = { workspace = true }
 wasmi = { version = "2", default-features = false, features = ["std", "validate", "portable-dispatch"] }
 
-# The regional format (Region::system); safe registry reads, MIT OR Apache-2.0.
+# The system's UTC offset at a moment (`DateTime::from_unix` with `TimeZone::Local`): the zone of `TZ` or
+# `/etc/localtime`, read from the system's time zone files, or the one iana-time-zone finds when those can't be read.
+[target.'cfg(unix)'.dependencies]
+iana-time-zone = "0.1"
+jiff = { workspace = true, features = ["tzdb-zoneinfo"] }
+
+# Android keeps its time zone files in one.
+[target.'cfg(target_os = "android")'.dependencies]
+jiff = { workspace = true, features = ["tzdb-concatenated"] }
+
+# The regional format (Region::system) by safe registry reads, and the UTC offset by Windows' own zones, for which jiff
+# would bundle a time zone database. Both MIT OR Apache-2.0.
 [target.'cfg(windows)'.dependencies]
+time = { version = "0.3.55", default-features = false, features = ["local-offset"] }
 windows-registry = "0.6"
 
 # The current locale (Region::system); already in the apps' Cargo.lock through eframe.
@@ -59,9 +75,9 @@ objc2-foundation = { version = "0.3.2", default-features = false, features = ["s
 # Locale sorting (`collate`), with ICU4X collation data for the suite's locales embedded.
 collate = ["dep:icu_collator", "icu_provider/serde", "icu_provider_blob/alloc"]
 # The page's JavaScript on wasm32-unknown-unknown: the browser's languages (sys-locale) and its
-# `Date` for the local offset (chrono). Without this feature these services default to English
+# `Date` for the local offset (js-sys). Without this feature these services default to English
 # and UTC there. On WASI, `js` also enables sys-locale's JavaScript provider.
-js = ["chrono/wasmbind", "sys-locale/js"]
+js = ["dep:js-sys", "sys-locale/js"]
 
 [lints]
 workspace = true
