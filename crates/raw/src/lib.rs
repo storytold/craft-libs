@@ -324,7 +324,8 @@ pub struct Camera {
     /// DNG `UniqueCameraModel`.
     pub unique_model: Option<String>,
     /// Capture time as Unix seconds on the camera's local clock, for containers that state it outside Exif
-    /// (CRW's TimeStamp record). `None` for TIFF-based raws: their Exif block has it.
+    /// (CRW's TimeStamp record, LRI's capture time). `None` for TIFF-based raws, whose Exif block has it, and for a
+    /// clock outside 1970-2200.
     pub capture_unix: Option<i64>,
 }
 
@@ -419,6 +420,22 @@ impl RawFormat {
     }
 }
 
+/// Whether `bytes` start with an LRI block header: `LELR`, then a block length, message offset and message length
+/// that fit together. The magic alone is also two stitches of a headerless Melco EXP embroidery file. The block may be
+/// longer than `bytes`, which may be only the start of the file, but no block reaches 1 TiB.
+fn lri_header(bytes: &[u8]) -> bool {
+    let Some((head, _)) = bytes.split_first_chunk::<32>() else { return false };
+    let int = |at: usize, n: usize| head.iter().skip(at).take(n).rev().fold(0u64, |v, &b| (v << 8) | u64::from(b));
+    let (len, msg_at, msg_len) = (int(4, 8), int(12, 8), int(20, 4));
+    head.starts_with(b"LELR") && (32..1 << 40).contains(&len) && msg_at.checked_add(msg_len).is_some_and(|end| end <= len)
+}
+
+/// Whether a camera's clock reading is a capture time: before 1970 or after 2200 is a garbage clock.
+#[cfg(any(feature = "crw", feature = "lri"))]
+fn plausible_capture_time(t: i64) -> bool {
+    chrono::DateTime::from_timestamp(t, 0).is_some_and(|c| (1970..=2200).contains(&chrono::Datelike::year(&c)))
+}
+
 /// Recognise a raw file from its first bytes / TIFF structure.
 pub fn probe(bytes: &[u8]) -> Option<RawFormat> {
     if bytes.len() >= 12 && &bytes[4..12] == b"ftypcrx " {
@@ -439,7 +456,7 @@ pub fn probe(bytes: &[u8]) -> Option<RawFormat> {
     if bytes.starts_with(b"FOVb") {
         return Some(RawFormat::X3f);
     }
-    if bytes.starts_with(b"LELR") {
+    if lri_header(bytes) {
         return Some(RawFormat::Lri);
     }
     // (either byte order: the rule of craft-crw, the CRW decoder)

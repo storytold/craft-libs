@@ -44,6 +44,7 @@ use crate::{
     BlackLevel, Camera, Cfa, ColorData, LevelSource, LevelSources, Limits, Matrix3, Mode, OpcodeLists, Orientation, RawData, RawError, RawFormat,
     RawImage, Rect, Result,
 };
+use std::borrow::Cow;
 
 const MAGIC: &[u8; 4] = b"LELR";
 const HEADER: usize = 32;
@@ -77,6 +78,15 @@ enum Val<'a> {
 /// beyond the file, however many fields it packs.
 #[derive(Clone, Copy, Debug, Default)]
 struct Msg<'a>(&'a [u8]);
+
+/// A singular sub-message: its bytes in the file, or a joined copy when the file splits it over several fields.
+struct SubMsg<'a>(Cow<'a, [u8]>);
+
+impl SubMsg<'_> {
+    fn msg(&self) -> Msg<'_> {
+        Msg(&self.0)
+    }
+}
 
 /// The fields of a message in file order; ends after the first malformed field.
 struct Fields<'a> {
@@ -201,13 +211,25 @@ impl<'a> Msg<'a> {
         self.all(num).filter_map(|v| if let Val::Bytes(b) = v { Some(b) } else { None }).map(Msg::parse)
     }
 
-    /// The first sub-message `num`, once every one of them is checked.
-    fn sub(&self, num: u64) -> Result<Option<Msg<'a>>> {
-        let mut first = None;
+    /// The singular sub-message `num`, once every occurrence is checked. Protocol buffers merge the occurrences of a
+    /// singular message, which reading their joined bytes as one message does; a single one is read in place.
+    fn sub(&self, num: u64) -> Result<Option<SubMsg<'a>>> {
+        let (mut first, mut count, mut len) = (None, 0usize, 0usize);
         for m in self.subs(num) {
-            first = first.or(Some(m?));
+            let Msg(b) = m?;
+            first = first.or(Some(b));
+            count += 1;
+            len += b.len();
         }
-        Ok(first)
+        if count < 2 {
+            return Ok(first.map(|b| SubMsg(Cow::Borrowed(b))));
+        }
+        let mut joined = Vec::new();
+        joined.try_reserve_exact(len).map_err(|_| RawError::Limit("LRI message allocation"))?;
+        for m in self.subs(num) {
+            joined.extend_from_slice(m?.0);
+        }
+        Ok(Some(SubMsg(Cow::Owned(joined))))
     }
 }
 
@@ -270,7 +292,9 @@ fn module<'a>(block: &'a [u8], msg_at: usize, m: &Msg<'a>) -> Result<Option<Modu
         return Ok(None);
     }
     let Some(surface) = m.sub(9)? else { return Ok(None) };
+    let surface = surface.msg();
     let Some(size) = surface.sub(2)? else { return Ok(None) };
+    let size = size.msg();
     let (Some(width), Some(height)) = (size.varint(1).and_then(|v| usize::try_from(v).ok()), size.varint(2).and_then(|v| usize::try_from(v).ok()))
     else {
         return Ok(None);
@@ -292,7 +316,7 @@ fn module<'a>(block: &'a [u8], msg_at: usize, m: &Msg<'a>) -> Result<Option<Modu
         return Err(corrupt("module sample span outside the data area"));
     }
     let data = block.get(offset..end).ok_or_else(|| corrupt("module sample span outside the block"))?;
-    let red = m.sub(13)?.and_then(|b| match (b.int(1)?, b.int(2)?) {
+    let red = m.sub(13)?.and_then(|b| match (b.msg().int(1)?, b.msg().int(2)?) {
         (x @ 0..=1, y @ 0..=1) => Some((x as usize, y as usize)),
         _ => None,
     });
@@ -349,8 +373,8 @@ fn colour(headers: &[&Block], id: u64) -> Result<ColorData> {
             };
             // a singular colour matrix (all zeros, say) has no camera neutral, and a singular forward matrix sends
             // every colour to black: the other illuminant's pair, or none, is used
-            let forward = c.sub(2)?.as_ref().and_then(mat3).filter(invertible);
-            let matrix = c.sub(3)?.as_ref().and_then(mat3).filter(invertible);
+            let forward = c.sub(2)?.and_then(|m| mat3(&m.msg())).filter(invertible);
+            let matrix = c.sub(3)?.and_then(|m| mat3(&m.msg())).filter(invertible);
             let (Some(forward), Some(matrix)) = (forward, matrix) else { continue };
             color.illuminant[slot] = [EXIF_STANDARD_A, EXIF_D65][slot];
             color.color_matrix[slot] = Some(matrix);
@@ -367,32 +391,34 @@ fn colour(headers: &[&Block], id: u64) -> Result<ColorData> {
     Ok(color)
 }
 
+/// A vignetting grid's columns, rows and gains; `None` for a grid of an unusable size or a wrong number of gains.
+fn gain_grid(grid: &Msg) -> Option<(usize, usize, Vec<f32>)> {
+    let (cols, rows) = (usize::try_from(grid.varint(1)?).ok()?, usize::try_from(grid.varint(2)?).ok()?);
+    let n = cols.checked_mul(rows).filter(|&n| (4..=MAX_GRID_POINTS).contains(&n) && cols >= 2 && rows >= 2)?;
+    let gains = grid.f32s(3, n).filter(|g| g.len() == n)?;
+    Some((cols, rows, gains))
+}
+
 /// The module's vignetting gains, from its calibration records, as an `OpcodeList2` gain map over the
 /// `width x height` frame (the grid nearest `mirror_position`).
 fn vignetting(headers: &[&Block], id: u64, mirror_position: i64, width: usize, height: usize) -> Result<Option<Opcode>> {
     // the grid nearest the mirror position, the first of equally near ones
-    let mut nearest: Option<(u64, Msg)> = None;
+    let mut nearest = None;
     calibration(headers, id, |c| {
         if let Some(v) = c.sub(4)? {
-            for g in v.subs(2) {
+            for g in v.msg().subs(2) {
                 let g = g?;
                 if let Some(grid) = g.sub(2)? {
                     let off = g.int(1).unwrap_or(0).abs_diff(mirror_position);
-                    if nearest.is_none_or(|(best, _)| off < best) {
-                        nearest = Some((off, grid));
+                    if nearest.as_ref().is_none_or(|(best, _)| off < *best) {
+                        nearest = Some((off, gain_grid(&grid.msg())));
                     }
                 }
             }
         }
         Ok(())
     })?;
-    let Some((_, grid)) = nearest else { return Ok(None) };
-    let (Some(cols), Some(rows)) = (grid.varint(1).and_then(|v| usize::try_from(v).ok()), grid.varint(2).and_then(|v| usize::try_from(v).ok()))
-    else {
-        return Ok(None);
-    };
-    let Some(n) = cols.checked_mul(rows).filter(|&n| (4..=MAX_GRID_POINTS).contains(&n) && cols >= 2 && rows >= 2) else { return Ok(None) };
-    let Some(gains) = grid.f32s(3, n).filter(|g| g.len() == n) else { return Ok(None) };
+    let Some((_, Some((cols, rows, gains)))) = nearest else { return Ok(None) };
     // a gain map that darkens, or a NaN, is not a vignetting correction: the gains are at least 1 (the sample's
     // centres are 1.0, or 1 - 6e-8 after f32 rounding)
     if gains.iter().any(|g| !(g.is_finite() && (MIN_GAIN..=16.0).contains(g))) {
@@ -416,6 +442,7 @@ fn as_shot_neutral(blocks: &[Block]) -> Result<Option<[f64; 3]>> {
         }
     }
     let Some(g) = g else { return Ok(None) };
+    let g = g.msg();
     let neutral = (|| {
         let (r, gr, gb, b) = (g.f32(1)?, g.f32(2)?, g.f32(3)?, g.f32(4)?);
         let green = f64::from(gr + gb) / 2.0;
@@ -426,15 +453,16 @@ fn as_shot_neutral(blocks: &[Block]) -> Result<Option<[f64; 3]>> {
 }
 
 /// The capture time as Unix seconds on the camera's local clock (no UTC offset), as [`Camera::capture_unix`] holds it;
-/// `None` for an impossible date or time.
+/// `None` for an impossible date or time, or a clock outside [`crate::plausible_capture_time`]'s range.
 fn capture_time(m: &Msg) -> Result<Option<i64>> {
     let Some(t) = m.sub(3)? else { return Ok(None) };
+    let t = t.msg();
     let part = |n| t.varint(n).and_then(|v| u32::try_from(v).ok());
     let time = (|| {
         let date = chrono::NaiveDate::from_ymd_opt(i32::try_from(t.varint(1)?).ok()?, part(2)?, part(3)?)?;
         Some(date.and_hms_opt(part(4)?, part(5)?, part(6)?)?.and_utc().timestamp())
     })();
-    Ok(time)
+    Ok(time.filter(|&t| crate::plausible_capture_time(t)))
 }
 
 pub(crate) fn decode(bytes: &[u8], mode: Mode, limits: &Limits) -> Result<RawImage> {
@@ -455,18 +483,18 @@ pub(crate) fn decode(bytes: &[u8], mode: Mode, limits: &Limits) -> Result<RawIma
     let (w, h) = (m.width, m.height);
     let n = w.checked_mul(h).filter(|n| *n <= limits.samples()).ok_or(RawError::Limit("image too large"))?;
     let (rx, ry) = m.red.unwrap_or_default();
-    let mut sensor = None;
+    let mut levels = (None, None);
     for b in &headers {
-        if let Some(s) = b.msg.sub(16)? {
-            sensor = s.sub(2)?;
-            if sensor.is_some() {
-                break;
-            }
+        if let Some(s) = b.msg.sub(16)?
+            && let Some(s) = s.msg().sub(2)?
+        {
+            levels = (s.msg().f32(1), s.msg().f32(2));
+            break;
         }
     }
-    let stated_black = sensor.as_ref().and_then(|s| s.f32(1)).filter(|v| (0.0..1023.0).contains(v));
+    let stated_black = levels.0.filter(|v| (0.0..1023.0).contains(v));
     let black = stated_black.unwrap_or(DEFAULT_BLACK);
-    let stated_white = sensor.as_ref().and_then(|s| s.f32(2)).filter(|v| *v > black && *v <= 1023.0);
+    let stated_white = levels.1.filter(|v| *v > black && *v <= 1023.0);
     let white = stated_white.unwrap_or(DEFAULT_WHITE);
     let source = |stated: Option<f32>| if stated.is_some() { LevelSource::Metadata } else { LevelSource::Fallback };
     let level_sources = LevelSources { black: source(stated_black), white: source(stated_white) };
@@ -705,6 +733,40 @@ mod tests {
         let m = [var(1, 7), f32f(2, 1.5), var(1, 9), f32f(2, 2.5)].concat();
         let m = Msg::parse(&m).unwrap();
         assert_eq!((m.varint(1), m.f32(2)), (Some(9), Some(2.5)));
+    }
+
+    /// A singular sub-message split over several fields is one message: fields only a later fragment has are read, and
+    /// a scalar both have takes the later value. Every fragment is checked.
+    #[test]
+    fn a_split_sub_message_is_merged() {
+        let m = [bytes(3, &[var(1, 7), var(2, 8)].concat()), var(4, 1), bytes(3, &[var(2, 9), var(5, 6)].concat())].concat();
+        let m = Msg::parse(&m).unwrap();
+        let sub = m.sub(3).unwrap().unwrap();
+        assert_eq!([1, 2, 5].map(|n| sub.msg().varint(n)), [Some(7), Some(9), Some(6)]);
+        // the second fragment's field runs past its end
+        let bad = [bytes(3, &var(1, 7)), bytes(3, &[0x12, 0x7f])].concat();
+        assert!(matches!(Msg::parse(&bad).unwrap().sub(3), Err(RawError::Corrupt(_))));
+    }
+
+    /// A clock outside 1970-2200 is garbage, not a capture time, as in a CRW.
+    #[test]
+    fn an_implausible_capture_time_is_absent() {
+        let time = |year| {
+            let t = bytes(3, &[var(1, year), var(2, 1), var(3, 1), var(4, 0), var(5, 0), var(6, 0)].concat());
+            capture_time(&Msg::parse(&t).unwrap()).unwrap()
+        };
+        assert!(time(2017).is_some());
+        assert_eq!([1, 1969, 2201, 9999].map(time), [None; 4]);
+    }
+
+    /// `LELR` alone is also two stitches of a headerless embroidery file, so the block header has to hold too.
+    #[test]
+    fn the_magic_without_a_block_header_is_not_an_lri() {
+        let (f, _) = sample(8, 4);
+        assert_eq!(crate::probe(&f[..HEADER]), Some(RawFormat::Lri), "a file's first bytes are enough");
+        assert_eq!(crate::probe(MAGIC), None);
+        let stitches = [&MAGIC[..], &[10, 0, 0, 10].repeat(16)].concat();
+        assert_eq!(crate::probe(&stitches), None);
     }
 
     /// A 3x3 grid's gains, stored as `records` of field 3, keyed `key`, for module 0, read at `mirror`.
