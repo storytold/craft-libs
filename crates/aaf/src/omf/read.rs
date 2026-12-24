@@ -262,12 +262,25 @@ impl R<'_, '_> {
                 .min(6);
             comp.tracks.push(CTrack { kind: CKind::Sound, name: tname, number, channels, items });
         }
-        if let Some(rate) = slot_rate.or_else(|| common_media_rate(&comp, &self.doc.sources, &self.unknown_rated)) {
-            comp.sample_rate = rate;
-        } else if !comp.tracks.is_empty() {
-            self.report.info("an OMF composition has no single audio sample rate; 48 kHz assumed");
+        match slot_rate {
+            Some(rate) => comp.sample_rate = rate,
+            None if !comp.tracks.is_empty() => comp.sample_rate = self.media_rate(&comp),
+            None => {}
         }
         comp
+    }
+
+    /// The sample rate of a composition whose slots state none: that of its media. The report says so when it is a guess.
+    fn media_rate(&mut self, comp: &Composition) -> u32 {
+        let rates = known_media_rates(comp, &self.doc.sources, &self.unknown_rated);
+        let Some(rate) = rate_of_most(&rates) else {
+            self.report.info("an OMF composition has no single audio sample rate; 48 kHz assumed");
+            return comp.sample_rate;
+        };
+        if rates.iter().any(|&other| other != rate) {
+            self.report.info(format!("the clips of an OMF composition have different sample rates; {rate} Hz, that of most of them, assumed"));
+        }
+        rate
     }
 
     fn segment(&mut self, seg: u32, rate: (i64, i64), depth: usize) -> Vec<CItem> {
@@ -595,19 +608,22 @@ fn audio_rate((numerator, denominator): (i64, i64)) -> Option<u32> {
     (rate >= MIN_AUDIO_RATE).then_some(rate)
 }
 
-/// The sample rate of the media that more than half of a composition's clips play.
-/// Sources in `unknown_rated` don't count.
-fn common_media_rate(comp: &Composition, sources: &[Source], unknown_rated: &HashSet<usize>) -> Option<u32> {
-    let rates = comp.tracks.iter().flat_map(|t| &t.items).filter_map(|item| match item {
-        CItem::Clip(c) if !unknown_rated.contains(&c.source) => sources.get(c.source).map(|s| s.sample_rate).filter(|&rate| rate >= MIN_AUDIO_RATE),
+/// The sample rate of each clip's media in a composition, leaving out picture rates and the sources in `unknown_rated`.
+fn known_media_rates(comp: &Composition, sources: &[Source], unknown_rated: &HashSet<usize>) -> Vec<u32> {
+    let clips = comp.tracks.iter().flat_map(|t| &t.items).filter_map(|item| match item {
+        CItem::Clip(c) if !unknown_rated.contains(&c.source) => sources.get(c.source),
         _ => None,
     });
-    let (mut clips, mut clips_at) = (0, HashMap::<u32, usize>::new());
-    for rate in rates {
-        clips += 1;
-        *clips_at.entry(rate).or_default() += 1;
+    clips.map(|source| source.sample_rate).filter(|&rate| rate >= MIN_AUDIO_RATE).collect()
+}
+
+/// The rate that more than half of `rates` are.
+fn rate_of_most(rates: &[u32]) -> Option<u32> {
+    let mut counts = HashMap::<u32, usize>::new();
+    for &rate in rates {
+        *counts.entry(rate).or_default() += 1;
     }
-    clips_at.into_iter().find(|&(_, at_rate)| at_rate * 2 > clips).map(|(rate, _)| rate)
+    counts.into_iter().find(|&(_, count)| count * 2 > rates.len()).map(|(rate, _)| rate)
 }
 
 #[cfg(test)]

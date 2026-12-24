@@ -155,7 +155,7 @@ fn wave_format(rate: u32) -> Vec<u8> {
 fn sample_rate_read(bytes: &[u8]) -> (u32, bool) {
     let mut report = Report::default();
     let doc = read(bytes, &mut report).unwrap();
-    (doc.compositions[0].sample_rate, report.mentions("48 kHz assumed"))
+    (doc.compositions[0].sample_rate, report.mentions("assumed"))
 }
 
 #[test]
@@ -166,7 +166,7 @@ fn sound_slots_at_the_picture_rate_take_the_sample_rate_their_media_share() {
 
 #[test]
 fn sound_slots_at_the_picture_rate_take_the_sample_rate_of_most_clips() {
-    assert_eq!(sample_rate_read(&picture_clocked_sound([96_000, 44_100, 44_100])), (44_100, false));
+    assert_eq!(sample_rate_read(&picture_clocked_sound([96_000, 44_100, 44_100])), (44_100, true));
     assert_eq!(sample_rate_read(&picture_clocked_sound([44_100, 96_000, 44_100, 96_000])), (48_000, true));
     assert_eq!(sample_rate_read(&picture_clocked_sound([44_100, 96_000, 44_100, 88_200])), (48_000, true), "most, but not more than half");
 }
