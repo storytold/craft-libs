@@ -228,6 +228,12 @@ impl<'a> List<'a> {
         self
     }
 
+    /// A drag of another source selects the unselected row it rests on.
+    pub fn select_under_drag(mut self) -> Self {
+        self.items = self.items.select_under_drag(true);
+        self
+    }
+
     pub fn reorder(mut self) -> Self {
         self.items = self.items.reorder(craft_ui::contract::ReorderRule::new());
         self

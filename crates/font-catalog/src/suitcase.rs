@@ -93,6 +93,12 @@ fn fork_limits(requested: u64) -> (u64, u64) {
     (max, max + 1)
 }
 
+/// The bytes reading the file at `path` holds in memory at most: for a suitcase font its resource fork and the fonts
+/// copied out of it, at most [`MAX_FORK`] each; 0 for any other file, which is read in parts.
+pub(crate) fn read_cost(path: &Path) -> u64 {
+    if is_suitcase(path) { fork_len(path).min(MAX_FORK).saturating_mul(2) } else { 0 }
+}
+
 /// Whether the file at `path` is a suitcase font: nothing in its data fork and something in its
 /// resource fork.
 pub(crate) fn is_suitcase(path: &Path) -> bool {

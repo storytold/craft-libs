@@ -3,7 +3,7 @@
 use super::dismissal::{dismissal, popup_dismissal};
 use super::opener::{Opening, Trigger};
 use super::place::{OverlayFit, Place};
-use super::placement::{anchor_rect, layer_covers_anchor, opened_overlay, placement};
+use super::placement::{anchor_rect, layer_covers_anchor, opened_overlay, placement, shown_least_width};
 use super::popups;
 use super::props::{Outside, Overlay, UnfocusedEscape};
 use crate::runtime::access::{self};
@@ -191,8 +191,8 @@ pub(crate) fn layer_motion(ctx: &Context, overlay: &Overlay, policy: MotionPolic
 
 /// The overlay host: shows `body` on an egui layer for `layer` and decides its dismissal. A layer opened in a palette
 /// window shows in a popup window of its own ([`host_in_popup`]); a full-window layer covers its own window. A popup a
-/// palette window would cover is also painted above the palettes ([`windows::lift_layer`]). So is a modal on Windows,
-/// above the palettes its window owns.
+/// palette window would cover is also painted above the palettes ([`windows::lift_layer`]). So is a modal a document
+/// window would cover and, on Windows, one that a palette its window owns would cover.
 pub(crate) fn host(ctx: &Context, layer: &Layer<'_>, body: &mut dyn FnMut(&mut Ui)) -> LayerOut {
     if !layer.overlay.is_full_window()
         && let Some(popup) = windows::popup_room(ctx)
@@ -211,7 +211,7 @@ pub(crate) fn host(ctx: &Context, layer: &Layer<'_>, body: &mut dyn FnMut(&mut U
     let bounds = layer.region.map_or_else(|| areas::safe_rect(ctx), |region| region.intersect(areas::safe_rect(ctx)));
     let anchor = anchor_rect(ctx, layer, bounds, &mut memory);
     let area = area_id(layer.id);
-    let min_width = overlay.least_width(anchor.width());
+    let min_width = shown_least_width(overlay, anchor, bounds);
     // A container's layer is placed by the size its container measured for this pass, at least its least width, so
     // its shown size is already the one it is placed by. A toast or a tooltip is placed by the size it took last pass:
     // for a tooltip, or another such layer that owns its memory, the layout memory entry under `size_id` marks that
@@ -293,8 +293,8 @@ pub(crate) fn host(ctx: &Context, layer: &Layer<'_>, body: &mut dyn FnMut(&mut U
     if overlay.rank.is_modal() && appears {
         overlay::close_popups_under_modal(ctx, layer.id);
     }
-    // A modal that fills its window or stays inside a region of it is shown only there.
-    let lifts_modal = overlay.rank.is_modal() && !overlay.is_full_window() && layer.region.is_none() && windows::lifts_modals(ctx);
+    // A modal that fills its window, title bar included, or stays inside a region of it is shown only there.
+    let lifts_modal = overlay.rank.is_modal() && !overlay.is_full_window() && layer.region.is_none();
     let liftable = matches!(overlay.rank, Rank::Popup | Rank::Tooltip) || lifts_modal;
     if liftable {
         windows::begin_liftable(ctx, layer.id);
@@ -389,6 +389,7 @@ pub(crate) fn host(ctx: &Context, layer: &Layer<'_>, body: &mut dyn FnMut(&mut U
     entry.region = layer.region;
     entry.among_windows = overlay.among_windows;
     entry.liftable = liftable;
+    entry.full_window = overlay.is_full_window();
     entry.scoped = scope.is_some();
     entry.absorbs = overlay.dismiss.outside == Outside::Absorb;
     entry.asks = overlay.dismiss.outside == Outside::Ask;
@@ -443,7 +444,7 @@ fn host_in_popup(ctx: &Context, layer: &Layer<'_>, popup: PopupRoom, body: &mut 
     let overlay = layer.overlay;
     let bounds = popup.room;
     let anchor = anchor_rect(ctx, layer, bounds, &mut memory);
-    let min_width = overlay.least_width(anchor.width());
+    let min_width = shown_least_width(overlay, anchor, bounds);
     let measured = layer.size.map(|size| egui::vec2(size.x.max(min_width), size.y));
     let unplaced = placement(ctx, layer, covers, measured, bounds, anchor, &mut memory);
     // A popup a host's dialog shows is a child of the layer the dialog was opened from, as in `host`.
