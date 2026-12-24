@@ -3,7 +3,7 @@
 
 use craft_i18n::matcher::{Matcher, Rank};
 
-use super::model::{PageSpec, RowSpec};
+use super::model::{PageSpec, RowSpec, SettingSpec};
 
 /// Whether `label`, `keywords` or `key` contains the matcher's query. An empty query matches everything.
 pub fn matches(matcher: &Matcher, label: &str, keywords: &str, key: &str) -> bool {
@@ -16,6 +16,11 @@ pub fn row_matches(matcher: &Matcher, row: &RowSpec<'_>) -> bool {
         || row.help.is_some_and(|help| matches(matcher, help, "", ""))
         || row.description.is_some_and(|description| matches(matcher, description, "", ""))
         || row.tooltip.is_some_and(|tooltip| matches(matcher, tooltip, "", ""))
+}
+
+/// Whether a custom page's own `setting` matches the matcher's query: its label, key or description.
+pub(super) fn setting_matches(matcher: &Matcher, setting: &SettingSpec<'_>) -> bool {
+    matches(matcher, setting.label, "", setting.key) || setting.description.is_some_and(|description| matches(matcher, description, "", ""))
 }
 
 /// A page that the page list shows.
@@ -31,8 +36,8 @@ pub struct Listed {
 }
 
 /// The pages the list shows for the matcher's query: a page whose title or keywords match, or that has a matching
-/// visible row. Without a query every page is listed, the empty ones dimmed; with one an empty page is listed only
-/// when its title matches.
+/// visible row or setting. Without a query every page is listed, the empty ones dimmed; with one an empty page is
+/// listed only when its title matches.
 pub fn list_pages(pages: &[PageSpec<'_>], matcher: &Matcher) -> Vec<Listed> {
     pages
         .iter()
@@ -40,7 +45,8 @@ pub fn list_pages(pages: &[PageSpec<'_>], matcher: &Matcher) -> Vec<Listed> {
         .filter_map(|(index, page)| {
             let title = matches(matcher, page.title, page.keywords, "");
             let any_row = page.groups.iter().flat_map(|g| &g.rows).any(|r| r.visible && row_matches(matcher, r));
-            let listed = matcher.is_empty() || title || any_row;
+            let any_setting = page.own_settings().iter().any(|setting| setting_matches(matcher, setting));
+            let listed = matcher.is_empty() || title || any_row || any_setting;
             listed.then_some(Listed { index, dimmed: !page.has_content(), all_rows: title })
         })
         .collect()
@@ -70,26 +76,39 @@ pub struct Suggestion {
     pub key: String,
     /// The setting's label.
     pub label: String,
+    /// What the setting does: the row's description, else its hover text, else its help line.
+    pub description: Option<String>,
 }
 
 /// The settings the suggestion list offers for the matcher's query, at most [`SUGGESTIONS_MOST`]: the visible rows
-/// whose label matches. Labels that start with the query come first, sorted by `order`; the other matches follow in
-/// page order. An empty query offers none.
+/// and custom pages' settings whose label matches. Labels that start with the query come first, sorted by `order`; the
+/// other matches follow in page order. An empty query offers none.
 pub fn suggestions(pages: &[PageSpec<'_>], matcher: &Matcher, order: impl Fn(&str, &str) -> std::cmp::Ordering) -> Vec<Suggestion> {
+    let mut found = results(pages, matcher, order);
+    found.truncate(SUGGESTIONS_MOST);
+    found
+}
+
+/// Every setting the results panel lists for the matcher's query: the rows [`suggestions`] offers, in the same order,
+/// with no limit.
+pub fn results(pages: &[PageSpec<'_>], matcher: &Matcher, order: impl Fn(&str, &str) -> std::cmp::Ordering) -> Vec<Suggestion> {
     if matcher.is_empty() {
         return Vec::new();
     }
     let mut starts = Vec::new();
     let mut inside = Vec::new();
     for page in pages {
-        for row in page.groups.iter().flat_map(|g| &g.rows).filter(|row| row.visible && !row.label.is_empty()) {
-            let Some(found) = matcher.score(row.label) else { continue };
-            let suggestion = Suggestion { page: page.id.to_owned(), key: row.key.to_owned(), label: row.label.to_owned() };
+        let rows = page.groups.iter().flat_map(|g| &g.rows).filter(|row| row.visible && !row.label.is_empty());
+        let rows = rows.map(|row| (row.key, row.label, row.description.or(row.tooltip).or(row.help)));
+        let own = page.own_settings().iter().map(|setting| (setting.key, setting.label, setting.description));
+        for (key, label, description) in own.chain(rows) {
+            let Some(found) = matcher.score(label) else { continue };
+            let suggestion =
+                Suggestion { page: page.id.to_owned(), key: key.to_owned(), label: label.to_owned(), description: description.map(str::to_owned) };
             if matches!(found.rank, Rank::Whole | Rank::Prefix) { starts.push(suggestion) } else { inside.push(suggestion) }
         }
     }
     starts.sort_by(|a, b| order(&a.label, &b.label));
     starts.extend(inside);
-    starts.truncate(SUGGESTIONS_MOST);
     starts
 }

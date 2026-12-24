@@ -5,6 +5,10 @@
 //! component opened and a running drag hide it. A press on the component, or on one of its parts for the component's
 //! own tooltip, keeps its tooltip hidden until the pointer leaves it, so what the press opens (a popover under a
 //! swatch, a select's list) is not covered.
+//! When the pointer goes from a part whose tooltip shows to another part of the component, that part's tooltip shows at
+//! once. A part that a scroll brings under a resting pointer waits for the whole delay. The tooltip of a part goes
+//! without a fade when the pointer leaves the part: the component then has only the text and the place of what the
+//! pointer is on now.
 //!
 //! A component with no tooltip shows its own label as the tooltip when its type declares `Component::SHOWS_LABEL`
 //! false (or an instance does, through `Component::shows_label`): no text paints that name, inside a field or not. A
@@ -18,6 +22,9 @@
 //! A field (a container with a side label) shows its tooltip while it is hovered. A control inside that takes the
 //! pointer covers it, so such a control with no text of its own to show (no tooltip, command hint, unpainted label or
 //! cut text) shows the field's, as it does with the keyboard on it.
+//! A tooltip the pointer opened stands clear of the pointer's picture ([`PointerExtent`]) where the pointer was when it
+//! opened: past the picture on its side, or on the other side when only that has the room. One that is whole on
+//! neither side stays at the control. A tooltip the keyboard opened hangs at the control wherever the pointer is.
 
 use super::cx::{Decls, PartExtras};
 use super::overlay::{self, Anchor, Layer, Overlay, Place};
@@ -26,6 +33,7 @@ use crate::primitives::sensing::PartDecl;
 use crate::primitives::{TextRun, Wrap};
 use crate::runtime::access::scope::{self, LabelPatch};
 use crate::runtime::access::{Access, Name};
+use crate::runtime::cursor::PointerExtent;
 use crate::runtime::egui::memory as store;
 use crate::runtime::egui::{areas, pass, repaint};
 use crate::runtime::env::Env;
@@ -56,6 +64,12 @@ struct TipState {
     subject: Option<PartRef>,
     /// A press on the subject hid the tooltip; it stays hidden until neither the pointer nor the keyboard is on it.
     dismissed: bool,
+    /// Where the pointer was, on the screen, when it opened the tooltip; `None` for one the keyboard opened. Kept while
+    /// the tooltip shows and fades, so the card does not follow the pointer.
+    opened_at: Option<egui::Pos2>,
+    /// The subject came under a pointer that did not move, as a scrolled row does: its tooltip waits for the whole
+    /// delay, also in the grace of another one.
+    scrolled_in: bool,
 }
 
 /// When the last tooltip of the context hid.
@@ -447,7 +461,17 @@ fn show_tip(call: TipCall<'_>) {
         TipState::default()
     });
     if state.subject != subject {
-        state = TipState { subject, ..TipState::default() };
+        let moved = pointer::with_frame(ctx, |frame, _| frame.is_some_and(|frame| frame.delta != Vec2::ZERO));
+        if state.shown && moved {
+            note_hidden(ctx, now);
+        }
+        // The text and the place of the subject the pointer left are gone, so its layer ends without a fade.
+        let left = tip_layer(id, state.subject);
+        if motion::layer_fading(ctx, left) {
+            motion::end_layer(ctx, left);
+            overlay::forget_layer(ctx, left, owner);
+        }
+        state = TipState { subject, scrolled_in: pointer_on && !moved, ..TipState::default() };
     }
     let when_now = spec.is_some_and(|spec| spec.when == TooltipWhen::Now);
     let screen = areas::layer_to_screen(ctx, rect_layer) * rect;
@@ -464,8 +488,9 @@ fn show_tip(call: TipCall<'_>) {
         state.since = None;
     }
     let due = state.since.map(|since| since + if when_now { 0.0 } else { DELAY });
-    let in_grace = pass_state::with::<Grace, _>(ctx, |grace| grace.0.is_some_and(|hid| now - hid < GRACE));
-    let show = wants && !suppressed && due.is_some_and(|due| now >= due || in_grace);
+    let in_grace = !state.scrolled_in && pass_state::with::<Grace, _>(ctx, |grace| grace.0.is_some_and(|hid| now - hid < GRACE));
+    // A tooltip the grace showed early stays when the grace ends before its own delay does.
+    let show = wants && !suppressed && due.is_some_and(|due| state.shown || now >= due || in_grace);
     if let (Some(due), true, false) = (due, wants, show)
         && !suppressed
         && due > now
@@ -473,11 +498,15 @@ fn show_tip(call: TipCall<'_>) {
         repaint::request_after(ctx, pass::current_viewport(ctx), due - now);
     }
     if state.shown && !show {
-        pass_state::with::<Grace, _>(ctx, |grace| grace.0 = Some(now));
+        note_hidden(ctx, now);
+    }
+    if show && !state.shown {
+        state.opened_at = if pointer_on { areas::pointer_pos(ctx) } else { None };
     }
     state.shown = show;
-    let tip_id = sub(id, "tip");
-    let presence = motion::layer_presence(ctx, tip_id, owner, env.motion, show, overlay_motion());
+    let tip_id = tip_layer(id, subject);
+    let policy = overlay::layer_motion(ctx, &Overlay::tooltip(), env.motion);
+    let presence = motion::layer_presence(ctx, tip_id, owner, policy, show, overlay_motion());
     if state.shown || state.since.is_some() || state.dismissed || presence.visible {
         store::put(ctx, state_id, state);
     }
@@ -505,6 +534,10 @@ fn show_tip(call: TipCall<'_>) {
     } else {
         Place::anchored(Anchor::Rect(rect), Side::Below, Align::Start)
     };
+    let place = match state.opened_at {
+        Some(at) => place.avoiding(env.get::<PointerExtent>().rect_at(ctx, at)),
+        None => place,
+    };
     let tooltip = Overlay::tooltip().place(place);
     let layer =
         Layer { id: tip_id, owner, overlay: &tooltip, anchor, env, exiting: !show, fade: presence.t, size: None, region: None, gesture: false };
@@ -525,6 +558,20 @@ fn show_tip(call: TipCall<'_>) {
             }
         }
     });
+}
+
+/// The layer of the tooltip of `subject` on the component `id`. Each part has its own, so its tooltip is placed by its
+/// own size and side, not by those of the part the pointer came from.
+fn tip_layer(id: egui::Id, subject: Option<PartRef>) -> egui::Id {
+    let own = sub(id, "tip");
+    subject.map_or(own, |part| sub(own, part))
+}
+
+/// Records that a tooltip hid at `now`, which starts the [`GRACE`]. A component that ran earlier in this pass has not
+/// seen it, so the next pass is asked for: a tooltip that goes without a fade asks for none itself.
+fn note_hidden(ctx: &egui::Context, now: f64) {
+    pass_state::with::<Grace, _>(ctx, |grace| grace.0 = Some(now));
+    repaint::request_next_frame(ctx, pass::current_viewport(ctx));
 }
 
 fn overlay_motion() -> motion::MotionSpec {
@@ -557,7 +604,8 @@ pub struct TipStyle {
     /// What the framework adds around `TipText`: nothing, as the card is its whole paint.
     #[style(metrics)]
     metrics: Metrics,
-    /// How far below the pointer a card drawn at the pointer stands, clear of the cursor.
+    /// The least a card drawn at the pointer stands below or above it; it also clears the pointer's picture
+    /// ([`PointerExtent`]).
     below: f32,
 }
 
@@ -573,7 +621,8 @@ impl TipStyle {
 
     /// Paints `text` on a tooltip card below the pointer at `at`: a tip that follows a gesture (a drag's offset or
     /// level), which shows at once and through the press, where a hover tooltip would wait and hide. The card stays
-    /// inside the clip in force: past the bottom it stands above the pointer, past an edge it moves back in.
+    /// inside the clip in force: past the bottom it stands above the pointer, past an edge it moves back in. With no
+    /// room for it whole above or below the pointer's picture, it stands by the pointer's hot spot alone.
     pub fn paint(&self, ui: &mut super::PaintUi<'_>, text: &str, at: egui::Pos2) {
         if text.is_empty() || !at.is_finite() {
             return;
@@ -582,9 +631,18 @@ impl TipStyle {
         let run = TextRun::new(text).wrap(Wrap::Wrap);
         let draw = ui.draw();
         let size = self.card_size(clip.width(), |width| draw.layout(&run, width).size());
-        let mut top = at.y + self.below;
-        if top + size.y > clip.bottom() {
-            top = at.y - self.below - size.y;
+        // The pointer keeps its size on the screen, whatever the scale of the layer the card is painted in.
+        let to_screen = areas::layer_to_screen(ui.ui.ctx(), ui.ui.layer_id());
+        let pointer = to_screen.inverse() * ui.env.get::<PointerExtent>().rect_at(ui.ui.ctx(), to_screen * at);
+        let stand = |over: f32, under: f32| if under + size.y > clip.bottom() { over - size.y } else { under };
+        let (over, under) = (at.y - self.below, at.y + self.below);
+        let clear_under = under.max(pointer.bottom());
+        let mut top = stand(over.min(pointer.top()), clear_under);
+        if top < clip.top() && clip.top() + size.y > pointer.top() {
+            // The card may still fit whole below the picture, nearer than `clear_under`. Otherwise it is whole on neither
+            // side and stands by the hot spot alone.
+            let lowest = clip.bottom() - size.y;
+            top = if lowest >= pointer.bottom() { lowest.min(clear_under) } else { stand(over, under) };
         }
         let left = at.x.min(clip.right() - size.x).max(clip.left());
         let top = top.min(clip.bottom() - size.y).max(clip.top());
