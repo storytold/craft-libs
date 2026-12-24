@@ -37,6 +37,10 @@ parameter carries it in the `CommandRef`:
 column of its own between the label and the shortcut, `aspect` times as wide as the row's text
 line is high: a font menu's samples) (for the in-window bar only; the native macOS menu
 ignores them); submenus use `Node::submenu(label, children)`, with `.role(..)` for a tagged one.
+`Node::custom_content(key)` marks a submenu whose body the app draws in the in-window bar: `MenuBarUi::custom_content(&draw)`
+gives the bar `draw(key, ui)`, which runs every frame the submenu is open, in place of its children (a search field over a list
+the app rebuilds; the bar asks for a repaint while it is open). The children stay the fallback for the native macOS menu, context menus and a bar with no
+drawer. Rows drawn there should be `MenuItem`s that run commands, so automation and the keyboard reach them.
 `Item::key` and `Node::keyed` give in-window rows automation keys. `Item::swatch` and `Row::swatch` put a colour in the mark column; a check takes precedence. Native menus ignore keys and swatches.
 `Node::heading(label)` (`Node::Heading`) is a caption over the rows after it and never a command:
 it takes no mnemonic letter and no help-search entry, the native menu shows it as a disabled
@@ -114,6 +118,31 @@ clears a radio item; `None` leaves the kind as it is. The built-in items and the
 are left alone. Both run on the app's bar, before the layout. The bar is held in a `Tracked<MenuBar>`; both write it only when an item changes, so
 its revision (the key of the in-window bar's kept labels and of `sync_with`) moves only then.
 
+An app whose state is costly to work out for every item can leave it out of the model and give the in-window menus a
+function that is asked as rows are drawn: `MenuBarUi::new(&bar).state(&|command| item_state(app, command))`, and
+`context::rows_with_state(ui, &nodes, &state)` for a context menu. The state combines with the item as `apply_state`
+combines it (radio stays radio, a mixed item keeps its dash, a title replaces the label but not the label the layout
+writes on About, Settings and Quit). The built-in items are not asked, and in the bar neither are the open documents.
+Only the drawn rows of an open menu are asked, in every pass while it is open, so they follow the app's state; with no
+menu open nothing is asked. The rows of a closed submenu are not asked, so a submenu row is greyed by the model alone:
+one whose rows the function disables still opens, and shows them greyed. What else reads the model sees neither the
+titles nor the state: the Help menu's search lists the model's labels, and the macOS layout gives ⌘, to the first item
+of a Settings submenu that the model enables. Context rows drawn inside a memoized view of the app's own show the state
+of the view's last run when it replays, so that view must run in every pass while the menu is open. The native macOS
+menu asks no such function; it shows the model's state, which `apply_state` sets. Such an app installs the native menu
+with `mac::install_with(ctx, &bar, MacOptions::default().update_while_open(true))`, runs `apply_state` when
+`NativeMenu::take_opened` says a menu opened, then syncs as usual (see Per frame): the open menu shows that state from
+the frame after it opens. Between openings the model keeps the last opening's state, and AppKit passes no disabled
+item's key equivalent on, so with no menu open the native menus show every item `apply_state` sets that has a key
+equivalent as enabled; an item without one keeps the model's state, and the gate still greys what it forbids (see Per
+frame). A key the last opening disabled (⌘G with nothing selected then) still
+reaches egui, whose keymap checks the command's state. The start and the end of tracking switch the native items
+between the two in place. A key equivalent that comes back as a click (while a text field has the keys, or a shortcut
+the layout assigned) can name a command the app has disabled: the app checks a command's state before it runs it. A
+state that changes an item's kind (a plain item that `checked` makes a check item) changes the menus' structure, and
+that rebuild waits until the menu closes: such an app makes every item whose state can ever be checked a check item in
+its model, as `apply_keymap` does for toggle commands, so a state never changes an item's kind.
+
 ## Keyboard Shortcuts dialog
 
 `craft_menu::shortcuts` holds the Keyboard Shortcuts dialog: a table of the command catalog with
@@ -175,6 +204,16 @@ egui::Panel::top("menu-bar").show(ui, |ui| {
 // The commands chosen arrive in `FrameOutput.fired`.
 ```
 
+- **Show All Menu Items:** `Customization::apply_showing(&mut rows, full, show_all)` hides the
+  user's hidden rows as `apply` does, except in the top-level menu `full`, and ends each other menu
+  that lost a row with a separator and the row `show_all` makes for its path. Tagged
+  `ItemRole::ShowAllMenuItems`, the row stays last when a layout adds Preferences, Exit or About
+  to the menu's end. When that row runs, the
+  host builds the bar again with that menu as `full` and reopens it with `.open_menu(index)` for one
+  pass. `MenuBarOutput::command_opened` names the menu whose title a ⌘-click (Ctrl+click) opened,
+  which the host shows whole for that open; `MenuBarOutput::open_title` names the menu open
+  when the pass ends, so the host ends that once the user moves to another menu. A menu folded into
+  "…" reopens as the overflow menu, which holds it as a submenu.
 - **Mouse and keys inside the menus** are `craft_ui::menu::MenuBar`'s. `craft_ui::menu::any_open(ctx)`
   is true while any menu is open; `craft_ui::menu::bar::is_open(ctx)` and `is_focused(ctx)` answer
   for the bar alone.
@@ -182,19 +221,33 @@ egui::Panel::top("menu-bar").show(ui, |ui| {
   Alt with a letter opens the menu with that mnemonic. A Mac, also in a browser, has no mnemonics
   and leaves Alt alone; F10 still reaches the in-window bar of a browser. `.keyboard(false)`
   turns the bar's keys off (a modal dialog or the shortcut recorder has them); on `Target::Mac`
-  they are off unless set. `.mnemonics(&[("View", 'W'), ("file.open", 'P')])` names preferred
+  they are off unless set. With `.alt_keys(false)` a tap on Alt does not put the keyboard on the
+  bar, and Alt with a letter opens no menu (a keymap shortcut on it still runs). F10 still puts the
+  keyboard on the bar, a letter on the focused bar still opens its menu, and the titles underline
+  their mnemonics only while the bar has focus. A CJK title still shows its letter after the
+  label, as described below. `.mnemonics(&[("View", 'W'), ("file.open", 'P')])` names preferred
   letters by title as shown or by command id. A label without an ASCII letter or digit takes its
   English label's letter when the item, submenu or menu carries that English label
   (`Item::english`, `Node::english`, `Menu::english`). In a CJK interface language the letter
   shows after the label, "文件(F)", before a trailing ellipsis ("開く(O)…"); in any other script
   it is hidden ("Файл" stays as written) and still opens or runs the entry.
 - **Items:** a command the runtime's gate forbids, or whose state is disabled, is greyed and never
-  fires. A submenu whose items are all disabled is greyed. The shortcut column shows the command's
+  fires. A submenu whose items are all disabled in the model is greyed. The shortcut column shows the command's
   chord, else the item's own shortcut, in the shell's names (⌘ glyphs on a Mac). `.target(..)`
   chooses the platform that names the keys of a web build.
 - **Tint and tooltip:** an item's tint shades its row, and its tooltip is the row's tooltip.
+- **Disabled reason:** `Item::disabled_reason(text)` says why a row can't be chosen. While the row is disabled, whether by
+  the item, by its command (the alternate's while its modifiers are held) or by the scope around it, the in-window bar shows
+  `text` as the row's tooltip and its accessible description, and the row stays a keyboard stop so the reason can be read.
+  An enabled row ignores it, and the native macOS menu does too.
+- **Detail and keep open:** `Item::detail(text)` shows `text` as a muted line under the label (a recent file that is gone),
+  which is also the row's accessible description while it has no tooltip. `Item::keep_open(true)` leaves the menus open
+  when the row is chosen, for a row that changes what the open menu shows (Show All Menu Items). Focus stays in the menu,
+  so such a row's command does not reach the control that had focus before: don't use it for Copy, Paste and other
+  commands that act on the focused control. The native macOS menu ignores both.
 - **Context menus:** `Menu::context(label, &response).show(ui, |ui, _| craft_menu::context::rows(ui, &nodes))`
-  shows model rows as command rows.
+  shows model rows as command rows; `context::rows_with_state(ui, &nodes, &state)` asks each drawn row's state of
+  `state`, as `MenuBarUi::state` does.
 - **Quit and Minimize:** without an app Quit item, the Windows and Linux layouts add
   `Builtin::Quit` (`craft_quit::QUIT_MENU_ID`). The bar runs it itself as a close request of the
   root window through the runtime, so the app's close decision runs, and fires nothing; the same
@@ -249,21 +302,31 @@ The native menu does not show them: muda 0.21 gives no access to the `NSMenuItem
 objc2 builds only through `unsafe` calls, and the workspace forbids unsafe code. The egui bar
 shows them in its shortcut column.
 
-Check and radio items are AppKit check items. AppKit flips one when it is chosen; the next sync
+Check and radio items are AppKit check items; a mixed item shows AppKit's dash. AppKit flips one when it is chosen; the next sync
 sets it back to the app's state, so the app's state always wins.
 
 While a menu is open, a click or Escape in the window closes it and does not reach egui (no
 canvas gesture, no tool action); pointer moves pass through. Only one click is kept this way
 until the menu reports closed, so a menu wrongly reported open costs one click. Menu updates wait
-until the menu closes; the end of tracking wakes egui, and that frame applies them. A rebuild that
+until the menu closes; the end of tracking wakes egui, and that frame applies them. With
+`MacOptions::update_while_open(true)` the start of tracking wakes egui too, so a frame runs while
+the menu is open, and a sync that changes only labels, enabled and checked states updates the
+items in place at once, so the open menu shows it; a sync that rebuilds menus still waits until
+the menu closes. A rebuild that
 fails keeps the menus as they were, and the same menus are tried once more a second later, with no
 input needed (`RebuildRetry`). When that fails too, the next change to the menus tries again.
 
 AppKit's `NSMenuDidBeginTracking` and `NSMenuDidEndTracking` notifications say whether a menu is
 open (`craft_window::native_menu::menu_tracking()`, safe from any thread). Each begin comes back
 once as `Event::Opened`, and `NativeMenu::take_opened` reports it once, for an app that refreshes
-what a menu lists (a scripts folder) as it opens. It changes nothing the menus show, so it does
-not re-sync them.
+what a menu lists (a scripts folder) or its items' state as it opens. It changes nothing the layout
+reads, so it does not lay the menus out again. With `update_while_open` the begin wakes egui, so that
+frame runs while the menu is open and its sync shows the model's enabled state; until it has run, the
+menu shows the state of the last sync. The notifications come for every `NSMenu` in the process
+(context menus, pop-up buttons, Services), so each of them counts as a menu opening: with
+`update_while_open`, one wake and one state pass each. A click on an
+item it shows enabled can therefore name a command the app has disabled since: the app checks a
+command's state before it runs it, as it does for any command.
 
 ## Per frame
 
@@ -290,7 +353,8 @@ Each frame, in this order:
 3. `take_clicks`, and run the commands it returns: the clicks since the last frame that the gate
    allows now. Minimize and Quit are already handled.
 4. `sync_with`, which lays the menus out again only when its key changed or a menu event
-   arrived, and re-syncs them in place when the gate changed.
+   arrived, and re-syncs them in place when the gate changed or, with `update_while_open`, a menu
+   started or stopped tracking.
 
 ```rust
 // In the frame:

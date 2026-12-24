@@ -1023,9 +1023,10 @@ impl Player {
     }
 
     fn finish(mut self) -> Cgm {
-        self.flush_text();
-        // A figure still open where the walk stopped keeps the segments read before the stop.
+        // A figure still open where the walk stopped keeps the segments read before the stop. It
+        // ends before the pending text is drawn, as at END FIGURE, so the text stays over its fill.
         self.end_figure();
+        self.flush_text();
         Cgm { picture: self.pic, notes: self.notes }
     }
 
@@ -1034,8 +1035,8 @@ impl Player {
         match (e.class, e.id) {
             (0, 2) => {
                 // A picture counts as complete only after its END PICTURE.
-                self.flush_text();
                 self.end_figure();
+                self.flush_text();
                 return Flow::Stop;
             }
             (0, 3) => {
@@ -1050,8 +1051,8 @@ impl Player {
             (0, 4) if self.seen_picture && !self.in_picture && !self.ended => self.begin_body(),
             (0, 5) if self.seen_picture => {
                 // Another BEGIN PICTURE after this one is noted.
-                self.flush_text();
                 self.end_figure();
+                self.flush_text();
                 self.ended = true;
                 self.in_picture = false;
             }

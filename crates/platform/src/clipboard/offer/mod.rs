@@ -1,22 +1,51 @@
 //! What the system clipboard offers and how it is written, per platform.
 //!
-//! arboard writes the bitmap, or the HTML with its text, or the text, on every desktop platform.
-//! What it can't hold goes beside it where the platform lets a second writer add formats: on
-//! Windows and macOS RTF, MathML, SVG, PDF (macOS only: Windows has no standard PDF format) and
-//! (beside a bitmap) PNG and HTML, after arboard's write; on Wayland everything in one offer. On
-//! X11 arboard owns the selection and serves only its own targets, so a copy there carries text
-//! and HTML, or the bitmap, alone. Reading another program's RTF, SVG and PDF works on all four
-//! (PDF except on Windows), and the PNG a write added beside its bitmap reads back on Windows,
-//! macOS and Wayland.
+//! A write puts every flavour the caller gives that the platform has a format for on the clipboard as one offer, in
+//! the caller's order, the first being the one the caller prefers. [`Plan`] lists the write's parts; each platform maps
+//! every part to its own names and bytes in one place.
+//!
+//! - macOS: one pasteboard item with every type set on it: text, HTML, RTF, MathML, SVG, PDF, the PNG the caller
+//!   gave and a TIFF of the pixels. Copied files go as one file URL item each, as the system's file managers write
+//!   them, after that item or before it when the caller gave the files first. The pasteboard's change count after the
+//!   write tells whether the copy is still ours.
+//! - Windows: one opening of the clipboard, emptied and given every format: `CF_UNICODETEXT`, CF_HTML
+//!   (`HTML Format`), `Rich Text Format`, MathML, SVG (`image/svg+xml`), `PNG`, the pixels as `CF_DIBV5` and over
+//!   white as `CF_DIB`, the file list as `CF_HDROP`, PDF (`Portable Document Format` and `application/pdf`), an enhanced
+//!   metafile (`CF_ENHMETAFILE`), and the owner marker last.
+//! - Wayland (`data-control`, else `wl_data_device`): one offer of every part, the file list (`text/uri-list` and
+//!   GNOME Files' list) among them, and the owner marker.
+//! - X11: a native offer that serves every part, with the file list's paths prepared once; the native reader
+//!   compares copied content to tell whether the copy is still ours.
+//!
+//! On Wayland the text also goes under every plain-text name, on X11 under its UTF-8 names (`UTF8_STRING`,
+//! `text/plain` and `text/plain;charset=utf-8`). A bitmap given as pixels only is offered as PNG
+//! on Windows, Wayland and X11 (encoded here) and as TIFF on macOS. Reading another program's RTF, SVG and PDF works
+//! on all four.
+//!
+//! App types (the MIME types registered as a [`ClipFormat`](crate::clipboard::ClipFormat)) are parts like the
+//! others, written as given, in the caller's order, and alone too: a copy of app types only is a whole write. Each
+//! goes under one name, the same for a write and a read:
+//!
+//! - macOS: the format's pasteboard type (`ClipFormat::macos`, a UTI-style name).
+//! - Windows: the format's clipboard format name (`ClipFormat::windows`). A read may get a few zero bytes past the
+//!   bytes written, where Windows rounds up the block.
+//! - Wayland and X11: the MIME type, served by the native X11 owner as a target.
+//!
+//! A flavour of a MIME type that is neither registered nor one this crate names is left out of a write, and a read
+//! of it finds nothing.
+//!
+//! `formats` lists a registered format's native name and its MIME type.
 
+#[cfg(all(test, feature = "drag-out-system"))]
+mod drag_tests;
 #[cfg(target_os = "macos")]
 mod macos;
-#[cfg(any(target_os = "macos", test))]
-mod pasteboard;
 #[cfg(test)]
 mod tests;
 #[cfg(all(unix, not(target_os = "macos")))]
 mod unix;
+#[cfg(any(windows, test))]
+mod win_formats;
 #[cfg(windows)]
 mod windows;
 
@@ -26,16 +55,40 @@ use self::macos as platform;
 use self::unix as platform;
 #[cfg(windows)]
 use self::windows as platform;
+#[cfg(windows)]
+pub use self::windows::ClipboardSession;
+#[cfg(windows)]
+pub(super) use self::windows::in_session;
 
-use std::borrow::Cow;
+#[cfg(any(windows, target_os = "macos"))]
+pub(super) use platform::sequence;
+
+use std::path::PathBuf;
 
 use super::backend::{Decode, system_error};
-use super::convert::{parse_uri_list, rgba8_image};
-use super::types::{ClipboardError, ClipboardImage, EMF, EPS, Flavor, HTML, MATHML, PDF, PNG, RGBA8, RTF, SVG, TEXT, URI_LIST};
+use super::facade::image_signature;
+#[cfg(any(target_os = "macos", test))]
+use super::pasteboard;
+#[cfg(any(windows, test))]
+use super::plan::Part;
+use super::plan::{Content, Picture, Plan};
+use super::types::{ClipboardError, ClipboardImage, EMF, EPS, Flavor, PDF, PNG, SVG, is_app_type};
 
-/// The platform's offer state: the cached X11 `TARGETS` connection and the macOS change count recorded at a write.
+#[cfg(target_os = "linux")]
+pub(super) type WaylandClient = std::sync::Arc<craft_wayland::clipboard::WaylandClipboard>;
+#[cfg(not(target_os = "linux"))]
+pub(super) type WaylandClient = ();
+
+/// The platform's cached clipboard readers and ownership state.
 pub(super) struct Offer {
     state: platform::State,
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+pub(super) enum UnixOffer {
+    #[cfg(target_os = "linux")]
+    Wayland(platform::WaylandOffer),
+    X11(platform::X11Offer),
 }
 
 impl Offer {
@@ -43,154 +96,232 @@ impl Offer {
     pub(super) fn new() -> Self {
         Self { state: platform::State::new() }
     }
-}
 
-/// One text-like flavour a write offers, with its index in the caller's flavours.
-struct Part<'a> {
-    index: usize,
-    text: Cow<'a, str>,
-}
-
-/// The bitmap a write offers: its pixels for arboard and, when the caller gave one, its PNG
-/// bytes for the platforms that take an encoded picture beside them.
-struct Picture<'a> {
-    index: usize,
-    pixels: ClipboardImage,
-    png: Option<&'a [u8]>,
-}
-
-/// The copied files a write offers: the local paths of the first file list that names any.
-struct FileList {
-    index: usize,
-    paths: Vec<std::path::PathBuf>,
-}
-
-/// The types a write adds as their own bytes beside arboard's bitmap or text: SVG markup and a PDF.
-const ENCODED: [&str; 2] = [SVG, PDF];
-
-/// One of a write's [`ENCODED`] flavours: its MIME type and bytes.
-struct Encoded<'a> {
-    mime: &'static str,
-    data: &'a [u8],
-}
-
-/// What a write puts on the clipboard: the first flavour of each kind among the caller's.
-struct Plan<'a> {
-    text: Option<Part<'a>>,
-    html: Option<Part<'a>>,
-    rtf: Option<Part<'a>>,
-    mathml: Option<Part<'a>>,
-    picture: Option<Picture<'a>>,
-    files: Option<FileList>,
-    /// The first SVG and the first PDF, in [`ENCODED`]'s order. They go beside the bitmap or the
-    /// text and never decide the shape of the write.
-    encoded: Vec<Encoded<'a>>,
-}
-
-/// Which of a plan's shapes a write takes: arboard holds a bitmap, rich text or a file list, one of them.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Primary {
-    Picture,
-    Rich,
-    /// Copied files, the way a file manager's Copy puts them.
-    Files,
-}
-
-impl<'a> Plan<'a> {
-    fn new(flavors: &'a [Flavor], decode: Option<&Decode>) -> Self {
-        let part = |mime: &str| {
-            flavors
-                .iter()
-                .enumerate()
-                .find(|(_, flavor)| flavor.mime == mime)
-                .map(|(index, flavor)| Part { index, text: String::from_utf8_lossy(&flavor.data) })
-        };
-        let png = flavors.iter().find(|flavor| flavor.mime == PNG).map(|flavor| flavor.data.as_slice());
-        let picture = flavors.iter().enumerate().find_map(|(index, flavor)| {
-            let pixels = match &*flavor.mime {
-                RGBA8 => rgba8_image(&flavor.data),
-                PNG => decode.and_then(|decode| decode(&flavor.data)),
-                _ => None,
-            }?;
-            pixels.is_whole().then_some(Picture { index, pixels, png })
-        });
-        // Only `file:` URIs become files; a list that names none leaves the write to the other flavours.
-        let files = flavors.iter().enumerate().find_map(|(index, flavor)| {
-            let paths = (flavor.mime == URI_LIST).then(|| parse_uri_list(&flavor.data, usize::MAX))?;
-            (!paths.is_empty()).then_some(FileList { index, paths })
-        });
-        let encoded = ENCODED
-            .into_iter()
-            .filter_map(|mime| flavors.iter().find(|flavor| flavor.mime == mime).map(|flavor| Encoded { mime, data: &flavor.data }))
-            .collect();
-        Self { text: part(TEXT), html: part(HTML), rtf: part(RTF), mathml: part(MATHML), picture, files, encoded }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    pub(super) fn track_offers(&mut self) {
+        self.state.track_offers();
     }
 
-    /// The shape of the write: whichever of the bitmap, the HTML or text and the file list the caller put first.
-    fn primary(&self) -> Option<Primary> {
-        let rich = [&self.html, &self.text].into_iter().flatten().map(|part| part.index).min();
-        [
-            self.picture.as_ref().map(|picture| (picture.index, Primary::Picture)),
-            rich.map(|index| (index, Primary::Rich)),
-            self.files.as_ref().map(|files| (files.index, Primary::Files)),
-        ]
-        .into_iter()
-        .flatten()
-        .min_by_key(|&(index, _)| index)
-        .map(|(_, primary)| primary)
-    }
-}
-
-/// arboard's part of a write: the bitmap, else the HTML with its text, else the text. Answers
-/// the index of the flavour it wrote and the shape it took.
-fn arboard_write(handle: &mut arboard::Clipboard, plan: &Plan<'_>) -> Result<(usize, Primary), ClipboardError> {
-    match plan.primary().ok_or(ClipboardError::NoFormat)? {
-        Primary::Picture => {
-            let picture = plan.picture.as_ref().ok_or(ClipboardError::NoFormat)?;
-            let pixels = &picture.pixels;
-            handle
-                .set_image(arboard::ImageData { width: pixels.width as usize, height: pixels.height as usize, bytes: Cow::Borrowed(&pixels.rgba) })
-                .map_err(system_error)?;
-            Ok((picture.index, Primary::Picture))
+    #[cfg(all(unix, not(target_os = "macos")))]
+    pub(super) fn capture_unix_offer(&self) -> Option<UnixOffer> {
+        #[cfg(target_os = "linux")]
+        if let Some(wayland) = self.state.capture_wayland_offer() {
+            return Some(UnixOffer::Wayland(wayland));
         }
-        Primary::Rich => match (&plan.html, &plan.text) {
-            (Some(html), alt) => {
-                handle.set_html(html.text.clone(), alt.as_ref().map(|text| text.text.clone())).map_err(system_error)?;
-                Ok((html.index, Primary::Rich))
-            }
-            (None, Some(text)) => {
-                handle.set_text(text.text.clone()).map_err(system_error)?;
-                Ok((text.index, Primary::Rich))
-            }
-            (None, None) => Err(ClipboardError::NoFormat),
-        },
-        Primary::Files => {
-            let files = plan.files.as_ref().ok_or(ClipboardError::NoFormat)?;
-            handle.set().file_list(&files.paths).map_err(system_error)?;
-            Ok((files.index, Primary::Files))
+        self.state.capture_x11_offer().map(UnixOffer::X11)
+    }
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    pub(super) fn read_unix_files(&mut self, offer: &UnixOffer, limit: usize) -> Result<Option<Vec<PathBuf>>, ClipboardError> {
+        match offer {
+            #[cfg(target_os = "linux")]
+            UnixOffer::Wayland(offer) => offer.read_files(limit),
+            UnixOffer::X11(offer) => platform::read_x11_files(&mut self.state, offer, limit),
         }
     }
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    pub(super) fn read_unix_paste(
+        &mut self,
+        offer: &UnixOffer,
+        text_limit: u64,
+        file_limit: usize,
+    ) -> Result<super::backend::SystemPaste, ClipboardError> {
+        match offer {
+            #[cfg(target_os = "linux")]
+            UnixOffer::Wayland(offer) => offer.read_paste(text_limit, file_limit),
+            UnixOffer::X11(offer) => platform::read_x11_paste(&mut self.state, offer, text_limit, file_limit),
+        }
+    }
+
+    /// Marks this offer as running off the UI thread (for `try_read_later`), allowing longer
+    /// incremental X11 reads.
+    pub(super) fn set_deferred(&mut self, deferred: bool) {
+        #[cfg(all(unix, not(target_os = "macos")))]
+        self.state.set_deferred(deferred);
+        #[cfg(not(all(unix, not(target_os = "macos"))))]
+        let _ = deferred;
+    }
+
+    pub(super) fn begin_read(&mut self) {
+        #[cfg(all(unix, not(target_os = "macos")))]
+        self.state.begin_read();
+    }
+
+    pub(super) fn end_read(&mut self) {
+        #[cfg(all(unix, not(target_os = "macos")))]
+        self.state.end_read();
+    }
+
+    pub(super) fn attach_wayland_display<D>(&mut self, display: std::sync::Arc<D>)
+    where
+        D: raw_window_handle::HasDisplayHandle + Send + Sync + 'static,
+    {
+        #[cfg(all(unix, not(target_os = "macos")))]
+        self.state.attach_wayland_display(display);
+        #[cfg(not(all(unix, not(target_os = "macos"))))]
+        let _ = display;
+    }
+
+    pub(super) fn wayland_client(&mut self) -> Option<WaylandClient> {
+        #[cfg(target_os = "linux")]
+        return self.state.wayland_client();
+        #[cfg(not(target_os = "linux"))]
+        None
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn attach_wayland_client(&mut self, client: WaylandClient) {
+        self.state.attach_wayland_client(client);
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    pub(super) fn attach_wayland_client(&mut self, _client: WaylandClient) {}
 }
 
-/// Every flavour the platform can hold in one offer, tagged with `owner`; the index of the first one written.
+impl Plan<'_> {
+    /// What a write whose first flavour written is the one at `index` reports: the [`image_signature`] of the
+    /// bitmap's pixels when they come from that flavour.
+    fn written(&self, index: usize) -> WrittenOffer {
+        let image_signature = self.parts.iter().find_map(|part| match &part.content {
+            Content::Picture(Picture { pixels: Some((at, pixels)), .. }) if *at == index => {
+                Some(image_signature(pixels.width, pixels.height, &pixels.rgba))
+            }
+            _ => None,
+        });
+        WrittenOffer { index, image_signature }
+    }
+}
+
+/// The index of the first of the caller's flavours a write put on the clipboard on macOS or Windows: the smallest
+/// index among the `sets` that succeeded. When none did, the last set's error, or `NoFormat` when there was no set
+/// to try.
+#[cfg(any(windows, target_os = "macos", test))]
+fn first_written(sets: &[(usize, Result<(), String>)]) -> Result<usize, ClipboardError> {
+    let written = sets.iter().filter(|(_, set)| set.is_ok()).map(|&(index, _)| index).min();
+    match written {
+        Some(index) => Ok(index),
+        None => Err(sets
+            .iter()
+            .rev()
+            .find_map(|(_, set)| set.as_ref().err())
+            .map_or(ClipboardError::NoFormat, |error| ClipboardError::Other(error.clone()))),
+    }
+}
+
+/// What [`write`] or [`try_wayland_write`] put on the clipboard: the index of the first of the caller's flavours
+/// written and, when that is the bitmap and it had pixels, the [`image_signature`] of its pixels.
+pub(super) struct WrittenOffer {
+    pub(super) index: usize,
+    pub(super) image_signature: Option<u64>,
+}
+
+/// Writes every part of the write this platform has a format for, as one offer. On Linux and the BSDs,
+/// [`try_wayland_write`] already wrote it when Wayland is active; this is X11's native offer, which uses no `owner`.
+/// `handle` is needed only to clear the clipboard.
 pub(super) fn write(
-    handle: &mut arboard::Clipboard,
+    handle: Option<&mut arboard::Clipboard>,
     offer: &mut Offer,
     flavors: &[Flavor],
     decode: Option<&Decode>,
     owner: &[u8],
-) -> Result<usize, ClipboardError> {
+) -> Result<WrittenOffer, ClipboardError> {
     if flavors.is_empty() {
+        handle.ok_or(ClipboardError::Unavailable)?.clear().map_err(system_error)?;
         offer.state.forget();
-        handle.clear().map_err(system_error)?;
-        return Ok(0);
+        return Ok(WrittenOffer { index: 0, image_signature: None });
     }
-    platform::write(handle, &mut offer.state, &Plan::new(flavors, decode), owner)
+    let plan = Plan::new(flavors, decode);
+    if plan.parts.is_empty() {
+        return Err(ClipboardError::NoFormat);
+    }
+    let _ = handle;
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let index = {
+        let _ = owner;
+        platform::write_x11(&mut offer.state, &plan)?
+    };
+    #[cfg(not(all(unix, not(target_os = "macos"))))]
+    let index = platform::write(&mut offer.state, &plan, owner)?;
+    Ok(plan.written(index))
+}
+
+/// Whether the regular Wayland `wl_data_device` backend is active on this offer.
+pub(super) fn uses_wayland_data_device(offer: &mut Offer) -> bool {
+    #[cfg(all(unix, not(target_os = "macos")))]
+    return platform::uses_data_device(&mut offer.state);
+    #[cfg(not(all(unix, not(target_os = "macos"))))]
+    {
+        let _ = offer;
+        false
+    }
+}
+
+/// Writes `flavors` directly over Wayland (`data-control` or `wl_data_device`) when active,
+/// avoiding `arboard::Clipboard::new()` on Wayland sessions without `DISPLAY`.
+pub(super) fn try_wayland_write(
+    offer: &mut Offer,
+    flavors: &[Flavor],
+    decode: Option<&Decode>,
+    owner: &[u8],
+) -> Option<Result<WrittenOffer, ClipboardError>> {
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        if flavors.is_empty() {
+            if let Some(result) = platform::clear_wayland_data_device(&mut offer.state) {
+                if result.is_ok() {
+                    offer.state.forget();
+                }
+                return Some(result.map(|()| WrittenOffer { index: 0, image_signature: None }));
+            }
+            return None;
+        }
+        let plan = Plan::new(flavors, decode);
+        platform::try_wayland_write(&mut offer.state, &plan, owner).map(|result| result.map(|index| plan.written(index)))
+    }
+    #[cfg(not(all(unix, not(target_os = "macos"))))]
+    {
+        let _ = (offer, flavors, decode, owner);
+        None
+    }
+}
+
+/// Reads plain text from the Wayland `wl_data_device` backend when active (`None` otherwise).
+pub(super) fn read_wayland_text(offer: &mut Offer, limit: u64) -> Option<Result<Option<String>, ClipboardError>> {
+    #[cfg(all(unix, not(target_os = "macos")))]
+    return platform::read_wayland_text(&mut offer.state, limit);
+    #[cfg(not(all(unix, not(target_os = "macos"))))]
+    {
+        let _ = (offer, limit);
+        None
+    }
+}
+
+/// Reads HTML from the Wayland `wl_data_device` backend when active (`None` otherwise).
+pub(super) fn read_wayland_html(offer: &mut Offer, limit: u64) -> Option<Result<Option<String>, ClipboardError>> {
+    #[cfg(all(unix, not(target_os = "macos")))]
+    return platform::read_wayland_html(&mut offer.state, limit);
+    #[cfg(not(all(unix, not(target_os = "macos"))))]
+    {
+        let _ = (offer, limit);
+        None
+    }
+}
+
+/// Reads a bitmap from the Wayland `wl_data_device` backend when active (`None` otherwise).
+pub(super) fn read_wayland_image(offer: &mut Offer, limit: u64) -> Option<Result<Option<ClipboardImage>, ClipboardError>> {
+    #[cfg(all(unix, not(target_os = "macos")))]
+    return platform::read_wayland_image(&mut offer.state, limit);
+    #[cfg(not(all(unix, not(target_os = "macos"))))]
+    {
+        let _ = (offer, limit);
+        None
+    }
 }
 
 /// The clipboard's RTF text, at most `limit` bytes of it.
-pub(super) fn read_rtf(offer: &mut Offer, limit: u64) -> Result<Option<String>, ClipboardError> {
-    let Some(bytes) = platform::rtf(&mut offer.state, limit)? else { return Ok(None) };
+pub(super) fn read_rtf(offer: &mut Offer, limit: u64, offered: &mut Option<Offered>) -> Result<Option<String>, ClipboardError> {
+    let Some(bytes) = platform::rtf(&mut offer.state, limit, offered)? else { return Ok(None) };
     // RTF is 7-bit by the spec; stray 8-bit bytes become replacement characters. Windows
     // programs NUL-terminate it.
     let text = String::from_utf8_lossy(&bytes);
@@ -199,12 +330,29 @@ pub(super) fn read_rtf(offer: &mut Offer, limit: u64) -> Result<Option<String>, 
 }
 
 /// The clipboard's bytes of `mime` ([`SVG`], [`PDF`], [`PNG`], [`EMF`] or [`EPS`]), at most `limit` of them. `None`
-/// for any other type, and where the platform has no format for it (PDF on Windows).
-pub(super) fn read_encoded(offer: &mut Offer, mime: &str, limit: u64) -> Result<Option<Vec<u8>>, ClipboardError> {
-    if !(ENCODED.contains(&mime) || [PNG, EMF, EPS].contains(&mime)) {
+/// for any other type.
+pub(super) fn read_encoded(offer: &mut Offer, mime: &str, limit: u64, offered: &mut Option<Offered>) -> Result<Option<Vec<u8>>, ClipboardError> {
+    if ![SVG, PDF, PNG, EMF, EPS].contains(&mime) {
         return Ok(None);
     }
-    platform::encoded(&mut offer.state, mime, limit)
+    platform::encoded(&mut offer.state, mime, limit, offered)
+}
+
+/// Read an encoded flavor with its marker from a single clipboard offer.
+pub(super) fn read_marked(offer: &mut Offer, mime: &str, marker: &str, limit: u64) -> Result<Option<Flavor>, ClipboardError> {
+    if ![SVG, PDF, PNG, EMF, EPS].contains(&mime) || !is_app_type(marker) {
+        return Ok(None);
+    }
+    platform::read_marked(&mut offer.state, mime, marker, limit).map(|bytes| bytes.map(|data| Flavor::new(mime.to_owned(), data)))
+}
+
+/// The clipboard's bytes of the app type `mime`, as the clipboard holds them under the platform's name for it, at most
+/// `limit` of them. `None` for any other type.
+pub(super) fn read_app(offer: &mut Offer, mime: &str, limit: u64, offered: &mut Option<Offered>) -> Result<Option<Vec<u8>>, ClipboardError> {
+    if !is_app_type(mime) {
+        return Ok(None);
+    }
+    platform::app(&mut offer.state, mime, limit, offered)
 }
 
 /// The clipboard's text, at most `limit` bytes of UTF-8, read in one opening of the clipboard with the size of its
@@ -231,12 +379,18 @@ pub(super) fn read_image(offer: &mut Offer, limit: u64) -> Option<Result<Option<
     }
 }
 
+/// Read only the Windows DIB formats, using the same bounded decoder as the bitmap read.
+#[cfg(windows)]
+pub(super) fn read_dib_image(limit: u64) -> Result<Option<ClipboardImage>, ClipboardError> {
+    platform::read_dib_image(limit)
+}
+
 /// The copied files, read in one opening of the clipboard with the list counted in its block before any name is
 /// copied: `TooManyFiles` past `limit` files and `TooLarge` for a block of more than `MAX_FILE_LIST_BYTES` (64 MiB)
 /// (Windows). `None`
 /// where arboard reads the list.
 #[cfg(not(all(unix, not(target_os = "macos"))))]
-pub(super) fn read_files(offer: &mut Offer, limit: usize) -> Option<Result<Option<Vec<std::path::PathBuf>>, ClipboardError>> {
+pub(super) fn read_files(offer: &mut Offer, limit: usize) -> Option<Result<Option<Vec<PathBuf>>, ClipboardError>> {
     #[cfg(windows)]
     return Some(platform::files(&mut offer.state, limit));
     #[cfg(not(windows))]
@@ -351,7 +505,7 @@ fn drop_files_within(block: &[u8], limit: usize) -> Option<bool> {
 
 #[cfg(all(unix, not(target_os = "macos")))]
 pub(super) fn read_uri_list(offer: &mut Offer, limit: u64) -> Result<Option<Vec<u8>>, ClipboardError> {
-    platform::file_list(&mut offer.state, URI_LIST, limit)
+    platform::file_list(&mut offer.state, super::types::URI_LIST, limit)
 }
 
 /// The bytes of GNOME Files' list of copied files, at most `limit` of them.
@@ -360,10 +514,21 @@ pub(super) fn read_gnome_copied_files(offer: &mut Offer, limit: u64) -> Result<O
     platform::file_list(&mut offer.state, super::types::GNOME_COPIED_FILES, limit)
 }
 
+/// Files granted via XDG `org.freedesktop.portal.FileTransfer` (`application/vnd.portal.filetransfer`).
+#[cfg(all(unix, not(target_os = "macos")))]
+pub(super) fn read_portal_files(offer: &mut Offer, limit: usize) -> Result<Option<Vec<PathBuf>>, ClipboardError> {
+    platform::read_portal_files(&mut offer.state, limit)
+}
+
 /// The MIME names of the formats on offer.
 pub(super) fn formats(offer: &mut Offer) -> Vec<String> {
     platform::formats(&mut offer.state)
 }
+
+#[cfg(all(unix, not(target_os = "macos")))]
+pub(super) type Offered = unix::Offered;
+#[cfg(any(windows, target_os = "macos"))]
+pub(super) type Offered = Vec<String>;
 
 /// Whether the offer holds one of `mimes`, each looked up as [`holds`] does. This is the paste
 /// probe's check: on Linux and the BSDs a failed X11 connection is retried after a growing wait.
@@ -375,33 +540,65 @@ pub(super) fn has(offer: &mut Offer, mimes: &[&str]) -> bool {
         #[cfg(any(windows, target_os = "macos"))]
         let encoded = platform::holds_encoded(&mut offer.state, mime);
         #[cfg(all(unix, not(target_os = "macos")))]
-        let formats = || platform::probe_formats(&mut offer.state);
+        let formats = || platform::probe_offered(&mut offer.state);
         #[cfg(any(windows, target_os = "macos"))]
         let formats = || platform::formats(&mut offer.state);
-        held(mime, encoded, &mut offered, formats)
+        held_offered(mime, encoded, &mut offered, formats)
     })
 }
 
-/// Whether the offer holds `mime`. [`RTF`], [`SVG`] and [`PNG`] on Windows, and [`RTF`], [`SVG`], [`PDF`] and [`PNG`]
-/// on macOS, are looked up by the one format [`read_rtf`] or [`read_encoded`] reads, so a bitmap in another format does not count as PNG, and a
-/// format past the fixed count [`formats`] lists is still found. Any other type is looked up in [`formats`], which
-/// is asked once and kept in `offered` for the next lookup.
-pub(super) fn holds(offer: &mut Offer, mime: &str, offered: &mut Option<Vec<String>>) -> bool {
+/// Whether the offer holds `mime`. [`RTF`](super::types::RTF), [`SVG`], [`PDF`], [`PNG`] and app types on Windows and macOS, are looked up by the one format [`read_rtf`], [`read_encoded`] or [`read_app`] reads, so a bitmap in another format does not count as PNG, and a
+/// format past the fixed count [`formats`] lists is still found. On X11 a list of copied files and an app type are
+/// looked up as their reads request them, so one past the targets [`formats`] lists still counts. Any other type is
+/// looked up in [`formats`], which is asked once and kept in `offered` for the next lookup.
+pub(super) fn holds(offer: &mut Offer, mime: &str, offered: &mut Option<Offered>) -> bool {
     let encoded = platform::holds_encoded(&mut offer.state, mime);
-    held(mime, encoded, offered, || formats(offer))
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let formats = || platform::offered(&mut offer.state);
+    #[cfg(any(windows, target_os = "macos"))]
+    let formats = || platform::formats(&mut offer.state);
+    held_offered(mime, encoded, offered, formats)
+}
+
+/// Whether a read of `mime`, plain text or HTML, may give it: the offer [`holds`] it, or can hold it without listing
+/// it ([`unix::may_hold_unlisted`]). On macOS a type past the ones [`formats`] lists is still found
+/// ([`macos::holds_any`]).
+pub(super) fn may_hold(offer: &mut Offer, mime: &str, offered: &mut Option<Offered>) -> bool {
+    let held = holds(offer, mime, offered);
+    #[cfg(all(unix, not(target_os = "macos")))]
+    return held || offered.as_ref().is_some_and(|offered| unix::may_hold_unlisted(offered, mime));
+    #[cfg(target_os = "macos")]
+    return held || macos::holds_any(&mut offer.state, mime);
+    #[cfg(windows)]
+    held
+}
+
+fn held_with<T>(encoded: Option<bool>, offered: &mut Option<T>, formats: impl FnOnce() -> T, lookup: impl FnOnce(&T) -> bool) -> bool {
+    match encoded {
+        Some(held) => held,
+        None => lookup(offered.get_or_insert_with(formats)),
+    }
+}
+
+fn held_offered(mime: &str, encoded: Option<bool>, offered: &mut Option<Offered>, formats: impl FnOnce() -> Offered) -> bool {
+    held_with(encoded, offered, formats, |cached| {
+        #[cfg(all(unix, not(target_os = "macos")))]
+        return unix::offered_has(&cached.formats, mime, cached.data_device);
+        #[cfg(any(windows, target_os = "macos"))]
+        return named_has(cached, mime);
+    })
 }
 
 /// Whether `mime` is on offer: `encoded`, the platform's answer for a type it looks up by its own format, else a
 /// lookup in the formats on offer, which `formats` lists the first time `offered` is empty.
+#[cfg(test)]
 fn held(mime: &str, encoded: Option<bool>, offered: &mut Option<Vec<String>>, formats: impl FnOnce() -> Vec<String>) -> bool {
-    #[cfg(all(unix, not(target_os = "macos")))]
-    let lookup = unix::offered_has;
-    #[cfg(any(windows, target_os = "macos"))]
-    let lookup = named_has;
-    match encoded {
-        Some(held) => held,
-        None => lookup(offered.get_or_insert_with(formats), mime),
-    }
+    held_with(encoded, offered, formats, |cached| {
+        #[cfg(all(unix, not(target_os = "macos")))]
+        return unix::offered_has(cached, mime, false);
+        #[cfg(any(windows, target_os = "macos"))]
+        return named_has(cached, mime);
+    })
 }
 
 /// Whether this process owns the clipboard, by the `owner` marker; `None` when the platform cannot tell.
@@ -413,7 +610,7 @@ pub(super) fn owns(offer: &mut Offer, owner: &[u8]) -> Option<bool> {
 /// type each is read as), holds `mime`. Any bitmap is listed as `image/png`.
 #[cfg(any(windows, target_os = "macos"))]
 fn named_has(offered: &[String], mime: &str) -> bool {
-    use super::types::BITMAP;
+    use super::types::{BITMAP, RGBA8};
     let mime = match mime {
         BITMAP | RGBA8 => PNG,
         mime => mime,
@@ -427,17 +624,22 @@ const BLOCK_PADDING: u64 = 4096;
 
 /// The bytes of `mime` from a clipboard block that can be larger than the bytes put in it. `read`
 /// takes up to [`BLOCK_PADDING`] bytes past `limit`, the padding after the markup or the picture
-/// is dropped ([`trim_padding`]), and what is left must fit `limit`. A block too large for the
-/// padded read is `TooLarge` with `limit`, the caller's, as is what is left over `limit`.
+/// is dropped ([`trim_padding`]), and what is left must fit `limit`, but for zero bytes past it, which are the
+/// block's padding (an app type's bytes, which nothing here can trim, fill a block rounded up past `limit`). A block
+/// too large for the padded read is `TooLarge` with `limit`, the caller's, as is what is left over `limit`.
 #[cfg(any(windows, test))]
 fn read_padded(mime: &str, limit: u64, read: impl FnOnce(u64) -> Result<Option<Vec<u8>>, ClipboardError>) -> Result<Option<Vec<u8>>, ClipboardError> {
     let read = match read(limit.saturating_add(BLOCK_PADDING)) {
         Err(ClipboardError::TooLarge { .. }) => return Err(ClipboardError::TooLarge { limit }),
         read => read?,
     };
-    let Some(bytes) = read.map(|bytes| trim_padding(mime, bytes)) else { return Ok(None) };
-    if bytes.len() as u64 > limit {
-        return Err(ClipboardError::TooLarge { limit });
+    let Some(mut bytes) = read.map(|bytes| trim_padding(mime, bytes)) else { return Ok(None) };
+    let within = usize::try_from(limit).unwrap_or(usize::MAX);
+    if bytes.len() > within {
+        if bytes[within..].iter().any(|&byte| byte != 0) {
+            return Err(ClipboardError::TooLarge { limit });
+        }
+        bytes.truncate(within);
     }
     Ok(Some(bytes))
 }
@@ -474,7 +676,7 @@ fn trim_padding(mime: &str, mut bytes: Vec<u8>) -> Vec<u8> {
             let end = bytes.as_chunks::<2>().0.iter().rposition(|unit| *unit != [0, 0]).map_or(0, |unit| 2 * unit + 2);
             bytes.truncate(end);
         }
-        SVG => {
+        SVG | PDF => {
             let end = bytes.iter().rposition(|&byte| byte != 0).map_or(0, |at| at + 1);
             bytes.truncate(end);
         }

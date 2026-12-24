@@ -52,8 +52,8 @@ fn private_part(bytes: &[u8]) -> Option<&[u8]> {
     let [a, b, c, d] = *bytes.get(68..72)? else { return None };
     let public = usize::from(u16::from_le_bytes([a, b]));
     let extra = usize::from(u16::from_le_bytes([c, d]));
-    // Matches the minimum supported public layout of rgb::DevMode.
-    if public < 156 {
+    // rgb::DevMode accepts public layouts of at least 76 bytes.
+    if public < 76 {
         return None;
     }
     bytes.get(public..public.checked_add(extra)?)
@@ -78,6 +78,7 @@ mod tests {
         after[0] = 9;
         after.extend_from_slice(&[0xAA; 16]);
         assert_eq!(compare(&before, &after), Ok("unchanged"));
+        assert_eq!(compare(&before, &mode(76, &[7, 8])), Ok("unchanged"));
         assert_eq!(compare(&before, &mode(220, &[8, 7])), Ok("changed"));
         assert_eq!(compare(&before, &mode(220, &[])), Ok("removed"));
         assert_eq!(compare(&mode(220, &[]), &before), Ok("no-input-private-settings"));

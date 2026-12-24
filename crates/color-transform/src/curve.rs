@@ -5,6 +5,7 @@
 //! (1980): between two points the curve does not overshoot, so a curve whose points rise never
 //! falls.
 
+use std::cmp::Ordering;
 use std::fmt;
 
 use serde::de::{IgnoredAny, SeqAccess, Visitor};
@@ -131,13 +132,38 @@ impl MonotoneCurve {
             Ok(i) => return self.ys[i],
             Err(i) => i - 1,
         };
-        hermite(self.xs[i], self.ys[i], self.ms[i], self.xs[i + 1], self.ys[i + 1], self.ms[i + 1], x)
+        self.eval_segment(i, x)
     }
 
     /// The curve sampled at `n` evenly spaced points over `0..1` (at least 2).
     pub fn to_lut(&self, n: usize) -> Lut1 {
         let n = n.clamp(2, MAX_LUT);
-        Lut1 { v: (0..n).map(|i| self.eval(i as f64 / (n - 1) as f64) as f32).collect() }
+        let last = self.xs.len() - 1;
+        let mut next = 1;
+        let mut v = Vec::with_capacity(n);
+        for i in 0..n {
+            let x = i as f64 / (n - 1) as f64;
+            let y = if x <= self.xs[0] {
+                self.ys[0]
+            } else if x >= self.xs[last] {
+                self.ys[last]
+            } else {
+                // Samples are ordered. Use the same knot ordering as the scalar evaluation.
+                loop {
+                    match self.xs[next].total_cmp(&x) {
+                        Ordering::Less => next += 1,
+                        Ordering::Equal => break self.ys[next],
+                        Ordering::Greater => break self.eval_segment(next - 1, x),
+                    }
+                }
+            };
+            v.push(y as f32);
+        }
+        Lut1 { v }
+    }
+
+    fn eval_segment(&self, i: usize, x: f64) -> f64 {
+        hermite(self.xs[i], self.ys[i], self.ms[i], self.xs[i + 1], self.ys[i + 1], self.ms[i + 1], x)
     }
 
     /// The points, sorted by x.
@@ -334,6 +360,24 @@ mod tests {
             let seg = k.windows(2).find(|w| x >= w[0][0] && x <= w[1][0]).unwrap();
             let y = hermite(seg[0][0], seg[0][1], seg[0][2], seg[1][0], seg[1][1], seg[1][2], x);
             assert!((y - c.eval(x)).abs() < 1e-12, "{x}");
+        }
+    }
+
+    #[test]
+    fn ascending_lut_samples_match_scalar_evaluation_at_and_between_knots() {
+        for points in [
+            &[(0.0, 0.0), (0.25, 0.1), (0.75, 0.9), (1.0, 1.0)][..],
+            &[(0.125, 0.2), (0.5, 0.8), (0.875, 0.6)][..],
+            &[(-0.5, -0.0), (-0.0, -0.0), (0.125, 0.0), (0.125_001, 0.75), (1.5, 1.0)][..],
+        ] {
+            let curve = MonotoneCurve::new(points);
+            for n in [2, 9, 1024] {
+                let lut = curve.to_lut(n);
+                for (i, value) in lut.v.into_iter().enumerate() {
+                    let x = i as f64 / (n - 1) as f64;
+                    assert_eq!(value.to_bits(), (curve.eval(x) as f32).to_bits(), "{points:?} at {x}");
+                }
+            }
         }
     }
 

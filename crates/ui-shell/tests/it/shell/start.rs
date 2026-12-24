@@ -5,6 +5,7 @@ use craft_theme::{AppSizes, SizeValue};
 use craft_ui::buttons::Button;
 use craft_ui::contract::{Bind, Role, Show as _};
 use craft_ui::display::Text;
+use craft_ui::runtime::commands::{AppCatalog, Binding, CommandInput};
 use craft_ui::runtime::env::{Env, RootEnv};
 use craft_ui::runtime::open::OpenRequest;
 use craft_ui::shell::{
@@ -199,10 +200,15 @@ fn a_recent_row_names_its_full_path_and_reveals_remove_on_hover_or_focus() {
     assert!(log.borrow().contains(&StartAction::ClearRecent), "Clear reports ClearRecent: {:?}", log.borrow());
 }
 
-/// `RecentRemove::Always` shows every row's remove part with the pointer away and nothing focused, where the default
-/// shows none, and the shown part removes its own row's file.
+/// `RecentRemove::Always` draws every row's remove part with the pointer away and nothing focused, where the default
+/// draws none, and the shown part removes its own row's file. Both lists expose every row's part: a hidden one keeps
+/// its node (L-200).
 #[trial]
 fn a_list_that_always_shows_remove_offers_it_on_every_row_at_rest() {
+    let drawn = |fixture: &mut Fixture, removes: &[Target]| {
+        let shapes = fixture.frame_shapes();
+        removes.iter().filter(|remove| shapes.iter().any(|shape| remove.rect.contains_rect(shape.visual_bounding_rect()))).count()
+    };
     let at_rest = |remove: RecentRemove| {
         let log: Log = Rc::default();
         let seen = Rc::clone(&log);
@@ -222,10 +228,11 @@ fn a_list_that_always_shows_remove_offers_it_on_every_row_at_rest() {
             .collect();
         (fixture, log, removes)
     };
-    let (_, _, hidden) = at_rest(RecentRemove::Revealed);
-    assert!(hidden.is_empty(), "the default list keeps its remove parts hidden at rest");
+    let (mut fixture, _, hidden) = at_rest(RecentRemove::Revealed);
+    assert_eq!(hidden.len(), 2, "the default list exposes one remove part per row");
+    assert_eq!(drawn(&mut fixture, &hidden), 0, "the default list keeps its remove parts hidden at rest");
     let (mut fixture, log, shown) = at_rest(RecentRemove::Always);
-    assert_eq!(shown.len(), 2, "the always list shows one remove part per row");
+    assert_eq!(drawn(&mut fixture, &shown), 2, "the always list shows one remove part per row");
     let flyer = recent_row(&fixture, "Flyer.psd").expect("the Flyer row shows");
     let remove = shown.iter().find(|button| flyer.rect.contains(button.center())).expect("the Flyer row has its remove part");
     fixture.click(remove).idle(2);
@@ -670,6 +677,50 @@ fn the_recent_section_takes_the_apps_title() {
     }
 }
 
+#[trial]
+fn a_column_recent_view_switch_keeps_the_same_files_and_open_actions() {
+    let files = [RecentFile::new("/tmp/work/Poster.psd", "Poster.psd"), RecentFile::new("/tmp/work/Flyer.psd", "Flyer.psd")];
+    let mut view = RecentView::List;
+    let log: Log = Rc::default();
+    let actions = Rc::clone(&log);
+    let mut fixture = Fixture::new(move |ui| {
+        let out = StartScreen::column_with_recent_views(&mut view, &files).offers_new(false).offers_open(false).show(ui);
+        actions.borrow_mut().extend(out.actions);
+    });
+    let catalog = AppCatalog::new(Vec::new(), 0).unwrap().replace_defaults("startRecent.remove", vec![Binding::parse("F18").unwrap()]);
+    fixture.commands(CommandInput::new().catalog(catalog)).room(egui::Vec2::new(1100.0, 800.0)).settle();
+    let row = target(&fixture, "Poster.psd, /tmp/work");
+    let grid = target(&fixture, "Grid");
+    assert_eq!(fixture.tree().role_of(grid.node), Some(Role::RADIO_BUTTON));
+    let focused = |fixture: &Fixture| fixture.focused_stop().and_then(|(_, part)| part).and_then(|part| part.index);
+    fixture.key(Key::Tab, Modifiers::NONE).settle();
+    assert_eq!(focused(&fixture), Some(1), "Tab focuses the selected List segment");
+    fixture.key(Key::ArrowLeft, Modifiers::NONE).settle();
+    assert_eq!(focused(&fixture), Some(0), "Left moves focus to Grid");
+    fixture.key(Key::Space, Modifiers::NONE).settle();
+    let card = target(&fixture, "Poster.psd");
+    assert!(card.rect.height() > row.rect.height());
+    assert_eq!(focused(&fixture), Some(0), "the view switch keeps keyboard focus");
+    fixture.click(&card).settle();
+    let path = PathBuf::from("/tmp/work/Poster.psd");
+    assert_eq!(log.borrow_mut().drain(..).collect::<Vec<_>>(), [StartAction::OpenRecent(path.clone())]);
+    fixture.key(Key::F18, Modifiers::NONE).settle();
+    assert_eq!(log.borrow_mut().drain(..).collect::<Vec<_>>(), [StartAction::RemoveRecent(path.clone())]);
+    fixture.key(Key::Delete, Modifiers::NONE).settle();
+    assert_eq!(log.borrow_mut().drain(..).collect::<Vec<_>>(), [StartAction::RemoveRecent(path)]);
+    fixture.key(Key::Tab, Modifiers::SHIFT).settle();
+    assert_eq!(focused(&fixture), Some(0), "Shift+Tab returns keyboard focus to Grid");
+    fixture.key(Key::F18, Modifiers::NONE).settle();
+    assert_eq!(&*log.borrow(), &[], "The remove shortcut leaves the files alone on the view switch");
+    fixture.key(Key::Delete, Modifiers::NONE).settle();
+    assert_eq!(&*log.borrow(), &[], "Delete on the view switch leaves the files alone");
+    assert!(fixture.by_label("Poster.psd").is_some(), "Delete leaves Grid selected");
+    let list = target(&fixture, "List");
+    fixture.click(&list).settle();
+    assert!(target(&fixture, "Poster.psd, /tmp/work").rect.height() < card.rect.height());
+    assert!(fixture.by_label("Flyer.psd, /tmp/work").is_some());
+}
+
 /// The painted recent rows of `files` on a Column page with `rows`, the accent text color of the page's theme, and the
 /// fixture, in a 1600 by 900 room.
 fn column_rows(files: Vec<RecentFile>, rows: RecentRows) -> (Fixture, Rc<RefCell<egui::Color32>>, Log) {
@@ -733,6 +784,176 @@ fn one_line_recent_rows_put_the_folder_beside_the_accent_name() {
     two.click(&row).idle(2);
     let selected = ink_in(&mut two, "/tmp/work", tall).expect("the selected two-line row draws its folder");
     assert_eq!(ink_in(&mut one, "/tmp/work", short), Some(selected), "a selected row's folder is in the selected detail ink");
+}
+
+/// The time the column tables count ages from.
+const NOW: i64 = 1_800_000_000;
+
+/// A start screen's list view of two recent files in `RecentRows::Columns`, in `sort` order: Zebra.psd, opened an hour
+/// ago, with no format of its own; and Apple.tif, opened three days ago, a "TIFF" of 77 KB. Every action goes to the log.
+fn column_table(sort: RecentSort) -> (Fixture, Log) {
+    let log: Log = Rc::default();
+    let seen = Rc::clone(&log);
+    let files = vec![
+        RecentFile::new("/tmp/work/Zebra.psd", "Zebra.psd").opened(NOW - 3_600).size(5 * 1024 * 1024),
+        RecentFile::new("/tmp/work/Apple.tif", "Apple.tif").opened(NOW - 3 * 86_400).kind("TIFF").size(77 * 1024),
+    ];
+    let (mut view, mut sort) = (RecentView::List, sort);
+    let mut fixture = Fixture::new(move |ui| {
+        let out = StartScreen::new(Bind::bound(&mut view), Bind::bound(&mut sort), &files).recent_rows(RecentRows::Columns).now(NOW).show(ui);
+        seen.borrow_mut().extend(out.actions);
+    });
+    fixture.room(egui::Vec2::new(1100.0, 700.0)).settle();
+    log.borrow_mut().clear();
+    (fixture, log)
+}
+
+/// The column headers, left to right, with their names.
+fn column_headers(fixture: &Fixture) -> Vec<(String, Target)> {
+    let mut headers: Vec<(String, Target)> = fixture
+        .by_role(Role::COLUMN_HEADER)
+        .into_iter()
+        .filter_map(|header| fixture.tree().name_of(header.node).map(|name| (name.to_owned(), header)))
+        .collect();
+    headers.sort_by(|a, b| a.1.rect.left().total_cmp(&b.1.rect.left()));
+    headers
+}
+
+/// The painted run `text`.
+fn run(fixture: &Fixture, text: &str) -> egui::Rect {
+    fixture.texts().iter().find(|run| run.text == text).map(|run| run.rect).unwrap_or_else(|| panic!("{text} is drawn"))
+}
+
+/// `RecentRows::Columns` heads the list with Name, Type, Recent and Size, and puts each file's format, age and size
+/// under their headers on its name's line: the name without its extension, the app's format or else the extension in
+/// capitals, how long ago it opened, and its size. Last Opened puts the newest first and marks the Recent header
+/// descending; Name marks the Name header instead. A click still opens a file and its revealed remove part removes it.
+#[trial]
+fn column_rows_show_type_recent_and_size_under_their_headers() {
+    let (mut fixture, log) = column_table(RecentSort::Opened);
+    let headers = column_headers(&fixture);
+    let names: Vec<&str> = headers.iter().map(|(name, _)| name.as_str()).collect();
+    assert_eq!(names, ["Name", "Type", "Recent", "Size"], "the header names the columns in reading order");
+    let header = |name: &str| headers.iter().find(|(held, _)| held == name).map(|(_, header)| header.rect).expect("the header shows");
+
+    let (zebra, apple) = (run(&fixture, "Zebra"), run(&fixture, "Apple"));
+    assert!(zebra.bottom() <= apple.top(), "the file opened last comes first: {zebra:?} {apple:?}");
+    assert!(!fixture.texts().iter().any(|run| run.text == "Zebra.psd"), "the name shows without its extension");
+    let under = |column: &str, row: egui::Rect| {
+        let span = header(column);
+        fixture
+            .texts()
+            .iter()
+            .filter(|run| run.rect.center().x > span.left() && run.rect.center().x < span.right())
+            .filter(|run| run.rect.center().y > row.top() && run.rect.center().y < row.bottom())
+            .map(|run| run.text.clone())
+            .collect::<Vec<_>>()
+    };
+    assert!(under("Type", apple).contains(&"TIFF".to_owned()), "the app's format names the type: {:?}", under("Type", apple));
+    assert!(under("Type", zebra).contains(&"PSD".to_owned()), "without one the extension does: {:?}", under("Type", zebra));
+    for column in ["Recent", "Size"] {
+        for row in [zebra, apple] {
+            assert!(!under(column, row).is_empty(), "{column} has a value on the row at {row:?}");
+        }
+    }
+    assert_ne!(under("Recent", zebra), under("Recent", apple), "the ages differ with the times the files opened");
+    assert_ne!(under("Size", zebra), under("Size", apple), "the sizes differ with the files'");
+
+    let sort_of = |fixture: &Fixture, name: &str| {
+        column_headers(fixture).into_iter().find(|(held, _)| held == name).and_then(|(_, header)| fixture.tree().sort_of(header.node))
+    };
+    assert_eq!(sort_of(&fixture, "Recent"), Some(true), "Last Opened marks the Recent header newest first");
+    assert_eq!(sort_of(&fixture, "Name"), None, "only the sorted column is marked");
+
+    fixture.click_at(apple.center()).idle(2);
+    assert!(log.borrow().contains(&StartAction::OpenRecent(PathBuf::from("/tmp/work/Apple.tif"))), "a click opens the file: {:?}", log.borrow());
+    log.borrow_mut().clear();
+    fixture.frame(vec![moved(zebra.center())]).idle(2);
+    let remove = target(&fixture, "Remove Zebra.psd from Recent");
+    fixture.click(&remove).idle(2);
+    assert!(log.borrow().contains(&StartAction::RemoveRecent(PathBuf::from("/tmp/work/Zebra.psd"))), "the remove part removes: {:?}", log.borrow());
+
+    let (by_name, _) = column_table(RecentSort::Name);
+    assert!(run(&by_name, "Apple").bottom() <= run(&by_name, "Zebra").top(), "Name sorts by name");
+    assert_eq!(sort_of(&by_name, "Name"), Some(false), "Name marks the Name header");
+    assert_eq!(sort_of(&by_name, "Recent"), None, "and not the Recent header");
+}
+
+/// The column table's header has no menu of its own, and a right-click on it opens no file's menu even after a row has
+/// had one.
+#[trial]
+fn a_right_click_on_a_column_header_opens_no_menu() {
+    let (mut fixture, _) = column_table(RecentSort::Opened);
+    let right_click = |fixture: &mut Fixture, at: egui::Pos2| {
+        fixture.frame(vec![moved(at)]).frame(vec![secondary(at, true)]).frame(vec![secondary(at, false)]).idle(2);
+    };
+    let row = run(&fixture, "Apple").center();
+    right_click(&mut fixture, row);
+    assert!(fixture.by_label("Clear Recent Files").is_some(), "a row has the recent menu");
+    fixture.key(Key::Escape, Modifiers::NONE).idle(2);
+    let header = column_headers(&fixture).into_iter().find(|(name, _)| name == "Type").expect("the header shows").1.rect;
+    right_click(&mut fixture, header.center());
+    assert!(fixture.by_label("Clear Recent Files").is_none(), "no recent menu on the header");
+    assert!(fixture.by_label("Reset Columns").is_none(), "and no header menu");
+}
+
+/// The column table orders Name by the names it shows, takes the extension as the type where the app's is blank, takes
+/// no type from a dot that starts no extension, and keeps the Name column wide in a narrow room.
+#[trial]
+fn column_rows_order_and_split_names_as_shown() {
+    let files: Vec<RecentFile> = ["Report 2.psd", "Report.psd", "Dr. Smith notes"]
+        .into_iter()
+        .map(|name| RecentFile::new(format!("/tmp/work/{name}"), name).kind(" "))
+        .collect();
+    let (mut view, mut sort) = (RecentView::List, RecentSort::Name);
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = StartScreen::new(Bind::bound(&mut view), Bind::bound(&mut sort), &files).recent_rows(RecentRows::Columns).show(ui);
+    });
+    fixture.room(egui::Vec2::new(1100.0, 700.0)).settle();
+    assert!(run(&fixture, "Report").bottom() <= run(&fixture, "Report 2").top(), "ascending by the name shown");
+    assert_eq!(fixture.texts().iter().filter(|run| run.text == "PSD").count(), 4, "a blank format gives way to the extension");
+    let _ = run(&fixture, "Dr. Smith notes");
+
+    let name_width =
+        |fixture: &Fixture| column_headers(fixture).into_iter().find(|(name, _)| name == "Name").expect("the header shows").1.rect.width();
+    fixture.room(egui::Vec2::new(360.0, 700.0)).settle();
+    let headers = column_headers(&fixture);
+    let recent = headers.iter().find(|(name, _)| name == "Recent").expect("the header shows").1.rect.width();
+    assert!(name_width(&fixture) > recent, "Name is not squeezed below the other columns: {} {recent}", name_width(&fixture));
+}
+
+/// `StartScreen::recent_type_badges` shows a recent card's name without its extension and the extension in capitals on
+/// a badge that names the file type to assistive technology. Without it the card shows the whole name and no badge.
+#[trial]
+fn recent_cards_can_badge_the_extension() {
+    for badges in [false, true] {
+        let files = vec![RecentFile::new("/tmp/work/Poster.psd", "Poster.psd")];
+        let (mut view, mut sort) = (RecentView::Grid, RecentSort::Opened);
+        let mut fixture = Fixture::new(move |ui| {
+            let screen = StartScreen::new(Bind::bound(&mut view), Bind::bound(&mut sort), &files);
+            let _ = if badges { screen.recent_type_badges() } else { screen }.show(ui);
+        });
+        fixture.room(egui::Vec2::new(1100.0, 700.0)).settle();
+        let drawn = |text: &str| fixture.texts().iter().any(|run| run.text == text);
+        assert_eq!(drawn("Poster"), badges, "the name without its extension shows with badges ({badges})");
+        assert_eq!(drawn("Poster.psd"), !badges, "the whole name shows without badges ({badges})");
+        assert_eq!(drawn("PSD"), badges, "the badge shows the extension in capitals ({badges})");
+        let named = fixture.tree().keys().into_iter().any(|key| fixture.tree().name_of(key).is_some_and(|name| name.contains("File type: PSD")));
+        assert_eq!(named, badges, "the badge's file type is part of the card's accessible name ({badges})");
+    }
+}
+
+/// Badged cards drop the extension from the name, so Name orders them by what they show.
+#[trial]
+fn badged_cards_order_by_the_name_shown() {
+    let files: Vec<RecentFile> = ["Report 2.psd", "Report.psd"].into_iter().map(|name| RecentFile::new(format!("/tmp/work/{name}"), name)).collect();
+    let (mut view, mut sort) = (RecentView::Grid, RecentSort::Name);
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = StartScreen::new(Bind::bound(&mut view), Bind::bound(&mut sort), &files).recent_type_badges().show(ui);
+    });
+    fixture.room(egui::Vec2::new(1100.0, 700.0)).settle();
+    let (report, second) = (run(&fixture, "Report"), run(&fixture, "Report 2"));
+    assert!(report.right() <= second.left(), "ascending by the name shown: {report:?} {second:?}");
 }
 
 /// The textured meshes a frame paints inside `within`: each one's texture and texture coordinates.
@@ -923,28 +1144,78 @@ fn desktop_home_recent_cards_give_the_picture_and_caption_room() {
     assert_eq!(*log.borrow(), vec![StartAction::OpenRecent(PathBuf::from("/tmp/work/Poster.psd"))]);
 }
 
+/// A Home page asked to stand on the start page surface fills its room with `surface.page`, not the canvas surround, so
+/// an app can change its pasteboard grey and keep its start page's.
+#[trial]
+fn a_home_page_on_the_start_page_fills_its_room_with_the_page_surface() {
+    use craft_theme::ThemeId;
+    use craft_ui::testing::Frames;
+    use egui::{Color32, Shape, vec2};
+
+    let backdrop = |on_page: bool| {
+        let mut frames = Frames::new();
+        // A theme whose start page grey differs from its canvas grey.
+        frames.root(RootEnv::default().theme(ThemeId::parse("craft.vectorcraft-modern").expect("a valid id")).mode(craft_theme::Mode::Light));
+        frames.screen(vec2(1100.0, 700.0));
+        let (mut view, mut sort) = (RecentView::Grid, RecentSort::Opened);
+        let (mut canvas, mut page) = (Color32::TRANSPARENT, Color32::TRANSPARENT);
+        frames.record_paint();
+        frames.frame(Vec::new(), |ui| {
+            let colors = &Env::of(ui).tokens.color.surface;
+            canvas = Color32::from(craft_theme::Srgba::from(colors.canvas));
+            page = Color32::from(craft_theme::Srgba::from(colors.page));
+            let screen = StartScreen::new(Bind::bound(&mut view), Bind::bound(&mut sort), &[]).home_layout("Photo app", &[]);
+            let _ = if on_page { screen.on_start_page() } else { screen }.show(ui);
+        });
+        let mut paint = frames.take_paint().expect("the frame drew Home");
+        paint.textures_delta.clear();
+        let fill = paint
+            .shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                Shape::Rect(rect) if rect.rect.width() > 1000.0 && rect.rect.height() > 600.0 && rect.fill.a() != 0 => Some(rect.fill),
+                _ => None,
+            })
+            .expect("a fill across the page's room");
+        (fill, canvas, page)
+    };
+    let (surround, canvas, page) = backdrop(false);
+    assert_ne!(canvas, page, "the theme's start page and canvas greys differ");
+    assert_eq!(surround, canvas, "by default Home stands on the canvas surround");
+    assert_eq!(backdrop(true).0, page, "asked to, Home stands on the start page surface");
+}
+
 /// The Home surround can have the same colour as ordinary separators. The title and drop card still need visible ink.
 #[trial]
 fn the_home_title_and_drop_card_keep_their_outlines_visible() {
+    use craft_host::{AppInfo, Host};
+    use craft_theme::{Mode, ThemeId};
     use craft_ui::runtime::env::{Env, RootEnv};
     use craft_ui::testing::Frames;
     use egui::{Color32, Shape, vec2};
 
     let ppp = 1.25;
-    for mode in [craft_theme::Mode::Light, craft_theme::Mode::Dark] {
+    // PhotoCraft's Pro overrides give its start page another grey than its canvas.
+    for (mode, on_page) in [(Mode::Light, false), (Mode::Dark, false), (Mode::Light, true), (Mode::Dark, true)] {
         let mut frames = Frames::new();
-        frames.root(RootEnv::default().mode(mode));
+        let mut root = RootEnv::default().mode(mode);
+        if on_page {
+            frames.host(Arc::new(Host::builder(AppInfo { id: "photocraft", name: "Photo app", version: "0" }).build()));
+            root = root.theme(ThemeId::parse("craft.pro").expect("a valid id"));
+        }
+        frames.root(root);
         frames.screen(vec2(1100.0, 700.0));
         frames.pixels_per_point(ppp);
         let (mut view, mut sort) = (RecentView::Grid, RecentSort::Opened);
-        let mut canvas = Color32::TRANSPARENT;
+        let mut backdrop = Color32::TRANSPARENT;
         frames.record_paint();
         frames.frame(Vec::new(), |ui| {
-            canvas = Color32::from(craft_theme::Srgba::from(Env::of(ui).tokens.color.surface.canvas));
-            let _ = StartScreen::new(Bind::bound(&mut view), Bind::bound(&mut sort), &[])
-                .home_layout("Photo app", &[])
-                .drop_hint("Drop an image")
-                .show(ui);
+            let surface = Env::of(ui).tokens.color.surface;
+            assert_eq!(surface.page != surface.canvas, on_page, "only PhotoCraft's start page has its own grey");
+            backdrop = Color32::from(craft_theme::Srgba::from(if on_page { surface.page } else { surface.canvas }));
+            let screen =
+                StartScreen::new(Bind::bound(&mut view), Bind::bound(&mut sort), &[]).home_layout("Photo app", &[]).drop_hint("Drop an image");
+            let _ = if on_page { screen.on_start_page() } else { screen }.show(ui);
         });
         let tree = frames.tree();
         let title =
@@ -963,7 +1234,7 @@ fn the_home_title_and_drop_card_keep_their_outlines_visible() {
                 _ => None,
             })
             .expect("a full-width title rule");
-        assert!(rule.color.a() != 0 && rule.color != canvas, "the title rule contrasts with the {mode:?} surround");
+        assert!(rule.color.a() != 0 && rule.color != backdrop, "the title rule contrasts with the {mode:?} surround");
         assert!((rule.width * ppp - 1.0).abs() < 0.01);
 
         let card = paint
@@ -978,7 +1249,7 @@ fn the_home_title_and_drop_card_keep_their_outlines_visible() {
                 _ => None,
             })
             .expect("the drop card has an outline");
-        assert!(card.stroke.color != canvas, "the drop card contrasts with the {mode:?} surround");
+        assert!(card.stroke.color != backdrop, "the drop card contrasts with the {mode:?} surround");
         assert!(card.corner_radius.nw < 12, "the drop card uses control corners");
     }
 }
@@ -1016,7 +1287,7 @@ fn a_short_home_rail_scrolls_to_its_community_links() {
 
     fixture.frame(vec![moved(opening.center())]).frame(vec![craft_ui::testing::pointer::wheel(-400.0)]).settle();
     let link = fixture.by_label("GitHub").expect("the end of the rail can be scrolled into view");
-    assert!(fixture.shown().contains(link.center()), "the link sits inside the short rail: {:?}", link.rect);
+    assert!(fixture.shown().contains_rect(link.rect), "the link sits inside the short rail: {:?}", link.rect);
     assert_eq!(fixture.by_label("Recent").expect("the page stays visible").rect, recent);
 }
 

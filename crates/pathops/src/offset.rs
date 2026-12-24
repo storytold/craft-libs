@@ -8,8 +8,9 @@ pub use kurbo::{Cap, Join};
 use linesweeper::topology::{ContourIdx, Contours};
 
 use crate::PathOpsError;
+use crate::addons::cleanup::{merge_duplicate_anchors, remove_collinear_anchors};
 use crate::boolean::{Arrangement, DEFAULT_PRECISION, Tidy, all_contours_to_path, contours_to_path, fill_bezpath, normalize_bez};
-use crate::edit::remove_redundant_points;
+use crate::scanline::crossings;
 
 /// Flattening/fit tolerance handed to kurbo's stroker.
 const STROKE_TOL: f64 = 1e-3;
@@ -27,18 +28,22 @@ const STROKE_TOL: f64 = 1e-3;
 ///   application hangs while still generously accommodating legitimate complex artwork.
 pub const MAX_OFFSET_SEGMENT_PAIRS: usize = 1 << 19;
 
-/// Drop collinear and coincident spine vertices before stroking (#3446). Uses `tol` only for
-/// redundancy; does not simplify or refit the spine.
-fn compact_stroke_spine(bp: &BezPath, tol: f64) -> BezPath {
-    if bp.elements().is_empty() {
-        return BezPath::new();
+/// Drop exactly collinear and coincident straight spine vertices before stroking (#3446).
+/// Approximate simplification can change the tangent at a cap or join, moving the painted
+/// outline even when the spine barely changes.
+fn compact_stroke_spine(bp: &BezPath) -> BezPath {
+    let mut path = PathData::from_bezpath(bp);
+    for sp in &mut path.subpaths {
+        if sp.anchors.iter().all(|a| a.h_in == a.p && a.h_out == a.p) {
+            merge_duplicate_anchors(sp, 0.0);
+        }
+        remove_collinear_anchors(sp, 0.0);
     }
-    let tol = if tol.is_finite() && tol > 0.0 { tol } else { STROKE_TOL };
-    remove_redundant_points(&PathData::from_bezpath(bp), tol).to_bezpath()
+    path.to_bezpath()
 }
 
 fn stroke_bez(bp: &BezPath, width: f64, cap: Cap, join: Join, miter_limit: f64) -> BezPath {
-    let spine = compact_stroke_spine(bp, STROKE_TOL);
+    let spine = compact_stroke_spine(bp);
     let style = Stroke::new(width).with_join(join).with_caps(cap).with_miter_limit(miter_limit.max(1.0));
     close_all(&kurbo::stroke(spine.iter(), &style, &StrokeOpts::default(), STROKE_TOL))
 }
@@ -50,8 +55,9 @@ fn stroke_bez_without_spine_compact(bp: &BezPath, width: f64, cap: Cap, join: Jo
     close_all(&kurbo::stroke(bp.iter(), &style, &StrokeOpts::default(), STROKE_TOL))
 }
 
-/// kurbo's stroker may leave the outline of an open path without a final `ClosePath`.
-fn close_all(bp: &BezPath) -> BezPath {
+/// `bp` with a `ClosePath` at the end of every subpath, such as the outline of an open path, which
+/// kurbo's stroker may leave without one.
+pub(crate) fn close_all(bp: &BezPath) -> BezPath {
     let mut out = BezPath::new();
     let mut open = false;
     for el in bp.iter() {
@@ -156,7 +162,11 @@ fn offset_with_check<W: Fn(kurbo::Point, f64) -> bool>(
         if inset.is_empty() {
             return Ok(outline);
         }
-        return crate::boolean::try_unite_all(&[(&inset, FillRule::NonZero), (&outline, FillRule::NonZero)]);
+        return crate::boolean::try_unite_all_budgeted(
+            &[(&inset, FillRule::NonZero), (&outline, FillRule::NonZero)],
+            DEFAULT_PRECISION,
+            MAX_OFFSET_SEGMENT_PAIRS,
+        );
     }
     offset_region(path, delta, join, miter_limit, within_of(path))
 }
@@ -172,9 +182,9 @@ fn offset_region(
     if path.is_empty() {
         return Ok(PathData::default());
     }
-    let subpaths: Vec<SubPath> = path.subpaths.iter().map(close_if_ends_meet).collect();
-    let closed = PathData::new(subpaths.iter().filter(|s| s.closed && s.anchors.len() > 1).cloned().collect());
-    let open: Vec<SubPath> = subpaths.into_iter().filter(|s| !s.closed && s.anchors.len() > 1).collect();
+    let (closed, open): (Vec<SubPath>, Vec<SubPath>) =
+        path.subpaths.iter().map(close_if_ends_meet).filter(|s| s.anchors.len() > 1).partition(|s| s.closed);
+    let closed = PathData::new(closed);
     let d = delta.abs();
     let fill = fill_bezpath(&closed);
     let ring = if d > 0.0 { stroke_bez(&closed.to_bezpath(), 2.0 * d, Cap::Butt, join, miter_limit) } else { BezPath::new() };
@@ -200,9 +210,27 @@ fn offset_faces(parts: Vec<BezPath>, delta: f64, within: impl Fn(kurbo::Point, f
     // winding, leaving faces uncovered that are really within `d` of the path. Every face of the
     // true offset is bounded by arrangement edges, so a contour is spurious iff a point deep inside
     // it lies closer than `d`: holes when growing, islands when insetting.
+    // The point is taken inside the face the contour bounds, its children cut out: a point inside
+    // the outer boundary alone may fall in a counter, next to the path, and drop a true island
+    // (vectorcraft#12686).
     let drop_outer = delta < 0.0;
-    let spurious: Vec<bool> =
-        c.contours().map(|k| k.outer == drop_outer && deep_point(&k.path).is_some_and(|p| within(p, d * (1.0 - 1e-4) - 1e-6))).collect();
+    let contours: Vec<_> = c.contours().collect();
+    let mut children = vec![Vec::new(); contours.len()];
+    for (i, k) in contours.iter().enumerate() {
+        if let Some(ContourIdx(p)) = k.parent {
+            children[p].push(i);
+        }
+    }
+    let face = |i: usize| {
+        let mut f = contours[i].path.clone();
+        for &ch in &children[i] {
+            f.extend(contours[ch].path.iter());
+        }
+        f
+    };
+    let spurious: Vec<bool> = (0..contours.len())
+        .map(|i| contours[i].outer == drop_outer && deep_point(&face(i)).is_some_and(|p| within(p, d * (1.0 - 1e-4) - 1e-6)))
+        .collect();
     if !spurious.contains(&true) {
         return Ok(all_contours_to_path(&c, &Tidy::free(DEFAULT_PRECISION)));
     }
@@ -254,45 +282,17 @@ fn has_marked_ancestor(c: &Contours, mut i: usize, marked: &[bool]) -> bool {
     }
 }
 
-/// A point well inside a closed contour: the midpoint of the widest span on the horizontal line
-/// through its vertical centre.
+/// A point well inside the face that the closed subpaths of `bp` bound under the even-odd rule: the
+/// midpoint of its widest span on three horizontal lines.
 fn deep_point(bp: &BezPath) -> Option<kurbo::Point> {
     use kurbo::Shape;
     let r = bp.bounding_box();
     if !(r.width() > 0.0 && r.height() > 0.0) {
         return None;
     }
+    let lines = [0.5, 0.3, 0.7].map(|f| r.y0 + r.height() * f);
     let mut best: Option<(f64, kurbo::Point)> = None;
-    for f in [0.5, 0.3, 0.7] {
-        let y = r.y0 + r.height() * f;
-        let mut xs = vec![];
-        let mut prev: Option<kurbo::Point> = None;
-        let mut start = kurbo::Point::ZERO;
-        let edge = |a: kurbo::Point, b: kurbo::Point, xs: &mut Vec<f64>| {
-            if (a.y <= y) != (b.y <= y) {
-                xs.push(a.x + (y - a.y) / (b.y - a.y) * (b.x - a.x));
-            }
-        };
-        craft_geom::flatten(bp.iter(), 0.01 * r.width().min(r.height()).max(1e-6), |el| match el {
-            PathEl::MoveTo(p) => {
-                start = p;
-                prev = Some(p);
-            }
-            PathEl::LineTo(p) => {
-                if let Some(a) = prev {
-                    edge(a, p, &mut xs);
-                }
-                prev = Some(p);
-            }
-            PathEl::ClosePath => {
-                if let Some(a) = prev {
-                    edge(a, start, &mut xs);
-                }
-                prev = Some(start);
-            }
-            _ => {}
-        });
-        xs.sort_by(f64::total_cmp);
+    for (y, xs) in lines.into_iter().zip(crossings(bp, lines)) {
         for w in xs.as_chunks::<2>().0 {
             let span = w[1] - w[0];
             if best.is_none_or(|(b, _)| span > b) {
@@ -415,6 +415,71 @@ mod tests {
         /// A coordinate on a coarse grid, so segments touch, coincide and nest often.
         fn grid(&mut self, n: f64) -> f64 {
             (self.next() * n).floor()
+        }
+    }
+
+    /// A filled bar whose only counter is a thin slit across its middle: the widest span of the
+    /// outer boundary runs through the slit, within any small inset of the outline.
+    fn slit_bar() -> PathData {
+        let mut bp = BezPath::new();
+        bp.move_to((0.0, 0.0));
+        bp.line_to((100.0, 0.0));
+        bp.line_to((100.0, 40.0));
+        bp.line_to((0.0, 40.0));
+        bp.close_path();
+        bp.move_to((10.0, 19.5));
+        bp.line_to((10.0, 20.5));
+        bp.line_to((90.0, 20.5));
+        bp.line_to((90.0, 19.5));
+        bp.close_path();
+        PathData::from_bezpath(&bp)
+    }
+
+    /// An inset keeps a shape whose counter runs through its middle (vectorcraft#12686: glyphs such
+    /// as a "g" vanished under small negative offsets and came back under larger ones).
+    #[test]
+    fn inset_keeps_a_shape_with_a_counter_through_its_middle() {
+        let bar = slit_bar();
+        for d in [0.25, 0.5, 1.0, 2.0] {
+            let inset = try_offset_path(&bar, -d, Join::Round, 4.0).unwrap().to_bezpath();
+            let width = inset.bounding_box().width();
+            assert!((width - (100.0 - 2.0 * d)).abs() < 0.01, "inset by {d} left a bar {width} wide");
+            assert_eq!(inset.winding(kurbo::Point::new(50.0, 20.0)), 0, "inset by {d} filled the slit");
+        }
+    }
+
+    /// Growing a frame keeps the gap around an island that runs through the middle of its hole: the
+    /// widest span of the hole's outline runs through the island.
+    #[test]
+    fn growing_keeps_the_gap_around_an_island_through_its_middle() {
+        let mut frame = kurbo::Rect::new(-20.0, -20.0, 120.0, 60.0).to_path(0.1);
+        frame.extend(slit_bar().to_bezpath().reverse_subpaths());
+        let frame = PathData::from_bezpath(&frame);
+        for d in [0.25, 1.0, 2.0] {
+            let grown = try_offset_path(&frame, d, Join::Miter, 4.0).unwrap().to_bezpath();
+            assert_ne!(grown.winding(kurbo::Point::new(50.0, d / 2.0)), 0, "growing by {d} left the hole's edge in place");
+            assert_eq!(grown.winding(kurbo::Point::new(50.0, 10.0)), 0, "growing by {d} filled the gap");
+            assert_ne!(grown.winding(kurbo::Point::new(50.0, 20.0)), 0, "growing by {d} lost the island");
+        }
+    }
+
+    /// A curved ring whose wall is thin beside the size of the ring stays under an inset, and loses
+    /// `d` from each side of the wall.
+    #[test]
+    fn inset_keeps_a_thin_curved_ring() {
+        // The counter's anchors sit between those of the outline, so a coarse flattening bends the
+        // two curves differently.
+        let circle = |r: f64, turn: f64| kurbo::Affine::rotate(turn) * kurbo::Circle::new((0.0, 0.0), r).to_path(1.0);
+        for (size, wall) in [(10.0, 0.4), (100.0, 2.0), (1000.0, 8.0)] {
+            let mut ring = circle(size, 0.1);
+            ring.extend(circle(size - wall, 0.9).reverse_subpaths());
+            let ring = PathData::from_bezpath(&ring);
+            for part in [0.1, 0.25, 0.4] {
+                let d = wall * part;
+                let left = crate::area(&try_offset_path(&ring, -d, Join::Round, 4.0).unwrap(), FillRule::NonZero);
+                let want = crate::area(&ring, FillRule::NonZero) * (1.0 - 2.0 * part);
+                assert!((left - want).abs() < 0.1 * want, "ring of {size} with wall {wall} inset by {d}: {left}, not {want}");
+            }
         }
     }
 
@@ -781,6 +846,7 @@ mod tests {
         let dense: Vec<craft_geom::Point> = (0..=40).map(|i| craft_geom::Point::new(i as f64 * 2.5, 50.0)).collect();
         let dense_path = PathData::single(SubPath::polyline(&dense, false));
         let dense_bez = dense_path.to_bezpath();
+        assert_eq!(compact_stroke_spine(&dense_bez).elements().len(), 2);
         let compact = stroke_bez(&dense_bez, width, cap, join, miter);
         let raw = stroke_bez_without_spine_compact(&dense_bez, width, cap, join, miter);
         assert!(outline_max_deviation(&compact, &raw) <= 1e-3, "colinear compaction must not refit the stroke outline");
@@ -802,6 +868,61 @@ mod tests {
         let arc_compact = stroke_bez(&arc_bez, width, cap, join, miter);
         let arc_raw = stroke_bez_without_spine_compact(&arc_bez, width, cap, join, miter);
         assert!(outline_max_deviation(&arc_compact, &arc_raw) <= 1e-3, "curved spine compaction must not refit the stroke outline");
+    }
+
+    #[test]
+    fn stroke_compaction_preserves_shallow_bends_at_caps() {
+        let spine = PathData::single(SubPath::polyline(
+            &[craft_geom::Point::new(0.0, 0.0), craft_geom::Point::new(1.0, 0.0008), craft_geom::Point::new(12.0, 0.0)],
+            false,
+        ))
+        .to_bezpath();
+        let compact = stroke_bez(&spine, 12.0, Cap::Square, Join::Miter, 4.0);
+        let raw = stroke_bez_without_spine_compact(&spine, 12.0, Cap::Square, Join::Miter, 4.0);
+        assert!(outline_max_deviation(&compact, &raw) <= STROKE_TOL);
+    }
+
+    /// Horizontal closed bars cross vertical open lines only after their two offsets are united.
+    fn crossing_offset_bars(count: u32) -> (PathData, PathData) {
+        let span = f64::from(count) * 10.0 + 20.0;
+        let mut closed = BezPath::new();
+        let mut open = BezPath::new();
+        for i in 0..count {
+            let at = f64::from(i) * 10.0 + 10.0;
+            closed.extend(kurbo::Rect::new(0.0, at, span, at + 6.0).to_path(0.1).iter());
+            open.move_to((at, 0.0));
+            open.line_to((at, span));
+        }
+        (PathData::from_bezpath(&closed), PathData::from_bezpath(&open))
+    }
+
+    #[test]
+    fn mixed_negative_offset_bounds_its_final_union() {
+        let (closed, open) = crossing_offset_bars(365);
+        let inset = try_offset_path(&closed, -1.0, Join::Miter, 4.0).unwrap();
+        let outline = try_offset_path(&open, 1.0, Join::Miter, 4.0).unwrap();
+        assert!(!inset.is_empty() && !outline.is_empty());
+        let (inset_bez, outline_bez) = (inset.to_bezpath(), outline.to_bezpath());
+        // The pair limit is crossed only when the two otherwise valid results are united.
+        assert!(crate::budget::sweep_fits_within([&inset_bez], MAX_OFFSET_SEGMENT_PAIRS));
+        assert!(crate::budget::sweep_fits_within([&outline_bez], MAX_OFFSET_SEGMENT_PAIRS));
+        assert!(!crate::budget::sweep_fits_within([&inset_bez, &outline_bez], MAX_OFFSET_SEGMENT_PAIRS));
+        assert!(crate::budget::sweep_fits([&inset_bez, &outline_bez]));
+
+        let mixed = PathData::new(closed.subpaths.into_iter().chain(open.subpaths).collect());
+        assert!(matches!(try_offset_path(&mixed, -1.0, Join::Miter, 4.0), Err(PathOpsError::TooComplex)), "mixed union must refuse excessive work");
+        assert_eq!(offset_path(&mixed, -1.0, Join::Miter, 4.0), mixed);
+    }
+
+    #[test]
+    fn mixed_negative_offset_within_budget_still_unites_the_two_regions() {
+        let (closed, open) = crossing_offset_bars(3);
+        let inset = try_offset_path(&closed, -1.0, Join::Miter, 4.0).unwrap();
+        let outline = try_offset_path(&open, 1.0, Join::Miter, 4.0).unwrap();
+        let expected = crate::boolean::try_unite_all(&[(&inset, FillRule::NonZero), (&outline, FillRule::NonZero)]).unwrap();
+        assert!(!expected.is_empty());
+        let mixed = PathData::new(closed.subpaths.into_iter().chain(open.subpaths).collect());
+        assert_eq!(try_offset_path(&mixed, -1.0, Join::Miter, 4.0).unwrap(), expected);
     }
 
     #[test]

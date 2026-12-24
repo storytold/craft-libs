@@ -1,6 +1,6 @@
 //! The Mac layout, its shortcut clashes, and the keys that decide rebuild against update in place.
 
-use craft_menu::{Builtin, Document, Item, ItemKind, LayoutOptions, MenuBar, MenuRole, Node, mac, mac_layout, structure_key, window_key};
+use craft_menu::{Builtin, Document, Item, ItemKind, LayoutOptions, Menu, MenuBar, MenuRole, Node, mac, mac_layout, structure_key, window_key};
 use craft_ui::testing::trial;
 
 use crate::sample::{chord, cmd, ids, sample, titled};
@@ -169,4 +169,18 @@ fn keys_separate_rebuilds_from_updates_in_place() {
     assert_eq!(structure_key(&two), structure_key(&base));
     assert_ne!(window_key(&two), window_key(&base));
     assert_eq!(ids(&two.menu(MenuRole::Window).unwrap().children).last().map(String::as_str), Some("doc.1"));
+}
+
+/// The mixed mark reads as a checked item to everything that only knows checked or not, and it is structure: a native
+/// menu rebuilds when an item starts showing the dash.
+#[trial]
+fn a_mixed_check_mark_reads_as_checked_and_is_structure() {
+    assert_eq!(ItemKind::Mixed.checked(), Some(true), "a dashed item reads as checked");
+    assert_eq!(Item::new("edit.undo", "Undo").mixed().kind, ItemKind::Mixed, "the builder gives the mixed mark");
+    let bar = |it: Item| MenuBar::new(vec![Menu::new("Edit", vec![Node::Item(it)])]);
+    assert_ne!(
+        structure_key(&bar(Item::new("edit.undo", "Undo").mixed())),
+        structure_key(&bar(Item::new("edit.undo", "Undo").check(true))),
+        "the native menu rebuilds for the mixed mark"
+    );
 }

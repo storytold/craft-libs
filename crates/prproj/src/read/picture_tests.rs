@@ -80,7 +80,7 @@ fn hostile_colors_and_keyframe_lists_return_errors_without_panicking() {
         assert!(result.is_ok());
         assert!(result.unwrap().is_err());
     }
-    for keys in ["-1,1;".to_string(), "9223372036854775808,1;".into(), "1,NaN;".into(), "1,1;1,2;".into(), "1,1;".repeat(10001)] {
+    for keys in ["-9223372036854775808,1;".to_string(), "9223372036854775808,1;".into(), "1,NaN;".into(), "1,1;1,2;".into(), "1,1;".repeat(10001)] {
         let xml = lumetri("80").replace("<Name>Duplicated label</Name>", &format!("<Keyframes>{keys}</Keyframes>"));
         let result = std::panic::catch_unwind(|| read_test(xml.as_bytes()));
         assert!(result.is_ok());
@@ -161,7 +161,7 @@ fn malformed_motion_keys_return_errors_without_panicking() {
     for keys in [
         "0,NaN:0;".to_string(),
         "0,0:inf;".into(),
-        "-1,0:0;".into(),
+        "-9223372036854775808,0:0;".into(),
         "9223372036854775808,0:0;".into(),
         "0,0:0;0,1:1;".into(),
         "0,0:0;".repeat(10001),

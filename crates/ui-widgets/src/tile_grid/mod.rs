@@ -20,7 +20,7 @@ use craft_theme::variant::{Emphasis, Tone};
 use std::sync::Arc;
 
 pub use fit::fit_columns;
-pub use grid::{ColumnRule, GridEvent, GridZoom, GroupHeads, RatingKeys, TileGrid, TileGridOutput, TileGridStyle};
+pub use grid::{ColumnRule, GridEvent, GridZoom, GroupHeads, RatingKeys, TileGrid, TileGridOutput, TileGridStyle, card_picture_side};
 pub use layout::{Around, ArrangeSpacing, GridLayout, HeaderScroll, TailRow, TileArrangement, TileGroup, TileRow, Tiling, arrange, aspects_of};
 pub use slider::{ThumbnailSlider, ThumbnailSliderStyle, TileZoom, ZoomStep};
 pub use tile::{BadgeLook, CardMark, GlyphLayout, PictureEdge, StackLook, Tile, TileActionPlace, TileOutput, TilePartEvent, TileStyle};
@@ -142,7 +142,7 @@ pub enum TileFlag {
 }
 
 /// What a corner badge shows.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, crate::contract::MemoProps)]
 #[non_exhaustive]
 pub enum BadgeKind {
     /// A glyph on a neutral pill.
@@ -152,7 +152,7 @@ pub enum BadgeKind {
 }
 
 /// A corner of the picture, logical: Start and End swap in a right-to-left interface.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, crate::contract::MemoProps)]
 #[non_exhaustive]
 pub enum BadgeSlot {
     /// The reading start's top corner.
@@ -166,7 +166,7 @@ pub enum BadgeSlot {
 }
 
 /// A corner badge. Badges of one slot stack toward the middle of the picture and never lie over the check box.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, crate::contract::MemoProps)]
 #[non_exhaustive]
 pub struct TileBadge {
     /// The corner.

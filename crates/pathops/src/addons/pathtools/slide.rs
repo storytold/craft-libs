@@ -88,9 +88,13 @@ fn tangent_stops(c: &CubicBez, base: f64) -> Vec<f64> {
         (v.hypot() > TINY).then(|| ((v.y.atan2(v.x) - base) * 4.0).sin())
     };
     let mut out = vec![];
+    let mut previous = f(0.0);
     for k in 0..STOP_SAMPLES {
         let (mut a, mut b) = (k as f64 / STOP_SAMPLES as f64, (k + 1) as f64 / STOP_SAMPLES as f64);
-        let (Some(fa), Some(fb)) = (f(a), f(b)) else { continue };
+        // The next interval starts at this interval's right sample, even if its tangent is undefined.
+        let right = f(b);
+        let left = std::mem::replace(&mut previous, right);
+        let (Some(fa), Some(fb)) = (left, right) else { continue };
         if (fa < 0.0) == (fb < 0.0) {
             continue;
         }

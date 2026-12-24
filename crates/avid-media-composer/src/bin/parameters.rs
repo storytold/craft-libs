@@ -210,9 +210,9 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires the locally preserved, user-authored Timewarp AVB"]
-    fn saved_timewarp_position_tables() {
-        let path = std::env::var("FILMCRAFT_AVID_TIMEWARP_BIN").unwrap();
+    #[ignore = "set CRAFT_AVB_TIMEWARP_BIN to the locally preserved, user-authored Timewarp AVB"]
+    fn timewarp_corpus_saved_position_tables() {
+        let path = std::env::var("CRAFT_AVB_TIMEWARP_BIN").unwrap();
         let bytes = std::fs::read(path).unwrap();
         let bin = super::super::index(&bytes).unwrap();
         let mut positions = Vec::new();
@@ -297,7 +297,7 @@ mod tests {
         }
         assert_eq!(decode(&list, &item, &curve).unwrap().unwrap().samples, [0.0, 0.5, 1.0]);
         for end in 0..curve.len() {
-            assert!(std::panic::catch_unwind(|| decode(&list, &item, &curve[..end])).is_ok());
+            assert!(decode(&list, &item, &curve[..end]).unwrap().is_none(), "prefix length {end}");
         }
         for at in 0..curve.len() {
             for bit in 0..8 {

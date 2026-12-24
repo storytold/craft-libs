@@ -77,6 +77,80 @@ impl Type4 {
 
         Some(out)
     }
+
+    /// Read a single flat procedure with the calculator's operator reader and prove its projection.
+    pub(super) fn prove_projection(program: &[u8]) -> Option<[Option<usize>; 4]> {
+        const MAX_PROOF_OPS: usize = 32;
+        const MAX_PROOF_STACK: usize = 16;
+
+        #[derive(Clone, Copy)]
+        enum Value {
+            Input(usize),
+            Literal(i32),
+        }
+
+        let mut reader = Reader::new(program);
+        reader.skip_white_spaces_and_comments();
+        reader.forward_tag(b"{")?;
+        let mut procedures = ParseStack::new();
+        let mut stack = SmallVec::<[Value; MAX_PROOF_STACK]>::new();
+        stack.extend([Value::Input(0), Value::Input(1)]);
+        let mut remaining = MAX_PROOF_OPS;
+        loop {
+            reader.skip_white_spaces_and_comments();
+            match reader.peek_byte()? {
+                b'}' => {
+                    reader.forward_tag(b"}")?;
+                    break;
+                }
+                b'{' => return None,
+                _ => remaining = remaining.checked_sub(1)?,
+            }
+            let op = PostScriptOp::from_reader(&mut reader, &mut procedures)?;
+            match op {
+                PostScriptOp::Number(n) if stack.len() < MAX_PROOF_STACK => {
+                    let value = n.as_f64();
+                    // The evaluator stores literals as f32, then casts Roll operands. Admit
+                    // only integers that survive both conversions exactly.
+                    if value.fract() != 0.0 || !(f64::from(i32::MIN)..=f64::from(i32::MAX)).contains(&value) || f64::from(value as f32) != value {
+                        return None;
+                    }
+                    stack.push(Value::Literal(value as i32));
+                }
+                PostScriptOp::Dup if stack.len() < MAX_PROOF_STACK => stack.push(*stack.last()?),
+                PostScriptOp::Exch => {
+                    let end = stack.len();
+                    stack.swap(end.checked_sub(2)?, end - 1);
+                }
+                PostScriptOp::Roll => {
+                    let (Value::Literal(shift), Value::Literal(count)) = (stack.pop()?, stack.pop()?) else {
+                        return None;
+                    };
+                    let count = usize::try_from(count).ok()?;
+                    let start = stack.len().checked_sub(count)?;
+                    // Same signed rotation as eval_inner, including the empty no-op.
+                    if count != 0 {
+                        let right = shift.rem_euclid(i32::try_from(count).ok()?) as usize;
+                        stack[start..].rotate_right(right);
+                    }
+                }
+                _ => return None,
+            }
+        }
+        reader.skip_white_spaces_and_comments();
+        if !reader.at_end() || stack.len() != 4 {
+            return None;
+        }
+        let mut out = [None; 4];
+        for (channel, value) in out.iter_mut().zip(stack) {
+            *channel = match value {
+                Value::Input(input) => Some(input),
+                Value::Literal(0) => None,
+                Value::Literal(_) => return None,
+            };
+        }
+        Some(out)
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -621,8 +695,76 @@ mod tests {
     use std::f32::consts::LN_10;
     use std::sync::Arc;
 
-    use hayro_syntax::object::Number;
+    use hayro_syntax::object::{Dict, FromBytes, Number, Object};
     use smallvec::smallvec;
+
+    const PROJECTION_DICT: &[u8] = b"<< /FunctionType 4 /Domain [0 1 0 1] /Range [0 1 0 1 0 1 0 1] >>";
+
+    #[test]
+    fn calculator_projection_keeps_input_order_through_stack_operations() {
+        for (program, expected) in [
+            ("{ dup 3 -1 roll 0 4 1 roll }", [None, Some(1), Some(1), Some(0)]),
+            ("{ exch % swapped inputs\n dup 3 -4 roll 0 4 5 roll }", [None, Some(0), Some(0), Some(1)]),
+        ] {
+            let source = format!(
+                "<< /FunctionType 4 /Domain [0 1 0 1] /Range [0 1 0 1 0 1 0 1] /Length {} >>\nstream\n{program}\nendstream",
+                program.len()
+            );
+            let object = Object::from_bytes(source.as_bytes()).unwrap();
+            let Object::Stream(stream) = &object else { panic!("expected a calculator stream") };
+            assert_eq!(Function::unit_2_to_4_projection(stream.dict(), stream.raw_data().as_ref()), Some(expected));
+            let function = Function::new(&object).unwrap();
+            let input = [0.25, 0.75];
+            assert_eq!(
+                function.eval(Values::from_slice(&input)).unwrap().as_slice(),
+                expected.map(|i| i.map_or(0.0, |i| input[i]))
+            );
+        }
+    }
+
+    #[test]
+    fn calculator_projection_declines_unproven_programs_and_bounds() {
+        let dict = Dict::from_bytes(PROJECTION_DICT).unwrap();
+        for (program, reason) in [
+            ("{ dup dup 3 -1 roll 0 }", "extra output"),
+            ("{ dup }", "missing output"),
+            ("{ roll 0 dup dup dup }", "dynamic operands"),
+            ("{ 3 1 roll 0 0 }", "count exceeds stack"),
+            ("{ -1 1 roll 0 0 }", "negative count"),
+            ("{ 2 0.5 roll 0 0 }", "fractional shift"),
+            ("{ 2 16777217 roll 0 0 }", "rounded shift"),
+            ("{ 1 0 }", "nonzero output constant"),
+            ("{ dup dup mul 3 -1 roll 0 4 1 roll }", "nonlinear spot midtone"),
+            ("{ dup 3 -1 roll 0 4 1 roll", "missing close brace"),
+            ("{ {} dup 3 -1 roll 0 4 1 roll }", "nested procedure"),
+            ("{ dup 3 -1 roll 0 4 1 roll } dup", "trailing operator"),
+        ] {
+            assert!(Function::unit_2_to_4_projection(&dict, program.as_bytes()).is_none(), "{reason}: {program}");
+        }
+        let long = format!("{{ {} 0 0 }}", "exch ".repeat(34));
+        assert!(Function::unit_2_to_4_projection(&dict, long.as_bytes()).is_none());
+        let oversized = format!("{}{{ dup 3 -1 roll 0 4 1 roll }}", " ".repeat(1024));
+        assert!(Function::unit_2_to_4_projection(&dict, oversized.as_bytes()).is_none());
+    }
+
+    #[test]
+    fn calculator_projection_requires_an_unfiltered_type4_with_exact_unit_intervals() {
+        let program = b"{ dup 3 -1 roll 0 4 1 roll }";
+        for (kind, domain, range, filter) in [
+            ("0", "0 1 0 1", "0 1 0 1 0 1 0 1", ""),
+            ("4.5", "0 1 0 1", "0 1 0 1 0 1 0 1", ""),
+            ("4.0", "0 1 0 1", "0 1 0 1 0 1 0 1", ""),
+            ("4", "0 1 0 1", "0 1 0 1 0 1 0 1", "/Filter /ASCIIHexDecode"),
+            ("4", "0 1", "0 1 0 1 0 1 0 1", ""),
+            ("4", "0 1 0 1", "0 1 0 1 0 1", ""),
+            ("4", "0 1 0 0.5", "0 1 0 1 0 1 0 1", ""),
+            ("4", "0 1 0 1", "0 1 0 1 0 1 0 1 /Extra", ""),
+        ] {
+            let source = format!("<< /FunctionType {kind} /Domain [{domain}] /Range [{range}] {filter} >>");
+            let dict = Dict::from_bytes(source.as_bytes()).unwrap();
+            assert!(Function::unit_2_to_4_projection(&dict, program).is_none(), "{source}");
+        }
+    }
 
     #[test]
     fn lex_1() {

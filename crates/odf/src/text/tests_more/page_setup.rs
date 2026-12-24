@@ -837,9 +837,11 @@ fn many_colliding_fill_image_names_export_in_linear_time() {
     // The user replaces the picture: its fill-image name now meets every kept name.
     let media = d.add_media(replacement, "png");
     d.settings.page_picture = Some(craft_wordmodel::PagePicture { media, fill_type: "stretch".into(), title: "X".into() });
-    let start = std::time::Instant::now();
+    crate::text::package::FILL_IMAGES_READ.with(|n| n.set(0));
     let saved = export(&d).unwrap();
-    assert!(start.elapsed() < std::time::Duration::from_secs(5), "export took {:?}", start.elapsed());
+    // Each definition is read a bounded number of times, not once for every name tried.
+    let read = crate::text::package::FILL_IMAGES_READ.with(|n| n.get());
+    assert!(read <= 2 * N, "{read} fill-image definitions read to name one among {N}");
     let s = crate::text::tests::entry(&saved, "styles.xml");
     assert!(s.contains(r#"<draw:fill-image draw:name="X-12000""#), "a free fill-image name is allocated: {s}");
 }

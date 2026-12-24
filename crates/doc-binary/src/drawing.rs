@@ -182,8 +182,16 @@ fn spa_float(flags: u16, p: &crate::officeart::Props) -> Float {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many shapes [`leaf`] has built on this thread, for tests that bound the reader's work.
+    pub(crate) static LEAVES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// One shape as a picture or a drawn shape, `w` × `h` points.
 fn leaf(sp: &Sp, w: f32, h: f32, float: Float, b: &Build, pics: &mut Pictures) -> Option<InlineObject> {
+    #[cfg(test)]
+    LEAVES.with(|n| n.set(n.get() + 1));
     let p = &sp.props;
     if let Some(pib) = p.pib {
         let media = pics.bse(pib, b.bstore, b.delay)?;

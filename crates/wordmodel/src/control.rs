@@ -373,6 +373,7 @@ pub fn pair_events(events: &[ControlEvent]) -> (Vec<(usize, usize, usize)>, Vec<
     let mut open: Vec<usize> = Vec::new();
     let (mut pairs, mut orphans) = (Vec::new(), Vec::new());
     for (i, e) in events.iter().enumerate() {
+        crate::work::steps(1);
         match e {
             ControlEvent::Open { .. } => open.push(i),
             ControlEvent::Close { .. } => match open.pop() {
@@ -464,6 +465,7 @@ pub fn orphans(bl: &Blocks, prefix: &mut Vec<u32>, depth: usize, out: &mut Vec<(
         let mut table_counts: HashMap<usize, usize> = HashMap::new();
         let mut open_nth = Vec::with_capacity(events.len());
         for e in &events {
+            crate::work::steps(1);
             if let ControlEvent::Open { block, off: None, .. } = e {
                 let count = table_counts.entry(*block).or_insert(0);
                 open_nth.push(*count);
@@ -663,6 +665,8 @@ impl Document {
             if let Ok(t) = self.table_mut(s, &path) {
                 if open {
                     if nth < t.controls.open.len() {
+                        // The opens `remove` moves down, and the one it removes.
+                        crate::work::steps(t.controls.open.len() - nth);
                         t.controls.open.remove(nth);
                         removed += 1;
                     }

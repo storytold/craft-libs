@@ -10,7 +10,6 @@
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
 
 use craft_cloud::{Entry, EntryKind};
 use craft_cloud_local::LocalBackend;
@@ -88,20 +87,19 @@ fn wired(root: PathBuf) -> (Harness, egui::Context) {
 }
 
 /// Drains whatever the backend's worker threads have sent so far, until `done` says the state
-/// the test is waiting for arrived or five seconds pass. Five seconds is far more than a thread
-/// doing local file IO ever needs; it only guards against a real bug leaving the test to hang.
+/// the test is waiting for arrived. After [`crate::PUMP_ROUNDS`] pumps without it, the test
+/// fails instead of hanging.
 fn settle(app: &mut Harness, ctx: &egui::Context, mut done: impl FnMut(&Harness) -> bool) {
-    let start = Instant::now();
-    loop {
+    for _ in 0..crate::PUMP_ROUNDS {
         ctx.begin_pass(Default::default());
         cloud::pump(app, ctx);
         ctx.end_pass().textures_delta.clear();
         if done(app) {
             return;
         }
-        assert!(start.elapsed() < Duration::from_secs(5), "timed out waiting for the backend's worker thread");
-        std::thread::sleep(Duration::from_millis(5));
+        std::thread::sleep(crate::PUMP_PAUSE);
     }
+    panic!("the backend's worker thread never answered");
 }
 
 /// Clears both event sinks, then waits for the next job to land in either one. Clearing first

@@ -34,7 +34,7 @@ pub(crate) fn write_parts(doc: &Document, flavor: Flavor, options: WriteOptions)
         doc,
         media_files: BTreeMap::new(),
         bookmarks: HashMap::new(),
-        next_rev_id: 0,
+        ids: super::AnnotationIds::new(doc),
         open_moves: Vec::new(),
         // Fresh drawing ids start past the shapes' own (connectors refer to those).
         docpr: doc.next_shape_id().saturating_sub(1),
@@ -44,13 +44,16 @@ pub(crate) fn write_parts(doc: &Document, flavor: Flavor, options: WriteOptions)
         anchor_z: 0,
         footnotes: Vec::new(),
         endnotes: Vec::new(),
+        numbered_notes: std::collections::HashSet::new(),
         hf: Vec::new(),
         linked_headers: Default::default(),
         wm_header: (0..=u32::MAX).rev().find(|id| !doc.parts.contains_key(id)).unwrap_or(u32::MAX),
         pending_watermark: None,
         para_ids: HashMap::new(),
+        trailing_para_id: None,
         pending_mark: None,
         current_note: None,
+        note_marks: Default::default(),
         toc_hold_end: false,
         toc_field: None,
         toc_begin_here: false,
@@ -66,6 +69,8 @@ pub(crate) fn write_parts(doc: &Document, flavor: Flavor, options: WriteOptions)
             .enumerate()
             .flat_map(|(n, c)| c.iter().enumerate().map(move |(seq, id)| (*id, (n as u32 + 1, seq as u32))))
             .collect(),
+        box_del: None,
+        group_del: None,
     };
     (wr.z, wr.zmap) = super::stacking(doc);
     wr.assign_media();
@@ -80,13 +85,13 @@ pub(crate) fn write_parts(doc: &Document, flavor: Flavor, options: WriteOptions)
     // Comments get paragraph ids before any story is written.
     let mut comment_paras: Vec<(u32, String)> = Vec::new();
     for (i, (cid, c)) in doc.comments.iter().enumerate() {
-        if let Some(part) = doc.parts.get(&c.part)
-            && let Some(last) = part.blocks.iter().rev().find_map(|b| b.as_para())
-        {
-            let pid = format!("{:08X}", 0x1000_0000u32 + i as u32 + 1);
+        let Some(part) = doc.parts.get(&c.part) else { continue };
+        let pid = format!("{:08X}", 0x1000_0000u32 + i as u32 + 1);
+        // A comment that doesn't end in a paragraph puts its id on the one added after it.
+        if let Some(last) = part.blocks.last().and_then(|b| b.as_para()) {
             wr.para_ids.insert(last as *const _ as usize, pid.clone());
-            comment_paras.push((*cid, pid));
         }
+        comment_paras.push((*cid, pid));
     }
 
     let body = write_document_body(doc, &mut wr, &mut rels, &ns_refs);
@@ -247,14 +252,9 @@ pub(crate) fn write_parts(doc: &Document, flavor: Flavor, options: WriteOptions)
     if !doc.sources.is_empty() {
         let mut item_rels = PartRels::default();
         item_rels.add(rt::CUSTOM_XML_PROPS, "itemProps1.xml", false);
-        push_part(
-            &mut entries,
-            &mut overrides,
-            "customXml/item1.xml",
-            bibliography_xml(doc),
-            "application/vnd.openxmlformats-officedocument.customXml+xml",
-            item_rels,
-        );
+        // Word discovers the bibliography store when its data part uses the default XML type.
+        entries.push(("customXml/_rels/item1.xml.rels".into(), item_rels.xml()));
+        entries.push(("customXml/item1.xml".into(), bibliography_xml(doc)));
         push_part(
             &mut entries,
             &mut overrides,
@@ -304,7 +304,9 @@ fn write_settings(doc: &Document, wr: &Writer<'_>, options: WriteOptions) -> Res
     };
     let generated = settings_xml(doc, notes_part(doc, wr, true), notes_part(doc, wr, false), template_rel.as_deref(), mail_merge.as_deref());
     let settings = match doc.passthrough.get(crate::package::SETTINGS_ORIG) {
-        Some(orig) => settings_merge::merge(orig, &generated).unwrap_or(generated),
+        // The merge keeps the file's own markup byte for byte. Where that isn't XML (the reader
+        // reads past some damage), the part is the model's alone.
+        Some(orig) => settings_merge::merge(orig, &generated).filter(|merged| crate::xml::well_formed(merged)).unwrap_or(generated),
         None => generated,
     };
     if mail_merge.is_some() {
@@ -433,6 +435,18 @@ fn write_comments(
     rels: &mut PartRels,
 ) {
     if !doc.comments.is_empty() {
+        // Assigned in BTreeMap comment-ID order by the caller, including gaps for missing parts.
+        let pid_of = |cid: u32| {
+            comment_paras
+                .binary_search_by_key(&cid, |(c, _)| {
+                    #[cfg(test)]
+                    super::save_cost::step(&super::save_cost::PARA_ID_STEPS);
+                    *c
+                })
+                .ok()
+                .and_then(|i| comment_paras.get(i))
+                .map(|(_, p)| p.as_str())
+        };
         let mut prels = PartRels::default();
         let mut w = W::new();
         w.open("w:comments", ns_refs);
@@ -450,7 +464,11 @@ fn write_comments(
             }
             w.open("w:comment", &a);
             let blocks: Blocks = doc.parts.get(&c.part).map(|p| p.blocks.clone()).unwrap_or_default();
+            if blocks.last().and_then(|b| b.as_para()).is_none() {
+                wr.trailing_para_id = pid_of(*cid).map(str::to_string);
+            }
             wr.blocks(&mut w, &blocks, &mut prels, false, 0);
+            wr.trailing_para_id = None;
             w.close("w:comment");
         }
         w.close("w:comments");
@@ -465,9 +483,6 @@ fn write_comments(
                 ("xmlns:mc", "http://schemas.openxmlformats.org/markup-compatibility/2006"),
             ],
         );
-        // Assigned in BTreeMap comment-ID order above, including gaps for missing parts.
-        let pid_of =
-            |cid: u32| comment_paras.binary_search_by_key(&cid, |(c, _)| *c).ok().and_then(|i| comment_paras.get(i)).map(|(_, p)| p.as_str());
         for (cid, c) in &doc.comments {
             let Some(pid) = pid_of(*cid) else { continue };
             let done = if c.resolved { "1" } else { "0" };

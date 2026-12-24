@@ -113,7 +113,7 @@ fn read(cx: &ToolContext<'_>, pos: Pos2) -> Option<Reading> {
         gesture: cx.gesture_id(),
         words: cx.words::<AnnotateWords>(),
         view: space.view,
-        page: space.document().map(|size| Rect::from_origin_size(Point::ORIGIN, size)),
+        page: space.document_bounds(),
     })
 }
 

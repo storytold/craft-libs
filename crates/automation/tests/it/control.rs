@@ -300,37 +300,31 @@ fn connections_past_the_limit_are_refused_with_the_reason() {
 }
 
 /// Peers refused at the connection limit that stay connected without sending anything do not hold up the refusals after
-/// them: each drain runs to its deadline on a thread of its own, and past the cap on drains at once a refused connection
-/// closes without one.
+/// them: each drain runs on a thread of its own, and past the cap on drains at once a refused connection closes without
+/// one. The server's clock stands still, so no drain reaches the end of its linger and each one lasts until its peer
+/// closes: a refusal that waited behind a drain, or for a free drain slot, would never arrive.
 #[trial]
 fn silent_refused_peers_do_not_delay_the_next_refusal() {
-    // The server's drain deadline for a refused connection (`CLOSE_LINGER`).
-    const DRAIN: Duration = Duration::from_millis(250);
-    let (rx, server) = server::listen(0, TOKEN.into(), host()).expect("started");
+    let (rx, server, ended) = serve_counting_ends();
     let connect = || {
         let stream = TcpStream::connect(server.addr).expect("connected");
-        stream.set_read_timeout(Some(Duration::from_secs(5))).expect("timeout");
+        stream.set_read_timeout(Some(HANG)).expect("timeout");
         stream
     };
-    // Unauthenticated, so each holds its place until the authentication deadline.
+    // Unauthenticated, so each holds its place until it closes.
     let open: Vec<TcpStream> = (0..MAX_CONNECTIONS).map(|_| connect()).collect();
-    // More silent peers than drains may run at once; drained one after another they would take seconds.
+    // More silent peers than drains may run at once, so the later ones are refused past the cap.
     let silent: Vec<TcpStream> = (0..2 * MAX_CONNECTIONS).map(|_| connect()).collect();
-    // Each reads its refusal, sending nothing, so it stays silent and its drain (if it got one) runs on. Once the last
-    // has its refusal the server has accepted every connection before the next, and the wait below is that one
-    // refusal's alone, however long a loaded machine takes to accept and spawn for the backlog.
+    // Each reads its refusal, sending nothing, so it stays silent and its drain (if it got one) runs on.
     for (at, peer) in silent.iter().enumerate() {
         let refused = read_json(&mut BufReader::new(peer)).expect("a silent peer's refusal");
         assert_eq!(refused["error"], "connection limit reached", "silent peer {at}: {refused}");
     }
-    let started = motion::now();
     let mut reader = BufReader::new(connect());
-    let refused = read_json(&mut reader).expect("a refusal");
-    let waited = started.elapsed();
+    let refused = read_json(&mut reader).expect("a refusal while every drain slot is held");
     assert_eq!(refused["error"], "connection limit reached", "{refused}");
-    assert!(waited < DRAIN, "the refusal waited {waited:?} behind the silent peers");
-    assert!(rx.try_recv().is_err(), "nothing was dispatched");
-    drop((open, silent));
+    drop((reader, silent, open));
+    assert!(nothing_more_dispatched(&rx, server, &ended, MAX_CONNECTIONS), "nothing was dispatched");
 }
 
 /// A first frame that is not JSON, and one with a wrong token, each get the `authentication required` refusal and the
@@ -442,6 +436,66 @@ fn a_request_at_the_apps_cap_is_served_and_one_past_it_is_refused() {
     assert!(refused["error"].as_str().is_some_and(|error| error.contains(&MAX_REQUEST_BYTES.to_string())), "{refused}");
     assert!(is_closed(&mut reader));
     assert!(rx.try_recv().is_err(), "neither oversized line was dispatched");
+}
+
+/// A request no frame picks up within the pickup deadline is answered at once with the reason and withdrawn, so a frame
+/// that comes later never runs it; a request a frame picked up keeps waiting for its reply past that deadline
+/// (LoopCraft #129: requests fail fast while the window isn't drawn, slow work keeps its time).
+#[trial]
+fn a_request_no_frame_picks_up_is_withdrawn_with_the_reason_and_one_picked_up_keeps_its_time() {
+    use craft_automation::control::undrawn_error;
+    let pickup = Duration::from_millis(200);
+    let (rx, server) =
+        server::serve_with(TcpListener::bind("127.0.0.1:0").expect("bound"), TOKEN.into(), host(), ServerLimits::default().pickup_deadline(pickup))
+            .expect("started");
+    let (mut stream, mut reader) = authenticated(server.addr);
+
+    stream.write_all(b"{\"id\": 1, \"method\": \"engine.execute\", \"params\": {}}\n").expect("written");
+    let undrawn = read_json(&mut reader).expect("a reply while no frame runs");
+    assert_eq!(undrawn, json!({"id": 1, "ok": false, "error": undrawn_error()}), "the reply says the window isn't drawn");
+    let mut channel = ControlChannel::new(rx);
+    assert!(channel.next_request().is_none(), "the withdrawn request never runs when frames come back");
+
+    // A busy runner can starve this thread past the pickup deadline; the request is then withdrawn and, as its reply
+    // says, safe to re-send, so the trial re-sends it until a frame picks it up first.
+    let slow = loop {
+        stream.write_all(b"{\"id\": 2, \"method\": \"engine.execute\", \"params\": {}}\n").expect("written");
+        if let Some(request) = picked_up_before_withdrawal(&mut channel, &mut reader) {
+            break request;
+        }
+    };
+    // Wait for a later request on another connection to miss its pickup deadline.
+    // The first request is already in a frame and must still accept its reply.
+    let (mut other, mut other_reader) = authenticated(server.addr);
+    other.write_all(b"{\"id\": 3, \"method\": \"engine.execute\", \"params\": {}}\n").expect("written");
+    let withdrawn = read_json(&mut other_reader).expect("the later request expired");
+    assert_eq!(withdrawn, json!({"id": 3, "ok": false, "error": undrawn_error()}));
+    assert!(channel.next_request().is_none(), "the later request was withdrawn");
+    slow.reply.send(json!({"ok": true, "result": "done"})).expect("replied");
+    let answered = read_json(&mut reader).expect("the reply of the picked-up request");
+    assert_eq!(answered, json!({"id": 2, "ok": true, "result": "done"}), "a picked-up request keeps its time past the pickup deadline");
+}
+
+/// Polls `channel` for the request just sent: `Some` when a frame picked it up, `None` once the server's withdrawal
+/// reply (read here) came first.
+fn picked_up_before_withdrawal(channel: &mut ControlChannel, reader: &mut BufReader<TcpStream>) -> Option<ControlRequest> {
+    use craft_automation::control::undrawn_error;
+    reader.get_ref().set_nonblocking(true).expect("non-blocking");
+    let picked = loop {
+        if let Some(request) = channel.next_request() {
+            break Some(request);
+        }
+        match reader.fill_buf() {
+            Ok(_) => break None,
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => std::thread::yield_now(),
+            Err(error) => panic!("the connection failed: {error}"),
+        }
+    };
+    reader.get_ref().set_nonblocking(false).expect("blocking");
+    if picked.is_none() {
+        assert_eq!(read_json(reader).expect("the withdrawal")["error"], json!(undrawn_error()), "only a withdrawal answers first");
+    }
+    picked
 }
 
 /// No budget failure may leak a partial line or replace an id to squeeze an error under the cap.

@@ -135,6 +135,8 @@ struct Queue {
 struct Registry {
     faces: HashMap<String, Registered>,
     failed: HashSet<String>,
+    /// Failed faces whose asker settles them: a view that shows one may replay, and the asker retries it itself.
+    settled: HashSet<String>,
     /// Loads queued or running, with the frame each was last asked for in.
     loading: HashMap<String, u64>,
     queue: Option<Queue>,
@@ -151,6 +153,7 @@ impl Default for Registry {
         Registry {
             faces: HashMap::new(),
             failed: HashSet::new(),
+            settled: HashSet::new(),
             loading: HashMap::new(),
             queue: None,
             withdrawn: 0,
@@ -355,10 +358,35 @@ fn begin(ctx: &Context) {
     }
 }
 
+/// What callers of [`DocumentFaces::face`] keep across passes, of type `S` (`FacesCx::faces_state`): a service of its
+/// own, so a caller holding it can ask for faces.
+#[derive(Default)]
+struct Kept<S>(S);
+
 /// The document faces: the families drawn from font files a document names. Reached through `FacesCx`.
 pub(crate) struct DocumentFaces;
 
 impl DocumentFaces {
+    /// Permit a retry of a failed load. A pending job or a ready face keeps its registration.
+    pub(crate) fn retry_failed(ctx: &Context, key: &str) {
+        let name = Kind::Alone.family_name(key);
+        memory::with::<Registry, _>(ctx, |registry| {
+            registry.settled.remove(&name);
+            registry.failed.remove(&name)
+        });
+    }
+
+    /// Let a view that shows the failed face under `key` replay: its asker retries the face itself, so the face's
+    /// failure need not rerun the view in every pass. Ends with the next retry.
+    pub(crate) fn settle_failed(ctx: &Context, key: &str) {
+        let name = Kind::Alone.family_name(key);
+        memory::with::<Registry, _>(ctx, |registry| {
+            if registry.failed.contains(&name) {
+                registry.settled.insert(name);
+            }
+        });
+    }
+
     /// The face registered under `key` as a family of its own. The load `job()` makes reads it from a font catalog:
     /// `job` is called only for a key the registry does not know, and its load runs as a job, once per key while the
     /// face is kept; the face is ready from the pass after the job ends. A load that returns `None`, bytes egui cannot
@@ -370,7 +398,15 @@ impl DocumentFaces {
     {
         let name = Kind::Alone.family_name(key);
         match Self::known(ctx, &name) {
-            Known::Failed => FaceState::Unavailable,
+            Known::Failed => {
+                // A catalog rescan can make this key retryable without changing the view's
+                // props. Recheck on the next pass, without scheduling a repaint or a load, unless the
+                // asker settled the failure and retries it itself.
+                if !memory::with::<Registry, _>(ctx, |registry| registry.settled.contains(&name)) {
+                    frame::note_unsettled(ctx);
+                }
+                FaceState::Unavailable
+            }
             Known::Ready => Self::ready(ctx, &name),
             Known::Loading => {
                 // The asking view runs again in the next pass (its replay would hold the loading state) and keeps the
@@ -428,6 +464,11 @@ impl DocumentFaces {
                 }
             }
         }
+    }
+
+    /// Runs `f` on the context's [`Kept`] state of type `S`, made on first use.
+    pub(crate) fn kept<S: Default + Send + 'static, R>(ctx: &Context, f: impl FnOnce(&mut S) -> R) -> R {
+        memory::with::<Kept<S>, _>(ctx, |kept| f(&mut kept.0))
     }
 
     /// The bytes of the face registered under `key` to be drawn alone, once it is ready.

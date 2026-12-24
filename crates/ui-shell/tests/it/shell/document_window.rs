@@ -7,7 +7,7 @@ use craft_behavior::canvas::zoom::wrapped_canvas;
 use craft_behavior::kurbo::{Point, Size};
 use craft_behavior::placement::capped;
 use craft_behavior::{Monitor, MonitorKey};
-use craft_host::target::{Caps, ShellInfo};
+use craft_host::target::{Caps, Os, ShellInfo};
 use craft_ui::contract::MAX_EXTENT;
 use craft_ui::contract::{Props as _, ShowContainer as _, SizeLimits};
 use craft_ui::runtime::InstallSpec;
@@ -185,28 +185,39 @@ fn a_document_window_body_fills_the_windows_room_and_does_not_scroll() {
 }
 
 /// A document window at the palette level stands above the app's main window while the app is active (photocraft
-/// floating documents, as the references keep them); without a level it is an ordinary window.
+/// floating documents, as the references keep them); without a level it is an ordinary window. On Windows it is an
+/// ordinary window that the main window owns, which Windows keeps above its owner. Elsewhere it is topmost.
 #[trial]
 fn a_document_window_at_the_palette_level_stands_above_the_main_window() {
-    let level = |palette: bool| {
-        let windows = Windows::new();
-        windows.root_info(ViewportInfo { focused: Some(true), ..ViewportInfo::default() });
-        let mut seen = None;
-        for _ in 0..3 {
-            let out = windows.frame(vec![], vec![], |ui| {
-                windows.child_info(ViewportInfo { focused: Some(false), ..ViewportInfo::default() });
-                let window = DocumentWindow::new("Landscape.psd");
-                let window = if palette { window.level(craft_ui::runtime::windows::WindowLevel::Palette) } else { window };
-                window.show(ui, |_, _| {});
-            });
-            if let Some((_, builder)) = out.builders.iter().find(|(_, builder)| builder.title.as_deref() == Some("Landscape.psd")) {
-                seen = builder.window_level.or(seen);
+    for os in [Os::Windows, Os::Linux, Os::Mac] {
+        let stands = |palette: bool| {
+            let shell = ShellInfo::default().os(os).caps(Caps::native(os));
+            let windows = Windows::with(InstallSpec::new(shell, Arc::new(FakeSystem::new())));
+            windows.root_info(ViewportInfo { focused: Some(true), ..ViewportInfo::default() });
+            let mut seen = None;
+            for _ in 0..3 {
+                let out = windows.frame(vec![], vec![], |ui| {
+                    windows.child_info(ViewportInfo { focused: Some(false), ..ViewportInfo::default() });
+                    let window = DocumentWindow::new("Landscape.psd");
+                    let window = if palette { window.level(craft_ui::runtime::windows::WindowLevel::Palette) } else { window };
+                    window.show(ui, |_, _| {});
+                });
+                if let Some((_, builder)) = out.builders.iter().find(|(_, builder)| builder.title.as_deref() == Some("Landscape.psd")) {
+                    seen = Some((builder.window_level, builder.owner == Some(ViewportId::ROOT)));
+                }
             }
+            seen.expect("the document window asked to open")
+        };
+        let (level, owned) = stands(true);
+        if os == Os::Windows {
+            assert_eq!((level, owned), (Some(egui::WindowLevel::Normal), true), "the main window owns a palette-level document window");
+        } else {
+            assert_eq!(level, Some(egui::WindowLevel::AlwaysOnTop), "{os:?}: a palette-level document window stands above the main window");
         }
-        seen
-    };
-    assert_eq!(level(true), Some(egui::WindowLevel::AlwaysOnTop), "a palette-level document window stands above the main window");
-    assert_ne!(level(false), Some(egui::WindowLevel::AlwaysOnTop), "an ordinary document window does not");
+        let (level, owned) = stands(false);
+        assert_ne!(level, Some(egui::WindowLevel::AlwaysOnTop), "{os:?}: an ordinary document window does not");
+        assert!(!owned, "{os:?}: and the main window does not own it");
+    }
 }
 
 /// On the fallback layer, a document window dragged by its title row reports where it went, and a host that places it
@@ -454,4 +465,29 @@ fn placed_frame(windows: &Windows, info: ViewportInfo, place: &mut Rect) -> (cra
         }
     });
     (out, reported)
+}
+
+/// A document window its caller places only when it opens (a second window of a document) keeps the minimum its
+/// caller set: its content gives its OS window no minimum, so the user can make it smaller than its content.
+#[trial]
+fn a_document_window_placed_only_when_it_opens_keeps_its_callers_minimum() {
+    const CONTENT: Vec2 = Vec2::new(400.0, 300.0);
+    let windows = Windows::new();
+    let place = Rect::from_min_size(pos2(100.0, 70.0), vec2(500.0, 350.0));
+    let mut least = None;
+    for pass in 0..6 {
+        windows.child_info(normal(place));
+        let out = windows.frame(vec![], vec![], |ui| {
+            let window =
+                DocumentWindow::new("Second window").id_salt("second-window").overlay(|overlay| overlay.size_limits(SizeLimits::at_least(MIN)));
+            let window = if pass == 0 { window.first_placed(place) } else { window };
+            window.show(ui, |ui, _| {
+                ui.allocate_exact_size(CONTENT, egui::Sense::hover());
+            });
+        });
+        let sent = out.builders.iter().rev().find(|(id, builder)| *id != ViewportId::ROOT && builder.min_inner_size.is_some());
+        least = sent.and_then(|(_, builder)| builder.min_inner_size).or(least);
+    }
+    let least = least.expect("the document window's OS window has a minimum size");
+    assert!(least.x < CONTENT.x && least.y < CONTENT.y, "the window's minimum {least:?} is its caller's, smaller than its content {CONTENT:?}");
 }

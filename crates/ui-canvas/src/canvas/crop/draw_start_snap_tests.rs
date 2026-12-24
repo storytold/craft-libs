@@ -1,13 +1,14 @@
 //! Real pointer input for snapping the press and moving corners of a new crop.
 
-use craft_behavior::Axis;
 use craft_behavior::geometry::{CropBox, SnapKind, SnapOptions, SnapTargets};
+use craft_behavior::kurbo::Point;
 use craft_behavior::kurbo::Rect;
+use craft_behavior::{Axis, CanvasView};
 use craft_host::target::Os;
 use craft_ui::canvas::{CropOutside, Snap};
 use craft_ui::testing::trial;
 use craft_ui::testing::windows::set_os;
-use egui::Modifiers;
+use egui::{Modifiers, Vec2};
 use std::sync::Arc;
 
 use super::{RECT, Rig, Setup, near};
@@ -99,6 +100,25 @@ fn a_crop_with_both_corners_on_the_same_horizontal_guide_cancels() {
     assert_eq!(rig.events().last(), Some(&"cancel"));
 }
 
+/// At a zoom where a frame of a few document units has no extent on screen, a draw that ends there cancels: the overlay
+/// shows nothing for it, so the release does not commit the last frame it showed.
+#[trial]
+fn a_drawn_frame_with_no_extent_on_screen_cancels_on_release() {
+    let mut setup = Setup::new();
+    setup.outside = CropOutside::NewFrame;
+    setup.view = CanvasView::new(egui::Rect::ZERO, Point::new(200.0, 150.0), 1e-4);
+    let original = CropBox::upright(RECT);
+    let mut rig = Rig::new(original, setup);
+    let from = rig.at(200.0, 150.0) + Vec2::new(100.0, 100.0);
+    let (away, back) = (from + Vec2::new(40.0, 40.0), from + Vec2::new(5e-4, 5e-4));
+    rig.press(from);
+    rig.move_to(away);
+    rig.move_to(back);
+    rig.release(back);
+    assert!(near(&rig.crop(), &original), "{:?}", rig.rect());
+    assert_eq!(rig.events().last(), Some(&"cancel"));
+}
+
 #[trial]
 fn a_crop_whose_end_snaps_back_onto_its_snapped_start_cancels() {
     let mut setup = Setup::untouched();
@@ -108,7 +128,13 @@ fn a_crop_whose_end_snaps_back_onto_its_snapped_start_cancels() {
     let (from, away, back) = (rig.at(147.0, 163.0), rig.at(253.0, 213.0), rig.at(146.0, 162.0));
     rig.press(from);
     rig.move_to(away);
-    rig.move_to(back);
+    // The frame with no size shows as nothing, as the release cancels it, not as the last sized frame (#5482).
+    let look = rig.move_look(back);
+    assert!(look.outline.is_none() && look.dashes == 0 && look.shield == 0, "a frame shows: {:?}", look.outline);
+    let tree = rig.frames.tree();
+    let sizes: Vec<_> =
+        tree.update().nodes.iter().filter_map(|(_, node)| node.value()).filter(|value| value.contains('×')).map(str::to_owned).collect();
+    assert!(!sizes.is_empty() && sizes.iter().all(|size| !size.contains("110")), "the last sized frame is announced: {sizes:?}");
     rig.release(back);
     assert!(near(&rig.crop(), &original), "{:?}", rig.rect());
     assert_eq!(rig.events().last(), Some(&"cancel"));

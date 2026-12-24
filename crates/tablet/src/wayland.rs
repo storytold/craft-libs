@@ -22,6 +22,8 @@
 
 use crate::pen::Sample;
 
+pub mod pointer;
+
 /// The largest pressure the protocol sends.
 pub const PRESSURE_MAX: u32 = 65_535;
 

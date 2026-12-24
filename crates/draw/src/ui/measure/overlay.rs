@@ -25,7 +25,8 @@ pub(super) const POINT: PartKey = PartKey::new("point");
 /// The line between the ends, of a ruler without a protractor: `LINE.at(0)`.
 const LINE: PartKey = PartKey::new("line");
 
-/// The style of the Ruler overlay: a cross at each point in the look of the line (a thin line over a thick halo).
+/// The style of the Ruler overlay: the protractor's marks - a small dot on the vertex and a cross at the arm's
+/// free end, the cross in the look of a line (a thin line over a thick halo).
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct RulerOverlayStyle {
@@ -33,7 +34,11 @@ pub struct RulerOverlayStyle {
     metrics: Metrics,
     /// The length of each arm of a cross, from its point.
     arm: f32,
-    /// The cross's line per state: the line's colour at rest, the accent while hovered or dragged.
+    /// The radius of the dot on a protractor's vertex: the small handle's half, so about 6 screen points across
+    /// (the reference application measures about 7; the handle tokens sm 6 and md 8 tie for that, and the smaller
+    /// was chosen).
+    dot: f32,
+    /// The marks' line per state: the line's colour at rest, the accent while hovered or dragged.
     line: Stateful<StyleColor>,
     /// The halo under the cross, so it reads on any image.
     halo: StyleColor,
@@ -101,15 +106,17 @@ pub(super) fn ruler_cursor(precise: bool, protractor: bool) -> Cursor {
 ///   vertex for the protractor's arm), at the pointer's distance from it. Alt-press on an end starts the protractor
 ///   arm at that vertex (the ends swap first when the far end was pressed). A press within the reach of a plain
 ///   ruler's line, or on a protractor's vertex with or without Alt, moves the whole ruler by the drag; a protractor's
-///   arm lines take no press. Escape puts the line back.
+///   arm lines take no press. Escape puts the line back. With the command key held at the press the ruler takes no
+///   press: it goes to the canvas tool under it.
 /// - **Cursor:** the Ruler's arrow with a ruler; with a protractor where an Alt press starts the protractor arm; the
 ///   crosshair while the canvas shows precise cursors.
 /// - **Keyboard:** the points are one Tab stop; Page Up and Page Down pick a point, the arrows move it 1 unit and
 ///   Shift 10, Delete and Backspace clear the line.
-/// - It paints a cross at each point, in the line's look; the app shows the line and the arm with `StraightLinePreview`
-///   ([`RulerPass::show_line`](super::RulerPass::show_line)).
-/// - [Read only](craft_ui::contract::Props::read_only), it paints the crosses at rest and takes no press, key or focus: the ruler drawn
-///   under the other tools ([`show_ruler`](super::show_ruler)).
+/// - It paints the protractor's marks - the dot on its vertex and the cross on the arm's free end - in the line's
+///   colour; a plain ruler's ends show no mark. The app shows the line and the arm from
+///   [`RulerPass::show_line`](super::RulerPass::show_line).
+/// - [Read only](craft_ui::contract::Props::read_only), it paints these marks at rest and takes no press, key or focus: the ruler
+///   drawn under the other tools ([`show_ruler`](super::show_ruler)).
 /// - **AccessKit:** the group's value reads "Length L, angle A°" in the ruler's units; each point is named and valued
 ///   "x, y" in the ruler's units.
 #[derive(Component, craft_ui::contract::Props)]
@@ -172,12 +179,17 @@ impl Component for RulerOverlay<'_> {
     fn style(cx: &StyleCx<'_>, _: RulerOverlayStyleKey) -> RulerOverlayStyle {
         let (overlay, accent) = (&cx.tokens.color.overlay, &cx.tokens.color.accent);
         let rest = cx.color(overlay.stroke);
-        let line =
-            Stateful::new(rest).off(States::new(rest, cx.color(accent.hover), cx.color(accent.pressed), cx.color(cx.tokens.color.text.disabled)));
+        let line = Stateful::new(rest).off(States::new(
+            rest,
+            cx.color(accent.indicator_hover),
+            cx.color(accent.indicator_pressed),
+            cx.color(cx.tokens.color.text.disabled),
+        ));
         let arm = cx.tokens.size.handle.sm;
         RulerOverlayStyle {
             metrics: Metrics::new().min_size(Vec2::splat(2.0 * arm)),
             arm,
+            dot: cx.tokens.size.handle.sm / 2.0,
             line,
             halo: cx.color(overlay.halo),
             reach: cx.tokens.size.hit.target,
@@ -193,11 +205,20 @@ impl Component for RulerOverlay<'_> {
     }
 
     /// The points: drag parts at handle priority in one roving group, in keyboard order; a plain ruler's line: a drag
-    /// part under them.
+    /// part under them. While the command key is held and no grab of the ruler runs, a press on the ruler is the canvas
+    /// tool's (the app's temporary Move tool), as off it: the line is not declared, and the points only while the
+    /// overlay has focus, as keyboard stops that take no press, so the focused point keeps its focus through the key.
+    /// A grab begun without the key keeps its parts.
     fn parts(&mut self, _: Rect, cx: &mut PartsCx<'_, Self>) {
         if cx.resolved.read_only {
             return;
         }
+        let held = cx.press_slot::<Grab>().is_some_and(|grab| grab.0.is_some()) || cx.gesture_running();
+        let passes = craft_ui::runtime::pointer::mods(cx.ui.ctx()).cmd && !held;
+        if passes && !craft_ui::runtime::focus::has(cx.ui.ctx(), cx.id) {
+            return;
+        }
+        let sense = if passes { Sense::empty() } else { Sense::DRAG | Sense::TAKE_FOCUS };
         let (Some(space), Some(line)) = (canvas_space(&cx.env), cx.value().copied().flatten()) else { return };
         let reach = cx.style.reach;
         let mut any = false;
@@ -205,7 +226,7 @@ impl Component for RulerOverlay<'_> {
             let Some(at) = line.point(part) else { continue };
             let square = Rect::from_center_size(space.view.to_screen(at), Vec2::splat(2.0 * reach));
             cx.part(POINT.at(part.key()), HitShape::Rect(square))
-                .sense(Sense::DRAG | Sense::TAKE_FOCUS)
+                .sense(sense)
                 .priority(HitPriority::new(HitLevel::Handle, sub))
                 .focusable()
                 .deletes();
@@ -216,7 +237,7 @@ impl Component for RulerOverlay<'_> {
         }
         let (a, b) = (space.view.to_screen(line.start), space.view.to_screen(line.end));
         let along = b - a;
-        if line.protractor.is_none() && along.length() > 0.0 {
+        if !passes && line.protractor.is_none() && along.length() > 0.0 {
             let across = along.normalized().rot90() * reach;
             cx.part(LINE.at(0), HitShape::Polygon(vec![a + across, b + across, b - across, a - across]))
                 .sense(Sense::DRAG)
@@ -235,7 +256,7 @@ impl Component for RulerOverlay<'_> {
             let Some(result) = cx.part_if_declared(target.reference()) else { continue };
             let (press, hovered) = (result.press, result.hovered);
             let running = cx.press_slot::<Grab>().is_some_and(|grab| grab.0.is_some());
-            if hovered && !press.phase.is_press() && !running {
+            if hovered && !press.phase.is_press() && !running && !press.mods.cmd {
                 let arm = press.mods.alt && target.starts_arm(line);
                 cx.cursor(ruler_cursor(space.precise(), arm), CursorPriority::Part);
             }
@@ -245,12 +266,15 @@ impl Component for RulerOverlay<'_> {
                 Grabbed::Whole { from, at_press } => translated(at_press, space.view.to_doc(pos) - from),
             };
             match press.phase {
+                // A command press grabs nothing: it reaches the overlay only when the key came down in the press's
+                // own pass, before `parts` could leave the ruler to the canvas tool.
                 PressPhase::Down { start, .. } if start.button == PointerButton::Primary => {
-                    cx.press_slot::<Grab>().replace(Grab(Some(target.grabs(line, space.view.to_doc(start.origin)))));
+                    let grab = (!press.mods.cmd).then(|| target.grabs(line, space.view.to_doc(start.origin)));
+                    cx.press_slot::<Grab>().replace(Grab(grab));
                 }
                 PressPhase::DragStart { start, pos, .. } if start.button == PointerButton::Primary => {
                     let pressed = target.grabs(line, space.view.to_doc(start.origin));
-                    let grabbed = cx.press_slot::<Grab>().get_or_insert(Grab(Some(pressed))).0.unwrap_or(pressed);
+                    let Some(grabbed) = cx.press_slot::<Grab>().get_or_insert(Grab(Some(pressed))).0 else { continue };
                     let (base, grabbed) = match grabbed {
                         // Alt at an end starts the protractor arm at that vertex; the far end swaps in first.
                         Grabbed::Point(part @ (RulerPart::Start | RulerPart::End)) if press.mods.alt => {
@@ -278,6 +302,11 @@ impl Component for RulerOverlay<'_> {
                         cx.commit();
                     }
                 }
+                // Escape or a lost window ends the press without a release: the grab goes with it, so the next press
+                // starts clean.
+                PressPhase::Cancel { start, .. } if start.button == PointerButton::Primary => {
+                    cx.press_slot::<Grab>().take();
+                }
                 _ => {}
             }
         }
@@ -304,15 +333,29 @@ impl Component for RulerOverlay<'_> {
         for part in [RulerPart::Start, RulerPart::End, RulerPart::Protractor] {
             let Some(at) = line.point(part) else { continue };
             let centre = space.view.to_screen(at);
-            let arms = [Vec2::new(style.arm, 0.0), Vec2::new(0.0, style.arm)].map(|arm| PaintShape::Path(vec![centre - arm, centre + arm]));
-            // A point the pass's edit just added has no part yet; it shows as the control at rest.
-            let at_rest = cx.part_if_declared(POINT.at(part.key())).is_none();
-            let ink = if at_rest { cx.resolve(&style.line) } else { cx.resolve_part(POINT.at(part.key()), &style.line) };
-            for arm in &arms {
-                draw.stroke(arm, StrokeWidth::Thick, style.halo);
-            }
-            for arm in &arms {
-                draw.stroke(arm, StrokeWidth::Thin, ink);
+            match part {
+                // A plain ruler's ends paint nothing (photocraft#11988); a protractor's vertex shows the small dot
+                // in the line's colour, which is the colour `show_lines` paints the line in.
+                RulerPart::Start if line.protractor.is_some() => {
+                    // A point the pass's edit just added has no part yet; it shows as the control at rest.
+                    let at_rest = cx.part_if_declared(POINT.at(RulerPart::Start.key())).is_none();
+                    let ink = if at_rest { cx.resolve(&style.line) } else { cx.resolve_part(POINT.at(RulerPart::Start.key()), &style.line) };
+                    draw.fill(&PaintShape::Circle(centre, style.dot), ink);
+                }
+                // The arm's free end keeps today's cross: the issue leaves that marker unmeasured.
+                RulerPart::Protractor => {
+                    let arms = [Vec2::new(style.arm, 0.0), Vec2::new(0.0, style.arm)].map(|arm| PaintShape::Path(vec![centre - arm, centre + arm]));
+                    // A point the pass's edit just added has no part yet; it shows as the control at rest.
+                    let at_rest = cx.part_if_declared(POINT.at(part.key())).is_none();
+                    let ink = if at_rest { cx.resolve(&style.line) } else { cx.resolve_part(POINT.at(part.key()), &style.line) };
+                    for arm in &arms {
+                        draw.stroke(arm, StrokeWidth::Thick, style.halo);
+                    }
+                    for arm in &arms {
+                        draw.stroke(arm, StrokeWidth::Thin, ink);
+                    }
+                }
+                _ => {}
             }
         }
     }

@@ -121,7 +121,8 @@ pub fn constrain_angle(v: Vec2, step_deg: f64) -> Vec2 {
 }
 
 /// [`constrain_angle`] in steps counted from `base_deg` (the Constrain Angle preference,
-/// counter-clockwise as seen on the y-down page).
+/// counter-clockwise as seen on the y-down page). A zero, non-finite or vanishingly small
+/// `step_deg` has no multiples to snap to and leaves `v` as it is.
 pub fn constrain_angle_from(v: Vec2, step_deg: f64, base_deg: f64) -> Vec2 {
     let len = v.hypot();
     if len < EPS {
@@ -131,6 +132,9 @@ pub fn constrain_angle_from(v: Vec2, step_deg: f64, base_deg: f64) -> Vec2 {
     let base_deg = if base_deg.is_finite() { normalize_deg(base_deg) } else { 0.0 };
     let (step, base) = (step_deg.to_radians(), -base_deg.to_radians());
     let a = base + ((v.y.atan2(v.x) - base) / step).round() * step;
+    if !a.is_finite() {
+        return v;
+    }
     Vec2::new(a.cos() * len, a.sin() * len)
 }
 
@@ -288,6 +292,15 @@ mod tests {
         assert!((deg(constrain_angle_from(Vec2::new(10.0, -4.0), 45.0, 30.0)) - 30.0).abs() < 1e-9);
         assert!((deg(constrain_angle_from(Vec2::new(3.0, -10.0), 45.0, 30.0)) - 75.0).abs() < 1e-9);
         assert!((deg(constrain_angle_from(Vec2::new(10.0, 1.0), 45.0, 30.0)) + 15.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_step_with_no_multiples_leaves_the_vector_alone() {
+        let v = Vec2::new(5.0, 1.0);
+        for step in [0.0, -0.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY, 1e-320] {
+            assert_eq!(constrain_angle(v, step), v, "step {step}");
+            assert_eq!(constrain_angle_from(v, step, 30.0), v, "step {step} from 30°");
+        }
     }
 
     #[test]

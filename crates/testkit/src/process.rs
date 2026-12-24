@@ -1054,15 +1054,15 @@ while (-not [IO.File]::Exists($env:CRAFT_TEST_PROCESS_READY)) {
             // A run that waits on the descendant ends at this timeout with an error instead of hanging.
             run(command, RunLimits { max_output_bytes: 1024, timeout: Some(Duration::from_secs(120)) }, &mut seen)
         });
-        let connect_deadline = Instant::now() + Duration::from_secs(120);
+        // The run's own timeout ends the run thread when the descendant never connects, so this loop stops either
+        // way: on the connection, or on the run's result.
         let (mut held, _) = loop {
             match listener.accept() {
                 Ok(connection) => break connection,
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
                     if running.is_finished() {
-                        panic!("the child exited before connecting: {:?}", running.join().unwrap());
+                        panic!("the run ended before the descendant connected: {:?}", running.join().unwrap());
                     }
-                    assert!(Instant::now() < connect_deadline, "the descendant never connected");
                     std::thread::yield_now();
                 }
                 Err(error) => panic!("could not accept the descendant: {error}"),

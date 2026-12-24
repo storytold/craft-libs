@@ -73,11 +73,11 @@ pub(super) fn style(cx: &StyleCx<'_>, key: CellGridStyleKey) -> CellGridStyle {
         header: Stateful::new(cx.color(c.surface.chrome)).when(Flags::SELECTED, cx.color(c.state.selected)),
         header_text: Stateful::new(cx.color(c.text.muted)).when(Flags::SELECTED, cx.color(c.text.on_selected)),
         freeze_line: cx.color(c.line.border),
-        accent: cx.color(c.accent.solid),
+        accent: cx.color(c.accent.indicator),
         accent_bar: cx.tokens.stroke.thick,
         preview: cx.color(c.text.muted),
         tint: super::row::cell_tint(cx),
-        handle_fill: cx.color(c.accent.solid),
+        handle_fill: cx.color(c.accent.indicator),
         handle_ring: cx.color(c.surface.background),
         edit_fill: cx.color(c.surface.raised),
         edit_edge: cx.color(c.line.focus),
@@ -395,7 +395,9 @@ impl CellGrid<'_> {
                 Some(cell) if open => self.paint_editor(&draw, cx, &editing, geometry.mirror_rect(geometry.cell_rect(cell))),
                 _ => {
                     let lead = selection.active().map_or(Rect::NOTHING, |cell| geometry.mirror_rect(geometry.cell_rect(*cell)));
-                    cx.editor_state(EditorState::new(Rect::from_min_size(lead.min, Vec2::new(0.0, lead.height())), &[], TextPos::new(0, 0)));
+                    let state = EditorState::new(Rect::from_min_size(lead.min, Vec2::new(0.0, lead.height())), &[], TextPos::new(0, 0));
+                    // Composing text opens a cell, so a composition that runs with none open has ended here.
+                    cx.editor_state(state.marked(false));
                 }
             }
         }
@@ -528,8 +530,7 @@ impl CellGrid<'_> {
         let lines = [EditorLine::new(&text, line, line.top() + layout.first_baseline, &runs)];
         let mut state = EditorState::new(Rect::from_min_size(top, Vec2::new(0.0, line.height())), &lines, at);
         state.selection = editing.draft.selection();
-        state.composing = editing.draft.composing();
-        cx.editor_state(state);
+        cx.editor_state(state.marked(editing.draft.composing()));
     }
 
     /// Shows the filter buttons, the error tag and the outline band over the sheet.

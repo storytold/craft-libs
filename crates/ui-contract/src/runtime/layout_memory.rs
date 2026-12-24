@@ -14,15 +14,18 @@
 //! A measuring run can run as a draft (`draft`): its caller sees its result before it hands anything forward for good,
 //! and a draft taken back leaves the pass as it found it.
 
-use crate::runtime::egui::sizing;
+use crate::runtime::egui::{memory::FastHasher, sizing};
 use crate::runtime::frame::{self, PerViewport};
 use crate::runtime::inputs::Input;
 use crate::runtime::reads::BindKey;
 use craft_behavior::layout_memory::{SizeTween, measure_tolerance, measured_change_asks_for_discard};
 use craft_behavior::{Axis, Proposal};
 use egui::{Context, Id, IdMap, IdSet, Vec2};
-use std::any::Any;
+use smallvec::SmallVec;
+use std::any::{Any, TypeId};
+use std::cell::Cell;
 use std::collections::HashSet;
+use std::hash::BuildHasherDefault;
 use std::sync::{Arc, Mutex};
 
 /// What an entry holds.
@@ -119,6 +122,16 @@ enum Item {
     Body(Id, Arc<Transcript>),
 }
 
+impl Item {
+    /// What a contribution it holds reports (`Contribution::report`).
+    fn report(&self) -> Option<(Id, f32)> {
+        match self {
+            Item::Contribute(contribution) => contribution.report(),
+            Item::Record(..) | Item::Body(..) => None,
+        }
+    }
+}
+
 /// The inputs outside a measure that it read (`read_input`), by key: the widest value of each.
 pub(crate) type Inputs = IdMap<f32>;
 
@@ -164,6 +177,9 @@ struct Leaf {
 struct Transcript {
     /// The inputs the run measured under.
     key: Box<dyn Any + Send + Sync>,
+    /// Where the body was placed among `key` (its room, and whether it was given the room or sized to its content): a
+    /// later measure in another placement reports other widths to the aggregators around by design.
+    placement: Box<dyn Any + Send + Sync>,
     items: Vec<Item>,
     leaves: IdMap<Leaf>,
     /// The `Proposal::Min` answers of the leaves that measured inside a memoized view in the body (`note_least`).
@@ -175,11 +191,11 @@ struct Transcript {
     real: Mutex<Option<IdMap<Vec2>>>,
 }
 
-/// The bindings a measuring run read (`note_measured_read`), and whether it read a framework input (`note_sensed`),
-/// behind boundaries too.
+/// The bindings, inherited geometry and framework inputs a measuring run read, behind boundaries too.
 #[derive(Default)]
 struct Read {
-    bindings: HashSet<BindKey>,
+    bindings: HashSet<BindKey, BuildHasherDefault<FastHasher>>,
+    app_values: AppValueReads,
     sensed: bool,
 }
 
@@ -190,6 +206,7 @@ impl Read {
         for item in items {
             if let Item::Body(_, nested) = item {
                 self.bindings.extend(nested.read.bindings.iter().copied());
+                extend_app_value_reads(&mut self.app_values, &nested.read.app_values);
                 self.sensed |= nested.read.sensed;
             }
         }
@@ -236,13 +253,20 @@ struct Kept {
     touched: u64,
 }
 
+impl Kept {
+    /// Whether the transcript was kept under the inputs `key`, or serves them too (`aliases`).
+    fn under<K: PartialEq + 'static>(&self, key: &K) -> bool {
+        self.transcript.key.downcast_ref::<K>() == Some(key) || self.aliases.iter().any(|alias| alias.downcast_ref::<K>() == Some(key))
+    }
+}
+
 /// A measuring run whose hand-forwards can be taken back ([`draft`]), and what restores the pass to how it was before it.
 struct Draft {
     /// How many entries `measuring` had open when the draft began: the ones below are outside it.
     floor: usize,
     /// The innermost transcript outside the draft, by its place in `measuring`, and how many items it held then.
     items: Option<(usize, usize)>,
-    /// How many texts and widths (`handing`) and leasts (`handing_least`) the innermost memoized view's sizing run
+    /// How many hand-forwards (`handing`) and leasts (`handing_least`) the innermost memoized view's sizing run
     /// open around the draft held when it began.
     handing: Option<(usize, usize)>,
     /// What the run changed, in order; taken back in reverse.
@@ -266,8 +290,9 @@ enum Undo {
     Contribution(TakeBack),
     /// What restores a write the draft made to a store outside layout memory (`note_undo`).
     Store(TakeBack),
-    /// A run of a hole (`Kept::holes`) the draft made: checked when the outermost draft is kept (`check_hole`).
-    Hole(Id, Arc<Transcript>),
+    /// A run of a hole (`Kept::holes`), or of a body with its last measure, the draft made: checked when the outermost
+    /// draft is kept (`check_hole`).
+    Hole(Id, Arc<Transcript>, Option<Arc<Transcript>>),
     /// The hole a transcript the draft took served around, before the draft opened it, and whether opening it
     /// displaced another transcript's unchecked hole (`Entries::displaced`).
     HoleOpen(Id, Option<Hole>, bool),
@@ -359,6 +384,8 @@ pub(crate) struct Entries {
     /// The bodies whose records a kept transcript gave in this pass, with that transcript.
     served: IdMap<Arc<Transcript>>,
     measuring: Vec<Open>,
+    /// How many open runs require exact inputs for reusing a measurement from this pass (`measuring_afresh`).
+    afresh: usize,
     scopes: Vec<Scope>,
     /// What the real runs of each body's content read in a frame (`note_measured_read`, `note_sensed` outside a
     /// measuring run), by body, with the frame: a later pass of that frame checks it as well as the transcript's.
@@ -369,14 +396,16 @@ pub(crate) struct Entries {
     replaying: Vec<Replay>,
     /// The drafts open, innermost last.
     drafts: Vec<Draft>,
-    /// The texts and widths handed forward in each memoized view's sizing run open (`handing_forward`), innermost
-    /// last.
-    handing: Vec<Vec<(Id, Recorded)>>,
+    /// The texts, widths and contributions handed forward in each memoized view's sizing run open
+    /// (`handing_forward`), innermost last.
+    handing: Vec<Vec<Handing>>,
     /// The texts and widths a kept transcript gave this pass that a run of the pass handed forward again, by id: the
     /// end hook compares each with the last one handed forward (`settle_handed`).
     handed: IdMap<HandedAgain>,
     /// The leasts noted in each memoized view's sizing run open (`note_least`), innermost last.
     handing_least: Vec<Vec<(Id, Least)>>,
+    /// The geometry read in each open memoized view's sizing run, innermost last.
+    handing_app_values: Vec<AppValueReads>,
     /// This pass asked for the frame's discard pass; the end hook requests it.
     ask: bool,
     /// How many times a discard pass was asked, so a record open around the asking run notes it (`with`).
@@ -404,12 +433,18 @@ impl Entries {
         self.asks += 1;
     }
 
-    /// A real run found the content changed: drops the kept transcript of `body` (else of the innermost body the real
-    /// run is inside), and asks for the discard pass. Each body further out, up to the first boundary, keeps its
-    /// transcript with the changed body inside it as a hole (`Kept::holes`) when the transcript holds that body, and
-    /// drops it otherwise.
+    /// A real run found the content changed: drops the kept transcripts it changed (`drop_kept`), and asks for the
+    /// discard pass.
     fn changed(&mut self, frame: u64, body: Option<Id>) {
         log::debug!(target: sizing::RERUN_LOG, "the content of {body:?} changed from its kept transcript");
+        self.drop_kept(frame, body);
+        self.ask_discard();
+    }
+
+    /// Drops the kept transcript of `body` (else of the innermost body the real run is inside). Each body further out,
+    /// up to the first boundary, keeps its transcript with that body inside it as a hole (`Kept::holes`) when the
+    /// transcript holds it, and drops it otherwise.
+    fn drop_kept(&mut self, frame: u64, body: Option<Id>) {
         self.last_moved = Some(frame);
         let invalidate = |kept: &mut IdMap<Kept>, body: Id| {
             if let Some(kept) = kept.get_mut(&body) {
@@ -450,11 +485,13 @@ impl Entries {
                     path.push(at);
                 }
             }
-            if scope.boundary {
+            // A boundary stops the change at the bodies outside it, but one between the finding and `body` (a row's
+            // hosted controls, whose least `check_least` found changed) does not: the bodies around `body` hold it
+            // too, and one that kept serving its old transcript of `body` would find the change again in every pass.
+            if scope.boundary && !(body.is_some() && inside) {
                 break;
             }
         }
-        self.ask_discard();
     }
 
     /// `body` and every body the real run is inside, up to the first boundary: the kept transcripts a handed-forward
@@ -561,8 +598,8 @@ impl Entries {
             self.changed(frame, Some(from));
         }
         for undo in draft.undo {
-            if let Undo::Hole(body, now) = undo {
-                check_hole(self, frame, body, &now, tolerance);
+            if let Undo::Hole(body, now, last) = undo {
+                check_hole(self, frame, body, &now, last, tolerance);
             }
         }
     }
@@ -660,6 +697,14 @@ impl Entries {
     fn checking(&mut self) -> Option<&mut Scope> {
         self.scopes.last_mut().filter(|scope| scope.served.is_some())
     }
+
+    /// Whether a real run, outside every measuring run, is inside a scope that checks a kept transcript, up to the
+    /// first boundary.
+    fn checked_around(&self) -> bool {
+        let mut reach = true;
+        self.measuring.is_empty()
+            && self.scopes.iter().rev().take_while(|scope| std::mem::replace(&mut reach, !scope.boundary)).any(|scope| scope.served.is_some())
+    }
 }
 
 /// The pass, frame and clock of the running viewport, read before the service lock is taken.
@@ -724,7 +769,9 @@ pub(crate) fn peeking<R>(ctx: &Context, f: impl FnOnce(&dyn Fn(Id) -> Option<Vec
 }
 
 /// Records the size a block measured this pass. A change asks for a discard pass only under the tolerance
-/// rule: this pass placed with the old value, and the size did not also change in the previous frame.
+/// rule: this pass placed with the old value, and the size did not also change in the previous frame. A size within the
+/// tolerance of the old value keeps the old value, so the next run places the block where this pass showed it. On a
+/// first appearance the old value is the size the pass placed the block by ([`assume`]).
 pub(crate) fn record(ctx: &Context, id: Id, real: Vec2) {
     crate::runtime::replay::note_layout_keep(ctx, id);
     let moment = Moment::of(ctx);
@@ -734,7 +781,7 @@ pub(crate) fn record(ctx: &Context, id: Id, real: Vec2) {
         entry.touched = moment.frame;
         let placed = entry.used.take().filter(|(pass, _)| *pass == moment.pass).map(|(_, value)| value);
         let changed_last_frame = entry.changed.is_some_and(|frame| frame + 1 == moment.frame);
-        let previous = entry.value.map(|value| value.at(moment.now));
+        let previous = entry.value.map(|value| value.at(moment.now)).or(placed.flatten());
         if let Some(recorded) = placed
             && measured_change_asks_for_discard(recorded, real, changed_last_frame, tolerance)
         {
@@ -780,6 +827,20 @@ pub(crate) fn record_control_baseline(ctx: &Context, row: Id, size: Option<craft
     if let Some(size) = size {
         note_typical(ctx, control_baseline_kind(size), Vec2::new(0.0, baseline));
     }
+}
+
+/// The layout memory stores the controls' center line and removes their previous text baseline.
+pub(crate) fn record_control_center(ctx: &Context, row: Id, center: f32) {
+    let baseline = crate::runtime::memory::sub(row, "baseline");
+    crate::runtime::replay::note_layout_keep(ctx, baseline);
+    let moment = Moment::of(ctx);
+    with(ctx, &moment, |memory| {
+        let placed = memory.entries.remove(&baseline).and_then(|entry| entry.used);
+        if placed.is_some_and(|(pass, value)| pass == moment.pass && value.is_some()) {
+            memory.ask_discard();
+        }
+    });
+    record(ctx, crate::runtime::memory::sub(row, "centre"), Vec2::new(0.0, center));
 }
 
 /// The key the baselines of the controls of `size` are noted under ([`typical`]).
@@ -846,7 +907,7 @@ pub fn emit_text(ctx: &Context, id: Id, text: Option<&str>) {
 /// The text a run of this pass handed forward under `id` ([`emit_text`]), or a kept transcript gave this pass.
 pub fn text(ctx: &Context, id: Id) -> Option<Arc<str>> {
     let moment = Moment::of(ctx);
-    let pass = ctx.cumulative_pass_nr();
+    let pass = moment.pass;
     with(ctx, &moment, |memory| match memory.measured.get(&id).filter(|found| found.pass == pass) {
         Some(Found { recorded: Recorded::Text(text), .. }) => text.clone(),
         _ => None,
@@ -868,19 +929,75 @@ pub fn emit_width(ctx: &Context, id: Id, width: f32) {
 /// The width a run of this pass handed forward under `id` ([`emit_width`]), or a kept transcript gave this pass.
 pub fn width(ctx: &Context, id: Id) -> Option<f32> {
     let moment = Moment::of(ctx);
-    let pass = ctx.cumulative_pass_nr();
+    let pass = moment.pass;
     with(ctx, &moment, |memory| match memory.measured.get(&id).filter(|found| found.pass == pass) {
         Some(Found { recorded: Recorded::Width(width), .. }) => Some(*width),
         _ => None,
     })
 }
 
-/// The texts and widths a memoized view's sizing run handed forward ([`emit_text`], [`emit_width`]), in the order it
-/// did, and the leasts of its leaves it noted for the body around it (`note_least`, with the inputs besides the room
-/// the call read): content outside the view reads them in the pass, so a sizing run that takes the view's kept
-/// measure in place of running hands them forward again ([`hand_forward_again`]).
+/// What a memoized view's sizing run handed forward: the texts and widths ([`emit_text`], [`emit_width`]) and the
+/// contributions to aggregators open around the view (a shared column's widths, [`contribute`]), in the order it did,
+/// and the leasts of its leaves it noted for the body around it (`note_least`, with the inputs besides the room the
+/// call read): content outside the view reads them in the pass, so a sizing run that takes the view's kept measure in
+/// place of running hands them forward again ([`hand_forward_again`]).
 #[derive(Clone, Debug, Default, PartialEq)]
-pub(crate) struct Handed(Arc<[(Id, Recorded)]>, Arc<[(Id, Least)]>);
+pub(crate) struct Handed {
+    handings: Arc<[Handing]>,
+    least: Arc<[(Id, Least)]>,
+    pub(crate) app_values: AppValueReads,
+}
+
+/// One thing a memoized view's sizing run handed forward (`Handed`).
+#[derive(Clone)]
+enum Handing {
+    Record(Id, Recorded),
+    Contribute(Arc<dyn Contribution>),
+}
+
+impl std::fmt::Debug for Handing {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Handing::Record(id, recorded) => f.debug_tuple("Record").field(id).field(recorded).finish(),
+            Handing::Contribute(contribution) => f.debug_tuple("Contribute").field(&contribution.report()).finish(),
+        }
+    }
+}
+
+impl PartialEq for Handing {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Handing::Record(a, x), Handing::Record(b, y)) => a == b && x == y,
+            (Handing::Contribute(a), Handing::Contribute(b)) => Arc::ptr_eq(a, b),
+            _ => false,
+        }
+    }
+}
+
+pub(crate) type AppValueReads = SmallVec<[TypeId; 2]>;
+
+/// Adds the types of the values keyed when read that a run read. A read of the whole scope stands for each of them, but
+/// not for a read of the panel around it.
+pub(crate) fn extend_app_value_reads(reads: &mut AppValueReads, extra: &[TypeId]) {
+    let (whole, panel) = (crate::runtime::env::AppValues::whole_scope(), crate::runtime::env::AppValues::enclosing_panel());
+    for &ty in extra {
+        if reads.contains(&ty) || (ty != panel && reads.contains(&whole)) {
+            continue;
+        }
+        if ty == whole {
+            reads.retain(|read| *read == panel);
+        }
+        reads.push(ty);
+    }
+}
+
+thread_local! {
+    static SIZING_HANDOFFS: Cell<usize> = const { Cell::new(0) };
+}
+
+pub(crate) fn handing_app_values() -> bool {
+    SIZING_HANDOFFS.get() != 0
+}
 
 /// Runs `f`, a memoized view's sizing run, and returns what it handed forward, the hand-forwards of the views it shows
 /// included.
@@ -889,9 +1006,20 @@ pub(crate) fn handing_forward<R>(ctx: &Context, f: impl FnOnce() -> R) -> (R, Ha
     with(ctx, &moment, |memory| {
         memory.handing.push(Vec::new());
         memory.handing_least.push(Vec::new());
+        memory.handing_app_values.push(AppValueReads::new());
     });
+    struct Handoff;
+    impl Drop for Handoff {
+        fn drop(&mut self) {
+            SIZING_HANDOFFS.set(SIZING_HANDOFFS.get() - 1);
+        }
+    }
+
+    SIZING_HANDOFFS.set(SIZING_HANDOFFS.get() + 1);
+    let handoff = Handoff;
     let out = f();
-    let (handed, least) = with(ctx, &moment, |memory| {
+    drop(handoff);
+    let (handed, least, app_values) = with(ctx, &moment, |memory| {
         let handed = memory.handing.pop().unwrap_or_default();
         if let Some(outer) = memory.handing.last_mut() {
             outer.extend(handed.iter().cloned());
@@ -900,35 +1028,44 @@ pub(crate) fn handing_forward<R>(ctx: &Context, f: impl FnOnce() -> R) -> (R, Ha
         if let Some(outer) = memory.handing_least.last_mut() {
             outer.extend(least.iter().cloned());
         }
-        (handed, least)
+        let app_values = memory.handing_app_values.pop().unwrap_or_default();
+        if let Some(outer) = memory.handing_app_values.last_mut() {
+            extend_app_value_reads(outer, &app_values);
+        }
+        (handed, least, app_values)
     });
-    (out, Handed(handed.into(), least.into()))
+    (out, Handed { handings: handed.into(), least: least.into(), app_values })
 }
 
 /// Hands forward again what a memoized view's sizing run handed forward (`handing_forward`), as that run did, and
 /// notes again the leasts of the filling leaves inside it in the body open around it (`note_least`): a second sweep
 /// that runs the view at a new share reads them there (`fill_least`).
 pub(crate) fn hand_forward_again(ctx: &Context, handed: &Handed) {
-    if !handed.1.is_empty() {
+    crate::runtime::replay::note_app_values(ctx, &handed.app_values);
+    if !handed.least.is_empty() {
         let moment = Moment::of(ctx);
         with(ctx, &moment, |memory| {
-            for (id, took) in handed.1.iter() {
+            for (id, took) in handed.least.iter() {
                 memory.note_least(*id, took.clone());
             }
         });
     }
-    for (id, recorded) in handed.0.iter() {
-        match recorded {
-            Recorded::Text(text) => emit_text(ctx, *id, text.as_deref()),
-            Recorded::Width(width) => emit_width(ctx, *id, *width),
-            Recorded::Measured(_) | Recorded::Shrink(..) => {}
+    for handing in handed.handings.iter() {
+        match handing {
+            Handing::Record(id, Recorded::Text(text)) => emit_text(ctx, *id, text.as_deref()),
+            Handing::Record(id, Recorded::Width(width)) => emit_width(ctx, *id, *width),
+            Handing::Record(_, Recorded::Measured(_) | Recorded::Shrink(..)) => {}
+            // The run made it behind the view's boundary, which no transcript around the view takes.
+            Handing::Contribute(contribution) => {
+                make(ctx, &**contribution, || contribution.apply(ctx), || Arc::clone(contribution), false);
+            }
         }
     }
 }
 
 fn emit(ctx: &Context, id: Id, mut recorded: Recorded) {
     let moment = Moment::of(ctx);
-    let pass = ctx.cumulative_pass_nr();
+    let pass = moment.pass;
     let tolerance = measure_tolerance(crate::runtime::egui::scale::pixels_per_point(ctx));
     with(ctx, &moment, |memory| {
         // A measure keys on what it read: the room, and the inputs the innermost open body read so far.
@@ -944,7 +1081,7 @@ fn emit(ctx: &Context, id: Id, mut recorded: Recorded) {
                 .unwrap_or(0);
         }
         if let (Recorded::Text(_) | Recorded::Width(_), Some(handing)) = (&recorded, memory.handing.last_mut()) {
-            handing.push((id, recorded.clone()));
+            handing.push(Handing::Record(id, recorded.clone()));
         }
         let last = memory.measured.insert(id, Found { pass, recorded: recorded.clone(), kept: None });
         // A run of a hole (`Kept::holes`) may write a record more than once (a row's first sweep, then its second): the
@@ -1018,6 +1155,34 @@ fn records(transcript: &Transcript, out: &mut Vec<(Id, Recorded)>) {
 /// each id, so the last ones are compared. The serving transcript placed the body by what it holds, so any difference
 /// drops it, unless the only difference is a room narrower than the held one that the run took all of
 /// (`HoleRun::Narrowed`).
+/// `reports` sorted, each once: a measuring run may make one report twice (a label decided again after its control
+/// reported its minimum).
+fn report_set(mut reports: Vec<(Id, f32)>, tolerance: f32) -> Vec<(Id, f32)> {
+    reports.sort_by(|a, b| a.0.value().cmp(&b.0.value()).then(a.1.total_cmp(&b.1)));
+    reports.dedup_by(|a, b| a.0 == b.0 && (a.1 - b.1).abs() <= tolerance);
+    reports
+}
+
+/// Whether two report sets (`report_set`) differ beyond `tolerance`.
+fn reports_differ(was: &[(Id, f32)], now: &[(Id, f32)], tolerance: f32) -> bool {
+    was.len() != now.len() || was.iter().zip(now).any(|(was, now)| was.0 != now.0 || (was.1 - now.1).abs() > tolerance)
+}
+
+/// The reports of the contributions `transcript` and the transcripts nested in it hold, as a report set.
+fn transcript_reports(transcript: &Transcript, tolerance: f32) -> Vec<(Id, f32)> {
+    let mut reports = Vec::new();
+    let mut open = vec![transcript];
+    while let Some(transcript) = open.pop() {
+        for item in &transcript.items {
+            match item {
+                Item::Body(_, inner) => open.push(inner),
+                item => reports.extend(item.report()),
+            }
+        }
+    }
+    report_set(reports, tolerance)
+}
+
 fn hole_differs(was: &Transcript, now: &Transcript, tolerance: f32) -> HoleRun {
     let near = |a: Vec2, b: Vec2| a == b || (a - b).abs().max_elem() <= tolerance;
     // The last record under each id, and whether a record under the same id came before it in another room: the
@@ -1103,14 +1268,31 @@ enum HoleRun {
 }
 
 /// Checks a run of `body` (`now`, its transcript) against the transcript that served around it in this pass, when
-/// `body` is a hole of one: a difference drops that transcript.
-fn check_hole(memory: &mut Entries, frame: u64, body: Id, now: &Arc<Transcript>, tolerance: f32) {
-    let Some(Hole { from, was, several, .. }) = memory.holes.get(&body).cloned() else { return };
+/// `body` is a hole of one: a difference drops that transcript. A body that is no hole is checked against its own last
+/// measure in the same placement, `last`, for what it reports to the aggregators around it.
+fn check_hole(memory: &mut Entries, frame: u64, body: Id, now: &Arc<Transcript>, last: Option<Arc<Transcript>>, tolerance: f32) {
+    let hole = memory.holes.get(&body).cloned();
     // A draft's run counts only once the draft is kept.
-    if let Some(draft) = memory.drafts.last_mut() {
-        draft.undo.push(Undo::Hole(body, now.clone()));
+    if (hole.is_some() || last.is_some())
+        && let Some(draft) = memory.drafts.last_mut()
+    {
+        draft.undo.push(Undo::Hole(body, now.clone(), last));
         return;
     }
+    let Some(Hole { from, was, several, .. }) = hole else {
+        // A body measured again from a real run (its own kept transcript `last`, in the same placement, did not serve:
+        // its props changed) inside a run that checks a kept transcript: other reports to the aggregators around it (a
+        // shared column's widths) than `last` made change the content around, as a real run's do (`close_content`).
+        // The discard pass measures it again, and every row of the column reads the new width.
+        if let Some(last) = last
+            && memory.checked_around()
+            && reports_differ(&transcript_reports(&last, tolerance), &transcript_reports(now, tolerance), tolerance)
+        {
+            log::debug!(target: sizing::RERUN_LOG, "{body:?} measured again reports other widths than its last measure");
+            memory.changed(frame, None);
+        }
+        return;
+    };
     // A pair that compared the same in an earlier pass is the same still.
     let verified = Arc::ptr_eq(&was, now)
         || memory.kept.get(&from).is_some_and(|kept| kept.verified.iter().any(|(id, checked)| *id == body && Arc::ptr_eq(checked, now)));
@@ -1291,6 +1473,19 @@ pub(crate) fn contribute_by<R>(
     apply: impl FnOnce() -> R,
     share: impl FnOnce() -> Arc<dyn Contribution>,
 ) -> R {
+    make(ctx, contribution, apply, share, true)
+}
+
+/// Makes `contribution` with `apply`: a measuring run's open draft can take it back, and the innermost memoized view's
+/// sizing run open hands it forward with its measure (`handing_forward`). `joins`: the transcript of the innermost
+/// body open keeps it, and a real run inside a body a kept transcript serves reports it.
+fn make<R>(
+    ctx: &Context,
+    contribution: &dyn Contribution,
+    apply: impl FnOnce() -> R,
+    share: impl FnOnce() -> Arc<dyn Contribution>,
+    joins: bool,
+) -> R {
     let moment = Moment::of(ctx);
     let measuring = crate::runtime::measure::active(ctx);
     let drafting = measuring && with(ctx, &moment, |memory| !memory.drafts.is_empty());
@@ -1305,8 +1500,14 @@ pub(crate) fn contribute_by<R>(
             if let (Some(undo), Some(draft)) = (undo, memory.drafts.last_mut()) {
                 draft.undo.push(Undo::Contribution(undo));
             }
-            memory.push(Item::Contribute(share()));
-        } else if let Some(scope) = memory.checking()
+            let shared = share();
+            if let Some(handing) = memory.handing.last_mut() {
+                handing.push(Handing::Contribute(Arc::clone(&shared)));
+            }
+            if joins {
+                memory.push(Item::Contribute(shared));
+            }
+        } else if let Some(scope) = memory.checking().filter(|_| joins)
             && let Some(report) = contribution.report()
         {
             scope.reported.push(report);
@@ -1333,7 +1534,7 @@ pub(crate) fn draft<R>(ctx: &Context, run: impl FnOnce() -> R, keep: impl FnOnce
     });
     let out = run();
     let kept = keep(&out);
-    let pass = ctx.cumulative_pass_nr();
+    let pass = moment.pass;
     let tolerance = measure_tolerance(crate::runtime::egui::scale::pixels_per_point(ctx));
     let undo = with(ctx, &moment, |memory| {
         let draft = memory.drafts.pop()?;
@@ -1481,8 +1682,15 @@ fn check_least(ctx: &Context, moment: &Moment, id: Id, made: &[Call], ask: &mut 
 
 fn check(ctx: &Context, moment: &Moment, id: Id, made: &[Call], mut ask: impl FnMut(Proposal, Option<f32>) -> Vec2) {
     let transcript = with(ctx, moment, |memory| {
-        let scope = memory.checking()?;
+        let scope = memory.scopes.last_mut()?;
         if !scope.visited.insert(id) {
+            return None;
+        }
+        // The measuring run of this pass did not show the component: it was added since that run, or only a real run
+        // shows it (it waits for a canvas's space). A discard pass would not show the second kind either, so none is
+        // asked for: the body measures again in the next frame, which counts the first kind.
+        if scope.fresh.as_ref().is_some_and(|fresh| !fresh.leaves.contains_key(&id)) {
+            memory.drop_kept(moment.frame, None);
             return None;
         }
         scope.served.clone()
@@ -1617,20 +1825,79 @@ pub(crate) fn backstop(ctx: &Context, id: Id, took: Vec2) {
     }
 }
 
+/// Compare the footprint of a view the fresh sizing sweep skipped with its newly visible content.
+pub(crate) fn wrapping_footprint_changed(ctx: &Context, id: Id, planned: Vec2, took: Vec2) -> bool {
+    let tolerance = measure_tolerance(crate::runtime::egui::scale::pixels_per_point(ctx));
+    let changed = (planned - took).abs().max_elem() > tolerance;
+    if changed {
+        mismatch(ctx, &Moment::of(ctx), (id, None), "a newly visible view changed the wrapping line's footprint");
+    }
+    changed
+}
+
 /// What a measuring run of this pass found under `id`, or a kept transcript gave this pass; `None` when neither.
 pub(crate) fn measured(ctx: &Context, id: Id) -> Option<Measured> {
+    with_measured(ctx, |read| read(id))
+}
+
+/// Reads several measurements from one pass and one visit to the viewport's records. Like [`peeking`], this holds
+/// the service lock while `f` runs: only consult the reader and local data in that callback.
+pub(crate) fn with_measured<R>(ctx: &Context, f: impl FnOnce(&dyn Fn(Id) -> Option<Measured>) -> R) -> R {
     let moment = Moment::of(ctx);
-    let pass = ctx.cumulative_pass_nr();
-    with(ctx, &moment, |memory| match memory.measured.get(&id).filter(|found| found.pass == pass && !memory.probing()) {
-        Some(Found { recorded: Recorded::Measured(measured), .. }) => Some(*measured),
-        _ => None,
+    with(ctx, &moment, |memory| {
+        f(&|id| match memory.measured.get(&id).filter(|found| found.pass == moment.pass && !memory.probing()) {
+            Some(Found { recorded: Recorded::Measured(measured), .. }) => Some(*measured),
+            _ => None,
+        })
     })
+}
+
+/// Whether a column one of `reads` names has another width in this pass than the run read: the width this pass's
+/// measuring runs (or a kept transcript) recorded for it. A column this pass did not measure holds: its rows read what
+/// the run read.
+pub(crate) fn columns_moved(ctx: &Context, reads: &[crate::runtime::replay::ColumnRead]) -> bool {
+    if reads.is_empty() {
+        return false;
+    }
+    let tolerance = measure_tolerance(crate::runtime::egui::scale::pixels_per_point(ctx));
+    with_measured(ctx, |lookup| reads.iter().any(|read| lookup(read.column).is_some_and(|now| (now.took.x - read.width).abs() > tolerance)))
+}
+
+#[cfg(feature = "suite")]
+#[crate::testing::trial]
+fn replay_checks_all_columns_in_one_visit_to_this_pass() {
+    use crate::runtime::{memory::unique, pass_state::unbound_reads, replay::ColumnRead};
+    use crate::testing::Frames;
+
+    let mut frames = Frames::new();
+    let mut room = Vec2::ZERO;
+    frames.frame(vec![], |ui| room = ui.available_size());
+    let ctx = &frames.ctx;
+    let left = unique("left column");
+    let right = unique("right column");
+    let set = |id, width| emit_record(ctx, id, Measured::new(room, Vec2::new(width, room.y)));
+    let third = room.x / 3.0;
+    set(left, third);
+    set(right, third);
+    let columns = [ColumnRead::new(left, third), ColumnRead::new(right, third)];
+    let visits = |reads: &[ColumnRead]| {
+        let before = unbound_reads();
+        assert!(!columns_moved(ctx, reads));
+        unbound_reads() - before
+    };
+    assert_eq!(visits(&columns), visits(&columns[..1]), "a longer unchanged row needs no extra pass lookup");
+    set(right, 2.0 * third);
+    assert!(columns_moved(ctx, &columns), "a changed later column invalidates replay");
+    probing(ctx, || assert!(!columns_moved(ctx, &columns), "a probe sees no records"));
+    assert!(columns_moved(ctx, &columns), "the probe left the changed width intact");
+    frames.frame(vec![], |_| {});
+    assert!(!columns_moved(&frames.ctx, &columns), "the next pass cannot reuse the changed width");
 }
 
 /// What a kept transcript gave this pass under `id`, while no run of this pass has recorded it since; `None` otherwise.
 pub(crate) fn kept_measured(ctx: &Context, id: Id) -> Option<Measured> {
     let moment = Moment::of(ctx);
-    let pass = ctx.cumulative_pass_nr();
+    let pass = moment.pass;
     with(ctx, &moment, |memory| match memory.measured.get(&id).filter(|found| found.pass == pass && found.kept.is_some() && !memory.probing()) {
         Some(Found { recorded: Recorded::Measured(measured), .. }) => Some(*measured),
         _ => None,
@@ -1641,7 +1908,7 @@ pub(crate) fn kept_measured(ctx: &Context, id: Id) -> Option<Measured> {
 /// whether it narrowed or dropped the unit.
 pub(crate) fn shrink(ctx: &Context, id: Id) -> Option<(Measured, ShrinkGiven)> {
     let moment = Moment::of(ctx);
-    let pass = ctx.cumulative_pass_nr();
+    let pass = moment.pass;
     with(ctx, &moment, |memory| match memory.measured.get(&id).filter(|found| found.pass == pass && !memory.probing()) {
         Some(Found { recorded: Recorded::Shrink(measured, given), .. }) => Some((*measured, *given)),
         _ => None,
@@ -1651,8 +1918,54 @@ pub(crate) fn shrink(ctx: &Context, id: Id) -> Option<(Measured, ShrinkGiven)> {
 /// Whether a run of this pass, not a kept transcript, recorded what serves under `id`.
 pub(crate) fn run_found(ctx: &Context, id: Id) -> bool {
     let moment = Moment::of(ctx);
-    let pass = ctx.cumulative_pass_nr();
+    let pass = moment.pass;
     with(ctx, &moment, |memory| !memory.probing() && memory.measured.get(&id).is_some_and(|found| found.pass == pass && found.kept.is_none()))
+}
+
+/// Runs `f` without reusing kept transcripts (`kept_serves`). A measurement from this pass serves a body inside
+/// `f` only when the inputs match exactly. A row uses this when its counting sweep measured a content-sized column
+/// without a width constraint. Its next sweep gives the column an assigned width for its held children.
+pub(crate) fn measuring_afresh<R>(ctx: &Context, f: impl FnOnce() -> R) -> R {
+    struct Afresh<'a> {
+        ctx: &'a Context,
+        moment: &'a Moment,
+        before: usize,
+    }
+
+    impl Drop for Afresh<'_> {
+        fn drop(&mut self) {
+            with(self.ctx, self.moment, |memory| memory.afresh = self.before);
+        }
+    }
+
+    let moment = Moment::of(ctx);
+    let before = with(ctx, &moment, |memory| {
+        let before = memory.afresh;
+        memory.afresh += 1;
+        before
+    });
+    let _afresh = Afresh { ctx, moment: &moment, before };
+    f()
+}
+
+pub(crate) fn measures_afresh(ctx: &Context) -> bool {
+    with(ctx, &Moment::of(ctx), |memory| memory.afresh > 0)
+}
+
+#[cfg(test)]
+#[test]
+fn measuring_afresh_restores_the_outer_scope_after_unwinding() {
+    let ctx = Context::default();
+    let depth = || with(&ctx, &Moment::of(&ctx), |memory| memory.afresh);
+    measuring_afresh(&ctx, || {
+        assert_eq!(depth(), 1);
+        let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            measuring_afresh(&ctx, || panic!("measurement interrupted"));
+        }));
+        assert!(unwound.is_err());
+        assert_eq!(depth(), 1);
+    });
+    assert_eq!(depth(), 0);
 }
 
 /// Whether the transcript kept for `id` was measured under a key of type `K` that `matches` accepts.
@@ -1715,10 +2028,23 @@ fn note_open_reads(ctx: &Context, note: impl Fn(&mut Read)) {
     });
 }
 
+/// Keeps geometry dependencies from measuring runs even when the measurement is replayed.
+pub(crate) fn note_app_values(ctx: &Context, reads: &[TypeId]) {
+    let moment = Moment::of(ctx);
+    with(ctx, &moment, |memory| {
+        if let Some(handing) = memory.handing_app_values.last_mut() {
+            extend_app_value_reads(handing, reads);
+        }
+        if let Some(Open::Body { read, .. }) = memory.transcript() {
+            extend_app_value_reads(&mut read.app_values, reads);
+        }
+    });
+}
+
 /// Whether a read of `input` can see another value in a rerun of the same frame: every input but the keymap, the
-/// keyboard layout and the window facts, which stay for the frame.
+/// keyboard layout, the caret blink and the window facts, which stay for the frame.
 pub(crate) fn senses(input: Input) -> bool {
-    !matches!(input, Input::Keymap | Input::Keyboard | Input::Shell)
+    !matches!(input, Input::Keymap | Input::Keyboard | Input::Caret | Input::Shell)
 }
 
 /// Notes that the running code read the framework input `input`: when it [`senses`] it, a rerun measures every body
@@ -1749,8 +2075,9 @@ pub(crate) fn note_read(ctx: &Context, key: BindKey) {
     });
 }
 
-/// Closes the measuring run of `body` and keeps its transcript under the inputs `key` it ran under.
-pub(crate) fn end_measure<K: PartialEq + Send + Sync + 'static>(ctx: &Context, body: Id, key: K) {
+/// Closes the measuring run of `body` and keeps its transcript under the inputs `key` it ran under, in `placement`
+/// among them (`Transcript::placement`).
+pub(crate) fn end_measure<K: PartialEq + Send + Sync + 'static, P: PartialEq + Send + Sync + 'static>(ctx: &Context, body: Id, key: K, placement: P) {
     crate::runtime::replay::note_layout_keep(ctx, body);
     let moment = Moment::of(ctx);
     let tolerance = measure_tolerance(crate::runtime::egui::scale::pixels_per_point(ctx));
@@ -1758,8 +2085,11 @@ pub(crate) fn end_measure<K: PartialEq + Send + Sync + 'static>(ctx: &Context, b
         let Some(at) = memory.measuring.iter().rposition(|open| matches!(open, Open::Body { id, .. } if *id == body)) else { return };
         let Open::Body { items, leaves, least, read, .. } = memory.measuring.remove(at) else { return };
         let read = read.with_nested(&items);
-        let transcript = Arc::new(Transcript { key: Box::new(key), items, leaves, least, read, real: Mutex::new(None) });
-        check_hole(memory, moment.frame, body, &transcript, tolerance);
+        let last_measure =
+            memory.kept.get(&body).map(|kept| kept.transcript.clone()).filter(|last| last.placement.downcast_ref::<P>() == Some(&placement));
+        let transcript =
+            Arc::new(Transcript { key: Box::new(key), placement: Box::new(placement), items, leaves, least, read, real: Mutex::new(None) });
+        check_hole(memory, moment.frame, body, &transcript, last_measure, tolerance);
         let served = memory.served.remove(&body);
         let last = memory.kept.remove(&body);
         // A hole whose content changed again since its last run keeps changing: it measures in its own run in the next
@@ -1798,12 +2128,11 @@ pub(crate) fn end_measure<K: PartialEq + Send + Sync + 'static>(ctx: &Context, b
 /// transcript too.
 pub(crate) fn kept_also_under<K: PartialEq + Send + Sync + 'static>(ctx: &Context, body: Id, key: K) {
     let moment = Moment::of(ctx);
-    let pass = ctx.cumulative_pass_nr();
+    let pass = moment.pass;
     with(ctx, &moment, |memory| {
         let fresh = memory.measured.get(&body).is_some_and(|found| found.pass == pass && found.kept.is_none());
         let Some(kept) = memory.kept.get_mut(&body).filter(|_| fresh) else { return };
-        let known = kept.transcript.key.downcast_ref::<K>() == Some(&key) || kept.aliases.iter().any(|alias| alias.downcast_ref::<K>() == Some(&key));
-        if !known && kept.aliases.len() < 2 {
+        if !kept.under(&key) && kept.aliases.len() < 2 {
             kept.aliases.push(Box::new(key));
             if let Some(draft) = memory.drafts.last_mut() {
                 draft.undo.push(Undo::Alias(body));
@@ -1844,7 +2173,7 @@ fn reuse(ctx: &Context) -> Reuse {
 
 /// [`reuse`] for the running pass, worked out once per pass and edit serial.
 fn pass_reuse(ctx: &Context, moment: &Moment) -> Arc<Reuse> {
-    let at = (ctx.cumulative_pass_nr(), crate::runtime::lazy::edits(ctx));
+    let at = (moment.pass, crate::runtime::lazy::edits(ctx));
     if let Some(reuse) = with(ctx, moment, |memory| memory.reuse.as_ref().filter(|(key, _)| *key == at).map(|(_, reuse)| reuse.clone())) {
         return reuse;
     }
@@ -1870,23 +2199,20 @@ pub(crate) fn kept_serves<K: PartialEq + Send + Sync + 'static>(ctx: &Context, b
         return false;
     }
     crate::runtime::replay::note_layout_keep(ctx, body);
-    if with(ctx, &moment, |memory| memory.probing()) {
-        return false;
-    }
-    let pass = ctx.cumulative_pass_nr();
+    let pass = moment.pass;
     let tolerance = measure_tolerance(crate::runtime::egui::scale::pixels_per_point(ctx));
     let replay = with(ctx, &moment, |memory| {
+        if memory.probing() || memory.afresh > 0 {
+            return None;
+        }
         // An enclosing body's transcript gave this body's records already, when the inputs are the ones it ran under
         // there; else its own kept transcript (from a run at the inputs of its own real run) may serve.
-        let under = |kept: &Kept| {
-            kept.transcript.key.downcast_ref::<K>() == Some(key) || kept.aliases.iter().any(|alias| alias.downcast_ref::<K>() == Some(key))
-        };
         if let Some(transcript) = memory.served.get(&body).cloned()
             && (transcript.key.downcast_ref::<K>() == Some(key)
-                || memory.kept.get(&body).is_some_and(|kept| Arc::ptr_eq(&kept.transcript, &transcript) && under(kept)))
+                || memory.kept.get(&body).is_some_and(|kept| Arc::ptr_eq(&kept.transcript, &transcript) && kept.under(key)))
         {
-            memory.push(Item::Body(body, transcript));
-            return Some(Vec::new());
+            memory.push(Item::Body(body, transcript.clone()));
+            return Some((Vec::new(), transcript));
         }
         let kept = memory.kept.get_mut(&body)?;
         let settled = kept.moved.is_none_or(|frame| frame + 1 < moment.frame);
@@ -1899,7 +2225,7 @@ pub(crate) fn kept_serves<K: PartialEq + Send + Sync + 'static>(ctx: &Context, b
         };
         if !settled
             || !kept.valid
-            || !under(kept)
+            || !kept.under(key)
             || !unchanged
             || kept.opened == Some(moment.frame)
             || (!kept.holes.is_empty() && hole_contributes(&kept.transcript, &kept.holes, false))
@@ -1910,21 +2236,22 @@ pub(crate) fn kept_serves<K: PartialEq + Send + Sync + 'static>(ctx: &Context, b
         let transcript = kept.transcript.clone();
         let holes = kept.holes.clone();
         // This body may itself be a hole a transcript further out served around.
-        check_hole(memory, moment.frame, body, &transcript, tolerance);
+        check_hole(memory, moment.frame, body, &transcript, None, tolerance);
         let mut contributions = Vec::new();
         // A body in `holes`, and every body inside it, measures in its own run: its records serve the placements
         // around it, and its run, or its own kept transcript, is checked against them (`check_hole`).
-        let mut open = vec![(body, transcript.clone(), false)];
-        while let Some((id, transcript, hole)) = open.pop() {
+        let mut open = Vec::new();
+        let mut next = Some((body, transcript.clone(), false));
+        while let Some((id, transcript, hole)) = next {
             if !hole {
                 memory.served.insert(id, transcript.clone());
             }
             if let Some(kept) = memory.kept.get_mut(&id) {
                 kept.touched = moment.frame;
             }
-            // Nested transcripts are walked after the items before them, in order: first-wins aggregators see the
-            // order a run makes.
-            let mut nested = Vec::new();
+            // Append children to the same stack and reverse just that suffix. This keeps nested bodies in
+            // first-wins order without a scratch vector per parent or any allocation for a childless root.
+            let nested = open.len();
             for item in &transcript.items {
                 match item {
                     Item::Record(at, recorded) => {
@@ -1952,29 +2279,84 @@ pub(crate) fn kept_serves<K: PartialEq + Send + Sync + 'static>(ctx: &Context, b
                                 draft.undo.push(Undo::HoleOpen(*at, before, displaced.is_some()));
                             }
                         }
-                        nested.push((*at, inner.clone(), hole || opens));
+                        open.push((*at, inner.clone(), hole || opens));
                     }
                 }
             }
-            open.extend(nested.into_iter().rev());
+            open[nested..].reverse();
+            next = open.pop();
         }
-        memory.push(Item::Body(body, transcript));
-        Some(contributions)
+        memory.push(Item::Body(body, transcript.clone()));
+        Some((contributions, transcript))
     });
-    let Some(contributions) = replay else { return false };
+    let Some((contributions, transcript)) = replay else { return false };
+    crate::runtime::replay::note_app_values(ctx, &transcript.read.app_values);
+    if contributions.is_empty() {
+        return true;
+    }
     guard::emitting(|| {
-        for contribution in contributions {
+        for contribution in &contributions {
             contribution.apply(ctx);
         }
     });
+    // A memoized view's sizing run around the body hands them forward as if the body had run.
+    with(ctx, &moment, |memory| {
+        if let Some(handing) = memory.handing.last_mut() {
+            handing.extend(contributions.into_iter().map(Handing::Contribute));
+        }
+    });
     true
+}
+
+#[cfg(feature = "suite")]
+#[crate::testing::trial]
+fn replay_visits_nested_bodies_before_later_siblings() {
+    use crate::runtime::{measure::measuring, memory::unique};
+    use crate::testing::Frames;
+
+    let mut frames = Frames::new();
+    let root = unique("root");
+    let left = unique("left");
+    let inner = unique("inner");
+    let right = unique("right");
+    let output = unique("shared output");
+    let mut room = Vec2::ZERO;
+    frames.frame(vec![], |ui| room = ui.available_size());
+    let early = Measured::new(room, room / 3.0);
+    let last = Measured::new(room, room / 2.0);
+    frames.frame(vec![], |ui| {
+        let ctx = ui.ctx();
+        measuring(ctx, || {
+            begin_measure(ctx, root);
+            begin_measure(ctx, left);
+            begin_measure(ctx, inner);
+            emit_record(ctx, output, early);
+            end_measure(ctx, inner, (), ());
+            end_measure(ctx, left, (), ());
+            begin_measure(ctx, right);
+            emit_record(ctx, output, last);
+            end_measure(ctx, right, (), ());
+            end_measure(ctx, root, (), ());
+            assert_eq!(measured(ctx, output), Some(last));
+        });
+    });
+    frames.frame(vec![], |ui| {
+        let ctx = ui.ctx();
+        measuring(ctx, || {
+            assert!(!probing(ctx, || kept_serves(ctx, root, &())));
+            assert!(!measuring_afresh(ctx, || kept_serves(ctx, root, &())));
+            assert!(measured(ctx, output).is_none());
+            assert!(kept_serves(ctx, root, &()));
+            assert_eq!(measured(ctx, output), Some(last), "replay must keep the later sibling's record");
+        });
+    });
 }
 
 /// Opens a content scope of the real run: `body`'s content, or (`None`) content the enclosing body's measure does not
 /// count component by component. `boundary`: a change found inside does not reach the bodies outside.
 pub(crate) fn open_content(ctx: &Context, body: Option<Id>, boundary: bool) {
     let moment = Moment::of(ctx);
-    let pass = ctx.cumulative_pass_nr();
+    let pass = moment.pass;
     with(ctx, &moment, |memory| {
         let own = body.and_then(|body| memory.served.get(&body).cloned());
         let fresh = own.is_none().then(|| body.and_then(|body| memory.kept.get(&body))).flatten().and_then(|kept| {
@@ -2000,24 +2382,9 @@ pub(crate) fn close_content(ctx: &Context, regions: &[(Id, Vec2)]) {
     with(ctx, &moment, |memory| {
         let Some(mut scope) = memory.scopes.pop() else { return };
         let Some(served) = &scope.served else { return };
-        let mut made: Vec<(Id, f32)> = served
-            .items
-            .iter()
-            .filter_map(|item| match item {
-                Item::Contribute(contribution) => contribution.report(),
-                _ => None,
-            })
-            .collect();
-        let order = |a: &(Id, f32), b: &(Id, f32)| a.0.value().cmp(&b.0.value()).then(a.1.total_cmp(&b.1));
-        // A measuring run may make one report twice (a label decided again after its control reported its minimum).
-        let same = |a: &mut (Id, f32), b: &mut (Id, f32)| a.0 == b.0 && (a.1 - b.1).abs() <= tolerance;
-        made.sort_by(order);
-        made.dedup_by(same);
-        scope.reported.sort_by(order);
-        scope.reported.dedup_by(same);
+        let made = report_set(served.items.iter().filter_map(Item::report).collect(), tolerance);
         // What the real run reported to the aggregators around its rows is what the measuring run did.
-        let reports_differ = made.len() != scope.reported.len()
-            || made.iter().zip(&scope.reported).any(|(was, now)| was.0 != now.0 || (was.1 - now.1).abs() > tolerance);
+        let reports_differ = reports_differ(&made, &report_set(std::mem::take(&mut scope.reported), tolerance), tolerance);
         let removed = reports_differ
             || served
                 .leaves
@@ -2069,7 +2436,11 @@ pub fn forget_kept(ctx: &Context) {
 #[cfg(feature = "testing")]
 pub fn sizing_run_hands<R>(ctx: &Context, f: impl FnOnce() -> R) -> (R, Vec<Id>, Vec<(Id, Vec2)>) {
     let (out, handed) = handing_forward(ctx, f);
-    (out, handed.0.iter().map(|(id, _)| *id).collect(), handed.1.iter().map(|(id, (took, _))| (*id, *took)).collect())
+    let records = handed.handings.iter().filter_map(|handing| match handing {
+        Handing::Record(id, _) => Some(*id),
+        Handing::Contribute(_) => None,
+    });
+    (out, records.collect(), handed.least.iter().map(|(id, (took, _))| (*id, *took)).collect())
 }
 
 /// Notes `took` as the least of the leaf `id`, as a filling leaf that measured behind a memoized view's boundary does.
@@ -2207,6 +2578,7 @@ pub(crate) mod guard {
         ("layout::section_group::Open", "section groups: frames the run opens and closes; reports go through contribute"),
         ("access::scope::Stack", "label and merge scopes: opened and closed by the run; control minimums go through contribute"),
         ("layout::body::FillCounts", "fill counts: opened and closed by the body's own measuring sweep"),
+        ("layout::body::StackRanks", "stack ranks: opened and closed by the stack's own counting sweep; the drops go through emit_record"),
         ("layout::body::ContentFills", "content fills: opened and closed by the body's own measuring sweep; the count goes through emit_record"),
         ("layout::body::ViewContentFills", "view content fills: opened and closed by the memoized view's own run"),
         ("layout::body::ViewFills", "view fills: opened and closed by the memoized view's own run"),
@@ -2216,6 +2588,7 @@ pub(crate) mod guard {
             "layout::body::LineBreaks",
             "lines broken at the line length: frames the column's first sweep opens and closes; reports go through contribute",
         ),
+        ("layout::body::CountedRows", "columns in no room: frames the row's counting sweep opens and closes; reports go through contribute"),
         (
             "layout::body::RowsExtents",
             "the rows' label extent: opened by the column's own first sweep, reported by its own body's label group, closed before its second",
@@ -2306,6 +2679,7 @@ pub(crate) mod guard {
         ("runtime::env::host_words::HostWords", "host words: cache"),
         ("runtime::env::host_words::host_format::System", "host number format: cache"),
         ("runtime::env::host_words::host_dates::System", "host dates: cache"),
+        ("runtime::env::host_words::overlaid_words::Overlays", "overlaid words: cache keyed by the inherited words and the rows over them"),
         ("fonts::stack::install::State", "installed fonts: cache"),
         ("primitives::textures::Loaded", "textures: cache"),
         (
@@ -2315,6 +2689,10 @@ pub(crate) mod guard {
         ("primitives::textures::loader::Pools", "texture loaders: cache; one per salt, made on first use, and the store's uploads"),
         ("primitives::textures::thumbnails::Hubs", "thumbnails: cache; one per salt, made on first use, and its per-frame render budget"),
         ("fonts::document::Registry", "document faces: cache; a face loads the same whichever run asks, and its repaint request is harmless"),
+        (
+            "fonts::document::Kept",
+            "what document faces' callers remember of the faces they drew: a cache of the registry's ready faces; a measuring run records what its real run draws",
+        ),
         ("runtime::egui::fonts::Providers", "font providers and the served faces: cache; a face is served the same whichever run asks"),
         ("runtime::egui::fonts::Steps", "fonts plugin begin-pass steps: cache; a step added twice runs once"),
         ("runtime::env::InstalledJobs", "the jobs install was given: set once at install, only read after"),

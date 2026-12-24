@@ -174,6 +174,29 @@ fn leftovers_skip_live_instances() {
     assert!(!found[0].path.exists());
 }
 
+// A discard that fails leaves the adopted copy with the document, so the next discard removes it.
+#[test]
+fn a_failed_discard_keeps_the_adopted_copy() {
+    let scratch = Scratch::new();
+    let dir = scratch.0.join("Recovery");
+    let first = RecoveryStore::open(&dir).unwrap();
+    first.write(1, &meta("a.psd", 3), b"first").unwrap();
+    drop(first);
+    let store = RecoveryStore::open(&dir).unwrap();
+    let found = store.leftovers();
+    store.adopt(7, &found[0]);
+    // A folder under the copy's key cannot be removed as a file.
+    let blocked = dir.join(format!("{}.blocked", found[0].key));
+    std::fs::create_dir(&blocked).unwrap();
+    assert!(store.discard(7).is_err());
+    assert_eq!(store.key(7), found[0].key, "the document still has the copy it adopted");
+    std::fs::remove_dir(&blocked).unwrap();
+    std::fs::write(&found[0].path, b"first").unwrap();
+    store.discard(7).unwrap();
+    assert!(!found[0].path.exists(), "the second discard removes the adopted copy");
+    assert_ne!(store.key(7), found[0].key, "the next write gets a key of this run");
+}
+
 /// The sidecar of an earlier run, as `RecoveryStore::write` lays it out, written by hand.
 fn sidecar(name: &str, instance: Option<&str>) -> String {
     serde_json::json!({"name": name, "original": null, "extension": "pcraft", "revision": 1, "instance": instance}).to_string()
