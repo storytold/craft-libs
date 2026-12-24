@@ -271,14 +271,32 @@ fn a_timecode_search_has_a_limit_and_keeps_the_sound() {
         let timecode = f.timecode(1);
         (0..40).fold(timecode, |segment, _| f.sequence(f.timecode, &[segment]))
     };
-    for (search, slots) in [(deep as fn(&mut File) -> u32, 1), (wide, 60_000), (nested, 1)] {
+    // The first slots of `wide` give the timecode before the limit.
+    for (search, slots, found) in [(deep as fn(&mut File) -> u32, 1, false), (wide, 60_000, true), (nested, 1, false)] {
         let mut f = File::new();
         let (clip, segment) = (f.clip(), search(&mut f));
         let mut slots = vec![f.slot((24, 1), segment); slots];
         slots.push(f.slot((48_000, 1), clip));
         let (composition, report) = f.read_slots(&slots, 0);
         assert!(matches!(composition.tracks[0].items[..], [CItem::Clip(_)]), "{report}");
-        assert!(report.mentions("too large to search") && !report.mentions(NO_TIMECODE), "{report}");
+        assert_eq!(composition.start_tc, i64::from(found));
+        assert!(report.mentions("too large to search") != found && !report.mentions(NO_TIMECODE), "{report}");
+    }
+}
+
+#[test]
+fn a_slot_too_large_to_search_is_not_reported_when_another_gives_the_timecode() {
+    for found_first in [true, false] {
+        let mut f = File::new();
+        let timecode = f.timecode(86_400);
+        let nested = (0..40).fold(timecode, |segment, _| f.sequence(f.timecode, &[segment]));
+        let mut slots = [f.slot((24, 1), timecode), f.slot((24, 1), nested)];
+        if !found_first {
+            slots.reverse();
+        }
+        let (composition, report) = f.read_slots(&slots, 0);
+        assert_eq!(composition.start_tc, 86_400);
+        assert!(!report.has_warnings() && !report.mentions(NO_TIMECODE), "{report}");
     }
 }
 

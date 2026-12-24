@@ -217,7 +217,8 @@ impl R<'_, '_> {
             tracks: Vec::new(),
             markers: Vec::new(),
         };
-        let mut lacks_timecode = true;
+        // Whether the slots were all read, one gave a timecode, and one was too large to search for it.
+        let (mut all_read, mut has_timecode, mut unsearched) = (true, false, false);
         if self.is_set(m, "OMFI:CMOB:DefFadeLength") {
             self.report.warn(FADES_WARNING);
         }
@@ -226,7 +227,7 @@ impl R<'_, '_> {
         for s in slots {
             if self.budget == 0 {
                 self.report.warn(BUDGET_WARNING);
-                lacks_timecode = false;
+                all_read = false;
                 break;
             }
             // Every slot spends a unit, skipped ones too: a list of up to 65,535 repeated slots
@@ -238,16 +239,13 @@ impl R<'_, '_> {
             if self.class(seg) == *b"TCCP" || kind == "omfi:data:Timecode" {
                 match self.first_timecode(seg, 0) {
                     Ok(Some((offset, tc))) => {
-                        lacks_timecode = false;
+                        has_timecode = true;
                         comp.rate = FrameRate::new(rate.0, rate.1);
                         comp.start_tc = self.i32(tc, "OMFI:TCCP:Start").unwrap_or(0).saturating_sub(offset);
                         comp.drop = self.is_set(tc, "OMFI:TCCP:Drop");
                     }
                     Ok(None) => {}
-                    Err(SearchLimit) => {
-                        lacks_timecode = false;
-                        self.report.warn("an OMF composition's timecode is too large to search (it was not imported)");
-                    }
+                    Err(SearchLimit) => unsearched = true,
                 }
                 continue;
             }
@@ -282,7 +280,9 @@ impl R<'_, '_> {
                 .min(6);
             comp.tracks.push(CTrack { kind: CKind::Sound, name: tname, number, channels, items });
         }
-        if lacks_timecode {
+        if unsearched && !has_timecode {
+            self.report.warn("an OMF composition's timecode is too large to search (it was not imported)");
+        } else if all_read && !has_timecode {
             self.report.info(super::NO_TIMECODE);
         }
         comp
