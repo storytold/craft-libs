@@ -513,7 +513,8 @@ struct Target<P> {
     applies: Rect,
     /// The part of `rect` where the spot takes a drop over a tab strip: all of it, except for a band.
     over_strip: Rect,
-    /// The drop line of a band ([`DockTargets::register_band`]), a rect without thickness.
+    /// The drop line of a band ([`DockTargets::register_band`]), a rect without thickness, within the view it
+    /// registered in.
     line: Option<Rect>,
 }
 
@@ -573,11 +574,15 @@ impl<P: Clone> DockTargets<P> {
 
     /// Adds `spot`, taking drops over `rect`, over a tab strip only in `over_strip`, and marked against `applies`.
     /// An empty or non-finite `rect` takes none. Inside a view ([`Self::register_clip`]) the spot takes drops only
-    /// where the view shows it. `line` is a band's drop line.
+    /// where the view shows it, and a band's drop line `line` keeps only the part the view shows (none where none
+    /// shows).
     fn add(&mut self, spot: DockSpot<P>, rect: Rect, applies: Rect, over_strip: Rect, line: Option<Rect>) {
-        let (rect, over_strip) = match self.clip {
-            Some(clip) => (rect.intersect(clip), over_strip.intersect(clip)),
-            None => (rect, over_strip),
+        let (rect, over_strip, line) = match self.clip {
+            Some(clip) => {
+                let line = line.map(|line| line.intersect(clip)).filter(|line| line.is_finite() && line.is_positive());
+                (rect.intersect(clip), over_strip.intersect(clip), line)
+            }
+            None => (rect, over_strip, line),
         };
         if rect.is_finite() && rect.is_positive() {
             self.targets.push(Target { spot, rect, applies, over_strip, line });

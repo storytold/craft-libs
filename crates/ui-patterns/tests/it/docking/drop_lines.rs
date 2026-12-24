@@ -88,6 +88,34 @@ fn a_dock_that_marks_lines_marks_the_edge_a_drop_goes_in_at() {
     bed.fixture.frame(vec![release(to)]);
 }
 
+/// With `DropMarks::Lines` a line at the window's edge is moved in, so the whole of its band and halo shows.
+#[trial]
+fn a_dock_that_marks_lines_keeps_the_line_at_the_windows_edge_inside_the_window() {
+    let mut bed = bed_marking(DropMarks::Lines);
+    // The window is as tall as the dock, so the layout's bottom edge is the window's.
+    bed.fixture.window(ROOM).settle();
+    let to = Pos2::new(group_rect(&bed, 3).center().x, ROOM.y - 2.0);
+    hold_tab_at(&mut bed, 2, to);
+    let mark = drag::mark(bed.fixture.ctx());
+    let Some(DropMark::Slot { area, line: Some([from, end]), .. }) = mark else { panic!("an edge drop marks a line: {mark:?}") };
+    assert!((from.y - ROOM.y).abs() <= SLACK && from.y == end.y, "the line lies on the window's bottom edge: {from:?} {end:?}");
+    let bands: Vec<Rect> = bed
+        .fixture
+        .frame_shapes()
+        .iter()
+        .filter_map(|shape| match shape {
+            Shape::Rect(rect) if rect.rect.width() >= area.width() && rect.rect.height() < 8.0 && (rect.rect.center().y - from.y).abs() < 8.0 => {
+                Some(rect.rect)
+            }
+            _ => None,
+        })
+        .collect();
+    assert!(!bands.is_empty(), "the line is painted");
+    assert!(bands.iter().all(|band| band.bottom() <= ROOM.y + SLACK), "all of the line shows inside the window: {bands:?}");
+    assert!(bands.iter().any(|band| band.center().y < from.y - SLACK), "the line is moved in from the edge: {bands:?}");
+    bed.fixture.frame(vec![release(to)]);
+}
+
 /// With `DropMarks::Lines` a tab join, over the strip or the middle of the group, marks the group's frame and its tab
 /// strip; a reorder in the panel's own strip still marks its line only.
 #[trial]
