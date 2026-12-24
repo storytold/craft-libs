@@ -6,7 +6,7 @@ use craft_timeline::{FrameRate, Tick};
 
 use super::ids::{ROOT, cls, ddef, def, path, pid};
 use super::store::{self, Auid, Obj, Value, rational, utf16z};
-use crate::model::{CItem, CKind, CMarker, Composition, Document, Gain, Source, ticks_to_units};
+use crate::model::{CItem, CKind, CMarker, Composition, Document, Gain, Source, TrackMix, ticks_to_units};
 use crate::{Error, Identity, Report, Result};
 
 /// UMID-style mob id (SMPTE 330 basic UMID): label, length 0x13, instance 0, material number.
@@ -363,6 +363,7 @@ pub(crate) fn write(
     version: craft_cfb::Version,
     identity: &Identity<'_>,
     references: &super::ReferenceOptions,
+    track_mix: &[TrackMix],
     report: &mut Report,
 ) -> Result<Vec<u8>> {
     let comp = doc.compositions.first().ok_or(Error::Empty)?;
@@ -393,8 +394,8 @@ pub(crate) fn write(
     let comp_id = ids.next();
     let composition_mobs = {
         let mut composition_writer = CompositionWriter { w: &mut w, doc, refs: &refs, used_ops: &mut used_ops, uses_varying: &mut uses_varying };
-        let mut output = vec![composition_writer.write(comp, comp_id, true)];
-        output.extend(doc.nested.iter().zip(&nested_ids).map(|(nested, id)| composition_writer.write(nested, *id, false)));
+        let mut output = vec![composition_writer.write(comp, comp_id, Some(track_mix))];
+        output.extend(doc.nested.iter().zip(&nested_ids).map(|(nested, id)| composition_writer.write(nested, *id, None)));
         output
     };
     mobs.splice(0..0, composition_mobs);
@@ -416,10 +417,13 @@ pub(crate) fn write(
             x if x == def::VIDEO_FADE_TO_BLACK => ("Video Fade To Black", ddef::PICTURE, 1),
             x if x == def::SMPTE_VIDEO_WIPE => ("SMPTE Video Wipe", ddef::PICTURE, 2),
             x if x == def::MONO_AUDIO_DISSOLVE => ("Mono Audio Dissolve", ddef::SOUND, 2),
+            x if x == def::MONO_AUDIO_PAN => ("Mono Audio Pan", ddef::SOUND, 1),
             _ => ("Mono Audio Gain", ddef::SOUND, 1i32),
         };
         let params: Vec<Vec<u8>> = if *op == def::MONO_AUDIO_GAIN {
             vec![def::PARAM_AMPLITUDE.to_vec()]
+        } else if *op == def::MONO_AUDIO_PAN {
+            vec![def::PARAM_PAN.to_vec()]
         } else if *op == def::VIDEO_DISSOLVE {
             vec![def::PARAM_LEVEL.to_vec()]
         } else {
@@ -434,12 +438,14 @@ pub(crate) fn write(
         }
         opdefs.push(o);
     }
+    let pan = used_ops.contains(&def::MONO_AUDIO_PAN).then(|| definition(cls::PARAMETER_DEFINITION, def::PARAM_PAN, "Pan"));
     let pdefs = vec![
         definition(cls::PARAMETER_DEFINITION, def::PARAM_LEVEL, "Level"),
         definition(cls::PARAMETER_DEFINITION, def::PARAM_AMPLITUDE, "Amplitude"),
     ]
     .into_iter()
-    // both values are written as indirect Rationals; Type names that type in the meta-dictionary
+    .chain(pan)
+    // the values are written as indirect Rationals; Type names that type in the meta-dictionary
     .map(|d| {
         d.with(pid::PARAMDEF_TYPE, Value::Weak(path::META_TYPES.to_vec(), pid::META_IDENTIFICATION, def::TYPE_RATIONAL.to_vec()))
             .data_prop(pid::PARAMDEF_DISPLAY_UNITS, utf16z(""))
@@ -513,7 +519,9 @@ struct CompositionWriter<'a, 'b, 'c> {
 }
 
 impl CompositionWriter<'_, '_, '_> {
-    fn write(&mut self, comp: &Composition, id: [u8; 32], top: bool) -> Obj {
+    /// `top` is set for the top-level composition, to its tracks' own gain and pan.
+    fn write(&mut self, comp: &Composition, id: [u8; 32], top: Option<&[TrackMix]>) -> Obj {
+        let track_mix = top.unwrap_or_default();
         let w = &mut *self.w;
         let doc = self.doc;
         let refs = self.refs;
@@ -581,40 +589,9 @@ impl CompositionWriter<'_, '_, '_> {
                         }
                         let seg = match (&c.gain, t.kind) {
                             (Some(g), CKind::Sound) => {
-                                if !used_ops.contains(&def::MONO_AUDIO_GAIN) {
-                                    used_ops.push(def::MONO_AUDIO_GAIN);
-                                }
-                                let param = match g {
-                                    Gain::Constant(a) => Obj::new(cls::CONSTANT_VALUE)
-                                        .data_prop(pid::PARAMETER_DEFINITION, def::PARAM_AMPLITUDE.to_vec())
-                                        .data_prop(pid::CONSTANT_VALUE, indirect(def::TYPE_RATIONAL, &gain_rational(*a))),
-                                    Gain::Varying { linear, points } => {
-                                        *uses_varying = true;
-                                        let pts = points
-                                            .iter()
-                                            .map(|(off, a)| {
-                                                let o = w.u(cursor + *off, rate) - w.u(cursor, rate);
-                                                Obj::new(cls::CONTROL_POINT)
-                                                    .data_prop(pid::CP_TIME, rational(o, n.max(1)))
-                                                    .data_prop(pid::CP_VALUE, indirect(def::TYPE_RATIONAL, &gain_rational(*a)))
-                                                    .data_prop(pid::CP_EDIT_HINT, vec![0])
-                                            })
-                                            .collect();
-                                        Obj::new(cls::VARYING_VALUE)
-                                            .data_prop(pid::PARAMETER_DEFINITION, def::PARAM_AMPLITUDE.to_vec())
-                                            .with(
-                                                pid::INTERPOLATION,
-                                                weak(path::INTERPOLATION_DEFS, if *linear { def::INTERP_LINEAR } else { def::INTERP_CONSTANT }),
-                                            )
-                                            .with(pid::POINT_LIST, Value::StrongVec(pts))
-                                    }
-                                };
-                                Obj::new(cls::OPERATION_GROUP)
-                                    .with(pid::DATA_DEFINITION, weak(path::DATA_DEFS, dd))
-                                    .data_prop(pid::LENGTH, n.to_le_bytes().to_vec())
-                                    .with(pid::OPERATION, weak(path::OPERATION_DEFS, def::MONO_AUDIO_GAIN))
-                                    .with(pid::INPUT_SEGMENTS, Value::StrongVec(vec![sc]))
-                                    .with(pid::PARAMETERS, Value::StrongVec(vec![param]))
+                                *uses_varying |= matches!(g, Gain::Varying { .. });
+                                let at = |off: Tick| w.u(cursor + off, rate) - w.u(cursor, rate);
+                                operation(used_ops, def::MONO_AUDIO_GAIN, def::PARAM_AMPLITUDE, g, n, sc, at)
                             }
                             _ => sc,
                         };
@@ -677,7 +654,17 @@ impl CompositionWriter<'_, '_, '_> {
                 .with(pid::DATA_DEFINITION, weak(path::DATA_DEFS, dd))
                 .data_prop(pid::LENGTH, len.to_le_bytes().to_vec())
                 .with(pid::COMPONENTS, Value::StrongVec(comps));
-            slots.push(timeline_slot(slot_id, &t.name, t.number, rate, seq));
+            let mut seg = seq;
+            if let Some(mix) = track_mix.get(slot_id as usize - 2).filter(|_| t.kind == CKind::Sound) {
+                let parameters = [(def::MONO_AUDIO_GAIN, def::PARAM_AMPLITUDE, &mix.gain), (def::MONO_AUDIO_PAN, def::PARAM_PAN, &mix.pan)];
+                for (op, parameter, value) in parameters {
+                    if let Some(value) = value {
+                        *uses_varying |= matches!(value, Gain::Varying { .. });
+                        seg = operation(used_ops, op, parameter, value, len, seg, |off| w.u(off, rate));
+                    }
+                }
+            }
+            slots.push(timeline_slot(slot_id, &t.name, t.number, rate, seg));
             slot_id += 1;
         }
         if !comp.markers.is_empty() {
@@ -690,7 +677,7 @@ impl CompositionWriter<'_, '_, '_> {
             .data_prop(pid::MOB_CREATION_TIME, timestamp());
         // only the exported sequence is a top-level composition; a nested sequence is found through
         // the clips that use it
-        if top {
+        if top.is_some() {
             mob.set(pid::USAGE_CODE, Value::Data(def::USAGE_TOP_LEVEL.to_vec()));
         }
         mob.with(pid::SLOTS, Value::StrongVec(slots)).with(
@@ -701,6 +688,41 @@ impl CompositionWriter<'_, '_, '_> {
             ]),
         )
     }
+}
+
+/// An audio operation `len` long over `input`, with one parameter. `at` gives a point's time in the
+/// slot's edit units. A pan stays between left and right.
+fn operation(used_ops: &mut Vec<Auid>, op: Auid, parameter: Auid, value: &Gain, len: i64, input: Obj, mut at: impl FnMut(Tick) -> i64) -> Obj {
+    if !used_ops.contains(&op) {
+        used_ops.push(op);
+    }
+    let level = |v: f64| indirect(def::TYPE_RATIONAL, &gain_rational(if parameter == def::PARAM_PAN { v.min(1.0) } else { v }));
+    // A track can be longer than the 32 bits each side of a point's time has.
+    let scale = (len.max(1) - 1) / i64::from(i32::MAX) + 1;
+    let time = |at: i64| rational(at / scale, (len / scale).max(1));
+    let param = match value {
+        Gain::Constant(a) => {
+            Obj::new(cls::CONSTANT_VALUE).data_prop(pid::PARAMETER_DEFINITION, parameter.to_vec()).data_prop(pid::CONSTANT_VALUE, level(*a))
+        }
+        Gain::Varying { linear, points } => {
+            let points = points.iter().map(|(off, a)| {
+                Obj::new(cls::CONTROL_POINT)
+                    .data_prop(pid::CP_TIME, time(at(*off)))
+                    .data_prop(pid::CP_VALUE, level(*a))
+                    .data_prop(pid::CP_EDIT_HINT, vec![0])
+            });
+            Obj::new(cls::VARYING_VALUE)
+                .data_prop(pid::PARAMETER_DEFINITION, parameter.to_vec())
+                .with(pid::INTERPOLATION, weak(path::INTERPOLATION_DEFS, if *linear { def::INTERP_LINEAR } else { def::INTERP_CONSTANT }))
+                .with(pid::POINT_LIST, Value::StrongVec(points.collect()))
+        }
+    };
+    Obj::new(cls::OPERATION_GROUP)
+        .with(pid::DATA_DEFINITION, weak(path::DATA_DEFS, ddef::SOUND))
+        .data_prop(pid::LENGTH, len.to_le_bytes().to_vec())
+        .with(pid::OPERATION, weak(path::OPERATION_DEFS, op))
+        .with(pid::INPUT_SEGMENTS, Value::StrongVec(vec![input]))
+        .with(pid::PARAMETERS, Value::StrongVec(vec![param]))
 }
 
 fn slot_name(kind: CKind, n: u32) -> String {

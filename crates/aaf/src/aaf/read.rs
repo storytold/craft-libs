@@ -6,10 +6,12 @@ use craft_timeline::{FrameRate, Tick};
 
 use super::ids::{cls, ddef, def, pid};
 use super::store::{self, Auid, Obj, Value, rational_of, utf16_of};
-use crate::model::{CClip, CItem, CKind, CMarker, CTrack, CTransition, Composition, Document, Gain, Source, units_to_ticks};
+use crate::model::{CClip, CItem, CKind, CMarker, CTrack, CTransition, Composition, Document, Gain, Source, TrackMix, units_to_ticks};
 use crate::{Error, Report, Result};
 
 type MobId = [u8; 32];
+
+const FIRST_INPUT: &str = "effects other than audio gain are not imported (their first input is used)";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum DataKind {
@@ -67,7 +69,7 @@ fn indirect_f64(d: &[u8]) -> Option<f64> {
 
 /// Scaling every control point preserves both step and linear interpolation. The
 /// product of two varying envelopes is not in general representable by one curve.
-fn compose_gain(inner: &Gain, outer: &Gain) -> Option<Gain> {
+pub(super) fn compose_gain(inner: &Gain, outer: &Gain) -> Option<Gain> {
     let (gain, scale) = match (inner, outer) {
         (gain, Gain::Constant(scale)) | (Gain::Constant(scale), gain) => (gain, scale),
         _ => return None,
@@ -85,7 +87,128 @@ fn compose_gain(inner: &Gain, outer: &Gain) -> Option<Gain> {
     }
 }
 
+/// The gain an audio gain operation `len` long applies, when it can be read.
+pub(super) fn amplitude(og: &Obj, len: Tick) -> Option<Gain> {
+    parameter(og, len, def::PARAM_AMPLITUDE)
+}
+
+/// The position a pan operation `len` long gives, when it can be read and lies between left and right.
+pub(super) fn pan(og: &Obj, len: Tick) -> Option<Gain> {
+    let inside = |v: f64| (0.0..=1.0).contains(&v);
+    parameter(og, len, def::PARAM_PAN).filter(|pan| match pan {
+        Gain::Constant(v) => inside(*v),
+        Gain::Varying { points, .. } => points.iter().all(|p| inside(p.1)),
+    })
+}
+
+fn parameter(og: &Obj, len: Tick, id: Auid) -> Option<Gain> {
+    let p = og.objs(pid::PARAMETERS).iter().find(|p| p.auid(pid::PARAMETER_DEFINITION) == Some(id))?;
+    if p.class == cls::CONSTANT_VALUE {
+        return p.data(pid::CONSTANT_VALUE).and_then(indirect_f64).map(Gain::Constant);
+    }
+    if p.class == cls::VARYING_VALUE {
+        let linear = p.weak_key(pid::INTERPOLATION).and_then(|k| <Auid>::try_from(k).ok()) != Some(def::INTERP_CONSTANT);
+        let points: Vec<(Tick, f64)> = p
+            .objs(pid::POINT_LIST)
+            .iter()
+            .filter_map(|cp| {
+                let ((n, d), v) = control_point(cp)?;
+                Some((Tick((len.0 as i128 * n as i128 / d as i128).clamp(-(1i128 << 56), 1i128 << 56) as i64), v))
+            })
+            .collect();
+        return (!points.is_empty()).then_some(Gain::Varying { linear, points });
+    }
+    None
+}
+
+/// Whether [`amplitude`] or [`pan`] follows an operation as stored: each point can be read, and the shape between
+/// them is one that [`Gain`] has.
+pub(super) fn follows_lines(og: &Obj) -> bool {
+    let lines = og.objs(pid::PARAMETERS).iter().filter(|p| p.class == cls::VARYING_VALUE);
+    lines.filter(|p| matches!(p.auid(pid::PARAMETER_DEFINITION), Some(def::PARAM_AMPLITUDE | def::PARAM_PAN))).all(|p| {
+        let shape = p.weak_key(pid::INTERPOLATION).and_then(|k| <Auid>::try_from(k).ok());
+        matches!(shape, Some(def::INTERP_LINEAR | def::INTERP_CONSTANT)) && p.objs(pid::POINT_LIST).iter().all(|cp| control_point(cp).is_some())
+    })
+}
+
+/// A control point's time, as a fraction of its line, and value.
+fn control_point(cp: &Obj) -> Option<((i64, i64), f64)> {
+    let time = cp.rational(pid::CP_TIME).filter(|r| r.1 != 0)?;
+    Some((time, cp.data(pid::CP_VALUE).and_then(indirect_f64)?))
+}
+
+/// The effect name a Craft app stored on a transition's operation.
+pub(super) fn stored_effect(og: &Obj) -> Option<String> {
+    tagged_values(og, pid::COMPONENT_USER_COMMENTS).into_iter().find(|(k, _)| k == "FilmCraft Effect").map(|(_, v)| v)
+}
+
+/// Whether an operation applies gain. Older Craft writers used the MonoAudioPan ID for it, with a
+/// single Amplitude parameter. Real pan automation must never change clip gain.
+pub(super) fn is_gain(og: &Obj) -> bool {
+    let op = og.weak_key(pid::OPERATION).and_then(|k| <Auid>::try_from(k).ok());
+    let legacy = matches!(og.objs(pid::PARAMETERS), [p] if p.auid(pid::PARAMETER_DEFINITION) == Some(def::PARAM_AMPLITUDE));
+    op == Some(def::MONO_AUDIO_GAIN) || (op == Some(def::MONO_AUDIO_PAN) && legacy)
+}
+
+/// Whether an operation pans.
+pub(super) fn is_pan(og: &Obj) -> bool {
+    og.weak_key(pid::OPERATION).and_then(|k| <Auid>::try_from(k).ok()) == Some(def::MONO_AUDIO_PAN) && !is_gain(og)
+}
+
+/// Whether a sequence of one operation holds, further in, a sequence of several components. The
+/// operations between are then around the whole track too.
+pub(super) fn wraps_track(seq: &Obj) -> bool {
+    let mut item = seq;
+    for _ in 0..32 {
+        let inner = if item.class == cls::SEQUENCE { item.objs(pid::COMPONENTS) } else { item.objs(pid::INPUT_SEGMENTS) };
+        item = match inner {
+            [one] if item.class == cls::SEQUENCE && one.class != cls::OPERATION_GROUP => return false,
+            _ if item.class == cls::SEQUENCE && inner.len() != 1 => return true,
+            [first, ..] => first,
+            [] => return false,
+        };
+        if item.class != cls::SEQUENCE && item.class != cls::OPERATION_GROUP {
+            return false;
+        }
+    }
+    false
+}
+
+/// A gain with every level a number of 0 or more.
+pub(super) fn usable(gain: Gain) -> Option<Gain> {
+    let level = |g: f64| g.is_finite() && g >= 0.0;
+    match &gain {
+        Gain::Constant(g) => level(*g),
+        Gain::Varying { points, .. } => points.iter().all(|p| level(p.1)),
+    }
+    .then_some(gain)
+}
+
+/// The two inputs of an operation that joins a left and a right channel, both as long as it is.
+fn channel_pair(og: &Obj) -> Option<[&Obj; 2]> {
+    let op = og.weak_key(pid::OPERATION).and_then(|k| <Auid>::try_from(k).ok());
+    match og.objs(pid::INPUT_SEGMENTS) {
+        [left, right] if op == Some(def::CHANNEL_COMBINER) && [left, right].iter().all(|i| len_of(i) == len_of(og)) => Some([left, right]),
+        _ => None,
+    }
+}
+
+/// The right channel of each sound track that joins two mono channels, by its composition and its
+/// place in it.
+pub(super) type RightChannels = HashMap<(usize, usize), CTrack>;
+
+/// Each sound track's own gain and pan, by its composition and its place in it.
+pub(super) type TrackMixes = HashMap<(usize, usize), TrackMix>;
+
 struct R<'a> {
+    /// Set to read the tracks' own gain and pan apart from their clips'.
+    track_mixes: Option<&'a mut TrackMixes>,
+    /// Set to read both channels of the tracks that join two.
+    right_channels: Option<&'a mut RightChannels>,
+    /// The input of a joined pair being read: 0 is the left one.
+    side: usize,
+    /// The number of joined pairs met in the track so far.
+    pairs: u32,
     report: &'a mut Report,
     options: super::ReadOptions,
     mobs: HashMap<MobId, &'a Obj>,
@@ -142,7 +265,15 @@ pub(crate) fn read(
 ) -> Result<Document> {
     let mut root = store::read(bytes).map_err(|e| Error::Parse { format: "AAF", message: e })?;
     super::classes::resolve(&mut root);
-    document(&root, options, report, None, &|_| None, references, |_, _, _| {})
+    document(&root, options, report, None, &|_| None, Extras { references, ..Default::default() }, |_, _, _| {})
+}
+
+/// What [`document`] fills in beside the document, when it is given.
+#[derive(Default)]
+pub(super) struct Extras<'a> {
+    pub references: Option<&'a mut BTreeMap<usize, super::FileReference>>,
+    pub track_mixes: Option<&'a mut TrackMixes>,
+    pub right_channels: Option<&'a mut RightChannels>,
 }
 
 /// Visit the concrete file source behind each model source index, including nested edits.
@@ -152,7 +283,7 @@ pub(super) fn document(
     report: &mut Report,
     deferred: Option<&HashMap<MobId, usize>>,
     deferred_rate: &dyn Fn(&MobId) -> Option<u32>,
-    references: Option<&mut BTreeMap<usize, super::FileReference>>,
+    extras: Extras<'_>,
     mut file: impl FnMut(usize, MobId, &Obj),
 ) -> Result<Document> {
     let header = root.strong(pid::ROOT_HEADER).ok_or_else(|| Error::Parse { format: "AAF", message: "no header object".into() })?;
@@ -170,13 +301,17 @@ pub(super) fn document(
         }
     }
     let mut r = R {
+        track_mixes: extras.track_mixes,
+        right_channels: extras.right_channels,
+        side: 0,
+        pairs: 0,
         report,
         deferred,
         deferred_rate,
         options: *options,
         mobs,
         essence,
-        references,
+        references: extras.references,
         doc: Document::default(),
         sources: HashMap::new(),
         nests: HashMap::new(),
@@ -316,8 +451,15 @@ impl R<'_> {
                     };
                     let layered = !layers.is_empty();
                     let whole = units_to_ticks(len_of(seg), er.0, er.1);
+                    // A nested composition's tracks are read as its clips play them.
+                    let own = ckind == CKind::Sound && slot.is_none() && self.open.len() <= 1;
+                    let seg = if own { self.track_mix(seg, whole, units_to_ticks(origin.max(0), er.0, er.1), comp.tracks.len()) } else { seg };
                     for layer in if layered { layers } else { vec![seg] } {
+                        // A nested composition is read in the middle of the track that plays it, whose count goes on after.
+                        let outer = std::mem::take(&mut self.pairs);
                         let mut items = self.segment(layer, er, ckind, 0);
+                        let right = if own && self.pairs > 0 { self.right_channel(layer, er, &items) } else { None };
+                        self.pairs = outer;
                         if layered {
                             fit(&mut items, whole);
                         }
@@ -347,7 +489,15 @@ impl R<'_> {
                             na += 1;
                             na
                         };
-                        comp.tracks.push(CTrack { kind: ckind, name, number: if number > 0 && !layered { number } else { n }, channels, items });
+                        let number = if number > 0 && !layered { number } else { n };
+                        if let (Some(mut items), Some(rights)) = (right, self.right_channels.as_deref_mut()) {
+                            if origin > 0 {
+                                trim_front(&mut items, units_to_ticks(origin, er.0, er.1));
+                            }
+                            let track = CTrack { kind: ckind, name: name.clone(), number, channels, items };
+                            rights.insert((self.doc.compositions.len(), comp.tracks.len()), track);
+                        }
+                        comp.tracks.push(CTrack { kind: ckind, name, number, channels, items });
                     }
                 }
                 DataKind::Other => self.report.info("a slot of an unsupported data kind was skipped"),
@@ -401,42 +551,40 @@ impl R<'_> {
             x if x == cls::TRANSITION => {
                 let cut = units_to_ticks(c.i64(pid::CUT_POINT).unwrap_or(0), rate.0, rate.1);
                 let og = c.strong(pid::OPERATION_GROUP);
-                let effect = og
-                    .and_then(|o| tagged_values(o, pid::COMPONENT_USER_COMMENTS).into_iter().find(|(k, _)| k == "FilmCraft Effect").map(|(_, v)| v))
-                    .unwrap_or_else(|| {
-                        let op = og.and_then(|o| o.weak_key(pid::OPERATION)).and_then(|k| <Auid>::try_from(k).ok());
-                        match (kind, op) {
-                            (CKind::Sound, _) => "constant_power".into(),
-                            (_, Some(o)) if o == def::VIDEO_FADE_TO_BLACK => "dip_to_black".into(),
-                            (_, Some(o)) if o == def::SMPTE_VIDEO_WIPE => "wipe".into(),
-                            _ => "cross_dissolve".into(),
-                        }
-                    });
+                let effect = og.and_then(stored_effect).unwrap_or_else(|| {
+                    let op = og.and_then(|o| o.weak_key(pid::OPERATION)).and_then(|k| <Auid>::try_from(k).ok());
+                    match (kind, op) {
+                        (CKind::Sound, _) => "constant_power".into(),
+                        (_, Some(o)) if o == def::VIDEO_FADE_TO_BLACK => "dip_to_black".into(),
+                        (_, Some(o)) if o == def::SMPTE_VIDEO_WIPE => "wipe".into(),
+                        _ => "cross_dissolve".into(),
+                    }
+                });
                 vec![CItem::Transition(CTransition { len, cut: cut.clamp(Tick::ZERO, len), effect })]
             }
             x if x == cls::OPERATION_GROUP => {
-                let op = c.weak_key(pid::OPERATION).and_then(|k| <Auid>::try_from(k).ok());
                 let inputs = c.objs(pid::INPUT_SEGMENTS);
                 let Some(input) = inputs.first() else {
                     self.report.info("an effect without input was imported as a gap");
                     return vec![CItem::Filler(len)];
                 };
-                // Older Craft writers used the MonoAudioPan ID for gain, with a single
-                // Amplitude parameter. Real pan automation must never change clip gain.
-                let parameters = c.objs(pid::PARAMETERS);
-                let legacy_gain =
-                    op == Some(def::MONO_AUDIO_PAN) && matches!(parameters, [p] if p.auid(pid::PARAMETER_DEFINITION) == Some(def::PARAM_AMPLITUDE));
-                let gain = if op == Some(def::MONO_AUDIO_GAIN) || legacy_gain {
-                    let gain = self.gain(c, len, rate);
+                let wanted = self.right_channels.is_some() && kind == CKind::Sound && self.open.len() <= 1;
+                let pair = if wanted { channel_pair(c) } else { None };
+                let gain = if is_gain(c) {
+                    let gain = amplitude(c, len);
                     if gain.is_none() {
                         self.report.warn("audio gain with an unreadable or missing amplitude was bypassed");
                     }
                     gain
                 } else {
-                    self.report.warn("effects other than audio gain are not imported (their first input is used)");
+                    if pair.is_some() {
+                        self.pairs = self.pairs.saturating_add(1);
+                    } else {
+                        self.report.warn(FIRST_INPUT);
+                    }
                     None
                 };
-                let mut items = self.segment(input, rate, kind, depth);
+                let mut items = self.segment(pair.map_or(input, |p| p[self.side]), rate, kind, depth);
                 // the operation's length rules
                 fit(&mut items, len);
                 if let Some(g) = gain {
@@ -450,6 +598,8 @@ impl R<'_> {
                                     .warn("nested audio gains could not be combined; the inner gain was kept and the outer gain was bypassed"),
                             },
                         },
+                        // Silence has no level to lose.
+                        items if !items.iter().any(|i| matches!(i, CItem::Clip(_))) => {}
                         _ => self.report.warn("audio gain around several clips was not imported"),
                     }
                 }
@@ -488,25 +638,87 @@ impl R<'_> {
         }
     }
 
-    fn gain(&mut self, og: &Obj, len: Tick, _rate: (i64, i64)) -> Option<Gain> {
-        let p = og.objs(pid::PARAMETERS).iter().find(|p| p.auid(pid::PARAMETER_DEFINITION) == Some(def::PARAM_AMPLITUDE))?;
-        if p.class == cls::CONSTANT_VALUE {
-            return p.data(pid::CONSTANT_VALUE).and_then(indirect_f64).map(Gain::Constant);
+    /// The right channel of a track whose left one gave `left`, both of mono sources. Where only
+    /// one side has a clip, the other has a gap.
+    fn right_channel(&mut self, seg: &Obj, rate: (i64, i64), left: &[CItem]) -> Option<Vec<CItem>> {
+        let pairs = self.pairs;
+        let before = std::mem::take(self.report);
+        self.side = 1;
+        let items = self.segment(seg, rate, CKind::Sound, 0);
+        self.side = 0;
+        // Both reads go through what the channels share, so only what is new is added.
+        let found = std::mem::replace(self.report, before);
+        for e in found.entries {
+            if !self.report.entries.iter().any(|b| b.level == e.level && b.message == e.message) {
+                self.report.entries.push(e);
+            }
         }
-        if p.class == cls::VARYING_VALUE {
-            let linear = p.weak_key(pid::INTERPOLATION).and_then(|k| <Auid>::try_from(k).ok()) != Some(def::INTERP_CONSTANT);
-            let points: Vec<(Tick, f64)> = p
-                .objs(pid::POINT_LIST)
-                .iter()
-                .filter_map(|cp| {
-                    let (n, d) = cp.rational(pid::CP_TIME).filter(|r| r.1 != 0)?;
-                    let v = cp.data(pid::CP_VALUE).and_then(indirect_f64)?;
-                    Some((Tick((len.0 as i128 * n as i128 / d as i128).clamp(-(1i128 << 56), 1i128 << 56) as i64), v))
-                })
-                .collect();
-            return (!points.is_empty()).then_some(Gain::Varying { linear, points });
+        let mono = |i: &CItem| match i {
+            CItem::Clip(c) => self.doc.sources.get(c.source).is_some_and(|s| s.channels == 1),
+            _ => true,
+        };
+        if left.iter().chain(&items).all(mono) {
+            return Some(items);
+        }
+        for _ in 0..pairs {
+            self.report.warn(FIRST_INPUT);
         }
         None
+    }
+
+    /// The track under the gain and pan operations around the whole of it, which are kept apart.
+    /// `track` is its place in the composition, and what lies before `origin` isn't shown.
+    fn track_mix<'o>(&mut self, mut seg: &'o Obj, whole: Tick, origin: Tick, track: usize) -> &'o Obj {
+        if self.track_mixes.is_none() {
+            return seg;
+        }
+        let mut mix = TrackMix::default();
+        let mut panned = false;
+        while seg.class == cls::OPERATION_GROUP
+            && (is_gain(seg) || is_pan(seg))
+            && let [input] = seg.objs(pid::INPUT_SEGMENTS)
+            && len_of(input) == len_of(seg)
+        {
+            if !follows_lines(seg) {
+                self.report.warn("a track's gain or pan line was read as straight between the points that could be read");
+            }
+            if is_gain(seg) {
+                match (amplitude(seg, whole).and_then(usable), &mix.gain) {
+                    (None, _) => self.report.warn("track gain with an unreadable or missing amplitude was bypassed"),
+                    (gain, None) => mix.gain = gain,
+                    (Some(inner), Some(outer)) => match compose_gain(&inner, outer) {
+                        Some(both) => mix.gain = Some(both),
+                        None => {
+                            self.report.warn("nested track gains could not be combined; the inner gain was kept");
+                            mix.gain = Some(inner);
+                        }
+                    },
+                }
+            } else {
+                match pan(seg, whole) {
+                    // The Edit Protocol: pans aren't nested, and the top-level one applies.
+                    _ if panned => self.report.warn("a track pan inside another was bypassed"),
+                    None => self.report.warn("track pan with an unreadable or missing position was bypassed"),
+                    pan => mix.pan = pan,
+                }
+                panned = true;
+            }
+            seg = match input.objs(pid::COMPONENTS) {
+                [one] if input.class == cls::SEQUENCE && len_of(one) == len_of(input) && wraps_track(input) => one,
+                _ => input,
+            };
+        }
+        for line in [&mut mix.gain, &mut mix.pan] {
+            if let Some(Gain::Varying { points, .. }) = line {
+                points.iter_mut().for_each(|p| p.0 = Tick(p.0.0.saturating_sub(origin.0)));
+            }
+        }
+        if mix != TrackMix::default()
+            && let Some(mixes) = self.track_mixes.as_deref_mut()
+        {
+            mixes.insert((self.doc.compositions.len(), track), mix);
+        }
+        seg
     }
 
     fn clip(&mut self, c: &Obj, rate: (i64, i64), kind: CKind, master_key: Option<String>) -> CItem {
@@ -955,7 +1167,7 @@ fn media_rate(comp: &Composition, sources: &[Source], picture_rated: &HashSet<us
 /// The lowest rate read as an audio sample rate rather than a picture edit rate.
 const MIN_AUDIO_RATE: u32 = 8000;
 
-fn markers_of(seg: &Obj, rate: (i64, i64)) -> Vec<CMarker> {
+pub(super) fn markers_of(seg: &Obj, rate: (i64, i64)) -> Vec<CMarker> {
     let events: Vec<&Obj> = if seg.class == cls::SEQUENCE { seg.objs(pid::COMPONENTS).iter().collect() } else { vec![seg] };
     events
         .into_iter()

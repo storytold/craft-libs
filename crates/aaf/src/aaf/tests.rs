@@ -8,7 +8,7 @@ use craft_timeline::{FrameRate, Tick};
 use super::ids::{self, cls, ddef, def, path, pid};
 use super::store::{self, Obj, Value};
 use super::*;
-use crate::model::{CItem, CKind, CMarker, Gain};
+use crate::model::{CClip, CItem, CKind, CMarker, CTransition, Gain};
 use crate::testdoc::{IDENTITY, clip, composition, picture_and_sound_cut, source, track};
 
 fn document() -> Document {
@@ -1689,6 +1689,53 @@ fn damaged_turnovers_never_panic() {
             g[at] = (seed >> 40) as u8;
         }
         let _ = turnover::read(&g, None);
+        let _ = turnover::read_with(&g, None, turnover::Options::with_mix());
+        let _ = turnover::read_with(&g, None, turnover::Options::with_track_mix());
+        let _ = preview::Preview::open_with_stereo(std::io::Cursor::new(g), &ReadOptions::default(), &mut Report::default());
+    }
+    // A gain as long as a length can be, in a slot with the slowest rate there is.
+    let mut root = turnover_root();
+    let clip = sound_component(cls::SOURCE_CLIP, i64::MAX);
+    *turnover_track(&mut root) = audio_group(def::MONO_AUDIO_GAIN, i64::MAX, vec![clip]);
+    let comp = turnover_mobs(&mut root).iter_mut().find(|m| m.class == cls::COMPOSITION_MOB).unwrap();
+    // (the timecode keeps its rate, or the file would be refused before its gain is read)
+    let slot = objs_mut(comp, pid::SLOTS).iter_mut().find(|s| s.strong(pid::SEGMENT).is_some_and(|x| x.class == cls::OPERATION_GROUP)).unwrap();
+    slot.set(pid::EDIT_RATE, Value::Data(store::rational(1, i64::from(i32::MAX))));
+    let bytes = store::write(&root, craft_cfb::Version::V4).unwrap();
+    let error = turnover::read_with(&bytes, None, turnover::Options::with_mix()).err().unwrap().to_string();
+    assert!(!error.contains("timecode"), "{error}");
+}
+
+/// A gain line of another shape, or with a point that can't be read, is close to the stored one and
+/// says so.
+#[test]
+fn a_gain_line_that_is_not_followed_exactly_is_named() {
+    let point =
+        |time: i64, value: Vec<u8>| Obj::new(cls::CONTROL_POINT).data_prop(pid::CP_TIME, store::rational(time, 2)).data_prop(pid::CP_VALUE, value);
+    let level = |quarters: i64| write::indirect(def::TYPE_RATIONAL, &store::rational(quarters, 4));
+    let mut other = def::INTERP_LINEAR;
+    other[0] ^= 0xFF;
+    for (shape, middle, rough) in [
+        (def::INTERP_LINEAR, level(1), false),
+        (def::INTERP_CONSTANT, level(1), false),
+        (other, level(1), true),
+        (def::INTERP_LINEAR, vec![0; 3], true),
+    ] {
+        let mut root = turnover_root();
+        let cut = &mut objs_mut(turnover_track(&mut root), pid::COMPONENTS)[0];
+        let line = Obj::new(cls::VARYING_VALUE)
+            .data_prop(pid::PARAMETER_DEFINITION, def::PARAM_AMPLITUDE.to_vec())
+            .with(pid::INTERPOLATION, Value::Weak(path::INTERPOLATION_DEFS.to_vec(), pid::IDENTIFICATION, shape.to_vec()))
+            .with(pid::POINT_LIST, Value::StrongVec(vec![point(0, level(4)), point(1, middle), point(2, level(4))]));
+        let group = audio_group(def::MONO_AUDIO_GAIN, cut.i64(pid::LENGTH).unwrap(), vec![cut.clone()]);
+        *cut = group.with(pid::PARAMETERS, Value::StrongVec(vec![line]));
+        let bytes = store::write(&root, craft_cfb::Version::V4).unwrap();
+        let t = turnover::read_with(&bytes, None, turnover::Options::with_mix()).unwrap();
+        let Some(Gain::Varying { points, .. }) = &t.tracks[0].cuts[0].mix.gain else { panic!("a line") };
+        assert_eq!(points.len(), if rough && shape == def::INTERP_LINEAR { 2 } else { 3 });
+        let named = t.warnings.iter().any(|w| w.contains("read a gain line as straight between the points that could be read"));
+        assert_eq!(named, rough, "{:?}", t.warnings);
+        assert!(!turnover::read(&bytes, None).unwrap().warnings.iter().any(|w| w.contains("straight between")));
     }
 }
 
@@ -1830,6 +1877,395 @@ fn turnover_cuts_at_asymmetric_dissolve_and_keeps_selected_silence() {
     }
 }
 
+/// Asked for the mix, a turnover gives each cut the gain and dissolves an editor gave it, and the
+/// composition's markers. The edits are the same ones either way.
+#[test]
+fn a_turnover_returns_gain_dissolves_and_markers_when_asked() {
+    use turnover::{Options, Ratio};
+    let rate = FrameRate::FPS_24;
+    let mut doc = Document::default();
+    doc.sources.push(source("dialogue", "take.wav", CKind::Sound, rate, 24, None));
+    let with_gain = |item: CItem, gain: Gain| match item {
+        CItem::Clip(c) => CItem::Clip(CClip { gain: Some(gain), ..c }),
+        other => other,
+    };
+    let fade =
+        |len: i64, cut: i64, effect: &str| CItem::Transition(CTransition { len: rate.tick_of(len), cut: rate.tick_of(cut), effect: effect.into() });
+    let line = Gain::Varying { linear: true, points: vec![(Tick::ZERO, 0.0), (rate.tick_of(12), 1.0)] };
+    let items = vec![
+        with_gain(clip(rate, 0, 0, 12, "a"), Gain::Constant(0.5)),
+        fade(6, 2, "linear"),
+        with_gain(clip(rate, 0, 0, 12, "b"), line),
+        fade(4, 2, "constant_power"),
+        clip(rate, 0, 0, 12, "c"),
+    ];
+    let mut comp = composition("Cut", rate, vec![track(CKind::Sound, "A1", 1, items)]);
+    let marker = CMarker { start: rate.tick_of(6), duration: rate.tick_of(12), name: "Fix".into(), comment: "too loud".into(), color: None };
+    comp.markers = vec![marker.clone()];
+    doc.compositions.push(comp);
+    let bytes = written(&doc, false);
+
+    let dry = turnover::read(&bytes, None).unwrap();
+    let mixed = turnover::read_with(&bytes, None, Options::with_mix()).unwrap();
+    let edits = |t: &turnover::Turnover| t.tracks[0].cuts.iter().map(|c| (c.start, c.end, c.offset)).collect::<Vec<_>>();
+    assert_eq!(edits(&dry), edits(&mixed));
+    assert!(dry.markers.is_empty() && dry.tracks[0].cuts.iter().all(|c| c.mix == Default::default()));
+    for lost in ["bypassed", "hard cuts"] {
+        assert!(dry.warnings.iter().any(|w| w.contains(lost)), "{:?}", dry.warnings);
+        assert!(!mixed.warnings.iter().any(|w| w.contains(lost)), "{:?}", mixed.warnings);
+    }
+
+    assert_eq!(mixed.markers, [marker]);
+    let [a, b, c] = mixed.tracks[0].cuts.as_slice() else { panic!("expected three cuts") };
+    assert_eq!(a.mix.gain, Some(Gain::Constant(0.5)));
+    assert_eq!((&a.mix.fade_in, &c.mix.fade_out, &c.mix.gain), (&None, &None, &None));
+    let first = a.mix.fade_out.as_ref().unwrap();
+    assert_eq!((first.before, first.after, first.effect.as_str()), (Ratio(1, 12), Ratio(1, 6), "linear"));
+    assert_eq!(b.mix.fade_in.as_ref(), Some(first), "both clips have the dissolve between them");
+    assert_eq!(b.mix.fade_out.as_ref().unwrap().effect, "constant_power");
+    // `b` is silent where its dissolve begins, two frames before its cut point.
+    let Some(Gain::Varying { linear: true, points }) = &b.mix.gain else { panic!("expected a gain line") };
+    assert_eq!(points[0], (Tick(-rate.tick_of(2).0), 0.0));
+}
+
+/// A track's fader and pan come back apart from its clips' gain, from the same file through both
+/// readers, and callers that don't ask for them read what they did.
+#[test]
+fn a_track_keeps_its_own_gain_and_pan() {
+    use crate::model::TrackMix;
+    use turnover::Options;
+    let rate = FrameRate::FPS_24;
+    let mut doc = Document::default();
+    doc.sources.push(source("dialogue", "take.wav", CKind::Sound, rate, 48, None));
+    let gained = |start: i64| match clip(rate, 0, start, 12, "a") {
+        CItem::Clip(c) => CItem::Clip(CClip { gain: Some(Gain::Constant(0.5)), ..c }),
+        other => other,
+    };
+    let two = track(CKind::Sound, "Ride", 1, vec![gained(0), clip(rate, 0, 12, 12, "b")]);
+    let one = track(CKind::Sound, "Fader", 2, vec![gained(0)]);
+    let plain = track(CKind::Sound, "Plain", 3, vec![gained(0)]);
+    doc.compositions.push(composition("Cut", rate, vec![two, one, plain]));
+    let ride = |from: f64, to: f64| Some(Gain::Varying { linear: true, points: vec![(Tick::ZERO, from), (rate.tick_of(24), to)] });
+    let mixes = [TrackMix::new(ride(1.0, 0.25), ride(0.0, 1.0)), TrackMix::new(Some(Gain::Constant(0.25)), Some(Gain::Constant(0.75)))];
+    let mut report = Report::default();
+    let bytes = write_with_track_mix(&doc, &WriteOptions { identity: IDENTITY, small_sectors: false }, &mixes, &mut report).unwrap();
+    assert!(!report.has_warnings(), "{report}");
+
+    let half = Some(Gain::Constant(0.5));
+    let t = turnover::read_with(&bytes, None, Options::with_track_mix()).unwrap();
+    let read: Vec<_> = t.tracks.iter().map(|t| t.mix.clone()).collect();
+    assert_eq!(read, [mixes[0].clone(), mixes[1].clone(), TrackMix::default()]);
+    let gains: Vec<Vec<_>> = t.tracks.iter().map(|t| t.cuts.iter().map(|c| c.mix.gain.clone()).collect()).collect();
+    assert_eq!(gains, [vec![half.clone(), None], vec![half.clone()], vec![half.clone()]]);
+    assert!(!t.warnings.iter().any(|w| w.contains("bypassed")), "{:?}", t.warnings);
+    // Without the option, a level goes to the clips and the rest is named.
+    let t = turnover::read_with(&bytes, None, Options::with_mix()).unwrap();
+    assert!(t.tracks.iter().all(|t| t.mix == TrackMix::default()));
+    assert_eq!(t.tracks[1].cuts[0].mix.gain, Some(Gain::Constant(0.125)));
+    assert!(t.warnings.iter().any(|w| w.contains("Ride: bypassed gain")) && t.warnings.iter().any(|w| w.contains("(pan or plug-ins)")));
+
+    let clips = |doc: &Document| -> Vec<Vec<Option<Gain>>> {
+        let gain = |i: &CItem| if let CItem::Clip(c) = i { c.gain.clone() } else { None };
+        doc.compositions[0].tracks.iter().map(|t| t.items.iter().map(gain).collect()).collect()
+    };
+    let mut report = Report::default();
+    let p = preview::Preview::open_with_track_mix(std::io::Cursor::new(bytes.clone()), &ReadOptions::default(), &mut report).unwrap();
+    assert!(!report.has_warnings(), "{report}");
+    assert_eq!([p.track_mix(0, 0), p.track_mix(0, 1), p.track_mix(0, 2)], [Some(&mixes[0]), Some(&mixes[1]), None]);
+    assert_eq!(clips(p.document()), [vec![half.clone(), None], vec![half.clone()], vec![half.clone()]]);
+    let mut report = Report::default();
+    let p = preview::Preview::open(std::io::Cursor::new(bytes), &ReadOptions::default(), &mut report).unwrap();
+    assert_eq!(p.track_mix(0, 0), None);
+    assert_eq!(clips(p.document())[1], [Some(Gain::Constant(0.125))]);
+    assert!(report.to_string().contains("audio gain around several clips was not imported"), "{report}");
+}
+
+/// A track's line of another shape comes back as straight lines, and both readers say so.
+#[test]
+fn a_track_line_that_is_not_followed_exactly_is_named() {
+    let point = |time: i64| {
+        let value = write::indirect(def::TYPE_RATIONAL, &store::rational(time, 1));
+        Obj::new(cls::CONTROL_POINT).data_prop(pid::CP_TIME, store::rational(time, 1)).data_prop(pid::CP_VALUE, value)
+    };
+    let mut other = def::INTERP_LINEAR;
+    other[0] ^= 0xFF;
+    for (op, parameter) in [(def::MONO_AUDIO_PAN, def::PARAM_PAN), (def::MONO_AUDIO_GAIN, def::PARAM_AMPLITUDE)] {
+        for (shape, rough) in [(def::INTERP_LINEAR, false), (other, true)] {
+            let mut root = turnover_root();
+            let track = turnover_track(&mut root);
+            let line = Obj::new(cls::VARYING_VALUE)
+                .data_prop(pid::PARAMETER_DEFINITION, parameter.to_vec())
+                .with(pid::INTERPOLATION, Value::Weak(path::INTERPOLATION_DEFS.to_vec(), pid::IDENTIFICATION, shape.to_vec()))
+                .with(pid::POINT_LIST, Value::StrongVec(vec![point(0), point(1)]));
+            *track = audio_group(op, track.i64(pid::LENGTH).unwrap(), vec![track.clone()]).with(pid::PARAMETERS, Value::StrongVec(vec![line]));
+            let bytes = store::write(&root, craft_cfb::Version::V4).unwrap();
+            let t = turnover::read_with(&bytes, None, turnover::Options::with_track_mix()).unwrap();
+            let mut report = Report::default();
+            let p = preview::Preview::open_with_track_mix(std::io::Cursor::new(bytes), &ReadOptions::default(), &mut report).unwrap();
+            assert_eq!(p.track_mix(0, 0), Some(&t.tracks[0].mix));
+            assert!(matches!([&t.tracks[0].mix.gain, &t.tracks[0].mix.pan], [Some(Gain::Varying { .. }), None] | [None, Some(Gain::Varying { .. })]));
+            assert_eq!(t.warnings.iter().any(|w| w.contains("as straight between")), rough, "{:?}", t.warnings);
+            assert_eq!(report.to_string().contains("as straight between"), rough, "{report}");
+        }
+    }
+}
+
+/// Operations around a track can each hold a sequence of their own, and a length that doesn't fit
+/// its input's is left to the general reading.
+#[test]
+fn a_track_mix_is_read_through_sequences_of_one() {
+    let level = |op, parameter: store::Auid, n: i64, quarters: i64, input: Obj| {
+        let value = Obj::new(cls::CONSTANT_VALUE)
+            .data_prop(pid::PARAMETER_DEFINITION, parameter.to_vec())
+            .data_prop(pid::CONSTANT_VALUE, write::indirect(def::TYPE_RATIONAL, &store::rational(quarters, 4)));
+        audio_group(op, n, vec![input]).with(pid::PARAMETERS, Value::StrongVec(vec![value]))
+    };
+    let gain = |n, quarters, input| level(def::MONO_AUDIO_GAIN, def::PARAM_AMPLITUDE, n, quarters, input);
+    let pan = |n, input| level(def::MONO_AUDIO_PAN, def::PARAM_PAN, n, 1, input);
+    let one = |n, item| sound_component(cls::SEQUENCE, n).with(pid::COMPONENTS, Value::StrongVec(vec![item]));
+    let open = |root: &Obj| {
+        let bytes = store::write(root, craft_cfb::Version::V4).unwrap();
+        let mut report = Report::default();
+        let p = preview::Preview::open_with_track_mix(std::io::Cursor::new(bytes.clone()), &ReadOptions::default(), &mut report).unwrap();
+        (bytes, p, report)
+    };
+    let mut root = turnover_root();
+    let track = turnover_track(&mut root);
+    let n = track.i64(pid::LENGTH).unwrap();
+    let half = |c: &Obj| {
+        let mut c = c.clone();
+        c.set(pid::LENGTH, Value::Data((n / 2).to_le_bytes().to_vec()));
+        c
+    };
+    let clip = half(&track.objs(pid::COMPONENTS)[0]);
+    let two = sound_component(cls::SEQUENCE, n).with(pid::COMPONENTS, Value::StrongVec(vec![clip.clone(), clip.clone()]));
+    *track = pan(n, one(n, gain(n, 2, two.clone())));
+    let (bytes, p, report) = open(&root);
+    assert!(!report.has_warnings(), "{report}");
+    let t = turnover::read_with(&bytes, None, turnover::Options::with_track_mix()).unwrap();
+    assert_eq!(t.tracks[0].cuts.len(), 2);
+    assert_eq!((&t.tracks[0].mix.gain, &t.tracks[0].mix.pan), (&Some(Gain::Constant(0.5)), &Some(Gain::Constant(0.25))));
+    assert_eq!(p.track_mix(0, 0), Some(&t.tracks[0].mix));
+    let tracks_only = turnover::read_with(&bytes, None, turnover::Options { tracks: true, ..Default::default() }).unwrap();
+    assert_eq!(tracks_only.tracks[0].mix, t.tracks[0].mix);
+    // One clip with a gain of its own under the track's pan keeps it.
+    let mut root = turnover_root();
+    let clip = turnover_track(&mut root).objs(pid::COMPONENTS)[0].clone();
+    let n = clip.i64(pid::LENGTH).unwrap();
+    *turnover_track(&mut root) = pan(n, one(n, gain(n, 2, clip)));
+    let (bytes, p, _) = open(&root);
+    let t = turnover::read_with(&bytes, None, turnover::Options::with_track_mix()).unwrap();
+    assert_eq!((&t.tracks[0].mix.gain, &t.tracks[0].cuts[0].mix.gain), (&None, &Some(Gain::Constant(0.5))));
+    assert_eq!(p.track_mix(0, 0), Some(&t.tracks[0].mix));
+    // The operation is half as long as what it is around: the track is as long as without the option.
+    let mut root = turnover_root();
+    let track = turnover_track(&mut root);
+    let n = track.i64(pid::LENGTH).unwrap();
+    *track = gain(n / 2, 2, track.clone());
+    let (bytes, p, _) = open(&root);
+    let plain = read(&bytes, &mut Report::default()).unwrap();
+    assert_eq!(p.track_mix(0, 0), None);
+    assert_eq!(format!("{:?}", p.document().compositions[0].tracks[0].items), format!("{:?}", plain.compositions[0].tracks[0].items));
+}
+
+/// A day at a high sample rate has more samples than a point's time has bits for.
+#[test]
+fn a_line_over_a_very_long_track_keeps_its_times() {
+    use crate::model::TrackMix;
+    let rate = FrameRate::FPS_24;
+    let hour = |h: i64| rate.tick_of(h * 3600 * 24);
+    let mut doc = Document::default();
+    doc.sources.push(source("dialogue", "take.wav", CKind::Sound, rate, 48, None));
+    doc.compositions.push(composition("Cut", rate, vec![track(CKind::Sound, "A1", 1, vec![CItem::Filler(hour(20)), clip(rate, 0, 0, 24, "a")])]));
+    let line = Some(Gain::Varying { linear: true, points: vec![(Tick::ZERO, 1.0), (hour(16), 0.5), (hour(20), 0.0)] });
+    let options = WriteOptions { identity: IDENTITY, small_sectors: false };
+    let bytes = write_with_track_mix(&doc, &options, &[TrackMix::new(line, Some(Gain::Constant(3.0)))], &mut Report::default()).unwrap();
+    let p = preview::Preview::open_with_track_mix(std::io::Cursor::new(bytes), &ReadOptions::default(), &mut Report::default()).unwrap();
+    let mix = p.track_mix(0, 0).unwrap();
+    assert_eq!(mix.pan, Some(Gain::Constant(1.0)), "a pan stays between the sides");
+    let Some(Gain::Varying { points, .. }) = &mix.gain else { panic!("a line") };
+    for (point, want) in points.iter().zip([0, 16, 20]) {
+        assert!((point.0.0 - hour(want).0).abs() < rate.tick_of(1).0 / 100, "{point:?}");
+    }
+}
+
+/// The operations around a track refer to definitions the file has.
+#[test]
+fn a_written_track_mix_has_its_definitions() {
+    use crate::model::TrackMix;
+    let options = WriteOptions { identity: IDENTITY, small_sectors: false };
+    let mix = [TrackMix::default(), TrackMix::new(Some(Gain::Constant(0.5)), Some(Gain::Constant(0.25)))];
+    let bytes = write_with_track_mix(&document(), &options, &mix, &mut Report::default()).unwrap();
+    let mut root = store::read(&bytes).unwrap();
+    let dict = root.strong(pid::ROOT_HEADER).unwrap().strong(pid::DICTIONARY).unwrap();
+    let definitions = Definitions {
+        data: keys(dict, pid::DATA_DEFINITIONS),
+        operations: keys(dict, pid::OPERATION_DEFINITIONS),
+        interpolation: keys(dict, pid::INTERPOLATION_DEFINITIONS),
+        containers: keys(dict, pid::CONTAINER_DEFINITIONS),
+        parameters: keys(dict, pid::PARAMETER_DEFINITIONS),
+    };
+    assert!(definitions.parameters.contains(&def::PARAM_PAN[..]));
+    let mobs = turnover_mobs(&mut root).clone();
+    for mob in &mobs {
+        assert_mob(mob, &mobs, &definitions);
+    }
+    let pans = mobs.iter().flat_map(|m| m.objs(pid::SLOTS)).filter_map(|s| s.strong(pid::SEGMENT));
+    assert_eq!(pans.filter(|s| s.weak_key(pid::OPERATION) == Some(&def::MONO_AUDIO_PAN)).count(), 1);
+}
+
+/// Of a pan inside another the outer one applies, and a position off either side isn't one.
+#[test]
+fn a_nested_or_impossible_track_pan_is_bypassed() {
+    let mut root = turnover_root();
+    let track = turnover_track(&mut root).clone();
+    let n = track.i64(pid::LENGTH).unwrap();
+    let pan = |position: i64, input: Obj| {
+        let value = Obj::new(cls::CONSTANT_VALUE)
+            .data_prop(pid::PARAMETER_DEFINITION, def::PARAM_PAN.to_vec())
+            .data_prop(pid::CONSTANT_VALUE, write::indirect(def::TYPE_RATIONAL, &store::rational(position, 4)));
+        audio_group(def::MONO_AUDIO_PAN, n, vec![input]).with(pid::PARAMETERS, Value::StrongVec(vec![value]))
+    };
+    for (segment, want) in [
+        (pan(1, pan(3, track.clone())), Some(Gain::Constant(0.25))),
+        (pan(5, track.clone()), None),
+        (pan(-1, track.clone()), None),
+        (pan(5, pan(3, track.clone())), None),
+    ] {
+        let mut root = turnover_root();
+        *turnover_track(&mut root) = segment;
+        let bytes = store::write(&root, craft_cfb::Version::V4).unwrap();
+        let t = turnover::read_with(&bytes, None, turnover::Options::with_track_mix()).unwrap();
+        assert_eq!(t.tracks[0].mix.pan, want);
+        assert!(t.warnings.iter().any(|w| w.contains("bypassed")), "{:?}", t.warnings);
+        let mut report = Report::default();
+        let p = preview::Preview::open_with_track_mix(std::io::Cursor::new(bytes), &ReadOptions::default(), &mut report).unwrap();
+        assert_eq!(p.track_mix(0, 0).and_then(|m| m.pan.clone()), want);
+        assert!(report.to_string().contains("bypassed"), "{report}");
+    }
+}
+
+/// Operations around a whole track or inside the recording's own chain: static gain multiplies in,
+/// and what has no single gain line is left out and said.
+#[test]
+fn a_turnover_combines_nested_gains_and_says_what_it_leaves_out() {
+    let mut root = turnover_root();
+    let track = turnover_track(&mut root);
+    let clip = track.objs(pid::COMPONENTS)[0].clone();
+    let n = clip.i64(pid::LENGTH).unwrap();
+    let gain = |value: Option<(i64, i64)>, input: Obj| {
+        let length = input.i64(pid::LENGTH).unwrap();
+        let group = audio_group(def::MONO_AUDIO_GAIN, length, vec![input]);
+        let Some((num, den)) = value else { return group };
+        let data = write::indirect(def::TYPE_RATIONAL, &store::rational(num, den));
+        let parameter =
+            Obj::new(cls::CONSTANT_VALUE).data_prop(pid::PARAMETER_DEFINITION, def::PARAM_AMPLITUDE.to_vec()).data_prop(pid::CONSTANT_VALUE, data);
+        group.with(pid::PARAMETERS, Value::StrongVec(vec![parameter]))
+    };
+    let seq = |items: Vec<Obj>| sound_component(cls::SEQUENCE, n * items.len() as i64).with(pid::COMPONENTS, Value::StrongVec(items));
+    let read = |segment: Obj| {
+        let mut root = turnover_root();
+        *turnover_track(&mut root) = segment;
+        turnover::read_with(&store::write(&root, craft_cfb::Version::V4).unwrap(), None, turnover::Options::with_mix()).unwrap()
+    };
+    let bypassed = |t: &turnover::Turnover| t.warnings.iter().any(|w| w.contains("bypassed"));
+
+    let t = read(gain(Some((1, 2)), seq(vec![gain(Some((1, 2)), clip.clone()), clip.clone()])));
+    let gains: Vec<_> = t.tracks[0].cuts.iter().map(|c| c.mix.gain.clone()).collect();
+    assert_eq!(gains, [Some(Gain::Constant(0.25)), Some(Gain::Constant(0.5))]);
+    assert!(!bypassed(&t), "{:?}", t.warnings);
+
+    for value in [None, Some((-1, 2))] {
+        let t = read(seq(vec![gain(value, clip.clone())]));
+        assert!(t.tracks[0].cuts[0].mix.gain.is_none() && bypassed(&t), "{value:?}: {:?}", t.warnings);
+    }
+    let t = read(audio_group(def::MONO_AUDIO_PAN, n, vec![clip.clone()]));
+    assert!(t.tracks[0].cuts[0].mix.gain.is_none() && bypassed(&t), "pan is not gain: {:?}", t.warnings);
+    let mut older = gain(Some((1, 2)), clip.clone());
+    older.set(pid::OPERATION, Value::Weak(path::OPERATION_DEFS.to_vec(), pid::IDENTIFICATION, def::MONO_AUDIO_PAN.to_vec()));
+    let t = read(older);
+    assert!(t.tracks[0].cuts[0].mix.gain == Some(Gain::Constant(0.5)) && !bypassed(&t), "unless an older file says so: {:?}", t.warnings);
+
+    // A gain on the recording itself, under one on the clip.
+    let mut root = turnover_root();
+    let master = turnover_mobs(&mut root).iter_mut().find(|m| m.class == cls::MASTER_MOB).unwrap();
+    for slot in objs_mut(master, pid::SLOTS) {
+        let segment = strong_mut(slot, pid::SEGMENT);
+        *segment = gain(Some((1, 2)), segment.clone());
+    }
+    *turnover_track(&mut root) = gain(Some((1, 2)), clip);
+    let t = turnover::read_with(&store::write(&root, craft_cfb::Version::V4).unwrap(), None, turnover::Options::with_mix()).unwrap();
+    assert_eq!(t.tracks[0].cuts[0].mix.gain, Some(Gain::Constant(0.25)));
+}
+
+/// A slot of markers is only markers when everything in it is one: sound in it isn't passed over.
+#[test]
+fn a_turnover_checks_what_else_a_marker_slot_holds() {
+    let read = |items: Vec<Obj>, mix: bool| {
+        let mut root = turnover_root();
+        let mobs = turnover_mobs(&mut root);
+        let comp = mobs.iter_mut().find(|m| m.class == cls::COMPOSITION_MOB).unwrap();
+        let slot = Obj::new(cls::EVENT_MOB_SLOT)
+            .data_prop(pid::SLOT_ID, 90u32.to_le_bytes().to_vec())
+            .data_prop(pid::EVENT_EDIT_RATE, store::rational(24, 1))
+            .with(pid::SEGMENT, Value::Strong(Box::new(sound_component(cls::SEQUENCE, 24).with(pid::COMPONENTS, Value::StrongVec(items)))));
+        let mut slots = comp.objs(pid::SLOTS).to_vec();
+        slots.push(slot);
+        comp.set(pid::SLOTS, Value::StrongVec(slots));
+        let bytes = store::write(&root, craft_cfb::Version::V4).unwrap();
+        let options = if mix { turnover::Options::with_mix() } else { turnover::Options::default() };
+        turnover::read_with(&bytes, None, options).map(|t| t.markers.len())
+    };
+    let marker = || Obj::new(cls::COMMENT_MARKER).data_prop(pid::POSITION, 5i64.to_le_bytes().to_vec());
+    assert_eq!(read(vec![marker(), marker()], true).unwrap(), 2);
+    let sound = || sound_component(cls::FILLER, 24);
+    assert!(read(vec![marker(), sound()], false).is_err(), "the dry read refuses it");
+    assert!(read(vec![marker(), sound()], true).is_err(), "so asking for markers does too");
+}
+
+/// A dissolve longer than a clip beside it, or that runs into the clip's other dissolve, can't be
+/// played, so it stays a hard cut and is said to.
+#[test]
+fn a_turnover_dissolve_too_long_for_its_clips_stays_a_hard_cut() {
+    let source = store::read(&audio_turnover_with(|i, name| vec![clip(FrameRate::FPS_24, i, 0, 12, name)], None)).unwrap();
+    let mut root = source.clone();
+    let whole = turnover_track(&mut root).objs(pid::COMPONENTS)[0].clone();
+    let frame = whole.i64(pid::LENGTH).unwrap() / 12;
+    // Clips of these lengths in frames, with a dissolve of (length, cut point) after each but the last.
+    let fades = |lengths: &[i64], dissolves: &[(i64, i64)]| {
+        let mut items = Vec::new();
+        let mut total = 0;
+        for (i, n) in lengths.iter().enumerate() {
+            let mut clip = whole.clone();
+            clip.set(pid::LENGTH, Value::Data((n * frame).to_le_bytes().to_vec()));
+            items.push(clip);
+            total += n;
+            if let Some((n, cut)) = dissolves.get(i) {
+                let group = audio_group(def::MONO_AUDIO_DISSOLVE, n * frame, vec![]);
+                items.push(
+                    sound_component(cls::TRANSITION, n * frame)
+                        .data_prop(pid::CUT_POINT, (cut * frame).to_le_bytes().to_vec())
+                        .with(pid::OPERATION_GROUP, Value::Strong(Box::new(group))),
+                );
+                total -= n;
+            }
+        }
+        let mut root = source.clone();
+        *turnover_track(&mut root) = sound_component(cls::SEQUENCE, total * frame).with(pid::COMPONENTS, Value::StrongVec(items));
+        let bytes = store::write(&root, craft_cfb::Version::V4).unwrap();
+        let t = turnover::read_with(&bytes, None, turnover::Options::with_mix()).unwrap();
+        let hard = t.warnings.iter().any(|w| w.contains("hard cuts"));
+        (t.tracks[0].cuts.iter().map(|c| (c.mix.fade_in.is_some(), c.mix.fade_out.is_some())).collect::<Vec<_>>(), hard)
+    };
+    assert_eq!(fades(&[12, 6, 12], &[(3, 1), (3, 1)]), (vec![(false, true), (true, true), (true, false)], false), "meeting ones are kept");
+    assert_eq!(fades(&[12, 3, 12], &[(6, 0)]), (vec![(false, false); 3], true), "longer than the clip after it");
+    assert_eq!(fades(&[4, 12], &[(6, 6)]), (vec![(false, false); 2], true), "longer than the clip before it");
+    assert_eq!(fades(&[12, 12, 12], &[(10, 5), (10, 5)]), (vec![(false, false); 3], true), "overlapping");
+    assert_eq!(fades(&[12, 10, 4], &[(8, 4), (6, 2)]), (vec![(false, false); 3], true), "running past the hard cut after the clip");
+    assert_eq!(fades(&[12, 12, 4], &[(8, 4), (6, 2)]), (vec![(false, true), (true, false), (false, false)], true), "ending at that hard cut");
+    assert_eq!(fades(&[4, 10, 12], &[(6, 4), (8, 4)]), (vec![(false, false); 3], true), "running into what a hard cut took off the clip");
+}
+
 #[test]
 fn turnover_handles_single_clip_sequences_inside_gain_and_pan() {
     for op in [def::MONO_AUDIO_GAIN, def::MONO_AUDIO_PAN] {
@@ -1843,6 +2279,106 @@ fn turnover_handles_single_clip_sequences_inside_gain_and_pan() {
         assert_eq!(result.tracks[0].cuts.len(), 1);
         assert!(result.warnings.iter().any(|s| s.contains("bypassed")));
     }
+}
+
+/// A composition whose first track joins its two mono channels, the right one silent when asked.
+fn stereo_root(silent_right: bool) -> Obj {
+    let mut root = turnover_root();
+    let comp = turnover_mobs(&mut root).iter().find(|m| m.class == cls::COMPOSITION_MOB).unwrap();
+    let clips = comp.objs(pid::SLOTS).iter().filter_map(|s| s.strong(pid::SEGMENT)).flat_map(|s| s.objs(pid::COMPONENTS));
+    let mut pair: Vec<_> = clips.filter(|x| x.class == cls::SOURCE_CLIP).cloned().collect();
+    if silent_right {
+        pair[1].set(pid::SOURCE_ID, Value::Data(vec![0; 32]));
+    }
+    let n = pair[0].i64(pid::LENGTH).unwrap();
+    let level = |op, parameter: store::Auid, quarters, input: Obj| {
+        let value = Obj::new(cls::CONSTANT_VALUE)
+            .data_prop(pid::PARAMETER_DEFINITION, parameter.to_vec())
+            .data_prop(pid::CONSTANT_VALUE, write::indirect(def::TYPE_RATIONAL, &store::rational(quarters, 4)));
+        audio_group(op, input.i64(pid::LENGTH).unwrap(), vec![input]).with(pid::PARAMETERS, Value::StrongVec(vec![value]))
+    };
+    let track = turnover_track(&mut root);
+    let joined = level(def::MONO_AUDIO_GAIN, def::PARAM_AMPLITUDE, 2, audio_group(def::CHANNEL_COMBINER, n, pair));
+    // Several components, so the clip's gain can't pass for the track's.
+    let items = objs_mut(track, pid::COMPONENTS);
+    items[0] = joined;
+    items.push(sound_component(cls::FILLER, n));
+    let whole: i64 = items.iter().map(|c| c.i64(pid::LENGTH).unwrap()).sum();
+    track.set(pid::LENGTH, Value::Data(whole.to_le_bytes().to_vec()));
+    *track = level(def::MONO_AUDIO_PAN, def::PARAM_PAN, 1, track.clone());
+    root
+}
+
+/// Both readers give the two channels of a stereo track, with its gain and pan, when asked to.
+#[test]
+fn a_stereo_track_keeps_its_right_channel_gain_and_pan() {
+    use turnover::{Options, Side};
+    let half = Some(Gain::Constant(0.5));
+    let quarter = Some(Gain::Constant(0.25));
+    let clips =
+        |t: &crate::model::CTrack| -> Vec<_> { t.items.iter().filter_map(|i| if let CItem::Clip(c) = i { Some(c.clone()) } else { None }).collect() };
+    for silent in [false, true] {
+        let bytes = store::write(&stereo_root(silent), craft_cfb::Version::V4).unwrap();
+        let t = turnover::read_with(&bytes, None, Options::with_track_mix().with_stereo()).unwrap();
+        assert_eq!(t.tracks.iter().map(|t| t.side).collect::<Vec<_>>(), [Some(Side::Left), Some(Side::Right), None]);
+        assert_eq!((&t.tracks[0].name, &t.tracks[0].mix), (&t.tracks[1].name, &t.tracks[1].mix));
+        assert_eq!(t.tracks[0].mix.pan, quarter);
+        assert!(!t.warnings.iter().any(|w| w.contains("pair")), "{:?}", t.warnings);
+        assert_eq!(t.tracks[1].cuts.len(), usize::from(!silent));
+
+        let mut report = Report::default();
+        let options = ReadOptions::default();
+        let p = preview::Preview::open_with_stereo(std::io::Cursor::new(bytes.clone()), &options, &mut report).unwrap();
+        assert!(!report.has_warnings(), "{report}");
+        assert_eq!(p.track_mix(0, 0).unwrap().pan, quarter);
+        assert!(p.right_channel(0, 1).is_none(), "a mono track has no right channel");
+        let (left, right) = (&p.document().compositions[0].tracks[0], p.right_channel(0, 0).unwrap());
+        let length = |t: &crate::model::CTrack| t.items.iter().map(|i| i.len().0).sum::<i64>();
+        assert_eq!(length(left), length(right));
+        let (l, r) = (clips(left), clips(right));
+        assert_eq!((l.len(), r.len()), (1, usize::from(!silent)));
+        assert_eq!(l[0].gain, half);
+        if let [r] = r.as_slice() {
+            assert_ne!(p.document().sources[l[0].source].name, p.document().sources[r.source].name);
+            assert_eq!(r.gain, half);
+        }
+        // An app that doesn't ask still hears that a channel is missing.
+        let mut report = Report::default();
+        let p = preview::Preview::open_with_track_mix(std::io::Cursor::new(bytes), &options, &mut report).unwrap();
+        assert!(p.right_channel(0, 0).is_none() && report.has_warnings());
+    }
+}
+
+/// A nested composition is read in the middle of the track that plays it. That track still counts as stereo,
+/// so a right channel that can't be read is reported.
+#[test]
+fn a_nested_composition_after_a_stereo_clip_keeps_the_warning() {
+    let mut root = stereo_root(false);
+    let comp = |root: &mut Obj| turnover_mobs(root).iter().find(|m| m.class == cls::COMPOSITION_MOB).unwrap().clone();
+    let mut inner = comp(&mut turnover_root());
+    inner.set(pid::MOB_ID, Value::Data(vec![7; 32]));
+    let plays = |s: &&Obj| s.strong(pid::SEGMENT).is_some_and(|g| g.objs(pid::COMPONENTS).iter().any(|c| c.class == cls::SOURCE_CLIP));
+    let slot = inner.objs(pid::SLOTS).iter().find(plays).unwrap().u32(pid::SLOT_ID).unwrap();
+    let outer = turnover_mobs(&mut root).iter_mut().find(|m| m.class == cls::COMPOSITION_MOB).unwrap();
+    let track = objs_mut(outer, pid::SLOTS)
+        .iter_mut()
+        .filter_map(|s| s.get(pid::SEGMENT).is_some().then(|| strong_mut(s, pid::SEGMENT)))
+        .find(|s| s.class == cls::OPERATION_GROUP)
+        .unwrap();
+    let items = objs_mut(&mut objs_mut(track, pid::INPUT_SEGMENTS)[0], pid::COMPONENTS);
+    // The silence after the stereo clip becomes the nested composition, of the same length.
+    let pair = &items[0].objs(pid::INPUT_SEGMENTS)[0];
+    let mut nested = pair.objs(pid::INPUT_SEGMENTS)[0].clone();
+    nested.set(pid::SOURCE_ID, Value::Data(vec![7; 32]));
+    nested.set(pid::SOURCE_MOB_SLOT_ID, Value::Data(slot.to_le_bytes().to_vec()));
+    *items.last_mut().unwrap() = nested;
+    turnover_mobs(&mut root).push(inner);
+
+    let bytes = store::write(&root, craft_cfb::Version::V4).unwrap();
+    let mut report = Report::default();
+    let p = preview::Preview::open_with_stereo(std::io::Cursor::new(bytes), &ReadOptions::default(), &mut report).unwrap();
+    assert_eq!(p.document().nested.len(), 1);
+    assert!(p.right_channel(0, 0).is_some() || report.to_string().contains("first input"), "{report}");
 }
 
 #[test]
@@ -1883,6 +2419,27 @@ fn turnover_preserves_channel_order_and_refuses_ambiguous_inputs() {
     assert_eq!(result.tracks.len(), 3);
     for (i, t) in result.tracks[..2].iter().enumerate() {
         assert_eq!(result.sources[t.cuts[0].source].reference.file_package_umid, turnover_audio_id(i as u8 + 1).1);
+    }
+    // The pair keeps the track's gain, but one pan doesn't fit both of its channels.
+    for (place, warned) in [(1, true), (2, false)] {
+        let mut root = root.clone();
+        let track = objs_mut(turnover_mobs(&mut root).iter_mut().find(|m| m.class == cls::COMPOSITION_MOB).unwrap(), pid::SLOTS)
+            .iter_mut()
+            .map(|s| strong_mut(s, pid::SEGMENT))
+            .find(|s| s.objs(pid::COMPONENTS).iter().any(|x| x.class == cls::OPERATION_GROUP))
+            .unwrap();
+        for (op, param, quarters) in [(def::MONO_AUDIO_GAIN, def::PARAM_AMPLITUDE, 3), (def::MONO_AUDIO_PAN, def::PARAM_PAN, place)] {
+            let value = Obj::new(cls::CONSTANT_VALUE)
+                .data_prop(pid::PARAMETER_DEFINITION, param.to_vec())
+                .data_prop(pid::CONSTANT_VALUE, write::indirect(def::TYPE_RATIONAL, &store::rational(quarters, 4)));
+            *track = audio_group(op, track.i64(pid::LENGTH).unwrap(), vec![track.clone()]).with(pid::PARAMETERS, Value::StrongVec(vec![value]));
+        }
+        let bytes = store::write(&root, craft_cfb::Version::V4).unwrap();
+        let t = turnover::read_with(&bytes, None, turnover::Options::with_track_mix()).unwrap();
+        for half in &t.tracks[..2] {
+            assert_eq!((&half.mix.gain, &half.mix.pan), (&Some(Gain::Constant(0.75)), &None));
+        }
+        assert_eq!(t.warnings.iter().any(|w| w.contains("bypassed the pan of a split channel pair")), warned, "{:?}", t.warnings);
     }
     let comp = turnover_mobs(&mut root).iter_mut().find(|m| m.class == cls::COMPOSITION_MOB).unwrap();
     let seq = objs_mut(comp, pid::SLOTS)
