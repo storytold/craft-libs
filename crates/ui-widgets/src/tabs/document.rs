@@ -189,7 +189,8 @@ pub enum DocumentTabsEvent<D> {
     Activated(D),
     /// The tab's close button was pressed, or the tab was middle-clicked.
     CloseRequested(D),
-    /// The tab was picked in the overflow menu: the host shows it.
+    /// The tab was picked in the overflow menu, or clicked where it peeks out before the overflow button
+    /// ([`DocumentTabLook::Fitting`](super::DocumentTabLook::Fitting)): the host shows it.
     Picked(D),
     /// A pointer began dragging this document's tab.
     DragStarted(D),
@@ -243,8 +244,10 @@ pub struct DocumentTabsOutput<D> {
     /// What happened, in order.
     pub events: Vec<DocumentTabsEvent<D>>,
     /// The tab under the pointer this pass, also while another component holds the press: the Move tool's transfer reads it.
+    /// Under [`DocumentTabLook::Fitting`](super::DocumentTabLook::Fitting) the tab that peeks out before the overflow
+    /// button is that tab where the pointer is over the part of it in sight.
     pub hovered: Option<D>,
-    /// Screen position of a secondary release in the strip's empty area, outside tabs and controls. A later pointer move in the same input pass does not change it.
+    /// Screen position of a secondary release in the strip's empty area, outside tabs, the tab that peeks out and controls. A later pointer move in the same input pass does not change it.
     pub empty_context_release: Option<Pos2>,
 }
 
@@ -571,11 +574,19 @@ impl<'a, D: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> Documen
         };
         let mut events = Vec::new();
         let response = shown.response.response.clone();
+        let to_layer = response.ctx.layer_transform_to_global(response.layer_id).unwrap_or_default().inverse();
+        // The tab that peeks out is no row, so the rows did not see the pointer over it: it is the tab under the pointer
+        // where the pointer is over its part in sight, as for a row, whoever holds the press.
+        let hovered = hovered.into_inner().or_else(|| {
+            let (key, rect) = shown.peek.as_ref()?;
+            let at = response.ctx.input(|input| input.pointer.latest_pos())?;
+            (response.contains_pointer() && rect.contains(to_layer * at)).then(|| key.clone())
+        });
         let empty_context_release = crate::contract::overlay::Opener::context_release_at(&response).filter(|&at| {
-            let to_layer = response.ctx.layer_transform_to_global(response.layer_id).unwrap_or_default().inverse();
             let at = to_layer * at;
             response.interact_rect.contains(at)
                 && shown.tab_rects.iter().all(|(_, rect)| !rect.contains(at))
+                && shown.peek.as_ref().is_none_or(|(_, rect)| !rect.contains(at))
                 && shown.overflow.is_none_or(|(rect, _)| !rect.contains(at))
                 && trailing_rect.is_none_or(|rect| !rect.contains(at))
         });
@@ -615,6 +626,6 @@ impl<'a, D: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> Documen
         if shown.empty_double {
             events.push(DocumentTabsEvent::EmptyDoubleClick);
         }
-        DocumentTabsOutput { response, events, hovered: hovered.into_inner(), empty_context_release }
+        DocumentTabsOutput { response, events, hovered, empty_context_release }
     }
 }

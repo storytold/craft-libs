@@ -103,13 +103,17 @@ pub struct TabStripOutput<K> {
     pub closed: Vec<K>,
     /// The tab context menu is asked for: a secondary click, the context-menu key or Shift+F10.
     pub menu: Option<ContextMenuRequest<K>>,
-    /// The tab the user picked in the overflow menu: the host shows it.
+    /// The tab the user picked in the overflow menu, or clicked where it peeks out (`peek`): the host shows it.
     pub picked: Option<K>,
     /// A tab drag was released outside every strip (`TabStrip::tear_off`).
     pub torn_off: Option<TornOff<K>>,
     /// The rect of each shown tab, in screen space, in the order the source lists them: where a drop between two
     /// tabs resolves its insertion index.
     pub tab_rects: Vec<(K, Rect)>,
+    /// The hidden tab that peeks out before the overflow button ([`DocumentTabLook::Fitting`](super::DocumentTabLook)):
+    /// its key and the part of it in sight, in the space of `tab_rects`. It is no shown tab and has no entry in
+    /// `tab_rects`, but the room it takes is not the strip's empty room.
+    pub peek: Option<(K, Rect)>,
     /// A drag started this pass on the strip's empty room, the part of its row no tab and no overflow button takes.
     /// A host makes the room a handle of its own, such as the room a dock group is dragged by. Never on the move band of
     /// a title bar, where the room moves the window.
@@ -325,6 +329,17 @@ impl<K> Default for WheelCarry<K> {
 struct LastShown<K>(Option<K>);
 
 impl<K> Default for LastShown<K> {
+    fn default() -> Self {
+        Self(None)
+    }
+}
+
+/// The tab that peeked out where a press went down on its part: a click commits to that tab, not to one that has
+/// taken its place by the release.
+#[derive(Clone)]
+struct PeekHeld<K>(Option<K>);
+
+impl<K> Default for PeekHeld<K> {
     fn default() -> Self {
         Self(None)
     }
@@ -1092,10 +1107,14 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> TabStri
                 (tab.measure_in(ui, craft_behavior::Proposal::Ideal).x, tab.measure_in(ui, craft_behavior::Proposal::Min).x)
             })
             .collect();
-        // The fit shrinks every tab to one common least, the widest of the tabs' own.
+        // The fit shrinks every tab to one common least, the widest of the tabs' own; tabs that peek shrink each to its own.
+        let own = self.kind.peeks_in(look);
         let minimum = widths.iter().map(|&(_, least)| least).fold(0.0, f32::max);
-        let tabs: f32 =
-            widths.iter().enumerate().map(|(at, &(ideal, _))| if keep_selected && Some(at) == shown { ideal } else { ideal.min(minimum) }).sum();
+        let tabs: f32 = widths
+            .iter()
+            .enumerate()
+            .map(|(at, &(ideal, least))| if keep_selected && Some(at) == shown { ideal } else { ideal.min(if own { least } else { minimum }) })
+            .sum();
         strip_lead(self.kind, self.width, &env.tokens) + tabs + gap * widths.len().saturating_sub(1) as f32
     }
 
@@ -1216,6 +1235,35 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> TabStri
                 Some((texts.get(index)?.0.clone(), flow.to_physical(logical)))
             })
             .collect()
+    }
+
+    /// The key of the tab that peeks out and the part of it in sight, in the space of `tab_rects`.
+    fn peek_rect(&self, cx: &Cx<'_, Self>) -> Option<(K, Rect)> {
+        let peek = self.report().peek?;
+        let key = self.texts.borrow().get(peek.index)?.0.clone();
+        Some((key, Flow::new(cx.core.content_rect, cx.flow.is_rtl()).span(peek.start, peek.width)))
+    }
+
+    /// A click on the part of the tab that peeks out picks that tab, if it can be shown. The press remembers the tab
+    /// it went down on: where the tab that peeks out is another one by the release (the source or the layout changed
+    /// meanwhile), the click picks nothing. A key or an accessibility click has no press and picks the tab that peeks
+    /// out now.
+    fn pick_peek(&mut self, cx: &mut Cx<'_, Self>) {
+        let peeked = self.report().peek.and_then(|peek| self.texts.borrow().get(peek.index).map(|(key, _)| key.clone()));
+        let phase = cx.part_if_declared(PEEK).map(|part| part.press.phase);
+        let source = cx.part_activated(PEEK);
+        let held = &mut cx.keep::<PeekHeld<K>>().0;
+        if let Some(source) = source {
+            let began = held.take();
+            let same = began.is_none() || began == peeked;
+            if !matches!(source, FireSource::Pointer) || same {
+                self.picked = peeked.filter(|key| self.leads(key));
+            }
+        } else if matches!(phase, Some(PressPhase::Down { .. })) {
+            *held = peeked;
+        } else if !phase.is_some_and(|phase| phase.is_press()) {
+            *held = None;
+        }
     }
 
     /// The leave motion of a ribbon strip with `roles`: every contextual tab the source lists drives its own keyed
@@ -1443,11 +1491,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> Component f
                 cx.fire(command.clone(), source);
             }
         }
-        if let Some(peek) = self.report().peek
-            && cx.part_activated(PEEK).is_some()
-        {
-            self.picked = self.texts.borrow().get(peek.index).map(|(key, _)| key.clone()).filter(|key| self.leads(key));
-        }
+        self.pick_peek(cx);
         self.track_leaving(cx);
         self.follow_shown(cx);
         if let Some(id) = self.wheel_browse {
@@ -1575,6 +1619,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> Component f
 
     fn finish(self, mut cx: Cx<'_, Self>) -> TabStripOutput<K> {
         let tab_rects = self.tab_rects(&cx);
+        let peek = self.peek_rect(&cx);
         let overflow = self.more.map(|rect| (rect, crate::runtime::access::sub_node_id(cx.core.id, OVERFLOW.into())));
         let TabStrip { picked, end_picked, torn, wheeled, empty_drag, empty_double, can_close, kind, .. } = self;
         let mut response = cx.collection_response();
@@ -1598,7 +1643,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> Component f
             mods: craft_keymap::Mods::NONE,
         }));
         response.events = kept;
-        TabStripOutput { response, closed, menu, picked, torn_off: torn, tab_rects, empty_drag, empty_double, overflow, end_picked }
+        TabStripOutput { response, closed, menu, picked, torn_off: torn, tab_rects, peek, empty_drag, empty_double, overflow, end_picked }
     }
 }
 

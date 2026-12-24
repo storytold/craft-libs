@@ -3209,3 +3209,139 @@ fn the_shown_fitting_title_never_gives_way_to_the_peek() {
         assert!(shown.width() > natural - 0.1, "whole in {room}: {} against {natural}", shown.width());
     }
 }
+
+/// The button of the hidden tab that peeks out of a fitting strip of documents titled by `view_title`: its node.
+fn peek_node(fixture: &Fixture, hidden: usize) -> Rect {
+    fixture
+        .by_role(Role::BUTTON)
+        .into_iter()
+        .find(|node| fixture.tree().name_of(node.node) == Some(view_title(hidden).as_str()))
+        .expect("the hidden tab peeks out")
+        .rect
+}
+
+/// The tab that peeks out is the tab under the pointer where the pointer is over its part in sight, also while a press
+/// held on another component is dragged over it, as for a tab of the row.
+#[trial]
+fn the_strip_reports_the_tab_that_peeks_out_under_the_pointer() {
+    use craft_ui::buttons::Button;
+    use craft_ui::contract::Show as _;
+    use craft_ui::tabs::{DocumentTab, DocumentTabs};
+    let seen = Rc::new(RefCell::new(None));
+    let held = seen.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        ui.set_max_width(900.0);
+        let tabs: Vec<_> = (0..12_usize).map(|at| DocumentTab::new(at, view_title(at))).collect();
+        let out = DocumentTabs::new("Documents", &tabs).selected(0).show(ui);
+        *held.borrow_mut() = out.hovered;
+        Button::new("Canvas").show(ui);
+    });
+    fixture.root_value(DocumentTabLook::Fitting);
+    fixture.room(egui::vec2(1100.0, 300.0)).settle();
+    let strip = fitted(&fixture, 12, &[]);
+    let hidden = strip.tabs.iter().map(|(at, _)| *at).max().expect("some tabs show") + 1;
+    let peek = peek_node(&fixture, hidden);
+    let canvas = fixture.by_label("Canvas").expect("the button's node").center();
+    fixture.frame(vec![moved(canvas)]);
+    fixture.frame(vec![press(canvas)]);
+    fixture.frame(vec![moved(peek.center())]);
+    fixture.frame(vec![]);
+    assert_eq!(*seen.borrow(), Some(hidden), "the tab that peeks out is under the pointer");
+    fixture.frame(vec![moved(canvas)]);
+    fixture.frame(vec![]);
+    assert_eq!(*seen.borrow(), None, "and none away from it");
+}
+
+/// A secondary release over the tab that peeks out is no release in the strip's empty room.
+#[trial]
+fn a_secondary_release_over_the_tab_that_peeks_out_is_not_in_the_empty_room() {
+    use craft_ui::tabs::{DocumentTab, DocumentTabs};
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let held = seen.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        ui.set_max_width(900.0);
+        let tabs: Vec<_> = (0..12_usize).map(|at| DocumentTab::new(at, view_title(at))).collect();
+        let out = DocumentTabs::new("Documents", &tabs).selected(0).show(ui);
+        if let Some(at) = out.empty_context_release {
+            held.borrow_mut().push(at);
+        }
+    });
+    fixture.root_value(DocumentTabLook::Fitting);
+    fixture.room(egui::vec2(1100.0, 300.0)).settle();
+    let strip = fitted(&fixture, 12, &[]);
+    let hidden = strip.tabs.iter().map(|(at, _)| *at).max().expect("some tabs show") + 1;
+    let at = peek_node(&fixture, hidden).center();
+    fixture.frame(vec![moved(at), secondary(at, true)]);
+    fixture.frame(vec![secondary(at, false)]);
+    fixture.settle();
+    assert!(seen.borrow().is_empty(), "a release over the tab that peeks out opens no empty-strip menu: {:?}", seen.borrow());
+}
+
+/// A click on the tab that peeks out picks the tab the press went down on: where another tab has taken its place by the
+/// release, nothing is picked.
+#[trial]
+fn a_click_on_the_tab_that_peeks_out_picks_the_tab_it_went_down_on() {
+    use craft_ui::tabs::{DocumentTab, DocumentTabs, DocumentTabsEvent};
+    let picked = Rc::new(RefCell::new(Vec::new()));
+    let swapped = Rc::new(Cell::new(None::<usize>));
+    let (seen, swap) = (picked.clone(), swapped.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        ui.set_max_width(900.0);
+        let mut tabs: Vec<_> = (0..12_usize).map(|at| DocumentTab::new(at, view_title(at))).collect();
+        if let Some(at) = swap.get() {
+            tabs.swap(at, at + 1);
+        }
+        let out = DocumentTabs::new("Documents", &tabs).selected(0).show(ui);
+        seen.borrow_mut().extend(out.events.into_iter().filter_map(|event| match event {
+            DocumentTabsEvent::Picked(document) => Some(document),
+            _ => None,
+        }));
+    });
+    fixture.root_value(DocumentTabLook::Fitting);
+    fixture.room(egui::vec2(1100.0, 300.0)).settle();
+    let strip = fitted(&fixture, 12, &[]);
+    let hidden = strip.tabs.iter().map(|(at, _)| *at).max().expect("some tabs show") + 1;
+    let at = peek_node(&fixture, hidden).center();
+    fixture.frame(vec![moved(at)]);
+    fixture.frame(vec![press(at)]);
+    swapped.set(Some(hidden));
+    fixture.frame(vec![]);
+    fixture.frame(vec![release(at)]);
+    fixture.settle();
+    assert!(picked.borrow().is_empty(), "the tab that peeks out now is not the one pressed: {:?}", picked.borrow());
+    fixture.frame(vec![press(at)]);
+    fixture.frame(vec![release(at)]);
+    fixture.settle();
+    assert_eq!(picked.borrow().len(), 1, "a whole click on the tab that peeks out picks it: {:?}", picked.borrow());
+}
+
+/// The least width a fitting strip takes to show every tab shrinks each tab to its own least, as the fit does.
+#[trial]
+fn the_shrunk_width_of_fitting_tabs_uses_each_tabs_own_least() {
+    const NAMES: [&str; 3] =
+        ["WWWWWWWWWWWWWWWWWWWWWWWW", "iiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiii", "llllllllllllllllllllllllllllllllllllllllllllllll"];
+    let least = Rc::new(Cell::new(0.0_f32));
+    let measured = least.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let strip = TabStrip::new("Documents").kind(TabKind::Document).shown(0);
+        measured.set(strip.shrunk_width(ui, NAMES.iter().map(|name| Tab::new(*name)), Some(0)));
+    });
+    fixture.root_value(DocumentTabLook::Fitting);
+    fixture.room(egui::vec2(400.0, 100.0)).settle();
+    let lay = |room: f32| {
+        let mut fixture = Fixture::new(move |ui| {
+            ui.set_max_width(room);
+            let keys = [0_usize, 1, 2];
+            let source = keyed(&keys, |key: &usize| *key);
+            let strip = TabStrip::new("Documents").kind(TabKind::Document).shown(0);
+            let _ = strip.show_items(ui, &source, &mut |key, _| Tab::new(NAMES[*key]));
+        });
+        fixture.root_value(DocumentTabLook::Fitting);
+        fixture.room(egui::vec2(room + 100.0, 100.0)).settle();
+        (fixture.by_role(Role::TAB).len(), fixture.by_label("More tabs").is_some())
+    };
+    let width = least.get().ceil();
+    assert!(width > 0.0, "the strip measured: {width}");
+    assert_eq!(lay(width), (3, false), "every tab shows in the width measured");
+    assert!(lay(width - 8.0).1, "a little less sends a tab to the overflow menu: {width}");
+}
