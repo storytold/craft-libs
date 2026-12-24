@@ -1,7 +1,7 @@
 //! Flyouts that open under the pointer (photocraft#28430): what opens, replaces, keeps and closes one.
 
 use super::{CUT, HELD, REDO, UNDO, tools};
-use craft_ui::contract::{Props as _, Role, Tracked};
+use craft_ui::contract::{Props as _, Role, Show as _, Tracked};
 use craft_ui::rails::{FlyoutButton, LastUsed, ToolRail, ToolSlot};
 use craft_ui::testing::pointer::{gone, moved, press, release, secondary};
 use craft_ui::testing::{Fixture, Frames, trial};
