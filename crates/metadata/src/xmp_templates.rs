@@ -270,7 +270,8 @@ fn list_context<'a>(property: &'a El, list: &'a El) -> [Option<&'a str>; 3] {
     ["xml:lang", "xml:space", "xml:base"].map(|key| list.attr(key).or_else(|| property.attr(key)))
 }
 
-fn append_list(existing: &mut El, incoming: &El) -> Result<bool> {
+/// `bytes` counts the items copied by the whole merge, so repeated namespace bindings cannot outgrow the packet limit.
+fn append_list(existing: &mut El, incoming: &El, bytes: &mut usize) -> Result<bool> {
     let Some((old_index, old_kind, old_bindings)) = list_kind(existing) else { return Ok(false) };
     let Some((new_index, new_kind, bindings)) = list_kind(incoming) else { return Ok(false) };
     if old_kind != new_kind {
@@ -283,16 +284,20 @@ fn append_list(existing: &mut El, incoming: &El) -> Result<bool> {
     if list_context(existing, old_list) != list_context(incoming, new_list) || existing.attr("xml:base") != incoming.attr("xml:base") {
         return Err(error("cannot append lists with different inherited XML context"));
     }
+    // The destination already declares the rest.
+    let missing: Namespaces =
+        bindings.iter().filter(|(prefix, uri)| old_bindings.get(*prefix) != Some(*uri)).map(|(prefix, uri)| (prefix.clone(), uri.clone())).collect();
     let Some(Node::El(old_list)) = existing.children.get_mut(old_index) else { return Ok(false) };
     for child in &new_list.children {
         let mut child = child.clone();
         if let Node::El(element) = &mut child {
-            bind_namespaces(element, &bindings);
+            bind_namespaces(element, &missing);
             // An absent default binding is not in the map. Moving the item under a
             // destination default namespace would change its unprefixed XML values.
             if !bindings.contains_key("") && old_bindings.get("").is_some_and(|uri| !uri.is_empty()) && !element.has_attr("xmlns") {
                 element.set_attr("xmlns", "");
             }
+            *bytes = charge_property(*bytes, "", element)?;
         }
         old_list.children.push(child);
     }
@@ -326,6 +331,7 @@ pub fn merge_template(base: &str, template: &str, mode: TemplateMode, editable: 
     if !retarget {
         output_subjects.extend(subjects);
     }
+    let mut copied = 0usize;
     let mut seen = BTreeSet::new();
     let mut list_destinations = BTreeSet::new();
     for mut property in incoming {
@@ -342,7 +348,7 @@ pub fn merge_template(base: &str, template: &str, mode: TemplateMode, editable: 
         if mode == TemplateMode::Append
             && (first || list_destinations.contains(&property.key))
             && let Some(existing) = merged.iter_mut().find(|old| old.key == property.key && (first || list_kind(&old.element).is_some()))
-            && append_list(&mut existing.element, &property.element)?
+            && append_list(&mut existing.element, &property.element, &mut copied)?
         {
             list_destinations.insert(property.key);
             continue;
@@ -566,6 +572,16 @@ mod tests {
             values.push((value.text().into_owned(), value_scope.get("").cloned().unwrap_or_default()));
         }
         assert_eq!(values, [("First".to_owned(), "urn:example:default".to_owned()), ("Second".to_owned(), String::new())]);
+        Ok(())
+    }
+
+    #[test]
+    fn appended_items_declare_only_the_namespaces_their_new_list_lacks() -> Result<()> {
+        let base = rdf(r#"<rdf:Description><b:list><rdf:Bag><rdf:li>First</rdf:li></rdf:Bag></b:list></rdf:Description>"#);
+        let same = rdf(r#"<rdf:Description><b:list><rdf:Bag><rdf:li>Second</rdf:li></rdf:Bag></b:list></rdf:Description>"#);
+        let other = same.replace("<b:list>", "<b:list xmlns:extra=\"urn:example:extra\">");
+        assert!(!merge_template(&base, &same, TemplateMode::Append, |_, _| false)?.contains("<rdf:li xmlns"));
+        assert!(merge_template(&base, &other, TemplateMode::Append, |_, _| false)?.contains("<rdf:li xmlns:extra=\"urn:example:extra\">Second"));
         Ok(())
     }
 
