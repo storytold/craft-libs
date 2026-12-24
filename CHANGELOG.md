@@ -2014,6 +2014,8 @@ Breaking (migrate as shown):
   keeps the worker threads, so one decoder can read many stills. `Decoder::set_frame_budget` caps the luma samples of the
   frames it decodes, hidden ones included. `Decoder::frame_budget` returns what is left, and `Decoder::frame_samples`
   what a frame counts for.
+- The `mjpeg` feature turns on `craft-media`, so the crate builds with `mjpeg` as its only feature. It failed to compile
+  before, because `TrackDecoder` takes `craft_media::CodecParams`.
 
 ### craft-image-codecs, craft-jpeg: JPEG decoding and TIFF encoding report memory they cannot get
 
