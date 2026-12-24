@@ -104,7 +104,8 @@ impl<'a> EnvView<'a> {
         self.scoped.surface
     }
 
-    /// The flow direction: layout order, arrow keys and roving.
+    /// The flow direction of the place the component is in: layout order, arrow keys and roving. A component that keeps
+    /// its own axis left to right (`Props::ltr_axis`) reads its own order from its `flow`.
     pub fn direction(&self) -> Direction {
         self.scoped.direction
     }
