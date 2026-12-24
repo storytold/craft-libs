@@ -3,7 +3,7 @@
 //! height and flags, and the cells' shading, widths, vertical merges, alignment and padding.
 
 use craft_wordmodel::props::{Align, Border, Borders, HeightRule, VAlign, VMerge};
-use craft_wordmodel::table::Table;
+use craft_wordmodel::table::{Cell, Table};
 
 use super::grpprl::{Grpprl, brc, brc80, shd, twips};
 
@@ -32,10 +32,12 @@ pub(crate) const MAX_CELLS: usize = 63;
 const DEFAULT_GAP: f32 = 5.4;
 
 /// The TAPX sprms of row `ri` of `t` (of `rows`), for its row-end mark; `style_borders` are
-/// the borders of the table's style, for a table without its own.
-pub(crate) fn row_end(t: &Table, ri: usize, rows: usize, style_borders: Option<Borders>) -> Grpprl {
+/// the borders of the table's style, for a table without its own. At most `room` bytes: sprms
+/// that don't fit are left out from the end, so they come in order of what a row can least do
+/// without, and the returned flag says whether any were.
+pub(crate) fn row_end(t: &Table, ri: usize, rows: usize, style_borders: Option<Borders>, room: usize) -> (Grpprl, bool) {
     let mut g = Grpprl::default();
-    let Some(row) = t.rows.get(ri) else { return g };
+    let Some(row) = t.rows.get(ri) else { return (g, false) };
     let cells = &row.cells.get(..row.cells.len().min(MAX_CELLS)).unwrap_or(&[]);
     let n = cells.len();
     let tp = &t.props;
@@ -129,6 +131,26 @@ pub(crate) fn row_end(t: &Table, ri: usize, rows: usize, style_borders: Option<B
     op.extend_from_slice(&body);
     g.raw(T_DEF_TABLE, &op);
 
+    for (ci, cell) in cells.iter().enumerate() {
+        match cell.props.vmerge {
+            VMerge::Restart => g.var(T_VERT_MERGE, &[ci as u8, 3]),
+            VMerge::Continue => g.var(T_VERT_MERGE, &[ci as u8, 1]),
+            VMerge::None => {}
+        }
+    }
+    // The table's default padding, whole or not at all: a reader takes the table's margins from
+    // the first row that has any, so some of the sides would change the others.
+    let mut default = Grpprl::default();
+    if let Some(m) = tp.cell_margins {
+        for (sides, w) in padding_sides(m.map(Some)) {
+            default.var(T_CELL_PADDING_DEFAULT, &cssa(0, n.max(1) as u8, sides, w));
+        }
+    }
+    let whole_default = g.len() + default.len() <= room;
+    if whole_default {
+        g.extend(&default);
+    }
+
     // Cell shading, in three arrays of up to 22 cells each.
     if cells.iter().any(|c| c.props.shading.is_some()) || tp.shading.is_some() {
         for (k, op) in T_DEF_TABLE_SHD.iter().enumerate() {
@@ -143,54 +165,54 @@ pub(crate) fn row_end(t: &Table, ri: usize, rows: usize, style_borders: Option<B
             g.var(*op, &v);
         }
     }
-    // Per-cell preferred widths, vertical merges and alignment, for the readers that take them
-    // from sprms rather than from the TC80s.
+    cell_props(&mut g, cells, &widths);
+    let cut = g.truncate_to(room);
+    (g, cut || !whole_default)
+}
+
+/// Per-cell alignment and preferred widths, for the readers that take them from sprms rather than
+/// from the TC80s, then the cells' own margins. Equal neighbours share an operand.
+fn cell_props(g: &mut Grpprl, cells: &[Cell], widths: &[f32]) {
+    let mut valigns = Vec::new();
+    let mut prefs = Vec::new();
+    let mut own = Vec::new();
     for (ci, cell) in cells.iter().enumerate() {
         let i = ci as u8;
-        let mut op = vec![i, i + 1];
-        if let Some(pct) = cell.props.width_pct {
-            op.push(2);
-            op.extend_from_slice(&((pct.clamp(0.0, 100.0) * 50.0).round() as u16).to_le_bytes());
-        } else {
-            op.push(3);
-            op.extend_from_slice(&(twips(widths.get(ci).copied().unwrap_or(0.0)) as u16).to_le_bytes());
-        }
-        g.var(T_CELL_WIDTH, &op);
-        match cell.props.vmerge {
-            VMerge::Restart => g.var(T_VERT_MERGE, &[i, 3]),
-            VMerge::Continue => g.var(T_VERT_MERGE, &[i, 1]),
-            VMerge::None => {}
-        }
         if let Some(v) = cell.props.valign
             && v != VAlign::Top
         {
-            g.var(T_VERT_ALIGN, &[i, i + 1, valign_bits(Some(v)) as u8]);
+            share(&mut valigns, i, valign_bits(Some(v)) as u8);
         }
-    }
-    // Padding goes last: a row whose sprms outgrow its PAPX loses the ones at the end, so a wide
-    // row of differently padded cells loses its last cells' padding rather than their merges,
-    // and one that is full without any loses the table's default padding too.
-    if let Some(m) = tp.cell_margins {
-        for (sides, w) in padding_sides(m.map(Some)) {
-            g.var(T_CELL_PADDING_DEFAULT, &cssa(0, n.max(1) as u8, sides, w));
-        }
-    }
-    // The cells' own margins; neighbours with the same sides and width share an operand.
-    let mut own: Vec<(u8, u8, u8, u16)> = Vec::new();
-    for (ci, cell) in cells.iter().enumerate() {
-        let i = ci as u8;
+        // ftsWidth and wWidth: fiftieths of a percent, or twips.
+        let pref = match cell.props.width_pct {
+            Some(pct) => (2u8, (pct.clamp(0.0, 100.0) * 50.0).round() as u16),
+            None => (3, twips(widths.get(ci).copied().unwrap_or(0.0)) as u16),
+        };
+        share(&mut prefs, i, pref);
         let m = cell.props.margins.map(|m| m.map(Some)).or(cell.props.partial_margins).unwrap_or_default();
-        for (sides, w) in padding_sides(m) {
-            match own.iter_mut().find(|(_, lim, s, v)| (*lim, *s, *v) == (i, sides, w)) {
-                Some((_, lim, _, _)) => *lim = i + 1,
-                None => own.push((i, i + 1, sides, w)),
-            }
+        for side in padding_sides(m) {
+            share(&mut own, i, side);
         }
     }
-    for (first, lim, sides, w) in own {
+    for (first, lim, v) in valigns {
+        g.var(T_VERT_ALIGN, &[first, lim, v]);
+    }
+    for (first, lim, (fts, w)) in prefs {
+        let [w0, w1] = w.to_le_bytes();
+        g.var(T_CELL_WIDTH, &[first, lim, fts, w0, w1]);
+    }
+    for (first, lim, (sides, w)) in own {
         g.var(T_CELL_PADDING, &cssa(first, lim, sides, w));
     }
-    g
+}
+
+/// Give cell `i` the operand value `v`, in the run of cells ending just before it when that has
+/// the same value; runs are (first cell, cell after the last, value).
+fn share<T: PartialEq>(runs: &mut Vec<(u8, u8, T)>, i: u8, v: T) {
+    match runs.iter_mut().find(|(_, lim, x)| *lim == i && *x == v) {
+        Some((_, lim, _)) => *lim = i + 1,
+        None => runs.push((i, i + 1, v)),
+    }
 }
 
 /// The padding (top, left, bottom, right) as `grfbrc` side bits (top 1, left 2, bottom 4,

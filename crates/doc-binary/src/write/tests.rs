@@ -241,8 +241,12 @@ fn table_and_cell_margins_round_trip() {
 }
 
 /// A one-row table of cells with these margins, the last one starting a vertical merge, saved
-/// and reopened.
+/// and reopened ([`padded_row`] is the document before that).
 fn round_padded_row(defaults: Option<[f32; 4]>, margins: Vec<Option<[f32; 4]>>) -> Table {
+    round(&padded_row(defaults, margins)).body[0].as_table().expect("a table").clone()
+}
+
+fn padded_row(defaults: Option<[f32; 4]>, margins: Vec<Option<[f32; 4]>>) -> Document {
     let mut cells: Vec<Cell> = margins
         .iter()
         .map(|m| {
@@ -260,7 +264,15 @@ fn round_padded_row(defaults: Option<[f32; 4]>, margins: Vec<Option<[f32; 4]>>) 
     };
     let mut d = Document::new();
     d.body = vec![Arc::new(Block::Table(t)), para_block(para("After"))];
-    round(&d).body[0].as_table().expect("a table").clone()
+    d
+}
+
+/// How many paragraphs and rows of `d` the writer notes, to be logged, as losing formatting.
+fn cut_formatting(d: &Document) -> usize {
+    let look = super::story::Lookup::new(d, Default::default(), 0, Default::default());
+    let mut t = super::story::Text::new(look);
+    t.blocks(&d.body, true);
+    t.dropped.cut_formatting
 }
 
 #[test]
@@ -272,16 +284,46 @@ fn padding_in_a_row_does_not_cost_its_last_cell_a_merge() {
     assert_eq!(cells[5].props.vmerge, VMerge::Restart);
     assert!(cells.iter().all(|c| c.props.margins == own), "{:?}", cells.iter().map(|c| c.props.margins).collect::<Vec<_>>());
 
-    // Six cells padded all differently don't fit: the last cell's padding is what gives way.
-    let mixed: Vec<_> = (0..6u8).map(|i| Some([1.0, 10.0, 20.0, 30.0].map(|v| v + f32::from(i)))).collect();
+    // Seven cells padded all differently don't fit: the last cell's padding is what gives way.
+    let mixed: Vec<_> = (0..7u8).map(|i| Some([1.0, 10.0, 20.0, 30.0].map(|v| v + f32::from(i)))).collect();
     let t = round_padded_row(None, mixed.clone());
     let cells = &t.rows[0].cells;
-    assert_eq!(cells[5].props.vmerge, VMerge::Restart);
+    assert_eq!(cells[6].props.vmerge, VMerge::Restart);
     assert_eq!(cells[..5].iter().map(|c| c.props.margins).collect::<Vec<_>>(), mixed[..5]);
+    assert_eq!(cut_formatting(&padded_row(None, mixed)), 1, "the row's loss is noted, to be logged");
+    assert_eq!(cut_formatting(&padded_row(None, vec![own; 6])), 0);
+}
 
-    // Nor does the table's default padding push out a wide row's last merge.
-    let t = round_padded_row(own, vec![None; 12]);
+#[test]
+fn a_wide_row_keeps_the_tables_default_padding_whole_or_not_at_all() {
+    let defaults = Some([3.0, 6.0, 9.0, 12.0]);
+    // Twelve cells of different widths leave room for the merge and the defaults, not for every
+    // preferred width.
+    let mut d = padded_row(defaults, vec![None; 12]);
+    if let Block::Table(t) = Arc::make_mut(&mut d.body[0]) {
+        t.grid = (0..12u8).map(|i| 30.0 + f32::from(i)).collect();
+    }
+    let r = round(&d);
+    let t = r.body[0].as_table().expect("a table");
+    assert_eq!(t.props.cell_margins, defaults);
     assert_eq!(t.rows[0].cells[11].props.vmerge, VMerge::Restart);
+    assert_eq!(cut_formatting(&d), 1);
+
+    // As the row widens there comes a point where the four sides don't fit. No width of row
+    // reads back with only some of them, and the merge outlasts them all.
+    let mut lost = 0;
+    for n in 12..=16 {
+        let d = padded_row(defaults, vec![None; n]);
+        let r = round(&d);
+        let t = r.body[0].as_table().expect("a table");
+        assert_eq!(t.rows[0].cells[n - 1].props.vmerge, VMerge::Restart, "{n} cells");
+        if t.props.cell_margins != defaults {
+            assert_eq!(t.props.cell_margins, None, "{n} cells");
+            assert_eq!(cut_formatting(&d), 1, "{n} cells");
+            lost += 1;
+        }
+    }
+    assert!(lost > 0, "some row is too wide for them");
 }
 
 #[test]
