@@ -209,14 +209,27 @@ fn os_stacks<'a>(commands: impl IntoIterator<Item = (ViewportId, &'a ViewportCom
     });
 }
 
+/// What `output` says to each viewport: the root's first, then the children's in the order their windows opened, then
+/// those the window system refused, in the order the trial refused them. egui keeps them in the order of their ids,
+/// which are hashes that change with the crates built together.
+fn in_opening_order(output: &FullOutput) -> Vec<(ViewportId, &egui::ViewportOutput)> {
+    let mut order = vec![ViewportId::ROOT];
+    BUILDERS.with(|kept| order.extend(kept.borrow().iter().map(|(id, _)| *id)));
+    REFUSED.with(|refused| order.extend(refused.borrow().iter().map(|(id, _)| *id)));
+    let mut viewports: Vec<_> = output.viewport_output.iter().map(|(id, viewport)| (*id, viewport)).collect();
+    viewports.sort_by_key(|(id, _)| order.iter().position(|listed| listed == id).unwrap_or(order.len()));
+    viewports
+}
+
 fn keep_commands(output: &FullOutput) {
-    os_stacks(output.viewport_output.iter().flat_map(|(id, viewport)| viewport.commands.iter().map(|command| (*id, command))));
+    let viewports = in_opening_order(output);
+    os_stacks(viewports.iter().flat_map(|(id, viewport)| viewport.commands.iter().map(|command| (*id, command))));
     COMMANDS.with(|kept| {
         let mut kept = kept.borrow_mut();
-        for (id, viewport) in &output.viewport_output {
+        for (id, viewport) in viewports {
             for command in &viewport.commands {
-                os_applies(*id, command);
-                kept.push((*id, command.clone()));
+                os_applies(id, command);
+                kept.push((id, command.clone()));
             }
         }
     });
@@ -473,9 +486,11 @@ pub struct PaintedText {
 /// What a frame sent out.
 #[non_exhaustive]
 pub struct Out {
-    /// The window commands of every pass of the frame.
+    /// The window commands of every pass of the frame, in pass order. Those of one pass are in the order of `builders`,
+    /// though a window system gets them in no set order.
     pub commands: Vec<(ViewportId, ViewportCommand)>,
-    /// How each viewport asked to open or change its window.
+    /// How each viewport asked to open or change its window: the root first, then the children in the order their windows
+    /// opened, then those the window system refused.
     pub builders: Vec<(ViewportId, ViewportBuilder)>,
     /// The AccessKit tree each viewport's pass produced, in pass order: the children's first, as they run inside the
     /// root's pass.
@@ -743,7 +758,7 @@ impl Windows {
         paint_textures(ViewportId::ROOT, &mut output.textures_delta);
         keep_commands(&output);
         keep_tree(&mut output, ViewportId::ROOT);
-        let builders = output.viewport_output.iter().map(|(id, viewport)| (*id, viewport.builder.clone())).collect();
+        let builders = in_opening_order(&output).into_iter().map(|(id, viewport)| (id, viewport.builder.clone())).collect();
         let root_repaint = output.viewport_output.get(&ViewportId::ROOT).map_or(std::time::Duration::MAX, |viewport| viewport.repaint_delay);
         Out {
             commands: COMMANDS.with(|kept| std::mem::take(&mut *kept.borrow_mut())),
