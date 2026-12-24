@@ -42,7 +42,28 @@ impl FontStore {
             return Err(Error::Cancelled);
         }
         std::fs::create_dir_all(&self.dir).map_err(io("creating the font store folder"))?;
-        let file = File::options().create(true).truncate(false).write(true).open(self.dir.join(LOCK)).map_err(io("locking the font store"))?;
+        let file = self.open_lock().map_err(io("locking the font store"))?;
+        self.wait_for_lock(file, cancel)
+    }
+
+    /// [`FontStore::lock_with_cancel`] that makes no store folder: `None` when there is none.
+    pub(super) fn lock_existing(&self, cancel: Option<&Cancel>) -> Result<Option<File>, Error> {
+        if cancel.is_some_and(Cancel::is_cancelled) {
+            return Err(Error::Cancelled);
+        }
+        let missing = |e: &std::io::Error| e.kind() == std::io::ErrorKind::NotFound;
+        match self.open_lock() {
+            Err(e) if missing(&e) && std::fs::metadata(&self.dir).is_err_and(|e| missing(&e)) => Ok(None),
+            file => self.wait_for_lock(file.map_err(io("locking the font store"))?, cancel).map(Some),
+        }
+    }
+
+    /// Opens the lock file, making it but not the store's folder.
+    fn open_lock(&self) -> std::io::Result<File> {
+        File::options().create(true).truncate(false).write(true).open(self.dir.join(LOCK))
+    }
+
+    fn wait_for_lock(&self, file: File, cancel: Option<&Cancel>) -> Result<File, Error> {
         if let Some(cancel) = cancel {
             loop {
                 if cancel.is_cancelled() {
@@ -61,7 +82,17 @@ impl FontStore {
                 }
             }
         } else {
-            file.lock().map_err(io("locking the font store"))?;
+            match file.try_lock() {
+                Ok(()) => {}
+                Err(TryLockError::WouldBlock) => {
+                    #[cfg(test)]
+                    if let Some(contended) = &self.lock_contended {
+                        let _ = contended.send(());
+                    }
+                    file.lock().map_err(io("locking the font store"))?;
+                }
+                Err(TryLockError::Error(e)) => return Err(io("locking the font store")(e)),
+            }
         }
         self.sweep_committed_pack_removals();
         Ok(file)

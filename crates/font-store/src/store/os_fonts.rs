@@ -771,7 +771,11 @@ impl FontStore {
 
     fn share(&self, source: &str, name: &str, cancel: Option<&Cancel>) -> Result<Vec<PathBuf>, Error> {
         let folder = self.os_fonts.as_ref().map_err(|reason| Error::Unsupported(reason.clone()));
-        let ready = folder.and_then(|folder| self.lock_with_cancel(cancel).map(|lock| (folder, lock)));
+        let ready = folder.and_then(|folder| {
+            // Without a store folder there is no family to share, and none is made.
+            let lock = self.lock_existing(cancel)?.ok_or_else(|| Error::NotInstalled(name.to_string()))?;
+            Ok((folder, lock))
+        });
         let (folder, copies) = {
             // Close cancellation even when sharing cannot proceed and the install can still succeed.
             if matches!(ready, Err(Error::Cancelled)) || cancel.is_some_and(|cancel| !cancel.begin_commit()) {

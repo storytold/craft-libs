@@ -335,8 +335,9 @@ impl FontStore {
     /// call can try again after [`OwnInstallError::Copies`]. When `manifest.json` can't be read, the
     /// error is [`OwnInstallError::Store`]: it doesn't tell whether the family is installed.
     ///
-    /// A removal right after the new build is in, before its copies in the OS user font folder are
-    /// updated, gives [`OwnFontError::Gone`] too.
+    /// A removal after the new build is in and before this call ends gives [`OwnFontError::Gone`]
+    /// too: the call looks at the manifest once more after updating the copies in the OS user font
+    /// folder.
     ///
     /// Otherwise it does what [`FontStore::install_own_family`] does, for the app and the family
     /// name of `installed`; files of another name are refused with [`OwnFontError::Families`].
@@ -356,9 +357,15 @@ impl FontStore {
         self.put_own_family(app, files, None, before_move)
     }
 
-    /// Whether the manifest can be read and doesn't list the family.
+    /// Whether the store is gone, or its manifest can be read and doesn't list the family. Takes
+    /// the store's lock: a removal that can't be finished takes the family out of the manifest and
+    /// puts it back before it unlocks the store.
     fn is_removed(&self, source: &str, family: &str) -> bool {
-        self.try_read_manifest().is_ok_and(|m| !m.families.iter().any(|f| f.is(source, family)))
+        match self.lock_existing(None) {
+            Ok(Some(_lock)) => self.try_read_manifest().is_ok_and(|m| !m.families.iter().any(|f| f.is(source, family))),
+            Ok(None) => true,
+            Err(_) => false,
+        }
     }
 
     /// Installs the family `files`, only over the build of `over` when there is one.
@@ -373,16 +380,16 @@ impl FontStore {
         let (family, files) = read_family(files)?;
         if let Some(over) = over {
             over.check_name(&family)?;
-            // Locking would make the folder.
-            if std::fs::metadata(&self.dir).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
-                return Err(OwnFontError::Gone(over.installed.family.clone()).into());
-            }
         }
         // One level, so that macOS copies stay side by side (`OsFontLayout::Flat`).
         let dir = hashed_slug(&format!("own {app} {}", family.to_lowercase()));
         let folder = self.dir.join(&dir);
         let entry = {
-            let _lock = self.lock_with_cancel(over.map(|over| over.cancel))?;
+            let _lock = match over {
+                None => self.lock()?,
+                // A store that is gone isn't made again.
+                Some(over) => self.lock_existing(Some(over.cancel))?.ok_or_else(|| OwnFontError::Gone(over.installed.family.clone()))?,
+            };
             let mut manifest = match over {
                 None => self.read_manifest(),
                 // A manifest that can't be read doesn't show that the family is gone.
@@ -458,13 +465,18 @@ impl FontStore {
             }
             entry
         };
-        self.rescan();
-        match self.reshare(&source, &family, None) {
-            Ok(()) => Ok(entry),
-            // Another program removed the new build before its copies were made.
-            Err(Error::NotInstalled(_)) if over.is_some() && self.is_removed(&source, &family) => Err(OwnFontError::Gone(family).into()),
-            Err(e) => Err(OwnInstallError::Copies(e)),
+        #[cfg(test)]
+        if let Some(unlocked) = &self.own_unlocked {
+            unlocked();
         }
+        self.rescan();
+        let copied = self.reshare(&source, &family, None);
+        // Another program removed the new build once the store was unlocked. Making the copies
+        // doesn't always notice: an agent makes none, and neither does a family that has none.
+        if over.is_some() && self.is_removed(&source, &family) {
+            return Err(OwnFontError::Gone(family).into());
+        }
+        copied.map(|()| entry).map_err(OwnInstallError::Copies)
     }
 }
 
