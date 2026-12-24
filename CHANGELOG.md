@@ -930,6 +930,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - The default words `layersPanel.hasEffects` and `layersPanel.linked`, which name the `fx` and link badges in their
   tooltips and join the row's description, are now "Effects" and "Linked".
 
+### craft-layers: an app greys the lock buttons that do not apply to a layer
+
+- `LayerProperties::locks_not_applicable`, empty in `LayerProperties::new`, names the locks the active layer's kind does
+  not take, such as the pixel locks of a type layer. `BlendRows` and the Layers panel grey those buttons, with the reason
+  in the tooltip and the accessible description. An app that does not set it is unchanged.
+
 ### craft-layers: the Locked attribute filter counts a layer in a locked group
 
 - The Attribute filter's Locked lists a layer whose `LayerInfo::inherited_lock` is set, as its row's dimmed lock shows,
