@@ -16,7 +16,7 @@ mod parts;
 mod place;
 pub(crate) mod report;
 pub(crate) mod scroll_owner;
-mod sense;
+pub(crate) mod sense;
 mod settle;
 mod state;
 mod stops;
@@ -26,14 +26,15 @@ mod value;
 
 pub(crate) use apply::{ValueEdit, apply_values, rerun_after_edit};
 pub(crate) use env::{EnvStep, env, resolved, variants};
-pub(crate) use finish::{before_finish, inert_response, record_body_size, record_size, value_changed};
+pub(crate) use erased::ScrubSources;
+pub(crate) use finish::{before_finish, inert_response, record_body_size, record_size, record_window_size, value_changed, window_size_key};
 pub(super) use id::measuring;
 pub(crate) use id::{claim_id, draft, id, keeping_ids};
 pub use label::scrub_press_blocked;
 #[cfg(feature = "testing")]
 pub(crate) use label::scrub_seen_presses;
-pub(crate) use label::{block_edit_target_scrub, click_blocked, scrub_by_label};
-pub(crate) use measure::{MeasureIn, guard, measure, measure_content, measure_cx, padding, whole};
+pub(crate) use label::{block_edit_target_scrub, block_held_scrub, click_blocked, scrub_by_label, scrub_drag_started};
+pub(crate) use measure::{MeasureIn, guard, measure, measure_content, measure_cx, padded, padding, whole};
 pub(crate) use paint::{Fade, UnderVeil, fade, paint_focus, paint_part_layers, paint_surface, surface_ink, unfade};
 #[cfg(feature = "testing")]
 pub(crate) use parts::declares_none;
@@ -43,7 +44,10 @@ pub(crate) use report::{ReportIn, report, report_inert, report_parts, validity_o
 #[cfg(feature = "testing")]
 pub(crate) use scroll_owner::queue_reveal;
 pub use scroll_owner::scroll_step;
-pub(crate) use scroll_owner::{child_reveal, peek_reveal, queue_child_reveal, reveal_move, scroll_and_fallback_moves, scroll_moves, take_reveal};
+pub(crate) use scroll_owner::{
+    child_reveal, peek_reveal, queue_child_reveal, rect_reveal_count, reveal_move, scroll_and_fallback_moves, scroll_moves, take_rect_reveals_from,
+    take_reveal,
+};
 pub(crate) use sense::{part_state, register_wheel};
 pub(crate) use settle::settle;
 pub(crate) use state::{register_reset, shown_bool, state, value_flags};

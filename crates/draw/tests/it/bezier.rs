@@ -4,8 +4,8 @@ use craft_behavior::geometry::{SnapKind, SnapOptions, SnapTarget, SnapTargets};
 use craft_behavior::kurbo::{ParamCurve as _, Point, Size, Vec2};
 use craft_behavior::{CanvasView, EditEvent, PartKey};
 use craft_draw::ui::{
-    AnchorDelete, AnchorTool, AnchorsShown, BezierHit, BezierOverlay, BezierTool, EditPath, EditSubpath, HandleSide, HandlesShown, Knot, KnotRef,
-    PathEdit, PathMode, PathSelection, PathTool, PenMode, SegmentMark,
+    AnchorDelete, AnchorTool, AnchorsShown, BezierHit, BezierOverlay, BezierTool, EditPath, EditSubpath, HandleSide, HandleStyle, HandlesShown, Knot,
+    KnotRef, PathEdit, PathMode, PathOptionsSettings, PathSelection, PathTool, PenMode, SegmentMark,
 };
 use craft_keymap::Mods;
 use craft_ui::canvas::{Canvas, Guide, Momentary, NavigationOptions, Snap, ToolHost, tool_pass};
@@ -232,6 +232,8 @@ struct State {
     handles: HandlesShown,
     anchors: AnchorsShown,
     segment_mark: SegmentMark,
+    /// The Path Options the overlay draws with.
+    options: PathOptionsSettings,
     body_drag: bool,
     pressed_empty: bool,
     constrain: bool,
@@ -254,16 +256,26 @@ struct State {
     tool_clicks: usize,
     /// The anchor tool the canvas runs under the overlay, if any.
     canvas_tool: Option<PathTool>,
+    /// Resolves this selected tool each pass, as an app does, retaining its cursor origin.
+    resolved_from: Option<PathTool>,
     /// The app-owned momentary navigation set, enabled by tests that exercise Space-to-Hand routing.
     momentary: Option<Momentary>,
     /// Passes in which that tool ran a gesture.
     tool_gestures: usize,
+    /// The overlay's secondary clicks on a part of a path.
+    contexts: Vec<(BezierHit, Pos2)>,
+    /// The overlay's secondary clicks on empty canvas.
+    empty_contexts: Vec<Pos2>,
+    /// The canvas menu requests of the tool under the overlay.
+    host_contexts: Vec<Pos2>,
     /// The revision of the paths the overlay is given, if any.
     revision: Option<u64>,
     /// The overlay only displays the paths ([`BezierOverlay::display`]).
     display: bool,
     /// The paths the binding's reset restores, if any.
     reset: Option<Vec<EditPath>>,
+    /// The overlay's Convert anchor reach in device pixels, if set.
+    anchor_reach_px: Option<f32>,
 }
 
 struct Harness {
@@ -314,6 +326,7 @@ fn harness_with(paths: Vec<EditPath>, pans: bool) -> Harness {
         handles: HandlesShown::Selected,
         anchors: AnchorsShown::All,
         segment_mark: SegmentMark::HandlesOnly,
+        options: PathOptionsSettings::default(),
         body_drag: false,
         pressed_empty: false,
         constrain: false,
@@ -331,11 +344,16 @@ fn harness_with(paths: Vec<EditPath>, pans: bool) -> Harness {
         lone_selects: 0,
         tool_clicks: 0,
         canvas_tool: None,
+        resolved_from: None,
         momentary: None,
         tool_gestures: 0,
+        contexts: Vec::new(),
+        empty_contexts: Vec::new(),
+        host_contexts: Vec::new(),
         revision: None,
         display: false,
         reset: None,
+        anchor_reach_px: None,
     }));
     let shown = Rc::clone(&state);
     let mut fixture = Fixture::new(move |ui| {
@@ -380,14 +398,25 @@ fn harness_with(paths: Vec<EditPath>, pans: bool) -> Harness {
                 Some(revision) => overlay.revision(revision),
                 None => overlay,
             };
-            let output = overlay
-                .tool(st.tool)
+            let tool =
+                st.resolved_from.map_or(st.tool, |source| PathMode::resolve(source, craft_ui::runtime::pointer::mods(ui.ctx()), false, true).bezier);
+            let overlay = match st.resolved_from {
+                Some(source) => overlay.cursor_tool(source),
+                None => overlay,
+            };
+            let overlay = overlay
+                .tool(tool)
                 .handles(st.handles)
                 .anchors(st.anchors)
                 .segment_mark(st.segment_mark)
+                .path_options(&st.options)
                 .body_drag(st.body_drag)
-                .constrain_path_dragging(st.constrain)
-                .show_at(ui, body.rect);
+                .constrain_path_dragging(st.constrain);
+            let output = match st.anchor_reach_px {
+                Some(px) => overlay.anchor_reach_px(px),
+                None => overlay,
+            }
+            .show_at(ui, body.rect);
             if let (Some(tool), Some(pass)) = (st.canvas_tool, tool_pass(&body.env)) {
                 let mut host = ToolHost::new();
                 if let Some(momentary) = st.momentary.as_mut() {
@@ -402,6 +431,7 @@ fn harness_with(paths: Vec<EditPath>, pans: bool) -> Harness {
         }
         let tool_view = if let Some(reply) = reply {
             st.tool_gestures += usize::from(reply.gesture.is_some());
+            st.host_contexts.extend(reply.context.map(|request| request.at));
             reply.view
         } else {
             None
@@ -419,6 +449,8 @@ fn harness_with(paths: Vec<EditPath>, pans: bool) -> Harness {
         st.hover = output.hover;
         st.pressed_empty |= output.pressed_empty;
         st.changes.extend(output.change);
+        st.contexts.extend(output.context);
+        st.empty_contexts.extend(output.context_empty);
         if let Some(select) = output.select {
             st.lone_selects += usize::from(output.edit.events.is_empty());
             st.selection = select;
@@ -564,8 +596,8 @@ fn with_body_drag_on_a_drag_from_outside_the_fills_marquees_the_anchors_inside()
     assert!(st.changes.is_empty(), "the marquee moves nothing: {:?}", st.changes);
 }
 
-// `hit_test` answers what a press takes, without a pass: handles, then anchors, then segments, in a rotated and
-// flipped view, as the overlay's own press does.
+// `hit_test` answers what a press takes, without a pass: the nearer of a handle end and an anchor, then segments, in a
+// rotated and flipped view, as the overlay's own press does.
 #[trial]
 fn hit_test_matches_the_overlays_press_priority() {
     for (rotation, flip) in [(0.0, false), (40.0, true)] {
@@ -585,6 +617,120 @@ fn hit_test_matches_the_overlays_press_priority() {
         h.drag(handle, vec2(0.0, FAR));
         assert!(matches!(h.last_change(), Some(PathEdit::MoveHandle { side: HandleSide::Out, .. })), "{:?}", h.last_change());
     }
+}
+
+/// An open path whose second anchor has a short out handle, 4 points long, and whose third anchor has an out handle so
+/// short that its end lies on the anchor on the screen, and an in handle that ends at `third_in`. Those three handles
+/// are not retracted, so they show.
+fn path_with_short_handles(third_in: Point) -> EditPath {
+    let knots = vec![
+        Knot::corner(p(60.0, 60.0)),
+        Knot::new(p(160.0, 60.0), p(160.0, 60.0), p(164.0, 60.0), false),
+        Knot::new(p(260.0, 60.0), third_in, p(260.000_001, 60.0), false),
+        Knot::corner(p(340.0, 60.0)),
+    ];
+    EditPath::new(1, vec![EditSubpath::new(knots, false)])
+}
+
+/// What a press at `at` on [`path_with_short_handles`] with the third anchor's in handle ending at `third_in`, with only
+/// anchor `knot` selected, takes: the answer of `hit_test` and the edit a drag from there makes. The selected anchor
+/// shows its handles and the facing handles of its neighbors.
+fn short_handle_press(third_in: Point, at: Point, knot: usize) -> (Option<BezierHit>, Option<PathEdit>) {
+    let mut h = harness(vec![path_with_short_handles(third_in)]);
+    h.update(|st| st.selection = sel(1, &[(0, knot)]));
+    let view = h.state.borrow().view.expect("shown");
+    let screen = h.screen(at);
+    let hit = {
+        let st = h.state.borrow();
+        BezierOverlay::hit_test(&st.paths, &st.selection, HandlesShown::Selected, &view, screen, 6.0)
+    };
+    h.drag(screen, vec2(0.0, FAR));
+    (hit, h.last_change())
+}
+
+// Anchors are drawn over handle ends: a press takes the anchor when the anchor is no farther than a handle end within
+// reach, the anchor's own or another anchor's, and a press nearer the handle end still takes the handle. The overlay
+// and `hit_test` agree.
+#[trial]
+fn a_press_takes_the_anchor_over_a_handle_end_no_nearer() {
+    let moves = |edit: &Option<PathEdit>, knot: usize| matches!(edit, Some(PathEdit::MoveAnchors { path: 1, anchors, .. }) if anchors == &[kr(knot)]);
+    let anchor = |hit: &Option<BezierHit>, at: usize| matches!(hit, Some(BezierHit::Anchor { path: 1, knot, .. }) if *knot == kr(at));
+
+    // The third anchor's in handle ends far from the second anchor: only the second anchor's own out handle end, 4
+    // points away, competes with it.
+    let far = p(210.0, 20.0);
+    // Nearer the anchor than its out handle end.
+    let (hit, edit) = short_handle_press(far, p(161.0, 61.0), 1);
+    assert!(anchor(&hit, 1), "{hit:?}");
+    assert!(moves(&edit, 1), "a press nearer the anchor than its out handle end moves it: {edit:?}");
+    // Midway between the anchor and its out handle end, at the same distance from both.
+    let (hit, edit) = short_handle_press(far, p(162.0, 61.0), 1);
+    assert!(anchor(&hit, 1), "{hit:?}");
+    assert!(moves(&edit, 1), "a press as near the anchor as its out handle end moves it: {edit:?}");
+    // Nearer the handle end.
+    let (hit, edit) = short_handle_press(far, p(163.5, 60.0), 1);
+    assert!(matches!(hit, Some(BezierHit::Handle { path: 1, knot, side: HandleSide::Out, .. }) if knot == kr(1)), "{hit:?}");
+    assert!(
+        matches!(edit, Some(PathEdit::MoveHandle { path: 1, knot, side: HandleSide::Out, .. }) if knot == kr(1)),
+        "a press nearer the handle end drags it: {edit:?}"
+    );
+
+    // A handle end on an anchor is at the same distance from every point: the anchor takes the press, whether the handle
+    // is the anchor's own or the next anchor's.
+    for at in [p(260.0, 60.0), p(262.0, 61.0)] {
+        let (hit, edit) = short_handle_press(far, at, 2);
+        assert!(anchor(&hit, 2), "{hit:?}");
+        assert!(moves(&edit, 2), "the anchor over its own handle end moves: {edit:?}");
+    }
+    let (hit, edit) = short_handle_press(p(160.0, 60.0), p(160.0, 60.0), 1);
+    assert!(anchor(&hit, 1), "{hit:?}");
+    assert!(moves(&edit, 1), "the anchor under the next anchor's in handle end moves: {edit:?}");
+}
+
+// The overlay declares its anchors after the handle ends, and Tab still lands on the first anchor in keyboard order
+// when no anchor is selected, with handle ends shown, and selects it.
+#[trial]
+fn a_hidden_anchor_does_not_take_a_visible_handle_ends_press() {
+    for at in [p(164.0, 60.0), p(165.0, 60.0)] {
+        let shown = vec![Knot::corner(p(60.0, 60.0)), Knot::new(p(160.0, 60.0), p(160.0, 60.0), p(164.0, 60.0), false), Knot::corner(p(260.0, 60.0))];
+        let hidden = vec![Knot::corner(at), Knot::corner(p(200.0, 220.0))];
+        let mut h = harness(vec![EditPath::new(1, vec![EditSubpath::new(shown, false), EditSubpath::new(hidden, false)])]);
+        h.update(|st| (st.handles, st.selection) = (HandlesShown::All, sel(1, &[(0, 1)]).shown(Some(vec![0]))));
+        let screen = h.screen(at);
+        let view = h.state.borrow().view.expect("shown");
+        let hit = {
+            let st = h.state.borrow();
+            BezierOverlay::hit_test(&st.paths, &st.selection, HandlesShown::All, &view, screen, 6.0)
+        };
+        assert!(matches!(hit, Some(BezierHit::Handle { path: 1, knot, side: HandleSide::Out }) if knot == kr(1)), "{hit:?}");
+        h.drag(screen, vec2(0.0, FAR));
+        assert!(
+            matches!(h.last_change(), Some(PathEdit::MoveHandle { path: 1, knot, side: HandleSide::Out, .. }) if knot == kr(1)),
+            "{:?}",
+            h.last_change()
+        );
+    }
+}
+
+#[trial]
+fn tab_with_nothing_selected_lands_on_the_first_anchor_with_handles_shown() {
+    let mut h = harness(vec![path_a()]);
+    h.update(|st| st.handles = HandlesShown::All);
+    h.fixture.key(egui::Key::Tab, egui::Modifiers::NONE).key(egui::Key::Tab, egui::Modifiers::NONE).settle();
+    assert_eq!(h.state.borrow().selection, sel(1, &[(0, 0)]));
+}
+
+// A selected anchor in a hidden subpath takes no focus: Tab lands on the first anchor shown, not on the first handle
+// end, and selects it.
+#[trial]
+fn tab_lands_on_the_first_anchor_shown_when_the_selected_one_is_hidden() {
+    let hidden = [(60.0, 60.0), (160.0, 60.0)].map(|(x, y)| Knot::corner(p(x, y)));
+    let shown = vec![Knot::new(p(60.0, 200.0), p(60.0, 200.0), p(100.0, 240.0), false), Knot::corner(p(160.0, 200.0))];
+    let mut h = harness(vec![EditPath::new(1, vec![EditSubpath::new(hidden.to_vec(), false), EditSubpath::new(shown, false)])]);
+    h.update(|st| (st.handles, st.selection) = (HandlesShown::All, sel(1, &[(0, 0)]).shown(Some(vec![1]))));
+    h.fixture.key(egui::Key::Tab, egui::Modifiers::NONE).key(egui::Key::Tab, egui::Modifiers::NONE).settle();
+    let st = h.state.borrow();
+    assert_eq!((st.selection.path, st.selection.anchors.as_slice()), (Some(1), [KnotRef::new(1, 0)].as_slice()), "{:?}", st.selection);
 }
 
 /// The paint of `selection` over both paths, as text.
@@ -664,24 +810,103 @@ fn a_wide_handle_end_of_another_path_just_off_the_overlay_draws() {
     }
 }
 
-// The feathered edge of a wide handle end paints half a pixel past its stroke, so another path's handle end whose
-// stroke stops a quarter point short of the overlay still draws.
+// The edited path's own handles use the same draw reach (`handle_reach` and lines crossing the overlay) while keeping
+// press hits strictly within `reach`.
 #[trial]
-fn the_feathered_edge_of_another_paths_handle_end_just_off_the_overlay_draws() {
+fn a_wide_or_crossing_handle_of_the_edited_path_off_the_overlay_draws_without_taking_hits() {
     let sizes = br#"{"all":{"size.handle.sm":32,"size.handle.md":32}}"#;
-    let vertices = |listed: bool| {
-        let mut other = path_b();
-        other.subpaths[0].knots[0] = Knot::smooth(p(-60.0, 200.0), p(-17.25, 200.0));
-        let mut h = harness(vec![path_a(), other]);
-        let selection = if listed { sel(1, &[(0, 1)]).also(2, vec![kr(0)]) } else { sel(1, &[(0, 1)]) };
-        h.update(|st| st.selection = selection);
+    let wide_vertices = |selected: bool, revision: Option<u64>| {
+        let mut edited = path_b();
+        edited.subpaths[0].knots[0] = Knot::smooth(p(-60.0, 200.0), p(-10.0, 200.0));
+        edited.subpaths[1].knots[0] = Knot::corner(p(-60.0, 240.0));
+        let mut h = harness(vec![edited]);
+        let selection = if selected { sel(2, &[(0, 0)]) } else { sel(2, &[(1, 0)]) };
+        h.update(|st| (st.selection, st.revision) = (selection, revision));
+        h.fixture.frame_shapes();
         let mut root = craft_ui::runtime::env::RootEnv::default();
         root.sizes = std::sync::Arc::new(craft_theme::AppSizes::parse(sizes).expect("the sizes parse"));
         h.fixture.root(root);
         let shapes = h.fixture.frame_shapes();
+        let count = shapes.iter().map(|shape| if let egui::Shape::Mesh(mesh) = shape { mesh.vertices.len() } else { 0 }).sum::<usize>();
+        if selected && revision.is_none() {
+            let inside_painted_end = h.screen(p(1.0, 190.0));
+            h.fixture.frame(vec![pointer::moved(inside_painted_end), pointer::press(inside_painted_end)]);
+            assert!(h.state.borrow().pressed_empty, "a press inside the wide handle's painted circle but past `reach` misses the handle");
+            assert!(h.state.borrow().changes.is_empty(), "the press starts no handle edit");
+        }
+        count
+    };
+    for revision in [None, Some(1)] {
+        assert!(
+            wide_vertices(true, revision) > wide_vertices(false, revision),
+            "{revision:?}: the edited path's wide handle end 10 points off the overlay draws"
+        );
+    }
+
+    let line_vertices = |anchor: Point, out: Point, selected: bool| {
+        let mut edited = path_b();
+        edited.subpaths[0].knots[0] = Knot::smooth(anchor, out);
+        edited.subpaths[1].knots[0] = Knot::corner(p(-60.0, 240.0));
+        let mut h = harness(vec![edited]);
+        h.update(|st| st.selection = if selected { sel(2, &[(0, 0)]) } else { sel(2, &[(1, 0)]) });
+        let shapes = h.fixture.frame_shapes();
         shapes.iter().map(|shape| if let egui::Shape::Mesh(mesh) = shape { mesh.vertices.len() } else { 0 }).sum::<usize>()
     };
-    assert!(vertices(true) > vertices(false), "the handle end 17.25 points off the overlay paints its feathered edge into it");
+    assert!(
+        line_vertices(p(-20_000.0, 200.0), p(20_000.0, 200.0), true) > line_vertices(p(-20_000.0, 200.0), p(20_000.0, 200.0), false),
+        "an edited path's handle line crossing the overlay with both ends off it draws"
+    );
+    assert_eq!(
+        line_vertices(p(-20_000.0, 200.0), p(-19_970.0, 170.0), true),
+        line_vertices(p(-20_000.0, 200.0), p(-19_970.0, 170.0), false),
+        "an edited path's handle wholly off the overlay adds nothing"
+    );
+}
+
+// Observe the other-path handle marks that survive culling, not the total mesh vertices: a selected anchor
+// can add vertices even when its handle was culled. Keep the selected geometry the same in both sides of each case.
+#[trial]
+fn the_feathered_edge_of_another_paths_handle_end_just_off_the_overlay_draws() {
+    use craft_draw::ui::pen::bezier::laid::take_other_marks;
+    let sizes = br#"{"all":{"size.handle.sm":32,"size.handle.md":32}}"#;
+    let marks = |out_x: f64, feather_px: f32, layer_scale: f32, revision: Option<u64>| {
+        let mut other = path_b();
+        other.subpaths[0].knots[0] = Knot::smooth(p(-60.0, 200.0), p(out_x, 200.0));
+        let mut h = harness(vec![path_a(), other]);
+        h.update(|st| (st.selection, st.revision) = (sel(1, &[(0, 1)]).also(2, vec![kr(0)]), revision));
+        let mut root = craft_ui::runtime::env::RootEnv::default();
+        root.sizes = std::sync::Arc::new(craft_theme::AppSizes::parse(sizes).expect("the sizes parse"));
+        h.fixture.root(root);
+        h.fixture.frame_shapes();
+        h.fixture.ctx().tessellation_options_mut(|options| options.feathering_size_in_pixels = feather_px);
+        if (layer_scale - 1.0).abs() > f32::EPSILON {
+            h.fixture.ctx().set_transform_layer(egui::LayerId::background(), egui::emath::TSTransform::from_scaling(layer_scale));
+        }
+        take_other_marks();
+        h.fixture.frame_shapes();
+        take_other_marks().expect("the overlay painted")
+    };
+    for revision in [None, Some(1)] {
+        assert_eq!(marks(-20.0, 1.0, 1.0, revision), 0, "{revision:?}: the ordinary feather cannot reach");
+        assert_eq!(marks(-20.0, 8.0, 1.0, revision), 1, "{revision:?}: a wider feather reaches the overlay");
+        assert_eq!(marks(-19.5, 1.0, 1.0, revision), 0, "{revision:?}: the ordinary scale cannot reach");
+        assert_eq!(marks(-19.5, 1.0, 0.25, revision), 1, "{revision:?}: shrinking the layer increases feather reach in its points");
+    }
+}
+
+// The Path Options' handle style shows: a solid handle end fills in the path's colour with no outline and a hollow one
+// as an unselected anchor with one, so the two look different.
+#[trial]
+fn solid_and_hollow_handle_ends_look_different() {
+    let painted_as = |style: HandleStyle| {
+        let mut h = two_paths();
+        h.update(|st| {
+            st.options.handles = style;
+            st.selection = sel(1, &[(0, 2)]);
+        });
+        format!("{:?}", h.fixture.frame_shapes())
+    };
+    assert_ne!(painted_as(HandleStyle::Solid), painted_as(HandleStyle::Hollow));
 }
 
 // One anchor selected over all paths shows its handles; one in each path is two, so none.
@@ -1161,6 +1386,69 @@ fn convert_bends_a_straight_segment_and_moves_a_fully_selected_path() {
     });
     h.drag(straight, vec2(0.0, FAR));
     assert!(matches!(h.last_change(), Some(PathEdit::BendSegment { path: 1, .. })), "{:?}", h.last_change());
+}
+
+/// PhotoCraft's Convert Point reach (storytold/photocraft#12748, #13174): an anchor 5 device pixels from the press is
+/// converted and one 6 px away is not, on every display scale. Without `anchor_reach_px` the theme's reach in points
+/// applies; Direct Selection and the shown handles keep it either way.
+#[trial]
+fn a_convert_anchor_reach_in_device_pixels_holds_on_every_display_scale() {
+    let anchor = p(60.0, 60.0);
+    let converts = |ppp: f32, px: f32, reach: Option<f32>| {
+        let mut h = two_paths();
+        h.fixture.pixels_per_point(ppp);
+        h.update(|st| (st.tool, st.anchor_reach_px) = (BezierTool::Convert, reach));
+        let at = h.screen(anchor) - vec2(px / ppp, 0.0);
+        h.drag(at, vec2(0.0, FAR));
+        let st = h.state.borrow();
+        match st.changes.last() {
+            Some(PathEdit::Convert { path: 1, knot, out: Some(_), .. }) if *knot == kr(0) => true,
+            None => false,
+            other => panic!("{px} px at display scale {ppp}: {other:?}"),
+        }
+    };
+    for ppp in [0.5, 0.75, 1.0, 1.25, 1.5, 2.0] {
+        assert!(converts(ppp, 5.0, Some(5.01)), "5 px at display scale {ppp}");
+        assert!(!converts(ppp, 6.0, Some(5.01)), "6 px at display scale {ppp}");
+    }
+    // The theme's reach is in points: 6 px at display scale 2 is 3 points, well inside it.
+    assert!(converts(2.0, 6.0, None), "without a pixel reach");
+
+    // Direct Selection keeps the theme's reach: 6 px at display scale 2 picks the anchor.
+    let mut h = two_paths();
+    h.fixture.pixels_per_point(2.0);
+    h.update(|st| (st.tool, st.anchor_reach_px) = (BezierTool::Direct, Some(5.01)));
+    let at = h.screen(anchor) - vec2(3.0, 0.0);
+    h.press_at(at);
+    h.release_at(at);
+    assert!(h.state.borrow().selection.has_anchor(1, kr(0)), "Direct Selection picks the anchor 6 px away");
+
+    // A shown handle keeps the theme's reach under Convert: 12 px (6 points) from it at display scale 2 drags it.
+    let mut h = two_paths();
+    h.fixture.pixels_per_point(2.0);
+    h.update(|st| (st.tool, st.anchor_reach_px, st.selection) = (BezierTool::Convert, Some(5.01), sel(1, &[(0, 2)])));
+    let at = h.screen(p(290.0, 100.0)) + vec2(6.0, 0.0);
+    h.drag(at, vec2(0.0, FAR));
+    assert!(matches!(h.last_change(), Some(PathEdit::MoveHandle { path: 1, side: HandleSide::Out, .. })), "{:?}", h.last_change());
+}
+
+/// With a revision the overlay keeps its parts from pass to pass; the Convert reach in device pixels is part of what
+/// they were kept for, so after the display scale changes the anchors' parts cover the new reach.
+#[trial]
+fn a_kept_convert_reach_follows_the_display_scale() {
+    let anchor = p(60.0, 60.0);
+    let mut h = two_paths();
+    h.update(|st| (st.tool, st.anchor_reach_px, st.revision) = (BezierTool::Convert, Some(5.01), Some(1)));
+    // At display scale 0.5, 5 px are 10 points, past the theme's reach the parts were kept with at display scale 1.
+    h.fixture.pixels_per_point(0.5);
+    h.fixture.settle();
+    let at = h.screen(anchor) - vec2(5.0 / 0.5, 0.0);
+    h.drag(at, vec2(0.0, FAR));
+    assert!(
+        matches!(h.last_change(), Some(PathEdit::Convert { path: 1, knot, out: Some(_), .. }) if knot == kr(0)),
+        "5 px at display scale 0.5 after a pass at 1: {:?}",
+        h.last_change()
+    );
 }
 
 // Delete reports the selected anchors with `segments` true under the tools that delete anchors; under Anchors and Auto
@@ -1726,6 +2014,61 @@ fn the_anchor_tools_take_no_press_off_the_paths_and_show_their_own_cursor() {
     assert_eq!(cursor_at(&mut h, egui::Modifiers::NONE), Some(Cursor::Painted(PaintedCursor::Crosshair)));
 }
 
+// A secondary click on empty canvas under the tools whose parts cover the canvas (Direct Selection's marquee, Add and
+// Delete Anchor's background) is the overlay's to report, for the host's path menu without a point entry, and goes to no
+// one else; one on a path part is still reported with its hit. Convert Point covers nothing and leaves it to the
+// canvas's tool.
+#[trial]
+fn a_secondary_click_on_empty_canvas_is_reported_for_the_host_menu() {
+    let right_click = |h: &mut Harness, at: Pos2| {
+        h.fixture.frame(vec![pointer::moved(at)]);
+        h.fixture.frame(vec![pointer::secondary(at, true)]);
+        h.fixture.frame(vec![pointer::secondary(at, false)]);
+        h.fixture.settle();
+    };
+    let tools = [
+        (BezierTool::Direct, Some(PathTool::DirectSelection)),
+        (BezierTool::AddAnchor, Some(PathTool::AddAnchor)),
+        (BezierTool::DeleteAnchor, Some(PathTool::DeleteAnchor)),
+    ];
+    for (tool, canvas_tool) in tools {
+        let mut h = two_paths();
+        h.update(|st| {
+            st.tool = tool;
+            st.canvas_tool = canvas_tool;
+            st.selection = sel(1, &[]);
+        });
+        let empty = h.screen(p(320.0, 250.0));
+        right_click(&mut h, empty);
+        {
+            let st = h.state.borrow();
+            assert_eq!(st.empty_contexts, vec![empty], "{tool:?}");
+            assert!(st.contexts.is_empty() && st.host_contexts.is_empty(), "{tool:?}: {:?} {:?}", st.contexts, st.host_contexts);
+        }
+        let anchor = h.screen(p(160.0, 60.0));
+        right_click(&mut h, anchor);
+        let st = h.state.borrow();
+        assert_eq!(st.empty_contexts.len(), 1, "{tool:?}: a click on a part is not empty canvas's");
+        assert!(
+            matches!(st.contexts.as_slice(), [(BezierHit::Anchor { path: 1, knot, .. }, at)] if *knot == kr(1) && *at == anchor),
+            "{tool:?}: {:?}",
+            st.contexts
+        );
+    }
+
+    let mut h = two_paths();
+    h.update(|st| {
+        st.tool = BezierTool::Convert;
+        st.canvas_tool = Some(PathTool::ConvertPoint);
+        st.selection = sel(1, &[]);
+    });
+    let empty = h.screen(p(320.0, 250.0));
+    right_click(&mut h, empty);
+    let st = h.state.borrow();
+    assert!(st.empty_contexts.is_empty() && st.contexts.is_empty(), "{:?} {:?}", st.empty_contexts, st.contexts);
+    assert_eq!(st.host_contexts, vec![empty], "Convert Point leaves the click to the canvas's tool");
+}
+
 // A Direct Selection marquee is a gesture like the other drags: it begins with its drag, a release commits it with the
 // anchors inside selected, and Escape cancels it and selects nothing.
 #[trial]
@@ -1957,6 +2300,143 @@ fn the_alone_flag_latches_at_the_press_and_survives_alt_released_mid_drag() {
     assert!(matches!(st.changes.last(), Some(PathEdit::Convert { path: 2, out: Some(_), alone: false, .. })), "{:?}", st.changes);
     let k = st.paths[1].subpaths[0].knots[1];
     assert!(near(k.out_ctrl, p(190.0, 230.0)) && near(k.in_ctrl, p(90.0, 170.0)) && k.smooth, "the mid-drag ⌥ does not latch: {k:?}");
+}
+
+/// The overlay's tool for the host's `tool` with `mods` held, as [`PathMode::resolve`] gives it; with ⌘ the pen draft,
+/// while `drawing`, shows and takes no press.
+fn resolved(tool: PathTool, mods: Mods, drawing: bool) -> BezierTool {
+    let mode = PathMode::resolve(tool, mods, drawing, true);
+    assert!(!mode.draft_senses && mode.draft.is_some() == drawing, "{tool:?}: {mode:?}");
+    mode.bezier
+}
+
+const CMD_ALT: Mods = Mods { cmd: true, alt: true, ..Mods::NONE };
+
+/// The cursor over `at` with `mods` held.
+fn cursor_over(h: &mut Harness, at: Point, mods: egui::Modifiers) -> Option<craft_behavior::Cursor> {
+    let at = h.screen(at);
+    h.fixture.hold(mods);
+    h.fixture.frame(vec![pointer::moved(at)]);
+    h.fixture.frame(Vec::new());
+    h.fixture.hold(egui::Modifiers::NONE);
+    craft_ui::runtime::cursor::current(h.fixture.ctx())
+}
+
+// The Pen with ⌘⌥ is Convert Point over anchors and handles, as Photoshop's is (⌘ makes it Direct Selection, whose
+// ⌘⌥ over an anchor is Convert Point): the cursor there is Convert Point's, a drag from a corner anchor pulls out its
+// handles and a drag of a handle moves that handle alone. With ⌘ alone the same drag moves the anchor.
+#[trial]
+fn command_option_under_the_pen_converts_anchors_and_handles() {
+    let cmd_alt = egui::Modifiers::COMMAND | egui::Modifiers::ALT;
+    let (corner, empty) = (p(160.0, 60.0), p(320.0, 250.0));
+    let mut h = two_paths();
+    h.update(|st| (st.tool, st.canvas_tool) = (BezierTool::Convert, Some(PathTool::ConvertPoint)));
+    let convert_cursor = cursor_over(&mut h, empty, egui::Modifiers::NONE);
+    assert!(convert_cursor.is_some());
+
+    let mut h = two_paths();
+    h.update(|st| st.tool = resolved(PathTool::Pen, CMD_ALT, false));
+    assert_eq!(cursor_over(&mut h, corner, cmd_alt), convert_cursor);
+    let at = h.screen(corner);
+    h.fixture.hold(cmd_alt);
+    h.drag(at, vec2(FAR, FAR));
+    h.fixture.hold(egui::Modifiers::NONE);
+    {
+        let st = h.state.borrow();
+        assert!(matches!(st.changes.last(), Some(PathEdit::Convert { path: 1, out: Some(_), .. })), "{:?}", st.changes);
+        let k = st.paths[0].subpaths[0].knots[1];
+        assert!(near(k.anchor, corner) && !near(k.out_ctrl, corner) && !near(k.in_ctrl, corner) && k.smooth, "{k:?}");
+        assert_eq!(st.paths[1], path_b());
+    }
+
+    let (handle, other) = (p(290.0, 100.0), p(230.0, 20.0));
+    let mut h = two_paths();
+    h.update(|st| (st.tool, st.selection) = (resolved(PathTool::Pen, CMD_ALT, false), sel(1, &[(0, 2)])));
+    assert_eq!(cursor_over(&mut h, handle, cmd_alt), convert_cursor);
+    let at = h.screen(handle);
+    h.fixture.hold(cmd_alt);
+    h.drag(at, vec2(FAR, 0.0));
+    h.fixture.hold(egui::Modifiers::NONE);
+    {
+        let st = h.state.borrow();
+        assert!(matches!(st.changes.last(), Some(PathEdit::MoveHandle { path: 1, alone: true, .. })), "{:?}", st.changes);
+        let k = st.paths[0].subpaths[0].knots[2];
+        assert!(!near(k.out_ctrl, handle) && near(k.in_ctrl, other) && !k.smooth, "{k:?}");
+    }
+
+    let mut h = two_paths();
+    h.update(|st| st.tool = resolved(PathTool::Pen, Mods::CMD, false));
+    assert_ne!(cursor_over(&mut h, corner, egui::Modifiers::COMMAND), convert_cursor);
+    let at = h.screen(corner);
+    h.fixture.hold(egui::Modifiers::COMMAND);
+    h.drag(at, vec2(FAR, FAR));
+    h.fixture.hold(egui::Modifiers::NONE);
+    assert!(matches!(h.last_change(), Some(PathEdit::MoveAnchors { path: 1, anchors, .. }) if anchors == vec![kr(1)]), "{:?}", h.last_change());
+}
+
+// Direct Selection with ⌘⌥ is Convert Point over an anchor too: a click on a smooth anchor makes it a corner. So is the
+// ⌘⌥ of the Pen and the Curvature Pen on the path being drawn, which the host passes as a path that takes no copies.
+#[trial]
+fn command_option_converts_an_anchor_under_direct_selection_and_on_the_pen_draft() {
+    let smooth = p(260.0, 60.0);
+    for (tool, drawing) in [(PathTool::DirectSelection, false), (PathTool::Pen, true), (PathTool::Curvature, true)] {
+        let path = if drawing { path_a().copies(false) } else { path_a() };
+        let mut h = harness(vec![path]);
+        h.update(|st| st.tool = resolved(tool, CMD_ALT, drawing));
+        let at = h.screen(smooth);
+        h.fixture.hold(egui::Modifiers::COMMAND | egui::Modifiers::ALT);
+        h.press_at(at);
+        h.release_at(at);
+        h.fixture.hold(egui::Modifiers::NONE);
+        let st = h.state.borrow();
+        assert!(matches!(st.changes.last(), Some(PathEdit::Convert { path: 1, out: None, .. })), "{tool:?}: {:?}", st.changes);
+        let k = st.paths[0].subpaths[0].knots[2];
+        assert!(!k.smooth && near(k.in_ctrl, smooth) && near(k.out_ctrl, smooth), "{tool:?}: {k:?}");
+    }
+}
+
+// ⌘⌥ on a segment is Direct Selection's ⌥ under the Pen and under Direct Selection alike: a drag moves a copy of the
+// subpath, as Photoshop's ⌘⌥ drag copies the path (the ⌘ is the one that makes the pointer Direct Selection, not a
+// key held on top of ⌥), and a click selects the subpath. The pen draft takes no copies: its subpath moves.
+#[trial]
+fn command_option_on_a_segment_copies_its_subpath_under_the_pen_and_direct_selection() {
+    let cmd_alt = egui::Modifiers::COMMAND | egui::Modifiers::ALT;
+    let on_square = p(100.0, 200.0);
+    for tool in [PathTool::Pen, PathTool::DirectSelection] {
+        let mut h = harness(vec![path_b()]);
+        h.update(|st| st.tool = resolved(tool, CMD_ALT, false));
+        let at = h.screen(on_square);
+        h.fixture.hold(cmd_alt);
+        h.drag(at, vec2(0.0, 80.0));
+        h.fixture.hold(egui::Modifiers::NONE);
+        let st = h.state.borrow();
+        assert!(matches!(st.changes.last(), Some(PathEdit::DuplicateSubpath { path: 2, subpath: 0, .. })), "{tool:?}: {:?}", st.changes);
+        assert_eq!(st.paths[0].subpaths.len(), 3, "{tool:?}");
+        assert_eq!(st.paths[0].subpaths[..2], path_b().subpaths[..], "{tool:?}: the source stays");
+    }
+
+    let mut h = harness(vec![path_b()]);
+    h.update(|st| st.tool = resolved(PathTool::Pen, CMD_ALT, false));
+    let at = h.screen(on_square);
+    h.fixture.hold(cmd_alt);
+    h.press_at(at);
+    h.release_at(at);
+    h.fixture.hold(egui::Modifiers::NONE);
+    {
+        let st = h.state.borrow();
+        assert_eq!(st.selection, sel(2, &[(0, 0), (0, 1), (0, 2), (0, 3)]));
+        assert_eq!(st.paths, [path_b()]);
+    }
+
+    let mut h = harness(vec![path_b().copies(false)]);
+    h.update(|st| st.tool = resolved(PathTool::Pen, CMD_ALT, true));
+    let at = h.screen(on_square);
+    h.fixture.hold(cmd_alt);
+    h.drag(at, vec2(0.0, 80.0));
+    h.fixture.hold(egui::Modifiers::NONE);
+    let st = h.state.borrow();
+    assert!(matches!(st.changes.last(), Some(PathEdit::MoveAnchors { path: 2, anchors, .. }) if anchors.len() == 4), "{:?}", st.changes);
+    assert_eq!(st.paths[0].subpaths.len(), 2);
 }
 
 // The arrow keys nudge the selected anchors, ⇧ by a larger step; each press is one edit, and with the path targeted
@@ -2780,6 +3260,146 @@ fn delete_anchor_cursor_matches_the_shown_hit_and_modifiers() {
     assert_eq!(at(&mut h, empty, egui::Modifiers::NONE), Some(Cursor::Painted(PaintedCursor::Crosshair)));
 }
 
+// The app resolves modifiers before building the overlay: Command/Ctrl edits with Direct, while the selected
+// Delete Anchor tool still owns the black-arrow cursor. The older cursor trial kept Delete as the edit tool.
+#[trial]
+fn resolved_delete_anchor_keeps_its_cursor_without_changing_direct_edits() {
+    use craft_behavior::{Cursor, CursorBadge, PaintedCursor};
+    let mut h = two_paths();
+    h.update(|st| {
+        st.resolved_from = Some(PathTool::DeleteAnchor);
+        st.canvas_tool = Some(PathTool::DeleteAnchor);
+    });
+    let at = |h: &mut Harness, point: Point, mods: egui::Modifiers| {
+        let screen = h.screen(point);
+        h.fixture.hold(mods).frame(vec![pointer::moved(screen)]).frame(Vec::new());
+        let cursor = craft_ui::runtime::cursor::current(h.fixture.ctx());
+        h.fixture.hold(egui::Modifiers::NONE);
+        cursor
+    };
+    let anchor = p(160.0, 60.0);
+    for mods in [
+        egui::Modifiers::COMMAND,
+        #[cfg(not(target_os = "macos"))]
+        egui::Modifiers::CTRL,
+        #[cfg(not(target_os = "macos"))]
+        egui::Modifiers { ctrl: true, command: true, ..egui::Modifiers::NONE },
+    ] {
+        for point in [anchor, p(110.0, 60.0), p(320.0, 250.0)] {
+            assert_eq!(at(&mut h, point, mods), Some(Cursor::Painted(PaintedCursor::arrow(false))), "{mods:?}, {point:?}");
+        }
+    }
+    // With ⌥ too the edit tool is DirectConvert: Convert Point's cursor over an anchor, Delete Anchor's off it.
+    let cmd_alt = egui::Modifiers::COMMAND | egui::Modifiers::ALT;
+    for point in [p(110.0, 60.0), p(320.0, 250.0)] {
+        assert_eq!(at(&mut h, point, cmd_alt), Some(Cursor::Painted(PaintedCursor::arrow(false))), "{point:?}");
+    }
+    assert!(matches!(at(&mut h, anchor, cmd_alt), Some(Cursor::Painted(PaintedCursor::Tool { badge: None, .. }))));
+    h.update(|st| st.precise = true);
+    assert_eq!(at(&mut h, anchor, egui::Modifiers::COMMAND), Some(Cursor::Painted(PaintedCursor::Crosshair)));
+    for point in [p(110.0, 60.0), p(320.0, 250.0)] {
+        assert_eq!(at(&mut h, point, cmd_alt), Some(Cursor::Painted(PaintedCursor::Crosshair)), "{point:?}");
+    }
+    h.update(|st| st.precise = false);
+    assert!(matches!(
+        at(&mut h, anchor, egui::Modifiers::NONE),
+        Some(Cursor::Painted(PaintedCursor::Tool { badge: Some(CursorBadge::Subtract), .. }))
+    ));
+
+    let before = h.state.borrow().paths.clone();
+    let from = h.screen(anchor);
+    h.fixture.hold(egui::Modifiers::COMMAND);
+    h.drag(from, vec2(20.0, 10.0));
+    let st = h.state.borrow();
+    assert!(st.deletes.is_empty() && st.inserts.is_empty(), "the cursor hint never performs an anchor-tool edit");
+    assert_eq!(st.paths[0].subpaths[0].knots.len(), before[0].subpaths[0].knots.len());
+    assert!(near(st.paths[0].subpaths[0].knots[1].anchor, anchor + Vec2::new(20.0, 10.0)), "Command drags the anchor with Direct Selection");
+    assert_eq!((st.seen.first(), st.seen.last()), (Some(&Seen::Begin), Some(&Seen::Commit)));
+}
+
+// A drag does what its press began, so the keys pressed or released while it runs leave its cursor alone (PhotoCraft
+// #27047); the release gives the cursor back to the keys held then.
+#[trial]
+fn a_drag_keeps_the_cursor_of_its_press_until_the_release() {
+    use egui::Modifiers;
+    let now = |h: &Harness| craft_ui::runtime::cursor::current(h.fixture.ctx());
+    let (none, alt, cmd) = (Modifiers::NONE, Modifiers::ALT, Modifiers::COMMAND);
+    let (anchor, handle, segment) = (p(260.0, 60.0), p(290.0, 100.0), p(110.0, 60.0));
+    // The tool, the part pressed, the keys at the press and the keys during the drag.
+    let cases = [
+        (PathTool::AddAnchor, segment, none, alt),
+        (PathTool::AddAnchor, segment, none, cmd),
+        (PathTool::AddAnchor, segment, alt, none),
+        (PathTool::AddAnchor, segment, cmd, none),
+        (PathTool::AddAnchor, anchor, none, alt),
+        (PathTool::AddAnchor, handle, none, alt),
+        (PathTool::DeleteAnchor, segment, none, alt),
+        (PathTool::DeleteAnchor, segment, alt, none),
+        (PathTool::DeleteAnchor, segment, cmd, none),
+        (PathTool::DeleteAnchor, handle, none, alt),
+        (PathTool::ConvertPoint, anchor, none, cmd),
+        (PathTool::ConvertPoint, anchor, cmd | alt, cmd),
+        (PathTool::ConvertPoint, handle, none, cmd),
+        (PathTool::DirectSelection, anchor, none, cmd),
+        (PathTool::DirectSelection, segment, none, cmd),
+    ];
+    for (source, part, at_press, during) in cases {
+        let case = format!("{source:?} at {part:?}: {at_press:?}, then {during:?}");
+        let mut h = two_paths();
+        h.update(|st| {
+            (st.resolved_from, st.canvas_tool) = (Some(source), Some(source));
+            // The handles show for a selected anchor.
+            st.selection = if part == segment { PathSelection::default() } else { sel(1, &[(0, 2)]) };
+        });
+        let from = h.screen(part);
+        h.fixture.hold(at_press);
+        h.move_to(from);
+        h.fixture.frame(Vec::new());
+        let hovered = now(&h);
+        h.press_at(from);
+        h.move_to(from + vec2(FAR, FAR));
+        h.fixture.frame(Vec::new());
+        assert_eq!(now(&h), hovered, "{case}: the drag starts");
+        h.fixture.hold(during);
+        h.move_to(from + vec2(FAR, FAR) * 2.0);
+        h.fixture.frame(Vec::new());
+        assert_eq!(now(&h), hovered, "{case}: the keys change");
+        assert_eq!(h.state.borrow().seen.first(), Some(&Seen::Begin), "{case}: a drag runs");
+        if hovered.is_some() {
+            h.update(|st| st.precise = true);
+            assert_eq!(now(&h), Some(craft_behavior::Cursor::Painted(craft_behavior::PaintedCursor::Crosshair)), "{case}: precise cursors");
+            h.update(|st| st.precise = false);
+        }
+        h.release_at(from + vec2(FAR, FAR) * 2.0);
+        if matches!(source, PathTool::AddAnchor | PathTool::DeleteAnchor) {
+            // A segment of the other path, where the keys change the cursor.
+            let beside = h.screen(p(100.0, 200.0));
+            let released = [none, alt].map(|keys| {
+                h.fixture.hold(keys);
+                h.move_to(beside);
+                h.fixture.frame(Vec::new());
+                now(&h)
+            });
+            assert_ne!(released[0], released[1], "{case}: the keys choose the cursor again");
+        }
+        h.fixture.hold(none);
+    }
+}
+
+#[trial]
+fn a_cursor_origin_hint_does_not_change_ordinary_direct_selection() {
+    let mut h = two_paths();
+    h.update(|st| st.canvas_tool = Some(PathTool::DirectSelection));
+    let cursor = |h: &mut Harness| {
+        h.move_to(h.screen(p(160.0, 60.0)));
+        h.fixture.frame(Vec::new());
+        craft_ui::runtime::cursor::current(h.fixture.ctx())
+    };
+    let ordinary = cursor(&mut h);
+    h.update(|st| st.resolved_from = Some(PathTool::DirectSelection));
+    assert_eq!(cursor(&mut h), ordinary, "other Direct tools retain their cursor policy");
+}
+
 /// The number of stroked lines among `shapes` that `keep` picks, and the farthest any of them reaches past the box of
 /// its own points once tessellated, in line widths. SVG's default miter limit of 4 widths keeps it at 2 or less.
 pub(crate) fn line_reach(shapes: Vec<egui::Shape>, keep: impl Fn(&egui::epaint::PathShape) -> bool) -> (usize, f32) {
@@ -2866,4 +3486,71 @@ fn handle_lines_lie_under_the_anchor_marks() {
         let first_mark = *marks.first().unwrap_or_else(|| panic!("{what} is painted"));
         assert!(first_mark > last_line, "{what} (from triangle {first_mark}) is painted over every handle line (the last at {last_line})");
     }
+}
+
+/// An open wave of four smooth anchors. The third one's in handle is short, so its end lies within a press's reach of
+/// the anchor, as most handles do on a zoomed-out canvas.
+fn wave() -> EditPath {
+    let knots = vec![
+        Knot::smooth(p(60.0, 150.0), p(100.0, 100.0)),
+        Knot::smooth(p(200.0, 150.0), p(240.0, 200.0)),
+        Knot::new(p(340.0, 150.0), p(335.0, 146.0), p(380.0, 182.0), true),
+        Knot::smooth(p(480.0, 150.0), p(520.0, 200.0)),
+    ];
+    EditPath::new(1, vec![EditSubpath::new(knots, false)])
+}
+
+// Direct Selection's anchors and handle ends compete by distance: a press on an anchor takes it even where a shown
+// handle end reaches it, the anchor's own or another's, and a press on the handle end still takes the handle. With
+// the second anchor selected and its out handle just dragged, a click on the third anchor selects it, and the third
+// anchor's out handle, shown now, drags. Before, the handle end within reach took the press, so the neighbour stayed
+// unselected and a press where its out handle would be bent the segment instead.
+#[trial]
+fn a_press_on_an_anchor_takes_it_over_a_shown_handle_end_within_reach() {
+    let click = |h: &mut Harness, at: Pos2| {
+        h.press_at(at);
+        h.release_at(at);
+    };
+    let (second, third) = (p(200.0, 150.0), p(340.0, 150.0));
+    let short_in = p(335.0, 146.0);
+    // Where the second anchor's out handle is dragged: a little way, or to just beside the third anchor.
+    for to in [p(250.0, 210.0), p(336.0, 153.0)] {
+        let mut h = harness(vec![wave()]);
+        let at = h.screen(second);
+        click(&mut h, at);
+        let out = h.screen(p(240.0, 200.0));
+        let target = h.screen(to);
+        h.drag(out, target - out);
+        assert!(matches!(h.last_change(), Some(PathEdit::MoveHandle { knot, side: HandleSide::Out, .. }) if knot == kr(1)), "{:?}", h.last_change());
+        assert_eq!(h.state.borrow().selection, sel(1, &[(0, 1)]));
+        {
+            let st = h.state.borrow();
+            let view = st.view.expect("shown");
+            let test = |at: Point| BezierOverlay::hit_test(&st.paths, &st.selection, HandlesShown::Selected, &view, view.to_screen(at), 8.0);
+            assert!(matches!(test(third), Some(BezierHit::Anchor { knot, .. }) if knot == kr(2)), "{to:?}: {:?}", test(third));
+            assert!(
+                matches!(test(short_in), Some(BezierHit::Handle { knot, side: HandleSide::In, .. }) if knot == kr(2)),
+                "{to:?}: {:?}",
+                test(short_in)
+            );
+        }
+        let at = h.screen(third);
+        click(&mut h, at);
+        assert_eq!(h.state.borrow().selection, sel(1, &[(0, 2)]), "{to:?}: the click on the third anchor selects it");
+        let far_out = h.screen(p(380.0, 182.0));
+        h.drag(far_out, vec2(0.0, FAR));
+        assert!(
+            matches!(h.last_change(), Some(PathEdit::MoveHandle { knot, side: HandleSide::Out, .. }) if knot == kr(2)),
+            "{to:?}: the third anchor's out handle drags: {:?}",
+            h.last_change()
+        );
+    }
+
+    // The short handle's end itself still takes the press.
+    let mut h = harness(vec![wave()]);
+    h.update(|st| st.selection = sel(1, &[(0, 1)]));
+    let at = h.screen(short_in);
+    h.drag(at, vec2(-FAR, 0.0));
+    assert!(matches!(h.last_change(), Some(PathEdit::MoveHandle { knot, side: HandleSide::In, .. }) if knot == kr(2)), "{:?}", h.last_change());
+    assert_eq!(h.state.borrow().selection, sel(1, &[(0, 1)]), "a handle drag keeps the selection");
 }

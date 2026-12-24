@@ -14,6 +14,9 @@ use egui::{CornerRadius, Pos2, Rect, Response, Vec2};
 const ICON_BOX: f32 = 24.0;
 /// Two mapped tip axes are equal and square within this much of their squared length.
 const ISOTROPY_TOLERANCE: f32 = 0.001;
+/// A soft round tip counts as [`PaintedCursor::SMALL_TIP`] across within this much of its reach, in points: the zoom's
+/// rounding does not decide.
+const SMALL_TIP_TOLERANCE: f32 = 0.001;
 /// No length.
 const NO_LENGTH: f32 = 0.0;
 
@@ -101,7 +104,9 @@ impl BrushCursorOptions {
 /// 6. A circle or an outline narrower than [`PaintedCursor::SMALL_TIP`] across (its farthest point nearer than half
 ///    that to the hotspot) of a tip whose diameter on screen is also under it: a [`SmallTip`](PaintedCursor::SmallTip), the outline (at least a
 ///    [`SMALL_TIP_DOT`](PaintedCursor::SMALL_TIP_DOT) dot) inside four crosshair arms that leave it clear, as the
-///    reference application shows a tip too small to read (photocraft#13602). A non-finite outline: the crosshair.
+///    reference application shows a tip too small to read (photocraft#13602). A soft round tip, whose full reach lies
+///    beyond its diameter, is one at exactly [`PaintedCursor::SMALL_TIP`] across too (photocraft#25432). A non-finite
+///    outline: the crosshair.
 ///
 /// A [`badge`](Self::badge) rides on whichever pointer rules 1 to 6 give: in the Standard icon's own slot, beside the
 /// crosshair or a small tip, centred on the hotspot inside a circle or an outline; the hidden pointer of a pixel tip has none. A
@@ -285,7 +290,12 @@ impl<'a> BrushCursor<'a> {
         // The tip's own size decides, not only the ring: a soft tip's Normal ring lies well inside a tip that is
         // readable on screen.
         let reach = extent.max(semi_major(unit_axes));
-        if reach < PaintedCursor::SMALL_TIP / 2.0 || extent <= NO_LENGTH {
+        let limit = PaintedCursor::SMALL_TIP / 2.0;
+        // The reference application shows a soft tip exactly at the limit small as well; hard and shaped tips there
+        // were not measured and keep their outline.
+        let soft = matches!(&self.tip.outline, BrushTipOutline::Round { full_radius, .. } if sanitize(*full_radius) > unit);
+        let small = reach < limit || (soft && reach <= limit + SMALL_TIP_TOLERANCE);
+        if small || extent <= NO_LENGTH {
             return small_tip(rings, extent).weighted(options.outline_weight).marked(false, self.badge).toned(self.tone);
         }
         let mut rings = rings;

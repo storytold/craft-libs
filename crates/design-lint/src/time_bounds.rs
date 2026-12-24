@@ -188,6 +188,11 @@ fn usage() -> ExitCode {
 /// The findings of rising files, a line per rising and per falling file, a closing line, and the exit code: 1 when a
 /// count rose or a file does not parse, else 0.
 pub fn render_check(baseline: &Baseline, report: &Report, baseline_path: &Path) -> (String, u8) {
+    render_named_check("time-bounds", baseline, report, baseline_path)
+}
+
+/// [`render_check`] with the name of the command that the closing line starts with.
+pub(crate) fn render_named_check(command: &str, baseline: &Baseline, report: &Report, baseline_path: &Path) -> (String, u8) {
     let check = baseline.check(report);
     let now = Baseline::from_report(report);
     let shown = baseline_path.display();
@@ -206,13 +211,9 @@ pub fn render_check(baseline: &Baseline, report: &Report, baseline_path: &Path) 
     }
     let code = check.exit_code();
     let verdict = if code == 0 { "ok" } else { "failed" };
-    let _ = writeln!(
-        out,
-        "time-bounds: {verdict}: {} findings now, {} in the baseline, {} files rising",
-        check.now,
-        check.baseline,
-        check.increases.len()
-    );
+    // A file can rise in more than one rule.
+    let rising = check.increases.iter().map(|i| &i.path).collect::<HashSet<_>>().len();
+    let _ = writeln!(out, "{command}: {verdict}: {} findings now, {} in the baseline, {rising} files rising", check.now, check.baseline);
     (out, code)
 }
 
@@ -221,46 +222,64 @@ pub fn render_check(baseline: &Baseline, report: &Report, baseline_path: &Path) 
 /// finding or declare an out-of-line module. It reports syntax errors in those files as `parse` findings.
 /// It reports files over 16 MiB as `parse` findings before reading them.
 pub fn check_time_bounds(root: &Path) -> Result<Report, Error> {
-    let mut paths = Vec::new();
-    crate::collect_files(&root.join("crates"), &mut paths, &|path| {
-        path.extension().is_some_and(|e| e == "rs") || path.file_name().is_some_and(|name| name == "Cargo.toml")
-    })?;
-    let mut manifests = vec![root.join("Cargo.toml")];
+    let Sources { texts, targets, mut report } = Sources::read(root)?;
     let mut files = Vec::new();
-    let mut report = Report::default();
-    for path in paths {
-        let relative = normalize(path.strip_prefix(root).unwrap_or(&path));
-        if relative.components().any(|c| c.as_os_str() == "fixtures") {
-            continue;
-        }
-        if path.file_name().is_some_and(|name| name == "Cargo.toml") {
-            manifests.push(path);
-            continue;
-        }
-        match read_source(&path, "Rust source").map_err(|source| Error::Io { path, source })? {
-            Ok(src) if needs_parse(&src) => {
-                report.files += 1;
-                match syn::parse_file(&src) {
-                    Ok(tree) => files.push(Source { relative, src, tree }),
-                    Err(e) => report.findings.push(Finding { path: relative, ..parse_finding(&e) }),
-                }
-            }
-            Ok(_) => {}
-            Err(finding) => report.findings.push(Finding { path: relative, ..finding }),
+    for (relative, src) in texts.into_iter().filter(|(_, src)| needs_parse(src)) {
+        report.files += 1;
+        match syn::parse_file(&src) {
+            Ok(tree) => files.push((FileModules::of(&relative, &tree), src, tree)),
+            Err(e) => report.findings.push(Finding { path: relative, ..parse_finding(&e) }),
         }
     }
-    let targets = explicit_targets(root, &manifests, &mut report)?;
-    let tests = test_files(&files, &targets);
-    for (file, test) in files.into_iter().zip(tests) {
-        let (findings, markers) = analyze_parsed(&file.src, &file.tree, test);
+    let tests = test_files(&files.iter().map(|(modules, ..)| modules).collect::<Vec<_>>(), &targets);
+    for ((modules, src, tree), test) in files.into_iter().zip(tests) {
+        let (findings, markers) = analyze_parsed(&src, &tree, test);
         report.markers += markers;
         for mut finding in findings {
-            finding.path.clone_from(&file.relative);
+            finding.path.clone_from(&modules.relative);
             report.findings.push(finding);
         }
     }
     report.findings.sort_by(|a, b| (&a.path, a.line, a.column).cmp(&(&b.path, b.line, b.column)));
     Ok(report)
+}
+
+/// The `.rs` files under `<root>/crates`, except those in `fixtures` folders, before they are parsed.
+pub(crate) struct Sources {
+    /// Each file's path from the root, and its text.
+    pub texts: Vec<(PathBuf, String)>,
+    /// The targets that a `Cargo.toml` names by path, and whether each is a test.
+    pub targets: HashMap<PathBuf, bool>,
+    /// A `parse` finding for each file that is too large to read.
+    pub report: Report,
+}
+
+impl Sources {
+    pub(crate) fn read(root: &Path) -> Result<Self, Error> {
+        let mut paths = Vec::new();
+        crate::collect_files(&root.join("crates"), &mut paths, &|path| {
+            path.extension().is_some_and(|e| e == "rs") || path.file_name().is_some_and(|name| name == "Cargo.toml")
+        })?;
+        let mut manifests = vec![root.join("Cargo.toml")];
+        let mut texts = Vec::new();
+        let mut report = Report::default();
+        for path in paths {
+            let relative = normalize(path.strip_prefix(root).unwrap_or(&path));
+            if relative.components().any(|c| c.as_os_str() == "fixtures") {
+                continue;
+            }
+            if path.file_name().is_some_and(|name| name == "Cargo.toml") {
+                manifests.push(path);
+                continue;
+            }
+            match read_source(&path, "Rust source").map_err(|source| Error::Io { path, source })? {
+                Ok(src) => texts.push((relative, src)),
+                Err(finding) => report.findings.push(Finding { path: relative, ..finding }),
+            }
+        }
+        let targets = explicit_targets(root, &manifests, &mut report)?;
+        Ok(Self { texts, targets, report })
+    }
 }
 
 fn read_source(path: &Path, kind: &str) -> io::Result<Result<String, Finding>> {
@@ -300,10 +319,24 @@ pub fn analyze_time_bounds(src: &str, test_file: bool) -> Vec<Finding> {
     }
 }
 
-struct Source {
-    relative: PathBuf,
-    src: String,
-    tree: syn::File,
+/// What decides whether a file, and the files it declares, are test code.
+pub(crate) struct FileModules {
+    /// The file's path from the root.
+    pub relative: PathBuf,
+    /// Whether the file has an inner test attribute.
+    test: bool,
+    /// The modules it declares in other files, when a plain declaration loads the file and when `#[path]` does.
+    declared: [Vec<ModDecl>; 2],
+}
+
+impl FileModules {
+    pub(crate) fn of(relative: &Path, tree: &syn::File) -> Self {
+        Self {
+            relative: relative.to_owned(),
+            test: tree.attrs.iter().any(is_test_attr),
+            declared: [false, true].map(|path_override| declared_modules(relative, tree, path_override)),
+        }
+    }
 }
 
 /// Whether a file can hold a finding or declare a module in another file. A finding needs a clock reading or a
@@ -376,7 +409,7 @@ fn after_block_comment(comment: &str) -> &str {
     ""
 }
 
-fn parse_finding(e: &syn::Error) -> Finding {
+pub(crate) fn parse_finding(e: &syn::Error) -> Finding {
     let start = e.span().start();
     Finding::new(PARSE, start.line.max(1), start.column + 1, start.line.max(1), e.to_string())
 }
@@ -410,14 +443,11 @@ fn explicit_targets(root: &Path, manifests: &[PathBuf], report: &mut Report) -> 
 }
 
 /// Which files are test code by path, by an inner attribute, or by a declaration in test code.
-fn test_files(files: &[Source], targets: &HashMap<PathBuf, bool>) -> Vec<bool> {
+pub(crate) fn test_files(files: &[&FileModules], targets: &HashMap<PathBuf, bool>) -> Vec<bool> {
     let index: HashMap<&Path, usize> = files.iter().enumerate().map(|(i, f)| (f.relative.as_path(), i)).collect();
-    let test: Vec<bool> = files
-        .iter()
-        .map(|f| targets.get(&f.relative).copied().unwrap_or(false) || is_test_source(&f.relative) || f.tree.attrs.iter().any(is_test_attr))
-        .collect();
-    let decls: Vec<_> = files.iter().map(|f| [declared_modules(f, false), declared_modules(f, true)]).collect();
-    let referenced: HashSet<&Path> = decls.iter().flatten().flatten().flat_map(|decl| decl.candidates.iter().map(PathBuf::as_path)).collect();
+    let test: Vec<bool> = files.iter().map(|f| targets.get(&f.relative).copied().unwrap_or(false) || is_test_source(&f.relative) || f.test).collect();
+    let referenced: HashSet<&Path> =
+        files.iter().flat_map(|f| &f.declared).flatten().flat_map(|decl| decl.candidates.iter().map(PathBuf::as_path)).collect();
     let roots = (0..files.len()).filter(|&i| !referenced.contains(files[i].relative.as_path()));
     // Each file can be reached through a plain declaration, a path override, or both.
     let mut visited = vec![[None; 2]; files.len()];
@@ -442,7 +472,7 @@ fn test_files(files: &[Source], targets: &HashMap<PathBuf, bool>) -> Vec<bool> {
                 continue;
             }
             *seen = Some(test);
-            for decl in &decls[i][layout] {
+            for decl in &files[i].declared[layout] {
                 let children = decl.candidates.iter().filter_map(|candidate| index.get(candidate.as_path()));
                 pending.extend(children.map(|&child| (child, decl.path_override, test || decl.test)));
             }
@@ -458,13 +488,12 @@ struct ModDecl {
     test: bool,
 }
 
-fn declared_modules(file: &Source, path_override: bool) -> Vec<ModDecl> {
-    let relative = &file.relative;
+fn declared_modules(relative: &Path, tree: &syn::File, path_override: bool) -> Vec<ModDecl> {
     let file_dir = relative.parent().unwrap_or(Path::new(""));
     let name = relative.file_name().and_then(|n| n.to_str()).unwrap_or_default();
     let dir = if path_override || name == "mod.rs" { file_dir.to_owned() } else { file_dir.join(relative.file_stem().unwrap_or_default()) };
     let mut out = Vec::new();
-    collect_mods(&file.tree.items, file_dir, &dir, false, false, &mut out);
+    collect_mods(&tree.items, file_dir, &dir, false, false, &mut out);
     out
 }
 
@@ -502,7 +531,7 @@ fn path_attr(attrs: &[Attribute]) -> Option<String> {
 }
 
 /// `path` with `.` dropped and `..` applied, without touching the file system.
-fn normalize(path: &Path) -> PathBuf {
+pub(crate) fn normalize(path: &Path) -> PathBuf {
     let mut out = PathBuf::new();
     for c in path.components() {
         match c {
@@ -535,8 +564,8 @@ fn analyze_parsed(src: &str, tree: &syn::File, test_file: bool) -> (Vec<Finding>
     scan.visit_file(tree);
     scan.findings.sort_by_key(|f| (f.line, f.column));
     scan.findings.dedup_by_key(|f| (f.line, f.column));
-    let markers = markers(src, &lines);
-    let findings = apply_markers(&markers, scan.findings, &scan.functions);
+    let markers = markers(&TIME_BOUND_FORM, src, &lines);
+    let findings = apply_markers(&TIME_BOUND_FORM, &markers, scan.findings, &scan.functions);
     (findings, markers.len())
 }
 
@@ -1400,14 +1429,14 @@ fn item_attrs(item: &Item) -> &[Attribute] {
 
 /// `#[test]`, `#[tokio::test]`, `#[rstest]`, `#[test_case(..)]`, `#[wasm_bindgen_test]` and other attributes named
 /// `test` or `*_test`.
-fn is_test_harness(attr: &Attribute) -> bool {
+pub(crate) fn is_test_harness(attr: &Attribute) -> bool {
     attr.path().segments.last().is_some_and(|s| {
         let name = s.ident.to_string();
         name == "test" || name == "rstest" || name == "test_case" || name.ends_with("_test")
     })
 }
 
-struct FunctionLines {
+pub(crate) struct FunctionLines {
     start: usize,
     start_column: usize,
     signature: usize,
@@ -1416,7 +1445,7 @@ struct FunctionLines {
     end_column: usize,
 }
 
-fn function_lines(attrs: &[Attribute], vis: &Visibility, sig: &syn::Signature, span: Span) -> FunctionLines {
+pub(crate) fn function_lines(attrs: &[Attribute], vis: &Visibility, sig: &syn::Signature, span: Span) -> FunctionLines {
     let signature = if matches!(vis, Visibility::Inherited) { sig.span().start().line } else { vis.span().start().line };
     let start = attrs.iter().find(|a| !a.path().is_ident("doc")).map_or(signature, |a| a.pound_token.span.start().line);
     let start_column = attrs.iter().find(|a| !a.path().is_ident("doc")).map_or_else(
@@ -1426,7 +1455,7 @@ fn function_lines(attrs: &[Attribute], vis: &Visibility, sig: &syn::Signature, s
     FunctionLines { start, start_column, signature, keyword: sig.fn_token.span.start().line, end: span.end().line, end_column: span.end().column }
 }
 
-fn bound_name(pat: &Pat) -> Option<String> {
+pub(crate) fn bound_name(pat: &Pat) -> Option<String> {
     match pat {
         Pat::Ident(p) => Some(p.ident.to_string()),
         Pat::Type(t) => bound_name(&t.pat),
@@ -1473,8 +1502,20 @@ fn snippet(lines: &[&str], line: usize, column: usize, end_line: usize, end_colu
     if end_line == line && part.chars().count() <= 100 { part.to_owned() } else { format!("{}...", part.chars().take(100).collect::<String>()) }
 }
 
-/// A `// time-bound: allow(..)` marker.
-struct Marker {
+/// How a rule's exemption comment is written and which rule reports a wrong one.
+pub(crate) struct MarkerForm {
+    /// The comment up to its reason, such as `time-bound: allow`.
+    pub prefix: &'static str,
+    /// The rule id of a marker that has no reason, is malformed, or covers nothing.
+    pub rule: &'static str,
+    /// What the marker covers, for the message of one that covers nothing.
+    pub covers: &'static str,
+}
+
+const TIME_BOUND_FORM: MarkerForm = MarkerForm { prefix: MARKER, rule: TIME_BOUND_MARKER, covers: "time bound" };
+
+/// An exemption comment, such as `// time-bound: allow(..)`.
+pub(crate) struct Marker {
     line: usize,
     column: usize,
     /// The next code line for a marker that stands alone.
@@ -1489,7 +1530,8 @@ impl Marker {
     }
 }
 
-fn apply_markers(markers: &[Marker], findings: Vec<Finding>, functions: &[FunctionLines]) -> Vec<Finding> {
+/// `findings`, sorted by position, without those that `markers` cover, and a finding for each wrong marker.
+pub(crate) fn apply_markers(form: &MarkerForm, markers: &[Marker], findings: Vec<Finding>, functions: &[FunctionLines]) -> Vec<Finding> {
     let mut used = vec![false; markers.len()];
     let mut out = Vec::new();
     let mut headers = HashMap::new();
@@ -1543,23 +1585,22 @@ fn apply_markers(markers: &[Marker], findings: Vec<Finding>, functions: &[Functi
     }
     for (marker, used) in markers.iter().zip(used) {
         let message = match &marker.reason {
-            None => "write the marker as `// time-bound: allow(<reason>)`".to_owned(),
+            None => format!("write the marker as `// {}(<reason>)`", form.prefix),
             Some(_) if !marker.has_reason() => {
-                "the marker needs a reason, `// time-bound: allow(<reason>)`; without one it covers nothing".to_owned()
+                format!("the marker needs a reason, `// {}(<reason>)`; without one it covers nothing", form.prefix)
             }
-            Some(_) if !used => "the marker covers no time bound; remove it".to_owned(),
+            Some(_) if !used => format!("the marker covers no {}; remove it", form.covers),
             Some(_) => continue,
         };
-        out.push(Finding::new(TIME_BOUND_MARKER, marker.line, marker.column, marker.line, message));
+        out.push(Finding::new(form.rule, marker.line, marker.column, marker.line, message));
     }
     out.sort_by_key(|f| (f.line, f.column));
     out
 }
 
-/// The `// time-bound: allow` markers in line comments, outside strings, character literals, block comments and doc
-/// comments.
-fn markers(src: &str, lines: &[&str]) -> Vec<Marker> {
-    if !src.contains(MARKER) {
+/// The markers of `form` in line comments, outside strings, character literals, block comments and doc comments.
+pub(crate) fn markers(form: &MarkerForm, src: &str, lines: &[&str]) -> Vec<Marker> {
+    if !src.contains(form.prefix) {
         return Vec::new();
     }
     let line_ends: Vec<_> = src
@@ -1578,7 +1619,7 @@ fn markers(src: &str, lines: &[&str]) -> Vec<Marker> {
             if after.starts_with('/') || after.starts_with('!') {
                 return None;
             }
-            let rest = after.trim_start().strip_prefix(MARKER)?;
+            let rest = after.trim_start().strip_prefix(form.prefix)?;
             let reason = rest.trim().strip_prefix('(').and_then(|r| r.strip_suffix(')')).map(|r| r.trim().to_owned());
             let next = text.chars().take(column).all(char::is_whitespace).then(|| {
                 let offset = line_ends[line - 1];

@@ -9,7 +9,7 @@ use craft_ui::runtime::commands::{self, CommandRef, CommandSet as _, CommandStat
 use craft_ui::runtime::frame;
 use craft_ui::testing::{Fixture, trial};
 use craft_ui::text::{NumberField, TextField};
-use egui::{Event, Id, Key, Modifiers, Vec2};
+use egui::{Event, Id, ImeEvent, Key, Modifiers, Vec2};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
@@ -124,6 +124,41 @@ fn undo_with_no_step_in_the_field_runs_the_app_command() {
     rig.fixture.command_state(EditCommands::Undo, CommandState::new().enabled(false));
     rig.fixture.settle();
     assert!(rig.disabled(EditCommands::Undo), "with neither the field nor the app able to undo, the toolbar's Undo is disabled");
+}
+
+/// While text is composed in the field, Undo and Redo are the field's, though it has no step for them: Redo does nothing,
+/// Undo takes the composition back, and neither runs the app's command, whether a toolbar, a menu or a key gave it.
+#[trial]
+fn undo_and_redo_while_text_is_composed_stay_in_the_field() {
+    let history = [EditCommands::Undo, EditCommands::Redo].map(|command| CommandRef::from(command).id);
+    let fired = |rig: &Rig| -> Vec<String> {
+        frame::take_output(rig.fixture.ctx()).fired.into_iter().map(|fired| fired.command.id).filter(|id| history.contains(id)).collect()
+    };
+    for from in ["the toolbar", "a menu before the UI", "a menu in the UI", "a key"] {
+        let mut rig = rig(true);
+        rig.fixture.frame(vec![Event::Ime(ImeEvent::Preedit { text: "7".to_owned(), active_range_chars: None })]).settle();
+        for (command, shown) in [(EditCommands::Redo, "hello7"), (EditCommands::Undo, "hello")] {
+            let ran = match from {
+                "the toolbar" => rig.press(command),
+                "a key" => {
+                    frame::take_output(rig.fixture.ctx());
+                    let shift = if command == EditCommands::Redo { Modifiers::SHIFT } else { Modifiers::NONE };
+                    rig.fixture.key(Key::Z, Modifiers::COMMAND | shift).settle();
+                    fired(&rig)
+                }
+                _ => {
+                    frame::take_output(rig.fixture.ctx());
+                    rig.menu.set(Some((command, from == "a menu in the UI")));
+                    rig.fixture.settle();
+                    fired(&rig)
+                }
+            };
+            assert_eq!(ran, Vec::<String>::new(), "{command:?} from {from} runs nothing of the app's");
+            let field = rig.fixture.by_label("Name").expect("the field");
+            assert_eq!(rig.fixture.tree().value_of(field.node), Some(shown), "after {command:?} from {from}");
+            assert_eq!(*rig.text.borrow(), "hello", "the app's value after {command:?} from {from}");
+        }
+    }
 }
 
 /// Enter hands the typing to the app as a committed value, which the app's Undo takes back. With the focus still in the
@@ -269,6 +304,30 @@ fn undo_after_a_step_key_runs_the_app_command() {
         assert_eq!(fired, vec![undo.clone()], "typed {typed}: Cmd+Z runs the app's Undo");
         assert_eq!(value.get(), Some(stepped), "typed {typed}: Cmd+Z leaves the stepped value to the app's Undo");
     }
+}
+
+/// The host rewrites the typed text as it arrives (here to upper case). The field's history would only put back the text
+/// the host has just rewritten, so Cmd+Z runs the app's Undo.
+#[trial]
+fn undo_after_the_host_rewrites_the_typing_runs_the_app_command() {
+    let undo = CommandRef::from(EditCommands::Undo).id;
+    let text = Rc::new(RefCell::new("HELLO".to_owned()));
+    let held = text.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        TextField::new("Name", Bind::bound(&mut *held.borrow_mut())).id_salt("name").show(ui);
+        let upper = held.borrow().to_uppercase();
+        *held.borrow_mut() = upper;
+    });
+    fixture.command_state(EditCommands::Undo, CommandState::new().enabled(true));
+    fixture.settle();
+    let field = fixture.by_label("Name").expect("the text field");
+    fixture.click(&field).key(Key::A, Modifiers::COMMAND).type_text("abc").advance(2.0).settle();
+    assert_eq!(*text.borrow(), "ABC", "the host rewrites the typing");
+    frame::take_output(fixture.ctx());
+    fixture.key(Key::Z, Modifiers::COMMAND).settle();
+    let fired: Vec<String> = frame::take_output(fixture.ctx()).fired.into_iter().map(|f| f.command.id).filter(|id| *id == undo).collect();
+    assert_eq!(fired, vec![undo], "Cmd+Z runs the app's Undo");
+    assert_eq!(*text.borrow(), "ABC", "Cmd+Z leaves the host's text in the field");
 }
 
 /// A system menu's Select All, then its Copy, each picked before the frame's UI, select the field's text and copy it

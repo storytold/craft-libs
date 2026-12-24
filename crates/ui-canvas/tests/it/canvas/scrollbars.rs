@@ -415,6 +415,65 @@ fn large_document_scrollbars(chrome: bool) -> (Fixture, Rc<Cell<CanvasView>>) {
     (fixture, view)
 }
 
+/// The bar parts a #4146 trial presses: the vertical thumb, its track below the thumb, and the down arrow when the
+/// document chrome shows one.
+const BAR_PARTS: [&str; 3] = ["thumb", "track", "arrow"];
+
+/// Large document scroll bars with `part` pressed and released and the pointer then moved over the canvas, or `None`
+/// for an arrow without the document chrome.
+fn after_bar_press(chrome: bool, part: &str) -> Option<(Fixture, Rc<Cell<CanvasView>>)> {
+    let (mut fixture, view) = large_document_scrollbars(chrome);
+    let track = fixture.by_label("Vertical scroll bar").expect("the vertical track").rect;
+    let at = match part {
+        "thumb" => track.center(),
+        "track" => pos2(track.center().x, track.bottom() - 4.0),
+        _ => fixture.by_label("Scroll down")?.center(),
+    };
+    fixture.frame(vec![pointer::moved(at)]).frame(vec![pointer::press(at)]).frame(vec![pointer::release(at)]).settle();
+    let canvas = view.get().rect.center();
+    fixture.frame(vec![pointer::moved(canvas)]).settle();
+    Some((fixture, view))
+}
+
+/// #4146: after a press on a bar's thumb, track or arrow, the wheel over the canvas still scrolls and zooms the view.
+#[trial]
+fn after_a_bar_press_the_wheel_over_the_canvas_still_scrolls_and_zooms() {
+    for chrome in [false, true] {
+        for part in BAR_PARTS {
+            let Some((mut fixture, view)) = after_bar_press(chrome, part) else { continue };
+            let before = view.get();
+            fixture.frame(vec![pointer::wheel(-30.0)]).settle();
+            let scrolled = view.get();
+            assert!(scrolled.center.y > before.center.y, "chrome {chrome}, {part}: the wheel scrolls the canvas: {before:?} -> {scrolled:?}");
+
+            fixture.frame(vec![egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Line,
+                delta: vec2(0.0, 1.0),
+                phase: egui::TouchPhase::Move,
+                modifiers: egui::Modifiers::ALT,
+                source: egui::MouseWheelSource::Wheel,
+            }]);
+            fixture.settle();
+            let zoomed = view.get();
+            assert!(zoomed.zoom > scrolled.zoom, "chrome {chrome}, {part}: Alt + wheel zooms the canvas: {scrolled:?} -> {zoomed:?}");
+        }
+    }
+}
+
+/// #4146: after a press on a bar's thumb, track or arrow, Page Down still pages the canvas.
+#[trial]
+fn after_a_bar_press_page_down_still_pages_the_canvas() {
+    for chrome in [false, true] {
+        for part in BAR_PARTS {
+            let Some((mut fixture, view)) = after_bar_press(chrome, part) else { continue };
+            let before = view.get();
+            fixture.key(egui::Key::PageDown, egui::Modifiers::NONE).settle();
+            let paged = view.get();
+            assert!(paged.center.y > before.center.y, "chrome {chrome}, {part}: Page Down pages the canvas: {before:?} -> {paged:?}");
+        }
+    }
+}
+
 /// photocraft#16006: a drag on a thumb moves the view on every pointer move until the release, not only on the first.
 #[trial]
 fn a_thumb_drag_follows_every_pointer_move() {

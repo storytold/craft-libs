@@ -196,6 +196,15 @@ pub struct PenCompanions {
 }
 
 impl PenCompanions {
+    /// The same companion filtering, with producer evidence kept on its original sample.
+    pub fn filter_reading(&mut self, time: u32, kind: u8, from_xwayland: bool, update: crate::ReadingUpdate) -> crate::ReadingUpdate {
+        let legacy = match update {
+            crate::ReadingUpdate::Keep => crate::pen::Update::Keep,
+            crate::ReadingUpdate::Set(reading) => crate::pen::Update::Set(reading.map(|reading| reading.sample)),
+        };
+        if matches!(self.filter(time, kind, from_xwayland, legacy), crate::pen::Update::Keep) { crate::ReadingUpdate::Keep } else { update }
+    }
+
     /// Passes `update`, the reading of a raw event at server time `time` with event type `kind`, on, except that
     /// another pointer of Xwayland's (`from_xwayland`) at the time and type of the last pen event is kept rather than
     /// ending the pen.

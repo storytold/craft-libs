@@ -91,7 +91,7 @@ pub(super) fn read<'a, 'i>(
                         .trim()
                         .parse()
                         .map_err(|_| error("invalid color keyframe time"))?;
-                    if !(0..=Tick::MAX.0).contains(&tick) {
+                    if !(Tick::MIN.0..=Tick::MAX.0).contains(&tick) {
                         return Err(error("color keyframe outside tick bounds"));
                     }
                     let value = convert(fields.next().ok_or_else(|| error("color keyframe missing value"))?, key)?;

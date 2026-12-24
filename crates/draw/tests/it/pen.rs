@@ -1,9 +1,11 @@
 //! The Pen and the Curvature Pen: anchors, handles, keys, Auto Add/Delete, the close cue and the tool's access
 //! node, driven through `ToolFixture`.
 
-use craft_behavior::kurbo::Point;
-use craft_behavior::{CanvasView, EditEvent};
+use craft_behavior::geometry::{SnapKind, SnapOptions, SnapTarget, SnapTargets};
+use craft_behavior::kurbo::{CubicBez, Line, ParamCurveNearest as _, Point, Vec2 as DocVec};
+use craft_behavior::{Axis, CanvasView, EditEvent};
 use craft_draw::ui::pen::{EditSubpath, Knot, PathOptionsSettings, PenDraft, PenEnd, PenEvent, PenMode, PenShape, PenTool};
+use craft_ui::canvas::Snap;
 use craft_ui::testing::{ToolFixture, trial};
 use egui::{Event, Modifiers, PointerButton, Pos2, Rect, vec2};
 
@@ -141,6 +143,58 @@ impl Pen {
 }
 
 #[trial]
+fn pen_arrows_nudge_the_last_anchor_and_handles_inside_the_drawing_gesture() {
+    let mut p = pen_with(PenTool::new(), |room| CanvasView::new(room, MIDDLE, 2.0));
+    p.click_doc(100.0, 100.0);
+    p.click_doc(140.0, 100.0);
+    let (from, to) = (p.at(180.0, 140.0), p.at(205.0, 145.0));
+    p.drag(from, to, Modifiers::NONE);
+    let before = p.draft();
+    let knot = before.knots[2];
+    assert_ne!(knot.anchor, knot.out_ctrl, "the last anchor has a handle");
+    let events = p.log.len();
+    p.fixture.fixture().key(egui::Key::ArrowRight, Modifiers::NONE);
+    p.fixture.fixture().key(egui::Key::ArrowUp, Modifiers::SHIFT);
+    p.sync();
+    let moved = p.draft();
+    let last = moved.knots[2];
+    assert_eq!(&moved.knots[..2], &before.knots[..2]);
+    assert_eq!(last.anchor - knot.anchor, DocVec::new(1.0, -10.0));
+    assert_eq!(last.in_ctrl - last.anchor, knot.in_ctrl - knot.anchor);
+    assert_eq!(last.out_ctrl - last.anchor, knot.out_ctrl - knot.anchor);
+    assert_eq!(last.smooth, knot.smooth);
+    assert!(!moved.closed);
+    assert!(matches!(p.kinds()[events..], ["update", "update"]));
+
+    p.fixture.fixture().key(egui::Key::Enter, Modifiers::NONE);
+    p.sync();
+    assert_eq!(p.filed().as_ref(), Some(&moved));
+    assert_eq!(p.kinds().into_iter().filter(|kind| *kind == "commit").count(), 1);
+}
+
+#[trial]
+fn pen_arrows_leave_empty_foreign_and_pressed_drafts_alone() {
+    let mut p = pen();
+    p.fixture.fixture().key(egui::Key::ArrowLeft, Modifiers::NONE);
+    p.sync();
+    assert!(p.log.is_empty());
+
+    let from = p.at(100.0, 100.0);
+    p.press(from, Modifiers::NONE);
+    let held = p.draft();
+    p.fixture.fixture().key(egui::Key::ArrowLeft, Modifiers::NONE);
+    p.sync();
+    assert_eq!(p.draft(), held);
+    p.release(from, Modifiers::NONE);
+
+    let draft = p.draft();
+    p.fixture.tool_mut().draft(Some(PenDraft::Foreign(&draft)));
+    p.fixture.fixture().key(egui::Key::ArrowLeft, Modifiers::NONE);
+    p.sync();
+    assert_eq!(p.draft(), draft);
+}
+
+#[trial]
 fn a_press_on_the_first_anchor_closes_the_path_on_release_with_or_without_a_drag() {
     let mut pen = Pen::three();
     let first = pen.at(60.0, 60.0);
@@ -156,8 +210,186 @@ fn a_press_on_the_first_anchor_closes_the_path_on_release_with_or_without_a_drag
     pen.drag(first, first + vec2(-30.0, 20.0), Modifiers::NONE);
     let done = pen.filed().expect("commit");
     assert!(done.closed);
-    assert_eq!(done.knots[0], Knot::smooth(doc(60.0, 60.0), doc(30.0, 80.0)));
+    // The in handle goes opposite the pointer; the corner's out handle stays retracted, so the first segment is
+    // still straight.
+    assert_eq!(done.knots[0], Knot::new(doc(60.0, 60.0), doc(90.0, 40.0), doc(60.0, 60.0), false));
+    assert!(done.is_straight(0), "the first segment keeps its shape");
     assert_eq!(done.knots.len(), 3, "no anchor added");
+}
+
+/// A pen holding the open draft `knots`, handed in by the host.
+fn handed(knots: Vec<Knot>) -> Pen {
+    let mut pen = pen();
+    let draft = EditSubpath::new(knots, false);
+    pen.fixture.tool_mut().draft(Some(PenDraft::Own(&draft)));
+    pen.fixture.fixture().settle();
+    pen.sync();
+    pen
+}
+
+/// Three anchors whose first, at (60, 60), is `first`.
+fn handed_from(first: Knot) -> Pen {
+    handed(vec![first, Knot::corner(doc(160.0, 60.0)), Knot::corner(doc(160.0, 160.0))])
+}
+
+/// A corner first anchor with its out handle pulled out: a close drag shapes the closing segment only.
+#[trial]
+fn a_close_drag_on_a_corner_first_anchor_keeps_the_first_segment() {
+    let start = Knot::new(doc(60.0, 60.0), doc(60.0, 60.0), doc(100.0, 40.0), false);
+    let mut pen = handed_from(start);
+    let before = EditSubpath::new(vec![start, Knot::corner(doc(160.0, 60.0))], false);
+    let first = pen.at(60.0, 60.0);
+    pen.drag(first, first + vec2(-30.0, 20.0), Modifiers::NONE);
+    let done = pen.filed().expect("commit");
+    assert!(done.closed);
+    assert_eq!(done.knots[0], Knot::new(doc(60.0, 60.0), doc(90.0, 40.0), doc(100.0, 40.0), false));
+    assert_eq!(done.segment(0), before.segment(0), "the first segment keeps its shape");
+}
+
+/// A smooth first anchor: the out handle turns to stay in line with the in handle and keeps its length.
+#[trial]
+fn a_close_drag_on_a_smooth_first_anchor_turns_its_out_handle_at_its_length() {
+    let mut pen = handed_from(Knot::smooth(doc(60.0, 60.0), doc(100.0, 60.0)));
+    let first = pen.at(60.0, 60.0);
+    pen.drag(first, first + vec2(0.0, 30.0), Modifiers::NONE);
+    let knot = pen.filed().expect("commit").knots[0];
+    assert_eq!(knot, Knot::new(doc(60.0, 60.0), doc(60.0, 30.0), doc(60.0, 100.0), true));
+}
+
+/// A close drag that comes back onto a smooth first anchor retracts the closing handle and leaves the out handle as
+/// it was.
+#[trial]
+fn a_close_drag_back_onto_a_smooth_first_anchor_leaves_its_out_handle() {
+    let mut pen = handed_from(Knot::smooth(doc(60.0, 60.0), doc(100.0, 60.0)));
+    let first = pen.at(60.0, 60.0);
+    pen.press(first, Modifiers::NONE);
+    pen.move_to(first + vec2(0.0, 30.0), Modifiers::NONE);
+    pen.move_to(first, Modifiers::NONE);
+    pen.release(first, Modifiers::NONE);
+    let knot = pen.filed().expect("commit").knots[0];
+    assert_eq!(knot, Knot::new(doc(60.0, 60.0), doc(60.0, 60.0), doc(100.0, 60.0), true));
+}
+
+/// ⌥ during a close drag makes the first anchor a corner: the in handle still follows, the out handle stays where the
+/// drag left it.
+#[trial]
+fn alt_during_a_close_drag_stops_the_out_handle() {
+    let mut pen = handed_from(Knot::smooth(doc(60.0, 60.0), doc(100.0, 60.0)));
+    let first = pen.at(60.0, 60.0);
+    pen.press(first, Modifiers::NONE);
+    pen.move_to(first + vec2(0.0, 30.0), Modifiers::NONE);
+    assert_eq!(pen.draft().knots[0].out_ctrl, doc(60.0, 100.0));
+    pen.move_to(first + vec2(30.0, 0.0), Modifiers::ALT);
+    pen.release(first + vec2(30.0, 0.0), Modifiers::ALT);
+    let knot = pen.filed().expect("commit").knots[0];
+    assert_eq!(knot, Knot::new(doc(60.0, 60.0), doc(30.0, 60.0), doc(60.0, 100.0), false));
+}
+
+/// A click on a smooth first anchor closes with the closing segment's handle retracted and the anchor a corner.
+#[trial]
+fn a_closing_click_on_a_smooth_first_anchor_retracts_the_closing_handle() {
+    let mut pen = handed_from(Knot::smooth(doc(60.0, 60.0), doc(100.0, 60.0)));
+    let first = pen.at(60.0, 60.0);
+    pen.click(first, Modifiers::NONE);
+    let done = pen.filed().expect("commit");
+    assert!(done.closed);
+    assert_eq!(done.knots[0], Knot::new(doc(60.0, 60.0), doc(60.0, 60.0), doc(100.0, 60.0), false));
+    assert!(done.is_straight(2), "the closing segment arrives straight");
+}
+
+/// Space during a close drag on a corner first anchor moves it with both handles; the drag that follows, with or
+/// without ⌥, keeps the out handle where Space moved it.
+#[trial]
+fn space_during_a_close_drag_moves_the_out_handle_with_the_anchor() {
+    for mods in [Modifiers::NONE, Modifiers::ALT] {
+        let mut pen = handed_from(Knot::new(doc(60.0, 60.0), doc(60.0, 60.0), doc(100.0, 40.0), false));
+        let first = pen.at(60.0, 60.0);
+        pen.press(first, Modifiers::NONE);
+        pen.move_to(first + vec2(-30.0, 20.0), Modifiers::NONE);
+        pen.space(true);
+        pen.move_to(first + vec2(-20.0, 20.0), mods);
+        let moved = Knot::new(doc(70.0, 60.0), doc(100.0, 40.0), doc(110.0, 40.0), false);
+        assert_eq!(pen.draft().knots[0], moved, "everything took the 10 points of travel");
+        pen.space(false);
+        pen.move_to(first + vec2(-20.0, 30.0), mods);
+        pen.release(first + vec2(-20.0, 30.0), mods);
+        let knot = pen.filed().expect("commit").knots[0];
+        assert_eq!(knot, Knot::new(doc(70.0, 60.0), doc(100.0, 30.0), doc(110.0, 40.0), false), "{mods:?}");
+    }
+}
+
+#[trial]
+fn space_during_a_close_drag_uses_the_current_alt_state_on_release() {
+    for smooth in [false, true] {
+        for start_mods in [Modifiers::NONE, Modifiers::ALT] {
+            for end_mods in [Modifiers::NONE, Modifiers::ALT] {
+                let mut pen = handed_from(Knot::new(doc(60.0, 60.0), doc(20.0, 60.0), doc(100.0, 60.0), smooth));
+                let first = pen.at(60.0, 60.0);
+                pen.press(first, Modifiers::NONE);
+                pen.move_to(first + vec2(0.0, 30.0), start_mods);
+                let before = pen.draft().knots[0];
+                pen.space(true);
+                let end = first + vec2(10.0, 30.0);
+                pen.move_to(end, end_mods);
+                pen.release(end, end_mods);
+                let done = pen.filed().expect("close drag commits while Space is held");
+                assert!(done.closed);
+                let expected = Knot::new(
+                    before.anchor + craft_behavior::kurbo::Vec2::new(10.0, 0.0),
+                    before.in_ctrl + craft_behavior::kurbo::Vec2::new(10.0, 0.0),
+                    before.out_ctrl + craft_behavior::kurbo::Vec2::new(10.0, 0.0),
+                    smooth && !end_mods.alt,
+                );
+                assert_eq!(done.knots[0], expected, "{smooth} {start_mods:?} {end_mods:?}");
+                pen.space(false);
+                pen.click_doc(220.0, 200.0);
+                assert_eq!(pen.draft().knots.len(), 1);
+                assert!(!pen.draft().knots[0].smooth);
+            }
+        }
+    }
+}
+
+/// ⇧ during a close drag turns the closing segment's handle to the nearest 45° ray.
+#[trial]
+fn shift_during_a_close_drag_turns_the_closing_handle_to_45_degrees() {
+    let mut pen = handed_from(Knot::new(doc(60.0, 60.0), doc(60.0, 60.0), doc(100.0, 40.0), false));
+    let first = pen.at(60.0, 60.0);
+    pen.drag(first, first + vec2(-30.0, 4.0), Modifiers::SHIFT);
+    let knot = pen.filed().expect("commit").knots[0];
+    let v = knot.in_ctrl - knot.anchor;
+    assert!(v.x > 0.0 && v.y.abs() < 1e-9, "opposite the pointer, on the horizontal ray: {v:?}");
+    assert_eq!(knot.out_ctrl, doc(100.0, 40.0), "the corner's out handle stays");
+}
+
+/// In Corners mode a close press leaves a handed-in first anchor's handles as they were.
+#[trial]
+fn a_corners_pen_close_leaves_the_first_anchors_handles() {
+    let start = Knot::smooth(doc(60.0, 60.0), doc(100.0, 60.0));
+    let mut pen = handed_from(start);
+    pen.fixture.tool_mut().mode(PenMode::Corners);
+    let first = pen.at(60.0, 60.0);
+    pen.click(first, Modifiers::NONE);
+    let done = pen.filed().expect("commit");
+    assert!(done.closed);
+    assert_eq!(done.knots[0], start);
+}
+
+/// A closing click interrupted before its release (a tool switch) leaves the path open and its first anchor's handles
+/// as they were.
+#[trial]
+fn an_interrupted_closing_click_leaves_the_first_anchor() {
+    let start = Knot::smooth(doc(60.0, 60.0), doc(100.0, 60.0));
+    let mut pen = handed_from(start);
+    let first = pen.at(60.0, 60.0);
+    pen.press(first, Modifiers::NONE);
+    assert_eq!(pen.draft().knots[0].in_ctrl, doc(60.0, 60.0), "the press retracts the closing handle");
+    let (ctx, id) = (pen.fixture.fixture().ctx().clone(), pen.fixture.canvas_id());
+    assert!(craft_ui::canvas::ToolHost::new().switch_from(&ctx, id, &mut *pen.fixture.tool_mut()), "the canvas has run");
+    pen.sync();
+    let filed = pen.filed().expect("the switch files the draft");
+    assert!(!filed.closed);
+    assert_eq!(filed.knots[0], start);
 }
 
 #[trial]
@@ -277,19 +509,20 @@ fn a_corners_pen_drag_on_an_end_anchor_pulls_no_handle() {
 fn the_cursor_has_the_close_badge_only_over_the_first_anchor() {
     use craft_behavior::{Cursor, CursorBadge, PaintedCursor};
     let mut pen = Pen::three();
-    let mut badge_at = |x: f64, y: f64| {
+    let mut badge_at = |x: f64, y: f64, modifiers: Modifiers| {
         let at = pen.at(x, y);
-        pen.move_to(at, Modifiers::NONE);
+        pen.move_to(at, modifiers);
         pen.fixture.fixture().frame(Vec::new());
         match craft_ui::runtime::cursor::current(pen.fixture.fixture().ctx()) {
             Some(Cursor::Painted(PaintedCursor::Tool { badge, .. })) => badge,
             other => panic!("the Pen shows its own cursor: {other:?}"),
         }
     };
-    assert_eq!(badge_at(60.0, 60.0), Some(CursorBadge::Close), "over the first anchor");
-    assert_eq!(badge_at(300.0, 250.0), None, "over empty canvas");
-    assert_eq!(badge_at(160.0, 160.0), None, "the last anchor does not close");
-    assert_eq!(badge_at(60.0, 60.0), Some(CursorBadge::Close), "back on the first anchor");
+    assert_eq!(badge_at(60.0, 60.0, Modifiers::NONE), Some(CursorBadge::Close), "over the first anchor");
+    assert_eq!(badge_at(60.0, 60.0, Modifiers::ALT), Some(CursorBadge::Close), "Alt does not change the Pen's close action");
+    assert_eq!(badge_at(300.0, 250.0, Modifiers::NONE), None, "over empty canvas");
+    assert_eq!(badge_at(160.0, 160.0, Modifiers::NONE), None, "the last anchor does not close");
+    assert_eq!(badge_at(60.0, 60.0, Modifiers::NONE), Some(CursorBadge::Close), "back on the first anchor");
 }
 
 #[trial]
@@ -386,6 +619,318 @@ fn the_direction_lines_are_drawn_in_the_path_colour() {
             assert_eq!(colour(line), colour(outline), "{color:?}: the direction line to {end:?} takes the outline's colour");
         }
     }
+}
+
+/// The colours painted in the shapes centred on `at` (fills and strokes of rects and circles).
+fn colours_at(shapes: &[egui::Shape], at: Pos2) -> Vec<egui::Color32> {
+    let mut out = Vec::new();
+    for shape in shapes {
+        let (centre, fill, stroke) = match shape {
+            egui::Shape::Rect(r) => (r.rect.center(), r.fill, r.stroke.color),
+            egui::Shape::Circle(c) => (c.center, c.fill, c.stroke.color),
+            _ => continue,
+        };
+        if centre.distance(at) < 0.5 {
+            out.extend([fill, stroke].into_iter().filter(|c| c.a() > 0));
+        }
+    }
+    out
+}
+
+/// The contrast of the (premultiplied) colour `c` laid over the opaque `backdrop`, against that backdrop.
+fn contrast_over(c: egui::Color32, backdrop: u8) -> f64 {
+    let over = |v: u8| v.saturating_add(((255 - u16::from(c.a())) * u16::from(backdrop) / 255) as u8);
+    let shown = craft_theme::Rgba::rgb(over(c.r()), over(c.g()), over(c.b()));
+    craft_theme::contrast_ratio(shown, craft_theme::Rgba::rgb(backdrop, backdrop, backdrop))
+}
+
+/// The anchors and the direction handles' ends being drawn show on a white canvas, in every built-in theme light and
+/// dark: each has a colour that stands out 3:1 from white (storytold/photocraft#22332: white marks with a thin accent
+/// rim vanished on a white canvas under a light accent). The white ones (all but the last anchor, filled in the accent)
+/// still stand out 3:1 from a black canvas.
+#[trial]
+fn the_anchors_and_handle_ends_show_on_a_white_canvas() {
+    for theme in craft_theme::builtins() {
+        for mode in [craft_theme::Mode::Light, craft_theme::Mode::Dark] {
+            let mut pen = pen();
+            pen.fixture.fixture().theme_id(theme.id.clone()).theme(mode, craft_theme::Contrast::Standard).settle();
+            pen.click_doc(60.0, 60.0);
+            let (anchor, out, back) = (pen.at(160.0, 100.0), pen.at(200.0, 140.0), pen.at(120.0, 60.0));
+            pen.drag(anchor, out, Modifiers::NONE);
+            pen.move_to(pen.at(380.0, 20.0), Modifiers::NONE);
+            let shapes = pen.fixture.fixture().frame_shapes();
+            for at in [pen.at(60.0, 60.0), anchor, out, back] {
+                let colours = colours_at(&shapes, at);
+                assert!(!colours.is_empty(), "{} {mode:?}: a mark at {at:?}", theme.id.as_str());
+                let backdrops: &[u8] = if at == anchor { &[255] } else { &[255, 0] };
+                for &backdrop in backdrops {
+                    let best = colours.iter().map(|&c| contrast_over(c, backdrop)).fold(0.0, f64::max);
+                    assert!(
+                        best >= 3.0,
+                        "{} {mode:?}: the mark at {at:?} stands out from a canvas of {backdrop} only {best:.2}:1 ({colours:?})",
+                        theme.id.as_str()
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// The radii and fills of the circles centred on `at`.
+fn circles_at(shapes: &[egui::Shape], at: Pos2) -> Vec<(f32, egui::Color32)> {
+    shapes
+        .iter()
+        .filter_map(|shape| if let egui::Shape::Circle(c) = shape { Some(c) } else { None })
+        .filter(|c| c.center.distance(at) < 0.5)
+        .map(|c| (c.radius, c.fill))
+        .collect()
+}
+
+/// The out handle end of the anchor before the last, which the Pen shows while drawing so ⌥ can take it, shows on a
+/// white canvas as the last anchor's handle ends do: some colour of it stands out 3:1 from white, and the filled
+/// handle circle is still drawn inside that ring, in every built-in theme light and dark (storytold/photocraft#22332).
+#[trial]
+fn the_out_handle_end_of_the_anchor_before_the_last_shows_on_a_white_canvas() {
+    for theme in craft_theme::builtins() {
+        for mode in [craft_theme::Mode::Light, craft_theme::Mode::Dark] {
+            let mut pen = pen();
+            pen.fixture.fixture().theme_id(theme.id.clone()).theme(mode, craft_theme::Contrast::Standard).settle();
+            pen.click_doc(60.0, 60.0);
+            let (anchor, out) = (pen.at(160.0, 100.0), pen.at(200.0, 140.0));
+            pen.drag(anchor, out, Modifiers::NONE);
+            pen.click_doc(300.0, 60.0);
+            pen.move_to(pen.at(380.0, 20.0), Modifiers::NONE);
+            let shapes = pen.fixture.fixture().frame_shapes();
+            let colours = colours_at(&shapes, out);
+            assert!(!colours.is_empty(), "{} {mode:?}: the handle end of the anchor before the last is drawn", theme.id.as_str());
+            let best = colours.iter().map(|&c| contrast_over(c, 255)).fold(0.0, f64::max);
+            assert!(best >= 3.0, "{} {mode:?}: the handle end stands out from a white canvas only {best:.2}:1 ({colours:?})", theme.id.as_str());
+            let circles = circles_at(&shapes, out);
+            let outer = circles.iter().map(|&(r, _)| r).fold(0.0, f32::max);
+            assert!(
+                circles.iter().any(|&(r, fill)| r < outer - 0.5 && fill.a() > 0),
+                "{} {mode:?}: a filled handle circle is drawn inside the handle end's ring ({circles:?})",
+                theme.id.as_str()
+            );
+        }
+    }
+}
+
+/// The painted runs of `shapes` with more than two points (outlines, not direction lines) whose last point is `end`.
+fn runs_ending_at(shapes: &[egui::Shape], end: Pos2) -> Vec<Vec<Pos2>> {
+    shapes
+        .iter()
+        .filter_map(|shape| if let egui::Shape::Path(p) = shape { Some(p) } else { None })
+        .filter(|p| p.points.len() > 2 && p.points.last().is_some_and(|last| last.distance(end) < 0.5))
+        .map(|p| p.points.clone())
+        .collect()
+}
+
+/// While a press on the first anchor is dragged to shape the closing curve, the closing segment into the first anchor
+/// is drawn, shaped by the drag, before the release closes the path (storytold/photocraft#22332).
+#[trial]
+fn a_drag_on_the_first_anchor_previews_the_closing_segment() {
+    let mut pen = Pen::three();
+    let first = pen.at(60.0, 60.0);
+    pen.press(first, Modifiers::NONE);
+    pen.move_to(first + vec2(-30.0, 20.0), Modifiers::NONE);
+    let shapes = pen.fixture.fixture().frame_shapes();
+    let one = runs_ending_at(&shapes, first);
+    assert!(!one.is_empty(), "an outline runs back into the first anchor while the drag is held");
+    pen.move_to(first + vec2(20.0, -40.0), Modifiers::NONE);
+    let shapes = pen.fixture.fixture().frame_shapes();
+    let two = runs_ending_at(&shapes, first);
+    assert!(!two.is_empty(), "and still does as the drag moves");
+    assert_ne!(one, two, "the closing segment follows the drag");
+    assert!(!pen.draft().closed, "the path itself closes on release");
+}
+
+// ---- the rubber band: the segment the next click adds ----
+
+/// A pen with Path Options' Rubber Band on.
+fn banded() -> PenTool {
+    let options: PathOptionsSettings = serde_json::from_value(serde_json::json!({ "rubberBand": true })).expect("the Path Options read");
+    let mut tool = PenTool::new();
+    tool.path_options(options);
+    tool
+}
+
+/// The rubber band painted in the next frame: the end points of its dashes, as document points.
+fn band(pen: &mut Pen) -> Vec<Point> {
+    let shapes = pen.fixture.fixture().frame_shapes();
+    let view = (pen.view)(pen.fixture.canvas().rect);
+    shapes
+        .iter()
+        .filter_map(|shape| if let egui::Shape::LineSegment { points, .. } = shape { Some(*points) } else { None })
+        .flatten()
+        .map(|p| view.to_doc(p))
+        .collect()
+}
+
+/// `band` lies on the segment `segment` (within 0.6 units), starts at its start and reaches its end to within a dash
+/// and a gap.
+fn assert_band_is(band: &[Point], segment: CubicBez, what: &str) {
+    assert!(!band.is_empty(), "{what}: a rubber band is drawn");
+    for &p in band {
+        let off = segment.nearest(p, 1e-6).distance_sq.sqrt();
+        assert!(off < 0.6, "{what}: the dash point ({:.2}, {:.2}) is {off:.2} off the segment {segment:?}", p.x, p.y);
+    }
+    let near = |end: Point| band.iter().map(|p| p.distance(end)).fold(f64::INFINITY, f64::min);
+    assert!(near(segment.p0) < 0.6, "{what}: the band starts on the last anchor");
+    assert!(near(segment.p3) < 12.0, "{what}: the band reaches the end, within a dash and a gap ({:.2})", near(segment.p3));
+}
+
+/// The largest distance of a point of `band` from the straight line between the ends of `segment`.
+fn bend(band: &[Point], segment: CubicBez) -> f64 {
+    let chord = Line::new(segment.p0, segment.p3);
+    band.iter().map(|&p| chord.nearest(p, 1e-6).distance_sq.sqrt()).fold(0.0, f64::max)
+}
+
+/// After a dragged anchor the next click makes a curve that leaves along its out handle: the rubber band is that curve,
+/// not a straight line to the pointer, and the click adds exactly the segment it showed.
+#[trial]
+fn the_rubber_band_is_the_curve_the_next_click_makes() {
+    let mut pen = pen_with(banded(), view_of);
+    pen.click_doc(60.0, 60.0);
+    pen.drag(pen.at(160.0, 100.0), pen.at(200.0, 140.0), Modifiers::NONE);
+    pen.move_to(pen.at(300.0, 100.0), Modifiers::NONE);
+    let segment = CubicBez::new(doc(160.0, 100.0), doc(200.0, 140.0), doc(300.0, 100.0), doc(300.0, 100.0));
+    let shown = band(&mut pen);
+    assert_band_is(&shown, segment, "after a smooth anchor");
+    assert!(bend(&shown, segment) > 10.0, "the band bends away from the straight line ({:.2})", bend(&shown, segment));
+
+    pen.click_doc(300.0, 100.0);
+    let knots = pen.draft().knots;
+    assert_eq!((knots[1].out_ctrl, knots[2].in_ctrl, knots[2].anchor), (segment.p1, segment.p2, segment.p3), "the click adds that segment");
+}
+
+/// Guard test, passing before and after this change: with the last anchor a corner the rubber band stays the straight
+/// line to the pointer; with Rubber Band off there is none.
+#[trial]
+fn after_a_corner_the_rubber_band_is_straight_and_off_draws_nothing() {
+    let mut on = pen_with(banded(), view_of);
+    on.click_doc(60.0, 60.0);
+    on.move_to(on.at(260.0, 200.0), Modifiers::NONE);
+    let segment = CubicBez::new(doc(60.0, 60.0), doc(60.0, 60.0), doc(260.0, 200.0), doc(260.0, 200.0));
+    let shown = band(&mut on);
+    assert_band_is(&shown, segment, "after a corner");
+    assert!(bend(&shown, segment) < 0.6, "straight");
+
+    let mut off = pen();
+    off.click_doc(60.0, 60.0);
+    off.move_to(off.at(260.0, 200.0), Modifiers::NONE);
+    assert!(band(&mut off).is_empty(), "Rubber Band off: no band");
+}
+
+/// Over the first anchor the click closes the path, and with the Pen the closing segment arrives with the first
+/// anchor's in handle retracted: the rubber band is that segment, leaving the last anchor along its out handle, and the
+/// close files the segment it showed.
+#[trial]
+fn over_the_first_anchor_the_rubber_band_is_the_closing_segment() {
+    let mut pen = pen_with(banded(), view_of);
+    pen.drag(pen.at(60.0, 60.0), pen.at(100.0, 60.0), Modifiers::NONE);
+    pen.click_doc(160.0, 60.0);
+    pen.drag(pen.at(160.0, 160.0), pen.at(200.0, 160.0), Modifiers::NONE);
+    let first = pen.at(60.0, 60.0);
+    pen.move_to(first, Modifiers::NONE);
+    let segment = CubicBez::new(doc(160.0, 160.0), doc(200.0, 160.0), doc(60.0, 60.0), doc(60.0, 60.0));
+    let shown = band(&mut pen);
+    assert_band_is(&shown, segment, "over the first anchor");
+    assert!(bend(&shown, segment) > 10.0, "the band leaves along the last out handle ({:.2})", bend(&shown, segment));
+
+    pen.click(first, Modifiers::NONE);
+    let closed = pen.filed().expect("the close commits");
+    assert!(closed.closed);
+    assert_eq!((closed.knots[2].out_ctrl, closed.knots[0].in_ctrl), (segment.p1, segment.p2), "the close files that segment");
+}
+
+/// In Corners mode a close keeps the first anchor's in handle (a resumed path's smooth first anchor), so the band
+/// over the first anchor arrives along it.
+#[trial]
+fn in_corners_mode_the_closing_band_arrives_along_the_first_anchors_in_handle() {
+    let mut tool = banded();
+    tool.mode(PenMode::Corners);
+    let mut pen = pen_with(tool, view_of);
+    let kept = EditSubpath::new(
+        vec![Knot::smooth(doc(60.0, 60.0), doc(100.0, 60.0)), Knot::corner(doc(160.0, 60.0)), Knot::corner(doc(160.0, 160.0))],
+        false,
+    );
+    pen.fixture.tool_mut().draft(Some(PenDraft::Own(&kept)));
+    pen.fixture.fixture().settle();
+    let first = pen.at(60.0, 60.0);
+    pen.move_to(first, Modifiers::NONE);
+    let segment = CubicBez::new(doc(160.0, 160.0), doc(160.0, 160.0), doc(20.0, 60.0), doc(60.0, 60.0));
+    let shown = band(&mut pen);
+    assert_band_is(&shown, segment, "Corners over the first anchor");
+    assert!(bend(&shown, segment) > 3.0, "the band arrives along the in handle ({:.2})", bend(&shown, segment));
+
+    pen.click(first, Modifiers::NONE);
+    let closed = pen.filed().expect("the close commits");
+    assert!(closed.closed);
+    assert_eq!(closed.knots[0].in_ctrl, segment.p2, "the close keeps that handle");
+}
+
+/// ⇧ puts the band's end where a ⇧-click puts the anchor (#12893's rule: the shorter offset on a diagonal), not on
+/// the 45° ray at the pointer's distance, which reached (197.9, 397.9) here.
+#[trial]
+fn under_shift_the_rubber_band_ends_where_the_click_puts_the_anchor() {
+    let mut pen = pen_with(banded(), measured_view);
+    pen.click_doc(100.0, 300.0);
+    pen.move_to(pen.at(220.0, 369.0), Modifiers::SHIFT);
+    let segment = CubicBez::new(doc(100.0, 300.0), doc(100.0, 300.0), doc(169.0, 369.0), doc(169.0, 369.0));
+    assert_band_is(&band(&mut pen), segment, "⇧ on a 30 degree pointer");
+
+    pen.click(pen.at(220.0, 369.0), Modifiers::SHIFT);
+    assert_eq!(pen.draft().knots[1].anchor, segment.p3, "the ⇧-click puts the anchor at the band's end");
+}
+
+/// The band ends on the point the canvas snaps the pointer to, where the click puts the anchor.
+#[trial]
+fn the_rubber_band_ends_on_the_snapped_point() {
+    let mut targets = SnapTargets::new();
+    targets.add(SnapTarget::new(Axis::X, 60.0, SnapKind::Guide));
+    let snap = Snap::new(std::sync::Arc::new(targets), SnapOptions::default());
+    let mut pen = Pen { fixture: ToolFixture::with_snap("Pen", banded(), view_of, snap, |_, _| {}), view: view_of, log: Vec::new() };
+    pen.click_doc(100.0, 60.0);
+    pen.move_to(pen.at(300.0, 64.0), Modifiers::NONE);
+    let segment = CubicBez::new(doc(100.0, 60.0), doc(100.0, 60.0), doc(300.0, 60.0), doc(300.0, 60.0));
+    assert_band_is(&band(&mut pen), segment, "the pointer 4 units off a guide");
+
+    pen.click(pen.at(300.0, 64.0), Modifiers::NONE);
+    assert_eq!(pen.draft().knots[1].anchor, segment.p3, "the click puts the anchor on the guide");
+}
+
+/// No band where a click adds no segment: on the last anchor (the click retracts its out handle), with ⌥ on one of
+/// its handles (the press grabs it) and under ⌘ (the Pen takes no press). Elsewhere under ⌥ the band shows.
+#[trial]
+fn no_rubber_band_where_a_click_adds_no_segment() {
+    let mut pen = pen_with(banded(), view_of);
+    pen.click_doc(60.0, 60.0);
+    pen.drag(pen.at(160.0, 100.0), pen.at(200.0, 140.0), Modifiers::NONE);
+    pen.move_to(pen.at(162.0, 101.0), Modifiers::NONE);
+    assert!(band(&mut pen).is_empty(), "over the last anchor");
+    pen.move_to(pen.at(200.0, 140.0), Modifiers::ALT);
+    assert!(band(&mut pen).is_empty(), "⌥ over its out handle");
+    pen.move_to(pen.at(300.0, 100.0), Modifiers::COMMAND);
+    assert!(band(&mut pen).is_empty(), "⌘ away from the draft");
+    pen.move_to(pen.at(300.0, 100.0), Modifiers::ALT);
+    assert!(!band(&mut pen).is_empty(), "⌥ away from its handles");
+}
+
+/// With Auto Add/Delete on, a press on a segment of the draft inserts an anchor and adds no segment: no band there,
+/// the band again away from the draft.
+#[trial]
+fn no_rubber_band_where_auto_add_delete_takes_the_press() {
+    let mut tool = banded();
+    tool.auto_add_delete(true);
+    let mut pen = pen_with(tool, view_of);
+    pen.click_doc(60.0, 60.0);
+    pen.drag(pen.at(160.0, 100.0), pen.at(200.0, 140.0), Modifiers::NONE);
+    // The middle of the first segment, (60, 60) to (160, 100) with the second anchor's in handle at (120, 60).
+    pen.move_to(pen.at(95.0, 65.0), Modifiers::NONE);
+    assert!(band(&mut pen).is_empty(), "over a segment Auto Add/Delete inserts into");
+    pen.move_to(pen.at(300.0, 100.0), Modifiers::NONE);
+    assert!(!band(&mut pen).is_empty(), "away from the draft");
 }
 
 #[trial]
@@ -564,6 +1109,193 @@ fn three_curvature_clicks_give_three_anchors() {
     }
 }
 
+// ---- The Rubber Band preview of the Curvature mode (storytold/photocraft#12756) ----
+
+/// What the pass painted: `Draw::dashed` breaks a dashed line into line segments, so a dash is an
+/// [`egui::Shape::LineSegment`] and the draft line an [`egui::Shape::Path`].
+fn painted(pen: &mut Pen) -> Vec<egui::Shape> {
+    pen.fixture.fixture().frame_shapes()
+}
+
+/// The dashes among `shapes`.
+fn dashes_of(shapes: &[egui::Shape]) -> Vec<[Pos2; 2]> {
+    shapes
+        .iter()
+        .filter_map(|shape| match shape {
+            egui::Shape::LineSegment { points, .. } => Some(*points),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The pen's Path Options with Rubber Band as `rubber_band`: `PathOptionsSettings` is `#[non_exhaustive]`, so an
+/// outside test builds it with a functional update.
+fn options_with(rubber_band: bool) -> PathOptionsSettings {
+    PathOptionsSettings { rubber_band, ..PathOptionsSettings::default() }
+}
+
+/// The screen points of the cubic from `a`'s anchor over its out handle and `b`'s in handle to `b`'s anchor.
+fn cubic(pen: &Pen, a: &Knot, b: &Knot) -> Vec<Pos2> {
+    (0..=24)
+        .map(|i| {
+            let t = f64::from(i) / 24.0;
+            let u = 1.0 - t;
+            let (w0, w1, w2, w3) = (u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t);
+            pen.at(
+                a.anchor.x * w0 + a.out_ctrl.x * w1 + b.in_ctrl.x * w2 + b.anchor.x * w3,
+                a.anchor.y * w0 + a.out_ctrl.y * w1 + b.in_ctrl.y * w2 + b.anchor.y * w3,
+            )
+        })
+        .collect()
+}
+
+/// The greatest distance from a point of `curve` to the nearest of `dashes`: small when the dashes run along the
+/// whole curve, a whole segment long when they leave a stretch of it out.
+fn gap_along(curve: &[Pos2], dashes: &[[Pos2; 2]]) -> f32 {
+    curve
+        .iter()
+        .map(|&p| {
+            dashes
+                .iter()
+                .map(|[a, b]| {
+                    let v = *b - *a;
+                    if v.length_sq() == 0.0 { p.distance(*a) } else { p.distance(*a + v * ((p - *a).dot(v) / v.length_sq()).clamp(0.0, 1.0)) }
+                })
+                .fold(f32::MAX, f32::min)
+        })
+        .fold(0.0, f32::max)
+}
+
+/// With Rubber Band on, the preview is the whole curve the next click would make: the draft with the pointer as a
+/// smooth anchor and every handle reflowed, not only the segment to the pointer.
+#[trial]
+fn the_curvature_rubber_band_previews_every_segment_the_next_click_re_solves() {
+    let mut pen = pen();
+    pen.fixture.tool_mut().mode(PenMode::Curvature).path_options(options_with(true));
+    pen.click_doc(60.0, 160.0);
+    pen.click_doc(160.0, 60.0);
+    pen.move_to(pen.at(260.0, 160.0), Modifiers::NONE);
+    let shown = dashes_of(&painted(&mut pen));
+    assert!(!shown.is_empty(), "a preview runs to the pointer");
+    // The click the preview promises, so the test measures the preview against the curve it shows.
+    pen.click_doc(260.0, 160.0);
+    let solved = pen.draft();
+    assert_eq!(solved.knots.len(), 3, "the click adds the pointer as an anchor");
+    let to_pointer = cubic(&pen, &solved.knots[1], &solved.knots[2]);
+    let first = cubic(&pen, &solved.knots[0], &solved.knots[1]);
+    assert!(gap_along(&to_pointer, &shown) < 6.0, "the segment to the pointer is previewed: {shown:?}");
+    assert!(gap_along(&first, &shown) < 6.0, "the re-solved segment before it is previewed too");
+}
+
+/// Rubber Band off, the default: no preview at all from the last anchor to the pointer. The draft line and its
+/// anchors still paint.
+#[trial]
+fn no_rubber_band_draws_no_curvature_preview() {
+    let mut pen = pen();
+    pen.fixture.tool_mut().mode(PenMode::Curvature);
+    pen.click_doc(60.0, 160.0);
+    pen.click_doc(160.0, 60.0);
+    pen.move_to(pen.at(260.0, 160.0), Modifiers::NONE);
+    let shapes = painted(&mut pen);
+    assert!(shapes.iter().any(|shape| matches!(shape, egui::Shape::Path(_))), "the draft line still paints");
+    assert!(shapes.iter().any(|shape| matches!(shape, egui::Shape::Rect(_))), "the anchors still paint");
+    assert!(dashes_of(&shapes).is_empty(), "no preview while drawing: {:?}", dashes_of(&shapes));
+}
+
+/// The carried anchors of a resumed draft keep their handles, so the segments before them do not change and stay out
+/// of the preview: it starts at the last carried anchor.
+#[trial]
+fn the_preview_of_a_carried_draft_covers_only_the_segments_that_change() {
+    let mut pen = pen();
+    let carried = EditSubpath::new(vec![Knot::smooth(doc(60.0, 60.0), doc(80.0, 70.0)), Knot::smooth(doc(160.0, 60.0), doc(180.0, 40.0))], false);
+    {
+        let mut tool = pen.fixture.tool_mut();
+        tool.mode(PenMode::Curvature).path_options(options_with(true)).kept(2).draft(Some(PenDraft::Own(&carried)));
+    }
+    pen.fixture.fixture().settle();
+    pen.sync();
+    pen.move_to(pen.at(260.0, 160.0), Modifiers::NONE);
+    let shown = dashes_of(&painted(&mut pen));
+    assert!(!shown.is_empty(), "a preview runs to the pointer");
+    pen.click_doc(260.0, 160.0);
+    let solved = pen.draft();
+    assert_eq!(solved.knots.len(), 3, "the carried anchors and the new one");
+    assert!(gap_along(&cubic(&pen, &solved.knots[1], &solved.knots[2]), &shown) < 6.0, "the new segment is previewed");
+    assert!(gap_along(&cubic(&pen, &solved.knots[0], &solved.knots[1]), &shown) > 20.0, "the carried segment keeps its shape");
+}
+
+/// Not measured with only one anchor placed: today's straight line from that anchor to the pointer, which the
+/// shared setting now switches.
+#[trial]
+fn one_anchor_previews_the_line_to_the_pointer() {
+    for rubber_band in [true, false] {
+        let mut pen = pen();
+        pen.fixture.tool_mut().mode(PenMode::Curvature).path_options(options_with(rubber_band));
+        pen.click_doc(60.0, 160.0);
+        pen.move_to(pen.at(160.0, 60.0), Modifiers::NONE);
+        let shown = dashes_of(&painted(&mut pen));
+        assert_eq!(!shown.is_empty(), rubber_band, "one anchor, Rubber Band {rubber_band}");
+        if rubber_band {
+            let line = [pen.at(60.0, 160.0), pen.at(160.0, 60.0)];
+            assert!(gap_along(&line, &shown) < 6.0, "the line from the anchor to the pointer: {shown:?}");
+        }
+    }
+}
+
+/// The preview ends on the point the canvas snaps the pointer to, where the click puts the anchor, and every
+/// re-solved segment is computed through it.
+#[trial]
+fn the_curvature_preview_is_computed_through_the_snapped_point() {
+    let mut targets = SnapTargets::new();
+    targets.add(SnapTarget::new(Axis::Y, 260.0, SnapKind::Guide));
+    let snap = Snap::new(std::sync::Arc::new(targets), SnapOptions::default());
+    let mut tool = PenTool::new();
+    tool.mode(PenMode::Curvature).path_options(options_with(true));
+    let mut pen = Pen { fixture: ToolFixture::with_snap("Pen", tool, view_of, snap, |_, _| {}), view: view_of, log: Vec::new() };
+    pen.click_doc(60.0, 160.0);
+    pen.click_doc(160.0, 60.0);
+    pen.move_to(pen.at(255.0, 160.0), Modifiers::NONE);
+    let shown = dashes_of(&painted(&mut pen));
+    assert!(!shown.is_empty(), "a preview runs to the pointer");
+    pen.click_doc(255.0, 160.0);
+    let solved = pen.draft();
+    assert_eq!(solved.knots.len(), 3, "the click adds the pointer as an anchor");
+    assert_eq!(solved.knots[2].anchor, doc(260.0, 160.0), "the click puts the anchor on the guide");
+    assert!(gap_along(&cubic(&pen, &solved.knots[1], &solved.knots[2]), &shown) < 3.0, "the segment to the snapped anchor is previewed");
+    assert!(gap_along(&cubic(&pen, &solved.knots[0], &solved.knots[1]), &shown) < 3.0, "the re-solved segment before it is previewed");
+}
+
+/// Over an anchor of the draft a press only grabs it and a click changes nothing, so no preview shows there; away from
+/// it the preview is back, and over the first anchor, where the click closes the path, it stays.
+#[trial]
+fn no_curvature_preview_over_an_anchor_a_press_grabs() {
+    let mut pen = curvature_drawing();
+    pen.fixture.tool_mut().path_options(options_with(true));
+    pen.move_to(pen.at(190.0, 220.0), Modifiers::NONE);
+    assert!(dashes_of(&painted(&mut pen)).is_empty(), "over the third anchor");
+    pen.move_to(pen.at(191.0, 221.0), Modifiers::NONE);
+    assert!(dashes_of(&painted(&mut pen)).is_empty(), "within reach of the third anchor");
+    pen.move_to(pen.at(190.0, 150.0), Modifiers::NONE);
+    assert!(!dashes_of(&painted(&mut pen)).is_empty(), "away from every anchor");
+    pen.move_to(pen.at(40.0, 220.0), Modifiers::NONE);
+    assert!(!dashes_of(&painted(&mut pen)).is_empty(), "over the first anchor, where the click closes the path");
+}
+
+/// The Pen mode keeps its own rubber band on the same option: the band from the last anchor to the pointer with
+/// Rubber Band on, nothing with it off. Guard test, unchanged by this work.
+#[trial]
+fn the_pen_rubber_band_follows_the_same_option() {
+    for rubber_band in [true, false] {
+        let mut pen = pen();
+        pen.fixture.tool_mut().path_options(options_with(rubber_band));
+        pen.click_doc(60.0, 160.0);
+        pen.click_doc(160.0, 60.0);
+        pen.move_to(pen.at(260.0, 160.0), Modifiers::NONE);
+        let shown = dashes_of(&painted(&mut pen));
+        assert_eq!(!shown.is_empty(), rubber_band, "the Pen's band, Rubber Band {rubber_band}");
+    }
+}
+
 // ---- Curvature mode: a press on a segment of the draft (photocraft#12749) ----
 
 /// The five clicks of the ticket's drawing: A, B, C, D and E, far apart on the canvas.
@@ -578,6 +1310,84 @@ fn curvature_drawing() -> Pen {
     }
     assert_eq!(pen.draft().knots.len(), CURVE.len(), "the five clicks drew five anchors");
     pen
+}
+
+/// Only a fresh Curvature draft's exact Alt-only first-anchor action replaces close with a corner toggle.
+#[trial]
+fn alt_corner_suppresses_the_curvature_close_badge_only_when_it_toggles() {
+    use craft_behavior::{Cursor, CursorBadge, PaintedCursor};
+
+    let mut fresh = curvature_drawing();
+    let mut badge_at = |modifiers: Modifiers| {
+        let at = fresh.at(CURVE[0].0, CURVE[0].1);
+        fresh.move_to(at, modifiers);
+        fresh.fixture.fixture().frame(Vec::new());
+        match craft_ui::runtime::cursor::current(fresh.fixture.fixture().ctx()) {
+            Some(Cursor::Painted(PaintedCursor::Tool { badge, .. })) => badge,
+            other => panic!("the Curvature Pen shows its own cursor: {other:?}"),
+        }
+    };
+    assert_eq!(badge_at(Modifiers::ALT), None, "Alt toggles this fresh draft's first anchor");
+    assert_eq!(badge_at(Modifiers::NONE), Some(CursorBadge::Close), "without Alt the first anchor closes");
+    assert_eq!(badge_at(Modifiers::ALT | Modifiers::SHIFT), Some(CursorBadge::Close), "Alt+Shift is not the corner-toggle action");
+
+    let mut carried = curvature_drawing();
+    carried.fixture.tool_mut().kept(CURVE.len());
+    carried.fixture.fixture().settle();
+    let first = carried.at(CURVE[0].0, CURVE[0].1);
+    carried.move_to(first, Modifiers::ALT);
+    carried.fixture.fixture().frame(Vec::new());
+    assert!(
+        matches!(
+            craft_ui::runtime::cursor::current(carried.fixture.fixture().ctx()),
+            Some(Cursor::Painted(PaintedCursor::Tool { badge: Some(CursorBadge::Close), .. }))
+        ),
+        "Alt on the first carried anchor still closes"
+    );
+}
+
+/// At the first anchor, changing Alt changes both the preview and the action; releasing Alt restores ordinary closure.
+#[trial]
+fn curvature_first_anchor_alt_preview_and_dispatch_follow_modifier_changes() {
+    use craft_behavior::{Cursor, CursorBadge, PaintedCursor};
+
+    let mut pen = curvature_drawing();
+    pen.fixture.tool_mut().path_options(options_with(true));
+    let first = pen.at(CURVE[0].0, CURVE[0].1);
+
+    pen.move_to(first, Modifiers::NONE);
+    pen.fixture.fixture().frame(Vec::new());
+    let close_mark = colours_at(&pen.fixture.fixture().frame_shapes(), first);
+    assert!(
+        matches!(
+            craft_ui::runtime::cursor::current(pen.fixture.fixture().ctx()),
+            Some(Cursor::Painted(PaintedCursor::Tool { badge: Some(CursorBadge::Close), .. }))
+        ),
+        "without Alt, the first anchor previews closure"
+    );
+
+    pen.move_to(first, Modifiers::ALT);
+    let preview = band(&mut pen);
+    assert!(!preview.is_empty(), "Alt shows the corner-edit rubber band at the first anchor");
+    let edit_mark = colours_at(&pen.fixture.fixture().frame_shapes(), first);
+    assert!(edit_mark.len() < close_mark.len(), "Alt removes the painted close cue while its edit preview is shown");
+    pen.click(first, Modifiers::ALT);
+    let toggled = pen.draft();
+    assert!(!toggled.closed, "Alt dispatches the corner edit instead of closing");
+    assert!(!toggled.knots[0].smooth, "the first anchor becomes a corner");
+    assert_band_follows_draft(&preview, &toggled, "first-anchor Alt preview matches its dispatched edit");
+
+    pen.move_to(first, Modifiers::NONE);
+    pen.fixture.fixture().frame(Vec::new());
+    assert!(
+        matches!(
+            craft_ui::runtime::cursor::current(pen.fixture.fixture().ctx()),
+            Some(Cursor::Painted(PaintedCursor::Tool { badge: Some(CursorBadge::Close), .. }))
+        ),
+        "releasing Alt restores the close badge"
+    );
+    pen.click(first, Modifiers::NONE);
+    assert_eq!(pen.log.last(), Some(&PenEvent::Finished(PenEnd::Closed)), "a plain first-anchor press still closes");
 }
 
 /// The point of the segment leaving knot `i` of `draft` at its parameter `t`: the curve the drawing shows there.
@@ -719,6 +1529,59 @@ fn a_curvature_press_on_an_anchor_of_the_draft_moves_it_and_inserts_nothing() {
     assert!(near(doc(110.0, 80.0), anchors[1], 1e-6) && near(doc(270.0, 80.0), anchors[3], 1e-6), "its neighbours stayed: {anchors:?}");
 }
 
+#[trial]
+fn a_fresh_curvature_path_offers_to_close_and_closes_with_two_anchors() {
+    use craft_behavior::{Cursor, CursorBadge, PaintedCursor};
+
+    fn has_close_badge(pen: &mut Pen, at: Pos2) -> bool {
+        pen.move_to(at, Modifiers::NONE);
+        pen.fixture.fixture().frame(Vec::new());
+        matches!(
+            craft_ui::runtime::cursor::current(pen.fixture.fixture().ctx()),
+            Some(Cursor::Painted(PaintedCursor::Tool { badge: Some(CursorBadge::Close), .. }))
+        )
+    }
+
+    let mut pen = pen();
+    pen.fixture.tool_mut().mode(PenMode::Curvature);
+    let first = pen.at(100.0, 270.0);
+    pen.click(first, Modifiers::NONE);
+    assert!(!has_close_badge(&mut pen, first));
+    pen.click(first, Modifiers::NONE);
+    assert!(pen.filed().is_none());
+    assert_eq!(pen.draft().knots.len(), 1);
+
+    let slop = craft_ui::testing::input::slop(pen.fixture.fixture().ctx());
+    let second_x = 100.0 + f64::from(1.5 * slop);
+    pen.click_doc(second_x, 270.0);
+    let near_second = first + vec2(0.9 * slop, 0.0);
+    assert!(!has_close_badge(&mut pen, near_second), "the closer second anchor takes the pointer in the overlap");
+    pen.click(near_second, Modifiers::NONE);
+    assert!(pen.filed().is_none(), "the press on the closer second anchor keeps the draft open");
+    assert!(has_close_badge(&mut pen, first));
+    pen.click(first, Modifiers::NONE);
+    let closed = pen.filed().expect("the commit that closed the two-anchor path");
+    assert!(closed.closed);
+    let anchors = anchors_of(&closed);
+    assert_eq!(anchors.len(), 2);
+    assert!(near(anchors[0], doc(100.0, 270.0), 1e-6));
+    assert!(near(anchors[1], doc(second_x, 270.0), 1e-5));
+    assert_eq!(pen.log.last(), Some(&PenEvent::Finished(PenEnd::Closed)));
+}
+
+#[trial]
+fn a_two_anchor_curvature_path_continued_from_an_existing_path_stays_open() {
+    let mut pen = pen();
+    let carried = EditSubpath::new(vec![Knot::corner(doc(60.0, 220.0)), Knot::corner(doc(190.0, 220.0))], false);
+    pen.fixture.tool_mut().mode(PenMode::Curvature).draft(Some(PenDraft::Own(&carried))).kept(2);
+    pen.fixture.fixture().settle();
+
+    pen.click_doc(60.0, 220.0);
+    assert!(pen.filed().is_none());
+    assert!(!pen.draft().closed);
+    assert_eq!(&pen.draft().knots[..2], &carried.knots[..]);
+}
+
 // A press on the first anchor of the draft closes it at once, as it did before the segment hit test.
 #[trial]
 fn a_curvature_press_on_the_first_anchor_of_the_draft_still_closes_it() {
@@ -752,8 +1615,7 @@ fn a_curvature_press_on_a_segment_of_a_carried_on_draft_appends_as_today() {
     assert_eq!(&draft.knots[..3], carried.knots[..].as_ref(), "the carried anchors keep their places and handles");
 }
 
-// Not measured either, so today's behaviour: a closed draft, a draft of two anchors, and a press with ⇧ or ⌥ held
-// (#12751 and #12700) all gain their anchor at the press, at the end.
+// A closed draft, a plain press on a short draft, and Shift or Alt+Shift presses still append.
 #[trial]
 fn a_curvature_press_on_a_closed_or_short_draft_or_with_a_modifier_appends_as_today() {
     let mut kept_closed = pen();
@@ -784,7 +1646,7 @@ fn a_curvature_press_on_a_closed_or_short_draft_or_with_a_modifier_appends_as_to
     assert_eq!(anchors.len(), 3, "a draft of two anchors has one straight segment: {anchors:?}");
     assert!(near(doc(85.0, 150.0), anchors[2], 1e-6), "the press appended, as today: {anchors:?}");
 
-    for mods in [Modifiers::SHIFT, Modifiers::ALT] {
+    for mods in [Modifiers::SHIFT, Modifiers::ALT | Modifiers::SHIFT] {
         let mut pen = curvature_drawing();
         let on = point_on(&pen.draft(), 1, 0.5);
         let at = pen.at(on.x, on.y);
@@ -794,6 +1656,138 @@ fn a_curvature_press_on_a_closed_or_short_draft_or_with_a_modifier_appends_as_to
         assert_eq!(anchors.len(), 6, "one anchor added with {mods:?}: {anchors:?}");
         assert!(near(doc(350.0, 220.0), anchors[4], 1e-6), "E stays the fifth anchor with {mods:?}: {anchors:?}");
         assert!(near(on, anchors[5], 1.0), "the new anchor is the press point, last, with {mods:?}: {anchors:?}");
+    }
+}
+
+#[trial]
+fn curvature_alt_click_places_a_corner_and_toggles_an_existing_anchor() {
+    let mut pen = curvature_drawing();
+    let first = pen.at(CURVE[0].0, CURVE[0].1);
+    pen.click(first, Modifiers::ALT);
+    let toggled = pen.draft();
+    assert!(!toggled.closed, "Alt on the first anchor toggles it instead of closing the path");
+    assert_eq!(toggled.knots.len(), CURVE.len());
+    assert!(!toggled.knots[0].smooth);
+
+    let at = pen.at(365.0, 55.0);
+    pen.click(at, Modifiers::ALT);
+    let draft = pen.draft();
+    assert_eq!(draft.knots.len(), CURVE.len() + 1);
+    assert_eq!(draft.knots.last().copied(), Some(Knot::corner(doc(365.0, 55.0))));
+}
+
+#[trial]
+fn curvature_alt_drag_moves_an_anchor_and_leaves_a_corner() {
+    for already_corner in [false, true] {
+        let mut pen = curvature_drawing();
+        let from = pen.at(CURVE[2].0, CURVE[2].1);
+        if already_corner {
+            pen.click(from, Modifiers::ALT);
+            assert!(!pen.draft().knots[2].smooth);
+        }
+        let to = pen.at(210.0, 170.0);
+        pen.drag(from, to, Modifiers::ALT);
+        let draft = pen.draft();
+        assert_eq!(draft.knots.len(), CURVE.len());
+        assert!(near(draft.knots[2].anchor, doc(210.0, 170.0), 1e-6));
+        assert!(!draft.knots[2].smooth);
+    }
+}
+
+#[trial]
+fn curvature_alt_click_inserts_a_corner_on_the_hit_segment() {
+    let mut pen = curvature_drawing();
+    let on = point_on(&pen.draft(), 1, 0.5);
+    let at = pen.at(on.x, on.y);
+    pen.click(at, Modifiers::ALT);
+    let draft = pen.draft();
+    let anchors = anchors_of(&draft);
+    assert_eq!(anchors.len(), CURVE.len() + 1);
+    let prior: Vec<_> = CURVE.iter().map(|&(x, y)| doc(x, y)).collect();
+    assert_eq!(&anchors[..2], &prior[..2]);
+    assert_eq!(&anchors[3..], &prior[2..]);
+    assert!(near(anchors[2], on, 1.0));
+    assert!(!draft.knots[2].smooth);
+}
+
+/// An Alt hover over an insertable segment or anchor previews the exact draft a press produces; plain empty-canvas
+/// hover keeps the ordinary next-segment preview.
+#[trial]
+fn curvature_alt_hover_previews_the_click_edit_and_keeps_plain_append_preview() {
+    let mut segment_hover = curvature_drawing();
+    segment_hover.fixture.tool_mut().path_options(options_with(true));
+    let before = segment_hover.draft();
+    let on = point_on(&before, 1, 0.5);
+    let at = segment_hover.at(on.x, on.y);
+    segment_hover.move_to(at, Modifiers::ALT);
+    let preview = band(&mut segment_hover);
+
+    let mut segment_click = curvature_drawing();
+    segment_click.fixture.tool_mut().path_options(options_with(true));
+    segment_click.click(at, Modifiers::ALT);
+    let inserted = segment_click.draft();
+    assert_eq!(inserted.knots.len(), CURVE.len() + 1, "the click inserts one corner");
+    assert!(!inserted.knots[2].smooth, "the inserted anchor is a corner");
+    assert_band_follows_draft(&preview, &inserted, "Alt over a segment previews its insertion");
+
+    let mut anchor_hover = curvature_drawing();
+    anchor_hover.fixture.tool_mut().path_options(options_with(true));
+    let end = anchor_hover.at(CURVE[4].0, CURVE[4].1);
+    anchor_hover.move_to(end, Modifiers::ALT);
+    let preview = band(&mut anchor_hover);
+
+    let mut anchor_click = curvature_drawing();
+    anchor_click.fixture.tool_mut().path_options(options_with(true));
+    anchor_click.click(end, Modifiers::ALT);
+    let toggled = anchor_click.draft();
+    assert_eq!(toggled.knots.len(), CURVE.len(), "the click toggles the endpoint, it does not append");
+    assert!(!toggled.knots[4].smooth, "the endpoint becomes a corner");
+    assert_band_follows_draft(&preview, &toggled, "Alt over an endpoint previews its toggle");
+
+    let mut append_hover = curvature_drawing();
+    append_hover.fixture.tool_mut().path_options(options_with(true));
+    let before_append = append_hover.draft();
+    let append_to = append_hover.at(300.0, 280.0);
+    append_hover.move_to(append_to, Modifiers::NONE);
+    let shapes = painted(&mut append_hover);
+    let dashes = dashes_of(&shapes);
+    let view = (append_hover.view)(append_hover.fixture.canvas().rect);
+    let preview: Vec<_> = dashes.iter().flatten().map(|point| view.to_doc(*point)).collect();
+
+    let mut append_click = curvature_drawing();
+    append_click.fixture.tool_mut().path_options(options_with(true));
+    append_click.click(append_to, Modifiers::NONE);
+    let appended = append_click.draft();
+    assert_eq!(appended.knots.len(), CURVE.len() + 1, "plain empty-canvas click still appends");
+    let [a, b] = &appended.knots[CURVE.len() - 1..] else { unreachable!("the append adds one final segment") };
+    assert_band_follows_draft(&preview, &appended, "plain empty-canvas hover previews the reflowed draft");
+    assert!(!dashes.is_empty(), "the reflowed preview is visible");
+    let origin = append_hover.at(appended.knots[0].anchor.x, appended.knots[0].anchor.y);
+    assert!(dashes[0][0].distance(origin) < 0.8, "the continuous preview begins at its first changed anchor");
+
+    let appended_curve = cubic(&append_hover, a, b);
+    let append_gap = gap_along(&appended_curve, &dashes);
+    assert!(append_gap < 6.0, "the dashes cover a distinct part of the appended arc and reach its endpoint: {append_gap:.2}");
+
+    let mut old_only = Vec::new();
+    for pair in before_append.knots.windows(2) {
+        let old_curve = cubic(&append_hover, &pair[0], &pair[1]);
+        old_only.extend(old_curve.windows(2).map(|pair| [pair[0], pair[1]]));
+    }
+    let old_only_gap = gap_along(&appended_curve, &old_only);
+    assert!(old_only_gap > 20.0, "dashes restricted to the pre-click draft miss the appended arc by {old_only_gap:.2}");
+}
+
+/// Every dashed point is on the exact reflowed draft that the corresponding click produced.
+fn assert_band_follows_draft(band: &[Point], draft: &EditSubpath, what: &str) {
+    assert!(!band.is_empty(), "{what}: the draft preview is visible");
+    for &point in band {
+        let nearest = draft
+            .knots
+            .windows(2)
+            .map(|pair| CubicBez::new(pair[0].anchor, pair[0].out_ctrl, pair[1].in_ctrl, pair[1].anchor).nearest(point, 1e-6).distance_sq.sqrt())
+            .fold(f64::INFINITY, f64::min);
+        assert!(nearest < 0.8, "{what}: preview point {point:?} misses the clicked draft by {nearest:.2}");
     }
 }
 
@@ -977,4 +1971,124 @@ fn a_shift_press_on_the_first_anchor_still_closes_the_path() {
     assert!(done.closed, "⇧ on the first anchor closes");
     assert_eq!(done.knots.len(), 3, "no snapped anchor is added: {:?}", done.knots);
     assert_eq!(done.knots[0].anchor, doc(100.0, 300.0), "the first anchor keeps its place");
+}
+
+/// A draft whose last anchor is smooth: a click at (60, 150), then a drag from (200, 150) to (260, 150), so the out
+/// handle ends at (260, 150) and the in handle at (140, 150).
+fn smooth_last() -> Pen {
+    let mut pen = pen();
+    pen.click_doc(60.0, 150.0);
+    let (from, to) = (pen.at(200.0, 150.0), pen.at(260.0, 150.0));
+    pen.drag(from, to, Modifiers::NONE);
+    pen
+}
+
+// The Pen takes a handle end as the path overlay takes its parts: within the theme's hit target, not only within the
+// click slop, so an ⌥ press beside the drawn dot still grabs the handle.
+#[trial]
+fn an_alt_press_beside_a_handle_end_grabs_that_handle() {
+    let mut pen = smooth_last();
+    let before = pen.draft();
+    assert_eq!(before.knots.len(), 2);
+    // Six points off the out handle's end: outside the 3-point slop, inside the 8-point hit target.
+    let (from, to) = (pen.at(260.0, 156.0), pen.at(260.0, 106.0));
+    pen.drag(from, to, Modifiers::ALT);
+    let after = pen.draft();
+    assert_eq!(after.knots.len(), 2, "no anchor is added");
+    let (was, now) = (&before.knots[1], &after.knots[1]);
+    assert_eq!(now.anchor, was.anchor, "the anchor stays");
+    assert_eq!(now.in_ctrl, was.in_ctrl, "the other handle stays");
+    // The handle moves by the pointer's travel, (0, -50), without first jumping onto the press point.
+    assert!(near(now.out_ctrl, was.out_ctrl + (doc(260.0, 106.0) - doc(260.0, 156.0)), 0.01), "the out handle: {:?}", now.out_ctrl);
+}
+
+// While drawing, the out handle of the anchor before the last shapes the last segment: it shows and an ⌥ drag moves it
+// alone, the drawing going on from the last anchor.
+#[trial]
+fn an_alt_drag_moves_the_out_handle_of_the_anchor_before_the_last() {
+    let mut pen = smooth_last();
+    let (from, to) = (pen.at(300.0, 100.0), pen.at(340.0, 60.0));
+    pen.drag(from, to, Modifiers::NONE);
+    let before = pen.draft();
+    assert_eq!(before.knots.len(), 3);
+    let (from, to) = (pen.at(260.0, 150.0), pen.at(260.0, 200.0));
+    pen.drag(from, to, Modifiers::ALT);
+    let after = pen.draft();
+    assert_eq!(after.knots.len(), 3, "no anchor is added");
+    assert_eq!(after.knots[2], before.knots[2], "the last anchor keeps its handles");
+    assert_eq!(after.knots[1].in_ctrl, before.knots[1].in_ctrl, "the other handle stays");
+    assert!(near(after.knots[1].out_ctrl, doc(260.0, 200.0), 0.01), "the out handle follows: {:?}", after.knots[1].out_ctrl);
+    pen.click_doc(380.0, 250.0);
+    assert_eq!(pen.draft().knots.len(), 4, "the next click goes on from the last anchor");
+}
+
+// A grabbed handle keeps the press's offset from its end, and its end, not the pointer, snaps: an ⌥ press 2 points left
+// of the out handle's end at (260, 150), dragged to 1 point right of a guide at x = 300, puts the end on the guide.
+#[trial]
+fn an_alt_dragged_handle_end_snaps_to_a_guide() {
+    let mut targets = SnapTargets::new();
+    targets.add(SnapTarget::new(Axis::Y, 300.0, SnapKind::Guide));
+    let snap = Snap::new(std::sync::Arc::new(targets), SnapOptions::default());
+    let fixture = ToolFixture::with_snap("Pen", PenTool::new(), view_of, snap, |_, _| {});
+    let mut pen = Pen { fixture, view: view_of, log: Vec::new() };
+    pen.click_doc(60.0, 150.0);
+    let (from, to) = (pen.at(200.0, 150.0), pen.at(260.0, 150.0));
+    pen.drag(from, to, Modifiers::NONE);
+    let (from, to) = (pen.at(258.0, 150.0), pen.at(301.0, 150.0));
+    pen.drag(from, to, Modifiers::ALT);
+    let out = pen.draft().knots[1].out_ctrl;
+    assert!(near(out, doc(300.0, 150.0), 0.01), "the out handle's end is on the guide: {out:?}");
+}
+
+#[trial]
+fn alt_over_a_handle_end_shows_the_convert_point_cursor() {
+    use craft_behavior::{Cursor, PaintedCursor};
+    use craft_ui::primitives::ToolIcon;
+    let mut pen = smooth_last();
+    let mut icon_at = |x: f64, y: f64, modifiers: Modifiers| {
+        let at = pen.at(x, y);
+        pen.move_to(at, modifiers);
+        pen.fixture.fixture().frame(Vec::new());
+        match craft_ui::runtime::cursor::current(pen.fixture.fixture().ctx()) {
+            Some(Cursor::Painted(PaintedCursor::Tool { icon, .. })) => icon,
+            other => panic!("the Pen shows a tool cursor: {other:?}"),
+        }
+    };
+    let convert = ToolIcon::ConvertPoint.icon();
+    assert_eq!(icon_at(140.0, 152.0, Modifiers::ALT), convert, "⌥ over the in handle's end");
+    assert_eq!(icon_at(260.0, 150.0, Modifiers::ALT), convert, "⌥ over the out handle's end");
+    assert_ne!(icon_at(260.0, 150.0, Modifiers::NONE), convert, "no ⌥: the pen");
+    assert_ne!(icon_at(260.0, 150.0, Modifiers::ALT | Modifiers::COMMAND), convert, "⌥⌘: the Pen takes no ⌘ press");
+    assert_ne!(icon_at(320.0, 250.0, Modifiers::ALT), convert, "⌥ over empty canvas: the pen");
+}
+
+/// Whether a line or mesh the next frame paints passes within a point of `at`.
+fn painted_through(pen: &mut Pen, at: Pos2) -> bool {
+    let near = |a: Pos2, b: Pos2| {
+        let ab = b - a;
+        let t = if ab.length_sq() > 0.0 { ((at - a).dot(ab) / ab.length_sq()).clamp(0.0, 1.0) } else { 0.0 };
+        (a + ab * t).distance(at) <= 1.0
+    };
+    pen.fixture.fixture().frame_shapes().iter().any(|shape| match shape {
+        egui::Shape::Path(path) => path.points.windows(2).any(|pair| near(pair[0], pair[1])),
+        egui::Shape::LineSegment { points, .. } => near(points[0], points[1]),
+        egui::Shape::Mesh(mesh) => mesh.indices.chunks(3).any(|tri| {
+            let corner = |i: u32| mesh.vertices[i as usize].pos;
+            tri.len() == 3 && egui::Rect::from_points(&[corner(tri[0]), corner(tri[1]), corner(tri[2])]).expand(1.0).contains(at)
+        }),
+        _ => false,
+    })
+}
+
+/// A draft that takes no press is left for the host's path overlay to draw: the host passes it to the overlay, which
+/// edits it ([`PathMode`](craft_draw::ui::pen::PathMode)), and a drag there drew the edited path beside the Pen's
+/// unchanged copy, so the path showed twice until the release. While sensing, the Pen draws its draft.
+#[trial]
+fn a_draft_that_takes_no_press_is_drawn_by_the_overlay_alone() {
+    let mut pen = Pen::three();
+    let middle = pen.at(110.0, 60.0);
+    assert!(painted_through(&mut pen, middle), "the pen draws the draft it is drawing");
+    pen.fixture.tool_mut().sensing(false);
+    assert!(!painted_through(&mut pen, middle), "a draft that takes no press is not drawn by the pen");
+    assert_eq!(pen.draft().knots.len(), 3, "and stays open");
 }

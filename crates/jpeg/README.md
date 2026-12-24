@@ -159,6 +159,10 @@ if reader.damaged() { /* warn: part of the image is missing */ }
   first MCU (where `decode` reports that there is no image data). `Reader::damaged` does not
   tell that case from later damage, and neither does the size of the scan: data that fails at
   its first code can be any length.
+- `decode` and `decode_reduced` (1/2, 1/4 and 1/8) read these files in bands too, so a reduction
+  holds its reduced output and a few reduced MCU lines, not every block's coefficients. Other files
+  are decoded into whole-image coefficients first. Both check `limits` against the frame at its
+  full size either way.
 
 ## Boundaries
 
@@ -190,13 +194,16 @@ if reader.damaged() { /* warn: part of the image is missing */ }
   MCUs and of one and two MCU lines) and over interleaved layouts from a test-only encoder
   (factors of 3 and 4 across and down, four components), read in order and by seeking; against
   `zune-jpeg`; on damaged data (with and without restarts, in the first interval, and bytes
-  added before a restart marker), limits, and the files it refuses.
+  added before a restart marker), limits, and the files it refuses. Reductions read in bands
+  equal the whole-image reductions at 1/2, 1/4 and 1/8 over the same kinds of stream, and a
+  reader holds no more than `Bands::reader_bytes` counts at each size.
 - `tests/conformance.rs` also decodes the Huffman-coded 8-bit test images in bands.
 - `tests/mutation.rs`: a seeded mutation run (truncations, bit flips, byte and frame-header
   overwrites, deleted and repeated spans) over the test images and the fuzz seeds. Decoding must
   not panic and must stay within small `Limits`. The band decoder gets the same mutations, and
   wherever seek points survive one, reading from them must give the samples reading in order
-  does.
+  does. `decode_reduced` must give the whole-image route's result on mutated streams, whichever
+  route it takes; pull requests run 1/`CRAFT_HOSTILE_DIVISOR` of these cases.
 
 `.github/workflows/jpeg.yml` runs fmt, clippy, the tests and a `wasm32-unknown-unknown` check on
 Linux.

@@ -89,7 +89,7 @@ fn hostile_audio_values_and_link_graphs_fail_without_panicking() {
         r#"<Link ObjectID="another-link"><TrackItemGroup><TrackItems><TrackItem ObjectRef="a"/></TrackItems></TrackItemGroup></Link></PremiereData>"#,
     );
     assert!(read_test(xml.as_bytes()).is_err());
-    for key in ["-1,0;", "9223372036854775808,0;", "1,NaN;", "1,0;1,0;", "1,0;".repeat(10001).as_str()] {
+    for key in ["-9223372036854775808,0;", "9223372036854775808,0;", "1,NaN;", "1,0;1,0;", "1,0;".repeat(10001).as_str()] {
         let xml = fixture();
         let a = xml.find("<Keyframes>").unwrap() + "<Keyframes>".len();
         let b = xml.find("</Keyframes>").unwrap();

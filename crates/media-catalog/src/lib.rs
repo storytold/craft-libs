@@ -177,11 +177,19 @@ impl Catalog {
     /// Verify the current contents of each indexed path before returning a usable copy.
     /// An absent root retains its last-known evidence. The host chooses among identical copies.
     pub fn lookup(&self, identity: Identity) -> Result<Lookup> {
+        // Include both raw encodings even on an exact hit. Different recordings
+        // under the same legacy identity must reach the normal conflict checks.
+        let alternate = match identity {
+            Identity::MxfFilePackage(uid) => craft_media::mxf::Umid(uid).legacy_alternate().map(|id| id.0),
+            Identity::BroadcastWave(_) => None,
+        };
         // Release the database read lock before hashing media on a potentially slow drive.
         let entries = self
             .db
-            .prepare_cached("SELECT root, path, media, digest, mount FROM files LEFT JOIN mounts USING(root) WHERE identity=?1 ORDER BY root, path")?
-            .query_map([identity.key()], |r| {
+            .prepare_cached(
+                "SELECT root, path, media, digest, mount FROM files LEFT JOIN mounts USING(root) WHERE identity IN (?1, ?2) ORDER BY root, path",
+            )?
+            .query_map((identity.key(), alternate), |r| {
                 Ok((
                     r.get::<_, Vec<u8>>(0)?,
                     r.get::<_, Vec<u8>>(1)?,

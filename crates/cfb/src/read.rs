@@ -79,8 +79,10 @@ pub struct CompoundFile<'a> {
     fat: Vec<u32>,
     minifat: Vec<u32>,
     /// Regular sectors backing the root mini stream. A damaged chain only prevents
-    /// reads of small streams; regular streams remain accessible.
-    mini_sectors: Result<Vec<u32>>,
+    /// reads of small streams; regular streams remain accessible. For a damaged chain these are
+    /// the sectors before the damage, and `mini_error` says what is wrong.
+    mini_sectors: Vec<u32>,
+    mini_error: Option<Error>,
     /// The directory entries. Read-only after open (see [`Entry::children`]): the by-name index
     /// behind [`CompoundFile::child`] is built once when the file is parsed.
     pub entries: Vec<Entry>,
@@ -171,7 +173,8 @@ impl<'a> CompoundFile<'a> {
             mini_cutoff: u32_at(&header, 56) as u64,
             fat: Vec::new(),
             minifat: Vec::new(),
-            mini_sectors: Ok(Vec::new()),
+            mini_sectors: Vec::new(),
+            mini_error: None,
             entries: Vec::new(),
         };
         if matches!(cf.data, Input::Reader { .. }) && cf.mini_cutoff != u64::from(crate::MINI_STREAM_CUTOFF) {
@@ -197,9 +200,11 @@ impl<'a> CompoundFile<'a> {
         }
         if root_start <= MAXREGSECT && root_size > 0 {
             // A mini stream that is damaged or shorter than the root entry says does not stop the
-            // file from opening: only reads that need the missing part fail.
+            // file from opening: only reads that need the missing part fail. Keep whatever prefix
+            // of it is still readable (sectors before the damage) so streams that lie in that
+            // prefix stay readable.
             let size = root_size.min(cf.data.len() as u64) as usize;
-            cf.mini_sectors = cf.chain_ids(root_start, Some(size.div_ceil(sector_size))).and_then(|ids| {
+            let chain = cf.chain_ids(root_start, Some(size.div_ceil(sector_size))).and_then(|ids| {
                 for (i, &id) in ids.iter().enumerate() {
                     let (start, end) = span(id as usize, 1, sector_size).ok_or_else(|| invalid("mini stream sector overflow"))?;
                     if start >= cf.data.len() || (end > cf.data.len() && i + 1 != ids.len()) {
@@ -208,6 +213,13 @@ impl<'a> CompoundFile<'a> {
                 }
                 Ok(ids)
             });
+            match chain {
+                Ok(ids) => cf.mini_sectors = ids,
+                Err(e) => {
+                    cf.mini_sectors = cf.read_mini_stream_prefix(root_start, size);
+                    cf.mini_error = Some(e);
+                }
+            }
         }
         cf.build_tree()?;
         Ok(cf)
@@ -293,10 +305,11 @@ impl<'a> CompoundFile<'a> {
         let want = want.unwrap_or(usize::MAX);
         let mut ids = Vec::new();
         let mut s = start;
-        while s != ENDOFCHAIN && ids.len() < want {
-            if s > MAXREGSECT {
-                return Err(invalid(format!("bad sector {s:#x} in a chain")));
-            }
+        // Any value above `MAXREGSECT` (`ENDOFCHAIN`, `FREESECT`, `FATSECT`, `DIFSECT`, or a
+        // reserved index) ends the chain: many writers terminate a chain with `FREESECT` instead
+        // of `ENDOFCHAIN`, and the reference reader stops at any such value. A value that big
+        // is never a real sector, so it is never pushed into `ids`.
+        while s <= MAXREGSECT && ids.len() < want {
             if ids.len() >= max_steps {
                 return Err(invalid(format!("sector chain loops: more than {max_steps} sectors in a {}-byte file", self.data.len())));
             }
@@ -304,7 +317,6 @@ impl<'a> CompoundFile<'a> {
             if ids.len() == want {
                 break;
             }
-            // a free entry (`FREESECT`) is above `MAXREGSECT` and is rejected at the top of the loop
             s = *self.fat.get(s as usize).ok_or_else(|| invalid(format!("sector {s} has no FAT entry")))?;
         }
         // A loop shorter than the stream would otherwise read back as repeated data.
@@ -339,6 +351,36 @@ impl<'a> CompoundFile<'a> {
         Ok(out)
     }
 
+    /// The regular sectors of the root mini stream's chain that are still readable: those before
+    /// the first repeated, out-of-range, missing or outside-the-file sector (a sector the file
+    /// ends inside is kept, as the last). What a mini stream that is damaged before its end still
+    /// holds.
+    fn read_mini_stream_prefix(&self, start: u32, size: usize) -> Vec<u32> {
+        let want = size.div_ceil(self.sector_size);
+        let mut ids = Vec::new();
+        let mut visited = std::collections::HashSet::new();
+        let mut s = start;
+        while ids.len() < want {
+            if s > MAXREGSECT || !visited.insert(s) {
+                break;
+            }
+            match span(s as usize, 1, self.sector_size) {
+                Some((begin, end)) if begin < self.data.len() => {
+                    ids.push(s);
+                    if end > self.data.len() {
+                        break;
+                    }
+                }
+                _ => break,
+            }
+            match self.fat.get(s as usize) {
+                Some(&n) => s = n,
+                None => break,
+            }
+        }
+        ids
+    }
+
     // A seekable input can be arbitrarily large. Bound allocation tables separately from
     // the payload they address; 64 MiB of FAT addresses 64 GiB with 4096-byte sectors.
     fn table_limit(&self) -> usize {
@@ -354,16 +396,21 @@ impl<'a> CompoundFile<'a> {
         self.read_sectors(&ids, None)
     }
 
+    /// The error for a read that needs mini stream bytes that are not there: the damage of the
+    /// mini stream when it has any, else `what`.
+    fn mini_damage(&self, what: &str) -> Error {
+        self.mini_error.clone().unwrap_or_else(|| invalid(what))
+    }
+
     fn mini_bytes(&self, id: u32, within: usize, count: usize) -> Result<Cow<'_, [u8]>> {
         let start = (id as usize).checked_mul(MINI_SECTOR_SIZE).and_then(|s| s.checked_add(within)).ok_or_else(|| invalid("mini sector overflow"))?;
         let end = start.checked_add(count).ok_or_else(|| invalid("mini sector overflow"))?;
-        let outside = || invalid("mini sector outside the mini stream");
-        let sectors = self.mini_sectors.as_ref().map_err(Clone::clone)?;
+        let outside = || self.mini_damage("mini sector outside the mini stream");
         let end = end.min(usize::try_from(self.root().size).unwrap_or(usize::MAX));
         if start >= end {
             return Err(outside());
         }
-        let sector = sectors.get(start / self.sector_size).ok_or_else(outside)?;
+        let sector = self.mini_sectors.get(start / self.sector_size).ok_or_else(outside)?;
         let (base, _) = span(*sector as usize, 1, self.sector_size).ok_or_else(outside)?;
         let offset = base + start % self.sector_size;
         self.data.range(offset, (offset + (end - start)).min(self.data.len()))
@@ -376,7 +423,6 @@ impl<'a> CompoundFile<'a> {
     }
 
     fn copy_mini_range(&self, start: u32, offset: usize, end: usize, mut sink: impl Write) -> Result<()> {
-        self.mini_sectors.as_ref().map_err(Clone::clone)?;
         let want = end.div_ceil(MINI_SECTOR_SIZE);
         let mut ids = Vec::new();
         let mut s = start;
@@ -396,7 +442,8 @@ impl<'a> CompoundFile<'a> {
             let hi = (end - logical).min(MINI_SECTOR_SIZE);
             let bytes = self.mini_bytes(s, lo, hi - lo)?;
             if bytes.len() != hi - lo {
-                return Err(invalid(if i + 1 != ids.len() { "mini sector is cut short inside a chain" } else { "stream is truncated" }));
+                // A mini stream kept only up to its damage cuts the stream short: say why.
+                return Err(self.mini_damage(if i + 1 != ids.len() { "mini sector is cut short inside a chain" } else { "stream is truncated" }));
             }
             sink.write_all(&bytes).map_err(io_error)?;
         }
@@ -482,15 +529,19 @@ impl<'a> CompoundFile<'a> {
         self.entries.first().unwrap_or(&EMPTY)
     }
 
-    /// Reject a cycle or invalid link anywhere in the root mini-stream sector chain.
+    /// Reject a cycle or invalid link anywhere in the root mini-stream sector chain, a root
+    /// that starts past the last regular sector, and a chain shorter than the root's size.
     /// Opening remains tolerant so other streams can still be salvaged.
     pub fn validate_root_chain(&self) -> Result<()> {
         let root = self.root();
         if root.size > 0 {
-            if root.start == ENDOFCHAIN {
+            if root.start > MAXREGSECT {
                 return Err(invalid("nonempty root mini stream has no sector chain"));
             }
-            self.chain_ids(root.start, None)?;
+            let ids = self.chain_ids(root.start, None)?;
+            if (ids.len() as u64).saturating_mul(self.sector_size as u64) < root.size {
+                return Err(invalid("root mini stream chain is shorter than its size"));
+            }
         }
         Ok(())
     }

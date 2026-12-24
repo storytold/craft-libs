@@ -699,7 +699,8 @@ impl TrackDecoder {
     }
 
     /// Frames to decode before a seek target and drop, so the decoder has settled when the target
-    /// is reached: two AAC frames, 80 ms of Opus (RFC 7845 §4.6), one AC-3 or MP1/MP2 frame
+    /// is reached: two AAC frames, 320 ms of Opus (more than the 80 ms RFC 7845 §4.6 asks for at
+    /// least, so that CELT's energy prediction has settled), one AC-3 or MP1/MP2 frame
     /// (their filter banks overlap one frame), for MP3 the frames its bit reservoir can reach back
     /// over and two more, none for ALAC (its packets decode independently)
     /// and PCM. Vorbis is none too, but after a reset its first packet only primes the overlap and
@@ -719,7 +720,7 @@ impl TrackDecoder {
             #[cfg(feature = "ac3-decode")]
             Inner::Ac3(..) | Inner::Eac3Programme { .. } => AC3_FRAME_SAMPLES,
             #[cfg(feature = "opus-decode")]
-            Inner::Opus { .. } => 3840,
+            Inner::Opus { .. } => OPUS_PREROLL_FRAMES,
             #[cfg(feature = "mpa-decode")]
             Inner::Mpa { .. } => self.last_frames.max(1152),
             // the bit reservoir reaches up to 511 bytes back: as many frames as that takes
@@ -796,6 +797,19 @@ fn reorder(mut channels: Vec<Vec<f32>>, order: Option<&[usize]>) -> Vec<Vec<f32>
         _ => channels,
     }
 }
+
+/// Frames of Opus (at 48 kHz) decoded before a seek target: 320 ms. CELT codes each band's energy
+/// in the base-2 log domain, predicted from the frame before (RFC 6716 §4.3.2.1), so the energies a
+/// seek resets linger: each frame scales their difference in log energy from a decode from the
+/// start by the time-prediction coefficient, 1/2 for 20 ms frames. That halves the log energy
+/// error, not the output error; once the log energy error is small, the output error falls with
+/// it, by about 6 dB a frame. The figures that follow were measured, not derived, on white noise
+/// and on 440 Hz and 1 kHz tones coded in 20 ms CELT frames, and other streams may differ: after
+/// the 80 ms that RFC 7845 §4.6 asks for at least, the first 20 ms after a seek were about 20 dB
+/// from a decode from the start (libopus's too); after 200 ms about 60 dB; after sixteen 20 ms
+/// frames (320 ms), about 90 dB.
+#[cfg(feature = "opus-decode")]
+const OPUS_PREROLL_FRAMES: usize = 16 * 960;
 
 /// Frames of an MP3 stream decoded before a seek target when neither a lookahead nor a decoded
 /// frame has said what the stream is: the most any stream needs. The smallest frames (8 kbit/s at

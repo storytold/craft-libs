@@ -298,8 +298,21 @@ pub enum PaintedCursor {
         /// The art turns about its hotspot to point along this direction; `None` is the base art.
         toward: Option<Vec2>,
     },
+    /// A hollow arrow with the anchor square beside it.
+    #[non_exhaustive]
+    AnchorSelection {
+        /// Whether the square is filled.
+        selected: bool,
+    },
     /// A black arrow with a white outline and its tip on the hotspot, independent of the theme.
     BlackArrow,
+    /// The [`BlackArrow`](PaintedCursor::BlackArrow) with a mark at its lower right, black on white as well and never
+    /// over the arrow: one drawn pointer, where [`Badged`](PaintedCursor::Badged) leaves the arrow to the system.
+    #[non_exhaustive]
+    BadgedArrow {
+        /// The mark.
+        badge: CursorBadge,
+    },
     /// An I-beam across a path with a filled triangle toward each grabbable side.
     #[non_exhaustive]
     PathText {
@@ -436,6 +449,11 @@ impl PaintedCursor {
         PaintedCursor::Arrow { hollow, toward: None }
     }
 
+    /// A hollow arrow with a filled square for a selected anchor, or an outlined square otherwise.
+    pub const fn anchor_selection(selected: bool) -> Self {
+        PaintedCursor::AnchorSelection { selected }
+    }
+
     /// A solid arrow turned about its hotspot to point along `dir`.
     pub const fn arrow_toward(dir: Vec2) -> Self {
         PaintedCursor::Arrow { hollow: false, toward: Some(dir) }
@@ -459,6 +477,11 @@ impl PaintedCursor {
     /// A system cursor with a mark.
     pub const fn badged(base: CursorIcon, badge: CursorBadge) -> Self {
         PaintedCursor::Badged { base, badge }
+    }
+
+    /// The black arrow with a mark at its lower right.
+    pub const fn badged_arrow(badge: CursorBadge) -> Self {
+        PaintedCursor::BadgedArrow { badge }
     }
 }
 

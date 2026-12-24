@@ -35,16 +35,16 @@ fn fixture(warping: bool, added: bool) -> Fixture {
 }
 
 #[trial]
-fn transform_bar_host_slot_follows_fields_before_existing_checks_and_warp_switch() {
+fn transform_bar_host_slot_follows_fields_before_existing_extra_and_warp_switch() {
     let fixture = fixture(false, true);
+    let reference = fixture.by_label("Show Reference Point").expect("existing check");
     let angle = fixture.by_label("Angle").expect("angle field");
     let added = fixture.by_label("After-fields option").expect("host control");
-    let reference = fixture.by_label("Show Reference Point").expect("existing check");
     let extra = fixture.by_label("Existing extra").expect("existing extra");
     let warp = fixture.by_label("Switch between free transform and warp modes").expect("warp switch");
+    assert!(reference.rect.right() <= angle.rect.left());
     assert!(angle.rect.right() <= added.rect.left());
-    assert!(added.rect.right() <= reference.rect.left());
-    assert!(reference.rect.right() <= extra.rect.left());
+    assert!(added.rect.right() <= extra.rect.left());
     assert!(added.rect.right() <= warp.rect.left());
 }
 
@@ -66,9 +66,9 @@ fn transform_bar_without_a_host_slot_keeps_the_default_strip_and_existing_extra(
     let interpolation = fixture.by_label("Interpolation").expect("interpolation");
     let reference = fixture.by_label("Show Reference Point").expect("reference point");
     let extra = fixture.by_label("Existing extra").expect("existing extra");
+    assert!(reference.rect.right() <= angle.rect.left());
     assert!(angle.rect.right() <= skew_h.rect.left());
     assert!(skew_h.rect.right() <= skew_v.rect.left());
     assert!(skew_v.rect.right() <= interpolation.rect.left());
-    assert!(interpolation.rect.right() <= reference.rect.left());
-    assert!(reference.rect.right() <= extra.rect.left());
+    assert!(interpolation.rect.right() <= extra.rect.left());
 }

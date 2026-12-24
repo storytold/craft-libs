@@ -366,6 +366,7 @@ impl DocumentSettings for DocumentOptions {
                 self.size = card.settings.size;
                 self.pixels_per_inch = card.settings.pixels_per_inch;
                 self.unit = card.settings.unit;
+                self.paper = card.settings.paper;
                 let artboard = match source {
                     CardSource::Preset { artboard } => *artboard,
                     _ => None,

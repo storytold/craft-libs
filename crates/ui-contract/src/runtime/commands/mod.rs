@@ -17,6 +17,7 @@ pub use registry::{SetEntry, sets};
 #[cfg(feature = "suite")]
 pub(crate) use registry::{StorySelection, configure_story_sets, with_story_sets};
 
+pub use board::binds_scoped;
 #[cfg(feature = "testing")]
 #[doc(hidden)]
 pub use board::clear_focus_vantage;
@@ -33,19 +34,21 @@ pub use board::note_unfocused_keys_layer;
 pub(crate) use board::observe_fired;
 pub(crate) use board::publish as publish_for;
 pub(crate) use board::take as take_for_instance;
-pub use board::take_key_fired;
-pub(crate) use board::{app_runs_now, runs_now};
+#[doc(hidden)]
+pub use board::{
+    FollowHeld, HeldDown, HeldRuns, bound_around, follow_held, held_down, keymap_generation, note_held_runs, publish_around, take_around,
+};
+pub(crate) use board::{app_runs_now, binds_now, hold_runs_now, runs_now, typing_keeps};
 pub(crate) use board::{
-    begin, binds_scoped, edit_chords, end, install, note_focus, register_instance, set_input, take_declined, take_delivered, take_dimmed, take_fired,
+    begin, edit_chords, end, install, note_focus, register_instance, set_input, take_declined, take_delivered, take_dimmed, take_fired,
     window_shortcuts,
 };
-#[doc(hidden)]
-pub use board::{bound_around, held_down, keymap_generation, publish_around, take_around};
 #[cfg(feature = "testing")]
 #[doc(hidden)]
 pub use board::{chord_text_builds, keymap_builds};
 pub(crate) use board::{fire_bound, fire_resolved, resolve_bound, resolve_scoped};
 pub(crate) use board::{keymap_built, queued_for};
+pub use board::{take_key_fired, take_leading_key_fired};
 
 use crate::contract::{MemoKey, MemoProps, PlainData, Revision, Tracked};
 use crate::runtime::egui::areas::{self, LayerKey};
@@ -282,7 +285,7 @@ pub enum FireSource {
 pub enum FirePhase {
     /// The press.
     Press,
-    /// A repeat of a held key, with `RootEnv::shortcuts_repeat` on.
+    /// A repeat of a held key allowed by the receiving viewport's command repeat policy.
     Repeat,
     /// The release of a momentary command's or a tool's key: a momentary command ends here, and a spring-loaded tool
     /// gives back the previous one.
@@ -376,7 +379,8 @@ impl CommandState {
         self.flags
     }
 
-    pub(crate) fn title_ref(&self) -> Option<&Arc<str>> {
+    /// The title that replaces the command's label while the state is in force ("Undo Typing"), if any.
+    pub fn title_ref(&self) -> Option<&Arc<str>> {
         self.title.as_ref()
     }
 
@@ -397,7 +401,7 @@ impl CommandState {
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct ResolvedCommand {
-    /// The state's title, else the command's label, else its id.
+    /// The state's title, else the command's label in the host's language (the label is the English key), else its id.
     pub label: Arc<str>,
     /// The command's catalogue label (the registry's), whatever title the state sets; `None` for a command the
     /// registry does not define.
@@ -429,9 +433,8 @@ pub struct ResolvedCommand {
     /// focused component whose edit does nothing now. A key whose app-scope command its state alone disables is
     /// declined (`FrameOutput::declined`); a refused one is not.
     pub(crate) refused: bool,
-    /// The modal rule alone refuses the command, for a component outside the top modal layer: a control in the window
-    /// behind a modal dialog, which the layer blocks. Under [`ModalBackdrop::Clear`](crate::style::ModalBackdrop::Clear)
-    /// the control keeps its look (`steps::env`); it still does not fire.
+    /// A modal layer or the app's modal gate alone refuses the command. Under
+    /// [`ModalBackdrop::Clear`](crate::style::ModalBackdrop::Clear) the control keeps its look; it still does not fire.
     pub(crate) behind_modal: bool,
     #[doc(hidden)]
     pub instance: Option<Id>,
@@ -439,32 +442,57 @@ pub struct ResolvedCommand {
 
 impl ResolvedCommand {
     /// Whether a control bound to the command shows enabled under the app's `backdrop`: its enabled state, or, under
-    /// [`ModalBackdrop::Clear`](crate::style::ModalBackdrop::Clear), a command the modal rule alone refuses for a
-    /// control in the window behind the modal layer, which stays as it is. Whether the command fires is `enabled`.
+    /// [`ModalBackdrop::Clear`](crate::style::ModalBackdrop::Clear), the state before the modal rule or a modal gate
+    /// refuses it. Whether the command fires is `enabled`.
     pub fn shows_enabled(&self, backdrop: crate::style::ModalBackdrop) -> bool {
         self.enabled || (self.behind_modal && backdrop == crate::style::ModalBackdrop::Clear)
     }
 }
 
+/// What the app's gate allows a command to do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum GateDecision {
+    /// The command follows its ordinary state and routing rules.
+    Allow,
+    /// The command resolves disabled and does not fire.
+    Block,
+    /// The command does not fire while a modal surface has input. Under a clear backdrop its control keeps its look.
+    Modal,
+}
+
 /// The app's one gate over commands: a dialog is open, a workspace is not ready, a recorder has the keys or an
-/// operation is pending. A command the gate refuses resolves disabled and does not fire.
+/// operation is pending. A command the gate refuses does not fire.
 ///
 /// The gate is a `fn` of its props, as a memoized view's `show` is: the props hold everything the gate reads, so the
 /// runtime asks it once per command while the props' key stays the same, and again only when it changes.
 #[derive(Clone)]
 pub struct CommandGate {
     key: u128,
-    allows: Arc<dyn Fn(&CommandRef) -> bool + Send + Sync>,
+    decide: Arc<dyn Fn(&CommandRef) -> GateDecision + Send + Sync>,
 }
 
 impl CommandGate {
     /// A gate that lets through the commands `allows` accepts under `props`.
     pub fn new<P: MemoProps + Send + Sync + 'static>(props: P, allows: fn(&P, &CommandRef) -> bool) -> Self {
+        Self::with_rule(props, allows, |allowed| if allowed { GateDecision::Allow } else { GateDecision::Block })
+    }
+
+    /// A gate that can distinguish modal input blocking from commands that should also appear disabled.
+    pub fn with_decision<P: MemoProps + Send + Sync + 'static>(props: P, decide: fn(&P, &CommandRef) -> GateDecision) -> Self {
+        Self::with_rule(props, decide, |decision| decision)
+    }
+
+    fn with_rule<P, R>(props: P, rule: fn(&P, &CommandRef) -> R, decision: fn(R) -> GateDecision) -> Self
+    where
+        P: MemoProps + Send + Sync + 'static,
+        R: 'static,
+    {
         let mut key = MemoKey::new();
-        key.feed_hash(&std::any::TypeId::of::<P>());
-        key.write(&(allows as usize).to_le_bytes());
+        key.feed_hash(&std::any::TypeId::of::<(P, R)>());
+        key.write(&(rule as usize).to_le_bytes());
         props.key(&mut key);
-        CommandGate { key: key.finish(), allows: Arc::new(move |command| allows(&props, command)) }
+        CommandGate { key: key.finish(), decide: Arc::new(move |command| decision(rule(&props, command))) }
     }
 
     /// The key of the gate's props and `fn`: equal keys give equal answers.
@@ -472,8 +500,8 @@ impl CommandGate {
         self.key
     }
 
-    pub(crate) fn allows(&self, command: &CommandRef) -> bool {
-        (self.allows)(command)
+    pub(crate) fn decision(&self, command: &CommandRef) -> GateDecision {
+        (self.decide)(command)
     }
 }
 
@@ -577,7 +605,36 @@ pub struct CommandInput {
     pub(crate) gate: Option<CommandGate>,
     pub(crate) catalog: Option<AppCatalog>,
     pub(crate) holds: Option<f64>,
+    pub(crate) shortcut_repeats: Option<(ViewportId, Arc<[String]>)>,
     pub(crate) paste_reads_clipboard: bool,
+    pub(crate) played: Option<PlayedKeys>,
+}
+
+/// The keys an app plays as its own input this frame, such as an instrument played from the computer keyboard: a bare
+/// press (no Cmd, Ctrl, Alt or Shift) or repeat the predicate takes fires no shortcut, so it stays in
+/// [`keys::unclaimed_events`](crate::runtime::keys::unclaimed_events) for the app to play. Chords with a modifier, and
+/// keys the predicate does not take, run their commands as before. The predicate gets the key the layout typed and,
+/// when the platform reports one, the key at the same position on a US keyboard (egui's `physical_key`; none for a key
+/// sent by name).
+#[derive(Clone)]
+pub struct PlayedKeys(Arc<dyn Fn(egui::Key, Option<egui::Key>) -> bool + Send + Sync>);
+
+impl PlayedKeys {
+    /// The keys `plays` takes, given the typed key and the physical key.
+    pub fn new(plays: impl Fn(egui::Key, Option<egui::Key>) -> bool + Send + Sync + 'static) -> Self {
+        PlayedKeys(Arc::new(plays))
+    }
+
+    /// Whether the app plays the key that typed `typed` at the position `physical`.
+    pub fn plays(&self, typed: egui::Key, physical: Option<egui::Key>) -> bool {
+        (self.0)(typed, physical)
+    }
+}
+
+impl fmt::Debug for PlayedKeys {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("PlayedKeys")
+    }
 }
 
 impl CommandInput {
@@ -609,6 +666,18 @@ impl CommandInput {
         self
     }
 
+    /// Overrides the root shortcut-repeat setting for one viewport for the coming frame.
+    ///
+    /// A non-empty list enables repeats of the winning command when its id is listed, even when
+    /// the root setting is off. An empty list disables repeats in that viewport. A viewport with
+    /// no override uses the root setting. Calling this method again replaces the prior viewport
+    /// and list on this input.
+    #[must_use]
+    pub fn shortcut_repeats(mut self, viewport: ViewportId, command_ids: Arc<[String]>) -> Self {
+        self.shortcut_repeats = Some((viewport, command_ids));
+        self
+    }
+
     /// The frame's app catalog; the keymap is rebuilt when the platform, the overrides or the catalog's generation change.
     #[must_use]
     pub fn catalog(mut self, catalog: AppCatalog) -> Self {
@@ -631,6 +700,14 @@ impl CommandInput {
     #[must_use]
     pub fn paste_reads_clipboard(mut self, on: bool) -> Self {
         self.paste_reads_clipboard = on;
+        self
+    }
+
+    /// The keys the app plays as its own input this frame ([`PlayedKeys`]): their bare presses fire no shortcut. Hand
+    /// it each frame the app plays them; a frame without it plays none.
+    #[must_use]
+    pub fn played_keys(mut self, keys: PlayedKeys) -> Self {
+        self.played = Some(keys);
         self
     }
 }

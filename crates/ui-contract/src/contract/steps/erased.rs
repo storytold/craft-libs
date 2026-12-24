@@ -5,7 +5,7 @@
 use super::apply::ValueEdit;
 use crate::contract::cx::{CxCore, ValueCx, gesture_key};
 use crate::contract::{BindMut, Component, Cx, Scrub, Validity, ValueOf};
-use craft_behavior::{CancelReason, Gesture, GesturePhase, PartRef, PressState, Value, ValueDrag};
+use craft_behavior::{CancelReason, Gesture, GesturePhase, Mixed, PartRef, PressState, Value, ValueDrag};
 
 /// What a component lends the value steps of its value type: its binding and its scrub.
 pub(crate) trait Bound<V> {
@@ -34,7 +34,7 @@ pub(crate) struct ScrubSources<'s> {
 }
 
 impl<'s> ScrubSources<'s> {
-    fn of<V>(scrub: &'s Scrub<V>) -> Self {
+    pub(crate) fn of<V>(scrub: &'s Scrub<V>) -> Self {
         ScrubSources { drag: &scrub.drag, by_label: scrub.by_label, on_field: scrub.on_field, parts: &scrub.parts }
     }
 }
@@ -66,8 +66,8 @@ pub(crate) trait ValueSteps<'a> {
     fn scrub_press(&mut self) -> Option<(PressState, ValueDrag)>;
     /// The number the kept scrub reads off the shown value. 0 without a kept scrub or a shown value.
     fn scrub_start(&self) -> f64;
-    /// Proposes the value the kept scrub makes of `at`.
-    fn scrub_to(&mut self, at: f64);
+    /// Proposes the value the kept scrub makes of `at`, for a scrub that started from `start`.
+    fn scrub_to(&mut self, start: f64, at: f64);
     /// The child edits adopted with `Edit::adopt` join the pass's events.
     fn adopt_children(&mut self);
     /// Steps 11 and 15: the events not yet applied are written to the binding.
@@ -79,6 +79,8 @@ pub(crate) struct StepsOf<'r, 'a, V> {
     pub(crate) vals: ValueCx<'r, 'a, V>,
     pub(crate) applied: &'r mut usize,
     pub(crate) validity: &'r mut Validity<V>,
+    pub(crate) refused_set: &'r mut Option<Mixed<V>>,
+    pub(crate) settled: &'r mut Option<Mixed<V>>,
     pub(crate) comp: &'r mut dyn Bound<V>,
     scrub: Option<Scrub<V>>,
 }
@@ -87,9 +89,17 @@ impl<'a, C: Component> Cx<'a, C> {
     /// The value steps' view of this `Cx` and `comp`.
     pub(crate) fn steps<'r>(&'r mut self, comp: &'r mut C) -> StepsOf<'r, 'a, ValueOf<C>> {
         StepsOf {
-            vals: ValueCx { core: &mut *self.core, shown: &mut self.shown, mixed: &mut self.mixed, events: &mut self.events },
+            vals: ValueCx {
+                core: &mut *self.core,
+                shown: &mut self.shown,
+                mixed: &mut self.mixed,
+                events: &mut self.events,
+                shown_before_edits: &mut self.shown_before_edits,
+            },
             applied: &mut self.applied,
             validity: &mut self.validity,
+            refused_set: &mut self.refused_set,
+            settled: &mut self.settled,
             comp,
             scrub: None,
         }
@@ -162,9 +172,9 @@ impl<'a, V: Value> ValueSteps<'a> for StepsOf<'_, 'a, V> {
         self.vals.value().map_or(0.0, |value| (scrub.read)(value))
     }
 
-    fn scrub_to(&mut self, at: f64) {
+    fn scrub_to(&mut self, start: f64, at: f64) {
         let Some(scrub) = &self.scrub else { return };
-        let next = (scrub.write)(at);
+        let next = (scrub.write)(start, at);
         self.vals.take_proposal(next);
     }
 
@@ -172,7 +182,7 @@ impl<'a, V: Value> ValueSteps<'a> for StepsOf<'_, 'a, V> {
         let adopted = std::mem::take(&mut self.vals.core.paint.borrow_mut().adopted);
         for event in adopted.into_iter().filter_map(|adopted| adopted.take::<V>()) {
             if let Some(event) = self.vals.absorb(event) {
-                self.vals.events.push(event);
+                self.vals.queue(event);
             }
         }
     }

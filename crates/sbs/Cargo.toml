@@ -11,9 +11,14 @@ repository.workspace = true
 workspace = true
 
 [dependencies]
+quick-xml = { version = "0.41", default-features = false }
+sha2 = "0.10"
 base64 = "0.23"
 craft-mime = { workspace = true }
 craft-xml = { workspace = true }
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 roxmltree = "0.21"
 thiserror = { workspace = true }
+
+[dev-dependencies]
+craft-zip.workspace = true

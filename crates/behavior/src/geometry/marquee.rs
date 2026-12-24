@@ -33,7 +33,8 @@ impl MarqueeRect {
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub enum Constraint {
-    /// Sized by the drag; ⇧ makes it square.
+    /// Sized by the drag; ⇧ makes it square: of the drag's shorter side for the marquee
+    /// ([`Constraint::marquee_corners`]), of the longer side for [`Constraint::corners`].
     #[default]
     Free,
     /// Width and height keep the ratio `(w, h)`: the largest box of the ratio that fits inside the
@@ -45,11 +46,24 @@ pub enum Constraint {
 }
 
 impl Constraint {
-    /// The corners of the marquee dragged from `start` to `end`: the style applied, ⇧ (`square`)
-    /// making it square when free, ⌥ (`centre`) drawing it from the centre. For a sized marquee
-    /// drawn from the centre the drag is the half extent; a fixed size is positioned at `end`,
-    /// centred on it with ⌥.
+    /// The corners of the box dragged from `start` to `end`: the style applied, ⇧ (`square`)
+    /// making it a square of the drag's longer side when free, ⌥ (`centre`) drawing it from the
+    /// centre. For a sized box drawn from the centre the drag is the half extent; a fixed size is
+    /// positioned at `end`, centred on it with ⌥. Crop, Perspective Crop and Slice draw their
+    /// boxes with it; the marquee uses [`marquee_corners`](Self::marquee_corners).
     pub fn corners(self, start: Point, end: Point, square: bool, centre: bool) -> (Point, Point) {
+        self.corners_from(start, end, square, centre, f64::max)
+    }
+
+    /// [`corners`](Self::corners) for the marquee: ⇧ makes a square of the drag's shorter side
+    /// (from the centre, of the shorter half extent), as the reference's marquee does
+    /// (photocraft#16790).
+    pub fn marquee_corners(self, start: Point, end: Point, square: bool, centre: bool) -> (Point, Point) {
+        self.corners_from(start, end, square, centre, f64::min)
+    }
+
+    /// The corners with `side` picking the square's side from the drag's two extents.
+    fn corners_from(self, start: Point, end: Point, square: bool, centre: bool, side: fn(f64, f64) -> f64) -> (Point, Point) {
         if let Constraint::Size(w, h) = self {
             let (w, h) = (w.max(1.0), h.max(1.0));
             let a = if centre { Point::new(end.x - w / 2.0, end.y - h / 2.0) } else { end };
@@ -63,7 +77,7 @@ impl Constraint {
                 Point::new(start.x + sx * k * w, start.y + sy * k * h)
             }
             _ if square => {
-                let m = dx.abs().max(dy.abs());
+                let m = side(dx.abs(), dy.abs());
                 Point::new(start.x + sx * m, start.y + sy * m)
             }
             _ => end,
@@ -174,14 +188,14 @@ impl MarqueeGesture {
 
     /// Sizes the marquee to the pointer's document point `at` (the host's snap applied): with
     /// `space` held the whole marquee moves by the pointer's step instead. Gives the corners
-    /// [`Constraint::corners`] makes of the drag with [`square_and_centre`](Self::square_and_centre).
+    /// [`Constraint::marquee_corners`] makes of the drag with [`square_and_centre`](Self::square_and_centre).
     pub fn size_to(&mut self, at: Point, space: bool, constraint: Constraint) -> MarqueeRect {
         if space {
             self.start += at - self.end;
         }
         self.end = at;
         let (square, centre) = self.square_and_centre();
-        let (a, b) = constraint.corners(self.start, self.end, square, centre);
+        let (a, b) = constraint.marquee_corners(self.start, self.end, square, centre);
         MarqueeRect { a, b }
     }
 }

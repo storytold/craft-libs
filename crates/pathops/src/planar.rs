@@ -37,14 +37,19 @@ pub use adjacency::{Adjacency, MapEdge, MapFace, MapOutline, adjacency};
 pub(crate) use graph::pin_ends;
 #[cfg(test)]
 use index::{Crossings, RectIndex, reference_budget, segment_footprint, work_done};
-pub use live_paint::{find_gaps, live_paint, live_paint_with_gaps, try_live_paint, try_live_paint_with_gaps};
+pub use live_paint::{
+    GapSearchReport, find_gaps, find_gaps_with_report, live_paint, live_paint_with_gaps, try_find_gaps, try_live_paint, try_live_paint_with_gaps,
+};
+#[cfg(test)]
+use live_paint::{contact_work, gap_grid, gap_grid_near, gap_search_work, joined};
 pub use map::interior_point;
-pub(crate) use map::{Map, Rest, map};
+pub(crate) use map::{Map, Rest, filled_map, map};
 pub use shape_builder::{
     BuilderArrangement, SHAPE_BUILDER_MAX_GAP, SHAPE_BUILDER_MAX_MAP_EDGES, SHAPE_BUILDER_MAX_SEGMENTS, TooManyPieces, cut_out, encloses_area,
-    has_open_path, run_around, shape_builder, shape_builder_with_gap,
+    has_open_path, run_around, shape_builder, shape_builder_with_gap, shape_builder_with_gap_report, shape_builder_with_mixed_lines,
+    try_shape_builder_with_gap_report, try_shape_builder_with_mixed_lines,
 };
-pub(crate) use shape_builder::{builder_capped, gap_inputs};
+pub(crate) use shape_builder::{builder_capped, gap_inputs, inputs_with_gaps};
 
 #[cfg(test)]
 mod tests;

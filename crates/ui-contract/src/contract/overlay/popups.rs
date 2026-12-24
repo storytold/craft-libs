@@ -11,7 +11,7 @@ use crate::runtime::overlay::{self, CloseReason};
 use crate::runtime::pass_state;
 use craft_behavior::Intent;
 use craft_behavior::{EditEvent, Mixed};
-use egui::{Context, Id, IdMap};
+use egui::{Context, Id, IdMap, IdSet};
 
 /// An id and a name; `Copy`, never a snapshot of the open state.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -75,6 +75,9 @@ pub(crate) struct Popups {
     /// The opener that opened each layer with openers, by the layer's first opener: its id and trigger (two
     /// openers on one response differ by trigger) and how it fired.
     pub(super) opened_by: IdMap<(Id, Trigger, Opening)>,
+    /// The popups a pointer press or click on a toggling part opened, until a toggle opens or closes them otherwise or
+    /// their layer hides: an `Initial::FirstUnlessPointed` layer then leaves the focus where it was.
+    pointed: IdSet,
     /// The popups whose layer is a container running now (`OverlayUi::show_container`), innermost last.
     pub(super) layers: Vec<PopupLayer>,
     visits: Visits,
@@ -184,6 +187,28 @@ fn registered_by(ctx: &Context, owner: Id) -> Vec<Id> {
         popups.visits.add(registered.len());
         registered.to_vec()
     })
+}
+
+/// Notes how a toggle of `popup` in this pass went: `pointed` when a pointer press or click on the toggling part opened
+/// it; a toggle that closes it, or opens it by key or accessibility action, notes false.
+pub(super) fn note_pointed(ctx: &Context, popup: Id, pointed: bool) {
+    with_popups(ctx, |popups| {
+        if pointed {
+            popups.pointed.insert(popup);
+        } else {
+            popups.pointed.remove(&popup);
+        }
+    });
+}
+
+/// Whether a pointer press or click on a toggling part opened `popup`, the layer of the same id.
+pub(super) fn pointed(ctx: &Context, popup: Id) -> bool {
+    with_popups(ctx, |popups| popups.pointed.contains(&popup))
+}
+
+/// The layer `popup` hid: its next opening decides afresh how it was made.
+pub(super) fn forget_pointed(ctx: &Context, popup: Id) {
+    with_popups(ctx, |popups| popups.pointed.remove(&popup));
 }
 
 pub(super) fn queue(ctx: &Context, popup: Id, op: OpenOp) {
@@ -335,6 +360,8 @@ impl PopupHandle {
             // with the pointer on neither.
             let over = resting || pointer_in_popup(&ctx, self.id);
             if self.dwell(&ctx, core.memory, "leave", !over, crate::contract::tooltip::GRACE) {
+                // Only an open popup runs this timer: the close ends it, so the next opening starts it afresh.
+                self.dwell(&ctx, core.memory, "leave", false, crate::contract::tooltip::GRACE);
                 queue(&ctx, self.id, OpenOp::Close);
             }
         }
@@ -433,23 +460,36 @@ fn pointer_in_popup(ctx: &Context, popup: Id) -> bool {
     shown.zip(areas::pointer_pos(ctx)).is_some_and(|(entry, at)| entry.rect.contains(at))
 }
 
+/// Where a dwell stands: not held, held since a time, or come due in the stretch that is still held.
 #[derive(Clone, Copy, Default)]
-struct Dwell(Option<f64>);
+enum Dwell {
+    #[default]
+    Idle,
+    Since(f64),
+    Fired,
+}
 
-/// Whether `held` has lasted `delay` seconds, timed in the slot `name` of `id`; asks for a pass at the deadline.
+/// Whether `held` has lasted `delay` seconds, timed in the slot `name` of `id`: true in the pass it comes due, then
+/// false until `held` ends and starts again. It asks for a pass at the deadline and for none once it fired, so a
+/// pointer resting on an opener costs one frame for the whole rest, not one every `delay`.
 pub(crate) fn dwell(ctx: &Context, stage: &mut MemoryStage, id: Id, name: &'static str, held: bool, delay: f64) -> bool {
     let now = frame::clock(ctx);
-    let since = stage.shown::<Dwell>(sub(id, name));
+    let state = stage.shown::<Dwell>(sub(id, name));
     if !held {
-        since.0 = None;
+        *state = Dwell::Idle;
         return false;
     }
-    let start = *since.0.get_or_insert(now);
+    let start = match *state {
+        Dwell::Fired => return false,
+        Dwell::Since(start) => start,
+        Dwell::Idle => now,
+    };
     let due = start + delay;
     if now >= due {
-        since.0 = None;
+        *state = Dwell::Fired;
         return true;
     }
+    *state = Dwell::Since(start);
     crate::runtime::egui::repaint::request_after(ctx, crate::runtime::egui::pass::current_viewport(ctx), due - now);
     false
 }

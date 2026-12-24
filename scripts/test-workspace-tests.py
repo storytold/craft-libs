@@ -27,13 +27,14 @@ LINT_SOURCE = """
 if [ "$RUNNER_OS" = Linux ]; then
   python3 scripts/test-workspace-concurrency.py
   python3 scripts/test-workspace-tests.py
+  python3 scripts/test-ci-deny-warnings.py
   cargo run --locked -q -p craft-design-lint -- time-bounds
 fi
 if [ "$RUNNER_OS" != Windows ]; then
   cargo fmt --check
 fi
-cargo clippy --workspace --all-targets --locked -- -D warnings
-cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+python scripts/ci-deny-warnings.py cargo clippy --workspace --all-targets --locked -- -D warnings
+python scripts/ci-deny-warnings.py cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
 """
 EXPECTED_SOURCE = {"lint-command": LINT_SOURCE}
 SCRIPT = ROOT / "scripts/ci-workspace-tests.sh"
@@ -59,6 +60,11 @@ cargo() {
   if [ -n "$FAIL" ] && [ "$*" = "$FAIL" ]; then return 17; fi
 }
 python3() { :; }
+python() {
+  test "$1" = scripts/ci-deny-warnings.py || return 31
+  shift
+  "$@"
+}
 """ + LINT_SOURCE
 
 
@@ -381,16 +387,21 @@ class WorkspaceTests(unittest.TestCase):
         self.assertIn("uses: storytold/craft-common-actions/.github/workflows/gate.yml@main", source)
         self.assertIn('os: \'["ubuntu-latest"]\'', source)
         self.assertIn('os: \'["windows-latest","macos-latest"]\'', source)
-        self.assertIn("if: needs.platforms.outputs.platform == 'true'", source)
-        # Pull requests run Linux only, unless labelled full-ci; every other event runs every leg.
+        # The macOS and Windows legs run when the platforms job asks for them (and, on a pull
+        # request, when it has the full-ci label) or when that job did not succeed.
+        self.assertIn("    if: ${{ !cancelled() && (needs.platforms.result != 'success' "
+                      "|| (needs.platforms.outputs.platform == 'true' && (github.event_name != 'pull_request' "
+                      "|| contains(github.event.pull_request.labels.*.name, 'full-ci')))) }}\n", source)
+        # Pull requests run Linux only, unless labelled full-ci or the selection job failed.
         self.assertIn("&& (github.event_name != 'pull_request'"
-                      " || contains(github.event.pull_request.labels.*.name, 'full-ci'))", source)
-        # Every leg reads the test selection of the platforms job.
-        self.assertIn("  native:\n    name: Workspace\n    needs: platforms\n", source)
+                      " || contains(github.event.pull_request.labels.*.name, 'full-ci')", source)
+        # Every leg reads the test selection of the platforms job, and runs every test when that
+        # job did not succeed: a failed selection never skips the gate.
+        self.assertIn("  native:\n    name: Workspace\n    needs: platforms\n    if: ${{ !cancelled() }}\n", source)
         self.assertIn("          select-tests: true\n", source)
-        self.assertIn("        CRAFT_TESTS=${{ needs.platforms.outputs.tests }}\n"
-                      "        CRAFT_TEST_FILTER=${{ needs.platforms.outputs.filter }}\n"
-                      "        CRAFT_IMAGE_CODECS=${{ needs.platforms.outputs.codecs }}\n", source)
+        self.assertIn("        CRAFT_TESTS=${{ needs.platforms.result == 'success' && needs.platforms.outputs.tests || 'all' }}\n"
+                      "        CRAFT_TEST_FILTER=${{ needs.platforms.result == 'success' && needs.platforms.outputs.filter || 'all()' }}\n"
+                      "        CRAFT_IMAGE_CODECS=${{ needs.platforms.result == 'success' && needs.platforms.outputs.codecs || 'true' }}\n", source)
         self.assertIn('          echo "codecs=$(bash scripts/ci-workspace-tests.sh codecs)" >> "$GITHUB_OUTPUT"\n', source)
         self.assertIn("      codecs: ${{ steps.audit.outputs.codecs }}\n", source)
         self.assertIn("          CRAFT_TEST_SKIP: ${{ steps.select.outputs.skip }}\n", source)
@@ -404,7 +415,12 @@ class WorkspaceTests(unittest.TestCase):
         # Only the Linux leg splits into a build job and shards, and only for the audit.
         self.assertEqual(source.count("test-shards:"), 1)
         # The script that writes the archives and runs the shards also gives their count.
-        self.assertIn("test-shards: ${{ fromJSON(needs.platforms.outputs.shards) }}\n", source)
+        self.assertIn("test-shards: ${{ fromJSON(needs.platforms.result == 'success' && needs.platforms.outputs.shards || '5') }}\n", source)
+        # The fallback shard count is the one a full selection gives.
+        self.assertEqual(NO_TIFF_SHARD, 5)
+        self.assertIn("shard-archives: ${{ needs.platforms.result != 'success' || needs.platforms.outputs.audit == 'true' }}\n", source)
+        self.assertIn("archive-command: ${{ (needs.platforms.result != 'success' || needs.platforms.outputs.audit == 'true') "
+                      "&& 'bash scripts/ci-workspace-tests.sh archive' || '' }}\n", source)
         self.assertIn("      shards: ${{ steps.audit.outputs.shards }}\n", source)
         self.assertIn('          echo "shards=$(bash scripts/ci-workspace-tests.sh shards)" >> "$GITHUB_OUTPUT"\n', source)
         # The Linux leg's entry, which keeps workspace crates, is named after every profile override;

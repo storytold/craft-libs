@@ -10,10 +10,13 @@ repository.workspace = true
 [features]
 # `policy::apply` and `desktop::fits`: the frame decision on an `egui::ViewportBuilder`, and whether a window fits its monitor.
 ui = ["dep:egui"]
-# `mac::set_movable`: AppKit's `movable` flag, without egui. `system::SystemWindows`: AppKit's pointer, button and Cmd.
-# `native_menu`: the application menu bar
+# `mac::set_movable`: AppKit's `movable` flag, without egui. `system::SystemWindows`: AppKit's pointer, button and Cmd,
+# and Core Graphics' key state. `native_menu`: the application menu bar
 # on macOS (other platforms build the same API as no-ops).
-appkit = ["dep:objc2", "dep:objc2-app-kit", "dep:objc2-foundation", "dep:muda", "dep:craft-appkit"]
+appkit = ["dep:objc2", "dep:objc2-app-kit", "dep:objc2-core-graphics", "dep:objc2-foundation", "dep:muda", "dep:craft-appkit"]
+# `watch_caps_lock`: Caps Lock in a native Wayland window, read on the window's own connection (Linux). It links
+# libwayland-client, so a build without it needs no Wayland development files and reads Caps Lock on X11 only.
+wayland = ["dep:craft-wayland", "dep:raw-window-handle"]
 
 [dependencies]
 egui = { workspace = true, optional = true }
@@ -30,14 +33,20 @@ serde_json = { workspace = true }
 wayland-client = "0.31"
 x11rb = { version = "0.13", default-features = false, features = ["xkb"] }
 
+# `watch_caps_lock` (feature `wayland`); craft-wayland holds the `unsafe` calls.
+[target.'cfg(target_os = "linux")'.dependencies]
+craft-wayland = { workspace = true, optional = true }
+raw-window-handle = { version = "0.6", optional = true }
+
 # `mac::set_movable` (`NSWindow.movable`), `mac::measure` (button frames, OS version), `system::SystemWindows`
-# (`NSEvent` pointer, buttons and modifiers, `NSScreen` for the primary screen),
-# `native_menu` (muda menus, AppKit titles).
+# (`NSEvent` pointer, buttons and modifiers, `NSScreen` for the primary screen, `CGEventSourceKeyState` for a key),
+# `system::ListingWindows` (`NSScreen`'s visible frames), `native_menu` (muda menus, AppKit titles).
 [target.'cfg(target_os = "macos")'.dependencies]
 craft-appkit = { workspace = true, optional = true }
 muda = { version = "0.21.2", default-features = false, optional = true }
 objc2 = { version = "0.6.4", default-features = false, features = ["std"], optional = true }
-objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSApplication", "NSButton", "NSControl", "NSEvent", "NSMenu", "NSMenuItem", "NSPanel", "NSColorPanel", "NSColor", "NSColorSpace", "NSResponder", "NSScreen", "NSTextInputContext", "NSUserInterfaceLayout", "NSView", "NSWindow"], optional = true }
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSApplication", "NSButton", "NSCell", "NSControl", "NSEvent", "NSMenu", "NSMenuItem", "NSPanel", "NSColorPanel", "NSColor", "NSColorSpace", "NSResponder", "NSScreen", "NSTextInputContext", "NSUserInterfaceLayout", "NSView", "NSWindow"], optional = true }
+objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["std", "CGEventSource", "CGEventTypes", "CGRemoteOperation"], optional = true }
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSArray", "NSBundle", "NSEnumerator", "NSGeometry", "NSLocale", "NSProcessInfo", "NSString"], optional = true }
 
 # `caps_lock`: the toggle bit of the Caps Lock key, through winsafe's safe wrapper (the workspace forbids `unsafe`).
@@ -50,6 +59,17 @@ raw-window-handle = "0.6"
 
 [dev-dependencies]
 tempfile = "3"
+
+# AppKit answers only on the main thread, which a test under the standard harness does not have.
+[[test]]
+name = "mac_screens"
+path = "tests/mac_screens.rs"
+harness = false
+required-features = ["appkit"]
+
+# `mac_screens` lists the displays through Core Graphics, as winit does.
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["std", "CGDirectDisplay"] }
 
 [target.'cfg(windows)'.dev-dependencies]
 winsafe = { version = "0.0.29", default-features = false, features = ["gui"] }

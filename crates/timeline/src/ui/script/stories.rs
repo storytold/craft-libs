@@ -67,7 +67,7 @@ struct Editing {
     field: ScriptField,
     text: String,
     caret: usize,
-    /// The editor asks for focus until it has it, so the request is sent once.
+    /// The next pass that shows the editor asks for the focus; later passes leave the focus where it moves.
     focus: bool,
 }
 
@@ -116,8 +116,12 @@ impl Shown {
         self.editor = Some(Editing { row, field, caret: text.len(), text, focus: true });
     }
 
-    /// The script's events and its editor's response, applied as the panel applies them.
+    /// The script's events and its editor's response, applied as the panel applies them. The response comes first: it is
+    /// of the editor shown in this pass, and an event can open another in its place.
     fn apply(&mut self, events: &[ScriptEvent], editor: Option<&EditResponse<String>>) {
+        if let Some(response) = editor {
+            self.answer(response);
+        }
         for event in events {
             match event {
                 ScriptEvent::SelectRows { anchor, focus } => {
@@ -146,10 +150,12 @@ impl Shown {
                 _ => {}
             }
         }
-        let (Some(editing), Some(response)) = (self.editor.as_mut(), editor) else { return };
-        if editing.focus && response.response.has_focus() {
-            editing.focus = false;
-        }
+    }
+
+    /// The response of the open editor: its text commits when it is submitted or loses the focus, and Escape drops it.
+    fn answer(&mut self, response: &EditResponse<String>) {
+        let Some(editing) = self.editor.as_mut() else { return };
+        editing.focus = false;
         if !(response.submitted || response.escaped || response.text_lost_focus) {
             return;
         }
@@ -276,6 +282,11 @@ fn lined_script_selected(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
 fn lined_script_editing(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let mut init = Shown::new(false);
     init.open(3, ScriptField::Text);
+    // The story starts with the editor open and nothing focused, so a click or Tab has the focus to give it. An editor
+    // a double-click opens takes the focus.
+    if let Some(editing) = init.editor.as_mut() {
+        editing.focus = false;
+    }
     script(ui, data, init, &two_setups(false), false, false)
 }
 

@@ -257,7 +257,10 @@ impl EsState {
                 self.split.random_access();
             }
         }
-        self.split.feed(pos, bytes);
+        // a packet that ends a PES header started in an earlier packet: the reader takes this
+        // packet's payload as it is, so the header bytes in front of the data are skipped there
+        let header = if pk.pusi { 0 } else { pk.payload.len() - bytes.len() };
+        self.split.feed_after(pos, header as u32, bytes);
     }
 }
 

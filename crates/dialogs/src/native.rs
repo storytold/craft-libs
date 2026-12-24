@@ -23,9 +23,9 @@ use std::time::{Duration, Instant};
 
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
 
-use crate::{Answer, FileDialog, Kind, Message, MessageButtons, MessageLevel, MessageResult, Reply, Request, SaveHint};
+use crate::{Answer, DialogAnswer, FileDialog, Kind, Message, MessageButtons, MessageLevel, MessageResult, Reply, Request, SaveHint};
 
-type Pending = Pin<Box<dyn Future<Output = Answer> + Send>>;
+type Pending<T = Answer> = Pin<Box<dyn Future<Output = T> + Send>>;
 
 /// What [`crate::Dialogs`] keeps while a dialog is on screen: on macOS, the free-standing panel to
 /// raise; on Linux and the BSDs, the cancel of a portal Save in flight.
@@ -101,7 +101,7 @@ fn show_file<W: HasWindowHandle + HasDisplayHandle>(d: FileDialog, hint: SaveHin
     // The worker first, so a dialog once shown always has somewhere to answer.
     let Some(worker) = worker(reply) else { return Shown::default() };
     #[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "dragonfly", target_os = "netbsd", target_os = "openbsd"))]
-    let (pending, shown): (Pending, Shown) = match d.kind {
+    let (pending, shown): (Pending<DialogAnswer>, Shown) = match d.kind {
         // The portal's own Save dialog, which reports the file type picked; rfd's when the portal
         // can't show it.
         Kind::Save => {
@@ -109,26 +109,30 @@ fn show_file<W: HasWindowHandle + HasDisplayHandle>(d: FileDialog, hint: SaveHin
             let request = crate::portal::SaveRequest::new(&d, hint, parent_id);
             let cancel = crate::portal::Cancel::default();
             let shown = Shown { cancel: Some(cancel.clone()) };
-            let pending: Pending = Box::pin(async move {
+            let pending: Pending<DialogAnswer> = Box::pin(async move {
                 match crate::portal::save_as(request, &cancel) {
-                    crate::portal::SaveOutcome::Saved(path, filter) => Answer::Saved { path, filter },
-                    crate::portal::SaveOutcome::Cancelled => Answer::Cancelled,
-                    crate::portal::SaveOutcome::Unavailable(why) => Answer::Unavailable(why),
+                    crate::portal::SaveOutcome::Saved(answer) => answer,
+                    crate::portal::SaveOutcome::Cancelled => Answer::Cancelled.into(),
+                    crate::portal::SaveOutcome::Unavailable(why) => Answer::Unavailable(why).into(),
                     crate::portal::SaveOutcome::UseRfd(why) => {
                         log::info!("portal save dialog unavailable ({why}), using rfd");
-                        retried(dialog, bare, Kind::Save).await
+                        retried(dialog, bare, Kind::Save).await.into()
                     }
                 }
             });
             (pending, shown)
         }
-        kind => (retried(dialog, bare, kind), Shown::default()),
+        kind => (plain_answer(retried(dialog, bare, kind)), Shown::default()),
     };
     #[cfg(not(any(target_os = "linux", target_os = "freebsd", target_os = "dragonfly", target_os = "netbsd", target_os = "openbsd")))]
-    let (pending, shown) = (rfd_pick(dialog, d.kind), Shown::default());
+    let (pending, shown) = (plain_answer(rfd_pick(dialog, d.kind)), Shown::default());
     // The worker can't be gone: it waits for this. If it were, its reply answers Unavailable.
     let _ = worker.send(pending);
     shown
+}
+
+fn plain_answer(pending: Pending) -> Pending<DialogAnswer> {
+    Box::pin(async move { pending.await.into() })
 }
 
 /// rfd's dialog of `kind`, as an answer. On macOS creating the future shows the dialog, so this
@@ -225,13 +229,14 @@ fn show_message<W: HasWindowHandle + HasDisplayHandle>(m: Message, parent: Optio
             rfd::MessageDialogResult::No => MessageResult::No,
             rfd::MessageDialogResult::Custom(label) => MessageResult::Custom(label),
         })
+        .into()
     }));
 }
 
 /// Starts a thread that waits for the dialog sent to it and answers through `reply`. `None` when
 /// the thread couldn't start; `reply` is then dropped, which answers Unavailable.
-fn worker(reply: Reply) -> Option<mpsc::Sender<Pending>> {
-    let (tx, rx) = mpsc::channel::<Pending>();
+fn worker(reply: Reply) -> Option<mpsc::Sender<Pending<DialogAnswer>>> {
+    let (tx, rx) = mpsc::channel::<Pending<DialogAnswer>>();
     std::thread::Builder::new()
         .name("craft-dialogs".into())
         .spawn(move || {
