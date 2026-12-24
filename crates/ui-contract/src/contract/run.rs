@@ -405,6 +405,7 @@ fn blank_core<'a>(
         state: StateSet::default(),
         stated: false,
         hover_report: Default::default(),
+        enabled_changed: false,
         on_look: false,
         parted: false,
         ink,
@@ -2407,6 +2408,8 @@ pub(crate) struct FaceSource<'a> {
     /// The muted text colour of the host part, which a face reads through `StyleCx::host_muted_ink`; `None` when the
     /// host has no muted text look.
     pub muted: Option<&'a crate::style::Stateful<crate::style::StyleColor>>,
+    /// `ink` is the ink of a fill the host painted under the face (`PaintUi::face_on_fill`).
+    pub on_fill: bool,
     /// The flags the host owns for its faces: whether its value is invalid or warns.
     pub flags: crate::style::Flags,
     /// The host asked for the `on` look of its style: its faces take it.

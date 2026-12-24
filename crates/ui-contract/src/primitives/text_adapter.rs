@@ -185,6 +185,9 @@ pub(crate) struct TextState {
     pub change: Option<DraftChange>,
     /// `Cx::select_all_text` asked for the whole text to be selected at the start of the next pass.
     pub select_all: bool,
+    /// `contract::text::arrive_again` asked for the caret or selection of an arriving focus at the start of the next
+    /// pass, though the part keeps the focus.
+    pub arrive_again: bool,
     /// Focus arrived on a `select_on_focus` part with a pointer press that is still down: the press keeps the caret or
     /// range the pointer makes, and its release as a plain click selects the whole text, as an address bar does.
     pub select_on_click: bool,

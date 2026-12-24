@@ -251,6 +251,11 @@ pub(crate) fn open_map(stage: &mut MemoryStage, owner: Id) -> IdMap<bool> {
     registered_by(&ctx, owner)
         .into_iter()
         .map(|popup| {
+            // A popup that reads closed took its end already: one waiting since an earlier frame is not for the opening
+            // queued in this pass.
+            if overlay::close_ends(&ctx, popup) && !stage.shown::<OpenSlot>(popup).0 {
+                overlay::forget_closes_before(&ctx, popup, crate::runtime::egui::pass::root_frame_nr(&ctx));
+            }
             if overlay::take_close(&ctx, popup).is_some() {
                 queue(&ctx, popup, OpenOp::Close);
             }
@@ -274,6 +279,24 @@ pub(crate) fn write_open(stage: &mut MemoryStage, owner: Id) {
         stage.shown::<OpenSlot>(popup).0 = open;
         with_popups(&ctx, |popups| popups.pending.retain(|(id, _)| *id != popup));
     }
+}
+
+/// Closes at once, with no exit fade, every popup of the running viewport and any popup whose content a panic left
+/// unfinished in this pass. The content runs again only after something opens the popup anew. Modal layers, windows and
+/// toasts stay, and so does a popup of another window that the running one was opened from. A popup whose caller holds
+/// its open state writes the close there when it next runs, within eight frames, which run at once: an app that shows
+/// something else in place of its UI for longer clears the open values it holds.
+///
+/// A host that catches a panic around its whole UI and goes on calls it before the next pass: [`overlay::close_popups`]
+/// lets a popup fade out, and content that panics would do so again in each pass of the fade.
+pub fn end_popups(ctx: &Context) {
+    let ended = overlay::end_popups(ctx);
+    // The open changes that no owner wrote and the layers whose containers did not finish go too. A closed popup keeps
+    // its change, which may be the close its owner has yet to write.
+    with_popups(ctx, |popups| {
+        popups.pending.retain(|(id, _)| ended.get(id) != Some(&true));
+        popups.layers.retain(|layer| !ended.contains_key(&layer.id));
+    });
 }
 
 /// The seconds a press must be held for `Trigger::Hold`.
@@ -425,10 +448,15 @@ impl PopupHandle {
         };
         if let Some(held) = held
             && held != seen
+            // The panic behind a waiting close can have lost the slots of the owner's run, so the open value the caller
+            // still holds looks new here: it is closed below, not opened again.
+            && !(held && overlay::close_ends(&cx.core.ctx, self.id))
         {
             queue(&cx.core.ctx, self.id, if held { OpenOp::Open } else { OpenOp::Close });
         }
-        let now = open_now(cx.core.memory, self.id);
+        // Step 10 takes the close `end_popups` left for an open popup; the caller's value gets it here, in the same run.
+        let ended = began && overlay::close_ends(&cx.core.ctx, self.id);
+        let now = !ended && open_now(cx.core.memory, self.id);
         let mut seen = held;
         if let Some(held) = held
             && held != now

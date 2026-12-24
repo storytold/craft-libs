@@ -27,7 +27,7 @@ with each object's transform. `write` writes a drawing back out as a `.cdr` file
 | Two-color pattern, color bitmap and texture fills of shapes from version 6 | tiles: the pattern's 1-bit picture with its two colors, or the `bmp ` bitmap, and the matrix that places the first tile, from the bottom left corner of the shape's box in the drawing. A picture that several shapes use is read once |
 | The fill's winding flag | the nonzero fill rule, or even-odd |
 | Outlines: width, caps, joins, dashes, the no-outline and behind-the-fill flags, and from version 13 a library color named in their property list | outlines |
-| Uniform transparency (version 13 on) and its merge mode | the shape's opacity and blend mode |
+| Uniform transparency (version 7 on) and its merge mode | the shape's opacity and blend mode |
 | Styles (`LIST stlt`, versions 7 to 15) that objects name | the fill and outline of an object that has none of its own |
 | Bitmaps from version 6 (object type 5 and the `bmp ` chunk it names): RGB, CMYK, grayscale, 1-bit, indexed and L\*a\*b\* pixels, and the transparency mask | images: the pixels from the top row down (1-bit pixels as stored, one bit each), the mask as alpha, the box the object places them in, its transform, and the object's fill and outline; on a 1-bit bitmap the outline's color shows the black pixels and the fill the white ones. A bitmap that several objects show is read once |
 | Artistic and paragraph text of versions 7 to 15 (`txsm`), with the fonts (`font`) and the font, size and alignment each paragraph's style gives | text from a point, or in a frame of its width and height; paragraphs with their alignment; runs of characters with their font name, size, weight, italic, fill and outline |
@@ -54,7 +54,7 @@ a bitmap, are left out with that warning. The `.cdr` writer refuses a drawing wi
 Text before version 7 and from version 16, bitmaps before version 6 and in other color models,
 linked groups (blends, contours, brush strokes), B-spline curves, fountain, vector pattern and
 PostScript fills, pattern and texture fills before version 6, outline arrowheads, lenses,
-transparency other than uniform transparency of version 13 and later, merge modes without a
+transparency other than uniform transparency of version 7 and later, merge modes without a
 VectorCraft blend mode, and groups that a bitmap or a text object would clip are not read; the
 drawing's
 `warnings` name each kind it held. Its `left_out` counts the text, bitmaps, linked groups and

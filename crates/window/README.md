@@ -107,6 +107,10 @@ The `ui` feature adds `policy::apply` (the frame decision on an `egui::ViewportB
 `desktop::fits`. Without it, the crate is pure decision and bookkeeping logic with no egui
 dependency.
 
+`caps_lock(backend)` tells whether Caps Lock is on. On native Wayland only the window with the keyboard is told, so
+the `wayland` feature adds `watch_caps_lock(window)` (Linux): while the returned watch lives, `caps_lock` answers for
+that window. The feature links libwayland-client.
+
 ### macOS traffic lights
 
 `mac::measure` measures the zoom button of a titled full-size-content window and returns the

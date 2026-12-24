@@ -271,7 +271,7 @@ pub(crate) fn content_room(overlay: &Overlay, covers: bool, bounds: Rect, kept: 
         return cap.min(kept.size());
     }
     let request = PlaceRequest::new(anchor, cap, kept).side(*side).rtl(rtl).min_width(overlay.min_width).covers_anchor(covers);
-    let on = |side: Side| place(&request.kept(Some(side))).rect.size();
+    let on = |side: Side| place(&request.kept(Some(side))).size;
     let (vertical, other) = match side {
         Side::Below => (true, Side::Above),
         Side::Above => (true, Side::Below),
@@ -317,7 +317,7 @@ pub(super) fn placement(
     let gap = layer.env.tokens.space.inset.screen;
     let cap = cap(layer.overlay, bounds, anchor, gap);
     match &layer.overlay.place {
-        Place::Anchored { side, align, flips_across, offset, clear, .. } => {
+        Place::Anchored { side, align, flips_across, offset, clear, avoid, .. } => {
             memory.forget_top();
             let kept = off_edge(layer.overlay, layer_bounds(layer, bounds), anchor, layer.env.tokens.space.pad.regular);
             let Some(size) = size else {
@@ -341,12 +341,16 @@ pub(super) fn placement(
                 .flips_across(*flips_across)
                 .covers_anchor(covers)
                 .offset(offset.unwrap_or(egui::Vec2::ZERO))
-                .clear(*clear);
+                .clear(*clear)
+                .avoid(*avoid);
             let menu = layer.overlay.keys == OwnerClass::Menu;
             let placed = place_with_horizontal_fallback(&request, menu);
             // The room is what the side the layer took leaves for a body as large as the cap, or for a layer that covers
-            // its anchor, what the bounds leave.
-            let room = place(&request.kept(Some(placed.side)).size(cap)).rect.size();
+            // its anchor, what the bounds leave. It counts from where the layer stands: a layer that stood off `avoid`
+            // has the room past it, however large its body grows.
+            let mut most = request.kept(Some(placed.side)).size(cap).avoid(None);
+            most.anchor = placed.anchor;
+            let room = place(&most).size;
             Placed { at: placed.rect.min, side: Some(placed.side), asked: Some(*side), room }
         }
         Place::Float(float) => {
