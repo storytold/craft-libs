@@ -3,6 +3,14 @@
 use super::parse::non_empty;
 use super::{AffixDict, INNER_CHAIN, MAX_FORMS, MAX_FORMS_WORK, Rule, has};
 
+/// A form with one prefix that a second may go before (`COMPLEXPREFIXES`).
+struct Prefixed<'a> {
+    form: &'a str,
+    /// The prefix's continuation classes.
+    cont: u32,
+    suffixed: bool,
+}
+
 impl AffixDict {
     /// Every form of the stem `stem` (itself included), unsorted, possibly with repeats; at most
     /// [`MAX_FORMS`], and at most `MAX_FORMS_WORK` rules tried along the continuation chains and
@@ -59,7 +67,7 @@ impl AffixDict {
                 cross_sfx.push((form.clone(), circ, self.cont_holds(r, self.need_affix), r.cont));
             }
             // A circumfix suffix needs its prefix, so what it ends is never chained without one.
-            if r.cont != 0 && !circ && queued.insert((form.clone(), r.cont)) {
+            if self.chains_suffixes() && r.cont != 0 && !circ && queued.insert((form.clone(), r.cont)) {
                 chain.push((form.clone(), r.cont));
             }
             // A circumfix suffix or one that needs another affix is no word on its own.
@@ -105,11 +113,16 @@ impl AffixDict {
             }
         }
         for r in self.prefixes.iter().filter(|r| !self.cont_holds(r, self.only_in_compound)) {
+            let takes_prefix = self.complex_prefixes && r.cont != 0;
             let on_stem = has(f, r.flag);
             let circ = self.cont_holds(r, self.circumfix);
             let needs = self.cont_holds(r, self.need_affix);
-            if on_stem && !circ && !needs {
-                out.extend(self.prefixed(r, stem));
+            if on_stem && !circ {
+                let form = self.prefixed(r, stem);
+                out.extend(form.clone().filter(|_| !needs));
+                if let Some(form) = form.as_ref().filter(|_| takes_prefix) {
+                    self.add_outer_prefixes(&Prefixed { form, cont: r.cont, suffixed: false }, &mut out, &mut work, limit);
+                }
             }
             if r.cross {
                 // Every suffix form looked at counts against the work budget, matching or not.
@@ -119,11 +132,15 @@ impl AffixDict {
                         return (out, work);
                     }
                     // The prefix's flag comes from the stem or the suffix's continuation classes;
-                    // circumfix alike; not both in need of another affix.
-                    if !(on_stem || has(self.set(*s_cont), r.flag)) || *s_circ != circ || (needs && *s_needs) {
+                    // circumfix alike; not both in need of another affix (a second prefix is one).
+                    if !(on_stem || has(self.set(*s_cont), r.flag)) || *s_circ != circ {
                         continue;
                     }
-                    out.extend(self.prefixed(r, s));
+                    let form = self.prefixed(r, s);
+                    out.extend(form.clone().filter(|_| !(needs && *s_needs)));
+                    if let Some(form) = form.as_ref().filter(|_| takes_prefix) {
+                        self.add_outer_prefixes(&Prefixed { form, cont: r.cont, suffixed: true }, &mut out, &mut work, limit);
+                    }
                 }
             }
             if out.len() >= MAX_FORMS {
@@ -131,6 +148,20 @@ impl AffixDict {
             }
         }
         (out, work)
+    }
+
+    /// `COMPLEXPREFIXES`: add to `out` the form `inner` with each second prefix that its first one's
+    /// continuation classes license, while the budgets last.
+    fn add_outer_prefixes(&self, inner: &Prefixed<'_>, out: &mut Vec<String>, work: &mut usize, limit: usize) {
+        for r in &self.prefixes {
+            *work += 1;
+            if out.len() >= MAX_FORMS || *work > limit {
+                return;
+            }
+            if has(self.set(inner.cont), r.flag) && (r.cross || !inner.suffixed) && !self.cont_holds(r, self.only_in_compound) {
+                out.extend(self.prefixed(r, inner.form));
+            }
+        }
     }
 
     /// `root` with the prefix rule `r` added, when the checker takes it back off: the rule's

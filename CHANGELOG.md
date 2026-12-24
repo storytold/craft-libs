@@ -739,6 +739,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - An `ItemKind::Mixed` item shows AppKit's mixed mark, the dash, in the native macOS menu bar. It showed a plain check
   mark. `craft_window::native_menu::Item::mixed` is the new state behind it.
 
+### craft-proof: dictionaries with twofold prefixes load
+
+- A Hunspell dictionary with `COMPLEXPREFIXES` was refused whole; it now loads, with up to two
+  prefixes in a row and one suffix. The Sorani Kurdish (`ckb`) dictionary spell-checks.
+
 ### craft-ui-canvas: Fit on Screen shows an area outside the document
 
 - `ViewTarget::fit_area(rect)` names an area Fit on Screen shows along with the document, such as a transform box whose

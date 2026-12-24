@@ -9,6 +9,8 @@
 //!
 //! - A prefix may sit on any part but the last and a suffix only on the last, unless the affix
 //!   carries `COMPOUNDPERMITFLAG`. Two suffixes in a row (continuation classes) only on the last.
+//!   Two prefixes in a row (`COMPLEXPREFIXES`) are read on no part (the CLI takes them on the
+//!   first).
 //! - An affix carrying `ONLYINCOMPOUND` is only valid inside a compound: a prefix anywhere, a
 //!   suffix anywhere but on the last part (the CLI's answers; the word alone is no word).
 //! - `COMPOUNDFORBIDFLAG` on a stem or a suffix: that part may only be last; on a prefix: no part.

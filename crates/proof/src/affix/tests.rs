@@ -396,6 +396,91 @@ fn a_prefix_and_a_suffix_come_from_one_homonym() {
     }
 }
 
+/// COMPLEXPREFIXES (hunspell(5): "twofold prefix stripping (but single suffix stripping)"): the
+/// answers of the `hunspell` 1.7.2 CLI on the same made-up files, for `work` with every pair of
+/// prefixes `in`, `ex` and every pair of suffixes `s`, `t`.
+#[test]
+fn complexprefixes_takes_two_prefixes_and_one_suffix() {
+    const HEAD: &str = "COMPLEXPREFIXES\nNEEDAFFIX n\nCIRCUMFIX c\nFORBIDDENWORD f\n";
+    // (the .aff head, classes on `in`, `ex` and `s`, cross products of `ex`, the .dic, the right words)
+    const CASES: &[(&str, [&str; 3], &str, &str, &str)] = &[
+        (HEAD, ["/B", "", "/T"], "Y", "1\nwork/AS\n", "exinwork exinworks inwork inworks work works"),
+        // The same rules without the directive: two suffixes and one prefix.
+        ("", ["/B", "", "/T"], "Y", "1\nwork/AS\n", "inwork inworks inworkst work works workst"),
+        // Two prefixes the stem allows don't stack: the inner one must allow the outer one.
+        (HEAD, ["", "", ""], "Y", "1\nwork/ABS\n", "exwork exworks inwork inworks work works"),
+        // The outer prefix meets the need for another affix, its own is met.
+        (HEAD, ["/Bn", "", "/n"], "Y", "1\nwork/AS\n", "exinwork exinworks work"),
+        (HEAD, ["/B", "/cn", ""], "Y", "1\nwork/AS\n", "exinwork exinworks inwork inworks work works"),
+        (HEAD, ["/AB", "", ""], "Y", "1\nwork/ASn\n", "exinwork exinworks ininwork ininworks inwork inworks works"),
+        // An outer prefix without cross products goes with no suffix.
+        (HEAD, ["/B", "", ""], "N", "1\nwork/AS\n", "exinwork inwork inworks work works"),
+        // The suffix allows the inner prefix.
+        (HEAD, ["/B", "", "/A"], "Y", "1\nwork/S\n", "exinworks inworks work works"),
+        // A forbidden word is wrong, not what is built over it.
+        (HEAD, ["/B", "", "/T"], "Y", "2\nwork/AS\ninwork/f\n", "exinwork exinworks inworks work works"),
+    ];
+    let prefixes = ["", "in", "ex", "exin", "inex", "exex", "inin", "exexin"];
+    let suffixes = ["", "s", "t", "st", "ts"];
+    for (head, [inner, outer, suffix], cross, dic, right) in CASES {
+        let aff = format!(
+            "SET UTF-8\n{head}PFX A Y 1\nPFX A 0 in{inner} .\nPFX B {cross} 1\nPFX B 0 ex{outer} .\nSFX S Y 1\nSFX S 0 s{suffix} .\nSFX T Y 1\nSFX T 0 t .\n"
+        );
+        let d = AffixDict::from_hunspell(&aff, dic, &[]).unwrap();
+        let back = AffixDict::from_bytes(&d.to_bytes().unwrap()).unwrap();
+        for d in [d, back] {
+            let words = prefixes.iter().flat_map(|p| suffixes.map(|s| format!("{p}work{s}")));
+            let mut accepted: Vec<String> = words.filter(|w| d.check(w)).collect();
+            accepted.sort();
+            assert_eq!(accepted.join(" "), *right, "{aff}{dic}");
+            // Without the directive forms() leaves out a prefix with two suffixes.
+            if !head.is_empty() {
+                let mut forms = d.forms("work");
+                forms.retain(|w| !d.is_forbidden(w));
+                forms.sort();
+                assert_eq!(forms, accepted, "forms():\n{aff}{dic}");
+            }
+        }
+    }
+    // A misspelled word with two prefixes gets the right one.
+    let aff = format!("{HEAD}PFX A Y 1\nPFX A 0 in/B .\nPFX B Y 1\nPFX B 0 ex .\n");
+    let d = AffixDict::from_hunspell(&aff, "1\nwork/A\n", &[]).unwrap();
+    assert!(d.suggest("exinwokr", 8).contains(&"exinwork".to_string()));
+}
+
+/// COMPLEXPREFIXES with 2,000 prefix rules that each allow every other one: the second prefix is
+/// paid from the word's own budget, and the forms stop at theirs.
+#[test]
+fn hostile_prefix_chains_stay_in_the_work_budget() {
+    let flags: Vec<String> = (1..=2000).map(|f| f.to_string()).collect();
+    let all = flags.join(",");
+    let mut aff = format!("SET UTF-8\nCOMPLEXPREFIXES\nFLAG num\nAF 1\nAF {all}\nSFX 9000 Y 1\nSFX 9000 0 s .\n");
+    for (i, f) in flags.iter().enumerate() {
+        aff.push_str(&format!("PFX {f} Y 1\nPFX {f} 0 {}/1 .\n", "a".repeat(1 + i % 40)));
+    }
+    let d = AffixDict::from_hunspell(&aff, "2\nb/1\nc\n", &[]).unwrap();
+    assert!(d.check("ab") && d.check("aab") && d.check("c"));
+    let hostile = format!("{}c", "a".repeat(100));
+    assert_eq!(d.simple_word_budgeted(&hostile, d.excluded(false), true), None, "the chain walk must run out of steps");
+    let one_prefix = AffixDict::from_hunspell(&aff.replace("COMPLEXPREFIXES\n", ""), "2\nb/1\nc\n", &[]).unwrap();
+    assert_eq!(one_prefix.simple_word_budgeted(&hostile, d.excluded(false), true), Some(false), "one prefix alone is cheap");
+    assert!(d.forms("b").len() <= super::MAX_FORMS);
+}
+
+/// Taking `a` off puts one of many long strips back, and each root is searched for a second prefix.
+#[test]
+fn long_strips_under_a_second_prefix_stay_in_the_work_budget() {
+    let long = "z".repeat(4000);
+    let mut aff = format!("SET UTF-8\nCOMPLEXPREFIXES\nPFX A Y 1\nPFX A 0 {long}/B .\nPFX B Y 700\n");
+    for i in 0..700 {
+        aff.push_str(&format!("PFX B {} a .\n", &long[..3000 + i]));
+    }
+    let d = AffixDict::from_hunspell(&aff, "1\nword/A\n", &[]).unwrap();
+    assert_eq!(d.simple_word_budgeted("aword", d.excluded(false), true), None, "the lookups must run out of steps");
+    let one_prefix = AffixDict::from_hunspell(&aff.replace("COMPLEXPREFIXES\n", ""), "1\nword/A\n", &[]).unwrap();
+    assert_eq!(one_prefix.simple_word_budgeted("aword", d.excluded(false), true), Some(false), "one prefix alone is cheap");
+}
+
 /// A small `FLAG num` dictionary (made-up words): prefixes, suffixes, a continuation class,
 /// a cross product, the largest flag number, and numeric FORBIDDENWORD and NOSUGGEST flags.
 const NUM_AFF: &str = "SET UTF-8\nFLAG num\nFORBIDDENWORD 900\nNOSUGGEST 901\nPFX 7 Y 1\nPFX 7 0 ne .\nSFX 12 Y 2\nSFX 12 0 a .\nSFX 12 0 om/1503 .\nSFX 1503 N 1\nSFX 1503 0 e .\nSFX 65535 N 1\nSFX 65535 0 i .\n";
