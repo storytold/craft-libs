@@ -14,6 +14,9 @@ ui = ["dep:egui"]
 # and Core Graphics' key state. `native_menu`: the application menu bar
 # on macOS (other platforms build the same API as no-ops).
 appkit = ["dep:objc2", "dep:objc2-app-kit", "dep:objc2-core-graphics", "dep:objc2-foundation", "dep:muda", "dep:craft-appkit"]
+# `watch_caps_lock`: Caps Lock in a native Wayland window, read on the window's own connection (Linux). It links
+# libwayland-client, so a build without it needs no Wayland development files and reads Caps Lock on X11 only.
+wayland = ["dep:craft-wayland", "dep:raw-window-handle"]
 
 [dependencies]
 egui = { workspace = true, optional = true }
@@ -30,6 +33,11 @@ serde_json = { workspace = true }
 wayland-client = "0.31"
 x11rb = { version = "0.13", default-features = false, features = ["xkb"] }
 
+# `watch_caps_lock` (feature `wayland`); craft-wayland holds the `unsafe` calls.
+[target.'cfg(target_os = "linux")'.dependencies]
+craft-wayland = { workspace = true, optional = true }
+raw-window-handle = { version = "0.6", optional = true }
+
 # `mac::set_movable` (`NSWindow.movable`), `mac::measure` (button frames, OS version), `system::SystemWindows`
 # (`NSEvent` pointer, buttons and modifiers, `NSScreen` for the primary screen, `CGEventSourceKeyState` for a key),
 # `system::ListingWindows` (`NSScreen`'s visible frames), `native_menu` (muda menus, AppKit titles).
@@ -37,7 +45,7 @@ x11rb = { version = "0.13", default-features = false, features = ["xkb"] }
 craft-appkit = { workspace = true, optional = true }
 muda = { version = "0.21.2", default-features = false, optional = true }
 objc2 = { version = "0.6.4", default-features = false, features = ["std"], optional = true }
-objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSApplication", "NSButton", "NSControl", "NSEvent", "NSMenu", "NSMenuItem", "NSPanel", "NSColorPanel", "NSColor", "NSColorSpace", "NSResponder", "NSScreen", "NSTextInputContext", "NSUserInterfaceLayout", "NSView", "NSWindow"], optional = true }
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSApplication", "NSButton", "NSCell", "NSControl", "NSEvent", "NSMenu", "NSMenuItem", "NSPanel", "NSColorPanel", "NSColor", "NSColorSpace", "NSResponder", "NSScreen", "NSTextInputContext", "NSUserInterfaceLayout", "NSView", "NSWindow"], optional = true }
 objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["std", "CGEventSource", "CGEventTypes", "CGRemoteOperation"], optional = true }
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSArray", "NSBundle", "NSEnumerator", "NSGeometry", "NSLocale", "NSProcessInfo", "NSString"], optional = true }
 

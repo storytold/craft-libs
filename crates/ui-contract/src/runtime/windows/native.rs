@@ -124,7 +124,10 @@ pub fn act(ctx: &Context, viewport: ViewportId, action: WindowAction) -> bool {
     match action {
         WindowAction::Close => viewports::close(ctx, viewport),
         WindowAction::Focus => viewports::raise(ctx, viewport),
-        WindowAction::Raise => viewports::raise_above(ctx, viewport, standing(ctx, viewport, level_of(ctx, viewport)).level),
+        WindowAction::Raise => {
+            viewports::raise_above(ctx, viewport, standing(ctx, viewport, level_of(ctx, viewport)).level);
+            super::note_came_forward(ctx, viewport);
+        }
         WindowAction::Minimize => viewports::command(ctx, viewport, egui::ViewportCommand::Minimized(true)),
         WindowAction::ToggleMaximize => viewports::command(ctx, viewport, egui::ViewportCommand::Maximized(window.state != WindowState::Maximized)),
         WindowAction::ToggleFullscreen => set_fullscreen(ctx, viewport, window.state != WindowState::Fullscreen),
@@ -207,9 +210,16 @@ fn level_of(ctx: &Context, viewport: ViewportId) -> WindowLevel {
     PerViewport::<Record>::with(ctx, viewport, |record| record.level.unwrap_or_default())
 }
 
-/// How `viewport`'s window at `level` stands in the app's current state.
+/// Whether `viewport`'s window stands above every ordinary window in the app's current state.
+pub(super) fn stands_on_top(ctx: &Context, viewport: ViewportId) -> bool {
+    standing(ctx, viewport, level_of(ctx, viewport)).level == egui::WindowLevel::AlwaysOnTop
+}
+
+/// How `viewport`'s window at `level` stands given its OS ownership and the app's current state.
 fn standing(ctx: &Context, viewport: ViewportId, level: WindowLevel) -> Standing {
-    level.standing(viewport, shared(ctx, |shared| shared.app), os_of(ctx))
+    let has_os_owner = PerViewport::<Record>::with(ctx, viewport, |record| record.has_os_owner);
+    let app = shared(ctx, |shared| shared.app);
+    level.standing(app.modal_lowers(ctx, viewport), app, os_of(ctx), has_os_owner)
 }
 
 /// Applies `opacity` to the OS window. A faded window is told again in every pass, because the window system's own
