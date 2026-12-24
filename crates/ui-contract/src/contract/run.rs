@@ -1619,6 +1619,14 @@ fn paint_over_step(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, env: &Env, h: &HostSte
     e.paint_over(ui, env);
     steps::unfade(ui, e.core(), fade);
     ui.set_clip_rect(h.outer_clip);
+    // A collection takes the presses of its items, so an item declares none itself. The parts of a data control that
+    // fades (a color wheel, a curve) take its presses; those of a composite show their own disabled look.
+    let part_pressed = || p.facts.faded && decls.iter().any(|part| part.sense.takes_press());
+    if e.shape() == ShapeKind::Item || e.comp_sense().takes_press() || part_pressed() {
+        // A collection gives its focus ring the shape of its lead item, not its own.
+        let shape = if e.shape() == ShapeKind::Item { None } else { steps::own_shape(e.core_ref(), decls) };
+        steps::paint_disabled_outline(ui, env, e.core_ref(), p.style, shape, None);
+    }
     if e.shape() == ShapeKind::Item && h.line.filter(|_| p.facts.rule && !h.cut).is_none() {
         steps::paint_focus(ui, e.core_ref(), p.style);
     }

@@ -7,7 +7,7 @@ use std::rc::Rc;
 
 use craft_behavior::{Mixed, Proposal};
 use craft_color_ui::ui::{PairWell, SwatchPair, SwatchPairOutput, Well};
-use craft_theme::{Srgba, ThemeId};
+use craft_theme::{Size, Srgba, ThemeId};
 use craft_ui::contract::tooltip::DELAY;
 use craft_ui::contract::{Bind, Role, Show as _, ShowContainer as _};
 use craft_ui::primitives::MixedMark;
@@ -738,9 +738,118 @@ fn flat(shapes: Vec<egui::Shape>) -> Vec<egui::Shape> {
     shapes.into_iter().flat_map(|shape| if let egui::Shape::Vec(inner) = shape { flat(inner) } else { vec![shape] }).collect()
 }
 
-/// A mixed well shows the dash unless `mixed_mark` asks for the question mark, which the pair draws in that well's
-/// middle: with both wells mixed and only one asking for it, the frame has one question mark, in the middle of that
-/// well, for either well asking.
+/// A pair whose wells are both mixed and show `mark`, the Stroke well a ring where `ring`, with `active` in front.
+fn mixed_pair(mark: MixedMark, active: Well, ring: bool, framed: bool, width: f32) -> Fixture {
+    Fixture::new(move |ui| {
+        let well = |label: &'static str| PairWell::new(label, Mixed::<Srgba>::Mixed).mixed_mark(mark);
+        ui.allocate_ui(vec2(width, 200.0), |ui| {
+            SwatchPair::<()>::new("Fill and Stroke", [well("Fill"), well("Stroke").ring(ring)], Bind::given(active))
+                .popover(false)
+                .frame_active(framed)
+                .show(ui);
+        });
+    })
+}
+
+/// The bounds of the back and the front well's mark, and how far the back one lies from what is drawn round the front
+/// well: its fill, its outline, its frame and the gap. The back mark is inside the back well.
+fn mixed_marks(fixture: &mut Fixture, front: Well, round: bool) -> ([Rect; 2], f32) {
+    fixture.room(vec2(200.0, 200.0)).settle();
+    let rect = |label: &str| fixture.by_label(label).unwrap_or_else(|| panic!("the {label} well")).rect;
+    let (fill, stroke) = (rect("Fill"), rect("Stroke"));
+    let (front, back) = if front == Well::Primary { (fill, stroke) } else { (stroke, fill) };
+    let shapes = flat(fixture.frame_shapes());
+    let marks: Vec<Rect> = super::mixed_ring::all_marks(&shapes).into_iter().map(|(bounds, _)| bounds).collect();
+    let &[behind, before] = marks.as_slice() else { panic!("a mark in each well: {marks:?}") };
+    assert!(back.contains_rect(behind), "the back well {back:?} holds its mark {behind:?}");
+    let cover = shapes
+        .iter()
+        .filter_map(|shape| match shape {
+            egui::Shape::Rect(rect) if rect.rect.center().distance(front.center()) < 0.5 => Some(rect.rect),
+            _ => None,
+        })
+        .fold(front, Rect::union);
+    let clear = if round {
+        behind.distance_to_pos(front.center()) - cover.width() / 2.0
+    } else {
+        let apart = (behind.min - cover.max).max(cover.min - behind.max);
+        apart.max_elem()
+    };
+    ([behind, before], clear)
+}
+
+/// The front well and the gap round it cover no part of the back well's mark, whichever well is in front, for a filled
+/// and a ring well, in square and round wells, in both directions and at whole and fractional display scales.
+#[trial]
+fn the_front_well_leaves_the_back_wells_mixed_mark_whole() {
+    for (theme, round) in [("craft.artcraft", false), ("craft.adwaita", true)] {
+        for direction in [Direction::Ltr, Direction::Rtl] {
+            for (mark, scale) in [(MixedMark::Dash, 1.0), (MixedMark::Question, 1.25), (MixedMark::QuestionOnWhite, 2.0)] {
+                for front in [Well::Primary, Well::Secondary] {
+                    for ring in [false, true] {
+                        let mut fixture = mixed_pair(mark, front, ring, false, 200.0);
+                        fixture.theme_id(ThemeId::parse(theme).expect("a theme id")).direction(direction).pixels_per_point(scale);
+                        let (marks, clear) = mixed_marks(&mut fixture, front, round);
+                        let case = format!("{theme}, {direction:?}, {mark:?}, {front:?} in front, ring {ring}");
+                        assert!(clear >= -0.01, "{case}: the front well covers {clear} of the back mark {:?}", marks[0]);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The back well's mark of a filled square pair is as large as the front one's.
+#[trial]
+fn the_back_wells_mixed_mark_keeps_its_size() {
+    for mark in [MixedMark::Dash, MixedMark::Question] {
+        let ([behind, before], _) = mixed_marks(&mut mixed_pair(mark, Well::Primary, false, false, 200.0), Well::Primary, false);
+        assert!((behind.size() - before.size()).abs().max_elem() < 0.01, "{mark:?}: {behind:?} is as large as {before:?}");
+    }
+}
+
+/// The back mark also clears the frame of an active front well, and in a column too narrow for the pair's full size it
+/// shrinks to stay whole. It stays large enough to see beside the front mark.
+#[trial]
+fn a_back_wells_mixed_mark_clears_a_frame_and_fits_a_narrow_pair() {
+    for mark in [MixedMark::Dash, MixedMark::Question] {
+        for ring in [false, true] {
+            for (framed, width, scale, direction) in [
+                (true, 200.0, 1.0, Direction::Ltr),
+                (true, 200.0, 1.25, Direction::Ltr),
+                (true, 200.0, 1.25, Direction::Rtl),
+                (false, 28.0, 1.0, Direction::Ltr),
+            ] {
+                let mut fixture = mixed_pair(mark, Well::Primary, ring, framed, width);
+                fixture.density(Size::Compact).pixels_per_point(scale).direction(direction);
+                let ([behind, before], clear) = mixed_marks(&mut fixture, Well::Primary, false);
+                let case = format!("{mark:?}, ring {ring}, framed {framed}, {direction:?} at scale {scale}");
+                assert!(clear >= -0.01, "{case}: the front well covers {clear} of {behind:?}");
+                assert!(behind.size().max_elem() >= before.size().max_elem() / 3.0, "{case}: {behind:?} can be seen beside {before:?}");
+            }
+        }
+    }
+}
+
+/// A back well with too little in view for a mark that can be read, or nothing, has it in its middle: under a wide gap,
+/// and as a ring in a very narrow column, where the gap keeps its width and the open middle does not.
+#[trial]
+fn a_back_well_with_little_in_view_keeps_its_mark_in_its_middle() {
+    for (sizes, ring, width) in [(r#"{"all":{"space.gap.tight":30}}"#, false, 200.0), ("{}", true, 16.0)] {
+        let mut root = craft_ui::runtime::env::RootEnv::default();
+        root.sizes = std::sync::Arc::new(craft_theme::AppSizes::parse(sizes.as_bytes()).expect("the sizes parse"));
+        let mut fixture = mixed_pair(MixedMark::Dash, Well::Primary, ring, false, width);
+        // Fine pixels, so a sliver of the narrow ring's open middle is in view.
+        fixture.root(root).density(Size::Compact).pixels_per_point(4.0);
+        let ([behind, _], clear) = mixed_marks(&mut fixture, Well::Primary, false);
+        let back = fixture.by_label("Stroke").expect("the Stroke well").rect;
+        assert!(clear < 0.0, "ring {ring}: the front well covers the middle of the back one");
+        assert!(behind.center().distance(back.center()) < 1.0, "ring {ring}: the mark {behind:?} is in the middle of {back:?}");
+    }
+}
+
+/// A mixed well shows the dash unless `mixed_mark` asks for the question mark: with both wells mixed and only one asking
+/// for it, the frame has one question mark, in that well, for either well asking, and in the middle of the front well.
 #[trial]
 fn a_mixed_pair_well_shows_the_mark_it_is_given() {
     for question in [Well::Primary, Well::Secondary] {
@@ -763,6 +872,9 @@ fn a_mixed_pair_well_shows_the_mark_it_is_given() {
             })
             .collect();
         assert_eq!(marks.len(), 1, "{question:?}: one question mark, for the one well that asks for it");
-        assert!(marks[0].distance(asked.center()) < 1.0, "{question:?}: the question mark is in the middle of its well");
+        assert!(asked.contains(marks[0]), "{question:?}: the question mark is in its well");
+        if question == Well::Primary {
+            assert!(marks[0].distance(asked.center()) < 1.0, "the front well's question mark is in its middle");
+        }
     }
 }
