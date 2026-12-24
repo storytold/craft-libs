@@ -189,6 +189,11 @@ pub(crate) fn queue_child_reveal(ctx: &Context, owner: Id, child: Id) {
     repaint::request(ctx);
 }
 
+/// Whether a child reveal addressed to `owner` waits for its next pass.
+pub(crate) fn child_reveal_queued(ctx: &Context, owner: Id) -> bool {
+    pass_state::with::<Reveals, _>(ctx, |reveals| reveals.0.iter().any(|reveal| reveal.owner == owner && matches!(reveal.to, RevealTo::Child(_))))
+}
+
 /// The child reveal addressed to `owner`: taken, or left queued when `quiet`.
 pub(crate) fn child_reveal(ctx: &Context, owner: Id, quiet: bool) -> Option<Id> {
     pass_state::with::<Reveals, _>(ctx, |reveals| {

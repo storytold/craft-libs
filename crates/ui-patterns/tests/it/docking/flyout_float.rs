@@ -1,18 +1,26 @@
-//! A collapsed column's flyout floats its panel from its header: the Float button floats the shown panel where the
-//! flyout was and closes the flyout.
+//! A collapsed column's flyout floats its panel from its header: the menu's Float row or a drag of its tab floats the
+//! shown panel, and so does the Float button, where the flyout was, when the dock turns it on
+//! (`DockConfig::flyout_float_button`). The panel floats expanded, and the flyout closes. Dragging the band beside the
+//! tabs or using the menu's group float row floats the group with the tab the flyout showed.
 
-use craft_behavior::dock::{Column, DockEdge, Group, Layout, Node, Workspace};
+use craft_behavior::dock::{Action, Column, DockEdge, Floating, Group, Layout, Node, Permissions, Workspace};
 use craft_ui::buttons::Button;
-use craft_ui::contract::{Bind, BodyCx, PlainData, Show as _, Tracked};
-use craft_ui::docking::{DockConfig, DockEvent, DockPanels, PanelSpec, PanelSpecs};
+use craft_ui::contract::{Bind, BodyCx, PlainData, Role, Show as _, Tracked, Validity};
+use craft_ui::docking::{DockConfig, DockEvent, DockPanels, HidePanels, PanelKey, PanelSpec, PanelSpecs};
 use craft_ui::patterns::dock::DockArea;
+use craft_ui::runtime::env::Message;
+use craft_ui::testing::pointer::{moved, press, release};
 use craft_ui::testing::{Fixture, trial};
-use egui::{Ui, Vec2};
+use egui::{Pos2, Rect, Ui, Vec2};
 use std::cell::RefCell;
+use std::collections::BTreeSet;
 use std::rc::Rc;
 use std::sync::Arc;
 
 const PANEL: usize = 21;
+const OTHER: usize = 22;
+/// A panel the host hides.
+const HIDDEN: usize = 23;
 
 #[derive(PlainData)]
 struct Named;
@@ -32,34 +40,222 @@ impl DockPanels<usize> for Body {
     }
 }
 
-/// The flyout's Float button floats the shown panel in a window over the room the flyout took, and the flyout closes.
-#[trial]
-fn the_flyouts_float_button_floats_the_panel_where_the_flyout_was() {
-    let mut iconic = Column::new(vec![Group::new(vec![PANEL], 0)]).with_width(240.0);
+type Held = Rc<RefCell<Arc<Workspace<usize>>>>;
+type Events = Rc<RefCell<Vec<DockEvent<usize>>>>;
+/// What the host says of a workspace the dock writes.
+type Check = fn(&Arc<Workspace<usize>>) -> Validity<Arc<Workspace<usize>>>;
+
+/// An End dock column collapsed to icons that holds a group of each of `panels`, with [`PANEL`]'s flyout open: the
+/// fixture, the workspace it edits and the events it reports from there on. The dock leaves the Float button off.
+fn open_flyout(panels: &[usize]) -> (Fixture, Held, Events) {
+    open_flyout_with(panels, DockConfig::default(), |_| Validity::Ok)
+}
+
+/// [`open_flyout`] with the dock's `config` and the workspace the host's `check` accepts.
+fn open_flyout_with(panels: &[usize], config: DockConfig, check: Check) -> (Fixture, Held, Events) {
+    let mut iconic = Column::new(panels.iter().map(|panel| Group::new(vec![*panel], 0)).collect()).with_width(240.0);
     iconic.iconic = true;
     let layout = Layout::new(Some(Node::dock(DockEdge::End, vec![iconic])), Vec::new());
     let workspace = Rc::new(RefCell::new(Arc::new(Workspace::new(layout))));
-    let events: Rc<RefCell<Vec<DockEvent<usize>>>> = Rc::default();
+    let events: Events = Rc::default();
     let (held, heard, specs) = (Rc::clone(&workspace), Rc::clone(&events), Tracked::new(Named));
     let mut fixture = Fixture::new(move |ui| {
         let mut workspace = held.borrow().clone();
-        let out = DockArea::new("Dock", Bind::bound(&mut workspace), &specs, &mut Body, DockConfig::default()).show(ui);
+        let bound = Bind::bound(&mut workspace).check(check);
+        let config = config.clone().panel_menu_always(true);
+        let out = DockArea::new("Dock", bound, &specs, &mut Body, config).show(ui);
         heard.borrow_mut().extend(out.events);
         *held.borrow_mut() = workspace;
     });
     fixture.room(Vec2::new(1200.0, 600.0)).settle();
     let icon = fixture.by_label(&format!("Panel {PANEL}")).expect("the iconic column's icon").rect.center();
     fixture.click_at(icon).settle();
+    events.borrow_mut().clear();
+    (fixture, workspace, events)
+}
 
+/// The rect of the node of `role` named `name`.
+fn rect_of(fixture: &Fixture, role: Role, name: &str) -> Rect {
+    let node = fixture.by_role(role).into_iter().find(|node| fixture.tree().name_of(node.node) == Some(name));
+    node.unwrap_or_else(|| panic!("{name} shows")).rect
+}
+
+/// Drags the flyout's tab to `to`, in empty room.
+fn drag_tab_out(fixture: &mut Fixture, to: Pos2) {
+    let from = rect_of(fixture, Role::TAB, &format!("Panel {PANEL}")).center();
+    fixture.frame(vec![moved(from)]).frame(vec![press(from)]);
+    for step in 1..=4 {
+        fixture.frame(vec![moved(from + (to - from) * (step as f32 / 4.0))]);
+    }
+    fixture.frame(vec![release(to)]).settle();
+}
+
+/// The window [`PANEL`] floats in.
+fn window(workspace: &Held) -> Floating<usize> {
+    let shown = workspace.borrow();
+    shown.layout().floating.iter().find(|window| window.contains(&PANEL)).cloned().expect("the panel floats in a window of its own")
+}
+
+fn assert_floats_open(workspace: &Held, events: &Events, from: &str) {
+    let window = window(workspace);
+    assert!(!window.column.iconic, "{from}: the panel floats expanded: {window:?}");
+    let closed = events.borrow().iter().filter(|event| matches!(event, DockEvent::FlyoutChanged { panel: None, .. })).count();
+    assert_eq!(closed, 1, "{from}: the flyout closes once: {:?}", events.borrow());
+}
+
+/// The flyout's Float button floats the shown panel in a window over the room the flyout took, and the flyout closes.
+#[trial]
+fn the_flyouts_float_button_floats_the_panel_where_the_flyout_was() {
+    let config = DockConfig::default().flyout_float_button(true);
+    let (mut fixture, workspace, events) = open_flyout_with(&[PANEL], config, |_| Validity::Ok);
     let float = fixture.by_label("Float").expect("the flyout's header shows the Float button").rect;
     let inside = fixture.by_label("Inside").expect("the flyout shows the panel").rect;
     let flyout = float.union(inside);
-    events.borrow_mut().clear();
     fixture.click_at(float.center()).settle();
 
-    let window = workspace.borrow().layout().floating.iter().find(|window| window.contains(&PANEL)).map(|window| window.rect);
-    let window = window.expect("the panel floats in a window of its own");
-    assert!(window.intersects(flyout), "the window {window:?} stands where the flyout {flyout:?} was");
-    let closed = events.borrow().iter().any(|event| matches!(event, DockEvent::FlyoutChanged { panel: None, .. }));
-    assert!(closed, "the flyout closed: {:?}", events.borrow());
+    let rect = window(&workspace).rect;
+    assert!(rect.intersects(flyout), "the window {rect:?} stands where the flyout {flyout:?} was");
+    assert_floats_open(&workspace, &events, "Float button");
+}
+
+/// A dock that leaves the setting off shows the flyout's header without a Float button.
+#[trial]
+fn a_flyout_has_no_float_button_by_default() {
+    let (fixture, _, _) = open_flyout(&[PANEL]);
+    assert!(fixture.by_label("Inside").is_some(), "the flyout shows the panel");
+    assert!(fixture.by_label("Float").is_none(), "the flyout's header shows no Float button");
+}
+
+/// A drag of the flyout's tab into empty room floats the only panel of a collapsed dock column expanded, as the flyout
+/// showed it.
+#[trial]
+fn a_tab_dragged_out_of_a_flyout_floats_its_panel_expanded() {
+    let to = Pos2::new(400.0, 300.0);
+    let (mut fixture, workspace, events) = open_flyout(&[PANEL]);
+    drag_tab_out(&mut fixture, to);
+    assert!(window(&workspace).rect.contains(to), "the window lands under the pointer: {:?}", window(&workspace));
+    assert_floats_open(&workspace, &events, "tab drag");
+}
+
+/// A collapsed column with one group of `panels`, its first tab active, and a flyout the host opens on `PANEL`. The
+/// host hides the panels other than `PANEL` and `OTHER`.
+fn bound_flyout(panels: &[usize]) -> (Fixture, Held, Events) {
+    let column = Column::new(vec![Group::new(panels.to_vec(), 0)]).with_width(300.0).with_iconic(true);
+    let layout = Layout::new(Some(Node::dock(DockEdge::End, vec![column])), Vec::new());
+    let workspace = Rc::new(RefCell::new(Arc::new(Workspace::new(layout))));
+    let events: Events = Rc::default();
+    let (held, heard, specs) = (Rc::clone(&workspace), Rc::clone(&events), Tracked::new(Named));
+    let mut open = Some(PANEL);
+    let keep = Tracked::new(BTreeSet::from([PanelKey::of(&PANEL), PanelKey::of(&OTHER)]));
+    let mut fixture = Fixture::new(move |ui| {
+        let mut workspace = held.borrow().clone();
+        let config = DockConfig::default().panel_menu_always(true);
+        let mut body = Body;
+        let area = DockArea::new("Dock", Bind::bound(&mut workspace), &specs, &mut body, config).hide(HidePanels::Except(&keep));
+        let out = area.flyout(Bind::bound(&mut open)).show(ui);
+        heard.borrow_mut().extend(out.events);
+        *held.borrow_mut() = workspace;
+    });
+    fixture.room(Vec2::new(1200.0, 600.0)).settle();
+    events.borrow_mut().clear();
+    (fixture, workspace, events)
+}
+
+/// Drags the band beside the flyout's tabs into empty room.
+fn drag_group_out(fixture: &mut Fixture) {
+    let tab = rect_of(fixture, Role::TAB, &format!("Panel {PANEL}"));
+    let from = tab.right_center() + Vec2::new(tab.height(), 0.0);
+    let to = Pos2::new(400.0, 300.0);
+    fixture.drag_at(from, to - from).settle();
+}
+
+fn assert_group_floats_open(workspace: &Held, events: &Events, from: &str) {
+    assert_floats_open(workspace, events, from);
+    let window = window(workspace);
+    let [group] = window.groups() else { panic!("one group floats: {window:?}") };
+    assert!(group.panels.contains(&OTHER) && group.panels.contains(&PANEL), "both tabs float together: {group:?}");
+    assert_eq!(group.active_panel(), Some(&PANEL), "the window shows the tab the host opened");
+}
+
+/// Dragging the band beside the flyout's tabs floats the group with the tab the host opened.
+#[trial]
+fn a_group_dragged_out_of_a_bound_flyout_keeps_its_shown_tab() {
+    let (mut fixture, workspace, events) = bound_flyout(&[OTHER, PANEL]);
+    drag_group_out(&mut fixture);
+    assert_group_floats_open(&workspace, &events, "band drag");
+}
+
+/// The menu floats the entire group and selects the flyout's tab even when another tab was active.
+#[trial]
+fn float_group_in_a_bound_flyouts_menu_keeps_its_shown_tab() {
+    let (mut fixture, workspace, events) = bound_flyout(&[OTHER, PANEL]);
+    pick_menu_row(&mut fixture, "Float Tab Group");
+    assert_group_floats_open(&workspace, &events, "Float Tab Group row");
+}
+
+/// The group's active tab is one the host hides: the floated group still selects the flyout's tab, not the hidden one.
+#[trial]
+fn a_group_floated_from_a_flyout_selects_its_shown_tab_over_a_hidden_one() {
+    let (mut fixture, workspace, events) = bound_flyout(&[HIDDEN, PANEL, OTHER]);
+    pick_menu_row(&mut fixture, "Float Tab Group");
+    assert_group_floats_open(&workspace, &events, "Float Tab Group row beside a hidden tab");
+}
+
+/// Picks the row `name` of the flyout's panel menu.
+fn pick_menu_row(fixture: &mut Fixture, name: &str) {
+    let menu = rect_of(fixture, Role::BUTTON, "Panel Menu");
+    fixture.click_at(menu.center()).idle(2);
+    let row = rect_of(fixture, Role::MENU_ITEM, name);
+    fixture.click_at(row.center()).settle();
+}
+
+/// The Float row of the flyout's menu floats the only panel of a collapsed dock column expanded.
+#[trial]
+fn float_in_a_flyouts_menu_floats_its_panel_expanded() {
+    let (mut fixture, workspace, events) = open_flyout(&[PANEL]);
+    pick_menu_row(&mut fixture, "Float");
+    assert_floats_open(&workspace, &events, "Float row");
+}
+
+/// A panel dragged out of the flyout of a column with another panel floats expanded and leaves the other collapsed in
+/// the dock.
+#[trial]
+fn a_panel_that_leaves_a_shared_columns_flyout_leaves_the_rest_collapsed() {
+    let (mut fixture, workspace, events) = open_flyout(&[PANEL, OTHER]);
+    drag_tab_out(&mut fixture, Pos2::new(400.0, 300.0));
+    assert_floats_open(&workspace, &events, "tab drag");
+    assert!(workspace.borrow().layout().opens_in_flyout(&OTHER), "the other panel stays an icon");
+}
+
+/// A column that expands with its flyout open closes the flyout, so collapsing it again shows its icons alone.
+#[trial]
+fn a_flyout_stays_closed_when_its_column_expands_and_collapses_again() {
+    let (mut fixture, workspace, events) = open_flyout(&[PANEL]);
+    for iconic in [false, true] {
+        let mut shown = Workspace::clone(&workspace.borrow());
+        shown.apply(Action::set_iconic(PANEL, iconic), false, |_| Permissions::ALL).expect("the column takes the change");
+        *workspace.borrow_mut() = Arc::new(shown);
+        fixture.settle();
+    }
+    assert!(fixture.by_label("Inside").is_none(), "no flyout opens by itself");
+    assert!(matches!(events.borrow().as_slice(), [DockEvent::FlyoutChanged { panel: None, .. }]), "one close: {:?}", events.borrow());
+}
+
+/// A host that refuses the float keeps the panel in its column, and its flyout stays open.
+#[trial]
+fn a_float_the_host_refuses_leaves_the_flyout_open() {
+    let config = DockConfig::default().flyout_float_button(true);
+    let (mut fixture, workspace, events) = open_flyout_with(&[PANEL], config, |workspace| {
+        if workspace.layout().floating.is_empty() { Validity::Ok } else { Validity::Refuse(Message::new("Panels stay docked")) }
+    });
+    let stays_open = |fixture: &Fixture, from: &str| {
+        assert!(workspace.borrow().layout().opens_in_flyout(&PANEL), "{from}: the panel stays in its collapsed column");
+        assert!(fixture.by_label("Inside").is_some(), "{from}: its flyout still shows it");
+        assert!(events.borrow().is_empty(), "{from}: no event says the flyout closed: {:?}", events.borrow());
+    };
+    drag_tab_out(&mut fixture, Pos2::new(400.0, 300.0));
+    stays_open(&fixture, "tab drag");
+    let float = fixture.by_label("Float").expect("the flyout's header shows the Float button").rect;
+    fixture.click_at(float.center()).settle();
+    stays_open(&fixture, "Float button");
 }

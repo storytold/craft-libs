@@ -8,7 +8,7 @@ use craft_behavior::{AccessAction, CursorIcon, Metrics, Mixed, MoveMods, NavMove
 use craft_theme::{Stateful, TypeRole};
 use craft_ui::contract::{
     Access, Bind, BindMut, Common, Component, Cx, DisabledLook, Edit as _, EditResponse, Focus as _, Input, MeasureCx, NoValue, Numeric, Outcome,
-    PaintUi, PartsCx, Pointer as _, Props, Role, Styled as _, WordSetCx as _,
+    PaintUi, PartsCx, Pointer as _, Props, Remember as _, Role, Styled as _, WordSetCx as _,
 };
 use craft_ui::primitives::{Draw, Marker, PaintShape, StrokeWidth, TextRun};
 use craft_ui::runtime::env::Label;
@@ -33,6 +33,8 @@ const FREQUENCY_LINES: [f64; 8] = [50.0, 100.0, 200.0, 500.0, 1_000.0, 2_000.0, 
 const MOST_LINES: f64 = 256.0;
 /// The most device pixel columns a curve is sampled at.
 const MOST_COLUMNS: usize = 8192;
+/// The share of the plot area's height a width scrub travels to double or halve the width ([`PlotNode::width`]).
+const WIDTH_OCTAVE_SHARE: f32 = 0.25;
 
 craft_ui::words! {
     /// The words of the response plot.
@@ -72,8 +74,10 @@ pub struct ResponsePlotStyle {
     caption: TextLook,
     /// The colours a curve paints with: `data.series`.
     series: [DataColor; 8],
+    /// The colour a curve paints with under [`PlotInk::Accent`]: `accent.indicator`.
+    accent: DataColor,
     /// The room between the plot's edge and the area the axes span: half a node's hit square, so a node on an edge shows
-    /// whole.
+    /// whole; a trace's tight gap.
     inset: f32,
     /// The side of a node's hit square.
     hit: f32,
@@ -109,16 +113,21 @@ pub struct ResponsePlot<'a> {
     /// The curve, sampled per device column.
     #[prop]
     curve: Option<PlotCurve<'a>>,
-    /// The `data.series` entry (0 to 7) the curve paints with.
+    /// The `data.series` entry (0 to 7) the curve paints with under [`PlotInk::Series`].
     #[prop]
     series: u8,
+    /// The curve's ink.
+    #[prop]
+    ink: PlotInk,
     /// Whether the diagonal shows.
     #[prop]
     diagonal: bool,
     /// The captions of the two corners: the top start and the bottom end.
     #[prop]
     corner_labels: Option<(Label, Label)>,
-    /// Whether the plot is a preview beside its controls or the editor's main surface, which stands taller.
+    /// Whether the plot is a preview beside its controls, the editor's main surface, which stands taller, or a compact
+    /// trace with no axes.
+    #[style_key]
     #[prop]
     kind: PlotKind,
     nodes: Vec<PlotNode<'a>>,
@@ -136,6 +145,7 @@ impl<'a> ResponsePlot<'a> {
             y_labels: true,
             curve: None,
             series: 0,
+            ink: PlotInk::Series,
             diagonal: false,
             corner_labels: None,
             kind: PlotKind::default(),
@@ -169,6 +179,22 @@ pub enum PlotKind {
     /// The editor's main surface, whose nodes the user drags (a parametric equaliser's response):
     /// `size.plot.editor` high.
     Editor,
+    /// An axis-free compact trace that starts at a short field's width (`size.length.short`) and grows to the
+    /// room offered. One control high with no grid rules, labels, corner captions or nodes.
+    Trace,
+}
+
+/// The ink of a plot's curve.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum PlotInk {
+    /// The plot's `data.series` entry ([`ResponsePlot::series`]), as plots that stand side by side tell their curves
+    /// apart.
+    #[default]
+    Series,
+    /// The accent (`accent.indicator`), as an effect editor draws the one curve the user shapes: an envelope, an
+    /// equaliser's response.
+    Accent,
 }
 
 /// The x axis of a plot.
@@ -419,15 +445,20 @@ impl Component for ResponsePlot<'_> {
     type Style = ResponsePlotStyle;
     type Output = ResponsePlotOutput;
 
-    fn style(cx: &StyleCx<'_>, _: ResponsePlotStyleKey) -> ResponsePlotStyle {
+    fn style(cx: &StyleCx<'_>, key: ResponsePlotStyleKey) -> ResponsePlotStyle {
         let colors = &cx.tokens.color;
         let hit = cx.tokens.size.control.sm;
+        // A trace is a control high and has no nodes: it keeps only a tight gap round its curve.
+        let trace = key.kind == PlotKind::Trace;
+        let least_width = if trace { cx.tokens.size.length.short } else { cx.tokens.size.plot.width };
+        let least_height = if trace { cx.tokens.size.control.md } else { cx.tokens.size.plot.height };
         ResponsePlotStyle {
-            metrics: Metrics::new().min_size(Vec2::new(cx.tokens.size.plot.width, cx.tokens.size.plot.height)),
+            metrics: Metrics::new().min_size(Vec2::new(least_width, least_height)),
             focus: cx.focus_look(),
             caption: TextLook::new(TypeRole::Caption, Stateful::new(cx.color(colors.text.faint))),
             series: colors.data.series.map(|color| DataColor::new(cx.color(color).egui())),
-            inset: hit / 2.0,
+            accent: DataColor::new(cx.color(colors.accent.indicator).egui()),
+            inset: if trace { cx.tokens.space.gap.tight } else { hit / 2.0 },
             hit,
             gap: cx.tokens.space.gap.inline,
             marker: cx.marker(),
@@ -437,11 +468,12 @@ impl Component for ResponsePlot<'_> {
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
-        let least = cx.tokens.size.plot.width;
+        let least = cx.style.metrics.min_size.x;
         let square = self.square();
         let height = match self.kind {
             PlotKind::Standard => cx.tokens.size.plot.height,
             PlotKind::Editor => cx.tokens.size.plot.editor,
+            PlotKind::Trace => cx.tokens.size.control.md,
         };
         let most = if square { least } else { f32::INFINITY };
         cx.picture_size(least, most, |width| if square { width } else { height })
@@ -458,8 +490,13 @@ impl Component for ResponsePlot<'_> {
         {
             let draw = ui.draw();
             draw.surface(cx.rect, SurfaceKind::Sunken, Corners::All);
-            self.paint_grid(&draw, cx, &map);
-            let color = style.series[usize::from(self.series.min(7))];
+            if self.kind != PlotKind::Trace {
+                self.paint_grid(&draw, cx, &map);
+            }
+            let color = match self.ink {
+                PlotInk::Series => style.series[usize::from(self.series.min(7))],
+                PlotInk::Accent => style.accent,
+            };
             if let Some(curve) = &self.curve {
                 let pixel = draw.width(StrokeWidth::Hairline);
                 let x = map.x.range();
@@ -481,13 +518,21 @@ impl Component for ResponsePlot<'_> {
             }
         }
         let mut outputs = Vec::new();
-        for node in std::mem::take(&mut self.nodes) {
-            let PlotNode { key, automation_key, label: name, value, on, fixed_y, step } = node;
+        // A trace shows no nodes, so it reports none.
+        let shows_nodes = self.kind != PlotKind::Trace;
+        for node in std::mem::take(&mut self.nodes).into_iter().filter(|_| shows_nodes) {
+            let PlotNode { key, automation_key, label: name, value, on, fixed_y, step, width, width_travel } = node;
             let before = value.value().copied().unwrap_or(ALL_MIXED);
             let rect = Rect::from_center_size(map.point(map.placed(&before)), Vec2::splat(style.hit));
             let shown = cx.env.resolve(&name);
             let mut handle = PlotHandle::new(name, value, map.clone(), fixed_y);
             handle.step = step;
+            handle.width = width;
+            handle.width_travel = width_travel;
+            // A node is a part of the plot: the pointer over it shows the plot's hint, as over the curve beside it.
+            if let Some(tooltip) = cx.resolved.tooltip.cloned() {
+                handle = handle.tooltip(tooltip);
+            }
             let handle = match automation_key {
                 Some(script) => handle.automation_key(script),
                 None => handle,
@@ -526,12 +571,45 @@ pub struct PlotNode<'a> {
     on: bool,
     fixed_y: bool,
     step: Option<[f64; 2]>,
+    width: Option<(Bind<'a, f64>, craft_keymap::Mods)>,
+    width_travel: Option<u16>,
 }
 
 impl<'a> PlotNode<'a> {
     /// A node with `key`, which tells it from the plot's other nodes, and `label`, editing `value`.
     pub fn new(key: impl Into<Arc<str>>, label: impl Into<Label>, value: Bind<'a, [Mixed<f64>; 2]>) -> Self {
-        Self { key: key.into(), automation_key: None, label: label.into(), value, on: true, fixed_y: false, step: None }
+        Self {
+            key: key.into(),
+            automation_key: None,
+            label: label.into(),
+            value,
+            on: true,
+            fixed_y: false,
+            step: None,
+            width: None,
+            width_travel: None,
+        }
+    }
+
+    /// A third value the node's drag scrubs while `mods` are held (others may be held too): an equaliser band's width
+    /// (its Q) under Shift, as production's Shift+drag. While they are held during a drag, the point stays where it is
+    /// and the drag goes on; vertical travel scales `value` from where it stood when they first went down in the drag,
+    /// doubling it for every quarter of the plot's height up and halving it for every quarter down. Let go, the point
+    /// follows the pointer again. From that first pass `value` runs one gesture of its own, begun from its value then,
+    /// committed when the drag is released and cancelled with it, reported in [`NodeOutput::width`]. A mixed `value`
+    /// (a multiple selection) is not scrubbed.
+    #[must_use]
+    pub fn width(mut self, value: Bind<'a, f64>, mods: craft_keymap::Mods) -> Self {
+        self.width = Some((value, mods));
+        self
+    }
+
+    /// Sets the number of points a vertical drag travels to double or halve [`Self::width`],
+    /// independent of plot size. Zero restores the default quarter-height travel.
+    #[must_use]
+    pub fn width_travel(mut self, points: u16) -> Self {
+        self.width_travel = (points > 0).then_some(points);
+        self
     }
 
     /// The node's script name as its host names it, whole: the plot's key is not put before it (FilmCraft keys a node
@@ -601,9 +679,16 @@ pub struct NodeOutput {
     pub edit: EditResponse<[Mixed<f64>; 2]>,
     /// The wheel notches over the node, up positive.
     pub wheel: i32,
+    /// Vertical wheel travel in points, up positive. A continuous adjustment can use the full
+    /// distance, including fractions of a notch, instead of counting discrete `wheel` steps.
+    pub wheel_points: f32,
     /// Whether the node was double-clicked. A double click proposes nothing; it is read from the press of the pass, so a
     /// pass that runs again within one frame does not report it twice.
     pub toggled: bool,
+    /// The modifiers held on the node's drag this pass, while a drag gesture runs; `None` otherwise.
+    pub held: Option<craft_keymap::Mods>,
+    /// The edit of the node's [`width`](PlotNode::width) this pass; `None` for a node with none.
+    pub width: Option<EditResponse<f64>>,
 }
 
 impl Outcome for NodeOutput {
@@ -643,14 +728,91 @@ struct PlotHandle<'a> {
     map: Mapper,
     fixed_y: bool,
     step: Option<[f64; 2]>,
+    /// The width a drag scrubs while its modifiers are held ([`PlotNode::width`]).
+    width: Option<(Bind<'a, f64>, craft_keymap::Mods)>,
+    width_travel: Option<u16>,
+    /// The width's events this pass.
+    width_events: craft_behavior::EditEvents<f64>,
     wheel: i32,
+    wheel_points: f32,
     toggled: bool,
+}
+
+/// A width scrub under way: its gesture, the width and the pointer's y where it began, and the width it reached. Kept
+/// from the drag's first pass with the width's modifiers held to the drag's end.
+#[derive(Clone, Debug, Default)]
+struct WidthDrag {
+    id: craft_behavior::GestureId,
+    start: f64,
+    from: f32,
+    now: f64,
 }
 
 impl<'a> PlotHandle<'a> {
     /// The node named `label` editing `value` over `map`.
     fn new(label: Label, value: Bind<'a, [Mixed<f64>; 2]>, map: Mapper, fixed_y: bool) -> Self {
-        PlotHandle { common: Common::new(), value, map, fixed_y, step: None, wheel: 0, toggled: false }.label(label).ltr_axis()
+        PlotHandle {
+            common: Common::new(),
+            value,
+            map,
+            fixed_y,
+            step: None,
+            width: None,
+            width_travel: None,
+            width_events: craft_behavior::EditEvents::new(),
+            wheel: 0,
+            wheel_points: 0.0,
+            toggled: false,
+        }
+        .label(label)
+        .ltr_axis()
+    }
+
+    /// Whether `held` holds every modifier of the width's.
+    fn scrubs_width(&self, held: craft_keymap::Mods) -> bool {
+        self.width
+            .as_ref()
+            .is_some_and(|(_, mods)| (!mods.cmd || held.cmd) && (!mods.ctrl || held.ctrl) && (!mods.alt || held.alt) && (!mods.shift || held.shift))
+    }
+
+    /// Scrubs the width to the pointer's `y`: begins its gesture from its value now on the first call of a drag, then
+    /// scales it by the travel since, writing each change through its binding.
+    fn scrub_width(&mut self, cx: &mut Cx<'_, Self>, from: f32, y: f32) {
+        let label: Arc<str> = Arc::from(cx.resolved.label.to_owned());
+        let octave = self.width_travel.map_or(self.map.area.height() * WIDTH_OCTAVE_SHARE, f32::from);
+        let Some((bind, _)) = self.width.as_mut() else { return };
+        let mut bind = bind.reborrow();
+        let drag = match cx.press_slot::<WidthDrag>().clone() {
+            Some(drag) => drag,
+            None => {
+                let Some(Mixed::Same(start)) = bind.read(cx) else { return };
+                let id = craft_ui::runtime::edit::next_gesture_id(&cx.response.ctx);
+                let begin = craft_behavior::EditEvent::begin(id, Mixed::Same(start), label, None);
+                bind.write(cx, &begin);
+                self.width_events.push(begin);
+                WidthDrag { id, start, from, now: start }
+            }
+        };
+        let scaled = if octave > 0.0 { drag.start * 2f64.powf(f64::from((drag.from - y) / octave)) } else { drag.start };
+        let now = if scaled.is_finite() { scaled } else { drag.now };
+        if now != drag.now {
+            let update = craft_behavior::EditEvent::update(drag.id, now);
+            bind.write(cx, &update);
+            self.width_events.push(update);
+        }
+        *cx.press_slot::<WidthDrag>() = Some(WidthDrag { now, ..drag });
+    }
+
+    /// Ends a width scrub with the drag: committed on a release, cancelled with `reason` on a cancel.
+    fn end_width(&mut self, cx: &mut Cx<'_, Self>, cancelled: Option<craft_behavior::PressCancel>) {
+        let Some(drag) = cx.press_slot::<WidthDrag>().take() else { return };
+        let Some((bind, _)) = self.width.as_mut() else { return };
+        let event = match cancelled {
+            Some(reason) => craft_behavior::EditEvent::cancel(drag.id, reason.into(), Some(Mixed::Same(drag.start))),
+            None => craft_behavior::EditEvent::commit(drag.id, Mixed::Same(drag.start), drag.now),
+        };
+        bind.reborrow().write(cx, &event);
+        self.width_events.push(event);
     }
 
     /// The value with the pointer at `pos`: the pointer's point, with y kept for a `fixed_y` node. A mixed y stays
@@ -745,21 +907,44 @@ impl Component for PlotHandle<'_> {
         let press = cx.part(NODE).press;
         self.toggled = press.double_pressed();
         while let Some(wheel) = cx.take_wheel() {
-            self.wheel += notches(&wheel);
+            self.wheel = self.wheel.saturating_add(notches(&wheel));
+            self.wheel_points += wheel.scroll.y;
         }
         let now = cx.value().copied().unwrap_or(ALL_MIXED);
+        // While the width's modifiers are held the drag scrubs the width and the point proposes nothing, so it stays
+        // put and its drag goes on; the modifiers are the press's own in this pass.
+        let scrubbing = self.scrubs_width(press.mods);
         // A press that never passes slop begins no gesture, so a click changes nothing.
         if press.phase.start().is_some_and(|start| start.button == PointerButton::Primary) {
             match press.phase {
+                // A drag starts after crossing the motion threshold. Keep that first movement
+                // when scrubbing from the press, but start here if Shift joins a running drag.
+                PressPhase::DragStart { start, pos, .. } if scrubbing => self.scrub_width(cx, start.origin.y, pos.y),
+                PressPhase::Drag { pos, .. } if scrubbing => self.scrub_width(cx, pos.y, pos.y),
                 PressPhase::DragStart { pos, .. } => {
                     cx.begin();
                     cx.propose(self.dragged(now, pos));
                 }
-                PressPhase::Drag { pos, .. } if cx.gesture().is_some() => cx.propose(self.dragged(now, pos)),
-                PressPhase::Release { pos, .. } if cx.gesture().is_some() => {
-                    cx.propose(self.dragged(now, pos));
-                    cx.commit();
+                PressPhase::Drag { pos, .. } => {
+                    // A drag begun scrubbing the width moves the point once its modifiers are let go; one Escape ended
+                    // runs no gesture and begins none.
+                    if cx.gesture().is_none() && cx.press_slot::<WidthDrag>().is_some() {
+                        cx.begin();
+                    }
+                    if cx.gesture().is_some() {
+                        cx.propose(self.dragged(now, pos));
+                    }
                 }
+                PressPhase::Release { pos, click: false, .. } => {
+                    if cx.gesture().is_some() {
+                        if !scrubbing {
+                            cx.propose(self.dragged(now, pos));
+                        }
+                        cx.commit();
+                    }
+                    self.end_width(cx, None);
+                }
+                PressPhase::Cancel { reason, .. } => self.end_width(cx, Some(reason)),
                 _ => {}
             }
         }
@@ -815,6 +1000,17 @@ impl Component for PlotHandle<'_> {
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> NodeOutput {
-        NodeOutput { edit: cx.edit_response(), wheel: self.wheel, toggled: self.toggled }
+        // The phase test a thumb row's `held` makes: a drag past slop whose gesture runs, so a click reports nothing.
+        let press = cx.part(NODE).press;
+        let dragging = matches!(press.phase, PressPhase::DragStart { .. } | PressPhase::Drag { .. }) && cx.gesture().is_some();
+        let width = self.width.as_ref().map(|_| EditResponse::lifted(cx.response.clone(), self.width_events, None));
+        NodeOutput {
+            edit: cx.edit_response(),
+            wheel: self.wheel,
+            wheel_points: self.wheel_points,
+            toggled: self.toggled,
+            held: dragging.then_some(press.mods),
+            width,
+        }
     }
 }

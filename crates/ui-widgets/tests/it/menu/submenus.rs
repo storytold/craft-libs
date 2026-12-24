@@ -1,9 +1,13 @@
 //! Submenus: a row opens its submenu as soon as the pointer is on it, in one pass that runs nothing outside the menu,
 //! and an open submenu stays open while the pointer heads for it across other rows.
 
+use craft_behavior::Selection;
+use craft_theme::Srgba;
 use craft_ui::buttons::Button;
-use craft_ui::contract::{MemoProps, MemoView, Role, Show as _, ShowContainer as _, Trigger};
+use craft_ui::choice::SwatchTable;
+use craft_ui::contract::{ActivateOn, Bind, MemoProps, MemoView, Role, Show as _, ShowContainer as _, Trigger};
 use craft_ui::menu::{Menu, MenuItem};
+use craft_ui::runtime::env::Label;
 use craft_ui::testing::{Fixture, MemoRun, last_frame_memo_runs, pointer, trial};
 use std::cell::Cell;
 use std::rc::Rc;
@@ -37,6 +41,112 @@ fn a_submenu_opens_as_soon_as_the_pointer_is_on_its_row() {
     let recent = fixture.by_label("Recent").expect("the menu is open").center();
     fixture.frame(vec![pointer::moved(recent)]).idle(1);
     assert!(fixture.by_label("Report.txt").is_some(), "the submenu opens without the pointer resting on its row");
+}
+
+/// The two disclosure actions are distinct from clicking a row, which always opens it.
+#[trial]
+fn access_can_open_a_submenu_and_close_it_from_one_of_its_commands() {
+    use craft_ui::testing::focus::AccessActionKind;
+    let mut fixture = open_menu();
+    let recent = fixture.by_label("Recent").expect("the submenu row");
+    assert_eq!(fixture.tree().expanded_of(recent.node), Some(false));
+    fixture.access(AccessActionKind::Expand, &recent).settle();
+    assert_eq!(fixture.tree().expanded_of(recent.node), Some(true));
+    let command = fixture.by_label("Report.txt").expect("the submenu opened");
+    fixture.access(AccessActionKind::Focus, &command).settle();
+    assert_eq!(fixture.tree().focused_key(), command.node);
+    fixture.access(AccessActionKind::Collapse, &recent).settle();
+    assert!(fixture.by_label("Report.txt").is_none());
+    assert_eq!(fixture.tree().expanded_of(recent.node), Some(false));
+    assert_eq!(fixture.tree().focused_key(), recent.node);
+}
+
+/// A click on a submenu's row opens its submenu and leaves it open, as production's menus did: a pointer click after the
+/// pointer already opened it, and a script's click with no pointer over the menu. Guards against a click that toggled
+/// the submenu the hover had opened shut again, so a script never reached its rows (LoopCraft journeys 2 and 18).
+#[trial]
+fn a_click_on_a_submenu_row_leaves_its_submenu_open() {
+    use craft_ui::testing::focus::AccessActionKind;
+    for by_script in [false, true] {
+        let mut fixture = open_menu();
+        let recent = fixture.by_label("Recent").expect("the menu is open");
+        if by_script {
+            fixture.access(AccessActionKind::Click, &recent).settle();
+        } else {
+            fixture.frame(vec![pointer::moved(recent.center())]).idle(1);
+            fixture.click(&recent).settle();
+        }
+        assert!(fixture.by_label("Report.txt").is_some(), "the submenu is open after the click (script: {by_script})");
+    }
+}
+
+/// A script's click on a submenu row while the keyboard holds the focus on another row (a menu opened by key focuses its
+/// first row) opens the submenu and keeps it open in the frames after: the row becomes the level's active row and
+/// takes the focus, as a pointer resting on it does. Guards against a submenu that the focused first row's lead shut
+/// on the next frame (LoopCraft journeys 2 and 18).
+#[trial]
+fn a_script_click_on_a_later_submenu_row_keeps_its_submenu_open_with_focus_on_the_first_row() {
+    use craft_host::target::Os;
+    use craft_ui::menu::bar::{MenuBar, MenuTitle};
+    use craft_ui::testing::focus::AccessActionKind;
+    use egui::{Key, Modifiers};
+    let first = Rc::new(Cell::new(None));
+    let shown = first.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let shown = shown.clone();
+        let titles = vec![MenuTitle::new("&File", move |ui| {
+            shown.set(Some(MenuItem::new("New").show(ui).response.id));
+            Menu::submenu_row(ui, "Recent", |ui, _| {
+                MenuItem::new("Report.txt").show(ui);
+            });
+        })];
+        MenuBar::new("Main menu", titles).show(ui);
+    });
+    fixture.os(Os::Linux);
+    fixture.settle();
+    fixture.key(Key::F10, Modifiers::NONE).settle();
+    fixture.key(Key::ArrowDown, Modifiers::NONE).settle();
+    assert_eq!(fixture.focused_stop().map(|(id, _)| id), first.get(), "the menu opened by key focuses its first row");
+    let recent = fixture.by_label("Recent").expect("the menu is open");
+    fixture.access(AccessActionKind::Click, &recent).settle();
+    fixture.idle(3);
+    let report = fixture.by_label("Report.txt").expect("the submenu stays open in the frames after the click");
+    assert!(report.rect.is_positive(), "the submenu's row is on screen: {report:?}");
+}
+
+/// With the focus on a submenu row that a click opened, each Escape closes one level: the first the submenu, leaving
+/// the menu open with the focus on the row, the second the menu. Guards against an Escape that reached no level while
+/// the focus sat on the row below the open submenu, so the menu stayed open and swallowed the next click (craft-review
+/// comments: the filter's Checkmark submenu).
+#[trial]
+fn each_escape_at_a_clicked_submenu_row_closes_one_level() {
+    use egui::{Key, Modifiers};
+    let mut fixture = open_menu();
+    let recent = fixture.by_label("Recent").expect("the menu is open");
+    fixture.click(&recent).settle();
+    assert!(fixture.by_label("Report.txt").is_some(), "the click opens the submenu");
+    fixture.key(Key::Escape, Modifiers::NONE).settle();
+    assert!(fixture.by_label("Report.txt").is_none(), "the first Escape closes the submenu");
+    assert!(fixture.by_label("Recent").is_some(), "the first Escape leaves the menu open");
+    assert_eq!(fixture.tree().name_of(fixture.tree().focused_key()), Some("Recent"), "the focus stays on the submenu's row");
+    fixture.key(Key::Escape, Modifiers::NONE).settle();
+    assert!(fixture.by_label("Recent").is_none(), "the second Escape closes the menu");
+}
+
+/// A script's click on a submenu row keeps its submenu open while the pointer rests, unmoved since an earlier move,
+/// over another row of the menu: only the pointer's motion takes the level over. Guards against a resting pointer's
+/// row that shut the clicked row's submenu on the next frame (LoopCraft journey 2: Tools, then Transpose).
+#[trial]
+fn a_resting_pointer_over_another_row_leaves_a_clicked_submenu_open() {
+    use craft_ui::testing::focus::AccessActionKind;
+    let mut fixture = open_menu();
+    let new = fixture.by_label("New").expect("the menu is open").center();
+    fixture.frame(vec![pointer::moved(new)]).idle(1);
+    let templates = fixture.by_label("Templates").expect("the menu is open");
+    fixture.access(AccessActionKind::Click, &templates).settle();
+    fixture.idle(3);
+    let blank = fixture.by_label("Blank").expect("the submenu stays open under the resting pointer");
+    assert!(blank.rect.is_positive(), "the submenu's row is on screen: {blank:?}");
 }
 
 #[trial]
@@ -157,6 +267,46 @@ fn a_reopened_menu_shows_no_submenu_left_open_when_it_closed() {
     fixture.settle();
     assert!(fixture.by_label("Recent").is_some(), "premise: the menu opened again");
     assert!(fixture.by_label("Report.txt").is_none(), "the reopened menu shows no submenu");
+}
+
+/// A swatch picked in a submenu whose body is a swatch table, not menu rows, by a press that is no activation (a
+/// secondary click, which a palette takes as a pick) closes the whole chain through `Menu::close_after_pick`, as a
+/// row's run does: the submenu and the menu it opened from both close.
+#[trial]
+fn a_pick_in_a_submenu_body_closes_the_whole_chain() {
+    let swatches: Vec<(Label, Srgba)> = vec![("Red".into(), Srgba::rgb(0.86, 0.24, 0.2)), ("Blue".into(), Srgba::rgb(0.22, 0.42, 0.86))];
+    let mut selection = Selection::single(0usize);
+    let mut fixture = Fixture::new(move |ui| {
+        let opener = Button::new("Open").show(ui);
+        Menu::new("Main").opened_by(&opener, Trigger::Click).show(ui, |ui, _| {
+            MenuItem::new("New").show(ui);
+            Menu::submenu_row(ui, "Color", |ui, _| {
+                let table = SwatchTable::new("Color", &swatches)
+                    .activate(ActivateOn::Click)
+                    .primary_picks(false)
+                    .selection(Bind::bound(&mut selection))
+                    .show_all(ui);
+                let secondary = ui.input(|input| {
+                    input.pointer.button_pressed(egui::PointerButton::Secondary) || input.pointer.button_released(egui::PointerButton::Secondary)
+                });
+                if table.selected.is_some() && secondary {
+                    Menu::close_after_pick(ui);
+                }
+            });
+        });
+    });
+    fixture.settle();
+    let opener = fixture.by_label("Open").expect("the opener");
+    fixture.click(&opener);
+    fixture.settle();
+    let color = fixture.by_label("Color").expect("the menu is open").center();
+    fixture.frame(vec![pointer::moved(color)]).idle(1);
+    let blue = fixture.by_label("Blue").expect("premise: the submenu is open").center();
+    fixture.frame(vec![pointer::moved(blue), pointer::secondary(blue, true)]);
+    fixture.frame(vec![pointer::secondary(blue, false)]);
+    fixture.settle();
+    assert!(fixture.by_label("Blue").is_none(), "the submenu closes on the pick");
+    assert!(fixture.by_label("New").is_none(), "the menu the submenu opened from closes too");
 }
 
 /// Escape closes a submenu the pointer opened, and the row the pointer still rests on does not open it again, so a

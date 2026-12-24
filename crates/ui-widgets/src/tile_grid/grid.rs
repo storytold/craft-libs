@@ -1408,10 +1408,10 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Collection for TileGrid<'_, K
     }
 
     /// The width of the requested card columns, their gaps and the content inset.
-    fn ideal_width(&self, item: Option<Vec2>, line: f32, cx: &StyleCx<'_>) -> f32 {
+    fn ideal_width(&self, item: Option<Vec2>, line: crate::contract::Line, cx: &StyleCx<'_>) -> f32 {
         // Content cells take their side from their tiles: with no tiles there is no card to ask room for, and the empty
         // text decides the width.
-        if self.content_cells && line == 0.0 {
+        if self.content_cells && line.run == 0.0 {
             return 0.0;
         }
         let style = GridSizes::of(cx, self);

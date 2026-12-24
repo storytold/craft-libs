@@ -1,7 +1,7 @@
 [workspace]
 resolver = "3"
 members = ["crates/*"]
-exclude = ["vendor/bzip2-rs", "vendor/krilla", "vendor/hayro", "vendor/hayro-interpret", "vendor/hayro-syntax", "vendor/hayro-jbig2", "vendor/hayro-cmap", "vendor/hayro-postscript", "vendor/linesweeper", "vendor/vello_common", "vendor/vello_cpu", "vendor/kurbo", "vendor/skrifa"]
+exclude = ["vendor/bzip2-rs", "vendor/krilla", "vendor/hayro", "vendor/hayro-interpret", "vendor/hayro-syntax", "vendor/hayro-jbig2", "vendor/hayro-cmap", "vendor/hayro-postscript", "vendor/linesweeper", "vendor/vello_common", "vendor/vello_cpu", "vendor/kurbo", "vendor/skrifa", "vendor/craft-skrifa"]
 
 [workspace.package]
 version = "0.1.0"
@@ -135,7 +135,9 @@ craft-font-cmap = { path = "crates/font-cmap" }
 craft-font-color = { path = "crates/font-color" }
 craft-font-features = { path = "crates/font-features" }
 craft-font-info = { path = "crates/font-info" }
+craft-font-instructions = { path = "crates/font-instructions" }
 craft-font-manager = { path = "crates/font-manager" }
+craft-font-marks = { path = "crates/font-marks" }
 craft-font-metrics = { path = "crates/font-metrics" }
 craft-font-os-fontconfig = { path = "crates/font-os-fontconfig" }
 craft-font-os-windows = { path = "crates/font-os-windows" }
@@ -325,8 +327,11 @@ typeid = "1"
 proptest = "1.7"
 # Character sets of the WHATWG Encoding Standard (craft-mime). (Apache-2.0 OR MIT) AND BSD-3-Clause.
 encoding_rs = "0.8"
-# All date/time conversion goes through chrono (no hand-rolled calendar code beyond the 400-year range extension; AGENTS.md).
+# All date/time conversion goes through chrono (no hand-rolled calendar code beyond the 400-year range extension; AGENTS.md),
+# or jiff in craft-i18n and craft-ipc.
 chrono = { version = "0.4.45", default-features = false, features = ["std"] }
+# 1.1.1 is the first whose time zone lookup a logger can call again. Its default features bundle a time zone database.
+jiff = { version = "1.1.1", default-features = false, features = ["std"] }
 # Foundation crates for craft-gpu-wgpu. The versions match the ones the app repos already pin.
 pollster = "0.4"
 wgpu = { version = "30", default-features = false, features = ["std", "wgsl"] }

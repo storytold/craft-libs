@@ -317,7 +317,13 @@ fn bridgeable(circles: &[Circle], arc: ArcRadius, reach: f64) -> Result<Bridgeab
             let (ri, rj) = (root(&mut parent, i), root(&mut parent, j));
             parent[ri.max(rj)] = ri.min(rj);
         }
-        let roots: Vec<usize> = (0..circles.len()).map(|i| root(&mut parent, i)).collect();
+        // No more unions are made in this pass. Compress every entry to its final leader,
+        // then reuse the completed vector for the roots.
+        for i in 0..parent.len() {
+            let leader = root(&mut parent, i);
+            parent[i] = leader;
+        }
+        let roots = parent;
         let mut precision = vec![DEFAULT_PRECISION; circles.len()];
         for (&r, c) in roots.iter().zip(circles) {
             precision[r] = precision[r].min(c.radius * 1e-3);
