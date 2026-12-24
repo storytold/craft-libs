@@ -65,8 +65,8 @@ impl<'a> AdjustmentsPanel<'a> {
     }
 
     /// Disables the buttons of these kinds, each with the reason it can't be used now, when there is one. A disabled
-    /// button keeps its place and is not picked; with a reason it stays in the arrow keys' order, and shows the reason
-    /// after its name in its tooltip and as its accessible description.
+    /// button keeps its place and is not picked; with a reason it stays in the arrow keys' order, its tooltip shows its
+    /// name and the reason ([`AdjustWords::disabled_reason`]), and the reason is its accessible description.
     pub fn disabled(mut self, kinds: &'a [(AdjustmentKind, Option<Label>)]) -> Self {
         self.disabled = kinds;
         self
@@ -95,7 +95,7 @@ impl<'a> AdjustmentsPanel<'a> {
                     button = button.enabled(false);
                     if let Some(reason) = reason {
                         let (name, reason) = (env.view().resolve(&name), env.view().resolve(reason));
-                        tooltip = tooltip.disabled_text(format!("{}: {}", name.as_str(), reason.as_str()));
+                        tooltip = tooltip.disabled_text(words.disabled_reason.fill(&[("name", name.as_str()), ("reason", reason.as_str())]));
                         button = button.description(reason.as_str());
                     }
                 }
