@@ -710,20 +710,29 @@ fn a_drag_on_a_row_turned_off_mid_drag_ends_cancelled() {
 /// left behind, though its lane is gone.
 #[trial]
 fn a_drag_whose_lanes_hide_mid_drag_ends_cancelled() {
-    let lanes = Rc::new(std::cell::Cell::new(true));
-    let none = Rc::new(std::cell::Cell::new(None));
-    let (mut fixture, seen) = rows_with(vec![spec(1, "Position", &[(11, 2.0)]), spec(2, "Scale", &[(21, 6.0)])], &[11], 0.0, none, lanes.clone());
-    let from = seen.borrow().key_at(1, 2.0);
-    fixture.drag_hold_at(from, vec2(80.0, 0.0));
-    assert_ne!(seen.borrow().key_drag, Tick::ZERO, "premise: the drag shows its delta while it runs");
-    lanes.set(false);
-    fixture.frame(vec![pointer::moved(from + vec2(90.0, 0.0))]);
-    fixture.release_at(from + vec2(90.0, 0.0));
-    fixture.settle();
-    let seen = seen.borrow();
-    assert_eq!(seen.key_drag, Tick::ZERO, "no preview stays behind");
-    let ends: Vec<_> = seen.gesture.iter().filter(|event| matches!(event, EditEvent::Commit { .. } | EditEvent::Cancel { .. })).collect();
-    assert!(matches!(ends.as_slice(), [EditEvent::Cancel { .. }]), "the drag ends once, cancelled: {:?}", seen.gesture);
+    // hidden until the release, or back again for a few frames while the pointer is still held
+    for back in [None, Some(1), Some(5)] {
+        let lanes = Rc::new(std::cell::Cell::new(true));
+        let none = Rc::new(std::cell::Cell::new(None));
+        let (mut fixture, seen) = rows_with(vec![spec(1, "Position", &[(11, 2.0)]), spec(2, "Scale", &[(21, 6.0)])], &[11], 0.0, none, lanes.clone());
+        let from = seen.borrow().key_at(1, 2.0);
+        fixture.drag_hold_at(from, vec2(80.0, 0.0));
+        assert_ne!(seen.borrow().key_drag, Tick::ZERO, "premise: the drag shows its delta while it runs");
+        lanes.set(false);
+        fixture.frame(vec![pointer::moved(from + vec2(90.0, 0.0))]);
+        if let Some(frames) = back {
+            lanes.set(true);
+            for _ in 0..frames {
+                fixture.frame(vec![pointer::moved(from + vec2(95.0, 0.0))]);
+            }
+        }
+        fixture.release_at(from + vec2(95.0, 0.0));
+        fixture.settle();
+        let seen = seen.borrow();
+        assert_eq!(seen.key_drag, Tick::ZERO, "no preview stays behind ({back:?})");
+        let ends: Vec<_> = seen.gesture.iter().filter(|event| matches!(event, EditEvent::Commit { .. } | EditEvent::Cancel { .. })).collect();
+        assert!(matches!(ends.as_slice(), [EditEvent::Cancel { .. }]), "the drag ends once, cancelled ({back:?}): {:?}", seen.gesture);
+    }
 }
 
 /// A group row's effect switch shows the suite's `fx` unless the app asks for the large one.

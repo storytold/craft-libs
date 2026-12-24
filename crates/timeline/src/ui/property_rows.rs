@@ -443,31 +443,42 @@ impl<'a> PropertyRows<'a> {
             ui.set_clip_rect(previous_clip);
             // A lane's drag lives in its press slot, which goes with the lane: lanes hidden mid-drag still end the
             // drag, as cancelled, with its preview gone. So the drag the lanes run is remembered with the frame it
-            // ended in, so every pass of that frame reports the same end.
+            // ended in, so every pass of that frame reports the same end; lanes that come back while the pointer
+            // is still held report nothing more of a drag that already ended.
             let frame = ui.ctx().cumulative_frame_nr();
+            let memo = ui.data(|data| data.get_temp::<(GestureId, Option<u64>)>(drag_memo));
+            let forget = |ui: &mut egui::Ui| {
+                ui.data_mut(|data| {
+                    data.remove::<(GestureId, Option<u64>)>(drag_memo);
+                });
+            };
             if lanes {
-                match &gathered.keys.delta {
-                    Some(EditEvent::Begin { id, .. }) => {
-                        ui.data_mut(|data| data.insert_temp(drag_memo, (*id, None::<u64>)));
+                let delta = &gathered.keys.delta;
+                if let Some((id, Some(_))) = memo
+                    && delta.as_ref().and_then(EditEvent::id) == Some(id)
+                {
+                    let ends = matches!(delta, Some(EditEvent::Commit { .. } | EditEvent::Cancel { .. }));
+                    gathered.keys.delta = None;
+                    write_drag(&mut key_drag, &EditEvent::cancel(id, PressCancel::Removed.into(), None), label.as_str());
+                    if ends {
+                        forget(ui);
                     }
-                    Some(EditEvent::Commit { .. } | EditEvent::Cancel { .. }) => {
-                        ui.data_mut(|data| {
-                            data.remove::<(GestureId, Option<u64>)>(drag_memo);
-                        });
-                    }
-                    _ => {}
-                }
-            } else if let Some((id, ended)) = ui.data(|data| data.get_temp::<(GestureId, Option<u64>)>(drag_memo)) {
-                if ended.is_none_or(|at| at == frame) {
-                    let close = EditEvent::cancel(id, PressCancel::Removed.into(), Some(Mixed::Same(Tick::ZERO)));
-                    write_drag(&mut key_drag, &close, label.as_str());
-                    gathered.keys.delta = Some(close);
-                    ui.data_mut(|data| data.insert_temp(drag_memo, (id, Some(frame))));
                 } else {
-                    ui.data_mut(|data| {
-                        data.remove::<(GestureId, Option<u64>)>(drag_memo);
-                    });
+                    match delta {
+                        Some(EditEvent::Begin { id, .. }) => {
+                            ui.data_mut(|data| data.insert_temp(drag_memo, (*id, None::<u64>)));
+                        }
+                        Some(EditEvent::Commit { .. } | EditEvent::Cancel { .. }) => forget(ui),
+                        _ => {}
+                    }
                 }
+            } else if let Some((id, ended)) = memo
+                && ended.is_none_or(|at| at == frame)
+            {
+                let close = EditEvent::cancel(id, PressCancel::Removed.into(), Some(Mixed::Same(Tick::ZERO)));
+                write_drag(&mut key_drag, &close, label.as_str());
+                gathered.keys.delta = Some(close);
+                ui.data_mut(|data| data.insert_temp(drag_memo, (id, Some(frame))));
             }
             if let Some(marquee) = gathered.marquee.take() {
                 let resolved = group.resolve(&marquee, std::mem::take(&mut gathered.places));
