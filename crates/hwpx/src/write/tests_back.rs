@@ -574,6 +574,11 @@ fn write_back_keeps_a_resized_turned_picture_in_the_box_around_it() {
 /// A package with a manifest (for new pictures' items) and a header with one paragraph shape.
 fn package_with_manifest(sec: &str) -> Vec<u8> {
     let head = r#"<hh:head xmlns:hh="http://www.hancom.co.kr/hwpml/2011/head"><hh:refList><hh:paraProperties itemCnt="1"><hh:paraPr id="0"><hh:align horizontal="LEFT"/></hh:paraPr></hh:paraProperties></hh:refList></hh:head>"#;
+    package_with_head(head, sec)
+}
+
+/// A package of header XML `head` and the one section `sec`.
+fn package_with_head(head: &str, sec: &str) -> Vec<u8> {
     let hpf = br#"<opf:package xmlns:opf="http://www.idpf.org/2007/opf/"><opf:manifest><opf:item id="header" href="Contents/header.xml" media-type="application/xml"/><opf:item id="s" href="Contents/section0.xml" media-type="application/xml"/></opf:manifest><opf:spine><opf:itemref idref="header"/><opf:itemref idref="s"/></opf:spine></opf:package>"#;
     let mut z = craft_zip::Writer::new();
     let _ = z.add("mimetype", b"application/hwp+zip", craft_zip::Compression::Stored);
@@ -831,4 +836,28 @@ fn a_deleted_paragraph_with_settings_and_a_picture_closes_its_first_run() {
     assert!(out.contains("<hp:secPr/></hp:run>"), "{out}");
     assert_eq!(out.matches("<hp:secPr").count(), 1, "{out}");
     assert_eq!(out.matches("<hp:pic ").count(), 1, "{out}");
+}
+
+/// A line height edited in a file saved back counts an empty run's size, as the reader does: 10pt
+/// text followed by an empty 20pt run (the paragraph's mark) keeps 36pt. Before, the percentage
+/// was of the 10pt text alone and the line came back twice as tall.
+#[test]
+fn write_back_line_height_counts_an_empty_bigger_run() {
+    let head = r#"<hh:head xmlns:hh="http://www.hancom.co.kr/hwpml/2011/head"><hh:refList><hh:charProperties itemCnt="2"><hh:charPr id="0" height="1000"/><hh:charPr id="1" height="2000"/></hh:charProperties><hh:paraProperties itemCnt="1"><hh:paraPr id="0"><hh:align horizontal="LEFT"/></hh:paraPr></hh:paraProperties></hh:refList></hh:head>"#;
+    let sec = format!(
+        r#"<hs:sec {NS}><hp:p paraPrIDRef="0"><hp:run charPrIDRef="0"><hp:t>작은 글자 문단</hp:t></hp:run><hp:run charPrIDRef="1"/></hp:p></hs:sec>"#
+    );
+    let original = package_with_head(head, &sec);
+    let mut doc = crate::read(&original).unwrap();
+    assert!(paras_mut(&mut doc.body, &mut |p| {
+        p.props.line_spacing = Some(craft_wordmodel::props::LineSpacing::Exactly(36.0));
+        true
+    }));
+    let (bytes, _) = write_back(&original, &doc);
+    let back = crate::read(&bytes).unwrap();
+    let line = back.body.iter().filter_map(|b| b.as_para()).find(|p| p.text.contains("작은 글자")).and_then(|p| match p.props.line_spacing {
+        Some(craft_wordmodel::props::LineSpacing::Exactly(v) | craft_wordmodel::props::LineSpacing::AtLeast(v)) => Some(v),
+        _ => None,
+    });
+    assert!(line.is_some_and(|v| (v - 36.0).abs() < 0.5), "{line:?}");
 }
