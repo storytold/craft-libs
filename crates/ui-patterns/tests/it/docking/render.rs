@@ -1,7 +1,7 @@
 //! Docking render maths: divider travel with the shrink chain.
 
 use craft_behavior::Axis;
-use craft_behavior::dock::{Column, DockEdge, Group, Node, SplitSize};
+use craft_behavior::dock::{Column, DockEdge, Group, Node, SplitSize, StackEntry};
 use craft_ui::contract::SizeLimits;
 use craft_ui::docking::DockSizes;
 use craft_ui::docking::tree::{self, FrameRules};
@@ -180,4 +180,61 @@ fn a_row_above_the_canvas_gives_way_after_it() {
     assert!((least - LEAST_HEIGHT - HEADER).abs() < EPS, "the canvas is at its least height: {least}");
     assert!(tall_b > b && tall_c > c, "both rows grow");
     assert!((tall_b + tall_c - ROOM.height() + 2.0 * least).abs() < EPS, "the row above is at its least height too");
+}
+
+/// Columns side by side under the canvas get taller by the same height, each shared among the column's own rows, and
+/// the first full column stops them.
+#[trial]
+fn each_column_under_the_canvas_shares_the_room_among_its_rows() {
+    let canvas = |panel: &usize| *panel == A;
+    let columns = || {
+        let column = rows(SplitSize::Ratio(0.5), tabs(B), tabs(C));
+        rows(SplitSize::FixedFirst(480.0), tabs(A), Node::split(Axis::X, SplitSize::Ratio(0.5), column, tabs(3)))
+    };
+    let rules = FrameRules::new(&row_limits).canvas(&canvas);
+    let mut root = columns();
+    let before = heights(&root, &rules);
+    for delta in [-200.0, 200.0] {
+        let [a, b, c] = heights(&root, &rules);
+        drag(&mut root, &rules, &[], delta);
+        let [new_a, new_b, new_c] = heights(&root, &rules);
+        assert!((new_a - a - delta).abs() < EPS, "the edge is where it was dragged: {a} to {new_a}");
+        assert!((new_b - b + delta / 2.0).abs() < 1.0 && (new_c - c + delta / 2.0).abs() < 1.0, "both rows take part: {new_b}, {new_c}");
+    }
+    let after = heights(&root, &rules);
+    assert!(before.iter().zip(after).all(|(before, after)| (before - after).abs() < EPS), "dragged back: {before:?}, {after:?}");
+
+    let most = 130.0;
+    let limits = |panel: &usize| {
+        let least = Vec2::new(LEAST_WIDTH, LEAST_HEIGHT);
+        if *panel == A { SizeLimits::at_least(least) } else { SizeLimits::new(least, Vec2::new(SizeLimits::BOUND, most)) }
+    };
+    let rules = FrameRules::new(&limits).canvas(&canvas);
+    let mut root = rows(
+        SplitSize::FixedFirst(600.0),
+        tabs(A),
+        Node::split(Axis::X, SplitSize::Ratio(0.5), rows(SplitSize::Ratio(0.5), tabs(B), tabs(C)), tabs(3)),
+    );
+    drag(&mut root, &rules, &[], -2000.0);
+    let [_, b, c] = heights(&root, &rules);
+    assert!(b + c < most + HEADER + EPS && (b - c).abs() < 1.0, "the full column stops the other: {b}, {c}");
+}
+
+/// An accordion touches the divider under it with its last section only.
+#[trial]
+fn a_canvas_at_the_bottom_of_an_accordion_shares_the_room() {
+    let canvas = |panel: &usize| *panel == A;
+    let rules = FrameRules::new(&row_limits).canvas(&canvas);
+    for (panels, together) in [(vec![A], true), (vec![3, A], true), (vec![A, 3], false)] {
+        let entries = panels.iter().map(|&panel| StackEntry { panel, open: true, height: None }).collect();
+        let below = rows(SplitSize::Ratio(0.5), tabs(B), tabs(C));
+        let mut root = rows(SplitSize::FixedFirst(480.0), Node::Stack { entries }, below);
+        let height = |root: &Node<usize>| {
+            let frames = tree::frames(root, ROOM, &sizes(), &rules, false);
+            frames.groups.iter().find(|group| group.anchor() == Some(&C)).expect("the last row shows").rect.height()
+        };
+        let before = height(&root);
+        drag(&mut root, &rules, &[], -100.0);
+        assert_eq!(height(&root) > before + 20.0, together, "sections {panels:?}");
+    }
 }

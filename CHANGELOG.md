@@ -24,8 +24,9 @@ All crates share the workspace version. See [the versioning policy](docs/version
 ### craft-ui-panels, craft-ui-patterns: the canvas's bottom edge resizes every row under it
 
 - Dragging the divider under the canvas of a `DockArea` makes all the rows below it taller or lower, each in proportion
-  to its height and within its limits. Before, only the row that touches the canvas grew. The keys and the divider's
-  range follow. A divider between two rows moves as before.
+  to its height and within its limits. Before, only the row that touches the canvas grew. Columns side by side below
+  it change by the same height, each shared among its own rows. The keys and the divider's range follow. A divider
+  between two rows moves as before.
 - `FrameRules::canvas` names the canvas for a host that builds its own rules. Without it nothing changes.
 
 ### craft-ui-patterns: Save for Web lists its formats as GIF, JPEG, PNG-8, PNG-24, WBMP, WebP

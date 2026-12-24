@@ -8,7 +8,8 @@
 //! up the tree and ends at a split across it or beside a dock. Every other group keeps its size.
 //!
 //! The divider under the canvas is the top edge of the rows below it: those rows grow and shrink together, each in
-//! proportion to its height and within its limits (`FrameRules::canvas`). A divider between two rows moves as any other.
+//! proportion to its height and within its limits (`FrameRules::canvas`). Columns side by side under it all change by the
+//! same height, each shared among the column's own rows. A divider between two rows moves as any other.
 //!
 //! The maths runs in reading order: a dock on `DockEdge::Start` is at the left of its rect. `frames` mirrors the
 //! rects it returns for right-to-left.
@@ -581,6 +582,7 @@ impl<P> Sizer<'_, '_, P> {
     fn canvas_at_bottom(&self, node: &Node<P>) -> bool {
         match node {
             Node::Tabs { panels, .. } => self.rules.canvas.is_some_and(|canvas| panels.iter().any(canvas)),
+            Node::Stack { entries, .. } => self.rules.canvas.is_some_and(|canvas| entries.last().is_some_and(|entry| canvas(&entry.panel))),
             Node::Split { axis: Axis::X, first, second, .. } => self.canvas_at_bottom(first) || self.canvas_at_bottom(second),
             Node::Split { second, .. } => self.canvas_at_bottom(second),
             _ => false,
@@ -620,8 +622,32 @@ impl<P> Sizer<'_, '_, P> {
         Some(rows)
     }
 
+    /// How much taller `node` drawn in `rect` can get when all its rows grow together: the rows of a column add up, and
+    /// of columns side by side the first that is full stops the others.
+    fn growth(&self, node: &Node<P>, rect: Rect) -> f32 {
+        match (node, self.children(node, rect)) {
+            (Node::Split { axis: Axis::Y, .. }, Some([a, b])) => self.growth(a.0, a.1) + self.growth(b.0, b.1),
+            (_, Some([a, b])) if is_dock(a.0) => self.growth(b.0, b.1),
+            (_, Some([a, b])) if is_dock(b.0) => self.growth(a.0, a.1),
+            (_, Some([a, b])) => self.growth(a.0, a.1).min(self.growth(b.0, b.1)),
+            (_, None) => (self.bounds(node).max.y - rect.height()).max(0.0),
+        }
+    }
+
+    /// What each of `rows` grows by when they grow by `grow` points together (shrink, when negative).
+    fn row_grows(&self, rows: &[(&Node<P>, Rect)], grow: f32) -> Vec<f32> {
+        let limits: Vec<(f32, f32)> = rows
+            .iter()
+            .map(|(row, rect)| {
+                let room = if grow < 0.0 { self.travel(row, *rect, Axis::Y, false).0 } else { self.growth(row, *rect) };
+                (rect.height(), room)
+            })
+            .collect();
+        shares(&limits, grow.abs()).into_iter().map(|share| share.copysign(grow)).collect()
+    }
+
     /// The sizes that grow each row of `node` drawn in `rect` by the next of `grows`, and how much `node` grows by them.
-    /// Paths are relative to `path`.
+    /// Each column of a row of columns shares the row's growth among its own rows. Paths are relative to `path`.
     fn resize_rows(
         &self,
         (node, rect): (&Node<P>, Rect),
@@ -642,7 +668,17 @@ impl<P> Sizer<'_, '_, P> {
         }
         let grow = grows.next().unwrap_or(0.0);
         if grow != 0.0 {
-            self.follow((node, rect), Axis::Y, false, grow, path, out);
+            for (second_child, column) in self.children(node, rect).into_iter().flatten().enumerate() {
+                if is_dock(column.0) {
+                    continue;
+                }
+                let mut rows = Vec::new();
+                self.rows(column.0, column.1, &mut rows);
+                let mut grows = self.row_grows(&rows, grow).into_iter();
+                path.push(second_child == 1);
+                self.resize_rows(column, &mut grows, path, out);
+                path.pop();
+            }
         }
         grow
     }
@@ -660,14 +696,7 @@ impl<P> Sizer<'_, '_, P> {
         let mut out = Vec::new();
         let Some(&(node, rect)) = chain.last() else { return out };
         let (Node::Split { size, .. }, Some([first, second])) = (node, self.children(node, rect)) else { return out };
-        let limits: Vec<(f32, f32)> = rows
-            .iter()
-            .map(|(row, rect)| {
-                let (inward, outward) = self.travel(row, *rect, Axis::Y, false);
-                (rect.height(), if delta > 0.0 { inward } else { outward })
-            })
-            .collect();
-        let mut grows = shares(&limits, delta.abs()).into_iter().map(|share| if delta > 0.0 { -share } else { share });
+        let mut grows = self.row_grows(rows, -delta).into_iter();
         let mut path = path.to_vec();
 
         let above = if delta > 0.0 { delta } else { delta.max(-self.travel(first.0, first.1, Axis::Y, true).0) };
@@ -822,7 +851,7 @@ impl<P> Sizer<'_, '_, P> {
         let (mut second_in, mut second_out) = self.travel(second, cells.second, *axis, false);
         let line = self.line(&chain, path, *axis);
         if let Some(rows) = self.rows_under_canvas(*axis, first, (second, cells.second), &line) {
-            second_out = rows.iter().map(|(row, rect)| self.travel(row, *rect, *axis, false).1).sum();
+            second_out = rows.iter().map(|(row, rect)| self.growth(row, *rect)).sum();
         }
         for (_, [a, b], second_child) in line {
             if second_child {
