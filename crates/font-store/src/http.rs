@@ -4,7 +4,7 @@
 
 use std::collections::HashMap;
 use std::io::Read;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -57,6 +57,9 @@ pub enum FetchError {
 /// How long a preview service that failed on the network is skipped.
 pub const SERVICE_BACKOFF: Duration = Duration::from_secs(60);
 
+/// The message of [`FetchError::Failed`] for a request skipped in that time.
+pub const SERVICE_PAUSED: &str = "the preview service is down";
+
 /// `scheme://host:port` of `url`, lowercased.
 fn service_origin(url: &str) -> String {
     let (scheme, rest) = url.split_once("://").unwrap_or(("", url));
@@ -81,6 +84,9 @@ pub struct Client {
     /// The origins of preview services that failed on the network, each with when it may be
     /// tried again. Clones share it.
     service_down: Arc<Mutex<HashMap<String, u64>>>,
+    /// How often [`Client::clear_service_down`] ran: a request that started before the last one says nothing about the
+    /// service now. Clones share it.
+    cleared: Arc<AtomicU64>,
     https_only: bool,
     /// URL prefixes the tests serve from a local server.
     #[cfg(test)]
@@ -125,6 +131,7 @@ impl Client {
             agent: agent(https_only, 3),
             loopback: agent(false, 0),
             service_down: Arc::new(Mutex::new(HashMap::new())),
+            cleared: Arc::default(),
             https_only,
             #[cfg(test)]
             rewrite: Vec::new(),
@@ -143,6 +150,7 @@ impl Client {
         let fresh = Self::build(timeouts, self.https_only);
         Client {
             service_down: Arc::clone(&self.service_down),
+            cleared: Arc::clone(&self.cleared),
             #[cfg(test)]
             rewrite: self.rewrite.clone(),
             ..fresh
@@ -180,10 +188,11 @@ impl Client {
     /// doesn't make every request wait out the timeouts. Clones of the client share this.
     pub fn get_from_service(&self, url: &str, max: u64, cancel: &Cancel, on_bytes: &mut dyn FnMut(u64)) -> Result<Vec<u8>, FetchError> {
         if self.service_is_down(url) {
-            return Err(FetchError::Failed("the preview service is down".into()));
+            return Err(FetchError::Failed(SERVICE_PAUSED.into()));
         }
+        let cleared = self.cleared.load(Ordering::SeqCst);
         let got = self.request(url, max, cancel, on_bytes, true);
-        if got.as_ref().is_err_and(FetchError::is_network) {
+        if got.as_ref().is_err_and(FetchError::is_network) && self.cleared.load(Ordering::SeqCst) == cleared {
             self.mark_service_down(url);
         }
         got
@@ -203,6 +212,13 @@ impl Client {
         let now = now_millis();
         down.retain(|_, until| now < *until);
         down.insert(service_origin(service), until);
+    }
+
+    /// Ends the pause of the preview service at `service`: the next request reaches it. A request that is running now
+    /// doesn't start the pause again when it fails.
+    pub fn clear_service_down(&self, service: &str) {
+        self.cleared.fetch_add(1, Ordering::SeqCst);
+        self.service_down.lock().unwrap_or_else(|e| e.into_inner()).remove(&service_origin(service));
     }
 
     fn request(&self, url: &str, max: u64, cancel: &Cancel, on_bytes: &mut dyn FnMut(u64), allow_loopback_http: bool) -> Result<Vec<u8>, FetchError> {

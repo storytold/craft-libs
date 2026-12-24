@@ -1,7 +1,7 @@
 //! The panel's flows through `FontsPanelView`, against a small index, a font folder made per test and a fake font store.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -1075,6 +1075,19 @@ fn injected_removal_is_refused_when_only_the_user_store_reports_os_copies() {
     assert!(store.is_available_to_all("Hack", &[]));
     assert_eq!(store.calls(), before);
     assert!(automation.calls().is_empty());
+
+    // The user's answer to a question that injected input opened does not make the removal the user's.
+    rig.key(Key::Escape);
+    rig.fx.advance(1.0).settle();
+    rig.open_menu("Hack");
+    rig.click_injected("Remove…");
+    rig.click_in_sheet("Remove");
+    assert!(!rig.present("Remove Hack?") && rig.present(ONLY_THE_USER));
+    assert!(rig.has_installed("Hack") && file.is_file());
+    assert_eq!(store.calls(), before);
+
+    rig.remove("Hack");
+    assert!(!rig.has_installed("Hack"), "the user's own removal runs");
 }
 
 #[trial]
@@ -1434,6 +1447,9 @@ struct FakeService {
     no_ascii: AtomicBool,
     /// Answers every subset with HTTP 500.
     failing: AtomicBool,
+    /// After a failure, fails every request until the user asks again, as the client's pause does.
+    pauses: AtomicBool,
+    paused: AtomicBool,
 }
 
 impl Fetch for FakeService {
@@ -1452,9 +1468,17 @@ impl Fetch for FakeService {
             return Err(FetchError::Failed("HTTP 404".into()));
         }
         if self.failing.load(Ordering::SeqCst) || (self.no_ascii.load(Ordering::SeqCst) && url.ends_with("/ascii.woff2")) {
+            self.paused.store(self.pauses.load(Ordering::SeqCst), Ordering::SeqCst);
             return Err(FetchError::Failed("HTTP 500".into()));
         }
+        if self.paused.load(Ordering::SeqCst) {
+            return Err(FetchError::Failed(craft_font_store::SERVICE_PAUSED.into()));
+        }
         Ok(include_bytes!("../data/Tiny-glyf.woff2").to_vec())
+    }
+
+    fn retry_service(&self, _: &str) {
+        self.paused.store(false, Ordering::SeqCst);
     }
 }
 
@@ -3914,6 +3938,69 @@ fn escape_in_a_prompt_leaves_the_question_about_downloads() {
     assert!(!rig.present("Allow font downloads?") && !rig.panel.borrow().downloads_allowed());
 }
 
+/// Another app allows downloads and installs a family of the same name while the question about downloads waits. The
+/// install that asked now asks about that family, and does not leave two families of one name.
+#[trial]
+fn a_waiting_install_asks_about_a_family_installed_meanwhile() {
+    let mut rig = two_source_rig("consent-clash");
+    rig.panel.borrow_mut().set_downloads_allowed(false).unwrap();
+    rig.type_into("Search", "Hack");
+    rig.only(CRAFT_SOURCE);
+    rig.click("Install");
+    rig.answer("Allow Downloads");
+    let before = rig.installed_of("google/fonts");
+
+    rig.fx.frame(vec![Event::WindowFocused(false)]);
+    let index = two_source_index(index());
+    let other = index.families().iter().find(|family| family.source == "google/fonts" && family.family == "Hack").unwrap();
+    rig.store.allow_downloads(true).unwrap();
+    rig.store.install(&index, other, &mut |_| {}).unwrap();
+    rig.fx.frame(vec![Event::WindowFocused(true)]).settle();
+    assert!(!rig.present("Allow font downloads?"));
+    assert_eq!((rig.installed_of("google/fonts"), rig.installed_of(CRAFT_SOURCE)), (before + 1, 0));
+    rig.click("Replace");
+    assert_eq!((rig.installed_of("google/fonts"), rig.installed_of(CRAFT_SOURCE)), (before, 1));
+}
+
+/// Replace was picked for one family, and another app installs a third source's family of the name while the question
+/// about downloads waits: the replacement asks again, then leaves one family of the name.
+#[trial]
+fn a_waiting_replacement_asks_again_about_another_family() {
+    let mut rig = two_source_rig("consent-third");
+    rig.type_into("Search", "Hack");
+    rig.only("google/fonts");
+    rig.click("Install");
+    rig.panel.borrow_mut().set_downloads_allowed(false).unwrap();
+    rig.only(CRAFT_SOURCE);
+    rig.click("Install");
+    rig.click("Replace");
+    rig.answer("Allow Downloads");
+
+    let third = Index::from_json(
+        format!(
+            r#"{{"schema":1,"version":"1.3","source":"team/fonts","commit":"45e3d5269e4a17d823f6d84470bc084dc5ae46f6","languages":[],"scripts":[],
+            "source_info":{{"id":"team/fonts","name":"Team Fonts","curated":true,"file_urls":["https://fonts.example/{{path}}"]}},
+            "families":[{{"family":"Hack","categories":["MONOSPACE"],"languages":[],"scripts":[],"license":"OFL","files":[
+            {{"path":"{CRAFT_HACK}","size":{},"sha256":"{}","style":"normal","weight":400,"axes":[],"postscript":[]}}]}}]}}"#,
+            epaint_default_fonts::HACK_REGULAR.len(),
+            "0b".repeat(32)
+        )
+        .as_bytes(),
+    )
+    .unwrap();
+    rig.fx.frame(vec![Event::WindowFocused(false)]);
+    rig.store.allow_downloads(true).unwrap();
+    rig.store.install(&third, &third.families()[0], &mut |_| {}).unwrap();
+    rig.fx.frame(vec![Event::WindowFocused(true)]).settle();
+    let sources = |rig: &Rig| {
+        let hacks = rig.store.installed_families().into_iter().filter(|family| family.family == "Hack");
+        hacks.map(|family| family.source).collect::<BTreeSet<_>>()
+    };
+    assert_eq!(sources(&rig), BTreeSet::from(["google/fonts".to_owned(), "team/fonts".to_owned()]));
+    rig.click("Replace");
+    assert_eq!(sources(&rig), BTreeSet::from([CRAFT_SOURCE.to_owned()]));
+}
+
 /// While the question about downloads waits, every other Install does too, on the cards and in the details pane.
 /// Allowing downloads with the panel's own switch answers it: the download that asked runs.
 #[trial]
@@ -4024,6 +4111,7 @@ fn an_offline_panel_lists_the_fonts_without_samples() {
     assert!(!rig.present("You're offline"));
 
     service.failing.store(true, Ordering::SeqCst);
+    service.pauses.store(true, Ordering::SeqCst);
     rig.sample("สวัสดี");
     assert!(rig.present("You're offline") && rig.present("Samples load when you reconnect."));
     assert!(!rig.present("Font previews are unavailable"));
@@ -4036,7 +4124,7 @@ fn an_offline_panel_lists_the_fonts_without_samples() {
     rig.click_notice_action("Try Again");
     rig.load();
     assert!(!service.urls().is_empty(), "the samples are asked for again at once");
-    assert!(!rig.present("You're offline"));
+    assert!(!rig.present("You're offline") && !rig.present("Font previews are unavailable"));
 }
 
 /// A download that goes through ends the offline state: every Install works again without Try Again.
@@ -4074,21 +4162,77 @@ fn a_finished_download_ends_the_offline_state() {
 /// Again asks for the samples too.
 #[trial]
 fn a_source_problem_shows_beside_an_unreachable_preview_server() {
-    let service = Arc::new(FakeService::default());
-    service.failing.store(true, Ordering::SeqCst);
     let broken =
         SourceProblem { source: "https://fonts.example".into(), name: "Team Fonts".into(), error: "bad index".into(), kind: ProblemKind::Source };
-    let mut rig = service_rig("two-problems", &service, latin_index().with_problems([broken]));
+    let unreachable = SourceProblem {
+        source: "google/fonts".into(),
+        name: "Google Fonts".into(),
+        error: "no route to host".into(),
+        kind: ProblemKind::Unreachable,
+    };
+    for (name, problems) in [("two-problems", vec![broken.clone()]), ("three-problems", vec![unreachable, broken])] {
+        let service = Arc::new(FakeService::default());
+        // An install found the service down: its requests are paused before the first sample.
+        service.pauses.store(true, Ordering::SeqCst);
+        service.paused.store(true, Ordering::SeqCst);
+        let mut rig = service_rig(name, &service, latin_index().with_problems(problems));
+        rig.set_previews(true);
+        rig.load();
+        let says = |rig: &Rig, text: &str| rig.fx.texts().iter().any(|painted| painted.text.contains(text));
+        assert!(says(&rig, craft_font_store::SERVICE_PAUSED), "{name}");
+        service.failing.store(true, Ordering::SeqCst);
+        rig.sample("ไทย");
+        assert!(says(&rig, "HTTP 500") && !says(&rig, craft_font_store::SERVICE_PAUSED), "{name}: the reason is known now");
+        assert!(rig.fx.texts().iter().any(|painted| painted.text.contains("bad index")), "{name}");
+        assert!(rig.fx.texts().iter().any(|painted| painted.text.contains(SERVICE)), "{name}");
+        assert_eq!(rig.present("You're offline"), name == "three-problems", "{name}");
+
+        // The requests are paused now: the notice, a live region, keeps the reason it gave.
+        let before = service.urls().len();
+        service.failing.store(false, Ordering::SeqCst);
+        rig.sample("สวัสดี");
+        assert!(before > 0 && !service.urls().is_empty(), "{name}: more samples were asked for");
+        assert!(says(&rig, "HTTP 500"), "{name}");
+
+        rig.click_notice_action("Try Again");
+        rig.load();
+        assert!(!service.urls().is_empty(), "{name}: the samples are asked for again at once");
+    }
+}
+
+/// Try Again stops the requests from before it and asks for their subsets again: a request that waits for a connection
+/// that is gone doesn't bring the notice back.
+#[trial]
+fn try_again_replaces_the_requests_still_running() {
+    let service = Arc::new(FakeService::default());
+    service.failing.store(true, Ordering::SeqCst);
+    let mut rig = service_rig("retry-running", &service, latin_index());
     rig.set_previews(true);
     rig.load();
-    assert!(rig.fx.texts().iter().any(|painted| painted.text.contains("bad index")));
-    assert!(rig.fx.texts().iter().any(|painted| painted.text.contains(SERVICE)));
+    assert!(rig.present("Font previews are unavailable"));
 
     service.failing.store(false, Ordering::SeqCst);
-    service.urls();
+    service.held.store(true, Ordering::SeqCst);
+    let started = service.started();
+    rig.type_into("Sample Text", "สวัสดี");
+    rig.fx.advance(1.0);
+    loop {
+        let seen = rig.reports.count();
+        rig.fx.frame(Vec::new());
+        if service.started() > started {
+            break;
+        }
+        assert!(rig.panel.borrow().loading_previews(), "the service was asked");
+        rig.reports.wait_past(seen);
+    }
     rig.click_notice_action("Try Again");
+    service.held.store(false, Ordering::SeqCst);
     rig.load();
-    assert!(!service.urls().is_empty(), "the samples are asked for again at once");
+    let cancelled = std::mem::take(&mut *service.cancelled.lock().unwrap_or_else(PoisonError::into_inner));
+    let answered = service.urls();
+    // The notice took a row's place, so not every card is still on screen.
+    assert!(cancelled.iter().any(|url| answered.contains(url)), "{cancelled:?} {answered:?}");
+    assert!(!rig.present("Font previews are unavailable"));
 }
 
 /// Two families of one name tell where each is from. A card of an installed family says that it is installed, also

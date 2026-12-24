@@ -263,6 +263,15 @@ impl Options {
     }
 }
 
+/// The removal of a family, waiting for the user's answer.
+#[derive(Clone, Debug)]
+pub(crate) struct Removing {
+    pub(crate) family: String,
+    pub(crate) faces: Vec<FaceInfo>,
+    /// Injected input asked for it: the removal stays that request's whoever answers.
+    pub(crate) injected: bool,
+}
+
 /// A download, waiting for the user's consent.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Pending {
@@ -523,7 +532,7 @@ pub struct FontsPanel {
     /// Whether automation switched to the current tab.
     tab_injected: bool,
     /// A family whose removal the user has to confirm, with its files' faces.
-    pub(crate) removing: Option<(String, Vec<FaceInfo>)>,
+    pub(crate) removing: Option<Removing>,
     pub(crate) catalog: Arc<Catalog>,
     pub(crate) installer: Arc<dyn Installer>,
     pub(crate) catalogue: Result<Catalogue, String>,
@@ -1192,7 +1201,7 @@ impl FontsPanel {
             }
             if matches!(result, Ok(Finished::Installed { .. } | Finished::Previewed(_))) && self.subsets.unreachable().is_some() {
                 // A download went through, so the connection is back.
-                self.subsets.retry();
+                self.subsets.forget_failures();
             }
             match result {
                 Ok(Finished::Installed { source, change }) => {
@@ -1561,13 +1570,22 @@ impl FontsPanel {
     /// names, is installed already asks about that first ([`SameName`]).
     pub(crate) fn ask(&mut self, host: Option<&Arc<Host>>, pending: Pending) {
         // The question about downloads holds one download. The next one is asked for once it is answered.
-        if self.asking.is_some() {
-            return;
+        if self.asking.is_none() {
+            self.ask_as(host, pending, self.injected);
         }
-        let injected = self.injected;
+    }
+
+    /// [`FontsPanel::ask`] for a request that `injected` input made, or not. A download that waited for the consent goes
+    /// through it again: a family of the name can have been installed since. A replacement asks again when it would
+    /// remove other files than the ones the user agreed to.
+    fn ask_as(&mut self, host: Option<&Arc<Host>>, pending: Pending, injected: bool) {
         if self.refuses_download(injected, &pending) {
             return;
         }
+        let (pending, agreed) = match pending {
+            Pending::Replace(install, removals) => (*install, Some(removals)),
+            other => (other, None),
+        };
         if matches!(pending, Pending::Install(..) | Pending::InstallFile(..)) {
             let family = self.index().and_then(|index| index.families().get(pending.family()).cloned());
             if let Some(family) = family {
@@ -1586,6 +1604,11 @@ impl FontsPanel {
                                     others.iter().find(|key| self.installs.removal(key).is_some_and(|removal| self.jobs.pending_removal(&removal)));
                                 if let Some(key) = removing {
                                     SameName::Busy(pending, key.source.clone(), Kind::Remove)
+                                } else if let Some(removals) = agreed
+                                    && removals == self.removals(&others)
+                                {
+                                    self.consent(host, Pending::Replace(Box::new(pending), removals), injected);
+                                    return;
                                 } else {
                                     SameName::Replace { install: pending, others }
                                 }
@@ -1626,8 +1649,13 @@ impl FontsPanel {
             return;
         }
         let Some((SameName::Replace { install, others }, injected)) = self.same_name.take() else { return };
-        let removals = others.iter().filter_map(|key| self.installs.removal(key)).collect();
+        let removals = self.removals(&others);
         self.consent(host, Pending::Replace(Box::new(install), removals), injected || self.injected || automation_command);
+    }
+
+    /// What a replacement of the store families `others` removes.
+    fn removals(&self, others: &[StoreKey]) -> Vec<RemoveRequest> {
+        others.iter().filter_map(|key| self.installs.removal(key)).collect()
     }
 
     /// The name of the source `id` as the panel shows it.
@@ -1651,9 +1679,10 @@ impl FontsPanel {
         }
     }
 
-    /// Removes store files: a whole family, or the files of some of its styles.
-    pub(crate) fn remove(&mut self, host: Option<&Arc<Host>>, family: &str, faces: &[FaceInfo], whole: bool) {
-        if self.refuses_injected(false) || faces.iter().any(|face| self.jobs.removing(face)) {
+    /// Removes store files: a whole family, or the files of some of its styles. `injected` says whether injected input
+    /// asked for it.
+    pub(crate) fn remove(&mut self, host: Option<&Arc<Host>>, family: &str, faces: &[FaceInfo], whole: bool, injected: bool) {
+        if self.refuses_request(injected, false) || faces.iter().any(|face| self.jobs.removing(face)) {
             return;
         }
         let mut files: Vec<_> = faces.iter().filter(|f| f.source == Source::Store).filter_map(|f| f.path.clone()).collect();
@@ -1670,7 +1699,7 @@ impl FontsPanel {
         if whole {
             request.target = self.installs.owner_of_files(&request.files).cloned();
         }
-        if let Some(id) = self.start_job(host, Request::Remove(request, self.injected), None) {
+        if let Some(id) = self.start_job(host, Request::Remove(request, injected), None) {
             self.hide_removal_failures(id, faces);
         }
     }
@@ -1957,6 +1986,7 @@ impl<'a> FontsPanelView<'a> {
         }
         panel.same_name_prompt(ui, &env, &words, host.as_ref());
         panel.remove_prompt(ui, &env, &words, host.as_ref());
+        let named = panel.same_name.is_some();
         if let Some(allow) = panel.consent_answer.take() {
             panel.answer_consent(host.as_ref(), allow);
             // Not Now goes back to the button that asked; Allow Downloads turns it into the download's Cancel.
@@ -1966,7 +1996,7 @@ impl<'a> FontsPanelView<'a> {
             && let Some((pending, injected)) = panel.asking.take()
         {
             // The user allowed downloads elsewhere: with the panel's switch, or in another window.
-            panel.consent(host.as_ref(), pending, injected);
+            panel.ask_as(host.as_ref(), pending, injected);
         }
         if panel.detail.is_some() && !panel.pane {
             panel.consent_prompt(ui, &env, &words, host.as_ref());
@@ -1981,7 +2011,7 @@ impl<'a> FontsPanelView<'a> {
         if panel.tab != shown_tab {
             panel.tab_injected = panel.injected;
         }
-        if panel.refused() != refused_before || panel.detail != shown_detail {
+        if panel.refused() != refused_before || panel.detail != shown_detail || panel.same_name.is_some() != named {
             ui.ctx().request_repaint();
         }
         panel.save_settings(host.as_ref());
@@ -2034,7 +2064,7 @@ impl FontsPanel {
 
     /// Asks before the family in `removing` is removed.
     fn remove_prompt(&mut self, ui: &mut Ui, env: &Env, words: &FontsPanelWords, host: Option<&Arc<Host>>) {
-        let Some((family, faces)) = self.removing.clone() else { return };
+        let Some(Removing { family, faces, injected }) = self.removing.clone() else { return };
         let common = env.words::<CommonWords>();
         let answers =
             [FooterButton::new(words.remove.clone(), DialogRole::Destructive), FooterButton::new(common.cancel.clone(), DialogRole::Cancel)];
@@ -2047,7 +2077,7 @@ impl FontsPanel {
             self.removing = None;
         }
         if out.picked == Some(0) {
-            self.remove(host, &family, &faces, true);
+            self.remove(host, &family, &faces, true, injected || self.injected);
         }
     }
 
@@ -2059,7 +2089,7 @@ impl FontsPanel {
             && !self.refuses_download(injected, &pending)
             && self.set_downloads_allowed(true).is_ok()
         {
-            self.consent(host, pending, injected);
+            self.ask_as(host, pending, injected);
         }
     }
 

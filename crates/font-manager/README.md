@@ -66,8 +66,9 @@ them in a dialog with a double click, Enter or Show Details.
 
 The panel pads its own parts and draws its rules to its edges, so a host shows it without a margin of its own.
 
-The arrow keys step through the cards, Right goes to a card's action and its menu, and Left or Escape comes back. Down in
-the search field goes to the list.
+The arrow keys step through the cards, Right goes to a card's controls, and Left or Escape comes back. Down in the search
+field goes to the list. A right click or the Menu key opens a card's menu; the card of an installed family has a button
+for it too.
 
 `FontsPanel` fills the `Ui` it is given and has no window, menu or interface fonts of its own; the
 craft-ui's theme gives it the colours and interface fonts. The faces it draws samples in come from

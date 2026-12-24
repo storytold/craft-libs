@@ -44,7 +44,8 @@ use crate::Source;
 use crate::index::{Category, Family, Index, ProblemKind, source_label};
 use crate::installed::{InstalledFamily, same_family_name};
 use crate::panel::app::{
-    Detail, FontsPanel, FontsPanelWords, Origin, Pending, Preset, ShowFilter, Tab, category_label, family_key, regular, source_name, style_count,
+    Detail, FontsPanel, FontsPanelWords, Origin, Pending, Preset, Removing, ShowFilter, Tab, category_label, family_key, regular, source_name,
+    style_count,
 };
 use crate::panel::faces::Owner;
 use crate::panel::jobs::{Kind, Running};
@@ -678,8 +679,8 @@ impl FontsPanel {
             && self.catalogue.as_ref().is_ok_and(|c| c.index.problems().iter().any(|problem| problem.kind == ProblemKind::Unreachable))
     }
 
-    /// One message over the catalogue: that this computer is offline, else what is wrong with the font sources and the
-    /// preview server, else that downloads are off.
+    /// One message over the catalogue: that this computer is offline, where that explains every problem, else what is
+    /// wrong with the font sources and the preview server, else that downloads are off.
     fn message_row(&mut self, ui: &mut Ui, texts: &Texts<'_>, index: &Index, host: Option<&Arc<Host>>) {
         let browse = texts.browse;
         let down = self.subsets.unreachable().map(|(server, error)| (server.to_owned(), error.to_owned()));
@@ -690,7 +691,8 @@ impl FontsPanel {
         let offline = self.offline();
         let down = down.map(|(server, error)| Label::from(browse.previews_unreachable.fill(&[("server", &server), ("error", &error)])));
         Stack::new().fill_width().pad(Pad::Regular).show(ui, |ui, _| {
-            if problems && !offline {
+            // The offline line stands for a font list that can't be fetched, not for the other problems.
+            if problems && !(offline && index.problems().iter().all(|problem| problem.kind == ProblemKind::Unreachable)) {
                 self.source_problems(ui, texts, index, host, down.clone());
             } else if let Some(unreachable) = &down {
                 let (title, text) =
@@ -761,9 +763,16 @@ impl FontsPanel {
         if lines.is_empty() {
             return;
         }
-        let first = lines.remove(0);
-        let mut notice = Notice::new(if only_unreachable { Tone::Info } else { Tone::Warn }, first).id_salt("source-problems").lines(lines);
-        if !sources.is_empty() {
+        // Offline, every Install waits and the samples are missing: the notice says that first, and tells the change.
+        let offline = self.offline();
+        let first = if offline { browse.offline_text.clone() } else { lines.remove(0) };
+        let mut notice = Notice::new(if only_unreachable { Tone::Info } else { Tone::Warn }, first)
+            .id_salt("source-problems")
+            .lines(lines)
+            .announce(Politeness::Polite);
+        if offline {
+            notice = notice.title(browse.offline.clone());
+        } else if !sources.is_empty() {
             notice = notice.title(Label::from(browse.sources_failed.text(sources.len() as u64, &texts.format.integer(sources.len() as u64))));
         }
         let fetches = self.allowed() && !self.fetching_sources();
@@ -948,7 +957,7 @@ impl FontsPanel {
                     }
                     _ => self.faces_of(&key),
                 };
-                self.removing = Some((card.name, faces));
+                self.removing = Some(Removing { family: card.name, faces, injected: self.injected });
             }
             _ => {}
         }

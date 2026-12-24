@@ -655,7 +655,7 @@ impl Details {
             match action {
                 Do::Ask(pending) => panel.ask(host, pending),
                 Do::Retry(retry) => panel.retry(host, retry),
-                Do::Remove { faces, whole } => panel.remove(host, &sheet.title, &faces, whole),
+                Do::Remove { faces, whole } => panel.remove(host, &sheet.title, &faces, whole, panel.injected),
                 Do::ReadLegal(which) => {
                     if let Some(i) = sheet.index {
                         panel.load_legal(host, i, which);

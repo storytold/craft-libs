@@ -252,11 +252,19 @@ pub use crate::service::PreviewStore;
 pub trait Fetch: Send + Sync {
     /// GETs `url`, built from the preview-service setting, at most `max` bytes, stopping soon after `cancel` is set.
     fn get(&self, url: &str, max: u64, cancel: &Cancel) -> Result<Vec<u8>, FetchError>;
+
+    /// Ends a pause of the requests to the preview service at `service` after a network failure. Nothing by default, for
+    /// a stand-in without a pause.
+    fn retry_service(&self, _service: &str) {}
 }
 
 impl Fetch for Client {
     fn get(&self, url: &str, max: u64, cancel: &Cancel) -> Result<Vec<u8>, FetchError> {
         Client::get_from_service(self, url, max, cancel, &mut |_| {})
+    }
+
+    fn retry_service(&self, service: &str) {
+        self.clear_service_down(service);
     }
 }
 
@@ -523,6 +531,14 @@ impl Previews {
     /// panel opens or its settings change, not every frame.
     pub fn available(&self) -> bool {
         self.installer.preview_service().is_some() && self.installer.previews_enabled()
+    }
+
+    /// Ends the pause of the service's requests after a network failure, for a user who asks again: the next request
+    /// reaches the service. Requests in the queue and running ones stay.
+    pub fn retry_service(&self) {
+        if let Some(service) = self.installer.preview_service() {
+            self.fetcher.retry_service(&service);
+        }
     }
 
     /// The disk cache, if there is one.
