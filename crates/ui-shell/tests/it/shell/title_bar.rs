@@ -452,6 +452,30 @@ fn a_double_click_on_a_title_bar_control_leaves_the_window_alone() {
     assert!(matches!(band.1.as_slice(), [ViewportCommand::Maximized(true)]), "a double click on the band zooms: {band:?}");
 }
 
+/// The first control of a macOS title bar starts after the traffic lights at a small and at a large interface zoom, and
+/// beside them: the lights keep their size on screen while the bar's own points change theirs.
+#[trial]
+fn the_first_control_starts_beside_the_traffic_lights_at_every_zoom() {
+    use craft_ui::contract::ShowContainer as _;
+    use craft_ui::runtime::env::{RootEnv, Scale};
+    let desktop = Desktop { kind: DesktopKind::Other, ssd: None, gtk_theme: None, icon_theme: None };
+    let decision = Decision { frame: Frame::Inset(MacInset::default()), overridden: None, desktop };
+    let lights = MacInset::default().leading;
+    for zoom in [0.75, 1.0, 2.0] {
+        let windows = Windows::with(InstallSpec::new(ShellInfo::default().os(Os::Mac), Arc::new(NoWindows)).frame(decision.clone()));
+        windows.root_env(RootEnv::default().scale(Scale::new(zoom)));
+        let first = Cell::new(Rect::NOTHING);
+        for _ in 0..3 {
+            windows.frame(vec![], vec![], |ui| {
+                let _ = TitleBar::new().show(ui, |ui, _| first.set(Button::new("Home").show(ui).rect));
+            });
+        }
+        let left = first.get().left() * zoom;
+        assert!(left >= lights - 0.5, "zoom {zoom}: Home starts at {left} on screen, under the lights, which end at {lights}");
+        assert!(left <= lights + 16.0 * zoom, "zoom {zoom}: Home starts at {left} on screen, away from the lights, which end at {lights}");
+    }
+}
+
 /// What the mirrored-title trial saw, by label: the buttons' and the tabs' rects in the settled pass.
 fn lights_right_bar(follows: bool, lights_right: bool) -> impl Fn(&str) -> Rect {
     use craft_ui::buttons::Button;
@@ -663,6 +687,40 @@ fn fitted(width: f32, direction: craft_i18n::Direction, fitted: bool) -> impl Fn
     });
     fixture.direction(direction).room(vec2(width, 80.0)).settle();
     move |label: &str| fixture.by_label(label).map(|node| node.rect)
+}
+
+/// A toolbar with its own edge spacing can reach the start of an empty title bar. Platform controls keep their room.
+#[trial]
+fn title_bar_edge_padding_applies_only_at_unoccupied_ends() {
+    use craft_ui::contract::Pad;
+
+    let shown = |frame: Frame, flush: bool| {
+        let mut fixture = Fixture::new(move |ui| {
+            let bar = TitleBar::new().frame(frame.clone());
+            let bar = if flush { bar.edge_pad(Pad::None) } else { bar };
+            let _ = bar.show_fitted(
+                ui,
+                |ui, _| {
+                    Button::new("Home").show(ui);
+                },
+                |_, _| {},
+            );
+        });
+        fixture.room(vec2(800.0, 80.0)).settle();
+        let home = fixture.by_label("Home").expect("the leading control").rect;
+        (home, fixture.by_label("Close").map(|button| button.rect))
+    };
+    let layout = craft_window::Layout { left: vec![], right: vec![Caption::Minimize, Caption::Maximize, Caption::Close] };
+    let frame = Frame::Integrated(Captions { family: CaptionFamily::Windows, layout });
+    let (padded, close) = shown(frame.clone(), false);
+    let (flush, kept) = shown(frame, true);
+    assert!(flush.left() < padded.left() && flush.width() == padded.width());
+    assert_eq!(kept, Some(close.expect("the window's Close button")));
+
+    let lights = MacInset::default();
+    let inset = lights.leading;
+    let (home, _) = shown(Frame::Inset(lights), true);
+    assert!(home.left() >= inset, "Home at {home:?} must clear the traffic lights at {inset}");
 }
 
 /// A fitted bar with a Home button and a menu bar at its start and two buttons at its end puts `space.gap.item`

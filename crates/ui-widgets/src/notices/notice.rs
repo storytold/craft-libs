@@ -87,6 +87,9 @@ pub enum NoticeCardLook {
     /// inline gaps over the actions, the stack gap between them, and button actions in the field's box (the well and
     /// its edge, `ButtonFrame::Dropdown`). FilmCraft's, as production drew its safe graphics notice.
     Window,
+    /// The standard card with no shadow, for a card that stands inside a panel or a dialog. Set it for that part of
+    /// the interface with `with_env`; toasts keep their shadow.
+    Flat,
 }
 
 /// How many large icons wide the picture of a centred notice (an empty state) is.
@@ -284,6 +287,8 @@ pub struct NoticeStyle {
     icon: IconLook,
     /// The widest column of the centred layout.
     reading_width: f32,
+    /// The width of every card of a toast stack, padding included, where the room allows (`size.card.width`).
+    card_width: f32,
     /// The least width of a centred notice's buttons; 0 keeps them as wide as the widest label.
     actions_least: f32,
 }
@@ -291,9 +296,6 @@ pub struct NoticeStyle {
 /// The widest column of a centred notice, in body text sizes: about 460 at the 12 point body, the empty states'
 /// column in the source apps.
 const READING_IN_BODY_SIZES: f32 = 38.5;
-
-/// The width of every card of a toast stack, padding included, where the room allows, in points, in every density.
-const CARD_WIDTH: f32 = 360.0;
 
 /// A message in a tone. The tone picks the icon and the colours; the neutral tone reads muted and has no icon. The
 /// message is the label; a title above it is optional. A centred notice can host the app's own leaves under its
@@ -312,6 +314,9 @@ pub struct Notice<'a> {
     #[style_key]
     #[prop]
     layout: NoticeLayout,
+    /// The card is one of a window's toasts: it keeps its shadow under `NoticeCardLook::Flat`.
+    #[style_key]
+    over_window: bool,
     /// A title above the message.
     #[prop(into)]
     title: Option<Label>,
@@ -425,6 +430,7 @@ impl<'a> Notice<'a> {
             common: Common::new(),
             tone,
             layout: NoticeLayout::Inline,
+            over_window: false,
             title: None,
             brand: None,
             icon: NoticeIcon::Tone,
@@ -490,8 +496,13 @@ impl<'a> Notice<'a> {
         if self.layout != NoticeLayout::Line {
             return None;
         }
-        let parts: Vec<String> = self.title.iter().chain(&self.lines).map(|text| env.resolve(text).as_str().to_owned()).collect();
-        (!parts.is_empty()).then(|| parts.join("\n"))
+        let mut parts = self.title.iter().chain(&self.lines);
+        let mut tip = env.resolve(parts.next()?).as_str().to_owned();
+        for text in parts {
+            tip.push('\n');
+            tip.push_str(env.resolve(text).as_str());
+        }
+        Some(tip)
     }
 
     fn icon_spec(&self) -> Option<IconSpec<'a>> {
@@ -538,6 +549,12 @@ impl<'a> Notice<'a> {
 
     fn row(&self) -> bool {
         self.layout != NoticeLayout::Centred
+    }
+
+    /// The notice as one of a window's toasts (the `over_window` field).
+    pub(super) fn over_the_window(mut self) -> Self {
+        self.over_window = true;
+        self
     }
 
     /// Whether a title shows above the message: a [`NoticeLayout::Line`] keeps it in its tooltip.
@@ -660,11 +677,15 @@ impl<'a> Notice<'a> {
             ((icon_width + text_width + dismiss_width + action_width).max(lines_width), with_actions)
         } else {
             let parts = [icon, title.map(|size| size.y), Some(message.y), (!actions.is_empty()).then_some(actions_height)];
-            let shown: Vec<f32> = parts.into_iter().flatten().chain(self.content_sizes.iter().map(|size| size.y)).collect();
+            let (count, height) = parts
+                .into_iter()
+                .flatten()
+                .chain(self.content_sizes.iter().map(|size| size.y))
+                .fold((0usize, -0.0_f32), |(count, height), size| (count + 1, height + size));
             // The message is always shown, so the actions never come first: the gap above them is the lead.
             let (step, lead) = column_gaps(cx.style, gap);
-            let gaps = step * shown.len().saturating_sub(1) as f32 + if actions.is_empty() { 0.0 } else { lead - step };
-            (text_width.max(icon.unwrap_or(0.0)), shown.iter().sum::<f32>() + gaps)
+            let gaps = step * count.saturating_sub(1) as f32 + if actions.is_empty() { 0.0 } else { lead - step };
+            (text_width.max(icon.unwrap_or(0.0)), height + gaps)
         };
         let lines = line_sizes.iter().map(|size| size.y).collect();
         Plan {
@@ -789,7 +810,8 @@ impl Component for Notice<'_> {
         let control = cx.control();
         let faint = cx.color(text.faint);
         let feature = key.layout == NoticeLayout::Centred && cx.env::<EmptyStateLook>() == EmptyStateLook::Feature;
-        let window = key.layout == NoticeLayout::Card && cx.env::<NoticeCardLook>() == NoticeCardLook::Window;
+        let card = (key.layout == NoticeLayout::Card).then(|| cx.env::<NoticeCardLook>());
+        let window = card == Some(NoticeCardLook::Window);
         let (title, message, detail, surface, padding, stack) = match key.layout {
             NoticeLayout::Inline | NoticeLayout::Line => (
                 TextLook::new(TypeRole::BodyStrong, stateful(tone)),
@@ -826,6 +848,9 @@ impl Component for Notice<'_> {
                 let normal = if toast { cx.color(colors.text.on_inverse) } else { normal };
                 let mut surface =
                     SurfaceLook::new(Stateful::new(fill)).kind(SurfaceKind::Floating).radius(UiTokens::corner(cx.tokens.shape.radius.surface));
+                if card == Some(NoticeCardLook::Flat) && !key.over_window {
+                    surface = surface.shadowless();
+                }
                 // A card of a status tone carries the tone on its edge and title; a neutral card keeps the surface's edge.
                 let title = if key.tone == Tone::Neutral {
                     normal
@@ -883,6 +908,7 @@ impl Component for Notice<'_> {
                 IconLook::new(control.icon, stateful(tone))
             },
             reading_width: cx.tokens.typography.get(TypeRole::Body).size * READING_IN_BODY_SIZES,
+            card_width: cx.tokens.size.card.width,
             actions_least: if feature { cx.tokens.typography.get(TypeRole::Body).size * FEATURE_ACTIONS_IN_BODY } else { 0.0 },
         }
     }
@@ -900,7 +926,7 @@ impl Component for Notice<'_> {
             // The card is as wide as its text, up to the card width (padding included) where the room allows. A card
             // that hosts content (a progress bar) has no text width of its own and takes the card width.
             (NoticeLayout::Card | NoticeLayout::Toast, room) => {
-                let cap = CARD_WIDTH - padding.start - padding.end;
+                let cap = cx.style.card_width - padding.start - padding.end;
                 let width = if self.content_sizes.is_empty() { natural.min(cap) } else { cap };
                 room.map_or(width, |room| width.min(room))
             }

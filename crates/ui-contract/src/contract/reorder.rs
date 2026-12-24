@@ -205,6 +205,13 @@ pub fn tree_gap_at(outline: &dyn NavOutline, over: usize, row: Rect, rtl: bool, 
     TreeGap { insert: over + 1, parent: holder_below(outline, over, landed), mark: line(row.max.y, landed) }
 }
 
+/// Where a drop in the empty space below the last row of a tree lands, `last` being that row's rect: at the end of the
+/// top level, whatever the pointer's indent, marked across the whole width under the last row
+/// (`ReorderRule::below_rows_at_top_level`). The last row's own bottom edge still goes through [`tree_gap_at`].
+pub fn tree_gap_past_end(outline: &dyn NavOutline, last: Rect, rtl: bool, step: f32) -> TreeGap {
+    TreeGap { insert: outline.len(), parent: None, mark: tree_line(last, rtl, step, 0, last.max.y) }
+}
+
 /// [`tree_gap_at`] for items that cannot lie at the top level. Where `tree_gap_at` would land the drop beside a root
 /// row, it lands first inside that row, marked on the whole row, if the row allows a center drop; otherwise it returns
 /// `None`. Below the last row of a root's subtree the drop stays in that root. Every other place is the one

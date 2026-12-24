@@ -30,7 +30,7 @@ use std::sync::Arc;
 use crate::time::Tick;
 use crate::timecode::{TimeDisplay, TimeFormat, TimecodeError, format_time, parse_time};
 use readout::TimecodeReadout;
-pub use readout::TimecodeScale;
+pub use readout::{TimecodeScale, toolbar_clock};
 
 /// How the timecode fields and the Timecode panel read, app-wide. An app sets it once at its root (`RootEnv::values`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, craft_ui::runtime::env::EnvValue, craft_ui::contract::MemoProps)]

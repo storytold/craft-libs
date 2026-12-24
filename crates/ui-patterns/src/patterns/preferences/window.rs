@@ -19,7 +19,7 @@ use crate::runtime::access::part_key;
 use crate::runtime::env::{Env, Label};
 use crate::runtime::frame::request_repaint;
 use crate::runtime::memory::{Remember as _, StageAccess};
-use crate::runtime::overlay::CloseReason;
+use crate::runtime::overlay::{Backdrop, CloseReason};
 use crate::runtime::words::CommonWords;
 use crate::sections::{DialogRole, FooterButton};
 use crate::style::TypeRole;
@@ -88,6 +88,10 @@ pub struct PreferencesState {
     /// The suggestion list under the field, keyed by the search text it last saw. Only
     /// [`PreferencesLayout::Classic`] has the list.
     pub(super) suggestions: SuggestionMemory,
+    /// The search text whose results panel is open.
+    pub(super) results: Option<String>,
+    /// The setting picked from the results, while its row is highlighted.
+    pub(super) located: Option<super::results::Located>,
 }
 
 impl PreferencesState {
@@ -96,6 +100,20 @@ impl PreferencesState {
     pub fn pick_page(&mut self, page: &str) {
         page.clone_into(&mut self.selected);
         self.suggestions.close_at(&self.search);
+    }
+
+    /// Shows the setting `key` of the page `page` as a pick from the search's results panel does: the panel closes, the
+    /// search clears, the page shows and the setting's row is highlighted for about two seconds. No value changes. A
+    /// host's automation picks a result ([`results`](fn@super::results)) through it. [`PreferencesLayout::Cards`]
+    /// brings the page's card into view, again when it was in view before, and highlights no row. A pick the host
+    /// queues here waits for the next pass that shows the page, also in a window shown later; a pick the results panel
+    /// made is dropped when the host stops showing the window before its page shows, and starts nothing on reopening.
+    pub fn pick_result(&mut self, page: &str, key: &str) {
+        page.clone_into(&mut self.selected);
+        self.scrolled_to.clear();
+        self.search.clear();
+        self.results = None;
+        self.located = Some(super::results::Located::new(page, key));
     }
 }
 
@@ -153,6 +171,12 @@ pub struct PreferencesWindow<'a> {
     /// Draws the window as a dialog layer even where OS windows exist.
     #[prop(flag)]
     embedded: bool,
+    /// What the window draws behind it. The default is [`Backdrop::Scrim`], which dims the app; [`Backdrop::None`] leaves
+    /// it undimmed, for a host that judges its settings (theme, UI scale) against the page behind the window. Input
+    /// below the window stays blocked either way. It only shows where the window is a layer in the app's window
+    /// ([`embedded`](PreferencesWindow::embedded) or no OS windows), not in its own OS window.
+    #[prop]
+    backdrop: Option<Backdrop>,
     /// Keeps the window's place and size across runs under `key`.
     #[prop]
     remember: Option<SaveKey>,
@@ -300,6 +324,7 @@ impl<'a> PreferencesWindow<'a> {
             state,
             title: None,
             embedded: false,
+            backdrop: None,
             remember: None,
             mode: PreferencesMode::Staged,
             layout: PreferencesLayout::Paged,
@@ -319,6 +344,7 @@ impl<'a> PreferencesWindow<'a> {
             state,
             title,
             embedded,
+            backdrop,
             remember,
             mode,
             layout,
@@ -330,8 +356,8 @@ impl<'a> PreferencesWindow<'a> {
             hide_apply,
             descriptions,
         } = self;
-        // Cards scroll from page to page, and a classic window has its own Prev and Next.
-        let page_steps = page_steps && !matches!(layout, PreferencesLayout::Cards | PreferencesLayout::Classic);
+        // Cards scroll from page to page, a classic window has its own Prev and Next, and tabs step through the strip.
+        let page_steps = page_steps && !matches!(layout, PreferencesLayout::Cards | PreferencesLayout::Classic | PreferencesLayout::Tabs);
         let env = Env::of(ui);
         let words = env.words::<PreferencesWords>();
         let common = env.words::<CommonWords>();
@@ -371,7 +397,7 @@ impl<'a> PreferencesWindow<'a> {
         }
 
         let (size, least) = match layout {
-            PreferencesLayout::Paged => (DEFAULT_SIZE, MIN_SIZE),
+            PreferencesLayout::Paged | PreferencesLayout::Tabs => (DEFAULT_SIZE, MIN_SIZE),
             PreferencesLayout::Cards => (CARDS_SIZE, CARDS_MIN_SIZE),
             PreferencesLayout::Classic => (CLASSIC_SIZE, MIN_SIZE),
             PreferencesLayout::ClassicFooter => (CLASSIC_FOOTER_SIZE, MIN_SIZE),
@@ -416,6 +442,9 @@ impl<'a> PreferencesWindow<'a> {
         }
         if !embedded {
             dialog = dialog.viewport();
+        }
+        if let Some(backdrop) = backdrop {
+            dialog = dialog.backdrop(backdrop);
         }
         if let Some(key) = remember {
             dialog = dialog.remember(key);

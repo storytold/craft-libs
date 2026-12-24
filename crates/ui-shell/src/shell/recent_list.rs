@@ -234,6 +234,7 @@ impl<'a> RecentList<'a> {
             recent_rows: rows,
             recent_icon: icon.as_ref(),
             recent_type_badges: false,
+            on_start_page: false,
         };
         let files: Vec<RecentFile> = recent.iter().take(max_recent).cloned().collect();
         let empty = empty.unwrap_or_else(|| words.no_recent.clone());

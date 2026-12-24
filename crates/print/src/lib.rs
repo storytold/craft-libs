@@ -48,7 +48,10 @@ pub(crate) mod windows_route;
 #[cfg(any(test, windows))]
 pub(crate) mod xml;
 
-pub use windows_paper::{WindowsPaper, WindowsPaperCatalog, margins_from_imageable_mm, windows_form_for_settings, windows_paper_catalog};
+pub use windows_paper::{
+    WindowsPaper, WindowsPaperCatalog, WindowsPaperSize, margins_from_imageable_mm, windows_form_for_settings, windows_paper_catalog,
+    windows_paper_sizes,
+};
 
 /// Native Windows driver settings, printable geometry and explicit RGB/GDI transport.
 /// Callers perform ICC conversion and compose page pixels/vector strokes. Other platforms
@@ -472,11 +475,15 @@ pub struct PrinterOption {
     pub key: String,
     /// What the driver calls it (`Paper tray`); the keyword when it gives no name.
     pub label: String,
-    /// The driver's group (`Paper Handling`); empty outside a group.
+    /// The driver's group (`Paper Handling`); empty outside a group and for an option
+    /// listed by `lpoptions`, which names no groups.
     pub group: String,
     /// The choices: keyword and label (`Tray2`, `Tray 2`).
     pub choices: Vec<(String, String)>,
-    /// The choice the printer uses when a job doesn't say.
+    /// The choice the printer uses when a job doesn't say. For options listed by the `lpoptions`
+    /// fallback, this is empty when a custom value is starred. For PPD-supplied options, the PPD
+    /// default is retained when the current value is not among the choices. It is also empty for
+    /// the macOS tray's [`AUTO_SELECT`] (see [`apply_queue_defaults`]).
     pub default: String,
 }
 
@@ -633,9 +640,11 @@ fn local_ppd(printer: &str) -> Option<String> {
     Some(ppd_text(&bytes))
 }
 
-/// The driver's job options for a CUPS queue or saved instance, from its PPD or client listing;
-/// empty when it has none or on other platforms. Reads files and runs `lpoptions`, so call it
-/// when the user asks, not every frame.
+/// The driver's job options for a CUPS queue or saved instance, without the ones Craft sets itself
+/// ([`HANDLED_OPTIONS`]). They come from the queue's local PPD or, when that gives none
+/// of them (a remote server's queue, a sandbox that hides `/etc`), from `lpoptions -p NAME -l`, which
+/// lists the choices too. Empty when neither gives any or on other platforms. Reads files and runs
+/// `lpoptions`, so call it when the user asks, not every frame.
 pub fn printer_options(printer: &str) -> Vec<PrinterOption> {
     #[cfg(all(unix, not(target_arch = "wasm32")))]
     {
@@ -1012,8 +1021,8 @@ pub fn xps_driver(printer: &str) -> Option<bool> {
 /// The papers `printer`'s driver offers, read for that one printer. On Windows they are the
 /// `PageMediaSize` options of its PrintCapabilities, listed once each, with sizes under 1 inch or
 /// over 200 inches left out; empty when no queue has that name or the driver can't be read. It can
-/// wait on the device, so ask off the UI thread. Elsewhere empty: a CUPS queue's papers are in the
-/// options of its PPD ([`printer_options`]).
+/// wait on the device, so ask off the UI thread. Elsewhere empty: `cups::media_catalog`
+/// lists a CUPS queue's papers.
 pub fn printer_papers(printer: &str) -> Vec<PrinterPaper> {
     #[cfg(windows)]
     {

@@ -3,7 +3,8 @@
 
 use super::fields::{DialogFields, FieldValue};
 use crate::patterns::presets::{
-    NameCheck, NamedPresetEvent, NamedPresetRow, PickerField, PresetError, PresetKind, PresetPicker, PresetRow, PresetSource,
+    NameCheck, NamedPresetEvent, NamedPresetRow, PickerField, PresetError, PresetEvent, PresetFns, PresetKind, PresetPicker, PresetRow, PresetSource,
+    PresetWords,
 };
 use crate::runtime::requests::{ColorRequest, EyedropperRequest, HostAnswer, ListingRequest, PathRequest};
 
@@ -15,12 +16,13 @@ use super::preview::{PagerStep, PaneOverlay, PanePager, PreviewPane, PreviewStat
 use super::rows::{ParamRows, ParamRowsOutput, RadioLayout};
 
 use crate::contract::{
-    Bind, BodyCx, CanvasGesture, CollectionEvent, Gap, NoValue, Outcome, Props as _, Remember as _, Sampler as _, SaveKey, Show as _,
+    Bind, BodyCx, CanvasGesture, CollectionEvent, Gap, NoValue, Outcome, Politeness, Props as _, Remember as _, Sampler as _, SaveKey, Show as _,
     ShowCollection as _, ShowContainer as _,
 };
 
 use crate::dialog::{
-    Alert, ButtonPlace, Dialog, DialogId, DialogResult, DialogStack, FieldRefusal, FooterHooks, HeldAnswer, HeldOk, HoldsOk, StackDialog, dialog_id,
+    Alert, ButtonPlace, Dialog, DialogId, DialogResult, DialogStack, DrawnColors, FieldRefusal, FooterHooks, HeldAnswer, HeldOk, HoldsOk,
+    StackDialog, dialog_id,
 };
 
 use crate::display::{Shade, Text};
@@ -266,9 +268,10 @@ struct Live {
 #[derive(Debug)]
 #[non_exhaustive]
 pub struct ParamDialogOutput {
-    scope: Option<egui::Id>,
+    pub(super) scope: Option<egui::Id>,
     accepted_tab: usize,
     accepting_button: Option<String>,
+    pub(super) footer_action: Option<String>,
     /// The dialog's response.
     pub response: Response,
     /// How the dialog closed in this pass; `None` while it stays open.
@@ -395,6 +398,12 @@ pub struct ParamDialog<'a> {
     /// The second button's label when it is not Cancel (Close, say).
     #[prop]
     cancel_label: Option<Label>,
+    /// What OK does: its tooltip while it can be pressed ([`FormDialog::ok_hint`]).
+    #[prop(into)]
+    ok_hint: Option<Label>,
+    /// What the second button does: its tooltip while it closes the dialog ([`FormDialog::cancel_hint`]).
+    #[prop(into)]
+    cancel_hint: Option<Label>,
     /// The title of the range alert a hosted dialog words for a clamped value ([`HostedParamDialog::take_range_alert`]);
     /// the dialog's title when not set. An app names itself here.
     #[prop(into)]
@@ -514,6 +523,14 @@ pub struct ParamDialog<'a> {
     /// The colours the colour rows show in place of their values in this pass, by row key.
     #[prop(vis = "pub(crate)")]
     preview_colors: Vec<(String, Srgba)>,
+    /// The color each color row draws in place of its own, for a host that previews how a color comes out (its
+    /// nearest printable one); `None`, the default, draws each row's own color, or its previewed color while a preview
+    /// lasts. Display only: the values, the color requests and the accessible values keep the rows' own colors
+    /// ([`ParamRows::drawn_colors`]).
+    /// A custom row draws it only for the colors it passes to
+    /// [`CustomContext::drawn_color`](super::CustomContext::drawn_color).
+    #[prop(optional)]
+    drawn_colors: Option<DrawnColors>,
     /// OK files the values in `held` and the dialog stays open; a refusal shows until the values change.
     #[prop(vis = "pub(crate)")]
     held: Option<&'a mut HeldAnswer<DialogFields>>,
@@ -584,6 +601,8 @@ impl<'a> ParamDialog<'a> {
             ok_label: None,
             accent_ok: false,
             cancel_label: None,
+            ok_hint: None,
+            cancel_hint: None,
             alert_title: None,
             alt_resets: true,
             outer_gesture: false,
@@ -619,6 +638,7 @@ impl<'a> ParamDialog<'a> {
             values_opened: None,
             centre: None,
             preview_colors: Vec::new(),
+            drawn_colors: None,
             held: None,
             host_notes: Vec::new(),
             host_note_keys: Vec::new(),
@@ -739,6 +759,8 @@ impl<'a> ParamDialog<'a> {
             ok_label,
             accent_ok,
             cancel_label,
+            ok_hint,
+            cancel_hint,
             alert_title: _,
             alt_resets,
             outer_gesture,
@@ -773,6 +795,7 @@ impl<'a> ParamDialog<'a> {
             values_opened,
             centre,
             preview_colors,
+            drawn_colors,
             held,
             host_notes,
             host_note_keys,
@@ -787,8 +810,10 @@ impl<'a> ParamDialog<'a> {
         let footer = ResetFooter::new(ui, cancel_label.clone(), alt_resets);
         let tabbed = !tabs.is_empty();
         let every = every_param(Cow::Borrowed(&*params), &tabs);
-        let read_only_ok = read_only
-            .then(|| FooterButton::new(ok_label.clone().unwrap_or_else(|| env.words::<CommonWords>().ok.clone()), DialogRole::Accept).key(ok_key));
+        let read_only_ok = read_only.then(|| {
+            let label = ok_label.clone().unwrap_or_else(|| env.words::<CommonWords>().ok.clone());
+            hinted(FooterButton::new(label, DialogRole::Accept).key(ok_key), ok_hint.as_ref())
+        });
 
         let mut form = match bound {
             Some(bind) => FormDialog::new(title.clone(), bind),
@@ -834,6 +859,12 @@ impl<'a> ParamDialog<'a> {
         }
         if let Some(label) = cancel_label {
             form = form.cancel_label(label);
+        }
+        if let Some(hint) = ok_hint {
+            form = form.ok_hint(hint);
+        }
+        if let Some(hint) = cancel_hint {
+            form = form.cancel_hint(hint);
         }
         let host_opened = values_opened.is_some();
         if let Some(opening) = values_opened {
@@ -893,6 +924,7 @@ impl<'a> ParamDialog<'a> {
             place: shared_rows,
             patterns: patterns.as_ref(),
             preview_colors: &preview_colors,
+            drawn_colors: drawn_colors.as_ref(),
             field_refusals: &field_refusals,
             sliders: layout.sliders(),
             // A tabbed document dialog (Document Properties) is an aligned form: no colons, one caption column, the
@@ -923,16 +955,10 @@ impl<'a> ParamDialog<'a> {
                 }
             }
             // A footer row pressed in the previous pass flips once; a measuring run leaves it for the real one.
-            if !footer_rows.is_empty()
-                && !crate::runtime::measure::active(ui.ctx())
-                && let Some(flip) = footer_flips(ui.ctx(), |flips| flips.ready.remove(&footer_owner))
-                && footer_rows.iter().any(|param| param.key == flip && param.enabled(values))
-            {
-                let on = values.bool(&flip).unwrap_or(false);
-                values.set(flip, FieldValue::Bool(!on));
-            }
+            FooterToggles::apply(ui.ctx(), footer_owner, &footer_rows, values);
             if let Some(presets) = &presets {
-                show_presets(ui, &presets_label, presets, values, &mut preset_events);
+                let rename_clash = &mut cx.memory::<PresetRenameClash>().0;
+                show_presets(ui, &presets_label, presets, values, &mut preset_events, rename_clash);
             }
             if let Some(canvas) = canvas {
                 cx.keep_view_open(canvas);
@@ -1002,13 +1028,7 @@ impl<'a> ParamDialog<'a> {
                 show_host_notes(ui, &host_notes, &host_note_keys);
             }
             *cx.memory::<Live>() = live.clone();
-            *cx.memory::<FooterToggles>() = FooterToggles {
-                owner: Some(footer_owner),
-                buttons: footer_rows
-                    .iter()
-                    .map(|param| (param.key.clone(), footer_toggle(param, values.bool(&param.key).unwrap_or(false), param.enabled(values))))
-                    .collect(),
-            };
+            *cx.memory::<FooterToggles>() = FooterToggles::from_rows(footer_owner, &footer_rows, values);
             // OK and Enter wait while a row's text does not parse, and in the pass a typed value past a row's range was
             // clamped: the Enter or click that left the field shows the range alert over the open dialog, as the
             // reference does, rather than also answering OK with the clamped value (and losing the alert with the dialog).
@@ -1026,7 +1046,7 @@ impl<'a> ParamDialog<'a> {
         let pressed = extra.filter(|(_, button)| !button.closes()).map(|(id, _)| id.clone());
         // Footer and row buttons share one channel. The rows' own slot is emptied, so a host that absorbs the rows
         // files the press once.
-        let action = rows.as_mut().and_then(|rows: &mut ParamRowsOutput| rows.action.take()).or(pressed);
+        let action = rows.as_mut().and_then(|rows: &mut ParamRowsOutput| rows.action.take()).or_else(|| pressed.clone());
         let help_link = rows.as_ref().and_then(|rows| rows.help_link.clone());
         // A read-only dialog answers with no values, whichever way it closes.
         let mut result = if read_only {
@@ -1042,6 +1062,7 @@ impl<'a> ParamDialog<'a> {
             scope,
             accepted_tab,
             accepting_button,
+            footer_action: pressed,
             response: shown.response,
             closed: shown.closed,
             result,
@@ -1069,18 +1090,47 @@ fn reset_target(opened: &DialogFields, reset_to: Option<&DialogFields>) -> Dialo
     values
 }
 
+#[derive(Clone, Default)]
+struct PresetRenameClash(bool);
+
 /// The presets row above the rows: a pick writes the preset's values over `values` as one edit, and the presets made,
 /// renamed or deleted come back in `events` for the host to store.
-fn show_presets(ui: &mut Ui, label: &Label, presets: &ParamPresets<'_>, values: &mut DialogFields, events: &mut Vec<NamedPresetEvent<String>>) {
+fn show_presets(
+    ui: &mut Ui,
+    label: &Label,
+    presets: &ParamPresets<'_>,
+    values: &mut DialogFields,
+    events: &mut Vec<NamedPresetEvent<String>>,
+    rename_clash: &mut bool,
+) {
     let current = presets.values.iter().find(|(_, preset)| preset_applies(preset, values)).map(|(name, _)| name.clone());
-    let source = PresetSource::listed(presets.rows);
+    #[derive(crate::contract::MemoProps)]
+    struct Listed<'a> {
+        rows: &'a [PresetRow<String>],
+        built_in: &'a [String],
+        name_taken: Label,
+    }
+    let editable = |listed: &Listed<'_>, key: &String| !listed.built_in.contains(key);
+    let rename_problem = |listed: &Listed<'_>, key: &String, name: &str| {
+        let name = name.trim().to_lowercase();
+        let used = listed.built_in.iter().any(|built_in| built_in.trim().to_lowercase() == name)
+            || listed.rows.iter().any(|row| row.key != *key && row.label.trim().to_lowercase() == name);
+        used.then(|| listed.name_taken.clone())
+    };
+    let source = PresetSource::new(
+        Listed { rows: presets.rows, built_in: presets.built_in, name_taken: Env::of(ui).words::<PresetWords>().name_taken.clone() },
+        PresetFns::new(|listed: &Listed<'_>, _| listed.rows.to_vec()).can_rename(editable).can_delete(editable).rename_problem(rename_problem),
+    );
     let picker = PresetPicker::new(label.clone(), Bind::given(current), &source, Bind::kept()).field(PickerField::Name);
     let taken: Vec<&str> = presets.built_in.iter().map(String::as_str).chain(presets.rows.iter().map(|row| row.label.as_str())).collect();
     let check = NameCheck::new(taken, |taken, name| {
         let name = name.to_lowercase();
-        taken.iter().any(|other| other.to_lowercase() == name).then_some(PresetError::NameTaken)
+        taken.iter().any(|other| other.trim().to_lowercase() == name).then_some(PresetError::NameTaken)
     });
     let shown = NamedPresetRow::new(label.clone(), picker).check_name(check).built_in(|name: &String| presets.built_in.contains(name)).show(ui);
+    if !shown.events.is_empty() {
+        *rename_clash = false;
+    }
     for event in shown.events {
         match event {
             NamedPresetEvent::Apply(name) => {
@@ -1091,6 +1141,29 @@ fn show_presets(ui: &mut Ui, label: &Label, presets: &ParamPresets<'_>, values: 
             event @ (NamedPresetEvent::Create { .. } | NamedPresetEvent::Rename { .. } | NamedPresetEvent::Delete(_)) => events.push(event),
             _ => {}
         }
+    }
+    // Browser actions identify their row by name even when it cannot be applied.
+    for event in shown.picker {
+        match event {
+            PresetEvent::Rename { key, text, .. } if !presets.built_in.contains(&key) => {
+                let name = text.to_lowercase();
+                let used = presets.built_in.iter().any(|built_in| built_in.trim().to_lowercase() == name)
+                    || presets.rows.iter().any(|row| row.key != key && row.label.trim().to_lowercase() == name);
+                *rename_clash = used;
+                if !used {
+                    events.push(NamedPresetEvent::Rename { key, text });
+                }
+            }
+            PresetEvent::Delete(key) if !presets.built_in.contains(&key) => {
+                *rename_clash = false;
+                events.push(NamedPresetEvent::Delete(key));
+            }
+            _ => {}
+        }
+    }
+    if *rename_clash {
+        let words = Env::of(ui).words::<PresetWords>();
+        Notice::new(Tone::Info, words.name_taken.clone()).layout(NoticeLayout::Inline).announce(Politeness::Polite).show(ui);
     }
 }
 
@@ -1151,7 +1224,7 @@ struct Footing {
 
 /// The current labels and enablement of the generated footer buttons, from this dialog's body.
 #[derive(Clone, Default)]
-struct FooterToggles {
+pub(super) struct FooterToggles {
     owner: Option<Id>,
     buttons: Vec<(String, FooterButton)>,
 }
@@ -1185,7 +1258,35 @@ fn footer_flips<R>(ctx: &Context, f: impl FnOnce(&mut FooterFlips) -> R) -> R {
     )
 }
 
-fn footer_toggle(param: &Param, on: bool, enabled: bool) -> FooterButton {
+impl FooterToggles {
+    pub(super) fn apply(ctx: &Context, owner: egui::Id, rows: &[&Param], values: &mut DialogFields) {
+        if !rows.is_empty()
+            && !crate::runtime::measure::active(ctx)
+            && let Some(flip) = footer_flips(ctx, |flips| flips.ready.remove(&owner))
+            && let Some(param) = rows.iter().find(|param| param.key == flip && param.visible(values) && param.enabled(values))
+        {
+            let before = values.get(&flip).cloned();
+            let on = values.bool(&flip).unwrap_or(false);
+            values.set(flip, FieldValue::Bool(!on));
+            param.changed(before.as_ref(), values);
+        }
+    }
+
+    pub(super) fn from_rows(owner: egui::Id, rows: &[&Param], values: &DialogFields) -> Self {
+        Self {
+            owner: Some(owner),
+            buttons: rows
+                .iter()
+                .map(|param| {
+                    let toggle = footer_toggle(param, values.bool(&param.key).unwrap_or(false), param.enabled(values)).shown(param.visible(values));
+                    (param.key.clone(), toggle)
+                })
+                .collect(),
+        }
+    }
+}
+
+pub(super) fn footer_toggle(param: &Param, on: bool, enabled: bool) -> FooterButton {
     let label = param.footer_on().filter(|_| on).unwrap_or_else(|| param.label.clone());
     let tag = crate::runtime::memory::unique(("paramDialog.footer", &param.key));
     FooterButton::new(label, DialogRole::Other).tagged(tag).stays_open(true).enabled(enabled)
@@ -1226,6 +1327,14 @@ pub(super) fn extra_button(button: FooterButton) -> FooterButton {
     if button.role() == DialogRole::Alternative { button } else { button.stays_open(true) }
 }
 
+/// `button` with `hint`, when there is one, as its tooltip.
+pub(super) fn hinted(button: FooterButton, hint: Option<&Label>) -> FooterButton {
+    match hint {
+        Some(hint) => button.tooltip(hint.clone()),
+        None => button,
+    }
+}
+
 /// The two footer buttons of a dialog whose Cancel turns into Reset while Alt is held. Reset restores the values from
 /// when the dialog opened and keeps the dialog open (`FooterButton::stays_open`). The dialog takes them through
 /// `Dialog::buttons`, so close reasons, `close_guard`, Enter and `DialogOutput::picked` work as for any other buttons;
@@ -1245,6 +1354,7 @@ pub(super) fn extra_button(button: FooterButton) -> FooterButton {
 pub struct ResetFooter {
     resetting: bool,
     cancel: Label,
+    cancel_hint: Option<Label>,
     reset: Label,
     extra: Vec<FooterButton>,
     holding: bool,
@@ -1260,11 +1370,19 @@ impl ResetFooter {
         ResetFooter {
             resetting: alt_resets && crate::runtime::pointer::mods(ui.ctx()).alt,
             cancel: cancel.unwrap_or_else(|| env.words::<CommonWords>().cancel.clone()),
+            cancel_hint: None,
             reset: env.words::<ParamDialogWords>().reset.clone(),
             extra: Vec::new(),
             holding: false,
             places: None,
         }
+    }
+
+    /// The tooltip of the second button while it is Cancel, not Reset.
+    #[must_use]
+    pub fn cancel_hint(mut self, hint: impl Into<Label>) -> Self {
+        self.cancel_hint = Some(hint.into());
+        self
     }
 
     /// Stands the accepting button at `accept` and the second one (Cancel or Reset) at `second` in a footer row that
@@ -1313,9 +1431,12 @@ impl ResetFooter {
     /// while `changed`) or Cancel.
     pub fn buttons(&self, accept: FooterButton, changed: bool) -> [FooterButton; 2] {
         let second = if self.resetting {
-            FooterButton::new(self.reset.clone(), DialogRole::Other).stays_open(true).enabled(changed)
+            FooterButton::new(self.reset.clone(), DialogRole::Other)
+                .tagged(crate::runtime::memory::unique("dialog.reset-footer"))
+                .stays_open(true)
+                .enabled(changed)
         } else {
-            FooterButton::new(self.cancel.clone(), DialogRole::Cancel).key("cancel")
+            hinted(FooterButton::new(self.cancel.clone(), DialogRole::Cancel).key("cancel"), self.cancel_hint.as_ref())
         };
         match self.places {
             Some((at_accept, at_second)) => [accept.start_place(at_accept), second.start_place(at_second)],
@@ -1366,7 +1487,7 @@ impl ResetFooter {
                 }
             })
             .on_pick(move |button, cx| {
-                if pick.resetting() && button.role() == DialogRole::Other && *button.label() == pick.reset {
+                if pick.resetting() && button.tag() == Some(crate::runtime::memory::unique("dialog.reset-footer")) {
                     restore(cx);
                     crate::runtime::frame::request_repaint(cx.memory.ctx());
                 }
@@ -1413,6 +1534,8 @@ struct DialogRows<'p> {
     place: SharedRows,
     patterns: Option<&'p PresetSource<'p, String>>,
     preview_colors: &'p [(String, Srgba)],
+    /// The color the color rows draw in place of theirs ([`ParamDialog::drawn_colors`]).
+    drawn_colors: Option<&'p DrawnColors>,
     field_refusals: &'p [(String, Label)],
     sliders: SliderFieldLayout,
     /// The label scheme the layout sets for the rows.
@@ -1441,6 +1564,9 @@ impl DialogRows<'_> {
             .after_slider(AfterSlider::FocusNumber)
             .radios(self.radios)
             .read_only(self.read_only || read_only);
+        if let Some(drawn) = self.drawn_colors {
+            rows = rows.drawn_colors(drawn);
+        }
         if let Some(source) = self.patterns {
             rows = rows.patterns(source);
         }
@@ -1669,6 +1795,9 @@ pub struct HostedParamDialog {
     fields: DialogFields,
     build: Box<Build>,
     requests: HostRequests,
+    /// The drawn color the host last gave ([`StackDialog::drawn_colors`]), over the one `build` gives; `None` until the
+    /// host gives one.
+    drawn_colors: Option<Option<DrawnColors>>,
     /// The last range alert a row raised, with its title and the env the dialog showed in (which words it), until the
     /// host takes it.
     range_alert: Option<(Label, RangeAlert, Env)>,
@@ -1826,6 +1955,7 @@ impl HostedParamDialog {
             fields,
             build: Box::new(build),
             requests: HostRequests::new(),
+            drawn_colors: None,
             range_alert: None,
             previews,
             preview_on: true,
@@ -2431,6 +2561,9 @@ impl StackDialog for HostedParamDialog {
             .answers(answers)
             .preview_colors(self.requests.previewed_colors().to_vec())
             .field_refusals(self.field_refusals.clone());
+        if let Some(drawn) = &self.drawn_colors {
+            dialog = dialog.drawn_colors(drawn.clone());
+        }
         // A refusal the host keeps holds OK off with its reason whatever the values are.
         if let Some((reason, _)) = self.held.refusal().filter(|_| self.held.refusal_blocks()) {
             dialog = dialog.ok_enabled(false).ok_reason(reason.clone());
@@ -2657,5 +2790,10 @@ impl StackDialog for HostedParamDialog {
     /// Shows a child picker's live colour in the colour row `key`, as [`HostedParamDialog::preview_color`] does.
     fn preview_color(&mut self, key: &str, color: Option<craft_theme::Srgba>) {
         self.requests.preview_color(key, color);
+    }
+
+    /// Draws the color rows in the host's color from the next pass on ([`ParamDialog::drawn_colors`]).
+    fn drawn_colors(&mut self, drawn: Option<DrawnColors>) {
+        self.drawn_colors = Some(drawn);
     }
 }
