@@ -2,8 +2,8 @@
 //! GIMP XCF (`.xcf`, `.xcf.gz`), read. Layout from the public specification
 //! (<https://developer.gimp.org/core/standards/xcf/>, versions 0 to 26): a header, image
 //! properties, then pointers to layer, channel and path structures; each drawable's pixels sit in
-//! 64×64 tiles, uncompressed, RLE-coded or zlib-coded. Written from the specification and from
-//! files GIMP 3.2 writes; no GIMP code.
+//! 64×64 tiles, uncompressed, RLE-coded or zlib-coded. See the crate's
+//! `clean-room/tile-decoding.md` for the derivation, evidence and pending review.
 //!
 //! - [`Xcf::parse`] reads the header, the image properties and every layer's structure into an
 //!   [`Image`]: no pixel is decoded.
@@ -17,7 +17,9 @@
 
 #[cfg(test)]
 mod tests;
+mod tile_framing;
 mod tiles;
+mod zlib_tile;
 
 use std::cell::Cell;
 use std::collections::HashMap;
@@ -661,7 +663,7 @@ impl<'a> Xcf<'a> {
 
     /// Decodes the pixels of layer `index` of [`Image::layers`]; `None` for a layer that has
     /// none (a group). The decoded samples (4 bytes each) are taken from `budget` before
-    /// anything is allocated. `keep_going` is asked every 64 tiles.
+    /// anything is allocated. `keep_going` is checked before work and during tile traversal.
     pub fn layer_pixels(&self, index: usize, budget: &mut usize, keep_going: &dyn Fn() -> bool) -> Result<Option<Pixels>> {
         let layer = self.image.layers.get(index).ok_or_else(|| invalid("no such layer"))?;
         if layer.hierarchy == 0 {
@@ -711,6 +713,9 @@ impl<'a> Xcf<'a> {
     /// Reads a hierarchy: the first level's tiles into floats, `source_channels` as stored
     /// (indexed pixels expand to RGB here).
     fn hierarchy(&self, hptr: usize, source_channels: usize, indexed: bool, budget: &mut usize, keep_going: &dyn Fn() -> bool) -> Result<Pixels> {
+        if !keep_going() {
+            return Err(Error::Cancelled);
+        }
         let precision = self.image.precision;
         let mut c = self.c.at(hptr);
         let (w, h, bpp) = (c.u32()?, c.u32()?, c.u32()? as usize);
@@ -726,31 +731,32 @@ impl<'a> Xcf<'a> {
         let bytes = count.checked_mul(4).ok_or_else(|| invalid("drawable overflow"))?;
         *budget = budget.checked_sub(bytes).ok_or_else(|| invalid("the layers exceed the pixel limit"))?;
         let lptr = c.ptr()?;
+        if lptr == hptr {
+            return Err(invalid("a hierarchy cannot be its own level"));
+        }
         let mut l = self.c.at(lptr);
         if (l.u32()?, l.u32()?) != (w, h) {
             return Err(invalid("the level does not match its hierarchy"));
         }
         let across = w.div_ceil(TILE) as usize;
         let down = h.div_ceil(TILE) as usize;
-        let mut tiles = Vec::with_capacity(across * down);
-        for _ in 0..across * down {
-            let p = l.ptr()?;
-            if p == 0 {
-                return Err(invalid("the tile list ends before every tile"));
-            }
-            tiles.push(p);
+        let pointer_bytes = if c.wide { 8 } else { 4 };
+        let tiles = tile_framing::read(self.c.b, hptr..c.pos, lptr, pointer_bytes, across * down, keep_going)?;
+        if !keep_going() {
+            return Err(Error::Cancelled);
         }
-        let mut data = vec![0.0f32; count];
+        let mut data = Vec::new();
+        data.try_reserve_exact(count).map_err(|_| invalid("not enough memory for drawable samples"))?;
+        data.resize(count, 0.0f32);
         let stride = w as usize * channels;
         let side = TILE as usize;
-        for (i, &at) in tiles.iter().enumerate() {
+        for (i, range) in tiles.ranges().enumerate() {
             if i % 64 == 0 && !keep_going() {
                 return Err(Error::Cancelled);
             }
             let (tx, ty) = (i % across, i / across);
             let (tw, th) = ((w as usize - tx * side).min(side), (h as usize - ty * side).min(side));
-            let end = tiles.get(i + 1).copied().filter(|&n| n > at).unwrap_or(self.c.b.len());
-            let input = self.c.b.get(at..end.min(self.c.b.len())).ok_or_else(|| invalid("a tile pointer is outside the file"))?;
+            let input = self.c.b.get(range).ok_or_else(|| invalid("a tile range is outside the file"))?;
             let raw = tiles::decode(input, self.image.compression, bpp, tw * th)?;
             for (py, row) in raw.chunks_exact(tw * bpp).enumerate() {
                 let start = (ty * side + py) * stride + tx * side * channels;

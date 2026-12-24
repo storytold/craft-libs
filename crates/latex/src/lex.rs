@@ -43,6 +43,18 @@ const MATH_ENVS: &[&str] = &[
     "eqnarray*",
 ];
 
+// Each byte read while looking for the `}` after `\begin{` or `\end{`.
+#[cfg(test)]
+std::thread_local! {
+    pub(super) static ENV_NAME_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Counts one byte read while looking for an environment name's `}`.
+fn env_name_read() {
+    #[cfg(test)]
+    ENV_NAME_READS.with(|reads| reads.set(reads.get().saturating_add(1)));
+}
+
 struct Lexer<'a> {
     s: &'a str,
     i: usize,
@@ -130,7 +142,7 @@ impl Lexer<'_> {
         self.bump();
         // Only the next 65 bytes are searched: looking through the rest of the file for a `}`
         // made a run of unclosed `\\begin{` quadratic.
-        let Some(end) = self.rest().bytes().take(65).position(|b| b == b'}') else {
+        let Some(end) = self.rest().bytes().take(65).inspect(|_| env_name_read()).position(|b| b == b'}') else {
             // Unclosed or overlong: leave the `{` to be read as ordinary input.
             self.i = save;
             return None;

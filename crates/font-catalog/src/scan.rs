@@ -3,8 +3,13 @@
 
 use std::path::{Path, PathBuf};
 
+use skrifa::MetadataProvider;
+use skrifa::raw::tables::name::{Name, NameRecord};
 use skrifa::raw::{FileRef, TableProvider};
-use skrifa::{MetadataProvider, string::StringId};
+use skrifa::string::{LocalizedString, StringId};
+
+use crate::FontFileError;
+use crate::confined::{self, Confinement, FoundIn};
 
 /// Where a face comes from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -30,6 +35,33 @@ pub struct LocalizedName {
     pub language: Option<String>,
     /// The name.
     pub name: String,
+}
+
+/// The face's glyph representation, preferring the first of its outline tables found.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum Outlines {
+    /// `glyf` table.
+    TrueType,
+    /// `CFF ` table.
+    Cff,
+    /// `CFF2` table.
+    Cff2,
+    /// `VARC` table (composite variable glyphs).
+    Composite,
+    /// A face without outlines that provides color bitmap strikes for an app that supports them.
+    ColorBitmap,
+}
+
+impl Outlines {
+    /// The outlines of a face that has the tables `has` reports, in the order of the outline
+    /// tables: `glyf`, `CFF `, `CFF2`, `VARC`. Returns `None` when it has none. Default catalog
+    /// discovery only includes faces with outlines in these tables.
+    pub(crate) fn of(has: impl Fn(&[u8; 4]) -> bool) -> Option<Self> {
+        [(b"glyf", Self::TrueType), (b"CFF ", Self::Cff), (b"CFF2", Self::Cff2), (b"VARC", Self::Composite)]
+            .into_iter()
+            .find_map(|(tag, kind)| has(tag).then_some(kind))
+    }
 }
 
 /// One face of an installed or added font: one face of a file, or one named instance of a
@@ -65,12 +97,25 @@ pub struct FaceInfo {
     pub variations: Vec<([u8; 4], f32)>,
     /// The face has variation axes.
     pub variable: bool,
+    /// The kind of glyphs the face draws.
+    pub outlines: Outlines,
     /// The OS/2 `fsType` embedding permissions (0 without an OS/2 table).
     pub fs_type: u16,
     /// The OS/2 code page bits (`ulCodePageRange1`, `ulCodePageRange2`).
     pub code_pages: [u32; 2],
+    /// The OS/2 `usWeightClass` as the file states it; `None` without an OS/2 table. A named instance has its file's.
+    pub weight_class: Option<u16>,
+    /// The OS/2 `sFamilyClass` (high byte: the IBM class; 0 without an OS/2 table).
+    pub family_class: i16,
+    /// The OS/2 PANOSE digits (all 0 without an OS/2 table).
+    pub panose: [u8; 10],
+    /// The `post` table marks the face fixed-pitch.
+    pub fixed_pitch: bool,
     /// The file the face is in; `None` for a face added as bytes.
     pub path: Option<PathBuf>,
+    /// The size in bytes of the file when it was scanned; `None` for a face added as bytes. A caller that draws with the
+    /// face checks it before loading, so no file system read happens while it paints.
+    pub file_bytes: Option<u64>,
     /// The face's number in its file: its index in a collection (0 in a single font), or for a
     /// Mac suitcase font the number of its `sfnt` resource.
     pub index: u32,
@@ -78,6 +123,85 @@ pub struct FaceInfo {
     pub source: Source,
     /// For a face added as bytes: which of the catalog's added blobs holds it.
     pub(crate) blob: Option<u64>,
+    pub(crate) indexed_stamp: IndexedStamp,
+    /// The platform does not list the face as available ([`FaceInfo::is_hidden`]).
+    pub(crate) hidden: bool,
+    /// The confined folders its file was found in, which it is read from.
+    pub(crate) found_in: FoundIn,
+}
+
+impl FaceInfo {
+    /// Whether the platform leaves the face out of its list of available fonts: a face the scan found in a
+    /// font folder that no complete lister named ([`crate::Catalog::with_complete_lister`]). Font lists leave
+    /// it out ([`crate::Catalog::listed_families`]), while lookups by name still find it.
+    pub fn is_hidden(&self) -> bool {
+        self.hidden
+    }
+
+    /// A number that changes when the face's file is saved again (its size or modification time), as the catalog
+    /// last read the file; `None` for a face added as bytes or one whose file the catalog has no record of.
+    pub fn file_revision(&self) -> Option<u64> {
+        self.indexed_stamp.observed()
+    }
+
+    /// Opens the face's file, for a caller that reads it itself in place of [`crate::Catalog::load`]. Opening
+    /// [`FaceInfo::path`] again can give another file than the scan found. This gives the file only when what was opened
+    /// is a regular file and, for a face found in a confined folder ([`crate::Catalog::set_confined_dirs`]), one inside a
+    /// confined folder. It doesn't wait for a writer when the path names a FIFO. A Mac suitcase font's own data is empty:
+    /// its fonts are in the resource fork, which [`crate::Catalog::load`] reads.
+    ///
+    /// # Errors
+    ///
+    /// [`FontFileError::Gone`] for a face added as bytes, [`FontFileError::NotAFont`] when the path names something
+    /// other than a regular file, and [`FontFileError::Io`] when the file can't be opened, or is outside the confined
+    /// folders (`PermissionDenied`).
+    pub fn open_file(&self) -> Result<std::fs::File, FontFileError> {
+        let path = self.path.as_deref().filter(|_| self.blob.is_none()).ok_or(FontFileError::Gone)?;
+        confined::open_font(path, self.confinement())
+    }
+
+    pub(crate) fn confinement(&self) -> Option<&Confinement> {
+        self.found_in.0.as_ref()
+    }
+
+    /// Whether the face's file is still the one the catalog read the face from (its size and modification time), so
+    /// what a caller has just read from the file belongs to this face. Looks at the file's metadata. True for a face
+    /// added as bytes; false when the file is gone, or when it changed while the catalog read it.
+    pub fn is_file_current(&self) -> bool {
+        let Some(path) = &self.path else { return true };
+        self.indexed_stamp.for_fallback().is_some_and(|indexed| crate::catalog::FileStamp::now(path).is_some_and(|now| now.hash() == indexed))
+    }
+}
+
+/// The file version recorded by the catalog. `FaceInfo` equality compares the face's metadata.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) enum IndexedStamp {
+    #[default]
+    Unknown,
+    Changed(u64),
+    Verified(u64),
+}
+
+impl IndexedStamp {
+    pub(crate) fn observed(self) -> Option<u64> {
+        match self {
+            Self::Unknown => None,
+            Self::Changed(stamp) | Self::Verified(stamp) => Some(stamp),
+        }
+    }
+
+    pub(crate) fn for_fallback(self) -> Option<u64> {
+        match self {
+            Self::Verified(stamp) => Some(stamp),
+            Self::Unknown | Self::Changed(_) => None,
+        }
+    }
+}
+
+impl PartialEq for IndexedStamp {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
 }
 
 /// A face record with the normalized names it answers to.
@@ -85,6 +209,9 @@ pub struct FaceInfo {
 pub(crate) struct Face {
     pub info: FaceInfo,
     pub keys: Keys,
+    /// Whether it is in a font store file that the store's manifest doesn't list, such as an
+    /// earlier build of a font that another program held open during the update.
+    pub unlisted: bool,
 }
 
 /// Every name a face answers to besides its family and style, normalized ([`norm`]).
@@ -106,9 +233,6 @@ const MAX_INSTANCES: usize = 512;
 pub(crate) const MAX_FACES: u32 = 256;
 /// The largest table the scan reads.
 const MAX_TABLE: u32 = 1 << 20;
-/// Tables holding outlines a renderer draws. A face with none of them (outlines in Apple's `hvgl`
-/// table, bitmaps only) draws nothing and is left out.
-const OUTLINE_TABLES: [&[u8; 4]; 4] = [b"glyf", b"CFF ", b"CFF2", b"VARC"];
 
 pub(crate) fn norm(s: &str) -> String {
     s.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()
@@ -166,8 +290,171 @@ fn width_class_percent(class: u16) -> Option<f32> {
     PERCENT.get(usize::from(class).checked_sub(1)?).copied()
 }
 
+/// The first of `ids` the font names: its best English string, else its first string (the order
+/// skrifa's `english_or_first` prefers), skipping records that read as empty. At most
+/// [`MAX_NAME_RECORDS`] records are decoded per ID, and past them one en-US record.
 fn name(font: &skrifa::FontRef<'_>, ids: &[StringId]) -> Option<String> {
-    ids.iter().find_map(|id| font.localized_strings(*id).english_or_first().map(|s| s.to_string()).filter(|s| !s.is_empty()))
+    ids.iter().find_map(|id| {
+        let mut best: Option<(u8, String)> = None;
+        // Records already read as empty, so records sharing their bytes and encoding are not
+        // decoded again, and the number of records decoded, which is capped.
+        let mut empty = std::collections::HashSet::new();
+        let mut decoded = 0usize;
+        for (language, record) in name_entries(font, *id) {
+            let rank = match language.as_deref() {
+                Some("en-US") => 4,
+                Some("en") => 3,
+                None => 2,
+                // Any other language counts only as the first non-empty record.
+                _ => 1,
+            };
+            // Decode a record only when it could beat the best so far: a hostile `name` table
+            // may point thousands of records at the same huge string.
+            if best.as_ref().is_some_and(|(b, _)| rank <= *b) {
+                continue;
+            }
+            // A record with no bytes reads as empty without decoding, so it costs nothing and
+            // does not count against the cap.
+            if record.record.length() == 0 {
+                continue;
+            }
+            let key = record.key();
+            if empty.contains(&key) {
+                continue;
+            }
+            // A hostile table can give each record its own overlapping long string. Past the cap
+            // only the next en-US record is decoded: the one record skrifa's `english_or_first`
+            // would read.
+            let past_cap = decoded == MAX_NAME_RECORDS;
+            if past_cap && rank < 4 {
+                continue;
+            }
+            if past_cap {
+                let text = record.text();
+                if text.is_empty() {
+                    break;
+                }
+                return Some(text);
+            }
+            decoded += 1;
+            let text = record.text();
+            if text.is_empty() {
+                empty.insert(key);
+                continue;
+            }
+            if rank == 4 {
+                return Some(text);
+            }
+            best = Some((rank, text));
+        }
+        best.map(|(_, text)| text)
+    })
+}
+
+/// One `name` record of a given name ID, not yet decoded.
+struct NameEntry<'a> {
+    table: Name<'a>,
+    record: NameRecord,
+}
+
+impl NameEntry<'_> {
+    /// What the record's text depends on: its platform, encoding and stored bytes.
+    fn key(&self) -> (u16, u16, u32, u16) {
+        (self.record.platform_id(), self.record.encoding_id(), self.record.string_offset().to_u32(), self.record.length())
+    }
+
+    /// The record's text. Unicode and Mac Roman records read through skrifa; records in the
+    /// legacy Chinese, Japanese and Korean encodings ([`legacy_encoding`]) are decoded here,
+    /// since skrifa reads them as empty (a Chinese font may name its Chinese family only in a
+    /// GBK record). A record in any other encoding, or with bytes its encoding doesn't allow,
+    /// reads as empty.
+    fn text(&self) -> String {
+        match legacy_encoding(self.record.platform_id(), self.record.encoding_id()) {
+            Some(encoding) => {
+                record_bytes(&self.table, &self.record).map(|bytes| decode_legacy(bytes, self.record.platform_id(), encoding)).unwrap_or_default()
+            }
+            None => LocalizedString::new(&self.table, &self.record).to_string(),
+        }
+    }
+}
+
+/// The records of name `id`, in table order, each as its BCP 47 language (when the font says)
+/// and the record, whose text is decoded only on request ([`NameEntry::text`]).
+fn name_entries<'a>(font: &skrifa::FontRef<'a>, id: StringId) -> impl Iterator<Item = (Option<String>, NameEntry<'a>)> {
+    let table = font.name().ok();
+    let records: &[NameRecord] = table.as_ref().map(|t| t.name_record()).unwrap_or_default();
+    records.iter().filter(move |r| r.name_id() == id).filter_map(move |r| {
+        let table = table.clone()?;
+        let language = LocalizedString::new(&table, r).language().map(str::to_owned);
+        Some((language, NameEntry { table, record: *r }))
+    })
+}
+
+/// The records of name `id`, in table order, each as its BCP 47 language (when the font says)
+/// and its decoded text.
+fn name_records<'a>(font: &skrifa::FontRef<'a>, id: StringId) -> impl Iterator<Item = (Option<String>, String)> {
+    name_entries(font, id).map(|(language, record)| (language, record.text()))
+}
+
+/// The encoding of a name record in one of the legacy double-byte encodings, from its platform
+/// and encoding IDs (OpenType `name` table: Macintosh 1, 2, 3 and 25; Windows 2 to 5). Johab
+/// (Windows 6) has no decoder here and reads as empty, as before.
+fn legacy_encoding(platform_id: u16, encoding_id: u16) -> Option<&'static encoding_rs::Encoding> {
+    match (platform_id, encoding_id) {
+        (1, 1) | (3, 2) => Some(encoding_rs::SHIFT_JIS),
+        (1, 2) | (3, 4) => Some(encoding_rs::BIG5),
+        (1, 3) | (3, 5) => Some(encoding_rs::EUC_KR),
+        (1, 25) | (3, 3) => Some(encoding_rs::GBK),
+        _ => None,
+    }
+}
+
+/// The stored bytes of `record`; `None` when they lie outside the table.
+fn record_bytes<'a>(table: &Name<'a>, record: &NameRecord) -> Option<&'a [u8]> {
+    let start = usize::try_from(record.string_offset().to_u32()).ok()?;
+    let end = start.checked_add(usize::from(record.length()))?;
+    table.string_data().as_bytes().get(start..end)
+}
+
+/// The text of a legacy-encoded record on `platform`. Windows stores each character as a 16-bit
+/// value, a single-byte character with a zero high byte, and some Windows records store the plain
+/// byte string: a record with no zero byte is read as that string, any other as 16-bit codes, each
+/// decoded on its own. No byte of a double-byte character is zero, so a code with a zero low byte,
+/// apart from trailing zero padding, a code that does not decode on its own, or half a code gives no
+/// name. Macintosh records store the plain byte string, read as stored apart from trailing
+/// zero padding: a zero byte inside one is no character, so the record reads as empty rather than
+/// joining the bytes around it into one. Empty when the bytes are not valid in `encoding`: a wrong
+/// guess shows no name rather than a garbled one.
+fn decode_legacy(bytes: &[u8], platform: u16, encoding: &'static encoding_rs::Encoding) -> String {
+    let decode = |bytes: &[u8]| encoding.decode_without_bom_handling_and_without_replacement(bytes).map(|text| text.into_owned());
+    if platform == 1 {
+        let end = bytes.iter().rposition(|b| *b != 0).map_or(0, |i| i + 1);
+        let text = &bytes[..end];
+        if text.contains(&0) {
+            return String::new();
+        }
+        return decode(text).unwrap_or_default();
+    }
+    if !bytes.contains(&0) {
+        return decode(bytes).unwrap_or_default();
+    }
+    let (codes, rest) = bytes.as_chunks::<2>();
+    if !rest.is_empty() {
+        return String::new();
+    }
+    // Each code is decoded on its own, so a code holding half a character (a lone lead byte such
+    // as 0081) gives no name instead of joining with the next code into a character.
+    let end = codes.iter().rposition(|code| *code != [0, 0]).map_or(0, |i| i + 1);
+    let mut text = String::with_capacity(end * 2);
+    for &[high, low] in &codes[..end] {
+        if low == 0 {
+            return String::new();
+        }
+        let code = [high, low];
+        let Some(decoded) = decode(if high == 0 { &code[1..] } else { &code[..] }) else { return String::new() };
+        text.push_str(&decoded);
+    }
+    text
 }
 
 /// Name records read per name ID. A font has one per platform and language, a few dozen at most;
@@ -184,8 +471,7 @@ const MAX_LEGACY_PAIRS: usize = 256;
 /// [`MAX_NAMES`], from the first [`MAX_NAME_RECORDS`] records).
 fn localized(font: &skrifa::FontRef<'_>, id: StringId) -> Vec<(Option<String>, String)> {
     let mut out: Vec<(Option<String>, String)> = Vec::new();
-    for s in font.localized_strings(id).take(MAX_NAME_RECORDS) {
-        let entry = (s.language().map(str::to_owned), s.to_string());
+    for entry in name_records(font, id).take(MAX_NAME_RECORDS) {
         if !entry.1.is_empty() && !out.contains(&entry) {
             out.push(entry);
             if out.len() == MAX_NAMES {
@@ -200,8 +486,7 @@ fn localized(font: &skrifa::FontRef<'_>, id: StringId) -> Vec<(Option<String>, S
 /// first [`MAX_NAME_RECORDS`] records), so many language tags sharing one text cannot crowd out another.
 fn all_names(font: &skrifa::FontRef<'_>, id: StringId) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
-    for s in font.localized_strings(id).take(MAX_NAME_RECORDS) {
-        let text = s.to_string();
+    for (_, text) in name_records(font, id).take(MAX_NAME_RECORDS) {
         if !text.is_empty() && !out.contains(&text) {
             out.push(text);
             if out.len() == MAX_NAMES {
@@ -220,7 +505,7 @@ fn sort_dedup(v: &mut Vec<String>) {
 
 /// The faces `font` (face `index` of its file) offers: the face itself, then the named instances
 /// of a variable font. Empty when it has no family name.
-pub(crate) fn font_faces(font: &skrifa::FontRef<'_>, index: u32, path: Option<&Path>, source: Source) -> Vec<Face> {
+pub(crate) fn font_faces(font: &skrifa::FontRef<'_>, outlines: Outlines, index: u32, path: Option<&Path>, source: Source) -> Vec<Face> {
     let Some(family) = name(font, &[StringId::TYPOGRAPHIC_FAMILY_NAME, StringId::FAMILY_NAME]) else { return vec![] };
     let style = name(font, &[StringId::TYPOGRAPHIC_SUBFAMILY_NAME, StringId::SUBFAMILY_NAME]).unwrap_or_else(|| "Regular".into());
     let typo_family = localized(font, StringId::TYPOGRAPHIC_FAMILY_NAME);
@@ -231,8 +516,10 @@ pub(crate) fn font_faces(font: &skrifa::FontRef<'_>, index: u32, path: Option<&P
     // `name` read past the record cap `localized` keeps, so it decides whether a typographic family exists.
     let has_typo_family = name(font, &[StringId::TYPOGRAPHIC_FAMILY_NAME]).is_some();
     let family_records = if has_typo_family { &typo_family } else { &legacy_family };
+    // A language the typographic records leave out keeps its legacy name (`宋体` beside an English-only typographic `SimSun`).
+    let legacy_only = legacy_family.iter().filter(|(language, _)| has_typo_family && !typo_family.iter().any(|(l, _)| l == language));
     let mut localized_families: Vec<LocalizedName> = Vec::new();
-    for (language, n) in family_records {
+    for (language, n) in family_records.iter().chain(legacy_only) {
         if *n != family && !localized_families.iter().any(|l| l.name == *n) {
             localized_families.push(LocalizedName { language: language.clone(), name: n.clone() });
         }
@@ -281,6 +568,15 @@ pub(crate) fn font_faces(font: &skrifa::FontRef<'_>, index: u32, path: Option<&P
     });
     let fs_type = os2.as_ref().map_or(0, |t| t.fs_type());
     let code_pages = os2.as_ref().map_or([0, 0], |t| [t.ul_code_page_range_1().unwrap_or(0), t.ul_code_page_range_2().unwrap_or(0)]);
+    let weight_class = os2.as_ref().map(|t| t.us_weight_class());
+    let family_class = os2.as_ref().map_or(0, |t| t.s_family_class());
+    let mut panose = [0u8; 10];
+    if let Some(digits) = os2.as_ref().map(|t| t.panose_10()) {
+        for (slot, digit) in panose.iter_mut().zip(digits.iter()) {
+            *slot = *digit;
+        }
+    }
+    let fixed_pitch = font.post().ok().is_some_and(|p| p.is_fixed_pitch() != 0);
     let axes = font.axes();
     let legacy_pair = has_typo_family
         .then(|| name(font, &[StringId::FAMILY_NAME]))
@@ -301,16 +597,25 @@ pub(crate) fn font_faces(font: &skrifa::FontRef<'_>, index: u32, path: Option<&P
         italic: selection_italic || style_italic(&style),
         variations: vec![],
         variable: !axes.is_empty(),
+        outlines,
         fs_type,
         code_pages,
+        weight_class,
+        family_class,
+        panose,
+        fixed_pitch,
         path: path.map(Path::to_path_buf),
+        file_bytes: None,
         index,
         source,
         blob: None,
+        indexed_stamp: IndexedStamp::default(),
+        hidden: false,
+        found_in: FoundIn::default(),
     };
     let mut keys = Keys { families, styles, legacy, full_names, postscript };
     let instances = named_instances(font, &info, &mut keys);
-    std::iter::once(Face { info, keys }).chain(instances).collect()
+    std::iter::once(Face { info, keys, unlisted: false }).chain(instances).collect()
 }
 
 /// The named instances of a variable face (its `fvar` table) as faces of its family, without the
@@ -329,12 +634,15 @@ fn named_instances(font: &skrifa::FontRef<'_>, face: &FaceInfo, keys: &mut Keys)
     let prefix = name(font, &[StringId::VARIATIONS_POSTSCRIPT_NAME_PREFIX]).unwrap_or_else(|| face.family.replace(' ', ""));
     let mut taken = vec![norm(&face.style)];
     let mut out = Vec::new();
+    // Instances may share name IDs, so each ID is looked up once for the face.
+    let mut named = std::collections::HashMap::new();
+    let mut instance_name = |id: StringId| named.entry(id.to_u16()).or_insert_with(|| name(font, &[id])).clone();
     for inst in font.named_instances().iter().take(MAX_INSTANCES) {
         let coords: Vec<f32> = inst.user_coords().take(MAX_AXES).collect();
         if coords.len() != tags.len() || coords.iter().any(|c| !c.is_finite()) {
             continue;
         }
-        let Some(style) = name(font, &[inst.subfamily_name_id()]) else { continue };
+        let Some(style) = instance_name(inst.subfamily_name_id()) else { continue };
         let ns = norm(&style);
         if ns.is_empty() || taken.contains(&ns) {
             continue;
@@ -350,7 +658,7 @@ fn named_instances(font: &skrifa::FontRef<'_>, face: &FaceInfo, keys: &mut Keys)
         let weight = axis(b"wght").map_or_else(|| style_weight(&style), |w| w.clamp(1.0, 1000.0));
         let width = axis(b"wdth").map_or_else(|| style_width(&style), |w| w.clamp(25.0, 400.0));
         let italic = style_italic(&style) || axis(b"ital").is_some_and(|v| v >= 0.5) || axis(b"slnt").is_some_and(|v| v != 0.0);
-        let own_ps = inst.postscript_name_id().and_then(|id| name(font, &[id]));
+        let own_ps = inst.postscript_name_id().and_then(&mut instance_name);
         let mut styles: Vec<String> = std::iter::once(style.clone()).chain(all_names(font, inst.subfamily_name_id())).map(|s| norm(&s)).collect();
         let mut postscript: Vec<String> =
             inst.postscript_name_id().map(|id| all_names(font, id)).unwrap_or_default().iter().map(|n| norm(n)).collect();
@@ -371,7 +679,7 @@ fn named_instances(font: &skrifa::FontRef<'_>, face: &FaceInfo, keys: &mut Keys)
             ..face.clone()
         };
         let keys = Keys { families: keys.families.clone(), styles, legacy: vec![], full_names: vec![], postscript };
-        out.push(Face { info, keys });
+        out.push(Face { info, keys, unlisted: false });
     }
     sort_dedup(&mut keys.styles);
     sort_dedup(&mut keys.postscript);
@@ -389,10 +697,29 @@ pub(crate) fn face_count(data: &[u8]) -> u32 {
 
 /// The faces of every font in `data`, at most `max_faces` font faces read.
 pub(crate) fn data_faces(data: &[u8], max_faces: u32, path: Option<&Path>, source: Source) -> Vec<Face> {
+    data_faces_with_color_bitmaps(data, max_faces, path, source, false)
+}
+
+/// Read byte-backed faces for an app that explicitly supports color bitmap glyphs.
+pub(crate) fn data_faces_with_color_bitmaps(data: &[u8], max_faces: u32, path: Option<&Path>, source: Source, color_bitmaps: bool) -> Vec<Face> {
+    use skrifa::bitmap::{BitmapFormat, BitmapStrikes};
+
     (0..face_count(data).min(max_faces))
         .filter_map(|i| Some((i, skrifa::FontRef::from_index(data, i).ok()?)))
-        .filter(|(_, f)| OUTLINE_TABLES.iter().any(|t| f.table_data(skrifa::Tag::new(t)).is_some()))
-        .flat_map(|(i, f)| font_faces(&f, i, path, source))
+        .filter_map(|(i, f)| {
+            let kind = Outlines::of(|t| f.table_data(skrifa::Tag::new(t)).is_some()).or_else(|| {
+                if !color_bitmaps {
+                    return None;
+                }
+                [BitmapFormat::Sbix, BitmapFormat::Cbdt]
+                    .into_iter()
+                    .filter_map(|format| BitmapStrikes::with_format(&f, format))
+                    .find(|strikes| !strikes.is_empty())
+                    .map(|_| Outlines::ColorBitmap)
+            })?;
+            Some((i, kind, f))
+        })
+        .flat_map(|(i, outlines, f)| font_faces(&f, outlines, i, path, source))
         .collect()
 }
 
@@ -400,23 +727,39 @@ pub(crate) fn data_faces(data: &[u8], max_faces: u32, path: Option<&Path>, sourc
 /// and `OS/2` tables, at most `max_read` bytes in all: a scan opens thousands of files, many of
 /// them megabytes long. A Mac suitcase font's `sfnt` resources are read instead.
 pub(crate) fn file_faces(path: &Path, max_read: u64, source: Source) -> Vec<Face> {
+    confined_faces(path, max_read, source, None).unwrap_or_default()
+}
+
+/// [`file_faces`] of a file found under `confinement`: an error when the file can't be opened or is outside its folders.
+pub(crate) fn confined_faces(path: &Path, max_read: u64, source: Source, confinement: Option<&Confinement>) -> Result<Vec<Face>, FontFileError> {
     if crate::suitcase::is_suitcase(path) {
         if crate::suitcase::fork_len(path) > max_read {
-            return vec![];
+            return Ok(vec![]);
         }
         let mut faces = Vec::new();
-        for (resource, font) in (0u32..).zip(crate::suitcase::read_fonts(path)) {
+        let file_bytes = Some(crate::suitcase::fork_len(path));
+        for (resource, font) in (0u32..).zip(crate::suitcase::read_fonts(path, confinement)?) {
             for mut face in data_faces(&font, 1, Some(path), source) {
                 face.info.index = resource;
+                face.info.file_bytes = file_bytes;
                 faces.push(face);
             }
         }
-        return faces;
+        return Ok(faces);
     }
-    match std::fs::File::open(path) {
-        Ok(file) => reader_faces(file, MAX_FACES, max_read, path, source),
-        Err(_) => vec![],
+    Ok(reader_faces(confined::open_font(path, confinement)?, MAX_FACES, max_read, path, source))
+}
+
+/// Opens `path` for reading without blocking on a FIFO (`O_NONBLOCK`; it changes nothing for a regular file).
+pub(crate) fn open_nonblocking(path: &Path) -> std::io::Result<std::fs::File> {
+    let mut o = std::fs::OpenOptions::new();
+    o.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        o.custom_flags(rustix::fs::OFlags::NONBLOCK.bits().cast_signed());
     }
+    o.open(path)
 }
 
 fn reader_faces(mut file: impl std::io::Read + std::io::Seek, max_faces: u32, max_read: u64, path: &Path, source: Source) -> Vec<Face> {
@@ -447,9 +790,7 @@ fn reader_faces(mut file: impl std::io::Read + std::io::Seek, max_faces: u32, ma
             let tables = usize::from(u16::from_be_bytes(dir.get(4..6)?.try_into().ok()?));
             let records = read_at(u64::from(start) + 12, tables * 16)?;
             let records: Vec<&[u8]> = records.as_chunks::<16>().0.iter().map(|r| r.as_slice()).collect();
-            if !records.iter().any(|r| OUTLINE_TABLES.iter().any(|t| r.starts_with(*t))) {
-                return None;
-            }
+            let outlines = Outlines::of(|t| records.iter().any(|r| r.starts_with(t)))?;
             let mut table = |tag: &[u8; 4]| -> Option<Vec<u8>> {
                 let rec = records.iter().find(|r| r.starts_with(tag))?;
                 let (offset, len) = (be32(rec, 8)?, be32(rec, 12)?);
@@ -467,9 +808,13 @@ fn reader_faces(mut file: impl std::io::Read + std::io::Seek, max_faces: u32, ma
             }
             let refs: Vec<(&[u8; 4], &[u8])> = tables.iter().map(|(t, d)| (*t, d.as_slice())).collect();
             let font = sfnt_of(&refs)?;
-            Some(font_faces(&skrifa::FontRef::new(&font).ok()?, index, Some(path), source))
+            Some(font_faces(&skrifa::FontRef::new(&font).ok()?, outlines, index, Some(path), source))
         })
         .flatten()
+        .map(|mut face| {
+            face.info.file_bytes = Some(file_len);
+            face
+        })
         .collect()
 }
 

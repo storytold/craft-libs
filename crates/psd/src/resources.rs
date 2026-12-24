@@ -1,5 +1,7 @@
 //! Image resources section (`8BIM` resource blocks).
 
+use encoding_rs::{EncoderResult, MACINTOSH};
+
 use crate::descriptor::UnicodeString;
 use crate::error::{PsdError, Result};
 use crate::io::{Reader, WriteExt, write_pascal};
@@ -48,6 +50,33 @@ pub fn encode_legacy_name(s: &str) -> Vec<u8> {
     crate::io::encode_legacy_name(s)
 }
 
+/// Decodes an image-resource header's MacRoman name bytes, without the length or padding.
+/// Bytes that also look like UTF-8 or a BOM are still interpreted as MacRoman.
+pub fn decode_resource_name(bytes: &[u8]) -> String {
+    crate::codepage::decode(bytes, MACINTOSH)
+}
+
+/// Encodes an image-resource header name as at most 255 MacRoman bytes, without the length or padding.
+/// If any character cannot be encoded as MacRoman, uses the printable-ASCII and `?` fallback
+/// of [`encode_legacy_name`] for the whole name.
+pub fn encode_resource_name(name: &str) -> Vec<u8> {
+    const MAX_BYTES: usize = u8::MAX as usize;
+    let mut encoder = MACINTOSH.new_encoder();
+    let mut remaining = name;
+    let mut encoded = Vec::with_capacity(name.len().min(MAX_BYTES));
+    let mut buffer = [0; MAX_BYTES];
+    // Inspect the rest of a long name for fallback decisions without storing its encoded suffix.
+    loop {
+        let (result, read, written) = encoder.encode_from_utf8_without_replacement(remaining, &mut buffer, true);
+        encoded.extend_from_slice(&buffer[..written.min(MAX_BYTES - encoded.len())]);
+        match result {
+            EncoderResult::InputEmpty => return encoded,
+            EncoderResult::OutputFull => remaining = &remaining[read..],
+            EncoderResult::Unmappable(_) => return encode_legacy_name(name),
+        }
+    }
+}
+
 /// One image resource block.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
@@ -56,7 +85,7 @@ pub struct ImageResource {
     pub signature: [u8; 4],
     /// Resource id.
     pub id: u16,
-    /// Pascal name bytes (usually empty).
+    /// Raw Pascal name bytes (usually empty). Use [`decode_resource_name`] for text.
     pub name: Vec<u8>,
     /// Resource data (without the even padding).
     pub data: Vec<u8>,
@@ -72,7 +101,7 @@ pub struct ImageResourceView<'a> {
     pub signature: [u8; 4],
     /// Resource id.
     pub id: u16,
-    /// Pascal name bytes (usually empty).
+    /// Raw Pascal name bytes (usually empty). Use [`decode_resource_name`] for text.
     pub name: &'a [u8],
     /// Resource data (without the even padding).
     pub data: &'a [u8],
@@ -99,7 +128,9 @@ impl<'a> ImageResourceView<'a> {
         r.skip(name_pad)?;
         let len = r.u32()?;
         let data = r.bytes_u64(u64::from(len))?;
-        if len % 2 == 1 {
+        // A writer that drops the pad byte after the section's last resource is common; that
+        // byte would be past the section, so don't fail the whole file over it.
+        if len % 2 == 1 && !r.is_empty() {
             r.skip(1)?;
         }
         Ok(ImageResourceView { signature, id, name, data })
@@ -517,6 +548,19 @@ mod tests {
         assert_eq!(roundtrip(&[]), vec![0, 0, 0, 0]);
     }
 
+    /// The last resource of the section has odd data and no pad byte (some writers drop it):
+    /// the resource still reads instead of the whole file failing.
+    #[test]
+    fn odd_last_resource_without_pad() {
+        let mut out = Vec::new();
+        write_section(&mut out, &[ImageResource::new(1000, vec![1, 2, 3])]).unwrap();
+        out.pop();
+        let len = u32::from_be_bytes([out[0], out[1], out[2], out[3]]) - 1;
+        out[..4].copy_from_slice(&len.to_be_bytes());
+        let back = read_section(&mut Reader::new(&out)).unwrap();
+        assert_eq!(back, [ImageResource::new(1000, vec![1, 2, 3])]);
+    }
+
     #[test]
     fn odd_data_is_padded() {
         let out = roundtrip(&[ImageResource::new(1000, vec![1, 2, 3])]);
@@ -533,6 +577,50 @@ mod tests {
         r2.name = b"abc".to_vec();
         r2.signature = *b"MeSa";
         roundtrip(&[r, r2]);
+    }
+
+    #[test]
+    fn image_resource_names_round_trip_every_mac_roman_byte() {
+        let names = [
+            Vec::new(),
+            b"Scale".to_vec(),
+            vec![0x8e],
+            vec![0xc3, 0xa9],       // Looks like UTF-8.
+            vec![0xef, 0xbb, 0xbf], // Looks like a UTF-8 BOM.
+            (0..=0xfe).collect(),   // Maximum Pascal payload, including control bytes.
+            vec![0xff],
+        ];
+        for name in names {
+            assert_eq!(encode_resource_name(&decode_resource_name(&name)), name);
+        }
+        assert_eq!(decode_resource_name(&[0x8e]), "é");
+        assert_ne!(decode_resource_name(&[0xc3, 0xa9]), "é");
+    }
+
+    #[test]
+    fn image_resource_encoding_caps_the_bytes_and_keeps_the_legacy_fallback() {
+        assert_eq!(encode_resource_name(&"é".repeat(256)), vec![0x8e; 255]);
+        assert_eq!(encode_resource_name("é🦀\nA"), b"???A");
+        assert_eq!(encode_resource_name(&format!("{}🦀", "é".repeat(256))), vec![b'?'; 255]);
+        assert_eq!(encode_resource_name("\0é"), [0, 0x8e]);
+    }
+
+    #[test]
+    fn encoded_image_resource_names_leave_record_padding_to_the_writer() {
+        for (name, framed) in [("", &[0, 0][..]), ("é", &[1, 0x8e]), ("éö", &[2, 0x8e, 0x9a, 0])] {
+            let mut resource = ImageResource::new(1074, vec![7, 8, 9]);
+            resource.name = encode_resource_name(name);
+            let mut other = ImageResource::new(4000, vec![2, 4]);
+            other.name = vec![0xef, 0xbb, 0xbf];
+            let resources = [resource, other];
+            let psd = roundtrip(&resources);
+            let tiff = crate::tiff::resources_to_bytes(&resources).unwrap();
+            for bytes in [&psd[4..], tiff.as_slice()] {
+                assert_eq!(&bytes[6..][..framed.len()], framed);
+                assert_eq!(&bytes[6 + framed.len()..][..8], &[0, 0, 0, 3, 7, 8, 9, 0]);
+            }
+            assert_eq!(crate::tiff::resources_from_bytes(&tiff).unwrap().0, resources);
+        }
     }
 
     #[test]

@@ -13,12 +13,27 @@ workspace = true
 [features]
 # Reading and writing pixels through the `exr` crate (BSD-3-Clause). The naming and Cryptomatte
 # modules need none of it.
-decode = ["dep:exr", "dep:half", "dep:thiserror", "dep:flate2"]
+decode = ["dep:exr", "dep:half", "dep:thiserror", "zlib-inflate"]
+# Bounded scanline inflation without the full EXR pixel reader.
+zlib-inflate = ["dep:flate2"]
+# `decode`, with the `exr` crate decompressing a file's blocks on a thread pool (its `rayon` feature)
+# for `decode`'s whole-part reads. Off, those reads decompress on the calling thread (several times
+# slower for compressed 4K frames) unless another crate turns on `exr/rayon`. Where a pool cannot
+# start (wasm32) the crate decodes on the calling thread anyway. `seek` has its own worker threads.
+# A file that also holds deep parts reads its flat parts block by block on the calling thread
+# either way, so the feature does not speed those reads up.
+# Memory: `Limits::max_bytes` is checked per decompressed block, and with this feature up to the
+# pool's thread count plus two blocks are in flight at once (see `decode_display_part`).
+parallel = ["decode", "exr/rayon"]
 
 [dependencies]
+serde = { workspace = true }
 serde_json = { workspace = true }
 exr = { version = "1.73", default-features = false, optional = true }
 half = { version = "2", optional = true }
 thiserror = { workspace = true, optional = true }
-# zlib for deep ZIPS chunks, which the `exr` crate does not read.
+# zlib for scanline payloads and deep ZIPS chunks, which the `exr` crate does not read.
 flate2 = { version = "1", default-features = false, features = ["rust_backend"], optional = true }
+
+[dev-dependencies]
+craft-testkit = { workspace = true }
