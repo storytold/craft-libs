@@ -9,6 +9,7 @@ use craft_ui::contract::{Bind, Tracked};
 use craft_ui::docking::{DockConfig, DropMarks};
 use craft_ui::patterns::dock::DockArea;
 use craft_ui::runtime::drag::{self, DropMark};
+use craft_ui::style::StyleCx;
 use craft_ui::testing::pointer::{moved, release};
 use craft_ui::testing::{Fixture, trial};
 use egui::{Modifiers, Pos2, Rect, Shape};
@@ -40,6 +41,20 @@ fn washes(bed: &mut Bed, area: Rect) -> usize {
         .iter()
         .filter(|shape| matches!(shape, Shape::Rect(rect) if covers(rect.rect) && rect.fill != egui::Color32::TRANSPARENT))
         .count()
+}
+
+/// The bands of the frame around `area` that the frame painted: rects in the drop mark's colour as long as one of its
+/// sides. A tab's own underline has that colour too, but is shorter.
+fn frame_bands(bed: &mut Bed, area: Rect) -> usize {
+    let ink = StyleCx::with_root(bed.fixture.ctx(), |cx| cx.color(cx.tokens.color.accent.indicator).egui());
+    let along = |rect: Rect| area.expand(SLACK).contains_rect(rect) && (rect.width() > area.width() * 0.9 || rect.height() > area.height() * 0.9);
+    bed.fixture.frame_shapes().iter().filter(|shape| matches!(shape, Shape::Rect(rect) if rect.fill == ink && along(rect.rect))).count()
+}
+
+/// Whether the frame painted a translucent tint over the whole of `strip`.
+fn tinted(bed: &mut Bed, strip: Rect) -> bool {
+    let tint = |fill: egui::Color32| (1..u8::MAX).contains(&fill.a());
+    bed.fixture.frame_shapes().iter().any(|shape| matches!(shape, Shape::Rect(rect) if same(rect.rect, strip) && tint(rect.fill)))
 }
 
 /// With `DropMarks::Lines` a drop beside a group or at the layout's edge marks a line along that edge, as long as the
@@ -77,8 +92,9 @@ fn a_dock_that_marks_lines_marks_a_joined_group_and_its_tab_strip() {
         let mut bed = bed_marking(DropMarks::Lines);
         let (group, target) = (group_rect(&bed, 3), tab(&bed, 3));
         let to = if over_strip { Pos2::new(target.right() + 20.0, target.center().y) } else { group.center() };
-        let mark = drop_tab(&mut bed, 2, to);
-        let DropMark::Tabs { area, strip, line, .. } = mark else { panic!("a tab join marks the group: {mark:?}") };
+        hold_tab_at(&mut bed, 2, to);
+        let mark = drag::mark(bed.fixture.ctx());
+        let Some(DropMark::Tabs { area, strip, line, .. }) = mark else { panic!("a tab join marks the group: {mark:?}") };
         assert!(same(area, group), "the frame {area:?} is the group as it was: {group:?}");
         assert!(
             group.expand(SLACK).contains_rect(strip) && strip.expand(SLACK).contains_rect(target) && strip.height() < group.height() / 2.0,
@@ -86,6 +102,8 @@ fn a_dock_that_marks_lines_marks_a_joined_group_and_its_tab_strip() {
         );
         assert!((strip.width() - group.width()).abs() <= SLACK, "the whole strip: {strip:?}");
         assert_eq!(line.is_some(), over_strip, "the tab's place shows where the pointer picks it");
+        assert_eq!((frame_bands(&mut bed, area), tinted(&mut bed, strip)), (4, true), "the frame and the tint over the strip are painted");
+        bed.fixture.frame(vec![release(to)]).settle();
         assert_eq!(group_rect(&bed, 2), group_rect(&bed, 3), "the tab joined the group");
 
         let after = tab(&bed, 2);
@@ -111,6 +129,7 @@ fn a_dock_that_marks_lines_paints_no_mark_for_a_float() {
         };
         assert!(area.contains(to) && line.is_none(), "{marks:?}: the window lands under the pointer: {area:?} {line:?}");
         assert_eq!(washes(&mut bed, area) > 0, marks == DropMarks::Regions, "{marks:?}: only a region is painted");
+        assert_eq!(frame_bands(&mut bed, area) > 0, marks == DropMarks::Regions, "{marks:?}: only a region has a frame");
         let named =
             bed.fixture.frame_shapes().iter().any(|shape| {
                 matches!(shape, Shape::Text(text) if text.galley.text() == "Panel 2") && area.contains_rect(shape.visual_bounding_rect())
