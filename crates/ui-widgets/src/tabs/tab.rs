@@ -20,7 +20,7 @@ use crate::contract::{
 };
 use crate::display::Progress;
 use crate::primitives::{IconSpec, PaintShape, RectSide, StrokeWidth, TextRun, Wrap};
-use crate::runtime::env::Label;
+use crate::runtime::env::{EnvView, Label};
 use crate::style::{ComponentStyle, Flags, IconLook, RuleKind, Span, StyleColor, StyleCx, SurfaceLook, TextLook, UiTokens};
 use craft_behavior::layout_memory::measure_tolerance;
 use craft_behavior::{Flow, IconId, Insets, Metrics, PartKey, Proposal, Sense};
@@ -467,6 +467,12 @@ impl<'a> Tab<'a> {
         label_text(style, text).role(style.label.role)
     }
 
+    /// The tab's own tooltip: `resolved` where the tab stands alone; in a strip, which takes the tooltip out of the
+    /// tab's common props, the copy a document tab keeps.
+    fn own_tooltip(&self, resolved: Option<String>, env: &EnvView<'_>) -> Option<String> {
+        resolved.or_else(|| self.document_tooltip.as_ref().map(|tooltip| env.resolve(tooltip).as_str().to_owned()))
+    }
+
     /// Whether the marker dot shows: the tab's content has something to show, or the document is modified and the
     /// look marks a modified tab with the dot.
     fn dotted(&self, style: &TabStyle) -> bool {
@@ -602,6 +608,17 @@ impl<'a> Tab<'a> {
             None => label.to_owned(),
         };
         if self.modified { words.modified.fill(&[("tab", &name)]) } else { name }
+    }
+}
+
+/// `full` with the tab's own tooltip on the next line; where one of them begins with the other, the longer one alone.
+fn with_own_tooltip(full: String, tip: String) -> String {
+    if full.starts_with(&tip) {
+        full
+    } else if tip.starts_with(&full) {
+        tip
+    } else {
+        format!("{full}\n{tip}")
     }
 }
 
@@ -859,9 +876,9 @@ impl Component for Tab<'_> {
             };
             // The text part's tooltip covers the tab's own over the text, so the tab's tooltip follows the full label
             // there; an uncut tab shows the tab's own tooltip alone.
-            let full = match cx.resolved.tooltip_text(&cx.env) {
-                Some(tip) if !tip.is_empty() => format!("{full}\n{tip}"),
-                _ => full,
+            let full = match self.own_tooltip(cx.resolved.tooltip_text(&cx.env), &cx.env) {
+                Some(tip) => with_own_tooltip(full, tip),
+                None => full,
             };
             let _ = cx.part(TEXT, placed.band).tooltip(full);
         }

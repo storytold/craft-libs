@@ -1567,6 +1567,12 @@ even when the embedding binary disables defaults.
   widens the tabs to fit. An app can offer it as a preference. Large tabs and the other document tab looks are
   unaffected.
 
+### craft-ui-widgets: a cut document tab shows its own tooltip over its text
+
+- Resting on the text of a tab the strip cuts shows the full label, then `DocumentTab::tooltip` on the next line. It
+  showed the label alone, and the tab's tooltip only beside the text. A tooltip that begins with the full label shows
+  alone.
+
 ### egui pin on egui's next branch; right-to-left menus align their items to the right
 
 - Repinned egui at `58dd45e6ca9dad66a23207499769e4b8c76fbee0`, the merge of storytold/egui#127 into egui's `next`

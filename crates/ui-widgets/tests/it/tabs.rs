@@ -828,6 +828,47 @@ fn a_document_tabs_tooltip_that_is_its_title_shows_once() {
     }
 }
 
+/// Resting on the text of a cut document tab shows its full label, then its own tooltip where that says something else.
+#[trial]
+fn a_cut_document_tab_shows_its_own_tooltip_over_its_text() {
+    use craft_ui::contract::tooltip::DELAY;
+    use craft_ui::tabs::{DocumentTab, DocumentTabs};
+    const TITLE: &str = "Quarterly report for the board.odt";
+    const PATH: &str = "/home/ana/reports/board.odt";
+    const STEP: &str = "Reading pages";
+    const WHOLE: &str = "Quarterly report for the board.odt @ 50%";
+    const NAMED_STEP: &str = "Quarterly report for the board.odt, Reading pages";
+    let cases = [
+        (None, Some(PATH), format!("{TITLE}\n{PATH}")),
+        (Some(STEP), Some(PATH), format!("{NAMED_STEP}\n{PATH}")),
+        (Some(STEP), Some(TITLE), NAMED_STEP.to_owned()),
+        (Some(STEP), Some(NAMED_STEP), NAMED_STEP.to_owned()),
+        (None, Some(TITLE), TITLE.to_owned()),
+        (None, Some(WHOLE), WHOLE.to_owned()),
+        (None, Some(""), TITLE.to_owned()),
+        (None, None, TITLE.to_owned()),
+    ];
+    for (detail, tooltip, expected) in cases {
+        let mut fixture = Fixture::new(move |ui| {
+            let mut tab = DocumentTab::new(0_usize, TITLE);
+            if let Some(detail) = detail {
+                tab = tab.detail(detail);
+            }
+            if let Some(tooltip) = tooltip {
+                tab = tab.tooltip(tooltip);
+            }
+            let _ = DocumentTabs::new("Documents", &[tab]).show(ui);
+        });
+        fixture.room(egui::Vec2::new(120.0, 160.0)).settle();
+        let whole = |fixture: &Fixture| fixture.texts().iter().filter(|run| !run.elided).map(|run| run.text.clone()).collect::<Vec<_>>();
+        let resting = whole(&fixture);
+        let text = fixture.texts().iter().find(|run| run.elided).map(|run| run.rect.center()).expect("the strip cuts the title");
+        fixture.frame(vec![moved(text)]).advance(DELAY).settle();
+        let shown: Vec<String> = whole(&fixture).into_iter().filter(|text| !resting.contains(text)).collect();
+        assert_eq!(shown.join("\n"), expected, "detail {detail:?}, tooltip {tooltip:?}");
+    }
+}
+
 /// A modified document tab with a name part shows the `*` right after the name, inside its text, and takes the mark's
 /// room once, as the same tab whose `*` follows the whole label does.
 #[trial]
