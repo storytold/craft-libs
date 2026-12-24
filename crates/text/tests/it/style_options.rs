@@ -261,24 +261,37 @@ fn enter(fixture: &mut Fixture, field: &str, typed: &str) {
     fixture.key(Key::A, Modifiers::COMMAND).type_text(typed).key(Key::Enter, Modifiers::NONE).idle(4);
 }
 
+/// The number the style holds for `field`.
+fn held(values: &CharacterValues, field: &str) -> Option<f32> {
+    match field {
+        "Font size" => values.size,
+        "Leading" => values.leading.and_then(|leading| if let Leading::Fixed(points) = leading { Some(points) } else { None }),
+        "Kerning" => values.kerning.and_then(|kerning| if let Kerning::Manual(number) = kerning { Some(number) } else { None }),
+        "Tracking" => values.tracking,
+        _ => values.baseline_shift,
+    }
+}
+
 #[trial]
 fn checked_entries_report_a_clamped_number_once_with_the_range_of_its_field() {
-    for (field, typed, end) in [
-        ("Font size", "2000", 1296.0),
-        ("Font size", "0", 0.01),
-        ("Leading", "6000", 5000.0),
-        ("Leading", "0", 0.01),
-        ("Kerning", "20000", 10000.0),
-        ("Tracking", "-2000", -1000.0),
-        ("Baseline shift", "9000", 1296.0),
+    // Unchecked, size and leading end at 0.1 pt; every other end is the same.
+    for (field, typed, (low, high), kept, unchecked) in [
+        ("Font size", "2000", (0.01, 1296.0), 1296.0, 1296.0),
+        ("Font size", "0", (0.01, 1296.0), 0.01, 0.1),
+        ("Leading", "6000", (0.01, 5000.0), 5000.0, 5000.0),
+        ("Leading", "0", (0.01, 5000.0), 0.01, 0.1),
+        ("Kerning", "20000", (-1000.0, 10000.0), 10000.0, 10000.0),
+        ("Tracking", "-2000", (-1000.0, 10000.0), -1000.0, -1000.0),
+        ("Baseline shift", "9000", (-1296.0, 1296.0), 1296.0, 1296.0),
     ] {
         for checked in [true, false] {
             let (mut fixture, state) = numbers(checked);
             enter(&mut fixture, field, typed);
             let state = state.borrow();
-            let reports: Vec<bool> =
-                state.out_of_range.iter().map(|a| [*a.range.start(), *a.range.end()].iter().any(|e| (e - end).abs() < 1e-6)).collect();
-            assert_eq!(reports, if checked { vec![true] } else { vec![] }, "{field} {typed}, checked {checked}: {:?}", state.out_of_range);
+            let ranges: Vec<(f64, f64)> = state.out_of_range.iter().map(|alert| (*alert.range.start(), *alert.range.end())).collect();
+            assert_eq!(ranges.len(), usize::from(checked), "{field} {typed}, checked {checked}: {ranges:?}");
+            assert!(ranges.iter().all(|(l, h)| (l - low).abs() < 1e-6 && (h - high).abs() < 1e-6), "{field} {typed}: {ranges:?}");
+            assert_eq!(held(&state.values, field), Some(if checked { kept } else { unchecked }), "{field} {typed}, checked {checked}");
             assert!(state.invalid.is_empty(), "{field} {typed}");
         }
     }
