@@ -99,7 +99,7 @@ Grouped by gallery level, then shape, then name.
 | `UnitSelect` | Leaf | `craft_ui_widgets::pickers::unit_select` | A number field with a select of units after it |
 | `WordRun` | Leaf | `craft_ui_widgets::text::word_run` | A wrapping run of pickable words in one Tab stop: the arrows move focus over the words in reading order, Home and End to the first and last, and Space, Enter or a click picks the focused word into `selected` |
 | `CalendarPopover` | Body | `craft_ui_widgets::pickers::date::popover` | A calendar hung from any rect, with `DatePicker`'s calendar body: the precision switch, the page, Today and Clear |
-| `RadioGroup` | Body | `craft_ui_widgets::choice::radio` | A group of radio buttons over one value: one Tab stop, arrows move focus, Space, Enter or a click selects |
+| `RadioGroup` | Body | `craft_ui_widgets::choice::radio` | A group of radio buttons over one value: one Tab stop, arrows move focus, Space or a click selects; Enter reaches the dialog's default button |
 | `SwatchTable` | Items | `craft_ui_widgets::choice::swatch_table` | A table of touching colour cells, one per entry, wrapping to the width or to a fixed count per row |
 
 ### Composites
@@ -243,7 +243,7 @@ Grouped by gallery level, then shape, then name.
 | `StatusMessage` | Pattern | `craft_ui_widgets::bars::status` | A message for the status bar and its tone |
 | `StatusProgress` | Pattern | `craft_ui_widgets::bars::status` | A background task's progress, for a status bar's trailing group: the task's name, a progress bar that moves a segment while the extent is unknown, the percentage, the time left when the task estimates it, and an optional cancel button |
 | `StatusReadout` | Pattern | `craft_ui_widgets::bars::status_readout` | The zoom field, the chosen item's text and the menu that chooses it, shown as children of a status `Bar` |
-| `TaskBar` | Pattern | `craft_ui_canvas::canvas_controls::task_bar` | The contextual task bar: a movable modeless layer hung on a side of the screen bounds of `anchor`, with a body of members and a More menu (Hide, Pin, Reset, then the host's rows) |
+| `TaskBar` | Pattern | `craft_ui_canvas::canvas_controls::task_bar` | The contextual task bar: a movable modeless layer hung on a side of the screen bounds of `anchor`, with a body of members and a More menu (Hide, Reset, Pin, then the host's rows) |
 | `ToastStack` | Pattern | `craft_ui_widgets::notices::toasts` | The cards of a window's toast queue |
 | `ToolbarDrawer` | Pattern | `craft_ui_panels::rails::drawer` | The All Tools drawer: a popover beside the rail with one list over all groups, a heading row for each group |
 | `Tour` | Pattern | `craft_ui_patterns::patterns::panels::tour` | A guided tour of the interface: a card with the step count and a close button, the step's heading and text, Skip, Back and Next (Done on the last step), beside the part the step points at, which a pulsing ring marks |
