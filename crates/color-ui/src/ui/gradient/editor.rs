@@ -17,7 +17,7 @@ use crate::gradient::{GradientStops, Sampler, StopRules};
 mod bar;
 mod fields;
 #[cfg(all(test, feature = "screen-testing"))]
-mod opacity_marker_tests;
+pub(crate) mod opacity_marker_tests;
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
 
