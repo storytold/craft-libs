@@ -24,6 +24,7 @@ pub(crate) mod prompts_keys;
 pub(crate) mod rails;
 pub(crate) mod sections;
 pub(crate) mod story_shapes;
+pub(crate) mod toggle_sweep;
 
 craft_ui::registry!();
 

@@ -116,6 +116,22 @@ fn snap_targets_snap_points_and_boxes_unless_control_suspends() {
     snap_off(options);
 }
 
+// A tool's point snaps to a guide that pulls within an extent only where the point lies in it. A layer edge's span, which
+// only shapes its line, does not limit the point.
+#[trial]
+fn a_tool_point_snaps_to_a_guide_only_within_the_extent_it_pulls_in() {
+    for (extent, x) in [((150.0, 250.0), 100.0), ((0.0, 150.0), NEAR.x)] {
+        let mut targets = SnapTargets::new();
+        targets.add(SnapTarget::new(Axis::Y, 100.0, SnapKind::Guide).pulls_within(extent));
+        let (mut fixture, _) = rig(Snap::new(Arc::new(targets), SnapOptions::default()));
+        assert_eq!(snapped_with(&mut fixture, Modifiers::NONE), Point::new(x, NEAR.y), "extent {extent:?}");
+    }
+    let mut targets = SnapTargets::new();
+    targets.add_rect(DocRect::new(100.0, 0.0, 120.0, 50.0), SnapKind::LayerEdge, SnapKind::LayerCenter);
+    let (mut fixture, _) = rig(Snap::new(Arc::new(targets), SnapOptions::default()));
+    assert_eq!(snapped_with(&mut fixture, Modifiers::NONE), Point::new(100.0, NEAR.y), "a span is no limit");
+}
+
 /// With Alt as the suspend key, Alt suspends and Control no longer does, on either OS.
 fn alt_suspends(options: SnapOptions) {
     let mut alt = options;
