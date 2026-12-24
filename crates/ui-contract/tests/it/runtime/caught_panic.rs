@@ -4,12 +4,11 @@
 
 use craft_behavior::Proposal;
 use craft_behavior::overlay::{Align, Side};
-use craft_ui::contract::overlay::{Anchor, Place};
+use craft_ui::contract::overlay::{self, Anchor, Place};
 use craft_ui::contract::{
     Bind, BindMut, Common, Component, Container, ContainerProps, Cx, Mount, Overlay, OverlayUi, Overlays as _, Props as _, Role, Show as _,
     ShowContainer as _,
 };
-use craft_ui::runtime::overlay;
 use craft_ui::runtime::windows::WindowSpec;
 use craft_ui::style::StyleCx;
 use craft_ui::testing::layout::Block;

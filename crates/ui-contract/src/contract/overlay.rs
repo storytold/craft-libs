@@ -6,7 +6,7 @@
 /// An egui layer, as an inspected region's record names the layer its rects are in.
 pub use crate::runtime::egui::areas::LayerKey;
 pub use crate::runtime::egui::areas::{FloatingWindow, floating_front_to_back, layer_above_background_at, note_floating_dialog, note_floating_group};
-pub use crate::runtime::overlay::{LayerRole, OpenFilter, any_open, close_popups, end_popups, family, is_open, request_close, top};
+pub use crate::runtime::overlay::{LayerRole, OpenFilter, any_open, close_popups, family, is_open, request_close, top};
 
 pub(crate) mod container_open;
 mod dismissal;
@@ -30,10 +30,8 @@ pub use place::{Anchor, DragBounds, FloatPlace, OverlayFit, Place, Resize, Resiz
 pub use placement::layer_room;
 pub(crate) use placement::{measuring_room, region_for, resolve_anchor, screen_for};
 pub(crate) use popups::dwell;
-pub use popups::{HOLD, Overlays, PopupHandle};
-pub(crate) use popups::{
-    apply_closes, begin_owner, drop_unwritten, note_layer_closed, open_map, popup_layer_open, popup_shown, popups_shown, write_open,
-};
+pub use popups::{HOLD, Overlays, PopupHandle, end_popups};
+pub(crate) use popups::{apply_closes, begin_owner, note_layer_closed, open_map, popup_layer_open, popup_shown, popups_shown, write_open};
 pub use props::{Dismiss, OpenerEscape, Outside, Overlay, PlacementChange, PlacementKind, UnfocusedEscape};
 pub(crate) use toggles::{ToggleDecl, drive_toggles, has_toggle_nodes};
 pub(crate) use ui::OverlayOwner;

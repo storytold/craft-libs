@@ -3381,7 +3381,7 @@ Chapter 15: the `Overlay` data, its presets, popup handles, `OverlayUi` and the 
   - `pub const fn new(x: f32, y: f32) -> Self`. A share of `x` of the width and `y` of the height.
 - `craft_ui::contract::overlay::any_open`: re-export of `craft_ui::runtime::overlay::any_open`.
 - `craft_ui::contract::overlay::close_popups`: re-export of `craft_ui::runtime::overlay::close_popups`.
-- `craft_ui::contract::overlay::end_popups`: re-export of `craft_ui::runtime::overlay::end_popups`.
+- `craft_ui::contract::overlay::end_popups`: `pub fn end_popups(ctx: &Context)`. Closes at once, with no exit fade, every popup of the running viewport and any popup whose content a panic left unfinished in this pass.
 - `craft_ui::contract::overlay::family`: re-export of `craft_ui::runtime::overlay::family`.
 - `craft_ui::contract::overlay::is_open`: re-export of `craft_ui::runtime::overlay::is_open`.
 - `craft_ui::contract::overlay::layer_above_background_at`: re-export of `craft_ui::runtime::egui::areas::layer_above_background_at`.
@@ -5199,7 +5199,6 @@ The layer stack (15.2): the record of the egui layers shown, their order and the
 - `craft_ui::runtime::overlay::any_open`: `pub fn any_open(ctx: &Context, filter: OpenFilter) -> bool`. Whether any layer of the running viewport that `filter` counts was shown last frame.
 - `craft_ui::runtime::overlay::close_popups`: `pub fn close_popups(ctx: &Context)`. Queues a close of every popup layer of the running viewport shown last frame that a command closes (`Dismiss::commands`): its menus, dropdowns and lists, not a dock panel's flyout.
 - `craft_ui::runtime::overlay::covered_by_modal`: `pub fn covered_by_modal(ctx: &Context) -> bool`. Whether a modal layer stands above the layer whose body is running (the window itself outside every layer), as of the last pass: a control there is inert, so it takes no focus for itself, as a recording field that would take its focus back from a dialog opened over its own does not.
-- `craft_ui::runtime::overlay::end_popups`: `pub fn end_popups(ctx: &Context)`. Closes at once, with no exit fade, every popup of the running viewport and any popup whose content a panic left unfinished in this pass.
 - `craft_ui::runtime::overlay::family`: `pub fn family(ctx: &Context, id: Id) -> SmallVec<[Id; 4]>`. `id` and everything opened from inside it, shown last frame.
 - `craft_ui::runtime::overlay::is_open`: `pub fn is_open(ctx: &Context, id: Id) -> bool`. Whether the layer `id` was shown last frame.
 - `craft_ui::runtime::overlay::note_navigation`: `pub fn note_navigation(ctx: &Context, rect: Rect, hold: NavigationHold)`. Notes for this pass that navigation takes a primary press in `rect` (screen space) made with `hold` held: a canvas whose momentary tool or stand-in only changes the view.

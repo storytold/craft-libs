@@ -281,10 +281,18 @@ pub(crate) fn write_open(stage: &mut MemoryStage, owner: Id) {
     }
 }
 
-/// Drops, of the popups `ended` (each with whether it is open), the open changes of the open ones that no owner wrote
-/// and the layers whose containers did not finish, for [`overlay::end_popups`]. A closed one keeps its change, which may
-/// be the close its owner has yet to write.
-pub(crate) fn drop_unwritten(ctx: &Context, ended: &IdMap<bool>) {
+/// Closes at once, with no exit fade, every popup of the running viewport and any popup whose content a panic left
+/// unfinished in this pass. The content runs again only after something opens the popup anew. Modal layers, windows and
+/// toasts stay, and so does a popup of another window that the running one was opened from. A popup whose caller holds
+/// its open state writes the close there when it next runs, within eight frames, which run at once: an app that shows
+/// something else in place of its UI for longer clears the open values it holds.
+///
+/// A host that catches a panic around its whole UI and goes on calls it before the next pass: [`overlay::close_popups`]
+/// lets a popup fade out, and content that panics would do so again in each pass of the fade.
+pub fn end_popups(ctx: &Context) {
+    let ended = overlay::end_popups(ctx);
+    // The open changes that no owner wrote and the layers whose containers did not finish go too. A closed popup keeps
+    // its change, which may be the close its owner has yet to write.
     with_popups(ctx, |popups| {
         popups.pending.retain(|(id, _)| ended.get(id) != Some(&true));
         popups.layers.retain(|layer| !ended.contains_key(&layer.id));

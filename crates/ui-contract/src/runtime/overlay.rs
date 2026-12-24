@@ -540,15 +540,9 @@ fn close_popups_except(ctx: &Context, inside: &[Id], for_modal: bool) {
     }
 }
 
-/// Closes at once, with no exit fade, every popup of the running viewport and any popup whose content a panic left
-/// unfinished in this pass. The content runs again only after something opens the popup anew. Modal layers, windows and
-/// toasts stay, and so does a popup of another window that the running one was opened from. A popup whose caller holds
-/// its open state writes the close there when it next runs, within eight frames, which run at once: an app that shows
-/// something else in place of its UI for longer clears the open values it holds.
-///
-/// A host that catches a panic around its whole UI and goes on calls it before the next pass: [`close_popups`] lets a
-/// popup fade out, and content that panics would do so again in each pass of the fade.
-pub fn end_popups(ctx: &Context) {
+/// Ends the layers of the popups `contract::overlay::end_popups` closes and queues the closes of the open ones. Returns
+/// each popup it ended with whether it was open.
+pub(crate) fn end_popups(ctx: &Context) -> IdMap<bool> {
     // A popup the running window was opened from is not unfinished: it runs on around this window's pass.
     let running = pass_state::with::<RunningPopups, _>(ctx, |running| running.popups.split_off(running.outside.min(running.popups.len())));
     // Whether each popup is open, from the latest that tells: its unfinished run, its layer in this pass, its layer in
@@ -569,14 +563,14 @@ pub fn end_popups(ctx: &Context) {
     for (id, _) in running {
         popups.entry(id).or_insert(true);
     }
-    crate::contract::overlay::drop_unwritten(ctx, &popups);
-    for (id, open) in popups {
+    for (&id, &open) in &popups {
         crate::runtime::motion::close_layer(ctx, id);
         // A popup that fades out is closed already: it takes no close that could meet its next opening.
         if open {
             push_close(ctx, id, CloseReason::Requested, Wait::Ended);
         }
     }
+    popups
 }
 
 /// Notes that the container of the popup layer `id` runs, until the [`end_popup_run`] that takes what this returns.
