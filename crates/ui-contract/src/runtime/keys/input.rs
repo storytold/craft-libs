@@ -797,16 +797,16 @@ fn state_claims(record: &focus::FocusedRecord, stage: &Stage) -> Vec<Chord> {
 /// nothing is focused, the canvas is, or a press focused a component other than a text field, as clicking a panel's row
 /// and pressing Tab hides the panels in Photoshop; read-only text a press focused to select from (a stop only a press
 /// reaches, a label's selection part) is no text field. Tab moves focus from a text field however it got the focus (Tab
-/// commits a typed value and goes to the next field) and from a component the keyboard or a request focused. Elsewhere
-/// it is on only when the canvas is focused. A component that keeps Tab never reaches this function: the press is its
-/// own.
+/// commits a typed value and goes to the next field), from a component that declares it (`KeyUse::tab_moves_on`) and from
+/// one the keyboard or a request focused. Elsewhere it is on only when the canvas is focused. A component that keeps Tab
+/// never reaches this function: the press is its own.
 fn tab_toggles_chrome(enabled: bool, canvas: bool, layer: overlay::LayerKeys, focused: Option<&focus::Stop>, pressed: bool) -> bool {
     let closed = matches!(layer, overlay::LayerKeys::Blocked | overlay::LayerKeys::Class(OwnerClass::Dialog));
     if !enabled || closed {
         return false;
     }
     let on_canvas = focused.is_some_and(|stop| stop.keys.chrome_key);
-    let pressed_control = pressed && focused.is_some_and(|stop| stop.keys.owner != OwnerClass::Text || stop.press_only);
+    let pressed_control = pressed && focused.is_some_and(|stop| !stop.keys.tab_moves_on && (stop.keys.owner != OwnerClass::Text || stop.press_only));
     if canvas { focused.is_none() || on_canvas || pressed_control } else { on_canvas }
 }
 
@@ -1343,6 +1343,23 @@ pub fn held(ctx: &Context) -> Vec<Key> {
     held_keys(ctx).keys().collect()
 }
 
+/// The keys down in `viewport`, as [`held`] lists those of the running one; none once the viewport is no longer open. A
+/// canvas asks it for a momentary hold that began in another window.
+#[doc(hidden)]
+pub fn held_in(ctx: &Context, viewport: ViewportId) -> Vec<Key> {
+    crate::runtime::replay::note_input(ctx, crate::runtime::inputs::Input::Keys);
+    if !crate::runtime::egui::pass::live_viewports(ctx).contains(&viewport) {
+        return Vec::new();
+    }
+    let mut keys: Vec<Key> = with(ctx, viewport, |stage| stage.down.iter().map(|(key, _)| *key).collect());
+    for key in crate::runtime::windows::WindowHost::of(ctx).injected_holds(viewport) {
+        if !keys.contains(&key) {
+            keys.push(key);
+        }
+    }
+    keys
+}
+
 /// The keys down in the running viewport this pass, as [`held`] lists them, with what a held chord is matched against:
 /// each key's press, the modifiers held now, the viewport's keyboard layout and the platform. A guard, never an event.
 pub fn held_keys(ctx: &Context) -> HeldKeys {
@@ -1414,13 +1431,19 @@ pub(crate) fn pressed_in(ctx: &Context, viewport: ViewportId) -> Vec<(Key, Optio
     with(ctx, viewport, |stage| stage.pressed.clone())
 }
 
+/// Whether a key ([`pressed_in`]) or a modifier is held in the running pass's viewport.
+pub(crate) fn any_held(ctx: &Context) -> bool {
+    ctx.input(|input| input.modifiers.any()) || current(ctx, |stage| !stage.pressed.is_empty())
+}
+
 /// The key state the tracked input `Keys` compares: keys down, a key arrival and a textless paste.
 pub(crate) fn keys_state(ctx: &Context) -> (Vec<Key>, bool, bool) {
     current(ctx, |stage| (stage.down.iter().map(|(key, _)| *key).collect(), stage.keyed, stage.textless_paste))
 }
 
 /// Counts an input of `viewport` whose `events` hold one sent to the focus: a key, text, IME, clipboard or AccessKit
-/// action event (`Input::Sent`). Read before any stage takes events, so the IME's and the ones a shortcut takes count.
+/// action event, or the window losing the focus, which ends a composition (`Input::Sent`). Read before any stage takes
+/// events, so the IME's and the ones a shortcut takes count.
 pub(crate) fn count_sent(ctx: &Context, viewport: ViewportId, events: &[Arrived]) {
     let sent = events.iter().any(|arrived| {
         matches!(
@@ -1434,6 +1457,7 @@ pub(crate) fn count_sent(ctx: &Context, viewport: ViewportId, events: &[Arrived]
                 | egui::Event::PasteImage(_)
                 | egui::Event::MiddleClickPaste { .. }
                 | egui::Event::AccessKitActionRequest(_)
+                | egui::Event::WindowFocused(false)
         )
     });
     if sent {
