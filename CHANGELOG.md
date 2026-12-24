@@ -179,6 +179,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `PaintUi::face_on_fill` paints a part's face that way in any composite, and `StyleCx::on_fill` tells a style that its
   component is such a face.
 
+### craft-ui-canvas: a widest outline for the brush cursor
+
+- `BrushCursorOptions::max_outline` sets the widest tip, in screen points, that shows its outline; a wider one shows the
+  precise crosshair. Normal Brush Tip reads the tip's diameter, Full Size Brush Tip the width of the outline it draws.
+  Without it, the default, nothing changes.
+
 ### craft-ui-patterns: Save for Web lists its formats as GIF, JPEG, PNG-8, PNG-24, WBMP, WebP
 
 - `WebFormat::ALL`, the order of Save for Web's format list, is GIF, JPEG, PNG-8, PNG-24, WBMP, then WebP. It was GIF,
