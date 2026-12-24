@@ -32,7 +32,7 @@ pub use craft_behavior::{FRAME_STEP_MAX, frame_step};
 pub use crop::{CropApply, CropOutside, CropOverlay, CropOverlayOutput, CropScope, CropShield, CropStyle, ShieldColor, paint_outside};
 pub use display_part::CanvasBody;
 pub(crate) use march::{MARCH_SECONDS, MARCH_TICK, march_shift};
-pub use readout::{ShowReadouts, hud, readout};
+pub use readout::{ShowReadouts, hud, readout, readout_rows};
 pub use space::{CanvasSpace, RulerText, canvas_space, pixel_aligned, ruler_guide, with_canvas_space};
 pub use words::CanvasWords;
 

@@ -316,7 +316,8 @@ impl<W: TransformWarp> TransformSession<W> {
     }
 
     /// Read a half turn produced by two same-direction quarter-turn presets as both scales
-    /// negative at zero degrees. Other command origins keep the normal geometric decomposition.
+    /// negative at zero degrees. This is for rectangles, which otherwise keep the normal geometric decomposition; a leaned
+    /// or distorted box reads its corners with or without it ([`BoxState::corner_reading`]).
     /// The hint follows session undo/redo; document geometry and commit results are unchanged.
     pub fn paired_quarter_turn_readout(mut self) -> Self {
         self.paired_quarter_turn_readout = true;

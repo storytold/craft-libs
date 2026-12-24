@@ -17,14 +17,22 @@ impl EnvValue for ShowReadouts {
     }
 }
 
-/// Paints rows of a label or icon and a value beside the pointer at `at` ([`ghost::readout_at`]), at the root env's
+/// Paints rows of a label and a value beside the pointer at `at` ([`ghost::readout_at`]), at the root env's
 /// [`ReadoutCorner`], in the env of `cx`'s region, for this pass only: a gesture calls it each pass it runs. The readout
 /// takes no input. No rows paint nothing.
-pub fn readout<L: Clone + Into<ReadoutLead>>(cx: &CxCore<'_>, at: Pos2, rows: &[(L, String)]) {
+pub fn readout(cx: &CxCore<'_>, at: Pos2, rows: &[(Label, String)]) {
     if !shown(&cx.ctx) {
         return;
     }
     ghost::readout_at(&cx.ctx, &cx.env, at, rows, corner(&cx.ctx));
+}
+
+/// [`readout`] for rows that start with a label or an icon ([`ghost::readout_rows_at`]).
+pub fn readout_rows(cx: &CxCore<'_>, at: Pos2, rows: &[(ReadoutLead, String)]) {
+    if !shown(&cx.ctx) {
+        return;
+    }
+    ghost::readout_rows_at(&cx.ctx, &cx.env, at, rows, corner(&cx.ctx));
 }
 
 /// The root env's [`ReadoutCorner`]: where the value readouts the Show Transformation Values gate lets paint sit from

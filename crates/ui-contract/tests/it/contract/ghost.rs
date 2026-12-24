@@ -1,7 +1,7 @@
 //! The ghost layer's value readout beside the pointer: it stays inside the window at its edges.
 
 use craft_behavior::IconId;
-use craft_ui::contract::ghost;
+use craft_ui::contract::ghost::{self, ReadoutCorner, ReadoutLead};
 use craft_ui::runtime::env::{Env, Label};
 use craft_ui::testing::{Frames, trial};
 use egui::{Pos2, Rect, Shape, Ui, Vec2};
@@ -65,11 +65,8 @@ fn an_icon_takes_its_labels_place_in_a_readout_row() {
     let shapes = |frames: &mut Frames, icon: bool| {
         let mut show = |ui: &mut Ui| {
             let root = Env::of_root(ui.ctx());
-            if icon {
-                ghost::readout(ui.ctx(), &root.view(), at, &[(IconId::new("skew_horizontal"), "11.9".to_owned())]);
-            } else {
-                ghost::readout(ui.ctx(), &root.view(), at, &[(Label::Empty, "11.9".to_owned())]);
-            }
+            let lead = if icon { ReadoutLead::from(IconId::new("skew_horizontal")) } else { Label::Empty.into() };
+            ghost::readout_rows_at(ui.ctx(), &root.view(), at, &[(lead, "11.9".to_owned())], ReadoutCorner::Beside);
         };
         frames.frame(vec![], &mut show);
         frames.frame_shapes(&mut show)

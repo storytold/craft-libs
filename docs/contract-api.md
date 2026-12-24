@@ -899,6 +899,7 @@ Pure canvas geometry in document units: the transform box ([`quad`]), snapping (
 - `craft_behavior::geometry::MoveValue`: re-export of `craft_behavior::geometry::move_gesture::MoveValue`.
 - `craft_behavior::geometry::OutlineDraft`: re-export of `craft_behavior::geometry::draft::OutlineDraft`.
 - `craft_behavior::geometry::Parts`: re-export of `craft_behavior::geometry::quad::Parts`.
+- `craft_behavior::geometry::Reading`: re-export of `craft_behavior::geometry::quad::Reading`.
 - `craft_behavior::geometry::SKEW_LIMIT`: re-export of `craft_behavior::geometry::quad::SKEW_LIMIT`.
 - `craft_behavior::geometry::SNAP_PX`: re-export of `craft_behavior::geometry::snap::SNAP_PX`.
 - `craft_behavior::geometry::ScaleOrigin`: re-export of `craft_behavior::geometry::quad::ScaleOrigin`.
@@ -1122,6 +1123,10 @@ Box geometry of transform boxes: where the box goes when a part of it is dragged
   - `pub fn moved(&self, by: Vec2) -> Self`. The box and its reference point moved by `by`.
   - `pub fn is_parallelogram(&self) -> bool`. Whether the box is still an affine image of its rect (opposite sides parallel), so W and H describe it; a distorted or perspective box is not.
   - `pub fn parts(&self, rect: Rect, skew_v: f64) -> Parts`. The box read as the options bar shows it, `rect` being the box before the transform and `skew_v` the V skew the host keeps (degrees).
+  - `pub fn parts_read(&self, rect: Rect, reading: Reading) -> Parts`. [`parts`] as `reading` has it: with its V skew, and for a half turn with W and H negated and the angle half a turn on, from -180 up to 180.
+  - `pub fn corner_reading(&self, rect: Rect) -> Reading`. The reading of a leaned or distorted box that its corners alone give, as measured in the reference application (storytold/photocraft#28330).
+  - `pub fn reading_after(&self, before: &BoxState, held: Reading, rect: Rect) -> Reading`. How to read this box after a drag took it from `before`, which was read as `held`.
+  - `pub fn is_square_cornered(&self) -> bool`. Whether the box is a rectangle, turned or not: a box that is neither leaned nor distorted.
   - `pub fn with_parts(&self, rect: Rect, skew_v: f64, mut to: Parts) -> Self`. The box with the options bar's fields set to `to`: W and H scale it along its own axes, the angle turns it and the skews lean it, each about the reference point, which stays put.
   - `pub fn linked_scale(now:(f64, f64), axis: usize, typed: f64) -> (f64, f64)`. The signed factors `(w, h)` after the side on `axis` (0: W, 1: H) is set to `typed` with W and H linked, from the factors `now`.
   - `pub fn point_at(&self, at: Anchor9) -> Point`. One of the box's nine points, through the box's own frame (a distorted box's centre is where its diagonals' frame puts it).
@@ -1140,6 +1145,9 @@ Box geometry of transform boxes: where the box goes when a part of it is dragged
   - `pub fn inverse(&self) -> Option<Homography>`. The map back from the box to the unit square; `None` when the map is singular.
 - `craft_behavior::geometry::quad::Parts`: `pub struct Parts { pub w: f64, pub h: f64, pub angle: f64, pub skew_h: f64, pub skew_v: f64 }`. A box read as the options bar shows it: the starting rect scaled by `w` and `h`, skewed by `skew_h` and `skew_v` and turned by `angle`, about the reference point.
   - `pub const fn new(w: f64, h: f64, angle: f64, skew_h: f64, skew_v: f64) -> Self`. The readings: scale factors `w` and `h`, the `angle` in degrees and the two skews in degrees.
+- `craft_behavior::geometry::quad::Reading`: `pub struct Reading { pub skew_v: f64, pub half_turn: bool, pub typed: bool }`. How the options bar reads a box beyond its corners: the same box can be read with any V skew, and as itself or as its half turn with both sides negative.
+  - `pub const fn new(skew_v: f64, half_turn: bool) -> Self`. Read with the V skew `skew_v` in degrees, and as the half turn with both sides negative when `half_turn`.
+  - `pub const fn as_typed(self, typed: bool) -> Self`. The reading with [`typed`] as given.
 - `craft_behavior::geometry::quad::SKEW_LIMIT`: `pub const SKEW_LIMIT: f64`. The skew fields' reach in degrees: a skew of ±90° would flatten the box (PhotoCraft's).
 - `craft_behavior::geometry::quad::ScaleOrigin`: `pub enum ScaleOrigin { Opposite, Reference }`. What a scale drag keeps still.
 - `craft_behavior::geometry::quad::ScaleRule`: `pub enum ScaleRule { Proportional, Free, LargerAxis, Shape, Corners }`. What a plain corner or edge drag does.
@@ -3234,8 +3242,9 @@ The ghost layer's content (8.4, 8.5): the running drag's preview beside the poin
 - `craft_ui::contract::ghost::ReadoutCorner`: `pub enum ReadoutCorner { Beside, TopLeft, TopRight, BottomLeft, BottomRight }`. Where a value readout sits from the pointer: beside it, toward the lower end side (the lower right, mirrored under right-to-left) at `size.pointer_tip`'s offset, or at one of its four corners on screen, `size.pointer_tip.corner` away across and up or down (Show Transformation Values' choice of corner).
 - `craft_ui::contract::ghost::ReadoutLead`: `pub enum ReadoutLead { Label(Label), Icon(IconId) }`. What a row of a value readout starts with: a label, or an icon that stands for one.
 - `craft_ui::contract::ghost::paint`: `pub fn paint(ctx: &Context)`. The end hook's painter of the ghost layer: pass it to `InstallSpec::frame_layers`.
-- `craft_ui::contract::ghost::readout`: `pub fn readout<L: Clone + Into<ReadoutLead>>(ctx: &Context, env: &EnvView<'_>, at: Pos2, rows: &[(L, String)])`. Paints rows of a label or icon and a value beside the pointer at `at` ([`ReadoutCorner::Beside`]); see [`readout_at`].
-- `craft_ui::contract::ghost::readout_at`: `pub fn readout_at<L: Clone + Into<ReadoutLead>>(ctx: &Context, env: &EnvView<'_>, at: Pos2, rows: &[(L, String)], corner: ReadoutCorner)`. Paints rows of a label or icon and a value at `corner` of the pointer at `at`, on the ghost layer, in `env`'s tokens, words and direction: the env of the region that asks, for this pass only.
+- `craft_ui::contract::ghost::readout`: `pub fn readout(ctx: &Context, env: &EnvView<'_>, at: Pos2, rows: &[(Label, String)])`. Paints rows of a label and a value beside the pointer at `at` ([`ReadoutCorner::Beside`]); see [`readout_at`].
+- `craft_ui::contract::ghost::readout_at`: `pub fn readout_at(ctx: &Context, env: &EnvView<'_>, at: Pos2, rows: &[(Label, String)], corner: ReadoutCorner)`. Paints rows of a label and a value at `corner` of the pointer at `at`, on the ghost layer, in `env`'s tokens, words and direction: the env of the region that asks, for this pass only.
+- `craft_ui::contract::ghost::readout_rows_at`: `pub fn readout_rows_at(ctx: &Context, env: &EnvView<'_>, at: Pos2, rows: &[(ReadoutLead, String)], corner: ReadoutCorner)`. [`readout_at`] for rows that start with a label or an icon.
 
 ## `craft_ui::contract::overlay`
 

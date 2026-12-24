@@ -70,20 +70,19 @@ impl From<IconId> for ReadoutLead {
     }
 }
 
-/// Paints rows of a label or icon and a value beside the pointer at `at` ([`ReadoutCorner::Beside`]); see
-/// [`readout_at`].
-pub fn readout<L: Clone + Into<ReadoutLead>>(ctx: &Context, env: &EnvView<'_>, at: Pos2, rows: &[(L, String)]) {
+/// Paints rows of a label and a value beside the pointer at `at` ([`ReadoutCorner::Beside`]); see [`readout_at`].
+pub fn readout(ctx: &Context, env: &EnvView<'_>, at: Pos2, rows: &[(Label, String)]) {
     readout_at(ctx, env, at, rows, ReadoutCorner::Beside);
 }
 
-/// Paints rows of a label or icon and a value at `corner` of the pointer at `at`, on the ghost layer, in `env`'s tokens, words
+/// Paints rows of a label and a value at `corner` of the pointer at `at`, on the ghost layer, in `env`'s tokens, words
 /// and direction: the env of the region that asks, for this pass only. Labels start at the reading start and values end
-/// at the reading end, the widest label and the widest value a section gap apart. An icon takes its label's place, at
-/// the small icon size. A row with an empty label reserves only its value's width, with no section gap. Labels and icons
-/// are in the muted ink and values in the normal one. No rows paint nothing.
-pub fn readout_at<L: Clone + Into<ReadoutLead>>(ctx: &Context, env: &EnvView<'_>, at: Pos2, rows: &[(L, String)], corner: ReadoutCorner) {
-    let rows: Vec<(ReadoutLead, &str)> = rows.iter().map(|(lead, value)| (lead.clone().into(), value.as_str())).collect();
-    paint_readout(ctx, env, at, &rows, corner);
+/// at the reading end, the widest label and the widest value a section gap apart. A row with an empty label reserves
+/// only its value's width, with no section gap. Labels are in the muted ink and values in the normal one. No rows paint
+/// nothing.
+pub fn readout_at(ctx: &Context, env: &EnvView<'_>, at: Pos2, rows: &[(Label, String)], corner: ReadoutCorner) {
+    let rows: Vec<(ReadoutLead, String)> = rows.iter().map(|(label, value)| (label.clone().into(), value.clone())).collect();
+    readout_rows_at(ctx, env, at, &rows, corner);
 }
 
 /// A laid out [`ReadoutLead`].
@@ -103,7 +102,9 @@ impl LeadLayout {
     }
 }
 
-fn paint_readout(ctx: &Context, env: &EnvView<'_>, at: Pos2, rows: &[(ReadoutLead, &str)], corner: ReadoutCorner) {
+/// [`readout_at`] for rows that start with a label or an icon. An icon takes its label's place, at the small icon size and
+/// in the muted ink.
+pub fn readout_rows_at(ctx: &Context, env: &EnvView<'_>, at: Pos2, rows: &[(ReadoutLead, String)], corner: ReadoutCorner) {
     if rows.is_empty() {
         return;
     }
@@ -127,7 +128,7 @@ fn paint_readout(ctx: &Context, env: &EnvView<'_>, at: Pos2, rows: &[(ReadoutLea
                 }
                 ReadoutLead::Icon(icon) => LeadLayout::Icon(IconSpec::svg(icon.clone()).ink(Ink::Muted), tokens.size.icon.sm),
             };
-            (lead, draw.layout(&TextRun::new(*value), f32::INFINITY))
+            (lead, draw.layout(&TextRun::new(value), f32::INFINITY))
         })
         .collect();
     let space = &tokens.space;

@@ -13,7 +13,7 @@ use craft_behavior::{
     Metrics, NavShape, PaintedCursor, PartKey, PartRef, PointerButton, PressPhase, Roving, Sense, resize_cursor,
 };
 use craft_keymap::Mods;
-use craft_ui::canvas::{CanvasSpace, GestureSnap, ReadoutLead, Snap, canvas_snap, canvas_space, readout};
+use craft_ui::canvas::{CanvasSpace, GestureSnap, ReadoutLead, Snap, canvas_snap, canvas_space, readout_rows};
 use craft_ui::contract::{
     Access, Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, Focus as _, MeasureCx, Name, Outcome, PaintUi, PartsCx, Pointer as _,
     Props as _, Remember as _, Role, Styled as _, WordSetCx as _,
@@ -1390,7 +1390,7 @@ impl<'a> TransformBox<'a> {
         grip.last = next;
         cx.propose(next);
         let rows = self.readout_rows(cx, space, (grip.part, kind), &next, &grip.start);
-        readout(&*cx, pos, &rows);
+        readout_rows(&*cx, pos, &rows);
         let acting = drag_mods(mods, suspend_key(snap));
         let cursor = self.cursor(&CursorLook { space, screen: &on_screen(&space.view, &next), style }, grip.part, pos, acting, true);
         cx.cursor(cursor, CursorPriority::Drag);
@@ -2780,7 +2780,8 @@ fn on_pixel_grid(state: BoxState) -> BoxState {
     if upright && ok { BoxState::new(rounded, state.pivot) } else { state }
 }
 
-/// The icon of the skew angle in the readout of a drag: the suite's slanted box.
+/// The icon of the skew angle in the readout of a drag, the suite's slanted box: one icon for the H and the V skew, as
+/// measured in the reference application (storytold/photocraft#28335).
 const SKEW_ICON: IconId = IconId::new("skew_horizontal");
 
 /// The skew a drag's readout shows, in degrees: the H skew, or the V skew while the H skew field, which has two
