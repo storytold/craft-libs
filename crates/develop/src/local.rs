@@ -894,9 +894,9 @@ pub fn sharpen_gain(raw: f32) -> f32 {
 
 pub fn plane_sigmas(s: &DevelopSettings, px_per_long: f64, native_long: f64, q: Quality) -> PlaneSigmas {
     let ppl = px_per_long as f32;
-    // A hidden mask, or one with no components, does not change the picture. Its sliders must
+    // A hidden mask, or one that selects nothing, does not change the picture. Its sliders must
     // not pick the tone base Clarity reads (#1214).
-    let live = |m: &&Mask| m.visible && !m.components.is_empty();
+    let live = |m: &&Mask| m.visible && m.selects();
     let local_any = |f: fn(&LocalAdjustments) -> f64| s.masks.iter().filter(live).any(|m| f(&m.adjust) != 0.0);
     let tone_active = s.light.highlights != 0.0
         || s.light.shadows != 0.0
@@ -1275,6 +1275,20 @@ mod tests {
             shape: MaskShape::Linear { start: Point::new(0.0, 0.0), end: Point::new(1.0, 0.0) },
         });
         assert!(plane_sigmas(&s, 2000.0, 2000.0, Quality::Full).base.is_some());
+    }
+
+    #[test]
+    fn an_inverted_mask_without_components_requests_the_planes_of_a_full_frame_mask() {
+        use craft_develop_model::{LocalAdjustments, Mask, MaskComponent, MaskOp, MaskShape};
+        let adjust = LocalAdjustments { clarity: 30.0, noise: 20.0, highlights: 40.0, ..Default::default() };
+        let mut s = DevelopSettings::default();
+        s.masks.push(Mask { invert: true, adjust, ..Default::default() });
+        let inverted_nothing = plane_sigmas(&s, 2000.0, 2000.0, Quality::Full);
+        s.masks[0].invert = false;
+        s.masks[0].components.push(MaskComponent { name: None, op: MaskOp::Add, invert: true, shape: MaskShape::Brush { strokes: Vec::new() } });
+        let full_frame = plane_sigmas(&s, 2000.0, 2000.0, Quality::Full);
+        assert!(full_frame.clarity.is_some());
+        assert_eq!(inverted_nothing, full_frame);
     }
 
     #[test]

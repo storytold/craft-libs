@@ -4,6 +4,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-develop, craft-develop-model: an inverted mask with no components
+
+- `plane_sigmas` builds the planes an inverted mask with no components needs. Such a mask selects the whole photo, but
+  its Clarity, Texture, Dehaze, Highlights, Shadows, Noise and Defringe did nothing until a component was added.
+- `Mask::selects` tells whether a mask can select any of the photo.
+
 ### craft-dialogs: a file dialog that can't be used no longer asks for Linux packages on macOS and Windows
 
 - `UnavailableWords::sentence` names the packages to install (xdg-desktop-portal, libdbus, zenity) only on Linux and the

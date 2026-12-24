@@ -1148,6 +1148,14 @@ fn is_false(v: &bool) -> bool {
     !*v
 }
 
+impl Mask {
+    /// Whether the mask can select any of the photo: it has components, or it inverts having none,
+    /// which selects the whole photo. Does not look at [`visible`](Mask::visible).
+    pub fn selects(&self) -> bool {
+        self.invert || !self.components.is_empty()
+    }
+}
+
 impl Default for Mask {
     fn default() -> Self {
         Self {
