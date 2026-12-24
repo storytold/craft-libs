@@ -191,8 +191,8 @@ pub(crate) fn layer_motion(ctx: &Context, overlay: &Overlay, policy: MotionPolic
 
 /// The overlay host: shows `body` on an egui layer for `layer` and decides its dismissal. A layer opened in a palette
 /// window shows in a popup window of its own ([`host_in_popup`]); a full-window layer covers its own window. A popup a
-/// palette window would cover is also painted above the palettes ([`windows::lift_layer`]). So is a modal on Windows,
-/// above the palettes its window owns.
+/// palette window would cover is also painted above the palettes ([`windows::lift_layer`]). So is a modal a document
+/// window would cover and, on Windows, one that a palette its window owns would cover.
 pub(crate) fn host(ctx: &Context, layer: &Layer<'_>, body: &mut dyn FnMut(&mut Ui)) -> LayerOut {
     if !layer.overlay.is_full_window()
         && let Some(popup) = windows::popup_room(ctx)
@@ -293,8 +293,8 @@ pub(crate) fn host(ctx: &Context, layer: &Layer<'_>, body: &mut dyn FnMut(&mut U
     if overlay.rank.is_modal() && appears {
         overlay::close_popups_under_modal(ctx, layer.id);
     }
-    // A modal that fills its window or stays inside a region of it is shown only there.
-    let lifts_modal = overlay.rank.is_modal() && !overlay.is_full_window() && layer.region.is_none() && windows::lifts_modals(ctx);
+    // A modal that fills its window, title bar included, or stays inside a region of it is shown only there.
+    let lifts_modal = overlay.rank.is_modal() && !overlay.is_full_window() && layer.region.is_none();
     let liftable = matches!(overlay.rank, Rank::Popup | Rank::Tooltip) || lifts_modal;
     if liftable {
         windows::begin_liftable(ctx, layer.id);
@@ -389,6 +389,7 @@ pub(crate) fn host(ctx: &Context, layer: &Layer<'_>, body: &mut dyn FnMut(&mut U
     entry.region = layer.region;
     entry.among_windows = overlay.among_windows;
     entry.liftable = liftable;
+    entry.full_window = overlay.is_full_window();
     entry.scoped = scope.is_some();
     entry.absorbs = overlay.dismiss.outside == Outside::Absorb;
     entry.asks = overlay.dismiss.outside == Outside::Ask;

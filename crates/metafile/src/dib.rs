@@ -4,7 +4,7 @@
 
 use std::borrow::Cow;
 
-use crate::{MAX_BITMAP_SIDE, MAX_PIXELS, bytes::Bytes};
+use crate::{MAX_BITMAP_SIDE, MAX_PIXELS, bytes::Bytes, rop};
 
 const BI_RGB: u32 = 0;
 const BI_BITFIELDS: u32 = 3;
@@ -15,10 +15,6 @@ const BI_PNG: u32 = 5;
 const CORE_HEADER: usize = 12;
 /// Most palette entries a DIB can carry (the colour table never exceeds 2^8).
 const MAX_PALETTE: usize = 256;
-const ROP_SRCCOPY: u32 = 0x00CC_0020;
-const ROP_SRCAND: u32 = 0x0088_00C6;
-const ROP_SRCPAINT: u32 = 0x00EE_0086;
-const ROP_SRCINVERT: u32 = 0x0066_0046;
 
 /// A decoded picture, rows top-down.
 pub(crate) struct Rgba {
@@ -35,6 +31,8 @@ pub(crate) enum Blend {
     /// EMR_ALPHABLEND: a constant alpha (0..=255), times the per-pixel alpha when `per_pixel` is set
     /// (AC_SRC_ALPHA: the source colours are premultiplied by it).
     Alpha { constant: u8, per_pixel: bool },
+    /// EMR_TRANSPARENTBLT: a copy that leaves out the pixels of this color.
+    Key([u8; 3]),
 }
 
 impl Blend {
@@ -437,7 +435,7 @@ pub(crate) fn decode_clip(info: Bytes, bits: Bytes, keep_alpha: bool, src: [i64;
 /// The width, height and row order (true for bottom-up) a DIB's header gives, whatever its depth or
 /// compression. A BI_JPEG or BI_PNG bitmap is measured by the image file in `bits`, as
 /// [`decode_clip`] crops it, counted from the top. None when the header is not readable.
-fn header_size(info: Bytes, bits: Option<Bytes>) -> Option<(usize, usize, bool)> {
+pub(crate) fn header_size(info: Bytes, bits: Option<Bytes>) -> Option<(usize, usize, bool)> {
     match info.u32(0)? {
         n if n as usize == CORE_HEADER => info.u16(4).zip(info.u16(6)).map(|(w, h)| (usize::from(w), usize::from(h), true)),
         _ if compression(info).is_some() => bits.and_then(|b| compressed_size(b.0)).map(|(w, h)| (w, h, false)),
@@ -465,18 +463,27 @@ pub(crate) fn src_misses(w: usize, h: usize, src: [i64; 4]) -> bool {
     w == 0 || h == 0 || clip_rect(w, h, false, src, [0.0, 0.0, 1.0, 1.0]).is_none()
 }
 
-/// Whether a ternary raster operation reads the source bitmap. Its index byte (bits 16 to 23) is the
-/// operation's truth table over pattern, source and destination bits; the source does not matter
-/// when the table is the same with the source bit set and clear.
-pub(crate) fn uses_source(rop: u32) -> bool {
-    let table = (rop >> 16) & 0xFF;
-    ((table >> 2) ^ table) & 0x33 != 0
+/// How many pixels of a `w` x `h` top-down image the source rectangle `src` (as [`clip_blit`] takes
+/// it) covers.
+pub(crate) fn src_pixels(w: usize, h: usize, src: [i64; 4]) -> usize {
+    clip_rect(w, h, false, src, [0.0, 0.0, 1.0, 1.0]).map_or(0, |(c, _)| (c.x1 - c.x0).saturating_mul(c.r1 - c.r0))
 }
 
-/// Whether a bitmap drawn with raster operation `rop` is drawn as a plain copy without being one:
-/// [`prepare`] plays SRCCOPY, SRCAND, SRCPAINT and SRCINVERT, and copies the source for every other.
-pub(crate) fn copies_for(rop: u32) -> bool {
-    !matches!(rop, ROP_SRCCOPY | ROP_SRCAND | ROP_SRCPAINT | ROP_SRCINVERT)
+/// Decodes a one-bit mask DIB: white where it is set. The colors of its palette do not matter. None
+/// for other depths, and once the file has used up its work budget.
+pub(crate) fn decode_mask(info: Bytes, bits: Bytes) -> Option<Rgba> {
+    let hd = Header::read(info).filter(|h| h.bpp == 1)?;
+    if !crate::budget::spend(hd.w.checked_mul(hd.h).filter(|n| *n <= MAX_PIXELS)?) {
+        return None;
+    }
+    let mut own = vec![0u8; 40];
+    let height = i32::try_from(hd.h).ok()? * if hd.top_down { -1 } else { 1 };
+    own.get_mut(..4)?.copy_from_slice(&40u32.to_le_bytes());
+    own.get_mut(4..8)?.copy_from_slice(&i32::try_from(hd.w).ok()?.to_le_bytes());
+    own.get_mut(8..12)?.copy_from_slice(&height.to_le_bytes());
+    own.get_mut(12..16)?.copy_from_slice(&[1, 0, 1, 0]);
+    own.extend([0, 0, 0, 0, 255, 255, 255, 0]);
+    decode(Bytes(&own), bits, false)
 }
 
 /// Decodes a whole DIB (rows top-down); see [`decode_clip`].
@@ -655,14 +662,18 @@ fn clip_rect(w: usize, h: usize, bottom_up: bool, src: [i64; 4], dst: [f64; 4]) 
 
 /// Applies a blend to decoded pixels before they are drawn. The picture has no destination pixels, so
 /// raster operations are drawn as they look over white paper: SRCAND (destination AND source) leaves
-/// white source pixels out and draws the rest; SRCPAINT and SRCINVERT leave black ones out. Other
-/// operations draw the source as copied. Constant alpha scales every pixel's alpha, after a
-/// per-pixel (premultiplied) source is made straight.
+/// white source pixels out and draws the rest; SRCPAINT and SRCINVERT leave black ones out. The other
+/// operations are left to [`crate::canvas::Canvas::bitmap_rop`], which has the brush they may read.
+/// Constant alpha scales every pixel's alpha, after a per-pixel (premultiplied) source is made
+/// straight.
 pub(crate) fn prepare(img: &mut Rgba, blend: Blend) {
     match blend {
-        Blend::Rop(ROP_SRCAND) => clear_where(img, [255, 255, 255]),
-        Blend::Rop(ROP_SRCPAINT | ROP_SRCINVERT) => clear_where(img, [0, 0, 0]),
-        Blend::Rop(_) => {}
+        Blend::Rop(op) => match rop::table(op) {
+            rop::SRCAND => clear_where(img, [255, 255, 255]),
+            rop::SRCPAINT | rop::SRCINVERT => clear_where(img, [0, 0, 0]),
+            _ => {}
+        },
+        Blend::Key(rgb) => clear_where(img, rgb),
         Blend::Alpha { constant, per_pixel } => {
             for p in img.px.as_chunks_mut::<4>().0 {
                 if per_pixel {

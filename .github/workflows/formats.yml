@@ -69,7 +69,7 @@ jobs:
           - { crate: craft-mime, features: "" }
           - { crate: craft-cfb, features: "" }
           - { crate: craft-mesh, features: "stl obj ply gltf" }
-          - { crate: craft-metafile, features: "write" }
+          - { crate: craft-metafile, features: "write clip-ops" }
           - { crate: craft-dxf, features: "" }
           - { crate: craft-gcode, features: "" }
           - { crate: craft-svg-paths, features: "" }
