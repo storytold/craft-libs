@@ -33,7 +33,7 @@ use crate::lenient::bytes::Reader;
 pub const EOCD_SEARCH: usize = 22 + 0xffff;
 const ZIP64_FIXED_SIZE: usize = 56;
 /// Bound the search for a record shifted by a prepended stub, including extensible data.
-const ZIP64_RECOVERY_SEARCH: usize = 64 * 1024;
+pub(crate) const ZIP64_RECOVERY_SEARCH: usize = 64 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ZipError {
@@ -170,6 +170,30 @@ fn recover_zip64_record(data: &[u8], loc: usize, disk_entries: u64, total: u64, 
     })
 }
 
+/// True when `total` central-directory records walk from `start` to exactly `end`: each
+/// header signature present, each record inside the bounds, nothing left over. A signature
+/// inside entry data or a comment can sit where a candidate ZIP64 record implies the
+/// directory starts without the records after it being a directory at all.
+pub(crate) fn directory_walks_to_end(data: &[u8], start: usize, end: usize, total: u64) -> bool {
+    let r = Reader::new(data);
+    let mut pos = start;
+    for _ in 0..total {
+        if r.slice(pos, 4) != Some(b"PK\x01\x02") {
+            return false;
+        }
+        let Some(name_len) = r.u16_le(pos + 28) else { return false };
+        let Some(extra_len) = r.u16_le(pos + 30) else { return false };
+        let Some(comment_len) = r.u16_le(pos + 32) else { return false };
+        let Some(entry_end) =
+            pos.checked_add(46 + usize::from(name_len) + usize::from(extra_len) + usize::from(comment_len)).filter(|&entry_end| entry_end <= end)
+        else {
+            return false;
+        };
+        pos = entry_end;
+    }
+    pos == end
+}
+
 /// Parse the central directory, keeping at most `max_entries`.
 pub fn parse(data: &[u8], max_entries: usize) -> Result<ZipArchive, ZipError> {
     parse_directory(data, max_entries, None, None)
@@ -205,37 +229,44 @@ fn parse_directory(
         total == 0xffff || disk_entries == 0xffff || disk == 0xffff || directory_disk == 0xffff || cd_size == 0xffff_ffff || cd_offset == 0xffff_ffff;
     // Writers that always emit ZIP64 end records leave the classic fields unsaturated, holding
     // the real values. Adopt such a record only when it agrees with them and the directory it
-    // describes sits where adoption implies, ending at the record: a comment shaped like ZIP64
-    // records, agreeing or not, lies inside that directory and is other data, so the classic
-    // record wins, as in `file::read_named_entry`. The classic bounds are logical (a prepended
-    // stub excluded) while the record offset is physical, so comparing the two is not enough
-    // after a stub; the directory signature at `rec - cd_size` is, as in `recover_zip64_record`.
-    let unsaturated_zip64 = !saturated
-        && eocd.checked_sub(20).is_some_and(|loc| {
+    // describes sits where adoption implies, walking record by record to end at the record: a
+    // comment shaped like ZIP64 records, agreeing or not, lies inside that directory and is
+    // other data, so the classic record wins, as in `file::read_named_entry`. The classic
+    // bounds are logical (a prepended stub excluded) while the record offset is physical, so
+    // comparing the two is not enough after a stub. A declared offset shifted by a stub can
+    // also land on a record signature inside entry data; that candidate fails validation, so
+    // recovery before the locator is tried next, as in `recover_zip64_record`.
+    let unsaturated_rec = if saturated {
+        None
+    } else {
+        eocd.checked_sub(20).and_then(|loc| {
             if r.slice(loc, 4) != Some(b"PK\x06\x07") || r.u32_le(loc + 4) != Some(0) || r.u32_le(loc + 16) != Some(1) {
-                return false;
+                return None;
             }
-            let declared = r.u64_le(loc + 8).and_then(|rec| usize::try_from(rec).ok()).filter(|&rec| r.slice(rec, 4) == Some(b"PK\x06\x06"));
-            let Some(rec) = declared.or_else(|| recover_zip64_record(data, loc, disk_entries, total, cd_size, cd_offset)) else {
-                return false;
+            let candidate_ok = |rec: usize| {
+                cd_offset.checked_add(cd_size).is_some_and(|end| end <= rec as u64)
+                    && (total == 0
+                        || usize::try_from(cd_size)
+                            .ok()
+                            .and_then(|cd_size| rec.checked_sub(cd_size))
+                            .is_some_and(|directory| directory_walks_to_end(data, directory, rec, total)))
+                    && r.u64_le(rec + 4)
+                        .is_some_and(|payload| payload >= 44 && (rec as u64).checked_add(12).and_then(|start| start.checked_add(payload)).is_some())
+                    && rec.checked_add(ZIP64_FIXED_SIZE).is_some_and(|end| end <= loc)
+                    && r.u32_le(rec + 16) == Some(0)
+                    && r.u32_le(rec + 20) == Some(0)
+                    && r.u64_le(rec + 24) == Some(disk_entries)
+                    && r.u64_le(rec + 32) == Some(total)
+                    && r.u64_le(rec + 40) == Some(cd_size)
+                    && r.u64_le(rec + 48) == Some(cd_offset)
             };
-            cd_offset.checked_add(cd_size).is_some_and(|end| end <= rec as u64)
-                && (total == 0
-                    || usize::try_from(cd_size)
-                        .ok()
-                        .and_then(|cd_size| rec.checked_sub(cd_size))
-                        .is_some_and(|directory| r.slice(directory, 4) == Some(b"PK\x01\x02")))
-                && r.u64_le(rec + 4)
-                    .is_some_and(|payload| payload >= 44 && (rec as u64).checked_add(12).and_then(|start| start.checked_add(payload)).is_some())
-                && rec.checked_add(ZIP64_FIXED_SIZE).is_some_and(|end| end <= loc)
-                && r.u32_le(rec + 16) == Some(0)
-                && r.u32_le(rec + 20) == Some(0)
-                && r.u64_le(rec + 24) == Some(disk_entries)
-                && r.u64_le(rec + 32) == Some(total)
-                && r.u64_le(rec + 40) == Some(cd_size)
-                && r.u64_le(rec + 48) == Some(cd_offset)
-        });
-    if saturated || unsaturated_zip64 {
+            let declared = r.u64_le(loc + 8).and_then(|rec| usize::try_from(rec).ok()).filter(|&rec| r.slice(rec, 4) == Some(b"PK\x06\x06"));
+            declared
+                .filter(|&rec| candidate_ok(rec))
+                .or_else(|| recover_zip64_record(data, loc, disk_entries, total, cd_size, cd_offset).filter(|&rec| candidate_ok(rec)))
+        })
+    };
+    if saturated || unsaturated_rec.is_some() {
         // ZIP64 locator sits right before the classic record.
         if let Some(loc) = eocd.checked_sub(20)
             && r.slice(loc, 4) == Some(b"PK\x06\x07")
@@ -243,15 +274,25 @@ fn parse_directory(
             if r.u32_le(loc + 4) != Some(0) || r.u32_le(loc + 16) != Some(1) {
                 return Err(ZipError::Unsupported("multi-volume ZIP archives".into()));
             }
-            let rec = r.u64_le(loc + 8).ok_or(ZipError::Truncated("zip64 locator"))?;
-            let rec = usize::try_from(rec).ok().filter(|&rec| r.slice(rec, 4) == Some(b"PK\x06\x06"));
-            let rec = rec.or_else(|| {
-                let recovered = recover_zip64_record(data, loc, disk_entries, total, cd_size, cd_offset);
-                if recovered.is_some() {
-                    warnings.push("ZIP64 locator offset does not identify its end record; recovered the record before the locator".into());
+            let declared = r.u64_le(loc + 8).ok_or(ZipError::Truncated("zip64 locator"))?;
+            let declared = usize::try_from(declared).ok().filter(|&rec| r.slice(rec, 4) == Some(b"PK\x06\x06"));
+            // An unsaturated record was already validated above; do not re-derive it from a
+            // declared offset that may point at a signature inside entry data.
+            let rec = match unsaturated_rec {
+                Some(rec) => {
+                    if declared != Some(rec) {
+                        warnings.push("ZIP64 locator offset does not identify its end record; recovered the record before the locator".into());
+                    }
+                    Some(rec)
                 }
-                recovered
-            });
+                None => declared.or_else(|| {
+                    let recovered = recover_zip64_record(data, loc, disk_entries, total, cd_size, cd_offset);
+                    if recovered.is_some() {
+                        warnings.push("ZIP64 locator offset does not identify its end record; recovered the record before the locator".into());
+                    }
+                    recovered
+                }),
+            };
             if let Some(rec) = rec {
                 let payload_size = r.u64_le(rec + 4).ok_or(ZipError::Truncated("zip64 record size"))?;
                 if payload_size < 44 {
