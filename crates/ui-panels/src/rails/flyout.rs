@@ -509,16 +509,15 @@ impl<T: Value + 'static> Component for FlyoutButton<'_, T> {
                 }
                 _ => false,
             };
-            // A press on the slot closes the open flyout at once, so its release is a plain click; held on, the hold above
-            // opens the flyout again. The second press of a double-click opens it instead.
-            let pressed = matches!(phase, PressPhase::Down { start, .. } if start.button == PointerButton::Primary);
-            if pressed && !double_open && menu.is_open(cx) {
-                menu.close(cx);
-            }
             // A reveal of another tool than the shown one opens the flyout on its row; it selects nothing.
             let reveal = self.reveal_row.is_some_and(|at| at != shown_at);
-            // One-tool slots opt in to double-click only, never ordinary drag or reveal.
-            if (double_open || (self.has_flyout() && (away || reveal))) && !menu.is_open(cx) {
+            // A press on the slot closes the open flyout at once, so its release is a plain click; held on, the hold above
+            // opens the flyout again. A press right after a right click counts as a double-click's second, and closes too.
+            let pressed = matches!(phase, PressPhase::Down { start, .. } if start.button == PointerButton::Primary);
+            if pressed && menu.is_open(cx) {
+                menu.close(cx);
+            } else if (double_open || (self.has_flyout() && (away || reveal))) && !menu.is_open(cx) {
+                // One-tool slots opt in to double-click only, never ordinary drag or reveal.
                 menu.open(cx);
             }
             open = menu.is_open(cx);

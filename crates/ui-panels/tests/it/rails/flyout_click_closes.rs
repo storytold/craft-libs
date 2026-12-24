@@ -81,6 +81,8 @@ fn a_double_click_on_a_slot_with_an_open_flyout_ends_with_it_open() {
     let (mut fixture, _) = rail();
     let slot = fixture.by_label("Undo").expect("the slot");
     right_click(&mut fixture, &slot);
+    // Long enough that the right click does not count toward the double-click.
+    fixture.advance(HELD).idle(1);
     fixture.click(&slot).idle(2);
     assert!(!open(&fixture), "the first click closes the flyout");
     fixture.click(&slot).idle(3);
