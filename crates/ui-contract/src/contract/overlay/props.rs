@@ -406,9 +406,10 @@ impl Overlay {
         match &mut mapped.place {
             Place::Float(FloatPlace { pos: Some(pos), .. }) => *pos = to_screen * *pos,
             // An offset is a vector: it scales with the layer's space and does not translate.
-            Place::Anchored { offset, clear, .. } => {
+            Place::Anchored { offset, clear, avoid, .. } => {
                 *offset = offset.map(|by| to_screen.scaling * by);
                 *clear = clear.map(|rect| to_screen * rect);
+                *avoid = avoid.map(|rect| to_screen * rect);
             }
             _ => {}
         }
