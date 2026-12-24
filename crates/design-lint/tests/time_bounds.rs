@@ -616,6 +616,284 @@ fn local_values_include_branch_and_block_tails() {
     assert_eq!(hits(&in_test(body), false), [(4, TIME_BOUND), (9, TIME_BOUND), (11, TIME_BOUND), (12, TIME_BOUND)]);
 }
 
+/// The lines of the findings of `src`, a file that is test code as a whole.
+fn lines(src: &str) -> Vec<usize> {
+    hits(src, true).into_iter().map(|(line, _)| line).collect()
+}
+
+#[test]
+fn a_call_of_a_local_closure_holds_what_the_closure_returns() {
+    for closure in [
+        "|n| { let t = Instant::now(); work(n); t.elapsed() }",
+        "|n| -> Duration { let t = Instant::now(); work(n); return t.elapsed(); }",
+        "|n| { let mut best = Duration::MAX; for _ in 0..3 { let t = Instant::now(); work(n); best = best.min(t.elapsed()); } best }",
+        "|n| { if n == 0 { return start.elapsed(); } Duration::ZERO }",
+    ] {
+        let body = format!(
+            "    let fastest = {closure};\n    let (small, large) = (fastest(1_000), fastest(8_000));\n    assert!(large < small * 8 + SLACK);\n    assert!(fastest(1) < LIMIT);\n    assert!(large >= Duration::ZERO);\n"
+        );
+        assert_eq!(hits(&in_test(&body), false), [(5, TIME_BOUND), (6, TIME_BOUND)], "{closure}");
+    }
+}
+
+#[test]
+fn a_closure_that_returns_no_reading_leaves_its_calls_alone() {
+    for closure in [
+        "|n| { let t = Instant::now(); work(n); report(t.elapsed()); n }",
+        "|n| -> bool { t.elapsed().is_zero() }",
+        "|n| { let inner = || { return t.elapsed(); }; inner(); n }",
+        "|n| { let later = async { return t.elapsed(); }; n }",
+        "|n| t.elapsed() >= WAIT",
+    ] {
+        let body = format!(
+            "    let count = {closure};\n    let (small, large) = (count(1), count(2));\n    assert!(large < small * 3);\n    assert_eq!(count(1), one);\n"
+        );
+        assert_eq!(hits(&in_test(&body), false), [], "{closure}");
+    }
+}
+
+#[test]
+fn a_call_of_a_function_of_the_same_file_holds_what_it_returns() {
+    let src = concat!(
+        "fn t() {\n",
+        "    assert!(cost_ratio(work) < 3.0);\n",
+        "    let (took, count) = timed(work);\n",
+        "    assert!(took < LIMIT);\n",
+        "    assert!(count < 10);\n",
+        "    assert!(timed(work).0 < LIMIT);\n",
+        "    assert_eq!(timed(work).1, 10);\n",
+        "    assert!(try_time().unwrap() < LIMIT);\n",
+        "    assert!(quick());\n",
+        "    assert_eq!(quick(), true);\n",
+        "}\n",
+        "fn cost_ratio(run: impl Fn(usize)) -> f64 {\n",
+        "    time(&run, 20_000).as_secs_f64() / time(&run, 10_000).as_secs_f64()\n",
+        "}\n",
+        "fn time(run: &impl Fn(usize), n: usize) -> Duration {\n",
+        "    let start = Instant::now();\n",
+        "    run(n);\n",
+        "    start.elapsed()\n",
+        "}\n",
+        "fn timed(run: impl Fn() -> usize) -> (Duration, usize) {\n",
+        "    let start = Instant::now();\n",
+        "    let count = run();\n",
+        "    (start.elapsed(), count)\n",
+        "}\n",
+        "fn try_time() -> Result<Duration, Error> {\n",
+        "    let start = Instant::now();\n",
+        "    work()?;\n",
+        "    Ok(start.elapsed())\n",
+        "}\n",
+        "fn quick() -> bool {\n",
+        "    Instant::now().elapsed().is_zero()\n",
+        "}\n",
+    );
+    assert_eq!(lines(src), [2, 4, 6, 8]);
+}
+
+#[test]
+fn a_call_finds_the_function_that_its_name_means() {
+    const TIMED: &str = "fn cost() -> Duration { start.elapsed() }\n";
+    const COUNTED: &str = "fn cost() -> usize { steps }\n";
+    for (src, count) in [
+        (format!("{TIMED}mod inner {{\nuse super::*;\nfn t() {{ assert!(cost() < LIMIT); }}\n}}\n"), 1),
+        (format!("{TIMED}mod inner {{\nuse super::cost;\nfn t() {{ assert!(cost() < LIMIT); }}\n}}\n"), 1),
+        (format!("{TIMED}mod inner {{\nfn t() {{ assert!(super::cost() < LIMIT); }}\n{COUNTED}}}\n"), 1),
+        (format!("{TIMED}mod inner {{\nfn t() {{ assert!(self::cost() < LIMIT); }}\n{COUNTED}}}\n"), 0),
+        (format!("{TIMED}mod inner {{\nfn t() {{ assert!(cost() < LIMIT); }}\n{COUNTED}}}\n"), 0),
+        (format!("{TIMED}mod inner {{\nuse crate::steps::cost;\nfn t() {{ assert!(cost() < LIMIT); }}\n}}\n"), 0),
+        (format!("{TIMED}mod inner {{\nuse super::steps as cost;\nfn t() {{ assert!(cost() < LIMIT); }}\n}}\n"), 0),
+        (format!("{TIMED}fn t() {{ assert!(steps::cost() < LIMIT); }}\n"), 0),
+        (format!("{TIMED}fn t() {{ let cost = || steps; assert!(cost() < LIMIT); }}\n"), 0),
+        (format!("{TIMED}fn t(cost: impl Fn() -> usize) {{ assert!(cost() < LIMIT); }}\n"), 0),
+        (format!("{TIMED}trait T {{ fn t(&self, cost: impl Fn() -> usize) {{ assert!(cost() < LIMIT); }} }}\n"), 0),
+        (format!("{TIMED}mod inner {{\nuse crate::steps::*;\nfn t() {{ assert!(cost() < LIMIT); }}\n}}\n"), 0),
+        (format!("{TIMED}mod inner {{\nfn t() {{ use super::cost as time; assert!(time() < LIMIT); }}\n}}\n"), 1),
+        (format!("{TIMED}mod inner {{\nuse super::*;\nmod deep {{\nuse super::*;\nfn t() {{ assert!(cost() < LIMIT); }}\n}}\n}}\n"), 1),
+        (format!("{TIMED}mod inner {{\nuse self::*;\nfn t() {{ assert!(cost() < LIMIT); }}\n}}\n"), 0),
+        (format!("{COUNTED}fn t() {{ {TIMED} assert!(cost() < LIMIT); }}\nfn u() {{ assert!(cost() < LIMIT); }}\n"), 1),
+        (format!("#[cfg(unix)]\n{TIMED}#[cfg(not(unix))]\n{COUNTED}fn t() {{ assert!(cost() < LIMIT); }}\n"), 1),
+    ] {
+        assert_eq!(lines(&src).len(), count, "{src}");
+    }
+}
+
+#[test]
+fn a_reading_passes_through_a_chain_of_functions_and_a_recursive_one() {
+    let chain: String = (0..6).map(|i| format!("fn f{i}() -> Duration {{ f{}() }}\n", i + 1)).collect();
+    let src = format!("fn t() {{ assert!(f0() < LIMIT); }}\n{chain}fn f6() -> Duration {{ start.elapsed() }}\n");
+    assert_eq!(lines(&src), [1]);
+    let recursive = "fn t() { assert!(best(3) < LIMIT); }\nfn best(n: usize) -> Duration { if n == 0 { start.elapsed() } else { best(n - 1) } }\n";
+    assert_eq!(lines(recursive), [1]);
+    let endless = "fn t() { assert!(a() < LIMIT); }\nfn a() -> Duration { b() }\nfn b() -> Duration { a() }\n";
+    assert!(lines(endless).is_empty());
+}
+
+#[test]
+fn an_instant_or_the_time_left_keeps_its_kind_through_a_call() {
+    let src = concat!(
+        "fn t() {\n",
+        "    let deadline = after(WAIT);\n",
+        "    assert!(Instant::now() < deadline);\n",
+        "    assert!(Instant::now() >= deadline);\n",
+        "    assert!(left(deadline) > Duration::ZERO);\n",
+        "    assert!(left(deadline) <= WAIT);\n",
+        "}\n",
+        "fn after(wait: Duration) -> Instant { Instant::now() + wait }\n",
+        "fn left(deadline: Instant) -> Duration { deadline - Instant::now() }\n",
+    );
+    assert_eq!(lines(src), [3, 5]);
+}
+
+#[test]
+fn a_function_of_its_parameters_alone_returns_no_reading() {
+    let src = concat!(
+        "fn t() {\n",
+        "    let exit = Instant::now();\n",
+        "    assert_eq!(left(exit, exit + WAIT), Duration::ZERO);\n",
+        "    assert_eq!(between(exit, exit + WAIT), WAIT);\n",
+        "    assert!(age(exit) < LIMIT);\n",
+        "    assert_eq!(unused(exit, exit + WAIT), SLACK);\n",
+        "}\n",
+        "fn left(exit: Instant, now: Instant) -> Duration { (exit + WAIT).saturating_duration_since(now) }\n",
+        "fn between(from: Instant, to: Instant) -> Duration { to - from }\n",
+        "fn age(from: Instant) -> Duration { Instant::now().duration_since(from) }\n",
+        "fn unused(from: Instant, to: Instant) -> Duration { WAIT.saturating_sub(to.duration_since(from)) + SLACK }\n",
+        "fn check(from: Instant, to: Instant) { assert!(to.duration_since(from) < LIMIT); }\n",
+    );
+    assert_eq!(lines(src), [5, 12]);
+}
+
+#[test]
+fn mapping_with_a_timing_closure_gives_readings() {
+    let body = concat!(
+        "    let time = |n| { let t = Instant::now(); work(n); t.elapsed() };\n",
+        "    let [small, large] = [1_000, 8_000].map(time);\n",
+        "    assert!(large < small * 9);\n",
+        "    let best = (0..5).map(|_| time(10)).min().unwrap();\n",
+        "    assert!(best < LIMIT);\n",
+        "    let times: Vec<_> = (0..5).map(time).collect();\n",
+        "    assert!(times[1] < times[0] * 2);\n",
+        "    assert_eq!(times.len(), 5);\n",
+        "    let pair = [time(1), steps];\n",
+        "    assert!(pair[0] < LIMIT);\n",
+        "    assert!(pair[1] < LIMIT);\n",
+        "    assert!(pair[i] < LIMIT);\n",
+        "    let count = (0..5).map(|n| n * 2).max().unwrap();\n",
+        "    assert!(count < 10);\n",
+    );
+    assert_eq!(hits(&in_test(body), false), [(5, TIME_BOUND), (7, TIME_BOUND), (9, TIME_BOUND), (12, TIME_BOUND), (14, TIME_BOUND)]);
+}
+
+#[test]
+fn a_tuple_or_slice_let_gives_each_local_its_own_element() {
+    let body = concat!(
+        "    let (steps, _): (usize, Duration) = (2, start.elapsed());\n",
+        "    let (first, .., last) = (1, start.elapsed(), 3, start.elapsed());\n",
+        "    assert!(first < LIMIT);\n",
+        "    assert!(last < LIMIT);\n",
+        "    let (mut best, runs) = (Duration::MAX, 3);\n",
+        "    for _ in 0..runs { best = best.min(start.elapsed()); }\n",
+        "    assert!(best < LIMIT);\n",
+        "    let last = start.elapsed();\n",
+        "    let (last, other) = counts();\n",
+        "    assert!(last < LIMIT);\n",
+        "    let (began, other) = setup();\n",
+        "    assert!(began.elapsed() < LIMIT);\n",
+        "    let (took, steps) = if quick { (Duration::ZERO, 1) } else { (start.elapsed(), 2) };\n",
+        "    assert!(took < LIMIT);\n",
+        "    assert!(steps < LIMIT);\n",
+        "    let (began, runs) = (server.started_at(), 3);\n",
+        "    assert!(began.elapsed() < LIMIT);\n",
+    );
+    assert_eq!(hits(&in_test(body), false), [(6, TIME_BOUND), (9, TIME_BOUND), (14, TIME_BOUND), (16, TIME_BOUND), (19, TIME_BOUND)]);
+}
+
+#[test]
+fn an_assignment_to_an_element_replaces_what_it_held() {
+    let body = concat!(
+        "    let mut pair = (start.elapsed(), 0);\n",
+        "    assert!(pair.0 < LIMIT);\n",
+        "    pair.0 = Duration::ZERO;\n",
+        "    assert!(pair.0 < LIMIT);\n",
+        "    pair.1 += start.elapsed().as_millis();\n",
+        "    assert!(pair.1 < LIMIT);\n",
+        "    let mut times = [start.elapsed(), start.elapsed()];\n",
+        "    times[0] = Duration::ZERO;\n",
+        "    assert!(times[0] < LIMIT);\n",
+        "    assert!(times[1] < LIMIT);\n",
+        "    let mut rates = [0.0; 2];\n",
+        "    for i in 0..2 { rates[i] = 1.0 / start.elapsed().as_secs_f64(); }\n",
+        "    assert!(rates[0] < rates[1]);\n",
+        "    let (mut took, mut steps) = (Duration::ZERO, 0);\n",
+        "    (took, steps) = (start.elapsed(), 3);\n",
+        "    assert!(took < LIMIT);\n",
+        "    assert!(steps < LIMIT);\n",
+        "    (took, steps) = (Duration::ZERO, 3);\n",
+        "    assert!(took < LIMIT);\n",
+    );
+    assert_eq!(hits(&in_test(body), false), [(4, TIME_BOUND), (8, TIME_BOUND), (12, TIME_BOUND), (15, TIME_BOUND), (18, TIME_BOUND)]);
+}
+
+#[test]
+fn a_reading_in_an_array_or_a_mapped_tuple_reaches_the_bound() {
+    let body = concat!(
+        "    let samples = [time(1), start.elapsed()];\n",
+        "    assert!(*samples.iter().min().unwrap() < LIMIT);\n",
+        "    let mut xs = [Duration::ZERO, start.elapsed()];\n",
+        "    if warm { xs = [1, 2].map(|n| start.elapsed()); }\n",
+        "    assert!(xs[0] < LIMIT);\n",
+        "    let mut stats = [0, 0];\n",
+        "    stats[0] = start.elapsed().as_millis();\n",
+        "    assert!(stats[1] < LIMIT);\n",
+        "    let (mut times, n) = ([Duration::ZERO; 4], 4);\n",
+        "    times[0] = start.elapsed();\n",
+        "    assert!(times[0] < LIMIT);\n",
+        "    let best = (0..5).map(|n| (start.elapsed(), n)).min().unwrap();\n",
+        "    assert!(best.0 < LIMIT);\n",
+        "    assert!(best.1 < LIMIT);\n",
+        "    let time = |n| -> Result<_, Error> { work(n)?; Ok(start.elapsed()) };\n",
+        "    assert!(time(1)? < LIMIT);\n",
+    );
+    assert_eq!(hits(&in_test(body), false), [(4, TIME_BOUND), (7, TIME_BOUND), (13, TIME_BOUND), (15, TIME_BOUND), (18, TIME_BOUND)]);
+}
+
+#[test]
+fn the_time_since_the_epoch_is_an_instant() {
+    let src = concat!(
+        "fn t() {\n",
+        "    let before = unix_secs();\n",
+        "    save();\n",
+        "    let after = unix_secs();\n",
+        "    assert!(before <= stamp && stamp <= after);\n",
+        "    assert!(unix_secs() - before < LIMIT);\n",
+        "    assert_eq!(deadline.duration_since(SystemTime::now()).is_ok(), true);\n",
+        "}\n",
+        "fn unix_secs() -> u64 { SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() }\n",
+    );
+    assert_eq!(lines(src), [6, 7]);
+}
+
+#[test]
+fn a_helper_that_returns_no_time_returns_no_reading() {
+    let src = concat!(
+        "fn t() {\n",
+        "    assert_eq!(next(&rx, deadline), None);\n",
+        "    assert_eq!(try_time().is_ok(), true);\n",
+        "    assert!(try_time().unwrap() < LIMIT);\n",
+        "    assert!(took(from, to, false) < LIMIT);\n",
+        "    assert!(longest(from, to) < LIMIT);\n",
+        "}\n",
+        "fn next(rx: &Receiver<Frame>, deadline: Instant) -> Option<Frame> {\n",
+        "    deadline.checked_duration_since(Instant::now()).and_then(|left| rx.recv_timeout(left).ok())\n",
+        "}\n",
+        "fn try_time() -> Result<Duration, Error> { Ok(start.elapsed()) }\n",
+        "fn took(from: Instant, to: Instant, done: bool) -> Duration { if done { to.duration_since(from) } else { from.elapsed() } }\n",
+        "fn longest(from: Instant, to: Instant) -> Duration { from.elapsed().max(to.duration_since(from)) }\n",
+    );
+    assert_eq!(lines(src), [4, 5, 6]);
+}
+
 #[test]
 fn match_merges_only_the_arms_that_can_run() {
     let body = concat!(
