@@ -536,12 +536,14 @@ fn spread_plateau(hist: &[usize], len: usize) -> Option<f32> {
     }
     let reach = mx / 40;
     let used: Vec<(usize, usize)> = hist.iter().copied().enumerate().take(mx + 1).skip(mx - 2 * reach).rev().filter(|&(_, n)| n > 0).collect();
-    // levels closer together than this are not the curve's, and `plateau_in_hist` has judged them
+    // levels closer together than this are not the curve's, and `plateau_in_hist` has judged them: from the first one
+    // with the next that close below it, none is an edge
     let apart = mx / 512;
     let steps = used.windows(2).take_while(|w| w[0].0 - w[1].0 > apart).count();
+    let judged = if steps + 1 == used.len() { used.len() } else { steps };
     let mut top = above - used.first()?.1;
     let mut edge = None;
-    for (i, &(level, n)) in used.iter().enumerate().take(steps + 1).take_while(|(_, (level, _))| mx - level <= reach) {
+    for (i, &(level, n)) in used.iter().enumerate().take(judged).take_while(|(_, (level, _))| mx - level <= reach) {
         top += n;
         let below = used.iter().skip(i + 1).take(i + 1).map(|&(_, n)| n).max().unwrap_or(0);
         if top >= min_plateau && n >= top / 8 && n >= 8 * below + 8 {
@@ -1290,7 +1292,12 @@ mod tests {
             let lowest = f32::from(*split.iter().min().unwrap());
             let white = decoded(split);
             assert!(lowest >= 0.99 * white && white < only_red_and_blue, "{split:?}: white {white}");
+            assert!(white >= lowest, "{split:?}: white {white} clips greens that are not saturated");
         }
+        // a level with another right below it is not one that the curve left
+        let mut close = [4026, 4011, 3996, 3981].repeat(16);
+        close[1] = 4025;
+        assert_eq!(decoded(&close), only_red_and_blue);
         // a green that only gets bright, as many samples at each level on the way up, has no plateau
         let ramp = [3996, 3981, 3967, 3952, 3937, 3923, 3908, 3893, 3879, 3864, 3850, 3835, 3821, 3806, 3792, 3777];
         assert_eq!(decoded(&ramp), only_red_and_blue);
