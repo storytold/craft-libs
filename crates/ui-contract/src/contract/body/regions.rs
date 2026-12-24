@@ -248,6 +248,9 @@ pub(super) struct Regions {
     pub(super) beside: f32,
     /// The bands of the rules between the regions (`RuleBands`), each with the side its rule runs along.
     pub(super) rules: [Option<(Rect, RectSide)>; 4],
+    /// The line the header and the body do not paint below when the room is too short for the header, the gap under it
+    /// and the footer together: the footer's top. The footer keeps its place at the room's foot; `None` while they fit.
+    pub(super) cut: Option<f32>,
 }
 
 impl Regions {
@@ -385,8 +388,15 @@ impl<'b> BodyHooks<'b> {
         bcx: &mut BodyCx<'_>,
         frame: &RegionFrame<'_>,
         header: Rect,
-        (trailing, inset, parts): (bool, f32, HeaderParts),
+        (trailing, inset, parts, cut): (bool, f32, HeaderParts, Option<f32>),
     ) -> Option<CloseReason> {
+        // Cut at the footer's top in a room too short for both (`Regions::cut`).
+        let clip_to_cut = |region: &mut Ui| {
+            if let Some(cut) = cut {
+                let clip = region.clip_rect();
+                region.set_clip_rect(Rect::from_min_max(clip.min, Pos2::new(clip.max.x, clip.max.y.min(cut).max(clip.min.y))));
+            }
+        };
         let ctx = ui.ctx().clone();
         let (id, rtl) = (frame.id, self.frame_rtl);
         let (line, _, end) = self.header_line(header, inset, parts, rtl);
@@ -404,6 +414,7 @@ impl<'b> BodyHooks<'b> {
             };
             let builder = UiBuilder::new().max_rect(room).layout(layout).scope_id(sub(id, "controls"));
             let mut controls_ui = frame.open(ui, builder, Vec2::splat(gap_of(&frame.env.tokens, Gap::Item)));
+            clip_to_cut(&mut controls_ui);
             let installed = Env::install_for(&controls_ui, frame.env.clone());
             comp.fill_controls(&mut controls_ui, bcx);
             Env::restore(&ctx, installed);
@@ -419,6 +430,7 @@ impl<'b> BodyHooks<'b> {
             }
         }
         let mut header_ui = frame.region(ui, "header", header_rect);
+        clip_to_cut(&mut header_ui);
         let installed = Env::install_for(&header_ui, frame.env.clone());
         comp.fill_header(&mut header_ui, bcx);
         Env::restore(&ctx, installed);
@@ -576,6 +588,9 @@ impl<'b> BodyHooks<'b> {
             });
             (offered.unwrap_or(inner.max.y - across_h), inner.max.y - across_h)
         };
+        // A given room too short for the header, the gap under it and the footer keeps the footer at its foot, inside
+        // it: the body takes no height and the header is cut at the footer's top, so neither paints over the footer.
+        let footer_cut = (!content_y && footer_top < top).then_some(footer_top.max(inner.min.y));
         let width = if content_sized {
             self.shared_width(room.x, props)
         } else if !self.given.0 {
@@ -597,7 +612,10 @@ impl<'b> BodyHooks<'b> {
         let (rise, give) = self.header_band_room(header_h, inline);
         let header_top = inner.min.y + self.rules.above_band() - rise;
         let header = band(header_top, if props.header.is_some() { header_top + header_h.max(0.0) + give } else { header_top });
-        let mut body = band(top, bottom);
+        let mut body = match footer_cut {
+            Some(cut) => band(cut, cut),
+            None => band(top, bottom),
+        };
         let header = if inline {
             // The header keeps the width it measured, none when it measured nothing; before its first measure it
             // takes the whole line. The body takes the rest.
@@ -676,7 +694,16 @@ impl<'b> BodyHooks<'b> {
             let x = if rtl { end.max.x } else { end.min.x - self.rules.end };
             (Rect::from_x_y_ranges(x..=x + self.rules.end, top..=bottom), RectSide::end(rtl))
         });
-        Regions { header, body, end, footer, parts_footer, beside: width - body.width(), rules: [above, under, footer_rule, end_rule] }
+        Regions {
+            header,
+            body,
+            end,
+            footer,
+            parts_footer,
+            beside: width - body.width(),
+            rules: [above, under, footer_rule, end_rule],
+            cut: footer_cut,
+        }
     }
 }
 

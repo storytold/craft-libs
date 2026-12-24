@@ -21,6 +21,8 @@ struct Took {
     body: Option<Rect>,
     end: Option<Rect>,
     footer: Option<Rect>,
+    /// The clip the header's children paint under.
+    header_clip: Option<Rect>,
 }
 
 /// A container whose header, end region and footer each fill a block of the size given (nothing for `None`).
@@ -60,6 +62,7 @@ impl Component for Regioned<'_> {
 impl Container for Regioned<'_> {
     fn header(&mut self, ui: &mut Ui, _: &mut BodyCx<'_>) {
         self.took.borrow_mut().header = self.header.and_then(|size| stacked(ui, size, self.rows));
+        self.took.borrow_mut().header_clip = Some(ui.clip_rect());
     }
 
     fn end(&mut self, ui: &mut Ui, _: &mut BodyCx<'_>) {
@@ -659,4 +662,37 @@ fn a_padded_header_keeps_its_upper_rule_above_its_content() {
     assert_eq!(rules.len(), 2, "both header rules are painted");
     let upper = rules.iter().min_by(|a, b| a.0.total_cmp(&b.0)).expect("the upper rule");
     assert!(upper.0 + upper.1 / 2.0 <= header.top() + EDGE_SLACK, "the upper rule {upper:?} stays above the header {header:?}");
+}
+
+/// Regression: a container given less height than its header, the gap under it and its footer (a docked panel dragged
+/// short) placed its footer at its foot and its header at full height above, so the header's rows painted over the
+/// footer. The footer keeps its place inside the container, and the header is cut at the footer's top.
+#[trial]
+fn a_room_too_short_for_header_and_footer_keeps_the_footer_inside_and_cuts_the_header_above_it() {
+    let props = ContainerProps::new().sizing(Sizing::Fill).header(HeaderRegion::new()).footer(FooterRegion::new());
+    for height in [30.0, 60.0, 80.0] {
+        let took = RefCell::new(Took::default());
+        let rect = Rect::from_min_size(AREA.min, Vec2::new(AREA.width(), height));
+        let mut frames = Frames::new();
+        frames.idle(4, |ui| {
+            Regioned {
+                common: Common::new(),
+                props: props.clone(),
+                header: Some(Vec2::new(100.0, 60.0)),
+                end: Vec2::ZERO,
+                footer: Vec2::new(70.0, 16.0),
+                rows: 1,
+                took: &took,
+            }
+            .show_at(ui, rect, |ui, _| {
+                allocate(ui, Vec2::new(100.0, 40.0));
+            });
+        });
+        let took = took.into_inner();
+        let (footer, clip) = (took.footer.expect("the footer showed"), took.header_clip.expect("the header showed"));
+        let header = took.header.expect("the header showed");
+        assert!(footer.max.y <= rect.max.y + EDGE_SLACK, "{height}: the footer stays inside the container: {footer:?} in {rect:?}");
+        let painted = header.max.y.min(clip.max.y);
+        assert!(painted <= footer.min.y + EDGE_SLACK, "{height}: the header paints nothing over the footer: to {painted}, over {footer:?}");
+    }
 }

@@ -1951,7 +1951,7 @@ impl BodyHooks<'_> {
         let frame = RegionFrame { id: plan.id, rtl: plan.rtl, node: plan.node, env: &header_env, gap: plan.gap };
         // A container the header shows marks no body in the scope: only the body below the header is one.
         let clear_header_mark = plan.real && !crate::runtime::focus::has_body_mark(&plan.ctx);
-        let closed = self.header_region(comp, ui, &mut bcx, &frame, plan.regions.header, (trailing, inset, header_parts));
+        let closed = self.header_region(comp, ui, &mut bcx, &frame, plan.regions.header, (trailing, inset, header_parts, plan.regions.cut));
         if clear_header_mark {
             crate::runtime::focus::clear_body_mark(&plan.ctx);
         }
@@ -2239,7 +2239,8 @@ impl BodyHooks<'_> {
             columns: LabelColumns::of(props, !self.wide() && !self.held(props, env)),
             env: body_env,
             reveal_clip,
-            view_clip: props.scroll_owner && props.transform.is_none(),
+            // A body cut to nothing above the footer (`Regions::cut`) paints nothing over it.
+            view_clip: (props.scroll_owner || plan.regions.cut.is_some()) && props.transform.is_none(),
         };
         let body_rect = plan.body_rect;
         let share = plan.share(false);
