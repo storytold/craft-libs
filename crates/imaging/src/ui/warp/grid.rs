@@ -330,6 +330,15 @@ impl<'a> WarpGrid<'a> {
     /// One press phase of a point part (`point`) or of the surface (`None`).
     fn run_press(&mut self, cx: &mut Cx<'_, Self>, space: &CanvasSpace, mesh: &WarpMesh, point: Option<usize>, press: PressState) {
         let view = &space.view;
+        // The host turned the points over to the keyboard under a point press the pointer already owns: end that press
+        // without a result, so a later move or release does not edit or toggle a point.
+        if self.points_by_keyboard
+            && !matches!(press.phase, PressPhase::Down { .. } | PressPhase::Cancel { .. })
+            && cx.press_slot::<Press>().as_ref().is_some_and(|held| matches!(held.target, Target::Point(_)))
+        {
+            Self::end_press(cx);
+            return;
+        }
         match press.phase {
             PressPhase::Down { start, .. } if start.button == PointerButton::Primary => {
                 let splitting = self.split.is_some() || press.mods.alt || press.mods.cmd;
@@ -349,7 +358,8 @@ impl<'a> WarpGrid<'a> {
                     if !toggle_on_click {
                         cx.memory::<Slot>().pick_for_drag(mesh, index);
                     }
-                } else if !matches!(target, Some(Target::Marquee)) {
+                } else if !matches!(target, Some(Target::Marquee)) && !(self.points_by_keyboard && press.mods.shift && point.is_none()) {
+                    // A Shift press does nothing when the keyboard has the points: it keeps the keyboard's selection.
                     cx.memory::<Slot>().selected_anchors.clear();
                 }
                 cx.memory::<Slot>().press_open = matches!(target, Some(Target::Point(_)) | Some(Target::Surface(..)));
