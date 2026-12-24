@@ -29,7 +29,7 @@ use crate::runtime::access::scope;
 use crate::runtime::access::{self, Politeness};
 use crate::runtime::commands;
 use crate::runtime::egui::{alloc, areas, child, pass, repaint, response, sizing, style};
-use crate::runtime::env::{AppValues, ArenaId, ColumnSweep, Env, FooterSlotOf, Installed, Label, Message, RowLine, ThemeScope};
+use crate::runtime::env::{AppValues, ArenaId, ColumnSweep, EnclosingPanel, Env, FooterSlotOf, Installed, Label, Message, RowLine, ThemeScope};
 use crate::runtime::focus::FocusPolicy;
 use crate::runtime::memory::{MemoryStage, sub};
 use crate::runtime::motion::{Driver, Presence, spec};
@@ -317,8 +317,10 @@ impl BodyHooks<'_> {
 
     fn host_in(&mut self, props: &ContainerProps, at: crate::contract::run::HostCx<'_>) -> Box<dyn crate::contract::run::Host> {
         let moving = overlay_of(props).filter(|overlay| overlay.movable).and_then(|_| self.mode.running_move(at.ui.ctx(), at.id));
-        let resolved = panel_anchored(props, at.env.panel_rect);
+        let resolved = panel_anchored(props, at.env.panel.map(|panel| panel.rect));
         let props = resolved.as_ref().unwrap_or(props);
+        let filling = panel_filling(props, at.env);
+        let props = filling.as_ref().unwrap_or(props);
         let sized = self.body_sized(props, at.size);
         let mounted = crate::contract::mount::host(sized.as_ref().unwrap_or(props), &at, self.open, at.label, moving);
         if let Some(why) = self.ended {
@@ -379,6 +381,8 @@ impl BodyHooks<'_> {
     }
 
     fn extent_in(&mut self, props: &ContainerProps, ui: &Ui, env: &Env, at: ShowAt, id: Id, scx: &StyleCx<'_>) -> Vec2 {
+        let filling = panel_filling(props, env);
+        let props = filling.as_ref().unwrap_or(props);
         self.room = self.mount_room(props, (ui, env), id, at, scx.tokens);
         self.given = self.given_axes(props, env, at, None);
         self.fixed_height = self.fixed_height(props, at);
@@ -1063,6 +1067,10 @@ impl BodyHooks<'_> {
             && windows::os_title_bar(&ctx, id, spec.as_ref())
         {
             Arc::make_mut(&mut self.props).header = None;
+        }
+        // The measuring run places the content at the width the host shows the layer at (`host_in`).
+        if let Some(filling) = panel_filling(&self.props, env) {
+            self.props = Arc::new(filling);
         }
         let props = Arc::clone(&self.props);
         let props = &*props;
@@ -1783,6 +1791,19 @@ fn panel_anchored(props: &ContainerProps, panel_rect: Option<Rect>) -> Option<Co
     Some(resolved)
 }
 
+/// `props` with a layer that fills its panel (`Overlay::fill_panel`) held to the panel's width (`Overlay::filling`),
+/// the panel being the one the container's caller, whose env is `env`, runs in. `None` for any other props and
+/// outside a panel.
+fn panel_filling(props: &ContainerProps, env: &Env) -> Option<ContainerProps> {
+    let filling = overlay_of(props)?.filling(&env.panel?, env.tokens.space.pad.regular)?;
+    let mut resolved = props.clone();
+    match &mut resolved.mount {
+        Mount::Layer(overlay) | Mount::Viewport { fallback: overlay, .. } => *overlay = filling,
+        _ => return None,
+    }
+    Some(resolved)
+}
+
 struct BodyFacts<'p> {
     node: bool,
     owner: BodyOwner<'p>,
@@ -1858,7 +1879,7 @@ impl BodyHooks<'_> {
             self.scope_regions(scoped, props, core, window, values, real);
             scoped.surface = SurfaceKind::under(surface, scoped.surface);
             if surface == Some(SurfaceKind::Panel) {
-                scoped.panel_rect = Some(rect);
+                scoped.panel = Some(EnclosingPanel::placed(rect, areas::layer_to_screen(&ctx, ui.layer_id())));
             }
         });
         // The size and glyph role the container gives its children reach every region: header, body, end region and
@@ -2214,6 +2235,11 @@ impl BodyHooks<'_> {
             .then(|| FooterSlotOf { owner: id, size: if real { self.measured_footer } else { self.footer_size.unwrap_or(Vec2::ZERO) } });
         plan.body_env = Some(plan.line_env.derive_local(|scoped| {
             self.scope_body(scoped, props, id, BodyScope { room, real, content_column, scroll, label_width, beside, layout: layout_id });
+            // The body sees the panel around the container through the transform it is shown through.
+            if let (Some(transform), Some(panel)) = (props.transform, scoped.panel) {
+                let body = areas::body_transform(plan.body_rect.min, transform.scale, transform.offset);
+                scoped.panel = Some(panel.seen_from(areas::layer_to_screen(ctx, ui.layer_id()), body));
+            }
             scoped.inside_label = inside.map(|inside| inside as crate::runtime::env::Held);
             if props.label.is_some()
                 && let Some(view) = env.lazy.filter(|view| view.whole_rows)
