@@ -4,6 +4,7 @@ use crate::fake::{
 use crate::server::{Reply, Server};
 use crate::stores::TestStore;
 use craft_artcraft_account::{AccountConfig, ArtCraftAccount, CancelToken, Clock, EndReason, ErrorKind, Session, WaitState};
+use std::sync::Arc;
 use std::time::Duration;
 
 fn failed_kind(reason: &EndReason) -> Option<ErrorKind> {
@@ -209,6 +210,17 @@ fn an_end_time_that_makes_no_sense_does_not_expire_the_request() {
     let body = created_body(&link(APPROVAL)).replace("2026-12-23T10:20:00Z", "2020-01-01T00:00:00Z");
     let fake = Fake::new().create(move || json(&body));
     assert_eq!(fake.account.start_sign_in().unwrap().time_left(), Duration::from_secs(20 * 60));
+}
+
+#[test]
+fn an_answer_that_takes_long_does_not_lengthen_the_request() {
+    let fake = Fake::new();
+    let clock = Arc::clone(&fake.clock);
+    let fake = fake.create(move || {
+        clock.pause(Duration::from_secs(6), None);
+        created_at("Wed, 23 Dec 2026 10:19:40 GMT", &link(APPROVAL))
+    });
+    assert_eq!(fake.account.start_sign_in().unwrap().time_left(), Duration::from_secs(20 - 6));
 }
 
 #[test]

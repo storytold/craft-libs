@@ -102,6 +102,9 @@ impl fmt::Debug for PendingSignIn {
 
 impl PendingSignIn {
     pub(crate) fn start(core: &Arc<Core>) -> Result<Self, Error> {
+        // The server made the request at some time after this, so an answer that took long to arrive
+        // does not move the end past the server's.
+        let (asked, asked_at) = (core.clock.now(), Timestamp::now());
         let reply = core.http.post("/v1/login_challenges/create", &json!({}), None).map_err(|fail| fail.error)?;
         let text = |field: &str| reply.body.get(field).and_then(Value::as_str);
         let link = text("verification_url").unwrap_or_default();
@@ -120,7 +123,7 @@ impl PendingSignIn {
             link: Secret::new(link),
             code: code.to_owned(),
             interval: interval.map_or(MIN_PAUSE, Duration::from_secs).clamp(MIN_PAUSE, MAX_ASKED_PAUSE),
-            ends: core.clock.now().saturating_add(lifetime(&reply)),
+            ends: asked.saturating_add(lifetime(&reply, asked_at)),
             core: Arc::clone(core),
         })
     }
@@ -342,10 +345,11 @@ fn is_approval_link(link: &str, local: bool) -> bool {
 }
 
 /// How long the request lasts, from the server's own two times so a wrong clock on this computer
-/// does not matter.
-fn lifetime(reply: &Reply) -> Duration {
+/// does not matter. An answer without the server's time is measured from `asked_at`, when this
+/// computer asked.
+fn lifetime(reply: &Reply, asked_at: Timestamp) -> Duration {
     let ends = reply.body.get("expires_at").and_then(Value::as_str).and_then(|t| t.parse::<Timestamp>().ok());
-    let now = reply.date.as_deref().and_then(|t| DateTimeParser::new().parse_timestamp(t).ok()).unwrap_or_else(Timestamp::now);
+    let now = reply.date.as_deref().and_then(|t| DateTimeParser::new().parse_timestamp(t).ok()).unwrap_or(asked_at);
     ends.and_then(|ends| Duration::try_from(ends.duration_since(now)).ok()).filter(|left| !left.is_zero() && *left <= LONGEST).unwrap_or(LONGEST)
 }
 
