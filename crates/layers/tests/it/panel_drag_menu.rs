@@ -5,6 +5,7 @@
 
 use craft_behavior::EditEvent;
 use craft_behavior::{Cursor, CursorBadge, CursorIcon, PaintedCursor, SelectionChange};
+use craft_host::target::Os;
 use craft_layers::testing;
 use craft_layers::ui::filter::{FilterBy, LayerFilter};
 use craft_layers::ui::mock::{FakeLayers, sub_row};
@@ -888,10 +889,11 @@ fn a_rename_draft_for_a_row_that_is_no_longer_listed_ends_without_committing() {
 }
 
 /// With `rename_plain_enter` an Enter with Shift alone or Ctrl alone leaves the name field open, so Escape still ends the
-/// rename with the old name. Enter and Alt+Enter rename, and without the option every one of them does.
+/// rename with the old name. Enter and Alt+Enter rename, as Control+Enter does on macOS, and without the option every one of
+/// them does.
 #[trial]
 fn a_plain_enter_rename_ignores_shift_enter_and_ctrl_enter() {
-    let renamed = |plain: bool, mods: Modifiers, then: egui::Key| -> Vec<String> {
+    let renamed_on = |os: Os, plain: bool, mods: Modifiers, then: egui::Key| -> Vec<String> {
         let mut tree = FakeLayers::default();
         let layer = tree.add(None, LayerInfo::new("Old", LayerKind::Pixel), false);
         let tree = Tracked::new(tree);
@@ -912,7 +914,7 @@ fn a_plain_enter_rename_ignores_shift_enter_and_ctrl_enter() {
                 _ => None,
             }));
         });
-        fixture.room(PANEL);
+        fixture.os(os).room(PANEL);
         fixture.settle();
         fixture.type_text("New");
         fixture.settle();
@@ -920,6 +922,7 @@ fn a_plain_enter_rename_ignores_shift_enter_and_ctrl_enter() {
         fixture.key(then, Modifiers::NONE).settle();
         seen.borrow().clone()
     };
+    let renamed = |plain, mods, then| renamed_on(Os::Linux, plain, mods, then);
     for mods in [Modifiers::SHIFT, Modifiers::CTRL, Modifiers::COMMAND] {
         assert!(renamed(true, mods, egui::Key::Escape).is_empty(), "{mods:?}: Escape still drops the typed name");
         assert_eq!(renamed(true, mods, egui::Key::Enter), ["New"], "{mods:?}: the field is open with the typed name");
@@ -928,6 +931,8 @@ fn a_plain_enter_rename_ignores_shift_enter_and_ctrl_enter() {
     for mods in [Modifiers::NONE, Modifiers::ALT] {
         assert_eq!(renamed(true, mods, egui::Key::Escape), ["New"], "{mods:?} commits");
     }
+    assert!(renamed_on(Os::Mac, true, Modifiers::COMMAND, egui::Key::Escape).is_empty(), "Command+Enter commits nothing on macOS");
+    assert_eq!(renamed_on(Os::Mac, true, Modifiers::CTRL, egui::Key::Escape), ["New"], "Control+Enter commits on macOS");
 }
 
 /// An app's command on Ctrl+Enter waits while the name field is open. A field that loses the keyboard focus ends the

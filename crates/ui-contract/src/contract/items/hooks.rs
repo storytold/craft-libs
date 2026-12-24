@@ -940,7 +940,8 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         if self.renaming.key.is_some() && !self.ended_rename && comp.items().rename_plain_enter {
             // Held, the chords reach neither the field nor a command of the app, whose run would commit the open name. A
             // hold lasts through the next frame's input, so a rename that ended in this pass takes none.
-            for mods in [craft_keymap::Mods::SHIFT, craft_keymap::Mods::CMD, craft_keymap::Mods::CTRL] {
+            // Off macOS `CMD` is the Ctrl key; the Control key of macOS still commits.
+            for mods in [craft_keymap::Mods::SHIFT, craft_keymap::Mods::CMD] {
                 keys::capture(&ctx, id, Chord::new(mods, craft_keymap::Key::Enter));
             }
         }
