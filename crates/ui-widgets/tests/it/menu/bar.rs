@@ -1442,6 +1442,71 @@ fn a_bar_without_alt_keys_leaves_alt_to_the_app_and_keeps_f10_its_letters_and_cl
     }
 }
 
+/// Closing a menu opened from the bar that F10 focused leaves the keyboard on the bar, and the next Escape or F10 gives
+/// it back to where the bar took it from, as with no menu opened in between.
+#[trial]
+fn a_bar_gives_the_keyboard_back_after_its_menu_closed() {
+    let (mut fixture, layer) = alt_keys_rig(true);
+    for open in [Some(Key::Enter), Some(Key::ArrowDown), Some(Key::F), None] {
+        for leave in [Key::Escape, Key::F10] {
+            focus_layer(&mut fixture, layer);
+            fixture.key(Key::F10, Modifiers::NONE).settle();
+            if let Some(key) = open {
+                fixture.key(key, Modifiers::NONE).settle();
+            } else {
+                let file = fixture.by_label("File").expect("the File title");
+                fixture.click(&file).settle();
+            }
+            assert!(fixture.by_label("New").is_some(), "File is open ({open:?}, {leave:?})");
+            fixture.key(Key::Escape, Modifiers::NONE).settle();
+            assert!(fixture.by_label("New").is_none(), "Escape closes the menu ({open:?}, {leave:?})");
+            assert!(fixture.focused_stop().is_some_and(|(id, _)| id != layer), "and leaves the keyboard on the bar ({open:?}, {leave:?})");
+            fixture.key(leave, Modifiers::NONE).settle();
+            assert_eq!(fixture.focused_stop().map(|(id, _)| id), Some(layer), "the button has the keyboard again ({open:?}, {leave:?})");
+        }
+    }
+}
+
+/// A bar that F10 or a lone Alt focused with nothing focused before gives the keyboard up at an Escape or the next F10,
+/// so the next letter opens no menu.
+#[trial]
+fn a_bar_focused_from_nothing_gives_the_keyboard_up() {
+    let (mut fixture, _) = alt_keys_rig(true);
+    for alt in [false, true] {
+        for leave in [Key::Escape, Key::F10] {
+            assert_eq!(fixture.focused_stop(), None, "nothing holds the keyboard (alt {alt}, {leave:?})");
+            if alt {
+                fixture.hold(Modifiers::ALT).settle();
+                fixture.hold(Modifiers::NONE).settle();
+            } else {
+                fixture.key(Key::F10, Modifiers::NONE).settle();
+            }
+            assert!(fixture.focused_stop().is_some(), "the bar takes the keyboard (alt {alt}, {leave:?})");
+            fixture.key(leave, Modifiers::NONE).settle();
+            assert_eq!(fixture.focused_stop(), None, "and gives it up (alt {alt}, {leave:?})");
+            fixture.key(Key::F, Modifiers::NONE).settle();
+            assert!(fixture.by_label("New").is_none(), "the next letter opens no menu (alt {alt}, {leave:?})");
+        }
+    }
+}
+
+/// Escape also leaves a bar that takes no F10 or Alt of its own (a second bar inside a view) and that Tab reached.
+#[trial]
+fn escape_leaves_a_bar_without_menu_keys() {
+    let mut fixture = Fixture::new(|ui| {
+        let titles = vec![MenuTitle::new("&File", |ui| {
+            MenuItem::new("&New").show(ui);
+        })];
+        MenuBar::new("View menu", titles).in_view(true).keyboard(false).show(ui);
+    });
+    fixture.os(Os::Windows);
+    fixture.settle();
+    fixture.key(Key::Tab, Modifiers::NONE).settle();
+    assert!(fixture.focused_stop().is_some(), "Tab reaches the bar");
+    fixture.key(Key::Escape, Modifiers::NONE).settle();
+    assert_eq!(fixture.focused_stop(), None, "Escape leaves it");
+}
+
 /// With `alt_keys` off an Alt+letter the keymap binds to an enabled command still runs that command, once, and opens
 /// no menu.
 #[trial]

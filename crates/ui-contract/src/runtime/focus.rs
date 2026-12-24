@@ -1225,6 +1225,17 @@ pub fn give_back_bar(ctx: &Context) -> bool {
     true
 }
 
+/// Escape or F10 on the focused menu bar `bar`: focus returns to the stop the bar took it from, in this pass, or goes to
+/// none when it took it from none.
+#[doc(hidden)]
+pub fn leave_bar(ctx: &Context, bar: Id) {
+    if !give_back_bar(ctx)
+        && let Some(key) = focused_stop(ctx).filter(|(id, _)| *id == bar)
+    {
+        surrender_stop(ctx, key);
+    }
+}
+
 /// The stop a menu bar took the focus from, while the bar's stop `focused` holds it: where a shortcut pressed on the
 /// bar matches and goes.
 pub(crate) fn bar_return_of(ctx: &Context, focused: Id) -> Option<StopKey> {
@@ -1272,10 +1283,17 @@ pub(crate) fn menus_closed_from(ctx: &Context, layer: Id) -> Vec<Id> {
 }
 
 /// Forgets the stop a menu bar took focus from: focus left the bar by other means, so a later Escape has nowhere
-/// to return to.
+/// to return to. The pass that closes a menu of the bar still has the focus in that menu, on its way back to the bar:
+/// the stop is remembered then.
 #[doc(hidden)]
 pub fn forget_bar_return(ctx: &Context) {
-    with(ctx, |state| state.bar_return = None);
+    if with(ctx, |state| state.bar_return.is_none()) {
+        return;
+    }
+    let back_to_bar = focused_stop(ctx).is_some_and(|(id, _)| returning(ctx, id).is_some_and(|(_, bar)| bar));
+    if !back_to_bar {
+        with(ctx, |state| state.bar_return = None);
+    }
 }
 
 /// What a pick closes before its command runs.

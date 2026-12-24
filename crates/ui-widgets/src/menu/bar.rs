@@ -578,7 +578,7 @@ impl<'a> MenuBar<'a> {
                 }
             }
         } else if cx.is_focused() {
-            focus::give_back_bar(&cx.core.ctx);
+            focus::leave_bar(&cx.core.ctx, cx.id);
         } else {
             let target = slots.first().map_or(FocusTarget::Id(cx.id), |slot| FocusTarget::Part(cx.id, Self::slot_part(*slot)));
             focus::take_for_bar(&cx.core.ctx, cx.id, target);
@@ -705,7 +705,7 @@ impl Component for MenuBar<'_> {
             }
         }
         if opened.is_none() && cx.is_focused() && cx.intents().take(Intent::Cancel) {
-            focus::give_back_bar(&cx.core.ctx);
+            focus::leave_bar(&cx.core.ctx, cx.id);
         }
         let hovered = slots.iter().copied().find(|slot| cx.hover_pos(Self::slot_part(*slot)).is_some());
         // A move can arrive on a title directly from inside the menu. A stationary pointer over
