@@ -15,6 +15,9 @@ struct Word<'a> {
     lower: String,
     /// Only spaces come between it and the word before.
     follows: bool,
+    /// It starts the text, or a mark comes between it and the word before. A tab is neither a
+    /// space nor a mark.
+    opens: bool,
 }
 
 const MODALS: &[&str] = &["could", "should", "would", "might", "must", "couldn't", "shouldn't", "wouldn't", "mightn't", "mustn't"];
@@ -31,11 +34,17 @@ const COMPARED: &[&str] = &[
     "a", "an", "the", "my", "your", "his", "her", "our", "their", "mine", "yours", "ours", "theirs", "me", "him", "us", "them", "this", "that",
     "these", "those", "any", "anything", "anyone", "ever", "expected", "before", "one", "two", "three", "ten", "half", "just", "most", "usual",
 ];
-/// Nouns that belong to someone, which `you're` never stands before.
-const OWNED: &[&str] = &[
-    "own", "name", "email", "account", "password", "phone", "house", "father", "mother", "brother", "sister", "wife", "husband", "friends",
-    "parents", "job", "opinion", "computer",
-];
+/// Nouns that belong to someone, which `you're` never stands before. `You're parents now` and
+/// `you're friends` say what someone is, so nouns for people aren't here.
+const OWNED: &[&str] = &["own", "name", "email", "account", "password", "phone", "house", "job", "opinion", "computer"];
+/// Objects that tell `saw` is the past of `see`, not a tool or its verb (`I have saw blades`).
+const SEEN: &[&str] = &["him", "me", "you", "us", "anyone", "anybody", "everyone", "everybody"];
+/// Verbs after `your going to` and `its going to` that only a future has: `I object to your going
+/// to work` and `its going to waste` have a possessive.
+const FUTURE: &[&str] = &["be", "have", "need", "want", "like", "love", "hate", "rain", "snow", "win", "lose", "regret", "happen", "take"];
+/// Words after which a possessive and its gerund stand (`I object to your not telling me`).
+const BEFORE_GERUND: &[&str] =
+    &["to", "of", "about", "by", "for", "from", "with", "without", "on", "despite", "mind", "regret", "appreciate", "resent", "prevent"];
 /// A past tense and its participle.
 const PARTICIPLES: &[(&str, &str)] = &[
     ("went", "gone"),
@@ -165,6 +174,7 @@ const UNCOUNTED: &[(&str, &str)] = &[
 
 struct Checker<'a> {
     text: &'a str,
+    addresses: Vec<(usize, usize)>,
     words: Vec<Word<'a>>,
     found: Vec<Issue>,
 }
@@ -184,7 +194,20 @@ impl Checker<'_> {
 
     /// Does word `i` start a clause: the first word, or one after punctuation?
     fn starts(&self, i: usize) -> bool {
-        self.words.get(i).is_some_and(|w| !w.follows)
+        self.words.get(i).is_some_and(|w| w.opens)
+    }
+
+    /// Does `your` or `its` at `i` stand for `you're` or `it's` before `not`? A gerund may follow
+    /// (`its not being sold`), and only then a possessive is right.
+    fn not_is(&self, i: usize) -> bool {
+        self.next_is(i, &["not"])
+            && !self.before_is(i, BEFORE_GERUND)
+            && !(i + 2..i + 4).any(|k| self.words.get(k).is_some_and(|w| w.follows && w.lower.ends_with("ing")))
+    }
+
+    /// Does `your` or `its` at `i` stand for `you're` or `it's` before `going to`?
+    fn will(&self, i: usize) -> bool {
+        self.next_is(i, &["going"]) && self.next_is(i + 1, &["to"]) && self.next_is(i + 2, FUTURE) && !self.before_is(i, BEFORE_GERUND)
     }
 
     /// Is word `i` a pronoun that starts its clause (not `the tools I have saw wood`)?
@@ -200,6 +223,9 @@ impl Checker<'_> {
 
     fn mark(&mut self, i: usize, fix: &str) {
         let Some(w) = self.words.get(i) else { return };
+        if crate::touches_address(&self.addresses, w.start, w.end) {
+            return;
+        }
         // Capitals throughout (`YOUR WELCOME`) keep no pattern worth guessing.
         let fix = if w.text.starts_with(char::is_uppercase) { capitalize(fix) } else { fix.to_string() };
         let fix = if w.text.contains('’') { fix.replace('\'', "’") } else { fix };
@@ -218,12 +244,10 @@ impl Checker<'_> {
         let fix = match w.lower.as_str() {
             // `could of course`, `would of necessity`.
             "of" if self.before_is(i, MODALS) && !self.next_is(i, &["course", "necessity", "itself", "themselves"]) && !self.ends(i) => "have",
-            "your" if self.next_is(i, &["not", "gonna", "the", "a", "an"]) => "you're",
-            "your" if self.next_is(i, &["going"]) && self.is(i + 2, &["to"]) => "you're",
+            "your" if self.next_is(i, &["gonna", "the", "a", "an"]) || self.not_is(i) || self.will(i) => "you're",
             "your" if self.next_is(i, &["welcome"]) && self.starts(i) && self.ends(i + 1) => "you're",
             "you're" if self.next_is(i, OWNED) => "your",
-            "its" if self.next_is(i, &["a", "an", "the", "been", "not", "too"]) => "it's",
-            "its" if self.next_is(i, &["going"]) && self.is(i + 2, &["to"]) => "it's",
+            "its" if self.next_is(i, &["a", "an", "the", "been", "too"]) || self.not_is(i) || self.will(i) => "it's",
             "it's" if self.next_is(i, &["own"]) => "its",
             "their" if self.next_is(i, &["is", "are", "was", "were", "isn't", "aren't", "wasn't", "weren't", "has", "seems"]) => "there",
             "there" | "they're" if self.next_is(i, &["own"]) => "their",
@@ -239,21 +263,15 @@ impl Checker<'_> {
             }
             "affect" if self.before_is(i, &["the"]) && self.next_is(i, &["of"]) => "effect",
             "affect" if self.before_is(i, &["an", "no", "any"]) && self.next_is(i, &["on"]) => "effect",
-            "accept"
-                if self.next_is(i, &["for"])
-                    && self.is(i + 2, &["the", "one", "a", "my", "me", "him", "this", "that"])
-                    && !self.before_is(i, &["to", "i", "we", "you", "they", "not", "will", "can", "cannot"]) =>
-            {
-                "except"
-            }
             "advise" if self.before_is(i, &["some", "good", "an", "your", "any", "bad", "of"]) => "advice",
             "passed" if self.before_is(i, &["the"]) && self.ends(i) && i >= 2 && self.is(i - 2, &["in", "from"]) => "past",
             "lets" if self.starts(i) && self.next_is(i, &["go", "see", "say", "talk", "start", "get", "do", "be", "take", "look", "try"]) => "let's",
             // `I am agree`: `agree` is the verb.
             "am" | "are" if self.next_is(i, &["agree"]) && self.before_is(i, PRONOUNS) => {
                 let end = self.words.get(i + 1).map_or(0, |w| w.end);
+                let marks = self.found.len();
                 self.mark(i, "agree");
-                if let Some(issue) = self.found.last_mut() {
+                if let Some(issue) = self.found.get_mut(marks) {
                     issue.end = end;
                 }
                 return;
@@ -277,6 +295,9 @@ impl Checker<'_> {
     /// `didn't went`, `does he had`: the base form follows `do`.
     fn after_do(&mut self, i: usize) {
         if !self.is(i, &["didn't", "doesn't", "don't"]) || !self.words.get(i + 1).is_some_and(|w| w.follows) {
+            return;
+        }
+        if self.is(i + 1, &["saw"]) && !self.next_is(i + 1, SEEN) {
             return;
         }
         let Some(fix) = self.words.get(i + 1).and_then(|w| PASTS.iter().find(|(past, _)| *past == w.lower)).map(|(_, base)| *base) else { return };
@@ -332,6 +353,9 @@ impl Checker<'_> {
         if !auxiliary || !self.words.get(i + 1).is_some_and(|w| w.follows) {
             return;
         }
+        if self.is(i + 1, &["saw"]) && !self.next_is(i + 1, SEEN) {
+            return;
+        }
         let Some(fix) = self.words.get(i + 1).and_then(|w| PARTICIPLES.iter().find(|(past, _)| *past == w.lower)).map(|(_, p)| *p) else { return };
         self.mark(i + 1, fix);
     }
@@ -347,10 +371,11 @@ pub(crate) fn check(text: &str, words: &[(usize, usize)]) -> Vec<Issue> {
             end = Some(b);
             let word = text.get(a..b)?;
             let follows = gap.is_some_and(|g| !g.is_empty() && g.chars().all(|c| matches!(c, ' ' | '\u{A0}')));
-            Some(Word { start: a, end: b, text: word, lower: word.to_lowercase().replace('’', "'"), follows })
+            let opens = gap.is_none_or(|g| g.is_empty() || g.contains(|c: char| !c.is_whitespace()));
+            Some(Word { start: a, end: b, text: word, lower: word.to_lowercase().replace('’', "'"), follows, opens })
         })
         .collect();
-    let mut c = Checker { text, words, found: Vec::new() };
+    let mut c = Checker { text, addresses: crate::addresses(text), words, found: Vec::new() };
     for i in 0..c.words.len() {
         c.homophones(i);
         c.agreement(i);
@@ -403,6 +428,10 @@ mod tests {
             ("These is mine.", "is", "are"),
             ("There is many ways.", "is", "are"),
             ("You should have did it.", "did", "done"),
+            ("I have saw him.", "saw", "seen"),
+            ("I didn't saw you.", "saw", "see"),
+            ("Its going to rain.", "Its", "It's"),
+            ("Its not fair.", "Its", "It's"),
         ] {
             assert_eq!(found(text), [(marked.to_string(), fix.to_string())], "{text:?}");
         }
@@ -427,6 +456,16 @@ mod tests {
             "The tools I have saw wood.",
             "There is their house, and they're home.",
             "If it were so, we were wrong.",
+            // `saw` the noun and the verb of a carpenter.
+            "I have saw blades in the shed. I didn't saw wood.",
+            // A possessive before a gerund.
+            "I object to your not telling me. The report led to its not being sold.",
+            "They object to its going to waste. Your going to Paris surprised us.",
+            "You're parents now. You're friends again.",
+            "Please accept for the team. They may accept for the moment.",
+            // A tab joins words like a space does.
+            "I insist that\the have time.",
+            "Write to softwares@example.org or read https://example.org/informations today.",
         ] {
             assert!(found(text).is_empty(), "{text:?} -> {:?}", found(text));
         }

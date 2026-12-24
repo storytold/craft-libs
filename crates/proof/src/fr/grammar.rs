@@ -473,8 +473,14 @@ pub fn check_in(text: &str, lang: ProofLang) -> Vec<Issue> {
     straight_quotes(text, &mut v);
     repeated_words(text, &ws, &mut v);
     sentence_capitals(text, &ws, &mut v);
-    elisions(text, &ws, &mut v);
-    v.extend(super::context::check(text, Some(&crate::pack_lang::dictionary(locale))));
+    let mut context = super::context::check(text, Some(&crate::pack_lang::dictionary(locale)));
+    context.sort_by_key(|c| (c.start, c.end));
+    // `Je est content` needs `suis`, not `J’est`: a word that changes decides its own elision.
+    let mut elided = Vec::new();
+    elisions(text, &ws, &mut elided);
+    elided.retain(|e| !context.get(context.partition_point(|c| c.end <= e.start)).is_some_and(|c| c.start < e.end));
+    v.extend(elided);
+    v.extend(context);
     for i in &mut v {
         i.lang = lang;
     }
@@ -662,5 +668,12 @@ mod tests {
         // A long run of marks in one token: linear, not one token scan per mark.
         let run = format!("mot{}", "?".repeat(200_000));
         assert_eq!(check(&run).len(), 1);
+    }
+
+    /// One mistake gets one correction: `Je est` is not also `J’est`.
+    #[test]
+    fn an_agreement_wins_over_the_elision_it_removes() {
+        assert_eq!(found("Je est content."), [("est".to_string(), "suis".to_string())]);
+        assert_eq!(found("Je ai faim."), [("Je ai".to_string(), "J’ai".to_string())]);
     }
 }

@@ -641,6 +641,26 @@ pub(crate) fn is_address(token: &str) -> bool {
     token.contains("://") || token.contains('@') || token.starts_with("www.")
 }
 
+/// The byte ranges of the web and e-mail addresses of `text` ([`is_address`]), in order, found in
+/// one pass for the rules that read a whole paragraph.
+pub(crate) fn addresses(text: &str) -> Vec<(usize, usize)> {
+    let mut start = 0;
+    let mut found = Vec::new();
+    for token in text.split_inclusive(char::is_whitespace) {
+        // In `“www.example.test”` the address starts after the quote.
+        if is_address(token.trim_start_matches(|c: char| !c.is_alphanumeric())) {
+            found.push((start, start + token.len()));
+        }
+        start += token.len();
+    }
+    found
+}
+
+/// Does `a..b` touch one of `addresses` (in order, as [`addresses`] gives them)?
+pub(crate) fn touches_address(addresses: &[(usize, usize)], a: usize, b: usize) -> bool {
+    addresses.get(addresses.partition_point(|&(_, end)| end <= a)).is_some_and(|&(start, _)| start < b)
+}
+
 /// The spelling mark's message in `lang`: a built-in language's own, a pack language's when we
 /// have it (German, Bulgarian and other common ones), else English.
 fn spelling_message(lang: ProofLang) -> &'static str {

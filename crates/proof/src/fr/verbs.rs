@@ -36,6 +36,8 @@ const PARADIGMS: &[Paradigm] = &[
 const IRREGULAR: &[[&str; 4]] = &[
     ["ai", "as", "a", "ont"],
     ["suis", "es", "est", "sont"],
+    // `suivre`: `tu suis le chemin`.
+    ["suis", "suis", "suit", "suivent"],
     ["vais", "vas", "va", "vont"],
     ["fais", "fais", "fait", "font"],
     ["peux", "peux", "peut", "peuvent"],

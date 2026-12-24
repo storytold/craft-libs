@@ -160,7 +160,6 @@ const COUNTED: &[&str] = &[
     "client",
     "collègue",
     "conseil",
-    "confiture",
     "copain",
     "devoir",
     "document",
@@ -222,13 +221,73 @@ const WISHES: &[&str] =
 
 const NE: &[&str] = &["ne", "n"];
 
+/// Starts of the verbs with a mute `h` (`il n’habite pas`); the others keep `ne` (`je ne hais pas`).
+const MUTE_H: &[&str] = &["habill", "habit", "héberg", "hérit", "hésit", "honor", "humili", "hydrat", "hypnotis"];
+
+/// Imperfects of `nous` and `vous` that no present looks like (`nous oublions` is a present).
+const PAST_WE: &[&str] = &[
+    "étions", "avions", "pouvions", "voulions", "devions", "savions", "faisions", "allions", "venions", "étiez", "aviez", "pouviez", "vouliez",
+    "deviez", "saviez", "faisiez", "alliez", "veniez",
+];
+/// Presents that end like an imperfect.
+const PRESENT_LIKE_PAST: &[&str] = &[
+    "vais",
+    "sais",
+    "fais",
+    "hais",
+    "tais",
+    "nais",
+    "plais",
+    "connais",
+    "reconnais",
+    "parais",
+    "disparais",
+    "apparais",
+    "refais",
+    "défais",
+    "satisfais",
+    "sait",
+    "fait",
+    "hait",
+    "tait",
+    "plait",
+    "connait",
+    "reconnait",
+    "parait",
+    "disparait",
+    "apparait",
+    "refait",
+    "défait",
+    "satisfait",
+    "ait",
+    "aient",
+    "paient",
+    "essaient",
+    "effraient",
+    "balaient",
+    "égaient",
+];
+
+/// Is `verb` surely in the imperfect?
+fn imperfect(verb: &str) -> bool {
+    PAST_WE.contains(&verb) || (["ais", "ait", "aient"].iter().any(|e| verb.ends_with(e)) && !PRESENT_LIKE_PAST.contains(&verb))
+}
+
+/// Does `ne` lose its vowel before `verb`, or before the pronoun `y`?
+fn ne_elides(verb: &str) -> bool {
+    super::super::grammar::takes_elision(verb) || MUTE_H.iter().any(|stem| verb.starts_with(stem))
+}
+
 impl Checker<'_> {
-    pub(super) fn phrases(&mut self, i: usize, lex: &Lexicon) {
+    pub(super) fn phrases(&mut self, i: usize, lexicon: Option<&Lexicon>) {
         let Some(t) = self.at(i) else { return };
         let (word, plain, t_joined) = (t.lower.clone(), t.plain(), t.joined);
         let word = word.as_str();
         // `A très bientôt`; `A est plus grand que B` is about a letter.
-        if self.at(i).is_some_and(|t| t.text == "A") && self.starts_sentence(i) {
+        if let Some(lex) = lexicon.filter(|_| word == "a")
+            && self.at(i).is_some_and(|t| t.text == "A")
+            && self.starts_sentence(i)
+        {
             let french = self.next(i).is_some_and(|n| {
                 lex.0.check(&n.lower) && !n.is(&["est", "et", "ou", "a", "vaut", "ne", "n", "t", "i", "of", "the", "part"])
                     || n.is(&["l", "la", "le", "part"])
@@ -242,10 +301,8 @@ impl Checker<'_> {
             self.missing_ne(i);
         }
         self.inversion(i, word);
-        self.hyphens(i, word, lex);
-        if !plain {
-            return;
-        }
+        self.hyphens(i, word, lexicon);
+        let Some(lex) = lexicon.filter(|_| plain) else { return };
         self.far_subject(i, word, lex);
         self.past_participle(i, word, lex);
         self.object_after(i, word, lex);
@@ -545,7 +602,7 @@ impl Checker<'_> {
                 && i > 0
                 && lex.root(word, &["é"]).is_some()
                 && self.next(i).is_some_and(|n| n.is(&["à", "le", "la", "les", "l", "un", "une", "des", "votre", "vos", "bien", "en", "nous"]))
-                && self.back(i).any(|(n, t)| t.is(&["si", "quand", "lorsque"]) && self.next_is(n, &["vous"]))
+                && self.back(i).take(24).any(|(n, t)| t.is(&["si", "quand", "lorsque"]) && self.next_is(n, &["vous"]))
                 && !self.back(i).take(12).any(|(_, t)| t.is(&["pour", "devez", "pouvez", "voulez", "de"])) =>
             {
                 let fix = format!("{}ez", lex.root(word, &["é"]).unwrap_or(word));
@@ -964,6 +1021,8 @@ impl Checker<'_> {
             && concession
             && let Some((_, forms)) = SUBJUNCTIVE.iter().find(|(from, _)| from.contains(&verb.as_str()))
             && let Some(form) = forms.get(person)
+            // `il faut qu'ils prennent` already is one.
+            && *form != verb
         {
             // `que j'ai` keeps its elision, `que je suis` has none to gain.
             self.mark(k, k, "Subjonctif attendu", &[form]);
@@ -978,18 +1037,16 @@ impl Checker<'_> {
             return;
         }
         if person < 2 && verb.ends_with("rai") {
-            let supposed = self.back(i).any(|(n, t)| {
+            let supposed = self.back(i).take(24).any(|(n, t)| {
                 t.is(&["si", "s"])
                     && self
                         .next(n)
                         .is_some_and(|w| w.is(&["je", "j", "tu", "nous", "vous", "on", "elle", "elles", "il", "ils", "c", "ça", "les", "le", "la"]))
                     && (t.lower == "si" || self.next_is(n, &["il", "ils"]))
-                    && (n + 1..=n + 5).any(|m| {
-                        m < i
-                            && self.at(m).is_some_and(|v| {
-                                ["ais", "ait", "ions", "iez", "aient"].iter().any(|e| v.lower.ends_with(e)) && !v.is(&["mais", "jamais"])
-                            })
-                    })
+                    // The verb of that clause, past its noun (`si les enfants étaient`).
+                    && self
+                        .verb_of(if self.next_is(n, &["les", "le", "la"]) { n + 2 } else { n + 1 })
+                        .is_some_and(|m| m < i && self.at(m).is_some_and(|v| imperfect(&v.lower)))
             });
             // `j'aimerai savoir`; `je t'aimerai toujours` is a promise.
             let asks = self.next(k).is_some_and(|n| ["er", "ir", "re"].iter().any(|e| n.lower.ends_with(e)) || n.is(&["que", "qu"]));
@@ -1025,7 +1082,7 @@ impl Checker<'_> {
         let (Some(s), Some(n)) = (self.at(i), self.at(i + 1)) else { return };
         let subject = if s.lower == "j" { "je" } else { s.lower.as_str() }.to_string();
         let next = n.lower.clone();
-        if next.starts_with(['a', 'e', 'i', 'o', 'u', 'y', 'é', 'ê', 'è', 'à', 'h']) {
+        if ne_elides(&next) {
             self.mark(i, i + 1, "Négation incomplète", &[&format!("{subject} n’{next}")]);
         } else {
             self.mark(i, i, "Négation incomplète", &[&format!("{subject} ne")]);
@@ -1054,7 +1111,7 @@ impl Checker<'_> {
 
 /// Words that hyphens join, when what is before and after allows no other reading.
 impl Checker<'_> {
-    fn hyphens(&mut self, i: usize, word: &str, lex: &Lexicon) {
+    fn hyphens(&mut self, i: usize, word: &str, lexicon: Option<&Lexicon>) {
         let next = |n: usize, list: &[&str]| self.next_is(i + n, list);
         let (last, fix): (usize, String) = match word {
             "grand" | "arrière" if next(0, &["mère", "père", "mères", "pères", "parents", "oncle", "tante"]) => {
@@ -1170,7 +1227,7 @@ impl Checker<'_> {
                         | "permets"
                         | "permettez"
                         | "attends"
-                ) || (lex.root(word, &["e", "ez"]).is_some() && !lex.0.is_entry(word));
+                ) || lexicon.is_some_and(|lex| lex.root(word, &["e", "ez"]).is_some() && !lex.0.is_entry(word));
                 let Some(who) = self.next(i).filter(|_| order) else { return };
                 (i + 1, format!("{}-{}", if word == "dite" { "dites" } else { word }, who.lower))
             }
@@ -1271,6 +1328,16 @@ mod tests {
         one("Si j'avais su, je serai venu.", "serai", "serais");
         one("Tu devrai manger.", "devrai", "devrais");
         quiet(&["Je crois que tu peux.", "Si tu viens, je serai là.", "Je sais bien que tu es là.", "Je t'aimerai toujours."]);
+        one("Il faut qu'ils prend la voiture.", "prend", "prennent");
+        one("Si nous avions su, je serai venu.", "serai", "serais");
+        one("Si les enfants étaient là, je serai content.", "serai", "serais");
+        quiet(&[
+            "Il faut qu'ils prennent la voiture.",
+            "Si tu prends les provisions, je serai là.",
+            "Si je vais là-bas, je serai content.",
+            "S'il fait beau, je serai là.",
+            "Si nous oublions la porte, je serai là.",
+        ]);
     }
 
     #[test]
@@ -1279,6 +1346,8 @@ mod tests {
         one("J'ai pas faim.", "J'ai", "Je n’ai");
         one("On y va pas.", "On y", "On n’y");
         one("Je suis pas d'accord.", "Je", "Je ne");
+        one("Je hais pas Paul.", "Je", "Je ne");
+        one("Il habite pas là.", "Il habite", "Il n’habite");
         quiet(&["Je ne sais pas.", "Il va pas à pas.", "C'est le plus petit que j'aie jamais vu.", "J'ai rien que ça."]);
     }
 
@@ -1305,6 +1374,12 @@ mod tests {
         one("La semaine passé.", "passé", "passée");
         one("Beaucoup de problème.", "problème", "problèmes");
         one("Ils l'on mangé.", "on", "ont");
-        quiet(&["Un don il y a trois ans.", "Il aime sa voiture.", "Il a beaucoup de peine.", "Il a, quand à trois ans il mangeait, porté."]);
+        quiet(&[
+            "Un don il y a trois ans.",
+            "Il aime sa voiture.",
+            "Il a beaucoup de peine.",
+            "Il a beaucoup de confiture.",
+            "Il a, quand à trois ans il mangeait, porté.",
+        ]);
     }
 }

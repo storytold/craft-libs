@@ -445,6 +445,7 @@ impl Lexicon<'_> {
 struct Checker<'a> {
     tokens: Vec<Token<'a>>,
     text: &'a str,
+    addresses: Vec<(usize, usize)>,
     found: Vec<Issue>,
 }
 
@@ -485,6 +486,9 @@ impl<'a> Checker<'a> {
     fn mark(&mut self, from: usize, to: usize, message: &str, fixes: &[&str]) {
         let (Some(a), Some(b)) = (self.at(from), self.at(to)) else { return };
         let (start, end) = (a.start, b.end);
+        if crate::touches_address(&self.addresses, start, end) {
+            return;
+        }
         // Inclusive spellings (`les auteur·ice·s`, `des client(e)s`, `un.e élu.e`) and
         // alternatives (`et/ou`) are one word in several pieces.
         let after = self.text.get(end..).unwrap_or("");
@@ -1188,14 +1192,17 @@ impl<'a> Checker<'a> {
         } else {
             return;
         };
-        // `un`, `mon` and `l'` don't tell the gender: `mon amie est arrivée`.
-        let feminine = if t.is(&["la", "une", "cette", "ma", "ta", "sa"]) {
+        // The noun first: its determiner may be the mistake (`un maison est fermée`). `mon` and
+        // `l'` don't tell the gender (`mon amie est arrivée`).
+        let one = lex.singular(&n.lower).unwrap_or(&n.lower);
+        let feminine = if let Some(g) = gender::of(one, lex) {
+            Some(g == Gender::Feminine)
+        } else if t.is(&["la", "une", "cette", "ma", "ta", "sa"]) {
             Some(true)
         } else if t.is(&["le", "un", "ce"]) {
             Some(false)
         } else {
-            let one = lex.singular(&n.lower).unwrap_or(&n.lower);
-            gender::of(one, lex).map(|g| g == Gender::Feminine)
+            None
         };
         let subject = if self.next_is(i + 1, &["qui"]) { i + 2 } else { i + 1 };
         // `le bien que la liberté peuvent offrir`: after `que` the subject may be further on.
@@ -1467,12 +1474,10 @@ impl<'a> Checker<'a> {
 
 /// The contextual issues of `text`. Without a dictionary (`None`), only the rules on closed lists.
 pub(super) fn check(text: &str, dictionary: Option<&AffixDict>) -> Vec<Issue> {
-    let mut c = Checker { tokens: tokens(text), text, found: Vec::new() };
+    let mut c = Checker { tokens: tokens(text), text, addresses: crate::addresses(text), found: Vec::new() };
     let lexicon = dictionary.filter(|d| !d.is_empty()).map(Lexicon);
     for i in 0..c.tokens.len() {
-        if let Some(lex) = &lexicon {
-            c.phrases(i, lex);
-        }
+        c.phrases(i, lexicon.as_ref());
         c.homophones(i);
         c.locutions(i);
         c.pronoun_agreement(i, lexicon.as_ref());
@@ -1746,6 +1751,39 @@ pub(super) mod tests {
     fn no_dictionary() {
         assert_eq!(check("Il à faim.", None).len(), 1);
         assert!(check("Les enfant mange.", Some(&AffixDict::default())).is_empty());
+        for (text, fix) in [
+            ("Peut tu venir ?", "Peux-tu"),
+            ("Il faut que je fais attention.", "fasse"),
+            ("Je sais pas.", "Je ne"),
+            ("Est ce que tu viens ?", "Est-ce"),
+        ] {
+            let fixes: Vec<_> = check(text, None).into_iter().flat_map(|i| i.suggestions).collect();
+            assert_eq!(fixes, [fix], "{text:?}");
+        }
+        // Told by a dictionary only.
+        assert!(check("Porte moi ça.", None).is_empty());
+    }
+
+    #[test]
+    fn an_address_is_not_prose() {
+        quiet(&["Voir https://example.com/j'est ici.", "Voir https://example.com/il-à/l'à demain."]);
+        one("Voir https://example.com/j'est quand il à faim.", "à", "a");
+    }
+
+    /// `un maison` has one mistake: the participle agrees with the noun.
+    #[test]
+    fn a_participle_follows_the_noun_not_its_wrong_determiner() {
+        one("Un maison est fermée.", "Un", "Une");
+        one("La problème est fermé.", "La", "Le");
+        let d = dictionary();
+        let fixes: Vec<_> = check("Un maison est fermé.", Some(&d)).into_iter().flat_map(|i| i.suggestions).collect();
+        assert_eq!(fixes, ["Une", "fermée"]);
+    }
+
+    #[test]
+    fn suivre_is_not_etre() {
+        quiet(&["Tu suis le chemin.", "Je suis le chemin."]);
+        one("Tu est là.", "est", "es");
     }
 
     #[test]
