@@ -1104,6 +1104,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `probe_header_with(source, ProbeOptions::integer_pcm_only())` refuses at the first `fmt ` chunk that is not integer
   PCM, instead of walking on to `data`.
 
+### craft-color-ui: a swatch pair reports a press let go away from its well
+
+- `SwatchPairOutput::released_away` is the well whose press ended over the other well or outside both and was no click.
+  `clicked` is as before: a press let go within the click tolerance can be a click even just off its well. A host that
+  opens its picker for both reads both fields. Neither reports a press that moved past that tolerance and ended on its
+  own well, or one that dragged the well's payload.
+
 ### craft-scraft-format: a basic folder track kind
 
 - `TrackKind::BasicFolder`: a folder that groups tracks with no audio path (no bus, fader, inserts, sends or meter).
