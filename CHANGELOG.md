@@ -417,6 +417,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
   the preview stays black and white there only if the source does not average when it reads at the reduced factor.
   Turning it on or off reads the textures again once (storytold/photocraft#9831).
 
+### craft-draw, craft-color-ui: what a Perspective Crop drag does, and an angle alone in the Info panel
+
+- `PerspectiveCropOutput::zone` says whether the pointer is inside the quad, on a handle or outside it
+  (`PerspectiveCropZone`), and keeps the running drag's own; `PerspectiveCropOutput::dragging` says that one runs, and
+  `PerspectiveCropTool::drawing` that a box drag is drawing a new quad.
+- `InfoMeasure::angle` shows an angle A with no length beside it.
+
 ### craft-psd: stricter 1-bit plane and layer RGBA conversion
 
 - `unpack_bits` and `plane_to_u8` at depth 1 now return `PsdError::Invalid` when the packed data is
@@ -1456,13 +1463,6 @@ Breaking (migrate as shown):
 - `Mesh::validate` adds a submesh's start and count as `u64`, so on 32-bit targets such as
   `wasm32` a range whose sum overflows `usize` is reported as out of range instead of
   overflowing. The remaps rely on this check.
-
-### craft-draw, craft-color-ui: what a Perspective Crop drag does, and an angle alone in the Info panel
-
-- `PerspectiveCropOutput::zone` says whether the pointer is inside the quad, on a handle or outside it
-  (`PerspectiveCropZone`), and keeps the running drag's own; `PerspectiveCropOutput::dragging` says that one runs, and
-  `PerspectiveCropTool::drawing` that a box drag is drawing a new quad.
-- `InfoMeasure::angle` shows an angle A with no length beside it.
 
 ## v0.1.0 — 2026-10-12
 
