@@ -2625,6 +2625,18 @@ impl ColorSpace {
         }
     }
 
+    /// Craft patch (plate CMYK bytes): whether the components are already the process tints:
+    /// `/DeviceCMYK`, or a four-component ICC profile that `simulation` doesn't convert.
+    fn is_unconverted_cmyk(&self, simulation: Option<&CmykSimulation>) -> bool {
+        match self.0.as_ref() {
+            ColorSpaceType::DeviceCmyk => true,
+            ColorSpaceType::ICCBased(icc) => {
+                icc.0.number_components == 4 && !simulation.is_some_and(|s| self.simulated_by(s))
+            }
+            _ => false,
+        }
+    }
+
     /// PdfCraft patch (36): the colours `input` (whole colours of this space's components;
     /// `manual_scale` as for [`ToRgb::convert_f32`]) in `simulation`'s CMYK, four values per
     /// colour in `cmyk`. `None` when the space isn't [`simulated_by`](Self::simulated_by)
@@ -3075,6 +3087,29 @@ impl ToRgb for PlateSpace {
             self.film_from_srgb(output);
             return Some(());
         }
+        // Craft patch (plate CMYK bytes): a process plate's film of unconverted CMYK is its
+        // byte inverted and a spot plate's is bare paper. The loop below gives the same
+        // bytes, working a tint out for every pixel.
+        if self.inner.is_unconverted_cmyk(self.simulation.as_ref()) {
+            let pixels = input
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .zip(output.as_chunks_mut::<3>().0);
+            match self.ink.process_index() {
+                Some(k) => {
+                    for (bytes, rgb) in pixels {
+                        rgb.fill(255 - bytes.get(k).copied().unwrap_or(0));
+                    }
+                }
+                None => {
+                    for (_, rgb) in pixels {
+                        rgb.fill(255);
+                    }
+                }
+            }
+            return Some(());
+        }
         let mut sample: ColorComponents = SmallVec::new();
         for (bytes, rgb) in input
             .chunks_exact(self.samples())
@@ -3513,6 +3548,66 @@ mod nesting_tests {
     #[test]
     fn a_long_indirect_chain_fails_without_exhausting_the_stack() {
         assert!(chain_space(100_000).is_none());
+    }
+}
+
+#[cfg(test)]
+mod plate_cmyk_bytes_tests {
+    use super::*;
+
+    /// Converts one color at a time to 50% of each ink and fails on a longer run, so a whole
+    /// image's conversion through the printing condition fails and its pixels' don't.
+    struct OneAtATime;
+
+    impl CmykConversion for OneAtATime {
+        fn from_srgb(&self, rgb: &[f32], cmyk: &mut [f32]) -> Option<()> {
+            (rgb.len() == 3).then(|| cmyk.fill(0.5))
+        }
+
+        fn from_pcs_xyz(&self, xyz: &[f32], cmyk: &mut [f32]) -> Option<()> {
+            (xyz.len() == 3).then(|| cmyk.fill(0.5))
+        }
+    }
+
+    /// An image's bytes make the same film as each of its pixels separated on its own.
+    #[test]
+    fn a_plate_of_cmyk_bytes_matches_the_tint_of_every_pixel() {
+        let icc = ColorSpace::of(ColorSpaceType::ICCBased(
+            ICCProfile::new(CMYK_PROFILE, 4, None).expect("profile"),
+        ));
+        // Every byte value in every channel.
+        let input: Vec<u8> = (0..=255_u8)
+            .flat_map(|v| [v, 255 - v, v.wrapping_add(85), v.wrapping_add(170)])
+            .collect();
+        let other_condition = CmykSimulation::with_conversion(b"another profile", OneAtATime);
+        let inks = Ink::PROCESS
+            .into_iter()
+            .chain([Ink::Spot("Varnish".into())]);
+        for ink in inks {
+            for inner in [ColorSpace::device_cmyk(), icc.clone()] {
+                for simulation in [None, Some(other_condition.clone())] {
+                    let space = PlateSpace {
+                        inner: inner.clone(),
+                        ink: ink.clone(),
+                        simulation,
+                        spots_as_process: false,
+                    };
+                    let expected: Vec<u8> = input
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .flat_map(|px| {
+                            let sample: ColorComponents =
+                                px.iter().copied().map(u8_to_f32).collect();
+                            [space.film(&sample, false); 3]
+                        })
+                        .collect();
+                    let mut film = vec![0; expected.len()];
+                    space.convert_u8(&input, &mut film).expect("converts");
+                    assert_eq!(film, expected, "{ink:?} of {inner:?}");
+                }
+            }
+        }
     }
 }
 
