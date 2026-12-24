@@ -1,3 +1,5 @@
+// Portions adapted from pdfcer (https://github.com/KenM76/pdfcer).
+// Copyright (c) 2026 Ken Mantle. MIT License; the permission notice is in LICENSE-MIT.
 //! A recording print target: it keeps what the application submitted (the print-ready PDF and
 //! the job settings) instead of sending it to a printer, so tests and bug reports can check a
 //! job without one. A recording shows what the application asked for. It is not evidence of what
