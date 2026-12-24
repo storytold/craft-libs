@@ -253,13 +253,7 @@ impl RibbonRow<'_> {
 
 /// The bottom-edge accent glow of a hovered group, 0 to 1 in `strength`, as a paint-only mesh: transparent at its top
 /// and sides, so it reads as light under the group's bottom edge. Invalid geometry or no strength paints nothing.
-fn edge_glow(
-    rect: Rect,
-    color: egui::Color32,
-    strength: f32,
-    height: f32,
-    max_side_fade: f32,
-) -> egui::Shape {
+fn edge_glow(rect: Rect, color: egui::Color32, strength: f32, height: f32, max_side_fade: f32) -> egui::Shape {
     if !rect.is_finite()
         || rect.width() <= 0.0
         || rect.height() <= 0.0
