@@ -40,7 +40,7 @@ class FetchTests(unittest.TestCase):
                     with patch.object(fetcher.time, "sleep") as sleep:
                         self.assertEqual(fetcher.fetch(URL), b"font")
                         self.assertEqual(request.call_count, 2)
-                        sleep.assert_called_once_with(1)
+                        self.assertTrue(5 <= sleep.call_args.args[0] <= 6)
 
     def test_permanent_http_error_is_not_retried(self):
         error = urllib.error.HTTPError(URL, 404, "missing", {}, None)
@@ -52,14 +52,27 @@ class FetchTests(unittest.TestCase):
                 self.assertEqual(request.call_count, 1)
                 sleep.assert_not_called()
 
-    def test_transient_failure_stops_after_three_attempts(self):
+    def test_transient_failure_stops_after_five_attempts(self):
         error = urllib.error.URLError("unavailable")
         with patch.object(fetcher.urllib.request, "urlopen", side_effect=error) as request:
             with patch.object(fetcher.time, "sleep") as sleep:
                 with self.assertRaises(urllib.error.URLError):
                     fetcher.fetch(URL)
-                self.assertEqual(request.call_count, 3)
-                self.assertEqual([call.args[0] for call in sleep.call_args_list], [1, 2])
+                self.assertEqual(request.call_count, 5)
+                delays = [call.args[0] for call in sleep.call_args_list]
+                self.assertEqual(len(delays), 4)
+                for delay, floor in zip(delays, [5, 10, 20, 40]):
+                    self.assertTrue(floor <= delay <= floor + 1)
+
+    def test_retry_after_header_is_honoured_and_capped(self):
+        for header, floor, ceiling in [("30", 30, 31), ("9999", 120, 121), ("soon", 5, 6)]:
+            with self.subTest(header=header):
+                error = urllib.error.HTTPError(URL, 429, "rate limit", {"Retry-After": header}, None)
+                self.addCleanup(error.close)
+                with patch.object(fetcher.urllib.request, "urlopen", side_effect=[error, io.BytesIO(b"font")]):
+                    with patch.object(fetcher.time, "sleep") as sleep:
+                        self.assertEqual(fetcher.fetch(URL), b"font")
+                        self.assertTrue(floor <= sleep.call_args.args[0] <= ceiling)
 
     def test_response_read_remains_bounded(self):
         class Response(io.BytesIO):
