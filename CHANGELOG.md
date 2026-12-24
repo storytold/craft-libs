@@ -2201,6 +2201,18 @@ Breaking (migrate as shown):
 - Collection items, members included, ignore `inert`. A read-only numeric collection member keeps its read-only state
   on its accessibility sub-node.
 
+### craft-ui-contract: Tab hides the panels while no document is open
+
+- `runtime::focus::host_empty_canvas(ctx)`, called in each pass that shows the document area with no document in it, lets
+  Tab toggle the window's panels as over a document canvas (`RootEnv::tab_toggles_chrome`). Shift+Tab, and Tab from a
+  text field or a control the keyboard focused, still move the focus. In a window with no focus stop at all, the bare
+  Tab toggles the panels and Shift+Tab stays in egui's input.
+- Escape or F10 on a menu bar that took the keyboard with nothing focused lets go of it over an empty document area, so
+  the next Tab brings the panels back. A bar the focus reached by Tab or a click keeps it, as it does over a canvas.
+- The Tab gate now reads each press of a frame in turn: within one frame, a Tab after a Tab that moved the focus moves
+  the focus on instead of toggling the panels. This reaches any window whose Shift+Tab chrome command is disabled or
+  rebound, not only one that declares an empty area.
+
 ### craft-ui-widgets: audio level meter
 
 - New `craft_ui_widgets::meter` module (re-exported as `craft_ui::meter`). `LevelMeter` paints one bar from a level in
