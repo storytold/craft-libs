@@ -171,8 +171,10 @@ All crates share the workspace version. See [the versioning policy](docs/version
 ### craft-ui-panels: a panel can ask for the width its flyout opens with
 
 - `PanelSpec::flyout_width` is the least width a panel's flyout opens with from a column collapsed to icons. It applies
-  while the panel is the one shown and until the user sizes the flyout, which then stays at least the least width of the
-  panel's limits. The other panels of the column keep their widths, also when that least width is over the column's.
+  while the panel is the one shown and until the user sizes the flyout, and is held to the most width of the panel's
+  limits. Such a panel's flyout is also at least the least width of those limits, both when it opens and after the user
+  sizes it: when that least width is wider, it wins over the ask. The other panels of the column keep their widths, also
+  when that least width is over the column's.
 
 ### craft-tablet: a tablet's own mouse or puck is not read as a pen
 

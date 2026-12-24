@@ -278,8 +278,10 @@ pub struct PanelSpec {
     pub flyout_growth: Option<f32>,
     /// The least width the panel's flyout opens with, in points, for a body that needs more than its column of icons
     /// asks for when expanded. It applies while the panel is the one the flyout shows and until the user sizes the
-    /// group's flyout, which then stays at least the least width of the panel's [`limits`](Self::limits). `None` takes the
-    /// column's expanded width and lets the user size the flyout down to the dock's least width.
+    /// group's flyout, and is held to the most width of the panel's [`limits`](Self::limits). The flyout of a panel that
+    /// asks is also at least the least width of those limits, both when it opens and after the user sizes it: when that
+    /// least width is wider, it wins over the ask. `None`, like a width that is not a positive finite number, asks for
+    /// none: the flyout opens with the column's expanded width, and the user can size it down to the dock's least width.
     pub flyout_width: Option<f32>,
     /// The size the panel floats at: its width and the most height it takes. `None`: the size of the group it floats
     /// out of, else `FloatSpace`'s default size.
@@ -520,8 +522,9 @@ impl PanelSpec {
         self
     }
 
-    /// The least width the panel's flyout opens with, in points, until the user sizes it. A width that is not a positive
-    /// finite number asks for none.
+    /// The least width the panel's flyout opens with, in points, until the user sizes it, held to the most width of the
+    /// panel's [`limits`](Self::limits); their least width wins when it is wider. A width that is not a positive finite
+    /// number asks for none.
     #[must_use]
     pub fn flyout_width(mut self, width: f32) -> Self {
         self.flyout_width = (width.is_finite() && width > 0.0).then_some(width);

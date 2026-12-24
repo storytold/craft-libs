@@ -718,8 +718,8 @@ fn a_content_tall_flyout_ignores_the_docked_height_that_its_docked_group_keeps()
 }
 
 /// A panel that asks for a flyout wider than its column opens one that wide, while another panel of the same group keeps
-/// the column's width, also when the asking panel's least width is over it; a width the user gave the group wins over
-/// both, and a width that is no width asks for nothing.
+/// the column's width, also when the asking panel's least width is over it; the ask is held to the asking panel's most
+/// width, a width the user gave the group wins over both, and a width that is no width asks for nothing.
 #[trial]
 fn a_panel_can_ask_for_the_width_its_flyout_opens_with() {
     let width_in = |name: &'static str, asked: Option<f32>, given: Option<f32>, limits: SizeLimits| {
@@ -765,6 +765,8 @@ fn a_panel_can_ask_for_the_width_its_flyout_opens_with() {
     assert!(near(width_at("Swatches", Some(column), None, over), over), "a panel's least width holds in its own flyout");
     let capped = SizeLimits::at_most(Vec2::new(narrower, SCREEN.y));
     assert!(near(width_in("Brushes", Some(narrowest), None, capped), narrower), "a panel's most width still caps the column's");
+    let held = SizeLimits::at_most(Vec2::new(over, SCREEN.y));
+    assert!(near(width_in("Swatches", Some(wide), None, held), over), "the ask is held to the asking panel's most width");
     assert!(near(width_of("Swatches", Some(narrower), None), column), "a narrower ask leaves the column's width");
     assert!(near(width_of("Swatches", Some(wide), Some(over)), over), "the width the user gave wins");
     assert!(near(width_of("Swatches", Some(wide), Some(tiny)), LEAST), "a width given stays at least the panel's least");
