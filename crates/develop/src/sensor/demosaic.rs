@@ -28,6 +28,7 @@ mod xtrans_taps;
 
 use super::{Cfa, Normalized, Rect, Rgb32f};
 use serde::{Deserialize, Serialize};
+use std::ops::Range;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Method {
@@ -139,49 +140,115 @@ pub(crate) fn clipped_samples(n: &Normalized, method: Method, clip: f32) -> Opti
     flags.contains(&true).then_some(flags)
 }
 
+/// How far (in pixels) a sample reaches into `xtrans::directional`: green reads 2 pixels around a pixel, red and blue
+/// read the green 2 pixels further.
+const DIRECTIONAL_REACH: usize = 4;
+
+/// Side of the blocks in which [`demosaic_clipped`] redoes the directional interpolation.
+const GUARD_BLOCK: usize = 64;
+
 /// [`demosaic`], except that within [`RI_REACH`] of a `clipped` sample X-Trans takes the directional interpolation:
 /// the trained green filters and the residual model assume unclipped samples and overshoot beside a clipped one,
 /// leaving coloured rims that highlight reconstruction can't tell from real colour.
 pub(crate) fn demosaic_clipped(n: &Normalized, method: Method, clipped: &[bool]) -> Rgb32f {
-    let mut out = demosaic(n, method);
     let (w, h) = (n.width, n.height);
-    let Some(cfa) = n.cfa.as_ref().filter(|_| out.width == w && out.height == h && clipped.len() == w * h && n.data.len() == w * h) else {
-        return out;
+    let eligible = |c: &&Cfa| n.cpp == 1 && !c.is_bayer() && mosaic_method(c, w, h, method) == Method::Ahd;
+    let Some(cfa) = n.cfa.as_ref().filter(|c| eligible(c) && clipped.len() == w * h && n.data.len() == w * h) else {
+        return demosaic(n, method);
+    };
+    let m = Mosaic { w, h, data: &n.data, cfa };
+    // where the trained method declines, its fallback is the directional interpolation already
+    let Some(mut out) = xtrans_ri::demosaic(&m, None) else {
+        return xtrans::directional(&m);
     };
     let near = dilate(clipped, w, h, RI_REACH);
-    let directional = xtrans::directional(&Mosaic { w, h, data: &n.data, cfa });
-    for ((p, d), near) in out.data.iter_mut().zip(&directional.data).zip(&near) {
-        if *near {
-            *p = *d;
+    // per strip of blocks, the runs of blocks holding a pixel near a clipped sample: clipping is usually local
+    for y0 in (0..h).step_by(GUARD_BLOCK) {
+        let ys = y0..(y0 + GUARD_BLOCK).min(h);
+        let marked: Vec<bool> = (0..w)
+            .step_by(GUARD_BLOCK)
+            .map(|x0| ys.clone().any(|y| near.get(y * w + x0..y * w + (x0 + GUARD_BLOCK).min(w)).is_some_and(|r| r.contains(&true))))
+            .collect();
+        let mut b = 0;
+        while b < marked.len() {
+            let start = b;
+            while marked.get(b) == Some(&true) {
+                b += 1;
+            }
+            if b > start {
+                directional_window(&m, &near, &mut out, start * GUARD_BLOCK..(b * GUARD_BLOCK).min(w), ys.clone());
+            }
+            b += 1;
         }
     }
     out
 }
 
+/// Replace the pixels of `out` in `xs × ys` that `near` marks with the directional interpolation of that window,
+/// padded by [`DIRECTIONAL_REACH`] within the mosaic: the same pixels as interpolating the whole mosaic.
+fn directional_window(m: &Mosaic, near: &[bool], out: &mut Rgb32f, xs: Range<usize>, ys: Range<usize>) {
+    let (x0, y0) = (xs.start.saturating_sub(DIRECTIONAL_REACH), ys.start.saturating_sub(DIRECTIONAL_REACH));
+    let (x1, y1) = ((xs.end + DIRECTIONAL_REACH).min(m.w), (ys.end + DIRECTIONAL_REACH).min(m.h));
+    let cw = x1.saturating_sub(x0);
+    let data: Vec<f32> = (y0..y1).filter_map(|y| m.data.get(y * m.w + x0..y * m.w + x1)).flatten().copied().collect();
+    if data.len() != cw * y1.saturating_sub(y0) {
+        return;
+    }
+    let cfa = m.cfa.shifted(x0, y0);
+    let d = xtrans::directional(&Mosaic { w: cw, h: y1 - y0, data: &data, cfa: &cfa });
+    for y in ys {
+        for x in xs.clone() {
+            let i = y * m.w + x;
+            if let (Some(true), Some(&p), Some(o)) = (near.get(i), d.data.get((y - y0) * cw + x - x0), out.data.get_mut(i)) {
+                *o = p;
+            }
+        }
+    }
+}
+
 /// `flags` grown by `r` pixels in every direction (a square window), `w × h` row-major.
 fn dilate(flags: &[bool], w: usize, h: usize, r: usize) -> Vec<bool> {
-    // any flag within `r` along one axis, by a running count over the window
-    let grow = |get: &dyn Fn(usize) -> bool, n: usize, out: &mut dyn FnMut(usize, bool)| {
-        let mut count = (0..r.min(n)).filter(|&i| get(i)).count();
-        for i in 0..n {
-            if i + r < n && get(i + r) {
+    if w == 0 || flags.len() != w * h {
+        return vec![false; w * h];
+    }
+    // any flag within `r` along the row, by a running count over the window (rows in parallel)
+    let mut rows = vec![false; w * h];
+    crate::raster::par_rows(&mut rows, w, |y, dst| {
+        let row = &flags[y * w..(y + 1) * w];
+        let mut count = row.iter().take(r).filter(|&&f| f).count();
+        for (x, d) in dst.iter_mut().enumerate() {
+            if row.get(x + r) == Some(&true) {
                 count += 1;
             }
-            out(i, count > 0);
-            if i >= r && get(i - r) {
+            *d = count > 0;
+            if x >= r && row[x - r] {
                 count -= 1;
             }
         }
-    };
-    let mut rows = vec![false; w * h];
-    for y in 0..h {
-        let row = &flags[y * w..(y + 1) * w];
-        let dst = &mut rows[y * w..(y + 1) * w];
-        grow(&|x| row[x], w, &mut |x, v| dst[x] = v);
+    });
+    // then along the column: a running count per column, moving down a row at a time (memory in order)
+    let row = |y: usize| &rows[y * w..(y + 1) * w];
+    let mut counts = vec![0u32; w];
+    for y in 0..r.min(h) {
+        for (c, &f) in counts.iter_mut().zip(row(y)) {
+            *c += u32::from(f);
+        }
     }
     let mut out = vec![false; w * h];
-    for x in 0..w {
-        grow(&|y| rows[y * w + x], h, &mut |y, v| out[y * w + x] = v);
+    for (y, dst) in out.chunks_exact_mut(w).enumerate() {
+        if y + r < h {
+            for (c, &f) in counts.iter_mut().zip(row(y + r)) {
+                *c += u32::from(f);
+            }
+        }
+        for (d, &c) in dst.iter_mut().zip(&counts) {
+            *d = c > 0;
+        }
+        if y >= r {
+            for (c, &f) in counts.iter_mut().zip(row(y - r)) {
+                *c -= u32::from(f);
+            }
+        }
     }
     out
 }
@@ -451,6 +518,74 @@ mod tests {
         assert_eq!(reflect(6, 5), 2);
         assert_eq!(reflect(3, 1), 0);
         assert_eq!(reflect(-7, 2), 1);
+    }
+
+    /// The guard redoes the directional interpolation only in windows around clipped samples: the result must match
+    /// interpolating the whole frame, bit for bit, in every phase, with clipping at the borders, between blocks and
+    /// spread over a run of blocks.
+    #[test]
+    fn clip_guard_windows_match_the_whole_frame() {
+        let (w, h) = (230, 150);
+        let mut seed = 7u32;
+        let mut rand = || {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed >> 8) as f32 / (1u32 << 24) as f32
+        };
+        let img = edgy_scene(w, h);
+        for (dx, dy) in [(0, 0), (1, 4), (5, 3)] {
+            let cfa = Cfa::xtrans().shifted(dx, dy);
+            let mut n = mosaic_from_rgb(&img, &cfa);
+            for (x, y) in [(0, 0), (w - 1, h - 1), (63, 64), (64, 63), (229, 70), (100, 0), (3, 149)] {
+                n.data[y * w + x] = 1.0;
+            }
+            for x in 130..200 {
+                n.data[100 * w + x] = rand() + 0.5;
+            }
+            let clipped: Vec<bool> = n.data.iter().map(|&v| v >= 0.99).collect();
+            let m = Mosaic { w, h, data: &n.data, cfa: &cfa };
+            let mut expected = xtrans_ri::demosaic(&m, None).unwrap();
+            let directional = xtrans::directional(&m);
+            for ((p, d), near) in expected.data.iter_mut().zip(&directional.data).zip(dilate(&clipped, w, h, RI_REACH)) {
+                if near {
+                    *p = *d;
+                }
+            }
+            let got = demosaic_clipped(&n, Method::Ahd, &clipped);
+            assert!(got.data.iter().zip(&expected.data).all(|(p, q)| p.map(f32::to_bits) == q.map(f32::to_bits)), "phase ({dx}, {dy})");
+        }
+    }
+
+    #[test]
+    fn dilate_grows_every_flag_by_a_square_window() {
+        let (w, h) = (23, 17);
+        let mut seed = 3u32;
+        let flags: Vec<bool> = (0..w * h)
+            .map(|_| {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                seed >> 28 == 0
+            })
+            .collect();
+        for r in [0, 1, 2, 9, 30] {
+            let got = dilate(&flags, w, h, r);
+            for y in 0..h {
+                for x in 0..w {
+                    let near =
+                        (y.saturating_sub(r)..=(y + r).min(h - 1)).any(|yy| (x.saturating_sub(r)..=(x + r).min(w - 1)).any(|xx| flags[yy * w + xx]));
+                    assert_eq!(got[y * w + x], near, "r {r} at ({x}, {y})");
+                }
+            }
+        }
+    }
+
+    /// Too small for the trained method: the guard returns the directional interpolation it falls back to.
+    #[test]
+    fn clip_guard_on_a_small_mosaic_is_the_directional_interpolation() {
+        let cfa = Cfa::xtrans();
+        let mut n = mosaic_from_rgb(&edgy_scene(20, 20), &cfa);
+        n.data[10 * 20 + 10] = 1.0;
+        let clipped: Vec<bool> = n.data.iter().map(|&v| v >= 0.99).collect();
+        let got = demosaic_clipped(&n, Method::Ahd, &clipped);
+        assert_eq!(got.data, xtrans::directional(&Mosaic { w: 20, h: 20, data: &n.data, cfa: &cfa }).data);
     }
 
     #[test]

@@ -40,7 +40,9 @@ bit). Native samples are passed through unchanged.
 coloured rims that highlight reconstruction cannot tell from real colour. So when the raw develop path (`develop`,
 `develop_balanced`, `develop_balanced_masked`) finds samples at or above the clip level (the caller's, or 0.99 of
 white), pixels within 9 px of one take the directional result instead: the green filters reach 3 px, and red and
-blue fit their model over 3 more and average it over 3 more.
+blue fit their model over 3 more and average it over 3 more. The directional interpolation runs only over the 64 px
+blocks that hold such pixels, padded by its 4 px reach, which gives the same pixels as running it over the whole
+frame.
 
 `Method::Ppg` and `Method::Malvar` keep the directional interpolation (edge-weighted colour difference): about twice as
 fast, lower quality. Other 6 × 6 patterns and images under 24 × 24 use it too.
@@ -89,8 +91,9 @@ is small (+0.5 dB) but false colour still falls by 30 %.
 
 Time to demosaic a 40 MP RAF (X-H2, 7728 × 5152) on 20 threads, white balancing included: bilinear 75 ms,
 directional 410 ms, this method 695 ms. `xtrans_raf_bench` measures it and writes full-size JPEGs of each variant for
-visual comparison. Neither bench applies the clip guard: a frame with clipped samples also runs the directional
-interpolation, about 410 ms more.
+visual comparison. Neither bench applies the clip guard. On the same file (0.45 % of samples clipped, 1.4 % of the
+frame in guarded blocks), the whole `develop_balanced` takes 930 ms with this method against 600 ms with the
+directional one, and peaks at 1.19 GiB against 0.98 GiB, decoding included.
 
 ## What was tried and dropped
 

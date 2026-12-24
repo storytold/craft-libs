@@ -400,6 +400,9 @@ fn main() {
         }
     }
     println!("CPSNR dB ↑ / chroma RMSE ↓ (sRGB 8-bit levels), mean over illuminants; ms per MP (single image, all cores)\n");
+    if tot.iter().all(|t| t[2] == 0.0) {
+        eprintln!("no scene had a pixel to score");
+    }
     print!("{:<12}", "variant");
     for g in GROUPS {
         for (ni, (nname, _, _)) in NOISE.iter().enumerate() {
@@ -418,10 +421,19 @@ fn main() {
                     continue;
                 }
                 let t = tot[(g * NOISE.len() + ni) * variants.len() + vi];
-                print!(" | {:>5.2} / {:>5.2}", t[0] / t[2], t[1] / t[2]);
+                // a group whose scenes were all skipped has no mean
+                if t[2] > 0.0 {
+                    print!(" | {:>5.2} / {:>5.2}", t[0] / t[2], t[1] / t[2]);
+                } else {
+                    print!(" | {:>13}", "n/a");
+                }
             }
         }
-        println!(" | {:>6.1}", time[vi].0 / time[vi].1);
+        if time[vi].1 > 0.0 {
+            println!(" | {:>6.1}", time[vi].0 / time[vi].1);
+        } else {
+            println!(" | {:>6}", "n/a");
+        }
     }
     if let Some(p) = csv_path {
         std::fs::File::create(p).unwrap().write_all(csv.as_bytes()).unwrap();
