@@ -132,8 +132,10 @@ pub enum ToolKey {
     /// Escape with no gesture running.
     Cancel,
     /// A key press the tool kept with [`ToolClaims::keyboard`]: every key without Ctrl or Cmd, so the app's chords
-    /// still run, but Enter, Escape, Delete and Backspace, which arrive as `Submit`, `Cancel` and `Delete`. It carries
-    /// no release; [`ToolContext::held`] says whether the key is still down.
+    /// still run, but Enter, Escape, Delete and Backspace, which arrive as `Submit`, `Cancel` and `Delete`. Under a
+    /// host with a momentary set ([`ToolHost::momentary`](super::ToolHost::momentary)) Space, with or without Shift,
+    /// is also left out between presses: it stays the momentary Hand's, and arrives as `Kept` only while the tool's
+    /// own press is down. It carries no release; [`ToolContext::held`] says whether the key is still down.
     Kept(Chord),
     /// Alt (Option) pressed and let go with nothing between, while the tool claims it ([`ToolClaims::alt_tap`]).
     AltTap,
@@ -609,16 +611,15 @@ impl<'a> ToolContext<'a> {
 
     /// `point`, a document point under the pointer, moved to what the canvas snaps it to (View > Snap To) with the
     /// modifiers held now; the point itself when the canvas has no snapping or the Control key suspends it
-    /// ([`Snap::apply`] decides). The tool builds no snapping of its own.
+    /// ([`Snap::apply_point`] decides). The tool builds no snapping of its own.
     pub fn snap(&self, point: Point) -> Point {
-        Point::new(self.snap_along(Axis::Y, point.x), self.snap_along(Axis::X, point.y))
+        self.snap_to(point, SnapKinds::ALL)
     }
 
     /// [`snap`](Self::snap) to the targets of a kind in `kinds` only: a drawn marquee or shape corner that leaves out
     /// other layers' edges. Unlike [`snap_of`](Self::snap_of), a target's span does not limit it, as in `snap`.
     pub fn snap_to(&self, point: Point, kinds: SnapKinds) -> Point {
-        let along = |axis, position| self.snap.map_or(position, |snap| snap.apply_of(axis, position, self.mods, kinds));
-        Point::new(along(Axis::Y, point.x), along(Axis::X, point.y))
+        self.snap.map_or(point, |snap| snap.apply_point(point, self.mods, kinds))
     }
 
     /// [`snap`](Self::snap) to the targets of a kind in `kinds` only, with no lines: a click that selects at the point
@@ -634,7 +635,7 @@ impl<'a> ToolContext<'a> {
         self.snap.is_some_and(|snap| snap.options().document_bounds && snap.reach(self.mods, false).is_some())
     }
 
-    /// The coordinate `position` across a guide that would run along `along`, snapped as [`snap`](Self::snap) does:
+    /// The coordinate `position` across a guide that would run along `along`, snapped by [`Snap::apply`]:
     /// an x coordinate is across `Axis::Y`.
     pub fn snap_along(&self, along: Axis, position: f64) -> f64 {
         self.snap.map_or(position, |snap| snap.apply(along, position, self.mods))
@@ -852,7 +853,10 @@ fn fallback() -> &'static (Arc<Format>, Arc<Words>) {
 pub struct ToolClaims {
     /// The canvas's plain keys: every key without Ctrl or Cmd, with Shift or not, arrives as [`ToolKey::Kept`] and the
     /// app's single-key shortcuts leave it. Enter and Escape stay `Submit` and `Cancel`; the deletes are
-    /// [`deletes`](Self::deletes).
+    /// [`deletes`](Self::deletes). Under a host with a momentary set ([`ToolHost::momentary`](super::ToolHost::momentary))
+    /// Space stays the momentary Hand's between presses; while a momentary tool runs, the tool's other keys stay from the
+    /// app and its drawing stays on screen. While the held Hand runs, the keys of its scope (`canvasHand`, Photoshop's
+    /// Space+F) run their commands.
     pub keyboard: bool,
     /// The plain Delete and Backspace arrive as [`ToolKey::Delete`] (a path's selected anchor, an open outline's last
     /// point). With [`keyboard`](Self::keyboard) they are also claimed with Alt held: a polygonal lasso removes its

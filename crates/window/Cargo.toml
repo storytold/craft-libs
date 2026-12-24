@@ -28,10 +28,12 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 
 # Only Linux and the BSDs probe a Wayland compositor; everywhere else the frame is the OS's.
-# `caps_lock` reads the XKB lock state of an X11 window (XWayland included) over x11rb.
+# `caps_lock` reads the XKB lock state of an X11 window (XWayland included) over x11rb, and `native::X11Window` marks a
+# floating window as the main window's, whose handle `raw-window-handle` gives.
 [target.'cfg(any(target_os = "linux", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd"))'.dependencies]
 wayland-client = "0.31"
 x11rb = { version = "0.13", default-features = false, features = ["xkb"] }
+raw-window-handle = "0.6"
 
 # `watch_caps_lock` (feature `wayland`); craft-wayland holds the `unsafe` calls.
 [target.'cfg(target_os = "linux")'.dependencies]
