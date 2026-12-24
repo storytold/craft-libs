@@ -200,6 +200,7 @@ impl Strip<'_> {
                     && input.typed.is_some_and(Key::is_digit);
                 batch.last_press = (!non_typing_cmd).then_some(LastPress {
                     input,
+                    repeat,
                     pressed: (batch.presses.len() > pushed).then_some(pushed),
                     // A mnemonic's text (a plain letter on the focused bar) is no field's typing.
                     claimed: claimed || shortcut_text,
@@ -387,6 +388,7 @@ impl Strip<'_> {
             let PressUse::Claimed { chord, .. } = self.use_of(key, &input) else { return false };
             batch.claimed.push(chord);
             batch.claimed_places.push(batch.place);
+            batch.claimed_repeats.push(last.is_some_and(|last| last.repeat));
             return true;
         }
         let (pushed, claims, menu_keys) = (batch.presses.len(), batch.claimed.len(), batch.menu.len());
@@ -536,6 +538,7 @@ impl Strip<'_> {
             PressUse::Claimed { chord, egui } => {
                 batch.claimed.push(chord);
                 batch.claimed_places.push(batch.place);
+                batch.claimed_repeats.push(repeat);
                 egui
             }
             PressUse::Edit(command) => {
@@ -1215,7 +1218,7 @@ fn target_canvas(ctx: &Context, viewport: ViewportId, record: &focus::FocusedRec
 fn stage_claims(record: &focus::FocusedRecord, canvas: Option<&focus::Stop>, stage: &Stage) -> Claims {
     let (mut framework, mut host) =
         if record.host { (state_claims(record, stage), record.claims.clone()) } else { (focused_claims(record, stage), Vec::new()) };
-    framework.extend(stage.captures.iter().map(|(_, chord)| *chord));
+    framework.extend(stage.captures.iter().map(|(_, chord, _)| *chord));
     if let Some(canvas) = canvas {
         let to = if canvas.host { &mut host } else { &mut framework };
         to.extend_from_slice(canvas.keys.claims);

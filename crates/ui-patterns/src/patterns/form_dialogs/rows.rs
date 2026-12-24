@@ -1110,9 +1110,12 @@ impl<'p> Pass<'p> {
         let bindings: Vec<_> =
             letters.into_iter().filter_map(|letter| Key::from_char(letter).map(|key| (Chord::new(Mods::ALT, key), letter))).collect();
         let chords: Vec<_> = bindings.iter().map(|(chord, _)| *chord).collect();
-        // Holding an access key auto-repeats: repeat presses are consumed here so
-        // they neither dispatch again (re-toggle / cycle focus) nor leak elsewhere.
-        // Fresh presses are untouched and keep input order through capture below.
+        // Holding an access key auto-repeats: the fresh-only capture below withholds
+        // each repeat at the claim stage and delivers it to no one, so it neither
+        // re-toggles a Bool row nor cycles focus. This filter only consumes a raw
+        // repeat that reached egui before any capture was registered (the first
+        // pass), so it cannot leak elsewhere either. Fresh presses are untouched
+        // and keep input order through the capture.
         let names: Vec<String> = bindings.iter().map(|(_, letter)| letter.to_string()).collect();
         ctx.input_mut(|input| {
             input.events.retain(|event| {
@@ -1127,7 +1130,7 @@ impl<'p> Pass<'p> {
             });
         });
         for &chord in &chords {
-            crate::runtime::keys::capture(ctx, owner, chord);
+            crate::runtime::keys::capture_fresh(ctx, owner, chord);
         }
         while let Some(chord) = crate::runtime::keys::take_first_claimed(ctx, owner, &chords) {
             let Some(letter) = bindings.iter().find_map(|(key, letter)| (*key == chord).then_some(*letter)) else { continue };

@@ -26,12 +26,12 @@ pub use scalar::{ScalarRow, register_scalar};
 pub(crate) const ITEM_NODE: craft_behavior::PartKey = craft_behavior::PartKey::new("item_node");
 
 #[doc(hidden)]
-pub use claims::capture;
-#[doc(hidden)]
 pub use claims::take_claimed;
 #[doc(hidden)]
 pub use claims::take_first_claimed;
 pub use claims::take_first_claimed_placed;
+#[doc(hidden)]
+pub use claims::{capture, capture_fresh};
 #[doc(hidden)]
 pub use claims::{claim, claim_primary_drag_escape};
 #[doc(hidden)]
@@ -300,6 +300,9 @@ struct Batch {
     claimed: Vec<Chord>,
     /// The place among the frame's events ([`Batch::place`]) of each of `claimed`.
     claimed_places: Vec<usize>,
+    /// Whether each of `claimed` was an auto-repeat press: a fresh-only capture's repeats are
+    /// withheld from egui like its fresh presses, but routed to no one (`route::begin`).
+    claimed_repeats: Vec<bool>,
     nav: NavKeys,
     menu: Vec<MenuKey>,
     /// A lone Alt tap ended in this pass and a tool claimed it.
@@ -347,6 +350,8 @@ struct Released {
 /// A key press a following text event may belong to.
 struct LastPress {
     input: KeyInput,
+    /// The press was an auto-repeat of a key still held.
+    repeat: bool,
     /// Its place in `Batch::presses`, when the strip recorded it there.
     pressed: Option<usize>,
     /// A claim, shortcut or mnemonic owns the text of this press.
@@ -490,8 +495,9 @@ pub(crate) struct Stage {
     /// The claimed chords fired commands stand for (`fire_claimed`), for their owners in the next pass.
     fired_claims: Vec<(Id, Chord)>,
     /// Chords a container holds for itself while focus is anywhere in the viewport (a window mode), from the
-    /// pass that registered them.
-    captures: Vec<(Id, Chord)>,
+    /// pass that registered them, each with whether only its fresh presses are delivered
+    /// (`claims::capture_fresh`); the first capture of a chord owns it.
+    captures: Vec<(Id, Chord, bool)>,
     menu: Vec<MenuKey>,
     layout: Layout,
     nodes: HashMap<u64, Node>,

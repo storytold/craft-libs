@@ -328,7 +328,15 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
     // A text opener's list keys arrive as claimed chords, withheld from its text part: they go to the list. The chords
     // fired commands stood for go to the owners of their claims.
     let mut claimed: Vec<(Id, Chord, Option<usize>)> = fired_claims.into_iter().map(|(id, chord)| (id, chord, None)).collect();
-    for (at, chord) in batch.claimed.iter().enumerate() {
+    // A fresh-only capture's repeat was withheld from egui at the claim stage; it is
+    // delivered to no one, so a held access key or toggle chord acts once per press.
+    // A plain capture's repeats (a window mode's arrows) are delivered as before.
+    let claimed_presses = batch
+        .claimed
+        .iter()
+        .enumerate()
+        .filter(|(at, chord)| !dropped_repeat(&captures, chord, batch.claimed_repeats.get(*at).copied().unwrap_or(false)));
+    for (at, chord) in claimed_presses {
         let place = batch.claimed_places.get(at).copied();
         match driven.and_then(|driven| driven.intent_of(chord)) {
             Some(intent) => push(&mut routed, driven.map(|driven| driven.list), intent, false),
@@ -338,7 +346,7 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
                 // document canvas's with nothing focused: a state-dependent claim it holds, else one it declares
                 // (`KeyUse::claims`).
                 let held = |owner: Option<Id>| held_claims.iter().find(|(id, held)| Some(*id) == owner && held == chord).map(|(id, _)| *id);
-                let owner = captures.iter().find(|(_, held)| held == chord).map(|(owner, _)| *owner);
+                let owner = captures.iter().find(|(_, held, _)| held == chord).map(|(owner, _, _)| *owner);
                 // An unfocused canvas's delete-key claim is its automatic fallback: one it holds, or one a framework
                 // canvas declares (`KeyUse::claims`). An app's own canvas (`Stop::host`) reads a declared chord from
                 // egui, so it keeps it. A collection taking bare Delete or Backspace under the pointer keeps it when no explicit
@@ -415,6 +423,12 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
         }
     });
     escapes
+}
+
+/// Whether a claimed press is an auto-repeat of a chord whose first capture is fresh-only
+/// (`claims::capture_fresh`): withheld from egui at the claim stage, delivered to no one.
+fn dropped_repeat(captures: &[(Id, Chord, bool)], chord: &Chord, repeat: bool) -> bool {
+    repeat && captures.iter().find(|(_, held, _)| held == chord).is_some_and(|(_, _, fresh_only)| *fresh_only)
 }
 
 /// The Alt and Shift held at the press of the pass's last Escape that became a `Cancel`; `None` when the pass had none.

@@ -338,7 +338,8 @@ impl<V: Value + Default + Serialize + DeserializeOwned, E: Send + 'static> Hoste
         self
     }
 
-    /// Enables Alt+P to toggle Preview while this dialog is the topmost dialog.
+    /// Enables Alt+P to toggle Preview while this dialog is the topmost dialog. The
+    /// advertised shortcut owns Alt+P there, ahead of a P access key in the editor.
     /// Existing dialogs do not consume the shortcut unless enabled.
     pub fn preview_shortcut(mut self) -> Self {
         self.preview_shortcut = true;
@@ -395,25 +396,36 @@ impl<V: Value + Default + Serialize + DeserializeOwned, E: Send + 'static> Stack
     }
 
     fn show(&mut self, ui: &mut Ui, stack: &DialogStack) -> Option<DialogResult<V>> {
-        if self.open
-            && self.preview_shortcut
-            && stack.top() == Some(self.id)
-            && ui.input_mut(|input| {
-                // Holding Alt+P auto-repeats: consume every matching press so repeats
-                // cannot leak elsewhere, but toggle only for fresh presses.
-                let mut fresh_presses = 0;
+        // The advertised Alt+P owns the chord while this dialog is topmost: the fresh-only
+        // capture is registered before the editor shows, so a ParamRows P access key in the
+        // editor cannot take the chord first, and a held Alt+P's repeats are withheld at the
+        // claim stage and delivered to no one. The raw-event count below covers only a press
+        // that arrived before any capture was registered (the first pass); once the capture
+        // holds, the key stage withholds the press from egui and it arrives as a claim.
+        let preview_pressed = self.open && self.preview_shortcut && stack.top() == Some(self.id) && !ui.is_sizing_pass() && {
+            let chord = craft_keymap::Chord::new(craft_keymap::Mods::ALT, craft_keymap::Key::P);
+            let owner = self.id.with("preview-shortcut");
+            craft_ui::runtime::keys::capture_fresh(ui.ctx(), owner, chord);
+            let mut fresh_presses = 0;
+            while craft_ui::runtime::keys::take_claimed(ui.ctx(), owner, chord) {
+                fresh_presses += 1;
+            }
+            fresh_presses += ui.input_mut(|input| {
+                let mut fresh = 0;
                 input.events.retain(|event| match event {
                     egui::Event::Key { key: egui::Key::P, pressed: true, repeat, modifiers, .. }
                         if modifiers.alt && !modifiers.ctrl && !modifiers.command =>
                     {
-                        fresh_presses += usize::from(!repeat);
+                        fresh += usize::from(!repeat);
                         false
                     }
                     _ => true,
                 });
-                fresh_presses % 2 == 1
-            })
-        {
+                fresh
+            });
+            fresh_presses % 2 == 1
+        };
+        if preview_pressed {
             self.preview = !self.preview;
             let words = Env::of(ui).words::<AdjustDialogWords>();
             let announcement = if self.preview { &words.preview_on } else { &words.preview_off };
