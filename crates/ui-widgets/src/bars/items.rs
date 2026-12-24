@@ -5,9 +5,10 @@ use crate::buttons::{Button, IconButton, ToggleButton};
 use crate::contract::overlay::{Dismiss, Outside};
 use crate::contract::{
     Access, Common, Component, ContextMenuRequest, Cx, MeasureCx, Name, Overlay, OverlayUi, Overlays as _, PaintUi, PartsCx, Props as _,
-    Remember as _, Role, Show as _, ShowContainer as _, WordSetCx as _,
+    Remember as _, Role, Scroll, Show as _, ShowContainer as _, WordSetCx as _,
 };
 use crate::display::{Divider, Shade, Text};
+use crate::layout_components::Stack;
 use crate::menu::{Menu, MenuItem};
 use crate::primitives::IconSpec;
 use crate::runtime::commands::{CommandRef, ResolvedCommand};
@@ -454,7 +455,7 @@ impl Component for BarItems {
     /// the whole strip. The strip with one group and no "More" is as long as its items.
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
         let present = self.present(cx);
-        if present.is_empty() {
+        if present.is_empty() && self.panel.is_empty() {
             return Vec2::ZERO;
         }
         let sizes = self.sizes(cx, &present);
@@ -582,19 +583,30 @@ impl Component for BarItems {
         if !self.panel.is_empty() {
             let grouped = |command: &CommandRef| self.panel.iter().any(|group| group.items.iter().any(|item| item.command == *command));
             let rest: Vec<BarItem> = overflow.iter().map(|&index| &present[index].item).filter(|item| !grouped(&item.command)).cloned().collect();
-            let glyphs = cx.style.glyphs;
+            // A key names one button: the strip's, while it shows the item.
+            let on_strip = |key: &str| laid.shown.iter().any(|&(index, _)| present[index].item.automation_key.as_deref() == Some(key));
+            let row = |items: &[BarItem]| {
+                let mut items = items.to_vec();
+                for item in &mut items {
+                    item.automation_key = item.automation_key.take().filter(|key| !on_strip(key));
+                }
+                BarItems::new(items).glyphs(cx.style.glyphs)
+            };
             ui.show(popup, panel_layer(), |ui, _| {
-                for (at, group) in self.panel.iter().enumerate() {
-                    if at > 0 {
-                        Divider::horizontal().show(ui);
+                // A popup's body does not scroll: the rows scroll themselves in a window too short for them.
+                Stack::new().scroll(Scroll::vertical()).show(ui, |ui, _| {
+                    for (at, group) in self.panel.iter().enumerate() {
+                        if at > 0 {
+                            Divider::horizontal().show(ui);
+                        }
+                        Text::new(group.heading.clone()).shade(Shade::Muted).show(ui);
+                        row(&group.items).label(group.heading.clone()).show(ui);
                     }
-                    Text::new(group.heading.clone()).shade(Shade::Muted).show(ui);
-                    BarItems::new(group.items.clone()).label(group.heading.clone()).glyphs(glyphs).show(ui);
-                }
-                if !rest.is_empty() {
-                    Divider::horizontal().show(ui);
-                    BarItems::new(rest.clone()).glyphs(glyphs).show(ui);
-                }
+                    if !rest.is_empty() {
+                        Divider::horizontal().show(ui);
+                        row(&rest).show(ui);
+                    }
+                });
             });
             return;
         }
