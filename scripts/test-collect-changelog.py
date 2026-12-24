@@ -1,5 +1,7 @@
 """Exercise the collector through the release-preparation CLI with synthetic notes."""
+import importlib.util
 import os
+from unittest.mock import patch
 from pathlib import Path
 import subprocess
 import sys
@@ -7,6 +9,9 @@ import tempfile
 import unittest
 
 SCRIPT = Path(__file__).with_name("collect-changelog.py").resolve()
+spec = importlib.util.spec_from_file_location("collector", SCRIPT)
+collector = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(collector)
 RELEASE = "v0.2.0 — 2026-12-31"
 ORIGINAL = "# Changelog\n\n## Unreleased\n\nKeep pending.\n\n## " + RELEASE + "\n\nKeep existing.\n\n## v0.1.0 — 2026-10-12\n\nKeep old.\n"
 
@@ -36,6 +41,7 @@ class CollectorTests(unittest.TestCase):
             capture_output=True,
             text=True,
             encoding="utf-8",
+            env=dict(os.environ, PYTHONIOENCODING="utf-8"),
             check=False,
         )
 
@@ -96,6 +102,100 @@ class CollectorTests(unittest.TestCase):
         self.assertNotEqual(self.run_cli(True, release="v9.9.9 — 2026-12-31").returncode, 0)
         self.assertEqual(self.log.read_bytes(), ORIGINAL.encode())
         self.assertTrue(valid.exists())
+
+    def test_fenced_headings_and_indent(self):
+        fake = "## v9.9.9 — 2026-12-31"
+        self.log.write_bytes(ORIGINAL.replace("Keep existing.", "Keep existing.\n\n~~~sh\n" + fake + "\n~~~").encode())
+        path = self.write("fence", note() + "\n```sh\n" + fake + "\n```\n")
+        raw = path.read_bytes()
+        self.assertEqual(self.run_cli(True).returncode, 0)
+        first = self.log.read_bytes()
+        self.assertEqual(first.count(fake.encode()), 2)
+        self.assertLess(first.index(b"Category: fixed"), first.index(b"Keep old."))
+        path.write_bytes(raw)
+        self.assertEqual(self.run_cli(True).returncode, 0)
+        self.assertEqual(self.log.read_bytes(), first)
+        self.write("indent", note().replace("- Detail.", "    ## Not a release"))
+        self.assertEqual(self.run_cli(True).returncode, 0)
+        self.assertIn(b"    ## Not a release", self.log.read_bytes())
+
+    def test_unsafe_links_do_not_consume(self):
+        for value in ("[guide](../guide.md)", "[guide][a]", "[a]: https://example.com/a", "<a href='x'>x</a>"):
+            path = self.write("link", note().replace("- Detail.", value))
+            self.assertNotEqual(self.run_cli(True).returncode, 0, value)
+            self.assertEqual(self.log.read_bytes(), ORIGINAL.encode())
+            self.assertTrue(path.exists())
+        self.write("link", note().replace("- Detail.", "[guide](https://example.com/guide)"))
+        self.assertEqual(self.run_cli(True).returncode, 0)
+        self.assertIn(b"[guide](https://example.com/guide)", self.log.read_bytes())
+
+    def test_stale_changelog_never_overwritten(self):
+        path = self.write("stale", note())
+        changed = ORIGINAL.encode() + b"\nIntervening note.\n"
+        real_chmod = Path.chmod
+        def edit_then_chmod(target, mode):
+            self.log.write_bytes(changed)
+            return real_chmod(target, mode)
+        with patch.object(Path, "chmod", edit_then_chmod):
+            with self.assertRaisesRegex(ValueError, "changed during collection"):
+                collector.collect(self.root, RELEASE, True)
+        self.assertEqual(self.log.read_bytes(), changed)
+        self.assertTrue(path.exists())
+        self.assertEqual({p.name for p in self.root.iterdir()}, {"CHANGELOG.md", "changes"})
+
+    def test_cleanup_retains_edited_fragment(self):
+        path = self.write("stale", note())
+        old = path.read_bytes()
+        newer = note(summary="Newer").encode()
+        real_replace = os.replace
+        def edit_after_replace(src, dst):
+            real_replace(src, dst)
+            path.write_bytes(newer)
+        with patch.object(collector.os, "replace", edit_after_replace):
+            with self.assertRaisesRegex(ValueError, "changed during collection"):
+                collector.collect(self.root, RELEASE, True)
+        collected = self.log.read_bytes()
+        self.assertEqual(path.read_bytes(), newer)
+        path.write_bytes(old)
+        real_unchanged = collector.unchanged
+        def edit_before_cleanup(target, expected):
+            if target == path:
+                path.write_bytes(newer)
+            real_unchanged(target, expected)
+        with patch.object(collector, "unchanged", edit_before_cleanup):
+            with self.assertRaisesRegex(ValueError, "changed during collection"):
+                collector.collect(self.root, RELEASE, True)
+        self.assertEqual(path.read_bytes(), newer)
+        self.assertEqual(self.log.read_bytes(), collected)
+
+    def test_collection_lock_refuses_second_writer(self):
+        self.write("locked", note())
+        with collector.exclusive_collection(self.root):
+            result = self.run_cli(True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("already active", result.stderr)
+        self.assertEqual(self.log.read_bytes(), ORIGINAL.encode())
+        self.assertEqual(self.run_cli(True).returncode, 0)
+
+    def test_temp_write_failure_does_not_leave_scratch(self):
+        path = self.write("failure", note())
+        real_factory = tempfile.NamedTemporaryFile
+        class FailingFile:
+            def __init__(self, *args, **kwargs):
+                self.temp = real_factory(*args, **kwargs)
+                self.name = self.temp.name
+            def __enter__(self):
+                return self
+            def __exit__(self, *exc):
+                self.temp.close()
+            def write(self, data):
+                raise OSError("simulated disk failure")
+        with patch.object(collector.tempfile, "NamedTemporaryFile", FailingFile):
+            with self.assertRaisesRegex(OSError, "disk failure"):
+                collector.collect(self.root, RELEASE, True)
+        self.assertTrue(path.exists())
+        self.assertEqual(self.log.read_bytes(), ORIGINAL.encode())
+        self.assertEqual({p.name for p in self.root.iterdir()}, {"CHANGELOG.md", "changes"})
 
     def test_independent_fragment_branches_merge_without_touching_the_shared_log(self):
         env = dict(os.environ, GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)

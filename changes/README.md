@@ -24,6 +24,12 @@ Area, summary, HTTPS source link and consented credit (or `None`) are required.
 Migration is required for breaking changes. Do not include secrets or personal
 details. Separate changes use separate fragment files, not a shared index.
 
+Use plain Markdown paragraphs, lists, properly closed fenced code blocks and
+absolute HTTPS inline links (`[label](https://example.com/path)`) or bare URLs.
+Relative links, reference-style links, raw HTML, and release-level headings are
+not supported in fragments: moving them can change their meaning or boundaries.
+Indentation and fenced code are preserved.
+
 ## Release preparation
 
 In the ordinary release-preparation PR, first prepare the canonical dated
@@ -39,11 +45,21 @@ python3 scripts/collect-changelog.py --release "v0.1.0 — 2026-10-12" --apply
 Use the actual target heading, not the illustrative historic date. The first
 command previews without writing. The second inserts the fragments sorted by
 category, area and ID into that existing entry, then consumes the inputs.
-Existing notes are preserved. Hidden ID/hash markers make a retry after an
-interrupted consumption safe; do not remove or reuse them. Duplicate collected
-IDs, malformed metadata or reuse for another release fail before writing. Review
-the full changelog and the removed fragments together and commit them in that
-release-preparation PR. The utility does not tag, publish, push or merge.
+Existing notes are preserved. Run `--apply` only in an exclusive release-prep
+worktree: close editors and stop other writers. The collector lock serializes
+collector invocations; editors do not honor it. Byte comparisons before
+replacement and deletion reject detected intervening edits but cannot replace
+exclusive access. If a run is interrupted, verify no collector is running
+before removing a leftover `.changelog-collect.lock` directory.
+
+Hidden ID/hash markers make a retry of unchanged inputs after interrupted
+consumption safe; do not remove or reuse them. Duplicate collected IDs,
+malformed metadata or reuse for another release fail before writing. If a
+fragment changed after its old text was collected, the newer file is retained;
+reconcile the old block with the newer text in the reviewed release-preparation
+change (or give the new change a fresh ID). Do not blindly rerun or discard the
+newer fragment. Review the full changelog and removed fragments together and
+commit them in that PR. The utility does not tag, publish, push or merge.
 
 Run the pilot's local tests with
 `python3 scripts/test-collect-changelog.py`. No external Python packages.
