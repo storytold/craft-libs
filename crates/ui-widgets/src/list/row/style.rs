@@ -4,7 +4,7 @@ use super::placement::Sizes;
 use crate::display::divider::SeparatorRule;
 use crate::style::{ComponentStyle, DataColor, Flags, FocusLook, IconLook, StyleColor, StyleCx, SurfaceLook, TextLook};
 use craft_behavior::Metrics;
-use craft_theme::{Contrast, Rgba, Stateful, States, contrast_ratio, ensure_contrast, identifiable_outline, non_text_contrast_min, over};
+use craft_theme::{Contrast, Rgba, Stateful, States, contrast_ratio, identifiable_outline, over};
 
 /// Least contrast ratio of a selected fill on the panel for it to identify the row alone: standard, high.
 const OUTLINE_MIN: (f64, f64) = (3.0, 4.5);
@@ -420,24 +420,22 @@ pub(super) fn hued_ink(cx: &StyleCx<'_>, hue: crate::style::Hue, surface: Rgba, 
     row_ink_of(cx, cx.hue_ink(hue, surface), form)
 }
 
-/// `row_ink` for a base that is already a style colour (a tone). A disabled row's ink is `text.disabled`.
+/// `row_ink` for a base that is already a style colour (a tone). A disabled row's ink is `text.disabled`, moved to read on
+/// the selection's fill at high contrast.
 pub(super) fn row_ink_of(cx: &StyleCx<'_>, base: StyleColor, form: RowForm) -> Stateful<StyleColor> {
-    paired_ink(cx, form, base, cx.color(cx.tokens.color.text.disabled), |ink| ink)
+    paired_ink(cx, form, base, (cx.color(cx.tokens.color.text.disabled), disabled_ink_on_selection(cx, form)), |ink| ink)
+}
+
+/// `text.disabled` on the fill of a selected row of `form` (`StyleCx::disabled_ink_on`).
+fn disabled_ink_on_selection(cx: &StyleCx<'_>, form: RowForm) -> StyleColor {
+    let fill = fill_of(cx, FillKey { striped: false, surface: None, layer: false, form });
+    cx.disabled_ink_on(Rgba::from(fill.on.unwrap_or(fill.off).disabled.egui()))
 }
 
 /// `text.disabled` on each of the row's fills: at high contrast moved to read there, as a selection's may be darker than
 /// any surface.
 pub(super) fn disabled_ink_on(cx: &StyleCx<'_>, fills: &Stateful<StyleColor>) -> Stateful<StyleColor> {
-    let colors = &cx.tokens.color;
-    let ink = |fill: StyleColor| {
-        cx.color(match cx.contrast() {
-            Contrast::High => {
-                let ground = over(Rgba::from(fill.egui()), colors.surface.panel);
-                ensure_contrast(colors.text.disabled, ground, non_text_contrast_min(Contrast::High))
-            }
-            Contrast::Standard => colors.text.disabled,
-        })
-    };
+    let ink = |fill: StyleColor| cx.disabled_ink_on(Rgba::from(fill.egui()));
     let states = |fills: &States<StyleColor>| States::new(ink(fills.rest), ink(fills.hover), ink(fills.pressed), ink(fills.disabled));
     let mut inks = Stateful::new(ink(fills.off.rest)).off(states(&fills.off));
     inks.on = fills.on.as_ref().map(states);
@@ -445,20 +443,22 @@ pub(super) fn disabled_ink_on(cx: &StyleCx<'_>, fills: &Stateful<StyleColor>) ->
 }
 
 /// The ink the row's flags pair with a fill that replaces the panel under it, and `None` where the row keeps its base
-/// ink: at rest, under a hover tint and while disabled.
+/// ink: at rest, under a hover tint and while disabled. At high contrast a disabled row that is selected has the disabled
+/// ink that reads on its selection.
 pub(super) fn fill_ink_of(cx: &StyleCx<'_>, form: RowForm) -> Stateful<Option<StyleColor>> {
-    paired_ink(cx, form, None, None, Some)
+    let selected = (cx.contrast() == Contrast::High).then(|| disabled_ink_on_selection(cx, form));
+    paired_ink(cx, form, None, (None, selected), Some)
 }
 
-/// `base` on the panel and under a hover tint, `disabled` on a disabled row, and the paired ink of the selection's and
-/// the accent's fills as `on_fill` gives it.
-fn paired_ink<T: Copy>(cx: &StyleCx<'_>, form: RowForm, base: T, disabled: T, on_fill: impl Fn(StyleColor) -> T) -> Stateful<T> {
+/// `base` on the panel and under a hover tint, `disabled` on a disabled row (not selected, then selected), and the paired
+/// ink of the selection's and the accent's fills as `on_fill` gives it.
+fn paired_ink<T: Copy>(cx: &StyleCx<'_>, form: RowForm, base: T, disabled: (T, T), on_fill: impl Fn(StyleColor) -> T) -> Stateful<T> {
     let on_selected = on_fill(cx.color(cx.tokens.color.text.on_selected));
     let on_accent = on_fill(cx.color(cx.tokens.color.text.on_accent_fill));
     let chosen = cx.env::<ChosenOption>();
     // A radio list's chosen option sits on the rest fill, so it keeps the base ink.
     let on = if form == RowForm::Option && chosen == ChosenOption::Radio { base } else { on_selected };
-    let mut ink = Stateful::new(base).off(States::new(base, base, base, disabled)).on(States::new(on, on, on, disabled));
+    let mut ink = Stateful::new(base).off(States::new(base, base, base, disabled.0)).on(States::new(on, on, on, disabled.1));
     for rule in flag_rules(form, cx.env::<CommandHighlight>(), chosen) {
         ink = ink.when(
             rule.flags,

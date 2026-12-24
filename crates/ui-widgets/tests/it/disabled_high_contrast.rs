@@ -1,7 +1,7 @@
 //! A disabled control at high contrast differs from an enabled one by its shape, not by a small step of color alone: a
 //! broken outline, a hollow knob or triangle, a link without its underline. Its label stays readable.
 
-use craft_behavior::{Mixed, keyed};
+use craft_behavior::{ColumnKey, Mixed, keyed};
 use craft_i18n::DateFormat;
 use craft_theme::{Contrast, Mode, Rgba, Srgba, ThemeId, Variant, contrast_ratio, non_text_contrast_min, over};
 use craft_ui::buttons::{ActiveLook, Arrangement, Button, IconButton, Link, SplitButton, SplitMenuEnablement, ToggleButton};
@@ -9,13 +9,13 @@ use craft_ui::choice::{Checkbox, Rating, Segmented, Swatch, SwatchShape, Switch,
 use craft_ui::contract::{Bind, Entry, Props as _, Show as _, ShowCollection as _};
 use craft_ui::controls::disclosure::Disclosure;
 use craft_ui::layout_components::Stack;
-use craft_ui::list::{List, ListRow, TrailingFace, TrailingPart};
+use craft_ui::list::{List, ListRow, ToggleCell, ToggleFace, ToggleState, TrailingFace, TrailingPart};
 use craft_ui::menu::{MenuFieldRow, MenuIcon, MenuIconRow, MenuItem};
 use craft_ui::pickers::{Anchor9, Calendar, CalendarView, DatePrecision, PickedDate, ReferencePoint, ReferencePointLook};
 use craft_ui::primitives::IconSpec;
 use craft_ui::runtime::env::{Env, with_env};
 use craft_ui::style::SurfaceKind;
-use craft_ui::tabs::{Tab, TabStrip};
+use craft_ui::tabs::{PanelTabLook, Tab, TabKind, TabStrip};
 use craft_ui::testing::{Fixture, Registry, trial};
 use craft_ui::text::TextField;
 use craft_ui::value_drag::{AngleDial, DialLook, PointPicker, Slider};
@@ -78,9 +78,11 @@ fn outlined(fixture: &mut Fixture, name: &str) -> bool {
     !dashes(&shapes, rect).is_empty()
 }
 
+/// The color of the last text `label` in paint order.
 fn text_color(shapes: &[Shape], label: &str) -> Color32 {
     shapes
         .iter()
+        .rev()
         .find_map(|shape| match shape {
             Shape::Text(text) if text.galley.job.text == label => {
                 text.galley.rows.iter().flat_map(|row| row.row.visuals.mesh.vertices.iter()).map(|vertex| vertex.color).next()
@@ -231,15 +233,20 @@ fn a_disabled_slider_has_a_hollow_knob() {
             let _ = Slider::new(Bind::given(50.0), 0.0..=100.0).label(NAME).enabled(enabled).show(ui);
         });
         let square = |rect: Rect| rect.width() > 4.0 && (rect.width() - rect.height()).abs() < 0.5;
-        let knob = shapes.iter().rev().find_map(|shape| match shape {
-            Shape::Rect(shape) if square(shape.rect) && rect.contains(shape.rect.center()) && shape.fill.a() > 0 => Some(shape.fill),
-            _ => None,
-        });
-        let hollow = Env::of_root(fixture.ctx()).tokens.color.state.disabled_fill;
-        Rgba::from(knob.expect("a knob")) == hollow
+        let faces: Vec<_> = shapes
+            .iter()
+            .filter_map(|shape| match shape {
+                Shape::Rect(shape) if square(shape.rect) && rect.contains(shape.rect.center()) => Some(shape),
+                _ => None,
+            })
+            .collect();
+        let colors = Env::of_root(fixture.ctx()).tokens.color.clone();
+        let filled = faces.iter().rev().find(|face| face.fill.a() > 0).expect("a knob");
+        let ringed = faces.iter().any(|face| face.stroke.width > 0.0 && Rgba::from(face.stroke.color) == colors.text.disabled);
+        Rgba::from(filled.fill) == colors.state.disabled_fill && ringed
     };
     assert!(!knob(true, Contrast::High), "an enabled knob is solid");
-    assert!(knob(false, Contrast::High), "a disabled knob is hollow");
+    assert!(knob(false, Contrast::High), "a disabled knob is hollow, in a line of the disabled ink");
 }
 
 /// A split button whose command alone is disabled keeps its solid edge around the menu half and outlines the main half.
@@ -460,6 +467,16 @@ fn a_disabled_row_of_segments_and_a_disabled_calendar_have_outlines() {
         ["Add", "Subtract"].map(|name| !dashes(&shapes, fixture.by_label(name).expect("a segment").rect).is_empty())
     };
     assert_eq!((segments(true), segments(false)), ([false, false], [true, true]), "segments");
+    let whole_lines = |picked: u8| {
+        let (fixture, shapes, rect) = frame(Mode::Dark, Contrast::High, "Add", move |ui| {
+            let entries = [Entry::new(0_u8, "Add"), Entry::new(1, "Subtract")];
+            let _ = Segmented::new(NAME, Bind::given(picked), &entries).enabled(false).show(ui);
+        });
+        let ink = Env::of_root(fixture.ctx()).tokens.color.text.disabled;
+        let line = |shape: &&Shape| matches!(shape, Shape::Rect(line) if Rgba::from(line.stroke.color) == ink && rect.contains_rect(line.rect));
+        shapes.iter().filter(line).count()
+    };
+    assert_eq!((whole_lines(0), whole_lines(1)), (1, 0), "a whole line inside the picked segment alone");
     let calendar = |enabled: bool| {
         let (_, shapes, rect) = frame(Mode::Dark, Contrast::High, NAME, move |ui| {
             let _ = february(None).enabled(enabled).show(ui);
@@ -523,6 +540,82 @@ fn a_disabled_part_of_a_selected_row_reads_on_the_selection() {
         let outline = dashes(&shapes, rect.expand(2.0));
         assert!(!outline.is_empty() && outline.iter().all(|(_, line)| reads(*line)), "{part}: {outline:?}");
     }
+}
+
+/// Classic at light high contrast, whose selection and canvas are nearly as dark as its disabled ink, showing `show`.
+fn classic(show: impl FnMut(&mut Ui) + 'static) -> (Fixture, Vec<Shape>) {
+    let mut fixture = Fixture::new(show);
+    fixture.theme_id(ThemeId::parse("craft.classic").expect("a theme id")).theme(Mode::Light, Contrast::High).settle();
+    let shapes = flat(fixture.frame_shapes());
+    (fixture, shapes)
+}
+
+/// A disabled row that is selected, and its lamp, read on the selection's fill.
+#[trial]
+fn a_disabled_selected_row_and_its_lamp_read_on_the_selection() {
+    const LAMP: ColumnKey = ColumnKey::new("lamp");
+    let cell = Rect::from_min_size(egui::pos2(20.0, 8.0), egui::vec2(24.0, 24.0));
+    let (fixture, shapes) = classic(move |ui| {
+        let lamp = ToggleCell::new(LAMP, ToggleFace::Lamp, ToggleState::On, "Offer {row}");
+        craft_ui::testing::show_as_only_item(ui, ListRow::new("Track").selected(true).enabled(false).cells(&[(LAMP, cell)]).toggle(lamp));
+    });
+    let colors = Env::of_root(fixture.ctx()).tokens.color;
+    let selected = over(colors.state.selected, colors.surface.panel);
+    let reads = |ink: Color32| contrast_ratio(Rgba::from(ink), selected) >= READS;
+    assert!(reads(text_color(&shapes, "Track")), "the label");
+    let outline: Vec<_> = shapes
+        .iter()
+        .filter_map(|shape| match shape {
+            Shape::Path(path) if !path.closed && cell.contains_rect(Rect::from_points(&path.points)) => Some(path.stroke.color.clone()),
+            _ => None,
+        })
+        .collect();
+    assert!(!outline.is_empty() && outline.iter().all(|line| matches!(line, ColorMode::Solid(line) if reads(*line))), "the lamp: {outline:?}");
+    let lit = shapes.iter().rev().find_map(|shape| match shape {
+        Shape::Rect(lit) if cell.contains_rect(lit.rect) && lit.fill.a() == 255 => Some(lit.fill),
+        _ => None,
+    });
+    assert!(reads(lit.expect("the lit face")), "the lit face");
+}
+
+/// A disabled tab reads on what it stands on: a filled one on its chosen fill, a block one on the canvas.
+#[trial]
+fn a_disabled_tab_reads_on_its_fill_and_on_the_canvas() {
+    let label = |kind: TabKind, look: PanelTabLook, shown: usize| {
+        let (fixture, shapes) = classic(move |ui| {
+            let source = keyed(&[0_usize, 1], |key: &usize| *key);
+            let titles = ["General", "Paths"];
+            let strip = TabStrip::new("Pages").kind(kind).panel_look(look).shown(shown);
+            let _ = strip.show_items(ui, &source, &mut |key, _| Tab::new(titles[*key]).enabled(*key == 1));
+        });
+        (Rgba::from(text_color(&shapes, "General")), Env::of_root(fixture.ctx()).tokens.color)
+    };
+    let (ink, colors) = label(TabKind::Filled, PanelTabLook::Plain, 0);
+    let selected = over(colors.state.selected, colors.surface.panel);
+    assert!(contrast_ratio(ink, selected) >= READS, "the chosen filled tab: {:.2}:1", contrast_ratio(ink, selected));
+    let (ink, colors) = label(TabKind::Panel, PanelTabLook::Block, 1);
+    let canvas = colors.surface.canvas;
+    assert!(contrast_ratio(ink, canvas) >= READS, "a block tab: {:.2}:1", contrast_ratio(ink, canvas));
+}
+
+/// The outline and the lit face of a disabled lamp read on a brand surface.
+#[trial]
+fn a_disabled_lamp_reads_on_a_brand_surface() {
+    use craft_ui::contract::ShowContainer as _;
+    let (fixture, shapes) = classic(|ui| {
+        let _ = Stack::new().surface(SurfaceKind::Brand).show(ui, |ui, _| {
+            let _ = Switch::new(Bind::given(true)).look(SwitchLook::Lamp).label(NAME).enabled(false).show(ui);
+        });
+    });
+    let lamp = fixture.by_label(NAME).expect("the lamp").rect;
+    let brand = Env::of_root(fixture.ctx()).tokens.color.accent.fill;
+    let lit = shapes.iter().rev().find_map(|shape| match shape {
+        Shape::Rect(lit) if lamp.contains_rect(lit.rect) && lit.fill.a() == 255 => Some(Rgba::from(lit.fill)),
+        _ => None,
+    });
+    assert!(contrast_ratio(lit.expect("the lit face"), brand) >= READS, "the lit face");
+    let outline = dashes(&shapes, lamp);
+    assert!(outline.iter().all(|(_, line)| contrast_ratio(Rgba::from(*line), brand) >= READS), "the outline: {outline:?}");
 }
 
 /// A separator is no control, so a disabled one has no outline, as a disabled row beside it has.

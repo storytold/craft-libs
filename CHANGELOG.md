@@ -59,8 +59,9 @@ All crates share the workspace version. See [the versioning policy](docs/version
   slider or a switch is hollow, a link loses its underline, and a disclosure triangle is an outline. A toggle that is on
   has a second, whole line inside the broken one. A disabled button used to look almost like an enabled one, since only
   its color changed. Standard contrast is unchanged.
-- `text.disabled` is held to 4.5:1 on every surface and on the disabled fill at high contrast, so a disabled label can be
-  read. Enabled text is held to 7:1.
+- `text.disabled` is held to 4.5:1 at high contrast on the background, panel, chrome, raised, sunken, title and control
+  surfaces and on the disabled fill, so a disabled label can be read. Enabled text is held to 7:1. A disabled label on a
+  selection or on the canvas takes `StyleCx::disabled_ink_on`, which moves the ink where it does not read.
 - A disabled segmented row outlines each segment, and a disabled calendar has one outline around it. A tinted button
   loses its tint while it is disabled. A disabled part of a selected list row is in an ink that reads on the selection.
 - The outline follows a round or many-sided control, such as a round swatch or a color wheel.

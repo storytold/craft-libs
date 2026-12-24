@@ -618,6 +618,10 @@ impl Component for Segment {
             mark: cx.tokens.size.handle.sm,
             mark_gap: cx.tokens.space.gap.tight,
         };
+        if cx.contrast() == Contrast::High {
+            // While the row is disabled every segment has the broken outline, so the picked one has a whole line inside it.
+            style.surface.inner = Some(Stateful::new(clear).on(States::new(clear, clear, clear, off)));
+        }
         if key.look == SegmentedLook::Buttons {
             // A labelled toggle button's surface and ink: the button face at rest, the toggle's on look while picked.
             // The segment keeps its own metrics, so the row lays out as the plain one does.

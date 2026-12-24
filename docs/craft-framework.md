@@ -612,7 +612,7 @@ Standard contrast follows each theme's design. Derived colours reach the minimum
 | State cue | Accent border of selected controls; selected anchor outline on its fill; curve and channel colours on their plot | none | 4.5:1 |
 | Control edge | Field and button borders, slider tracks | none | 3:1 |
 | Active popup row | The active row of a menu or list popup | 1.12:1 | 3:1 |
-| Disabled text | Disabled text on surfaces and the disabled fill | none | 4.5:1 |
+| Disabled text | Disabled text on the background, panel, chrome, raised, sunken, title and control surfaces and the disabled fill | none | 4.5:1 |
 | No rule | Dividers, hover and pressed fills, disabled fills | none | none |
 | Exempt | Guides, smart guides, path outlines and box lines: bare lines in a colour the user chooses | none | none |
 

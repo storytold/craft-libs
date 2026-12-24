@@ -129,7 +129,17 @@ impl Component for Lamp {
 /// Every colour is a theme role or `tone` painted at an opacity, so each theme's own colours apply.
 pub(crate) fn lamp_face(draw: &Draw<'_>, rect: Rect, level: f32, tone: StyleColor, near: f32, press: f32) {
     let state = StateSet::new(State::Rest, Flags::empty(), StateMix::new(near, press, level));
-    lamp_face_unlit(draw, rect, level, tone, draw.role(|c| c.surface.sunken), &state, None);
+    let inks = LampInks { mark: None, disabled: draw.disabled_ink() };
+    lamp_face_unlit(draw, rect, level, tone, draw.role(|c| c.surface.sunken), &state, inks);
+}
+
+/// The inks of an interactive lamp's lines.
+#[derive(Clone, Copy)]
+pub(crate) struct LampInks {
+    /// The short mark of an off lamp, where it shows one.
+    pub(crate) mark: Option<StyleColor>,
+    /// The outline and the lit face of a disabled lamp at high contrast, which read on what the lamp stands on.
+    pub(crate) disabled: StyleColor,
 }
 
 /// The short mark of an off switch. Its ink must stand out on the unlit face even when the theme keeps control rims quiet.
@@ -138,17 +148,9 @@ pub(crate) fn lamp_mark(cx: &StyleCx<'_>, unlit: craft_theme::Rgba) -> StyleColo
     cx.color(craft_theme::ensure_contrast(cx.tokens.color.line.control_edge, unlit, minimum))
 }
 
-/// [`lamp_face`] with a choice of unlit colour and an optional off mark for interactive lamps, in their `state`. A
-/// disabled one at high contrast is a broken outline, around a flat face of the disabled ink while it is lit.
-pub(crate) fn lamp_face_unlit(
-    draw: &Draw<'_>,
-    rect: Rect,
-    level: f32,
-    tone: StyleColor,
-    unlit: StyleColor,
-    state: &StateSet,
-    mark: Option<StyleColor>,
-) {
+/// [`lamp_face`] with a choice of unlit colour and of `inks` for interactive lamps, in their `state`. A disabled one at
+/// high contrast is a broken outline, around a flat face of the same ink while it is lit.
+pub(crate) fn lamp_face_unlit(draw: &Draw<'_>, rect: Rect, level: f32, tone: StyleColor, unlit: StyleColor, state: &StateSet, inks: LampInks) {
     let mix = state.t;
     let level = if level.is_nan() { 0.0 } else { level.clamp(0.0, 1.0) };
     let side = rect.width().min(rect.height());
@@ -160,10 +162,10 @@ pub(crate) fn lamp_face_unlit(
     let rim = draw.width(StrokeWidth::Thin);
     let inner = outer.shrink(rim);
     let corner = |rect: Rect| CornerRadius::same((rect.width() * CORNER_SHARE).round() as u8);
-    if draw.disabled_outline(outer, corner(outer), state) {
+    if draw.disabled_outline_in(outer, corner(outer), state, inks.disabled) {
         let lit = inner.shrink(2.0 * rim);
         if level > 0.0 && lit.is_positive() {
-            draw.faded(level, |draw| draw.fill(&PaintShape::Rect(lit, corner(lit)), draw.role(|c| c.text.disabled)));
+            draw.faded(level, |draw| draw.fill(&PaintShape::Rect(lit, corner(lit)), inks.disabled));
         }
         return;
     }
@@ -175,7 +177,7 @@ pub(crate) fn lamp_face_unlit(
     let face = PaintShape::Rect(inner, corner(inner));
     draw.fill(&face, unlit);
     // The lit face fades in over the mark. The inset follows the press, and the rule snaps to physical pixels.
-    if let Some(ink) = mark
+    if let Some(ink) = inks.mark
         && level < 1.0
         && inner.width() >= 4.0 * rim
     {

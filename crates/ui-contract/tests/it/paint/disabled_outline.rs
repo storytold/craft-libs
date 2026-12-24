@@ -77,6 +77,22 @@ fn a_clear_look_on_a_picture_is_outlined_in_the_ink_of_the_picture() {
     assert_eq!(Rgba::from(line(Ink::OnPanel)), tokens.color.text.disabled, "on a panel");
 }
 
+/// A fill that nearly covers a picture is the ground of the outline, so the outline reads on the fill.
+#[trial]
+fn the_outline_of_a_look_that_nearly_covers_a_picture_reads_on_its_fill() {
+    let tokens = tokens(Mode::Dark, Contrast::High);
+    let state = StateSet::new(State::Disabled, Flags::empty(), StateMix::REST);
+    let paint_color = |color: Color32| Stateful::new(StyleColor(color));
+    let fill = Color32::from_rgba_unmultiplied(255, 255, 255, 254);
+    let look = SurfaceLook::new(paint_color(fill)).border(paint_color(Color32::BLACK), 1.0);
+    let (shapes, _) = paint_frame(&mut Frames::new(), &tokens, Direction::Ltr, Ink::OnDark, |draw| {
+        draw.surface_look(control(), &look, &state);
+    });
+    let line = Rgba::from(dashes(&shapes).first().expect("a dash").1);
+    let ratio = craft_theme::contrast_ratio(line, Rgba::rgb(255, 255, 255));
+    assert!(ratio >= craft_theme::non_text_contrast_min(Contrast::High), "{ratio:.2}:1");
+}
+
 #[trial]
 fn the_dashes_go_around_the_part_evenly_with_none_cut_where_the_line_closes() {
     let (_, dashes) = outline(Contrast::High, State::Disabled, control());

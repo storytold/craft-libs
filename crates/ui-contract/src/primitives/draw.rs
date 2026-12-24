@@ -935,7 +935,12 @@ impl<'a> Draw<'a> {
     /// contrast: in `text.disabled`, or in the surface's ink on an accent fill or a picture.
     /// Returns whether it applies there: the caller paints the part's ordinary edge when it does not.
     pub fn disabled_outline(&self, rect: Rect, radius: impl Into<CornerRadius>, state: &crate::style::StateSet) -> bool {
-        self.disabled_outline_in(rect, radius, state, super::DisabledOutline::ink(self.env.tokens, self.env.ink))
+        self.disabled_outline_in(rect, radius, state, self.disabled_ink())
+    }
+
+    /// The ink [`disabled_outline`](Self::disabled_outline) draws in, for a mark inside the outline.
+    pub fn disabled_ink(&self) -> StyleColor {
+        super::DisabledOutline::ink(self.env.tokens, self.env.ink)
     }
 
     /// [`disabled_outline`](Self::disabled_outline) in `ink`, for a part on a fill where the panel's disabled ink may not

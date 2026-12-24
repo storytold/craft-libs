@@ -603,6 +603,19 @@ impl<'a> StyleCx<'a> {
         super::SurfaceStyle { fill, edge: super::SurfaceEdge::Border(line), shadow: None, ..*style }
     }
 
+    /// The ink of a disabled label on `fill` over the panel: `text.disabled`, moved at high contrast where it does not
+    /// read there, such as on a selection's fill.
+    pub fn disabled_ink_on(&self, fill: Rgba) -> StyleColor {
+        let colors = &self.tokens.color;
+        self.color(match self.contrast() {
+            Contrast::High => {
+                let ground = craft_theme::over(fill, colors.surface.panel);
+                craft_theme::ensure_contrast(colors.text.disabled, ground, craft_theme::non_text_contrast_min(Contrast::High))
+            }
+            Contrast::Standard => colors.text.disabled,
+        })
+    }
+
     /// The look of a text well: the well surface with an edge that takes the focus colour while the well holds
     /// focus, in any modality, and the quieter divider colour while it is disabled. The edge replaces the surface's
     /// flat stroke; a bevelled well keeps its bevel and draws an edge only while it holds focus. A component that carries no value, so

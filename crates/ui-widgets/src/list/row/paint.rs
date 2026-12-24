@@ -10,7 +10,7 @@ use crate::buttons::{IconButton, ToggleButton};
 use crate::choice::Checkbox;
 use crate::contract::{Bind, Cx, PaintUi, Pointer as _, Props as _, Role, Show, Styled as _, item_part_open};
 use crate::controls::disclosure::Disclosure;
-use crate::display::lamp::lamp_face_unlit;
+use crate::display::lamp::{LampInks, lamp_face_unlit};
 use crate::list::toggle::{ToggleFace, ToggleState};
 use crate::notices::tone_icon;
 use crate::primitives::{ContentPainterCx, DocText, Draw, IconSpec, PaintShape, RectSide, RuleKind, Span, StrokeWidth, TextRun, Wrap};
@@ -160,7 +160,10 @@ impl ListRow<'_> {
                     };
                     ui.face(part, Checkbox::new(Bind::given(value)).size(ControlSize::Sm));
                 }
-                ToggleFace::Lamp => toggle_lamp(&ui.draw(), cx, part, Rect::from_center_size(cell.center(), Vec2::splat(icon)), toggle.state),
+                ToggleFace::Lamp => {
+                    let face = Rect::from_center_size(cell.center(), Vec2::splat(icon));
+                    toggle_lamp(&ui.draw(), cx, part, face, toggle.state, self.on_fill_ink(cx).as_ref());
+                }
                 ToggleFace::Icons { on, off } => {
                     if toggle.outlined_off && toggle.state == ToggleState::Off {
                         let ink = if self.toggle_closed(toggle) {
@@ -671,8 +674,8 @@ fn glyph_ink(cx: &Cx<'_, ListRow<'_>>, part: PartRef, on: bool) -> StyleColor {
 }
 
 /// A lamp toggle cell's face in `face`: lit while on, half lit while mixed, unlit while off, in the accent, with the
-/// hover and press of its own part as the other faces have them.
-fn toggle_lamp(draw: &Draw<'_>, cx: &Cx<'_, ListRow<'_>>, part: PartRef, face: Rect, state: ToggleState) {
+/// hover and press of its own part as the other faces have them, and its disabled ink from `on_fill` (`on_fill_ink`).
+fn toggle_lamp(draw: &Draw<'_>, cx: &Cx<'_, ListRow<'_>>, part: PartRef, face: Rect, state: ToggleState, on_fill: Option<&Stateful<StyleColor>>) {
     let level = match state {
         ToggleState::On => 1.0,
         ToggleState::Mixed => 0.5,
@@ -680,7 +683,8 @@ fn toggle_lamp(draw: &Draw<'_>, cx: &Cx<'_, ListRow<'_>>, part: PartRef, face: R
     };
     let cell = cx.part_state(part);
     let mark = (cx.resolved.enabled && !cell.is_disabled() && state == ToggleState::Off).then_some(cx.style.lamp_mark);
-    lamp_face_unlit(draw, face, level, draw.role(|c| c.accent.indicator), cx.style.toggle_box_fill, &cell, mark);
+    let inks = LampInks { mark, disabled: on_fill.map_or_else(|| draw.disabled_ink(), |ink| ink.off.disabled) };
+    lamp_face_unlit(draw, face, level, draw.role(|c| c.accent.indicator), cx.style.toggle_box_fill, &cell, inks);
 }
 
 /// The down-right clipping mark: a stem down from the top, then a leg toward the reading end with an arrowhead.

@@ -31,8 +31,9 @@ impl DisabledOutline {
     }
 
     /// Whether `fill` lets through an accent fill or a picture that the ink `host` reads on, and the panel's inks may not.
+    /// A fill that covers half of it or more is the ground itself.
     pub(crate) fn shows_host(fill: StyleColor, host: Ink) -> bool {
-        host.on_fill() && fill.egui().a() < 255
+        host.on_fill() && fill.egui().a() < 128
     }
 
     /// [`ink`](Self::ink) where it reads on `fill`, moved off it where it does not: a box that stays dark in a light
