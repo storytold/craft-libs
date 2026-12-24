@@ -58,7 +58,7 @@ pub use tokens::UiTokens;
 pub(crate) use tokens::log_once;
 
 #[doc(hidden)]
-pub use cache::resolve_style;
+pub use cache::{resolve_style, shared_style};
 #[doc(hidden)]
 pub use paint::color as rgba_color;
 #[doc(hidden)]

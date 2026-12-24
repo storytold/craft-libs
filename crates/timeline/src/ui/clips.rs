@@ -26,7 +26,7 @@ use craft_ui::primitives::{ContentPainterCx, DataWidth, Draw, PaintShape, Stroke
 use craft_ui::runtime::access::Numeric;
 use craft_ui::runtime::edit::next_gesture_id;
 use craft_ui::runtime::env::{Label, WordSet as _};
-use craft_ui::style::{ComponentStyle, DataColor, RuleLook, Stateful, States, StyleColor, StyleCx, StyleKey, TypeRole, resolve_style};
+use craft_ui::style::{ComponentStyle, DataColor, RuleLook, Stateful, States, StyleColor, StyleCx, StyleKey, TypeRole, shared_style};
 use egui::{Color32, CornerRadius, Pos2, Rect, Response, Vec2, pos2, vec2};
 
 use super::transition::{TransitionContent, TransitionInfo, TransitionSpanEvents, TransitionSpans};
@@ -646,9 +646,9 @@ impl ClipLook {
         }
     }
 
-    /// The look the tokens give.
+    /// The look here, the app's adjustments included. Inside one of those adjustments it is as before all of them.
     pub fn of(cx: &StyleCx<'_>) -> Self {
-        (*resolve_style(cx, ClipLookKey, cx.frame_ctx(), clip_look)).clone()
+        (*shared_style(cx, ClipLookKey, clip_look)).clone()
     }
 }
 

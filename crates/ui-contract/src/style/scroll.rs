@@ -1,7 +1,7 @@
 //! `ScrollStyle`: the look of every scroll bar and of the marks at the edges of what scrolls, which an app changes with
 //! an `Adjust`.
 
-use super::cache::resolve_style;
+use super::cache::shared_style;
 use super::cx::StyleCx;
 use super::key::StyleKey;
 use super::look::{ComponentStyle, ScrollBarRest, ScrollBarSize, ScrollFades, StyleColor, ZoomEnds};
@@ -135,13 +135,14 @@ fn scroll_style(cx: &StyleCx<'_>, place: ScrollPlace) -> ScrollStyle {
 }
 
 impl StyleCx<'_> {
-    /// The scroll bars and edge marks here, the app's adjustments of them included.
+    /// The scroll bars and edge marks here, the app's adjustments of them included. Inside one of those adjustments they
+    /// are as before all of them.
     pub fn scroll_style(&self) -> Arc<ScrollStyle> {
         self.scroll_style_at(ScrollPlace::Body)
     }
 
     pub(crate) fn scroll_style_at(&self, place: ScrollPlace) -> Arc<ScrollStyle> {
-        resolve_style(self, place, self.frame_ctx(), scroll_style)
+        shared_style(self, place, scroll_style)
     }
 
     /// The look of a canvas's scroll bar of `kind`; `document` for one in the chrome of a document window.

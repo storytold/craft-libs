@@ -1,6 +1,6 @@
 //! The style cache and variant acceptance.
 
-use super::cx::StyleCx;
+use super::cx::{StyleCx, Within};
 use super::key::{EnvKey, StyleKey};
 use super::look::ComponentStyle;
 use super::replacements::Frozen;
@@ -87,6 +87,17 @@ impl StyleCache {
         })?;
         entry.style.clone().downcast::<S>().ok()
     }
+}
+
+/// The style `S` of a look that components share, for the method of `StyleCx` (or the look's `of`) that style functions and
+/// adjustments ask for it. Inside an adjustment of `S`, however many other styles lie between, it is the style before the
+/// adjustments, so no adjustment can ask for itself without end.
+#[doc(hidden)]
+pub fn shared_style<K: StyleKey, S: ComponentStyle>(cx: &StyleCx<'_>, key: K, default: for<'a> fn(&StyleCx<'a>, K) -> S) -> Arc<S> {
+    if cx.is_within::<S>() {
+        return Arc::new(unadjusted_style(cx, key, default));
+    }
+    resolve_style(&cx.within(&Within::new::<S>(cx)), key, cx.ctx, default)
 }
 
 /// The style of a component before the adjustments: what the app's replacement or `default` builds, which no cache keeps.

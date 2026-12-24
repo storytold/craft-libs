@@ -106,6 +106,21 @@ pub struct StyleCx<'a> {
     owner: Option<(Id, MotionPolicy)>,
     /// The `Ui` a collection's layout hook measures faces in; none elsewhere.
     pub(crate) measuring: Option<&'a egui::Ui>,
+    /// The shared styles being resolved, in whose adjustments this context is; the key folds them in.
+    within: Option<&'a Within<'a>>,
+}
+
+/// A shared style that is being resolved ([`shared_style`](super::shared_style)), and those around it.
+pub(super) struct Within<'a> {
+    style: std::any::TypeId,
+    outer: Option<&'a Within<'a>>,
+}
+
+impl<'a> Within<'a> {
+    /// `S` inside what `cx` is within.
+    pub(super) fn new<S: super::ComponentStyle>(cx: &StyleCx<'a>) -> Self {
+        Within { style: std::any::TypeId::of::<S>(), outer: cx.within }
+    }
 }
 
 /// A variant's look as style parts.
@@ -213,6 +228,7 @@ impl<'a> StyleCx<'a> {
             adjust: None,
             owner: None,
             measuring: None,
+            within: None,
         }
     }
 
@@ -345,6 +361,22 @@ impl<'a> StyleCx<'a> {
         if let Some(adjust) = self.adjust {
             adjust.run(style, self);
         }
+    }
+
+    /// Whether this context is that of an adjustment of the shared style `S`, or of a style one asked for.
+    pub(super) fn is_within<S: super::ComponentStyle>(&self) -> bool {
+        std::iter::successors(self.within, |within| within.outer).any(|within| within.style == std::any::TypeId::of::<S>())
+    }
+
+    /// The same context inside `within`. The key folds it in: a style resolved here can differ from the one elsewhere.
+    pub(super) fn within<'b>(&'b self, within: &'b Within<'b>) -> StyleCx<'b> {
+        use std::hash::{Hash as _, Hasher as _};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        within.style.hash(&mut hasher);
+        let mut cx: StyleCx<'b> = *self;
+        cx.key = self.key.folded(hasher.finish());
+        cx.within = Some(within);
+        cx
     }
 
     /// The same context with another variant.
