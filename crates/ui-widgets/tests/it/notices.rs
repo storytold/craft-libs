@@ -802,12 +802,16 @@ fn an_inline_notices_buttons_go_under_a_text_short_of_room() {
     let mut fixture = Fixture::new(|ui| {
         Row::new().show(ui, |ui, _| {
             let _ = Notice::new(Tone::Warn, "A font is missing").action(NoticeAction::new("Connect Again")).button_actions().show(ui);
+            let _ = Notice::new(Tone::Warn, "A font is missing").id_salt("plain").show(ui);
         });
     });
     fixture.room(Vec2::new(600.0, 300.0)).settle();
-    let text = fixture.texts().iter().find(|run| run.text == "A font is missing").expect("the text is painted").rect;
+    let texts = fixture.texts();
+    let mut same = texts.iter().filter(|run| run.text == "A font is missing").map(|run| run.rect);
+    let (text, line) = (same.next().expect("the notice's text is painted"), same.next().expect("the plain notice's text is painted"));
     let button = fixture.by_role(craft_ui::contract::Role::BUTTON).first().expect("the action is a button").rect;
     assert!(button.left() >= text.right(), "{button:?} beside {text:?}");
+    assert!((text.height() - line.height()).abs() < 1.0, "on one line: {text:?}, {line:?}");
 }
 
 /// A card sized to fill takes the width of its room, past the card width, and wraps its message there, onto fewer lines.

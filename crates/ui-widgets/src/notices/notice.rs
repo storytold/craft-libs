@@ -630,9 +630,8 @@ impl<'a> Notice<'a> {
             let line = |text: &str, role: TypeRole| cx.layout_at(&self.run(text, role), f32::INFINITY).size().x;
             let detail = if self.titled() { cx.style.detail.role } else { cx.style.message.role };
             let title = texts.title.as_deref().map_or(0.0, |title| line(title, self.title_look(cx.style).role));
-            let natural = title.max(line(texts.message, detail));
-            // The natural width holds that line, which rounding can leave a hair short.
-            (natural - 0.5).min(actions_width.max(width / 2.0))
+            // The natural width is a sum that holds this line exactly, but for the rounding of the sum.
+            (title.max(line(texts.message, detail)) - 0.01).min(actions_width.max(width / 2.0))
         } else {
             actions_width
         };
