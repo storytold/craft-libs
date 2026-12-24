@@ -160,6 +160,11 @@ impl HostRequests {
         self.answers.push(HostAnswer::Eyedropper { key: key.into(), color });
     }
 
+    /// Drops queued Browse answers for `key` (for example, when a rejected path is asked for again).
+    pub(crate) fn clear_path_answers(&mut self, key: &str) {
+        self.answers.retain(|answer| !matches!(answer, HostAnswer::Path { key: k, .. } if k == key));
+    }
+
     /// The answers the host gave since the last call, in order, for the dialog to apply.
     pub fn take_answers(&mut self) -> Vec<HostAnswer> {
         std::mem::take(&mut self.answers)

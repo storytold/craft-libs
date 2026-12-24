@@ -375,6 +375,13 @@ impl HostedSaveForWeb {
                     }
                     return None;
                 };
+                if super::named_for_another(&path, self.options.format) {
+                    self.path = None;
+                    self.requests.clear_path_answers(super::SAVE_PATH_KEY);
+                    self.requests.request_path(save_request(&self.name, self.options.format));
+                    self.saving = true;
+                    return None;
+                }
                 Some(path)
             }
         };

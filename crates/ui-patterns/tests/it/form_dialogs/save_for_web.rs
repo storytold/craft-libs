@@ -1351,6 +1351,38 @@ fn a_path_named_for_another_format_is_asked_for_again() {
     assert_eq!((result.options.format, result.path), (WebFormat::Jpeg, Some(PathBuf::from("/tmp/poster.JPEG"))));
 }
 
+/// Without a UI pass between setting the path and confirming, `HostedSaveForWeb::confirm` still validates the path
+/// against the normalized format: mismatched known extensions are cleared and asked for again, while JPEG aliases,
+/// extensionless names, and unknown extensions are accepted.
+#[trial]
+fn hosted_confirm_without_draw_rejects_mismatched_known_extension() {
+    let ctx = egui::Context::default();
+    let mut web = HostedSaveForWeb::new("poster.psd", IMAGE, texture());
+    assert_eq!(web.json_fields().expect("fields").get("format"), Some(&serde_json::json!("jpeg")));
+
+    // Automation `set_json_field("path", ...)` with a mismatched known extension.
+    web.set_json_field(&ctx, "path", serde_json::json!("/tmp/poster.png")).expect("path field accepts string");
+    assert!(web.confirm(&ctx).is_none(), "confirm rejects mismatched .png for JPEG");
+    assert_eq!(web.json_fields().expect("fields").get("path"), Some(&serde_json::Value::Null), "rejected path is cleared");
+    let retry = web.pick_path().expect("confirm requests a replacement path");
+    assert_eq!(retry.file_name.as_deref(), Some("poster.jpg"));
+
+    // Host `answer_path` before any UI pass with a mismatched known extension.
+    web.answer_path(retry.key.clone(), PathBuf::from("/tmp/poster.gif"));
+    assert!(web.confirm(&ctx).is_none(), "confirm rejects mismatched .gif for JPEG");
+    assert_eq!(web.json_fields().expect("fields").get("path"), Some(&serde_json::Value::Null), "rejected path is cleared");
+    let retry2 = web.pick_path().expect("confirm requests a replacement path");
+    assert_eq!(retry2.key, retry.key);
+
+    // JPEG aliases, extensionless names, and unknown extensions are still accepted.
+    for ok_path in ["/tmp/poster.jpe", "/tmp/poster.JPEG", "/tmp/poster", "/tmp/poster.custom"] {
+        let mut ok_web = HostedSaveForWeb::new("poster.psd", IMAGE, texture());
+        ok_web.set_json_field(&ctx, "path", serde_json::json!(ok_path)).expect("path field accepts string");
+        let res = ok_web.confirm(&ctx).expect("compatible path confirms without draw");
+        assert_eq!(res.path, Some(PathBuf::from(ok_path)));
+    }
+}
+
 /// The panes of a ready 4-Up dialog, with the theme's accent colour the dialog was drawn with.
 fn four_up_with_accent() -> (Fixture, Rc<RefCell<egui::Color32>>) {
     use craft_ui::runtime::env::Env;
