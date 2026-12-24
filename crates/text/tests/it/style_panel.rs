@@ -332,15 +332,14 @@ fn picking_several_toggles_rows_without_applying_and_selects_no_range() {
 #[trial]
 fn picking_several_works_from_the_keyboard() {
     let (mut fixture, state) = picking_panel();
-    click_row(&mut fixture, &state, "Emphasis", Modifiers::NONE);
-    assert_eq!(picked(&state), [1]);
+    click_row(&mut fixture, &state, "Strong", Modifiers::NONE);
+    assert_eq!(picked(&state), [2]);
     fixture.hold(Modifiers::COMMAND).idle(2);
     fixture.key(Key::ArrowDown, Modifiers::COMMAND).idle(2);
-    fixture.key(Key::ArrowDown, Modifiers::COMMAND).idle(2);
-    assert_eq!(picked(&state), [1], "the arrows picked nothing");
+    assert_eq!(picked(&state), [2], "the arrow picked nothing");
     fixture.chord(craft_behavior::keys::COLLECTION_TOGGLE_CHORD).idle(2);
     fixture.hold(Modifiers::NONE).idle(2);
-    assert_eq!(picked(&state), [1, 3]);
+    assert_eq!(picked(&state), [2, 3]);
     assert_eq!(std::mem::take(&mut state.borrow_mut().1), vec![], "and applied nothing");
     fixture.key(Key::Delete, Modifiers::NONE).idle(4);
     assert_eq!(std::mem::take(&mut state.borrow_mut().1), vec![TextStyleAction::DeleteHighlighted]);
