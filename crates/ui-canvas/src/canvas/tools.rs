@@ -1263,8 +1263,12 @@ impl CanvasTool for ZoomTool {
         // The first scrub sample zooms nothing, so undo the interrupted hold before passing it the release.
         let mut view = if interrupted { start } else { space.view };
         if steps_out {
-            let next = scheme.step(zoom::device(&view, ppp), -1, size);
-            zoom::anchor(&mut view, anchor, start.to_doc(anchor), next, ppp);
+            let current = zoom::device(&view, ppp);
+            let next = scheme.step(current, -1, size);
+            // From a zoom below the document's least, the step gives that least: a zoom out never zooms in.
+            if next < current {
+                zoom::anchor(&mut view, anchor, start.to_doc(anchor), next, ppp);
+            }
             cx.set_view(view);
             return;
         }
