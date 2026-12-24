@@ -460,6 +460,9 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 - `CharacterControls::language_mixed_label` sets the word the Language select shows, and reads as its value, while
   the selected text mixes languages; the other selects keep theirs.
+- `TextStylesPanel::four_button_footer` gives a styles panel a footer of Clear Override, Redefine, New and Delete. Clear
+  Override has a circular arrow and New a square plus, and in a Character Styles panel the last three name the character
+  style. Style Options and Duplicate stay in the panel menu and the row menu. It is off by default.
 
 ### craft-platform: `owner_only::runs_at_high_integrity` reads the process token
 
