@@ -321,7 +321,9 @@ pub fn row_band<P: Clone + Eq + Hash>(
     let above = leaves.iter().find(|(path, _)| *path == frame)?.1;
     let top = leaves.iter().filter(|(path, _)| path.starts_with(&row)).map(|(_, rect)| rect.top()).reduce(f32::min)?;
     let depth = (sizes.seam_band * 0.5).min(above.height() / 4.0);
-    let band = Rect::from_x_y_ranges(above.x_range(), (above.bottom() - depth)..=top.max(above.bottom()));
+    // A rect contains its bottom line, so the band stops short of the line the strip starts on.
+    let bottom = top.max(above.bottom()).next_down();
+    let band = Rect::from_x_y_ranges(above.x_range(), (above.bottom() - depth)..=bottom);
     Some(RowBand { canvas: shown.clone(), below: below.clone(), band })
 }
 
