@@ -78,15 +78,14 @@ pub(super) fn show_footer<K: Clone + Eq + Hash + Debug + Send + Sync + 'static>(
     list: Id,
 ) -> Vec<ChannelsEvent<K>> {
     let target = targeted_row(rows);
-    let delete_target = targeted_for_delete(rows);
-    let delete_enabled = delete_target.is_some_and(deletable);
+    let delete_target = targeted_for_delete(rows).filter(|row| deletable(row));
     let deletable_keys: Vec<K> = rows.iter().filter(|row| deletable(row)).map(|row| row.key.clone()).collect();
     let save_enabled = !rows.iter().any(|row| row.quick_mask_footer && matches!(row.kind, ChannelKind::QuickMask(_)));
     let from_list = move |drag: &ChannelDrag<K>| drag.list == list;
     let icon = |name: &'static str| IconSpec::svg(IconId::new(name));
     let actions = [
         FooterAction::new(icon("trash"), words.delete.clone())
-            .enabled(delete_enabled)
+            .enabled(delete_target.is_some())
             .takes_drops_disabled(true)
             .accepts_drops(move |drag: &ChannelDrag<K>| from_list(drag) && deletable_keys.contains(&drag.grabbed)),
         FooterAction::new(icon("plus"), words.new.clone()).accepts_drops(from_list),
@@ -95,7 +94,8 @@ pub(super) fn show_footer<K: Clone + Eq + Hash + Debug + Send + Sync + 'static>(
     ];
     let out = FooterBar::actions(actions).show_footer(ui);
     let mut events = Vec::new();
-    if let Some(button) = out.picked.and_then(button_at) {
+    // A deletable row dragged over Delete enables the button, but a pick still acts on the target alone.
+    if let Some(button) = out.picked.and_then(button_at).filter(|button| *button != ChannelsFooterButton::Delete || delete_target.is_some()) {
         let target = if button == ChannelsFooterButton::Delete { delete_target } else { target };
         events.push(ChannelsEvent::Footer { button, rows: target.map(|row| row.key.clone()).into_iter().collect(), mods: out.mods });
     }
