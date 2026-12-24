@@ -182,7 +182,7 @@ pub(crate) fn show_save_sheet<W: HasWindowHandle>(d: &FileDialog, parent: &W, re
         if passed.borrow().stopped_half_way(&returned, &field) {
             // The name the panel should have returned. `/` in the field is `:` on disk.
             let name =
-                chosen.and_then(|at| format_menu::chosen_name(&field, &filters, &entries, at, &passed.borrow())).filter(|name| !name.is_empty());
+                chosen.and_then(|at| format_menu::refused_name(&field, &filters, &entries, at, &passed.borrow())).filter(|name| !name.is_empty());
             let filter = chosen.and_then(|at| entries.get(at).copied());
             return reply.send(DialogAnswer {
                 answer: Answer::Unavailable("the Save panel did not take the name of the chosen format".into()),

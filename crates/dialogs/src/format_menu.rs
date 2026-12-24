@@ -297,6 +297,19 @@ pub(crate) fn chosen_name(name: &str, filters: &[Filter], entries: &[usize], sel
     })
 }
 
+/// The name the in-app chooser goes on with after the panel refused one ([`Passed::stopped_half_way`]): as [`chosen_name`],
+/// with the chosen type's extension spelled as the type lists it. The save flow compares extensions as they are, so it
+/// would add the listed one after another spelling (`backup.RÉS.rés`).
+pub(crate) fn refused_name(name: &str, filters: &[Filter], entries: &[usize], selected: usize, passed: &Passed) -> Option<String> {
+    let name = chosen_name(name, filters, entries, selected, passed)?;
+    let chosen = entries.get(selected).and_then(|&at| filters.get(at)).filter(|chosen| passed.has_extension_respelled(&name, chosen));
+    let listed = chosen.and_then(|chosen| listed_suffix(&name, std::iter::once(chosen), |name| passed.folded(name)));
+    Some(match listed {
+        Some(ext) => format!("{}.{ext}", stem(&name, &ext)),
+        None => name,
+    })
+}
+
 /// Gives the panel menu position `selected`: `set` puts the allowed extensions and the name in it. Returns the names
 /// given, or `None` for a position the menu doesn't have. `name` is the text of the panel's name field; one of the
 /// `passed` names, which an earlier choice left there, gets the chosen type's extension in place of [`PASSING`].
