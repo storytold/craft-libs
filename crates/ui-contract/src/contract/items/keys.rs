@@ -292,11 +292,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                     if !self.source.enabled(row) || (self.source.section_stop(row) && !self.source.selectable_section(row)) {
                         return;
                     }
-                    let before = self.selection.clone();
-                    self.pick_by(comp, row, false, false, PickBy::Keys);
-                    if self.selection == before && self.holds(row) {
-                        self.events.push(CollectionEvent::Picked { key: self.source.key(row), mods: craft_keymap::Mods::NONE });
-                    }
+                    self.plain_pick(comp, row, PickBy::Keys);
                 }
                 _ => {
                     if !self.source.enabled(row) {
