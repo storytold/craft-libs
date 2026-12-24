@@ -6,6 +6,7 @@ use crate::contract::cx::CxCore;
 use crate::runtime::focus::{self};
 use craft_behavior::Intent;
 use craft_behavior::PartRef;
+use craft_behavior::PointerButton;
 use egui::Id;
 
 /// What a part declared with `PartBuilder::toggles_at`: the popup it opens and whether it acts on press.
@@ -53,7 +54,7 @@ impl PartBuilder<'_> {
     }
 }
 
-/// Step 9, before `update`: what the component's parts declared with `PartBuilder::toggles`. A press on the part
+/// Step 9, before `update`: what the component's parts declared with `PartBuilder::toggles`. A primary press on the part
 /// (the release of a click, for a part that declared `on_click`) or Enter or Space on it when focused toggles its
 /// popup; a release over a row of a popup a press opened picks that row. AccessKit Expand and Collapse
 /// on its sub-node open and close it, Alt+Down opens the popup of the focused toggling part (else the first one that
@@ -93,7 +94,9 @@ pub(crate) fn drive_toggles(core: &mut CxCore<'_>, overlays: bool, name: &str) {
         let blocked = result.is_some_and(|result| crate::contract::steps::scrub_press_blocked(core, result.press));
         let phase = result.map(|result| result.press.phase);
         let on_press = toggle.decl.on_press;
-        let by_pointer = match phase.filter(|_| !blocked) {
+        // Only the primary button toggles: a secondary click on a part asks for its context menu.
+        let primary = phase.and_then(|phase| phase.start()).is_some_and(|start| start.button == PointerButton::Primary);
+        let by_pointer = match phase.filter(|_| !blocked && primary) {
             Some(phase) if on_press => matches!(phase, craft_behavior::PressPhase::Down { .. }),
             Some(phase) => phase.is_click(),
             None => false,

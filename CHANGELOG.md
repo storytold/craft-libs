@@ -19,6 +19,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - Forgetting a save closes its Replace question on the app's dialog host, and no question or second panel opens for a
   save forgotten while its answer is settled.
 
+### craft-ui-contract: only the primary button opens or closes a popup from a toggling part
+
+- A right click on a part that opens a popup now leaves the popup as it was. A right click on a collapsed panel icon or
+  its name used to open the panel along with the icon's menu, and could close or switch a panel that was already open.
+
 ### craft-atomic: a new file on a volume without hard links is never partly written
 
 - `write_new` and its variants rename the finished file into place on a volume without hard links (exFAT, FAT, some
