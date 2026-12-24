@@ -173,8 +173,13 @@ impl<'a, K: Clone + Eq + Hash + Debug + Send + Sync + 'static> PathsPanel<'a, K>
                 let selected: Vec<K> = rows.iter().filter(|row| row.selected).map(|row| row.key.clone()).collect();
                 let lead_key = selected.last().cloned();
                 let mut selection = Selection::new(selected, lead_key.clone(), lead_key);
-                if several && let Some(picked) = stack.memory::<Session<K>>().picked.clone().filter(|picked| same_rows(picked, &selection)) {
-                    selection = picked;
+                if several {
+                    // One the app has replaced since is dropped for good: its anchor must not come back with the same rows.
+                    let picked = &mut stack.memory::<Session<K>>().picked;
+                    if picked.as_ref().is_some_and(|picked| !same_rows(picked, &selection)) {
+                        *picked = None;
+                    }
+                    selection = picked.clone().unwrap_or(selection);
                 }
                 let before = selection.clone();
                 let kinds: Vec<(K, PathKind)> = rows.iter().map(|row| (row.key.clone(), row.kind)).collect();

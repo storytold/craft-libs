@@ -318,3 +318,20 @@ fn several_rows_keep_through_a_thumbnail_load_and_all_reach_the_footer() {
         events.borrow().iter().filter_map(|event| if let PathsEvent::Footer { rows, .. } = event { Some(rows.clone()) } else { None }).collect();
     assert_eq!(deleted, [vec![1, 3]], "Delete gets both selected rows");
 }
+
+/// A selection the app replaced is forgotten: when the app selects the same rows again, a Shift-click extends from them
+/// and not from the row the user had clicked last back then.
+#[trial]
+fn a_selection_the_app_replaced_does_not_bring_its_anchor_back() {
+    let (mut fixture, _, selected) = several_panel();
+    click_row(&mut fixture, "One", Modifiers::NONE);
+    click_row(&mut fixture, "Three", Modifiers::COMMAND);
+    click_row(&mut fixture, "Three", Modifiers::COMMAND);
+    assert_eq!(*selected.borrow(), [1], "row 3 was added and taken out again");
+    for keys in [vec![2], vec![1]] {
+        *selected.borrow_mut() = keys;
+        fixture.idle(2);
+    }
+    click_row(&mut fixture, "Two", Modifiers::SHIFT);
+    assert_eq!(*selected.borrow(), [1, 2], "the range starts at the row the app selected");
+}
