@@ -44,7 +44,8 @@ pub enum FlyoutMarks {
     /// The buttons that stand for more than one tool, or have a lead row.
     #[default]
     Groups,
-    /// Every button with a tool or a lead row, a one-tool button included.
+    /// Every button with a tool or a lead row, a one-tool button included. On a one-tool button it is a mark only: a press
+    /// there is a press on the button, and what opens its one-row flyout is up to `double_click_opens` and `hover_opens`.
     Every,
     /// None. The buttons keep their flyouts, and the corner is then part of the button like the rest of it.
     None,
