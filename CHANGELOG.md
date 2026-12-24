@@ -1472,6 +1472,13 @@ even when the embedding binary disables defaults.
   one. They used to report `After` the layer passed on the way down.
 - `LayerPosition` is `PlainData`.
 
+### craft-doc-binary: floating pictures keep their place in saved .doc files
+
+`write` gives a floating picture in the text, a table cell, a header or a footer a drawing anchor:
+its position, alignment, text wrapping, wrap distances, rotation, flips, crop and stacking order
+are saved. An image shown several times is stored once. In a footnote or endnote, where the format
+has no drawing, a floating picture is still written in line.
+
 ### craft-layers: an app's hint on a layer row's lock
 
 - New `LayerInfo::lock_hint`, `None` by default, so existing rows are unchanged. With a text, the row's lock indicator

@@ -2,6 +2,7 @@
 //! `OfficeArtInlineSpContainer` ([MS-ODRAW]): the picture-frame shape, its properties (the
 //! picture's place in the BLIP store, crop, alt text) and the `OfficeArtFBSE` with the BLIP
 //! embedded in it. The character 0x01 in the text points here through `sprmCPicLocation`.
+//! Floating pictures ([`super::drawing`]) share the BLIPs and the shape records.
 
 use md4::Digest;
 
@@ -11,21 +12,21 @@ const CB_HEADER: u16 = 0x44;
 const MM_SHAPE: u16 = 0x0064;
 /// Largest picture written (bytes of its BLIP): Word's own limit for one picture is far above
 /// what the Data stream's 32-bit offsets allow many of.
-const MAX_PICTURE: usize = 64 << 20;
-/// All pictures together: `sprmCPicLocation` offsets are 32-bit, keep well inside them.
-const MAX_DATA: usize = 1 << 30;
+pub(super) const MAX_PICTURE: usize = 64 << 20;
+/// All pictures of a stream together: offsets to them are 32-bit, keep well inside them.
+pub(super) const MAX_DATA: usize = 1 << 30;
 
 /// OfficeArt record types and BLIP instances ([MS-ODRAW] §2.2).
-const SP_CONTAINER: u16 = 0xF004;
-const FSP: u16 = 0xF00A;
-const FOPT: u16 = 0xF00B;
-const FBSE: u16 = 0xF007;
+pub(super) const SP_CONTAINER: u16 = 0xF004;
+pub(super) const FSP: u16 = 0xF00A;
+pub(super) const FOPT: u16 = 0xF00B;
+pub(super) const FBSE: u16 = 0xF007;
 const BLIP_EMF: (u16, u16) = (0xF01A, 0x3D4);
 const BLIP_WMF: (u16, u16) = (0xF01B, 0x216);
 const BLIP_JPEG: (u16, u16) = (0xF01D, 0x46A);
 const BLIP_PNG: (u16, u16) = (0xF01E, 0x6E0);
 /// `msosptPictureFrame`.
-const SPT_PICTURE_FRAME: u16 = 75;
+pub(super) const SPT_PICTURE_FRAME: u16 = 75;
 
 /// The Data stream being built.
 #[derive(Default)]
@@ -34,7 +35,7 @@ pub(crate) struct Pictures {
 }
 
 /// A picture in a form the BLIP store holds, with its `btWin32` type.
-enum Blip {
+pub(super) enum Blip {
     Png(Vec<u8>),
     Jpeg(Vec<u8>),
     /// EMF (true) or WMF metafile bytes.
@@ -44,7 +45,7 @@ enum Blip {
 impl Blip {
     /// Sniff `bytes`: PNG and JPEG go in as they are, metafiles compressed, other raster
     /// formats (GIF, BMP, TIFF, WebP) re-encoded as PNG.
-    fn of(bytes: &[u8]) -> Option<Blip> {
+    pub(super) fn of(bytes: &[u8]) -> Option<Blip> {
         if bytes.starts_with(b"\x89PNG") {
             return Some(Blip::Png(bytes.to_vec()));
         }
@@ -118,7 +119,7 @@ fn uid(bytes: &[u8]) -> [u8; 16] {
 }
 
 /// An OfficeArt record: header (version, instance, type, length) then the body.
-fn rec(ver: u16, inst: u16, typ: u16, body: &[u8]) -> Vec<u8> {
+pub(super) fn rec(ver: u16, inst: u16, typ: u16, body: &[u8]) -> Vec<u8> {
     let mut v = Vec::with_capacity(8 + body.len());
     v.extend_from_slice(&((ver & 0xF) | (inst << 4)).to_le_bytes());
     v.extend_from_slice(&typ.to_le_bytes());
@@ -127,9 +128,88 @@ fn rec(ver: u16, inst: u16, typ: u16, body: &[u8]) -> Vec<u8> {
     v
 }
 
-/// A 16.16 fixed-point fraction.
-fn fixed(f: f32) -> u32 {
-    ((f.clamp(0.0, 0.99) * 65_536.0).round() as i32) as u32
+/// A 16.16 fixed-point number.
+pub(super) fn fixed(f: f32) -> u32 {
+    ((f * 65_536.0).round() as i32) as u32
+}
+
+/// Points as EMUs.
+pub(super) fn emu(pt: f32) -> i32 {
+    (pt * 12_700.0).round() as i32
+}
+
+/// A BLIP ready for the file, with what its `OfficeArtFBSE` says of it.
+pub(super) struct StoredBlip {
+    bt: u8,
+    id: [u8; 16],
+    pub(super) record: Vec<u8>,
+}
+
+impl StoredBlip {
+    /// `goal` is the uncropped picture's size (points).
+    pub(super) fn new(blip: &Blip, goal: (f32, f32)) -> StoredBlip {
+        let (record, id) = blip.record(emu(goal.0), emu(goal.1));
+        StoredBlip { bt: blip.bt(), id, record }
+    }
+
+    /// The `OfficeArtFBSE`, with the BLIP in it, or (`delay`) at that offset of the delay stream.
+    pub(super) fn fbse(&self, refs: u32, delay: Option<u32>) -> Vec<u8> {
+        let mut fbse = vec![self.bt, self.bt];
+        // Reuse the BLIP's identifier after PNG conversion/placeable-header removal.
+        fbse.extend_from_slice(&self.id);
+        fbse.extend_from_slice(&0x00FFu16.to_le_bytes()); // tag
+        fbse.extend_from_slice(&(self.record.len() as u32).to_le_bytes());
+        fbse.extend_from_slice(&refs.to_le_bytes()); // cRef
+        fbse.extend_from_slice(&delay.unwrap_or(0).to_le_bytes()); // foDelay
+        fbse.extend_from_slice(&[0, 0, 0, 0]); // unused1, cbName, unused2, unused3
+        if delay.is_none() {
+            fbse.extend_from_slice(&self.record);
+        }
+        rec(2, u16::from(self.bt), FBSE, &fbse)
+    }
+}
+
+/// `crop` (left, top, right, bottom fractions) as the file can hold it.
+pub(super) fn crop_fractions(crop: [f32; 4]) -> [f32; 4] {
+    crop.map(|c| if c.is_finite() { c.clamp(0.0, 0.99) } else { 0.0 })
+}
+
+/// The uncropped size (points) of a picture shown `w` × `h`: the crop takes its share off it.
+pub(super) fn goal_size(w: f32, h: f32, [cl, ct, cr, cb]: [f32; 4]) -> (f32, f32) {
+    ((w.max(1.0) / (1.0 - cl - cr).max(0.01)).min(1584.0), (h.max(1.0) / (1.0 - ct - cb).max(0.01)).min(1584.0))
+}
+
+/// The properties every picture shape has: its crop and its place in the BLIP store (`pib`).
+pub(super) fn picture_props([cl, ct, cr, cb]: [f32; 4], pib: u32) -> Vec<(u16, u32)> {
+    let crops = [(0x0100u16, ct), (0x0101, cb), (0x0102, cl), (0x0103, cr)];
+    let mut props: Vec<(u16, u32)> = crops.iter().filter(|(_, f)| *f > 0.0).map(|&(pid, f)| (pid, fixed(f))).collect();
+    props.push((0x4104, pib)); // pib, fBid: an index into the store
+    props
+}
+
+/// An `OfficeArtFOPT` of `props` and the alternative text, in ascending property order.
+pub(super) fn fopt(mut props: Vec<(u16, u32)>, alt: &str) -> Vec<u8> {
+    let mut alt_text: Vec<u8> = Vec::new();
+    if !alt.is_empty() {
+        alt_text = alt.encode_utf16().take(4095).chain(std::iter::once(0)).flat_map(u16::to_le_bytes).collect();
+        props.push((0x8381, alt_text.len() as u32)); // wzDescription, complex
+    }
+    props.sort_by_key(|(opid, _)| opid & 0x3FFF);
+    let mut body = property_table(&props);
+    body.extend_from_slice(&alt_text);
+    rec(3, props.len() as u16, FOPT, &body)
+}
+
+/// The fixed entries of an OfficeArt property table.
+pub(super) fn property_table(props: &[(u16, u32)]) -> Vec<u8> {
+    props.iter().flat_map(|(opid, v)| opid.to_le_bytes().into_iter().chain(v.to_le_bytes())).collect()
+}
+
+/// An `OfficeArtFSP`: the shape's type, id and flags.
+pub(super) fn fsp(shape_type: u16, spid: u32, flags: u32) -> Vec<u8> {
+    let mut body = spid.to_le_bytes().to_vec();
+    body.extend_from_slice(&flags.to_le_bytes());
+    rec(2, shape_type, FSP, &body)
 }
 
 impl Pictures {
@@ -140,53 +220,13 @@ impl Pictures {
             return None;
         }
         let blip = Blip::of(bytes)?;
-        let [cl, ct, cr, cb] = crop.map(|c| if c.is_finite() { c.clamp(0.0, 0.99) } else { 0.0 });
-        // The goal size is the uncropped picture's: the crop takes its share off it.
-        let gw = (w.max(1.0) / (1.0 - cl - cr).max(0.01)).min(1584.0);
-        let gh = (h.max(1.0) / (1.0 - ct - cb).max(0.01)).min(1584.0);
-        let emu = |pt: f32| (pt * 12_700.0).round() as i32;
-
-        let (blip_rec, id) = blip.record(emu(gw), emu(gh));
-        let mut fbse = vec![blip.bt(), blip.bt()];
-        // Reuse the embedded BLIP's identifier after PNG conversion/placeable-header removal.
-        fbse.extend_from_slice(&id);
-        fbse.extend_from_slice(&0x00FFu16.to_le_bytes()); // tag
-        fbse.extend_from_slice(&(blip_rec.len() as u32).to_le_bytes());
-        fbse.extend_from_slice(&1u32.to_le_bytes()); // cRef
-        fbse.extend_from_slice(&0u32.to_le_bytes()); // foDelay: embedded
-        fbse.extend_from_slice(&[0, 0, 0, 0]); // unused1, cbName, unused2, unused3
-        fbse.extend_from_slice(&blip_rec);
-        let fbse = rec(2, u16::from(blip.bt()), FBSE, &fbse);
+        let crop = crop_fractions(crop);
+        let (gw, gh) = goal_size(w, h, crop);
+        let fbse = StoredBlip::new(&blip, (gw, gh)).fbse(1, None);
 
         // The shape: an FSP (spid, fHaveAnchor | fHaveSpt) and its properties.
-        let mut fsp = 1025u32.to_le_bytes().to_vec();
-        fsp.extend_from_slice(&0x0A00u32.to_le_bytes());
-        let fsp = rec(2, SPT_PICTURE_FRAME, FSP, &fsp);
-        let mut props: Vec<(u16, u32)> = Vec::new();
-        for (pid, f) in [(0x0100u16, ct), (0x0101, cb), (0x0102, cl), (0x0103, cr)] {
-            if f > 0.0 {
-                props.push((pid, fixed(f)));
-            }
-        }
-        props.push((0x4104, 1)); // pib, fBid: the first (only) store entry
-        let alt_units: Vec<u16> = alt.encode_utf16().take(4095).chain(std::iter::once(0)).collect();
-        let has_alt = alt_units.len() > 1;
-        if has_alt {
-            props.push((0x8381, (alt_units.len() * 2) as u32)); // wzDescription, complex
-        }
-        let mut fopt = Vec::new();
-        for (pid, v) in &props {
-            fopt.extend_from_slice(&pid.to_le_bytes());
-            fopt.extend_from_slice(&v.to_le_bytes());
-        }
-        if has_alt {
-            for u in &alt_units {
-                fopt.extend_from_slice(&u.to_le_bytes());
-            }
-        }
-        let fopt = rec(3, props.len() as u16, FOPT, &fopt);
-        let mut sp = fsp;
-        sp.extend_from_slice(&fopt);
+        let mut sp = fsp(SPT_PICTURE_FRAME, 1025, 0x0A00);
+        sp.extend_from_slice(&fopt(picture_props(crop, 1), alt));
         let sp = rec(0xF, 0, SP_CONTAINER, &sp);
 
         let lcb = usize::from(CB_HEADER) + sp.len() + fbse.len();

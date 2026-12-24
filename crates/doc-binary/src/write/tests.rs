@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use craft_wordmodel::para::{InlineObject, NoteKind, Paragraph};
+use craft_wordmodel::para::{Anchor, Float, FloatAlign, InlineObject, NoteKind, Paragraph, Wrap};
 use craft_wordmodel::props::*;
 use craft_wordmodel::section::{Columns, SectionProps, SectionStart};
 use craft_wordmodel::table::{Cell, Row, Table};
@@ -333,6 +333,207 @@ fn inline_pictures_round_trip() {
     assert!((w - 144.0).abs() < 0.1 && (h - 72.0).abs() < 0.1, "{w}×{h}");
     assert_eq!(alt, "A green bar");
     assert_eq!(r.media.get(media).map(|m| m.as_slice()), Some(bytes.as_slice()));
+}
+
+/// A 144 × 72 pt picture of `media` placed by `float`.
+fn floating(media: &str, float: Float) -> InlineObject {
+    InlineObject::Image {
+        media: media.into(),
+        w: 144.0,
+        h: 72.0,
+        alt: "A green bar".into(),
+        float,
+        crop: [0.1, 0.0, 0.0, 0.25],
+        ole: None,
+        fx: Default::default(),
+    }
+}
+
+/// A paragraph with `objects` anchored after its first letter.
+fn anchoring(text: &str, objects: Vec<InlineObject>) -> Paragraph {
+    let mut p = para(text);
+    for o in objects.into_iter().rev() {
+        p.insert_object(1, o, &CharProps::default()).unwrap();
+    }
+    p
+}
+
+fn with_png() -> Document {
+    let mut d = Document::new();
+    d.media.insert("pic.png".into(), Arc::new(png()));
+    d
+}
+
+fn placements(p: &Paragraph) -> Vec<&Float> {
+    p.objects.iter().map(|o| if let InlineObject::Image { float, .. } = o { float } else { panic!("not a picture: {o:?}") }).collect()
+}
+
+fn near(a: &Float, b: &Float) -> bool {
+    let numbers = |f: &Float| [f.x, f.y, f.rot, f.dist, f.dist_top, f.dist_bottom];
+    let placed = |f: &Float| (f.wrap, f.h_rel, f.v_rel, f.h_align, f.v_align, f.flip_h, f.flip_v, f.outside_cell);
+    placed(a) == placed(b) && numbers(a).iter().zip(numbers(b)).all(|(a, b)| (a - b).abs() < 0.06)
+}
+
+/// Every way to wrap, with every frame, alignment and turn a `.doc` has.
+#[test]
+fn floating_pictures_keep_their_place() {
+    let wraps = [Wrap::Square, Wrap::Tight, Wrap::Through, Wrap::TopAndBottom, Wrap::BehindText, Wrap::InFrontOfText];
+    let frames =
+        [(Anchor::Margin, Anchor::Margin), (Anchor::Page, Anchor::Page), (Anchor::Column, Anchor::Paragraph), (Anchor::Character, Anchor::Line)];
+    let aligns =
+        [None, Some(FloatAlign::Start), Some(FloatAlign::Center), Some(FloatAlign::End), Some(FloatAlign::Inside), Some(FloatAlign::Outside)];
+    let turns = [0.0, 30.0, 45.0, 90.0, 134.5, 180.0, 270.0, 315.0];
+    let mut floats = Vec::new();
+    for (i, wrap) in wraps.into_iter().enumerate() {
+        for (j, (h_rel, v_rel)) in frames.into_iter().enumerate() {
+            for (k, h_align) in aligns.into_iter().enumerate() {
+                floats.push(Float {
+                    wrap,
+                    h_rel,
+                    v_rel,
+                    h_align,
+                    v_align: aligns[(k + j) % aligns.len()],
+                    x: 20.0 * j as f32 - 30.0,
+                    y: 15.5 * k as f32 - 40.0,
+                    dist: 3.0 * i as f32,
+                    dist_top: 2.0 * k as f32,
+                    dist_bottom: j as f32,
+                    rot: turns[floats.len() % turns.len()],
+                    flip_h: j == 1,
+                    flip_v: k == 2,
+                    outside_cell: k == 3,
+                    ..Float::default()
+                });
+            }
+        }
+    }
+    let mut d = with_png();
+    d.body = floats.iter().map(|f| para_block(anchoring("Text", vec![floating("pic.png", f.clone())]))).collect();
+    let r = round(&d);
+    assert_eq!(texts(&r), texts(&d));
+    for (block, want) in r.body.iter().zip(&floats) {
+        let p = block.as_para().unwrap();
+        assert!(placements(p).iter().all(|got| near(got, want)), "{:?}\nfrom {want:?}", p.objects);
+        let Some(InlineObject::Image { media, w, h, crop, alt, .. }) = p.objects.first() else { panic!("no picture") };
+        assert!((w - 144.0).abs() < 0.1 && (h - 72.0).abs() < 0.1, "{w}×{h}");
+        assert!(crop.iter().zip([0.1, 0.0, 0.0, 0.25]).all(|(a, b)| (a - b).abs() < 0.001), "{crop:?}");
+        assert_eq!(alt, "A green bar");
+        assert_eq!(r.media.get(media), d.media.get("pic.png"));
+    }
+    assert_eq!(r.media.len(), 1, "one image shown many times is stored once");
+}
+
+/// The format has no margin areas: a picture in one keeps its place on the page, whose size and
+/// margins are its own section's, in the text and in a header.
+#[test]
+fn a_picture_in_a_margin_area_keeps_its_place_on_the_page() {
+    use FloatAlign::*;
+    let small = SectionProps {
+        page_w: 400.0,
+        page_h: 500.0,
+        margin_left: 80.0,
+        gutter: 10.0,
+        margin_right: 60.0,
+        margin_top: 50.0,
+        margin_bottom: 40.0,
+        ..SectionProps::default()
+    };
+    let large = SectionProps { page_w: 600.0, page_h: 800.0, ..small.clone() };
+    // In each area, by offset or alignment: the offset from the page's edge, given its size.
+    type Case = (Anchor, Option<FloatAlign>, fn(f32) -> f32);
+    let across: [Case; 6] = [
+        (Anchor::LeftMargin, None, |_| 12.0),
+        (Anchor::LeftMargin, Some(Center), |_| (90.0 - 144.0) / 2.0),
+        (Anchor::RightMargin, None, |w| w - 60.0 + 12.0),
+        (Anchor::RightMargin, Some(End), |w| w - 144.0),
+        (Anchor::InsideMargin, Some(Start), |_| 0.0),
+        (Anchor::OutsideMargin, Some(Start), |w| w - 60.0),
+    ];
+    let down: [Case; 6] = [
+        (Anchor::TopMargin, None, |_| -8.0),
+        (Anchor::TopMargin, Some(End), |_| 50.0 - 72.0),
+        (Anchor::BottomMargin, None, |h| h - 40.0 - 8.0),
+        (Anchor::BottomMargin, Some(Center), |h| h - 40.0 + (40.0 - 72.0) / 2.0),
+        (Anchor::InsideMargin, None, |_| -8.0),
+        (Anchor::OutsideMargin, Some(End), |h| h - 72.0),
+    ];
+    let pictures = || {
+        let placed = across.iter().zip(&down).map(|((h_rel, h_align, _), (v_rel, v_align, _))| Float {
+            wrap: Wrap::Square,
+            h_rel: *h_rel,
+            h_align: *h_align,
+            v_rel: *v_rel,
+            v_align: *v_align,
+            x: 12.0,
+            y: -8.0,
+            ..Float::default()
+        });
+        anchoring("Text", placed.map(|f| floating("pic.png", f)).collect())
+    };
+    let mut d = with_png();
+    let mut section = |props: &SectionProps| {
+        let mut props = props.clone();
+        props.headers.default = Some(d.add_part(PartKind::Header, vec![para_block(pictures())]));
+        props
+    };
+    let (first, last) = (section(&small), section(&large));
+    let mut p = pictures();
+    p.section = Some(Box::new(first));
+    d.body = vec![para_block(p), para_block(pictures())];
+    d.last_section = last;
+
+    let r = round(&d);
+    let sections = [r.body[0].as_para().unwrap().section.as_deref().unwrap(), &r.last_section];
+    for ((block, section), want) in r.body.iter().zip(sections).zip([&small, &large]) {
+        let header = &r.parts[&section.headers.default.unwrap()].blocks[0];
+        for p in [block, header] {
+            let got = placements(p.as_para().unwrap());
+            assert_eq!(got.len(), across.len());
+            for (f, ((_, _, x), (_, _, y))) in got.iter().zip(across.iter().zip(&down)) {
+                assert_eq!((f.h_rel, f.v_rel, f.h_align, f.v_align), (Anchor::Page, Anchor::Page, None, None));
+                let (x, y) = (x(want.page_w), y(want.page_h));
+                assert!((f.x - x).abs() < 0.06 && (f.y - y).abs() < 0.06, "{},{} for {x},{y}", f.x, f.y);
+            }
+        }
+    }
+}
+
+/// Pictures in the text, a table cell, a header and a footnote, beside one in line.
+#[test]
+fn floating_pictures_stay_in_their_story() {
+    let behind = |x: f32| Float { wrap: Wrap::BehindText, h_rel: Anchor::Page, v_rel: Anchor::Page, x, y: 50.0, dist: 9.0, ..Float::default() };
+    let inline = || floating("pic.png", Float::default());
+    let mut d = with_png();
+    let mut bmp = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::new_rgb8(3, 3).write_to(&mut bmp, image::ImageFormat::Bmp).unwrap();
+    d.media.insert("logo.bmp".into(), Arc::new(bmp.into_inner()));
+    let header = d.add_part(
+        PartKind::Header,
+        vec![para_block(anchoring("Header", vec![floating("logo.bmp", behind(10.0)), floating("pic.png", behind(20.0))]))],
+    );
+    let note = d.add_part(PartKind::Footnote, vec![para_block(anchoring("Note", vec![floating("pic.png", behind(30.0))]))]);
+    let cell = Cell { blocks: vec![para_block(anchoring("Cell", vec![floating("pic.png", behind(40.0))]))], ..Default::default() };
+    let mut body = anchoring("Body", vec![floating("pic.png", behind(50.0)), inline(), floating("logo.bmp", behind(60.0))]);
+    body.insert_object(0, InlineObject::NoteRef { kind: NoteKind::Footnote, id: note, custom: String::new() }, &CharProps::default()).unwrap();
+    d.body = vec![
+        para_block(body),
+        Arc::new(Block::Table(Table { grid: vec![200.0], rows: vec![Row { cells: vec![cell], ..Default::default() }], ..Default::default() })),
+        para_block(para("End")),
+    ];
+    d.last_section.headers.default = Some(header);
+    let r = round(&d);
+
+    let xs = |p: &Paragraph| -> Vec<Option<i32>> {
+        let images = p.objects.iter().filter_map(|o| if let InlineObject::Image { float, .. } = o { Some(float) } else { None });
+        images.map(|f| (f.wrap != Wrap::Inline).then(|| f.x.round() as i32)).collect()
+    };
+    let part = |id: Option<u32>| r.parts[&id.unwrap()].blocks[0].as_para().unwrap();
+    assert_eq!(xs(r.body[0].as_para().unwrap()), [Some(50), None, Some(60)]);
+    let Block::Table(t) = &*r.body[1] else { panic!("no table") };
+    assert_eq!(xs(t.rows[0].cells[0].blocks[0].as_para().unwrap()), [Some(40)]);
+    assert_eq!(xs(part(r.last_section.headers.default)), [Some(10), Some(20)]);
+    let note = r.parts.values().find(|p| p.kind == PartKind::Footnote).unwrap();
+    assert_eq!(xs(note.blocks[0].as_para().unwrap()), [None], "a note has no drawing: its picture is in line");
 }
 
 #[test]

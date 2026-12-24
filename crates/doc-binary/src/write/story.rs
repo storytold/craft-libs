@@ -12,6 +12,7 @@ use craft_wordmodel::section::SectionProps;
 use craft_wordmodel::table::Table;
 use craft_wordmodel::{Block, Document};
 
+use super::drawing::{BlipStore, FloatingPicture};
 use super::grpprl::{self, CharCtx, Grpprl, ParaCtx};
 use super::picture::Pictures;
 use super::tables;
@@ -25,6 +26,7 @@ const FIELD_SEP: u16 = 0x14;
 const FIELD_END: u16 = 0x15;
 const NOTE_REF: u16 = 0x02;
 const PICTURE: u16 = 0x01;
+const DRAWN_OBJECT: u16 = 0x08;
 
 /// Deepest field nesting written; deeper fields keep their result text only.
 const MAX_FIELD_DEPTH: usize = 20;
@@ -161,6 +163,9 @@ pub(crate) struct Text<'d> {
     /// Section ends in the main text: the CP after each section mark, and its properties.
     pub(crate) sections: Vec<(u32, SectionProps)>,
     pub(crate) pictures: Pictures,
+    /// Floating pictures in text order, and the store holding their images.
+    pub(crate) floating: Vec<FloatingPicture>,
+    pub(crate) blips: BlipStore,
     pub(crate) dropped: Dropped,
     /// Fields begun with a `FieldStart` and not yet ended (their nesting depth counts here).
     open_fields: usize,
@@ -184,6 +189,8 @@ impl<'d> Text<'d> {
             notes: Vec::new(),
             sections: Vec::new(),
             pictures: Pictures::default(),
+            floating: Vec::new(),
+            blips: BlipStore::default(),
             dropped: Dropped::default(),
             open_fields: 0,
             note: None,
@@ -454,13 +461,27 @@ impl<'d> Text<'d> {
                 }
             }
             InlineObject::Image { media, w, h, crop, float, alt, .. } => {
-                if float.wrap != craft_wordmodel::para::Wrap::Inline {
+                let floats = float.wrap != craft_wordmodel::para::Wrap::Inline;
+                if floats && self.note.is_some() {
                     self.dropped.floating_pictures += 1;
                 }
                 let Some(bytes) = self.look.doc.media.get(media).cloned() else {
                     self.dropped.pictures += 1;
                     return;
                 };
+                // Only the main text and the headers have a drawing to float in ([MS-DOC] §2.8.27).
+                if floats && self.note.is_none() {
+                    match self.blips.add(media, &bytes, (*w, *h), *crop) {
+                        Some(pib) => {
+                            let cp = self.cp();
+                            self.floating.push(FloatingPicture { cp, pib, w: *w, h: *h, crop: *crop, alt: alt.clone(), float: float.clone() });
+                            let c = self.special(props);
+                            self.emit(DRAWN_OBJECT, c);
+                        }
+                        None => self.dropped.pictures += 1,
+                    }
+                    return;
+                }
                 match self.pictures.add(&bytes, *w, *h, *crop, alt) {
                     Some(fc) => {
                         let mut extra = Grpprl::default();
