@@ -4,6 +4,16 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-menu: an open Keyboard Shortcuts dialog follows the app's rules and options
+
+- When `Options::visible`, or an `Area`'s `rows`, `order` or `tree_rank`, answers differently than on the last pass, the
+  table shows it at once. It kept the old rows until something else, such as a search, rebuilt them. The same goes for
+  `sort_by_label`, `clicks`, `fixed` and the interface language.
+- Show adds and drops its entries as those rules answer. It kept the entries the dialog opened with. When the area on
+  screen goes, the dialog moves to the area that lists the selected command, or to the first one. A `ShortcutsPage`,
+  which has no Show, stays on its area.
+- A recording ends when a rule takes the row it records in out of the table.
+
 ### craft-dialogs: a file dialog that can't be used no longer asks for Linux packages on macOS and Windows
 
 - `UnavailableWords::sentence` names the packages to install (xdg-desktop-portal, libdbus, zenity) only on Linux and the
