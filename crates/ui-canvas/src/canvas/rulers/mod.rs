@@ -24,8 +24,8 @@ use crate::style::{ComponentStyle, RuleKind, StyleColor, StyleCx, TextLook, Type
 use craft_behavior::geometry::{SnapKinds, across_axis, coordinate_across, motion_across};
 use craft_behavior::kurbo::Point;
 use craft_behavior::{
-    Axis, CanvasView, CursorIcon, GesturePhase, HitLevel, HitPriority, Intent, Metrics, PartKey, PointerButton, PressPhase, RulerUnits, Sense,
-    resize_cursor,
+    Axis, CanvasView, CursorIcon, GesturePhase, HitLevel, HitPriority, Intent, Metrics, PartKey, PointerButton, PressPhase, PressStart, RulerUnits,
+    Sense, resize_cursor,
 };
 use craft_keymap::Mods;
 use craft_theme::Stateful;
@@ -336,6 +336,14 @@ fn round_zero(p: Point) -> Point {
 #[derive(Clone, Copy, Default)]
 struct MenuAt(Option<Pos2>);
 
+/// The press of a strip and whether a double press placed a guide when it began, kept so that a change of
+/// [`Rulers::double_press_guide`] while the button is down neither starts that press's guide nor drops its end.
+#[derive(Clone, Copy, Default)]
+struct StripPress {
+    start: Option<PressStart>,
+    places_guide: bool,
+}
+
 /// What a units menu row does.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum MenuRow {
@@ -396,6 +404,7 @@ pub struct Rulers<'a> {
     arrow_pointer: bool,
     /// Whether a double press on a strip places a guide at once. On by default; off, it reports the strip in
     /// [`RulersOutput::double_pressed`] and that press places no guide, also when it goes on as a drag.
+    /// A press keeps the value it began with.
     #[prop]
     double_press_guide: bool,
     /// The face; unset, the scope's component set picks it ([`RulerFace::of`]).
@@ -543,11 +552,29 @@ impl<'a> Rulers<'a> {
         round_zero(Point::new(x, y))
     }
 
+    /// Whether a double press on the strip `part` places a guide: as asked when its press began, through its release or
+    /// cancel.
+    fn places_guide(&self, part: RulerPart, cx: &mut Cx<'_, Self>) -> bool {
+        let start = cx.part(part.part()).press.phase.start();
+        if start.is_none() {
+            return self.double_press_guide;
+        }
+        let slot = cx.press_slot::<StripPress>();
+        match *slot {
+            Some(press) if press.start == start => press.places_guide,
+            _ => {
+                *slot = Some(StripPress { start, places_guide: self.double_press_guide });
+                self.double_press_guide
+            }
+        }
+    }
+
     /// The guide a drag from `part` reports in this pass, if it runs one.
-    fn drag_out(&self, part: RulerPart, cx: &Cx<'_, Self>, space: &CanvasSpace, zero: Point, content: Rect) -> Option<GuideDrag> {
+    /// `places_guide` is [`double_press_guide`](Self::double_press_guide) as the press began.
+    fn drag_out(&self, part: RulerPart, places_guide: bool, cx: &Cx<'_, Self>, space: &CanvasSpace, zero: Point, content: Rect) -> Option<GuideDrag> {
         let press = cx.part(part.part()).press;
         let start = press.phase.start().filter(|start| start.button == PointerButton::Primary)?;
-        if !self.double_press_guide && start.clicks >= 2 {
+        if !places_guide && start.clicks >= 2 {
             return None;
         }
         let (phase, pos) = match press.phase {
@@ -686,10 +713,11 @@ impl Component for Rulers<'_> {
         let popup = cx.popup("menu");
 
         for part in [RulerPart::Horizontal, RulerPart::Vertical] {
-            if let Some(drag) = self.drag_out(part, cx, &space, zero, content) {
+            let places_guide = self.places_guide(part, cx);
+            if let Some(drag) = self.drag_out(part, places_guide, cx, &space, zero, content) {
                 self.guide = Some(drag);
             }
-            if !self.double_press_guide && cx.part(part.part()).press.double_pressed() {
+            if !places_guide && cx.part(part.part()).press.double_pressed() {
                 self.double_pressed = Some(part);
             }
         }

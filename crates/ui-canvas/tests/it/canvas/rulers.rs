@@ -2,7 +2,7 @@
 
 use craft_behavior::geometry::{SnapOptions, SnapTargets};
 use craft_behavior::kurbo::{Point, Rect as DocRect};
-use craft_behavior::{CancelReason, CanvasView, Mixed, RulerUnits, TickLabels, Ticks};
+use craft_behavior::{CancelReason, CanvasView, GesturePhase, Mixed, RulerUnits, TickLabels, Ticks};
 use craft_ui::canvas::{
     CENTIMETRE_LABEL_STEP_MIN, Canvas, CanvasTool, INCH_EIGHTHS, INCH_SIXTEENTHS, LABEL_STEP_MIN, LockedZeroMark, PageFrame, Pasteboard,
     RulerNumbers, RulerStrip, RulerText, Rulers, Snap, StepLadder, TickRule, ToolAction, ToolContext, ToolPath, ToolPointer,
@@ -1107,5 +1107,57 @@ fn a_double_press_reports_its_strip_instead_of_a_guide_when_asked_to() {
         fixture.frame(vec![craft_ui::testing::pointer::release(at + Vec2::new(0.0, 80.0))]);
         fixture.settle();
         assert_eq!(reported.borrow().1 > 0, presses == 1, "a drag from press {presses} places a guide only when it is the first");
+    }
+}
+
+/// A press keeps the double press guide it began with: turning the option on while the button is down starts no guide
+/// from a double press already reported, and turning it off mid-drag still ends the drag's guide, on a release and on
+/// a cancel.
+#[trial]
+fn a_press_keeps_the_double_press_guide_it_began_with() {
+    for (place, cancel) in [(false, false), (true, false), (true, true)] {
+        let option = Rc::new(Cell::new(place));
+        let phases: Rc<RefCell<Vec<GesturePhase>>> = Rc::default();
+        let strips: Rc<Cell<usize>> = Rc::default();
+        let room = Rc::new(Cell::new(Rect::NOTHING));
+        let (asked, seen, reported, shown_room) = (Rc::clone(&option), Rc::clone(&phases), Rc::clone(&strips), Rc::clone(&room));
+        let zero = RefCell::new(Point::ZERO);
+        let mut fixture = Fixture::new(move |ui| {
+            let at = ui.available_rect_before_wrap();
+            shown_room.set(at);
+            let view = CanvasView::new(at, Point::new(f64::from(at.center().x), f64::from(at.center().y)), 1.0);
+            let mut zero = zero.borrow_mut();
+            let rulers = Rulers::new("Rulers", Bind::bound(&mut *zero)).double_press_guide(asked.get());
+            let canvas = Canvas::new("Document").view(view).with_rulers(Some(rulers)).show(ui, |_, _| {});
+            if let Some(rulers) = &canvas.output.rulers {
+                seen.borrow_mut().extend(rulers.guide.map(|guide| guide.phase));
+                reported.set(reported.get() + usize::from(rulers.double_pressed.is_some()));
+            }
+        });
+        fixture.room(Vec2::new(500.0, 400.0)).settle();
+        let at = egui::pos2(room.get().center().x, room.get().min.y + 4.0);
+        let down = |by: f32| at + Vec2::new(0.0, by);
+        fixture.frame(vec![craft_ui::testing::pointer::moved(at)]);
+        fixture.frame(vec![craft_ui::testing::pointer::press(at)]);
+        fixture.frame(vec![craft_ui::testing::pointer::release(at)]);
+        fixture.frame(vec![craft_ui::testing::pointer::press(at)]);
+        if place {
+            fixture.frame(vec![craft_ui::testing::pointer::moved(down(40.0))]);
+            assert!(phases.borrow().contains(&GesturePhase::Begin), "the drag began");
+        }
+        phases.borrow_mut().clear();
+        option.set(!place);
+        for by in [60.0, 80.0] {
+            fixture.frame(vec![craft_ui::testing::pointer::moved(down(by))]);
+        }
+        if cancel {
+            fixture.key(egui::Key::Escape, egui::Modifiers::NONE);
+        }
+        fixture.frame(vec![craft_ui::testing::pointer::release(down(80.0))]);
+        fixture.settle();
+        let end = phases.borrow().last().copied();
+        let expected = place.then_some(if cancel { GesturePhase::Cancel } else { GesturePhase::Commit });
+        assert_eq!(end, expected, "begun with {place}, cancelled {cancel}");
+        assert_eq!(strips.get(), usize::from(!place), "begun with {place}: the strip is reported by the press, not later");
     }
 }
