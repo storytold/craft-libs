@@ -505,7 +505,8 @@ pub struct PresetBrowser<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 's
     /// menu then acts on the selection's lead.
     #[prop]
     row_menu_needs_row: bool,
-    /// A secondary click on a preset picks it: its release reports `PresetEvent::Select`, as a plain click does. Off by
+    /// A secondary click on a preset picks it: its release reports `PresetEvent::Select`, as a plain click does (under
+    /// `SelectMode::Multi` it first narrows a multiple selection to the preset, with `PresetEvent::Selection`). Off by
     /// default. For a picker without a row menu (`PresetRowMenu::Off`); the context-menu key and a click on a row's
     /// mark never pick.
     #[prop]
@@ -1963,6 +1964,12 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
                     if let Some(key) = key.app::<K>() {
                         let preset = row_of(&key).is_some_and(|at| !rows[at].is_group());
                         if secondary_picks && select != SelectMode::None && clicked && preset && !mods.shift && !mods.cmd {
+                            // A right-click keeps a multiple selection the row is part of; a plain click narrows it to the row.
+                            if held.items.iter().any(|item| *item != key) {
+                                let narrow = SelectionChange::Set(vec![key.clone()]);
+                                held.apply(narrow.clone());
+                                events.push(PresetEvent::Selection(narrow));
+                            }
                             events.push(PresetEvent::Select { key: key.clone(), mods });
                         }
                         menu_target = Some(key);

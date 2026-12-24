@@ -1547,6 +1547,45 @@ fn a_secondary_click_picks_only_with_secondary_picks() {
         fixture.idle(2);
         assert!(picked(&events).is_empty(), "the context-menu key, {view:?}");
     }
+
+    // Under `Multi` with two presets selected, a secondary click on one of them narrows the selection to it, as a
+    // plain click does, and then picks it.
+    for view in [PresetView::Grid, PresetView::List] {
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let seen = events.clone();
+        let rows = PresetSource::new((), PresetFns::new(|_, _| vec![PresetRow::item(ALPHA, "Alpha", 0), PresetRow::item(BETA, "Beta", 0)]));
+        let mut state = PresetState::<u32>::new();
+        let mut fixture = Fixture::new(move |ui| {
+            ui.scope_builder(UiBuilder::new().max_rect(BROWSER), |ui| {
+                let out = PresetBrowser::new("Tips", Bind::bound(&mut state), &rows)
+                    .view_lock(view)
+                    .select(SelectMode::Multi)
+                    .selection(Bind::given(Selection::new(vec![ALPHA, BETA], Some(BETA), Some(ALPHA))))
+                    .row_menu(PresetRowMenu::Off)
+                    .secondary_picks(true)
+                    .show(ui);
+                seen.borrow_mut().extend(out.events);
+            });
+        });
+        fixture.room(vec2(480.0, 320.0)).settle();
+        events.borrow_mut().clear();
+        let at = fixture.by_label("Beta").expect("the preset").rect.center();
+        let button = |pressed| Event::PointerButton { pos: at, button: PointerButton::Secondary, pressed, modifiers: Modifiers::NONE };
+        fixture.frame(vec![Event::PointerMoved(at)]);
+        fixture.frame(vec![button(true)]);
+        fixture.frame(vec![button(false)]);
+        fixture.idle(2);
+        let seen: Vec<String> = events
+            .borrow()
+            .iter()
+            .filter_map(|event| match event {
+                PresetEvent::Selection(SelectionChange::Set(keys)) => Some(format!("set {keys:?}")),
+                PresetEvent::Select { key, .. } => Some(format!("select {key}")),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(seen, [format!("set {:?}", vec![BETA]), format!("select {BETA}")], "Multi, {view:?}");
+    }
 }
 
 /// With `secondary_picks`, a secondary click on a row's mark picks nothing, and neither does one on a row of a browser

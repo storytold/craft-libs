@@ -284,7 +284,9 @@ impl<K: Clone + Eq> ItemSource<Slot<K>> for Rows<'_, K> {
 ///   have no AccessKit node. The link row has the brush icon.
 /// - **Pointer.** A click on a pane row reports `Select` and, if its box is clear, `Enable { on: true }`; the box
 ///   toggles only the flag; the lock toggles only the lock; a click on a switch row toggles it (`Switch`). A press on the row (not its lock)
-///   shows the box pressed.
+///   shows the box pressed. A secondary click on a pane row's label does what a click on it does (`Select`, and
+///   `Enable { on: true }` if its box is clear); on a box, a lock, a switch row or an unavailable row, and from the
+///   context-menu key, it reports nothing.
 /// - **Keys.** One Tab stop. The list's own keys (Up, Down, Home, End, Page Up and Page Down) move the lead; onto a
 ///   pane row it also reports `Select`. Space toggles the lead's box or switch, Shift+Space its lock; Enter selects a
 ///   pane row and turns it on.
