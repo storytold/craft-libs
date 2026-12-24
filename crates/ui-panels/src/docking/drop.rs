@@ -11,7 +11,7 @@ use crate::contract::{Component, Cx, DropMark, DropOperation, DropTarget, NameBe
 use crate::primitives::IconSpec;
 use crate::runtime::drag::{self, DragPreview};
 use crate::runtime::env::{AppValues, EnvValue, EnvView, Label};
-use craft_behavior::dock::{Action, DockEdge, DockPlacement, Layout, Node, Permissions, Target};
+use craft_behavior::dock::{Action, DockEdge, DockPlacement, Layout, Node, PanelPlace, Permissions, Target};
 use craft_behavior::{CancelReason, DockSide};
 use egui::{Context, Id, Pos2, Rect, Vec2};
 use std::hash::Hash;
@@ -452,7 +452,7 @@ impl<P: Clone + Eq + Hash + Send + 'static> DockDropTarget<'_, P> {
                 };
                 return Some(DockDropped { action, mark, beside, then: Vec::new() });
             }
-            if on_unit(self.layout, &spot, &unit) {
+            if on_unit(self.layout, &spot, &unit) || in_place(self.layout, &spot, &unit, self.permissions) {
                 return None;
             }
         }
@@ -544,6 +544,17 @@ impl<P: Clone + Eq + Hash + Send + 'static> DockDropTarget<'_, P> {
         let after = applied(self.layout, &floated.action, self.permissions)?;
         Some(DockDropped { then: follow(&after), ..floated })
     }
+}
+
+/// Whether `spot` is a side edge the dock column of `unit` stands at already: the model takes the drop and it changes
+/// nothing, so a release there leaves the unit where it is.
+fn in_place<P: Clone + Eq + Hash>(layout: &Layout<P>, spot: &DockSpot<P>, unit: &DragUnit<P>, permissions: &dyn Fn(&P) -> Permissions) -> bool {
+    matches!(spot, DockSpot::Edge(DockSide::Start | DockSide::End))
+        && matches!(layout.place(unit.lead()), Some(PanelPlace::Dock { .. }))
+        && spot_action(layout, spot, unit, permissions).is_some_and(|action| {
+            let mut after = layout.clone();
+            after.apply_with_permissions(action, permissions).is_ok() && after.same_arrangement(layout)
+        })
 }
 
 /// Whether `spot` lies on a group that `unit` moves panels out of: a release there that docks nowhere leaves the unit

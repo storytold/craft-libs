@@ -610,7 +610,7 @@ impl<P: Clone + Eq + Hash> Workspace<P> {
                 .chain([column_anchor.map(|anchor| Target::At { anchor, placement: DockPlacement::Column { after: false } })]);
             for to in targets.flatten() {
                 let mut layout = self.layout.clone();
-                let moved = layout.apply_inner(Action::MovePanel { panel: panel.clone(), to }, &|p| permissions(p).is_protected()).is_ok();
+                let moved = layout.apply_inner(Action::MovePanel { panel: panel.clone(), to }, permissions).is_ok();
                 if moved && layout.validate().is_ok() {
                     self.layout = layout;
                     break;
@@ -643,7 +643,7 @@ impl<P: Clone + Eq + Hash> Workspace<P> {
                 PanelPlace::Node(_) => Target::At { anchor, placement: DockPlacement::Split(DockSide::Start) },
             };
             let mut layout = self.layout.clone();
-            if layout.apply_inner(Action::MovePanel { panel, to }, &|p| permissions(p).is_protected()).is_ok() && layout.validate().is_ok() {
+            if layout.apply_inner(Action::MovePanel { panel, to }, permissions).is_ok() && layout.validate().is_ok() {
                 self.layout = layout;
             }
         }

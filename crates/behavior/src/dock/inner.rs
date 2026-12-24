@@ -20,8 +20,8 @@ use super::{
 };
 
 impl<P: Clone + Eq + Hash> Layout<P> {
-    /// `canvas` is the protected-panel test an outer edge drop narrows by.
-    pub(super) fn apply_inner(&mut self, action: Action<P>, canvas: &dyn Fn(&P) -> bool) -> Result<(), DockError> {
+    /// `policy` is the panels' permissions, which an outer edge drop goes by ([`Self::insert_moving`]).
+    pub(super) fn apply_inner(&mut self, action: Action<P>, policy: &dyn Fn(&P) -> Permissions) -> Result<(), DockError> {
         match action {
             Action::Move { panel, anchor, placement } => {
                 if panel == anchor {
@@ -41,7 +41,7 @@ impl<P: Clone + Eq + Hash> Layout<P> {
                 }
                 let source = self.source_of(&panel);
                 let entry = self.take(&panel).ok_or(DockError::MissingPanel)?;
-                self.insert(entry, source, &anchor, placement, canvas)
+                self.insert(entry, source, &anchor, placement, policy)
             }
             Action::Float { panel, rect } => {
                 // A window's only panel keeps the window's id.
@@ -50,7 +50,7 @@ impl<P: Clone + Eq + Hash> Layout<P> {
                 // A panel the layout does not hold opens in the new window.
                 let entry = self.take(&panel).unwrap_or(StackEntry { panel: panel.clone(), open: true, height: None });
                 let moving = Moving { id: lone, ..Moving::panel(entry.panel, source) };
-                self.insert_moving(moving, Target::Float { rect, edge: None }, canvas)
+                self.insert_moving(moving, Target::Float { rect, edge: None }, policy)
             }
             Action::Close { panel } => self.take(&panel).map(|_| ()).ok_or(DockError::MissingPanel),
             Action::Activate { panel } => {
@@ -83,11 +83,11 @@ impl<P: Clone + Eq + Hash> Layout<P> {
             }
             Action::Open { panel, anchor } => {
                 if self.contains(&panel) {
-                    return self.apply_inner(Action::Activate { panel }, canvas);
+                    return self.apply_inner(Action::Activate { panel }, policy);
                 }
                 let entry = StackEntry { panel, open: true, height: None };
                 if let Some(anchor) = anchor {
-                    self.insert(entry, (Column::new(Vec::new()), false), &anchor, DockPlacement::Tab { before: None }, canvas)
+                    self.insert(entry, (Column::new(Vec::new()), false), &anchor, DockPlacement::Tab { before: None }, policy)
                 } else if self.root.is_none() {
                     self.root = Some(Node::Tabs { panels: vec![entry.panel], active: 0 });
                     Ok(())
@@ -97,14 +97,14 @@ impl<P: Clone + Eq + Hash> Layout<P> {
             }
             Action::OpenAt { panel, anchor, placement } => {
                 if self.contains(&panel) {
-                    return self.apply_inner(Action::Move { panel, anchor, placement }, canvas);
+                    return self.apply_inner(Action::Move { panel, anchor, placement }, policy);
                 }
                 if let DockPlacement::Tab { before: Some(before) } = &placement
                     && !self.same_group(before, &anchor)
                 {
                     return Err(DockError::MissingTarget);
                 }
-                self.insert(StackEntry { panel, open: true, height: None }, (Column::new(Vec::new()), false), &anchor, placement, canvas)
+                self.insert(StackEntry { panel, open: true, height: None }, (Column::new(Vec::new()), false), &anchor, placement, policy)
             }
             Action::MoveFloating { panel, rect, edge } => {
                 if !valid_rect(rect) {
@@ -146,18 +146,18 @@ impl<P: Clone + Eq + Hash> Layout<P> {
                     return Ok(());
                 }
                 let moving = self.take_unit(panel, unit)?;
-                self.insert_moving(moving, to.clone(), canvas)
+                self.insert_moving(moving, to.clone(), policy)
             }
             Action::StepGroup { panel, up } => {
-                let (anchor, placement) = self.step_target(&panel, up, canvas)?;
-                self.apply_inner(Action::MoveGroup { panel, to: Target::At { anchor, placement } }, canvas)
+                let (anchor, placement) = self.step_target(&panel, up, &|p| policy(p).is_protected())?;
+                self.apply_inner(Action::MoveGroup { panel, to: Target::At { anchor, placement } }, policy)
             }
             Action::MovePanel { panel, to } => match to {
-                Target::At { anchor, placement } => self.apply_inner(Action::Move { panel, anchor, placement }, canvas),
+                Target::At { anchor, placement } => self.apply_inner(Action::Move { panel, anchor, placement }, policy),
                 to => {
                     let source = self.source_of(&panel);
                     let entry = self.take(&panel).ok_or(DockError::MissingPanel)?;
-                    self.insert_moving(Moving::panel(entry.panel, source), to, canvas)
+                    self.insert_moving(Moving::panel(entry.panel, source), to, policy)
                 }
             },
             Action::Restore { panel, location } => {
@@ -357,7 +357,7 @@ impl<P: Clone + Eq + Hash> Layout<P> {
         source: (Column<P>, bool),
         anchor: &P,
         placement: DockPlacement<P>,
-        canvas: &dyn Fn(&P) -> bool,
+        policy: &dyn Fn(&P) -> Permissions,
     ) -> Result<(), DockError> {
         let place = self.place(anchor).ok_or(DockError::MissingTarget)?;
         let Some(path) = place
@@ -365,7 +365,7 @@ impl<P: Clone + Eq + Hash> Layout<P> {
             .filter(|_| !matches!(placement, DockPlacement::Group { .. } | DockPlacement::Column { .. } | DockPlacement::Edge(_)))
             .map(<[bool]>::to_vec)
         else {
-            return self.insert_moving(Moving::panel(entry.panel, source), Target::At { anchor: anchor.clone(), placement }, canvas);
+            return self.insert_moving(Moving::panel(entry.panel, source), Target::At { anchor: anchor.clone(), placement }, policy);
         };
         let root = self.root.as_mut().ok_or(DockError::MissingTarget)?;
         if let DockPlacement::Split(zone) = placement

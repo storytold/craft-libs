@@ -64,7 +64,8 @@ pub enum DockPlacement<P> {
     /// `Layout::apply_with_permissions`) narrows the part to the canvas column: where neither
     /// side of a side-by-side split is a dock and only one holds a protected panel, that side;
     /// for `Top` (`Bottom`), also the first (last) row of a split of rows when only that row
-    /// holds one. `Center` is invalid.
+    /// holds one. At `Start` and `End`, panels with [`Permissions::side_edge_columns`] take a dock column there instead
+    /// of a frame. `Center` is invalid.
     Edge(DockSide),
 }
 
