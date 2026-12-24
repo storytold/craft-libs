@@ -287,12 +287,14 @@ fn layer_clicks_apply_with_shift_and_ignore_alt() {
     fixture.idle(4).hold(Modifiers::NONE);
     assert_eq!(std::mem::take(&mut state.borrow_mut().1), vec![TextStyleAction::apply(2, false)], "the overrides stay");
 
-    // A click into a window that just took the focus names no modifiers though the key is held.
+    // A window that just took the focus hears of the held key only after the click, whose events name none. The key goes
+    // in as its own event, since the fixture would add a key it holds to the click.
     for (held, ran) in [(Modifiers::ALT, vec![]), (Modifiers::SHIFT, vec![TextStyleAction::apply(2, false)])] {
         state.borrow_mut().0 = Selection::single(1);
         fixture.advance(1.0).frame(vec![pointer::moved(at)]);
-        fixture.hold(held).frame(vec![button(at, true, Modifiers::NONE), button(at, false, Modifiers::NONE)]);
-        fixture.idle(4).hold(Modifiers::NONE);
+        fixture.frame(vec![button(at, true, Modifiers::NONE)]);
+        fixture.frame(vec![button(at, false, Modifiers::NONE), egui::Event::ModifiersChanged(held)]);
+        fixture.idle(4).frame(vec![egui::Event::ModifiersChanged(Modifiers::NONE)]);
         let selected = if ran.is_empty() { 1 } else { 2 };
         assert_eq!(std::mem::take(&mut state.borrow_mut().1), ran, "{held:?} held");
         assert_eq!(state.borrow().0.items, [selected], "{held:?} held");
