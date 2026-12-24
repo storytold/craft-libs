@@ -110,6 +110,18 @@ All crates share the workspace version. See [the versioning policy](docs/version
   chrome has another track, where Tokyo Night light stays a little under the minimum. Apps that leave `ScrollBarRest` at
   `Thin` see no change.
 
+### craft-font-instructions: older Chinese and Japanese fonts are drawn with their strokes in place
+
+- A new crate draws glyph outlines in font units and runs the TrueType instructions of the fonts that skrifa lists as
+  needing them, such as DFKai-SB and MingLiU. These fonts store a character as strokes that the instructions move into
+  place, and without them the strokes are scattered. The outlines of other fonts and all advance widths are unchanged.
+- `craft-font-catalog`'s `FontOutline`, the Type 42 fonts of `craft-ps` and the outline measurements of
+  `craft-font-manager`'s Appearance filter use it. No call changes.
+- The time these instructions can take is limited, for one glyph and for one EPS file. A glyph over a limit is drawn
+  without them, as before.
+- The instructions run in `vendor/craft-skrifa`, a copy of skrifa 0.47.0 that also limits the work of a single
+  instruction. Apps get it with `craft-font-instructions` and need no `[patch]` entry for it.
+
 ### craft-ui-contract: a slow second click on a tile without a caption opens no rename field
 
 - In a tile grid that renames in place, two slow clicks on a tile without a caption (a swatch, a brush) used to open a
