@@ -375,7 +375,12 @@ impl Mirror {
         }
         attr(e, "role", kind);
         attr(e, "aria-label", n.label());
-        attr(e, "aria-description", n.description());
+        // ARIA gives a button no value, and `aria-label` hides its text, so a button's text value leads its description.
+        let value = n.value().filter(|_| kind == Some("button") && now.is_none());
+        match (value, n.description()) {
+            (Some(value), Some(description)) => attr(e, "aria-description", Some(&format!("{value}. {description}"))),
+            (value, description) => attr(e, "aria-description", value.or(description)),
+        }
         attr(e, "inert", n.is_hidden().then_some(""));
         attr(e, "aria-hidden", n.is_hidden().then_some("true"));
         attr(e, "aria-disabled", n.is_disabled().then_some("true"));

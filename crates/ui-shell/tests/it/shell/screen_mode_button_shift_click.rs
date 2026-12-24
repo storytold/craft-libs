@@ -124,6 +124,10 @@ fn the_face_and_the_value_follow_the_mode() {
         icons.push(icon);
         fixture.key(Key::F, Modifiers::NONE).idle(3);
     }
+    // A bound mode may lie outside the modes the shell cycles through.
+    let (fixture, _) = rig(ScreenMode::Focus);
+    let button = fixture.by_label("Cycle Screen Mode").expect("screen mode button");
+    assert_eq!(fixture.tree().value_of(button.node), Some("Focus Screen Mode"));
 }
 
 #[trial]

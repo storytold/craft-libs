@@ -177,6 +177,8 @@ struct Laid {
     resolved: Vec<Option<Arc<ResolvedCommand>>>,
     /// The click command as resolved, when the button has one.
     click: Option<Arc<ResolvedCommand>>,
+    /// The label of the `current` command as resolved.
+    current: Option<Arc<str>>,
     /// The host's title for the face, resolved, when it supplies a non-empty one.
     title: Option<Arc<str>>,
     shown: usize,
@@ -254,6 +256,11 @@ pub struct FlyoutButton<'a, T: Value + 'static> {
     /// mode button shows the current mode. Has no effect without `click`, nor while the button shows its `idle_icon`.
     #[prop(into)]
     face_icon: Option<IconId>,
+    /// The command of the state a button with a `click` command stands in, as a mode button's current mode: its label is
+    /// the button's accessible value. It need not be one of the tools. Has no effect without `click`, nor while the
+    /// button shows its `idle_icon`.
+    #[prop(into)]
+    current: Option<CommandRef>,
     /// A right click selects the shown tool as well as opening the flyout.
     #[prop(flag)]
     context_selects: bool,
@@ -302,6 +309,7 @@ impl<'a, T: Value + 'static> FlyoutButton<'a, T> {
             lead_row: None,
             idle_icon: None,
             face_icon: None,
+            current: None,
             context_selects: false,
             reveal_row: None,
             row_keys: None,
@@ -387,6 +395,7 @@ impl<'a, T: Value + 'static> FlyoutButton<'a, T> {
         Laid {
             resolved,
             click: self.click.clone().and_then(|command| cx.resolve_command(command)),
+            current: self.current.clone().and_then(|command| cx.resolve_command(command)).map(|resolved| resolved.label.clone()),
             title: title.map(|title| Arc::from(title.as_str())),
             shown: self.shown_at(),
         }
@@ -693,12 +702,12 @@ impl<T: Value + 'static> Component for FlyoutButton<'_, T> {
         if let Some(hint) = resolved.and_then(|resolved| resolved.hint.as_ref()) {
             access.description(hint.as_ref().to_owned());
         }
-        // A click command names the button, so the shown row, the current one, is the button's value.
+        // A click command names the button, so its current state is the button's value.
         if self.click.is_some()
             && !idle
-            && let Some(shown) = laid.and_then(|laid| laid.resolved.get(laid.shown)).and_then(Option::as_deref)
+            && let Some(current) = laid.and_then(|laid| laid.current.as_ref())
         {
-            access.value(shown.label.as_ref().to_owned());
+            access.value(current.as_ref().to_owned());
         }
         // The face covers the whole button, so the button's own node is the face's node. The corner mark is the
         // pointer's and has no node: the button's node reports the flyout open or closed and serves Expand and Collapse.
