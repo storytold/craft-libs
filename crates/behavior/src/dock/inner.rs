@@ -315,8 +315,8 @@ impl<P: Clone + Eq + Hash> Layout<P> {
 
     /// Where [`Action::Open`] without an anchor puts an absent `panel` in a layout with a root:
     /// the end of the first shown dock group that accepts tabs, in the end-side dock if one has
-    /// such a group, else a new frame at the end edge of the docked area. A panel that shares no column
-    /// ([`Permissions::shares_column`]) joins no group.
+    /// such a group, else a new frame at the end edge of the docked area, or a dock column there for a panel with
+    /// [`Permissions::side_edge_columns`]. A panel that shares no column ([`Permissions::shares_column`]) joins no group.
     pub(super) fn open_place(&self, panel: &P, permissions: impl Fn(&P) -> Permissions) -> Option<(P, DockPlacement<P>)> {
         let docked: Vec<(&P, PanelPlace)> = self
             .panels()

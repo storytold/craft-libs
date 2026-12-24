@@ -701,6 +701,21 @@ fn a_side_edge_drop_makes_a_dock_column_for_panels_that_ask_for_one() {
     assert!(!node(&old, 6) && node(&old, 5), "{old:?}");
 }
 
+/// A column at the theme's width moved to the side edge it stands at keeps that width instead of its neighbour's.
+#[test]
+fn a_column_moved_to_its_own_side_edge_keeps_its_width() {
+    let columns = vec![Column::new(vec![g(&[2], 0)]).with_width(180.0), Column::new(vec![g(&[5], 0)])];
+    let split = Node::split(Axis::X, SplitSize::FixedSecond(300.0), tabs(&[1], 0), Node::dock(DockEdge::End, columns));
+    let before = Layout::new(Some(split), Vec::new());
+    let policy = |p: &u32| if *p == 1 { Permissions::PROTECTED } else { Permissions::ALL.side_edge_columns(true) };
+    let edge = || DockPlacement::Edge(DockSide::End);
+    for action in [Action::move_beside(5, 1, edge()), Action::move_group(5, Target::at(1, edge())), Action::move_column(5, Target::at(1, edge()))] {
+        let mut layout = before.clone();
+        layout.apply_with_permissions(action, policy).unwrap();
+        assert_eq!(layout, before);
+    }
+}
+
 /// A location whose anchor, sibling and tab-before name `anchor`.
 fn recorded(layout: &Layout<u32>, anchor: u32) -> craft_behavior::dock::Location<u32> {
     let mut location = layout.location(&5).unwrap();
