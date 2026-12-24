@@ -77,19 +77,33 @@ thread_local! {
 
 #[derive(Default)]
 struct WindowStack {
-    step: u64,
+    step: i64,
     windows: Vec<(ViewportId, StackWindow)>,
 }
 
 struct StackWindow {
     visible: bool,
     level: egui::WindowLevel,
-    raised: Option<u64>,
+    /// The place in the stack, from the bottom up: the level, then the step that put the window at that level. `None`
+    /// while the window is hidden.
+    raised: Option<(i8, i64)>,
 }
 
 impl StackWindow {
-    fn record_raise(&mut self, step: u64) {
-        self.raised = (self.visible && self.level == egui::WindowLevel::AlwaysOnTop).then_some(step);
+    /// The window shows or takes its level: it comes in front of the windows there, or goes behind them all at the bottom
+    /// level.
+    fn record_raise(&mut self, step: i64) {
+        self.place(if self.level == egui::WindowLevel::AlwaysOnBottom { -step } else { step });
+    }
+
+    /// The window stands at `at` among the windows at its level, a higher one in front.
+    fn place(&mut self, at: i64) {
+        let rank = match self.level {
+            egui::WindowLevel::AlwaysOnBottom => -1,
+            egui::WindowLevel::Normal => 0,
+            egui::WindowLevel::AlwaysOnTop => 1,
+        };
+        self.raised = self.visible.then_some((rank, at));
     }
 }
 
@@ -176,8 +190,9 @@ fn os_opens(id: ViewportId, builder: &ViewportBuilder) {
     });
 }
 
-/// A window comes to the front when shown at the topmost level or raised to it while visible. All commands in one
-/// pass's output have the same step because their order between windows is undefined.
+/// A window comes to the front of its level when it is shown or takes that level while visible; at the bottom level it
+/// goes behind the others. All commands in one pass's output have the same step because their order between windows is
+/// undefined.
 fn os_stacks<'a>(commands: impl IntoIterator<Item = (ViewportId, &'a ViewportCommand)>) {
     STACK.with(|stack| {
         let WindowStack { step, windows } = &mut *stack.borrow_mut();
@@ -228,8 +243,9 @@ fn has_own_facts(ctx: &Context, ids: egui::ViewportIdPair) -> bool {
 
 /// Patches the window of `ids.this` with `builder`, as an integration does before the child's pass: the fields that
 /// changed go to the window as commands. The first builder opens the window; one with its own facts ([`has_own_facts`])
-/// opens where the builder puts it, with focus unless the builder opens it inactive.
-fn patch_window(ctx: &Context, ids: egui::ViewportIdPair, builder: ViewportBuilder) {
+/// opens where the builder puts it, with focus unless the builder opens it inactive. Returns the moves among the commands,
+/// which the window system carries out after the child's pass: the pass's input reads the window where it was before.
+fn patch_window(ctx: &Context, ids: egui::ViewportIdPair, builder: ViewportBuilder) -> Vec<ViewportCommand> {
     let id = ids.this;
     let commands = BUILDERS.with(|kept| {
         let mut kept = kept.borrow_mut();
@@ -255,12 +271,18 @@ fn patch_window(ctx: &Context, ids: egui::ViewportIdPair, builder: ViewportBuild
         }
     });
     os_stacks(commands.iter().map(|command| (id, command)));
+    let mut moves = Vec::new();
     COMMANDS.with(|kept| {
         for command in commands {
-            os_applies(id, &command);
+            if matches!(command, ViewportCommand::OuterPosition(_)) {
+                moves.push(command.clone());
+            } else {
+                os_applies(id, &command);
+            }
             kept.borrow_mut().push((id, command));
         }
     });
+    moves
 }
 
 /// The window OS files hover over and drop on in [`Windows::frame_with_files`].
@@ -312,7 +334,7 @@ fn render_child(ctx: &Context, viewport: egui::ImmediateViewport<'_>) {
         });
         return;
     }
-    patch_window(ctx, viewport.ids, viewport.builder);
+    let moves = patch_window(ctx, viewport.ids, viewport.builder);
     let mut callback = viewport.viewport_ui_cb;
     let this = viewport.ids.this;
     let mut events: Vec<Event> = CHILD_EVENTS.with(|events| {
@@ -355,6 +377,9 @@ fn render_child(ctx: &Context, viewport: egui::ImmediateViewport<'_>) {
     input.viewports.insert(viewport.ids.this, info);
     let mut output = ctx.run_ui(input, |ui| callback(ui));
     paint_textures(viewport.ids.this, &mut output.textures_delta);
+    for command in &moves {
+        os_applies(this, command);
+    }
     keep_commands(&output);
     keep_tree(&mut output, viewport.ids.this);
 }
@@ -540,8 +565,8 @@ impl Windows {
         facts_of(viewport)
     }
 
-    /// Whether `window`, one that stands above the ordinary windows, came to the front of those after `other` did. Two
-    /// that came in one pass's output have no order, so neither is in front.
+    /// Whether `window` stands in front of `other`: at a higher level, or at the same one and raised there later. Two that
+    /// one pass's output raised have no order, so neither is in front.
     pub fn in_front(&self, window: ViewportId, other: ViewportId) -> bool {
         let came = |id: ViewportId| STACK.with(|stack| stack.borrow().windows.iter().find(|(held, _)| *held == id).map(|(_, window)| window.raised));
         came(window).zip(came(other)).is_some_and(|(window, other)| window > other)
@@ -549,8 +574,16 @@ impl Windows {
 
     /// Focuses the child `viewport`'s window and unfocuses every other child's, overriding the focus in
     /// [`child_info`](Self::child_info): from the next frame on their facts say so, and each open window whose focus
-    /// changed gets `Event::WindowFocused`.
+    /// changed gets `Event::WindowFocused`. The window comes in front of the others at its level, as a click on it
+    /// brings it.
     pub fn focus(&self, viewport: ViewportId) {
+        STACK.with(|stack| {
+            let WindowStack { step, windows } = &mut *stack.borrow_mut();
+            *step += 1;
+            if let Some((_, window)) = windows.iter_mut().find(|(held, _)| *held == viewport) {
+                window.place(*step);
+            }
+        });
         let mut open = CHILDREN.with(|children| children.borrow().clone());
         if !open.contains(&viewport) {
             open.push(viewport);
