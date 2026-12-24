@@ -259,6 +259,85 @@ fn a_shape_without_an_extent_reads_no_picture_for_its_tiles() {
     assert!(d.warnings.is_empty() && shapes(&d)[0].tiles.is_none(), "{:?}", d.warnings);
 }
 
+/// The shape of the one group on the page.
+fn grouped(d: &Drawing) -> &Shape {
+    let [Object::Group { objects, .. }] = d.pages[0].layers[0].objects.as_slice() else { panic!("{:?}", d.pages) };
+    let [Object::Shape(s)] = objects.as_slice() else { panic!("{objects:?}") };
+    s
+}
+
+/// The matrix of a linked group moves and doubles the shape in it. Its tiles start at the corner
+/// of the box it has then, keep their size unless that is a share of the box, and stay upright.
+#[test]
+fn tiles_start_at_the_corner_a_linked_groups_matrix_gives_the_shape() {
+    let v = V(1200);
+    let double = Some([2.0, 0.0, 0.0, 2.0, 100.0, -30.0]);
+    let at = |size, flags, bounds| {
+        let fill = v.tiles(1, Tile { picture: 9, size, flags, ..Tile::default() }, Some(inks()));
+        let linked = synth::linked_group(v, 15, double, bounds, vec![shape(v, 72.0, 36.0, AT)]);
+        read(&drawing(1200, fill, vec![pattern()], vec![linked]), Limits::default()).unwrap()
+    };
+    let changes = vec![Warning::UnsupportedFills];
+    for (size, flags, first, warnings) in [
+        (SIZE, 0, [300.0, 70.0, 336.0, 88.0], vec![]),
+        ([50, 25], 4, [300.0, 70.0, 372.0, 88.0], vec![]),
+        // Tiles that change with the shape, which only the group's matrix scales, are named.
+        (SIZE, 1, [300.0, 70.0, 336.0, 88.0], changes),
+    ] {
+        let d = at(size, flags, None);
+        assert_eq!(d.warnings, warnings, "{size:?} {flags}");
+        let placed = grouped(&d);
+        near(corners(placed.tiles.as_ref().unwrap()), first);
+        let [a, _, _, d, e, f] = placed.matrix.0;
+        near([a, d, e, f], [2.0, 2.0, 300.0, 70.0]);
+    }
+    // A shape that already lies at the group's box stays there, and so do its tiles.
+    let d = at(SIZE, 1, Some([100.0, 86.0, 172.0, 50.0]));
+    assert!(d.warnings.is_empty(), "{:?}", d.warnings);
+    near(corners(grouped(&d).tiles.as_ref().unwrap()), [100.0, 50.0, 136.0, 68.0]);
+}
+
+/// The curves of a shape with tiles count each time a linked group moves it. Past the limit its
+/// tiles are left out, with a warning, and the linked groups after that still move it.
+#[test]
+fn tiles_past_the_limit_do_not_keep_a_linked_group_from_moving_the_shape() {
+    let v = V(1200);
+    let fill = v.tiles(1, Tile { picture: 9, size: SIZE, ..Tile::default() }, Some(inks()));
+    let mut node = shape(v, 72.0, 36.0, AT);
+    for _ in 0..3 {
+        node = synth::linked_group(v, 15, Some([1.0, 0.0, 0.0, 1.0, 10.0, 0.0]), None, vec![node]);
+    }
+    let file = drawing(1200, fill, vec![pattern()], vec![node]);
+    // Each of the three groups measures a subpath of four lines.
+    for (coordinates, warnings) in [(15, vec![]), (14, vec![Warning::TooDeep]), (9, vec![Warning::TooDeep])] {
+        let d = read(&file, Limits { coordinates, ..Limits::default() }).unwrap();
+        let mut objects = &d.pages[0].layers[0].objects;
+        while let [Object::Group { objects: inner, .. }] = objects.as_slice() {
+            objects = inner;
+        }
+        let [Object::Shape(s)] = objects.as_slice() else { panic!("{objects:?}") };
+        let [sx, _, _, sy, x, y] = s.matrix.0;
+        near([sx, sy, x, y], [1.0, 1.0, 130.0, 50.0]);
+        assert_eq!(s.tiles.is_some(), warnings.is_empty(), "{coordinates}");
+        assert_eq!(d.warnings, warnings, "{coordinates}");
+    }
+}
+
+#[test]
+fn tiles_past_what_a_number_holds_are_left_out_with_a_warning() {
+    let v = V(1200);
+    let fill = v.tiles(1, Tile { picture: 9, size: SIZE, ..Tile::default() }, Some(inks()));
+    let far = [f64::MAX, 0.0, 0.0, 1.0, 0.0, 0.0];
+    // By the shape's own matrix, and by the one of a linked group around it.
+    let d = read(&drawing(1200, fill.clone(), vec![pattern()], vec![shape(v, 72.0, 36.0, far)]), Limits::default()).unwrap();
+    assert_eq!(d.warnings, vec![Warning::UnsupportedFills]);
+    assert!(shapes(&d)[0].tiles.is_none());
+    let linked = synth::linked_group(v, 15, Some(far), None, vec![shape(v, 72.0, 36.0, AT)]);
+    let d = read(&drawing(1200, fill, vec![pattern()], vec![linked]), Limits::default()).unwrap();
+    assert_eq!(d.warnings, vec![Warning::UnsupportedFills]);
+    assert!(grouped(&d).tiles.is_none());
+}
+
 #[test]
 fn a_bitmap_object_does_not_take_tiles() {
     let v = V(1300);

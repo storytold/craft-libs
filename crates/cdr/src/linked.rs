@@ -4,6 +4,7 @@ use crate::Warning;
 use crate::limits::Budget;
 use crate::model::{Geometry, Guideline, Matrix, Object, Pt, Segment};
 use crate::riff::push;
+use crate::tiles;
 
 /// A linked group.
 pub(crate) struct Linked {
@@ -69,20 +70,29 @@ impl Linked {
         }
         let mut stack: Vec<&mut Object> = objects.iter_mut().collect();
         while let Some(o) = stack.pop() {
-            let matrix = match o {
-                Object::Shape(s) => &mut s.matrix,
-                Object::Image(i) => &mut i.matrix,
-                Object::Text(t) => &mut t.matrix,
+            let shape = match o {
+                Object::Shape(s) => s,
+                Object::Clip { container, objects } => {
+                    stack.extend(objects);
+                    container
+                }
+                Object::Image(i) => {
+                    i.matrix = self.matrix.after(&i.matrix);
+                    continue;
+                }
+                Object::Text(t) => {
+                    t.matrix = self.matrix.after(&t.matrix);
+                    continue;
+                }
                 Object::Group { objects, .. } => {
                     stack.extend(objects);
                     continue;
                 }
-                Object::Clip { container, objects } => {
-                    stack.extend(objects);
-                    &mut container.matrix
-                }
             };
-            *matrix = self.matrix.after(matrix);
+            shape.matrix = self.matrix.after(&shape.matrix);
+            // Tiles start at the corner of the shape's box and keep their own size and direction
+            // (R89), so the matrix does not apply to them.
+            tiles::follow(shape, budget, warn);
         }
         let [a, b, c, d, ..] = self.matrix.0;
         for g in guides {

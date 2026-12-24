@@ -979,15 +979,17 @@ impl<'a, 'b> Ctx<'a, 'b> {
     }
 
     /// The tiles of fill `t` on the shape that `matrix` places `geometry` as (R89). `None` for a
-    /// fill whose picture the file does not hold or that can't be read, with a warning, and for a
-    /// shape without the extent its tiles are sized by.
+    /// fill whose picture the file does not hold or that can't be read, or whose tiles lie past
+    /// what an f64 holds, with a warning, and for a shape without the extent its tiles are sized
+    /// by.
     fn tiles(&mut self, t: TileFill, geometry: &Geometry, matrix: &Matrix) -> Option<Tiles> {
         // Sized before its picture is decoded, which takes from the read's bitmap limits.
-        let first = tiles::first(t.size, geometry, matrix)?;
-        let [a, b, c, d, _, _] = matrix.0;
-        // Nothing public shows how tiles that change with the shape look on one that is turned or
-        // scaled.
-        if t.transforms && [a, b, c, d] != [1.0, 0.0, 0.0, 1.0] {
+        let Ok(first) = tiles::first(t.size, geometry, matrix) else {
+            push(self.warn, Warning::UnsupportedFills);
+            return None;
+        };
+        let first = first?;
+        if t.transforms && tiles::turns_or_scales(matrix) {
             push(self.warn, Warning::UnsupportedFills);
         }
         let (raster, mono) = match t.source {
@@ -1005,7 +1007,7 @@ impl<'a, 'b> Ctx<'a, 'b> {
                 (raster, mono)
             }
         };
-        Some(Tiles { matrix: tiles::place(first, &raster), raster, mono })
+        Some(Tiles { matrix: tiles::place(first, &raster), raster, mono, size: t.size, transforms: t.transforms })
     }
 
     /// The picture of the two-color pattern `id`, decoded once however many shapes it fills; the

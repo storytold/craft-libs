@@ -48,9 +48,11 @@ warning.
 Tiles keep their size and stay upright on a shape that is turned or scaled. A fill whose tiles
 start elsewhere, whose next row or column is moved along, that is mirrored, or that is set to
 change with its shape on one that is turned or scaled, reads as plain tiles with the
-unsupported-fills warning. A texture whose bitmap the file does not hold, and tiles on text or on
-a bitmap, are left out with that warning. The `.cdr` writer refuses a drawing with tiles, and the
-`.cmx` writer leaves them out and reports it.
+unsupported-fills warning. The matrix of a linked group places the shape, and the tiles then start
+at the corner of its box there. A texture whose bitmap the file does not hold, tiles on text or on
+a bitmap, and tiles whose place is past what a 64-bit float holds are left out with that warning.
+The `.cdr` writer refuses a drawing with tiles, and the `.cmx` writer leaves them out and reports
+it.
 
 Text before version 7 and from version 16, bitmaps before version 6 and in other color models,
 linked groups that hold no objects (blends, drop shadows, extrusions), B-spline curves, fountain,

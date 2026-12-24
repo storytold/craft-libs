@@ -3,6 +3,8 @@
 
 use std::sync::Arc;
 
+use crate::records::TileSize;
+
 /// A point in points.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Pt {
@@ -183,6 +185,10 @@ pub struct Tiles {
     /// The colors of a 1-bit picture's pixels: a two-color pattern's two colors, or black and
     /// white. `None` for other color models.
     pub mono: Option<Mono>,
+    /// The size the file gives each tile, and whether the tiles change with the shape: what places
+    /// the tiles again when a linked group moves the shape (R95).
+    pub(crate) size: TileSize,
+    pub(crate) transforms: bool,
 }
 
 /// How a paragraph's lines line up.
@@ -374,8 +380,8 @@ pub enum Warning {
     /// fills are read as [`Shape::tiles`] from version 6, and give this warning for what is not:
     /// tiles that start away from the corner of the shape's box, whose next row or column is moved
     /// along, that are mirrored or that turned or scaled with the shape, which read as plain tiles; a
-    /// texture or bitmap the file does not hold or in a color model not read; and such a fill on
-    /// text, on a bitmap or in versions before 6.
+    /// texture or bitmap the file does not hold or in a color model not read; tiles whose place is
+    /// past what an f64 holds; and such a fill on text, on a bitmap or in versions before 6.
     UnsupportedFills,
     /// Colors in models not read; shown black.
     UnknownColors,
