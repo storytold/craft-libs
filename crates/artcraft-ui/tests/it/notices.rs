@@ -146,15 +146,16 @@ fn a_notice_takes_no_focus_and_leaves_its_focus_to_refresh() {
 #[trial]
 fn the_focus_stays_in_the_panel_of_the_notice_that_had_it() {
     let mut rig = AccountRig::new(Shows::TwoRows, unknown());
-    let lower = |rig: &AccountRig| {
-        let refresh = rig.fixture.by_role(Role::BUTTON).into_iter().filter(|button| rig.fixture.tree().name_of(button.node) == Some("Refresh"));
-        refresh.max_by(|a, b| a.rect.top().total_cmp(&b.rect.top())).expect("a Refresh button")
+    let lower = |rig: &AccountRig, role: Role| {
+        let refresh = rig.fixture.by_role(role).into_iter().filter(|button| rig.fixture.tree().name_of(button.node) == Some("Refresh"));
+        refresh.max_by(|a, b| a.rect.top().total_cmp(&b.rect.top())).expect("a Refresh")
     };
-    // The last Refresh on screen is the lower notice's own action.
-    let action = lower(&rig);
+    // The notice's own Refresh is a link, the row's a button.
+    let action = lower(&rig, Role::LINK);
     rig.fixture.access(AccessActionKind::Focus, &action).settle();
+    assert_eq!(focused_key(rig.fixture.tree()), action.node);
     rig.set(known(512));
-    let row = lower(&rig);
+    let row = lower(&rig, Role::BUTTON);
     assert_eq!(focused_key(rig.fixture.tree()), row.node, "the lower panel's Refresh has the focus");
 }
 

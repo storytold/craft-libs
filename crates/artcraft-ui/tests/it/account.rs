@@ -162,5 +162,7 @@ fn long_translations_stay_inside_a_narrow_panel() {
         let buy = find(&fixture, "Zusätzliches Guthaben jetzt auf der Webseite kaufen").rect;
         assert!(refresh.right() <= panel.right() && buy.right() <= panel.right(), "{refresh:?} and {buy:?} in {panel:?}");
         assert!(above(refresh, buy) && !inside(buy, refresh), "the controls do not overlap");
+        let cut = |text: &str| fixture.texts().iter().any(|painted| painted.elided && painted.text.starts_with(text));
+        assert!(!cut("Guthaben") && !cut("123"), "a line too short for all of it wraps instead of cutting words");
     }
 }

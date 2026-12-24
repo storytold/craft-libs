@@ -18,7 +18,7 @@
 //! keyboard is the person's and is reported. An injected press can still cancel a dialog or dismiss a notice.
 //!
 //! ```ignore
-//! let shown = AccountPage::new(APP_NAME,&account, Installation::Shared, &mut notices).show(ui);
+//! let shown = AccountPage::new(APP_NAME, &account, Installation::Shared, &mut notices).show(ui);
 //! match shown {
 //!     Some(AccountAction::SignIn) => dialogs.open(SignInDialog::new(APP_NAME)),
 //!     Some(AccountAction::Open(page)) => links.open(address_of(page)),
