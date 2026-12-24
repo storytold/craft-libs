@@ -816,7 +816,11 @@ pub(crate) fn paint_face<C: Show>(
     debug_assert!(common.tooltip.is_none(), "a face instance carries no tooltip; use `PartBuilder::tooltip`");
     let step1 = steps::env(&ctx, env, &common, steps::variants::<C>(common.variant, env), |command| face.command_enabled(command));
     let scx = steps::style_cx(&ctx, env, &step1);
-    let scx = source.ink.map_or(scx, |ink| scx.hosted(ink, source.muted));
+    let scx = match source.ink {
+        Some(ink) if source.on_fill => scx.hosted_on_fill(ink),
+        Some(ink) => scx.hosted(ink, source.muted),
+        None => scx,
+    };
     let style = steps::style::<C>(&ctx, &scx, face.style_key());
     let id = face_id(source.id, part);
     let resolved = steps::resolved(id, &step1, &common);
