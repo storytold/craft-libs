@@ -25,6 +25,17 @@ All crates share the workspace version. See [the versioning policy](docs/version
   network shares), over an empty file that holds the name. They copied the content into the new file, so a reader could
   see a part of it, and a crash could leave a part. The copy stays for a volume that refuses the rename too.
 
+### craft-print: list every paper size of a Windows printer
+
+- `windows_paper_sizes(printer)` lists the sizes in the driver's PrintCapabilities as `WindowsPaperSize`, up to 1024.
+  Sides under 1 inch are included, and no margins are read. A custom size, the PostScript custom size included, has the
+  size of the paper in the user's Printing Preferences and is marked `custom`. It is left out when the driver gives no
+  usable size for those settings, and a roll is left out when their paper does not have its fixed side. Sizes with a
+  side that is missing, zero, negative or over 200 inches are left out too. It returns `None` on other systems and when
+  the driver can't be read. `printer_papers`, `windows_paper_choices` and `windows_paper_catalog` give the same
+  results as before.
+- `mac_custom_papers` gives a space for each Unicode line or paragraph separator inside a paper's name.
+
 ### craft-draw, craft-ui-widgets: the transform fields can step by their unit, and a step no longer stalls
 
 - `TransformFields::length_steps` sets what an arrow key, a wheel notch or a scrubbed point changes X, Y and a length W
@@ -275,6 +286,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
   as a pen's samples.
 - It asks again after a tool leaves the tablet, so an airbrush that takes a pen's place reads its wheel.
 - A cursor whose type the driver does not report is still read as a pen.
+
+### craft-vectorcraft-format: version 7 for live hearts, arrows and gears
+
+- `VERSION` is 7, and `LIVE_FIGURE_SINCE` names the first version whose documents may hold VectorCraft's live hearts,
+  arrows and gears. VectorCraft writes them as plain paths for an older version, and a reader of version 6 refuses a
+  version 7 file with `Error::TooNew`.
 
 ### craft-table: a delete in an open cell no longer leaves a selection behind
 
@@ -1880,6 +1897,17 @@ Breaking (migrate as shown):
   must add `max_utf16_units: None` or use `..TextOptions::default()`. Default-based construction is unchanged.
 - Ordinary IME commits record their actual displayed-text splice before deferred accessibility selections replay,
   including commits whose preedit suffix is removed by the budget.
+
+### craft-ui-widgets: document tabs that shrink before they overflow
+
+- New `DocumentTabLook::Fitting`: the default look's tabs, fitted as PhotoCraft asks. Titles stay whole while they
+  fit; short of room the widest tabs shrink first, the shown tab keeping its width, each title cut at its end with an
+  ellipsis and a modified tab's `*` kept after it. A tab shrinks no further than its title's first three letters and
+  the ellipsis; then the last tabs go to the overflow menu, and the first of them peeks out, cut off, before the overflow
+  button, where a click shows it and a dragged tab drops beside it. It keeps its modified mark, which
+  `TabStrip::marks` (`TabMark`, `TabMarks`) gives the strip. `TabKind::peeks_in` says whether a strip does this.
+  The other looks are unchanged.
+- `craft_behavior::fit::fit_each`: tabs that shrink around the selected one, each down to a least width of its own.
 
 ### craft-win32: displays and their colour profiles
 
