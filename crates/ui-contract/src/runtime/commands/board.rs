@@ -332,19 +332,13 @@ impl Reader {
 /// starts a concurrent read while the original may still succeed.
 const PASTE_RETRY_SECS: f64 = 4.0;
 
-/// An in-flight `RequestPaste` acquisition for a viewport.
-#[derive(Clone, Copy)]
-struct PasteAcquisition {
-    sent_at: f64,
-    sent_pass: u64,
-}
-
 /// Clipboard requests waiting for a platform paste event in a viewport.
 #[derive(Default)]
 struct PendingPastes {
     commands: VecDeque<Fired>,
     point: Option<Fired>,
-    acquisition: Option<PasteAcquisition>,
+    /// When the `RequestPaste` still without an answer was sent.
+    acquisition: Option<f64>,
 }
 
 impl PendingPastes {
@@ -354,8 +348,8 @@ impl PendingPastes {
 
     /// Drops the requests of an acquisition that got no answer in time. The clipboard may have changed since, so a later
     /// paste is no answer to them, and the user chooses again.
-    fn retire_failed(&mut self, pass_nr: u64, now: f64) {
-        if self.acquisition.is_some_and(|sent| sent.sent_pass != pass_nr && now - sent.sent_at >= PASTE_RETRY_SECS) {
+    fn retire_failed(&mut self, now: f64) {
+        if self.acquisition.is_some_and(|sent_at| now - sent_at >= PASTE_RETRY_SECS) {
             *self = Self::default();
         }
     }
@@ -2372,14 +2366,13 @@ fn request_paste_with(ctx: &Context, command: &CommandRef, source: FireSource, p
 
 fn enqueue_pending_paste(ctx: &Context, fired: Fired, is_point: bool) {
     let viewport = crate::runtime::egui::clipboard::paste_target(ctx);
-    let pass_nr = pass::pass_nr(ctx, viewport);
     let now = pass::now(ctx);
     let send_now = with(ctx, |board| {
         let pending = board.pending_pastes.entry(viewport).or_default();
-        pending.retire_failed(pass_nr, now);
+        pending.retire_failed(now);
         let send_now = pending.acquisition.is_none();
         if send_now {
-            pending.acquisition = Some(PasteAcquisition { sent_at: now, sent_pass: pass_nr });
+            pending.acquisition = Some(now);
         }
         if is_point {
             pending.point = Some(fired);
@@ -2393,19 +2386,21 @@ fn enqueue_pending_paste(ctx: &Context, fired: Fired, is_point: bool) {
     }
 }
 
-pub(crate) fn has_pending_paste(ctx: &Context, viewport: ViewportId) -> bool {
-    let (pass_nr, now) = (pass::pass_nr(ctx, viewport), pass::now(ctx));
+/// Whether a command waits for the paste the platform delivers in `viewport`. `now` is the time of the frame whose input
+/// is read: a request that got no answer by then has failed.
+pub(crate) fn has_pending_paste(ctx: &Context, viewport: ViewportId, now: f64) -> bool {
     with(ctx, |board| {
         board.pending_pastes.get_mut(&viewport).is_some_and(|pending| {
-            pending.retire_failed(pass_nr, now);
+            pending.retire_failed(now);
             !pending.is_empty()
         })
     })
 }
 
-pub(crate) fn deliver_requested_paste(ctx: &Context, viewport: ViewportId, content: super::ClipContent) {
+/// Hands the paste that arrived in `viewport` to the command that waits for it, and asks again for the next one. `now` as
+/// in [`has_pending_paste`].
+pub(crate) fn deliver_requested_paste(ctx: &Context, viewport: ViewportId, content: super::ClipContent, now: f64) {
     let pass_nr = pass::pass_nr(ctx, viewport);
-    let now = pass::now(ctx);
     let (routed, send_next) = with(ctx, |board| {
         let Some(pending) = board.pending_pastes.get_mut(&viewport) else {
             return (None, false);
@@ -2414,7 +2409,7 @@ pub(crate) fn deliver_requested_paste(ctx: &Context, viewport: ViewportId, conte
         let next = pending.commands.pop_front().or_else(|| pending.point.take());
         let send_next = !pending.is_empty() && pending.acquisition.is_none();
         if send_next {
-            pending.acquisition = Some(PasteAcquisition { sent_at: now, sent_pass: pass_nr });
+            pending.acquisition = Some(now);
         } else if pending.is_empty() {
             board.pending_pastes.remove(&viewport);
         }

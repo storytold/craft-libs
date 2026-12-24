@@ -981,7 +981,9 @@ pub(crate) fn input_hook(
     let edit_chords = if keys.as_ref().or(canvas.as_ref()).is_some_and(lists_edits) { commands::edit_chords(ctx) } else { Arc::default() };
     let window_shortcuts = commands::window_shortcuts(ctx);
     let latin = &input.latin_layout_chars;
-    let requested_paste = commands::board::has_pending_paste(ctx, viewport);
+    // The frame's own time: the context still has the last frame's, which can be long ago in an idle window.
+    let arriving = input.time.unwrap_or_else(|| ctx.input_for(viewport, |state| state.time + f64::from(input.predicted_dt)));
+    let requested_paste = commands::board::has_pending_paste(ctx, viewport, arriving);
     let mut requested_content = None::<commands::ClipContent>;
     // S-L177: an Alt chord's text is withheld only when the press can run its command; a bound command that is
     // disabled (Word's Alt+Shift+- Collapse outside Outline) leaves the text typed (Option+Shift+- is an em dash).
@@ -1187,7 +1189,7 @@ pub(crate) fn input_hook(
         (batch, (keyed, visible), later, split)
     });
     if let Some(content) = requested_content {
-        commands::board::deliver_requested_paste(ctx, viewport, content);
+        commands::board::deliver_requested_paste(ctx, viewport, content, arriving);
     }
     if let Some(keyed) = keyed {
         focus::set_modality(ctx, viewport, keyed, visible);
