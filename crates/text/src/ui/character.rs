@@ -30,7 +30,7 @@ use craft_ui::primitives::MixedMark;
 use craft_ui::runtime::env::{Env, Label, UnitKind};
 #[cfg(feature = "font-picker")]
 use craft_ui::runtime::memory::SaveKey;
-use craft_ui::text::{NamedOr, NumberName, NumberPick, RangeAlert};
+use craft_ui::text::{NamedOr, NumberName, NumberPick, NumberValue as _, RangeAlert};
 use egui::{AsIdSalt, IdSalt, Response, Ui};
 
 pub(crate) mod format_text;

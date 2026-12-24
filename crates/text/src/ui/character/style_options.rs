@@ -410,7 +410,7 @@ impl<'a> TextStyleOptions<'a> {
                         if checked {
                             let ends = report_decimals(&units, unit, size_range.clone());
                             out_of_range = out_of_range.take().or(at_decimals(out.out_of_range, ends));
-                            invalid_size = at_decimals(out.invalid_entry, ends);
+                            invalid_size = invalid_size.take().or(at_decimals(out.invalid_entry, ends));
                         }
                         character(number_change(out.edit.events, CharacterChange::Size))
                     }),
