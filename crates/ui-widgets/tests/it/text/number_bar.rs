@@ -135,6 +135,39 @@ fn a_plain_field_keeps_its_grid_steps() {
     assert_eq!(after_key(plain, 51.0, Key::PageUp, Modifiers::NONE), Some(60.0), "51, Page Up");
 }
 
+/// `shift_adds_ten` changes Shift+Up and Shift+Down alone: they add ten to the value as it is, held to the range.
+#[trial]
+fn shift_adds_ten_leaves_every_other_key() {
+    let after = |adds: bool, start: f64, key: Key, modifiers: Modifiers| {
+        let value = Rc::new(Cell::new(Some(start)));
+        let shown = Rc::clone(&value);
+        let mut fixture = Fixture::new(move |ui| {
+            let mut current = shown.get();
+            let field = NumberField::new("Amount", Bind::bound(&mut current)).step(1.0).range(1.0..=100.0);
+            if adds { field.shift_adds_ten() } else { field }.show(ui);
+            shown.set(current);
+        });
+        fixture.settle();
+        let target = fixture.by_label("Amount").expect("the Amount field");
+        fixture.click(&target).settle();
+        fixture.key(key, modifiers).settle();
+        value.get()
+    };
+    for (start, key, end) in [(21.0, Key::ArrowUp, 31.0), (31.0, Key::ArrowDown, 21.0), (95.0, Key::ArrowUp, 100.0), (5.0, Key::ArrowDown, 1.0)] {
+        assert_eq!(after(true, start, key, Modifiers::SHIFT), Some(end), "{start} {key:?}");
+    }
+    for (key, modifiers) in [
+        (Key::ArrowUp, Modifiers::NONE),
+        (Key::ArrowUp, Modifiers::ALT),
+        (Key::ArrowUp, Modifiers::CTRL),
+        (Key::ArrowUp, Modifiers::CTRL | Modifiers::SHIFT),
+        (Key::PageUp, Modifiers::NONE),
+        (Key::PageDown, Modifiers::NONE),
+    ] {
+        assert_eq!(after(true, 53.5, key, modifiers), after(false, 53.5, key, modifiers), "{key:?} {modifiers:?}");
+    }
+}
+
 /// A field and its label can scrub vertically while the popup slider's handle still scrubs horizontally.
 #[trial]
 fn the_cursor_follows_the_hovered_scrub_source() {

@@ -6,11 +6,13 @@ use std::rc::Rc;
 
 use craft_behavior::EditEvent;
 use craft_text::ui::character::{
-    BaselinePosition, Caps, CharacterChange, CharacterValues, Kerning, StyleAttribute, StyleOptionValues, StyleOptionsChange, TextStyleOptions,
+    BaselinePosition, Caps, CharacterChange, CharacterValues, Kerning, Leading, StyleAttribute, StyleOptionValues, StyleOptionsChange,
+    TextStyleOptions,
 };
 use craft_ui::contract::Bind;
 use craft_ui::patterns::form_dialogs::FormDialog;
 use craft_ui::testing::{Fixture, trial};
+use craft_ui::text::RangeAlert;
 use egui::{Key, Modifiers, Rect};
 
 use super::character_invalid_entry::region_host;
@@ -206,4 +208,128 @@ fn case_position_and_roman_alignment_report_their_choice() {
         fixture.click(&check).idle(4);
         assert_eq!(state.borrow().1, Some(CharacterChange::UprightRoman(upright)));
     }
+}
+
+/// The number fields under test.
+const NUMBERS: [StyleAttribute; 5] =
+    [StyleAttribute::Size, StyleAttribute::Leading, StyleAttribute::Kerning, StyleAttribute::Tracking, StyleAttribute::BaselineShift];
+
+/// What [`numbers`] keeps: the values as edited, and every report the editor gave.
+#[derive(Default)]
+struct Numbers {
+    values: CharacterValues,
+    out_of_range: Vec<RangeAlert>,
+    invalid: Vec<RangeAlert>,
+}
+
+/// The [`NUMBERS`] of a style of size 21 with automatic leading, kept in step with the edits.
+fn numbers(checked: bool) -> (Fixture, Rc<RefCell<Numbers>>) {
+    let mut start = Numbers::default();
+    let c = &mut start.values;
+    (c.size, c.leading, c.kerning) = (Some(21.0), Some(Leading::Auto), Some(Kerning::Manual(0.0)));
+    (c.tracking, c.baseline_shift) = (Some(0.0), Some(0.0));
+    let state = Rc::new(RefCell::new(start));
+    let held = state.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let mut state = held.borrow_mut();
+        let mut values = StyleOptionValues::new("Emphasis", state.values.clone());
+        values.included = NUMBERS.to_vec();
+        let editor = TextStyleOptions::new("Style Options", &values, &NUMBERS, &[], &[]);
+        let out = if checked { editor.checked_entries() } else { editor }.show(ui);
+        for event in out.edits {
+            let (EditEvent::Set { after, .. } | EditEvent::Commit { after, .. }) = event else { continue };
+            match after {
+                StyleOptionsChange::Character(CharacterChange::Size(v)) => state.values.size = Some(v),
+                StyleOptionsChange::Character(CharacterChange::Leading(v)) => state.values.leading = Some(v),
+                StyleOptionsChange::Character(CharacterChange::Kerning(v)) => state.values.kerning = Some(v),
+                StyleOptionsChange::Character(CharacterChange::Tracking(v)) => state.values.tracking = Some(v),
+                StyleOptionsChange::Character(CharacterChange::BaselineShift(v)) => state.values.baseline_shift = Some(v),
+                _ => {}
+            }
+        }
+        state.out_of_range.extend(out.out_of_range);
+        state.invalid.extend(out.invalid_size);
+    });
+    fixture.host(region_host("en-US"));
+    fixture.idle(10);
+    (fixture, state)
+}
+
+fn enter(fixture: &mut Fixture, field: &str, typed: &str) {
+    let target = fixture.by_label(field).expect(field);
+    fixture.click(&target).idle(2);
+    fixture.key(Key::A, Modifiers::COMMAND).type_text(typed).key(Key::Enter, Modifiers::NONE).idle(4);
+}
+
+#[trial]
+fn checked_entries_report_a_clamped_number_once_with_the_range_of_its_field() {
+    for (field, typed, end) in [
+        ("Font size", "2000", 1296.0),
+        ("Font size", "0", 0.01),
+        ("Leading", "6000", 5000.0),
+        ("Leading", "0", 0.01),
+        ("Kerning", "20000", 10000.0),
+        ("Tracking", "-2000", -1000.0),
+        ("Baseline shift", "9000", 1296.0),
+    ] {
+        for checked in [true, false] {
+            let (mut fixture, state) = numbers(checked);
+            enter(&mut fixture, field, typed);
+            let state = state.borrow();
+            let reports: Vec<bool> =
+                state.out_of_range.iter().map(|a| [*a.range.start(), *a.range.end()].iter().any(|e| (e - end).abs() < 1e-6)).collect();
+            assert_eq!(reports, if checked { vec![true] } else { vec![] }, "{field} {typed}, checked {checked}: {:?}", state.out_of_range);
+            assert!(state.invalid.is_empty(), "{field} {typed}");
+        }
+    }
+}
+
+#[trial]
+fn checked_entries_take_fine_points_typed_auto_and_whole_tracking() {
+    let (mut fixture, state) = numbers(true);
+    let read = |fixture: &Fixture| fixture.texts().iter().any(|text| text.text.contains("(Auto)"));
+    assert!(read(&fixture), "automatic leading reads as its name");
+    enter(&mut fixture, "Leading", "30");
+    assert_eq!(state.borrow().values.leading, Some(Leading::Fixed(30.0)));
+    assert!(!read(&fixture));
+    enter(&mut fixture, "Leading", "Auto");
+    assert_eq!(state.borrow().values.leading, Some(Leading::Auto));
+    enter(&mut fixture, "Tracking", "12.5");
+    assert_eq!(state.borrow().values.tracking, Some(13.0));
+    enter(&mut fixture, "Font size", "0.01");
+    assert_eq!(state.borrow().values.size, Some(0.01));
+    let state = state.borrow();
+    assert!(state.out_of_range.is_empty() && state.invalid.is_empty(), "values in range report nothing");
+}
+
+#[trial]
+fn checked_entries_report_text_that_is_no_size_and_keep_the_size() {
+    for (checked, reports) in [(true, 1), (false, 0)] {
+        for leave in [Key::Enter, Key::Tab] {
+            let (mut fixture, state) = numbers(checked);
+            let target = fixture.by_label("Font size").expect("the size field");
+            fixture.click(&target).idle(2);
+            fixture.key(Key::A, Modifiers::COMMAND).type_text("abc").key(leave, Modifiers::NONE).idle(4);
+            let state = state.borrow();
+            assert_eq!((state.values.size, state.invalid.len()), (Some(21.0), reports), "checked {checked}, {leave:?}");
+        }
+    }
+}
+
+#[trial]
+fn checked_entries_step_the_size_by_ten_with_shift() {
+    let stepped = |checked: bool, keys: &[Key]| {
+        let (mut fixture, state) = numbers(checked);
+        let target = fixture.by_label("Font size").expect("the size field");
+        fixture.click(&target).idle(2);
+        for key in keys {
+            fixture.key(*key, Modifiers::SHIFT).idle(4);
+        }
+        let size = state.borrow().values.size;
+        size
+    };
+    assert_eq!(stepped(true, &[Key::ArrowUp]), Some(31.0));
+    assert_eq!(stepped(true, &[Key::ArrowDown]), Some(11.0));
+    assert_eq!(stepped(true, &[Key::ArrowDown; 3]), Some(0.01), "held at the low end");
+    assert_eq!(stepped(false, &[Key::ArrowUp]), Some(30.0), "unchecked, the next multiple of ten");
 }

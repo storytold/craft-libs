@@ -666,6 +666,8 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     picked: Option<NumberPick>,
     /// Arrow keys step as an options bar's field does ([`bar_steps`](Self::bar_steps)).
     bar_steps: bool,
+    /// Shift+Up and Shift+Down add ten steps to the value as it is ([`shift_adds_ten`](Self::shift_adds_ten)).
+    shift_adds_ten: bool,
     /// Only the side label scrubs ([`label_scrub_only`](Self::label_scrub_only)).
     label_scrub_only: bool,
     preset_preview: Preview<NumberPick>,
@@ -820,6 +822,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             track: 0.0,
             picked: None,
             bar_steps: false,
+            shift_adds_ten: false,
             label_scrub_only: false,
             preset_preview: Preview::Unchanged,
             stepped: false,
@@ -951,6 +954,14 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
     #[must_use]
     pub fn bar_steps(mut self) -> Self {
         self.bar_steps = true;
+        self
+    }
+
+    /// Shift+Up and Shift+Down add ten steps to the value as it is, without going to a multiple of ten first (21 goes
+    /// to 31), held to the range. Every other key steps as usual: the plain arrows, and also Shift with Alt or Ctrl.
+    #[must_use]
+    pub fn shift_adds_ten(mut self) -> Self {
+        self.shift_adds_ten = true;
         self
     }
 
@@ -1744,7 +1755,8 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         // An options bar's field takes no step from Ctrl+Up and Ctrl+Down: off macOS Ctrl is the move's `lead`, on
         // macOS the arrow arrives plain, so the key itself is read.
         let bar = self.bar_steps;
-        let bar_ctrl = bar && cx.modifiers().ctrl;
+        let ctrl = cx.modifiers().ctrl;
+        let bar_ctrl = bar && ctrl;
         // Alt is no fine step in a bar's field.
         let key_fine = fine_shows && !bar;
         // On a field with a popup (a slider or presets) Alt+Up is the popup's close key, `Intent::Close`; an open
@@ -1781,7 +1793,9 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
                 // dropping the draft below ends the run without putting back the value from before it.
                 cx.commit();
             }
-            let stepped = self.step_by(cx, notches, scale, from_typed && invalid && empty, (bar || self.dialog_step_keys) && vertical);
+            let adds_ten = self.shift_adds_ten && mods.extend && !(mods.fine || mods.lead || ctrl);
+            let as_is = (bar || self.dialog_step_keys || adds_ten) && vertical;
+            let stepped = self.step_by(cx, notches, scale, from_typed && invalid && empty, as_is);
             if from_typed {
                 // A draft that is no value goes: the step starts from blank or the applied value, and its text
                 // replaces the draft.
