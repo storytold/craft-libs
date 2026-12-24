@@ -16,8 +16,9 @@ use crate::runtime::env::{AppValues, Env, Message, ThemeScope};
 use crate::runtime::focus;
 use crate::runtime::layout_memory::Inputs;
 use crate::runtime::memory::{MemoryStage, sub};
-use crate::runtime::overlay::CloseReason;
+use crate::runtime::overlay::{self, CloseReason, Rank};
 use crate::runtime::reads::{self, BindKey};
+use crate::runtime::windows;
 use crate::style::{Flags, StateSet, StyleCx, StyleView, UiTokens};
 use craft_behavior::{EditEvent, Flow, ItemSource, KeyRole, PartRef, Proposal, Roving, Sense};
 use craft_theme::Variant;
@@ -661,13 +662,32 @@ pub(crate) fn show_container<C: Container, R>(
         inner = Some(body(ui, cx));
     };
     held(slot).adapt(&place);
+    let popup_run = begin_popup_run(held(slot), ui, None);
     let mut hooks = crate::contract::body::BodyHooks::of(held(slot), &mut call);
     let mut typed = Typed::owned(slot, &mut *hooks);
     super::run(&mut typed, ui, at, tip, place);
     let output = typed.output();
+    if let Some(outer) = popup_run {
+        overlay::end_popup_run(ui.ctx(), outer);
+    }
     let id = crate::contract::Outcome::response(&output).id;
     let settle = ran.then(|| crate::contract::settle::SettleAt { ctx: ui.ctx().clone(), body: sub(id, "body"), owner: id });
     Inner { output, inner, settle }
+}
+
+/// Notes that `comp` runs under `id`, or the id its next `show` takes, when it is a popup layer, the fallback layer of a
+/// viewport mount included and its OS window not: what `overlay::end_popup_run` takes after it.
+fn begin_popup_run<C: Container>(comp: &C, ui: &Ui, id: Option<Id>) -> Option<usize> {
+    use crate::contract::Mount;
+    let mount = &comp.props(Internal::new()).mount;
+    if !matches!(mount, Mount::Layer(overlay) | Mount::Viewport { fallback: overlay, .. } if overlay.rank == Rank::Popup) {
+        return None;
+    }
+    let id = id.unwrap_or_else(|| next_id(comp, ui));
+    if matches!(mount, Mount::Viewport { spec, .. } if windows::mount_window(ui.ctx(), id, spec.as_ref())) {
+        return None;
+    }
+    Some(overlay::begin_popup_run(ui.ctx(), id))
 }
 
 /// The id the next `show` of `comp` in `ui` takes, read as `measure_in` reads it: nothing is registered and the
@@ -759,13 +779,18 @@ pub(crate) fn measure_container<C: Container, R>(
     id: Option<Id>,
     under: Option<&crate::contract::cx::Under>,
 ) -> Vec2 {
+    let popup_run = begin_popup_run(comp, ui, id);
     let mut call = |ui: &mut Ui, cx: &mut BodyCx<'_>| {
         body(ui, cx);
     };
     let place = Env::of(ui);
     comp.adapt(&under.map_or_else(|| place.clone(), |under| crate::contract::cx::child_env(&place, under)));
     let mut hooks = crate::contract::body::BodyHooks::of(comp, &mut call);
-    measure_shape(comp, ui, id, proposal, under, &mut *hooks, super::MeasureFor::Component)
+    let size = measure_shape(comp, ui, id, proposal, under, &mut *hooks, super::MeasureFor::Component);
+    if let Some(outer) = popup_run {
+        overlay::end_popup_run(ui.ctx(), outer);
+    }
+    size
 }
 
 /// A measuring run's extent: the shape's `measured_extent` under a `Cx` that senses nothing and writes only to the
@@ -816,7 +841,11 @@ pub(crate) fn paint_face<C: Show>(
     debug_assert!(common.tooltip.is_none(), "a face instance carries no tooltip; use `PartBuilder::tooltip`");
     let step1 = steps::env(&ctx, env, &common, steps::variants::<C>(common.variant, env), |command| face.command_enabled(command));
     let scx = steps::style_cx(&ctx, env, &step1);
-    let scx = source.ink.map_or(scx, |ink| scx.hosted(ink, source.muted));
+    let scx = match source.ink {
+        Some(ink) if source.on_fill => scx.hosted_on_fill(ink),
+        Some(ink) => scx.hosted(ink, source.muted),
+        None => scx,
+    };
     let style = steps::style::<C>(&ctx, &scx, face.style_key());
     let id = face_id(source.id, part);
     let resolved = steps::resolved(id, &step1, &common);

@@ -208,6 +208,21 @@ pub(super) fn layer_drop<K: Clone + PartialEq>(
     (slot != from || mv.copy).then(|| LayerDrop::SubRows(SubRowMove { layer: owner.clone(), group, from, to: slot, copy: mv.copy }))
 }
 
+/// Resolves the row move and applies the host's rule to its actual layer destination.
+/// Effects and Smart Filter moves keep their existing acceptance rules.
+pub(super) fn accepted_layer_drop<T: LayerTree>(
+    tree: &T,
+    mv: &ReorderMove<LayerRowKey<T::Id>>,
+    order: &[LayerRowKey<T::Id>],
+    relaxed: bool,
+) -> Option<LayerDrop<T::Id>> {
+    let drop = layer_drop(mv, order, &|id| tree.parent(id), &reorderable(tree), relaxed)?;
+    match &drop {
+        LayerDrop::Layers(movement) if !tree.accepts_layer_move(movement) => None,
+        _ => Some(drop),
+    }
+}
+
 /// Whether dragged rows may land before position `insert` of `order`, the keys of the displayed `rows`. A pointer
 /// lands above or among a layer's effects or Smart Filter rows only over that layer's own row, which goes into it.
 /// A stacking key redirected from the top level to the owner's first slot also sets `over` to that row. Otherwise
@@ -237,7 +252,7 @@ pub(super) fn accepts_gap<K: Clone + PartialEq>(
 }
 
 /// Whether the tree takes the drop the list would report as `mv`, with the modifiers held during the hover. The tree is
-/// asked about the layer drop `mv` means ([`layer_drop`], with the same `order` and `relaxed`), in the group it lands in.
+/// asked about the layer drop `mv` means ([`accepted_layer_drop`], with the same `order` and `relaxed`), in the group it lands in.
 pub(super) fn accepts_drop<T: LayerTree>(
     tree: &T,
     mv: &ReorderMove<LayerRowKey<T::Id>>,
@@ -245,8 +260,7 @@ pub(super) fn accepts_drop<T: LayerTree>(
     relaxed: bool,
     mods: Mods,
 ) -> bool {
-    let parent_of = |id: &T::Id| tree.parent(id);
-    match layer_drop(mv, order, &parent_of, &reorderable(tree), relaxed) {
+    match accepted_layer_drop(tree, mv, order, relaxed) {
         Some(LayerDrop::Layers(layers)) => {
             let parent = match layers.position {
                 LayerPosition::Into => Some(layers.target),
@@ -355,24 +369,31 @@ pub(super) fn clip_cursor<T: LayerTree>(tree: &T, above: &LayerRowKey<T::Id>, be
 const CLIP_HOTSPOT: [f32; 2] = [15.0, 16.0];
 
 /// The reorder event of the list as the panel reports it: one `Set` per drop.
-pub(super) fn drop_event<K: Clone + PartialEq>(
-    edit: EditEvent<ReorderMove<LayerRowKey<K>>>,
-    order: &[LayerRowKey<K>],
-    parent_of: &dyn Fn(&K) -> Option<K>,
-    reorderable: &dyn Fn(&K, SubRowGroup) -> bool,
+pub(super) fn drop_event<T: LayerTree>(
+    tree: &T,
+    edit: EditEvent<ReorderMove<LayerRowKey<T::Id>>>,
+    order: &[LayerRowKey<T::Id>],
     relaxed: bool,
-) -> Option<LayersEvent<K>> {
+) -> Option<LayersEvent<T::Id>> {
     match edit {
         EditEvent::Set { after, label, .. } => {
-            let drop = layer_drop(&after, order, parent_of, reorderable, relaxed)?;
+            let drop = accepted_layer_drop(tree, &after, order, relaxed)?;
             Some(LayersEvent::Drop(EditEvent::set(Mixed::Mixed, drop, label, None)))
         }
         _ => None,
     }
 }
 
-/// The drop a stacking command makes of the selected layers, `None` when they cannot move that way
-/// or do not share a parent. `label` names the undo step.
+/// Whether the rows shown for `id` end in its own effects or Smart Filter rows: some show, and no layer it holds
+/// shows below them.
+fn ends_in_sub_rows<T: LayerTree>(tree: &T, id: &T::Id) -> bool {
+    let shows = |group| tree.sub_rows_open(id, group) && tree.sub_rows(id, group).is_some_and(|rows| rows.header.is_some() || !rows.items.is_empty());
+    let holds_shown_layers = !tree.children(Some(id)).is_empty() && tree.is_open(id);
+    !holds_shown_layers && [SubRowGroup::SmartFilters, SubRowGroup::Effects, SubRowGroup::MaskEffects].into_iter().any(shows)
+}
+
+/// The drop a stacking command makes of the selected layers, `None` when they cannot move that way,
+/// the tree refuses the place or they do not share a parent. `label` names the undo step.
 pub(super) fn stacking_event<T: LayerTree>(tree: &T, command: LayersPanelCommands, label: Arc<str>) -> Option<LayersEvent<T::Id>> {
     let selected = tree.selection().layers;
     let first = selected.first()?;
@@ -384,19 +405,28 @@ pub(super) fn stacking_event<T: LayerTree>(tree: &T, command: LayersPanelCommand
     let places: Vec<usize> = siblings.iter().enumerate().filter(|(_, id)| selected.contains(id)).map(|(at, _)| at).collect();
     let (lowest, highest) = (*places.first()?, *places.last()?);
     let block = places.len();
-    let (target, position) = match command {
-        LayersPanelCommands::MoveUp if lowest > 0 => (siblings[lowest - 1].clone(), LayerPosition::Before),
-        LayersPanelCommands::MoveDown if highest + 1 < siblings.len() => (siblings[highest + 1].clone(), LayerPosition::After),
-        LayersPanelCommands::MoveToTop if !(lowest == 0 && highest + 1 == block) => (siblings[0].clone(), LayerPosition::Before),
+    let (at, position) = match command {
+        LayersPanelCommands::MoveUp if lowest > 0 => (lowest - 1, LayerPosition::Before),
+        LayersPanelCommands::MoveDown if highest + 1 < siblings.len() => (highest + 1, LayerPosition::After),
+        LayersPanelCommands::MoveToTop if !(lowest == 0 && highest + 1 == block) => (0, LayerPosition::Before),
         LayersPanelCommands::MoveToBottom if !(highest + 1 == siblings.len() && lowest + block == siblings.len()) => {
-            (siblings[siblings.len() - 1].clone(), LayerPosition::After)
+            (siblings.len() - 1, LayerPosition::After)
         }
         _ => return None,
     };
     let layers: Vec<T::Id> = places.iter().map(|&at| siblings[at].clone()).collect();
-    if layers.contains(&target) {
+    if layers.contains(&siblings[at]) {
         return None;
     }
-    let drop = LayerDrop::Layers(LayerMove::new(layers, target, position, false));
-    Some(LayersEvent::Drop(EditEvent::set(Mixed::Mixed, drop, label, None)))
+    // The one encoding of a place that a drag reports too ([`LayerMove`]).
+    let above = if position == LayerPosition::Before { at.checked_sub(1) } else { Some(at) };
+    let below = siblings.get(above.map_or(0, |above| above + 1));
+    let (target, position) = match (above.map(|above| &siblings[above]), below, parent) {
+        (None, _, Some(group)) => (group, LayerPosition::Into),
+        (Some(owner), _, _) if ends_in_sub_rows(tree, owner) => (owner.clone(), LayerPosition::After),
+        (_, Some(next), _) => (next.clone(), LayerPosition::Before),
+        _ => (siblings[at].clone(), position),
+    };
+    let movement = LayerMove::new(layers, target, position, false);
+    tree.accepts_layer_move(&movement).then(|| LayersEvent::Drop(EditEvent::set(Mixed::Mixed, LayerDrop::Layers(movement), label, None)))
 }
