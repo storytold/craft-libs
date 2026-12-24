@@ -5,7 +5,7 @@
 use crate::{Matrix3, RawData, RawError, RawImage, Result, ljpeg, opcodes};
 use craft_tiff::tags::{self as t, compression, photometric};
 use craft_tiff::writer::{rational, srational};
-use craft_tiff::{ByteOrder, IfdBuilder, ImageData, TiffWriter, Value};
+use craft_tiff::{ByteOrder, Ifd, IfdBuilder, ImageData, ParseOptions, Tiff, TiffWriter, Value};
 use rayon::prelude::*;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -247,7 +247,22 @@ impl DngImage<'_> {
 
 /// Write an image without taking ownership of its pixels or application metadata.
 pub fn write_dng_view(raw: &DngImage<'_>, opts: &DngWriteOptions) -> Result<Vec<u8>> {
-    write_image(raw, opts, None)
+    write_image(raw, opts, None, None)
+}
+
+/// [`write_dng_view`] with the photo's Exif data: `exif` is an Exif block (a TIFF stream, with or without the
+/// `Exif\0\0` prefix), such as `craft_metadata::write_exif` makes.
+///
+/// The Exif tags of its Exif and GPS IFDs are copied, and from its IFD0 the description, date, artist and copyright. Left
+/// out are the tags about the pixels of the file the block came from, and the maker note, whose offsets would no longer
+/// be right. The other tags of its IFD0 are the writer's own (camera, orientation, software) and come from `raw` and
+/// `opts`. A block that can't be read completely is an error, so nothing of it is lost unnoticed.
+pub fn write_dng_with_exif(raw: &DngImage<'_>, opts: &DngWriteOptions, exif: &[u8]) -> Result<Vec<u8>> {
+    let (exif, complete) = Tiff::parse_with_status(exif.strip_prefix(b"Exif\0\0").unwrap_or(exif), &ParseOptions::default())?;
+    if !complete {
+        return Err(RawError::Corrupt("a part of the Exif block can't be read".into()));
+    }
+    write_image(raw, opts, None, Some(&exif))
 }
 
 /// Encode prepared 8-bit RGB codes as lossy DNG JPEG tiles. Rendering, scaling and the
@@ -265,7 +280,7 @@ pub fn write_lossy_dng(
     linearization: &[u16],
     encode: &(impl Fn(Vec<u8>, u32, u8) -> Result<Vec<u8>> + Sync),
 ) -> Result<Vec<u8>> {
-    write_image(raw, opts, Some(LossyTiles { tile, quality, linearization, encode }))
+    write_image(raw, opts, Some(LossyTiles { tile, quality, linearization, encode }), None)
 }
 
 type JpegTileEncoder<'a> = dyn Fn(Vec<u8>, u32, u8) -> Result<Vec<u8>> + Sync + 'a;
@@ -319,7 +334,7 @@ pub fn write_dng(raw: &RawImage, opts: &DngWriteOptions) -> Result<Vec<u8>> {
     write_dng_view(&DngImage::from(raw), opts)
 }
 
-fn write_image(raw: &DngImage<'_>, opts: &DngWriteOptions, lossy: Option<LossyTiles<'_>>) -> Result<Vec<u8>> {
+fn write_image(raw: &DngImage<'_>, opts: &DngWriteOptions, lossy: Option<LossyTiles<'_>>, exif: Option<&Tiff>) -> Result<Vec<u8>> {
     raw.validate()?;
     if opts.software.trim() == "LightCraft" {
         return Err(RawError::Unsupported("the Software tag `LightCraft` marks files with a sensor-anchored CFAPattern".into()));
@@ -335,6 +350,9 @@ fn write_image(raw: &DngImage<'_>, opts: &DngWriteOptions, lossy: Option<LossyTi
     ifd.set(t::DNG_VERSION, Value::Byte(vec![1, 4, 0, 0]));
     ifd.set(t::DNG_BACKWARD_VERSION, Value::Byte(vec![1, 3, 0, 0]));
     write_identity_tags(&mut ifd, raw, opts);
+    if let Some(exif) = exif {
+        write_exif_tags(&mut ifd, exif);
+    }
 
     if let Some(cfa) = raw.cfa {
         ifd.set(t::CFA_REPEAT_PATTERN_DIM, Value::Short(vec![cfa.height as u16, cfa.width as u16]));
@@ -547,6 +565,37 @@ fn write_identity_tags(ifd: &mut IfdBuilder, raw: &DngImage<'_>, opts: &DngWrite
     }
 }
 
+/// What [`write_dng_with_exif`] copies of an Exif block.
+fn write_exif_tags(ifd: &mut IfdBuilder, exif: &Tiff) {
+    /// Exif's CFAPattern, which like the pixel dimensions is about the file the block was in.
+    const EXIF_CFA_PATTERN: u16 = 41730;
+    const LEFT_OUT: [u16; 7] = [t::PIXEL_X_DIMENSION, t::PIXEL_Y_DIMENSION, EXIF_CFA_PATTERN, t::MAKER_NOTE, t::INTEROP_IFD, t::EXIF_IFD, t::GPS_IFD];
+    /// The Exif standard's own tags, from ExposureTime to Gamma and up to GPSHPositioningError. Any other could pass for
+    /// one of the DNG's (an image's size or layout), or point into the old file.
+    const EXIF_TAGS: std::ops::RangeInclusive<u16> = t::EXPOSURE_TIME..=42240;
+    const GPS_TAGS: std::ops::RangeInclusive<u16> = 0..=31;
+    if let Some(ifd0) = exif.ifds.first() {
+        for tag in [t::IMAGE_DESCRIPTION, t::DATE_TIME, t::ARTIST, t::COPYRIGHT] {
+            if let Some(value) = ifd0.value(tag) {
+                ifd.set(tag, value.clone());
+            }
+        }
+    }
+    let copy = |from: &Ifd, tags: std::ops::RangeInclusive<u16>| {
+        let mut to = IfdBuilder::new();
+        for e in from.entries.iter().filter(|e| tags.contains(&e.tag) && !LEFT_OUT.contains(&e.tag)) {
+            to.set(e.tag, e.value.clone());
+        }
+        to
+    };
+    for (tag, from, tags) in [(t::EXIF_IFD, exif.exif(), EXIF_TAGS), (t::GPS_IFD, exif.gps(), GPS_TAGS)] {
+        // (an IFD without entries can't be read)
+        if let Some(child) = from.map(|from| copy(from, tags)).filter(|child| !child.entries.is_empty()) {
+            ifd.set_child(tag, child);
+        }
+    }
+}
+
 /// The colour tags (matrices, white balance, baseline exposure and sharpness) and the CinemaDNG frame tags.
 fn write_color_tags(ifd: &mut IfdBuilder, raw: &DngImage<'_>) {
     let c = &raw.color;
@@ -676,6 +725,63 @@ mod tests {
             lens_metadata: Default::default(),
             level_sources: Default::default(),
             notices: crate::RawNotices::default(),
+        }
+    }
+
+    /// storytold/lightcraft#4850: what a converted DNG says about how the photo was taken, and nothing about the file
+    /// the Exif block came from.
+    #[test]
+    fn an_exif_block_is_carried_without_the_tags_about_its_own_file() {
+        let mut raw = tiny_raw();
+        raw.camera.model = Some("Camera".into());
+        let ascii = |s: &str| Value::Ascii(s.into());
+        let shot =
+            [(t::EXPOSURE_TIME, Value::Rational(vec![(1, 640)])), (t::ISO_SPEED, Value::Short(vec![100])), (t::LENS_MODEL, ascii("400mm f/4.5"))];
+        let mut exif = IfdBuilder::new();
+        for (tag, value) in shot.iter().cloned() {
+            exif.set(tag, value);
+        }
+        exif.set(t::MAKER_NOTE, Value::Undefined(vec![1; 40])).set(t::PIXEL_X_DIMENSION, Value::Long(vec![9000]));
+        // tags that would make it an image of its own, and one that points into the block
+        exif.set(t::PHOTOMETRIC, Value::Short(vec![photometric::CFA]));
+        exif.sub_ifds.push(IfdBuilder::new().with(t::ARTIST, ascii("Another")));
+        exif.set(t::IMAGE_WIDTH, Value::Long(vec![9000])).set(t::IMAGE_LENGTH, Value::Long(vec![9000]));
+        let mut ifd0 = IfdBuilder::new();
+        ifd0.set(t::ARTIST, ascii("A. Person")).set(t::MODEL, ascii("Another")).set(t::ORIENTATION, Value::Short(vec![6]));
+        ifd0.set_child(t::EXIF_IFD, exif);
+        ifd0.set_child(t::GPS_IFD, IfdBuilder::new().with(t::GPS_LATITUDE_REF, ascii("N")));
+        // of the other byte order than the DNG's
+        let block = TiffWriter::new(ByteOrder::Big, false).write(&[ifd0]).unwrap();
+        let prefixed = [b"Exif\0\0".as_slice(), &block].concat();
+        for block in [&block, &prefixed] {
+            let dng = write_dng_with_exif(&DngImage::from(&raw), &DngWriteOptions::default(), block).unwrap();
+            let tiff = Tiff::parse(&dng).unwrap();
+            let (ifd0, exif) = (&tiff.ifds[0], tiff.exif().unwrap());
+            for (tag, value) in &shot {
+                assert_eq!(exif.value(*tag), Some(value));
+            }
+            assert!(!exif.contains(t::MAKER_NOTE) && !exif.contains(t::PIXEL_X_DIMENSION) && !exif.contains(t::SUB_IFDS));
+            assert_eq!(ifd0.string(t::ARTIST).as_deref(), Some("A. Person"));
+            assert_eq!((ifd0.string(t::MODEL).as_deref(), ifd0.u16(t::ORIENTATION)), (Some("Camera"), Some(1)));
+            assert_eq!(tiff.gps().unwrap().string(t::GPS_LATITUDE_REF).as_deref(), Some("N"));
+            // the picture is the same as without the block
+            assert_eq!(crate::decode(&dng).unwrap().data, raw.data);
+        }
+        // nothing of the Exif IFD is left to copy
+        let mut ifd0 = IfdBuilder::new();
+        ifd0.set_child(t::EXIF_IFD, IfdBuilder::new().with(t::PIXEL_X_DIMENSION, Value::Long(vec![9000])));
+        let bare = TiffWriter::new(ByteOrder::Little, false).write(&[ifd0]).unwrap();
+        let dng = write_dng_with_exif(&DngImage::from(&raw), &DngWriteOptions::default(), &bare).unwrap();
+        assert!(Tiff::parse_with_status(&dng, &ParseOptions::default()).unwrap().1);
+        // a GPS IFD past the end of its block, and a latitude cut off with it
+        let lost = IfdBuilder::new().with(t::GPS_IFD, Value::Long(vec![60_000]));
+        let lost = TiffWriter::new(ByteOrder::Little, false).write(&[lost]).unwrap();
+        let mut ifd0 = IfdBuilder::new();
+        ifd0.set_child(t::GPS_IFD, IfdBuilder::new().with(t::GPS_LATITUDE, Value::Rational(vec![(1, 1); 3])));
+        let mut cut = TiffWriter::new(ByteOrder::Little, false).write(&[ifd0]).unwrap();
+        cut.truncate(cut.len() - 8);
+        for block in [b"not a TIFF".as_slice(), &lost, &cut] {
+            assert!(write_dng_with_exif(&DngImage::from(&raw), &DngWriteOptions::default(), block).is_err());
         }
     }
 

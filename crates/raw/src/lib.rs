@@ -6,7 +6,8 @@
 //! - [`probe`] recognises raw containers; [`decode`] / [`decode_with`] turn a file into a [`RawImage`];
 //!   [`probe_info`] reads the same description without returning samples; [`embedded_preview`] returns the largest
 //!   embedded JPEG (or DNG 1.7 JPEG XL) preview; [`semantic_masks`] reads a DNG's semantic masks.
-//! - [`write_dng`] writes a [`RawImage`] as a DNG (uncompressed, lossless JPEG or Deflate).
+//! - [`write_dng`] writes a [`RawImage`] as a DNG (uncompressed, lossless JPEG or Deflate);
+//!   [`dngwrite::write_dng_with_exif`] also writes the photo's Exif data.
 //!
 //! # Where this crate stops
 //!
