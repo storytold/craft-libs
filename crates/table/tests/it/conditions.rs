@@ -8,6 +8,7 @@ use craft_table::ui::{
 };
 use craft_ui::contract::{Bind, Role};
 use craft_ui::testing::{Fixture, trial};
+use egui::Vec2;
 
 /// One text field with one operator.
 struct Names;
@@ -81,4 +82,42 @@ fn joined_rules_show_a_join_after_the_first_and_removing_the_first_drops_it() {
     assert!(group.borrow().items.contains(&nested), "the nested group is still kept");
     let rules = rule_texts(&group.borrow()).len();
     assert_eq!(joins_shown(&fixture), rules - 1, "the new first row shows no join");
+}
+
+/// `items` inside `levels` nested groups.
+fn nested(levels: usize, items: Vec<ConditionItem>) -> ConditionGroup {
+    (0..levels).fold(ConditionGroup::new(Match::All, items), |inner, _| ConditionGroup::new(Match::All, vec![ConditionItem::Group(inner)]))
+}
+
+/// A tree nested far deeper than the builder can make draws without running out of stack: past depth 8 a group shows a
+/// note in place of its rules, stays as it was, and can still be removed. A tree up to depth 8 shows whole.
+#[trial]
+fn a_group_nested_too_deeply_shows_a_note_and_keeps_its_rules() {
+    const NOTE: &str = "This group is nested too deeply to show. Its rules are kept.";
+    for (levels, whole) in [(8, true), (9, false), (300, false)] {
+        let before = nested(levels, vec![rule("deep")]);
+        let group = Rc::new(RefCell::new(before.clone()));
+        let shared = group.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            ConditionBuilder::new("Rules", Bind::bound(&mut *shared.borrow_mut()), &Names).show(ui);
+        });
+        fixture.room(Vec2::new(800.0, 1200.0)).settle();
+        assert_eq!(fixture.by_label("Field").is_some(), whole, "{levels} levels: whether the innermost rule shows");
+        let note_shown = |fixture: &Fixture| {
+            let tree = fixture.tree();
+            tree.keys().into_iter().any(|key| tree.name_of(key) == Some(NOTE))
+        };
+        assert_eq!(note_shown(&fixture), !whole, "{levels} levels: whether the note shows");
+        assert_eq!(*group.borrow(), before, "{levels} levels: drawing changes nothing");
+
+        if !whole {
+            let removes: Vec<_> =
+                fixture.by_role(Role::BUTTON).into_iter().filter(|button| fixture.tree().name_of(button.node) == Some("Remove this group")).collect();
+            assert_eq!(removes.len(), 9, "{levels} levels: each nested group up to the hidden one has a remove button");
+            let hidden = removes.last().expect("the hidden group's remove button");
+            fixture.click(hidden).settle();
+            assert!(!note_shown(&fixture), "{levels} levels: removing the hidden group drops its note");
+            assert_eq!(*group.borrow(), nested(8, Vec::new()), "{levels} levels: only the hidden group was removed");
+        }
+    }
 }

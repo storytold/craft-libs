@@ -44,6 +44,7 @@ craft_ui::words! {
         remove_group: "conditions.removeGroup" = "Remove this group";
         unit: "conditions.unit" = "Unit";
         bool_rule: "conditions.boolRule" = "Is set";
+        too_deep: "conditions.tooDeep" = "This group is nested too deeply to show. Its rules are kept.";
     }
 }
 
@@ -230,7 +231,8 @@ impl craft_ui::contract::Outcome for ConditionBuilderOutput {
 /// The rules editor in [`ConditionLayout::Grouped`]: "Match `all` of the following rules:", then a row per rule: field menu, operator menu, the value
 /// editor for the field's kind ("and" between two values of a range), − (remove) and + (add a rule after it;
 /// Alt-click: a group). Nested groups indent with their own Match row and −, up to depth 3; "+ Rule" and "+ Group"
-/// at the bottom. In [`ConditionLayout::Joined`] one list of rules shows, each after the first starting with its And or
+/// at the bottom. A group nested past depth 8, which only an input can carry, shows a note in place of its rules; it
+/// keeps them and can be removed. In [`ConditionLayout::Joined`] one list of rules shows, each after the first starting with its And or
 /// Or join, and a single "+ Rule" at the bottom. Changing a field resets the operator and the value to the defaults. The builder reads `group` and
 /// writes the edited group back as one edit a pass. Every menu, field and button is a Tab stop in reading order.
 #[derive(Pattern)]
@@ -285,6 +287,11 @@ impl<'a> ConditionBuilder<'a> {
 
 /// How deep groups nest: a group inside a group at this depth can't be added.
 const MAX_DEPTH: usize = 3;
+
+/// The deepest group that shows its rules. Deeper than [`MAX_DEPTH`], so a tree another program nested a little further
+/// stays editable, and bounded, since each level nests three containers on the stack: a document sets how deep its tree
+/// goes.
+const MAX_SHOWN_DEPTH: usize = 8;
 
 /// The joined list's columns: the join, the rule, the remove button.
 const JOINED_COLUMNS: [ColumnWidth; 3] = [ColumnWidth::Content, ColumnWidth::fill(1.0), ColumnWidth::Content];
@@ -375,6 +382,10 @@ impl Rows<'_> {
     fn group(&self, ui: &mut Ui, group: &mut ConditionGroup, path: &mut Vec<usize>) {
         let words = self.words;
         let depth = path.len();
+        if depth > MAX_SHOWN_DEPTH {
+            Notice::new(Tone::Warn, words.too_deep.clone()).layout(NoticeLayout::Inline).show(ui);
+            return;
+        }
         let modes =
             [Entry::new(Match::All, words.all.clone()), Entry::new(Match::Any, words.any.clone()), Entry::new(Match::None, words.none.clone())];
         Row::new().show(ui, |ui, _| {

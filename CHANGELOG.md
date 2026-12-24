@@ -4,6 +4,10 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-table: The condition builder bounds how deep it draws nested groups
+
+- `ConditionBuilder` shows a note in place of the rules of a group nested past depth 8, and keeps the group. A document with a few dozen nested groups could run the program out of stack while the panel drew.
+
 ### craft-dialogs: a file dialog that can't be used no longer asks for Linux packages on macOS and Windows
 
 - `UnavailableWords::sentence` names the packages to install (xdg-desktop-portal, libdbus, zenity) only on Linux and the
