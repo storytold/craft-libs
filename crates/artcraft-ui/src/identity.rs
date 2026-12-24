@@ -12,8 +12,13 @@ use craft_ui::text::DetailText;
 use egui::Ui;
 
 use crate::account::AccountName;
+use crate::look::{body, centered_plate};
 use crate::words::ArtCraftWords;
 use crate::{ARMED_AFTER, by_person};
+
+/// The most characters of a name that stands on one line of the dialog in the display type; a longer one takes the
+/// heading type.
+const LARGE_NAME: usize = 16;
 
 /// Is this you?, opened in the app's [`DialogHost`](craft_ui::dialog::DialogHost) when the approval arrives and before
 /// anything is saved, so that nobody works in a stranger's account without noticing.
@@ -53,10 +58,11 @@ impl StackDialog for IdentityDialog {
             announce(&ctx, approved.clone(), Politeness::Polite);
         }
         let name = &self.name;
-        // Continue is no `Accept` button: that role takes Enter and the accent.
+        let role = if name.as_str().chars().count() > LARGE_NAME { TypeRole::Heading } else { TypeRole::Display };
+        // Continue is no `Accept` button: that role takes Enter and the accent. `Alternative` stands beside Not Me.
         let buttons = [
             FooterButton::new(words.not_me.clone(), DialogRole::Cancel).key("notMe"),
-            FooterButton::new(words.go_on.clone(), DialogRole::Other).stays_open(true).armed_after(ARMED_AFTER).key("continue"),
+            FooterButton::new(words.go_on.clone(), DialogRole::Alternative).stays_open(true).armed_after(ARMED_AFTER).key("continue"),
         ];
         let shown = Dialog::prompt(words.identity_title.clone())
             .automation_key("artcraftIdentity")
@@ -64,14 +70,18 @@ impl StackDialog for IdentityDialog {
             .initial_focus(Initial::Default)
             .opened(Bind::bound(&mut self.open))
             .show(ui, |ui, _| {
-                Text::new(words.browser_signed_in.clone()).show(ui);
-                DetailText::new(name.as_str().to_owned(), words.not_you.clone())
-                    .spoken(approved.clone())
-                    .role(TypeRole::Heading)
-                    .wraps()
-                    .default_stop()
-                    .show(ui);
-                Text::new(words.not_you.clone()).show(ui);
+                body(ui, |ui| {
+                    Text::new(words.browser_signed_in.clone()).show(ui);
+                    centered_plate(ui, |ui| {
+                        DetailText::new(name.as_str().to_owned(), words.not_you.clone())
+                            .spoken(approved.clone())
+                            .role(role)
+                            .wraps()
+                            .default_stop()
+                            .show(ui);
+                    });
+                    Text::new(words.not_you.clone()).show(ui);
+                });
             })
             .output;
         if shown.closed.is_some() {

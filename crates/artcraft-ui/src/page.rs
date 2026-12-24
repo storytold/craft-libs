@@ -1,24 +1,29 @@
 //! The ArtCraft Account page of an app's Preferences.
 
-use craft_theme::variant::Variant;
+use craft_behavior::IconId;
+use craft_theme::ControlSize;
+use craft_theme::variant::{Tone, Variant};
 use craft_ui::buttons::{Button, Link};
-use craft_ui::contract::{Props as _, Show as _, ShowContainer as _, clicked};
-use craft_ui::display::{Shade, Text};
+use craft_ui::contract::{Gap, Props as _, RowAlign, Show as _, ShowContainer as _, clicked};
+use craft_ui::display::{Divider, Icon, Shade, Text};
 use craft_ui::layout_components::{Row, Stack};
+use craft_ui::notices::{Notice, NoticeIcon, NoticeLayout};
+use craft_ui::primitives::IconSpec;
 use craft_ui::runtime::env::{Env, Label};
 use craft_ui::runtime::focus::{FocusRequest, focus_in_run};
+use craft_ui::style::{Ink, Span, TypeRole};
 use egui::Ui;
 
 use crate::account::{Account, AccountAction, Installation, SignedIn, WebPage};
 use crate::by_person;
+use crate::look::plate;
 use crate::notices::{AccountNotices, Kind};
-use crate::row::{balance_row, buy};
+use crate::row::{buy, credits, refresh};
 use crate::words::ArtCraftWords;
 
 /// The account page of an app's Preferences: signed in, the account with Sign Out, its credits with Refresh, the
-/// website's buttons and who shares the sign-in; signed out, what an account is for and Sign In with Browser. The
-/// account's notice stands under the credits as in an [`AccountRow`](crate::AccountRow). In the web build the page
-/// only leads to the desktop app.
+/// website's links and who shares the sign-in; signed out, what an account is for and Sign In with Browser. The
+/// account's notice stands under its name. In the web build the page only leads to the desktop app.
 ///
 /// The page's title ([`ArtCraftWords::page_title`]) is the Preferences window's to show. Its dialogs open as children
 /// of that window (`DialogHost::open_child`). When signing in or out takes away the button that had the focus, Refresh
@@ -54,16 +59,16 @@ impl<'a> AccountPage<'a> {
         let step = notices.settle(ui, app, account);
         let ctx = ui.ctx().clone();
         let (_, focused) = focus_in_run(&ctx, || {
-            Stack::new().show(ui, |ui, _| {
+            Stack::new().fill_width().gap(Gap::Section).show(ui, |ui, _| {
                 match account.signed_in() {
                     Some(signed_in) => {
                         action = action.or(identity(ui, &words, signed_in));
-                        action = action.or(balance_row(ui, signed_in, None, step.focus_lost));
                         action = action.or(notices.show(ui, app, account, &step));
-                        action = action.or(buy(ui, app, signed_in));
+                        plate(ui, |ui| {
+                            action = action.or(balance(ui, signed_in, step.focus_lost));
+                            action = action.or(buy(ui, app, signed_in));
+                        });
                         action = action.or(website(ui, &words));
-                        Text::new(words.on_website.clone()).show(ui);
-                        Text::new(shared_by(&words, app, installation)).show(ui);
                     }
                     None => {
                         action = action.or(notices.show(ui, app, account, &step));
@@ -73,9 +78,18 @@ impl<'a> AccountPage<'a> {
                         }
                     }
                 }
-                Text::new(words.page_note.clone()).shade(Shade::Muted).show(ui);
-                let agents = Link::new(words.agents_link.clone()).in_sentence(words.agents_before.clone(), words.agents_after.clone()).show(ui);
-                action = action.or(clicked(&agents).then_some(AccountAction::AiIntegrations));
+                Divider::horizontal().show(ui);
+                Stack::new().id_salt("notes").show(ui, |ui, _| {
+                    if account.signed_in().is_some() {
+                        note(ui, shared_by(&words, app, installation));
+                    }
+                    note(ui, words.page_note.clone());
+                    let agents = Link::new(words.agents_link.clone())
+                        .role(TypeRole::Label)
+                        .in_sentence(words.agents_before.clone(), words.agents_after.clone())
+                        .show(ui);
+                    action = action.or(clicked(&agents).then_some(AccountAction::AiIntegrations));
+                });
             })
         });
         let action = action.filter(|_| by_person(&ctx));
@@ -84,45 +98,83 @@ impl<'a> AccountPage<'a> {
     }
 }
 
-/// Whose account it is, with Sign Out.
+/// Whose account it is, with Sign Out at the end edge.
 fn identity(ui: &mut Ui, words: &ArtCraftWords, signed_in: &SignedIn) -> Option<AccountAction> {
     let mut pressed = false;
-    Row::new().wrap(true).id_salt("identity").show(ui, |ui, _| {
-        Text::new(words.signed_in_as.fill(&[("name", &signed_in.name.short())])).show(ui);
+    Row::new().fill_width().wrap(true).align(RowAlign::SpaceBetween).id_salt("identity").show(ui, |ui, _| {
+        let name = signed_in.name.short();
+        Text::styled(strong_name(words.signed_in_as.fill(&[("name", &name)]), &name)).show(ui);
         pressed |= clicked(&Button::new(words.sign_out_open.clone()).id_salt("sign out").show(ui));
     });
     pressed.then_some(AccountAction::SignOut)
 }
 
-/// The website's own buttons.
+/// `line` with the account's `name` in it strong.
+fn strong_name(line: String, name: &str) -> Vec<Span<'static>> {
+    match line.split_once(name) {
+        Some((before, after)) => {
+            let parts = [Span::new(before.to_owned()), Span::new(name.to_owned()).strong(), Span::new(after.to_owned())];
+            parts.into_iter().filter(|span| !span.text.is_empty()).collect()
+        }
+        None => vec![Span::new(line)],
+    }
+}
+
+/// The credits as the page's large value, with Refresh beside them. Refresh takes the focus with `take_focus`.
+fn balance(ui: &mut Ui, signed_in: &SignedIn, take_focus: bool) -> Option<AccountAction> {
+    let mut pressed = false;
+    Row::new().id_salt("balance").show(ui, |ui, _| {
+        credits(ui, signed_in, TypeRole::Display);
+        pressed |= refresh(ui, take_focus);
+    });
+    pressed.then_some(AccountAction::Refresh)
+}
+
+/// What the website is for, with its links.
 fn website(ui: &mut Ui, words: &ArtCraftWords) -> Option<AccountAction> {
     let mut action = None;
-    Row::new().wrap(true).id_salt("website").show(ui, |ui, _| {
-        action = action.or(page_link(ui, words, words.website.clone(), WebPage::Website));
-        action = action.or(page_link(ui, words, words.help.clone(), WebPage::Help));
+    Stack::new().id_salt("website").show(ui, |ui, _| {
+        note(ui, words.on_website.clone());
+        Row::new().wrap(true).gap(Gap::Section).id_salt("links").show(ui, |ui, _| {
+            action = action.or(page_link(ui, words, words.website.clone(), WebPage::Website));
+            action = action.or(page_link(ui, words, words.help.clone(), WebPage::Help));
+        });
     });
     action
 }
 
-/// What signing in is for. Sign In takes the focus with `take_focus`.
+/// What signing in is for, in the middle of the page. Sign In takes the focus with `take_focus`.
 fn invitation(ui: &mut Ui, words: &ArtCraftWords, take_focus: bool) -> Option<AccountAction> {
-    Text::new(words.invite.clone()).show(ui);
-    let mut sign_in = Button::new(words.sign_in.clone()).variant(Variant::PRIMARY).id_salt("sign in");
-    if take_focus {
-        sign_in = sign_in.request_focus(FocusRequest::Take);
-    }
-    let mut action = clicked(&sign_in.show(ui)).then_some(AccountAction::SignIn);
-    Row::new().wrap(true).id_salt("links").show(ui, |ui, _| {
+    let globe = NoticeIcon::Custom(IconSpec::svg(IconId::new("globe")));
+    Notice::new(Tone::Neutral, Label::Empty).layout(NoticeLayout::Centred).icon(globe).title(words.invite.clone()).show(ui);
+    let mut action = None;
+    Row::new().fill_width().align(RowAlign::Center).id_salt("invitation").show(ui, |ui, _| {
+        let mut sign_in = Button::new(words.sign_in.clone()).variant(Variant::PRIMARY).id_salt("sign in");
+        if take_focus {
+            sign_in = sign_in.request_focus(FocusRequest::Take);
+        }
+        action = action.or(clicked(&sign_in.show(ui)).then_some(AccountAction::SignIn));
+    });
+    Row::new().fill_width().wrap(true).align(RowAlign::Center).gap(Gap::Section).id_salt("links").show(ui, |ui, _| {
         action = action.or(page_link(ui, words, words.create_account.clone(), WebPage::CreateAccount));
         action = action.or(page_link(ui, words, words.help.clone(), WebPage::Help));
     });
     action
 }
 
-/// A button that opens `page` in the browser, and says so.
+/// A link that opens `page` in the browser, and says so.
 fn page_link(ui: &mut Ui, words: &ArtCraftWords, label: Label, page: WebPage) -> Option<AccountAction> {
-    let out = Button::new(label).tooltip(words.opens_browser.clone()).show(ui);
-    clicked(&out).then_some(AccountAction::Open(page))
+    let mut pressed = false;
+    Row::new().gap(Gap::Tight).id_salt(page).show(ui, |ui, _| {
+        pressed |= clicked(&Link::new(label.clone()).tooltip(words.opens_browser.clone()).show(ui));
+        Icon::new(IconSpec::svg(IconId::new("open")).ink(Ink::Muted)).size(ControlSize::Sm).show(ui);
+    });
+    pressed.then_some(AccountAction::Open(page))
+}
+
+/// A line of supporting text.
+fn note(ui: &mut Ui, text: impl Into<Label>) {
+    Text::new(text).role(TypeRole::Label).shade(Shade::Muted).show(ui);
 }
 
 /// Which apps use the sign-in.

@@ -1,16 +1,18 @@
-//! The account row: whose account, its credits, Refresh and Buy Credits on Website, with the account's notice under it.
+//! The account row: whose account, its credits and Refresh, the account's notice, and Buy Credits on Website.
 
-use craft_ui::buttons::Button;
-use craft_ui::contract::{Props as _, Show as _, ShowContainer as _, clicked};
-use craft_ui::display::{Shade, Text};
+use craft_behavior::IconId;
+use craft_ui::buttons::{Button, IconButton};
+use craft_ui::contract::{Gap, Props as _, RowAlign, Show as _, ShowContainer as _, clicked};
+use craft_ui::display::{Elide, Shade, Text};
 use craft_ui::layout_components::{Row, Stack};
 use craft_ui::runtime::env::Env;
 use craft_ui::runtime::focus::{FocusRequest, focus_in_run};
-use craft_ui::style::TypeRole;
+use craft_ui::style::{Span, TypeRole};
 use egui::Ui;
 
 use crate::account::{Account, AccountAction, Balance, SignedIn, WebPage, credits_text};
 use crate::by_person;
+use crate::look::busy;
 use crate::notices::{AccountNotices, Kind};
 use crate::words::ArtCraftWords;
 
@@ -55,9 +57,9 @@ impl<'a> AccountRow<'a> {
         let mut action = None;
         let ctx = ui.ctx().clone();
         let (_, focused) = focus_in_run(&ctx, || {
-            Stack::new().show(ui, |ui, _| {
+            Stack::new().fill_width().gap(Gap::Stack).show(ui, |ui, _| {
                 if let Some(signed_in) = account.signed_in() {
-                    action = action.or(balance_row(ui, signed_in, Some(&signed_in.name.short()), step.focus_lost));
+                    action = action.or(balance_row(ui, signed_in, step.focus_lost));
                     action = action.or(buy(ui, app, signed_in));
                 }
                 action = action.or(notices.show(ui, app, account, &step));
@@ -71,35 +73,50 @@ impl<'a> AccountRow<'a> {
     }
 }
 
-/// The credits of `signed_in` and Refresh, after the account's `name` where the row says it. Refresh takes the focus
-/// with `take_focus`.
-pub(crate) fn balance_row(ui: &mut Ui, signed_in: &SignedIn, name: Option<&str>, take_focus: bool) -> Option<AccountAction> {
-    let env = Env::of(ui);
-    let words = env.words::<ArtCraftWords>();
+/// Whose account it is, with the credits and Refresh at the end edge. Refresh takes the focus with `take_focus`.
+fn balance_row(ui: &mut Ui, signed_in: &SignedIn, take_focus: bool) -> Option<AccountAction> {
     let mut pressed = false;
-    Row::new().wrap(true).id_salt("balance").show(ui, |ui, _| {
-        if let Some(name) = name {
-            Text::new(name.to_owned()).role(TypeRole::BodyStrong).show(ui);
-        }
-        match signed_in.balance {
-            Balance::Known(credits) => Text::new(credits_text(&env, &words, credits)).show(ui),
-            Balance::Loading => Text::new(words.credits_loading.clone()).shade(Shade::Muted).show(ui),
-            Balance::Unknown(_) => Text::new(words.credits_unknown.clone()).shade(Shade::Muted).show(ui),
-        };
-        let mut refresh = Button::new(words.refresh.clone()).tooltip(words.refresh_tip.clone()).id_salt("refresh");
-        if take_focus {
-            refresh = refresh.request_focus(FocusRequest::Take);
-        }
-        pressed |= clicked(&refresh.show(ui));
+    Row::new().fill_width().wrap(true).align(RowAlign::SpaceBetween).id_salt("balance").show(ui, |ui, _| {
+        Text::new(signed_in.name.short()).role(TypeRole::BodyStrong).elide(Elide::End).show(ui);
+        Row::new().id_salt("credits").show(ui, |ui, _| {
+            credits(ui, signed_in, TypeRole::Body);
+            pressed |= refresh(ui, take_focus);
+        });
     });
     pressed.then_some(AccountAction::Refresh)
+}
+
+/// The credits of `signed_in`: a balance that is known in `role`, or where its reading stands.
+pub(crate) fn credits(ui: &mut Ui, signed_in: &SignedIn, role: TypeRole) {
+    let env = Env::of(ui);
+    let words = env.words::<ArtCraftWords>();
+    match signed_in.balance {
+        Balance::Known(credits) => {
+            Text::styled(vec![Span::new(credits_text(&env, &words, credits)).tabular()]).role(role).show(ui);
+        }
+        Balance::Loading => busy(ui, words.credits_loading.clone()),
+        Balance::Unknown(_) => {
+            Text::new(words.credits_unknown.clone()).shade(Shade::Muted).show(ui);
+        }
+    }
+}
+
+/// Refresh, as an icon whose tooltip starts with its word. It takes the focus with `take_focus`.
+pub(crate) fn refresh(ui: &mut Ui, take_focus: bool) -> bool {
+    let words = Env::of(ui).words::<ArtCraftWords>();
+    let tip = format!("{}\n{}", words.refresh.as_str(), words.refresh_tip.as_str());
+    let mut refresh = IconButton::new(IconId::new("refresh")).label(words.refresh.clone()).tooltip(tip).id_salt("refresh");
+    if take_focus {
+        refresh = refresh.request_focus(FocusRequest::Take);
+    }
+    clicked(&refresh.show(ui))
 }
 
 /// Buy Credits on Website, right under the line that names the account the website must be signed in to.
 pub(crate) fn buy(ui: &mut Ui, app: &str, signed_in: &SignedIn) -> Option<AccountAction> {
     let words = Env::of(ui).words::<ArtCraftWords>();
     let name = signed_in.name.short();
-    Text::new(words.check_website.fill(&[("name", &name)])).shade(Shade::Muted).show(ui);
+    Text::new(words.check_website.fill(&[("name", &name)])).role(TypeRole::Label).shade(Shade::Muted).show(ui);
     let tip = words.buy_tip.fill(&[("app", app), ("name", &name)]);
     let out = Button::new(words.buy.clone()).tooltip(tip).id_salt("buy").show(ui);
     clicked(&out).then_some(AccountAction::Open(WebPage::BuyCredits))

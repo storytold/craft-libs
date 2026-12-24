@@ -12,6 +12,7 @@ repository.workspace = true
 test = false
 
 [dependencies]
+craft-behavior = { workspace = true }
 craft-i18n = { workspace = true }
 craft-theme = { workspace = true }
 craft-ui = { workspace = true }
@@ -22,7 +23,6 @@ suite = ["screen-testing", "craft-ui/suite"]
 screen-testing = ["craft-ui/testing"]
 
 [dev-dependencies]
-craft-behavior = { workspace = true }
 craft-host = { workspace = true }
 craft-ui = { workspace = true, features = ["suite"] }
 

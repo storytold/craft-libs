@@ -2,7 +2,7 @@
 
 use craft_theme::variant::Tone;
 use craft_ui::contract::{Props as _, Show as _};
-use craft_ui::notices::{Notice, NoticeAction};
+use craft_ui::notices::{Notice, NoticeAction, NoticeLayout};
 use craft_ui::runtime::access::{Politeness, announce};
 use craft_ui::runtime::env::{Env, Word, WordRows, WordsOverride, with_env};
 use craft_ui::runtime::focus::{FocusRequest, focus_in_run, has_any};
@@ -298,7 +298,7 @@ impl AccountNotices {
             Kind::Locked | Kind::NotAccepted | Kind::Ended | Kind::BalanceUnknown => Tone::Warn,
             Kind::OtherApp => Tone::Info,
         };
-        let mut notice = Notice::new(tone, message(kind, &env, &words, app, account)).footer_actions();
+        let mut notice = Notice::new(tone, message(kind, &env, &words, app, account)).layout(NoticeLayout::Card).footer_actions().button_actions();
         for action in actions {
             notice = notice.action(NoticeAction::new(label(*action, kind, &words)));
         }

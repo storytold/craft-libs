@@ -1,27 +1,30 @@
 //! The Sign In to ArtCraft dialog: the code to compare with the browser page, the time left, and what went wrong.
 
+use std::cell::Cell;
 use std::fmt;
 use std::time::Duration;
 
-use craft_theme::variant::Tone;
-use craft_ui::contract::{Bind, Props as _, Show as _, ShowContainer as _};
+use craft_ui::contract::{Bind, Props as _, RowAlign, Show as _, ShowContainer as _};
 use craft_ui::dialog::{Dialog, DialogId, DialogResult, DialogStack, StackDialog, dialog_id};
 use craft_ui::display::{Shade, Text};
 use craft_ui::layout_components::Row;
-use craft_ui::notices::Notice;
 use craft_ui::runtime::access::{Politeness, announce};
 use craft_ui::runtime::env::{Env, Label};
 use craft_ui::runtime::focus::{FocusRequest, Initial};
 use craft_ui::runtime::frame::{clock, request_repaint, request_repaint_after};
 use craft_ui::runtime::words::CommonWords;
 use craft_ui::sections::{DialogRole, FooterButton};
-use craft_ui::style::TypeRole;
+use craft_ui::style::{Span, TypeRole};
 use craft_ui::text::DetailText;
 use egui::{Context, Ui};
 
 use crate::account::Installation;
+use crate::look::{SideButton, body, busy, centered_plate, side_buttons, warning};
 use crate::words::ArtCraftWords;
 use crate::{by_person, takes_press};
+
+/// The dialog's automation key.
+const AUTOMATION: &str = "artcraftSignIn";
 
 /// How many letters a code has.
 const CODE_LETTERS: usize = 8;
@@ -387,21 +390,20 @@ impl StackDialog for SignInDialog {
         }
         self.said_stage = true;
 
-        let offers = self.offers(&words);
         let stopped = matches!(self.stage, SignInStage::Stopped(_));
-        let mut buttons: Vec<FooterButton> = offers
+        // Try Again of a stopped sign-in is the dialog's main button; the others stand at the footer's start edge.
+        let (main, side): (Vec<_>, Vec<_>) = self.offers(&words).into_iter().partition(|(request, _)| stopped && *request == SignInRequest::TryAgain);
+        let mut buttons: Vec<FooterButton> =
+            main.iter().map(|(request, label)| FooterButton::new(label.clone(), DialogRole::Accept).stays_open(true).key(key(*request))).collect();
+        let side_faces: Vec<SideButton> = side
             .iter()
-            .map(|(request, label)| {
-                // Try Again of a stopped sign-in is the dialog's main button.
-                let role = if stopped && *request == SignInRequest::TryAgain { DialogRole::Accept } else { DialogRole::Other };
-                let button = FooterButton::new(label.clone(), role).stays_open(true).key(key(*request));
-                if matches!(request, SignInRequest::OpenPageAgain | SignInRequest::Help) {
-                    button.tooltip(words.opens_browser.clone())
-                } else {
-                    button
-                }
+            .map(|(request, label)| SideButton {
+                label: label.clone(),
+                key: format!("{AUTOMATION}.{}", key(*request)),
+                tooltip: matches!(request, SignInRequest::OpenPageAgain | SignInRequest::Help).then(|| words.opens_browser.clone()),
             })
             .collect();
+        let side_pressed = Cell::new(None);
         let leave = if stopped { common.close.clone() } else { common.cancel.clone() };
         // While opening, Cancel stands where Try Again stood, and a `Cancel` button always closes: `takes_press`
         // answers for it.
@@ -420,22 +422,18 @@ impl StackDialog for SignInDialog {
         let page_name = self.page_name.as_ref().map(|page| words.page_name.fill(&[("page", page)]));
         let code_focus = self.code_focus(&ctx);
         let current = &self.stage;
-        let shown = Dialog::prompt(words.sign_in_title.clone())
-            .id_salt(stage)
-            .automation_key("artcraftSignIn")
-            .buttons(buttons)
-            .initial_focus(Initial::Default)
-            .opened(Bind::bound(&mut self.open))
-            .show(ui, |ui, _| {
-                if let Some(replaced) = &replaced {
-                    Text::new(replaced.clone()).show(ui);
-                }
-                match current {
-                    SignInStage::Opening => {
-                        Text::new(words.opening.clone()).show(ui);
-                    }
-                    SignInStage::Waiting(approval) => {
-                        Text::new(words.approve.clone()).show(ui);
+        let content = |ui: &mut Ui| {
+            if let Some(message) = &message {
+                warning(ui, message.clone());
+            }
+            if let Some(replaced) = &replaced {
+                Text::new(replaced.clone()).show(ui);
+            }
+            match current {
+                SignInStage::Opening => busy(ui, words.opening.clone()),
+                SignInStage::Waiting(approval) => {
+                    Text::new(words.approve.clone()).show(ui);
+                    centered_plate(ui, |ui| {
                         let mut code = DetailText::new(approval.code.grouped(), words.approve.clone())
                             .spoken(approval.code.spelled())
                             .role(TypeRole::Display)
@@ -444,30 +442,40 @@ impl StackDialog for SignInDialog {
                             code = code.request_focus(request);
                         }
                         code.show(ui);
-                        if let Some(page_name) = &page_name {
-                            Text::new(page_name.clone()).shade(Shade::Muted).show(ui);
-                        }
-                        Row::new().wrap(true).show(ui, |ui, _| {
-                            if approval.trouble.is_none() {
-                                Text::new(words.waiting.clone()).show(ui);
-                            }
-                            if let Some(left) = left {
-                                Text::new(words.time_left.fill(&[("time", &env.format().clock(left))])).show(ui);
-                            }
-                        });
+                    });
+                    if let Some(page_name) = &page_name {
+                        Text::new(page_name.clone()).shade(Shade::Muted).show(ui);
                     }
-                    SignInStage::Stopped(_) => {}
+                    let align = if approval.trouble.is_none() { RowAlign::SpaceBetween } else { RowAlign::End };
+                    Row::new().fill_width().wrap(true).align(align).show(ui, |ui, _| {
+                        if approval.trouble.is_none() {
+                            busy(ui, words.waiting.clone());
+                        }
+                        if let Some(left) = left {
+                            let time = Span::new(words.time_left.fill(&[("time", &env.format().clock(left))])).tabular();
+                            Text::styled(vec![time]).shade(Shade::Muted).show(ui);
+                        }
+                    });
                 }
-                if let Some(message) = &message {
-                    Notice::new(Tone::Warn, message.clone()).show(ui);
-                }
-            })
+                SignInStage::Stopped(_) => {}
+            }
+        };
+        // The footer has its start edge in every state of the wait, so a button that stays keeps the focus.
+        let shown = Dialog::prompt(words.sign_in_title.clone())
+            .id_salt(stage)
+            .automation_key(AUTOMATION)
+            .buttons(buttons)
+            .initial_focus(Initial::Default)
+            .opened(Bind::bound(&mut self.open))
+            .footer(|ui, _| side_buttons(ui, &side_faces, &side_pressed))
+            .show(ui, |ui, _| body(ui, content))
             .output;
-        let leaves = shown.picked == Some(offers.len()) && takes_press(&ctx, self.tried_at);
+        let leaves = shown.picked == Some(main.len()) && takes_press(&ctx, self.tried_at);
         if shown.closed.is_some() || leaves {
             return Some(DialogResult::Cancel);
         }
-        if let Some((request, _)) = shown.picked.and_then(|at| offers.get(at)).filter(|_| by_person(&ctx)) {
+        let asked = side_pressed.get().and_then(|at: usize| side.get(at)).or_else(|| shown.picked.and_then(|at| main.get(at)));
+        if let Some((request, _)) = asked.filter(|_| by_person(&ctx)) {
             self.request = Some(*request);
             self.trying = *request == SignInRequest::TryAgain;
             if self.trying {

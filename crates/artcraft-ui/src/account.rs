@@ -7,8 +7,9 @@ use craft_ui::runtime::env::Env;
 
 use crate::words::ArtCraftWords;
 
-/// Most characters of an account's name the page, the row and the notices show.
-const MAX_NAME: usize = 64;
+/// Most characters of an account's name the page, the row and the notices show: a name is one word, so a longer one
+/// would run past the edge of a narrow panel.
+const MAX_NAME: usize = 32;
 
 /// An account's name ("@mira"), made from the name the server sent, without control, bidi and other format characters.
 /// [`IdentityDialog`](crate::IdentityDialog) shows it whole; the other screens cut a very long one with an ellipsis.

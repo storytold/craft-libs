@@ -1,11 +1,11 @@
 //! Sign out of ArtCraft?: the question, the wait, and what to do when ArtCraft cannot be reached.
 
-use craft_theme::variant::Tone;
+use std::cell::Cell;
+
 use craft_ui::choice::Checkbox;
 use craft_ui::contract::{Bind, Props as _, Show as _, ShowContainer as _};
 use craft_ui::dialog::{Dialog, DialogId, DialogResult, DialogStack, StackDialog, dialog_id};
 use craft_ui::display::Text;
-use craft_ui::notices::Notice;
 use craft_ui::runtime::access::{Politeness, announce};
 use craft_ui::runtime::env::{Env, Label};
 use craft_ui::runtime::focus::Initial;
@@ -15,8 +15,12 @@ use craft_ui::sections::{DialogRole, FooterButton};
 use egui::Ui;
 
 use crate::account::Installation;
+use crate::look::{SideButton, body, busy, side_buttons, warning};
 use crate::words::ArtCraftWords;
 use crate::{ARMED_AFTER, by_person, takes_press};
+
+/// The dialog's automation key.
+const AUTOMATION: &str = "artcraftSignOut";
 
 /// What the person asked for in a [`SignOutDialog`]; the dialog stays open until the app says how it went.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -134,6 +138,20 @@ impl SignOutDialog {
         self.stage = Stage::Done;
     }
 
+    /// The dialog while the app signs out, for a story.
+    #[cfg(feature = "suite")]
+    pub(crate) fn at_work(mut self) -> Self {
+        self.stage = Stage::Working;
+        self
+    }
+
+    /// The dialog that says what removing the sign-in leaves, for a story.
+    #[cfg(feature = "suite")]
+    pub(crate) fn at_remove_warning(mut self) -> Self {
+        self.stage = Stage::RemoveWarning;
+        self
+    }
+
     /// Which apps the person signs out of, and what stays.
     fn question(&self, words: &ArtCraftWords) -> String {
         let which = match self.installation {
@@ -144,15 +162,19 @@ impl SignOutDialog {
         format!("{which} {}", words.stays.as_str())
     }
 
-    /// The buttons of the stage beside Cancel.
+    /// The buttons of the stage beside Cancel. The main one stands where an `Accept` button does, without its accent and
+    /// its Enter.
     fn answers(&self, words: &ArtCraftWords) -> Vec<(Press, Label, DialogRole)> {
         match self.stage {
-            Stage::Question => vec![(Press::SignOut, words.sign_out.clone(), DialogRole::Other)],
+            Stage::Question => vec![(Press::SignOut, words.sign_out.clone(), DialogRole::Alternative)],
             Stage::Unreachable => {
-                vec![(Press::SignOut, words.try_again.clone(), DialogRole::Other), (Press::WarnRemove, words.remove_here.clone(), DialogRole::Other)]
+                vec![
+                    (Press::SignOut, words.try_again.clone(), DialogRole::Alternative),
+                    (Press::WarnRemove, words.remove_here.clone(), DialogRole::Other),
+                ]
             }
             Stage::RemoveWarning => vec![(Press::Remove, words.remove_here.clone(), DialogRole::Destructive)],
-            Stage::NotRemoved => vec![(Press::Again, words.try_again.clone(), DialogRole::Other)],
+            Stage::NotRemoved => vec![(Press::Again, words.try_again.clone(), DialogRole::Alternative)],
             Stage::Working | Stage::Done => Vec::new(),
         }
     }
@@ -203,7 +225,13 @@ impl StackDialog for SignOutDialog {
         }
         self.announced = Some(self.stage);
 
-        let answers = self.answers(&words);
+        // Removing the sign-in from this computer alone is the second choice: it stands apart, at the footer's start edge.
+        let (side, answers): (Vec<_>, Vec<_>) = self.answers(&words).into_iter().partition(|(press, ..)| *press == Press::WarnRemove);
+        let side_faces: Vec<SideButton> = side
+            .iter()
+            .map(|(press, label, _)| SideButton { label: label.clone(), key: format!("{AUTOMATION}.{}", key(*press)), tooltip: None })
+            .collect();
+        let side_pressed = Cell::new(None);
         let mut buttons: Vec<FooterButton> = answers
             .iter()
             .map(|(press, label, role)| {
@@ -225,7 +253,7 @@ impl StackDialog for SignOutDialog {
         let forget = &mut self.forget;
         // Each stage opens as a dialog of its own, so its Cancel takes the focus and the control that opened the first
         // one gets it back.
-        let shown = Dialog::prompt(words.sign_out_title.clone())
+        let mut dialog = Dialog::prompt(words.sign_out_title.clone())
             .id_salt(match stage {
                 Stage::Question => "question",
                 Stage::Unreachable => "unreachable",
@@ -233,36 +261,36 @@ impl StackDialog for SignOutDialog {
                 Stage::NotRemoved => "notRemoved",
                 Stage::Working | Stage::Done => "working",
             })
-            .automation_key("artcraftSignOut")
+            .automation_key(AUTOMATION)
             .buttons(buttons)
             .initial_focus(Initial::Default)
-            .opened(Bind::bound(&mut self.open))
-            .show(ui, |ui, _| match (stage, message) {
-                (Stage::Question, _) => {
-                    Text::new(question.clone()).show(ui);
-                    if picture_running {
-                        Text::new(words.still_making.clone()).show(ui);
-                    }
-                    let mut ticked = *forget;
-                    Checkbox::new(Bind::bound(&mut ticked)).label(words.forget.clone()).tooltip(words.forget_tip.clone()).show(ui);
-                    if by_person(&ctx) {
-                        *forget = ticked;
-                    }
+            .opened(Bind::bound(&mut self.open));
+        if !side_faces.is_empty() {
+            dialog = dialog.footer(|ui, _| side_buttons(ui, &side_faces, &side_pressed));
+        }
+        let mut content = |ui: &mut Ui| match (stage, message) {
+            (Stage::Question, _) => {
+                Text::new(question.clone()).show(ui);
+                if picture_running {
+                    Text::new(words.still_making.clone()).show(ui);
                 }
-                (Stage::Working, Some(message)) => {
-                    Text::new(message.clone()).show(ui);
+                let mut ticked = *forget;
+                Checkbox::new(Bind::bound(&mut ticked)).label(words.forget.clone()).tooltip(words.forget_tip.clone()).show(ui);
+                if by_person(&ctx) {
+                    *forget = ticked;
                 }
-                (_, Some(message)) => {
-                    Notice::new(Tone::Warn, message.clone()).show(ui);
-                }
-                (_, None) => {}
-            })
-            .output;
+            }
+            (Stage::Working, Some(message)) => busy(ui, message.clone()),
+            (_, Some(message)) => warning(ui, message.clone()),
+            (_, None) => {}
+        };
+        let shown = dialog.show(ui, |ui, _| body(ui, &mut content)).output;
         let leaves = shown.picked == Some(answers.len()) && takes_press(&ctx, self.pressed_at);
         if shown.closed.is_some() || leaves {
             return Some(DialogResult::Cancel);
         }
-        if let Some((press, ..)) = shown.picked.and_then(|at| answers.get(at)).filter(|_| by_person(&ctx)) {
+        let pressed = side_pressed.get().and_then(|at: usize| side.get(at)).or_else(|| shown.picked.and_then(|at| answers.get(at)));
+        if let Some((press, ..)) = pressed.filter(|_| by_person(&ctx)) {
             self.pressed(*press);
             self.pressed_at = Some(clock(&ctx));
         }

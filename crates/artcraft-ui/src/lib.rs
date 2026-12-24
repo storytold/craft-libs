@@ -28,6 +28,7 @@
 
 mod account;
 mod identity;
+mod look;
 mod notices;
 mod page;
 mod row;

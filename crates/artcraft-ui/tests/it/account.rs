@@ -136,6 +136,18 @@ fn the_web_build_only_leads_to_the_desktop_app() {
     assert_eq!(rig.asked(), [AccountAction::Open(WebPage::DesktopApp)]);
 }
 
+#[trial]
+fn a_name_of_wide_letters_is_cut_at_the_edge_of_a_narrow_row() {
+    let account = Account::SignedIn(SignedIn::new(name(&"W".repeat(31)), Balance::Known(512)));
+    let mut notices = craft_artcraft_ui::AccountNotices::new();
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = craft_artcraft_ui::AccountRow::new(APP, &account, &mut notices).show(ui);
+    });
+    fixture.room(vec2(260.0, 500.0)).settle();
+    assert!(fixture.texts().iter().any(|painted| painted.elided && painted.text.starts_with("@WWW")), "{:?}", fixture.texts());
+    assert!(has(&fixture, "512 credits") && has(&fixture, "Refresh"), "{}", names(&fixture));
+}
+
 /// A translation twice as long as the English at both interface scales: every control stays inside the panel and the
 /// buttons still answer.
 #[trial]
