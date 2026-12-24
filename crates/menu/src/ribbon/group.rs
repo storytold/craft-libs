@@ -172,8 +172,9 @@ impl<'a> RibbonGroup<'a> {
             .output
             .rect;
         let strength = glow(ui, id, rect);
-        let accent = craft_ui::style::rgba_color(Env::of(ui).tokens.color.accent.indicator);
-        ui.painter().set(glow_slot, edge_glow(rect, accent, strength, room.line));
+        let tokens = Env::of(ui).tokens;
+        let accent = craft_ui::style::rgba_color(tokens.color.accent.indicator);
+        ui.painter().set(glow_slot, edge_glow(rect, accent, strength, room.line, tokens.size.control.sm));
         rect
     }
 }
@@ -252,7 +253,13 @@ impl RibbonRow<'_> {
 
 /// The bottom-edge accent glow of a hovered group, 0 to 1 in `strength`, as a paint-only mesh: transparent at its top
 /// and sides, so it reads as light under the group's bottom edge. Invalid geometry or no strength paints nothing.
-fn edge_glow(rect: Rect, color: egui::Color32, strength: f32, height: f32) -> egui::Shape {
+fn edge_glow(
+    rect: Rect,
+    color: egui::Color32,
+    strength: f32,
+    height: f32,
+    max_side_fade: f32,
+) -> egui::Shape {
     if !rect.is_finite()
         || rect.width() <= 0.0
         || rect.height() <= 0.0
@@ -260,11 +267,13 @@ fn edge_glow(rect: Rect, color: egui::Color32, strength: f32, height: f32) -> eg
         || strength <= 0.0
         || !height.is_finite()
         || height <= 0.0
+        || !max_side_fade.is_finite()
+        || max_side_fade <= 0.0
     {
         return egui::Shape::Noop;
     }
     let height = height.min(rect.height());
-    let soft = (rect.width() * 0.3).min(22.0);
+    let soft = (rect.width() * 0.3).min(max_side_fade);
     let xs = [rect.left(), rect.left() + soft, rect.right() - soft, rect.right()];
     let mut mesh = egui::Mesh::default();
     for (y, vertical) in [(rect.bottom(), 1.0), (rect.bottom() - height, 0.0)] {
