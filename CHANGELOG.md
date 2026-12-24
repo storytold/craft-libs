@@ -1853,6 +1853,8 @@ Breaking (migrate as shown):
   and the close button, the page's name as a heading over the rows, and the Enter that ends an edit stays in its field,
   so only the next one presses the dialog's OK. The dialog picks the rows of each page. Without it nothing changes.
 - `TextField::enter_ends_edit` gives a text field the same Enter; number fields have it as `NumberEnter::EndsEdit`.
+- Under both, an Enter on typed text the field refuses stays in the field too. It used to go on to the dialog's OK, which
+  could close the dialog with the value from before the edit.
 
 ### Windows tool windows
 
