@@ -19,6 +19,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - Forgetting a save closes its Replace question on the app's dialog host, and no question or second panel opens for a
   save forgotten while its answer is settled.
 
+### craft-draw: Divide is off for a layer-based slice
+
+- `SliceCommand::enabled` answers no for Divide while the selected slice is a layer slice. Dividing one replaced it with
+  user slices that no longer followed the layer. User and auto slices, and the other commands, are as before.
+
 ### craft-atomic: a new file on a volume without hard links is never partly written
 
 - `write_new` and its variants rename the finished file into place on a volume without hard links (exFAT, FAT, some
