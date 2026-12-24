@@ -181,14 +181,14 @@ impl Url {
 /// where `*` as the total length yields `None`.
 #[must_use]
 pub fn parse_content_range(v: &str) -> Option<(u64, Option<u64>)> {
-    let v = v.trim().strip_prefix("bytes ")?.trim();
+    let v = strip_scheme(v.trim(), "bytes ")?;
     let (range, total) = v.split_once('/')?;
     let (a, b) = range.split_once('-')?;
     let (a, b) = (digits(a)?, digits(b)?);
     if b < a {
         return None;
     }
-    let total = match total.trim() {
+    let total = match total {
         "*" => None,
         t => Some(digits(t)?),
     };
@@ -200,7 +200,6 @@ pub fn parse_content_range(v: &str) -> Option<(u64, Option<u64>)> {
 
 /// A non-empty run of ASCII digits as a `u64` (no sign, unlike `str::parse`).
 fn digits(s: &str) -> Option<u64> {
-    let s = s.trim();
     if s.is_empty() || !s.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
@@ -324,6 +323,12 @@ mod tests {
         assert_eq!(parse_content_range("bytes 0-299/*"), Some((0, None)));
         assert_eq!(parse_content_range("bytes */300"), None);
         assert_eq!(parse_content_range("bytes100-299/300"), None);
+        // the range unit is case-insensitive; whitespace inside the fields is not in the grammar
+        assert_eq!(parse_content_range("Bytes 0-1/2"), Some((0, Some(2))));
+        assert_eq!(parse_content_range("BYTES 0-1/2"), Some((0, Some(2))));
+        for bad in ["bytes  0-1/2", "bytes 0 -1/2", "bytes 0- 1/2", "bytes 0-1 /2", "bytes 0-1/ 2"] {
+            assert_eq!(parse_content_range(bad), None, "{bad}");
+        }
         assert_eq!(parse_content_range("bytes\t100-299/300"), None);
         assert_eq!(parse_content_range("bytes 0-0/0"), None);
         assert_eq!(parse_content_range("bytes 0-99999999999999999999/300"), None);
