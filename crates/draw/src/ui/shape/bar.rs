@@ -39,7 +39,9 @@ pub struct ShapeBarOutput {
     /// With [`length_units`](ShapeBar::length_units): the unit picked from the Radius field's units menu, or named
     /// by the length typed into it.
     pub radius_unit: Option<UnitKind>,
-    /// With [`weight_unit`](ShapeBar::weight_unit): the unit named by the length typed into the Weight.
+    /// With [`weight_unit`](ShapeBar::weight_unit): the unit named by the length typed into the Weight, when it is one
+    /// of the units menu's (Pixels, Inches, Centimeters, Millimeters, Points, Picas) and not the shown one; a length
+    /// typed in another unit converts and is not reported.
     pub weight_unit: Option<UnitKind>,
 }
 
@@ -59,8 +61,8 @@ pub struct ShapeBarOutput {
 /// - [`length_units`](Self::length_units) shows the stroke width and the Radius each in its own unit, with a units
 ///   menu on a right click (Pixels, Inches, Centimeters, Millimeters, Points, Picas, the field's unit checked). A
 ///   pick, or a length typed in another of those units, is reported for the host to keep; the values stay in pixels.
-/// - [`weight_unit`](Self::weight_unit) shows the Weight in its own unit and reports a typed one the same way, without
-///   a units menu.
+/// - [`weight_unit`](Self::weight_unit) shows the Weight in its own unit and reports a length typed in another of those
+///   units the same way, without a units menu.
 /// - The stroke width changes when its typed or stepped text commits (Enter, Tab, a click elsewhere), not on each key;
 ///   Escape puts the text back. The kind's cell applies as it is typed.
 #[must_use = "show the cells with `show`"]
