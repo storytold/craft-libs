@@ -842,7 +842,7 @@ impl<'a> TransformBox<'a> {
     pub fn control_bands(mut self, inside: f32, outside: f32, corner: f32, rotate: f32) -> Self {
         self.control_bands = ([outside, corner, rotate].into_iter().all(|x| x.is_finite() && x >= 0.0)
             && inside.is_finite()
-            && -inside < outside
+            && (inside >= 0.0 || -inside < outside)
             && corner <= outside
             && rotate > outside)
             .then_some([inside, outside, corner, rotate]);
@@ -851,7 +851,8 @@ impl<'a> TransformBox<'a> {
 
     /// With [`TransformBox::control_bands`], lets each corner and middle handle take a press within `reach` screen
     /// points of it on the inside of the box and on its sides' lines, however little the edges' bands reach inward.
-    /// The zones outside the box stay the bands' own. An invalid reach is ignored.
+    /// With a negative `inside`, the strip between a line and its edge's band counts as the line. From where the bands
+    /// start, the zones outside the box stay the bands' own. An invalid reach is ignored.
     // design: allow[props/point-size](the reach is a measured screen distance the host supplies, not a size the box chooses)
     pub fn control_handles(mut self, reach: f32) -> Self {
         self.control_handles = (reach.is_finite() && reach > 0.0).then_some(reach);
@@ -2266,6 +2267,20 @@ pub(crate) mod hit_trials {
                     }
                 });
             }
+            // On a flat box a middle handle keeps its reach along the side.
+            let flat = DocRect::new(100.0, 100.0, 300.0, 106.0);
+            let state = BoxState::from_rect(flat);
+            let control = TransformBox::new("Flat", Bind::given(state), flat, 0.0)
+                .rotate_zone(RotateZone::Band)
+                .reference_point(false)
+                .inside_moves(false)
+                .control_bands(-0.5, 10.5, 7.5, 23.5)
+                .control_handles(11.0);
+            let env = Env::of(ui);
+            style::with_cx(ui.ctx(), &env.tokens, craft_theme::Variant::SECONDARY, env.size, |style| {
+                let at = view.to_screen(Point::new(210.0, 100.0));
+                assert_eq!(control.hit_part(&state, &view, within, at, style), Some(BoxPart::Edge(0)));
+            });
             seen.set(true);
         });
         fixture.room(egui::vec2(720.0, 540.0)).settle();
@@ -2688,14 +2703,18 @@ fn control_edge_handle(quad: &[Pos2; 4], side: usize, inside: f32, outside: f32,
 }
 
 /// The zone of side `side`'s middle handle inside the box: a half disc of radius `reach`, from `line` outside the side.
+/// It goes no further in than the opposite side and no further along than the side's ends.
 fn control_middle_inside(quad: &[Pos2; 4], side: usize, reach: f32, line: f32) -> Option<HitShape> {
     let out = outward(quad, side)?;
     let (a, b) = (quad[side], quad[(side + 1) % 4]);
-    let reach = reach.min(control_interior(quad, side, out)).min((b - a).length() / 2.0) + BAND_LINE;
-    let along = (b - a).normalized();
-    let mut points = vec![a.lerp(b, 0.5) + along * reach + out * line];
-    points.extend(arc(a.lerp(b, 0.5), along * reach, -out * reach, std::f32::consts::PI));
-    points.push(a.lerp(b, 0.5) - along * reach + out * line);
+    let sweep = std::f32::consts::PI;
+    let reach = arc_radius(reach, sweep);
+    let along = (b - a).normalized() * (reach.min((b - a).length() / 2.0) + BAND_LINE);
+    let inward = -out * (reach.min(control_interior(quad, side, out)) + BAND_LINE);
+    let middle = a.lerp(b, 0.5);
+    let mut points = vec![middle + along + out * line];
+    points.extend(arc(middle, along, inward, sweep));
+    points.push(middle - along + out * line);
     Some(HitShape::Polygon(points))
 }
 
@@ -2708,19 +2727,27 @@ fn control_corner_inside(quad: &[Pos2; 4], corner: usize, reach: f32, line: f32)
     if shortest < 1e-3 {
         return None;
     }
-    let reach = reach.min(shortest / 2.0) + BAND_LINE;
+    let sweep = std::f32::consts::FRAC_PI_2;
+    let reach = arc_radius(reach, sweep).min(shortest / 2.0) + BAND_LINE;
     let (next, prev) = (next.normalized(), prev.normalized());
     let mut points = vec![at - (next + prev) * line, at + next * reach - prev * line];
-    points.extend(arc(at, next * reach, prev * reach, std::f32::consts::FRAC_PI_2));
+    points.extend(arc(at, next * reach, prev * reach, sweep));
     points.push(at + prev * reach - next * line);
     Some(HitShape::Polygon(points))
 }
 
+/// How many straight pieces an [`arc`] has.
+const ARC_STEPS: u16 = 16;
+
+/// The radius an [`arc`] over `sweep` needs for its straight pieces to lie no closer than `reach`.
+fn arc_radius(reach: f32, sweep: f32) -> f32 {
+    reach / (sweep / f32::from(2 * ARC_STEPS)).cos()
+}
+
 /// Points along the arc round `centre` from `centre + from` through `sweep` radians towards `towards`.
 fn arc(centre: Pos2, from: Vec2, towards: Vec2, sweep: f32) -> impl Iterator<Item = Pos2> {
-    const STEPS: u16 = 16;
-    (0..=STEPS).map(move |step| {
-        let (sin, cos) = (sweep * f32::from(step) / f32::from(STEPS)).sin_cos();
+    (0..=ARC_STEPS).map(move |step| {
+        let (sin, cos) = (sweep * f32::from(step) / f32::from(ARC_STEPS)).sin_cos();
         centre + from * cos + towards * sin
     })
 }
