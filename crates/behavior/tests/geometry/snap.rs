@@ -112,6 +112,24 @@ fn reach_past_spans_lets_a_box_beside_a_layer_snap_to_its_edge() {
     assert_eq!(offset.y, 3.0, "Snap To with a kind off keeps the reach");
 }
 
+/// storytold/photocraft#27081: a guide drawn across one board only (y 0..100) pulls there and not beside it, also with
+/// `reach_past_spans`, for a point, a box and a coordinate whose extent is known. A dragged guide, which gives no extent,
+/// still meets it.
+#[test]
+fn a_target_with_a_pull_extent_leaves_alone_what_lies_outside_it() {
+    let mut targets = SnapTargets::new().reach_past_spans();
+    targets.add(guide(Axis::Y, 100.0).pulls_within((0.0, 100.0)));
+
+    let boxed = |y: f64| targets.snap_rect(Rect::new(102.0, y, 140.0, y + 40.0), 4.0);
+    assert_eq!(boxed(80.0).0.x, -2.0, "partly on the board");
+    assert_eq!(boxed(110.0), (Vec2::ZERO, Vec::new()), "below the board");
+    assert_eq!(targets.snap_point(Point::new(102.0, 50.0), 4.0).0.x, 100.0);
+    assert_eq!(targets.snap_point(Point::new(102.0, 150.0), 4.0).0.x, 102.0);
+    let at = |across: (f64, f64)| targets.nearest_at(Axis::Y, 102.0, across, 4.0, SnapKinds::ALL).is_some();
+    assert!(at((80.0, 120.0)) && !at((110.0, 150.0)));
+    assert!(targets.nearest(Axis::Y, 102.0, 4.0).is_some(), "no extent given");
+}
+
 /// storytold/photocraft#15155: a rect snapped by its edges does not move its centre onto a target, and snaps only on
 /// the axes asked for.
 #[test]
