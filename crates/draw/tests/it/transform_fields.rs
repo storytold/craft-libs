@@ -6,9 +6,9 @@ use craft_behavior::kurbo::{Point, Rect, Size};
 use craft_behavior::{CancelReason, EditEvent, Mixed, RulerUnits, Ticks};
 use craft_draw::ui::transform::{FieldArrangement, SizeUnit, TransformField, TransformFields, TransformGroups, TransformRow, TransformSource};
 use craft_ui::canvas::{CanvasRulers, RulerText};
-use craft_ui::contract::Bind;
+use craft_ui::contract::{Bind, Entry, Role};
 use craft_ui::runtime::env::UnitKind;
-use craft_ui::testing::{Fixture, Target, trial};
+use craft_ui::testing::{Fixture, Target, pointer, trial};
 use egui::{Key, Modifiers};
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -992,5 +992,110 @@ fn saved_choices_keep_their_names() {
     ] {
         assert_eq!(serde_json::to_string(&choice).ok().as_deref(), Some(name));
         assert_eq!(serde_json::from_str::<Interpolation>(name).ok(), Some(choice));
+    }
+}
+
+/// What a host of the length fields' own units menus keeps: each field's unit in the order X, Y, W, H, the box, and
+/// whether the menus are offered.
+struct UnitHost {
+    row: TransformRow,
+    linked: bool,
+    units: [UnitKind; 4],
+    offered: bool,
+    picks: Vec<(TransformField, UnitKind)>,
+}
+
+const LENGTH_FIELDS: [(TransformField, &str); 4] =
+    [(TransformField::X, "X position"), (TransformField::Y, "Y position"), (TransformField::W, "Width"), (TransformField::H, "Height")];
+
+/// The panel form in a document of 300 px/in whose four length fields start in pixels and each keep the unit picked.
+fn unit_fields() -> (Fixture, Rc<RefCell<UnitHost>>) {
+    let row = TransformRow::new(BoxState::from_rect(START), 0.0);
+    let host = Rc::new(RefCell::new(UnitHost { row, linked: false, units: [UnitKind::Pixels; 4], offered: true, picks: Vec::new() }));
+    let seen = Rc::clone(&host);
+    let mut fixture = Fixture::new(move |ui| {
+        let UnitHost { row, linked, units, offered, picks } = &mut *seen.borrow_mut();
+        let entries = [Entry::new(UnitKind::Pixels, "Pixels"), Entry::new(UnitKind::Inches, "Inches")];
+        let text = |kind: UnitKind| {
+            let per_doc = if kind == UnitKind::Inches { 1.0 / 300.0 } else { 1.0 };
+            RulerText::new(RulerUnits::new(per_doc, Ticks::decimal(false)), kind)
+        };
+        let [x, y, w, h] = units.map(text);
+        let out = TransformFields::new("Transform", Bind::bound(row), START, Bind::bound(linked))
+            .rulers(CanvasRulers::new(x, y, Point::ZERO))
+            .size_unit(SizeUnit::length(w, h))
+            .length_units(if *offered { &entries } else { &[] })
+            .pixels_per_inch(300.0)
+            .show(ui);
+        if let Some((field, unit)) = out.length_unit_picked {
+            picks.push((field, unit));
+            if let Some(at) = LENGTH_FIELDS.iter().position(|(length, _)| *length == field) {
+                units[at] = unit;
+            }
+        }
+    });
+    fixture.settle();
+    (fixture, host)
+}
+
+fn right_click(fixture: &mut Fixture, label: &str) {
+    let at = fixture.by_label(label).unwrap_or_else(|| panic!("the fields show {label}")).center();
+    fixture.frame(vec![pointer::moved(at)]);
+    fixture.frame(vec![pointer::secondary(at, true)]);
+    fixture.frame(vec![pointer::secondary(at, false)]);
+    fixture.settle();
+}
+
+/// The rows of any open menu.
+fn open_rows(fixture: &Fixture) -> usize {
+    [Role::MENU_ITEM, Role::MENU_ITEM_CHECK_BOX, Role::MENU_ITEM_RADIO].into_iter().map(|role| fixture.by_role(role).len()).sum()
+}
+
+/// Each of X, Y, W and H opens its own units menu and reports the pick for itself alone; the box stays as it is.
+#[trial]
+fn each_length_field_picks_its_own_unit() {
+    let (mut fixture, host) = unit_fields();
+    let start = host.borrow().row;
+    for (at, (field, label)) in LENGTH_FIELDS.into_iter().enumerate() {
+        right_click(&mut fixture, label);
+        assert_eq!(open_rows(&fixture), 2, "{label} opens the units menu and no edit menu");
+        let inches = fixture.by_label("Inches").unwrap_or_else(|| panic!("{label}'s menu lists Inches"));
+        fixture.click(&inches);
+        fixture.settle();
+        let host = host.borrow();
+        assert_eq!(host.picks.last(), Some(&(field, UnitKind::Inches)), "{label}");
+        assert_eq!(host.picks.len(), at + 1, "one pick for {label}");
+        assert_eq!(host.row, start, "a pick changes no geometry");
+    }
+}
+
+/// With an empty list a right click opens nothing, the edit menu included.
+#[trial]
+fn an_empty_units_list_opens_no_menu() {
+    let (mut fixture, host) = unit_fields();
+    host.borrow_mut().offered = false;
+    fixture.settle();
+    for (_, label) in LENGTH_FIELDS {
+        right_click(&mut fixture, label);
+        assert_eq!(open_rows(&fixture), 0, "{label} opens no menu");
+    }
+}
+
+/// A length typed in another unit converts through the document's resolution, whichever units the fields show.
+#[trial]
+fn typed_lengths_convert_at_the_documents_resolution_in_mixed_units() {
+    let (mut fixture, host) = unit_fields();
+    host.borrow_mut().units[2] = UnitKind::Inches;
+    fixture.settle();
+    for (label, text, side) in [("Width", "150 px", 1), ("Height", "1 in", 3)] {
+        let field = fixture.by_label(label).unwrap_or_else(|| panic!("the fields show {label}"));
+        fixture.click(&field);
+        fixture.key(Key::A, Modifiers::COMMAND);
+        fixture.type_text(text);
+        fixture.key(Key::Enter, Modifiers::NONE);
+        fixture.settle();
+        let quad = host.borrow().row.state.quad;
+        let expected = if side == 1 { 150.0 } else { 300.0 };
+        assert!((quad[0].distance(quad[side]) - expected).abs() < 1e-6, "{label} {text}: {quad:?}");
     }
 }

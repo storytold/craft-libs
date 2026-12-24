@@ -423,6 +423,9 @@ pub struct Decoder {
     max_in_flight: usize,
     /// Bytes the picture store may take ([`crate::budget`]).
     memory_budget: u64,
+    /// Luma samples of the frames that may still be decoded; `None` once a frame was over it
+    /// ([`Decoder::set_frame_budget`]).
+    frame_budget: Option<u64>,
     /// Shown pictures not yet returned, in output order.
     out: VecDeque<Output>,
     /// pts of the temporal unit being decoded.
@@ -500,6 +503,46 @@ fn picture_bytes(w: usize, h: usize, c: &crate::av1::decode::header::ColorConfig
     w.saturating_mul(h).saturating_add(chroma).saturating_mul(2)
 }
 
+/// One open bitstream unit: its header (5.3.2, 5.3.3) and payload.
+struct Obu<'a> {
+    obu_type: u32,
+    /// Whether the header names layers; without it both IDs are 0.
+    ext: bool,
+    temporal_id: u32,
+    spatial_id: u32,
+    payload: &'a [u8],
+    /// Bytes from the header's start to the payload's end.
+    len: usize,
+}
+
+impl<'a> Obu<'a> {
+    /// The unit that `data` starts with.
+    fn first(data: &'a [u8]) -> Result<Obu<'a>> {
+        let h = *data.first().ok_or(Error::Truncated)?;
+        if h & 0x80 != 0 {
+            return Err(Error::Invalid("obu_forbidden_bit"));
+        }
+        let ext = h & 4 != 0;
+        let mut p = 1;
+        let (mut temporal_id, mut spatial_id) = (0, 0);
+        if ext {
+            let e = *data.get(p).ok_or(Error::Truncated)?;
+            temporal_id = u32::from(e >> 5);
+            spatial_id = u32::from((e >> 3) & 3);
+            p += 1;
+        }
+        let len = if h & 2 != 0 {
+            let (size, n) = leb128(data.get(p..).ok_or(Error::Truncated)?)?;
+            p += n;
+            usize::try_from(size).ok().and_then(|size| p.checked_add(size)).ok_or(Error::Truncated)?
+        } else {
+            data.len()
+        };
+        let payload = data.get(p..len).ok_or(Error::Truncated)?;
+        Ok(Obu { obu_type: u32::from((h >> 3) & 0xf), ext, temporal_id, spatial_id, payload, len })
+    }
+}
+
 /// Add a shown picture to a chunk's outputs, refusing the chunk (and dropping everything it showed)
 /// before the list can grow past [`MAX_SHOWN_PER_CHUNK`] or its pictures past `budget` bytes.
 fn push_shown(out: &mut Vec<(Output, usize, u32)>, shown_bytes: &mut usize, budget: usize, item: (Output, usize, u32)) -> Result<()> {
@@ -545,6 +588,26 @@ impl Decoder {
         self.shown_budget = usize::try_from(bytes).unwrap_or(usize::MAX).min(MAX_SHOWN_BYTES_PER_CHUNK);
     }
 
+    /// What a frame of this size takes from [`Decoder::set_frame_budget`]: its luma samples with each
+    /// side rounded up to a multiple of 64 (a small superblock), so that tiny frames count too.
+    pub fn frame_samples(width: u32, height: u32) -> u64 {
+        let side = |n: u32| u64::from(n.max(1)).next_multiple_of(64);
+        side(width).saturating_mul(side(height))
+    }
+
+    /// Cap the luma samples ([`Decoder::frame_samples`]) of the frames decoded from now on, whether
+    /// they are shown or only predicted from (no cap by default). A frame past the cap is an error
+    /// before anything is allocated for it, and so is every later frame until this is called again.
+    /// [`Decoder::reset`] keeps what is left, so one cap can hold several streams together.
+    pub fn set_frame_budget(&mut self, luma_samples: u64) {
+        self.frame_budget = Some(luma_samples);
+    }
+
+    /// Luma samples left of [`Decoder::set_frame_budget`]; `None` once a frame was refused for it.
+    pub fn frame_budget(&self) -> Option<u64> {
+        self.frame_budget
+    }
+
     /// A decoder using all available cores (with the `threads` feature).
     pub fn new() -> Decoder {
         Decoder::with_threads(default_threads())
@@ -582,6 +645,7 @@ impl Decoder {
             in_flight: VecDeque::new(),
             max_in_flight: fthreads + 2,
             memory_budget: crate::budget::DECODE_MEMORY_BUDGET,
+            frame_budget: Some(u64::MAX),
             out: VecDeque::new(),
             pts: 0,
             #[cfg(test)]
@@ -629,7 +693,7 @@ impl Decoder {
     /// [`Decoder::decode`] with a timestamp that the pictures shown by this chunk carry.
     pub fn decode_pts(&mut self, data: &[u8], pts: i64) -> Result<Vec<Picture>> {
         self.pts = pts;
-        let parsed = self.parse(data);
+        let parsed = self.parse(data, false);
         // Hand out what is finished, then report a parse error.
         let mut pics = Vec::new();
         let max_queue = 2 * self.max_in_flight;
@@ -642,6 +706,45 @@ impl Decoder {
         }
         parsed?;
         Ok(pics)
+    }
+
+    /// Decode a chunk of OBUs up to its first picture and return that picture, for a caller that
+    /// wants a still: `None` when the chunk shows none. In a stream with an operating point (scalable
+    /// layers), the picture is the highest spatial layer of the first temporal unit that shows one.
+    /// An OBU cut short after a complete layer ends the chunk. The OBUs after the picture are neither
+    /// read nor checked, so call [`Decoder::reset`] before decoding anything else. Pictures an earlier
+    /// call left in the decoder are dropped.
+    pub fn decode_first(&mut self, data: &[u8]) -> Result<Option<Picture>> {
+        self.out.clear();
+        self.pts = 0;
+        let parsed = self.parse(data, true);
+        let first = self.out.pop_front();
+        self.out.clear();
+        parsed?;
+        first.map(Output::take).transpose()
+    }
+
+    /// Forget the stream (sequence header, references, a frame being collected, pictures not yet
+    /// returned) so that another can follow, and keep the worker threads, the settings, the budgets
+    /// and [`Decoder::stats`]. Waits for the frames in flight.
+    pub fn reset(&mut self) {
+        self.out.clear();
+        self.pending = None;
+        while let Some(s) = self.in_flight.pop_front() {
+            let _ = s.wait();
+        }
+        self.seq = None;
+        self.refs = Default::default();
+        self.ref_frames = Default::default();
+        self.ref_color = Default::default();
+        self.shown_bytes = 0;
+        self.shown_overflow = false;
+        self.lf_deltas = LoopFilterDeltas::defaults();
+        self.seg_features = SegmentationFeatures::default();
+        self.prev_gm_params = default_gm_params();
+        self.current_frame_id = 0;
+        self.seen_frame_header = false;
+        self.pts = 0;
     }
 
     /// Output every picture still held by the decoder (end of stream / before a seek); the
@@ -671,7 +774,14 @@ impl Decoder {
         }
     }
 
-    fn parse(&mut self, data: &[u8]) -> Result<()> {
+    /// The highest spatial layer of the operating point, 0 without one.
+    fn highest_layer(&self) -> u32 {
+        self.seq.as_ref().and_then(|s| ((s.op_idc >> 8) & 0xf).checked_ilog2()).unwrap_or(0)
+    }
+
+    /// Read the OBUs of `data` and queue what they show; with `first_only`, stop once the first
+    /// picture is known ([`Decoder::decode_first`]).
+    fn parse(&mut self, data: &[u8], first_only: bool) -> Result<()> {
         // (output, temporal unit, spatial_id)
         let mut out: Vec<(Output, usize, u32)> = Vec::new();
         // Each show_existing_frame costs a few bytes but a full picture copy once it is taken: one
@@ -679,7 +789,7 @@ impl Decoder {
         // picture is added, so a malformed OBU after the limit cannot let them through either).
         self.shown_bytes = 0;
         self.shown_overflow = false;
-        let r = self.parse_obus(data, &mut out);
+        let r = self.parse_obus(data, first_only, &mut out);
         if self.shown_overflow {
             out.clear();
         }
@@ -712,35 +822,22 @@ impl Decoder {
         r
     }
 
-    fn parse_obus(&mut self, data: &[u8], out: &mut Vec<(Output, usize, u32)>) -> Result<()> {
+    fn parse_obus(&mut self, data: &[u8], first_only: bool, out: &mut Vec<(Output, usize, u32)>) -> Result<()> {
         let mut tu = 0usize;
         let mut pos = 0;
         while pos < data.len() {
-            let h = data[pos];
-            if h & 0x80 != 0 {
-                return Err(Error::Invalid("obu_forbidden_bit"));
+            // The spatial layer of the picture shown so far; only a higher one of the same temporal
+            // unit may still replace it.
+            let shown_layer = if first_only { out.last().map(|&(_, _, layer)| layer) } else { None };
+            if shown_layer.is_some_and(|layer| layer >= self.highest_layer()) {
+                return Ok(());
             }
-            let obu_type = ((h >> 3) & 0xf) as u32;
-            let ext = h & 4 != 0;
-            let has_size = h & 2 != 0;
-            let mut p = pos + 1;
-            let (mut temporal_id, mut spatial_id) = (0, 0);
-            if ext {
-                let e = *data.get(p).ok_or(Error::Truncated)?;
-                temporal_id = (e >> 5) as u32;
-                spatial_id = ((e >> 3) & 3) as u32;
-                p += 1;
-            }
-            let size = if has_size {
-                let (v, n) = leb128(data.get(p..).ok_or(Error::Truncated)?)?;
-                p += n;
-                usize::try_from(v).map_err(|_| Error::Truncated)?
-            } else {
-                data.len().checked_sub(p).ok_or(Error::Truncated)?
+            let Obu { obu_type, ext, temporal_id, spatial_id, payload, len } = match Obu::first(&data[pos..]) {
+                // An OBU cut short takes nothing from a picture that is complete.
+                Err(Error::Truncated) if shown_layer.is_some() => return Ok(()),
+                obu => obu?,
             };
-            let end = p.checked_add(size).filter(|&e| e <= data.len()).ok_or(Error::Truncated)?;
-            let payload = &data[p..end];
-            pos = end;
+            pos += len;
             if obu_type != OBU_SEQUENCE_HEADER_T
                 && obu_type != OBU_TEMPORAL_DELIMITER_T
                 && ext
@@ -755,15 +852,25 @@ impl Decoder {
                 }
             }
             match obu_type {
+                // A temporal unit repeats its sequence header unchanged: a new one belongs to the next.
+                OBU_SEQUENCE_HEADER_T if shown_layer.is_some() => {}
                 OBU_SEQUENCE_HEADER_T => {
                     let s = SequenceHeader::parse(payload)?;
                     self.seq = Some(s);
                 }
                 OBU_TEMPORAL_DELIMITER_T => {
+                    if shown_layer.is_some() {
+                        return Ok(());
+                    }
                     self.seen_frame_header = false;
                     tu += 1;
                 }
                 OBU_FRAME_HEADER_T | OBU_REDUNDANT_FRAME_HEADER_T | OBU_FRAME_T => {
+                    // Files may leave out the temporal delimiters (AVIF items do): another frame of a
+                    // layer already shown starts the next temporal unit too.
+                    if shown_layer.is_some_and(|layer| spatial_id <= layer) {
+                        return Ok(());
+                    }
                     if self.seen_frame_header {
                         // frame_header_copy(): identical to the active header
                         if obu_type != OBU_FRAME_T {
@@ -850,6 +957,11 @@ impl Decoder {
         let width = fh.upscaled_width.max(fh.frame_width);
         if !store_fits(width, fh.frame_height, &seq.color, NUM_REF_FRAMES + 1 + self.max_in_flight, self.memory_budget) {
             return Err(Error::Invalid("frame size exceeds the decoder memory budget"));
+        }
+        let samples = Self::frame_samples(width, fh.frame_height);
+        self.frame_budget = self.frame_budget.and_then(|left| left.checked_sub(samples));
+        if self.frame_budget.is_none() {
+            return Err(Error::Invalid("the frames exceed the decoder's frame budget"));
         }
         if !fh.frame_is_intra {
             for i in 0..REFS_PER_FRAME {
@@ -1915,6 +2027,96 @@ mod tests {
             pics.len()
         });
         assert_eq!(n, 1);
+    }
+
+    /// Where [`KEY_FRAME_16X16`]'s frame OBU starts: after the temporal delimiter and the sequence
+    /// header.
+    const KEY_FRAME_OBU: usize = 14;
+
+    #[test]
+    fn decode_first_stops_at_the_first_picture() {
+        let want = Decoder::with_threads(1).decode(KEY_FRAME_16X16).unwrap().swap_remove(0);
+        for threads in [1, 3] {
+            // A second picture, then a byte no OBU may start with.
+            for after in [KEY_FRAME_16X16, &[0xff]] {
+                let mut dec = Decoder::with_threads(threads);
+                assert_eq!(dec.decode_first(&[KEY_FRAME_16X16, after].concat()).unwrap().as_ref(), Some(&want), "threads {threads}");
+                assert_eq!(dec.frame_number, 1, "threads {threads}");
+                assert!(dec.flush_result().unwrap().is_empty());
+            }
+            // The headers may come in a chunk of their own.
+            let mut dec = Decoder::with_threads(threads);
+            assert_eq!(dec.decode_first(&KEY_FRAME_16X16[..KEY_FRAME_OBU]), Ok(None));
+            assert_eq!(dec.decode_first(&KEY_FRAME_16X16[KEY_FRAME_OBU..]).unwrap().as_ref(), Some(&want), "threads {threads}");
+            // An error before the picture is reported.
+            assert!(dec.decode_first(&[0xff]).is_err());
+        }
+    }
+
+    #[test]
+    fn decode_first_stops_after_the_layers_of_a_scalable_temporal_unit() {
+        let (headers, frame) = KEY_FRAME_16X16.split_at(KEY_FRAME_OBU);
+        // How many frames of `obus` are decoded for an operating point.
+        let frames = |op_idc, obus: &[Vec<u8>]| {
+            let mut dec = Decoder::with_threads(1);
+            assert_eq!(dec.decode_first(headers), Ok(None));
+            dec.seq.as_mut().unwrap().op_idc = op_idc;
+            assert!(dec.decode_first(&obus.concat()).unwrap().is_some());
+            dec.frame_number
+        };
+        // The frame OBU with an extension that names its spatial layer.
+        let layer = |spatial_id: u8| [&[frame[0] | 4, spatial_id << 3][..], &frame[1..]].concat();
+        let (delimiter, invalid) = (vec![0x12, 0x00], vec![0xff]);
+        // One layer, then two, with nothing read after the highest.
+        assert_eq!(frames(0x101, &[layer(0), invalid.clone()]), 1);
+        assert_eq!(frames(0x301, &[layer(0), layer(1), invalid]), 2);
+        // A temporal unit without its layer 1, with and without a delimiter after it.
+        assert_eq!(frames(0x301, &[layer(0), delimiter, layer(1)]), 1);
+        assert_eq!(frames(0x301, &[layer(0), layer(0), layer(1)]), 1);
+        // An OBU cut short ends the chunk: a frame, a delimiter and a sequence header.
+        for cut in [&layer(0)[..1], &layer(0)[..3], &[0x12], &[0x0a, 0x0a, 0x00]] {
+            assert_eq!(frames(0x301, &[layer(0), cut.to_vec()]), 1, "{cut:?}");
+        }
+        // A sequence header after the picture is not read: a truncated one is no error.
+        assert_eq!(frames(0x301, &[layer(0), vec![0x0a, 0x00], layer(1)]), 2);
+    }
+
+    #[test]
+    fn reset_forgets_the_stream_and_keeps_the_settings() {
+        for threads in [1, 3] {
+            let mut dec = Decoder::with_threads(threads);
+            dec.set_frame_budget(3 * 64 * 64);
+            dec.set_shown_budget(1 << 20);
+            let first = dec.decode_first(KEY_FRAME_16X16).unwrap();
+            assert!(first.is_some());
+            dec.reset();
+            assert_eq!(dec.decode_first(&KEY_FRAME_16X16[KEY_FRAME_OBU..]), Err(Error::Invalid("frame before sequence header")), "threads {threads}");
+            // Pictures decoded but not returned are forgotten too.
+            dec.decode(&KEY_FRAME_16X16[..KEY_FRAME_OBU]).unwrap();
+            dec.parse(&KEY_FRAME_16X16[KEY_FRAME_OBU..], false).unwrap();
+            dec.reset();
+            assert!(dec.flush_result().unwrap().is_empty());
+            assert_eq!(dec.decode_first(KEY_FRAME_16X16).unwrap(), first, "threads {threads}");
+            assert_eq!((dec.frame_budget(), dec.shown_budget), (Some(0), 1 << 20));
+        }
+    }
+
+    #[test]
+    fn frames_past_the_frame_budget_are_refused_before_decoding() {
+        let mut dec = Decoder::with_threads(1);
+        // Each side of the 16 × 16 frame counts as 64.
+        dec.set_frame_budget(2 * 64 * 64 - 1);
+        assert_eq!(dec.decode(KEY_FRAME_16X16).unwrap().len(), 1);
+        assert_eq!(dec.frame_budget(), Some(64 * 64 - 1));
+        assert_eq!(dec.decode(KEY_FRAME_16X16), Err(Error::Invalid("the frames exceed the decoder's frame budget")));
+        assert_eq!((dec.frame_budget(), dec.frame_number), (None, 1));
+        // Refused until the budget is set again, after a reset too.
+        dec.reset();
+        assert!(dec.decode(KEY_FRAME_16X16).is_err());
+        dec.set_frame_budget(64 * 64);
+        assert_eq!(dec.decode(KEY_FRAME_16X16).unwrap().len(), 1);
+        assert_eq!(Decoder::frame_samples(65, 1), 128 * 64);
+        assert_eq!(Decoder::frame_samples(u32::MAX, u32::MAX), u64::MAX);
     }
 
     #[test]
