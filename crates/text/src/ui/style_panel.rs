@@ -459,6 +459,7 @@ impl<'a> TextStylesPanel<'a> {
                 shown_facts.replace(facts.clone());
                 *cx.memory::<Facts>() = facts;
 
+                let picks_shown = one_highlight && rows.iter().any(|row| held.contains(&row.id));
                 let source = keyed(rows, |row: &TextStyleRow| row.id);
                 let mode = if highlighting { SelectMode::Multi } else { SelectMode::Single };
                 let list = List::new(label.clone())
@@ -479,7 +480,6 @@ impl<'a> TextStylesPanel<'a> {
                     Some(text) => list.empty(text.clone()),
                     None => list,
                 };
-                let picks_shown = one_highlight && rows.iter().any(|row| held.contains(&row.id));
                 let shown_rows = list.show_items(ui, &source, &mut |id, _| {
                     let Some(row) = rows.iter().find(|row| row.id == *id) else { return ListRow::new(Label::Empty) };
                     let in_use = target && current == Some(*id);
