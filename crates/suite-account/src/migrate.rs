@@ -68,8 +68,9 @@ pub enum Adopted {
     /// The session is in the suite store now. The file is gone.
     Taken(Account),
     /// The file was left exactly where it is. The application goes on reading it. `why` says
-    /// which case it was: the suite store can keep nothing here, or the file does not yet say
-    /// enough to key an account on.
+    /// which case it was: the suite store can keep nothing here, the file does not yet say
+    /// enough to key an account on, or the account's row on the list is one whose token
+    /// [`Store::shared`] never hands out.
     Kept { why: String },
 }
 
@@ -132,6 +133,10 @@ pub fn read(path: &Path) -> Result<Option<Legacy>, Error> {
 ///
 /// Call this once at startup, before asking the suite store who is signed in. Safe to call when
 /// there is no file. Safe to call again after it has run.
+///
+/// An account that is already on the list does not become the one in use, so [`Store::shared`] can
+/// answer with another account, or with nobody, after [`Adopted::Taken`]. The application can offer
+/// the account it holds and call [`Store::set_active`] when the person picks it.
 pub fn adopt<S: TokenStore>(store: &Store<S>, path: &Path, now: i64) -> Result<Adopted, Error> {
     let Some(legacy) = read(path)? else { return Ok(Adopted::Nothing) };
     if let Some(unsaid) = legacy.incomplete() {
@@ -142,7 +147,27 @@ pub fn adopt<S: TokenStore>(store: &Store<S>, path: &Path, now: i64) -> Result<A
     }
     let service = accounts::normalise(&legacy.service);
     let id = accounts::handle(&service, &legacy.user);
-    let existing = if store.has_token(&id)? { store.accounts()?.get(&id).cloned() } else { None };
+    let listed = store.accounts()?.get(&id).cloned();
+    // The store never hands out the token of a row that fails this check, so the file may hold the
+    // only session that can still be used. It goes once a sign-in has replaced the row.
+    if let Some(Err(why)) = listed.as_ref().map(accounts::validate_target) {
+        return Ok(Adopted::Kept { why });
+    }
+    let existing = match (store.has_token(&id)?, listed) {
+        (true, _) => store.accounts()?.get(&id).cloned(),
+        // A listed account whose entry is gone or is not a token gets the file's token. It is not a
+        // sign-in: the accounts in use stay as the person chose them. The generation is from before
+        // the keychain was read, so a sign-in that has landed since is not overwritten.
+        (false, Some(listed)) => match store.update_token(&id, listed.generation, &legacy.token, now) {
+            Err(Error::InvalidAccount(why)) => return Ok(Adopted::Kept { why }),
+            updated => Some(updated?),
+        },
+        (false, None) => None,
+    };
+    // The row may have changed since the check above, so the one the file goes for is checked too.
+    if let Some(Err(why)) = existing.as_ref().map(accounts::validate_target) {
+        return Ok(Adopted::Kept { why });
+    }
     if let Some(account) = existing {
         if file_still_holds(path, &legacy) {
             match std::fs::remove_file(path) {
