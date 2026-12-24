@@ -151,8 +151,10 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         };
         self.move_lead(at, LeadSource::Keys);
         self.reveal_with(layout, at);
-        // A section whose title is only renamable gets the field and stays out of the selection.
-        if picks && self.pickable(at) {
+        // A section whose title is only renamable gets the field and stays out of the selection. Where the selection is a
+        // pick kept beside the current item, the lead's move is the whole selection: a plain pick would empty the user's
+        // picks.
+        if picks && self.pickable(at) && !comp.items().picks_beside_current {
             self.pick_by(comp, at, false, false, PickBy::Keys);
         }
         if tab != Some(RenameTab::Select) {

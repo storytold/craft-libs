@@ -136,7 +136,12 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         self.renaming = stage.session::<Renaming<C::Key>>(sub(id, "rename")).clone();
         // The pass walks the collection's view of the source. The view keeps the row whose rename runs, or is asked
         // for, whether or not it matches, so the row is named in place.
-        let kept = self.renaming.key.clone().or_else(|| request::peek_rename::<C::Key>(&ctx, id));
+        // A Tab that stops at a row it only selects opens no field to keep in place: a row the filter excludes stays out
+        // of the view and the Tab ends there, so no selection is made for a row that is not shown.
+        let kept = self.renaming.key.clone().or_else(|| {
+            let (key, picks) = request::peek_rename::<C::Key>(&ctx, id)?;
+            (!picks || comp.rename_tab(&key) != Some(RenameTab::Select)).then_some(key)
+        });
         if let Source::Given(given) = self.source
             && let Some(view) = comp.filtered(given, env, kept.as_ref())
         {

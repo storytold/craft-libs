@@ -859,7 +859,9 @@ pub trait Collection: Component + HasProps + Meta<Shape = shape::Items> {
     }
 
     /// What Tab and Shift+Tab in an open rename do at the item `key`: they commit, select the next item to stop at and go
-    /// on there. `None`, the default, keeps the selection and opens the field of the next renamable item.
+    /// on there. In a collection whose selection is a pick beside the current item
+    /// ([`picks_beside_current`](CollectionProps::picks_beside_current)), they move the current item and keep the picks.
+    /// `None`, the default, keeps the selection and opens the field of the next renamable item.
     fn rename_tab(&self, _key: &Self::Key) -> Option<RenameTab> {
         None
     }

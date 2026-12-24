@@ -109,11 +109,13 @@ fn take<K: Send + Sync + 'static>(ctx: &Context, collection: Id, kind: impl Fn(&
 }
 
 /// The rename request addressed to `collection`, left in place for the pass's own step to take. L-154's kept row
-/// covers a requested rename too, so a row the filter excludes is still listed while its rename starts.
-pub(super) fn peek_rename<K: Clone + Send + Sync + 'static>(ctx: &Context, collection: Id) -> Option<K> {
+/// covers a requested rename too, so a row the filter excludes is still listed while its rename starts. It returns the
+/// key and whether the request selects the item too.
+pub(super) fn peek_rename<K: Clone + Send + Sync + 'static>(ctx: &Context, collection: Id) -> Option<(K, bool)> {
     store::Service::<RenameRequests<K>>::run(ctx, |requests| {
         requests.0.iter().find_map(|(id, ask)| match ask {
-            Ask::Start(key) | Ask::Pick(key) if *id == collection => Some(key.clone()),
+            Ask::Start(key) if *id == collection => Some((key.clone(), false)),
+            Ask::Pick(key) if *id == collection => Some((key.clone(), true)),
             _ => None,
         })
     })
