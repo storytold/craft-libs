@@ -900,6 +900,10 @@ fn parse_time_display_with_negative_policy(
         _ => return Err(ParseError(format!("not a time: `{input}`"))),
     };
     Ok(match relative {
+        // A two-field feet label with a leading - is the absolute negative label
+        // format_feet_frames prints, as a full timecode is; a bare signed count, and
+        // the relative parser, stay offsets from the current frame.
+        Some(-1) if full_negative_is_absolute && parts.len() == 2 => -frames,
         Some(sign) => current.saturating_add(frames.saturating_mul(sign)),
         None => frames,
     })
@@ -1116,6 +1120,26 @@ mod tests {
         for t in [Tick(i64::MIN), Tick(i64::MAX), Tick::MIN, Tick::MAX] {
             assert!(format_clock(t, ms).contains(':'));
         }
+    }
+
+    #[test]
+    fn a_negative_feet_label_is_absolute_in_parse_time_display() {
+        // The label format_feet_frames prints for a negative frame parses back to it,
+        // as parse_feet_frames already reads it, not relative to the current frame.
+        let label = format_feet_frames(-14, 16);
+        assert_eq!(label, "-0000+14");
+        assert_eq!(parse_feet_frames(&label, 16, 100), Ok(-14));
+        assert_eq!(parse_time_display(&label, FrameRate::FPS_24, false, TimeDisplay::Feet35, 100), Ok(-14));
+        let label16 = format_feet_frames(-41, 40);
+        assert_eq!(parse_time_display(&label16, FrameRate::FPS_24, false, TimeDisplay::Feet16, 100), Ok(-41));
+    }
+
+    #[test]
+    fn a_negative_feet_label_stays_relative_where_relative_is_asked_for() {
+        let label = format_feet_frames(-14, 16);
+        assert_eq!(parse_time_display_relative(&label, FrameRate::FPS_24, false, TimeDisplay::Feet35, 100), Ok(86));
+        // A bare signed count is still an offset in both parsers.
+        assert_eq!(parse_time_display("-14", FrameRate::FPS_24, false, TimeDisplay::Feet35, 100), Ok(86));
     }
 
     #[test]
