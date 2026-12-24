@@ -107,7 +107,11 @@ pub(super) fn window_info(ctx: &Context, viewport: ViewportId, base: &ShellInfo)
         info.chrome = chrome;
     }
     if let Some(insets) = insets {
+        // Measured in AppKit's points, which the interface zoom does not scale.
+        let zoom = ctx.zoom_factor().max(f32::EPSILON);
         info.insets = insets;
+        info.insets.left /= zoom;
+        info.insets.right /= zoom;
     }
     if let Some(facts) = facts {
         info.active = facts.focused;
