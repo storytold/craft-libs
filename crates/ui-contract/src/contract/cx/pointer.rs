@@ -251,7 +251,8 @@ impl Pointer for CxCore<'_> {
             return None;
         }
         // A target under the pointer in another window takes the drop of a drag that left this one.
-        let payload = drag::active::<P>(&self.ctx).filter(|_| !drag::moves_viewport(&self.ctx) && !drag::held_elsewhere(&self.ctx))?;
+        let payload = drag::active::<P>(&self.ctx)
+            .filter(|_| !drag::moves_viewport(&self.ctx) && !drag::held_elsewhere(&self.ctx) && drag::reaches_window(&self.ctx))?;
         let op = drag::current_operation(&self.ctx, craft_behavior::CopyKeys::Alt);
         let drop = target.accept(&payload, op)?;
         let reach = drag::TargetReach { window: true, under_modal: target.under_modal() };

@@ -223,8 +223,12 @@ pub(crate) enum Opening {
 }
 
 /// The least width a layer asks of its content: its `min_width` rule applied to the width of the opener it hangs
-/// from, else of the rect its place hangs it from; 0 for an anchor that is not a rect.
+/// from, else of the rect its place hangs it from; 0 for an anchor that is not a rect. A layer that fills its bounds
+/// asks for their width from any anchor.
 pub(crate) fn anchor_floor(overlay: &Overlay) -> f32 {
+    if let Some(width) = overlay.fill_width {
+        return width;
+    }
     let width = match &overlay.opener {
         Some(opener) => match &opener.anchor {
             Some(Anchor::Rect(rect)) => rect.width(),
