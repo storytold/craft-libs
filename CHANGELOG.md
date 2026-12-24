@@ -62,7 +62,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
   to the latest of theirs when it is earlier. `touch` on another account there can raise it that way.
 - `update_token` sets `last_used` to `now` only on the account its service uses. A token refreshed in the background no
   longer counts as a use of another account.
-- `Error::InvalidAccount` is new: a service address no token may be sent to, or an empty user.
+- `Error::InvalidAccount` is new: a service address no token may be sent to, or an empty user. `update_token` answers it,
+  and stores nothing, for a row on the list whose token `shared` never hands out.
 
 ### craft-ui-contract: Shift+Enter in a rename selects the committed name
 

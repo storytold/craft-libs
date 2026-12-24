@@ -15,7 +15,8 @@ pub enum Error {
     /// The operating system's keychain refused.
     Keychain(String),
     /// A caller named a service or a user the store cannot keep an account for: a service address no
-    /// token may be sent to ([`crate::accounts::allowed_service_base`]), or an empty user.
+    /// token may be sent to ([`crate::accounts::allowed_service_base`]), or an empty user. A refresh
+    /// gives it for a row on the list that [`crate::accounts::validate_target`] refuses.
     InvalidAccount(String),
     /// No account on file has that handle.
     Unknown(String),
