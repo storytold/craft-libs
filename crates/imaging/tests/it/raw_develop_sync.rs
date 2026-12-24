@@ -114,11 +114,20 @@ pub(crate) struct Harness {
 
 impl Harness {
     pub(crate) fn new(open: RawDevelopOpen) -> Self {
+        Self::hosting(HostedWorkspace::new(RawDevelopWorkspace::new(open), Arc::new(Source(Grey))))
+    }
+
+    /// The workspace of `open` that waits for the app's answer after OK.
+    pub(crate) fn holding_ok(open: RawDevelopOpen) -> Self {
+        Self::hosting(HostedWorkspace::new(RawDevelopWorkspace::new(open), Arc::new(Source(Grey))).held_ok())
+    }
+
+    fn hosting(hosted: Hosted) -> Self {
         let host = Rc::new(RefCell::new(DialogHost::new()));
         let shown = Rc::clone(&host);
         let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
         fixture.room(Vec2::new(1400.0, 1000.0));
-        host.borrow_mut().open(HostedWorkspace::new(RawDevelopWorkspace::new(open), Arc::new(Source(Grey))));
+        host.borrow_mut().open(hosted);
         fixture.idle(10);
         Harness { host, fixture }
     }
