@@ -673,7 +673,14 @@ impl TextRun<'_> {
     /// The run without the family egui has no face for in this pass and without the line spacing no text can take;
     /// `None` when it has neither. The memo keys a run by the font it is laid out in: a family served later changes no
     /// font revision, so an entry made while it was missing must not answer for it.
+    #[inline]
     fn with_usable_type(&self, ctx: &Context) -> Option<Self> {
+        if self.font.is_none() && self.line_spacing.is_none() { None } else { self.with_usable_own_type(ctx) }
+    }
+
+    // Apart from `with_usable_type`, which every layout passes through and few runs have a type of their own.
+    #[cold]
+    fn with_usable_own_type(&self, ctx: &Context) -> Option<Self> {
         let font = self.font.as_ref().filter(|font| egui_fonts::has_family(ctx, font));
         let line_spacing = self.line_spacing.and_then(text_layout::usable_spacing);
         if font.is_some() == self.font.is_some() && line_spacing.is_some() == self.line_spacing.is_some() {
