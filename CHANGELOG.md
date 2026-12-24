@@ -19,6 +19,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - Forgetting a save closes its Replace question on the app's dialog host, and no question or second panel opens for a
   save forgotten while its answer is settled.
 
+### craft-ui-patterns: a floating dock window at its least height shows its whole panel
+
+- The least height of a floating window in a `DockArea` counts the tab strip over the panel, as a docked group's does.
+  It used to be the panel's own minimum (`PanelSpec::limits`) alone, so the bottom of the panel, about as high as the
+  strip, was cut off. In a group of tabs the tallest minimum of its panels counts.
+
 ### craft-atomic: a new file on a volume without hard links is never partly written
 
 - `write_new` and its variants rename the finished file into place on a volume without hard links (exFAT, FAT, some

@@ -4,9 +4,9 @@ use super::Numbered;
 use craft_behavior::Axis;
 use craft_behavior::dock::{Action, Column, DockEdge, Floating, Group, Layout, Node, Permissions, SplitSize, Workspace};
 use craft_theme::Size;
-use craft_ui::contract::{Bind, BodyCx, Role, Show as _, ShowContainer as _, Tracked};
+use craft_ui::contract::{Bind, BodyCx, Role, Show as _, ShowContainer as _, SizeLimits, Tracked};
 use craft_ui::display::Text;
-use craft_ui::docking::{DockConfig, DockPanels, GroupDrag, IconicSizes, PanelSpec, PanelSpecs, SourceKind, request_actions};
+use craft_ui::docking::{DockConfig, DockPanels, DockSizes, GroupDrag, IconicSizes, PanelSpec, PanelSpecs, SourceKind, request_actions};
 use craft_ui::layout_components::Stack;
 use craft_ui::patterns::dock::DockArea;
 use craft_ui::runtime::drag::{self, DropMark};
@@ -32,6 +32,9 @@ const FIXED: usize = 6;
 /// Panels whose floating window is their content's size: a line wider than `WINDOW_AT`, and a short one.
 const WIDE: usize = 7;
 const NARROW: usize = 8;
+/// A panel with a least body height.
+const TALL: usize = 9;
+const TALL_LEAST: f32 = 100.0;
 const WIDE_LINE: &str = "A row of controls laid out once, wider than its rect";
 const NARROW_LINE: &str = "One";
 /// Inside the fixture's room, so the area's bounds clamp neither the window nor the moves and resizes made of it.
@@ -51,6 +54,7 @@ impl PanelSpecs<usize> for FloatingSpecs {
         match *panel {
             FIXED => spec.allow_float_resize(false),
             WIDE | NARROW => spec.float_fits_content(),
+            TALL => spec.limits(SizeLimits::at_least(Vec2::new(0.0, TALL_LEAST))),
             _ => spec,
         }
     }
@@ -196,6 +200,23 @@ fn a_fixed_floating_window_ignores_edge_drags_and_still_moves_by_its_title() {
     let rect = bed.workspace.borrow().layout().floating.first().expect("the window stays floating").rect;
     assert_ne!(rect.min, WINDOW_AT.min, "title drag moves the fixed window");
     assert_eq!(rect.size(), WINDOW_AT.size(), "title drag keeps the fixed window's size");
+}
+
+/// The least height of a floating window holds its tab strip and its panel's least height, so a window placed
+/// shorter cuts nothing off the panel. The strip of a minimized group above the panel's adds to it.
+#[trial]
+fn a_floating_window_is_never_shorter_than_its_strip_and_its_panel() {
+    let short = Rect::from_min_size(WINDOW_AT.min, Vec2::new(WINDOW_AT.width(), 10.0));
+    let mut minimized = Group::new(vec![WINDOW], 0);
+    minimized.minimized = true;
+    let under_minimized = Floating::new(100, Column::new(vec![minimized, Group::new(vec![TALL], 0)]), short);
+    for (floating, strips) in [(Floating::single(100, vec![TALL], 0, short), 1.0), (under_minimized, 2.0)] {
+        let bed = bed(Layout::new(None, vec![floating]));
+        let layers = layer_rects(bed.fixture.ctx()).into_iter().filter(|rect| rect.contains(window_title()));
+        let window = layers.min_by(|a, b| a.area().total_cmp(&b.area())).expect("the window's layer");
+        let least = bed.chrome.get() + DockSizes::of(bed.fixture.ctx()).strip * strips + TALL_LEAST;
+        assert!(window.height() >= least - SLACK, "the window holds {strips} strips and its panel: {window:?}, {least}");
+    }
 }
 
 /// A window whose panel fits its content (`PanelSpec::float_fits_content`) takes its body's size in both dimensions
