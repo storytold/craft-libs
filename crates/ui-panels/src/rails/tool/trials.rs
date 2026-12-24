@@ -12,6 +12,7 @@ use crate::contract::ShowContainer as _;
 use crate::contract::Tracked;
 use crate::docking::{DockGrid, DockSizes};
 use crate::layout_components::Stack;
+use crate::menu::MenuIconScale;
 use crate::runtime::env::ThemeScope;
 use crate::style::StyleCx;
 use crate::testing::pointer::secondary;
@@ -106,6 +107,149 @@ fn a_dense_rail_and_its_grid_narrow_together() {
     assert!(near(rail.width(), dense.width(2)), "the dense rail is as wide as its grid: {rail:?}");
     assert!(regular_columns < dense_columns, "a regular rail fits fewer columns in the same width");
     assert!(dense_button.width() < regular_button.width(), "a dense button ({dense_button:?}) is smaller than a regular one ({regular_button:?})");
+}
+
+/// A scaled rail's buttons grow with its percentage, dense or not, and its dock grid with them: at the scaled grid's
+/// width of two steps the scaled rail shows two columns, as wide as that grid, and the gap between two buttons stays
+/// the unscaled rail's.
+#[trial]
+fn a_scaled_rail_and_its_grid_grow_together() {
+    let ctx = Fixture::new(|_| {}).ctx().clone();
+    let sizes = DockSizes::of(&ctx);
+    let grid = |density: RailDensity| DockGrid::rail(LABELS.len()).density(density).resolved(&sizes);
+    let shown = |density: RailDensity| {
+        let (slots, last) = (Tracked::new(slots()), Tracked::new(LastUsed::default()));
+        let mut fixture = Fixture::new(move |ui| {
+            ToolRail::new("Tools", &slots, &0, &last).density(density).show_rail(ui, |_, _| {});
+        });
+        fixture.room(Vec2::new(grid(density).width(2), 800.0)).settle();
+        assert_eq!(columns_of(&fixture), 2, "{density:?}: the rail fills its grid's two steps");
+        let rail = rect(&fixture, "Tools");
+        assert!(near(rail.width(), grid(density).width(2)), "{density:?}: the rail is as wide as its grid: {rail:?}");
+        let (first, second) = (rect(&fixture, "Move"), rect(&fixture, "Brush"));
+        (first.width(), second.left() - first.right())
+    };
+    for base in [RailDensity::Regular, RailDensity::Dense] {
+        let ((button, gap), (large, large_gap), (largest, _)) = (shown(base), shown(base.scaled(125)), shown(base.scaled(150)));
+        assert!(button < large && large < largest, "{base:?}: the button follows the percentage: {button}, {large}, {largest}");
+        assert!(near(gap, large_gap), "{base:?}: the gap keeps its size: {gap} against {large_gap}");
+        assert!(grid(base.scaled(150)).width(1) > grid(base).width(1), "{base:?}: one column widens too");
+    }
+    let (dense, regular) = (shown(RailDensity::Dense.scaled(150)).0, shown(RailDensity::Regular.scaled(150)).0);
+    assert!(dense < regular, "a dense rail stays the tighter one when both are scaled: {dense} against {regular}");
+}
+
+/// Each column of a scaled rail's grid holds the button the rail draws, at sizes that leave the scaled side next to a
+/// half point: a control height of 31.6 at 125 percent is 39.5, and rounds to 40 for the button and the grid alike. The
+/// sides the percentages start from are the tokens' own: a dense button is a control high, and a regular one a rail
+/// button less the tight gap.
+#[trial]
+fn a_scaled_rails_grid_rounds_its_button_as_the_rail_does() {
+    const GAP: f32 = 0.5;
+    let mut sizes = craft_theme::AppSizes::default();
+    sizes.all.insert("size.control.md".to_owned(), craft_theme::SizeValue::Number(31.6));
+    sizes.all.insert("space.gap.tight".to_owned(), craft_theme::SizeValue::Number(GAP));
+    let mut root = crate::runtime::env::RootEnv::default();
+    root.sizes = std::sync::Arc::new(sizes);
+    let mut fixture = Fixture::new(|_| {});
+    fixture.root(root).settle();
+    let sizes = DockSizes::of(fixture.ctx());
+    let button = |density: RailDensity| StyleCx::with_root(fixture.ctx(), |cx| density.button(cx.tokens));
+    let (control, regular) = StyleCx::with_root(fixture.ctx(), |cx| {
+        let size = &cx.tokens.size;
+        (size.control.md, size.rail.button - cx.tokens.space.gap.tight)
+    });
+    for (base, side) in [(RailDensity::Regular, regular), (RailDensity::Dense, control)] {
+        let unscaled = button(base.scaled(100));
+        assert!(same(unscaled, side), "{base:?}: the button at 100 percent has the tokens' side: {unscaled} against {side}");
+    }
+    let (rounded, unrounded) = (button(RailDensity::Dense.scaled(125)), control * 1.25);
+    assert!(rounded > unrounded && same(rounded, unrounded.ceil()), "the button rounds up from the half point: {rounded} from {unrounded}");
+    for base in [RailDensity::Regular, RailDensity::Dense] {
+        for percent in [100, 125, 150] {
+            let density = base.scaled(percent);
+            let grid = DockGrid::rail(LABELS.len()).density(density).resolved(&sizes);
+            let (step, needed) = (grid.width(2) - grid.width(1), button(density) + GAP);
+            assert!(same(step, needed), "{density:?}: a further column is a button and its gap: {step} against {needed}");
+        }
+    }
+}
+
+/// A density scaled to 100 percent is the unscaled one, scaling a scaled density starts from the unscaled side, and a
+/// percentage outside 100 to 300 becomes the nearer end.
+#[trial]
+fn a_rail_density_scales_from_its_unscaled_side_within_its_range() {
+    for base in [RailDensity::Regular, RailDensity::Dense] {
+        assert_eq!(base.scaled(150).scaled(100), base);
+        assert_eq!(base.scaled(150).scaled(125), base.scaled(125));
+        assert_eq!(base.scaled(0).percent(), 100);
+        assert_eq!(base.scaled(u16::MAX).percent(), 300);
+    }
+}
+
+/// A scaled side is in whole points and never smaller than the unscaled one: 31.1 at 101 percent is 31.4, and becomes 32.
+#[trial]
+fn a_scaled_rail_side_is_never_under_the_unscaled_one() {
+    let slight = RailDensity::Dense.scaled(101).scale(31.1);
+    assert!(same(slight, 32.0), "a slightly scaled side rounds away from the unscaled one: {slight}");
+}
+
+/// While the toolbar is edited, a scaled rail's Edit Toolbar button is as large as the tool buttons beside it, and a
+/// click on it is reported once.
+#[trial]
+fn a_scaled_rails_edit_toolbar_button_keeps_its_size_while_edited() {
+    for base in [RailDensity::Regular, RailDensity::Dense] {
+        let clicks = Rc::new(Cell::new(0_usize));
+        let seen = Rc::clone(&clicks);
+        let (slots, last) = (Tracked::new(slots()), Tracked::new(LastUsed::default()));
+        let mut fixture = Fixture::new(move |ui| {
+            let rail = ToolRail::new("Tools", &slots, &0, &last).density(base.scaled(150)).edit_toolbar("Edit Toolbar").editing();
+            let out = rail.show_rail(ui, |_, _| {});
+            seen.set(seen.get() + usize::from(out.edit_toolbar_clicked));
+        });
+        fixture.room(Vec2::new(200.0, 800.0)).settle();
+        let (tool, edit) = (rect(&fixture, "Move"), rect(&fixture, "Edit Toolbar"));
+        let as_large = same(edit.width(), tool.width()) && same(edit.height(), tool.height());
+        assert!(as_large, "{base:?}: the edit button {edit:?} is as large as a tool's {tool:?}");
+        fixture.click_at(edit.center()).settle();
+        assert_eq!(clicks.get(), 1, "{base:?}: the click is reported once");
+    }
+}
+
+/// The rows of a flyout under an unscaled rail follow the icon scale its scope sets, as the scope's other menus do.
+#[trial]
+fn an_unscaled_rails_flyout_rows_keep_the_scopes_icon_scale() {
+    let row = |scale: MenuIconScale| {
+        let (slots, last) = (Tracked::new(vec![ToolSlot::new(0, tools(&[1, 2]))]), Tracked::new(LastUsed::default()));
+        let mut fixture = Fixture::new(move |ui| {
+            ToolRail::new("Tools", &slots, &1, &last).show_rail(ui, |_, _| {});
+        });
+        fixture.root_value(scale).room(Vec2::new(400.0, 400.0)).settle();
+        let button = rect(&fixture, "Brush").center();
+        fixture.frame(vec![secondary(button, true), secondary(button, false)]);
+        fixture.settle();
+        rect(&fixture, "Pencil").height()
+    };
+    let (regular, large) = (row(MenuIconScale::default()), row(MenuIconScale::new(200)));
+    assert!(large > regular, "the row follows the scope's icon scale: {large} against {regular}");
+}
+
+/// The rows of a slot's flyout grow with the rail they open from: their larger icons make them higher.
+#[trial]
+fn a_scaled_rails_flyout_rows_grow_with_it() {
+    let row = |density: RailDensity| {
+        let (slots, last) = (Tracked::new(vec![ToolSlot::new(0, tools(&[1, 2]))]), Tracked::new(LastUsed::default()));
+        let mut fixture = Fixture::new(move |ui| {
+            ToolRail::new("Tools", &slots, &1, &last).density(density).show_rail(ui, |_, _| {});
+        });
+        fixture.room(Vec2::new(400.0, 400.0)).settle();
+        let button = rect(&fixture, "Brush").center();
+        fixture.frame(vec![secondary(button, true), secondary(button, false)]);
+        fixture.settle();
+        rect(&fixture, "Pencil").height()
+    };
+    let (regular, large) = (row(RailDensity::Regular), row(RailDensity::Regular.scaled(150)));
+    assert!(large > regular, "the row's height grows: {large} against {regular}");
 }
 
 /// The measure at a width is the size the rail shows at it: exactly its rows plus the footer between equal paddings,
@@ -345,6 +489,24 @@ fn a_rail_with_a_compact_scope_of_its_own_fills_the_rail_grid_of_that_scope() {
     }
 }
 
+/// A rail with a scope of its own in a compact area counts its columns in that area's sizes, as its buttons are drawn, not
+/// in the root's.
+#[trial]
+fn a_rail_with_its_own_scope_counts_its_columns_in_the_area_around_it() {
+    let mut probe = Fixture::new(|_| {});
+    probe.density(Size::Comfortable).settle();
+    let compact = ThemeScope::new().density(Size::Compact);
+    let width = DockGrid::rail(LABELS.len()).resolved(&StyleCx::with_root_scoped(probe.ctx(), &compact, DockSizes::style)).width(2);
+    let (slots, last) = (Tracked::new(slots()), Tracked::new(LastUsed::default()));
+    let mut fixture = Fixture::new(move |ui| {
+        Stack::new().theme(compact.clone()).fill().show(ui, |ui, _| {
+            ToolRail::new("Tools", &slots, &0, &last).theme(ThemeScope::new()).show_rail(ui, |_, _| {});
+        });
+    });
+    fixture.density(Size::Comfortable).room(Vec2::new(width, 800.0)).settle();
+    assert_eq!(columns_of(&fixture), 2);
+}
+
 /// A searchable drawer over the Drawing (Move, Brush, Pencil) and Retouching (Eraser, Clone Stamp) groups, with the
 /// clone stamp titled "Klonstempel" as a translation would show it, after typing `query` into its search field.
 fn searched(query: &str) -> Fixture {
@@ -507,6 +669,11 @@ fn an_edited_rail_takes_a_drop_off_its_buttons_beside_the_nearest_one() {
 
 fn near(a: f32, b: f32) -> bool {
     (a - b).abs() < 1.0
+}
+
+/// Whether two sizes are the same but for the rounding of their sums: closer than [`near`], which passes over a point.
+fn same(a: f32, b: f32) -> bool {
+    (a - b).abs() < 0.01
 }
 
 /// A rail in a scope whose density differs from the root's counts its columns in that scope's style, the style its dock
