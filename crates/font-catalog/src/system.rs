@@ -18,6 +18,7 @@ mod imp {
 
     use fontique::{Collection, CollectionOptions, GenericFamily, SourceKind};
 
+    use crate::env::is_store_working_folder;
     use crate::{FontEnv, font_store_dir};
 
     struct Shared {
@@ -70,7 +71,8 @@ mod imp {
     /// The regular files under the font store `dir` that fontique may import, in the order
     /// fontique walks a folder: at most [`MAX_STORE_FILES`] of the first [`MAX_STORE_ENTRIES`]
     /// entries, no deeper than [`MAX_STORE_DEPTH`], without collections of more than
-    /// [`MAX_COLLECTION_FACES`] faces and without pipes, devices or other special files. Links
+    /// [`MAX_COLLECTION_FACES`] faces, without the store's working folders
+    /// ([`is_store_working_folder`]) and without pipes, devices or other special files. Links
     /// are followed, as fontique and the catalog's scan follow them; a folder reached again
     /// through a link is walked once.
     fn store_files(dir: &Path) -> Vec<PathBuf> {
@@ -95,6 +97,9 @@ mod imp {
                 self.entries += 1;
                 if self.entries > MAX_STORE_ENTRIES || self.files.len() >= MAX_STORE_FILES {
                     return;
+                }
+                if depth == 0 && is_store_working_folder(&entry.file_name()) {
+                    continue;
                 }
                 let path = entry.path();
                 let Ok(meta) = std::fs::metadata(&path) else { continue };
@@ -456,6 +461,20 @@ mod imp {
             assert_eq!(files, expected);
             let _ = std::fs::remove_dir_all(&dir);
             let _ = std::fs::remove_dir_all(dir.with_extension("elsewhere"));
+        }
+
+        /// The font service gets no font of a removal backup or an unfinished install.
+        #[test]
+        fn store_files_leave_out_the_stores_working_folders() {
+            let dir = std::env::temp_dir().join(format!("craft-font-catalog-working-folders-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            let installed = dir.join("source/family/Face.ttf");
+            for file in [&installed, &dir.join(".removing/1-0/Removed.ttf"), &dir.join(".staging/1-1/removal/Removed.ttf")] {
+                std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+                std::fs::write(file, b"\0\x01\0\0 a font").unwrap();
+            }
+            assert_eq!(store_files(&dir), [installed]);
+            let _ = std::fs::remove_dir_all(&dir);
         }
 
         #[test]

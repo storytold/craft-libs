@@ -3,7 +3,7 @@
 use super::TitleBar;
 use crate::bars::{Bar, BarKind};
 use crate::buttons::Button;
-use crate::contract::{Show as _, ShowContainer as _};
+use crate::contract::{Show as _, ShowContainer as _, clicked};
 use crate::display::Text;
 use crate::layout_components::Row;
 use crate::shell::{Caption, CaptionFamily, Captions, Frame, MacInset};
@@ -108,25 +108,27 @@ fn title_bar_fitted_narrow(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
 fn title_bar_two_rows(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     let frame = captions(CaptionFamily::Windows, &[], &[Caption::Minimize, Caption::Maximize, Caption::Close]);
     let two = std::num::NonZeroU8::MIN.saturating_add(1);
-    TitleBar::new()
-        .frame(frame)
-        .show_fitted(
-            ui,
-            move |ui, _| {
-                Bar::new("Desk", BarKind::Tool).rows(two).show(ui, |ui, _| {
-                    Row::new().fill_width().show(ui, |ui, _| {
-                        for label in ["Play", "Stop", "Record"] {
-                            Button::new(label).show(ui);
-                        }
-                        Text::new("1:01:00").show(ui);
-                    });
-                    Row::new().fill_width().show(ui, |ui, _| {
-                        Text::new("File  Edit  Add  Patterns  View").show(ui);
-                        Button::new("Line").show(ui);
-                    });
+    // A press in a bar keeps the focus where it is and the title bar reports no click of its own: the story reports
+    // its buttons' clicks.
+    let mut pressed = false;
+    let mut output = StoryOutput::from(TitleBar::new().frame(frame).show_fitted(
+        ui,
+        |ui, _| {
+            Bar::new("Desk", BarKind::Tool).rows(two).show(ui, |ui, _| {
+                Row::new().fill_width().show(ui, |ui, _| {
+                    for label in ["Play", "Stop", "Record"] {
+                        pressed |= clicked(&Button::new(label).show(ui));
+                    }
+                    Text::new("1:01:00").show(ui);
                 });
-            },
-            |_, _| {},
-        )
-        .into()
+                Row::new().fill_width().show(ui, |ui, _| {
+                    Text::new("File  Edit  Add  Patterns  View").show(ui);
+                    pressed |= clicked(&Button::new("Line").show(ui));
+                });
+            });
+        },
+        |_, _| {},
+    ));
+    output.clicked |= pressed;
+    output
 }
