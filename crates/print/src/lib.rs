@@ -30,6 +30,7 @@ pub mod spool;
 pub mod submission;
 
 pub(crate) mod dev_mode;
+mod finishing;
 #[cfg(any(test, windows))]
 pub(crate) mod progress;
 #[cfg(any(test, windows))]
@@ -48,6 +49,7 @@ pub(crate) mod windows_route;
 #[cfg(any(test, windows))]
 pub(crate) mod xml;
 
+pub use finishing::{Edge, Finishing, MAX_BIN, Punch, Staple};
 pub use windows_paper::{WindowsPaper, WindowsPaperCatalog, margins_from_imageable_mm, windows_form_for_settings, windows_paper_catalog};
 
 /// Native Windows driver settings, printable geometry and explicit RGB/GDI transport.
@@ -72,13 +74,61 @@ pub mod testing {
 /// A system spooler failure. Document permissions belong to the caller.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Error {
-    /// The spooler failed or refused; the text is its message.
+    /// The spooler failed or refused before taking the job; the text is its message. It is the
+    /// unsent case, so a retry is safe. [`Error::Queued`] is the only variant that says a retry
+    /// is wrong, and every CUPS job path reports a failure after the request was written as that.
     Spool(String),
+    /// The job reached the queue, or may have, so it must not be sent again: the queue accepted
+    /// it without what was asked for (a substituted staple or bin), or the attempt failed after
+    /// the request was on its way. The text is the spooler's message; [`Display`](std::fmt::Display)
+    /// adds that the job may already be queued.
+    Queued(String),
 }
+
+impl Error {
+    /// Whether the job may already be in the print queue, so a retry could print it twice.
+    pub fn may_be_queued(&self) -> bool {
+        matches!(self, Self::Queued(_))
+    }
+
+    /// The spooler's words alone, without the notice [`Display`](std::fmt::Display) adds.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub(crate) fn message(&self) -> &str {
+        match self {
+            Self::Spool(message) | Self::Queued(message) => message,
+        }
+    }
+}
+
+/// What the user is told after the spooler's own words when the job may be queued.
+const QUEUED_NOTICE: &str = "the job may already be in the print queue; do not send it again";
+
 impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Spool(message) => f.write_str(message),
+            Self::Queued(message) => write!(f, "{message} ({QUEUED_NOTICE})"),
+        }
+    }
+}
+
+impl From<submission::Failure> for Error {
+    /// A refusal before submission is [`Error::Spool`]; anything that may have reached the queue
+    /// is [`Error::Queued`].
+    fn from(failure: submission::Failure) -> Self {
+        match failure {
+            submission::Failure::NotSubmitted { .. } => Self::Spool(failure.to_string()),
+            // The notice is added once, by `Display for Error`, not by `Display for Failure` too.
+            submission::Failure::OutcomeUnknown { message, receipt, status } => {
+                let mut text = message;
+                if let Some(id) = receipt.and_then(|receipt| receipt.job_id) {
+                    text = format!("{text} (queue job {id})");
+                }
+                if let Some(status) = status {
+                    text = format!("{text} ({status})");
+                }
+                Self::Queued(text)
+            }
         }
     }
 }
@@ -246,6 +296,10 @@ pub struct Job {
     /// poster features are removed from them. A job printed on a printer of another name than the
     /// one they were chosen for prints without them. Windows only; CUPS ignores them.
     pub driver_settings: Option<DriverSettings>,
+    /// Staple, hole punch and output bin. A choice left `None` is the printer's own (on Windows,
+    /// also the driver dialog's); one the job makes wins over both. A Windows job asking for one
+    /// the driver doesn't list, or doesn't keep, is refused; CUPS never refuses.
+    pub finishing: Finishing,
     /// How the job reaches the driver ([`WindowsRoute`]). Windows only; CUPS ignores it.
     pub windows_route: WindowsRoute,
 }
@@ -349,6 +403,7 @@ impl Default for Job {
             title: "Craft".into(),
             options: Vec::new(),
             driver_settings: None,
+            finishing: Finishing::default(),
             windows_route: WindowsRoute::Xps,
         }
     }
@@ -410,6 +465,12 @@ pub const AUTO_SELECT: &str = "";
 /// whose default tray is empty or holds other paper keeps the job waiting while CUPS reports it
 /// completed (storytold/pdfcraft#3752). A tray the job does name wins: given both, CUPS uses the
 /// `InputSlot`.
+///
+/// Finishing (`finishings`, `output-bin`) goes out as plain job options with no fidelity request:
+/// `lp` reports only that the queue took the job, so an exit of zero does not show that the
+/// staple, punch or bin was honoured. A job that must have its finishing applied goes through
+/// [`cups::print_job`] or [`cups::submit_with_receipt_at`], which ask for attribute fidelity and
+/// report a substituted value.
 pub fn lp_args(job: &Job) -> Vec<String> {
     lp_args_for(job, cfg!(target_os = "macos"))
 }
@@ -434,6 +495,9 @@ fn lp_args_for(job: &Job, apple: bool) -> Vec<String> {
     if job.grayscale {
         opt("print-color-mode=monochrome");
     }
+    for o in finishing::lp_options(&job.finishing) {
+        opt(&o);
+    }
     match job.scaling {
         // `fit-to-page` is the older CUPS option and does not override the IPP `print-scaling`
         // job attribute, so a queue defaulting to `auto` (IPP Everywhere's default) would still
@@ -448,8 +512,15 @@ fn lp_args_for(job: &Job, apple: bool) -> Vec<String> {
     }
     let mut tray_named = false;
     for (key, value) in &job.options {
-        // CUPS uses the last occurrence. Keep saved driver options from overriding the job's Grayscale setting.
+        // CUPS uses the last occurrence. Keep saved driver options from overriding the job's Grayscale
+        // setting, staple, hole punch and output bin.
         if job.grayscale && key.eq_ignore_ascii_case("print-color-mode") {
+            continue;
+        }
+        if job.finishing.output_bin.is_some() && key.eq_ignore_ascii_case("output-bin") {
+            continue;
+        }
+        if (job.finishing.staple.is_some() || job.finishing.punch.is_some()) && key.eq_ignore_ascii_case("finishings") {
             continue;
         }
         // Driver options are PPD keywords; anything else is not something lp can be given.
@@ -1160,6 +1231,10 @@ impl Cancel {
 
 /// Send a print-ready PDF to the spooler. Returns the spooler's message: CUPS includes a job id;
 /// Windows confirms submission only ("spooled 3 sheet(s)").
+///
+/// On macOS and Linux the job goes through `lp`, so `Ok` means the queue accepted it and nothing
+/// more: not that a staple, punch or output bin was applied. An [`Error::Queued`] means the job
+/// is, or may be, in the queue; do not retry it. [`Error::Spool`] does not say that.
 pub fn submit(pdf: &[u8], job: &Job) -> Result<String, Error> {
     submit_with_progress(pdf, job, &mut |_, _| {})
 }
@@ -1182,9 +1257,7 @@ pub fn submit_to_windows_form_cancellable(
     cancel: &Cancel,
 ) -> Result<String, Error> {
     #[cfg(windows)]
-    return windows::submit_with_progress(pdf, job, Some(form), progress, cancel)
-        .map(|receipt| receipt.message)
-        .map_err(|error| Error::Spool(error.to_string()));
+    return windows::submit_with_progress(pdf, job, Some(form), progress, cancel).map(|receipt| receipt.message).map_err(Error::from);
     #[cfg(not(windows))]
     {
         let _ = (pdf, job, form, progress, cancel);
@@ -1212,7 +1285,7 @@ pub fn submit_with_progress(pdf: &[u8], job: &Job, progress: &mut dyn FnMut(usiz
 /// PrintTicket provider, on macOS and Linux before `lp` starts. A cancelled job returns an error
 /// and nothing is sent.
 pub fn submit_cancellable(pdf: &[u8], job: &Job, progress: &mut dyn FnMut(usize, usize), cancel: &Cancel) -> Result<String, Error> {
-    submit_cancellable_with_receipt(pdf, job, progress, cancel).map(|receipt| receipt.message).map_err(|error| Error::Spool(error.to_string()))
+    submit_cancellable_with_receipt(pdf, job, progress, cancel).map(|receipt| receipt.message).map_err(Error::from)
 }
 
 // Log where the application receives the terminal result. The isolated Windows helper runs
@@ -1252,7 +1325,7 @@ pub(crate) fn send_to_spooler(pdf: &[u8], job: &Job, progress: &mut dyn FnMut(us
 /// reads it.
 #[cfg(test)]
 pub(crate) fn submit_via(lp: std::process::Command, pdf: &[u8], job: &Job, cancel: &Cancel) -> Result<String, Error> {
-    submit_via_with_receipt(lp, pdf, job, cancel).map(|receipt| receipt.message).map_err(|error| Error::Spool(error.to_string()))
+    submit_via_with_receipt(lp, pdf, job, cancel).map(|receipt| receipt.message).map_err(Error::from)
 }
 
 #[cfg(any(test, all(unix, not(target_arch = "wasm32"))))]
@@ -1261,6 +1334,7 @@ pub(crate) fn submit_via_with_receipt(mut lp: std::process::Command, pdf: &[u8],
     use std::process::Stdio;
     use submission::{Failure, NativeStatus, Receipt};
 
+    job.finishing.check_ipp().map_err(|e| Failure::not_submitted(e.to_string()))?;
     cancel.start_sending().map_err(|e| Failure::not_submitted(e.to_string()))?;
     let mut child = lp
         .args(lp_args(job))
@@ -1361,6 +1435,7 @@ fn windows_preview(job: &Job, default: Option<&str>) -> Vec<String> {
             }
         ),
     ];
+    preview.extend(finishing::describe(&job.finishing));
     if let Some(settings) = &job.driver_settings {
         let unused = match (chosen, target) {
             (true, _) => "",

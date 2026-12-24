@@ -690,3 +690,16 @@ fn saved_driver_options_cannot_override_job_scaling() {
         assert!(args.iter().any(|a| a == "MediaType=Glossy"));
     }
 }
+
+#[trial]
+fn the_legacy_string_api_keeps_a_possibly_queued_job_distinct_from_an_unsent_one() {
+    // lp printed a request id and then failed: the job is in the queue, so it is not a retry.
+    let queued = spool::submit_via(stand_in_lp(std::ffi::OsStr::new("accepted-then-failed")), b"print file", &Job::default(), &Cancel::new());
+    let error = queued.unwrap_err();
+    assert!(error.may_be_queued() && error.to_string().contains("do not send it again"), "{error:?}");
+    // A job cancelled before `lp` starts was never sent.
+    let cancel = Cancel::new();
+    assert!(cancel.cancel());
+    let unsent = spool::submit_via(stand_in_lp(std::ffi::OsStr::new("accepted-then-failed")), b"print file", &Job::default(), &cancel);
+    assert!(!unsent.unwrap_err().may_be_queued());
+}

@@ -18,6 +18,9 @@
 #[cfg(unix)]
 pub(crate) mod tests;
 
+#[cfg(test)]
+pub(crate) mod fidelity_tests;
+
 pub(crate) mod media;
 #[cfg(any(test, unix))]
 pub(crate) mod options;
@@ -66,6 +69,7 @@ const GROUP_END: u8 = 0x03;
 const GROUP_PRINTER: u8 = 0x04;
 const TAG_INTEGER: u8 = 0x21;
 const TAG_BOOLEAN: u8 = 0x22;
+const TAG_ENUM: u8 = 0x23;
 const TAG_NAME: u8 = 0x42;
 const TAG_KEYWORD: u8 = 0x44;
 const TAG_URI: u8 = 0x45;
@@ -334,6 +338,7 @@ pub fn print_job(pdf: &[u8], job: &Job) -> Result<String, Error> {
 }
 
 pub(crate) fn print_job_at(endpoints: &[Server], pdf: &[u8], job: &Job) -> Result<String, Error> {
+    job.finishing.check_ipp()?;
     let queue = match &job.printer {
         Some(name) => name.clone(),
         None => discover(endpoints, OPERATION_CUPS_GET_DEFAULT)?
@@ -344,12 +349,43 @@ pub(crate) fn print_job_at(endpoints: &[Server], pdf: &[u8], job: &Job) -> Resul
     if !is_queue_name(&queue) {
         return Err(Error::Spool(format!("not a printer name: {queue}")));
     }
-    let reply = post(endpoints, &format!("/printers/{queue}"), &print_job_request(&queue, pdf, job), JOB_TIMEOUT, false)?;
-    let parsed = parse_reply(&reply)?;
-    if !status_ok(parsed.status) {
-        return Err(refused(parsed.status));
+    let reply = post_job(endpoints, &format!("/printers/{queue}"), &print_job_request(&queue, pdf, job))?;
+    let parsed = parse_reply(&reply).map_err(|e| Error::Queued(e.message().to_string()))?;
+    print_job_outcome(parsed.status, parsed.job_id, &queue, job)
+}
+
+/// One job request, sent once. Only a connection that could not be made is an unsent job
+/// ([`Error::Spool`]); once the request is on its way any failure is [`Error::Queued`], because
+/// the scheduler may already have spooled it.
+fn post_job(endpoints: &[Server], path: &str, body: &[u8]) -> Result<Vec<u8>, Error> {
+    let mut last = Error::Spool("the print server could not be reached".into());
+    for server in endpoints {
+        let mut stream = match connect(server) {
+            Ok(stream) => stream,
+            Err(e) => {
+                last = Error::Spool(format!("the print server could not be reached: {e}"));
+                continue;
+            }
+        };
+        return exchange(&mut stream, &server.authority(), path, body, JOB_TIMEOUT).map_err(|e| Error::Queued(e.message().to_string()));
     }
-    Ok(match parsed.job_id {
+    Err(last)
+}
+
+/// What a parsed Print-Job reply means for the caller. A refusal with no usable job id is
+/// [`Error::Spool`]; one that names a job, or accepts it without the finishing asked for, is
+/// [`Error::Queued`].
+fn print_job_outcome(status: u16, job_id: Option<u32>, queue: &str, job: &Job) -> Result<String, Error> {
+    let id = job_id.filter(|id| *id != 0 && *id <= i32::MAX as u32);
+    let which = id.map_or_else(String::new, |id| format!(" as {queue}-{id}"));
+    if finishing_not_as_asked(status, job) {
+        return Err(Error::Queued(format!("{}; the job was accepted{which}", substituted_message(status))));
+    }
+    if !status_ok(status) {
+        let refusal = refused(status);
+        return Err(if id.is_some() { Error::Queued(format!("{}; the server named a job{which}", refusal.message())) } else { refusal });
+    }
+    Ok(match id {
         Some(id) => format!("request id is {queue}-{id}"),
         None => format!("the job was accepted by {queue}"),
     })
@@ -459,10 +495,10 @@ pub fn submit_at(endpoints: &[Server], destination: &Destination, pdf: &[u8], jo
 /// As [`submit_at`], with the user name supplied by the application, never inferred from
 /// process credentials. Once any request bytes may have been sent, no other endpoint is tried.
 pub fn submit_as_at(endpoints: &[Server], destination: &Destination, pdf: &[u8], job: &Job, user: &str) -> Result<u32, Error> {
-    let receipt = submit_with_receipt_at(endpoints, destination, pdf, job, user).map_err(|e| Error::Spool(e.to_string()))?;
+    let receipt = submit_with_receipt_at(endpoints, destination, pdf, job, user).map_err(Error::from)?;
     match receipt.job_id {
         Some(crate::submission::JobId::Ipp(id)) => Ok(id),
-        _ => Err(Error::Spool("CUPS accepted the job without a usable job id; do not resubmit".into())),
+        _ => Err(Error::Queued("CUPS accepted the job without a usable job id".into())),
     }
 }
 
@@ -478,6 +514,7 @@ pub fn submit_with_receipt_at(endpoints: &[Server], destination: &Destination, p
     if job.copies == 0 || job.copies > 999 {
         return Err(Failure::not_submitted("copies must be between 1 and 999"));
     }
+    job.finishing.check_ipp().map_err(|e| Failure::not_submitted(e.to_string()))?;
     // This transport builds fresh IPP job attributes; it cannot encode a driver DEVMODE,
     // password-protected print or a user-selected hold policy. Fail before opening a connection.
     if job.driver_settings.is_some() || job.options.iter().any(|(name, value)| protected_option(name, value)) {
@@ -504,6 +541,11 @@ pub fn submit_with_receipt_at(endpoints: &[Server], destination: &Destination, p
             job_id: id.map(JobId::Ipp),
             status,
         };
+        if finishing_not_as_asked(parsed.status, job) {
+            // Accepted, so it must not be sent again; but not what was asked for either.
+            let message = format!("{}; the job was accepted", substituted_message(parsed.status));
+            return Err(Failure::OutcomeUnknown { message, status, receipt: Some(receipt) });
+        }
         if !status_ok(parsed.status) {
             let message = refused(parsed.status).to_string();
             return Err(if id.is_some() {
@@ -824,7 +866,7 @@ fn discovery_request(operation: u16) -> Vec<u8> {
 
 /// A Print-Job request for `queue`: the job's options as IPP attributes, the PDF as the document
 /// data that follows the end of attributes.
-fn print_job_request(queue: &str, pdf: &[u8], job: &Job) -> Vec<u8> {
+pub(crate) fn print_job_request(queue: &str, pdf: &[u8], job: &Job) -> Vec<u8> {
     print_job_request_path(&format!("/printers/{queue}"), pdf, job)
 }
 
@@ -843,6 +885,11 @@ fn print_job_request_for(authority: &str, path: &str, pdf: &[u8], job: &Job, use
     }
     r.attribute(TAG_NAME, "job-name", truncate_utf8(&job.title, MAX_JOB_NAME).as_bytes());
     r.attribute(TAG_MIME, "document-format", b"application/pdf");
+    // RFC 8011 §4.2.1.1: without fidelity a server may drop or swap a value it can't honour and
+    // still accept the job. A staple, punch or bin the user asked for is not best-effort.
+    if !job.finishing.is_empty() {
+        r.attribute(TAG_BOOLEAN, "ipp-attribute-fidelity", &[1]);
+    }
     r.group(GROUP_JOB);
     r.attribute(TAG_INTEGER, "copies", &job.copies.clamp(1, 999).to_be_bytes());
     r.attribute(TAG_BOOLEAN, "collate", &[u8::from(job.collate)]);
@@ -862,6 +909,13 @@ fn print_job_request_for(authority: &str, path: &str, pdf: &[u8], job: &Job, use
         r.attribute(TAG_KEYWORD, "print-color-mode", b"monochrome");
     } else if job.output_color() == Some(crate::OutputColor::Color) {
         r.attribute(TAG_KEYWORD, "print-color-mode", b"color");
+    }
+    // RFC 8011 §5.2.6: `finishings` is a set of enums, the first value named and the rest not.
+    for (i, value) in crate::finishing::ipp_finishings(&job.finishing).into_iter().enumerate() {
+        r.attribute(TAG_ENUM, if i == 0 { "finishings" } else { "" }, &value.to_be_bytes());
+    }
+    if let Some(bin) = &job.finishing.output_bin {
+        r.attribute(TAG_KEYWORD, "output-bin", bin.as_bytes());
     }
     // PWG 5100.13 §6.2.5: `none` keeps every sheet at its size, `auto-fit` shrinks only
     // oversized ones — the same choices `lp`'s fit-to-page and print-scaling options make.
@@ -1031,6 +1085,21 @@ fn status_ok(status: u16) -> bool {
     status < 0x0100
 }
 
+/// Whether an accepted job's status says the server ignored, substituted or conflicted a value
+/// (`successful-ok-ignored-or-substituted-attributes` 0x0001, `-conflicting-attributes` 0x0002,
+/// RFC 8011 Appendix B.1.2) while the job asked for finishing explicitly.
+fn finishing_not_as_asked(status: u16, job: &Job) -> bool {
+    matches!(status, 0x0001 | 0x0002) && !job.finishing.is_empty()
+}
+
+fn substituted_message(status: u16) -> &'static str {
+    if status == 0x0002 {
+        "the printer reported conflicting attributes, so the requested finishing may not be applied"
+    } else {
+        "the printer ignored or substituted a requested attribute, so the finishing may not be applied"
+    }
+}
+
 /// The IPP status code's name, for the error the user sees.
 fn status_name(status: u16) -> Option<&'static str> {
     Some(match status {
@@ -1042,6 +1111,8 @@ fn status_name(status: u16) -> Option<&'static str> {
         0x0406 => "printer not found",
         0x0408 => "request too large",
         0x040A => "PDF is not a supported document format for this printer",
+        0x040B => "the printer does not support an option or value in the request",
+        0x040E => "the options asked for conflict",
         0x0412 => "the document could not be accessed",
         0x0500 => "internal error",
         0x0501 => "operation not supported",

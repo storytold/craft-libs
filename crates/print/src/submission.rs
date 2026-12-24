@@ -99,7 +99,8 @@ pub enum Failure {
         /// The native refusal or failure code, if available.
         status: Option<NativeStatus>,
     },
-    /// The attempt may have reached the queue. Do not retry or fall back automatically.
+    /// The attempt may have reached the queue, or the queue accepted it but not as asked (its
+    /// `receipt` then names the job). Do not retry or fall back automatically.
     OutcomeUnknown {
         /// Backend diagnostic text.
         message: String,
@@ -130,7 +131,8 @@ impl Failure {
 #[cfg(windows)]
 impl From<crate::Error> for Failure {
     fn from(error: crate::Error) -> Self {
-        Self::not_submitted(error.to_string())
+        let message = error.message().to_owned();
+        if error.may_be_queued() { Self::unknown(message) } else { Self::not_submitted(message) }
     }
 }
 
