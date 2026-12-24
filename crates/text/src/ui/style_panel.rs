@@ -138,7 +138,7 @@ pub enum TextStyleAction {
     Duplicate(u64),
     /// Delete the selected row's style (never id 0).
     Delete(u64),
-    /// Style Options for a style: a double click or Enter on a row, or the footer button (not for character style 0
+    /// Style Options for a style: a double click on a row, or the footer button (not for character style 0
     /// unless it is a base style, [`TextStylesPanel::base_character_style`]).
     Options(u64),
     /// Duplicate with several rows highlighted: every highlighted style, in list order.

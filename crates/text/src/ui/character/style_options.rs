@@ -246,6 +246,10 @@ fn shares_line(row: StyleAttribute, next: StyleAttribute) -> bool {
     )
 }
 
+/// The columns of a row on the page of a dialog ([`TextStyleOptions::page`]): the include check only as wide as it is, and
+/// the field takes the rest of the row, instead of half the row each.
+const PAGE_COLUMNS: [ColumnWidth; 2] = [ColumnWidth::Content, ColumnWidth::fill(1.0)];
+
 /// The options of a character or paragraph style: a name field, then one include check and field per row of `rows`.
 /// A row that is not included shows the inherited value and takes no input; every length row is in the type unit.
 #[must_use = "show the editor with `show`"]
@@ -387,7 +391,13 @@ impl<'a> TextStyleOptions<'a> {
             // A row that shares its line has room for a mark in its field only, as in the Character controls.
             let mut show_row = |ui: &mut Ui, attribute: StyleAttribute, shares: bool| {
                 let on = values.includes(attribute);
-                let columns: &'static [ColumnWidth] = if shares { &HALF_ROW } else { &TWO_COLUMNS };
+                let columns: &'static [ColumnWidth] = if shares {
+                    &HALF_ROW
+                } else if page.is_some() {
+                    &PAGE_COLUMNS
+                } else {
+                    &TWO_COLUMNS
+                };
                 match attribute {
                     StyleAttribute::Font => include_row(ui, &words, columns, attribute, on, |ui| {
                         #[cfg(feature = "font-picker")]
