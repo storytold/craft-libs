@@ -29,7 +29,7 @@
 //! # }
 //! ```
 
-use craft_behavior::geometry::Constraint;
+use craft_behavior::geometry::{Constraint, snap_both};
 use craft_behavior::kurbo::{Point, Rect, Vec2};
 use craft_behavior::{Axis, CancelReason, EditEvent, GestureId, Mixed};
 use craft_keymap::Mods;
@@ -340,27 +340,26 @@ pub(crate) type EdgeSnap<'a> = dyn Fn(Axis, f64, (f64, f64)) -> f64 + 'a;
 
 /// `point`, where the pointer drags `handle` of `rect`, with each coordinate snapped through `snap`. A corner snaps from
 /// where the pointer is; a side handle moves a whole edge, so it snaps over that edge's extent wherever along it the
-/// pointer is. As in `Snap::apply_point`, x snaps first and a corner's y then snaps from where the snapped x is, so a
-/// corner near where two limited guides cross lands on it.
+/// pointer is. A corner settles on both axes as in `Snap::apply_point` ([`snap_both`]).
 pub(crate) fn snapped_handle(rect: Rect, handle: [i8; 2], point: Point, snap: &EdgeSnap<'_>) -> Point {
     let rect = rect.abs();
-    let ys = if handle[1] == 0 { (rect.y0, rect.y1) } else { (point.y, point.y) };
-    let x = snap(Axis::Y, point.x, ys);
-    let xs = if handle[0] == 0 { (rect.x0, rect.x1) } else { (x, x) };
-    Point::new(x, snap(Axis::X, point.y, xs))
+    let x_at = |y: f64| snap(Axis::Y, point.x, if handle[1] == 0 { (rect.y0, rect.y1) } else { (y, y) });
+    let y_at = |x: f64| snap(Axis::X, point.y, if handle[0] == 0 { (rect.x0, rect.x1) } else { (x, x) });
+    snap_both(point, x_at, y_at)
 }
 
 /// The offset a rectangle dragged by `by` moves with after snapping: each pair of edges snaps per axis through `snap`
 /// (the position along the axis the guide would run along and the rectangle's extent across it, as `Snap::apply_at`
-/// takes them), and the nearer snap of the two edges wins.
+/// takes them), and the nearer snap of the two edges wins. Both axes settle as in `Snap::apply_point` ([`snap_both`]).
 pub(crate) fn snapped_move(rect: Rect, by: Vec2, snap: &EdgeSnap<'_>) -> Vec2 {
-    let moved = (rect + by).abs();
+    let rect = rect.abs();
     let nearest = |along: Axis, (a, b): (f64, f64), across: (f64, f64), by: f64| {
         let (da, db) = (snap(along, a, across) - a, snap(along, b, across) - b);
         by + if da.abs() <= db.abs() { da } else { db }
     };
-    let (xs, ys) = ((moved.x0, moved.x1), (moved.y0, moved.y1));
-    Vec2::new(nearest(Axis::Y, xs, ys, by.x), nearest(Axis::X, ys, xs, by.y))
+    let xs = |dx: f64| (rect.x0 + dx, rect.x1 + dx);
+    let ys = |dy: f64| (rect.y0 + dy, rect.y1 + dy);
+    snap_both(by.to_point(), |dy| nearest(Axis::Y, xs(by.x), ys(dy), by.x), |dx| nearest(Axis::X, ys(by.y), xs(dx), by.y)).to_vec2()
 }
 
 #[cfg(test)]

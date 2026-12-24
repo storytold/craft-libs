@@ -101,12 +101,22 @@ impl Snap {
         self.rounded(snapped)
     }
 
-    /// `point` with each coordinate snapped by [`apply_at`](Self::apply_at): x from where y was, then y from where the
-    /// snapped x is, as [`point`](Self::point) does, so a point near the corner where two limited guides cross lands on
-    /// it. The x guide's extent is checked against the original y only, so the snapped y may lie beyond it.
+    /// `point` with each coordinate snapped as [`apply_at`](Self::apply_at) does: x from where y was, then y from where
+    /// the snapped x is, as [`point`](Self::point) does, so a point near the corner where two limited guides cross lands
+    /// on it. A guide the point would land beside does not pull ([`snap_both`]).
+    ///
+    /// [`snap_both`]: craft_behavior::geometry::snap_both
     pub fn apply_point(&self, point: Point, mods: Mods, kinds: craft_behavior::geometry::SnapKinds) -> Point {
-        let x = self.apply_at(Axis::Y, point.x, (point.y, point.y), mods, kinds);
-        Point::new(x, self.apply_at(Axis::X, point.y, (x, x), mods, kinds))
+        let at = match self.reach(mods, false) {
+            Some(tolerance) => {
+                let snapped = |along: Axis, position: f64, across: f64| {
+                    self.targets.nearest_at(along, position, (across, across), tolerance, kinds).map_or(position, |target| target.position)
+                };
+                craft_behavior::geometry::snap_both(point, |y| snapped(Axis::Y, point.x, y), |x| snapped(Axis::X, point.y, x))
+            }
+            None => point,
+        };
+        Point::new(self.rounded(at.x), self.rounded(at.y))
     }
 
     /// `point` snapped on both axes to the targets of `gesture.kinds`, with the lines to draw; the input and no lines

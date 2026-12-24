@@ -31,3 +31,18 @@ fn a_corner_near_two_limited_guides_lands_on_where_they_cross() {
     let to = snapped_handle(rect, [1, 1], Point::new(102.0, 98.0), &snap);
     assert_eq!(to, Point::new(100.0, 100.0));
 }
+
+/// A corner or a moved rectangle that one axis's snap takes past a limited guide's end leaves that guide.
+#[trial]
+fn a_limited_guide_lets_go_of_what_the_other_axis_moves_past_its_end() {
+    let mut targets = SnapTargets::new();
+    targets.add(SnapTarget::new(Axis::Y, 100.0, SnapKind::Guide).pulls_within((0.0, 100.0)));
+    targets.add(SnapTarget::new(Axis::X, 102.0, SnapKind::Guide));
+    let snap = |along: Axis, at: f64, across: (f64, f64)| targets.nearest_at(along, at, across, 4.0, SnapKinds::ALL).map_or(at, |t| t.position);
+    let corner = snapped_handle(Rect::new(0.0, 0.0, 50.0, 50.0), [1, 1], Point::new(102.0, 99.0), &snap);
+    assert_eq!(corner, Point::new(102.0, 102.0));
+    // Both edges of the moved rectangle are in reach of a guide on each axis, so the nearer edge's snap is a real one.
+    let moved = |top: f64| snapped_move(Rect::new(0.0, 0.0, 4.0, 4.0), Vec2::new(99.0, top), &snap);
+    assert_eq!(moved(99.0).x, 100.0, "its top lands on the board");
+    assert_eq!(moved(100.0), Vec2::new(99.0, 102.0), "its top lands below the board");
+}
