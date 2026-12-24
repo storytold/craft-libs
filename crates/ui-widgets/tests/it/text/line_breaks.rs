@@ -110,6 +110,11 @@ fn a_host_line_field_reports_enter_backspace_at_start_and_multiline_paste_withou
 /// What a field with `breaks` over the selected text "Old" holds after `event`, Enter and a click into another field, which
 /// ends a composition that Enter leaves open.
 fn entered(breaks: LineBreaks, event: impl FnOnce(egui::Id) -> Event) -> String {
+    entered_at(breaks, |id, _| vec![event(id)])
+}
+
+/// `entered`, with the events given the middle of the field as well.
+fn entered_at(breaks: LineBreaks, events: impl FnOnce(egui::Id, egui::Pos2) -> Vec<Event>) -> String {
     let text = Rc::new(RefCell::new("Old".to_owned()));
     let id = Rc::new(Cell::new(egui::Id::NULL));
     let (shown, field) = (text.clone(), id.clone());
@@ -121,7 +126,8 @@ fn entered(breaks: LineBreaks, event: impl FnOnce(egui::Id) -> Event) -> String 
     });
     fixture.settle();
     fixture.key(Key::Tab, Modifiers::NONE).settle();
-    fixture.frame(vec![event(id.get())]).settle();
+    let middle = fixture.by_label("Name").expect("the name field").center();
+    fixture.frame(events(id.get(), middle)).settle();
     fixture.key(Key::Enter, Modifiers::NONE).settle();
     let other = fixture.by_label("Other").expect("the other field");
     fixture.click(&other).settle();
@@ -162,4 +168,21 @@ fn a_first_line_field_takes_the_first_line_however_text_comes_in() {
     assert_eq!(cut, plain, "text still composed when the field ends");
     let pasted = entered(LineBreaks::Field, |_| Event::Paste("one\ntwo".to_owned()));
     assert_eq!(pasted, "one two", "without the option a paste keeps every line");
+    // A middle click pastes the primary selection into egui's own widget, past the adapter's paste, with the pointer over
+    // the field. Each text is compared with the same click of the text the field keeps.
+    let primary = |text: &str| {
+        let text = text.to_owned();
+        move |_: egui::Id, pos: egui::Pos2| vec![Event::PointerMoved(pos), Event::MiddleClickPaste { pos, text }]
+    };
+    let plain = entered_at(LineBreaks::Field, primary("one"));
+    assert_ne!(plain, "Old", "a middle click enters its text");
+    for text in ["one\ntwo\nthree", "one\r\ntwo"] {
+        assert_eq!(entered_at(LineBreaks::FirstLine, primary(text)), plain, "{text:?} pasted by a middle click");
+    }
+    assert_eq!(entered_at(LineBreaks::FirstLine, primary("\ntwo\nthree")), entered_at(LineBreaks::Field, primary(" two three")), "a leading break");
+    assert_eq!(
+        entered_at(LineBreaks::Field, primary("one\ntwo")),
+        entered_at(LineBreaks::Field, primary("one two")),
+        "without the option a middle click keeps every line"
+    );
 }

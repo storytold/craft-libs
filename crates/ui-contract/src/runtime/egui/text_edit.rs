@@ -2,7 +2,7 @@
 
 use crate::primitives::{COLORED_TEXT_LIMIT, ColorRange, ColorRanges, RangeInk};
 use crate::runtime::env::Env;
-use crate::runtime::text_budget::{first_line, utf16_insert};
+use crate::runtime::text_budget::{first_line as cut_first_line, utf16_insert};
 use craft_behavior::CursorPriority;
 use craft_theme::TypeRole;
 use egui::text::{CCursor, CCursorRange, LayoutJob, TextFormat};
@@ -333,6 +333,19 @@ pub(crate) fn show(ui: &mut Ui, env: &crate::runtime::env::Env, edit: Edit<'_>) 
         let shown = if read_only {
             build!(&mut read)
         } else {
+            // A middle click pastes the primary selection straight into egui's widget, which joins the lines with spaces
+            // before the buffer sees them, so the cut is made on the event, for the one that lands in this field.
+            if first_line {
+                ui.input_mut(|input| {
+                    for event in &mut input.events {
+                        if let egui::Event::MiddleClickPaste { pos, text: pasted } = event
+                            && placed.contains(*pos)
+                        {
+                            *pasted = cut_first_line(pasted).into_owned();
+                        }
+                    }
+                });
+            }
             let mut tracked = TrackedText { text, edits: &mut edits, max_utf16_units, first_line, removed: String::new(), refused: &mut refused };
             build!(&mut tracked)
         };
@@ -626,7 +639,7 @@ impl egui::TextBuffer for TrackedText<'_> {
     fn insert_text(&mut self, text: &str, at: egui::text::CharIndex) -> usize {
         let removed = std::mem::take(&mut self.removed);
         *self.refused = None;
-        let text = if self.first_line { first_line(text) } else { text.into() };
+        let text = if self.first_line { cut_first_line(text) } else { text.into() };
         let Some(text) = utf16_insert(self.text, at.0..at.0, &text, self.max_utf16_units) else {
             // Nothing fits: the deletion before it is taken back.
             let kept = egui::TextBuffer::insert_text(self.text, &removed, at);
