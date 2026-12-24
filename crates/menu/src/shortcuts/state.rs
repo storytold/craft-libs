@@ -392,7 +392,8 @@ pub struct DialogState {
     pub(crate) recording: Option<Recording>,
     /// [`CellEdit::Pending`]: the chord waiting in a shortcut cell.
     pub(crate) pending: Option<PendingCell>,
-    /// The command of the open shortcut cell, when an entry of Show listed it at the last pass.
+    /// The command of the open shortcut cell, when an entry of Show listed it at the last pass or when a chord was put
+    /// into the cell since. It stays while the row is on screen after the rules took it out of Show.
     cell_in_show: Option<CommandRef>,
     pub(crate) field: Option<FieldChord>,
     pub(crate) conflict: Option<ConflictBar>,
@@ -653,9 +654,15 @@ impl DialogState {
         self.areas.iter().any(|area| area.id == self.area)
     }
 
+    /// Whether an entry of Show lists `command`.
+    fn shows_command(&self, env: &Env, command: &CommandRef) -> bool {
+        env.keymap.bindable(command).is_some_and(|b| self.areas.iter().any(|area| rows::lists(&area.id, b, env.options)))
+    }
+
     /// Ends the recording in a row's cell, as leaving the cell does, once the dialog `moved` to another area or the
     /// app's options took that cell out of the shown one: the cell is gone, so it cannot report that it lost focus. A
-    /// chord that waits in a row the rules took out of every area is dropped: no cell could show what committing it does.
+    /// chord that waits in a row the rules took out of every area of Show and off the screen is dropped: no cell could
+    /// show what committing it does.
     fn leave_gone_cell(&mut self, env: &mut Env, moved: bool) {
         let lists = |area: &AreaId, command: &CommandRef| env.keymap.bindable(command).is_some_and(|b| rows::lists(area, b, env.options));
         let click_column = env.options.clicks == ClickCells::Column;
@@ -670,10 +677,15 @@ impl DialogState {
         };
         let target = self.pending.as_ref().map(|pending| &pending.target).or(self.recording.as_ref().map(|recording| &recording.target));
         let cell = target.and_then(Target::command);
-        let in_show = cell.filter(|command| self.areas.iter().any(|area| lists(&area.id, command))).cloned();
+        let in_show = cell.filter(|command| self.shows_command(env, command)).cloned();
         // A command that no entry listed before either (`AreaFrom::GoTo`) keeps its chord when the user moves on.
-        let lost = cell.is_some_and(|command| !lists(&AreaId::All, command) || self.cell_in_show.as_ref() == Some(command) && in_show.is_none());
-        self.cell_in_show = in_show;
+        let left_show = in_show.is_none() && cell.is_some() && self.cell_in_show.as_ref() == cell;
+        let on_screen = cell.is_some_and(|command| lists(&self.area, command));
+        let lost = cell.is_some_and(|command| !lists(&AreaId::All, command)) || left_show && !on_screen;
+        // One that the rules took out of Show loses its chord when its row leaves the screen, so it is remembered.
+        if !(left_show && on_screen) {
+            self.cell_in_show = in_show;
+        }
         if gone {
             self.stop_pending_recording(env);
             self.stop_recording();
@@ -1028,6 +1040,8 @@ impl DialogState {
                 None => used,
             })
         };
+        // Use Default opens a cell that no pass has seen yet.
+        self.cell_in_show = self.shows_command(env, &command).then(|| command.clone());
         let target = Target::Cell { command, old };
         self.recording = Some(Recording { target: target.clone(), waiting: None, started: true, too_many: false });
         self.pending = Some(PendingCell { target, binding, holders, text, chord, reset });

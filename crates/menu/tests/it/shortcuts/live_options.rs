@@ -402,6 +402,92 @@ fn a_waiting_chord_outlives_a_change_of_area() {
     assert_eq!(rig.bindings("file.export"), ["F11"]);
 }
 
+/// A chord waiting in a row of the whole catalog, where Go to Conflict led, stays when a rule takes the command out of
+/// its area: the row is still on screen. It goes when the user picks an area, which takes the row off the screen.
+#[trial]
+fn a_waiting_chord_stays_with_a_row_still_on_screen() {
+    for (leaves, kept) in [(false, "F11"), (true, "Cmd+E")] {
+        let mut rig = rig(|options| {
+            options.cell_edit = CellEdit::Pending;
+            options.own_areas = true;
+            options.areas = vec![Area::new("tools", "Tool List", |def| is_tool(def) && !(def.command.id == "tool.marquee" && SWITCHED.get()))];
+        });
+        rig.click("Marquee Tool: M");
+        rig.press(egui::Modifiers::COMMAND, egui::Key::E);
+        rig.click("Accept and Go to Conflict");
+        assert_eq!(area(&rig), "all", "no area lists Export…");
+        rig.click("Marquee Tool: ⌘E");
+        rig.press(egui::Modifiers::NONE, egui::Key::F11);
+        switch(&mut rig, true);
+        assert!(place(&rig, "Marquee Tool").is_some(), "its row still shows: {:?}", rows(&rig));
+        if leaves {
+            rig.choose("Show:", "Tool List");
+            assert!(place(&rig, "Marquee Tool").is_none(), "the area does not list it: {:?}", rows(&rig));
+        }
+        rig.click("OK");
+        assert_eq!(rig.bindings("tool.marquee"), [kept], "leaves the row: {leaves}");
+    }
+}
+
+/// Use Default puts a chord into a cell that was not open. When a rule takes the command out of its only area before the
+/// next pass, that chord goes with the row, and OK does not commit it.
+#[trial]
+fn a_default_waiting_in_a_row_hidden_at_once_is_dropped() {
+    SWITCHED.set(false);
+    let mut km = fixture::keymap(Platform::Mac);
+    let marquee = CommandRef::from("tool.marquee");
+    km.assign(&marquee, Binding::parse("F11").expect("a chord"), Policy::Keep).expect("assigns");
+    assert!(km.remove(&marquee, &Binding::parse("M").expect("a chord")));
+    let keymap = Rc::new(RefCell::new(km));
+    let shared = Rc::clone(&keymap);
+    let mut options = fixture::options();
+    options.cell_edit = CellEdit::Pending;
+    options.own_areas = true;
+    options.areas = vec![Area::new("main", "Main", |def| def.scope.is_app() && no_tools_when_switched(def))];
+    let mut state = DialogState::new();
+    let mut fixture = Fixture::new(move |ui| {
+        let mut keymap = shared.borrow_mut();
+        ShortcutsDialog::new(&mut keymap).options(&options).show(ui, &mut state);
+        // The app hides the tools in the frame that puts the default into the cell.
+        let waits = state.snapshot(&keymap).expect("the dialog has shown").recording.is_some();
+        SWITCHED.set(SWITCHED.get() || waits);
+    });
+    fixture.room(egui::vec2(1000.0, 700.0));
+    fixture.settle();
+    let click = |fixture: &mut Fixture, label: &str| {
+        let target = fixture.by_label(label).unwrap_or_else(|| panic!("no control labelled {label:?}"));
+        fixture.click(&target);
+        fixture.settle();
+    };
+    click(&mut fixture, "Restore the default for Marquee Tool");
+    assert!(SWITCHED.get(), "the default waited in the cell");
+    click(&mut fixture, "OK");
+    let bindings: Vec<String> = keymap.borrow().bindings(&marquee).iter().map(ToString::to_string).collect();
+    assert_eq!(bindings, ["F11"], "OK commits nothing to the hidden command");
+}
+
+/// Two categories with one label that change places are still two: the arrow keys go on from the shown one.
+#[trial]
+fn categories_with_one_label_can_change_places() {
+    let mut rig = rig(|options| {
+        options.layout = Layout::CommandLists;
+        options.own_areas = true;
+        options.areas = vec![
+            Area::new("tools", "List", is_tool),
+            Area::new("panels", "List", |def| !def.scope.is_app()),
+            Area::new("menus", "Menu List", |def| !def.paths.is_empty()),
+        ];
+    });
+    rig.click("Menu List");
+    rig.press(egui::Modifiers::NONE, egui::Key::ArrowUp);
+    rig.press(egui::Modifiers::NONE, egui::Key::ArrowUp);
+    assert_eq!(area(&rig), "tools");
+    rig.shared.borrow_mut().options.areas.swap(0, 1);
+    rig.pass();
+    rig.press(egui::Modifiers::NONE, egui::Key::ArrowDown);
+    assert_eq!(area(&rig), "menus", "the one below it");
+}
+
 /// The arrow keys go on from the shown category when a rule takes one above it away.
 #[trial]
 fn the_categories_keep_the_keyboard_on_the_shown_one() {
@@ -441,6 +527,31 @@ fn changed_fixed_rows_start_the_keyboard_over() {
     rig.pass();
     rig.press(egui::Modifiers::NONE, egui::Key::Enter);
     assert!(painted(&rig, "Zoom"), "the View group, now where Text was, stays open");
+}
+
+/// The same with every group closed, when the headers are the only lines: Enter would open the group that came there.
+#[trial]
+fn changed_closed_groups_start_the_keyboard_over() {
+    let mut rig = rig(|options| {
+        options.own_areas = true;
+        options.fixed = [("Canvas", "Pan", "Space"), ("Text", "Next Word", "F2"), ("View", "Zoom", "F3")]
+            .map(|(group, label, keys)| FixedRow::new(group, label, keys))
+            .to_vec();
+    });
+    let painted = |rig: &Rig, text: &str| rig.fixture.texts().iter().any(|painted| painted.text == text);
+    for group in ["Canvas", "View", "Text"] {
+        rig.fixture.click(&rig.named(group, Role::HEADING));
+        rig.pass();
+    }
+    assert!(!["Pan", "Next Word", "Zoom"].iter().any(|row| painted(&rig, row)), "every group is closed");
+    rig.press(egui::Modifiers::NONE, egui::Key::Enter);
+    assert!(painted(&rig, "Next Word"), "the keyboard is on the header pressed last");
+    rig.press(egui::Modifiers::NONE, egui::Key::Enter);
+    assert!(!painted(&rig, "Next Word"), "and Enter closes its group again");
+    rig.shared.borrow_mut().options.fixed.remove(0);
+    rig.pass();
+    rig.press(egui::Modifiers::NONE, egui::Key::Enter);
+    assert!(!painted(&rig, "Zoom"), "the View group, now where Text was, stays closed");
 }
 
 /// The table's texts follow the interface language, also between languages that fold search text alike.
