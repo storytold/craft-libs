@@ -172,7 +172,7 @@ impl<'a> RibbonGroup<'a> {
             .output
             .rect;
         let strength = glow(ui, id, rect);
-        let tokens = Env::of(ui).tokens;
+        let tokens = Env::of(ui).tokens.clone();
         let accent = craft_ui::style::rgba_color(tokens.color.accent.indicator);
         ui.painter().set(glow_slot, edge_glow(rect, accent, strength, room.line, tokens.size.control.sm));
         rect
