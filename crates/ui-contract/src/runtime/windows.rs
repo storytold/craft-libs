@@ -1171,29 +1171,17 @@ fn end_raises_under(ctx: &Context, viewport: ViewportId) {
 /// The output hook: records the level, the visibility and the pointer passthrough that a pass's commands give the
 /// windows no mount opened, the app's own egui commands included. egui does not carry a command into the window's
 /// builder.
-pub(crate) fn note_commands(ctx: &Context, output: &egui::FullOutput) {
-    for (viewport, output) in &output.viewport_output {
-        let (mut visible, mut passes_pointer, mut levels) = (None, None, Vec::new());
-        for command in &output.commands {
-            match command {
-                egui::ViewportCommand::WindowLevel(level) => levels.push(*level),
-                egui::ViewportCommand::Visible(on) => visible = Some(*on),
-                egui::ViewportCommand::MousePassthrough(on) => passes_pointer = Some(*on),
-                _ => {}
-            }
-        }
-        if visible.is_none() && passes_pointer.is_none() && levels.is_empty() {
-            continue;
-        }
-        let (mounted, os, due) = (mounted(ctx, *viewport), os_of(ctx), pass::now(ctx) + HIDDEN_FOCUS_WAIT);
+pub(crate) fn note_commands<'a>(ctx: &Context, commanded: impl Iterator<Item = viewports::Commanded<'a>>) {
+    for viewports::Commanded { viewport, builder, levels, passes_pointer, visible } in commanded {
+        let (mounted, os, due) = (mounted(ctx, viewport), os_of(ctx), pass::now(ctx) + HIDDEN_FOCUS_WAIT);
         if !mounted {
             // The builder reaches the window before the commands do. A window that opens in this frame may not have run a
             // pass yet, nor may a deferred one whose builder changed in it.
-            PerViewport::<Record>::with(ctx, *viewport, |record| record.follow_builder(&output.builder, os));
+            PerViewport::<Record>::with(ctx, viewport, |record| record.follow_builder(builder, os));
         }
-        let before = viewport::applied_level(ctx, *viewport);
+        let before = viewport::applied_level(ctx, viewport);
         if !mounted {
-            PerViewport::<Record>::with(ctx, *viewport, |record| {
+            PerViewport::<Record>::with(ctx, viewport, |record| {
                 record.sent_visible = visible.map(|on| (on, due)).or(record.sent_visible);
                 record.sent_passthrough = passes_pointer.or(record.sent_passthrough);
                 record.sent_level = levels.last().copied().or(record.sent_level);
@@ -1203,9 +1191,9 @@ pub(crate) fn note_commands(ctx: &Context, output: &egui::FullOutput) {
         // one frame the last one here stands in front.
         let through_top = before == egui::WindowLevel::AlwaysOnTop || levels.contains(&egui::WindowLevel::AlwaysOnTop);
         let returns = levels.last() == Some(&before) && levels.iter().any(|level| *level != before);
-        let lifted = PerViewport::<Record>::with_existing(ctx, *viewport, |record| record.lifted) == Some(true);
+        let lifted = PerViewport::<Record>::with_existing(ctx, viewport, |record| record.lifted) == Some(true);
         if returns && through_top && !lifted {
-            note_raised(ctx, *viewport, before);
+            note_raised(ctx, viewport, before);
         }
     }
 }

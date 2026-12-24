@@ -206,6 +206,35 @@ impl Built {
     }
 }
 
+/// What a pass's commands to a viewport say of where its window stands; `None` for what no command sets.
+pub(crate) struct Commanded<'a> {
+    pub viewport: ViewportId,
+    /// The viewport's builder, which reaches the window before the commands do.
+    pub builder: &'a ViewportBuilder,
+    /// The levels the commands give the window, in order.
+    pub levels: Vec<WindowLevel>,
+    pub passes_pointer: Option<bool>,
+    pub visible: Option<bool>,
+}
+
+/// The viewports whose level, visibility or pointer passthrough the commands in `output` set, in the order the output
+/// lists them: the backend runs the commands in that order.
+pub(crate) fn commanded(output: &egui::FullOutput) -> impl Iterator<Item = Commanded<'_>> {
+    output.viewport_output.iter().filter_map(|(viewport, output)| {
+        let (mut levels, mut passes_pointer, mut visible) = (Vec::new(), None, None);
+        for command in &output.commands {
+            match command {
+                ViewportCommand::WindowLevel(level) => levels.push(*level),
+                ViewportCommand::MousePassthrough(on) => passes_pointer = Some(*on),
+                ViewportCommand::Visible(on) => visible = Some(*on),
+                _ => {}
+            }
+        }
+        let any = visible.is_some() || passes_pointer.is_some() || !levels.is_empty();
+        any.then_some(Commanded { viewport: *viewport, builder: &output.builder, levels, passes_pointer, visible })
+    })
+}
+
 /// The running viewport's builder, as its opener last gave it.
 pub(crate) fn builder_of_running(ctx: &Context) -> ViewportBuilder {
     ctx.viewport(|viewport| viewport.builder.clone())
