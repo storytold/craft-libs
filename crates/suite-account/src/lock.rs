@@ -85,12 +85,10 @@ fn open_lock_file(path: &Path) -> io::Result<File> {
 
 /// Runs `f` while holding an exclusive, OS-level lock on `path`'s sibling `.lock` file.
 ///
-/// `f` reads, changes and writes the accounts file; `with_lock` only ever wraps that, never a
-/// keychain call. A keychain is its own atomic resource per entry; serialising it behind this file
-/// lock would mean the two apps this guards could never run a keychain operation while either held
-/// the lock, which is exactly the deadlock a same-process caller (two `Store`s sharing one folder,
-/// as two applications in one process would be) could hit. Acquiring the lock itself fails only as
-/// [`Error::Io`]; `f` may return any [`Error`].
+/// `f` reads, changes and writes the accounts file, and changes the keychain entry that belongs with
+/// that change. `f` must not start another call that takes this lock, on this thread or on one it
+/// waits for: that call would wait for `f` until it times out. Acquiring the lock itself fails only
+/// as [`Error::Io`]; `f` may return any [`Error`].
 pub(crate) fn with_lock<T>(path: &Path, f: impl FnOnce() -> Result<T, Error>) -> Result<T, Error> {
     let lock = open_lock_file(path).map_err(|e| Error::Io(format!("couldn't open the lock beside {} ({e})", path.display())))?;
     #[cfg(windows)]
