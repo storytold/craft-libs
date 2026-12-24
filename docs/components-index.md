@@ -82,6 +82,7 @@ Grouped by gallery level, then shape, then name.
 | `RangeSlider` | Leaf | `craft_ui_widgets::value_drag::range_slider` | A range slider over `range` |
 | `Rating` | Leaf | `craft_ui_widgets::choice::rating` | A rating over a `u8` from 0 (unrated) to `max` |
 | `ReferencePoint` | Leaf | `craft_ui_widgets::pickers::reference_point` | The 3 by 3 picker of a box's nine points: the point a transform, a resize or a watermark works about |
+| `ScrolledText` | Leaf | `craft_ui_widgets::text::text_block::scrolled` | Read-only monospace text in a view of its own |
 | `Segment` | Leaf | `craft_ui_widgets::choice::segmented` | What a segment of a `Segmented` shows: a label, or an icon with the label as its tooltip and name |
 | `Segmented` | Leaf | `craft_ui_widgets::choice::segmented` | A row of segments over one value |
 | `Select` | Leaf | `craft_ui_widgets::pickers::select` | A field that shows the picked entry and opens a listbox of all of them |
@@ -244,6 +245,7 @@ Grouped by gallery level, then shape, then name.
 | `StatusProgress` | Pattern | `craft_ui_widgets::bars::status` | A background task's progress, for a status bar's trailing group: the task's name, a progress bar that moves a segment while the extent is unknown, the percentage, the time left when the task estimates it, and an optional cancel button |
 | `StatusReadout` | Pattern | `craft_ui_widgets::bars::status_readout` | The zoom field, the chosen item's text and the menu that chooses it, shown as children of a status `Bar` |
 | `TaskBar` | Pattern | `craft_ui_canvas::canvas_controls::task_bar` | The contextual task bar: a movable modeless layer hung on a side of the screen bounds of `anchor`, with a body of members and a More menu (Hide, Reset, Pin, then the host's rows) |
+| `TextBlock` | Pattern | `craft_ui_widgets::text::text_block` | A long read-only monospace text: a log, a licence, a list of commands |
 | `ToastStack` | Pattern | `craft_ui_widgets::notices::toasts` | The cards of a window's toast queue |
 | `ToolbarDrawer` | Pattern | `craft_ui_panels::rails::drawer` | The All Tools drawer: a popover beside the rail with one list over all groups, a heading row for each group |
 | `Tour` | Pattern | `craft_ui_patterns::patterns::panels::tour` | A guided tour of the interface: a card with the step count and a close button, the step's heading and text, Skip, Back and Next (Done on the last step), beside the part the step points at, which a pulsing ring marks |

@@ -365,6 +365,7 @@ impl<'a, C: Component> ErasedPass<'a> for TypedPass<'_, 'a, C> {
             decls: &mut parts.decls,
             rovings: &mut parts.rovings,
             scrolls: &mut parts.scrolls,
+            wheel_room: &mut parts.wheel_room,
             text: &mut parts.text,
             last_state: last,
             measure,
@@ -957,7 +958,7 @@ pub(crate) fn member_prepare<C: Show>(ui: &Ui, env: &Env, id: Id, (row, clip): (
     if let Some(key) = item.bind().and_then(|bind| bind.key(id)) {
         reads::note(ctx, key, id, crate::runtime::measure::active(ctx), &[]);
     }
-    let mut parts = PartsStep { decls: Default::default(), rovings: Vec::new(), scrolls: Vec::new(), text: Default::default() };
+    let mut parts = PartsStep { decls: Default::default(), rovings: Vec::new(), scrolls: Vec::new(), wheel_room: None, text: Default::default() };
     if C::PARTS {
         let resolved = steps::resolved(id, &step1, &common);
         let flow = Flow::new(row, env.direction.is_rtl() && !resolved.ltr_axis);
@@ -970,6 +971,7 @@ pub(crate) fn member_prepare<C: Show>(ui: &Ui, env: &Env, id: Id, (row, clip): (
             decls: &mut parts.decls,
             rovings: &mut parts.rovings,
             scrolls: &mut parts.scrolls,
+            wheel_room: &mut parts.wheel_room,
             text: &mut parts.text,
             last_state: (hovered, false),
             measure: steps::measure_cx::<C>(&input, &style, &resolved, shown.as_deref()),

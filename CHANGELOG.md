@@ -1099,6 +1099,15 @@ even when the embedding binary disables defaults.
   it; Canvas Size does not.
 - The Layers panel's Opacity and Fill fields refuse a typed letter (photocraft#19862). Typed arithmetic still reads.
 
+### craft-ui-widgets, craft-ui-contract: a read-only text block for logs, licences and commands
+
+- `craft_ui::text::TextBlock` shows a long monospace text, twelve lines of it unless `lines` or `fills` says otherwise,
+  in a box that scrolls by the wheel, its bars and the arrow, Page and Home and End keys, with a Copy button.
+  `wrap(false)` scrolls sideways in place of wrapping, and `follows_end` keeps a growing log at its last line until the
+  user scrolls up.
+- The wheel over a region that a component scrolls itself (`PartsCx::scroll_view`, as in the timeline's `LinedScript`)
+  acts as over any scroll region: Shift turns it sideways, and at the end of the content it scrolls the region around.
+
 ### craft-ui-widgets: semibold document tab titles can use the regular-width face
 
 - `TabTitleWidth`, an env value an app sets at its root, picks the face of a standard-size document tab's title under
