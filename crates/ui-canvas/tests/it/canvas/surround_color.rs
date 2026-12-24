@@ -5,11 +5,12 @@ use craft_behavior::kurbo::{Point, Rect};
 use craft_behavior::{CanvasView, PixelSize};
 use craft_theme::{Mode, ThemeId};
 use craft_ui::canvas::{AppPaint, ArtboardEdge, Canvas, CanvasSpace, PageBorder, PageFrame, Pasteboard, PasteboardColor, RasterDisplay};
-use craft_ui::contract::{Show as _, ShowContainer as _};
+use craft_ui::contract::{MemoProps, MemoView, Show as _, ShowContainer as _};
 use craft_ui::runtime::env::RootEnv;
 use craft_ui::style::{DataColor, StyleCx, SurroundLook};
 use craft_ui::testing::{Fixture, trial};
-use egui::{Color32, Pos2, vec2};
+use craft_ui_test_kit::windows::Windows;
+use egui::{Color32, Pos2, ViewportBuilder, ViewportId, vec2};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
@@ -152,64 +153,144 @@ fn the_outline_of_the_picture_shows_on_the_pixel_beside_the_page() {
 }
 
 #[trial]
-fn an_outline_turned_off_is_gone_from_a_sample_in_the_same_pass() {
-    let outlined = Rc::new(Cell::new(true));
-    // The colour beside the page and away from it, sampled after the canvas's body in every pass.
-    let samples = Rc::new(RefCell::new(Vec::new()));
-    let (on, seen) = (Rc::clone(&outlined), Rc::clone(&samples));
-    let mut fixture = Fixture::new(move |ui| {
-        let view = CanvasView::new(ui.available_rect_before_wrap(), Point::new(60.0, 45.0), 1.0);
-        let shown = Canvas::new("Document").view(view).show(ui, |ui, body| {
-            Pasteboard::new("Pasteboard", &[PageFrame::new(PAGE)]).border(PageBorder::None).show_at(ui, body.rect);
-            let picture = |name| RasterDisplay::painted(name, PixelSize::new(120, 90), AppPaint::new(|_, _| {})).picture();
-            let page = picture("Picture");
-            if on.get() { page.outlined() } else { page }.show_at(ui, body.rect);
-            // A second picture, never outlined, leaves the first one's outline alone.
-            picture("Overlay").show_at(ui, body.rect);
+fn an_outline_no_longer_painted_is_gone_from_a_sample_in_the_same_pass() {
+    // The picture stays without its outline, or no picture shows any more.
+    for removed in [false, true] {
+        let changed = Rc::new(Cell::new(false));
+        // The colour beside the page and away from it, sampled after the canvas's body in every pass.
+        let samples = Rc::new(RefCell::new(Vec::new()));
+        let (change, seen) = (Rc::clone(&changed), Rc::clone(&samples));
+        let mut fixture = Fixture::new(move |ui| {
+            let view = CanvasView::new(ui.available_rect_before_wrap(), Point::new(60.0, 45.0), 1.0);
+            let shown = Canvas::new("Document").view(view).show(ui, |ui, body| {
+                Pasteboard::new("Pasteboard", &[PageFrame::new(PAGE)]).border(PageBorder::None).show_at(ui, body.rect);
+                let picture = |name| RasterDisplay::painted(name, PixelSize::new(120, 90), AppPaint::new(|_, _| {})).picture();
+                if !(removed && change.get()) {
+                    let page = picture("Picture");
+                    if change.get() { page } else { page.outlined() }.show_at(ui, body.rect);
+                    // A second picture, never outlined, leaves the first one's outline alone.
+                    picture("Overlay").show_at(ui, body.rect);
+                }
+            });
+            let space = shown.space.expect("the canvas published its space");
+            let at = |x| space.surround_color_at(ui.ctx(), space.view.to_screen(Point::new(x, 45.0)));
+            seen.borrow_mut().push((at(-0.5), at(-10.0)));
         });
-        let space = shown.space.expect("the canvas published its space");
-        let at = |x| space.surround_color_at(ui.ctx(), space.view.to_screen(Point::new(x, 45.0)));
-        seen.borrow_mut().push((at(-0.5), at(-10.0)));
-    });
-    fixture.root(root(false));
-    fixture.room(vec2(400.0, 300.0)).settle();
-    let (beside, away) = *samples.borrow().last().expect("a pass ran");
-    assert_ne!(beside, away, "the outline shows beside the page");
+        fixture.root(root(false));
+        fixture.room(vec2(400.0, 300.0)).settle();
+        let (beside, away) = *samples.borrow().last().expect("a pass ran");
+        assert_ne!(beside, away, "the outline shows beside the page");
 
-    outlined.set(false);
-    samples.borrow_mut().clear();
-    fixture.frame(Vec::new());
-    let samples = samples.borrow();
-    assert!(!samples.is_empty() && samples.iter().all(|&(beside, now)| beside == away && now == away), "{samples:?}, the surround is {away:?}");
+        changed.set(true);
+        samples.borrow_mut().clear();
+        fixture.frame(Vec::new());
+        let samples = samples.borrow();
+        assert!(!samples.is_empty() && samples.iter().all(|&(beside, now)| beside == away && now == away), "{removed}: {samples:?}, not {away:?}");
+    }
 }
 
 #[trial]
 fn a_pasteboard_no_longer_shown_gives_no_surround_colour() {
     let pasteboard = Rc::new(Cell::new(true));
-    let space = Rc::new(Cell::new(None));
-    let (on, seen) = (Rc::clone(&pasteboard), Rc::clone(&space));
+    // A sample before the canvas's body and one after it, in every pass.
+    let samples = Rc::new(RefCell::new(Vec::new()));
+    let (on, seen) = (Rc::clone(&pasteboard), Rc::clone(&samples));
+    let mut space = None;
     let mut fixture = Fixture::new(move |ui| {
         let view = CanvasView::new(ui.available_rect_before_wrap(), Point::new(60.0, 45.0), 1.0);
-        let shown = Canvas::new("Document").view(view).pasteboard(PasteboardColor::Default).show(ui, |ui, body| {
+        let sample = |ctx: &egui::Context, space: Option<CanvasSpace>| {
+            space.and_then(|space| space.surround_color_at(ctx, space.view.to_screen(Point::new(-10.0, 45.0))))
+        };
+        let before = sample(ui.ctx(), space);
+        let shown = Canvas::new("Document").view(view).show(ui, |ui, body| {
             if on.get() {
                 Pasteboard::new("Pasteboard", &[PageFrame::new(PAGE)]).border(PageBorder::None).show_at(ui, body.rect);
             }
         });
-        seen.set(shown.space);
+        space = shown.space;
+        seen.borrow_mut().push((before, sample(ui.ctx(), space)));
     });
     fixture.root(root(false));
     fixture.room(vec2(400.0, 300.0)).settle();
-    let sample = |fixture: &Fixture| {
-        let space = space.get().expect("the canvas published its space");
-        space.surround_color_at(fixture.ctx(), space.view.to_screen(Point::new(-10.0, 45.0)))
-    };
-    assert!(sample(&fixture).is_some(), "the pasteboard shows the surround while it is shown");
+    let (before, after) = *samples.borrow().last().expect("a pass ran");
+    assert!(before.is_some() && after == before, "the pasteboard shows the surround while it is shown: {before:?}, {after:?}");
 
     pasteboard.set(false);
+    samples.borrow_mut().clear();
+    fixture.frame(Vec::new());
+    fixture.frame(Vec::new());
+    let samples = samples.borrow();
+    // Before the first body without it, the pass before is on screen; no sample after that one finds it.
+    assert_eq!(samples.first(), Some(&(before, None)), "{samples:?}");
+    assert!(samples.iter().skip(1).all(|&sample| sample == (None, None)), "{samples:?}");
+}
+
+#[derive(MemoProps)]
+struct WholeCanvas;
+
+thread_local! {
+    static SPACE: Cell<Option<CanvasSpace>> = const { Cell::new(None) };
+    static RUNS: Cell<usize> = const { Cell::new(0) };
+}
+
+fn whole_canvas(_: &mut WholeCanvas, ui: &mut egui::Ui) {
+    RUNS.set(RUNS.get() + 1);
+    let view = CanvasView::new(ui.available_rect_before_wrap(), Point::new(60.0, 45.0), 1.0);
+    let shown = Canvas::new("Document").view(view).show(ui, |ui, body| {
+        Pasteboard::new("Pasteboard", &[PageFrame::new(PAGE)]).border(PageBorder::None).show_at(ui, body.rect);
+    });
+    SPACE.set(shown.space);
+}
+
+#[trial]
+fn a_canvas_replayed_by_a_memoized_view_still_gives_its_surround_colour() {
+    let mut fixture = Fixture::new(|ui| {
+        MemoView::new("canvas", WholeCanvas, whole_canvas).show(ui);
+    });
+    fixture.root(root(false));
+    fixture.room(vec2(400.0, 300.0)).settle();
+    let runs = RUNS.get();
     for _ in 0..3 {
         fixture.frame(Vec::new());
     }
-    assert_eq!(sample(&fixture), None, "the canvas stays, but the pasteboard no longer paints");
+    assert_eq!(RUNS.get(), runs, "the view replays, so the pasteboard does not run");
+    let space = SPACE.get().expect("the canvas published its space");
+    assert!(space.surround_color_at(fixture.ctx(), space.view.to_screen(Point::new(-10.0, 45.0))).is_some(), "it is still on screen");
+}
+
+/// A canvas in a window of its own, sampled by the main window, which has had more passes.
+#[trial]
+fn a_sample_from_another_window_reads_the_pass_of_the_canvass_window() {
+    let windows = Windows::new();
+    let child = ViewportId::from_hash_of("canvas window");
+    let space = Cell::new(None);
+    let frame = |open: bool, pasteboard: bool| {
+        let mut sample = None;
+        windows.frame(vec![], vec![], |ui| {
+            if open {
+                ui.ctx().show_viewport_immediate(child, ViewportBuilder::default(), |ui, _| {
+                    let view = CanvasView::new(ui.available_rect_before_wrap(), Point::new(60.0, 45.0), 1.0);
+                    let shown = Canvas::new("Document").view(view).show(ui, |ui, body| {
+                        if pasteboard {
+                            Pasteboard::new("Pasteboard", &[PageFrame::new(PAGE)]).border(PageBorder::None).show_at(ui, body.rect);
+                        }
+                    });
+                    space.set(shown.space);
+                });
+            }
+            sample = space.get().and_then(|space: CanvasSpace| space.surround_color_at(ui.ctx(), space.view.to_screen(Point::new(-10.0, 45.0))));
+        });
+        sample
+    };
+    for _ in 0..5 {
+        frame(false, true);
+    }
+    frame(true, true);
+    assert!(frame(true, true).is_some(), "the other window shows the pasteboard");
+    assert_eq!(frame(true, false), None, "its canvas stays without one");
+    frame(true, true);
+    frame(false, true);
+    assert_eq!(frame(false, true), None, "its window has closed");
 }
 
 #[trial]

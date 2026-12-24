@@ -7,7 +7,7 @@ use crate::primitives::{PaintSlot, SurroundTile, surround_tessellator};
 use crate::runtime::memory::{sub, with_session};
 use crate::style::SurroundLook;
 use egui::epaint::{ClippedShape, Tessellator, Vertex};
-use egui::{Color32, Context, Id, Mesh, Pos2, Shape, TextureId};
+use egui::{Color32, Context, Id, Mesh, Pos2, Shape, TextureId, ViewportId};
 
 /// What the pasteboard painted in a pass.
 #[derive(Clone, Default)]
@@ -29,16 +29,31 @@ struct Outlines {
     in_place: Vec<ClippedShape>,
 }
 
+/// A pass of one window: egui counts the passes of each window on its own.
+type WindowPass = (ViewportId, u64);
+
+fn running_pass(ctx: &Context) -> WindowPass {
+    let viewport = ctx.viewport_id();
+    (viewport, ctx.cumulative_pass_nr_for(viewport))
+}
+
+/// Whether what was painted in `painted` can still be on screen: its window is open and has had no whole pass since.
+fn still_shown(ctx: &Context, (viewport, pass_nr): WindowPass) -> bool {
+    ctx.cumulative_pass_nr_for(viewport).saturating_sub(pass_nr) <= 1
+        && (viewport == ctx.viewport_id() || ctx.input(|input| input.raw.viewports.contains_key(&viewport)))
+}
+
 /// The shapes painted around the pages of one canvas.
 #[derive(Clone, Default)]
 struct DrawnSurround {
     ground: Ground,
-    ground_pass: u64,
+    /// The pass `ground` was painted in; `None` while the canvas shows no pasteboard.
+    ground_pass: Option<WindowPass>,
     /// The tile of the surround's pattern, the one texture the shapes can use.
     tile: Option<SurroundTile>,
     /// The outlines painted over the pasteboard, all in the pass `outlines_pass`.
     outlines: Option<Outlines>,
-    outlines_pass: u64,
+    outlines_pass: Option<WindowPass>,
     /// The outlines of the paint before, which are still on screen while a tool runs between the pasteboard and the
     /// picture of a pass.
     last_outlines: Option<Outlines>,
@@ -51,15 +66,38 @@ fn with_drawn<R>(ctx: &Context, canvas: Id, f: impl FnOnce(&mut DrawnSurround) -
 /// Keeps `ground`, what the pasteboard of `canvas` painted in this pass with the surround `look`.
 pub(super) fn keep_ground(ctx: &Context, canvas: Id, ground: Ground, look: &SurroundLook) {
     let tile = SurroundTile::of(ctx, look);
-    let pass = ctx.cumulative_pass_nr();
+    let pass = running_pass(ctx);
+    let corner = first_corner(&ground);
+    // A memoized view around the canvas repeats this paint in the passes it replays, without running the pasteboard.
+    crate::runtime::journal(ctx, || (canvas, corner), |ctx, &(canvas, corner)| keep_replayed(ctx, canvas, corner));
     with_drawn(ctx, canvas, |drawn| {
         drawn.ground = ground;
-        drawn.ground_pass = pass;
+        drawn.ground_pass = Some(pass);
         drawn.tile = tile;
-        // Outlines older than the pass before belong to a canvas that was not shown in between: they are gone from the screen.
-        let continuous = pass.saturating_sub(drawn.outlines_pass) <= 1;
+        // Outlines older than the pass before belong to a canvas that was not shown in between, and another window's to
+        // a canvas that has moved: they are gone from the screen.
+        let continuous = drawn.outlines_pass.is_some_and(|(viewport, pass_nr)| viewport == pass.0 && pass.1.saturating_sub(pass_nr) <= 1);
         let outlines = drawn.outlines.take();
         drawn.last_outlines = outlines.filter(|_| continuous);
+    });
+}
+
+fn first_corner(ground: &Ground) -> Option<Pos2> {
+    ground.quads.first().map(|&[corner, ..]| corner)
+}
+
+/// Keeps what `canvas` last painted as painted in this pass too, for a replay. `corner` is the ground's first corner
+/// where the replay paints it: a replay at another place leaves the kept shapes, which are no longer where they were.
+fn keep_replayed(ctx: &Context, canvas: Id, corner: Option<Pos2>) {
+    let pass = running_pass(ctx);
+    with_drawn(ctx, canvas, |drawn| {
+        if drawn.ground_pass.is_none() || first_corner(&drawn.ground) != corner {
+            return;
+        }
+        if drawn.outlines_pass == drawn.ground_pass {
+            drawn.outlines_pass = Some(pass);
+        }
+        drawn.ground_pass = Some(pass);
     });
 }
 
@@ -67,10 +105,10 @@ pub(super) fn keep_ground(ctx: &Context, canvas: Id, ground: Ground, look: &Surr
 /// picture without an outline has no `mark`, and still counts as painted: the outline of the paint before is gone.
 pub(super) fn keep_outline(ctx: &Context, canvas: Id, mark: Option<PaintSlot>, in_slot: bool) {
     let shapes = mark.map(|mark| mark.shapes_after(ctx)).unwrap_or_default();
-    let pass = ctx.cumulative_pass_nr();
+    let pass = running_pass(ctx);
     with_drawn(ctx, canvas, |drawn| {
         // A canvas without a pasteboard never hands its outlines on, so they are dropped here.
-        if std::mem::replace(&mut drawn.outlines_pass, pass) != pass {
+        if drawn.outlines_pass.replace(pass) != Some(pass) {
             drawn.outlines = None;
         }
         let outlines = drawn.outlines.get_or_insert_default();
@@ -78,6 +116,20 @@ pub(super) fn keep_outline(ctx: &Context, canvas: Id, mark: Option<PaintSlot>, i
             outlines.in_slot.extend(shapes.into_iter().map(|clipped| clipped.shape));
         } else {
             outlines.in_place.extend(shapes);
+        }
+    });
+}
+
+/// The body of `canvas` has painted in this pass: a pasteboard or a picture that did not paint in it is off the screen.
+pub(super) fn end_body(ctx: &Context, canvas: Id) {
+    let pass = Some(running_pass(ctx));
+    with_drawn(ctx, canvas, |drawn| {
+        if drawn.ground_pass != pass {
+            drawn.ground_pass = None;
+            drawn.ground = Ground::default();
+        }
+        if drawn.outlines_pass != pass {
+            drawn.last_outlines = None;
         }
     });
 }
@@ -90,17 +142,18 @@ pub(super) fn color_at(ctx: &Context, canvas: Id, pos: Pos2, pixels_per_point: f
     // The renderer shades a pixel at its centre.
     let centre = |v: f32| ((v * pixels_per_point).floor() + 0.5) / pixels_per_point;
     let at = Pos2::new(centre(pos.x), centre(pos.y));
-    let pass = ctx.cumulative_pass_nr();
     let mut tessellator = surround_tessellator(ctx, pixels_per_point);
     with_drawn(ctx, canvas, |drawn| {
         let holds = |&[a, b, c, d]: &[Pos2; 4]| weights([a, b, c], at).or_else(|| weights([a, c, d], at)).is_some();
         // The ground of this pass or of the one before (a sample taken before the canvas body); an older one is no longer
-        // on screen, as the pasteboard stopped being shown.
-        if pass.saturating_sub(drawn.ground_pass) > 1 || !drawn.ground.quads.iter().any(holds) {
+        // on screen, as the canvas stopped being shown or its window closed.
+        let painted = drawn.ground_pass.filter(|&painted| still_shown(ctx, painted))?;
+        if !drawn.ground.quads.iter().any(holds) {
             return None;
         }
-        // In the pasteboard's own pass the picture may still be to come: what it showed last is on screen.
-        let last = drawn.last_outlines.as_ref().filter(|_| drawn.ground_pass == pass);
+        // In the pasteboard's own pass, until the body ends, the picture may still be to come: what it showed last is on
+        // screen. The pass is that of the canvas's window, whichever window asks.
+        let last = drawn.last_outlines.as_ref().filter(|_| painted.1 == ctx.cumulative_pass_nr_for(painted.0));
         let outlines = drawn.outlines.as_ref().or(last);
         let in_place = drawn.ground.over.iter().chain(outlines.into_iter().flat_map(|outlines| &outlines.in_place));
         let under = drawn.ground.below.iter().chain(outlines.into_iter().flat_map(|outlines| &outlines.in_slot));
