@@ -1120,7 +1120,9 @@ fn whole_percent_typing_keeps_typed_arithmetic() {
             let model = Rc::new(RefCell::new(values));
             let shown = Rc::clone(&model);
             let mut fixture = Fixture::new(move |ui| {
-                PaintBar::new(PaintTool::Brush, &mut shown.borrow_mut()).whole_percent_typing(true).opacity_leading_plus_absolute(true).show(ui);
+                Bar::new("Options", BarKind::Options).show(ui, |ui, _| {
+                    PaintBar::new(PaintTool::Brush, &mut shown.borrow_mut()).whole_percent_typing(true).opacity_leading_plus_absolute(true).show(ui);
+                });
             });
             fixture.in_room(Room::Window).settle();
             if label == "Smoothing" {
