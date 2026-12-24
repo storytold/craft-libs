@@ -983,6 +983,9 @@ even when the embedding binary disables defaults.
   corners.
 - The caption and corner marks of a `Swatch` with `stroke()` take the ink that reads on a translucent color over the
   surface behind the well, and on the white of `MixedMark::QuestionOnWhite`.
+- On a `Swatch` with `CellMarks::transparent`, the caption, the mark of a mixed ring and the global, spot and inverted
+  marks take the ink that reads on the checker in its half, and in the other half the ink that reads there. They used to
+  take one ink for the whole well.
 - A toggle chip with a caption, which is a ring when off, takes a ring's width on and off.
 - A lone square `Swatch` is measured with its caption in capitals, as it is drawn, so a long caption is no longer cut.
 

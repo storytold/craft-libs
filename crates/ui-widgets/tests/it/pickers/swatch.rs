@@ -475,6 +475,106 @@ fn a_global_mark_on_a_faint_ring_reads_on_the_band_over_the_panel() {
     }
 }
 
+/// The transparent mark shows a light checker in the end half of a ring in the dark theme. The caption, or the mark of a
+/// mixed ring, is drawn once in parts that each read on what they lie on: the panel or the checker in the open middle,
+/// and on the band the ring's color over either.
+#[trial]
+fn text_across_the_checker_half_of_a_ring_reads_on_both_halves() {
+    let (dark, gray) = (Srgba::rgb(0.05, 0.05, 0.4), Srgba { a: 0.6, ..Srgba::rgb(0.63, 0.63, 0.63) });
+    // The band is given where the caption is wider than the open middle.
+    let cases = [
+        (SwatchShape::Square, Mixed::Same(dark), "Magenta", None),
+        (SwatchShape::Round, Mixed::Same(gray), "RGB", Some(gray)),
+        (SwatchShape::Square, Mixed::Mixed, "", None),
+    ];
+    let theme = tokens(Mode::Dark, Contrast::Standard).color;
+    let checker = [theme.overlay.checker_light, theme.overlay.checker_dark];
+    for (shape, color, caption, band) in cases {
+        for direction in [Direction::Ltr, Direction::Rtl] {
+            let mut fixture = Fixture::new(move |ui| {
+                let swatch = Swatch::new("Ink", color).shape(shape).stroke().mixed_mark(MixedMark::Question);
+                swatch.marks(CellMarks::default().transparent(true)).caption(caption).show(ui);
+            });
+            fixture.theme(Mode::Dark, Contrast::Standard).direction(direction).pixels_per_point(2.0).room(vec2(300.0, 100.0)).settle();
+            let well = fixture.by_role(Role::COLOR_WELL).first().expect("the swatch").rect;
+            let shapes = fixture.frame_clipped_shapes();
+            let inside = shapes.iter().filter_map(|(_, shape)| match shape {
+                Shape::Rect(rect) if rect.stroke.width > 0.0 && rect.stroke.color.a() > 0 && rect.rect.center().distance(well.center()) < 1.0 => {
+                    Some(rect.rect.shrink(rect.stroke.width).width() / 2.0)
+                }
+                _ => None,
+            });
+            let radius = inside.min_by(f32::total_cmp).expect("the swatch is a ring");
+            let name = format!("{shape:?}, {caption:?}, {direction:?}");
+            let (mut drawn, mut letters) = (0.0, Rect::NOTHING);
+            // The parts on the panel and on the checker in the open middle, then those on the band over each.
+            let mut seen = [[0; 2]; 2];
+            for (clip, shape) in shapes {
+                let Shape::Text(text) = shape else { continue };
+                letters = text.galley.mesh_bounds.translate(text.pos.to_vec2());
+                let shown = letters.intersect(clip);
+                if !shown.is_positive() {
+                    continue;
+                }
+                drawn += shown.area();
+                let from = shown.center().distance(well.center());
+                let on_band = band.is_some() && from >= radius;
+                // The outlines between the band and the open middle.
+                if on_band && from <= radius + 2.0 {
+                    continue;
+                }
+                let end = (shown.center().x > well.center().x) == (direction == Direction::Ltr);
+                seen[usize::from(on_band)][usize::from(end)] += 1;
+                let ink = craft_theme::Rgba::from(text.galley.job.sections.first().expect("a run").format.color);
+                for ground in if end { checker } else { [theme.surface.panel; 2] } {
+                    let behind = band.filter(|_| on_band).map_or(ground, |band| craft_theme::over(band.to_rgba(), ground));
+                    let ratio = craft_theme::contrast_ratio(ink, behind);
+                    assert!(ratio >= 4.5, "{name}: the part {shown:?} in {ink:?} has {ratio}:1 on {behind:?}");
+                }
+            }
+            assert!((drawn - letters.area()).abs() < 0.01 * letters.area(), "{name}: every part is drawn once: {drawn} of {letters:?}");
+            assert!(seen[0].iter().all(|&count| count > 0), "{name}: the text lies in both halves of the open middle: {seen:?}");
+            assert_eq!(seen[1].iter().all(|&count| count > 0), band.is_some(), "{name}: only the wide caption lies on the band: {seen:?}");
+        }
+    }
+}
+
+/// The transparent mark covers the end half of a filled well with the checker too. A caption on a black well is light on
+/// the black and dark on the checker, and a global or inverted mark, which lies on the checker, shows there.
+#[trial]
+fn the_caption_and_marks_of_a_filled_well_read_on_its_checker_half() {
+    let theme = tokens(Mode::Dark, Contrast::Standard).color;
+    let mut fixture = Fixture::new(|ui| {
+        Swatch::new("Ink", Srgba::BLACK).marks(CellMarks::default().transparent(true)).caption("Magenta").show(ui);
+    });
+    fixture.theme(Mode::Dark, Contrast::Standard).direction(Direction::Ltr).room(vec2(300.0, 100.0)).settle();
+    let well = fixture.by_role(Role::COLOR_WELL).first().expect("the swatch").rect;
+    let mut halves = [0; 2];
+    for (clip, shape) in fixture.frame_clipped_shapes() {
+        let Shape::Text(text) = shape else { continue };
+        let shown = text.galley.mesh_bounds.translate(text.pos.to_vec2()).intersect(clip);
+        let end = shown.center().x > well.center().x;
+        halves[usize::from(end)] += 1;
+        let ink = craft_theme::Rgba::from(text.galley.job.sections.first().expect("a run").format.color);
+        for behind in if end { [theme.overlay.checker_light, theme.overlay.checker_dark] } else { [Srgba::BLACK.to_rgba(); 2] } {
+            let ratio = craft_theme::contrast_ratio(ink, behind);
+            assert!(ratio >= 4.5, "the part {shown:?} in {ink:?} has {ratio}:1 on {behind:?}");
+        }
+    }
+    assert_eq!(halves, [1, 1], "the caption is drawn once in each half");
+    let base = CellMarks::default().transparent(true);
+    for (name, show) in MARKED_WELLS {
+        for direction in [Direction::Ltr, Direction::Rtl] {
+            let (_, plain) = marked(show, base, direction);
+            for marks in [base.global(true), base.inverted(true)] {
+                let (_, image) = marked(show, marks, direction);
+                let count = image.iter().zip(&plain).filter(|(a, b)| differs(**a, **b)).count();
+                assert!(count >= 3, "{name} {direction:?}: {marks:?} shows on the checker: {count} pixels");
+            }
+        }
+    }
+}
+
 /// The panel shows through the band of a nearly clear ring, so a caption that crosses it reads on the panel throughout.
 #[trial]
 fn a_caption_across_a_nearly_clear_ring_reads_on_the_panel() {
