@@ -396,6 +396,9 @@ impl<S: TokenStore> Store<S> {
     /// generation, never [`Error::Unknown`] and never a silent recreation; only a handle that has
     /// never been on this list at all is `Unknown`. See [`accounts::Accounts::locate`].
     ///
+    /// A row that [`accounts::validate_target`] refuses answers [`Error::InvalidAccount`], and nothing
+    /// is written: [`Store::shared`] would never hand out a token stored for it.
+    ///
     /// Checked twice. The keychain is written only once, inside the lock, after the second check
     /// passes.
     ///
@@ -439,6 +442,7 @@ impl<S: TokenStore> Store<S> {
             let mut list = accounts::read(&path)?;
             match list.locate(id) {
                 accounts::Located::Active(account) if account.generation == expected_generation => {
+                    accounts::validate_target(account).map_err(Error::InvalidAccount)?;
                     let mut updated = account.clone();
                     updated.generation = updated.generation.checked_add(1).ok_or_else(|| Error::GenerationExhausted(id.to_owned()))?;
                     // A refresh of an account that is not in use is not a use of it. Its time would

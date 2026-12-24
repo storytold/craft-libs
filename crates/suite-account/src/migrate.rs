@@ -133,6 +133,10 @@ pub fn read(path: &Path) -> Result<Option<Legacy>, Error> {
 ///
 /// Call this once at startup, before asking the suite store who is signed in. Safe to call when
 /// there is no file. Safe to call again after it has run.
+///
+/// An account that is already on the list does not become the one in use, so [`Store::shared`] can
+/// answer with another account, or with nobody, after [`Adopted::Taken`]. The application can offer
+/// the account it holds and call [`Store::set_active`] when the person picks it.
 pub fn adopt<S: TokenStore>(store: &Store<S>, path: &Path, now: i64) -> Result<Adopted, Error> {
     let Some(legacy) = read(path)? else { return Ok(Adopted::Nothing) };
     if let Some(unsaid) = legacy.incomplete() {
@@ -154,9 +158,16 @@ pub fn adopt<S: TokenStore>(store: &Store<S>, path: &Path, now: i64) -> Result<A
         // A listed account whose entry is gone or is not a token gets the file's token. It is not a
         // sign-in: the accounts in use stay as the person chose them. The generation is from before
         // the keychain was read, so a sign-in that has landed since is not overwritten.
-        (false, Some(listed)) => Some(store.update_token(&id, listed.generation, &legacy.token, now)?),
+        (false, Some(listed)) => match store.update_token(&id, listed.generation, &legacy.token, now) {
+            Err(Error::InvalidAccount(why)) => return Ok(Adopted::Kept { why }),
+            updated => Some(updated?),
+        },
         (false, None) => None,
     };
+    // The row may have changed since the check above, so the one the file goes for is checked too.
+    if let Some(Err(why)) = existing.as_ref().map(accounts::validate_target) {
+        return Ok(Adopted::Kept { why });
+    }
     if let Some(account) = existing {
         if file_still_holds(path, &legacy) {
             match std::fs::remove_file(path) {
