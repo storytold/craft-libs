@@ -279,16 +279,20 @@ impl Conversion {
     /// `row` after `field` is set to `value`. A W or H of 0, or too small to scale back up from, flattens its side,
     /// linked both sides, and the next larger value of that side opens it again from the size it had. A box that has no
     /// size to scale is edited as it is. A flat side stays flat while the start box has no length along it to read a
-    /// length against.
+    /// length against. The side that follows through the link keeps its sign, as in [`BoxState::linked_scale`].
     pub(super) fn edit_open(&self, row: &OpenRow, field: TransformField, value: f64) -> OpenRow {
         let mut to = *row;
+        // The side that opens with the edited one, mirrored.
+        let mut follower = None;
         if let Some(axis) = field.axis() {
             let other = 1 - axis;
+            // A follower mirrored before a 0 has a share of -0; a typed 0 is always +0.
+            let mirrored = row.flat[other].is_some_and(f64::is_sign_negative);
             let sized = Homography::unit_to_quad(row.open.state.quad).and_then(|map| map.inverse()).is_some();
             if sized && (value / self.per_factor(axis)).abs() < NO_SCALE {
-                let share = value / self.shown_row(&row.open, field);
+                let share = value / self.shown_row(&row.open, field) + 0.0;
                 if self.linked && (row.together || !row.is_flat()) {
-                    to.flat[other] = Some(share.abs());
+                    to.flat[other] = Some(if mirrored { -share.abs() } else { share.abs() });
                     to.together = true;
                 }
                 to.flat[axis] = Some(share);
@@ -301,6 +305,7 @@ impl Conversion {
                 to.flat[axis] = None;
                 if self.linked && row.together {
                     to.flat[other] = None;
+                    follower = mirrored.then_some(if axis == 0 { TransformField::H } else { TransformField::W });
                 }
                 to.together = false;
             }
@@ -322,7 +327,18 @@ impl Conversion {
                 _ => self.row(&fold, field, value - open + reads).state,
             };
         }
+        // Mirrored after the edit, which may take the edited side's own sign away: two negative sides read as a half turn.
+        if let Some(side) = follower {
+            to = self.mirrored(&to, side);
+        }
         to.folded()
+    }
+
+    /// `row` with its boxes mirrored along the side `field` sets, as typing that side's opposite without the link does.
+    fn mirrored(&self, row: &OpenRow, field: TransformField) -> OpenRow {
+        let alone = Self { linked: false, ..self.clone() };
+        let flip = |row: TransformRow| alone.row(&row, field, -alone.shown_row(&row, field));
+        OpenRow { open: flip(row.open), fold: flip(TransformRow { state: row.fold, ..row.open }).state, ..*row }
     }
 
     /// The reader of typed text for `field`: the field's own unit spellings, and for lengths and percentages every

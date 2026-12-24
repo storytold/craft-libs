@@ -1331,6 +1331,84 @@ fn a_length_next_to_zero_applies_and_opens_again() {
     }
 }
 
+/// The side that follows a linked length next to 0 keeps its sign, and so does the box it opens to: W typed negative
+/// stays negative when H is typed, and a mirrored box, along W or along H, does not turn.
+#[trial]
+fn a_linked_side_next_to_zero_keeps_its_sign() {
+    let pixels = RulerText::new(RulerUnits::new(1.0, Ticks::decimal(true)), UnitKind::Pixels);
+    let mirrored_first = [("Height", "-100"), ("Width", "-0.00000001")];
+    for typed in [[("Width", "-0.00000001"), ("Height", "0")], [("Width", "-200"), ("Height", "0")], mirrored_first] {
+        let config = Config { size_unit: SizeUnit::length(pixels, pixels), length_decimals: Some(|_| 8), ..plain() };
+        let mut h = harness_of(TransformRow::new(BoxState::from_rect(START), 0.0), config);
+        for (field, text) in typed {
+            h.type_into(field, text);
+        }
+        h.type_into("Height", "0.00000003");
+        let (w, height) = (h.number("Width"), h.number("Height"));
+        assert!((w + 6e-8).abs() < 1e-12 && (height - 3e-8).abs() < 1e-12, "{typed:?} next to 0: {w}, {height}");
+        h.type_into("Height", "50");
+        let parts = h.parts();
+        assert!(close(parts.w, -0.5) && close(parts.h, 0.5) && close(parts.angle, 0.0), "{typed:?} opened: {parts:?}");
+    }
+}
+
+/// Turns the wheel over W by `notches`, checks that W reads `left`, and has the app end the turn, which restores no row:
+/// the app then holds `undone`, or without it the row the turn left.
+fn wheel_ended_by_the_app(h: &mut Harness, notches: &[f32], left: f64, undone: Option<TransformRow>) {
+    let over = h.target("Width").center();
+    h.fixture.frame(vec![moved(over)]);
+    for notch in notches {
+        h.fixture.frame(vec![wheel_lines(*notch)]);
+    }
+    h.fixture.idle(1);
+    assert!(close(h.number("Width"), left), "the wheel leaves W at {left}: {}", h.number("Width"));
+    craft_ui::runtime::edit::cancel_all(h.fixture.ctx(), CancelReason::UndoDuringGesture);
+    if let Some(undone) = undone {
+        h.host.borrow_mut().row = undone;
+    }
+    h.fixture.frame(Vec::new());
+    let last = h.host.borrow().events.last().cloned();
+    assert!(matches!(last, Some(EditEvent::Cancel { before: None, .. })), "the app's end restores nothing: {last:?}");
+}
+
+/// A box that a gesture left flat opens from the size it had after the app ended the gesture without restoring a row.
+#[trial]
+fn a_flat_box_left_by_a_gesture_the_app_ended_opens_again() {
+    let mut h = harness();
+    h.type_into("Width", "1");
+    wheel_ended_by_the_app(&mut h, &[-1.0], 0.0, None);
+    h.fixture.idle(3);
+    h.type_into("Width", "25");
+    assert!(close(h.parts().w, 0.25) && close(h.parts().h, 0.25), "{:?}", h.parts());
+}
+
+/// An earlier flat box that the app shows again after it ended a gesture opens as it was: also when the gesture passed
+/// through 0, when it ended at 0 at another place and the app put back the row from before it, and when it left the box
+/// flat at the same point with a mirrored W.
+#[trial]
+fn an_earlier_flat_box_opens_as_it_was_after_the_app_ended_a_gesture() {
+    for (width, x, notches, left, put_back) in
+        [("1", "130", &[-1.0, -1.0][..], -1.0, false), ("1", "130", &[-1.0][..], 0.0, true), ("-1", "100", &[1.0][..], 0.0, false)]
+    {
+        let mut h = harness();
+        h.type_into("Width", "0");
+        let flat = h.row();
+        h.type_into("Width", width);
+        h.type_into("X position", x);
+        let before = h.row();
+        wheel_ended_by_the_app(&mut h, notches, left, (!put_back).then_some(flat));
+        if put_back {
+            h.host.borrow_mut().row = before;
+            h.fixture.idle(3);
+            h.host.borrow_mut().row = flat;
+        }
+        h.fixture.idle(3);
+        assert!(close(h.number("Width"), 0.0), "from {width} at {x}: {}", h.number("Width"));
+        h.type_into("Height", "25");
+        assert!(close(h.parts().w, 0.25) && close(h.parts().h, 0.25), "from {width} at {x}: {:?}", h.parts());
+    }
+}
+
 /// A host whose start box follows the row leaves W no length to read a length against at 0: the box stays flat.
 #[trial]
 fn a_length_against_a_start_box_of_no_width_leaves_the_box_flat() {

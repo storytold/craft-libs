@@ -186,6 +186,9 @@ struct Bases {
     /// Whether the fields still show `flat`: only then, and with the same start box, is a flat box elsewhere the same one,
     /// moved by the app.
     showing: bool,
+    /// The flat row that a gesture left when the app ended it without restoring a row. The next pass keeps it when the app
+    /// still holds it, and `flat` when the app holds that one, as after an undo.
+    left: Option<OpenRow>,
     /// The start box of the last pass.
     start: Option<Rect>,
 }
@@ -279,19 +282,26 @@ impl Bases {
     /// where the app moves that row. An undo can show another row, and a redo or a later undo this one again. `start` is
     /// the box before the transform.
     fn open(&mut self, held: TransformRow, start: Rect) -> OpenRow {
-        let anywhere = self.showing && self.start == Some(start);
+        let same_start = self.start == Some(start);
         self.start = Some(start);
-        let kept = self.flat.and_then(|flat| flat.moved_to(&held, anywhere));
+        let left = self.left.take();
+        let kept = self.flat.and_then(|flat| flat.moved_to(&held, self.showing && same_start));
+        let kept = kept.or_else(|| left.and_then(|left| left.moved_to(&held, same_start)));
         self.showing = kept.is_some();
         self.flat = kept.or(self.flat);
         kept.unwrap_or(OpenRow::new(held))
     }
 
-    /// Ends the gesture `id` of `field` and gives its record.
-    fn end(&mut self, field: TransformField, id: GestureId) -> Option<Base> {
+    /// Ends the gesture `id` of `field` and gives its record. `restores` is false for a cancel that restores nothing: the
+    /// app then holds the row the gesture left or another one, which the next pass shows.
+    fn end(&mut self, field: TransformField, id: GestureId, restores: bool) -> Option<Base> {
         let base = self.of(field, id);
         self.running[field as usize] = None;
         if let Some(base) = &base {
+            if !restores && self.showing {
+                self.left = self.flat;
+                self.showing = false;
+            }
             self.flat = base.kept;
         }
         base
@@ -1205,12 +1215,12 @@ fn lift(
             Some((EditEvent::update(id, left.row()), Some(left)))
         }
         EditEvent::Commit { id, after: Some(value), .. } => {
-            let (began, from) = bases.end(field, id).map_or((*before, *from), |base| (base.began, base.from));
+            let (began, from) = bases.end(field, id, true).map_or((*before, *from), |base| (base.began, base.from));
             let left = conversion.edit_open(&from, field, value);
             Some((EditEvent::commit(id, Mixed::Same(began.row()), left.row()), Some(left)))
         }
         EditEvent::Cancel { id, reason, before: restored, .. } => {
-            let began = bases.end(field, id).filter(|_| restored.is_some()).map(|base| base.began);
+            let began = bases.end(field, id, restored.is_some()).filter(|_| restored.is_some()).map(|base| base.began);
             Some((EditEvent::cancel(id, reason, began.map(|began| Mixed::Same(began.row()))), began))
         }
         EditEvent::Set { after: Some(value), label, doc_key, .. } => {
