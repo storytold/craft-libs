@@ -18,6 +18,9 @@ pub enum RawDevelopCommands {
     /// Shows the picture before the settings until pressed again: the button under the preview.
     #[command(modal = "in_dialogs", label = "Show Before", kind = "toggle", default = "\\")]
     ShowBefore,
+    /// Puts the workspace's window in full screen, or takes it out.
+    #[command(modal = "in_dialogs", label = "Full Screen", default = "F")]
+    FullScreen,
     /// The sampler tool.
     #[command(modal = "in_dialogs", label = "Color Sampler Tool", default = "S")]
     SamplerTool,

@@ -52,7 +52,7 @@ use craft_ui::runtime::commands::{CommandSet as _, CommandState, Commands as _, 
 use craft_ui::runtime::env::{Env, Label, WheelScope, with_env};
 use craft_ui::runtime::memory::{SaveKey, run_value, saved_value, set_run_value, set_saved_value};
 use craft_ui::runtime::pending::Pending;
-use craft_ui::runtime::windows::WindowSpec;
+use craft_ui::runtime::windows::{WindowAction, WindowSpec, act};
 use craft_ui::runtime::words::CommonWords;
 use craft_ui::sections::{DialogRole, FooterButton};
 use egui::{Context, Id, Ui};
@@ -390,7 +390,8 @@ enum Action {
 /// The RAW Develop workspace, titled "RAW Develop (name)" or "RAW Develop Filter (layer)".
 ///
 /// Keys: Y shows the picture before the settings while held, and \ (or the Show Before button under the preview) until
-/// pressed again; the wheel over the settings scrolls them and moves no value; S, H and Z pick the Color Sampler, Hand
+/// pressed again; F puts the window in full screen or takes it out, and closing the workspace takes out a window F put
+/// there; the wheel over the settings scrolls them and moves no value; S, H and Z pick the Color Sampler, Hand
 /// and Zoom tools; U and O toggle the clipping warnings ([`ScopeCommand`]); ⌘Z and ⇧⌘Z step the history; Enter OK;
 /// Esc Cancel.
 ///
@@ -461,6 +462,8 @@ pub struct RawDevelopWorkspace {
     before: bool,
     /// Y is held: the before picture shows while it is, whatever Show Before is.
     held_before: bool,
+    /// The window Full Screen put in full screen: closing the workspace takes it out again.
+    fullscreen_window: Option<egui::ViewportId>,
     tool: RawTool,
     zoom_tool: Option<ZoomTool>,
     canvas: Option<Id>,
@@ -531,6 +534,7 @@ impl RawDevelopWorkspace {
             view: FullWindowView::new(),
             before: false,
             held_before: false,
+            fullscreen_window: None,
             tool: RawTool::default(),
             zoom_tool: None,
             canvas: None,
@@ -639,6 +643,16 @@ impl RawDevelopWorkspace {
             RawDevelopCommands::Reject => Some(Mark::Reject),
             RawDevelopCommands::MarkForDeletion => Some(Mark::Delete),
             _ => command.stars().map(Mark::Rating).or_else(|| command.label().map(Mark::Label)),
+        }
+    }
+
+    /// Full Screen, for the window `ui` is in. A window that was in full screen already is not remembered, so closing
+    /// leaves it alone.
+    fn toggle_full_screen(&mut self, ui: &Ui) {
+        let viewport = ui.ctx().viewport_id();
+        let full = ui.input(|input| input.viewport().fullscreen == Some(true));
+        if act(ui.ctx(), viewport, WindowAction::SetFullscreen(!full)) {
+            self.fullscreen_window = (!full).then_some(viewport);
         }
     }
 
@@ -1318,6 +1332,7 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                         (RawDevelopCommands::Before, FirePhase::Press) => w.held_before = true,
                         (RawDevelopCommands::Before, FirePhase::Release) => w.held_before = false,
                         (RawDevelopCommands::ShowBefore, FirePhase::Press) => w.before = !w.before,
+                        (RawDevelopCommands::FullScreen, FirePhase::Press) => w.toggle_full_screen(ui),
                         (RawDevelopCommands::SamplerTool, FirePhase::Press) => {
                             w.end_gesture(&ctx, CancelReason::Removed);
                             w.tool = RawTool::Sampler;
@@ -1655,6 +1670,12 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
             (None, false) => (output.result(|| self.result(finish)), None),
         };
         WorkspacePass::new(output.response, events).held(held).result(result).canvas(self.canvas)
+    }
+
+    fn closed(&mut self, ctx: &Context) {
+        if let Some(viewport) = self.fullscreen_window.take() {
+            act(ctx, viewport, WindowAction::SetFullscreen(false));
+        }
     }
 
     fn json_fields(&self, source: &Self::Source) -> Option<serde_json::Value> {
