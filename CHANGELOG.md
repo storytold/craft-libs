@@ -40,6 +40,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - A sign-in that is refused, canceled or not saved is ended on the server. When that fails, the app gets the session back
   as a `StillOpen` and can try again.
 - `credit_notice` compares a balance with the price of a picture.
+- `ArtCraftAccount::library` lists the person's own pictures and folders and downloads a picture or its small version. It
+  only reads.
 - `craft::artcraft_account` behind the feature `artcraft-account`, which is off by default.
 
 ### craft-suite-account: each service keeps its own account in use

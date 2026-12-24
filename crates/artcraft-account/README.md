@@ -98,6 +98,9 @@ fn newest(account: &ArtCraftAccount, session: &Session, cancel: &CancelToken) ->
 - A page has up to 60 new pictures, newest first. Pictures that an earlier page gave are left out.
 - A page can have no pictures and a `next`: the call read five pages with nothing to show, and the list goes
   on. The library or the folder is empty when the first page has neither, and `unreadable` is 0.
+- `folders` lists up to 10,000 folders and gives `ErrorKind::Provider` when there are more. A list of pictures or
+  folders gives the same error when the server leads back to a page it gave before. Start such a list again from
+  the first page.
 - `ErrorKind::Auth` means that the session has ended. A list alone does not show that, so `first_page` checks
   the session each time, and `next_page` and `folders` when the last check is more than a minute old.
 - `ErrorKind::Network`, `ErrorKind::Provider` and `ErrorKind::RateLimited` say nothing about the session. The

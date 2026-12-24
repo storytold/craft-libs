@@ -276,6 +276,34 @@ fn pages_without_a_picture_are_passed_over_a_few_at_a_time() {
 }
 
 #[test]
+fn a_folder_whose_pages_go_round_is_an_error() {
+    // The third answer leads back to the second page.
+    let pages = [Some("mark a"), Some("mark b"), Some("mark a")].map(|mark| marked(&[], mark)).to_vec();
+    let shelf = folder_pages(pages);
+    assert_eq!(shelf.first_error(&shelf.folder()), ErrorKind::Provider);
+    assert_eq!(shelf.asked(IN_FOLDER).len(), 3);
+
+    // Each page has a new picture, so every one is read by a call of its own, the third included.
+    let pages = [("m_1", "mark a"), ("m_2", "mark b"), ("m_3", "mark a")].map(|(id, mark)| marked(&[plain(id)], Some(mark))).to_vec();
+    let shelf = folder_pages(pages);
+    let third = shelf.after(&shelf.after(&shelf.first(&shelf.folder())));
+    assert_eq!(ids(&third), ["m_3"]);
+    let round = shelf.library.next_page(third.next.as_ref().unwrap(), &CancelToken::new()).unwrap_err();
+    assert_eq!((round.kind, shelf.asked(IN_FOLDER).len()), (ErrorKind::Provider, 3));
+}
+
+#[test]
+fn a_folder_list_whose_pages_go_round_is_an_error() {
+    let answers = AtomicUsize::new(0);
+    let shelf = Shelf::new(move |request| {
+        let mark = ["mark a", "mark b"][request.path.starts_with(FOLDERS).then(|| answers.fetch_add(1, Ordering::SeqCst))? % 2];
+        Some(json(&json!({ "success": true, "folders": [], "maybe_cursor": mark }).to_string()))
+    });
+    assert_eq!(shelf.library.folders(&CancelToken::new()).unwrap_err().kind, ErrorKind::Provider);
+    assert_eq!(shelf.asked(FOLDERS).len(), 3);
+}
+
+#[test]
 fn pictures_in_no_folder_have_a_list_of_their_own() {
     let shelf = Shelf::with(UNFILED, marked(&[plain("m_1")], None));
     assert_eq!(ids(&shelf.first(&LibraryView::NotInFolder)), ["m_1"]);
@@ -318,6 +346,23 @@ fn a_list_of_folders_that_does_not_end_is_an_error() {
         Some(json(&json!({ "success": true, "folders": [], "maybe_cursor": mark }).to_string()))
     });
     assert_eq!(shelf.library.folders(&CancelToken::new()).unwrap_err().kind, ErrorKind::Provider);
+}
+
+#[test]
+fn up_to_ten_thousand_folders_are_listed_however_they_come() {
+    let folders = |from: usize, to: usize| -> Vec<Value> { (from..to).map(|n| json!({ "token": format!("f_{n}"), "name": "Foxes" })).collect() };
+    let list = |first: Vec<Value>, second: Vec<Value>| {
+        let answer = |folders: Vec<Value>, mark: Option<&str>| json!({ "success": true, "folders": folders, "maybe_cursor": mark }).to_string();
+        let (first, second) = (answer(first, Some("second")), answer(second, None));
+        let shelf = Shelf::new(move |request| {
+            let query = request.path.strip_prefix(FOLDERS)?;
+            Some(json(if query.contains("cursor=second") { &second } else { &first }))
+        });
+        shelf.library.folders(&CancelToken::new()).map(|folders| folders.len()).map_err(|error| error.kind)
+    };
+    assert_eq!(list(folders(0, 9_999), folders(9_999, 10_000)), Ok(10_000));
+    assert_eq!(list(folders(0, 10_001), Vec::new()), Err(ErrorKind::Provider));
+    assert_eq!(list(folders(0, 9_999), folders(9_999, 10_001)), Err(ErrorKind::Provider));
 }
 
 #[test]

@@ -23,6 +23,8 @@ const PICTURES_AT_ONCE: u32 = 60;
 const PAGES_PER_CALL: u32 = 5;
 /// How many folder names one request asks for.
 const FOLDERS_AT_ONCE: u32 = 100;
+/// The most folders that are listed, however the server spreads them over its answers.
+const MAX_FOLDERS: usize = 10_000;
 /// Ends a list of folders that never ends.
 const MAX_FOLDER_PAGES: u32 = 100;
 /// A session check older than this is made again before the next page.
@@ -78,8 +80,8 @@ impl fmt::Debug for NextPage {
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Position {
     Page(u64),
-    /// The server's own mark, or `None` for the start.
-    Mark(Option<String>),
+    /// The server's own marks so far. The last one says where to go on, and there is none at the start.
+    Marks(Vec<String>),
 }
 
 /// The library of one signed-in person. Clones share the last session check.
@@ -131,7 +133,7 @@ impl Library {
     /// [`ErrorKind::Auth`] when the session has ended, [`ErrorKind::Gone`] when the folder is no
     /// longer there, and the errors of a request.
     pub fn first_page(&self, view: &LibraryView, cancel: &CancelToken) -> Result<LibraryPage, Error> {
-        let position = if *view == LibraryView::AllPictures { Position::Page(0) } else { Position::Mark(None) };
+        let position = if *view == LibraryView::AllPictures { Position::Page(0) } else { Position::Marks(Vec::new()) };
         let view = view.clone();
         self.run(cancel, move |shared, cancel| {
             let account = shared.check()?;
@@ -141,7 +143,7 @@ impl Library {
     }
 
     /// Reads on. The session is checked again when the last check is more than a minute old. After
-    /// an error the same `next` can be used again.
+    /// an error the same `next` can be used again, with the one exception below.
     ///
     /// The server counts the pages of [`LibraryView::AllPictures`] from the newest picture. When
     /// pictures are deleted while the person reads on, as many of the next ones are missing until
@@ -149,7 +151,8 @@ impl Library {
     ///
     /// # Errors
     /// Those of [`Self::first_page`], and [`ErrorKind::OtherAccount`] when the session belongs to
-    /// another account by now.
+    /// another account by now. When the server led back to a page it gave before, every call with
+    /// this `next` gives [`ErrorKind::Provider`], and only [`Self::first_page`] starts the list again.
     pub fn next_page(&self, next: &NextPage, cancel: &CancelToken) -> Result<LibraryPage, Error> {
         let next = next.clone();
         self.run(cancel, move |shared, cancel| {
@@ -167,7 +170,8 @@ impl Library {
     ///
     /// # Errors
     /// [`ErrorKind::Auth`] when the session has ended, and the errors of a request. Nothing is
-    /// returned when a part of the names could not be read, or for more than 10,000 folders.
+    /// returned when a part of the names could not be read. More than 10,000 folders, or names that
+    /// come in more than 100 answers, give [`ErrorKind::Provider`].
     pub fn folders(&self, cancel: &CancelToken) -> Result<Vec<Folder>, Error> {
         self.run(cancel, |shared, cancel| shared.folders(cancel))
     }
@@ -231,6 +235,7 @@ impl Shared {
         let mut pictures = Vec::new();
         let mut unreadable = 0;
         for _ in 0..PAGES_PER_CALL {
+            at.position.check()?;
             let body = self.list(&at.address(&account.username), cancel).map_err(|fail| match fail.status {
                 Some(404) if matches!(at.view, LibraryView::Folder(_)) => Error::new(ErrorKind::Gone, "this ArtCraft folder is no longer available"),
                 _ => fail.error,
@@ -256,12 +261,16 @@ impl Shared {
     fn folders(&self, cancel: &CancelToken) -> Result<Vec<Folder>, Error> {
         self.account()?;
         let mut listed = Vec::new();
-        let mut position = Position::Mark(None);
+        let mut position = Position::Marks(Vec::new());
         for _ in 0..MAX_FOLDER_PAGES {
+            position.check()?;
             let mut address = format!("/v1/folders/list_all?limit={FOLDERS_AT_ONCE}");
             position.add_mark(&mut address);
             let body = self.list(&address, cancel).map_err(|fail| fail.error)?;
             for entry in array(&body, "folders")? {
+                if listed.len() == MAX_FOLDERS {
+                    return Err(too_many_folders());
+                }
                 listed.push(Listed::read(entry).ok_or_else(unexpected)?);
             }
             match position.after(&body)? {
@@ -269,7 +278,7 @@ impl Shared {
                 None => return Ok(tree(&listed)),
             }
         }
-        Err(Error::new(ErrorKind::Provider, "ArtCraft sent more folders than can be listed"))
+        Err(too_many_folders())
     }
 
     fn list(&self, address: &str, cancel: &CancelToken) -> Result<Value, Fail> {
@@ -303,7 +312,9 @@ impl NextPage {
 
 impl Position {
     fn add_mark(&self, address: &mut String) {
-        if let Self::Mark(Some(mark)) = self {
+        if let Self::Marks(marks) = self
+            && let Some(mark) = marks.last()
+        {
             let _ = write!(address, "&cursor={}", encoded(mark));
         }
     }
@@ -320,13 +331,22 @@ impl Position {
                 let next = index + 1;
                 Ok((next < number("/pagination/total_page_count")?).then_some(Self::Page(next)))
             }
-            Self::Mark(asked) => match body.get("maybe_cursor") {
+            Self::Marks(marks) => match body.get("maybe_cursor") {
                 None | Some(Value::Null) => Ok(None),
                 Some(mark) => {
-                    let mark = mark.as_str().filter(|mark| !mark.is_empty() && asked.as_deref() != Some(*mark));
-                    mark.map(|mark| Some(Self::Mark(Some(mark.to_owned())))).ok_or_else(unexpected)
+                    let mark = mark.as_str().filter(|mark| !mark.is_empty()).ok_or_else(unexpected)?;
+                    Ok(Some(Self::Marks(marks.iter().cloned().chain([mark.to_owned()]).collect())))
                 }
             },
+        }
+    }
+
+    /// An error when the server led back to a page it gave before, because the list would go round
+    /// without an end. It is checked before a request, so the answer that led back still counts.
+    fn check(&self) -> Result<(), Error> {
+        match self {
+            Self::Marks(marks) if marks.split_last().is_some_and(|(last, earlier)| earlier.contains(last)) => Err(unexpected()),
+            _ => Ok(()),
         }
     }
 }
@@ -344,6 +364,10 @@ fn array<'a>(body: &'a Value, field: &str) -> Result<&'a [Value], Error> {
 
 fn unexpected() -> Error {
     Fail::unexpected().error
+}
+
+fn too_many_folders() -> Error {
+    Error::new(ErrorKind::Provider, "ArtCraft sent more folders than can be listed")
 }
 
 /// `text` as one part of a web address.
