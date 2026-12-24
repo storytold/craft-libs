@@ -19,6 +19,17 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `NumberOutput::stepped` reports that a key, a step button or an assistive step ran in the pass and that no value was
   set whole after it.
 
+### craft-ui-contract, craft-ui-widgets: the buttons at the end of a selected row blend with its fill
+
+- The icon buttons and toggles at the end of a selected `ListRow`, its "More" button included, show the pointer and the
+  press as a translucent tint over the row's fill, and their glyphs take the ink of that fill. Before, they painted the
+  panel's own hover fill, which showed as a gray box on a colored selection. The row's disclosures, a group
+  row's own and a trailing one, take the ink too, and so do the parts of the highlighted row of a command list. A
+  toggle there that is on, and that would show it in the accent, shows a plate in the ink with a black or white glyph,
+  because the accent can be the selection's own color.
+- `PaintUi::face_on_fill` paints a part's face that way in any composite, and `StyleCx::on_fill` tells a style that its
+  component is such a face.
+
 ### craft-ui-patterns: Save for Web lists its formats as GIF, JPEG, PNG-8, PNG-24, WBMP, WebP
 
 - `WebFormat::ALL`, the order of Save for Web's format list, is GIF, JPEG, PNG-8, PNG-24, WBMP, then WebP. It was GIF,
@@ -28,6 +39,17 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 - `LinkRecord::validate` checks the day in `created` with jiff, because chrono is unmaintained (RUSTSEC-2026-0543). It
   accepts and rejects the same texts as before, a record is written as the same bytes, and the public API is the same.
+
+### craft-ui-contract: a rename started with the pointer leaves no focus ring around its list
+
+- In a list, a table or a tile grid that renames in place, typing the new name used to count as keyboard use of the
+  whole collection: Enter or Escape left a focus ring around it. A rename started with the pointer now ends without
+  the ring, and the next arrow key shows it. A rename started from the keyboard still ends with the ring. Shift+Enter,
+  Tab to the next item, `commit_rename` and `cancel_rename` follow the same rule.
+- `commit_rename` with `request_rename` in one pass opens the field of the second rename. The field used to close in the
+  pass that opened it. When both name the same item, the field opens in the next pass, over the name the app then gives.
+- An item can be renamed again after `cancel_rename` or `commit_rename` ended its rename with a typed name in the field.
+  The next field on that item used to close as it opened.
 
 ### craft-ui-contract: a right-click opens a component's menu only where the component shows
 
@@ -103,6 +125,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
   chrome has another track, where Tokyo Night light stays a little under the minimum. Apps that leave `ScrollBarRest` at
   `Thin` see no change.
 
+### craft-ui-contract: a slow second click on a tile without a caption opens no rename field
+
+- In a tile grid that renames in place, two slow clicks on a tile without a caption (a swatch, a brush) used to open a
+  rename field over the tile. A slow second click now renames only on a caption. F2 and `request_rename` still open the
+  field over a tile without a caption.
+
 ### craft-tablet: a tablet's own mouse or puck is not read as a pen
 
 - The WinTab reader (`wintab`) asks the driver what each cursor is (`CSR_TYPE`). A tablet mouse or a puck reports
@@ -128,12 +156,40 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - A confined folder is the one its path leads to when `set_confined_dirs` is called. Replacing the folder by a link
   later no longer takes the link's target in; call `set_confined_dirs` again for a folder that moved.
 
+### craft-ui-contract: `EguiStyle::Theme` gives egui's text and outlines the theme's colors, and holds in every OS mode
+
+- Under `EguiStyle::Theme`, labels, weak text, links, warnings, errors, widget text and outlines drawn with egui take the
+  theme's colors. Only egui's panel, window and field fills followed the theme before, so an app's own egui text could be
+  too faint on the theme's panel. Pressed and strong text, widget fills and the selection stay egui's.
+- Where a theme's text color is too faint on the theme's panel or window, in a text edit, or on egui's fill for a widget
+  at rest, hovered or open, egui's text is lighter or darker than the theme's, by as much as the contrast minimum asks
+  for.
+- In a theme whose text is white or black, a label is a step quieter than the theme's text, so strong text stands out.
+- With a fixed mode, egui keeps the theme's mode when the OS changes between light and dark. An app that started in the
+  OS's mode used to switch egui's style with it.
+- With `ModeChoice::System`, egui shows the mode the theme does. The window's own theme follows the OS on macOS, and on
+  Windows under a theme with both modes. Otherwise it is the mode the theme shows.
+- On Windows, under a theme with one mode or a fixed mode, a window that reports a change of the OS's mode gets the
+  theme's mode for its title bar again, shortly after the report and after any press, drag, held key or input method's
+  composition. A window whose title bar the app draws is left alone. Another change of the Windows settings can still
+  leave the title bar in the OS's mode, because the window does not report it.
+- Apps that leave `EguiStyle` at `App` see no change in egui's style or the window's theme.
+- In every app, an input method's composition that ends while a system dialog is open (`FrameInput::external_modal`) ends
+  in the text field too, and the field gets the committed text. The field used to stay in the composition after the
+  dialog closed. Text composed after that, while the dialog is open, still does not reach the field.
+
 ### craft-ui-panels: a dialog that gains a footer button keeps every button inside it
 
 - `FooterBar::show_footer_leading` places its dialog buttons by the width they need in the current pass. A dialog with
   footer content whose buttons grew, by a button that appeared or a change from two lines to one, used to keep the
   buttons at their old width: the last ones stood outside the dialog, where a click did not reach them. On Windows this
   was a footer toggle of a properties form with extra buttons; on Linux and macOS it was OK and Cancel.
+
+### craft-develop: Shadows and Highlights take about half the time
+
+- `camera_raw`'s Shadows and Highlights give the same bits in about half the time on 2 and 4 cores, and faster still on
+  more. They hold up to eight blurred copies at once, up to 110 MB for a large photo while they run; on wasm32,
+  which builds the copies one after another, they hold one.
 
 ### craft-ui-panels, craft-ui-patterns: a panel floated from an open flyout stays open
 
@@ -289,6 +345,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `Catalog::load` returns `FontFileError::Io` when a suitcase font's resource fork can't be read. It returned
   `FontFileError::NotAFont`.
 - `Catalog::faces_with_versions` gives the listed faces first, then their other versions, from one catalog snapshot.
+
+### craft-ui-panels, craft-ui-patterns: a dock host greys panel commands and shows the menu button per panel
+
+- `DockPanels::dock_command_enabled` greys a dock command of one panel while the host's state holds it, in the panel
+  menu, the tab menu and a docked icon's menu, without changing the panel's permissions. A held command also stops the
+  double clicks that run it, and a held Float hides a flyout's Float button. The default enables all.
+- `DockPanels::panel_menu_button` shows the panel menu button on the group of one panel that has no rows of its own.
+  The default is off, as before.
 
 ### craft-mcp-server: a JSON-RPC batch stops once its replies pass 64 MiB
 
@@ -579,10 +643,26 @@ All crates share the workspace version. See [the versioning policy](docs/version
   above that window, minimizes with it and has no taskbar or Alt-Tab entry of its own, and an app-modal
   dialog disables the window while it is shown. Other platforms are unchanged.
 
+### craft-draw: a drag with a path tool keeps the cursor of its press
+
+- `BezierOverlay` shows the cursor chosen at a press on an anchor, a handle or a segment until the press ends. Pressing
+  or releasing Alt or Ctrl/Cmd during such a drag no longer changes it, as the drag itself does not change; after the
+  release it follows the keys again. The cursor of a press on the empty canvas or a marquee still follows the keys.
+
 ### craft-draw: Pulled String Mode disables the catch-up options
 
 - In `PaintBar`'s smoothing options, Stroke Catch-up and Catch-up on Stroke End are disabled while Pulled String Mode is
   on, since neither has an effect there. They keep their values and check marks (photocraft#13163).
+
+### craft-draw: a units menu for each length field of the transform fields
+
+- `TransformFields::length_units` gives X, Y, W and H each a units menu on a right click, the Menu key or Shift+F10; the
+  pick and its field come back in `TransformFieldsOutput::length_unit_picked`. An empty list opens no menu, not even the
+  edit menu, for fields that only read for now. Without it `size_units` and `unit_picked` work as before, except that an
+  empty `size_units` list now opens no menu either; with both set it replaces the W and H menu of `size_units`, and
+  `unit_picked` reports no W or H pick.
+- `TransformFields::pixels_per_inch` sets the resolution a length typed in another unit converts through. Without it the
+  X ruler's unit still implies it, which is 72 for a ruler in pixels.
 
 ### craft-draw: a placement menu for Free Transform, and a menu that opens upward
 
@@ -917,6 +997,18 @@ even when the embedding binary disables defaults.
   (storytold/photocraft#12810). `takes_smart_filters(to)` stays, and the default of `accepts_filter_drop` asks it.
 - Smart Filter rows released on the top half of their own layer's row now stay on that layer. That half means the gap
   above the row, which handed them to the layer above when it took them.
+
+### craft-layers: the app rules on where a layer move lands
+
+- New `LayerTree::accepts_layer_move(movement)`, given the `LayerMove` a drop of layers would report: the target layer
+  and the side of it. Its default takes every move, so existing apps are unchanged. `accepts_drop` gets a position among
+  the displayed rows, which counts open groups' layers and effects rows; an app that keeps a layer in place, such as a
+  Background at the bottom, asks here instead. A refused move shows no marker and no canvas preview and reports no drop;
+  the stacking commands (`LayersPanelCommands::event`) make none either (storytold/photocraft#27083).
+- The stacking commands name a place as a drag does (`LayerMove`): `Into` a group at its first slot, `After` a
+  layer whose effects or Smart Filter rows show above the place, else `Before` the next sibling, else `After` the last
+  one. They used to report `After` the layer passed on the way down.
+- `LayerPosition` is `PlainData`.
 
 ### craft-layers: an app's hint on a layer row's lock
 

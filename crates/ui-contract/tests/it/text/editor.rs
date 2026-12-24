@@ -7,8 +7,9 @@ use craft_host::target::ShellInfo;
 use craft_ui::contract::{CommandSet, Common, Component, Cx, EditorHandle, EditorStep, PaintUi, PartsCx, Props as _, Role, Show as _};
 use craft_ui::primitives::{EditorLine, EditorPurpose, EditorRun, EditorState, EditorSurrounding, ImeStamp};
 use craft_ui::runtime::InstallSpec;
+use craft_ui::runtime::env::RootEnv;
 use craft_ui::runtime::focus::KeyUse;
-use craft_ui::runtime::frame::discard_pass;
+use craft_ui::runtime::frame::{FrameInput, discard_pass};
 use craft_ui::style::StyleCx;
 use craft_ui::testing::focus::key_release;
 use craft_ui::testing::input::key_press;
@@ -20,6 +21,7 @@ use craft_ui_test_kit::contract::{PlainStyle, Probe as Button, Seen};
 use egui::output::{IMESurroundingText, ImeChangeCause};
 use egui::{Event, Id, ImeEvent, Key, Modifiers, Pos2, Rect, Response};
 use std::cell::{Cell, RefCell};
+use std::rc::Rc;
 use std::sync::Arc;
 
 const AT: Rect = Rect { min: Pos2::new(10.0, 10.0), max: Pos2::new(210.0, 90.0) };
@@ -623,6 +625,191 @@ fn an_interrupted_composition_asks_the_system_to_discard_its_marked_text_once() 
     assert_eq!(system.discards(), 1, "focus leaving the composition asks for one discard");
     frames.idle(6, &mut ui);
     assert_eq!(system.discards(), 1, "idle frames and the end hook's re-ask add none");
+}
+
+/// A Windows window that is due its theme's title bar again gets it once the focused editor's composition ends: the
+/// window loses the focus for a moment when it is given a theme, which would interrupt the composition.
+#[trial]
+fn a_windows_title_bar_waits_for_the_end_of_a_composition() {
+    let mut frames = Frames::new();
+    craft_ui::testing::windows::set_os(&frames.ctx, craft_host::target::Os::Windows);
+    let mut root = craft_ui::runtime::env::RootEnv::new().mode(craft_theme::ModeChoice::Dark);
+    root.values.set(craft_ui::runtime::egui::style::EguiStyle::Theme);
+    frames.root(root);
+    let (log, given) = (RefCell::new(Vec::new()), Cell::new(false));
+    let mut show = |ui: &mut egui::Ui| {
+        let sent = |command: &egui::ViewportCommand| matches!(command, egui::ViewportCommand::SetTheme(_));
+        given.set(ui.ctx().viewport(|viewport| viewport.commands.iter().any(sent)));
+        Probe::new(&log, true).label("Source").id_salt("code").show_at(ui, AT);
+    };
+    frames.idle(3, &mut show);
+    click(&mut frames, AT.center(), &mut show);
+    frames.frame(vec![Event::SystemTheme(egui::Theme::Light)], &mut show);
+    frames.advance(5.0);
+    frames.frame(vec![preedit("k")], &mut show);
+    assert!(!given.get(), "a composition starts in the frame the theme is due in");
+    frames.frame(Vec::new(), &mut show);
+    assert!(!given.get(), "the composition runs");
+    frames.frame(vec![commit("か")], &mut show);
+    assert!(given.get(), "the composition ended");
+}
+
+/// Frames whose app has a system dialog open while the returned cell is set.
+fn with_system_dialog(frames: &mut Frames) -> Rc<Cell<bool>> {
+    let dialog = Rc::new(Cell::new(false));
+    let open = dialog.clone();
+    frames.app_input(move |_, _| FrameInput::new(RootEnv::new()).external_modal(open.get()));
+    dialog
+}
+
+/// The inputs of `inputs` that change the committed text, without the preedits.
+fn edits(inputs: Vec<EditorInput>) -> Vec<EditorInput> {
+    inputs.into_iter().filter(|input| !matches!(input, EditorInput::Preedit { .. })).collect()
+}
+
+/// A system dialog takes the typing, but a composition that was open before it ends in the editor with the text the
+/// input method commits for it, and with the deletion that comes before that commit where it replaces text. A canceled
+/// composition inserts nothing, and a commit that ends no such composition is the dialog's.
+#[trial]
+fn a_composition_open_before_a_system_dialog_keeps_the_text_it_commits() {
+    let ka = || vec![EditorInput::ImeCommit, EditorInput::Text("か".into())];
+    let replaced = || [vec![EditorInput::delete_surrounding_bytes(1, 0)], ka()].concat();
+    for (what, composing, events, expected) in [
+        ("committed", true, vec![preedit(""), commit("か")], ka()),
+        ("committed over text before it", true, vec![preedit(""), delete_bytes(1), commit("か")], replaced()),
+        ("canceled", true, vec![preedit("")], Vec::new()),
+        ("taking text back into marked text", true, vec![preedit(""), delete_bytes(1), commit(""), preedit("nk")], Vec::new()),
+        ("updated, then committed", true, vec![preedit("ka"), commit("か")], ka()),
+        ("committed, then a new one", true, vec![preedit(""), commit("か"), preedit("n"), preedit(""), commit("ん")], ka()),
+        ("canceled, then a new one", true, vec![preedit(""), delete_bytes(1), preedit("n"), preedit(""), commit("ん")], Vec::new()),
+        ("not open", false, vec![preedit("n"), preedit(""), delete_bytes(1), commit("ん")], Vec::new()),
+    ] {
+        let mut rig = Rig::new();
+        let dialog = with_system_dialog(&mut rig.frames);
+        rig.focus();
+        if composing {
+            rig.frame(vec![preedit("k")]);
+            assert!(matches!(rig.take().as_slice(), [EditorInput::Preedit { .. }]), "{what}: the editor composes");
+        }
+        dialog.set(true);
+        rig.frame(events);
+        assert_eq!(edits(rig.take()), expected, "{what}");
+        rig.frame(Vec::new());
+        rig.frame(vec![delete_bytes(1), commit("ん")]);
+        assert_eq!(edits(rig.take()), [], "{what}: with the composition over, the input is the dialog's");
+        dialog.set(false);
+        rig.frame(vec![commit("か")]);
+        assert_eq!(edits(rig.take()), ka(), "{what}: the editor gets its input again after the dialog, and nothing of before");
+    }
+}
+
+/// The commit of a composition can come one frame after the empty preedit that cleared the marked text. The editor gets
+/// it there too, whichever of the two frames the system dialog opens in, also when the first runs a second pass. A later
+/// commit is the dialog's, as is one after a new composition's marked text.
+#[trial]
+fn a_commit_one_frame_after_the_clear_reaches_the_editor_under_a_system_dialog() {
+    let clear = || vec![preedit("")];
+    let end = || vec![commit("か")];
+    for (what, frames, text) in [
+        ("the next frame", vec![clear(), end()], "か"),
+        ("a frame later", vec![clear(), Vec::new(), end()], ""),
+        ("after new marked text", vec![clear(), vec![preedit("n"), preedit(""), commit("ん")]], ""),
+        ("after new marked text in the clear's frame", vec![vec![preedit(""), preedit("n")], vec![preedit(""), commit("ん")]], ""),
+    ] {
+        for (opens, second_pass) in [(0, false), (0, true), (1, false)] {
+            // Before the dialog, the new marked text is the editor's own.
+            if opens > 0 && frames[0].len() > 1 {
+                continue;
+            }
+            let mut rig = Rig::with(EditorPurpose::Code, Some(Doc::new("", None)), false);
+            let dialog = with_system_dialog(&mut rig.frames);
+            rig.focus();
+            rig.frame(vec![preedit("k")]);
+            for (at, events) in frames.iter().enumerate() {
+                dialog.set(at >= opens);
+                rig.doc().discard.set(second_pass && at == 0);
+                rig.frame(events.clone());
+            }
+            assert_eq!(*rig.doc().text.borrow(), text, "{what}, dialog from frame {opens}, second pass {second_pass}");
+        }
+    }
+}
+
+/// The end of a composition that waits for the next frame, behind a press, reaches the editor too when a system dialog
+/// opens in between, also where the commit itself arrives under the dialog, and where only the commit was held.
+#[trial]
+fn a_composition_whose_end_was_held_keeps_the_text_it_commits_under_a_system_dialog() {
+    let expected = [EditorInput::ImeCommit, EditorInput::Text("か".into())];
+    for (before, held, live, expected) in [
+        (preedit("k"), vec![preedit(""), commit("か")], Vec::new(), &expected[..]),
+        (preedit("k"), vec![preedit("")], vec![commit("か")], &expected[..]),
+        (preedit("k"), vec![preedit("")], Vec::new(), &[]),
+        (preedit(""), vec![commit("か")], Vec::new(), &expected[..]),
+    ] {
+        let what = format!("{before:?}, held {held:?}, then {live:?}");
+        let mut rig = Rig::new();
+        let dialog = with_system_dialog(&mut rig.frames);
+        rig.focus();
+        rig.frame(vec![preedit("k")]);
+        rig.frame(vec![before]);
+        rig.take();
+        rig.frame([vec![press(AT.center())], held].concat());
+        assert!(rig.take().iter().all(|input| !matches!(input, EditorInput::ImeCommit | EditorInput::Preedit { .. })), "{what}: the end waits");
+        dialog.set(true);
+        rig.frame(live);
+        assert_eq!(edits(rig.take()), expected, "{what}");
+    }
+}
+
+/// An egui text edit of the app gets the text of its open composition under a system dialog, as the framework's editor
+/// does.
+#[trial]
+fn an_egui_text_edit_keeps_the_text_of_its_composition_under_a_system_dialog() {
+    for (ends, expected) in
+        [(vec![vec![preedit(""), commit("か")]], "aか"), (vec![vec![preedit("")], vec![commit("か")]], "aか"), (vec![vec![preedit("")]], "a")]
+    {
+        let what = format!("{ends:?}");
+        let mut frames = Frames::new();
+        let dialog = with_system_dialog(&mut frames);
+        let mut text = String::new();
+        let mut frame = |events| frames.frame(events, |ui| ui.text_edit_singleline(&mut text).request_focus());
+        for events in [Vec::new(), Vec::new(), vec![Event::Text("a".to_owned())], vec![preedit("k")]] {
+            frame(events);
+        }
+        dialog.set(true);
+        for events in ends.into_iter().chain([Vec::new(), vec![commit("ん")]]) {
+            frame(events);
+        }
+        dialog.set(false);
+        frame(Vec::new());
+        assert_eq!(text, expected, "{what}");
+    }
+}
+
+/// The commit that comes a frame after the clear is for the field that was composed in: when the focus moves to another
+/// field in between, under a system dialog, that field does not get it.
+#[trial]
+fn a_late_commit_under_a_system_dialog_does_not_reach_the_field_the_focus_moved_to() {
+    let mut frames = Frames::new();
+    let dialog = with_system_dialog(&mut frames);
+    let (mut first, mut second) = (String::new(), String::new());
+    let moves = Cell::new(false);
+    let mut frame = |events| {
+        frames.frame(events, |ui| {
+            let fields = [ui.text_edit_singleline(&mut first), ui.text_edit_singleline(&mut second)];
+            fields[usize::from(moves.get())].request_focus();
+        })
+    };
+    for events in [Vec::new(), Vec::new(), vec![preedit("k")]] {
+        frame(events);
+    }
+    dialog.set(true);
+    moves.set(true);
+    frame(vec![preedit("")]);
+    frame(vec![commit("か")]);
+    dialog.set(false);
+    frame(vec![commit("b")]);
+    assert_eq!((first.as_str(), second.as_str()), ("", "b"));
 }
 
 fn commit(text: &str) -> Event {

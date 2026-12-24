@@ -358,6 +358,14 @@ pub(crate) fn peek_exiting<P: Clone + Send + Sync + 'static>(
 #[derive(Clone)]
 pub(crate) struct StateTweens([Tween<f32>; 3]);
 
+impl StateTweens {
+    /// Sets the on value to its end with no animation.
+    pub(crate) fn set_on(&mut self, on: bool) {
+        let [_, _, tween] = &mut self.0;
+        *tween = Tween::at(f32::from(u8::from(on)));
+    }
+}
+
 /// Everything an `Animate` call needs from the context type that makes it.
 pub(crate) struct Driver<'a> {
     pub(crate) stage: &'a MemoryStage,

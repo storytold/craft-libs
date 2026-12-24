@@ -319,8 +319,12 @@ pub struct TransformFieldsOutput {
     /// The edits of the row, in order: every field's value after the box maths, one gesture per field gesture. A
     /// binding that writes through has them already; a given one applies them.
     pub events: EditEvents<TransformRow>,
-    /// The unit picked from the W and H menu this pass; the host keeps it with its settings.
+    /// The unit picked from the W and H menu this pass; the host keeps it with its settings. With
+    /// `TransformFields::length_units` set, W and H picks are [`length_unit_picked`](Self::length_unit_picked) instead.
     pub unit_picked: Option<UnitKind>,
+    /// The unit picked this pass from the menu of one length field (see `TransformFields::length_units`), and the
+    /// field: X, Y, W or H. The host keeps it and shows the field in it from the next pass on.
+    pub length_unit_picked: Option<(TransformField, UnitKind)>,
     /// The aspect link was toggled to this state.
     pub linked: Option<bool>,
     /// The interpolation picked this pass.
@@ -364,7 +368,9 @@ impl Outcome for TransformFieldsOutput {
 ///   reports is made from the row it began from, so a perspective box does not drift. A cancelled gesture restores
 ///   the whole row, the V skew included.
 /// - **W and H unit.** With [`size_units`](Self::size_units), a secondary click, the Menu key or Shift+F10 on W or H
-///   opens a menu of the units; a pick is [`TransformFieldsOutput::unit_picked`].
+///   opens a menu of the units; a pick is [`TransformFieldsOutput::unit_picked`]. With
+///   [`length_units`](Self::length_units), X, Y, W and H each open the menu for their own unit, in place of that menu
+///   when both are set; a pick, on W and H too, is [`TransformFieldsOutput::length_unit_picked`].
 /// - **Panel form** (the default): two field columns that fill the width, the link's column between them: W, the
 ///   link and H on one row, X and Y on the next, the angle, then the H and V skews; the compact reference point, when
 ///   shown, leads the first row. [`groups`](Self::groups) leaves out the rows of hidden groups. With
@@ -391,6 +397,10 @@ pub struct TransformFields<'a> {
     interpolation: Option<Bind<'a, Interpolation>>,
     unavailable: &'a [Interpolation],
     size_units: Option<&'a [Entry<UnitKind>]>,
+    /// The units menu of each length field, set by [`length_units`](Self::length_units).
+    length_units: Option<&'a [Entry<UnitKind>]>,
+    /// The document's resolution, set by [`pixels_per_inch`](Self::pixels_per_inch).
+    pixels_per_inch: Option<f64>,
     enabled: bool,
     relative: Option<Bind<'a, bool>>,
     reference_toggle: Option<Bind<'a, bool>>,
@@ -423,6 +433,8 @@ impl<'a> TransformFields<'a> {
             interpolation: None,
             unavailable: &[],
             size_units: None,
+            length_units: None,
+            pixels_per_inch: None,
             enabled: true,
             relative: None,
             reference_toggle: None,
@@ -509,9 +521,27 @@ impl<'a> TransformFields<'a> {
         self
     }
 
-    /// The units of the W and H menu, the current one checked.
+    /// The units of the W and H menu, the current one checked. An empty list opens no menu, not even the edit menu.
     pub fn size_units(mut self, units: &'a [Entry<UnitKind>]) -> Self {
         self.size_units = Some(units);
+        self
+    }
+
+    /// Gives X, Y, W and H each a units menu of their own, in place of the edit menu and of the W and H menu of
+    /// [`size_units`](Self::size_units): the field's unit is checked and a pick is
+    /// [`TransformFieldsOutput::length_unit_picked`]. The host shows each field in its own unit through the two axes
+    /// of [`rulers`](Self::rulers) (X, Y) and [`SizeUnit::length`] (W, H). An empty list opens no menu at all, for
+    /// fields that only read for now.
+    pub fn length_units(mut self, units: &'a [Entry<UnitKind>]) -> Self {
+        self.length_units = Some(units);
+        self
+    }
+
+    /// The document's resolution, which a length typed in another unit converts through. Without it the resolution is
+    /// the one the X ruler's unit implies, and 72 for a ruler in pixels. A value that is not finite or not above 0
+    /// counts as no call; one below 1 converts as 1, as in [`UnitKind::to_pixels`].
+    pub fn pixels_per_inch(mut self, resolution: f64) -> Self {
+        self.pixels_per_inch = Some(resolution).filter(|v| v.is_finite() && *v > 0.0);
         self
     }
 
@@ -572,6 +602,8 @@ impl<'a> TransformFields<'a> {
             interpolation,
             unavailable,
             size_units,
+            length_units,
+            pixels_per_inch,
             enabled,
             relative,
             reference_toggle,
@@ -592,6 +624,8 @@ impl<'a> TransformFields<'a> {
             interpolation,
             unavailable,
             size_units,
+            length_units,
+            pixels_per_inch,
             start,
             size_unit,
             rulers,
@@ -614,8 +648,20 @@ impl<'a> TransformFields<'a> {
         } else {
             FieldGroup::new(label).enabled(enabled).show(ui, |ui, cx| cells.rows(ui, cx)).output
         };
-        let Out { events, sources, unit_picked, linked, interpolation, relative, reference_shown, submitted, link } = cells.out;
-        TransformFieldsOutput { response, events, unit_picked, linked, interpolation, relative, reference_shown, sources, submitted, link }
+        let Out { events, sources, unit_picked, length_unit_picked, linked, interpolation, relative, reference_shown, submitted, link } = cells.out;
+        TransformFieldsOutput {
+            response,
+            events,
+            unit_picked,
+            length_unit_picked,
+            linked,
+            interpolation,
+            relative,
+            reference_shown,
+            sources,
+            submitted,
+            link,
+        }
     }
 }
 
@@ -627,6 +673,7 @@ struct Out {
     submitted: Option<(TransformField, craft_keymap::Mods)>,
     link: Option<TransformField>,
     unit_picked: Option<UnitKind>,
+    length_unit_picked: Option<(TransformField, UnitKind)>,
     linked: Option<bool>,
     interpolation: Option<Interpolation>,
     relative: Option<bool>,
@@ -644,6 +691,8 @@ struct Cells<'a> {
     interpolation: Option<Bind<'a, Interpolation>>,
     unavailable: &'a [Interpolation],
     size_units: Option<&'a [Entry<UnitKind>]>,
+    length_units: Option<&'a [Entry<UnitKind>]>,
+    pixels_per_inch: Option<f64>,
     start: Rect,
     size_unit: SizeUnit,
     rulers: CanvasRulers,
@@ -724,6 +773,7 @@ impl Cells<'_> {
             document: self.document,
             relative,
             length_decimals: self.length_decimals,
+            pixels_per_inch: self.pixels_per_inch,
             position_decimals: self.position_decimals,
             length_steps: self.length_steps,
         };
@@ -790,7 +840,8 @@ impl Cells<'_> {
         let codec = conversion.codec(&self.units, field);
         let unit = Label::from(self.units.symbol(kind));
         let percent = kind == UnitKind::Percent;
-        let menu = self.size_units.filter(|_| field.is_size());
+        let own_units = self.length_units.filter(|_| field.is_size() || matches!(field, TransformField::X | TransformField::Y));
+        let menu = own_units.or(self.size_units.filter(|_| field.is_size()));
         let mut events = EditEvents::new();
         let mut picked = None;
         let mut submit = None;
@@ -821,12 +872,16 @@ impl Cells<'_> {
             submit = shown.edit.submitted.then_some(shown.edit.submit_mods);
             link_pressed = shown.link;
             stepped = shown.stepped;
-            if let Some(entries) = menu {
+            if let Some(entries) = menu.filter(|entries| !entries.is_empty()) {
                 let entries: Vec<Entry<UnitKind>> = entries.iter().map(|entry| entry.clone().checked(entry.value() == Some(&kind))).collect();
                 picked = Menu::context(name.clone(), &shown.edit.response).values().pick(ui, &entries).picked;
             }
         });
-        self.out.unit_picked = self.out.unit_picked.or(picked);
+        if own_units.is_some() {
+            self.out.length_unit_picked = self.out.length_unit_picked.or(picked.map(|unit| (field, unit)));
+        } else {
+            self.out.unit_picked = self.out.unit_picked.or(picked);
+        }
         if let Some(mods) = submit {
             self.out.submitted = self.out.submitted.or(Some((field, mods)));
         }
