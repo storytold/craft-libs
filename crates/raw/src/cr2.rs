@@ -217,7 +217,7 @@ fn masked_columns(data: &[u16], width: usize, active: Rect, white: f32) -> Range
                 n += 1;
             }
         }
-        (n > 0).then(|| sum / n as f64)
+        (n > 0).then_some(sum / n as f64)
     };
     let means: Vec<f64> = (2..limit).map_while(column_mean).collect();
     let mut first: Vec<f64> = means.iter().take(8).copied().collect();
