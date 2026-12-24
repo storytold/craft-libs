@@ -277,7 +277,7 @@ it never panics and never allocates from an unchecked count. Each limit has a te
 | Pixels of compressed images (QuickTime images included) decoded in one file, counting a GIF's first frame when it is wider or taller than the image, the full width of a TIFF's tiles, one pixel for every byte of an LZW or deflated TIFF and 4096 for each of its strips or tiles, and a JPEG's pixels again for every 8 scans after its first | 2^28 | Further images are left out before they are decoded. An image that costs more than this alone takes nothing from the budget. |
 | Bytes a TIFF's decoder reads | four times the file, 65,536, and 512 for each strip or tile | The image is left out. |
 | TIFF with JPEG or fax compression, 64-bit offsets, more than 8 samples a pixel, tiles with samples that are neither color nor alpha, a tile side over 32,768, strips or tiles of more bytes than the file, or one of the fields that give these twice | none | The image is left out before it is decoded. |
-| Pixels of all images and pixel patterns in one QuickDraw picture | 40,000,000 | Further images are left out before they are decoded. |
+| Pixels of all images and pixel patterns in one QuickDraw picture | 40,000,000 | Further images are left out before they are decoded. A QuickTime image that fails to decode takes nothing from this limit. |
 | Pattern tile side | 256 | The brush is not made. |
 | Characters in one string | 16,384 (EMF+: 32,768) | The string is cut. |
 | EMF+ objects, save stack | 64, 64 | Ignored. |

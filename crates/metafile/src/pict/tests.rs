@@ -54,6 +54,38 @@ fn every_image_of_a_picture_draws_on_one_pixel_budget() {
 }
 
 #[test]
+fn a_bitmap_drawn_past_the_side_cap_leaves_the_pixels_to_the_next() {
+    // 1 bit a pixel, one row of 30,001 pixels in 3752 bytes, the first `across` of them drawn.
+    let wide = |across: u16| {
+        let rect = |right: u16| [vec![0; 5], vec![1], right.to_be_bytes().to_vec()].concat();
+        [vec![0x0E, 0xA8], rect(30_001), rect(across), rect(across), vec![0, 0], vec![0xFF; 3752]].concat()
+    };
+    let mut q = picture();
+    q.pixels_left = 30_001 + 16;
+    play(&mut q, 0x90, &wide(30_001));
+    assert_eq!((q.items.len(), q.dropped_images, q.pixels_left), (0, 1, 30_001 + 16));
+    play(&mut q, 0x90, &wide(30_000));
+    play(&mut q, 0x90, &bitmap());
+    assert_eq!((q.items.len(), q.dropped_images, q.pixels_left), (2, 1, 0));
+}
+
+#[test]
+fn a_quicktime_image_that_fails_to_decode_leaves_the_pictures_pixels_alone() {
+    let mut damaged = red_blocks();
+    // The opcode of the only blocks: 0xE0 is not one.
+    let op = damaged.len() - 3;
+    assert_eq!(damaged[op], 0xA0);
+    damaged[op] = 0xE0;
+    let mut q = picture();
+    q.pixels_left = 16;
+    play(&mut q, 0x8200, &damaged);
+    assert_eq!((q.items.len(), q.dropped_images, q.pixels_left), (0, 1, 16));
+    assert_eq!(dib::decode_left(), dib::MAX_DECODE_PIXELS - 16, "the attempt is charged to the file");
+    play(&mut q, 0x90, &bitmap());
+    assert_eq!((q.items.len(), q.dropped_images, q.pixels_left), (1, 1, 0));
+}
+
+#[test]
 fn quicktime_images_draw_on_the_files_decode_budget() {
     let mut q = picture();
     dib::set_decode_budget(20);

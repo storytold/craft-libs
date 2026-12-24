@@ -647,14 +647,17 @@ fn unpack(data: &[u8], len: usize, unit: usize, out: &mut Vec<u8>) -> bool {
     out.len().saturating_sub(start) == len
 }
 
-fn crop(img: Rgba, src: Rect) -> Option<(Rgba, Rect)> {
-    let (w, h) = (img.w, img.h);
+/// The columns and rows of a `w` × `h` image that `src` takes: left, top, right and bottom.
+fn crop_box(w: usize, h: usize, src: Rect) -> Option<(usize, usize, usize, usize)> {
     let s = Rect::new(src.x0.min(src.x1), src.y0.min(src.y1), src.x0.max(src.x1), src.y0.max(src.y1));
     let clamp = |v: f64, max: usize| if v.is_finite() { v.round().clamp(0.0, max as f64) as usize } else { 0 };
     let (x0, y0, x1, y1) = (clamp(s.x0, w), clamp(s.y0, h), clamp(s.x1, w), clamp(s.y1, h));
-    if x1 <= x0 || y1 <= y0 {
-        return None;
-    }
+    (x1 > x0 && y1 > y0).then_some((x0, y0, x1, y1))
+}
+
+fn crop(img: Rgba, src: Rect) -> Option<(Rgba, Rect)> {
+    let (w, h) = (img.w, img.h);
+    let (x0, y0, x1, y1) = crop_box(w, h, src)?;
     let in_bounds = Rect::new(x0 as f64, y0 as f64, x1 as f64, y1 as f64);
     if (x0, y0, x1, y1) == (0, 0, w, h) {
         return Some((img, in_bounds));
@@ -1405,8 +1408,10 @@ impl Pict {
         let (w, h) = pm.dims()?;
         let (wide, high) = (w as u64, h as u64);
         let fits = wide.saturating_mul(high) <= MAX_PIXELS as u64 && (pm.row_len(w) as u64).saturating_mul(high) <= MAX_ROW_BYTES;
+        let src = src - pm.bounds.origin().to_vec2();
+        let drawable = crop_box(w, h, src).is_none_or(|(x0, y0, x1, y1)| (x1 - x0).max(y1 - y0) <= MAX_BITMAP_SIDE as usize);
         let readable = pm.decodable(w);
-        let keep = fits && readable && self.charge(&pm, w, h);
+        let keep = fits && drawable && readable && self.charge(&pm, w, h);
         let (data, ok) = pm.rows(r, w, h, keep)?;
         if !keep {
             self.dropped_images = self.dropped_images.saturating_add(1);
@@ -1429,7 +1434,7 @@ impl Pict {
             }
             rects.into_iter().map(|r| place.transform_rect_bbox(r)).collect()
         });
-        self.image(img, src - pm.bounds.origin().to_vec2(), dst, place, mask, mix);
+        self.image(img, src, dst, place, mask, mix);
         Some(())
     }
 
@@ -1535,7 +1540,16 @@ impl Pict {
     fn decode(&mut self, q: &quicktime::Compressed) -> Option<Rgba> {
         // An image that the file's budget refuses takes nothing from the picture's.
         let image = q.image().filter(|i| i.cost <= dib::decode_left())?;
-        if self.take_pixels(image.w, image.h) { image.decode() } else { None }
+        let before = self.pixels_left;
+        if !self.take_pixels(image.w, image.h) {
+            return None;
+        }
+        let out = image.decode();
+        if out.is_none() {
+            // The file's decode budget keeps the charge for the attempt.
+            self.pixels_left = before;
+        }
+        out
     }
 
     /// The matrix places what the opcode inside draws.
