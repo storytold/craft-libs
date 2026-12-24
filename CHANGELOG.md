@@ -4,6 +4,18 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-artcraft-account: making a picture from a description
+
+- The new feature `generate` (`artcraft-account-generate` in `craft`) adds `ArtCraftAccount::generator` and the module
+  `generate`: the models to choose from, the price of the chosen settings, one paid request for each press, and the
+  finished picture marked private and saved as a file. It is off by default.
+- `Records` keeps a record of each picture in the suite folder, and it is written before the paid request. After a
+  restart `Generator::unfinished` lists the pictures that are still being made or not saved.
+- No call repeats the paid request. When its answer is lost the job is `JobState::Unsure`, and
+  `Generator::candidates` looks for the picture.
+- `Clock` has a new method `date` with a default, and `AccountConfig` has the new fields `generate_timeout` and
+  `made_picture_timeout`.
+
 ### craft-menu: an open Keyboard Shortcuts dialog follows the app's rules and options
 
 - When `Options::visible`, or an `Area`'s `rows`, `order` or `tree_rank`, answers differently than on the last pass, the

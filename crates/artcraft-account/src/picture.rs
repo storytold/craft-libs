@@ -4,7 +4,7 @@ use crate::{
     clock::CancelToken,
     config::is_this_computer,
     error::{Error, ErrorKind},
-    http::too_large,
+    http::{Wait, too_large},
     service::Core,
 };
 use craft_image_codecs::{Format, detect, probe_allocation_size};
@@ -31,12 +31,20 @@ const SMALL: &str = "256";
 struct Limits {
     bytes: u64,
     pixels: u64,
-    /// Whether it has to arrive in the time of an ordinary request.
-    small: bool,
+    wait: Wait,
 }
 
-const WHOLE: Limits = Limits { bytes: 32 * 1024 * 1024, pixels: 100_000_000, small: false };
-const THUMBNAIL: Limits = Limits { bytes: 2 * 1024 * 1024, pixels: 4_194_304, small: true };
+const WHOLE: Limits = Limits { bytes: 32 * 1024 * 1024, pixels: 100_000_000, wait: Wait::Picture };
+const THUMBNAIL: Limits = Limits { bytes: 2 * 1024 * 1024, pixels: 4_194_304, wait: Wait::Request };
+/// A picture made here. There is no other way for the app to get it, so the limits are higher.
+#[cfg(feature = "generate")]
+const MADE: Limits = Limits { bytes: 128 * 1024 * 1024, pixels: 100_000_000, wait: Wait::MadePicture };
+
+/// Downloads a picture that was made here.
+#[cfg(feature = "generate")]
+pub(crate) fn fetch_made(core: &Core, address: &Secret, cancel: &CancelToken) -> Result<PictureFile, Error> {
+    fetch(core, address, MADE, cancel)
+}
 
 /// The kinds of picture the library gives to an app.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -151,7 +159,7 @@ fn fetch(core: &Core, address: &Secret, limits: Limits, cancel: &CancelToken) ->
     if !is_picture_address(address.expose(), core.local) {
         return Err(Error::new(ErrorKind::UnknownAddress, "ArtCraft gave an address for this picture that is not known, so it was not opened"));
     }
-    checked(core.http.picture(address.expose(), limits.bytes, limits.small, cancel)?, limits.pixels)
+    checked(core.http.picture(address.expose(), limits.bytes, limits.wait, cancel)?, limits.pixels)
 }
 
 /// Whether a picture may be downloaded from there. With a `local` service only this computer is

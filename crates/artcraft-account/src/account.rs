@@ -2,7 +2,7 @@
 use crate::{
     config::AccountConfig,
     error::{Error, ErrorKind},
-    http::{Fail, Http},
+    http::Http,
     library::Library,
     service::Core,
     session::Session,
@@ -78,7 +78,7 @@ pub struct Credits {
 }
 
 impl Credits {
-    fn read(body: &Value) -> Option<Self> {
+    pub(crate) fn read(body: &Value) -> Option<Self> {
         let amount = |field: &str| body.get(field)?.as_u64();
         Some(Self {
             free: amount("free_credits")?,
@@ -116,6 +116,13 @@ impl ArtCraftAccount {
         Library::new(Arc::clone(&self.core), session.clone())
     }
 
+    /// Makes pictures for `session` and keeps them in `records`, which has to be of the same account.
+    /// Sends nothing.
+    #[cfg(feature = "generate")]
+    pub fn generator(&self, session: &Session, records: &crate::generate::Records) -> crate::generate::Generator {
+        crate::generate::Generator::new(Arc::clone(&self.core), session.clone(), records.clone())
+    }
+
     /// Asks the server for a link to approve in the browser. Sends one request and never repeats
     /// it, so a lost answer is an error and the person decides whether to start again.
     ///
@@ -143,11 +150,7 @@ impl ArtCraftAccount {
     /// with a general error, so after two errors in a row call [`Self::check_session`]. An unknown
     /// balance is an error and never 0.
     pub fn credits(&self, session: &Session) -> Result<Credits, Error> {
-        self.core
-            .http
-            .get("/v1/credits/namespace/artcraft", session)
-            .and_then(|reply| Credits::read(&reply.body).ok_or_else(Fail::unexpected))
-            .map_err(|fail| fail.error)
+        self.core.credits(session)
     }
 
     /// Ends the saved session on the server, then removes it from the store. Does nothing when none
