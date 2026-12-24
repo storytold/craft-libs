@@ -905,7 +905,7 @@ fn a_single_flow_picture_bounds_its_inherited_mark_target() {
     }
 }
 
-/// A negative `srcRect` side pads the picture (Word's compatibility mode). It is kept on read and
+/// A negative `srcRect` side pads the picture (compatibility-mode files). It is kept on read and
 /// written back, not clamped to 0 (storytold/wordcraft#5194). Original synthetic package.
 #[test]
 fn a_negative_picture_crop_is_kept_and_saved() {
@@ -919,13 +919,13 @@ fn a_negative_picture_crop_is_kept_and_saved() {
     fn near(actual: [f32; 4], expected: [f32; 4]) -> bool {
         actual.into_iter().zip(expected).all(|(a, b)| (a - b).abs() <= 0.000_01)
     }
-    let rect = r#"<a:blip r:embed="rIdPic"/><a:srcRect l="-25000" t="-12500" r="10000" b="-50000"/>"#;
+    let rect = r#"<a:blip r:embed="rIdPic"/><a:srcRect l="-6400005" t="-12500" r="10000" b="-50000"/>"#;
     let body = picture_run(1, "").replace(r#"<a:blip r:embed="rIdPic"/>"#, rect);
     let doc = craft_docx::read(&package(&format!("<w:p>{body}</w:p>"))).unwrap();
-    let expected = [-0.25, -0.125, 0.1, -0.5];
+    let expected = [-64.00005, -0.125, 0.1, -0.5];
     assert!(near(image_crop(&doc), expected), "{:?}", image_crop(&doc));
     let saved = craft_docx::write(&doc).unwrap();
-    assert!(part(&saved, "word/document.xml").contains(r#"<a:srcRect l="-25000" t="-12500" r="10000" b="-50000"/>"#));
+    assert!(part(&saved, "word/document.xml").contains(r#"<a:srcRect l="-6400005" t="-12500" r="10000" b="-50000"/>"#));
     let reopened = craft_docx::read(&saved).unwrap();
     assert!(near(image_crop(&reopened), expected), "{:?}", image_crop(&reopened));
 }

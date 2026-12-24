@@ -696,7 +696,7 @@ impl Reader<'_> {
 }
 
 /// An `a:srcRect` edge (ECMA-376 Part 1, `ST_Percentage`): `12.5%` and `12500` crop the same fraction.
-/// A negative edge (Word's compatibility mode) pads the picture instead of cutting it, down to -100.
+/// A negative edge (compatibility-mode files) pads the picture instead of cutting it, down to -100.
 fn crop_fraction(value: &str) -> Option<f32> {
     let value = value.trim();
     if value.len() > 40 {
