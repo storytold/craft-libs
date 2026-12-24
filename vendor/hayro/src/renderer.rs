@@ -429,8 +429,8 @@ fn area_shrink_premultiplied(
 /// memory is the horizontal taps (at most `sw + 2 × tw`) and, for each thread working, one
 /// source row of samples, one of `u32` accumulators and one shrunk row: never the image. A side
 /// over `MAX_RESAMPLING_SOURCE_SIDE` is refused, so no buffer exceeds a few times one source row.
-/// Craft patch (shrink threads): a large result is made in bands of target rows on the thread
-/// pool, where there is one (not on wasm).
+/// Craft patch (shrink threads): a large result is made in bands of target rows, shared with
+/// helper threads where some are free (not on wasm).
 fn area_shrink_rows<const N: usize>(
     source: (u32, u32),
     target: (u32, u32),
@@ -459,17 +459,19 @@ fn area_shrink_rows<const N: usize>(
     let out_row_len = (tw as usize).checked_mul(N)?;
     let mut out = image_buffer(out_len)?;
     out.resize(out_len, 0);
-    // Fills `rows` with the target rows from `first` on.
-    let shrink_band = |first: u32, rows: &mut [u8]| -> Option<()> {
-        let zeroed = |len: usize| {
-            let mut v = image_buffer(len)?;
-            v.resize(len, 0);
-            Some(v)
-        };
-        let (mut source_row, mut shrunk_row) = (zeroed(row_len)?, image_buffer(row_len)?);
+    // One thread's work memory: a source row, a shrunk row and the accumulators.
+    let buffers = || -> Option<(Vec<u8>, Vec<u8>, Vec<u32>)> {
+        let mut source_row = image_buffer(row_len)?;
+        source_row.resize(row_len, 0);
         let mut acc: Vec<u32> = Vec::new();
         acc.try_reserve_exact(row_len).ok()?;
         acc.resize(row_len, 0);
+        Some((source_row, image_buffer(row_len)?, acc))
+    };
+    // This thread's, taken before any helper asks for its own.
+    let mut own = buffers()?;
+    // Fills `rows` with the target rows from `first` on.
+    let shrink_band = |first: u32, rows: &mut [u8], (source_row, shrunk_row, acc): &mut (Vec<u8>, Vec<u8>, Vec<u32>)| -> Option<()> {
         // Weights sum to AREA_ONE (2^16) and samples are at most 255, so every sum fits in a u32.
         let round = |acc: u32| ((acc + (AREA_ONE as u32) / 2) >> 16).min(255) as u8;
         // The last source row read: neighbouring target rows share the row on their boundary.
@@ -477,24 +479,24 @@ fn area_shrink_rows<const N: usize>(
         for (t, line) in (first..).zip(rows.chunks_exact_mut(out_row_len)) {
             // Vertical: the whole source rows target row `t` covers, averaged.
             let row: &[u8] = if th == sh {
-                read_row(t as usize, &mut source_row)?;
-                &source_row
+                read_row(t as usize, source_row)?;
+                source_row
             } else {
                 acc.fill(0);
                 for (s, w) in area_taps(sh, th, t) {
                     if loaded != Some(s) {
-                        read_row(s, &mut source_row)?;
+                        read_row(s, source_row)?;
                         loaded = Some(s);
                     }
                     // A weight is at most AREA_ONE, so it fits in a u32.
                     let w = w as u32;
-                    for (a, v) in acc.iter_mut().zip(&source_row) {
+                    for (a, v) in acc.iter_mut().zip(source_row.iter()) {
                         *a += w * u32::from(*v);
                     }
                 }
                 shrunk_row.clear();
                 shrunk_row.extend(acc.iter().map(|a| round(*a)));
-                &shrunk_row
+                shrunk_row
             };
             // Horizontal: that row shrunk to `tw` samples.
             let Some(taps) = &taps else {
@@ -516,14 +518,17 @@ fn area_shrink_rows<const N: usize>(
         Some(())
     };
     #[cfg(not(target_arch = "wasm32"))]
-    if out_len >= PARALLEL_SHRINK_BYTES && th >= 2 * PARALLEL_SHRINK_ROWS && has_thread_pool() {
-        use rayon::prelude::*;
-        out.par_chunks_mut(PARALLEL_SHRINK_ROWS as usize * out_row_len)
-            .enumerate()
-            .try_for_each(|(band, rows)| shrink_band(band as u32 * PARALLEL_SHRINK_ROWS, rows))?;
+    if out_len >= PARALLEL_SHRINK_BYTES && th >= 2 * PARALLEL_SHRINK_ROWS {
+        let cores = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
+        let helpers = Helpers::take(cores.min(th.div_ceil(PARALLEL_SHRINK_ROWS) as usize).saturating_sub(1));
+        let bands = out.chunks_mut(PARALLEL_SHRINK_ROWS as usize * out_row_len).enumerate();
+        let builder = || std::thread::Builder::new().name("craft-shrink".into());
+        share_bands((helpers.0, builder), bands, &mut own, buffers, |(band, rows), mine| {
+            shrink_band(band as u32 * PARALLEL_SHRINK_ROWS, rows, mine)
+        })?;
         return Some(out);
     }
-    shrink_band(0, &mut out)?;
+    shrink_band(0, &mut out, &mut own)?;
     Some(out)
 }
 
@@ -534,29 +539,73 @@ const PARALLEL_SHRINK_ROWS: u32 = 64;
 #[cfg(not(target_arch = "wasm32"))]
 const PARALLEL_SHRINK_BYTES: usize = 1 << 18;
 
-/// Craft patch (shrink threads): whether rayon has a pool to run on. A global pool that couldn't start
-/// panics on use and stays that way, so it is started here, fallibly, and asked once.
+/// Craft patch (shrink threads): helper threads shrinking at once, at most, in the whole process,
+/// so shrinks running together don't each start their own set.
 #[cfg(not(target_arch = "wasm32"))]
-fn has_thread_pool() -> bool {
-    static GLOBAL: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    rayon::current_thread_index().is_some()
-        || *GLOBAL.get_or_init(|| start_pool(std::thread::Builder::new().spawn(|| ()), || rayon::ThreadPoolBuilder::new().build_global()))
+const SHRINK_HELPERS: usize = 3;
+
+/// Craft patch (shrink threads): how many of [`SHRINK_HELPERS`] are taken now.
+#[cfg(not(target_arch = "wasm32"))]
+static SHRINK_BUSY: std::sync::Mutex<usize> = std::sync::Mutex::new(0);
+
+/// Craft patch (shrink threads): helpers taken from [`SHRINK_BUSY`], given back when dropped.
+#[cfg(not(target_arch = "wasm32"))]
+struct Helpers(usize);
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Helpers {
+    /// Up to `want` of the helpers free now.
+    fn take(want: usize) -> Self {
+        let mut busy = SHRINK_BUSY.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let taken = want.min(SHRINK_HELPERS.saturating_sub(*busy));
+        *busy += taken;
+        Self(taken)
+    }
 }
 
-/// Craft patch (shrink threads): whether rayon's global pool starts, or is there already. `thread` is the
-/// outcome of starting one thread: if none starts, the pool is left alone, as a failed start can't
-/// be told from a running pool afterwards. `init` starts the pool.
 #[cfg(not(target_arch = "wasm32"))]
-fn start_pool(thread: std::io::Result<std::thread::JoinHandle<()>>, init: impl FnOnce() -> Result<(), rayon::ThreadPoolBuildError>) -> bool {
-    if !thread.is_ok_and(|thread| thread.join().is_ok()) {
-        return false;
+impl Drop for Helpers {
+    fn drop(&mut self) {
+        *SHRINK_BUSY.lock().unwrap_or_else(std::sync::PoisonError::into_inner) -= self.0;
     }
-    match init() {
-        Ok(()) => true,
-        // Only a pool that was started before has no cause. If that start failed, asking
-        // panics, which is caught where panics unwind.
-        Err(error) => std::error::Error::source(&error).is_none() && std::panic::catch_unwind(rayon::current_num_threads).is_ok(),
-    }
+}
+
+/// Craft patch (shrink threads): runs `work` on every band, on this thread with `own` and on up
+/// to `helpers` more made by `builder`, each with work memory of its own from `buffers`. A helper
+/// that can't be started, or gets no memory, is done without: this thread takes every band no
+/// other thread has.
+#[cfg(not(target_arch = "wasm32"))]
+fn share_bands<T: Send, B>(
+    (helpers, builder): (usize, impl Fn() -> std::thread::Builder),
+    bands: impl Iterator<Item = T> + Send,
+    own: &mut B,
+    buffers: impl Fn() -> Option<B> + Sync,
+    work: impl Fn(T, &mut B) -> Option<()> + Sync,
+) -> Option<()> {
+    let bands = std::sync::Mutex::new(bands);
+    let failed = std::sync::atomic::AtomicBool::new(false);
+    let run = |mine: &mut B| {
+        // The lock is held only to take a band, not to fill it.
+        while let Some(band) = bands.lock().ok().and_then(|mut rest| rest.next()) {
+            if work(band, mine).is_none() {
+                failed.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+        }
+    };
+    let help = || {
+        if let Some(mut mine) = buffers() {
+            run(&mut mine);
+        }
+    };
+    std::thread::scope(|scope| {
+        for _ in 0..helpers {
+            if builder().spawn_scoped(scope, help).is_err() {
+                break;
+            }
+        }
+        run(own);
+    });
+    (!failed.into_inner()).then_some(())
 }
 
 /// PdfCraft patch: [`area_shrink`] for an image's pixel format. If it cannot run, the image keeps
@@ -3488,65 +3537,27 @@ mod area_shrink_tests {
         }
     }
 
-    /// A pool that cannot start is never asked for its threads, which would panic. A panic ends
-    /// the child process here, as it would in a build with `panic = "abort"`.
+    /// Every band is filled once when no helper can be started, when helpers get no work memory,
+    /// and when they run.
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
-    fn a_pool_that_cannot_start_is_not_asked_for_threads() {
-        const CHILD: &str = "CRAFT_TEST_PANIC_ABORTS";
-        if std::env::var_os(CHILD).is_none() {
-            let (_, module) = module_path!().split_once("::").expect("in a module");
-            let child = std::process::Command::new(std::env::current_exe().expect("test executable"))
-                .args([&format!("{module}::a_pool_that_cannot_start_is_not_asked_for_threads"), "--exact", "--nocapture"])
-                .env(CHILD, "1")
-                .output()
-                .expect("child process");
-            let (out, err) = (String::from_utf8_lossy(&child.stdout), String::from_utf8_lossy(&child.stderr));
-            assert!(child.status.success() && out.contains("1 passed"), "{out}{err}");
-            return;
-        }
-        use super::start_pool;
-        let report = std::panic::take_hook();
-        std::panic::set_hook(Box::new(move |panic| {
-            report(panic);
-            std::process::abort();
-        }));
-        // Not even one thread: rayon is left untouched.
-        let mut touched = false;
-        let started = start_pool(Err(std::io::Error::other("no threads")), || {
-            touched = true;
-            Ok(())
-        });
-        assert!(!started && !touched);
-        // One thread starts, the pool does not.
-        let started = start_pool(std::thread::Builder::new().spawn(|| ()), || {
-            rayon::ThreadPoolBuilder::new().spawn_handler(|_| Err(std::io::Error::other("no threads"))).build_global()
-        });
-        assert!(!started);
-    }
-
-    /// Without a thread pool a large shrink stays on the calling thread. rayon's global pool
-    /// can't be unmade, so a child process of this test runs without one.
-    #[cfg(not(target_arch = "wasm32"))]
-    #[test]
-    fn a_large_shrink_runs_without_a_thread_pool() {
-        const CHILD: &str = "CRAFT_TEST_NO_THREAD_POOL";
-        if std::env::var_os(CHILD).is_none() {
-            let (_, module) = module_path!().split_once("::").expect("in a module");
-            let child = std::process::Command::new(std::env::current_exe().expect("test executable"))
-                .args([&format!("{module}::a_large_shrink_runs_without_a_thread_pool"), "--exact"])
-                .env(CHILD, "1")
-                .output()
-                .expect("child process");
-            let (out, err) = (String::from_utf8_lossy(&child.stdout), String::from_utf8_lossy(&child.stderr));
-            assert!(child.status.success() && out.contains("1 passed"), "{out}{err}");
-            return;
-        }
-        let pool = rayon::ThreadPoolBuilder::new().spawn_handler(|_| Err(std::io::Error::other("no threads"))).build_global();
-        assert!(pool.is_err(), "the pool started");
-        let (source, target) = ((455, 367), (300, 241));
-        let rgba = noise((source.0 * source.1 * 4) as usize, 1);
-        assert_eq!(area_shrink::<4>(&rgba, source, target), Some(two_pass_shrink::<4>(&rgba, source, target)));
+    fn a_band_no_helper_takes_is_filled_by_the_calling_thread() {
+        use super::share_bands;
+        let fill = |builder: fn() -> std::thread::Builder, helper_memory: bool| {
+            let mut out = vec![0_u8; 40];
+            let buffers = || helper_memory.then_some(());
+            share_bands((3, builder), out.chunks_mut(4), &mut (), buffers, |band, ()| {
+                band.iter_mut().for_each(|v| *v += 1);
+                Some(())
+            })?;
+            Some(out)
+        };
+        // No system has that much room for a stack.
+        let unstartable = || std::thread::Builder::new().stack_size(usize::MAX / 2);
+        assert!(unstartable().spawn(|| ()).is_err());
+        assert_eq!(fill(unstartable, true), Some(vec![1; 40]));
+        assert_eq!(fill(std::thread::Builder::new, false), Some(vec![1; 40]));
+        assert_eq!(fill(std::thread::Builder::new, true), Some(vec![1; 40]));
     }
 
     /// Premultiplying a row at a time as it is averaged gives the same bytes as premultiplying the
