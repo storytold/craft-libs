@@ -6,10 +6,10 @@ pub(crate) mod stories;
 
 use craft_behavior::{Metrics, Mixed, Sense};
 use craft_theme::{Hsb, Srgba};
-use craft_ui::choice::{Checkbox, RadioGroup, Swatch, SwatchFill, SwatchMetrics, SwatchShape};
+use craft_ui::choice::{Checkbox, RadioGroup, Swatch, SwatchFill, SwatchShape};
 use craft_ui::contract::{
-    Bind, Common, Component, Cx, DisabledLook, EditResponse, Gap, MeasureCx, Outcome, PaintUi, Pattern, Props as _, Remember as _, Role, Show as _,
-    ShowContainer as _,
+    Bind, Common, Component, Cx, DisabledLook, EditResponse, Gap, MeasureCx, Meta as _, Outcome, PaintUi, Pattern, Props as _, Remember as _, Role,
+    Show as _, ShowContainer as _,
 };
 use craft_ui::display::{Shade, Text};
 use craft_ui::layout::RowAlign;
@@ -526,7 +526,11 @@ impl Component for EditedMark {
     type Output = Response;
 
     fn style(cx: &StyleCx<'_>, _: EditedMarkStyleKey) -> EditedMarkStyle {
-        let slot = Vec2::new(SwatchMetrics::of(cx).side, cx.tokens.space.gap.tight);
+        let swatch = Swatch::new(Label::default(), Srgba::BLACK).shape(SwatchShape::Round);
+        let swatch = cx.adjusted_style(Swatch::style(cx, swatch.style_key()));
+        let padding = swatch.metrics.padding;
+        let width = (swatch.side + (padding.start + padding.end)).max(swatch.metrics.min_size.x);
+        let slot = Vec2::new(width, cx.tokens.space.gap.tight);
         EditedMarkStyle { metrics: Metrics::new(), slot, dot: cx.color(cx.tokens.color.text.muted) }
     }
 

@@ -118,6 +118,11 @@ pub struct PreviewSwatchStyle {
     pub gap: f32,
 }
 
+/// The side of a frame round a picture as large as a side button, `gap` from it.
+fn framed(tokens: &craft_ui::style::UiTokens, gap: f32) -> f32 {
+    tokens.size.dialog.side_button + 2.0 * (gap + tokens.stroke.thin)
+}
+
 /// The preview swatch: the host's painting of the draft's style, in a square. It shows a picture and takes no input.
 #[derive(craft_ui::contract::Component, craft_ui::contract::Props)]
 #[component(content_painter, sample = PreviewSwatch::sample)]
@@ -155,14 +160,14 @@ impl Component for PreviewSwatch<'_> {
 
     fn style(cx: &StyleCx<'_>, _: PreviewSwatchStyleKey) -> PreviewSwatchStyle {
         let gap = cx.tokens.space.gap.tight;
-        let side = cx.tokens.size.dialog.side_button + 2.0 * (gap + cx.tokens.stroke.thin);
-        PreviewSwatchStyle { metrics: Metrics::new(), side, gap }
+        PreviewSwatchStyle { metrics: Metrics::new(), side: framed(cx.tokens, gap), gap }
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
         // The footer measures height before the button labels settle its width. A wider label must
         // not grow the square past the height the footer reserved on its first pass.
-        cx.picture_size(cx.style.side, cx.style.side, |width| width)
+        let side = cx.style.side.max(framed(cx.tokens, cx.style.gap));
+        cx.picture_size(side, side, |width| width)
     }
 
     fn sense(&self) -> Sense {
@@ -728,3 +733,35 @@ impl StackDialog for HostedLayerStyle {
     }
 }
 
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use craft_ui::contract::ShowContainer as _;
+    use craft_ui::runtime::env::{Overrides, with_env};
+    use craft_ui::style::Adjust;
+    use craft_ui::testing::relations::equals_token;
+    use craft_ui::testing::{Fixture, trial};
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    /// What `WIDE_GAP` adds to the gap on each side of the picture.
+    const WIDER: f32 = 10.0;
+    static WIDE_GAP: Adjust<PreviewSwatchStyle> = Adjust::new("test.preview-gap", |style, _| style.gap += WIDER);
+
+    #[trial]
+    fn a_wider_gap_makes_the_preview_square_larger_round_the_same_picture() {
+        let side = |change: fn(&mut Overrides)| {
+            let side = Rc::new(Cell::new(0.0));
+            let seen = Rc::clone(&side);
+            let mut fixture = Fixture::new(move |ui| {
+                craft_ui::layout_components::Stack::new().show(ui, |ui, _| {
+                    seen.set(with_env(ui, change, |ui| PreviewSwatch::sample().show(ui)).rect.height());
+                });
+            });
+            fixture.settle();
+            side.get()
+        };
+        let grown = side(|scope| _ = scope.adjust(&WIDE_GAP)) - side(|_| {});
+        assert!(equals_token(grown, WIDER + WIDER), "the square grows by {grown}");
+    }
+}

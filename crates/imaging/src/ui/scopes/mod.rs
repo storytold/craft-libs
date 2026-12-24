@@ -37,7 +37,10 @@ pub(crate) mod video;
 mod words;
 pub(crate) mod zones;
 
-pub use clipping::{ClipWarning, ClippingDiagnostic, ClippingFrame, ClippingMode, ClippingOverlay, ClippingWarnings};
+pub use clipping::{
+    ChannelInks, ClipWarning, ClipWarningStyle, ClippingDiagnostic, ClippingFrame, ClippingMode, ClippingOverlay, ClippingOverlayStyle,
+    ClippingWarnings,
+};
 pub use levels::{ChannelLayout, LevelCodes, LevelFrame, LevelPlot, LevelPlotStyle, LevelScale};
 pub use menu::{ScopeCommand, ScopeMenuAction};
 pub use panel::{

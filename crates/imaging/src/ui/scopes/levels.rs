@@ -12,7 +12,7 @@ use craft_ui::fonts::FontRef;
 use craft_ui::primitives::{DocRun, DocText, HAlign, PaintShape, Revision, StrokeWidth, TextureState, TextureStore, TextureStoreOptions};
 use craft_ui::runtime::access::Name;
 use craft_ui::runtime::env::Label;
-use craft_ui::style::{ComponentStyle, DataColor, StyleColor, StyleCx, SurfaceKind};
+use craft_ui::style::{ComponentStyle, DataColor, StyleColor, StyleCx, SurfaceKind, within};
 use egui::{Color32, ColorImage, CornerRadius, Pos2, Rect, Response, Vec2, pos2, vec2};
 
 // Match the vectorscope's graticule and default height range.
@@ -382,11 +382,11 @@ fn level_image(frame: LevelFrame<'_>, gain: f32, colours: [Color32; 4]) -> Color
                 for channel in 0..frame.channels {
                     let count = frame.counts[(channel * frame.levels + level) * frame.columns + column];
                     let alpha = ((count as f32).ln_1p() / normal * gain).clamp(0.0, 1.0);
-                    let [r, g, b, _] = colours[channel.min(3)].to_array();
+                    let [r, g, b, a] = colours[channel.min(3)].to_array();
                     for (sum, value) in light.iter_mut().zip([r, g, b]) {
                         *sum += f32::from(value) * alpha;
                     }
-                    light[3] = light[3].max(alpha * 255.0);
+                    light[3] = light[3].max(alpha * f32::from(a));
                 }
                 let [r, g, b, a] = light.map(|value| value.round().clamp(0.0, 255.0) as u8);
                 pixels[(frame.levels - 1 - level) * width + column] = Color32::from_rgba_premultiplied(r.min(a), g.min(a), b.min(a), a);
@@ -399,9 +399,9 @@ fn level_image(frame: LevelFrame<'_>, gain: f32, colours: [Color32; 4]) -> Color
                 for column in 0..frame.columns {
                     let count = frame.counts[(channel * frame.levels + level) * frame.columns + column];
                     let alpha = ((count as f32).ln_1p() / normal * gain).clamp(0.0, 1.0);
-                    let [r, g, b, _] = tint.to_array();
+                    let [r, g, b, a] = tint.to_srgba_unmultiplied();
                     pixels[(frame.levels - 1 - level) * width + channel * frame.columns + column] =
-                        Color32::from_rgba_unmultiplied(r, g, b, (alpha * 255.0).round() as u8);
+                        Color32::from_rgba_unmultiplied(r, g, b, (alpha * f32::from(a)).round() as u8);
                 }
             }
         }
@@ -418,7 +418,7 @@ fn text(painter: &craft_ui::primitives::ContentPainterCx<'_>, bounds: Rect, at: 
     let size = layout.size();
     if size.x <= bounds.width() && size.y <= bounds.height() {
         let at = at - offset;
-        let at = pos2(at.x.clamp(bounds.left(), bounds.right() - size.x), at.y.clamp(bounds.top(), bounds.bottom() - size.y));
+        let at = pos2(within(at.x, bounds.left(), bounds.right() - size.x), within(at.y, bounds.top(), bounds.bottom() - size.y));
         painter.painter.galley(at, layout.galley.clone(), color.egui());
     }
 }

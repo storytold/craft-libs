@@ -3,10 +3,10 @@
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
 
-use craft_behavior::{Metrics, NavShape, Roving, Sense};
+use craft_behavior::{Metrics, NavShape, Proposal, Roving, Sense};
 use craft_ui::buttons::IconButton;
 use craft_ui::contract::{
-    BodyLayout, Common, Component, Container, ContainerProps, Cx, Gap, NoValue, Outcome, Pad, Pattern, Props as _, Role, Show as _,
+    BodyLayout, Common, Component, Container, ContainerProps, Cx, Gap, Meta as _, NoValue, Outcome, Pad, Pattern, Props as _, Role, Show as _,
     ShowContainer as _, Sizing, clicked,
 };
 use craft_ui::runtime::env::{Env, Label};
@@ -75,7 +75,15 @@ impl<'a> AdjustmentsPanel<'a> {
         let env = Env::of(ui);
         let words = env.words::<AdjustWords>();
         let gap = BUTTON_GAP.points(ui);
-        let columns = ButtonGrid::columns(&StyleCx::of_env(ui.ctx(), &env), ui.available_width(), gap, kinds.len());
+        let button = || {
+            let one = IconButton::new(AdjustmentKind::Curves.icon());
+            let mut one = match glyphs {
+                Some(role) => one.glyphs(role),
+                None => one,
+            };
+            one.measure_in(ui, Proposal::Ideal).x
+        };
+        let columns = ButtonGrid::columns(&StyleCx::of_env(ui.ctx(), &env), ui.available_width(), gap, kinds.len(), button);
         let mut picked = None;
         let shown = ButtonGrid::new(label, columns, glyphs).show(ui, |ui, _| {
             for &kind in kinds {
@@ -112,9 +120,10 @@ struct ButtonGrid {
 
 impl ButtonGrid {
     /// How many of `count` buttons fit across `width` with `gap` between them. An icon button is square at the
-    /// control height.
-    fn columns(cx: &StyleCx<'_>, width: f32, gap: f32, count: usize) -> usize {
-        let side = cx.tokens.size.control.md;
+    /// control height, unless an app changed it: then `button` measures one.
+    fn columns(cx: &StyleCx<'_>, width: f32, gap: f32, count: usize, button: impl FnOnce() -> f32) -> usize {
+        let own = IconButton::style(cx, IconButton::new(AdjustmentKind::Curves.icon()).style_key());
+        let side = if cx.adjusted_style(own.clone()) == own { cx.tokens.size.control.md } else { button() };
         (((width + gap) / (side + gap)).floor() as usize).clamp(1, count.max(1))
     }
 

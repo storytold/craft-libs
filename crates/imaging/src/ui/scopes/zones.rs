@@ -1,12 +1,14 @@
 //! Tone zones ([`ToneZone`], [`ZoneScale`], [`ZoneValues`], [`ToneZones`]): Camera Raw's and Lightroom's draggable
 //! ranges over the histogram.
 
+use super::clipping::ClipWarning;
 use super::words::ScopeWords;
+use crate::scopes::ChannelMask;
 use craft_behavior::Mixed;
 use craft_behavior::{AccessAction, CursorIcon, Metrics, NavMove, PartKey, PressPhase, Sense};
 use craft_ui::contract::{
-    Access, Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, Focus as _, Input, Name, Numeric, PartsCx, Pointer as _, Props as _,
-    Remember as _, Role, Tooltip, TooltipSpec, WordSetCx as _,
+    Access, Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, Focus as _, Input, Meta as _, Name, Numeric, PartsCx, Pointer as _,
+    Props as _, Remember as _, Role, Tooltip, TooltipSpec, WordSetCx as _,
 };
 use craft_ui::contract::{MeasureCx, PaintUi};
 use craft_ui::primitives::PaintShape;
@@ -212,11 +214,14 @@ impl Component for ToneZones<'_> {
     type Output = EditResponse<ZoneValues>;
 
     fn style(cx: &StyleCx<'_>, _: ToneZonesStyleKey) -> ToneZonesStyle {
+        let warning = ClipWarning::new(Label::default(), Bind::kept(), ChannelMask::default());
+        let warning = cx.adjusted_style(ClipWarning::style(cx, warning.style_key()));
+        let padding = warning.metrics.padding;
         ToneZonesStyle {
             metrics: Metrics::new(),
             focus: cx.focus_look(),
             band: cx.color(cx.tokens.color.text.normal.faded(BAND_ALPHA)),
-            strip: cx.control().icon,
+            strip: (warning.side + padding.top + padding.bottom).max(warning.metrics.min_size.y),
             radius: CornerRadius::ZERO,
         }
     }

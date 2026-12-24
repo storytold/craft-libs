@@ -139,7 +139,9 @@ pub fn paint_frame(painter: &ContentPainterCx<'_>, rect: Rect, frame: &PlotFrame
 
 /// Paints the edge of a plot over `rect`, over what the plot drew, as wide as the border of a field.
 pub fn paint_edge(painter: &ContentPainterCx<'_>, rect: Rect, frame: &PlotFrame) {
-    painter.with_draw(|draw| draw.surface_styled(rect, &SurfaceStyle { fill: Color32::TRANSPARENT, shadow: None, ..frame.surface }));
+    painter.with_draw(|draw| {
+        draw.surface_styled(rect, &SurfaceStyle { fill: Color32::TRANSPARENT, shadow: None, radius: CornerRadius::ZERO, ..frame.surface })
+    });
 }
 
 /// The bin axis and ink multiplier.

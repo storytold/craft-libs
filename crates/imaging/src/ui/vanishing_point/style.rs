@@ -38,8 +38,6 @@ pub struct VanishingPointStyle {
     pub valid_grid: StyleColor,
     /// The grid lines of a questionable plane: `status.warn.text`, faded.
     pub questionable_grid: StyleColor,
-    /// The fill of a node square.
-    pub(super) node_fill: StyleColor,
     /// The outline drawn under lines so they read on any image.
     pub halo: StyleColor,
     /// The ring's and the cross's own line.
@@ -61,7 +59,6 @@ impl VanishingPointStyle {
             invalid: cx.tone(Tone::Bad),
             valid_grid: cx.color(colors.overlay.line.faded(GRID_FADE)),
             questionable_grid: cx.color(colors.status.warn.text.faded(GRID_FADE)),
-            node_fill: cx.color(colors.overlay.handle_fill),
             halo: cx.color(colors.overlay.halo),
             ink: cx.color(colors.overlay.stroke),
         }
