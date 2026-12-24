@@ -1570,6 +1570,26 @@ fn a_secondary_click_on_an_unselected_palette_swatch_picks_it() {
     assert_eq!(reported.swatches, vec![4]);
 }
 
+/// A palette with cell keys keys each swatch by its index under the prefix, so a script clicks a colour by key and
+/// picks that swatch.
+#[trial]
+fn a_keyed_palette_swatch_is_found_and_picked_by_its_key() {
+    let swatches = palette_swatches();
+    let bound = Rc::new(Cell::new(swatch("Green")));
+    let c = bound.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let mut current = c.get();
+        let _ = SwatchPalette::new("Swatches", Bind::bound(&mut current), &swatches).cell_keys("menu.color").show(ui);
+        c.set(current);
+    });
+    fixture.room(PALETTE_WIDE).settle();
+    let blue = SWATCHES.iter().position(|(name, _)| *name == "Blue").expect("a blue swatch");
+    let node = *fixture.tree().find_key(&format!("menu.color{blue}")).first().expect("the blue swatch is keyed by its index");
+    let target = fixture.target(node).expect("the keyed swatch's bounds");
+    fixture.click(&target).settle();
+    assert_eq!(bound.get().to_rgba(), swatch("Blue").to_rgba(), "a click on the keyed swatch picks it");
+}
+
 /// What a palette reported over the passes since the last `take`.
 #[derive(Default)]
 struct PaletteReports {

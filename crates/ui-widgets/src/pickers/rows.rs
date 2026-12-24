@@ -30,6 +30,29 @@ impl PickListHeading {
     }
 }
 
+/// How wide an open pick list (a select's, a combo box's) is beside its field. An app sets it once at its root
+/// (`RootEnv::values`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+#[non_exhaustive]
+pub enum PickListWidth {
+    /// At least as wide as its field.
+    #[default]
+    Field,
+    /// As wide as its rows, from the field's start edge: a list of short options under a wide field stays narrow.
+    /// LoopCraft's.
+    Content,
+}
+
+impl PickListWidth {
+    /// The overlay of a pick list, at this width.
+    pub(crate) fn apply(self, overlay: crate::contract::Overlay) -> crate::contract::Overlay {
+        match self {
+            PickListWidth::Field => overlay,
+            PickListWidth::Content => overlay.min_width(craft_behavior::overlay::MinWidth::None),
+        }
+    }
+}
+
 /// Each entry's shortcut as shown and as spoken, each passed through `resolve` (the scope's language), for
 /// [`EntryRows::new`].
 pub(super) fn shortcuts<T>(entries: &[Entry<T>], resolve: impl Fn(&Label) -> Label) -> Vec<Option<(Label, Label)>> {

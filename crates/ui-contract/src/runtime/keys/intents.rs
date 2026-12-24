@@ -119,11 +119,13 @@ impl Intents {
         found.is_some()
     }
 
-    /// Whether an AccessKit click names `part`; reads without taking.
+    /// Whether an AccessKit click names `part`; reads without taking. A click on a part with a focus stop of its own
+    /// reaches it as an activation, which the click's node (`access_click`) tells from a key's.
     pub(crate) fn access_click(&self, part: PartRef) -> bool {
-        self.items.iter().any(|(item, taken)| {
-            !taken && matches!(item, Intent::Access(request) if request.target == Some(part) && request.action == AccessAction::Click)
-        })
+        self.access_click == Some(Some(part))
+            || self.items.iter().any(|(item, taken)| {
+                !taken && matches!(item, Intent::Access(request) if request.target == Some(part) && request.action == AccessAction::Click)
+            })
     }
 
     /// Takes a `Reset`, once per pass: `Some(true)` when the label step sent it (the whole binding resets),
@@ -346,7 +348,7 @@ impl Intents {
     /// the press or text it came from, `None` for an intent of no one event.
     pub(crate) fn take_editor_input(&mut self, keep: focus::KeepKeys) -> Option<(EditorInput, Option<usize>)> {
         let kept = |item: &Intent| match item {
-            Intent::Move(NavMove::Up | NavMove::Down, _) => matches!(keep, focus::KeepKeys::BlockArrows | focus::KeepKeys::Tab),
+            Intent::Move(NavMove::Up | NavMove::Down, _) => keep.keeps_vertical_arrows() || keep == focus::KeepKeys::Tab,
             Intent::Move(NavMove::Back | NavMove::Forward, _) => keep != focus::KeepKeys::None,
             Intent::Move(NavMove::Start | NavMove::End | NavMove::PageUp | NavMove::PageDown, _) => keep != focus::KeepKeys::None,
             _ => true,
@@ -653,6 +655,28 @@ pub(crate) fn hand_on_cancel(ctx: &Context) {
         let mods = current(ctx, |stage| stage.escape_mods).unwrap_or(Mods::NONE);
         with(ctx, opener, |stage| stage.handed_cancels.extend(std::iter::repeat_n(mods, left)));
         crate::runtime::egui::repaint::request_of(ctx, opener);
+    }
+}
+
+/// The end hook's last Escape step, after the hand-on: an Escape still routed to the focused stop once every taker of
+/// the pass has run (its component, the scopes around it, the app reading its window intents) lets the keyboard go when
+/// the stop is a control that is no text field (`EscapeStep::ReleaseFocus`), so the app's bare keys reach it again. A
+/// text field, the app's own widget and a canvas keep their own Escape rules. As for the hand-on, a popup or a modal
+/// open in the running window keeps the Escapes it leaves: its focus stays where it is (an alert that ignores Escape
+/// keeps its button focused), and the pass whose Escape closes a menu leaves the focus the menu gives back.
+pub(crate) fn release_on_escape(ctx: &Context) {
+    if crate::runtime::measure::active(ctx) || crate::runtime::overlay::popup_or_modal_open(ctx) {
+        return;
+    }
+    let Some(rec) = focus::focused_rec(ctx) else { return };
+    if !holds(ctx, Some(rec.stop.id), &Intent::Cancel) {
+        return;
+    }
+    let control = !rec.stop.text && !rec.stop.host && rec.stop.keys.owner != OwnerClass::Text && !focus::is_canvas_member(ctx, &rec);
+    let facts = EscapeFacts::new().in_row_child(focus::in_row_child(ctx)).control_focused(control);
+    if escape_step(facts, CancelRule::Ignore) == EscapeStep::ReleaseFocus {
+        current(ctx, |stage| take_from(stage, Some(rec.stop.id), &Intent::Cancel));
+        focus::surrender_stop(ctx, rec.stop.key());
     }
 }
 

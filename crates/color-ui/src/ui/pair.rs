@@ -11,11 +11,11 @@ use craft_ui::contract::{
 use craft_ui::primitives::{Glyph, IconSpec, MixedMark, PaintShape, StrokeWidth};
 use craft_ui::runtime::commands::FireSource;
 use craft_ui::runtime::env::Label;
-use craft_ui::style::{ComponentStyle, Flags, FocusLook, GlyphRole, StyleColor, StyleCx, SurfaceEdge, SurfaceStyle, UiTokens};
+use craft_ui::style::{ComponentStyle, Flags, FocusLook, GlyphRole, State, StyleColor, StyleCx, SurfaceEdge, SurfaceStyle, UiTokens};
 use egui::emath::GuiRounding as _;
 use egui::{Color32, CornerRadius, Painter, Pos2, Rect, Response, Shape, Stroke, StrokeKind, Vec2, pos2, vec2};
 
-use super::paint_chip::{WellLook, paint_well};
+use super::paint_chip::{WellLook, paint_mixed_ring_well, paint_well};
 use super::popover::compact_picker;
 use super::{ColorPicker, Paint, PaintWords, PickedColor, ScreenPickGesture};
 
@@ -95,7 +95,7 @@ impl PairWell {
     }
 
     /// Draws the well as a ring (a stroke, as DesignCraft's stroke well) instead of a filled square. The middle shows
-    /// what is behind it.
+    /// what is behind it. A mixed well is a neutral ring with its [`mixed_mark`](Self::mixed_mark) in the middle.
     #[must_use]
     pub fn ring(mut self, ring: bool) -> Self {
         self.ring = ring;
@@ -616,7 +616,7 @@ impl<P: Clone + Send + Sync + 'static> Component for SwatchPair<'_, P> {
                     popup.open(cx);
                 }
             }
-            if cx.part_activated(WELL.at(i)) == Some(FireSource::Key) {
+            if matches!(cx.part_activated(WELL.at(i)), Some(FireSource::Key | FireSource::Access)) {
                 if self.popover {
                     cx.memory::<Opened>().0 = Some(i);
                     let popup = cx.popup("picker");
@@ -726,23 +726,25 @@ impl<P: Clone + Send + Sync + 'static> Component for SwatchPair<'_, P> {
                 if well == front {
                     ui.draw().surface_styled(at.expand(style.gap), &ground);
                 }
+                let look = WellLook {
+                    none_fill: style.none_fill,
+                    none_mark: style.none_mark,
+                    edge: style.edge,
+                    height: at.height(),
+                    radius: corners,
+                    ring: shown.ring,
+                    swatch: style.swatch.clone(),
+                };
                 match shown.paint.same() {
-                    Some(paint) => {
-                        let look = WellLook {
-                            none_fill: style.none_fill,
-                            none_mark: style.none_mark,
-                            edge: style.edge,
-                            height: at.height(),
-                            radius: corners,
-                            ring: shown.ring,
-                            swatch: style.swatch.clone(),
-                        };
-                        paint_well(ui, cx, at, paint, &look);
+                    Some(paint) => paint_well(ui, cx, at, paint, &look),
+                    None if shown.ring => {
+                        let state = if cx.resolved.enabled { State::Rest } else { State::Disabled };
+                        paint_mixed_ring_well(ui, at, shown.mixed_mark, &look, state);
                     }
                     None => ui.draw().swatch_well(at, corners, shown.mixed_mark.fill()),
                 }
                 // A ring well draws its own outlines.
-                if shown.paint.same().is_none() || !shown.ring {
+                if !shown.ring {
                     let draw = ui.draw();
                     draw.stroke(&PaintShape::Rect(at, corners), StrokeWidth::Thin, style.mark);
                     draw.stroke(&outline(at, style), StrokeWidth::Thin, style.edge);

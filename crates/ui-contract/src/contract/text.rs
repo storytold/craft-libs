@@ -80,6 +80,15 @@ pub(crate) fn access_history_sources(ctx: &egui::Context, id: egui::Id) -> usize
     state.access_edits.as_ref().map_or(0, |saved| saved.sources.len())
 }
 
+/// Has the text part of the component `id`, which keeps the focus, place its caret at the start of its next pass as it
+/// does when focus arrives: with `select_on_focus` its text is selected again. The component has run in this pass.
+/// The request does nothing when the focus is gone in that pass, a screen reader makes a selection in it, or a
+/// composition is under way.
+pub(crate) fn arrive_again(ctx: &egui::Context, id: egui::Id) {
+    crate::runtime::memory::edit_shown::<TextMemory>(ctx, state_id(id), |memory| memory.text.arrive_again = true);
+    crate::runtime::egui::repaint::request(ctx);
+}
+
 /// The selection the text part of the component `id` held when its edit menu took the focus, while the menu is open.
 pub(crate) fn held_selection(memory: &mut MemoryStage, id: egui::Id) -> Option<(usize, usize)> {
     memory.shown::<TextMemory>(state_id(id)).text.held_selection
@@ -260,6 +269,8 @@ struct Resolved<V> {
 #[derive(Clone, Copy)]
 struct RunEnd {
     submitted: bool,
+    /// The submitting Enter ended an edit: it committed the typed value of an open run.
+    ended_edit: bool,
     /// The modifiers of the submitting Enter; none unless `submitted`.
     submit_mods: Mods,
     escaped: bool,
@@ -312,6 +323,7 @@ fn resolver<K: Codec + Clone + 'static>(codec: K, options: &TextOptions, rect: R
         }
         let draft_text = run.draft.clone().unwrap_or_default();
         let (mut submitted, mut escaped, mut rejected, mut submit_rejected) = (false, false, false, false);
+        let mut ended_edit = false;
         let mut committed_note = None;
         let submit_mods = std::mem::take(&mut state.submit_mods);
         // The adapter says whether this pass's Escape restores (not in a dialog that Escape closes); a part that took
@@ -384,6 +396,7 @@ fn resolver<K: Codec + Clone + 'static>(codec: K, options: &TextOptions, rect: R
                     state.normalised = Some(typing.codec().normalise(&draft_text, &committed));
                     events.push(TextEvent::Commit(committed));
                     submitted = end == End::Submit;
+                    ended_edit = submitted;
                 }
                 (Ended::Rejected, _) if cancel_rejected && end == End::Submit => {
                     typing.cancel(&mut run);
@@ -422,7 +435,7 @@ fn resolver<K: Codec + Clone + 'static>(codec: K, options: &TextOptions, rect: R
         outcome.committed = committed_note;
         outcome.rejected = submit_rejected;
         let submit_mods = if submitted { submit_mods } else { Mods::NONE };
-        Resolved { events, outcome, end: RunEnd { submitted, submit_mods, escaped, rejected, rewritten, refused } }
+        Resolved { events, outcome, end: RunEnd { submitted, ended_edit, submit_mods, escaped, rejected, rewritten, refused } }
     })
 }
 
@@ -685,6 +698,10 @@ fn end_composition(ctx: &egui::Context, state: &mut TextState, widget: egui::Id,
     let _ = crate::runtime::ime::take_leaving(ctx, widget);
     let dropped = state.preedit.take();
     if let Some(preedit) = &dropped {
+        let mut text = state.draft.clone().unwrap_or_else(|| decl.shown.clone());
+        if adapter::drop_replaced(ctx, preedit, &mut text, widget) {
+            state.draft = Some(text);
+        }
         let start = preedit.at.min(state.draft.as_deref().unwrap_or(&decl.shown).chars().count());
         changes.push(Splice { start, removed: preedit.text.chars().count(), inserted: 0 });
     }
@@ -837,6 +854,11 @@ fn prepare(
     let mut drag_select = None;
     if takes_press {
         let before = core.memory.shown::<InEditBeforePress>(sub(id, "in_edit_before_press"));
+        // A split field declares text only in edit. Its stored flag can outlive the text on blur.
+        // A press that brought the text back is a fresh press, even when the field itself never left.
+        if before.0 && core.press.phase.button_down() && !crate::runtime::egui::focus::had_focus(&ctx, widget) {
+            before.0 = false;
+        }
         if !before.0 && !scrubs {
             drag_select = match core.press.phase {
                 PressPhase::Down { start, .. } | PressPhase::Held { start, .. } => Some((start, None)),
@@ -935,6 +957,13 @@ fn prepare(
     let may_drag = drag_select.is_some() && !select_all;
     if arrived_before && !access_selected && !(may_drag && arrive_under_press(&ctx, widget, decl, state)) {
         arrive(&ctx, widget, decl, state, by_pointer, select_all);
+    }
+    // Asked for by the host that goes on with the field (`arrive_again`), before this pass's typing and press apply. A
+    // selection a screen reader made in this pass is kept, as for an arriving focus, and a composition that began before
+    // the pass goes on where it began.
+    let again = std::mem::take(&mut state.arrive_again) && focused && !arrived_before;
+    if again && !access_selected && state.preedit.is_none() {
+        arrive(&ctx, widget, decl, state, false, select_all);
     }
     // The component's click ends here (`takes_press`): the text typed in the pass of its release replaces the selection.
     if state.select_on_click && focused && takes_press && core.press.phase.is_click() {
@@ -1254,6 +1283,7 @@ pub(crate) fn run<C: Component>(
         submit_mods: resolved.end.submit_mods,
         left_by_tab: done.left_by_tab,
         tab: done.tab,
+        up_down: done.up_down,
         caret: done.caret,
         text_lost_focus: done.text_lost_focus,
         line_break: done.line_break,
@@ -1376,6 +1406,7 @@ struct AfterResolve {
     clicked: bool,
     left_by_tab: Option<bool>,
     tab: Option<bool>,
+    up_down: Option<bool>,
     caret: Option<usize>,
     text_lost_focus: bool,
     /// A line break a host's line part left to its host this pass (`RecordedText::line_break`).
@@ -1471,6 +1502,7 @@ fn after_resolve(core: &mut CxCore<'_>, part: &TextPart, pass: TextPass, end: Ru
         clicked,
         left_by_tab,
         tab: out.tab,
+        up_down: out.up_down,
         caret,
         text_lost_focus,
         line_break: out.line_break,
@@ -1481,7 +1513,8 @@ fn after_resolve(core: &mut CxCore<'_>, part: &TextPart, pass: TextPass, end: Ru
 fn end_pass(core: &mut CxCore<'_>, part: &TextPart, keys: KeyUse, read_only: bool, end: RunEnd) {
     core.submitted |= end.submitted;
     // A read-only multi-line part makes no line break, so its Enter goes on to the default button.
-    if keys.submits && !(read_only && part.options.multiline()) {
+    let takes = keys.submits || (part.options.submits_edit && end.ended_edit);
+    if takes && !(read_only && part.options.multiline()) {
         core.intents.take(craft_behavior::Intent::Submit);
     }
     core.escaped |= end.escaped;
