@@ -3,7 +3,7 @@
 use super::dismissal::{dismissal, popup_dismissal};
 use super::opener::{Opening, Trigger};
 use super::place::{OverlayFit, Place};
-use super::placement::{anchor_rect, layer_covers_anchor, opened_overlay, placement};
+use super::placement::{anchor_rect, layer_covers_anchor, opened_overlay, placement, shown_least_width};
 use super::popups;
 use super::props::{Outside, Overlay, UnfocusedEscape};
 use crate::runtime::access::{self};
@@ -211,7 +211,7 @@ pub(crate) fn host(ctx: &Context, layer: &Layer<'_>, body: &mut dyn FnMut(&mut U
     let bounds = layer.region.map_or_else(|| areas::safe_rect(ctx), |region| region.intersect(areas::safe_rect(ctx)));
     let anchor = anchor_rect(ctx, layer, bounds, &mut memory);
     let area = area_id(layer.id);
-    let min_width = overlay.least_width(anchor.width());
+    let min_width = shown_least_width(overlay, anchor, bounds);
     // A container's layer is placed by the size its container measured for this pass, at least its least width, so
     // its shown size is already the one it is placed by. A toast or a tooltip is placed by the size it took last pass:
     // for a tooltip, or another such layer that owns its memory, the layout memory entry under `size_id` marks that
@@ -444,7 +444,7 @@ fn host_in_popup(ctx: &Context, layer: &Layer<'_>, popup: PopupRoom, body: &mut 
     let overlay = layer.overlay;
     let bounds = popup.room;
     let anchor = anchor_rect(ctx, layer, bounds, &mut memory);
-    let min_width = overlay.least_width(anchor.width());
+    let min_width = shown_least_width(overlay, anchor, bounds);
     let measured = layer.size.map(|size| egui::vec2(size.x.max(min_width), size.y));
     let unplaced = placement(ctx, layer, covers, measured, bounds, anchor, &mut memory);
     // A popup a host's dialog shows is a child of the layer the dialog was opened from, as in `host`.

@@ -17,6 +17,7 @@ pub(crate) mod fingers;
 pub(crate) mod focus;
 pub(crate) mod fork;
 pub(crate) mod frame;
+pub(crate) mod hold_bindings;
 pub(crate) mod key_fired;
 pub(crate) mod key_releases;
 pub(crate) mod keymap_cache;
