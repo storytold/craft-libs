@@ -22,14 +22,14 @@ use crate::runtime::env::{AppValues, ArenaId, Env, ItemFacts, ThemeScope};
 use crate::runtime::memory::{MemoryStage, sub};
 use crate::runtime::{focus, keys, layout_memory, lazy, overlay, wheel};
 use crate::style::auto_scroll_mark_look;
-use crate::style::{ComponentStyle as _, StyleCx, SurfaceKind, UiTokens, scroll_bar_look, scroll_bar_look_at, surface_style};
-use crate::style::{ScrollBarKind, ScrollBarLook, ScrollBarRest, ScrollBarSize, ZoomEnds};
+use crate::style::{ComponentStyle as _, ScrollBarKind, ScrollBarLook, ScrollStyle, StyleCx, SurfaceKind, UiTokens, surface_style};
 use craft_behavior::{
     Axis, Buttons, CancelReason, EditEvent, GestureId, Intent, ItemLayout, MiddleButton, MiddleScroll, Mixed, MoveMods, NavMove, PointerButton,
     PressPhase, Proposal, ScrollPos, ScrollSpan, SelectionModel, Sense, WheelRoom, WheelTaker,
 };
 use craft_keymap::Chord;
 use egui::{Context, Id, Pos2, Rect, Ui, UiBuilder, Vec2};
+use std::borrow::Cow;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -43,6 +43,10 @@ const AT_END: f64 = 0.5;
 impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
     fn shape(&self) -> ShapeKind {
         ShapeKind::Item
+    }
+
+    fn shared_looks(&mut self, scx: &StyleCx<'_>) {
+        self.scroll_look = Some(scx.scroll_style());
     }
 
     fn host(&mut self, _: &C, _: crate::contract::run::HostCx<'_>) -> Box<dyn crate::contract::run::Host> {
@@ -256,7 +260,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         let tokens = &place.tokens;
         let around = self.style_room();
         let inner = (width - 2.0 * Self::props_pad(comp, tokens) - around.x).max(0.0);
-        let lane = self.scrollbar_lane(inner, tokens, place.view());
+        let lane = self.scrollbar_lane(inner);
         let mut size = size;
         if lane != self.measured_bar {
             size.y = (size.y - self.measured_bar).max(0.0) + lane;
@@ -287,10 +291,10 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         rtl: bool,
     ) -> Option<Rc<dyn std::any::Any>> {
         // Reserve the thumb's lane before calculating vertical overflow and hit rectangles.
-        self.horizontal_bar = self.scrollbar_lane(content.width(), mcx.tokens, mcx.env).min((content.height() - self.header.height).max(0.0));
+        self.horizontal_bar = self.scrollbar_lane(content.width()).min((content.height() - self.header.height).max(0.0));
         let view = self.below_header(content);
         self.place_from_end(view.height());
-        let clear = self.clear_of_bar(view, bar_look(mcx.tokens, mcx.env, comp.items().docked_bar).thickness, rtl);
+        let clear = self.clear_of_bar(view, bar_look(&self.scroll_look(), comp.items().docked_bar).lane(), rtl);
         let offset = ScrollPos { x: self.offset_x, y: self.in_range(self.offset, view.height()) };
         let mut layout = self.layout.take()?;
         Arc::make_mut(&mut layout).set_view(view.size(), offset);
@@ -320,8 +324,9 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
             return;
         }
         let view = self.below_header(pcx.content_rect);
+        let looks = self.scroll_look();
         if self.horizontal_bar > 0.0 {
-            let look = bar_look(pcx.tokens, pcx.env, true);
+            let look = bar_look(&looks, true);
             let (lane, span) = horizontal_scroll(view, self.horizontal_bar, self.content.x, self.offset_x);
             pcx.scroll_with(SCROLL_X, lane, Axis::X, span, look.min_thumb);
         }
@@ -330,8 +335,8 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         if !self.shows_bar(view) {
             return;
         }
-        let look = bar_look(pcx.tokens, pcx.env, comp.items().docked_bar);
-        let track = bar_track(view, look.thickness, pcx.flow.is_rtl());
+        let look = bar_look(&looks, comp.items().docked_bar);
+        let track = bar_track(view, look.lane(), pcx.flow.is_rtl());
         let span = ScrollSpan::new(
             self.min_offset(view.height())..self.max_offset(view.height()) + f64::from(view.height()),
             self.offset..self.offset + f64::from(view.height()),
@@ -587,8 +592,8 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
             |shown: Rect| transform.map_or(shown, |transform| areas::body_transform(rect.min, transform.scale, transform.offset).inverse() * shown);
         let rows_rect = in_rows(rect);
         // A docked bar's gutter cuts the rows, so the bar takes the presses on it.
-        let docked = bar_look(&env.tokens, env.view(), true).thickness;
-        let shown_rect = if comp.items().docked_bar { in_rows(self.clear_of_bar(rect, docked, rtl)) } else { rows_rect };
+        let bar = bar_look(&self.scroll_look(), comp.items().docked_bar).lane();
+        let shown_rect = if comp.items().docked_bar { in_rows(self.clear_of_bar(rect, bar, rtl)) } else { rows_rect };
         let forward = areas::Forward { root: id, sense: response::to_egui(cx.core.root_sense), rect: cx.core.rect.intersect(ui.clip_rect()) };
         let placed = known.placed.clone();
         let pixels = crate::runtime::egui::scale::pixels_per_point(&ctx);
@@ -635,7 +640,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         let aligns = self.header.aligns();
         // Where the body below the rows starts in an empty collection: under the empty state, as step 5 sized it.
         let empty_height = if self.source.is_empty() { (self.content.y - Self::tail_height(comp, &ctx, id)).max(0.0) } else { 0.0 };
-        let tail_area = self.clear_of_bar(rows_rect, scroll_bar_look(&env.tokens, env.get::<crate::style::ScrollBarRest>()).thickness, rtl);
+        let tail_area = self.clear_of_bar(rows_rect, self.scroll_look().floating.lane(), rtl);
         // A sizing pass keeps nothing, so it leaves the body's reveals queued.
         let peek = cx.core.memory.is_peek();
         let mut tail_asked: Option<(f32, f32)> = None;
@@ -989,7 +994,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
             surface: own,
         };
         if self.scrolls {
-            paint_scroll_bar(ui, env, cx.core, &frame);
+            paint_scroll_bar(ui, env, cx.core, &self.scroll_look(), &frame);
         }
         if let Some(installed) = installed_kept {
             Env::restore(&ctx, installed);
@@ -1438,43 +1443,31 @@ fn horizontal_scroll(view: Rect, height: f32, width: f32, offset: f64) -> (Rect,
     (track, ScrollSpan::new(0.0..f64::from(width), start..start + f64::from(view.width())))
 }
 
-/// The look of a collection's scroll bar, `docked` or floating.
-fn bar_look(tokens: &UiTokens, env: crate::runtime::env::EnvView<'_>, docked: bool) -> ScrollBarLook {
-    let rest = env.get::<ScrollBarRest>();
-    if docked {
-        scroll_bar_look_at(tokens, ScrollBarKind::Docked, rest, env.get::<ScrollBarSize>()).zoom_ends(tokens, env.get::<ZoomEnds>())
-    } else {
-        scroll_bar_look(tokens, rest)
-    }
+/// A collection's scroll bar among `looks`, `docked` or floating.
+fn bar_look(looks: &ScrollStyle, docked: bool) -> Cow<'_, ScrollBarLook> {
+    if docked { looks.zooming(ScrollBarKind::Docked) } else { Cow::Borrowed(&looks.floating) }
 }
 
 /// The scroll fades of a collection whose rows scroll, its scroll bar while the rows run past their rect, and the
 /// middle-button latch's mark.
-fn paint_scroll_bar(ui: &Ui, env: &Env, core: &mut CxCore<'_>, frame: &RowsFrame) {
+fn paint_scroll_bar(ui: &Ui, env: &Env, core: &mut CxCore<'_>, looks: &ScrollStyle, frame: &RowsFrame) {
     let RowsFrame { rect, content, offset, range: (least, most), rtl, .. } = *frame;
-    let look = bar_look(&env.tokens, env.view(), frame.docked);
+    let look = bar_look(looks, frame.docked);
     // The rows blend into the surface they sit on.
     let background = surface_style(&env.tokens, SurfaceKind::under(frame.surface, env.surface)).fill;
     let mut hidden = HiddenContent::new(Vec2::new(content.x, 0.0), Vec2::new(rect.width(), 0.0), Vec2::new(offset.x as f32, 0.0), rtl);
     // Each side from the end of the range it leaves, before it narrows: at that end it is exactly nothing, where the
     // rounded extent and offset could leave a sliver that marks the edge.
     (hidden.top, hidden.bottom) = ((offset.y - least).max(0.0) as f32, (most - offset.y).max(0.0) as f32);
-    let marks = match env.get::<crate::style::ScrollFades>() {
-        crate::style::ScrollFades::Slight => {
-            let line = StyleCx::of_env(ui.ctx(), env).color(env.tokens.color.line.divider).egui();
-            ScrollBar::slight_edges(rect, hidden, background, (env.tokens.stroke.thin, line))
-        }
-        _ => ScrollBar::fades(rect, hidden, background),
-    };
-    ui.painter().extend(marks);
+    ui.painter().extend(ScrollBar::edges(rect, hidden, background, &looks.rows_fade));
     if frame.horizontal_bar > 0.0 {
-        let look = bar_look(&env.tokens, env.view(), true);
+        let look = bar_look(looks, true);
         let (track, span) = horizontal_scroll(rect, frame.horizontal_bar, content.x, offset.x);
         let state = core.scroll_bar_state(SCROLL_X);
         ui.painter().extend(ScrollBar::shapes(&look, track, Axis::X, rtl, &span, &state));
     }
     if frame.bar {
-        let track = bar_track(rect, look.thickness, rtl);
+        let track = bar_track(rect, look.lane(), rtl);
         let span = ScrollSpan::new(least..most + f64::from(rect.height()), offset.y..offset.y + f64::from(rect.height()));
         let state = core.scroll_bar_state(SCROLL);
         ui.painter().extend(ScrollBar::shapes(&look, track, Axis::Y, rtl, &zoomable(span, frame.zooms), &state));
@@ -1896,9 +1889,15 @@ pub(super) fn rows_height(layout: &impl ItemLayout, len: usize, rows: u16, row: 
 const SIDEWAYS_OVERFLOW_TOLERANCE: f64 = 0.5;
 
 impl<C: Collection> ItemsHooks<'_, '_, C> {
-    fn scrollbar_lane(&self, width: f32, tokens: &UiTokens, env: crate::runtime::env::EnvView<'_>) -> f32 {
+    /// The scroll bars and edge marks.
+    #[expect(clippy::expect_used, reason = "step 2 takes the looks before any step that measures or draws")]
+    fn scroll_look(&self) -> Arc<ScrollStyle> {
+        Arc::clone(self.scroll_look.as_ref().expect("step 2 ran"))
+    }
+
+    fn scrollbar_lane(&self, width: f32) -> f32 {
         let overflows = self.max_offset_x(width) > SIDEWAYS_OVERFLOW_TOLERANCE;
-        if self.scrolls && self.header.has_columns() && overflows { bar_look(tokens, env, true).thickness } else { 0.0 }
+        if self.scrolls && self.header.has_columns() && overflows { bar_look(&self.scroll_look(), true).lane() } else { 0.0 }
     }
 
     /// Step 5 in both runs: what the rows take in the room `measuring` gives. The auto rows in view are measured
@@ -2028,7 +2027,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         // The cap is of rows: the body below them scrolls inside it.
         let taken = (content + self.lead_room).max(empty).max(floor) + tail;
         // Space occupied by the header and scrollbar is outside the requested row count.
-        let lane = self.scrollbar_lane(width, scx.tokens, env.view());
+        let lane = self.scrollbar_lane(width);
         self.measured_bar = lane;
         let fixed = self.header.height + lane;
         let height = cap.map_or(taken, |cap| taken.min(cap)) + fixed;

@@ -762,8 +762,7 @@ pub struct LinedScriptStyle {
     pub focus: FocusLook,
     /// The sizes of the rows, takes, setups and margin ruler.
     pub sizes: Sizes,
-    /// The scroll bars along the takes and the rows. `min_thumb` only draws: a drag takes the thumb at the least length
-    /// the tokens give.
+    /// The scroll bars along the takes and the rows. A press takes a thumb as it is painted, at least `min_thumb` long.
     pub bar: ScrollBarLook,
     /// The corners of the take number boxes and of the outline round a setup's thumbnail.
     #[style(closed = "a thumbnail's plate and picture keep their own corners, so the outline would leave them")]
@@ -1025,7 +1024,7 @@ impl<'a> LinedScript<'a> {
     /// The pass's geometry, from the press the parts follow (`held`).
     fn layout(&self, rect: Rect, cx: &PartsCx<'_, Self>, held: Option<&Held>) -> ScriptGeometry {
         let mut sizes = cx.style.sizes;
-        sizes.bar = cx.style.bar.thickness;
+        sizes.bar = cx.style.bar.lane();
         // A take number's box and a caption chin hold a caption line, which grows with the text.
         let caption = cx.layout(&TextRun::new("0").role(TypeRole::Caption)).size().y;
         sizes.number = sizes.number.max(caption);
@@ -1820,10 +1819,10 @@ impl Component for LinedScript<'_> {
             }
         }
         if let Some(bar) = geometry.take_bar {
-            cx.scroll(TAKE_SCROLL, bar, Axis::X, take_span(&geometry));
+            cx.scroll_with(TAKE_SCROLL, bar, Axis::X, take_span(&geometry), cx.style.bar.min_thumb);
         }
         if let Some(bar) = geometry.row_bar {
-            cx.scroll(ROWS_SCROLL, bar, Axis::Y, row_span(&geometry));
+            cx.scroll_with(ROWS_SCROLL, bar, Axis::Y, row_span(&geometry), cx.style.bar.min_thumb);
         }
         // A held press keeps its part while its rows or take went away under it, so its release still reports, at a
         // row inside the rows.

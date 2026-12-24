@@ -274,8 +274,8 @@ pub(super) trait BodyParts<'a> {
     fn at(&self) -> PartsAt<'a>;
     /// `PartsCx::part`.
     fn declare(&mut self, part: PartRef, shape: HitShape) -> PartBuilder<'_>;
-    /// `PartsCx::scroll`.
-    fn scroll_bar(&mut self, key: PartKey, rect: Rect, axis: Axis, span: ScrollSpan);
+    /// `PartsCx::scroll_with`.
+    fn scroll_bar(&mut self, key: PartKey, rect: Rect, axis: Axis, span: ScrollSpan, min_thumb: f32);
 }
 
 impl<'a, C: Component> BodyParts<'a> for PartsCx<'a, C> {
@@ -297,8 +297,8 @@ impl<'a, C: Component> BodyParts<'a> for PartsCx<'a, C> {
         self.part(part, shape)
     }
 
-    fn scroll_bar(&mut self, key: PartKey, rect: Rect, axis: Axis, span: ScrollSpan) {
-        self.scroll(key, rect, axis, span);
+    fn scroll_bar(&mut self, key: PartKey, rect: Rect, axis: Axis, span: ScrollSpan, min_thumb: f32) {
+        self.scroll_with(key, rect, axis, span, min_thumb);
     }
 }
 

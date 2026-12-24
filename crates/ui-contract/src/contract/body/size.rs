@@ -12,7 +12,7 @@ use crate::runtime::env::Env;
 use crate::runtime::layout_memory;
 use crate::runtime::memory::sub;
 use crate::style::cache::unadjusted_style;
-use crate::style::{ComponentStyle as _, StyleCx, UiTokens, grown, scroll_bar_thickness};
+use crate::style::{ComponentStyle as _, StyleCx, UiTokens, grown};
 use craft_behavior::Insets;
 use craft_behavior::OwnerClass;
 use craft_behavior::layout_memory::measure_tolerance;
@@ -473,7 +473,7 @@ impl<'b> BodyHooks<'b> {
             let (width, height) = self.last_extent;
             let measured = self.measured_body.unwrap_or(Vec2::ZERO);
             // At that height the content fits along y: the vertical bar's lane is gone and causes no overflow along x.
-            let thick = Thickness { strip: scroll_strip_height(tokens), bar: scroll_bar_thickness(tokens) };
+            let thick = Thickness { strip: scroll_strip_height(tokens), bar: self.scroll_look().floating.lane() };
             let lane = overflow_inset(scroll, Vec2::new(width, 0.0), measured, thick).y;
             content.max(height + lane)
         } else {

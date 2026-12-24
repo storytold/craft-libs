@@ -728,7 +728,7 @@ impl BodyHooks<'_> {
                 self.clamp_offset(scroll, view.size());
             }
             for (bar, span) in self.scroll_geometry(&props, at, tokens) {
-                pcx.scroll_bar(bar.key, bar.track, bar.axis, span);
+                pcx.scroll_bar(bar.key, bar.track, bar.axis, span, self.scroll_look().floating.min_thumb);
             }
             if let Some((back, forward)) = scroll.and_then(|scroll| self.strips(scroll, at)) {
                 for (strip, rect) in [(STRIP_BACK, back), (STRIP_FORWARD, forward)] {

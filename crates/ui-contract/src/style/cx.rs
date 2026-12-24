@@ -748,14 +748,18 @@ impl<'a> StyleCx<'a> {
         marker_look(self.tokens)
     }
 
-    /// The look of a scroll bar.
+    /// The look of a scroll area's bar ([`scroll_style`](Self::scroll_style)).
     pub fn scroll_bar(&self) -> ScrollBarLook {
-        super::paint::scroll_bar_look(self.tokens, self.env::<super::ScrollBarRest>())
+        self.scroll_style().floating.clone()
     }
 
-    /// The look of a scroll bar of `kind`, at the app's `ScrollBarRest` and `ScrollBarSize`.
+    /// The look of a scroll bar of `kind`, at the app's `ScrollBarRest` and `ScrollBarSize`: a docked bar's, or that of
+    /// a canvas's floating bar, which is thin at rest whatever the app's `ScrollBarRest`.
     pub fn scroll_bar_of(&self, kind: ScrollBarKind) -> ScrollBarLook {
-        super::paint::scroll_bar_look_at(self.tokens, kind, self.env::<super::ScrollBarRest>(), self.env::<super::ScrollBarSize>())
+        match kind {
+            ScrollBarKind::Docked => self.scroll_style().docked.clone(),
+            ScrollBarKind::Floating => self.canvas_scroll_bar(kind, false),
+        }
     }
 
     /// The state layer: the theme's hover and press fills, clear at rest and while disabled. A part declared

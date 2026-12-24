@@ -736,6 +736,16 @@ impl<'a> ToolContext<'a> {
         }
     }
 
+    /// How thick a document window's scroll bars are (`CanvasScrollbars::document_chrome`), in screen points: what a tool
+    /// leaves out of the canvas along the right and bottom edges. [`icon_side`](Self::icon_side) for a context built
+    /// without an env.
+    pub fn document_bar(&self) -> f32 {
+        match (self.ctx, self.env) {
+            (Some(ctx), Some(env)) => super::scrollbars::CanvasScrollbars::strip(&StyleCx::of_env(ctx, env), true),
+            _ => self.icon_side(),
+        }
+    }
+
     /// The interface's reading direction this pass: a tool mirrors what sits at a reading end (a handle on the end
     /// side, an arrow key's step along the text) by it. Left to right for a context built without an env.
     pub fn direction(&self) -> Direction {

@@ -2,7 +2,7 @@
 
 use crate::style::{
     Adjust, AnyAdjust, ComponentStyle, FocusLook, HandleLook, IconLook, Insets, LetterCase, MarkerLook, Metrics, ResetMarkLook, ResizeLineLook,
-    RuleLook, RuleWidth, ScrollBarLook, StyleColor, StyleCx, SurfaceLook, SurfaceStyle, TextLook, TextWeight, TrackLook, TypeRole,
+    RuleLook, RuleWidth, ScrollBarLook, ScrollFadeLook, StyleColor, StyleCx, SurfaceLook, SurfaceStyle, TextLook, TextWeight, TrackLook, TypeRole,
 };
 use craft_theme::{Stateful, TypeTokens};
 use egui::{Color32, CornerRadius, Vec2};
@@ -212,8 +212,26 @@ impl Members for ScrollBarLook {
     fn members(&mut self, visit: &mut Visit<'_>) {
         visit("thickness", Leaf::Size(&mut self.thickness));
         visit("min_thumb", Leaf::Size(&mut self.min_thumb));
+        visit("thumb_width.rest", Leaf::Size(&mut self.thumb_width.off.rest));
+        visit("thumb_width.hover", Leaf::Size(&mut self.thumb_width.off.hover));
         visit("track", Leaf::Ink(&mut |ink| each_state(&mut self.track, |color| color.0 = ink)));
         visit("thumb", Leaf::Ink(&mut |ink| each_state(&mut self.thumb, |color| color.0 = ink)));
+    }
+}
+
+impl Members for ScrollFadeLook {
+    fn members(&mut self, visit: &mut Visit<'_>) {
+        visit("opacity", Leaf::Size(&mut self.opacity));
+        visit("length", Leaf::Size(&mut self.length));
+        visit("line_width", Leaf::Size(&mut self.line_width));
+    }
+}
+
+/// A dash and the gap after it.
+impl Members for (f32, f32) {
+    fn members(&mut self, visit: &mut Visit<'_>) {
+        visit("0", Leaf::Size(&mut self.0));
+        visit("1", Leaf::Size(&mut self.1));
     }
 }
 
@@ -281,6 +299,8 @@ const KNOWN: &[fn(&mut dyn Any, &mut Visit<'_>) -> bool] = &[
     visit_as::<TrackLook>,
     visit_as::<SurfaceStyle>,
     visit_as::<ScrollBarLook>,
+    visit_as::<ScrollFadeLook>,
+    visit_as::<(f32, f32)>,
     visit_as::<ResetMarkLook>,
     visit_as::<ResizeLineLook>,
     visit_as::<RuleLook>,

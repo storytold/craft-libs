@@ -324,6 +324,8 @@ pub(super) struct ItemsHooks<'s, 'r, C: Collection> {
     measured_bar: f32,
     /// Height reserved below the rows when table columns overflow.
     horizontal_bar: f32,
+    /// The scroll bars and edge marks, from step 2 (`ShapeHooks::shared_looks`).
+    scroll_look: Option<std::sync::Arc<crate::style::ScrollStyle>>,
     /// The offset follows the end of the rows while they change (`CollectionProps::scroll_anchor`).
     end_anchor: bool,
     /// Rows shorter than the view sit against its end (`CollectionProps::content_align`).
@@ -437,6 +439,7 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
             bar_zooms: false,
             measured_bar: 0.0,
             horizontal_bar: 0.0,
+            scroll_look: None,
             end_anchor: false,
             end_align: false,
             from_end: None,

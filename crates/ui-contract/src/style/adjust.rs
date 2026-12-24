@@ -24,6 +24,14 @@ use std::sync::Arc;
 /// It runs after the contrast pass, so high contrast does not bring back what it takes away: a change that removes an edge
 /// or a fill, or makes a line thinner, asks [`StyleCx::contrast`] first.
 ///
+/// An app value (`RootEnv::values`, `Overrides::values`) that picks between looks, such as `ScrollBarRest`,
+/// `SectionRhythm` or `FloatingGroupLook`, sets what the style starts from. An `Adjust` runs on top of it and wins,
+/// wherever each of them is set.
+///
+/// The looks that components share are styles as well: `ScrollStyle` (scroll bars and the marks at scrolled edges) and
+/// `ContainerStyle` (the rules, the header's band and the room between a container's regions). They take an app's and
+/// an area's changes; for one component the area is that component.
+///
 /// ```ignore
 /// static TIGHT: Adjust<ButtonStyle> = Adjust::new("myapp.tight-button", |style, _| {
 ///     style.metrics.gap = 2.0;
