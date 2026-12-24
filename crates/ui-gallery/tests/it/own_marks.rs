@@ -24,11 +24,13 @@ use egui::{Rect, Shape, TextureId, Ui, Vec2};
 use std::cell::Cell;
 use std::rc::Rc;
 
-/// What draws a mark: the stories of some components, or a scene where no story shows it. A scene's button named
-/// `Open` is clicked first.
+/// What draws a mark: the stories of some components, one of many stories, or a scene where no story shows it. A
+/// scene's button named `Open` is clicked first.
 #[derive(Clone, Copy)]
 enum Drawn {
     By(&'static [&'static str]),
+    /// One story of a component.
+    Story(&'static str, &'static str),
     Scene(fn(&mut Ui)),
     /// A scene that needs the app set up, or used, before it draws the mark.
     Set(fn(&mut Ui), fn(&mut Fixture)),
@@ -73,7 +75,7 @@ fn document_bars(ui: &mut Ui) {
 fn tall_menu(ui: &mut Ui) {
     let opener = Button::new("Open").show(ui);
     Menu::new("Tall").opened_by(&opener, Trigger::Click).show(ui, |ui, _| {
-        for at in 0..60 {
+        for at in 0..40 {
             MenuItem::new(format!("Row {at}")).show(ui);
         }
     });
@@ -155,12 +157,12 @@ fn rows() -> Vec<Row> {
     vec![
         row!(DISCLOSURE_CLOSED, "Disclosure"),
         row!(DISCLOSURE_OPEN, "Disclosure"),
-        row!(SUBMENU, "MenuItem"),
+        row!(SUBMENU => Drawn::Story("MenuItem", "menu_item_marks_and_submenu")),
         row!(DROPDOWN, "ComboBox"),
         row!(MENU_BUTTON, "SplitButton", "IconButton"),
         row!(TOOL_GROUP => Drawn::Scene(tool_group)),
-        row!(STEP_UP, "NumberField"),
-        row!(STEP_DOWN, "NumberField"),
+        row!(STEP_UP => Drawn::Story("NumberField", "number_field_step_arrows")),
+        row!(STEP_DOWN => Drawn::Story("NumberField", "number_field_step_arrows")),
         row!(SCROLL_UP => Drawn::Scene(document_bars)),
         row!(SCROLL_UP => Drawn::Scene(tall_menu)),
         row!(SCROLL_DOWN => Drawn::Scene(document_bars)),
@@ -168,7 +170,8 @@ fn rows() -> Vec<Row> {
         row!(SCROLL_RIGHT => Drawn::Scene(document_bars)),
         row!(CHECK, "Checkbox"),
         row!(MIXED, "Checkbox"),
-        row!(RADIO, "Radio", "RadioGroup", "MenuItem"),
+        row!(RADIO, "Radio", "RadioGroup"),
+        row!(RADIO => Drawn::Story("MenuItem", "menu_item_marks_and_submenu")),
         row!(RADIO_EMPTY => Drawn::Scene(radio_menu)),
         row!(DOT, "FindingsSummary"),
         row!(DOT => Drawn::Set(modified_tab, shrinking_tabs)),
@@ -235,19 +238,19 @@ fn staged(scene: fn(&mut Ui), scope: Option<fn(&mut Overrides)>) -> Fixture {
 /// What the row names that doesn't draw the app's icon: each component on its own, or the scene.
 fn undrawn(row: &Row, stories: &[StoryRegistration]) -> Vec<&'static str> {
     let by_scene = |drawn: bool| if drawn { Vec::new() } else { vec!["its scene"] };
-    match row.drawn {
-        Drawn::By(components) => components
-            .iter()
-            .copied()
-            .filter(|component| {
-                !stories.iter().filter(|found| display_name((found.type_name)()) == *component).any(|found| {
-                    starred(row, found.story.name, |scope| match scope {
-                        Some(scope) => Fixture::story_scoped(&found.story, scope),
-                        None => Fixture::story(&found.story),
-                    })
-                })
+    let by_story = |component: &str, only: Option<&str>| {
+        let named = |found: &&StoryRegistration| display_name((found.type_name)()) == component && only.is_none_or(|only| found.story.name == only);
+        stories.iter().filter(named).any(|found| {
+            starred(row, found.story.name, |scope| match scope {
+                Some(scope) => Fixture::story_scoped(&found.story, scope),
+                None => Fixture::story(&found.story),
             })
-            .collect(),
+        })
+    };
+    match row.drawn {
+        Drawn::By(components) => components.iter().copied().filter(|component| !by_story(component, None)).collect(),
+        Drawn::Story(component, story) if by_story(component, Some(story)) => Vec::new(),
+        Drawn::Story(_, story) => vec![story],
         Drawn::Scene(scene) => by_scene(starred(row, "its scene", |scope| staged(scene, scope))),
         Drawn::Set(scene, set) => by_scene(starred(row, "its scene", |scope| {
             let mut fixture = staged(scene, scope);
@@ -257,15 +260,30 @@ fn undrawn(row: &Row, stories: &[StoryRegistration]) -> Vec<&'static str> {
     }
 }
 
-#[trial]
-fn an_app_icon_takes_the_place_of_each_mark() {
+/// Fails for each of the rows `ours` picks that doesn't draw the app's icon.
+fn check(ours: impl Fn(&Row) -> bool) {
     let registry = craft_ui_gallery::registry();
     let unchanged: Vec<String> = rows()
         .iter()
         .enumerate()
+        .filter(|(_, row)| ours(row))
         .flat_map(|(at, row)| undrawn(row, registry.stories()).into_iter().map(move |what| format!("{} (row {at}, {what})", row.mark)))
         .collect();
     assert!(unchanged.is_empty(), "nothing draws the app's icon for {unchanged:?}");
+}
+
+fn by_story(row: &Row) -> bool {
+    matches!(row.drawn, Drawn::By(_) | Drawn::Story(..))
+}
+
+#[trial]
+fn an_app_icon_takes_the_place_of_each_mark_in_a_story() {
+    check(by_story);
+}
+
+#[trial]
+fn an_app_icon_takes_the_place_of_each_mark_in_a_scene() {
+    check(|row| !by_story(row));
 }
 
 /// Draws `star` and `plus` as a button's icon and as a check mark: each then has its own place in the texture, where the

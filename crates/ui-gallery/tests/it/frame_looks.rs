@@ -63,7 +63,7 @@ struct Plain {
 #[derive(Clone, Copy)]
 enum Drawn {
     By(&'static str),
-    /// One story of a component, where no other shows the part.
+    /// One story of a component: the only one that shows the part, or one of many.
     Story(&'static str, &'static str),
     /// One story with the pointer on the first of the named parts.
     Hovered(&'static str, &'static str, &'static str),
@@ -108,6 +108,12 @@ fn bars(style: &mut ScrollStyle) -> [&mut ScrollBarLook; 2] {
 fn ink(cx: &StyleCx<'_>) -> StyleColor {
     cx.color(cx.tokens.color.text.normal)
 }
+
+/// The scroll bars of a canvas, at a zoom at which both show.
+const CANVAS_BARS: Drawn = Drawn::Story("CanvasScrollbars", "bars_overflowing_zoomed");
+
+/// A list with more rows than it shows.
+const LONG_LIST: Drawn = Drawn::Story("List", "list_many");
 
 /// How thick the wide bars are.
 const WIDE: f32 = 26.0;
@@ -304,23 +310,46 @@ macro_rules! rows {
     }};
 }
 
-fn bar_size_rows() -> Vec<Row> {
+fn bar_width_rows() -> Vec<Row> {
     use Drawn::{By, Scene};
     rows! {
-        WIDE_BARS: Scene(scroll_area), By("CanvasScrollbars"), By("TimelineView"), By("LinedScript"), By("List");
-        THUMB_WIDTH: Scene(scroll_area), By("CanvasScrollbars"), By("TimelineView"), By("LinedScript"), By("List");
+        WIDE_BARS: Scene(scroll_area), CANVAS_BARS, By("TimelineView"), By("LinedScript"), LONG_LIST;
     }
 }
 
-fn thumb_and_edge_rows() -> Vec<Row> {
+fn thumb_size_rows() -> Vec<Row> {
     use Drawn::{By, Scene};
     rows! {
-        THUMB_INK: Scene(scroll_area), By("CanvasScrollbars"), By("TimelineView"), By("LinedScript"), By("List");
-        TRACK_INK: Scene(scroll_area), By("CanvasScrollbars"), By("TimelineView"), By("LinedScript"), By("List");
-        LONG_THUMBS: Scene(scroll_area), By("CanvasScrollbars");
-        EDGE_INK over EDGE_WIDTH: Scene(scroll_area), By("List");
-        EDGE_WIDTH over EDGE_INK: Scene(scroll_area), By("List");
+        THUMB_WIDTH: Scene(scroll_area), CANVAS_BARS, By("TimelineView"), By("LinedScript"), LONG_LIST;
+    }
+}
+
+fn shortest_thumb_rows() -> Vec<Row> {
+    rows! {
+        LONG_THUMBS: Drawn::Scene(scroll_area), CANVAS_BARS;
+    }
+}
+
+fn thumb_color_rows() -> Vec<Row> {
+    use Drawn::{By, Scene};
+    rows! {
+        THUMB_INK: Scene(scroll_area), CANVAS_BARS, By("TimelineView"), By("LinedScript"), LONG_LIST;
+    }
+}
+
+fn track_color_rows() -> Vec<Row> {
+    use Drawn::{By, Scene};
+    rows! {
+        TRACK_INK: Scene(scroll_area), CANVAS_BARS, By("TimelineView"), By("LinedScript"), LONG_LIST;
         GRIPS: By("TimelineView");
+    }
+}
+
+fn scrolled_edge_rows() -> Vec<Row> {
+    use Drawn::Scene;
+    rows! {
+        EDGE_INK over EDGE_WIDTH: Scene(scroll_area), LONG_LIST;
+        EDGE_WIDTH over EDGE_INK: Scene(scroll_area), LONG_LIST;
     }
 }
 
@@ -332,19 +361,31 @@ fn surface_rows() -> Vec<Row> {
         UNDO_FRAME: By("UndoList");
         TABLE_FRAME: By("Table");
         GRID_FRAME: By("TileGrid");
-        SWATCH_FRAME: By("SwatchTable");
+        STRIPE_BAR: Drawn::Story("ListRow", "list_row_stripe_and_corner_mark");
     }
 }
 
-fn collection_rows() -> Vec<Row> {
-    use Drawn::{By, Scene};
+fn swatch_rows() -> Vec<Row> {
+    use Drawn::By;
     rows! {
-        STRIPE_BAR: By("ListRow");
+        SWATCH_FRAME: By("SwatchTable");
         CELL_GAP: By("SwatchTable");
         ROW_GAP: By("SwatchTable");
+    }
+}
+
+fn ribbon_rows() -> Vec<Row> {
+    use Drawn::By;
+    rows! {
         RIBBON_FILL: By("Ribbon");
         RIBBON_RADIUS over RIBBON_FILL: By("Ribbon");
         RIBBON_RULE: By("Ribbon");
+    }
+}
+
+fn start_page_rows() -> Vec<Row> {
+    use Drawn::{By, Scene};
+    rows! {
         PAGE_PAD: By("StartScreen");
         RAIL_PAD: Scene(rail);
     }
@@ -406,13 +447,25 @@ fn path_handle_rows() -> Vec<Row> {
 }
 
 fn warp_handle_rows() -> Vec<Row> {
-    use Drawn::{By, Hovered};
+    use Drawn::By;
     rows! {
         BEND_HANDLES: By("WarpBend");
         CYLINDER_HANDLES: By("CylinderWarp");
+        PLANE_CORNERS: By("PerspectiveWarp");
+    }
+}
+
+fn warp_grid_rows() -> Vec<Row> {
+    use Drawn::{By, Hovered};
+    rows! {
         GRID_ANCHORS: By("WarpGrid");
         GRID_ENDS: Hovered("WarpGrid", "one_patch_with_thirds", "point");
-        PLANE_CORNERS: By("PerspectiveWarp");
+    }
+}
+
+fn plane_handle_rows() -> Vec<Row> {
+    rows! {
+        VANISHING_HANDLES: Drawn::Story("VanishingPlanes", "planes_alone_on_a_canvas");
     }
 }
 
@@ -420,9 +473,8 @@ fn picture_handle_rows() -> Vec<Row> {
     use Drawn::By;
     rows! {
         CROP_HANDLES: By("PerspectiveCropQuad");
-        VANISHING_HANDLES: By("VanishingPlanes");
         ANNOTATION_HANDLES: By("AnnotationOverlay");
-        PIN_HANDLES: By("BlurPinsOverlay");
+        PIN_HANDLES: Drawn::Story("BlurPinsOverlay", "iris");
     }
 }
 
@@ -450,7 +502,7 @@ fn clip_rows() -> Vec<Row> {
         CLIP_EDGES: By("ClipLane"), By("Timeline");
         CLIP_NAMES: By("ClipLane");
         CLIP_OUTLINES: By("Timeline");
-        LOCK_STRIPES: By("Timeline");
+        LOCK_STRIPES: Drawn::Story("Timeline", "timeline_locked_track");
     }
 }
 
@@ -536,13 +588,33 @@ fn check(rows: Vec<Row>) {
 }
 
 #[trial]
-fn a_bar_size_takes_an_apps_value() {
-    check(bar_size_rows());
+fn a_bar_width_takes_an_apps_value() {
+    check(bar_width_rows());
 }
 
 #[trial]
-fn a_thumb_or_edge_takes_an_apps_value() {
-    check(thumb_and_edge_rows());
+fn a_thumb_size_takes_an_apps_value() {
+    check(thumb_size_rows());
+}
+
+#[trial]
+fn a_shortest_thumb_takes_an_apps_value() {
+    check(shortest_thumb_rows());
+}
+
+#[trial]
+fn a_thumb_color_takes_an_apps_value() {
+    check(thumb_color_rows());
+}
+
+#[trial]
+fn a_track_color_takes_an_apps_value() {
+    check(track_color_rows());
+}
+
+#[trial]
+fn a_scrolled_edge_takes_an_apps_value() {
+    check(scrolled_edge_rows());
 }
 
 #[trial]
@@ -551,8 +623,18 @@ fn a_surface_takes_an_apps_value() {
 }
 
 #[trial]
-fn a_part_of_a_collection_takes_an_apps_value() {
-    check(collection_rows());
+fn a_table_of_colors_takes_an_apps_value() {
+    check(swatch_rows());
+}
+
+#[trial]
+fn a_ribbon_takes_an_apps_value() {
+    check(ribbon_rows());
+}
+
+#[trial]
+fn a_start_page_takes_an_apps_value() {
+    check(start_page_rows());
 }
 
 #[trial]
@@ -583,6 +665,16 @@ fn a_path_handle_takes_an_apps_value() {
 #[trial]
 fn a_warp_handle_takes_an_apps_value() {
     check(warp_handle_rows());
+}
+
+#[trial]
+fn a_warp_grid_handle_takes_an_apps_value() {
+    check(warp_grid_rows());
+}
+
+#[trial]
+fn a_plane_handle_takes_an_apps_value() {
+    check(plane_handle_rows());
 }
 
 #[trial]
@@ -769,83 +861,75 @@ fn a_bar_hidden_at_rest_shows_under_the_pointer() {
     assert!(in_the_bar(&fixture.frame_clipped_shapes()) > 0, "no bar shows under the pointer");
 }
 
-/// The value of each app-wide switch, the change that sets the same look, and what draws it.
-fn switches() -> [(&'static str, Scope, Scope, Drawn); 5] {
-    adjusts!(ZOOM_ENDS: ScrollStyle, |style, cx| {
-        let color = &cx.tokens.color;
-        style.zoom_grips = Some((cx.color(color.surface.chrome), cx.color(color.text.normal), cx.tokens.stroke.thick));
-    });
-    adjusts!(SLIGHT_EDGES: ScrollStyle, |style, cx| {
-        let fade = &mut style.rows_fade;
-        (fade.opacity, fade.length) = (0.3, 6.0);
-        (fade.line, fade.line_width) = (Some(cx.color(cx.tokens.color.line.divider)), cx.tokens.stroke.thin);
-    });
-    adjusts!(SPACED_RULES: ContainerStyle, |style, cx| {
-        (style.rule_lead, style.rule_trail) = (cx.tokens.space.gap.section, cx.tokens.space.gap.row);
-    });
-    adjusts!(PALETTE: FloatingGroupStyle, |style, _| style.surface = SurfaceKind::ToolPalette);
-    adjusts!(PAGE_MARGIN: StartScreenStyle, |style, cx| style.page_pad = Vec2::splat(pad_of(cx.tokens, Pad::PageMargin)));
-    [
-        (
-            "ZoomEnds",
-            |scope| {
-                scope.values.set(ZoomEnds::Grips);
-            },
-            ZOOM_ENDS,
-            Drawn::By("TimelineView"),
-        ),
-        (
-            "ScrollFades",
-            |scope| {
-                scope.values.set(ScrollFades::Slight);
-            },
-            SLIGHT_EDGES,
-            Drawn::By("List"),
-        ),
-        (
-            "SectionRhythm",
-            |scope| {
-                scope.values.set(SectionRhythm::Spaced);
-            },
-            SPACED_RULES,
-            Drawn::Scene(ruled_sections),
-        ),
-        (
-            "FloatingGroupLook",
-            |scope| {
-                scope.values.set(FloatingGroupLook::Palette);
-            },
-            PALETTE,
-            Drawn::By("FloatingGroup"),
-        ),
-        (
-            "GreetingInset",
-            |scope| {
-                scope.values.set(GreetingInset::PageMargin);
-            },
-            PAGE_MARGIN,
-            Drawn::Scene(greeting),
-        ),
-    ]
-}
-
 fn greeting(ui: &mut Ui) {
     let (mut view, mut sort) = (RecentView::List, RecentSort::Opened);
     let _ = StartScreen::new(Bind::bound(&mut view), Bind::bound(&mut sort), &[]).layout(StartLayout::Greeting).title("Import").show(ui);
 }
 
-/// An app can write the look of each of these switches itself, and what it writes wins over the switch.
-#[trial]
-fn an_adjustment_sets_the_look_of_a_switch_and_wins_over_it() {
-    for (name, switch, same, drawn) in switches() {
-        let mut changed = false;
-        for (story, make) in fixtures(drawn) {
+/// An app can write the look of an app-wide switch itself: `same` paints on each of `drawn` what `switch` does.
+fn check_switch(switch: Scope, same: Scope, drawn: &[Drawn]) {
+    for part in drawn {
+        for (story, make) in fixtures(*part) {
             let (plain, switched, set) = (paint(&mut make(None)).0, paint(&mut make(Some(switch))).0, paint(&mut make(Some(same))).0);
-            assert!(switched == set, "{name} on {story}: the adjustment paints another look than the switch");
-            changed |= plain != switched;
+            assert!(switched == set, "{story}: the adjustment paints another look than the switch");
+            assert!(plain != switched, "{story}: the switch changes nothing");
         }
-        assert!(changed, "{name} changes nothing");
     }
+}
+
+#[trial]
+fn an_adjustment_sets_the_look_of_zoom_ends() {
+    adjusts!(ZOOM_ENDS: ScrollStyle, |style, cx| {
+        let color = &cx.tokens.color;
+        style.zoom_grips = Some((cx.color(color.surface.chrome), cx.color(color.text.normal), cx.tokens.stroke.thick));
+    });
+    let grips: Scope = |scope| {
+        scope.values.set(ZoomEnds::Grips);
+    };
+    check_switch(grips, ZOOM_ENDS, &["timeline_view", "strip_with_bar"].map(|story| Drawn::Story("TimelineView", story)));
+}
+
+#[trial]
+fn an_adjustment_sets_the_look_of_slight_scroll_fades() {
+    adjusts!(SLIGHT_EDGES: ScrollStyle, |style, cx| {
+        let fade = &mut style.rows_fade;
+        (fade.opacity, fade.length) = (0.3, 6.0);
+        (fade.line, fade.line_width) = (Some(cx.color(cx.tokens.color.line.divider)), cx.tokens.stroke.thin);
+    });
+    let slight: Scope = |scope| {
+        scope.values.set(ScrollFades::Slight);
+    };
+    check_switch(slight, SLIGHT_EDGES, &[LONG_LIST]);
+}
+
+#[trial]
+fn an_adjustment_sets_the_look_of_a_floating_palette() {
+    adjusts!(PALETTE: FloatingGroupStyle, |style, _| style.surface = SurfaceKind::ToolPalette);
+    let palette: Scope = |scope| {
+        scope.values.set(FloatingGroupLook::Palette);
+    };
+    check_switch(palette, PALETTE, &[Drawn::By("FloatingGroup")]);
+}
+
+#[trial]
+fn an_adjustment_sets_the_inset_of_a_greeting() {
+    adjusts!(PAGE_MARGIN: StartScreenStyle, |style, cx| style.page_pad = Vec2::splat(pad_of(cx.tokens, Pad::PageMargin)));
+    let margin: Scope = |scope| {
+        scope.values.set(GreetingInset::PageMargin);
+    };
+    check_switch(margin, PAGE_MARGIN, &[Drawn::Scene(greeting)]);
+}
+
+/// An adjustment sets the room round section rules as the switch does, and what it writes wins over the switch.
+#[trial]
+fn an_adjustment_sets_the_rhythm_of_sections_and_wins_over_the_switch() {
+    adjusts!(SPACED_RULES: ContainerStyle, |style, cx| {
+        (style.rule_lead, style.rule_trail) = (cx.tokens.space.gap.section, cx.tokens.space.gap.row);
+    });
+    let spaced: Scope = |scope| {
+        scope.values.set(SectionRhythm::Spaced);
+    };
+    check_switch(spaced, SPACED_RULES, &[Drawn::Scene(ruled_sections)]);
     let shown = |scope: Scope| paint(&mut Fixture::new(move |ui| with_env(ui, scope, ruled_sections))).0;
     let both: Scope = |scope| {
         ROOM_BEFORE_RULE(scope);
