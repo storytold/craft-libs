@@ -32,6 +32,9 @@ pub struct LinkStyle {
     text: TextLook,
     /// A link standing alone is underlined (`LinkLook::Underlined`).
     underline: bool,
+    /// A disabled link drops its underline, wherever it stands: at high contrast, where its color alone stands only a
+    /// small step from an enabled one's.
+    bare_while_disabled: bool,
 }
 
 /// What `parts` found of a link in a sentence, for `update` and `access`.
@@ -134,10 +137,12 @@ impl Link {
     }
 
     /// The run: the link span alone, underlined unless `style` says not, or the paragraph `before` + link + `after`
-    /// (empty stretches left out), the link always underlined.
-    fn run<'a>(&self, style: &LinkStyle, label: &'a str, (before, after): (&'a str, &'a str)) -> TextRun<'a> {
+    /// (empty stretches left out), the link always underlined. One that is not `enabled` at high contrast is not
+    /// underlined.
+    fn run<'a>(&self, style: &LinkStyle, enabled: bool, label: &'a str, (before, after): (&'a str, &'a str)) -> TextRun<'a> {
         let link = Span::new(label).link();
-        let link = if style.underline || self.sentence.is_some() { link.underline() } else { link };
+        let bare = !enabled && style.bare_while_disabled;
+        let link = if !bare && (style.underline || self.sentence.is_some()) { link.underline() } else { link };
         let spans = [Span::new(before), link, Span::new(after)];
         TextRun::spans(spans.into_iter().filter(|span| span.link || !span.text.is_empty()).collect()).role(self.role).wrap(self.wrap)
     }
@@ -188,7 +193,8 @@ impl Component for Link {
         };
         // On the inverse surface the link reads in the text's own ink, so the underline is its only mark.
         let underline = key.on_inverse || cx.env::<super::LinkLook>() == super::LinkLook::Underlined;
-        LinkStyle { metrics: Metrics::new(), focus: cx.focus_look(), text, underline }
+        let bare_while_disabled = cx.contrast() == craft_theme::Contrast::High;
+        LinkStyle { metrics: Metrics::new(), focus: cx.focus_look(), text, underline, bare_while_disabled }
     }
 
     /// A middle click opens the link in a new tab. In a sentence the node only hovers: its parts take the click.
@@ -202,7 +208,7 @@ impl Component for Link {
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
         let around = self.around(|label| cx.env.resolve(label));
-        let run = self.run(cx.style, cx.resolved.label, stretches(&around));
+        let run = self.run(cx.style, cx.resolved.enabled, cx.resolved.label, stretches(&around));
         // At its least a link that elides is at its readable least.
         if cx.proposal == Proposal::Min && self.cut_first() {
             let least = cx.least(&run);
@@ -218,7 +224,7 @@ impl Component for Link {
         self.laid = Laid::default();
         let around = self.around(|label| cx.env.resolve(label));
         let Some((before, label)) = around.as_ref().map(|(before, _)| (before.as_str(), cx.resolved.label)) else { return };
-        let run = self.run(cx.style, label, stretches(&around));
+        let run = self.run(cx.style, cx.resolved.enabled, label, stretches(&around));
         let layout = cx.layout_at(&run, cx.content_rect.width());
         let from = before.chars().count();
         let chars = from..from + label.chars().count();
@@ -314,7 +320,7 @@ impl Component for Link {
         let color = cx.resolve(&cx.style.text.color);
         let draw = ui.draw();
         let around = self.around(|label| cx.env.resolve(label));
-        let run = self.run(cx.style, cx.resolved.label, stretches(&around)).link_color(color.egui());
+        let run = self.run(cx.style, cx.resolved.enabled, cx.resolved.label, stretches(&around)).link_color(color.egui());
         let layout = draw.layout(&run, cx.content_rect.width());
         draw.galley(origin(cx.content_rect, &cx.flow, &layout), &layout);
     }

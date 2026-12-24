@@ -530,7 +530,9 @@ fn a_picked_segment_has_the_accent_edge_over_a_bevel_at_high_contrast() {
     assert!(standard.bevel.is_some(), "the bevel is painted at standard contrast");
     let disabled = edges(classic(false), Mode::Light, Contrast::High);
     assert!(disabled.picked.is_empty(), "a disabled row at high contrast: {:?}", disabled.picked);
-    assert!(disabled.bevel.is_some(), "the bevel is painted in a disabled row");
+    assert_eq!(disabled.bevel, None, "the broken outline of a disabled row takes the bevel's place at high contrast");
+    let standard = edges(classic(false), Mode::Light, Contrast::Standard);
+    assert!(standard.bevel.is_some(), "the bevel is painted in a disabled row at standard contrast");
 }
 
 /// A picked segment keeps the control edge at standard contrast, and at high contrast in a look other than the accent's.

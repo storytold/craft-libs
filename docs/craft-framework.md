@@ -518,6 +518,8 @@ Accent fills that carry text use the fill pair: the accent moved in lightness on
 
 A disabled component looks one of two ways (`Component::DISABLED`). A control whose look is chrome (a button, a field, a slider) takes its style's Disabled state: `text.disabled` ink and the disabled fills, and the data colours it shows (a tone dot on a picker, a swatch icon, a gradient ramp) paint at `Opacity::DISABLED`, so they dim and keep their hues: its `Draw` paints them so, and so do a content painter's data paths (`ContentPainterCx::data_shapes`, `picture`, `checker`, `ramp`). A component that shows data (a picture, a colour, a plot, a tile), or paints data with a content painter's bare `painter`, declares `DisabledLook::Faded`: step 13 paints its enabled look, faces included, at `Opacity::DISABLED`, so its data dims with the rest. The children it shows stay outside its fade and show their own disabled look.
 
+At high contrast a disabled control also differs in shape. It loses its solid fill and has a broken outline: a surface look that shows an edge draws the outline in place of its edge and bevel, and the paint step draws one around a control that has no edge of its own, along the control's focus shape (`Cx::focus_shape`) or the circle a data control takes its presses in. The outline is in the disabled ink, or in the surface's own ink on an accent fill or a picture. A toggle that is on has a whole line inside the broken one (`SurfaceLook::inner`); a mixed one does not. A knob is hollow, a link has no underline and a disclosure triangle is an outline. A component that paints a part itself calls `Draw::disabled_outline` for a part with an edge, `Draw::disabled_outline_in` for one that needs an ink of its own, and `StyleCx::disabled_surface` for a knob. Standard contrast has none of this.
+
 ### 5.2 Typography
 
 App text maps to the nearest named role. A real new need gets a new role. No role serves a single use.
@@ -610,7 +612,8 @@ Standard contrast follows each theme's design. Derived colours reach the minimum
 | State cue | Accent border of selected controls; selected anchor outline on its fill; curve and channel colours on their plot | none | 4.5:1 |
 | Control edge | Field and button borders, slider tracks | none | 3:1 |
 | Active popup row | The active row of a menu or list popup | 1.12:1 | 3:1 |
-| No rule | Dividers, hover and pressed fills, disabled text and fills | none | none |
+| Disabled text | Disabled text on surfaces and the disabled fill | none | 4.5:1 |
+| No rule | Dividers, hover and pressed fills, disabled fills | none | none |
 | Exempt | Guides, smart guides, path outlines and box lines: bare lines in a colour the user chooses | none | none |
 
 ## 6. Components

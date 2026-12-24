@@ -4,7 +4,7 @@ use super::placement::Sizes;
 use crate::display::divider::SeparatorRule;
 use crate::style::{ComponentStyle, DataColor, Flags, FocusLook, IconLook, StyleColor, StyleCx, SurfaceLook, TextLook};
 use craft_behavior::Metrics;
-use craft_theme::{Contrast, Rgba, Stateful, States, contrast_ratio, identifiable_outline, over};
+use craft_theme::{Contrast, Rgba, Stateful, States, contrast_ratio, ensure_contrast, identifiable_outline, non_text_contrast_min, over};
 
 /// Least contrast ratio of a selected fill on the panel for it to identify the row alone: standard, high.
 const OUTLINE_MIN: (f64, f64) = (3.0, 4.5);
@@ -31,6 +31,8 @@ pub struct ListRowStyle {
     /// The ink of a strong trailing text part by the part's own state (`part_enabled`): none of its own while enabled,
     /// so the part reads in the row's muted ink, and `text.disabled` while disabled.
     pub(super) part_text: Stateful<Option<StyleColor>>,
+    /// The ink of a disabled part by the row's state: `text.disabled`, moved to read on the row's fill at high contrast.
+    pub(super) part_on_fill: Stateful<StyleColor>,
     /// The ink of the fill that replaces the panel under the row (`fill_ink_of`): the selection's, or the accent's on a
     /// command highlight. `None` on a row that sits on the panel or under a hover tint.
     pub(super) fill_ink: Stateful<Option<StyleColor>>,
@@ -421,6 +423,25 @@ pub(super) fn hued_ink(cx: &StyleCx<'_>, hue: crate::style::Hue, surface: Rgba, 
 /// `row_ink` for a base that is already a style colour (a tone). A disabled row's ink is `text.disabled`.
 pub(super) fn row_ink_of(cx: &StyleCx<'_>, base: StyleColor, form: RowForm) -> Stateful<StyleColor> {
     paired_ink(cx, form, base, cx.color(cx.tokens.color.text.disabled), |ink| ink)
+}
+
+/// `text.disabled` on each of the row's fills: at high contrast moved to read there, as a selection's may be darker than
+/// any surface.
+pub(super) fn disabled_ink_on(cx: &StyleCx<'_>, fills: &Stateful<StyleColor>) -> Stateful<StyleColor> {
+    let colors = &cx.tokens.color;
+    let ink = |fill: StyleColor| {
+        cx.color(match cx.contrast() {
+            Contrast::High => {
+                let ground = over(Rgba::from(fill.egui()), colors.surface.panel);
+                ensure_contrast(colors.text.disabled, ground, non_text_contrast_min(Contrast::High))
+            }
+            Contrast::Standard => colors.text.disabled,
+        })
+    };
+    let states = |fills: &States<StyleColor>| States::new(ink(fills.rest), ink(fills.hover), ink(fills.pressed), ink(fills.disabled));
+    let mut inks = Stateful::new(ink(fills.off.rest)).off(states(&fills.off));
+    inks.on = fills.on.as_ref().map(states);
+    fills.when.iter().fold(inks, |inks, (mask, fill)| inks.when(*mask, ink(*fill)))
 }
 
 /// The ink the row's flags pair with a fill that replaces the panel under it, and `None` where the row keeps its base

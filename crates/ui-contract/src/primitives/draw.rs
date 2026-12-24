@@ -736,7 +736,7 @@ impl<'a> Draw<'a> {
     /// the surface (a bar's fill) starts, so it never covers the edge.
     pub fn surface_look(&self, rect: Rect, look: &crate::style::SurfaceLook, state: &crate::style::StateSet) -> Rect {
         let ppp = self.painter.pixels_per_point();
-        self.painter.extend(surface_look_shapes(self.env.tokens, look, state, rect, self.env.direction, ppp));
+        self.painter.extend(surface_look_shapes(self.env.tokens, look, state, rect, self.env.direction, self.env.ink, ppp));
         look.content_rect(self.env.tokens, state, rect, ppp)
     }
 
@@ -929,6 +929,25 @@ impl<'a> Draw<'a> {
     pub fn dashed(&self, path: &[Pos2], pattern: Dashes, width: impl Into<DataStrokeWidth>, color: impl Into<StrokeColor>) {
         let line = self.line(width.into(), color.into());
         self.painter.extend(super::kit::dashed(path, pattern, line.width, line.color, self.painter.clip_rect()));
+    }
+
+    /// The broken outline of a part a component paints itself (a lamp), inside `rect`, where `state` is disabled at high
+    /// contrast: in `text.disabled`, or in the surface's ink on an accent fill or a picture.
+    /// Returns whether it applies there: the caller paints the part's ordinary edge when it does not.
+    pub fn disabled_outline(&self, rect: Rect, radius: impl Into<CornerRadius>, state: &crate::style::StateSet) -> bool {
+        self.disabled_outline_in(rect, radius, state, super::DisabledOutline::ink(self.env.tokens, self.env.ink))
+    }
+
+    /// [`disabled_outline`](Self::disabled_outline) in `ink`, for a part on a fill where the panel's disabled ink may not
+    /// read, such as the accent under the disabled half of a split button.
+    pub fn disabled_outline_in(&self, rect: Rect, radius: impl Into<CornerRadius>, state: &crate::style::StateSet, ink: StyleColor) -> bool {
+        let tokens = self.env.tokens;
+        let applies = super::DisabledOutline::applies(tokens, state);
+        if applies {
+            let shape = PaintShape::Rect(rect, radius.into());
+            self.painter.extend(super::DisabledOutline::shapes(tokens, ink, &shape, self.painter.pixels_per_point()));
+        }
+        applies
     }
 
     /// The theme's dash pattern: `stroke.dash` dashes with `stroke.dash_gap` gaps.
@@ -1287,13 +1306,17 @@ pub(super) fn faded_painter(painter: &Painter, share: f32) -> Painter {
 
 /// The shapes of `look` over `rect` in `state`: the kind's surface (its edge and bevel) with the state fill, or the
 /// fill alone without a kind, then the state border and the inner line. A ring that shows in `state` takes the outer
-/// edge, and the rest stands inside it ([`SurfaceLook::edges`](crate::style::SurfaceLook::edges)).
+/// edge, and the rest stands inside it ([`SurfaceLook::edges`](crate::style::SurfaceLook::edges)). At high contrast a
+/// disabled look that shows any edge draws its fill and one broken outline in place of them all, in the ink that reads
+/// on a surface of ink `host`; an inner line that shows stays, whole and two hairlines inside it, and both take its color
+/// unless a clear fill shows a `host` that color does not read on.
 pub(crate) fn surface_look_shapes(
     tokens: &UiTokens,
     look: &crate::style::SurfaceLook,
     state: &crate::style::StateSet,
     rect: Rect,
     direction: Direction,
+    host: Ink,
     ppp: f32,
 ) -> Vec<egui::Shape> {
     let fill = state.resolve(&look.fill);
@@ -1301,6 +1324,20 @@ pub(crate) fn surface_look_shapes(
     // A kind's surface lies on the pixel grid, so the lines over it do too and a state line covers a bevel ring exactly.
     let outer = if style.is_some() { rect.round_to_pixels(ppp) } else { rect };
     let outer_radius = look.corners.apply(look.radius, direction);
+    if super::DisabledOutline::applies(tokens, state) && look.shows_edge(tokens, state, ppp) {
+        let radius = style.map_or(outer_radius, |style| look.corners.apply(style.radius, direction));
+        let mut shapes = super::StateLayer::shapes(super::StateLayerKind::Fill, fill, outer, radius, 0.0);
+        // Neither line reads in the inner line's own color where a clear fill shows the host's.
+        let inner = look.disabled_inner(state);
+        let own = inner.filter(|_| !super::DisabledOutline::shows_host(fill, host));
+        let ink = own.unwrap_or_else(|| super::DisabledOutline::ink_on(tokens, fill, host));
+        shapes.extend(super::DisabledOutline::shapes(tokens, ink, &PaintShape::Rect(outer, radius), ppp));
+        if inner.is_some() {
+            let (line, inset) = (tokens.stroke.thin, 2.0 * tokens.stroke.thin);
+            shapes.extend(super::StateLayer::shapes(super::StateLayerKind::Outline, ink, outer.shrink(inset), shrink_radius(radius, inset), line));
+        }
+        return shapes;
+    }
     let inset = if ring.is_some() { look.ring_width } else { 0.0 };
     let (rect, radius) = (outer.shrink(inset), shrink_radius(outer_radius, inset));
     let mut shapes = match style {
