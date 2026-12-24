@@ -401,6 +401,49 @@ fn a_saved_font_outside_the_confined_folders_is_left_out() {
     assert!(start(true).is_empty());
 }
 
+/// The path of a file in a confined folder can lead to another file of that folder between the scan's look at it and the
+/// open that checks where it is: the faces remembered of the first one are not those of the second.
+#[cfg(unix)]
+#[test]
+fn a_confined_font_replaced_before_it_is_opened_is_read() {
+    let root = temp("list-confined-replaced");
+    let _remove = RemoveOnDrop(root.clone());
+    let picked = root.join("picked");
+    let (file, other) = (picked.join("Font.ttf"), root.join("other"));
+    let start = || {
+        let catalog = plain(&root);
+        catalog.set_app_dirs(vec![picked.clone()]);
+        catalog.set_confined_dirs(vec![picked.clone()]);
+        launch(catalog, &root)
+    };
+    // Puts a font with this name in the place of the file, once the next scan has looked at the file.
+    let replace_with = |family: &'static str, later: Duration| {
+        write(&other, font(&spec(family, "Regular", 400)));
+        let modified = std::fs::metadata(&file).unwrap().modified().unwrap();
+        std::fs::File::options().write(true).open(&other).unwrap().set_modified(modified + later).unwrap();
+        assert_eq!(std::fs::metadata(&other).unwrap().len(), std::fs::metadata(&file).unwrap().len());
+        let (file, other) = (file.clone(), other.clone());
+        saved::AFTER_LOOK.set(Some(Box::new(move || std::fs::rename(&other, &file).unwrap())));
+    };
+    write(&file, font(&spec("One", "Regular", 400)));
+    assert_eq!(&*start().families(), ["One"]);
+
+    // Of one size and modification time: its number and change time tell.
+    replace_with("Two", Duration::ZERO);
+    let catalog = start();
+    assert!(saved::AFTER_LOOK.take().is_none(), "the scan ran the swap");
+    assert_eq!(&*catalog.families(), ["Two"], "the faces of the list are not used");
+
+    // Also for the faces that an earlier scan of the same launch read.
+    replace_with("Six", Duration::from_secs(2));
+    catalog.rescan();
+    assert!(saved::AFTER_LOOK.take().is_none(), "the rescan ran the swap");
+    assert_eq!(&*catalog.families(), ["Six"]);
+    files_read(&root);
+    catalog.rescan();
+    assert!(files_read(&root).is_empty(), "the file is remembered as the one that was read");
+}
+
 /// A file in a font folder without a font's name is read only while a lister names it, also when the list has it.
 #[test]
 fn a_saved_file_that_is_no_longer_named_as_a_font_is_left_out() {
@@ -437,12 +480,17 @@ fn only_the_user_can_read_the_list() {
     catalog.rescan();
     assert_eq!(others(&list_file(&root)), 0);
 
-    // A link in its place is replaced and not written through.
+    // A link in its place is replaced and not read or written through, and what it leads to keeps its permissions, also
+    // when that is a list.
     let shared = root.join("shared.bin");
-    std::fs::write(&shared, b"theirs").unwrap();
-    std::fs::remove_file(list_file(&root)).unwrap();
+    std::fs::rename(list_file(&root), &shared).unwrap();
+    std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(0o644)).unwrap();
     std::os::unix::fs::symlink(&shared, list_file(&root)).unwrap();
+    assert!(saved::read(&list_dir(&root)).is_none());
+    assert_eq!(others(&shared), 0o044);
+    std::fs::write(&shared, b"theirs").unwrap();
     launch(plain(&root), &root);
+    assert_eq!(others(&shared), 0o044);
     assert!(std::fs::symlink_metadata(list_file(&root)).unwrap().is_file());
     assert_eq!(std::fs::read(&shared).unwrap(), b"theirs");
 }

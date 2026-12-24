@@ -2317,16 +2317,27 @@ impl Walk {
         let confinement = self.confinement.as_ref().filter(|_| *confined);
         // Only regular files: opening a FIFO named like a font blocks until something writes to it.
         let meta = std::fs::metadata(path).ok().filter(std::fs::Metadata::is_file)?;
-        let stamp = FileStamp::of(&meta);
+        let mut stamp = FileStamp::of(&meta);
         let hidden = hide_unnamed && *source == Source::System && !self.is_named(key);
+        #[cfg(test)]
+        saved::looked();
         let unchanged = cached.is_some_and(|c| {
-            !c.unopened
-                && c.len == stamp.len
-                && c.modified == stamp.modified
-                && c.recalled.is_none_or(|file| file.is_still(&meta))
-                && c.faces.first().is_none_or(|face| face.info.indexed_stamp.for_fallback().is_some() && face.info.confinement() == confinement)
-                // A confined file is opened again too: its path can lead elsewhere since the walk.
-                && (confinement.is_none() || open_font(path, confinement).is_ok())
+            let is_that_file = |meta: &std::fs::Metadata| {
+                FileStamp::of(meta) == FileStamp { len: c.len, modified: c.modified } && c.recalled.is_none_or(|file| file.is_still(meta))
+            };
+            let remembered = !c.unopened
+                && is_that_file(&meta)
+                && c.faces.first().is_none_or(|face| face.info.indexed_stamp.for_fallback().is_some() && face.info.confinement() == confinement);
+            if !remembered || confinement.is_none() {
+                return remembered;
+            }
+            // A confined file is opened again too: its path can lead elsewhere since the walk, also to another file of
+            // its folders. That one is then the file to read and remember.
+            let opened = open_font(path, confinement).ok().and_then(|file| file.metadata().ok());
+            opened.is_some_and(|opened| {
+                stamp = FileStamp::of(&opened);
+                is_that_file(&opened)
+            })
         });
         let found = if unchanged {
             Faces::Unchanged

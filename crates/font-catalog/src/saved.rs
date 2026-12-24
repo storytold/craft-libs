@@ -112,11 +112,21 @@ thread_local! {
 thread_local! {
     /// Run once by this thread's next scan, after it has noted which files are there and before it opens one.
     pub(crate) static AFTER_RECALL: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
+    /// Run once by this thread's next scan, after it has looked at the metadata of a file whose faces it may remember
+    /// and before it opens that file.
+    pub(crate) static AFTER_LOOK: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
 }
 
 #[cfg(test)]
 pub(crate) fn recalled() {
     if let Some(step) = AFTER_RECALL.take() {
+        step();
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn looked() {
+    if let Some(step) = AFTER_LOOK.take() {
         step();
     }
 }
@@ -159,7 +169,9 @@ impl Identity {
         Self { len: meta.len(), modified: meta.modified().ok().map(nanos), changed, id }
     }
 
-    /// Whether `meta` is still that of this file in this state, as far as metadata alone tells.
+    /// Whether `meta` is still that of this file in this state, as far as metadata alone tells. On Windows that leaves
+    /// out the change time, which takes opening the file; [`Self::of`] compares it when the next launch takes the faces
+    /// from the list.
     pub(crate) fn is_still(&self, meta: &Metadata) -> bool {
         let now = Self::told_by(meta);
         now == Self { changed: now.changed.and(self.changed), ..*self }
@@ -295,14 +307,30 @@ fn make_private(file: &std::fs::File) -> io::Result<()> {
     }
 }
 
+/// Opens the list at `path`; an error when a link or another thing than a file is there. On Unix the open itself refuses
+/// a link, so one put there at any moment leads to no other file, and it waits for no writer of a named pipe.
+fn open_list(path: &Path) -> io::Result<std::fs::File> {
+    let not_a_file = || io::Error::new(io::ErrorKind::InvalidInput, "not a regular file");
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use rustix::fs::OFlags;
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.custom_flags((OFlags::NOFOLLOW | OFlags::NONBLOCK).bits().cast_signed());
+    }
+    #[cfg(not(unix))]
+    if !std::fs::symlink_metadata(path)?.is_file() {
+        return Err(not_a_file());
+    }
+    let file = options.open(path)?;
+    if file.metadata()?.is_file() { Ok(file) } else { Err(not_a_file()) }
+}
+
 /// The bytes of the list in `dir`; `None` when there is none, one larger than [`MAX_LIST`], or a link in its place.
 pub(crate) fn read(dir: &Path) -> Option<Vec<u8>> {
     use std::io::Read as _;
-    let path = dir.join(LIST_FILE);
-    if !std::fs::symlink_metadata(&path).ok()?.is_file() {
-        return None;
-    }
-    let file = crate::catalog::open_font_file(&path).ok()?;
+    let file = open_list(&dir.join(LIST_FILE)).ok()?;
     let limit = MAX_LIST as u64;
     let meta = file.metadata().ok()?;
     if meta.len() > limit {
@@ -351,7 +379,7 @@ pub(crate) fn write(dir: &Path, bytes: &[u8]) -> io::Result<()> {
     // A replaced file keeps its permissions, and a link is written through: neither may be left at the list's place. A
     // list that can be made private stays there until the new one replaces it.
     if let Ok(meta) = std::fs::symlink_metadata(&path)
-        && (!meta.is_file() || is_open_to_others(&meta) && std::fs::File::open(&path).and_then(|list| make_private(&list)).is_err())
+        && (!meta.is_file() || is_open_to_others(&meta) && open_list(&path).and_then(|list| make_private(&list)).is_err())
     {
         std::fs::remove_file(&path)?;
     }
