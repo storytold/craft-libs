@@ -71,7 +71,7 @@ fn the_public_queue_reports_the_raw_save_path() {
     dialogs.show_pending(NONE);
     let (_, reply) = shown.borrow_mut().remove(0);
     let raw = Answer::Saved { path: "/scratch/drawing.svg".into(), filter: Some(0) };
-    reply.send(DialogAnswer { answer: raw.clone(), settled_portal_path: Some("/scratch/drawing.svg.png".into()) });
+    reply.send(DialogAnswer { answer: raw.clone(), settled_portal_path: Some("/scratch/drawing.svg.png".into()), given: None });
     assert_eq!(answered(&mut dialogs), [("save".to_owned(), raw)]);
 }
 

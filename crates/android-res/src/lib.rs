@@ -4,6 +4,7 @@ pub mod axml;
 mod bytes;
 #[cfg(test)]
 mod fixtures;
+mod visits;
 
 /// Failure to decode the Android wire format.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
