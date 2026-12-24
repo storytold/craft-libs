@@ -896,6 +896,31 @@ fn bring_to_front_takes_a_path_into_an_empty_top_level_layer_showing_effects() {
     assert_eq!(layer_drop(&take(&app)), Some((vec![path], upper, LayerPosition::Into, false)));
 }
 
+/// Send to Back takes a path into the last top-level layer when that layer shows only its effects rows: an empty layer,
+/// and a closed one that holds a path. Below an open layer's paths it still lands after the last of them.
+#[trial]
+fn send_to_back_takes_a_path_into_the_last_top_level_layer_showing_effects() {
+    for (holds, open) in [(false, false), (true, false), (true, true)] {
+        let mut tree = FakeLayers::default();
+        tree.layers_on_top = true;
+        let upper = tree.add(None, LayerInfo::new("Upper", LayerKind::Layer), true);
+        let path = tree.add(Some(upper), LayerInfo::new("Path", LayerKind::Path), false);
+        let lower = tree.add(None, LayerInfo::new("Lower", LayerKind::Layer), open);
+        tree.layer_mut(lower).info.has_effects = true;
+        tree.layer_mut(lower).effects_open = true;
+        tree.layer_mut(lower).effects = Some(effects(&["Drop Shadow", "Stroke"]));
+        let held = holds.then(|| tree.add(Some(lower), LayerInfo::new("Held", LayerKind::Path), false));
+        let landed = held.filter(|_| open).map_or((lower, LayerPosition::Into), |held| (held, LayerPosition::After));
+        let (mut fixture, app) = rig(tree);
+        assert!(fixture.by_label("Effects").is_some(), "the effects rows are visible");
+        let at = row(&fixture, "Path").center();
+        fixture.click_at(at).settle();
+        take(&app);
+        fixture.key(Key::OpenBracket, Modifiers::COMMAND | Modifiers::SHIFT).settle();
+        assert_eq!(layer_drop(&take(&app)), Some((vec![path], landed.0, landed.1, false)), "holds a path: {holds}, open: {open}");
+    }
+}
+
 /// With a top-level layer and a row of another layer selected, a stacking key does not take the layer into itself.
 #[trial]
 fn bring_to_front_of_a_layer_and_a_row_does_not_put_the_layer_in_itself() {

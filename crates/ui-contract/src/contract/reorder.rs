@@ -240,13 +240,21 @@ pub struct KeyGap {
 }
 
 /// `gap` for items that cannot lie at the top level: before a root row it is the first place inside that row, and after
-/// the last row the last place inside the last root. `None` where that root row does not allow a drop inside it.
+/// the last row the last place inside the last root. A last root that shows only its own parts below it
+/// ([`NavOutline::is_part`]: a closed or empty layer's effects) takes the items at its first place, right below its
+/// row. `None` where that root row does not allow a drop inside it.
 pub fn key_gap_below_top(outline: &dyn NavOutline, gap: KeyGap) -> Option<KeyGap> {
     if gap.parent.is_some() {
         return Some(gap);
     }
     let last = outline.len().checked_sub(1)?;
-    let (root, insert) = if gap.insert <= last { (gap.insert, gap.insert + 1) } else { (holder_below(outline, last, 1)?, gap.insert) };
+    let (root, insert) = if gap.insert <= last {
+        (gap.insert, gap.insert + 1)
+    } else {
+        let root = holder_below(outline, last, 1)?;
+        let only_parts = outline.is_part(last) && parent_of(outline, last) == Some(root);
+        (root, if only_parts { root + 1 } else { gap.insert })
+    };
     outline.allows_center_drop(root).then_some(KeyGap { insert, parent: Some(root) })
 }
 

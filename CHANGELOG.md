@@ -4,6 +4,10 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-contract: Send to Back takes a row into a last layer that shows its effects
+
+- Where rows may not lie at the top level, Send to Back takes a row into the last top-level layer when that layer is empty or closed and shows its effects rows. The key did nothing there before.
+
 ### craft-dialogs: a file dialog that can't be used no longer asks for Linux packages on macOS and Windows
 
 - `UnavailableWords::sentence` names the packages to install (xdg-desktop-portal, libdbus, zenity) only on Linux and the
