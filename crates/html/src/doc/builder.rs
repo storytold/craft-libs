@@ -48,6 +48,10 @@ struct El {
     page_break_after: bool,
     /// Li: a paragraph of this item was already emitted.
     used: bool,
+    /// An inline element CSS `display` makes a block.
+    css_block: bool,
+    /// An `inline-*` or `table-cell` box: a block inside it stays on its line.
+    inline_box: bool,
 }
 
 struct TableB {
@@ -385,13 +389,7 @@ impl Sheet {
 /// selectors aren't simple (descendants, pseudo-classes, attributes…) are skipped.
 pub(super) fn parse_sheet(css: &str, out: &mut Sheet) {
     // Comments go, as do the `<!-- -->` old pages hide their styles in.
-    let mut text = String::with_capacity(css.len());
-    let mut rest = css;
-    while let Some(i) = rest.find("/*") {
-        text.push_str(rest.get(..i).unwrap_or(""));
-        rest = rest.get(i + 2..).and_then(|r| r.find("*/").and_then(|j| r.get(j + 2..))).unwrap_or("");
-    }
-    text.push_str(rest);
+    let text = strip_comments(css);
     let text = text.replace("<!--", " ").replace("-->", " ");
     let mut rest = text.as_str();
     while let Some(open) = rest.find('{') {
@@ -432,6 +430,23 @@ pub(super) fn parse_sheet(css: &str, out: &mut Sheet) {
     }
 }
 
+/// `css` without its comments. One between two identifier characters leaves a space, so that
+/// `bl/**/ock` stays two tokens while `span/**/.t` stays one selector.
+fn strip_comments(css: &str) -> String {
+    let ident = |c: char| !c.is_ascii() || c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '\\');
+    let mut text = String::with_capacity(css.len());
+    let mut rest = css;
+    while let Some(i) = rest.find("/*") {
+        text.push_str(rest.get(..i).unwrap_or(""));
+        rest = rest.get(i + 2..).and_then(|r| r.find("*/").and_then(|j| r.get(j + 2..))).unwrap_or("");
+        if text.ends_with(ident) && rest.starts_with(ident) {
+            text.push(' ');
+        }
+    }
+    text.push_str(rest);
+    text
+}
+
 /// `p`, `.note`, `p.note.wide` or `*`: (element name, classes). Class names may start with a
 /// digit (`.000003`): browsers drop such a rule, but Word's HTML import applies it, and
 /// converters write them.
@@ -461,7 +476,8 @@ impl Builder<'_> {
     /// then its `style` attribute (later declarations win).
     fn css_of(&mut self, name: &str, attrs: &[(String, String)]) -> String {
         // The `style` attribute's first declarations always fit in what is read of the result.
-        let inline: Vec<&str> = attr(attrs, "style").unwrap_or("").split(';').take(INLINE_DECLS).collect();
+        let style = strip_comments(attr(attrs, "style").unwrap_or(""));
+        let inline: Vec<&str> = style.split(';').take(INLINE_DECLS).collect();
         let inline = inline.join(";");
         let sheet = &self.sheet;
         if sheet.rules.is_empty() || self.css_work == 0 {
@@ -631,7 +647,7 @@ impl<'r> Builder<'r> {
                 .stack
                 .iter()
                 .rev()
-                .take_while(|e| e.kind == ElKind::Inline)
+                .take_while(|e| e.kind == ElKind::Inline || e.css_block)
                 .find(|e| e.spacing.before.is_some() || e.spacing.after.is_some())
                 .map(|e| (e.spacing.before, e.spacing.after));
             for (i, e) in self.stack.iter().enumerate().rev() {
@@ -668,8 +684,18 @@ impl<'r> Builder<'r> {
                     p.align = e.align;
                 }
                 // Margins belong to the paragraph's own block, not to those around it.
+                // A block CSS `display` makes also keeps those of the block it splits.
                 if !spaced && e.kind != ElKind::Inline {
-                    p.spacing = e.spacing;
+                    let (own, outer) = (&mut p.spacing, e.spacing);
+                    own.before = own.before.or(outer.before);
+                    own.after = own.after.or(outer.after);
+                    own.line = own.line.or(outer.line);
+                    own.left = own.left.or(outer.left);
+                    own.right = own.right.or(outer.right);
+                    own.first = own.first.or(outer.first);
+                    if e.css_block {
+                        continue;
+                    }
                     if self.page {
                         // Word opens a page's paragraphs with single lines; a margin a span
                         // states replaces the one its paragraph states, and one the paragraph
@@ -687,7 +713,7 @@ impl<'r> Builder<'r> {
             }
             // Page text without a block of its own (straight in a cell) is single-spaced too.
             if self.page && !spaced {
-                p.spacing.line = Some(LineSpacing::Multiple(1.0));
+                p.spacing.line = p.spacing.line.or(Some(LineSpacing::Multiple(1.0)));
             }
             if let (Some((o, _)), Some(li)) = (list_level, li_at) {
                 p.list = Some(ListInfo { ordered: o, level: lists.saturating_sub(1).min(8) as u8, start: 1, ..Default::default() });
@@ -721,6 +747,22 @@ impl<'r> Builder<'r> {
         }
         let n = self.containers.len() - 1;
         &mut self.containers[n]
+    }
+
+    /// Ends the paragraph where CSS `display` starts or ends a block. Anchors alone don't make
+    /// one: they stay for the text that follows.
+    fn break_for_display(&mut self) {
+        let anchors_only = self.para.as_ref().is_some_and(|p| {
+            p.inlines.iter().any(|i| matches!(i, Inline::Anchor(_)))
+                && p.inlines.iter().all(|i| match i {
+                    Inline::Anchor(_) => true,
+                    Inline::Text(t, _) => t.trim_matches([' ', '\t', '\r', '\n']).is_empty(),
+                    _ => false,
+                })
+        });
+        if !anchors_only {
+            self.flush();
+        }
     }
 
     fn flush(&mut self) {
@@ -920,7 +962,9 @@ impl<'r> Builder<'r> {
         if e.page_break_after || e.page_break {
             self.pending_page_break = true;
         }
-        if e.kind != ElKind::Inline {
+        if e.css_block {
+            self.break_for_display();
+        } else if e.kind != ElKind::Inline {
             self.flush();
         }
         match e.kind {
@@ -1300,12 +1344,8 @@ impl<'r> Builder<'r> {
         let is_table_part = matches!(name, "tr" | "td" | "th");
         let in_table = self.tables.len() < model::MAX_DEPTH;
         self.close_implicitly(name, is_table_part);
-        if name == "a"
-            && !self.in_head()
-            && let Some(id) = attr(attrs, "id").or_else(|| attr(attrs, "name")).filter(|s| !s.is_empty())
-        {
-            self.start_para().inlines.push(Inline::Anchor(id.to_string()));
-        }
+        let id = if name == "a" && !self.in_head() { attr(attrs, "id").or_else(|| attr(attrs, "name")).filter(|s| !s.is_empty()) } else { None };
+        let mut anchor = id.map(|id| Inline::Anchor(id.to_string()));
         if self.start_special(name, attrs) {
             return;
         }
@@ -1313,6 +1353,9 @@ impl<'r> Builder<'r> {
             return;
         }
         if self.stack.len() >= MAX_STACK {
+            if let Some(a) = anchor {
+                self.start_para().inlines.push(a);
+            }
             return;
         }
         let mut kind = block_kind(name).unwrap_or(ElKind::Inline);
@@ -1327,6 +1370,19 @@ impl<'r> Builder<'r> {
         }
         let css = self.css_of(name, attrs);
         let ElementStyle { mut fmt, block_background, align, preserve, page_break, page_break_after } = self.element_style(name, attrs, kind, &css);
+        let display = decls(&css).filter(|(k, _)| k == "display").last().map(|(_, v)| v.to_ascii_lowercase()).unwrap_or_default();
+        let inline_box = display.contains("inline-") || display.starts_with("inline ") || display == "table-cell";
+        // `<span style="display: block">` starts and ends a paragraph, as a `div` does. It is
+        // styled above as the inline element it is: it keeps its link, highlight and shading.
+        let css_block = kind == ElKind::Inline
+            && display == "block"
+            && !self.stack.iter().rev().take_while(|e| !matches!(e.kind, ElKind::Cell | ElKind::Table)).any(|e| e.inline_box);
+        if css_block {
+            kind = ElKind::Block;
+            self.break_for_display();
+        } else if let Some(a) = anchor.take() {
+            self.start_para().inlines.push(a);
+        }
         match kind {
             ElKind::Table => self.tables.push(TableB {
                 rows: Vec::new(),
@@ -1431,7 +1487,13 @@ impl<'r> Builder<'r> {
             page_break,
             page_break_after,
             used: false,
+            css_block,
+            inline_box,
         });
+        // A block's anchor goes into the paragraph the block starts.
+        if let Some(a) = anchor {
+            self.start_para().inlines.push(a);
+        }
     }
 
     pub(super) fn end(&mut self, name: &str) {
