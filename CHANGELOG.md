@@ -1369,6 +1369,10 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 - `CharacterControls::language_mixed_label` sets the word the Language select shows, and reads as its value, while
   the selected text mixes languages; the other selects keep theirs.
+- `TextStylesPanel::layer_clicks` makes Shift-click on a row apply the style and keep the overrides, as a click does
+  (with `highlighting` it still selects a range), and Alt-click do nothing, for a type target that is a whole layer.
+  `alt_click_tip(false)` leaves Alt-click out of the rows' descriptions. Both keep the panel as it was unless an app
+  sets them.
 - `TextStylesPanel::redefine_unchanged` sets where Redefine is on offer while the text overrides nothing of its style:
   on the footer button and in the panel menu (the default, as before), in the panel menu only, or in neither.
 
