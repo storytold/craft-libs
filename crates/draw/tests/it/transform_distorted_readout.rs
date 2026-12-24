@@ -224,6 +224,21 @@ fn a_typed_v_skew_of_a_distorted_box_stays_when_the_box_is_only_turned() {
 }
 
 #[trial]
+fn a_typed_v_skew_of_a_distorted_box_stays_when_the_box_is_only_scaled() {
+    for (kx, ky) in [(1.5, 1.0), (1.0, 0.6), (-0.8, 1.3)] {
+        let mut s = session();
+        drag(&mut s, [(100.0, 50.0), STAY, STAY, STAY]);
+        type_fields(&mut s, |to| to.skew_v = 10.0);
+        let scaled = s.state().scaled_about_pivot(kx, ky);
+        drag_to(&mut s, &[scaled]);
+        assert_eq!(s.skew_v(), 10.0, "scaled by {kx} and {ky}");
+        // A corner pulled out of the scaled box leans it anew.
+        drag(&mut s, [STAY, STAY, (90.0, 40.0), STAY]);
+        assert_eq!(s.skew_v(), 0.0, "distorted after a scale by {kx} and {ky}");
+    }
+}
+
+#[trial]
 fn a_drag_reads_the_same_whatever_way_the_pointer_took() {
     let start = *session().state();
     let slid = offset(&start, [STAY, (0.0, 50.0), (0.0, 50.0), STAY]);

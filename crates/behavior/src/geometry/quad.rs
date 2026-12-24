@@ -1000,7 +1000,7 @@ impl BoxState {
         // Asked of the corners, since a box with a side of no length has no lean to compare: moved or just collapsed, it
         // keeps its skew.
         let only_moved = self.quad.iter().zip(before.quad).all(|(now, was)| (*now - was - by).hypot() <= rounding);
-        let leaned_as_before = only_moved || self.sides().is_none() || self.leans_like(before);
+        let leaned_as_before = only_moved || self.sides().is_none() || self.leans_like(before) || self.is_scaled_from(before);
         if self.is_square_cornered() {
             return if leaned_as_before { Reading { half_turn: false, ..held } } else { Reading::default() };
         }
@@ -1031,6 +1031,14 @@ impl BoxState {
         let (Some(a), Some(b)) = (lean(self), lean(other)) else { return false };
         // A side scaled past nothing points the other way.
         (a - b).hypot().min((a + b).hypot()) <= 1e-9
+    }
+
+    /// Whether scaling `before` along its own axes gives this box: its corners are an upright rectangle in the unit square
+    /// of `before`. A distorted box keeps its perspective when scaled, so its [`distortion`](Self::distortion) changes.
+    fn is_scaled_from(&self, before: &BoxState) -> bool {
+        let Some(inverse) = Homography::unit_to_quad(before.quad).and_then(|h| h.inverse()) else { return false };
+        let [a, b, c, d] = self.quad.map(|corner| inverse.apply(corner));
+        [a.y - b.y, d.y - c.y, a.x - d.x, b.x - c.x].iter().all(|off| off.abs() <= 1e-7)
     }
 
     /// Where the bottom right corner is, counted in the top and the left side from the top left corner: (1, 1) in a
