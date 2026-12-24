@@ -524,16 +524,22 @@ struct WeightHost {
     weight: f64,
     look: ShapeAppearance,
     alerts: Vec<RangeAlert>,
+    invalid: Vec<RangeAlert>,
 }
 
 /// A fixture with the Line tool's options bar over a weight of `weight`.
 #[allow(clippy::field_reassign_with_default, reason = "ShapeToolSettings is non_exhaustive: no struct literal outside its crate")]
 fn line_bar(weight: f64) -> (Fixture, Rc<RefCell<WeightHost>>) {
-    let host = Rc::new(RefCell::new(WeightHost { weight, look: ShapeAppearance::new(Paint::None, Paint::None, 2.0), alerts: Vec::new() }));
+    let host = Rc::new(RefCell::new(WeightHost {
+        weight,
+        look: ShapeAppearance::new(Paint::None, Paint::None, 2.0),
+        alerts: Vec::new(),
+        invalid: Vec::new(),
+    }));
     let shown = Rc::clone(&host);
     let mut fixture = Fixture::new(move |ui| {
         let mut held = shown.borrow_mut();
-        let WeightHost { weight, look, alerts } = &mut *held;
+        let WeightHost { weight, look, alerts, invalid } = &mut *held;
         note_mark(ui);
         let mut settings = ShapeToolSettings::default();
         settings.line_weight = *weight;
@@ -543,6 +549,7 @@ fn line_bar(weight: f64) -> (Fixture, Rc<RefCell<WeightHost>>) {
             *weight = *next;
         }
         alerts.extend(out.out_of_range);
+        invalid.extend(out.invalid_entry);
     });
     fixture.settle();
     (fixture, host)
@@ -574,6 +581,22 @@ fn star_points_take_3_to_20_and_polygon_sides_keep_3_to_100() {
     type_into(&mut fixture, "Sides", "101");
     assert_eq!(host.borrow().settings.sides, 100, "polygon: 101 keeps 100");
     assert_eq!(host.borrow().alerts.last().map(|a| a.range.clone()), Some(3.0..=100.0), "polygon: the alert names 3 to 100");
+}
+
+/// photocraft#28395: the bar's Weight keeps the number in front of text it cannot read, or the weight from before the
+/// edit when it begins with none, and reports the entry once and never as a range.
+#[trial]
+fn the_bar_s_weight_reports_text_it_cannot_read_and_keeps_its_leading_number() {
+    let (mut fixture, host) = line_bar(10.0);
+    for (count, (text, kept)) in [("50%", 50.0), ("abc", 50.0), ("7 up", 7.0)].into_iter().enumerate() {
+        type_into(&mut fixture, "Weight", text);
+        let host = host.borrow();
+        assert_eq!((host.weight, host.invalid.len()), (kept, count + 1), "{text}: kept, with one invalid entry");
+        assert!(host.alerts.is_empty(), "{text}: no range alert");
+        assert_eq!(host.invalid[count].range, 0.0..=1000.0, "{text}: the entry names the field's range");
+    }
+    type_into(&mut fixture, "Weight", "25");
+    assert_eq!((host.borrow().weight, host.borrow().invalid.len()), (25.0, 3), "a number reports nothing");
 }
 
 #[trial]

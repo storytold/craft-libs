@@ -4,14 +4,6 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
-### craft-behavior, craft-draw: the Shape bar reports text its length fields cannot read
-
-- The Shape bar's stroke width, Radius and Weight read the locale's decimal mark only, so `1.000` is no thousand under a
-  decimal comma. Text they cannot read keeps the number it begins with, or the value from before the edit, and
-  `ShapeBarOutput::invalid_entry` reports it when it commits (storytold/photocraft#28395). `StrokeCells` does the same
-  with `StrokeCells::invalid_entries`, off by default; the Shape panel is unchanged.
-- `NumberCodec::keeps_leading_number`, off by default, and `Reader::leading_number` read that number.
-
 ### craft-font-catalog: a link put in a confined folder after the scan gives no font from outside it
 
 - A font file found in a folder set with `Catalog::set_confined_dirs` is checked again once it is open, by the scan and
@@ -672,6 +664,14 @@ even when the embedding binary disables defaults.
   `commit_typed`): a drag that starts on a scrub source, such as the side label of a field with `scrub_by_label()`,
   first applies a valid typed but uncommitted value as its own edit, so the scrub steps from it and not from the
   applied value, and a preset pick ends a typed but uncommitted entry. Fields without `commit_typed` are unchanged.
+
+### craft-behavior, craft-draw: the Shape bar reports text its length fields cannot read
+
+- The Shape bar's stroke width, Radius and Weight read the locale's decimal mark only, so `1.000` is no thousand under a
+  decimal comma. Text they cannot read keeps the number it begins with, or the value from before the edit, and
+  `ShapeBarOutput::invalid_entry` reports it when it commits (storytold/photocraft#28395). `StrokeCells` does the same
+  with `StrokeCells::invalid_entries`, off by default; the Shape panel is unchanged.
+- `NumberCodec::keeps_leading_number`, off by default, and `Reader::leading_number` read that number.
 
 ### craft-ui-contract: a layer that resizes by its corners only
 
