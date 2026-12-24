@@ -2365,10 +2365,14 @@ name = "craft-cloud-local"
 version = "0.1.0"
 dependencies = [
  "cap-std",
+ "craft-atomic",
  "craft-cloud",
  "craft-ui",
+ "craft-win32",
  "egui",
+ "rustix 1.1.6",
  "tempfile",
+ "winx",
 ]
 
 [[package]]
