@@ -1,11 +1,13 @@
 //! A record store for trials of the order of draft writes: it keeps the revision of each record, reports every write,
 //! removal, wait and deferred removal as a [`ProbeEvent`], and can hold a write until the trial lets it go.
 
-use super::Drafts;
 use super::backend::Backend;
+use super::{Drafts, ThemeSession};
+use craft_host::Files;
 use std::collections::BTreeMap;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 /// A step the probe's store saw.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -163,5 +165,13 @@ impl Drafts {
     /// The drafts in `probe`'s store, which has no records from earlier runs.
     pub fn probed(probe: Arc<Probe>) -> Drafts {
         Drafts::over(Backend::Probe(probe))
+    }
+}
+
+impl Drafts {
+    /// [`Drafts::restore`], waiting at most `wait` in total for ownership contention: a trial that holds the
+    /// contention past the wait need not hold it for the whole production wait.
+    pub fn restore_within(&mut self, files: &dyn Files, wait: Duration) -> Vec<ThemeSession> {
+        Drafts::restore_waiting(self, files, wait)
     }
 }

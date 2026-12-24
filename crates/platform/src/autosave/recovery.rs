@@ -258,7 +258,7 @@ impl RecoveryStore {
         if self.leftover_for_key(entry.key.clone(), &files).as_ref() == Some(entry) {
             Ok(())
         } else {
-            Err(std::io::Error::new(std::io::ErrorKind::WouldBlock, "the recovery copy is no longer available"))
+            Err(std::io::Error::new(std::io::ErrorKind::NotFound, "the recovery copy is no longer available"))
         }
     }
 
@@ -372,6 +372,15 @@ impl RecoveryStore {
     /// recovery payload. Returns an error if another instance has
     /// taken the copy or if ownership cannot be recorded.
     ///
+    /// The error kind separates a copy that is gone from one that is
+    /// merely busy: `NotFound` when `entry` is no longer available
+    /// (another instance took or removed it), and `WouldBlock` for
+    /// temporary contention — another ownership transaction still
+    /// running, or the sidecar write finding its file locked — which
+    /// says nothing about this copy. A caller restoring newest-first
+    /// retries or defers a `WouldBlock` instead of falling through
+    /// to an older copy.
+    ///
     /// Callers must handle failure before treating the recovered
     /// document as owning this snapshot or marking it autosaved.
     // pc: crates/format/src/autosave.rs:367 adopt
@@ -434,7 +443,7 @@ impl RecoveryStore {
     /// adoption may have changed the extension, so the current sidecar is authoritative;
     /// the original filename also covers a recovered copy whose extension did not match.
     fn require_owned_copy(&self, entry: &RecoveryEntry) -> std::io::Result<()> {
-        let missing = || std::io::Error::new(std::io::ErrorKind::WouldBlock, "the owned recovery copy is no longer available");
+        let missing = || std::io::Error::new(std::io::ErrorKind::NotFound, "the owned recovery copy is no longer available");
         let (side, _) = read_sidecar(&self.dir.join(format!("{}.json", entry.key)))
             .filter(|(side, _)| side.instance.as_deref() == Some(self.instance.as_str()))
             .ok_or_else(missing)?;
@@ -454,7 +463,10 @@ impl RecoveryStore {
     /// Deletes a leftover the user discarded.
     ///
     /// Returns an error if another instance owns the copy or
-    /// the supplied leftover is no longer current.
+    /// the supplied leftover is no longer current: `NotFound` for a
+    /// leftover that is no longer available, `WouldBlock` for
+    /// temporary contention, as
+    /// [`Self::try_adopt`] describes.
     pub fn remove(&self, entry: &RecoveryEntry) -> std::io::Result<()> {
         if sanitize_key(&entry.key) != entry.key {
             return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "recovery key contains path components"));

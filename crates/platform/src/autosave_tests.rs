@@ -546,6 +546,39 @@ fn concurrent_adopters_cannot_share_a_recovery_key() {
     assert_eq!(std::fs::read(&entry.path).unwrap(), b"winner's unsaved changes",);
 }
 
+// A copy another instance took is gone for this one (NotFound), while an ownership
+// transaction still running is temporary (WouldBlock): callers restoring newest-first
+// must be able to tell the two apart, retrying the second instead of falling through
+// to an older copy.
+#[test]
+fn adoption_distinguishes_a_taken_copy_from_ownership_contention() {
+    let scratch = Scratch::new();
+    let dir = scratch.0.join("Recovery");
+    let original = RecoveryStore::open(&dir).unwrap();
+    original.write(1, &meta("poster.psd", 1), b"original recovery").unwrap();
+    let key = original.key(1);
+    drop(original);
+
+    let first = RecoveryStore::open(&dir).unwrap();
+    let second = RecoveryStore::open(&dir).unwrap();
+    let first_entry = listed(&first, &key).unwrap();
+    let second_entry = listed(&second, &key).unwrap();
+    first.try_adopt(7, &first_entry).unwrap();
+    let taken = second.try_adopt(7, &second_entry).unwrap_err();
+    assert_eq!(taken.kind(), std::io::ErrorKind::NotFound, "a taken copy is unavailable, not busy: {taken}");
+    drop(first);
+
+    let entry = listed(&second, &key).unwrap();
+    let lock = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(dir.join(".recovery-ownership.lock")).unwrap();
+    lock.try_lock().unwrap();
+    let busy = second.try_adopt(7, &entry).unwrap_err();
+    assert_eq!(busy.kind(), std::io::ErrorKind::WouldBlock, "a running ownership transaction is temporary: {busy}");
+    lock.unlock().unwrap();
+    drop(lock);
+    second.try_adopt(7, &entry).unwrap();
+    assert_eq!(second.key(7), key);
+}
+
 #[test]
 fn failed_adoption_preserves_the_original_recovery_copy() {
     let scratch = Scratch::new();

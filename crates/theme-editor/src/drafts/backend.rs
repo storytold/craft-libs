@@ -2,6 +2,7 @@
 //! the web fills with browser storage.
 
 use craft_host::Files;
+use craft_host::time::Instant;
 #[cfg(not(target_arch = "wasm32"))]
 use craft_platform::autosave::{RecoveryEntry, RecoveryMeta, RecoveryStore};
 use craft_settings::error::Source;
@@ -25,6 +26,21 @@ enum Origin {
     #[cfg(not(target_arch = "wasm32"))]
     Recovery(RecoveryEntry),
     Settings(Held),
+}
+
+/// How adopting a leftover went.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Adoption {
+    /// The document owns the record now.
+    Adopted,
+    /// The record is not this window's to restore: another window changed, moved or
+    /// removed it, or another instance took it.
+    Unavailable,
+    /// Recording ownership stayed busy with another instance's transaction for the
+    /// whole wait: the record may still be there, so no older record of the same
+    /// theme may take its place.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code, reason = "only the recovery folder can be busy, and it is native only"))]
+    Busy,
 }
 
 /// The record store behind [`Drafts`](super::Drafts).
@@ -120,18 +136,44 @@ impl Backend {
         }
     }
 
-    /// Makes document `doc`'s next write replace `left`. False when another window of the app changed or removed `left`
-    /// in the settings item since this one read it, or when another instance took `left` in the recovery folder or its
-    /// ownership could not be recorded: the draft is not this window's, and this one does not restore it.
-    pub(super) fn adopt(&self, doc: u64, left: &Leftover) -> bool {
+    /// Makes document `doc`'s next write replace `left`. [`Adoption::Unavailable`] when another window of the app
+    /// changed or removed `left` in the settings item since this one read it, or when another instance took `left` in
+    /// the recovery folder or its ownership could not be recorded: the draft is not this window's, and this one does
+    /// not restore it. A recovery ownership transaction of another instance, even for an unrelated draft, is only
+    /// temporary contention (`WouldBlock`): it is waited out until `deadline`, as the legacy-folder move waits, and
+    /// only a wait that runs out is [`Adoption::Busy`], never a reason to restore an older record instead. The
+    /// deadline belongs to the restore pass and is shared by every record, so a stuck transaction delays it once,
+    /// not once per theme; a record reached after it still gets one try.
+    pub(super) fn adopt(
+        &self,
+        doc: u64,
+        left: &Leftover,
+        #[cfg_attr(target_arch = "wasm32", allow(unused_variables, reason = "only the recovery folder waits, and it is native only"))]
+        deadline: Instant,
+    ) -> Adoption {
         match (self, &left.origin) {
             #[cfg(not(target_arch = "wasm32"))]
-            (Backend::Recovery(store), Origin::Recovery(entry)) => store.try_adopt(doc, entry).is_ok(),
-            (Backend::Settings(settings), Origin::Settings(left)) => settings.adopt(doc, left),
+            (Backend::Recovery(store), Origin::Recovery(entry)) => loop {
+                match store.try_adopt(doc, entry) {
+                    Ok(()) => return Adoption::Adopted,
+                    Err(error) if error.kind() == io::ErrorKind::WouldBlock && Instant::now() < deadline => {
+                        std::thread::sleep(std::time::Duration::from_millis(25));
+                    }
+                    Err(error) if error.kind() == io::ErrorKind::WouldBlock => return Adoption::Busy,
+                    Err(_) => return Adoption::Unavailable,
+                }
+            },
+            (Backend::Settings(settings), Origin::Settings(left)) => {
+                if settings.adopt(doc, left) {
+                    Adoption::Adopted
+                } else {
+                    Adoption::Unavailable
+                }
+            }
             #[cfg(feature = "testing")]
-            (Backend::Probe(_), _) => true,
+            (Backend::Probe(_), _) => Adoption::Adopted,
             #[cfg(not(target_arch = "wasm32"))]
-            _ => true,
+            _ => Adoption::Adopted,
         }
     }
 
