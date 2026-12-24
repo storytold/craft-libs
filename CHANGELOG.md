@@ -4,15 +4,6 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
-### macOS: the Space key types the character of the keyboard layout
-
-- Repinned winit at `330c6197f3817726c4b2ae0bb31ce01e56e09559`, `craft::egui_fork::WINIT_REV`; egui stays. On macOS,
-  Shift+Space on the Persian layout types a zero-width non-joiner and Option+Space a no-break space where the layout
-  has one, instead of always a space (storytold/winit#82). The key itself is still Space, so shortcuts don't change.
-- The winit pin also brings storytold/winit#41 (Windows: deleting the last character of a composition ends it) and
-  storytold/winit#78 (Wayland and X11: an API to start a drag out of a window).
-- Apps that patch winit set `rev` to this revision.
-
 ### craft-font-catalog: a link put in a confined folder after the scan gives no font from outside it
 
 - A font file found in a folder set with `Catalog::set_confined_dirs` is checked again once it is open, by the scan and
@@ -883,6 +874,15 @@ even when the embedding binary disables defaults.
 - Round wells drawn smaller or larger than their full size keep corners of half their drawn side.
 - A `ToolRail` with `footer_scrolls` measures a footer item whose height follows its width, as this pair's does, at the
   width the rail gives it.
+
+### macOS: the Space key types the character of the keyboard layout
+
+- Repinned winit at `330c6197f3817726c4b2ae0bb31ce01e56e09559`, `craft::egui_fork::WINIT_REV`; egui stays. On macOS,
+  Shift+Space on the Persian layout types a zero-width non-joiner and Option+Space a no-break space where the layout
+  has one, instead of always a space (storytold/winit#82). The key itself is still Space, so shortcuts don't change.
+- The winit pin also brings storytold/winit#41 (Windows: deleting the last character of a composition ends it) and
+  storytold/winit#78 (Wayland and X11: an API to start a drag out of a window).
+- Apps that patch winit set `rev` to this revision.
 
 ### X11 tool windows stay off the taskbar
 
