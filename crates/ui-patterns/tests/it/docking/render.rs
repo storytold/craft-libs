@@ -136,6 +136,16 @@ fn the_canvas_bottom_edge_resizes_every_row_under_it() {
         drag(&mut root, &rules, &edge, -2000.0);
         assert!((heights(&root, &rules)[0] - least).abs() < EPS, "the canvas stops at its own");
     }
+
+    // Many small drags add up: rows of equal height stay equal, however small each one's share of a drag is.
+    let below = rows(SplitSize::FixedFirst(100.0), rows(SplitSize::FixedFirst(50.0), tabs(B), tabs(C)), tabs(3));
+    let mut root = rows(SplitSize::FixedFirst(200.0), tabs(A), below);
+    let [_, b, _] = heights(&root, &rules);
+    for _ in 0..200 {
+        drag(&mut root, &rules, &[], -0.05);
+    }
+    let [_, tall_b, tall_c] = heights(&root, &rules);
+    assert!(tall_b > b + 0.5 && (tall_b - tall_c).abs() < EPS, "both take their share: {tall_b}, {tall_c}");
 }
 
 /// A row at its greatest height leaves the rest of the room to the others.
@@ -183,6 +193,13 @@ fn a_row_above_the_canvas_gives_way_after_it() {
     assert!((least - LEAST_HEIGHT - HEADER).abs() < EPS, "the canvas is at its least height: {least}");
     assert!(tall_b > b && tall_c > c, "both rows grow");
     assert!((tall_b + tall_c - ROOM.height() + 2.0 * least).abs() < EPS, "the row above is at its least height too");
+
+    // The row above gives what the canvas cannot, however little that is.
+    let below = rows(SplitSize::FixedFirst(LEAST_HEIGHT + HEADER + 0.0495), tabs(A), rows(SplitSize::Ratio(0.5), tabs(B), tabs(C)));
+    let root = rows(SplitSize::FixedFirst(200.0), tabs(3), below);
+    let edits = tree::drag_sizes(&root, ROOM, &sizes(), &rules, &[true], -0.05);
+    let above = edits.iter().find(|(path, _)| path.is_empty()).map(|(_, size)| *size);
+    assert!(matches!(above, Some(SplitSize::FixedFirst(points)) if points < 199.9999 && points > 199.999), "it gives 0.0005: {edits:?}");
 }
 
 /// Columns side by side under the canvas get taller by the same height, each shared among the column's own rows, and
@@ -262,9 +279,12 @@ fn a_row_above_the_canvas_that_stays_keeps_its_stored_size() {
     let inside = rows(SplitSize::FixedFirst(400.0), rows(SplitSize::FixedSecond(100.0), tabs(3), stuck()), below());
     let beyond = rows(SplitSize::FixedFirst(200.0), tabs(3), rows(SplitSize::FixedFirst(100.0), stuck(), below()));
     for (root, edge, still) in [(inside, vec![], vec![false, true]), (beyond, vec![true], vec![true, false])] {
-        let edits = tree::drag_sizes(&root, ROOM, &sizes(), &rules, &edge, -40.0);
-        assert!(edits.iter().any(|(path, _)| *path == edge), "the dragged split changes");
-        assert!(edits.iter().all(|(path, _)| *path != still), "the one that stays does not: {edits:?}");
+        // A dock that starts between pixels measures its groups with rounding, which is no room to give.
+        for top in [0.0, 0.6685] {
+            let edits = tree::drag_sizes(&root, ROOM.translate(Vec2::new(0.0, top)), &sizes(), &rules, &edge, -40.0);
+            assert!(edits.iter().any(|(path, _)| *path == edge), "the dragged split changes");
+            assert!(edits.iter().all(|(path, _)| *path != still), "the one that stays does not, {top} down: {edits:?}");
+        }
     }
 }
 

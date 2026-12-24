@@ -25,8 +25,8 @@ use egui::{Rect, Vec2, pos2, vec2};
 /// much above its minimum, or the groups beyond it give the room.
 pub const DROP_MARGIN: f32 = 1.0;
 
-/// Growth up to this many points is rounding, not a move.
-const UNMOVED: f32 = 0.01;
+/// A group this close to a limit, in points, is at it: the difference is rounding.
+const AT_LIMIT: f32 = 0.001;
 
 type DockWidthFn<'a, P> = dyn Fn(&[Column<P>]) -> f32 + 'a;
 
@@ -274,6 +274,11 @@ fn along(v: Vec2, axis: Axis) -> f32 {
 
 fn is_dock<P>(node: &Node<P>) -> bool {
     matches!(node, Node::Dock { .. })
+}
+
+/// How far a group can still move toward a limit that is `distance` points away.
+fn slack(distance: f32) -> f32 {
+    if distance > AT_LIMIT { distance } else { 0.0 }
 }
 
 /// A split's two children as cells with the divider between them.
@@ -545,7 +550,7 @@ impl<P> Sizer<'_, '_, P> {
             (_, None) => {
                 let bounds = self.bounds(node);
                 let size = extent(rect, axis);
-                ((size - along(bounds.min, axis)).max(0.0), (along(bounds.max, axis) - size).max(0.0))
+                (slack(size - along(bounds.min, axis)), slack(along(bounds.max, axis) - size))
             }
         }
     }
@@ -555,7 +560,7 @@ impl<P> Sizer<'_, '_, P> {
     /// minimum, then the next one along the axis, and so on. A `node` that does not move keeps its stored sizes.
     /// Paths are relative to `path`.
     fn follow(&self, (node, rect): (&Node<P>, Rect), axis: Axis, end: bool, grow: f32, path: &mut Vec<bool>, out: &mut Vec<(Vec<bool>, SplitSize)>) {
-        if grow.abs() <= UNMOVED {
+        if grow == 0.0 {
             return;
         }
         let Some([a, b]) = self.children(node, rect) else { return };
@@ -649,7 +654,7 @@ impl<P> Sizer<'_, '_, P> {
             (_, Some([a, b])) if is_dock(a.0) => self.growth(b.0, b.1),
             (_, Some([a, b])) if is_dock(b.0) => self.growth(a.0, a.1),
             (_, Some([a, b])) => self.growth(a.0, a.1).min(self.growth(b.0, b.1)),
-            (_, None) => (self.bounds(node).max.y - rect.height()).max(0.0),
+            (_, None) => slack(self.bounds(node).max.y - rect.height()),
         }
     }
 
@@ -681,7 +686,7 @@ impl<P> Sizer<'_, '_, P> {
             path.push(true);
             let b_grow = self.resize_rows(b, grows, path, out);
             path.pop();
-            if a_grow.abs() > UNMOVED || b_grow.abs() > UNMOVED {
+            if a_grow != 0.0 || b_grow != 0.0 {
                 let first_size = a.1.height() + a_grow;
                 push_size(path, *size, first_size, first_size + b.1.height() + b_grow, out);
             }
@@ -731,10 +736,13 @@ impl<P> Sizer<'_, '_, P> {
         push_size(&path, *size, first_size, first_size + second.1.height() + below, &mut out);
 
         // Each split further up takes the growth of the part the divider is in, and gives its other part's share.
-        let (mut grown, mut rest) = (above + below, above - delta);
+        let mut rest = above - delta;
         for (depth, [a, b], second_child) in line {
             path.truncate(*depth);
             path.push(!second_child);
+            // What is still to be given, less the shares of the rows further up. Adding up the shares already given
+            // would leave rounding where nothing moves.
+            let grown = rest - grows.as_slice().iter().sum::<f32>();
             let (a_grow, b_grow) = if *second_child {
                 let taken = rest.clamp(0.0, self.travel(a.0, a.1, Axis::Y, true).0);
                 if taken > 0.0 {
@@ -746,9 +754,8 @@ impl<P> Sizer<'_, '_, P> {
                 (grown, self.resize_rows(*b, &mut grows, &mut path, &mut out))
             };
             path.pop();
-            grown = a_grow + b_grow;
             // A split whose parts both stay keeps its stored size, which its limits may hold back for now.
-            if (a_grow.abs() > UNMOVED || b_grow.abs() > UNMOVED)
+            if (a_grow != 0.0 || b_grow != 0.0)
                 && let Some((Node::Split { size, .. }, _)) = chain.get(*depth)
             {
                 let first_size = a.1.height() + a_grow;
