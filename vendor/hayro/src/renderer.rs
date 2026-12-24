@@ -534,12 +534,29 @@ const PARALLEL_SHRINK_ROWS: u32 = 64;
 #[cfg(not(target_arch = "wasm32"))]
 const PARALLEL_SHRINK_BYTES: usize = 1 << 18;
 
-/// Craft patch (shrink threads): whether rayon has a pool to run on. Its global pool panics on
-/// first use if it couldn't start its threads, and stays that way, so it is asked once.
+/// Craft patch (shrink threads): whether rayon has a pool to run on. A global pool that couldn't start
+/// panics on use and stays that way, so it is started here, fallibly, and asked once.
 #[cfg(not(target_arch = "wasm32"))]
 fn has_thread_pool() -> bool {
     static GLOBAL: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    rayon::current_thread_index().is_some() || *GLOBAL.get_or_init(|| std::panic::catch_unwind(rayon::current_num_threads).is_ok())
+    rayon::current_thread_index().is_some()
+        || *GLOBAL.get_or_init(|| start_pool(std::thread::Builder::new().spawn(|| ()), || rayon::ThreadPoolBuilder::new().build_global()))
+}
+
+/// Craft patch (shrink threads): whether rayon's global pool starts, or is there already. `thread` is the
+/// outcome of starting one thread: if none starts, the pool is left alone, as a failed start can't
+/// be told from a running pool afterwards. `init` starts the pool.
+#[cfg(not(target_arch = "wasm32"))]
+fn start_pool(thread: std::io::Result<std::thread::JoinHandle<()>>, init: impl FnOnce() -> Result<(), rayon::ThreadPoolBuildError>) -> bool {
+    if !thread.is_ok_and(|thread| thread.join().is_ok()) {
+        return false;
+    }
+    match init() {
+        Ok(()) => true,
+        // Only a pool that was started before has no cause. If that start failed, asking
+        // panics, which is caught where panics unwind.
+        Err(error) => std::error::Error::source(&error).is_none() && std::panic::catch_unwind(rayon::current_num_threads).is_ok(),
+    }
 }
 
 /// PdfCraft patch: [`area_shrink`] for an image's pixel format. If it cannot run, the image keeps
@@ -3469,6 +3486,43 @@ mod area_shrink_tests {
             let rgba = noise((source.0 * source.1 * 4) as usize, i as u32 + 99);
             assert_eq!(area_shrink::<4>(&rgba, source, target), Some(two_pass_shrink::<4>(&rgba, source, target)), "{source:?} → {target:?}");
         }
+    }
+
+    /// A pool that cannot start is never asked for its threads, which would panic. A panic ends
+    /// the child process here, as it would in a build with `panic = "abort"`.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_pool_that_cannot_start_is_not_asked_for_threads() {
+        const CHILD: &str = "CRAFT_TEST_PANIC_ABORTS";
+        if std::env::var_os(CHILD).is_none() {
+            let (_, module) = module_path!().split_once("::").expect("in a module");
+            let child = std::process::Command::new(std::env::current_exe().expect("test executable"))
+                .args([&format!("{module}::a_pool_that_cannot_start_is_not_asked_for_threads"), "--exact", "--nocapture"])
+                .env(CHILD, "1")
+                .output()
+                .expect("child process");
+            let (out, err) = (String::from_utf8_lossy(&child.stdout), String::from_utf8_lossy(&child.stderr));
+            assert!(child.status.success() && out.contains("1 passed"), "{out}{err}");
+            return;
+        }
+        use super::start_pool;
+        let report = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |panic| {
+            report(panic);
+            std::process::abort();
+        }));
+        // Not even one thread: rayon is left untouched.
+        let mut touched = false;
+        let started = start_pool(Err(std::io::Error::other("no threads")), || {
+            touched = true;
+            Ok(())
+        });
+        assert!(!started && !touched);
+        // One thread starts, the pool does not.
+        let started = start_pool(std::thread::Builder::new().spawn(|| ()), || {
+            rayon::ThreadPoolBuilder::new().spawn_handler(|_| Err(std::io::Error::other("no threads"))).build_global()
+        });
+        assert!(!started);
     }
 
     /// Without a thread pool a large shrink stays on the calling thread. rayon's global pool

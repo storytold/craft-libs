@@ -644,9 +644,10 @@ A craft-libs patch, labeled `Craft patch (shrink threads)` in code comments: the
 a non-interpolated image with a result of 256 KiB or more and at least 128 rows is made in bands
 of 64 target rows on rayon's pool, each band with its own row buffers; the bytes are those of one
 thread. hayro depends on `rayon` except on wasm, where the shrink stays on the calling thread,
-as it does if rayon's pool could not start. Tests: in `renderer.rs`,
-`a_row_at_a_time_shrink_equals_two_whole_passes`, which now includes sizes large enough to be
-split, and `a_large_shrink_runs_without_a_thread_pool`.
+as it does if rayon's pool could not start: the pool is started fallibly, so asking for it does
+not panic. Tests: in `renderer.rs`, `a_row_at_a_time_shrink_equals_two_whole_passes`, which now
+includes sizes large enough to be split, `a_large_shrink_runs_without_a_thread_pool` and
+`a_pool_that_cannot_start_is_not_asked_for_threads`.
 
 ## Overdeep dictionary entries (PdfCraft #5320)
 
