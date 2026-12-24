@@ -1544,11 +1544,16 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
     let paint = |row: &PresetRow<K>, selected: bool| {
         let key = row.key.clone();
         let preview = row.preview.clone();
+        let icon = row.icon.clone();
         move |cx: &ContentPainterCx, rect: Rect| {
-            if !source.thumb(cx, rect, ThumbInfo::new(&key, selected, false))
-                && let Some(preview) = &preview
-            {
-                preview.paint.paint(cx, rect);
+            if source.thumb(cx, rect, ThumbInfo::new(&key, selected, false)) {
+                return;
+            }
+            // The row's own picture: its preview, or else its icon in the thumbnail's place.
+            match (&preview, icon) {
+                (Some(preview), _) => preview.paint.paint(cx, rect),
+                (None, Some(icon)) => cx.icon(rect, &IconSpec::svg(icon)),
+                (None, None) => {}
             }
         }
     };
@@ -1669,7 +1674,7 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
                 tile = tile.badge(badge.clone());
             }
             let draw = paint(row, icx.row.selected);
-            tile.thumb(row.preview.as_ref().map_or(aspect, |preview| preview.aspect), move |cx, rect| draw(cx, rect))
+            tile.thumb(row.preview.as_ref().map_or(aspect, |preview| preview.aspect), draw)
         });
         (out.response.response.clone(), map, Pass { seen: seen(out.response.events), grid: out.events })
     } else {
@@ -1815,7 +1820,7 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
             }
             if let Some(size) = thumb_size {
                 let draw = paint(row, icx.row.selected);
-                line = line.thumb_aspect(size, row.preview.as_ref().map_or(aspect, |preview| preview.aspect), move |cx, rect| draw(cx, rect));
+                line = line.thumb_aspect(size, row.preview.as_ref().map_or(aspect, |preview| preview.aspect), draw);
             }
             line
         });
