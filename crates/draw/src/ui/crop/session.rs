@@ -423,8 +423,8 @@ impl CropSession {
     }
 
     /// A key, refit or Straighten set the frame: one box step named `label`, reported as the `Set` the
-    /// tool mirrors. The frame is no longer the default unless `keep_default` (a refit of the untouched
-    /// default frame to a ratio alone). Either way it is no longer the selection's bounds.
+    /// tool mirrors. The frame is no longer the default unless `keep_default`. Either way it is no longer the
+    /// selection's bounds.
     pub fn set(&mut self, frame: CropBox, keep_default: bool, label: &str) -> EditEvent<CropBox> {
         self.settle();
         // The history starts from the frame as it is now: made after the change, it would take the new frame as its

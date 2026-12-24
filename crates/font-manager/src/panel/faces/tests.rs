@@ -161,6 +161,30 @@ fn lacking_the_sample_shows_what_the_whole_face_would() -> Option<()> {
     Some(())
 }
 
+/// The painter has no Mac Roman support, so no letter is chosen from a face whose only character table is Mac Roman.
+#[trial]
+fn a_sample_is_not_chosen_from_letters_the_painter_cannot_map() {
+    assert!(a_mac_roman_face_has_no_sample().is_some());
+}
+
+fn a_mac_roman_face_has_no_sample() -> Option<()> {
+    let mut bytes = present(std::fs::read(SARABUN).ok(), "the test face")?;
+    let glyph = present(skrifa::FontRef::new(&bytes).ok()?.charmap().map('H'), "the glyph of H")?;
+    let choose = sample_choice("H", "H");
+    assert_eq!(choose(&FaceBytes::new(bytes.clone().into(), 0)), "H");
+    // A format 6 Mac Roman table that maps only `H`, at the end of the file, in place of the face's own `cmap`.
+    let cmap = [0u16, 1, 1, 0, 0, 12, 6, 12, 0, u16::from(b'H'), 1, glyph.to_u32() as u16].map(u16::to_be_bytes).concat();
+    let offset = (bytes.len() as u32).to_be_bytes();
+    let record = present(bytes.windows(4).position(|tag| tag == b"cmap"), "the cmap record")?;
+    bytes.get_mut(record + 8..record + 12)?.copy_from_slice(&offset);
+    bytes.get_mut(record + 12..record + 16)?.copy_from_slice(&(cmap.len() as u32).to_be_bytes());
+    bytes.extend(cmap);
+    let mac_only = skrifa::FontRef::new(&bytes).ok()?;
+    assert_eq!(craft_font_cmap::CharacterMap::new(&mac_only).map('H'), Some(glyph), "the font does map H");
+    assert_eq!(choose(&FaceBytes::new(bytes.into(), 0)), "");
+    Some(())
+}
+
 #[trial]
 fn where_there_are_no_cuts_a_file_too_large_to_draw_whole_with_cuts_is_still_drawn_whole() {
     let between = (WHOLE_FILE_MAX + UNCUT_FILE_MAX) / 2;
