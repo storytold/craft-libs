@@ -58,6 +58,37 @@ fn overflowing_document_tabs_remain_readable_and_list_every_document() {
     }
 }
 
+/// A document tab with a list text is listed by it and keeps its own label; one without is listed by its label.
+#[trial]
+fn the_overflow_list_names_a_document_by_its_list_text() {
+    use craft_ui::tabs::{DocumentTab, DocumentTabs};
+    let title = |i: usize| format!("Document {i} @ 100% (RGB/8)");
+    let mut fixture = Fixture::new(move |ui| {
+        let tabs: Vec<_> = (0..12)
+            .map(|i| {
+                let tab = DocumentTab::new(i, title(i));
+                if i == 3 { tab } else { tab.list_label(format!("Document {i}")) }
+            })
+            .collect();
+        let _ = DocumentTabs::new("Documents", &tabs).selected(0).show(ui);
+    });
+    fixture.room(egui::vec2(600.0, 100.0)).settle();
+    assert!(fixture.by_label(&title(0)).is_some(), "the tab keeps its label");
+    let more = fixture.by_label("More tabs").expect("overflow button");
+    fixture.click(&more).settle();
+    let tree = fixture.tree();
+    let listed: Vec<String> = [Role::MENU_ITEM, Role::MENU_ITEM_CHECK_BOX, Role::MENU_ITEM_RADIO]
+        .into_iter()
+        .flat_map(|role| tree.with_role(role))
+        .filter_map(|key| tree.name_of(key).map(str::to_owned))
+        .collect();
+    for i in 0..12 {
+        let name = if i == 3 { title(i) } else { format!("Document {i}") };
+        assert!(listed.contains(&name), "the list has {name}: {listed:?}");
+    }
+    assert_eq!(listed.len(), 12, "one entry per document: {listed:?}");
+}
+
 #[trial]
 fn a_document_status_icon_precedes_the_title_and_describes_the_tab_while_present() {
     use craft_ui::primitives::IconSpec;
