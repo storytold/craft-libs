@@ -687,6 +687,25 @@ fn a_bar_over_an_empty_document_area_lets_go_of_the_keyboard() {
     }
 }
 
+/// A bar the focus reached by Tab keeps it on Escape over an empty document area: only a bar that took the keyboard
+/// from nothing lets go of it.
+#[trial]
+fn a_bar_reached_by_tab_keeps_the_keyboard_over_an_empty_document_area() {
+    use craft_ui::runtime::focus::host_empty_canvas;
+    let mut fixture = Fixture::new(|ui| {
+        main_menu(&mut MainMenu {}, ui);
+        host_empty_canvas(ui.ctx());
+    });
+    fixture.os(Os::Linux);
+    fixture.settle();
+    fixture.key(Key::Tab, Modifiers::NONE);
+    fixture.settle();
+    assert!(fixture.focused_stop().is_some(), "Tab takes the focus to the bar");
+    fixture.key(Key::Escape, Modifiers::NONE);
+    fixture.settle();
+    assert!(fixture.focused_stop().is_some(), "Escape leaves the title focused");
+}
+
 /// An Alt+letter the keymap binds to an enabled command runs that command and opens no menu, as a shortcut comes before
 /// a mnemonic; without the binding the same chord opens the menu.
 #[trial]
