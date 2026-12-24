@@ -207,6 +207,12 @@ impl Subsets {
         self.unreachable.as_ref().map(|(service, error)| (service.as_str(), error.as_str()))
     }
 
+    /// Asks for the failed subsets again from the next pass on, without waiting for their turn.
+    pub(crate) fn retry(&mut self) {
+        self.failed.clear();
+        self.unreachable = None;
+    }
+
     /// Whether subsets are being fetched.
     pub(crate) fn loading(&self) -> bool {
         !self.asked.is_empty()

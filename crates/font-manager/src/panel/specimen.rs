@@ -153,7 +153,8 @@ impl HeldFace {
 /// the note fits) whatever its face and whether it is ready, and sits
 /// on the band's baseline, smaller than `points` only where its ink would leave the band (`faces::sample_line`): every
 /// face's sample in a list of bands sits at one height, and none is clipped. Its width is the sample's layout cut with
-/// an ellipsis where the room does not fit it (`faces::sample_text`, the layout `paint` draws). Without a ready face
+/// an ellipsis where the room does not fit it (`faces::sample_text`, the layout `paint` draws), or the room's where it
+/// fades out at the cut edge instead (`FontSample::fades`). Without a ready face
 /// it reserves the most that layout can take, the room's width, so the face arriving never widens it.
 #[derive(craft_ui::contract::Component, craft_ui::contract::Props)]
 #[component(content_painter)]
@@ -178,6 +179,9 @@ pub(crate) struct FontSample<'a> {
     /// draws every named instance and every axis value.
     #[prop]
     coords: &'a [([u8; 4], f32)],
+    /// A sample wider than its room runs on to the cut edge and fades out there, instead of ending in an ellipsis.
+    #[prop]
+    fades: bool,
     /// The face can't be drawn, as measure and paint found it; `access` reads it without asking for the face again.
     unavailable: bool,
 }
@@ -194,6 +198,7 @@ impl<'a> FontSample<'a> {
             chosen: false,
             band: None,
             coords: &[],
+            fades: false,
             unavailable: false,
         }
         .label(label)
@@ -238,9 +243,10 @@ impl Component for FontSample<'_> {
             }
         };
         let ink = DataColor::new(Color32::PLACEHOLDER);
-        let sample = Sample::new(&text, &font, self.points, ink).at(self.coords);
+        let sample = Sample::new(&text, &font, self.points, ink).at(self.coords).fades(self.fades);
         let line = faces::sample_line(|doc| cx.layout_doc(doc), sample, band, cx.room);
-        Vec2::new(line.layout.size().x, band)
+        let width = line.layout.size().x;
+        Vec2::new(cx.room.map_or(width, |room| width.min(room)), band)
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
@@ -251,7 +257,7 @@ impl Component for FontSample<'_> {
             let row_ink = if self.chosen { cx.style.chosen_ink } else { cx.style.ink };
             let ink = faces::sample_ink(&painter, cx.rect, self.on_white, row_ink.egui());
             if let Ok((font, text)) = &ready {
-                faces::paint_sample(&painter, cx.content_rect, Sample::new(text, font, self.points, ink).at(self.coords));
+                faces::paint_sample(&painter, cx.content_rect, Sample::new(text, font, self.points, ink).at(self.coords).fades(self.fades));
             }
         }
         if self.unavailable {

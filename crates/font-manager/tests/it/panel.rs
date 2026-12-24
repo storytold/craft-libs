@@ -13,18 +13,22 @@ use std::time::Duration;
 
 use craft_behavior::PointerButton;
 use craft_font_manager::craft_font_catalog::Os;
-use craft_font_manager::index::Index;
+use craft_font_manager::index::{Index, ProblemKind, SourceProblem};
 #[cfg(not(target_arch = "wasm32"))]
 use craft_font_manager::store::SuiteStore;
 use craft_font_manager::store::{Call, Conflict, FakeStore, Installer as _, RemoveRequest};
-use craft_font_manager::{CATALOGS, Catalog, FontEnv, FontSources, FontsPanel, FontsPanelSettings, FontsPanelView, Options, ShowFilter, Tab};
+use craft_font_manager::{
+    CATALOGS, Catalog, FontEnv, FontSources, FontsCommand, FontsPanel, FontsPanelSettings, FontsPanelView, Options, ShowFilter, Tab,
+};
 use craft_font_store::preview::{Fetch, Previews};
 use craft_font_store::{Cancel, FetchError};
 use craft_host::{AppInfo, Host, InlineJobs, Jobs, MemorySections};
 use craft_i18n::I18n;
 use craft_ui::contract::Role;
+use craft_ui::runtime::commands::{FireSource, fire};
 use craft_ui::runtime::windows::WindowHost;
 use craft_ui::testing::focus::{AccessActionKind, access_request_on};
+use craft_ui::testing::pointer::{moved, secondary};
 use craft_ui::testing::{Fixture, Room, Target, trial};
 use egui::{Event, Key, Modifiers, Pos2, Vec2, ViewportId};
 
@@ -268,10 +272,17 @@ fn show_reporting(panel: FontsPanel, store: Arc<FakeStore>, host: Arc<Host>, rep
             repaints.report();
         }
     });
-    fx.in_room(Room::Window).host(host);
+    fx.room(DIALOG_ROOM).host(host);
     fx.settle();
     Rig { fx, panel, store, reports, applied }
 }
+
+/// Room for the filters beside the list, and too narrow for the details pane: details open in a dialog.
+const DIALOG_ROOM: Vec2 = Vec2::new(840.0, 720.0);
+/// Room for the details pane too.
+const PANE_ROOM: Vec2 = Vec2::new(1120.0, 720.0);
+/// A dock column: the filters and the sample text are in popovers.
+const COLUMN_ROOM: Vec2 = Vec2::new(360.0, 720.0);
 
 impl Rig {
     /// Runs `job` on a thread of its own.
@@ -339,6 +350,13 @@ impl Rig {
         self.fx.settle();
     }
 
+    /// Empties the field named `name`.
+    fn clear(&mut self, name: &str) {
+        let target = self.fx.by_label(name).unwrap_or_else(|| panic!("no field `{name}` on screen"));
+        self.fx.click(&target);
+        self.fx.key(Key::A, Modifiers::COMMAND).key(Key::Backspace, Modifiers::NONE).settle();
+    }
+
     fn key(&mut self, key: Key) {
         self.fx.key(key, Modifiers::NONE);
         self.fx.settle();
@@ -357,13 +375,93 @@ impl Rig {
         self.panel.borrow().installed().iter().any(|f| f.name == family)
     }
 
-    /// Opens the details of the card named `family` with a click.
+    /// Whether a text on screen starts with `text`: a card says what failed and why in one line.
+    fn says(&self, text: &str) -> bool {
+        self.fx.texts().iter().any(|painted| painted.text.starts_with(text))
+    }
+
+    /// A point of the card named `family` with no control at it.
+    fn on_card(&self, family: &str) -> Pos2 {
+        let card = self.named(Role::LIST_ITEM, family).rect;
+        Pos2::new(card.left() + 4.0, card.top() + 4.0)
+    }
+
+    /// Selects the card named `family` with a click.
+    fn select(&mut self, family: &str) {
+        let at = self.on_card(family);
+        self.fx.click_at(at).settle();
+    }
+
+    /// Moves the pointer over the card named `family`, which shows its controls.
+    fn point_at(&mut self, family: &str) {
+        let at = self.on_card(family);
+        self.fx.frame(vec![moved(at)]).settle();
+    }
+
+    /// Opens the details of the card named `family` with a double click.
     fn open(&mut self, family: &str) {
-        let card = self.named(Role::LIST_ITEM, family);
-        self.fx.click_at(Pos2::new(card.rect.left() + 4.0, card.rect.top() + 4.0));
-        self.fx.settle();
+        let at = self.on_card(family);
+        // Past the double-click time of an earlier click.
+        self.fx.advance(1.0);
+        self.fx.click_at(at).click_at(at).settle();
         assert_eq!(self.panel.borrow().details_family().as_deref(), Some(family));
     }
+
+    /// Opens the menu of the card named `family`.
+    fn open_menu(&mut self, family: &str) {
+        let at = self.on_card(family);
+        self.fx.frame(vec![moved(at)]).frame(vec![secondary(at, true)]).frame(vec![secondary(at, false)]).settle();
+        assert!(self.present("Show Details"), "the card's menu is open: {:?}", self.shown_texts());
+    }
+
+    /// Picks `item` in the menu of the card named `family`.
+    fn choose(&mut self, family: &str, item: &str) {
+        self.open_menu(family);
+        self.click(item);
+    }
+
+    /// Whether the menu of the card named `family` has `item`.
+    fn offers(&mut self, family: &str, item: &str) -> bool {
+        self.open_menu(family);
+        let offered = self.present(item);
+        self.key(Key::Escape);
+        offered
+    }
+
+    /// Removes the family of the card named `family` from the card's menu, and confirms it.
+    fn remove(&mut self, family: &str) {
+        self.choose(family, "Remove…");
+        assert!(self.present(&format!("Remove {family}?")));
+        self.click_in_sheet("Remove");
+    }
+
+    /// The answer `name` of the question about downloads, which is the lowest button of the name: the note over the list
+    /// has an Allow Downloads too.
+    fn answer(&self, name: &str) -> Target {
+        assert!(self.present("Allow font downloads?"));
+        let mut buttons = self.fx.by_role(Role::BUTTON);
+        buttons.retain(|target| craft_ui::testing::access::name(self.fx.tree(), target.node) == Some(name));
+        let lowest = buttons.into_iter().max_by(|a, b| a.rect.top().total_cmp(&b.rect.top()));
+        lowest.unwrap_or_else(|| panic!("no answer `{name}`"))
+    }
+
+    /// Answers the question about downloads with Allow Downloads.
+    fn allow_and_go_on(&mut self) {
+        let allow = self.answer("Allow Downloads");
+        self.fx.click(&allow).settle();
+    }
+
+    /// Whether a control on screen cancels a download:a card's or the sheet's Cancel, or a style's.
+    fn can_cancel(&self) -> bool {
+        let named = |target: &Target| craft_ui::testing::access::name(self.fx.tree(), target.node).is_some_and(|found| is_button("Cancel", found));
+        self.fx.by_role(Role::BUTTON).iter().any(named)
+    }
+}
+
+/// Whether the button named `found` is the button `name` or that of one style, as "Install Bold" is for "Install".
+fn is_button(name: &str, found: &str) -> bool {
+    let style = found.strip_prefix(name).is_some_and(|rest| rest.starts_with(' ') && rest != " All");
+    found == name || (style && matches!(name, "Install" | "Remove" | "Cancel"))
 }
 
 #[trial]
@@ -372,7 +470,7 @@ fn nothing_downloads_without_consent() {
     assert!(rig.present("Downloads are off"));
     rig.open("Hack");
 
-    rig.click("Install all");
+    rig.click("Install All");
     assert!(rig.present("Download from Google Fonts?"));
     rig.click("Cancel");
     assert!(rig.store.calls().is_empty());
@@ -382,11 +480,11 @@ fn nothing_downloads_without_consent() {
 
     // Allowed from the note, a preview downloads without asking and installs nothing.
     rig.type_into("Search", "Hack");
-    rig.click_notice_action("Allow downloads");
+    rig.click_notice_action("Allow Downloads");
     assert!(rig.panel.borrow().downloads_allowed());
     assert!(!rig.present("Downloads are off"));
     rig.store.fail_next("Download failed");
-    rig.click("Preview");
+    rig.choose("Hack", "Preview");
     rig.store.fail_next("Download failed again");
     rig.click_injected("Retry");
     assert!(rig.present("Retry"));
@@ -408,7 +506,7 @@ fn a_worker_refusal_restores_the_download_retry() {
     rig.allow();
     rig.type_into("Search", "Hack");
     rig.store.fail_next("Download failed");
-    rig.click("Preview");
+    rig.choose("Hack", "Preview");
     deferred.runner()();
     rig.fx.settle();
     assert!(rig.present("Retry"));
@@ -440,26 +538,24 @@ const ONLY_THE_USER: &str = "Only you can make this change, with your own click 
 fn injected_clicks_install_only_what_the_user_and_the_host_allow() {
     let mut rig = setup("injected");
     rig.type_into("Search", "Hack");
-    rig.click_injected("Allow downloads");
+    rig.click_injected("Allow font downloads");
     assert!(!rig.panel.borrow().downloads_allowed(), "the switch");
     assert!(rig.present(ONLY_THE_USER));
     rig.click_injected("Install");
-    assert!(rig.present("Download from Google Fonts?"));
-    rig.click_injected("Download");
-    assert!(!rig.panel.borrow().downloads_allowed(), "the consent prompt");
+    let allow = rig.answer("Allow Downloads");
+    rig.click_injected_target(&allow);
+    assert!(!rig.panel.borrow().downloads_allowed(), "the question under the list");
     assert!(rig.store.calls().is_empty());
     assert!(rig.present(ONLY_THE_USER));
 
-    // The prompt that was answered is still fading out.
     rig.click_injected("Install");
-    assert!(rig.present("Download from Google Fonts?"));
     rig.panel.borrow_mut().allow_injected_installs(false);
-    rig.click("Download");
+    rig.allow_and_go_on();
     assert!(!rig.panel.borrow().downloads_allowed());
     assert!(rig.store.calls().is_empty());
     assert!(rig.present(ONLY_THE_USER));
 
-    rig.click("Allow downloads");
+    rig.click("Allow font downloads");
     assert!(rig.panel.borrow().downloads_allowed(), "the person's click turns downloads on");
     assert!(!rig.present(ONLY_THE_USER), "the user's change takes the notice away");
 
@@ -473,7 +569,7 @@ fn injected_clicks_install_only_what_the_user_and_the_host_allow() {
     rig.fx.settle();
     assert!(!rig.store.craft_apps_only(), "the default shares fonts");
     rig.click_injected("Install");
-    rig.click("Download");
+    rig.allow_and_go_on();
     assert!(rig.panel.borrow().downloads_allowed(), "the person's click turns downloads on");
     assert!(rig.has_installed("Hack"));
     assert_eq!(rig.store.calls(), [Call::Install("Hack".into())]);
@@ -481,7 +577,7 @@ fn injected_clicks_install_only_what_the_user_and_the_host_allow() {
     assert!(!rig.present(ONLY_THE_USER));
 
     rig.open("Hack");
-    rig.click("Remove all");
+    rig.click("Remove All");
     let before = rig.store.calls().len();
     rig.store.fail_next("Download failed");
     let install = rig.sheet_button("Install");
@@ -512,12 +608,12 @@ fn an_injected_install_requires_an_automation_installer_when_sharing_is_supporte
     rig.allow();
     rig.open("Hack");
     rig.store.set_automation_installer(false);
-    rig.click_injected("Install all");
+    rig.click_injected("Install All");
     assert!(rig.present(ONLY_THE_USER));
     assert!(!rig.panel.borrow().is_busy());
 
     rig.store.set_automation_installer(true);
-    rig.click_injected("Install all");
+    rig.click_injected("Install All");
     assert!(rig.panel.borrow().is_busy());
     rig.store.set_automation_installer(false);
     deferred.runner()();
@@ -526,7 +622,7 @@ fn an_injected_install_requires_an_automation_installer_when_sharing_is_supporte
     assert!(!rig.panel.borrow().is_busy());
     assert!(rig.store.calls().is_empty());
 
-    rig.click("Install all");
+    rig.click("Install All");
     deferred.runner()();
     rig.fx.settle();
     assert!(rig.has_installed("Hack"));
@@ -537,29 +633,29 @@ fn the_open_details_sheet_reports_a_refused_install_choice() {
     let mut rig = setup("injected-details");
     rig.allow();
     rig.open("Hack");
-    rig.click("More install all options");
-    rig.click_injected("Install for all apps");
+    rig.click("More Install All options");
+    rig.click_injected("Install for All Apps");
 
-    let sheet = rig.named(Role::DIALOG, "Hack");
+    let sheet = rig.named(Role::DIALOG, "Font Details");
     let notice = rig.named(Role::ALERT, ONLY_THE_USER);
     let tree = rig.fx.tree();
     let mut ancestors = std::iter::successors(tree.parent_of_key(notice.node), |node| tree.parent_of_key(*node));
     assert!(ancestors.any(|node| node == sheet.node), "the menu choice was refused inside the sheet");
     assert!(rig.store.calls().is_empty());
 
-    rig.click("Install all");
+    rig.click("Install All");
     assert!(rig.has_installed("Hack"));
     assert!(!rig.present(ONLY_THE_USER));
 }
 
-/// A narrow panel says over its filters that an injected change was refused, as its list is hidden.
+/// A panel in a dock column says that a change an injected click made in the filters popover was refused.
 #[trial]
-fn a_refused_change_is_told_over_the_filters_of_a_narrow_panel() {
+fn a_refused_change_is_told_in_a_narrow_panel() {
     let mut rig = setup("injected-narrow");
-    rig.fx.room(Vec2::new(Room::Panel.size().x, 900.0));
+    rig.fx.room(COLUMN_ROOM);
     rig.fx.settle();
     rig.click("Filters");
-    rig.click_injected("Allow downloads");
+    rig.click_injected("Allow font downloads");
     assert!(!rig.panel.borrow().downloads_allowed());
     assert!(rig.present(ONLY_THE_USER));
 }
@@ -606,9 +702,9 @@ fn injected_source_changes_and_restricted_updates_are_refused() {
     });
     rig.fx.in_room(Room::Window).host(host).settle();
     rig.panel.borrow_mut().allow_injected_installs(false);
-    rig.click("Try again");
+    rig.click("Try Again");
     assert!(!rig.present(ONLY_THE_USER));
-    rig.click_injected("Try again");
+    rig.click_injected("Try Again");
     assert!(rig.present(ONLY_THE_USER));
 }
 
@@ -699,7 +795,10 @@ fn a_press_outside_the_details_sheet_closes_it() {
     let mut rig = setup("outside");
     let other = rig.fx.by_role(Role::LIST_ITEM).into_iter().last().expect("a second card");
     rig.open("Hack");
-    rig.fx.click_at(Pos2::new(other.rect.left() + 4.0, other.rect.bottom() - 4.0));
+    let beside = other.rect.right_bottom() - Vec2::splat(4.0);
+    let sheet = rig.named(Role::DIALOG, "Font Details").rect;
+    assert!(!sheet.contains(beside));
+    rig.fx.click_at(beside);
     rig.fx.settle();
     assert_eq!(rig.panel.borrow().details_family(), None, "the sheet closed and no other family opened");
 }
@@ -724,7 +823,7 @@ fn installs_are_copied_to_the_system_fonts_folder_unless_kept_in_craft_apps() {
     rig.panel.borrow_mut().set_tab(Tab::Catalogue);
     rig.fx.settle();
     rig.open("Hack");
-    let sheet = rig.named(Role::DIALOG, "Hack");
+    let sheet = rig.named(Role::DIALOG, "Font Details");
     let alert = rig.named(Role::ALERT, refusal);
     let tree = rig.fx.tree();
     assert!(std::iter::successors(tree.parent_of_key(alert.node), |node| tree.parent_of_key(*node)).any(|node| node == sheet.node));
@@ -737,9 +836,9 @@ fn installs_are_copied_to_the_system_fonts_folder_unless_kept_in_craft_apps() {
     rig.named(Role::ALERT, refusal);
     assert_eq!(rig.store.calls().len(), 2);
     rig.open("Hack");
-    rig.click("Remove all");
+    rig.click("Remove All");
     assert!(!rig.present(refusal));
-    rig.click("Install all");
+    rig.click("Install All");
     assert_eq!(rig.store.calls()[2..], [Call::Remove("Hack".into()), Call::Install("Hack".into())]);
     assert!(rig.present("Kept in Craft apps only"));
 
@@ -838,8 +937,8 @@ fn each_family_keeps_its_system_fonts_choice_across_starts() {
 
     rig.allow();
     rig.open("Hack");
-    rig.click("More install all options");
-    rig.click("Install for Craft apps only");
+    rig.click("More Install All options");
+    rig.click("Install for Craft Apps Only");
     assert_eq!(rig.store.calls()[1..], [Call::Install("Hack".into()), Call::Withdraw("Hack".into())]);
     assert!(rig.present("Kept in Craft apps only"));
 
@@ -879,7 +978,7 @@ fn each_family_keeps_its_system_fonts_choice_across_starts() {
         rig.allow();
         rig.store.set_craft_apps_only(keep_by_default).unwrap();
         rig.open("Hack");
-        rig.click_injected("Install all");
+        rig.click_injected("Install All");
         let store = rig.store.clone();
         assert_eq!(store.available_to_all_choice("Hack", &[]), Some(false));
         assert_eq!(store.calls(), [Call::Install("Hack".into())]);
@@ -895,7 +994,7 @@ fn each_family_keeps_its_system_fonts_choice_across_starts() {
         assert!(store.is_available_to_all("Hack", &[]));
         assert_eq!(store.available_to_all_choice("Hack", &[]), Some(true));
         let before = store.calls();
-        rig.click_injected("Remove all");
+        rig.click_injected("Remove All");
         assert!(rig.present(ONLY_THE_USER));
         assert!(!rig.panel.borrow().is_busy());
         assert!(rig.has_installed("Hack"));
@@ -903,7 +1002,7 @@ fn each_family_keeps_its_system_fonts_choice_across_starts() {
         rig.click("Keep in Craft apps only");
         assert!(!store.is_available_to_all("Hack", &[]));
         assert_eq!(store.available_to_all_choice("Hack", &[]), Some(false));
-        rig.click_injected("Remove all");
+        rig.click_injected("Remove All");
         assert!(!rig.has_installed("Hack"));
         assert_eq!(store.available_to_all_choice("Hack", &[]), None);
     }
@@ -920,7 +1019,7 @@ fn an_injected_install_is_kept_private_by_a_store_without_os_fonts() {
     let mut rig = start(&root, store, Arc::new(MemorySections::default()), Arc::new(InlineJobs));
     rig.allow();
     rig.open("Hack");
-    rig.click_injected("Install all");
+    rig.click_injected("Install All");
     assert_eq!(automation.calls(), [Call::Install("Hack".into())]);
     assert_eq!(automation.available_to_all_choice("Hack", &[]), Some(false));
 }
@@ -938,7 +1037,7 @@ fn an_injected_install_overrides_the_automation_stores_initial_sharing_choice() 
     let mut rig = start(&root, store, Arc::new(MemorySections::default()), Arc::new(InlineJobs));
     rig.allow();
     rig.open("Hack");
-    rig.click_injected("Install all");
+    rig.click_injected("Install All");
     assert!(rig.has_installed("Hack"));
     assert_eq!(automation.available_to_all_choice("Hack", &[]), Some(false));
     assert_eq!(automation.calls(), [Call::Install("Hack".into())]);
@@ -954,7 +1053,7 @@ fn injected_removal_is_refused_when_only_the_user_store_reports_os_copies() {
     let mut rig = start(&root, store.clone(), Arc::new(MemorySections::default()), Arc::new(InlineJobs));
     rig.allow();
     rig.open("Hack");
-    rig.click("Install all");
+    rig.click("Install All");
     let file = store.installed_families()[0].dir.join("Hack-Regular.ttf");
     assert!(file.is_file());
     let removal = RemoveRequest::new("Hack", vec![file.clone()], true);
@@ -962,7 +1061,7 @@ fn injected_removal_is_refused_when_only_the_user_store_reports_os_copies() {
     assert!(!automation.removal_affects_os_fonts(&removal).unwrap());
     let before = store.calls();
 
-    rig.click_injected("Remove all");
+    rig.click_injected("Remove All");
 
     assert!(rig.present(ONLY_THE_USER));
     assert!(rig.has_installed("Hack"));
@@ -995,7 +1094,7 @@ fn startup_copy_failures_share_one_notice_in_a_narrow_panel() {
         rig.store.leave_on_next_withdrawal(vec![path.clone()]);
         rig.click("Keep in Craft apps only");
         if remove {
-            rig.click("Remove all");
+            rig.click("Remove All");
         }
         assert_eq!(rig.has_installed(family), !remove);
         rig.key(Key::Escape);
@@ -1040,17 +1139,17 @@ fn an_install_that_loses_its_family_reports_an_explicit_sharing_choice_failure()
     assert!(rig.present(previous));
 
     remove_after_install();
-    rig.click("More install all options");
-    rig.click("Install for Craft apps only");
+    rig.click("More Install All options");
+    rig.click("Install for Craft Apps Only");
     assert!(!rig.has_installed("Hack"));
     assert!(rig.present("Couldn't save where this family should be available: Hack is no longer installed"));
-    assert!(!rig.present("Couldn't install"));
+    assert!(!rig.says("Couldn't install"));
 
     remove_after_install();
     let install = rig.sheet_button("Install");
     rig.click_injected_target(&install);
     assert!(!rig.has_installed("Hack"));
-    assert!(rig.present("Couldn't install"));
+    assert!(rig.says("Couldn't install"));
     assert!(rig.present("Hack is no longer installed"));
 }
 
@@ -1086,16 +1185,16 @@ fn an_injected_style_install_preserves_a_copy_failure_and_the_sharing_choice() {
     assert!(!rig.present(conflict));
     assert_eq!(store.available_to_all_choice("Hack", &[]), Some(false));
 
-    rig.click("Remove all");
+    rig.click("Remove All");
     rig.click_in_sheet("Install");
     assert!(rig.present("Available to all apps"));
     store.fail_next_withdrawal("Folder is busy");
-    rig.click("More install all options");
-    rig.click("Install for Craft apps only");
+    rig.click("More Install All options");
+    rig.click("Install for Craft Apps Only");
     let withdrawal = "Couldn't remove copies from your system's fonts folder: Folder is busy";
     assert!(rig.present(withdrawal));
-    assert!(!rig.present("Couldn't install"));
-    assert!(!rig.present("Install all"));
+    assert!(!rig.says("Couldn't install"));
+    assert!(!rig.present("Install All"));
     assert!(store.is_available_to_all("Hack", &[]));
     rig.key(Key::Escape);
     rig.named(Role::ALERT, withdrawal);
@@ -1115,8 +1214,8 @@ fn a_craft_only_install_names_the_copies_that_changed() {
     std::fs::write(&changed, b"changed").unwrap();
     let warning = &format!("Left in your system's fonts folder because the copies changed: {}", changed.display());
     store.leave_on_next_withdrawal(vec![changed.clone()]);
-    rig.click("More install all options");
-    rig.click("Install for Craft apps only");
+    rig.click("More Install All options");
+    rig.click("Install for Craft Apps Only");
     assert!(rig.present(warning));
     assert!(!rig.present("Kept in Craft apps only"));
     rig.key(Key::Escape);
@@ -1129,15 +1228,15 @@ fn a_craft_only_install_names_the_copies_that_changed() {
     rig.click("Keep in Craft apps only");
     assert!(rig.present(warning));
     assert!(!rig.present("Kept in Craft apps only"));
-    rig.click("Remove all");
+    rig.click("Remove All");
     assert!(!rig.has_installed("Hack"));
     assert!(rig.present(warning));
-    rig.click_injected("Install all");
+    rig.click_injected("Install All");
     assert!(rig.present(warning));
 
-    rig.click("Remove all");
+    rig.click("Remove All");
     std::fs::remove_file(changed).unwrap();
-    rig.click_injected("Install all");
+    rig.click_injected("Install All");
     assert!(rig.present("Kept in Craft apps only"));
     assert!(!rig.present(warning));
 }
@@ -1150,10 +1249,10 @@ fn a_sharing_choice_that_was_not_saved_is_reported_until_the_next_change() {
     let choice = "Couldn't save where this family should be available: Settings are busy";
     rig.open("Hack");
     store.fail_next_sharing_choice("Settings are busy");
-    rig.click("Install all");
+    rig.click("Install All");
     assert!(rig.present(choice));
-    assert!(!rig.present("Couldn't install"));
-    assert!(rig.present("Remove all"));
+    assert!(!rig.says("Couldn't install"));
+    assert!(rig.present("Remove All"));
     assert!(!store.is_available_to_all("Hack", &[]));
     rig.key(Key::Escape);
     rig.named(Role::ALERT, choice);
@@ -1197,50 +1296,114 @@ fn an_injected_install_rolls_back_when_saving_the_private_choice_fails() {
     let calls = rig.store.calls().len();
     rig.store.set_available_to_all_choice("Hack", &[], false).unwrap();
     rig.store.fail_next_sharing_choice("Settings are busy");
-    rig.click_injected("Install all");
+    rig.click_injected("Install All");
     assert_eq!(rig.store.calls()[calls..], [Call::Install("Hack".into()), Call::Remove("Hack".into())]);
     assert!(rig.store.installed_families().is_empty());
     assert!(!rig.has_installed("Hack"));
-    assert!(rig.present("Couldn't install"));
+    assert!(rig.says("Couldn't install"));
     assert!(rig.present("Settings are busy"));
 
     rig.store.fail_next_sharing_choice("Settings are busy");
     rig.store.fail_next_removal_with(|| "Removal failed".into());
-    rig.click_injected("Install all");
+    rig.click_injected("Install All");
     assert!(rig.has_installed("Hack"));
-    assert!(rig.present("Couldn't install"));
+    assert!(rig.says("Couldn't install"));
     assert!(rig.present("Settings are busy. Couldn't remove Hack after installing it: Removal failed"));
 }
 
-/// A single click on a card's name area opens its details; a click on its Install control does only its own thing.
+/// Without the details pane, a click selects a card and opens no dialog; Enter, a double click and Show Details open it.
+/// A click on its Install control does only its own thing.
 #[trial]
-fn a_single_click_on_a_card_opens_its_details() {
+fn a_card_opens_its_details_only_when_asked() {
     let mut rig = setup("card-click");
     rig.allow();
     rig.type_into("Search", "Hack");
     rig.click("Install");
     assert_eq!(rig.panel.borrow().details_family(), None, "a press on a card's control opens no details");
-    let card = rig.named(Role::LIST_ITEM, "Hack");
-    rig.fx.click_at(Pos2::new(card.rect.left() + 4.0, card.rect.top() + 4.0));
-    rig.fx.settle();
-    assert_eq!(rig.panel.borrow().details_family().as_deref(), Some("Hack"));
+    rig.select("Hack");
+    assert_eq!(rig.panel.borrow().details_family(), None, "a click selects");
+    rig.key(Key::Enter);
+    assert_eq!(rig.panel.borrow().details_family().as_deref(), Some("Hack"), "Enter on the selected card");
+    rig.key(Key::Escape);
+    rig.choose("Hack", "Show Details");
+    assert_eq!(rig.panel.borrow().details_family().as_deref(), Some("Hack"), "the card's menu");
+    rig.key(Key::Escape);
+    rig.open("Hack");
 }
 
-/// A card's Install menu installs for the choice picked, and the press on it opens no details.
+/// Beside the list the details follow the selected card, in the panel itself, and the selected card leaves Install to
+/// them. A narrower panel closes them, and has no room for the pane.
+#[trial]
+fn a_wide_panel_shows_the_selected_cards_details_beside_the_list() {
+    let mut rig = setup("details-pane");
+    rig.allow();
+    rig.fx.room(PANE_ROOM).settle();
+    assert!(rig.present("Select a font to see its styles."));
+    let install = |rig: &Rig, family: &str| {
+        let card = rig.named(Role::LIST_ITEM, family).rect;
+        let mut buttons = rig.fx.by_role(Role::BUTTON).into_iter();
+        buttons.any(|b| craft_ui::testing::access::name(rig.fx.tree(), b.node) == Some("Install") && card.contains(b.rect.center()))
+    };
+    assert!(install(&rig, "Hack"));
+
+    rig.select("Hack");
+    assert_eq!(rig.panel.borrow().details_family().as_deref(), Some("Hack"));
+    assert!(rig.fx.by_role(Role::DIALOG).is_empty(), "no dialog covers the list");
+    assert!(!rig.present("Select a font to see its styles."));
+    let install_all = rig.fx.by_label("Install All").expect("the pane installs the family").rect;
+    assert!(install_all.left() > rig.named(Role::LIST_ITEM, "Hack").rect.right(), "the details are beside the list");
+    assert!(!install(&rig, "Hack") && install(&rig, "Amiri"));
+
+    rig.key(Key::ArrowUp);
+    assert_eq!(rig.panel.borrow().details_family().as_deref(), Some("Amiri"), "the details follow the selection");
+    rig.click("Install All");
+    assert_eq!(rig.store.calls(), [Call::Install("Amiri".into())]);
+
+    rig.fx.room(DIALOG_ROOM).settle();
+    assert_eq!(rig.panel.borrow().details_family(), None);
+    assert!(rig.fx.by_role(Role::DIALOG).is_empty() && !rig.present("Select a font to see its styles."));
+}
+
+/// A new font list drops the selection, as its cards are others.
+#[trial]
+fn a_new_font_list_clears_the_selection_and_the_details() {
+    let mut rig = setup("new-index-selection");
+    rig.fx.room(PANE_ROOM).settle();
+    rig.select("Hack");
+    assert_eq!(rig.panel.borrow().details_family().as_deref(), Some("Hack"));
+    rig.panel.borrow_mut().set_index(Ok(variable_index("Varia")));
+    rig.fx.settle();
+    assert_eq!(rig.panel.borrow().details_family(), None);
+    assert!(rig.present("Select a font to see its styles."));
+}
+
+/// Down in the search field goes to the list: the next Down moves along the cards.
+#[trial]
+fn down_in_the_search_field_goes_to_the_cards() {
+    let mut rig = setup("search-down");
+    rig.fx.room(PANE_ROOM).settle();
+    rig.type_into("Search", "a");
+    let first = rig.panel.borrow().results()[0].clone();
+    rig.key(Key::ArrowDown);
+    assert_ne!(rig.fx.tree().focused_key(), rig.named(Role::TEXT_INPUT, "Search").node);
+    rig.key(Key::Home);
+    assert_eq!(rig.panel.borrow().details_family(), Some(first));
+}
+
+/// A card's menu installs for the choice picked, and opens no details.
 #[trial]
 fn a_cards_install_menu_chooses_where_the_fonts_go() {
     let mut rig = setup("card-menu");
     rig.allow();
     rig.type_into("Search", "Hack");
-    rig.click("More install options");
-    rig.click_injected("Install for all apps");
+    rig.open_menu("Hack");
+    rig.click_injected("Install for All Apps");
     assert!(rig.present(ONLY_THE_USER), "the injected menu choice reached the install guard");
     assert!(rig.store.calls().is_empty());
 
     assert!(!rig.store.is_available_to_all("Hack", &[]));
     rig.store.fail_next_withdrawal("Could not read the font ledger");
-    rig.click("More install options");
-    rig.click("Install for Craft apps only");
+    rig.choose("Hack", "Install for Craft Apps Only");
     assert_eq!(rig.store.calls(), [Call::Install("Hack".into()), Call::Withdraw("Hack".into())]);
     assert_eq!(rig.store.available_to_all_choice("Hack", &[]), Some(false));
     assert_eq!(rig.panel.borrow().details_family(), None);
@@ -1405,7 +1568,7 @@ impl Rig {
 
     /// Types `text` as the sample, waits for the pause and loads what it asks for.
     fn sample(&mut self, text: &str) {
-        self.type_into("Sample text", text);
+        self.type_into("Sample Text", text);
         self.fx.advance(1.0);
         self.load();
     }
@@ -1440,7 +1603,7 @@ fn previews_follow_the_screen_and_the_typed_text() {
     let service = Arc::new(FakeService::default());
     let mut rig = service_rig("previews", &service, latin_index());
     assert!(service.urls().is_empty(), "no service, no request");
-    assert!(rig.present("Preview"), "the whole-family preview is offered");
+    assert!(rig.offers("Family 01", "Preview"), "the whole-family preview is offered");
     rig.set_previews(false);
     assert!(!rig.panel.borrow().loading_previews() && service.urls().is_empty(), "previews are off");
 
@@ -1448,7 +1611,7 @@ fn previews_follow_the_screen_and_the_typed_text() {
     rig.load();
     assert!(!rig.panel.borrow().downloads_allowed(), "installs are still not allowed");
     assert!(rig.present("Nothing is installed until you allow downloads."));
-    assert!(!rig.present("Preview"), "no session download while the service previews");
+    assert!(!rig.offers("Family 01", "Preview"), "no session download while the service previews");
     let shown = rig.numbers();
     let answered = service.urls();
     let samples = FakeService::numbers(&answered, "sample-");
@@ -1526,7 +1689,7 @@ fn a_family_of_an_added_source_is_not_asked_of_the_service() {
     rig.set_previews(true);
     rig.load();
     rig.sample("Hello, world");
-    assert!(rig.present("Preview"), "the card offers the whole-family preview");
+    assert!(rig.offers("Added", "Preview"), "the card offers the whole-family preview");
     rig.open("Added");
     rig.load();
     rig.named(Role::BUTTON, "Preview");
@@ -1559,9 +1722,8 @@ fn a_failing_preview_service_is_named_and_previews_are_offered() {
     assert!(!service.urls().is_empty());
     assert!(rig.present("Font previews are unavailable"));
     assert!(rig.fx.texts().iter().any(|painted| painted.text.contains(SERVICE)), "the notice names the server");
-    assert!(rig.present("Preview"), "the card offers the whole-family preview");
+    assert!(rig.offers("Family 01", "Preview"), "the card offers the whole-family preview");
     rig.open("Family 01");
-    // The sheet's is a button, a card's a link.
     rig.named(Role::BUTTON, "Preview");
 }
 
@@ -1676,7 +1838,7 @@ fn selected_text_uses_stock_subsets_or_the_preset() {
     let urls = service.urls();
     assert!(urls.iter().any(|url| url.ends_with("/list/u/e9.woff2")), "the card requested the ordinary sample: {urls:?}");
     assert!(urls.iter().all(|url| !url.ends_with("/ascii.woff2")), "the card kept the loaded ASCII subset: {urls:?}");
-    assert!(rig.present("Preview"), "the card offers the whole-font preview when neither subset can draw");
+    assert!(rig.offers("Varia", "Preview"), "the card offers the whole-font preview when neither subset can draw");
 
     rig.panel.borrow_mut().set_selected_text(Some(selection));
     rig.panel.borrow_mut().set_tab(Tab::Installed);
@@ -1779,6 +1941,7 @@ fn a_variable_family_draws_one_subset_at_every_axis_value() {
 
     rig.fx.type_text("9");
     assert!(rig.present("400"), "no field of the sheet has the keyboard when it opens");
+    rig.click("Variable 100–900");
     let weight = rig.named(Role::SLIDER, "Weight");
     assert!(rig.present("400") && !rig.present("401"));
     rig.fx.access(AccessActionKind::Increment, &weight);
@@ -1800,9 +1963,8 @@ fn the_exported_rows_show_the_panel_in_japanese() {
     assert!(rig.present("すべてのカテゴリ") && !rig.present("All categories"));
 }
 
-/// With downloads off, a family's NOTICE is offered in its sheet and not read until the user asks.
-#[trial]
-fn a_notice_is_read_only_when_asked_while_downloads_are_off() {
+/// The panel over one family, `Noticed`, that comes with a NOTICE.
+fn notice_rig(name: &str, jobs: Arc<dyn Jobs>) -> Rig {
     let file = format!(
         r#"{{"path":"apache/a/A-Regular.ttf","size":1000,"sha256":"{}","style":"normal","weight":400,"axes":[],"postscript":[]}}"#,
         "aa".repeat(32)
@@ -1811,22 +1973,59 @@ fn a_notice_is_read_only_when_asked_while_downloads_are_off() {
     let family = format!(
         r#"{{"family":"Noticed","categories":["SANS_SERIF"],"languages":[0],"scripts":["Latn"],"license":"APACHE2","notice_file":{notice},"files":[{file}]}}"#
     );
-    let notice_rig = |name: &str, jobs: Arc<dyn Jobs>| {
-        let root = root(name);
-        let files = HashMap::from([("apache/a/NOTICE".to_owned(), b"Copyright Noticed".to_vec())]);
-        let store = Arc::new(FakeStore::new(root.join("store"), files));
-        let panel = FontsPanel::new(Options::new(catalog(&root), store.clone(), Ok(service_index(&family))));
-        show(panel, store, host_with(Arc::new(MemorySections::default()), jobs))
+    let root = root(name);
+    let files = HashMap::from([("apache/a/NOTICE".to_owned(), b"Copyright Noticed".to_vec())]);
+    let store = Arc::new(FakeStore::new(root.join("store"), files));
+    let panel = FontsPanel::new(Options::new(catalog(&root), store.clone(), Ok(service_index(&family))));
+    show(panel, store, host_with(Arc::new(MemorySections::default()), jobs))
+}
+
+/// The details pane reads a NOTICE once it has shown the family for a moment, and not at all for a family that an
+/// automation client brought back by switching tabs, when automation may not download.
+#[trial]
+fn the_details_pane_reads_the_notice_of_a_family_it_rests_on() {
+    let reads = |rig: &Rig| rig.fx.texts().iter().any(|painted| painted.text.contains("Copyright Noticed"));
+    let mut rig = notice_rig("pane-notice", Arc::new(InlineJobs));
+    rig.fx.room(PANE_ROOM).settle();
+    rig.allow();
+    let at = rig.on_card("Noticed");
+    rig.fx.click_at(at).frame(Vec::new());
+    assert_eq!(rig.panel.borrow().details_family().as_deref(), Some("Noticed"));
+    assert!(!reads(&rig), "the family was only passed so far");
+    rig.fx.advance(1.0).settle();
+    assert!(reads(&rig));
+
+    let mut rig = notice_rig("pane-notice-injected", Arc::new(InlineJobs));
+    rig.panel.borrow_mut().allow_injected_installs(false);
+    rig.fx.room(PANE_ROOM).settle();
+    rig.select("Noticed");
+    let tab = |rig: &Rig, name: &str| {
+        let found = |tab: &Target| craft_ui::testing::access::name(rig.fx.tree(), tab.node).is_some_and(|label| label.starts_with(name));
+        rig.fx.by_role(Role::TAB).into_iter().find(found).unwrap_or_else(|| panic!("no tab `{name}`"))
     };
+    let installed = tab(&rig, "Installed");
+    rig.click_injected_target(&installed);
+    assert_eq!(rig.panel.borrow().tab(), Tab::Installed);
+    rig.allow();
+    let browse = tab(&rig, "Browse");
+    rig.click_injected_target(&browse);
+    assert_eq!(rig.panel.borrow().details_family().as_deref(), Some("Noticed"));
+    rig.fx.advance(1.0).settle();
+    assert!(!reads(&rig), "automation may not start the download");
+}
+
+/// With downloads off, a family's NOTICE is offered in its sheet and not read until the user asks.
+#[trial]
+fn a_notice_is_read_only_when_asked_while_downloads_are_off() {
     let mut rig = notice_rig("notice", Arc::new(InlineJobs));
     rig.open("Noticed");
     assert!(!rig.panel.borrow().downloads_allowed());
-    rig.named(Role::BUTTON, "Show notice");
+    rig.named(Role::BUTTON, "Show Notice");
     assert!(!rig.present("Copyright Noticed"), "the text is not read");
     assert!(!rig.present("Retry"), "nor was a read refused");
 
     rig.panel.borrow_mut().allow_injected_installs(false);
-    rig.click_injected("Show notice");
+    rig.click_injected("Show Notice");
     assert!(rig.present(ONLY_THE_USER));
     assert!(!rig.present("Retry"));
     rig.allow();
@@ -1836,13 +2035,13 @@ fn a_notice_is_read_only_when_asked_while_downloads_are_off() {
     let mut rig = notice_rig("notice-retry", deferred.clone());
     deferred.runner()();
     rig.open("Noticed");
-    rig.click_injected("Show notice");
+    rig.click_injected("Show Notice");
     rig.panel.borrow_mut().allow_injected_installs(false);
     deferred.runner()();
     rig.fx.settle();
     assert!(rig.present(ONLY_THE_USER));
 
-    rig.click("Show notice");
+    rig.click("Show Notice");
     deferred.runner()();
     rig.fx.settle();
     assert!(rig.present("Retry"));
@@ -1869,7 +2068,7 @@ fn a_notice_is_read_only_when_asked_while_downloads_are_off() {
     rig.allow();
     let card = rig.named(Role::LIST_ITEM, "Noticed");
     let at = Pos2::new(card.rect.left() + 4.0, card.rect.top() + 4.0);
-    WindowHost::of(rig.fx.ctx()).inject_click(ViewportId::ROOT, at, PointerButton::Primary, 1, Default::default(), false);
+    WindowHost::of(rig.fx.ctx()).inject_click(ViewportId::ROOT, at, PointerButton::Primary, 2, Default::default(), false);
     rig.fx.run_injected().settle();
     assert_eq!(rig.panel.borrow().details_family().as_deref(), Some("Noticed"));
     rig.panel.borrow_mut().allow_injected_installs(false);
@@ -1945,7 +2144,7 @@ fn a_host_sets_the_source_and_show_filters() {
     rig.panel.borrow_mut().set_source(Some("notofonts"));
     rig.fx.settle();
     assert!(rig.panel.borrow().results().is_empty());
-    rig.click("Clear filters");
+    rig.click("Clear Filters");
     assert_eq!((rig.panel.borrow().source(), rig.panel.borrow().show_filter()), (None, ShowFilter::All));
     assert_eq!(rig.panel.borrow().results().len(), 4);
     assert_eq!(rig.panel.borrow().source_counts(), counts, "the counts don't follow the filters");
@@ -2070,7 +2269,7 @@ fn a_same_name_install_asks_and_replace_leaves_one() {
     rig.panel.borrow_mut().allow_injected_installs(true);
     rig.click_injected("Install");
     rig.click("Replace");
-    rig.click("Download");
+    rig.allow_and_go_on();
     assert_eq!(rig.store.calls()[before..], [Call::Remove("Hack".into()), Call::Install("Hack".into())]);
     let families = rig.store.installed_families();
     assert_eq!(families.len(), 1, "one Hack is installed: {families:?}");
@@ -2083,7 +2282,7 @@ fn a_same_name_install_asks_and_replace_leaves_one() {
     rig.fx.settle();
     rig.click("Install");
     rig.click_injected("Replace");
-    rig.click("Download");
+    rig.allow_and_go_on();
     assert_eq!(rig.store.calls()[before..], [Call::Remove("Hack".into()), Call::Install("Hack".into())]);
     assert_eq!(rig.store.available_to_all_choice("Hack", &[]), Some(false));
     assert_eq!((rig.installed_of(CRAFT_SOURCE), rig.installed_of("google/fonts")), (0, google + 1));
@@ -2110,7 +2309,7 @@ fn an_injected_replacement_keeps_both_families_when_the_second_has_os_copies() {
     let mut rig = show(panel, store.clone(), host_with(Arc::new(MemorySections::default()), Arc::new(InlineJobs)));
     rig.only(CRAFT_SOURCE);
     rig.open("Hack");
-    rig.click("Install all");
+    rig.click("Install All");
     assert!(rig.present("Replace Hack?"));
     assert!(rig.fx.texts().iter().any(|painted| painted.text.contains("Ubuntu (Google Fonts)")));
     let before = store.calls();
@@ -2178,7 +2377,7 @@ fn a_same_name_install_waits_for_a_queued_whole_family_removal() {
     rig.fx.settle();
 
     let before = rig.store.calls().len();
-    rig.click("Remove");
+    rig.remove("Hack");
     rig.panel.borrow_mut().set_tab(Tab::Catalogue);
     rig.only(CRAFT_SOURCE);
     rig.click("Install");
@@ -2239,12 +2438,12 @@ fn a_replacement_retires_a_removal_failure_even_if_its_download_fails() {
     rig.panel.borrow_mut().set_tab(Tab::Installed);
     rig.fx.settle();
 
-    rig.click("Remove");
+    rig.remove("Hack");
     let dir = rig.store.installed_families()[0].dir.clone();
     rig.store.fail_next_removal_with(|| "Removal failed".into());
     deferred.runner()();
     rig.fx.settle();
-    assert!(rig.present("Couldn't remove"));
+    assert!(rig.says("Couldn't remove"));
 
     rig.panel.borrow_mut().set_tab(Tab::Catalogue);
     rig.only(CRAFT_SOURCE);
@@ -2254,7 +2453,7 @@ fn a_replacement_retires_a_removal_failure_even_if_its_download_fails() {
     deferred.runner()();
     rig.fx.settle();
     assert!(!dir.exists(), "the replacement removed the old files");
-    assert!(rig.present("Couldn't install"));
+    assert!(rig.says("Couldn't install"));
     assert!(!rig.present(conflict), "the replacement cleared the removed family's notice");
 
     rig.only("google/fonts");
@@ -2263,13 +2462,13 @@ fn a_replacement_retires_a_removal_failure_even_if_its_download_fails() {
     deferred.runner()();
     rig.fx.settle();
     assert_eq!(rig.store.installed_families()[0].dir, dir);
-    assert!(!rig.present("Couldn't remove"));
+    assert!(!rig.says("Couldn't remove"));
     rig.open("Hack");
     assert!(!rig.present(conflict), "the failed replacement still removed the family");
     rig.key(Key::Escape);
     rig.panel.borrow_mut().set_tab(Tab::Installed);
     rig.fx.settle();
-    assert!(rig.present("Remove"));
+    assert!(rig.offers("Hack", "Remove…"));
 }
 
 /// A family that shares a name with a font outside the font store is refused with the reason, and nothing is installed.
@@ -2295,11 +2494,12 @@ fn a_system_font_of_the_same_name_refuses_the_install() {
 }
 
 impl Rig {
-    /// Finds the button `name` in the open details sheet, after the buttons on the cards behind it.
+    /// Finds the button `name` in the open details sheet, after the buttons on the cards behind it: the last style's
+    /// where styles have one.
     fn sheet_button(&self, name: &str) -> Target {
         let mut buttons = self.fx.by_role(Role::BUTTON).into_iter();
         buttons
-            .rfind(|target| craft_ui::testing::access::name(self.fx.tree(), target.node) == Some(name))
+            .rfind(|target| craft_ui::testing::access::name(self.fx.tree(), target.node).is_some_and(|found| is_button(name, found)))
             .unwrap_or_else(|| panic!("no button `{name}` in the sheet"))
     }
 
@@ -2359,9 +2559,10 @@ fn an_automation_install_leaves_the_pending_system_copy_alone() {
     assert!(!rig.panel.borrow().fetching_sources());
 
     rig.type_into("Search", "Hack");
+    rig.open_menu("Hack");
     rig.click_injected("Preview");
-    assert!(rig.present("Download from Google Fonts?"));
-    rig.click_injected("Download");
+    let allow = rig.answer("Allow Downloads");
+    rig.click_injected_target(&allow);
     assert!(rig.present(ONLY_THE_USER));
     assert!(!rig.panel.borrow().is_busy());
 
@@ -2402,19 +2603,19 @@ fn an_automation_install_leaves_the_pending_system_copy_alone() {
     catalog.rescan();
     rig.fx.settle();
     rig.open("Hack");
-    for action in ["Remove", "Remove all"] {
+    for action in ["Remove", "Remove All"] {
         let button = rig.sheet_button(action);
         rig.click_injected_target(&button);
         assert!(rig.panel.borrow().is_busy());
         deferred.runner()();
         rig.fx.settle();
         assert!(rig.present(ONLY_THE_USER));
-        assert!(!rig.present("Couldn't remove"));
+        assert!(!rig.says("Couldn't remove"));
         assert!(!rig.panel.borrow().is_busy());
         assert!(copies[0].is_file(), "{action} leaves the system copy in place");
         assert!(user.dir().join(&dir).join(&name).is_file(), "{action} leaves the store file in place");
     }
-    let remove_all = rig.sheet_button("Remove all");
+    let remove_all = rig.sheet_button("Remove All");
     rig.click_injected_target(&remove_all);
     rig.panel.borrow_mut().allow_injected_installs(false);
     deferred.runner()();
@@ -2556,7 +2757,7 @@ fn an_install_cannot_be_canceled_while_writing_store_files() {
 
 #[trial]
 fn the_sheet_moves_focus_from_cancel_when_installation_starts_writing() {
-    check_cancel_focus("cancel-focus-during-write", "Install all");
+    check_cancel_focus("cancel-focus-during-write", "Install All");
     check_cancel_focus("row-cancel-focus-during-write", "Install");
 }
 
@@ -2572,7 +2773,7 @@ fn check_cancel_focus(name: &str, install: &str) {
     let _ = craft_ui::runtime::frame::take_output(rig.fx.ctx());
 
     rig.fx.access(AccessActionKind::Click, &cancel).settle();
-    let sheet = rig.named(Role::DIALOG, "Hack");
+    let sheet = rig.named(Role::DIALOG, "Font Details");
     let tree = rig.fx.tree();
     let focused = tree.focused_key();
     assert_ne!(focused, cancel.node);
@@ -2580,7 +2781,7 @@ fn check_cancel_focus(name: &str, install: &str) {
     let announcements = craft_ui::runtime::frame::take_output(rig.fx.ctx()).announcements;
     assert!(announcements.iter().any(|text| text.trim_end_matches('\u{200b}') == "Download canceled."));
     assert!(announcements.iter().all(|text| !text.starts_with("Installing")));
-    assert!(rig.fx.by_label("Cancel").is_none());
+    assert!(!rig.can_cancel());
 
     let (write, hold) = rig.stop();
     rig.store.before_next_write(hold);
@@ -2598,7 +2799,7 @@ fn check_cancel_focus(name: &str, install: &str) {
     write.release();
     runner.join();
 
-    let sheet = rig.named(Role::DIALOG, "Hack");
+    let sheet = rig.named(Role::DIALOG, "Font Details");
     let tree = rig.fx.tree();
     let focused = tree.focused_key();
     assert_ne!(focused, cancel.node);
@@ -2606,7 +2807,7 @@ fn check_cancel_focus(name: &str, install: &str) {
     assert!(std::iter::successors(tree.parent_of_key(focused), |node| tree.parent_of_key(*node)).any(|node| node == sheet.node));
     let announcements = craft_ui::runtime::frame::take_output(rig.fx.ctx()).announcements;
     assert_eq!(announcements.iter().filter(|text| text.starts_with("Installing")).count(), 1);
-    if install == "Install all" {
+    if install == "Install All" {
         let status = rig
             .fx
             .texts()
@@ -2692,7 +2893,7 @@ fn the_focus_follows_a_pending_style_when_another_one_is_installed() {
     rig.fx.settle();
     assert_eq!(canceled_announcements(&rig.fx), 1);
     assert_eq!(rig.store.calls().last(), Some(&Call::InstallFile("Varia".into(), "ofl/varia/Varia[wght].ttf".into())));
-    assert!(rig.fx.by_label("Cancel").is_none() && rig.fx.by_label("Retry").is_none());
+    assert!(!rig.can_cancel() && rig.fx.by_label("Retry").is_none());
 }
 
 /// Browse and Installed cards and style rows cancel style downloads. The sheet header cancels the whole family.
@@ -2714,18 +2915,18 @@ fn the_card_and_details_sheet_cancel_the_displayed_download() {
     rig.key(Key::Escape);
     assert_eq!(rig.panel.borrow().details_family(), None);
     rig.click("Cancel");
-    assert!(rig.fx.by_label("Cancel").is_some(), "the other style is still queued after canceling on the card");
+    assert!(rig.can_cancel(), "the other style is still queued after canceling on the card");
 
     rig.open(index_name);
     rig.click_in_sheet("Install");
     rig.click_in_sheet("Cancel");
-    assert!(rig.fx.by_label("Cancel").is_some(), "the other style is still queued after canceling on the row");
+    assert!(rig.can_cancel(), "the other style is still queued after canceling on the row");
     rig.click_in_sheet("Cancel");
-    assert!(rig.fx.by_label("Cancel").is_none(), "no style is queued");
+    assert!(!rig.can_cancel(), "no style is queued");
 
-    rig.click_in_sheet("Install all");
+    rig.click_in_sheet("Install All");
     rig.click_in_sheet("Cancel");
-    assert!(rig.fx.by_label("Cancel").is_none(), "the family is not queued");
+    assert!(!rig.can_cancel(), "the family is not queued");
     deferred.runner()();
     assert!(rig.store.calls().is_empty(), "no download started");
 
@@ -2741,6 +2942,7 @@ fn the_card_and_details_sheet_cancel_the_displayed_download() {
     rig.panel.borrow_mut().offer_apply(true);
     rig.fx.room(Vec2::new(220.0, 700.0));
     rig.fx.settle();
+    rig.point_at("Hack");
     let card = rig.named(Role::LIST_ITEM, "Hack").rect;
     let apply = rig.fx.by_label("Apply").expect("the installed style can still be applied").rect;
     let cancel = rig.fx.by_label("Cancel").expect("the queued style can still be canceled").rect;
@@ -2758,10 +2960,10 @@ fn the_card_and_details_sheet_cancel_the_displayed_download() {
     deferred.runner()();
     assert_eq!(rig.store.calls(), calls, "no second style was downloaded");
 
-    rig.click("Remove");
+    rig.remove("Hack");
     assert!(rig.fx.texts().iter().any(|run| run.text.starts_with("Removing")), "the Installed card shows the queued removal");
     rig.panel.borrow_mut().set_tab(Tab::Catalogue);
-    rig.fx.room(Vec2::new(900.0, 700.0));
+    rig.fx.room(DIALOG_ROOM);
     rig.fx.settle();
     rig.open(index_name);
     assert!(rig.fx.texts().iter().any(|run| run.text.starts_with("Removing")), "the index sheet shows the same removal");
@@ -2882,7 +3084,7 @@ fn a_failed_removal_that_leaves_no_files_is_reported_above_the_list() {
     rig.panel.borrow_mut().set_tab(Tab::Installed);
     rig.fx.settle();
 
-    rig.click("Remove");
+    rig.remove("Hack");
     rig.store.fail_next_removal_with(move || {
         std::fs::remove_dir_all(dir).unwrap();
         "The files are in a backup folder".into()
@@ -2900,15 +3102,15 @@ fn a_failed_removal_that_leaves_no_files_is_reported_above_the_list() {
     rig.fx.settle();
     assert!(rig.has_installed("Hack"));
     assert!(!rig.present(report), "installing the family again retires the report");
-    assert!(!rig.present("Couldn't remove"));
+    assert!(!rig.says("Couldn't remove"));
 
     rig.panel.borrow_mut().set_tab(Tab::Installed);
     rig.fx.settle();
-    rig.click("Remove");
+    rig.remove("Hack");
     rig.store.fail_next_removal_with(|| "The folder is locked".into());
     deferred.runner()();
     rig.fx.settle();
-    assert!(rig.present("Couldn't remove"));
+    assert!(rig.says("Couldn't remove"));
 
     rig.fx.frame(vec![Event::WindowFocused(false)]);
     std::fs::remove_dir_all(&rig.store.installed_families()[0].dir).unwrap();
@@ -2941,19 +3143,20 @@ fn a_removal_failure_stays_hidden_while_another_style_install_waits() {
         rig.store.fail_next_removal_with(|| "Removal failed".into());
         deferred.runner()();
         rig.fx.settle();
-        assert!(rig.present("Couldn't remove"));
+        assert!(rig.says("Couldn't remove"));
 
         rig.click_in_sheet("Install");
         let first = rig.sheet_button("Cancel");
         rig.click_in_sheet("Install");
         let cancels = rig.fx.by_role(Role::BUTTON).into_iter();
-        let mut cancels = cancels.filter(|target| craft_ui::testing::access::name(rig.fx.tree(), target.node) == Some("Cancel"));
+        let named = |target: &Target| craft_ui::testing::access::name(rig.fx.tree(), target.node).is_some_and(|found| is_button("Cancel", found));
+        let mut cancels = cancels.filter(named);
         let cancel = cancels.rfind(|target| (target.node == first.node) == cancel_the_first).unwrap();
         rig.fx.click(&cancel);
         rig.fx.settle();
-        assert!(!rig.present("Couldn't remove"), "the other install still waits");
+        assert!(!rig.says("Couldn't remove"), "the other install still waits");
         rig.click_in_sheet("Cancel");
-        assert!(rig.present("Couldn't remove"));
+        assert!(rig.says("Couldn't remove"));
     }
 }
 
@@ -2967,12 +3170,12 @@ fn a_same_name_preview_stays_on_its_browse_card() {
     rig.click("Install");
     deferred.runner()();
     rig.only(CRAFT_SOURCE);
-    rig.click("Preview");
+    rig.choose("Hack", "Preview");
     assert!(rig.fx.by_label("Cancel").is_some(), "the Browse card can cancel the preview");
 
     rig.panel.borrow_mut().set_tab(Tab::Installed);
     rig.fx.settle();
-    assert!(rig.fx.by_label("Remove").is_some(), "the installed card still offers Remove");
+    assert!(rig.offers("Hack", "Remove…"), "the installed card still offers Remove");
     assert!(rig.fx.by_label("Cancel").is_none(), "the installed card cannot cancel the other source's preview");
 }
 
@@ -2985,7 +3188,7 @@ fn canceling_after_the_preview_download_discards_the_files() {
     let (downloaded, hold) = rig.stop();
     rig.store.after_next_download(hold);
 
-    rig.click("Preview");
+    rig.choose("Hack", "Preview");
     let runner = rig.run(deferred.runner());
     downloaded.wait(&runner);
     rig.click("Cancel");
@@ -2993,7 +3196,7 @@ fn canceling_after_the_preview_download_discards_the_files() {
     runner.join();
     rig.fx.settle();
 
-    assert!(rig.fx.by_label("Preview").is_some(), "the canceled preview can be started again");
+    assert!(rig.offers("Hack", "Preview"), "the canceled preview can be started again");
 }
 
 #[trial]
@@ -3020,28 +3223,28 @@ fn a_canceled_style_install_restores_a_removal_failure_until_an_install_finishes
     rig.store.fail_next_removal_with(|| "Removal failed".into());
     deferred.runner()();
     rig.fx.settle();
-    assert!(rig.present("Couldn't remove"));
+    assert!(rig.says("Couldn't remove"));
 
     rig.click_in_sheet("Install");
-    assert!(!rig.present("Couldn't remove"));
+    assert!(!rig.says("Couldn't remove"));
     rig.click_in_sheet("Cancel");
-    assert!(rig.present("Couldn't remove"));
+    assert!(rig.says("Couldn't remove"));
     assert!(!rig.present("Retry"), "the canceled download leaves no retry");
 
     rig.store.fail_next("Download failed");
     rig.click_in_sheet("Install");
-    assert!(!rig.present("Couldn't remove"));
+    assert!(!rig.says("Couldn't remove"));
     deferred.runner()();
     rig.fx.settle();
-    assert!(rig.present("Couldn't install"));
+    assert!(rig.says("Couldn't install"));
     assert!(rig.present("Retry"));
-    assert!(!rig.present("Couldn't remove"));
+    assert!(!rig.says("Couldn't remove"));
 
-    rig.click("Remove all");
+    rig.click("Remove All");
     rig.store.fail_next_removal_with(|| "Removal failed".into());
     deferred.runner()();
     rig.fx.settle();
-    assert!(rig.present("Couldn't remove"));
+    assert!(rig.says("Couldn't remove"));
 
     rig.click_in_sheet("Remove");
     deferred.runner()();
@@ -3068,10 +3271,10 @@ fn a_canceled_style_install_restores_a_removal_failure_until_an_install_finishes
     let runner = rig.run(deferred.runner());
     first_write.wait(&runner);
     rig.fx.settle();
-    assert!(rig.present("Couldn't remove"), "the removal failed after the first style was queued");
+    assert!(rig.says("Couldn't remove"), "the removal failed after the first style was queued");
 
     rig.click_in_sheet("Install");
-    assert!(!rig.present("Couldn't remove"), "the second style hides the failure");
+    assert!(!rig.says("Couldn't remove"), "the second style hides the failure");
     let (second_download, hold) = rig.stop();
     rig.store.fail_next_with(move || {
         hold();
@@ -3084,7 +3287,7 @@ fn a_canceled_style_install_restores_a_removal_failure_until_an_install_finishes
     second_download.release();
     runner.join();
     rig.fx.settle();
-    assert!(!rig.present("Couldn't remove"), "canceling the second style leaves the retired failure gone");
+    assert!(!rig.says("Couldn't remove"), "canceling the second style leaves the retired failure gone");
     assert!(!rig.present("Retry"));
 }
 
@@ -3114,11 +3317,9 @@ fn browse_retry_finds_the_style_in_the_refreshed_index() {
     rig.key(Key::Escape);
     rig.panel.borrow_mut().set_tab(Tab::Installed);
     rig.fx.settle();
-    assert!(rig.present("Remove"), "the installed style can still be removed");
+    assert!(rig.offers("Hack", "Remove…"), "the installed style can still be removed");
     assert!(!rig.present("Retry"));
-    let card = rig.named(Role::LIST_ITEM, "Hack").rect;
-    rig.fx.click_at(Pos2::new(card.left() + 4.0, card.top() + 4.0));
-    rig.fx.settle();
+    rig.choose("Hack", "Show Details");
     assert_eq!(rig.panel.borrow().details_family().as_deref(), Some("Väria"), "the sheet of the family the style came from");
     rig.click_in_sheet("Remove");
     rig.key(Key::Escape);
@@ -3146,6 +3347,7 @@ fn a_replacing_install_cannot_be_canceled() {
     deferred.runner()();
     rig.panel.borrow_mut().offer_apply(true);
     rig.fx.settle();
+    rig.point_at("Hack");
     assert!(rig.fx.by_label("Apply").is_some(), "the installed family can be applied");
 
     rig.only(CRAFT_SOURCE);
@@ -3154,13 +3356,14 @@ fn a_replacing_install_cannot_be_canceled() {
     assert!(rig.fx.by_label("Install").is_none(), "the replacement waits");
     assert!(rig.fx.by_label("Cancel").is_none());
     rig.only("google/fonts");
+    rig.point_at("Hack");
     assert!(rig.fx.by_label("Apply").is_none(), "the family about to be removed can't be applied");
     rig.panel.borrow_mut().set_tab(Tab::Installed);
     rig.fx.settle();
-    assert!(rig.fx.by_label("Remove").is_none(), "the replacement already removes the installed family");
+    assert!(!rig.offers("Hack", "Remove…"), "the replacement already removes the installed family");
     rig.open("Hack");
-    assert!(!rig.present("Remove all"));
-    assert!(!rig.present("Remove"));
+    assert!(!rig.present("Remove All"));
+    assert!(!rig.present("Remove Regular"));
     deferred.runner()();
     rig.fx.settle();
     assert_eq!(rig.store.calls().iter().filter(|call| matches!(call, Call::Remove(_))).count(), 1);
@@ -3174,6 +3377,7 @@ fn apply_reports_the_installed_face_to_the_host() {
     rig.allow();
     rig.type_into("Search", "Hack");
     rig.click("Install");
+    rig.point_at("Hack");
     assert!(rig.fx.by_label("Apply").is_none(), "the host did not offer it");
 
     rig.panel.borrow_mut().offer_apply(true);
@@ -3208,8 +3412,9 @@ fn installed_apply_keeps_focus_when_the_previous_family_is_removed() {
         panel.offer_apply(true);
     }
     rig.fx.settle();
-    rig.click("Remove");
+    rig.remove("Hack");
 
+    rig.select("Ubuntu");
     let before = rig.named(Role::LIST_ITEM, "Ubuntu").rect;
     let apply = rig.named(Role::BUTTON, "Apply");
     assert!(before.contains(apply.rect.center()));
@@ -3230,7 +3435,7 @@ fn installed_apply_keeps_focus_when_the_previous_family_is_removed() {
 /// A font whose removal is queued can't be applied, on its card or in its sheet: its file is about to go.
 #[trial]
 fn a_font_being_removed_cannot_be_applied() {
-    for (remove, fails) in [("Remove", false), ("Remove all", false), ("Remove", true)] {
+    for (remove, fails) in [("Remove", false), ("Remove All", false), ("Remove", true)] {
         let deferred = Arc::new(Deferred::default());
         let mut rig = setup_jobs("apply-removed", Arc::new(MemorySections::default()), deferred.clone());
         rig.allow();
@@ -3281,18 +3486,19 @@ fn a_grouped_card_removal_tracks_only_the_target_store_folder() {
     panel.offer_apply(true);
     let mut rig = show(panel, store, host_with(Arc::new(MemorySections::default()), deferred.clone()));
     assert_eq!(rig.panel.borrow().installed().iter().find(|family| family.name == "Hack").unwrap().faces.len(), 2);
-    rig.click("Remove");
+    rig.remove("Hack");
 
     rig.panel.borrow_mut().set_tab(Tab::Catalogue);
     rig.only(CRAFT_SOURCE);
+    rig.point_at("Hack");
     assert!(rig.present("Apply"), "the face in the other store folder can still be applied");
     rig.store.fail_next_removal_with(|| "Removal failed".into());
     deferred.runner()();
     rig.fx.settle();
     assert!(rig.present("Apply"));
-    assert!(!rig.present("Couldn't remove"));
+    assert!(!rig.says("Couldn't remove"));
     rig.only("google/fonts");
-    assert!(rig.present("Couldn't remove"), "the removal failure belongs to the target folder");
+    assert!(rig.says("Couldn't remove"), "the removal failure belongs to the target folder");
 }
 
 #[trial]
@@ -3308,7 +3514,7 @@ fn removing_a_font_without_a_store_file_shows_a_notice() {
     panel.set_tab(Tab::Installed);
     let mut rig = show(panel, store, host_with(Arc::new(MemorySections::default()), Arc::new(InlineJobs)));
     rig.open("Hack");
-    rig.click_in_sheet("Remove all");
+    rig.click_in_sheet("Remove All");
     assert!(rig.present("There are no font files to remove."));
     assert!(rig.has_installed("Hack"));
     assert!(rig.store.calls().is_empty());
@@ -3317,7 +3523,7 @@ fn removing_a_font_without_a_store_file_shows_a_notice() {
 #[trial]
 fn removal_suppresses_apply_in_the_same_pass() {
     for (name, in_sheet, remove) in
-        [("apply-and-remove-all", true, "Remove all"), ("apply-and-remove-style", true, "Remove"), ("apply-and-remove-card", false, "Remove")]
+        [("apply-and-remove-all", true, "Remove All"), ("apply-and-remove-style", true, "Remove"), ("apply-and-remove-pane", false, "Remove All")]
     {
         let deferred = Arc::new(Deferred::default());
         let mut rig = setup_jobs(name, Arc::new(MemorySections::default()), deferred.clone());
@@ -3330,12 +3536,15 @@ fn removal_suppresses_apply_in_the_same_pass() {
         if in_sheet {
             rig.open("Hack");
         } else {
+            // The card's Apply, with Remove All in the pane beside it.
+            rig.fx.room(PANE_ROOM);
             rig.panel.borrow_mut().set_tab(Tab::Installed);
             rig.fx.settle();
+            rig.select("Hack");
         }
 
-        let button = |label| if in_sheet { rig.sheet_button(label) } else { rig.fx.by_label(label).unwrap() };
-        let (apply, remove) = (button("Apply"), button(remove));
+        let apply = if in_sheet { rig.sheet_button("Apply") } else { rig.fx.by_label("Apply").unwrap() };
+        let remove = rig.sheet_button(remove);
         rig.fx.frame(vec![access_request_on(AccessActionKind::Click, &apply), access_request_on(AccessActionKind::Click, &remove)]);
         assert!(rig.applied.borrow().is_empty(), "{name}: the host did not receive the face being removed");
         deferred.runner()();
@@ -3407,7 +3616,7 @@ fn late_style_cannot_be_applied(name: &str, replace: bool, resolve_target: bool)
         None
     } else {
         rig.click_in_sheet("Install");
-        rig.click_in_sheet("Remove all");
+        rig.click_in_sheet("Remove All");
         let (copy, hold) = rig.stop();
         rig.store.before_next_copy(hold);
         let runner = rig.run(deferred.runner());
@@ -3422,8 +3631,11 @@ fn late_style_cannot_be_applied(name: &str, replace: bool, resolve_target: bool)
     catalog.rescan();
     rig.fx.settle();
     let new_face = rig.panel.borrow().installed().iter().flat_map(|family| &family.faces).any(|face| face.path.as_ref() == Some(&path));
+    if !resolve_target {
+        rig.point_at("Hack");
+    }
     let apply_offered = rig.fx.by_label("Apply").is_some();
-    let remove_offered = !resolve_target && rig.fx.by_label("Remove").is_some();
+    let remove_offered = !resolve_target && rig.offers("Hack", "Remove…");
     if let Some((copy, runner)) = pending_install {
         copy.release();
         runner.join();
@@ -3439,10 +3651,9 @@ fn late_style_cannot_be_applied(name: &str, replace: bool, resolve_target: bool)
     assert_eq!(rig.has_installed("Hack"), replace, "only a replacement leaves the family installed");
 }
 
-/// A style row too narrow for its name and its buttons on one line has the buttons under the name, all of them inside
-/// the row.
+/// The buttons of a style stay on its one line in a narrow panel, all of them inside the row.
 #[trial]
-fn a_narrow_style_row_puts_its_buttons_under_the_name() {
+fn a_narrow_style_row_keeps_its_buttons_on_its_line() {
     let mut rig = setup("narrow-style");
     rig.allow();
     rig.panel.borrow_mut().offer_apply(true);
@@ -3454,17 +3665,15 @@ fn a_narrow_style_row_puts_its_buttons_under_the_name() {
         let button = rig.fx.by_role(Role::BUTTON).into_iter().rfind(|b| craft_ui::testing::access::name(rig.fx.tree(), b.node) == Some(name));
         let button = button.unwrap_or_else(|| panic!("no button `{name}` in the row")).rect;
         assert!(row.expand(0.5).contains_rect(button), "{name} is inside the row");
-        button.translate(-row.min.to_vec2())
+        button
     };
-    let beside = in_row(&rig, "Apply");
-    rig.fx.window(Vec2::new(220.0, 700.0));
-    rig.fx.settle();
-    let (apply, remove) = (in_row(&rig, "Apply"), in_row(&rig, "Remove"));
-    assert!(
-        apply.center().y > beside.center().y + beside.height() / 2.0,
-        "the buttons are on a line of their own: {beside:?}, {apply:?}, {remove:?}"
-    );
-    assert!(!apply.shrink(0.5).intersects(remove.shrink(0.5)), "the buttons don't overlap");
+    for width in [DIALOG_ROOM.x, 260.0] {
+        rig.fx.window(Vec2::new(width, 700.0));
+        rig.fx.settle();
+        let (apply, remove) = (in_row(&rig, "Apply"), in_row(&rig, "Remove Regular"));
+        assert!(apply.y_range().contains(remove.center().y), "{width}: one line: {apply:?}, {remove:?}");
+        assert!(!apply.shrink(0.5).intersects(remove.shrink(0.5)), "{width}: the buttons don't overlap");
+    }
 }
 
 /// The samples draw the text the host has selected, with its line breaks as spaces and cut to its first 200
@@ -3476,10 +3685,10 @@ fn the_hosts_selected_text_is_the_sample() {
         rig.panel.borrow_mut().set_selected_text(text);
         rig.fx.settle();
     };
-    rig.type_into("Sample text", "Own words");
+    rig.type_into("Sample Text", "Own words");
     select(&mut rig, Some("  Two\n lines "));
     assert!(rig.present("Two lines"));
-    assert!(rig.fx.by_label("Selected text").is_some() && rig.fx.by_label("Sample text").is_none());
+    assert!(rig.fx.by_label("Selected text").is_some() && rig.fx.by_label("Sample Text").is_none());
 
     select(&mut rig, Some(&"é".repeat(300)));
     assert!(rig.present(&"é".repeat(200)));
@@ -3493,10 +3702,9 @@ fn the_hosts_selected_text_is_the_sample() {
     assert_eq!(rig.panel.borrow().settings().sample, "Own words");
 }
 
-/// A panel as narrow as a dock shows the list, and the filters in its place while the Filters button is on; a search
-/// shows the list again. Every button of its cards is inside the panel, also where one line can't hold them.
+/// A panel in a dock column has its filters in a popover over the list, and its cards' buttons stay inside it.
 #[trial]
-fn a_narrow_panel_swaps_the_list_and_the_filters() {
+fn a_narrow_panel_has_its_filters_in_a_popover() {
     let filter = "Keep fonts in Craft apps only";
     let mut rig = setup("narrow");
     rig.allow();
@@ -3504,39 +3712,386 @@ fn a_narrow_panel_swaps_the_list_and_the_filters() {
     rig.type_into("Search", "Ha");
     rig.click("Install");
     assert!(!rig.cards().is_empty() && rig.present(filter), "a wide panel shows both");
-
-    rig.fx.room(Vec2::new(540.0, 700.0));
-    rig.fx.settle();
-    let preset = rig.named(Role::COMBO_BOX, "Sample").rect;
-    let size = rig.named(Role::SPIN_BUTTON, "Size").rect;
-    assert!(preset.y_range().contains(size.center().y), "the preset and size share a line when they fit");
+    assert!(rig.fx.by_label("Filters").is_none_or(|filters| rig.fx.by_role(Role::BUTTON).iter().all(|button| button.node != filters.node)));
 
     let width = 260.0;
     rig.fx.room(Vec2::new(width, 900.0));
     rig.fx.settle();
     assert!(!rig.cards().is_empty() && !rig.present(filter));
-    let preset = rig.named(Role::COMBO_BOX, "Sample").rect;
-    for role in [Role::SLIDER, Role::SPIN_BUTTON] {
-        let size = rig.named(role, "Size").rect;
-        assert!(size.left() >= 0.0 && size.right() <= width, "Size is cut off at {size:?}");
-        assert!(size.top() >= preset.bottom(), "Size takes a line under the preset");
-    }
     rig.click("Filters");
-    assert!(rig.cards().is_empty() && rig.present(filter));
-    rig.type_into("Search", "ck");
-    assert!(!rig.cards().is_empty() && !rig.present(filter), "typing shows the results");
+    assert!(!rig.cards().is_empty() && rig.present(filter), "the list stays under the popover");
+    rig.key(Key::Escape);
+    assert!(!rig.present(filter));
 
     rig.panel.borrow_mut().set_tab(Tab::Installed);
     rig.fx.settle();
-    for name in ["Apply", "Remove"] {
+    rig.point_at("Hack");
+    for name in ["Apply", "More options for Hack"] {
         let button = rig.named(Role::BUTTON, name).rect;
         assert!(button.left() >= 0.0 && button.right() <= width, "{name} is cut off at {button:?}");
     }
 }
 
+/// The filters popover says how many families are left and clears its filters; the Filters button says how many are on
+/// while it is closed.
 #[trial]
-fn the_filters_toggle_wraps_inside_a_narrow_panel_and_can_be_pressed() {
-    let mut rig = setup("filters-wrap");
+fn the_filters_popover_counts_and_clears_the_filters() {
+    let mut rig = setup("filters-popover");
+    rig.fx.room(COLUMN_ROOM).settle();
+    let description = |rig: &Rig| {
+        let filters = rig.named(Role::BUTTON, "Filters");
+        rig.fx.tree().description_of(filters.node).map(str::to_owned)
+    };
+    assert_eq!(description(&rig), None);
+    rig.click("Filters");
+    assert!(rig.present("4 families"));
+    rig.click("Hide installed fonts");
+    assert_eq!(rig.panel.borrow().show_filter(), ShowFilter::NotInstalled);
+    assert!(rig.present("3 families"));
+    rig.key(Key::Escape);
+    assert!(rig.present("3 of 4 families"), "the line over the list");
+    assert_eq!(description(&rig).as_deref(), Some("Filters: 1 on"));
+
+    rig.click("Filters");
+    rig.click_in_sheet("Clear Filters");
+    assert_eq!(rig.panel.borrow().show_filter(), ShowFilter::All);
+    assert_eq!(rig.panel.borrow().results().len(), 4);
+}
+
+/// A dock column shows smaller samples than a wide panel, until the user picks a size; the size and the text are in the
+/// Sample Text popover.
+#[trial]
+fn the_sample_popover_sets_the_text_and_the_size() {
+    let mut rig = setup("sample-popover");
+    let drawn = |rig: &Rig, text: &str| {
+        let card = rig.named(Role::LIST_ITEM, "Ubuntu").rect;
+        let texts = rig.fx.texts();
+        let sample = texts.iter().find(|painted| painted.text == text && card.contains(painted.rect.center()));
+        sample.unwrap_or_else(|| panic!("no sample `{text}`: {:?}", rig.shown_texts())).rect.height()
+    };
+    rig.panel.borrow_mut().set_tab(Tab::Installed);
+    rig.type_into("Sample Text", "Ab");
+    let wide = drawn(&rig, "Ab");
+    rig.fx.room(COLUMN_ROOM).settle();
+    let column = drawn(&rig, "Ab");
+    assert!(column < wide, "{column} in a column, {wide} in a wide panel");
+
+    rig.click("Sample Text");
+    rig.type_into("Text", "c");
+    assert!(rig.panel.borrow().settings().sample.contains('c'));
+    let size = rig.named(Role::SLIDER, "Size");
+    rig.fx.access(AccessActionKind::Increment, &size).settle();
+    let settings = rig.panel.borrow().settings().clone();
+    assert!(!settings.auto_size, "a picked size stays, whatever the width");
+    rig.click("Numerals");
+    assert!(rig.panel.borrow().settings().sample.is_empty());
+    rig.key(Key::Escape);
+    assert!(rig.says("0123456789"), "{:?}", rig.shown_texts());
+}
+
+/// The question about the first download shows under the list: the list stays, the keyboard goes to Allow Downloads, and
+/// no other install starts until it is answered. Not Now and Escape download nothing and go back to the button that asked.
+#[trial]
+fn the_first_download_is_asked_about_under_the_list() {
+    let mut rig = setup("consent-card");
+    for not_now in ["Not Now", "Escape"] {
+        rig.type_into("Search", "Hack");
+        let install = rig.named(Role::BUTTON, "Install");
+        rig.fx.access(AccessActionKind::Focus, &install).settle();
+        rig.key(Key::Enter);
+        let allow = rig.answer("Allow Downloads");
+        assert!(rig.fx.by_role(Role::DIALOG).is_empty(), "nothing covers the list");
+        assert!(allow.rect.top() > rig.named(Role::LIST_ITEM, "Hack").rect.bottom(), "the question is under the list");
+        assert_eq!(rig.fx.tree().focused_key(), allow.node);
+        let install = rig.named(Role::BUTTON, "Install");
+        assert!(rig.fx.tree().is_disabled_key(install.node), "Install waits for the answer");
+
+        if not_now == "Escape" {
+            rig.key(Key::Escape);
+        } else {
+            rig.click(not_now);
+        }
+        assert!(!rig.present("Allow font downloads?"));
+        assert!(rig.store.calls().is_empty() && !rig.panel.borrow().downloads_allowed());
+        let install = rig.named(Role::BUTTON, "Install");
+        assert_eq!(rig.fx.tree().focused_key(), install.node, "after {not_now}");
+        rig.panel.borrow_mut().set_tab(Tab::Catalogue);
+        rig.clear("Search");
+    }
+
+    rig.type_into("Search", "Hack");
+    rig.click("Install");
+    rig.key(Key::Enter);
+    assert!(rig.panel.borrow().downloads_allowed(), "Enter allows downloads");
+    assert_eq!(rig.store.calls().first(), Some(&Call::Install("Hack".into())), "and starts the one that asked");
+}
+
+/// An install asked for in a prompt or in a card's menu gives the keyboard back to the list, as the button that asked
+/// is gone.
+#[trial]
+fn not_now_goes_back_to_the_list_when_the_asking_button_is_gone() {
+    let mut rig = two_source_rig("consent-back");
+    rig.type_into("Search", "Hack");
+    rig.only("google/fonts");
+    rig.click("Install");
+    rig.panel.borrow_mut().set_downloads_allowed(false).unwrap();
+    rig.only(CRAFT_SOURCE);
+    let in_list = |rig: &Rig| {
+        let focused = rig.fx.tree().focused_key();
+        rig.fx.by_role(Role::LIST).into_iter().chain(rig.fx.by_role(Role::LIST_ITEM)).any(|target| target.node == focused)
+    };
+    rig.click("Install");
+    rig.click("Replace");
+    rig.answer("Allow Downloads");
+    rig.key(Key::Escape);
+    assert!(!rig.present("Allow font downloads?") && in_list(&rig), "after the prompt");
+
+    rig.clear("Search");
+    rig.panel.borrow_mut().set_source(None);
+    rig.fx.settle();
+    rig.choose("Noto Sans JP", "Preview");
+    rig.answer("Allow Downloads");
+    rig.key(Key::Escape);
+    assert!(!rig.present("Allow font downloads?") && in_list(&rig), "after the menu");
+}
+
+/// While the question about downloads waits, every other Install does too, on the cards and in the details pane.
+/// Allowing downloads with the panel's own switch answers it: the download that asked runs.
+#[trial]
+fn allowing_downloads_elsewhere_runs_the_download_that_asked() {
+    let mut rig = setup("consent-elsewhere");
+    rig.fx.room(PANE_ROOM).settle();
+    rig.allow();
+    rig.store.fail_next("Download failed");
+    rig.select("Noto Sans JP");
+    rig.click_in_sheet("Install All");
+    rig.panel.borrow_mut().set_downloads_allowed(false).unwrap();
+    rig.select("Amiri");
+    let before = rig.store.calls().len();
+    let hack = rig.on_card("Hack");
+    let install = |rig: &Rig| {
+        let card = rig.named(Role::LIST_ITEM, "Hack").rect;
+        let named = |b: &Target| craft_ui::testing::access::name(rig.fx.tree(), b.node) == Some("Install") && card.contains(b.rect.center());
+        rig.fx.by_role(Role::BUTTON).into_iter().find(named).expect("Hack's card has Install")
+    };
+    rig.fx.frame(vec![moved(hack)]).settle();
+    let pressed = install(&rig);
+    rig.fx.click(&pressed);
+    rig.fx.settle();
+    rig.answer("Allow Downloads");
+    let disabled = |rig: &Rig, target: &Target| rig.fx.tree().is_disabled_key(target.node);
+    for target in [install(&rig), rig.sheet_button("Install All"), rig.sheet_button("Install"), rig.named(Role::BUTTON, "Retry")] {
+        assert!(disabled(&rig, &target), "{target:?}");
+    }
+
+    rig.click("Allow font downloads");
+    assert!(!rig.present("Allow font downloads?"));
+    assert_eq!(rig.store.calls().get(before), Some(&Call::Install("Hack".into())));
+    assert!(rig.has_installed("Hack"));
+}
+
+/// Remove… in a card's menu asks first, and Cancel keeps the family.
+#[trial]
+fn a_cards_remove_asks_first() {
+    let mut rig = setup("remove-asks");
+    rig.allow();
+    rig.type_into("Search", "Hack");
+    rig.click("Install");
+    let before = rig.store.calls().len();
+    rig.choose("Hack", "Remove…");
+    assert!(rig.present("Remove Hack?"));
+    rig.click_in_sheet("Cancel");
+    assert!(!rig.present("Remove Hack?"));
+    assert!(rig.has_installed("Hack") && rig.store.calls().len() == before);
+    rig.remove("Hack");
+    assert!(!rig.has_installed("Hack"));
+}
+
+/// A damaged font list says so in the list's place. Show Installed goes to the installed fonts, and Try Again reads the
+/// list on this computer again.
+#[trial]
+fn a_damaged_font_list_can_be_read_again() {
+    let root = root("damaged-list");
+    let store = Arc::new(FakeStore::new(root.join("store"), HashMap::new()).with_index(index()));
+    let panel = FontsPanel::new(Options::new(catalog(&root), store.clone(), Err("bad checksum".into())));
+    let mut rig = show(panel, store, host_with(Arc::new(MemorySections::default()), Arc::new(InlineJobs)));
+    assert!(rig.present("Can't open the font list") && rig.cards().iter().all(|name| !name.starts_with("Hack")));
+    rig.click_notice_action("Show Installed");
+    assert_eq!(rig.panel.borrow().tab(), Tab::Installed);
+
+    rig.panel.borrow_mut().set_tab(Tab::Catalogue);
+    rig.fx.settle();
+    rig.click_notice_action("Try Again");
+    assert!(!rig.present("Can't open the font list"));
+    assert_eq!(rig.panel.borrow().results().len(), 4);
+    rig.named(Role::LIST_ITEM, "Hack");
+}
+
+/// A search with no match names what was typed, and offers to clear it; with filters on, to clear them too.
+#[trial]
+fn a_search_without_a_match_offers_the_way_back() {
+    let mut rig = setup("no-match");
+    rig.type_into("Search", "Zzyzx");
+    assert!(rig.present("No fonts match “Zzyzx”"));
+    let clear_filters =
+        |rig: &Rig| rig.fx.by_role(Role::BUTTON).iter().any(|b| craft_ui::testing::access::name(rig.fx.tree(), b.node) == Some("Clear Filters"));
+    assert!(!clear_filters(&rig), "no filter is on");
+    rig.click("Clear Search");
+    assert_eq!(rig.panel.borrow().results().len(), 4);
+
+    rig.panel.borrow_mut().set_source(Some("notofonts"));
+    rig.fx.settle();
+    assert!(rig.present("Filters are narrowing the list. Clear them to search every font."));
+    rig.click_in_sheet("Clear Filters");
+    assert_eq!(rig.panel.borrow().results().len(), 4);
+}
+
+/// Without a connection, one line says so, the cards show no empty samples, and Install waits. Try Again asks for the
+/// samples again.
+#[trial]
+fn an_offline_panel_lists_the_fonts_without_samples() {
+    let service = Arc::new(FakeService::default());
+    let unreachable = SourceProblem {
+        source: "google/fonts".into(),
+        name: "Google Fonts".into(),
+        error: "no route to host".into(),
+        kind: ProblemKind::Unreachable,
+    };
+    let mut rig = service_rig("offline", &service, latin_index().with_problems([unreachable]));
+    rig.allow();
+    rig.set_previews(true);
+    rig.load();
+    let with_sample = rig.named(Role::LIST_ITEM, "Family 01").rect.height();
+    assert!(!rig.present("You're offline"));
+
+    service.failing.store(true, Ordering::SeqCst);
+    rig.sample("สวัสดี");
+    assert!(rig.present("You're offline") && rig.present("Samples load when you reconnect."));
+    assert!(!rig.present("Font previews are unavailable"));
+    assert!(rig.named(Role::LIST_ITEM, "Family 01").rect.height() < with_sample, "a card without its sample is lower");
+    let install = rig.named(Role::BUTTON, "Install");
+    assert!(rig.fx.tree().is_disabled_key(install.node));
+
+    service.failing.store(false, Ordering::SeqCst);
+    service.urls();
+    rig.click_notice_action("Try Again");
+    rig.load();
+    assert!(!service.urls().is_empty(), "the samples are asked for again at once");
+    assert!(!rig.present("You're offline"));
+}
+
+/// A download that goes through ends the offline state: every Install works again without Try Again.
+#[trial]
+fn a_finished_download_ends_the_offline_state() {
+    let service = Arc::new(FakeService::default());
+    service.failing.store(true, Ordering::SeqCst);
+    let unreachable = SourceProblem {
+        source: "google/fonts".into(),
+        name: "Google Fonts".into(),
+        error: "no route to host".into(),
+        kind: ProblemKind::Unreachable,
+    };
+    let root = root("offline-ends");
+    std::fs::create_dir_all(root.join("store")).unwrap();
+    let files = HashMap::from([(HACK.to_owned(), epaint_default_fonts::HACK_REGULAR.to_vec())]);
+    let store = Arc::new(FakeStore::new(root.join("store"), files));
+    let previews = service.previews(&store).with_cache(None);
+    let panel = FontsPanel::new(Options::new(catalog(&root), store.clone(), Ok(index().with_problems([unreachable])))).with_previews(previews);
+    let host = host_with(Arc::new(MemorySections::default()), Arc::new(InlineJobs));
+    let mut rig = show_reporting(panel, store, host, service.reports.clone());
+    rig.allow();
+    rig.set_previews(true);
+    rig.load();
+    assert!(rig.present("You're offline"));
+
+    service.failing.store(false, Ordering::SeqCst);
+    rig.open("Hack");
+    rig.click_in_sheet("Install All");
+    rig.key(Key::Escape);
+    assert!(rig.has_installed("Hack") && !rig.present("You're offline"));
+}
+
+/// A preview server that doesn't answer hides no problem with the font sources: one notice tells both, and its Try
+/// Again asks for the samples too.
+#[trial]
+fn a_source_problem_shows_beside_an_unreachable_preview_server() {
+    let service = Arc::new(FakeService::default());
+    service.failing.store(true, Ordering::SeqCst);
+    let broken =
+        SourceProblem { source: "https://fonts.example".into(), name: "Team Fonts".into(), error: "bad index".into(), kind: ProblemKind::Source };
+    let mut rig = service_rig("two-problems", &service, latin_index().with_problems([broken]));
+    rig.set_previews(true);
+    rig.load();
+    assert!(rig.fx.texts().iter().any(|painted| painted.text.contains("bad index")));
+    assert!(rig.fx.texts().iter().any(|painted| painted.text.contains(SERVICE)));
+
+    service.failing.store(false, Ordering::SeqCst);
+    service.urls();
+    rig.click_notice_action("Try Again");
+    rig.load();
+    assert!(!service.urls().is_empty(), "the samples are asked for again at once");
+}
+
+/// Two families of one name tell where each is from. A card of an installed family says that it is installed, also
+/// while its menu button stands in place of the mark.
+#[trial]
+fn cards_tell_families_of_one_name_apart_and_installed_ones() {
+    let mut rig = two_source_rig("namesakes");
+    rig.type_into("Search", "Hack");
+    let cards = rig.cards();
+    assert!(cards.iter().any(|name| name.starts_with("Hack, Google Fonts")), "{cards:?}");
+    assert!(cards.iter().any(|name| name.starts_with("Hack, Craft Fonts")), "{cards:?}");
+
+    rig.only("google/fonts");
+    rig.click("Install");
+    for in_use in [false, true] {
+        if in_use {
+            rig.point_at("Hack");
+        }
+        let card = rig.named(Role::LIST_ITEM, "Hack");
+        assert_eq!(rig.fx.tree().description_of(card.node), Some("Installed"), "in use: {in_use}");
+    }
+}
+
+/// A host with the two settings in a menu of its own takes them out of the filters and changes them with the panel's
+/// commands, which only the user can run.
+#[trial]
+fn a_host_can_have_the_settings_in_its_menu() {
+    let mut rig = setup("settings-in-menu");
+    assert!(rig.present("Allow font downloads") && rig.present("Keep fonts in Craft apps only"));
+    rig.panel.borrow_mut().settings_in_menu(true);
+    rig.fx.settle();
+    assert!(!rig.present("Allow font downloads") && !rig.present("Keep fonts in Craft apps only"));
+
+    for command in [FontsCommand::AllowDownloads, FontsCommand::CraftAppsOnly] {
+        fire(rig.fx.ctx(), command, FireSource::Automation);
+        rig.fx.settle();
+        assert!(!rig.panel.borrow().downloads_allowed() && !rig.store.craft_apps_only());
+        assert!(rig.present(ONLY_THE_USER));
+    }
+    assert!(fire(rig.fx.ctx(), FontsCommand::AllowDownloads, FireSource::Menu));
+    rig.fx.settle();
+    assert!(rig.panel.borrow().downloads_allowed());
+    assert!(fire(rig.fx.ctx(), FontsCommand::CraftAppsOnly, FireSource::Menu));
+    rig.fx.settle();
+    assert!(rig.store.craft_apps_only());
+    assert!(fire(rig.fx.ctx(), FontsCommand::AllowDownloads, FireSource::Menu));
+    rig.fx.settle();
+    assert!(!rig.panel.borrow().downloads_allowed(), "the command turns the setting off again");
+}
+
+/// A host that is still reading the font index shows the panel's place, with what it waits for.
+#[trial]
+fn the_panel_shows_that_its_fonts_load() {
+    let mut fx = Fixture::new(FontsPanelView::show_loading);
+    fx.room(COLUMN_ROOM).settle();
+    assert!(fx.texts().iter().any(|painted| painted.text == "Loading fonts…"));
+}
+
+/// The toolbar of a very narrow panel keeps the search field and its buttons inside it.
+#[trial]
+fn the_filters_button_stays_inside_a_narrow_panel_and_can_be_pressed() {
+    let mut rig = setup("filters-narrow");
     let search = |rig: &Rig| rig.named(Role::TEXT_INPUT, "Search").rect;
     let toggle = |rig: &Rig| rig.named(Role::BUTTON, "Filters");
 
@@ -3551,22 +4106,26 @@ fn the_filters_toggle_wraps_inside_a_narrow_panel_and_can_be_pressed() {
     rig.fx.room(Vec2::new(width, 900.0));
     rig.fx.settle();
     let button = toggle(&rig);
-    assert!(button.rect.top() >= search(&rig).bottom());
-    assert!(button.rect.left() >= 0.0 && button.rect.right() <= width);
+    assert!(button.rect.left() >= search(&rig).right() && search(&rig).width() > 0.0);
+    assert!(button.rect.right() <= width);
     rig.fx.click(&button);
     rig.fx.settle();
     assert!(rig.present("Keep fonts in Craft apps only"));
 }
 
-/// A card too narrow for its name and its buttons on one line has the buttons under the name; a wide one beside it.
+/// A card is as high in a narrow column as in a wider one: its button stays beside the name, inside the card, and the
+/// name gives way.
 #[trial]
-fn a_narrow_card_puts_its_buttons_under_the_name() {
+fn a_narrow_card_keeps_its_button_beside_the_name() {
     let mut rig = setup("narrow-card");
     rig.type_into("Search", "Noto Sans JP");
-    let offset = |rig: &Rig| rig.named(Role::BUTTON, "Install").rect.center().y - rig.named(Role::LIST_ITEM, "Noto Sans JP").rect.top();
-    let beside = offset(&rig);
-    rig.fx.room(Vec2::new(220.0, 700.0));
-    rig.fx.settle();
+    rig.fx.room(COLUMN_ROOM).settle();
+    rig.point_at("Noto Sans JP");
+    let height = rig.named(Role::LIST_ITEM, "Noto Sans JP").rect.height();
+    rig.fx.room(Vec2::new(220.0, 700.0)).settle();
+    rig.point_at("Noto Sans JP");
+    let card = rig.named(Role::LIST_ITEM, "Noto Sans JP").rect;
     let button = rig.named(Role::BUTTON, "Install").rect;
-    assert!(offset(&rig) > beside + button.height() / 2.0, "the button is on a line of its own");
+    assert_eq!(card.height(), height);
+    assert!(card.contains_rect(button), "{button:?} in {card:?}");
 }
