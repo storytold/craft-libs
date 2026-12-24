@@ -330,6 +330,43 @@ fn a_distorted_boxs_centre_is_one_point_for_the_picker_and_the_relative_fields()
     assert!(near(held.pivot, held.quad[0]));
 }
 
+/// A box distorted by one corner and one in perspective, the reference point at the centre.
+fn distorted_boxes() -> [BoxState; 2] {
+    let start = BoxState::from_rect(Rect::new(100.0, 100.0, 800.0, 500.0));
+    [
+        dragged_in(&start, BoxPart::Corner(0), Vec2::new(100.0, 50.0), TransformMode::Distort),
+        dragged_in(&start, BoxPart::Corner(0), Vec2::new(100.0, 0.0), TransformMode::Perspective),
+    ]
+}
+
+#[test]
+fn a_flip_of_a_distorted_box_about_its_centre_only_swaps_the_corners() {
+    for start in distorted_boxes() {
+        for (kx, ky, swapped) in [(-1.0, 1.0, [1, 0, 3, 2]), (1.0, -1.0, [3, 2, 1, 0])] {
+            let flipped = start.scaled_about_pivot(kx, ky);
+            assert!(flipped.quad.iter().zip(swapped).all(|(q, k)| near(*q, start.quad[k])), "{start:?} flipped to {flipped:?}");
+            assert_eq!(flipped.pivot, start.pivot);
+        }
+    }
+}
+
+#[test]
+fn a_distorted_box_scaled_about_its_centre_keeps_it_there() {
+    let mean = |s: &BoxState| ((s.quad[0].to_vec2() + s.quad[1].to_vec2() + s.quad[2].to_vec2() + s.quad[3].to_vec2()) / 4.0).to_point();
+    for start in distorted_boxes() {
+        let rules = BoxRules::default().with_scale_origin(ScaleOrigin::Reference);
+        let press = start.quad[2];
+        let dragged = drag(&start, &start, BoxPart::Corner(2), press, press + Vec2::new(-90.0, -40.0), Mods::SHIFT, &rules);
+        for scaled in [start.scaled_about_pivot(1.0, 0.5), dragged] {
+            assert!(!near(scaled.quad[2], start.quad[2]));
+            assert_eq!(scaled.pivot, start.pivot);
+            assert!(near(scaled.pivot, mean(&scaled)), "{scaled:?}");
+            let again = dragged_in(&scaled, BoxPart::Corner(1), Vec2::new(30.0, -20.0), TransformMode::Distort);
+            assert!(near(again.pivot, mean(&again)), "{again:?}");
+        }
+    }
+}
+
 #[test]
 fn an_edge_reference_point_of_a_thin_box_is_not_its_centre() {
     let rect = Rect::new(0.0, 0.0, 1024.0, 2f64.powi(-24));

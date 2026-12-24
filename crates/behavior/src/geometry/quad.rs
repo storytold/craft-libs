@@ -643,7 +643,8 @@ fn scale_drag(g: &Gesture, p: Point, mods: Mods, about_pivot: bool, min_side: f6
     let h = Homography::unit_to_quad(g.quad0)?;
     let inv = h.inverse()?;
     let Point { x: u, y: v } = inv.apply(p);
-    let Point { x: pu, y: pv } = inv.apply(g.pivot0);
+    let recentre = about_pivot && is_distorted_centre(&g.quad0, g.pivot0);
+    let Point { x: pu, y: pv } = if recentre { Point::new(0.5, 0.5) } else { inv.apply(g.pivot0) };
     // Which sides of the unit box move: (u = 0, u = 1) and (v = 0, v = 1).
     let (mu, mv) = match g.part {
         BoxPart::Corner(0) => ((true, false), (true, false)),
@@ -711,6 +712,7 @@ fn scale_drag(g: &Gesture, p: Point, mods: Mods, about_pivot: bool, min_side: f6
     let r = [au - au * ku, av - av * kv, au + (1.0 - au) * ku, av + (1.0 - av) * kv];
     let at = |a: f64, b: f64| h.apply(Point::new(a, b));
     let quad = [at(r[0], r[1]), at(r[2], r[1]), at(r[2], r[3]), at(r[0], r[3])];
+    let quad = if recentre { recentred(quad, g.pivot0) } else { quad };
     // The reference point stays put when it is the anchor; otherwise it rides along.
     let pivot = if about_pivot { g.pivot0 } else { carry_pivot(g.quad0, quad, g.pivot0) };
     Some(BoxState { quad, pivot })
@@ -784,6 +786,19 @@ fn is_centre(quad: &[Point; 4], p: Point) -> bool {
     let c = centre(quad);
     let nearest = (0..4).flat_map(|k| [quad[k], quad[k].midpoint(quad[(k + 1) % 4])]).map(|q| q.distance(c)).fold(f64::INFINITY, f64::min);
     p.distance(c) <= nearest * 1e-9 + rounding(quad)
+}
+
+/// Whether `quad` is distorted and `pivot` is its [`centre`]. Such a box scales about the middle of its own frame and is
+/// then put back with its centre on the reference point ([`recentred`]): scaled about the point itself, which is not that
+/// middle, a flip would move and resize it.
+fn is_distorted_centre(quad: &[Point; 4], pivot: Point) -> bool {
+    is_centre(quad, pivot) && !BoxState::new(*quad, pivot).is_parallelogram()
+}
+
+/// `quad` moved so that its [`centre`] is `at`.
+fn recentred(quad: [Point; 4], at: Point) -> [Point; 4] {
+    let by = at - centre(&quad);
+    quad.map(|q| q + by)
 }
 
 /// Where the reference point lands when the box goes from `quad0` to `quad`: a centred one stays at the [`centre`],
@@ -1107,13 +1122,16 @@ impl BoxState {
     }
 
     /// Scaled by `kx` and `ky` along the box's own axes about the reference point. A negative
-    /// factor mirrors that axis; both negative is a half turn.
+    /// factor mirrors that axis; both negative is a half turn. A centred reference point is still the
+    /// centre afterwards, and a flip about it only swaps the corners, also on a distorted box.
     pub fn scaled_about_pivot(&self, kx: f64, ky: f64) -> Self {
         let Some(h) = Homography::unit_to_quad(self.quad) else { return *self };
         let Some(inv) = h.inverse() else { return *self };
-        let p = inv.apply(self.pivot);
+        let recentre = is_distorted_centre(&self.quad, self.pivot);
+        let p = if recentre { Point::new(0.5, 0.5) } else { inv.apply(self.pivot) };
         let at = |u: f64, v: f64| h.apply(Point::new(p.x + (u - p.x) * kx, p.y + (v - p.y) * ky));
-        BoxState { quad: [at(0.0, 0.0), at(1.0, 0.0), at(1.0, 1.0), at(0.0, 1.0)], pivot: self.pivot }
+        let quad = [at(0.0, 0.0), at(1.0, 0.0), at(1.0, 1.0), at(0.0, 1.0)];
+        BoxState { quad: if recentre { recentred(quad, self.pivot) } else { quad }, pivot: self.pivot }
     }
 
     /// Turned by `radians` about the reference point.
