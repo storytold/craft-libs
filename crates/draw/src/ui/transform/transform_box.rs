@@ -2259,13 +2259,15 @@ pub(crate) mod hit_trials {
                         };
                         let edge = |part: Option<BoxPart>| matches!(part, Some(BoxPart::Edge(_)));
                         // Between the handles the line and the inside are the tool's; just outside, the edge's.
-                        for inside in [0.0, 4.0, 10.0] {
-                            assert_eq!(at(30.0, inside), None, "{middle:?}, {inside} inside");
+                        // Past the handle's reach the inside is the tool's again.
+                        for (along, inside) in [(30.0, 0.0), (30.0, 4.0), (30.0, 10.0), (0.0, 13.0)] {
+                            assert_eq!(at(along, inside), None, "{middle:?}, {along} along, {inside} inside");
                         }
-                        assert!(edge(at(30.0, -1.0)), "{middle:?}, outside");
-                        assert!(edge(at(0.0, 11.0)) && edge(at(-8.0, 4.0)) && edge(at(8.0, 4.0)), "{middle:?}, at the handle");
-                        assert_eq!(at(0.0, 13.0), None, "{middle:?}, past the handle");
-                        assert_eq!(at(0.0, -11.0), Some(BoxPart::Outside), "{middle:?}, the handle reaches no further out");
+                        for (along, inside) in [(30.0, -1.0), (0.0, 11.0), (-8.0, 4.0), (8.0, 4.0)] {
+                            assert!(edge(at(along, inside)), "{middle:?}, {along} along, {inside} inside");
+                        }
+                        let past_the_band = at(0.0, -11.0);
+                        assert_eq!(past_the_band, Some(BoxPart::Outside), "{middle:?}, the handle reaches no further out");
                     }
                     for (corner, inward) in
                         [([100.0, 100.0], [1.0, 1.0]), ([300.0, 100.0], [-1.0, 1.0]), ([300.0, 220.0], [-1.0, -1.0]), ([100.0, 220.0], [1.0, -1.0])]
@@ -2274,7 +2276,8 @@ pub(crate) mod hit_trials {
                         for (x, y) in [(8.0, 4.0), (4.0, 8.0), (10.0, 0.0), (0.0, 10.0)] {
                             assert!(matches!(at(x, y), Some(BoxPart::Corner(_))), "{corner:?}, {x},{y} inside");
                         }
-                        assert_eq!(at(10.0, 10.0), None, "{corner:?}, past the handle");
+                        let past_the_handle = at(10.0, 10.0);
+                        assert_eq!(past_the_handle, None, "{corner:?}, past the handle");
                     }
                 });
             }
@@ -2309,11 +2312,13 @@ pub(crate) mod hit_trials {
             let env = Env::of(ui);
             style::with_cx(ui.ctx(), &env.tokens, craft_theme::Variant::SECONDARY, env.size, |style| {
                 let hit = |x: f64, y: f64| control.hit_part(&state, &view, within, view.to_screen(Point::new(x, y)), style);
-                assert_eq!(hit(210.0, 100.0), Some(BoxPart::Edge(0)));
-                assert_eq!(hit(110.0, 101.0), Some(BoxPart::Corner(0)));
                 // Off both axes too: the zones are discs cut off at the box, not squeezed into it.
-                assert!(matches!(hit(210.0, 103.0), Some(BoxPart::Edge(0 | 2))));
-                assert_eq!(hit(110.0, 101.5), Some(BoxPart::Corner(0)));
+                let (on_the_side, off_the_side) = (hit(210.0, 100.0), hit(210.0, 103.0));
+                assert_eq!(on_the_side, Some(BoxPart::Edge(0)));
+                assert!(matches!(off_the_side, Some(BoxPart::Edge(0 | 2))));
+                for (x, y) in [(110.0, 101.0), (110.0, 101.5)] {
+                    assert_eq!(hit(x, y), Some(BoxPart::Corner(0)), "{x},{y}");
+                }
             });
             seen.set(true);
         });
