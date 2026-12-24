@@ -5,8 +5,10 @@
 //! and the document's bounds and centre are the targets, as the app adds them. The canvas, the overlay and the tool host
 //! run as an app runs them, the overlay's report reaching the host in the same pass.
 
+use super::overlay::ShiftLock;
 use super::{ArtboardEvent, ArtboardItem, ArtboardOverlay, ArtboardTool};
-use craft_behavior::geometry::{SnapKind, SnapLine, SnapOptions, SnapTargets};
+use crate::ui::slice::snapped_handle_tests::over;
+use craft_behavior::geometry::{SnapKind, SnapLine, SnapOptions, SnapTarget, SnapTargets};
 use craft_behavior::kurbo::{Point, Rect, Size, Vec2};
 use craft_behavior::{Axis, CanvasView, EditEvent};
 use craft_ui::canvas::{Canvas, NavigationOptions, Snap, ToolHost, tool_pass};
@@ -298,4 +300,41 @@ fn a_shift_locked_label_drag_does_not_snap_off_its_axis() {
         _ => None,
     });
     assert_eq!(by, Some(Vec2::new(70.0, 0.0)), "the board moves along its row only: {events:?}");
+}
+
+/// A guide that pulls over part of a board's path keeps its snap when the snap on the locked axis, which a Shift lock
+/// throws away, would have taken the box past the guide's end.
+#[trial]
+fn a_shift_locked_move_judges_a_guide_where_the_board_lands_not_where_the_locked_axis_would_snap_it() {
+    // A guide at x 350 pulling over y 0 to 400, one at x 400 across the canvas (so both edges of the board snap), and
+    // two across the canvas at y 402 and 442 (so both edges would snap down, past y 400).
+    let mut targets = SnapTargets::new();
+    targets.add(SnapTarget::new(Axis::Y, 350.0, SnapKind::Guide).pulls_within((0.0, 400.0)));
+    targets.add(SnapTarget::new(Axis::Y, 400.0, SnapKind::Guide));
+    targets.add(SnapTarget::new(Axis::X, 402.0, SnapKind::Guide));
+    targets.add(SnapTarget::new(Axis::X, 442.0, SnapKind::Guide));
+    let snap = over(&targets);
+    // A board at y 399 to 439, pulled 13 right with Shift held: its left edge comes to 353.
+    let rect = Rect::new(340.0, 399.0, 390.0, 439.0);
+    let mut lock = ShiftLock { armed: true, locked: None };
+    let by = lock.moved(false, rect, Vec2::new(13.0, 0.0), true, &snap);
+    assert_eq!(by, Vec2::new(10.0, 0.0), "the board stays in the guide's extent, so its left edge snaps to the guide");
+}
+
+/// With the move locked to the vertical axis, a guide only the thrown-away x snap would bring the box into reach of
+/// does not pull it in y.
+#[trial]
+fn a_shift_locked_vertical_move_is_not_pulled_by_a_guide_only_the_locked_axis_would_reach() {
+    // A guide at y 442 pulling over x 0 to 100, and guides at x 100, x 150 and y 412 across the canvas.
+    let mut targets = SnapTargets::new();
+    targets.add(SnapTarget::new(Axis::X, 442.0, SnapKind::Guide).pulls_within((0.0, 100.0)));
+    targets.add(SnapTarget::new(Axis::Y, 100.0, SnapKind::Guide));
+    targets.add(SnapTarget::new(Axis::Y, 150.0, SnapKind::Guide));
+    targets.add(SnapTarget::new(Axis::X, 412.0, SnapKind::Guide));
+    let snap = over(&targets);
+    // A box at x 104 to 154 would snap to x 100 and so into the guide's extent, but Shift keeps it at x 104.
+    let rect = Rect::new(104.0, 400.0, 154.0, 430.0);
+    let mut lock = ShiftLock { armed: true, locked: None };
+    let by = lock.moved(false, rect, Vec2::new(0.0, 10.0), true, &snap);
+    assert_eq!(by, Vec2::new(0.0, 10.0), "the box never reaches the guide, so it does not snap");
 }
