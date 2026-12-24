@@ -447,7 +447,7 @@ fn a_region_update_patches_the_existing_texture_in_place_and_advances_revision()
     // Request region update to revision 2
     frame(&mut frames, || {
         loader.request(&ctx, &1, Revision::new(2), Priority::VISIBLE, || {
-            move |_| Ok(LoadedPicture::Region { baseline: Revision::new(1), origin: [0, 2], image: square(SMALL, shade(200)) })
+            move |_| Ok(LoadedPicture::region(Revision::new(1), [0, 2], square(SMALL, shade(200))))
         });
     });
     jobs.run_all();
@@ -479,11 +479,7 @@ impl ThumbSource<u32> for TestPatchSource {
         self.seen_resident_revision.set(request.resident_revision);
         let count = self.render_count.get();
         self.render_count.set(count + 1);
-        if request.patchable {
-            ThumbRender::Region { origin: [0, 2], image: square(SMALL, shade(220)) }
-        } else {
-            ThumbRender::Ready(square(LARGE, shade(50)))
-        }
+        if request.patchable { ThumbRender::region([0, 2], square(SMALL, shade(220))) } else { ThumbRender::Ready(square(LARGE, shade(50))) }
     }
 }
 #[trial]
@@ -530,7 +526,7 @@ impl ThumbSource<u32> for PendingBThenInstalledCSource {
             3 => {
                 assert!(request.patchable, "phase 3 must see resident texture");
                 assert!(request.resident_revision.is_some(), "phase 3 has resident revision");
-                ThumbRender::Region { origin: [0, 2], image: square(SMALL, shade(200)) }
+                ThumbRender::region([0, 2], square(SMALL, shade(200)))
             }
             _ => unreachable!(),
         }
@@ -678,7 +674,7 @@ impl ThumbSource<u32> for FallbackOnRejectSource {
             2 => {
                 if request.patchable {
                     // Try returning a rejected region patch (out of bounds)
-                    ThumbRender::Region { origin: [9999, 9999], image: square(SMALL, shade(200)) }
+                    ThumbRender::region([9999, 9999], square(SMALL, shade(200)))
                 } else {
                     self.saw_fallback_request.set(true);
                     assert_eq!(request.resident_revision, None);
@@ -868,9 +864,7 @@ fn loader_patch_rejected_reports_rejection_without_unpatching_newer_entry() {
 
     loader.cache().put(&ctx, 1, rev_1, square(LARGE, shade(10)));
     frame(&mut frames, || {
-        loader.request(&ctx, &1, rev_2, Priority::VISIBLE, || {
-            move |_| Ok(LoadedPicture::Region { baseline: rev_1, origin: [0, 0], image: square(SMALL, shade(200)) })
-        });
+        loader.request(&ctx, &1, rev_2, Priority::VISIBLE, || move |_| Ok(LoadedPicture::region(rev_1, [0, 0], square(SMALL, shade(200)))));
     });
     // Newer texture rev_3 lands while rev_2's region job is in flight (via another path)
     loader.cache().put(&ctx, 1, rev_3, square(LARGE, shade(50)));
@@ -898,7 +892,7 @@ impl ThumbSource<u32> for BackgroundGeomSource {
         } else if self.phase.get() == 2 {
             ThumbRender::Later(Box::new(move |_| Ok(LoadedPicture::Image(square(side, shade(50))))))
         } else if request.patchable {
-            ThumbRender::Region { origin: [0, 0], image: square(SMALL, shade(200)) }
+            ThumbRender::region([0, 0], square(SMALL, shade(200)))
         } else {
             ThumbRender::Ready(square(side, shade(100)))
         }

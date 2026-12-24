@@ -13,7 +13,7 @@ use craft_host::Jobs;
 use craft_host::queue::{Cancel, QueueOptions};
 use egui::emath::GuiRounding as _;
 use egui::{Color32, ColorImage, Context, Rect, Vec2, pos2, vec2};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -90,7 +90,8 @@ pub enum ThumbRender {
     Ready(ColorImage),
     /// A region of the picture to patch into the resident texture in place, made now on the UI thread. Honoured
     /// only when the request is [`patchable`](ThumbRequest::patchable); a rejected patch falls back to rendering
-    /// the whole picture (see `Thumbnails::state`).
+    /// the whole picture (see `Thumbnails::state`). Construct with [`ThumbRender::region`].
+    #[non_exhaustive]
     Region {
         /// Top-left texel [x, y] of the region to replace in the stored image.
         origin: [u32; 2],
@@ -101,6 +102,14 @@ pub enum ThumbRender {
     Later(ThumbJob),
     /// No picture: state `Empty`, and the row paints its own tile (a group's folder, an adjustment's glyph).
     Blank,
+}
+
+impl ThumbRender {
+    /// A region patch at top-left texel `origin` (see the `Region` variant).
+    #[must_use]
+    pub fn region(origin: [u32; 2], image: ColorImage) -> Self {
+        Self::Region { origin, image }
+    }
 }
 
 /// The app's side of the contract: how a key's picture is versioned and made.
@@ -342,12 +351,13 @@ struct KeyState<K> {
     /// `(pending revision, geometry)` for renders queued or running as background jobs.
     pending_geometry: HashMap<K, (Revision, ThumbGeometry)>,
     force_full: HashSet<K>,
-    /// Rotating sweep cursors for `prune_stale_geometry`: each map's window advances by the sweep limit per
-    /// call (modulo its length), so stale records deeper than the first window are reached instead of the same
-    /// live head being rechecked forever.
-    geom_cursor: usize,
-    pending_cursor: usize,
-    full_cursor: usize,
+    /// Worklists for `prune_stale_geometry`, one entry per record insertion. A sweep pops a bounded number of
+    /// entries from the front — so entries *visited* per call are bounded, not only entries selected — and
+    /// requeues survivors at the back, rotating through the whole backlog (including the wrap past the tail).
+    /// Entries whose record was removed or replaced meanwhile are skipped when popped.
+    geometry_queue: VecDeque<(K, Revision)>,
+    pending_queue: VecDeque<(K, Revision)>,
+    full_queue: VecDeque<K>,
 }
 
 impl<K> Default for KeyState<K> {
@@ -356,9 +366,9 @@ impl<K> Default for KeyState<K> {
             geometry: HashMap::new(),
             pending_geometry: HashMap::new(),
             force_full: HashSet::new(),
-            geom_cursor: 0,
-            pending_cursor: 0,
-            full_cursor: 0,
+            geometry_queue: VecDeque::new(),
+            pending_queue: VecDeque::new(),
+            full_queue: VecDeque::new(),
         }
     }
 }
@@ -478,6 +488,7 @@ impl<K: TextureKey> Thumbnails<K> {
     fn record_resident_geometry(&self, key: &K, revision: Revision, geom: ThumbGeometry) {
         let mut keys = self.keys.lock().unwrap_or_else(PoisonError::into_inner);
         keys.geometry.insert(key.clone(), (revision, geom));
+        keys.geometry_queue.push_back((key.clone(), revision));
         keys.pending_geometry.remove(key);
         keys.force_full.remove(key);
     }
@@ -489,90 +500,106 @@ impl<K: TextureKey> Thumbnails<K> {
         keys.force_full.remove(key);
     }
 
+    fn mark_force_full(&self, key: &K) {
+        let mut keys = self.keys.lock().unwrap_or_else(PoisonError::into_inner);
+        keys.force_full.insert(key.clone());
+        keys.full_queue.push_back(key.clone());
+    }
+
     fn record_pending_geometry(&self, key: &K, revision: Revision, geom: ThumbGeometry) {
         let mut keys = self.keys.lock().unwrap_or_else(PoisonError::into_inner);
         keys.pending_geometry.insert(key.clone(), (revision, geom));
+        keys.pending_queue.push_back((key.clone(), revision));
         keys.force_full.remove(key);
     }
 
-    /// Bounds the geometry bookkeeping when it outgrows the store: a bounded number of candidates is checked per
-    /// call (its store/loader lookups take their own locks), starting where the last sweep stopped so the window
-    /// rotates through the whole map instead of rechecking the same head forever. A geometry record is retired
-    /// when the resident texture is gone or is at a different revision; a settled pending record is promoted when
-    /// its revision is the resident one and dropped when it never landed (its job settled at another revision),
-    /// while a pending record whose job is still running is always kept.
+    /// Bounds the geometry bookkeeping when it outgrows the store. Each call pops at most `SWEEP_LIMIT` entries
+    /// from each worklist — so entries *visited* per call are bounded, not only entries selected, and no map
+    /// iterator is ever walked past the window (no `skip` under the lock) — examines them (its store/loader
+    /// lookups take their own locks), and requeues survivors at the back. The windows therefore rotate through
+    /// the whole backlog, including wrapping past the tail, instead of rechecking the same head forever. A
+    /// geometry record is retired when the resident texture is gone or is at a different revision; a settled
+    /// pending record is promoted when its revision is the resident one and dropped when it never landed (its
+    /// job settled at another revision), while a pending record whose job is still running is always kept.
     fn prune_stale_geometry(&self, ctx: &Context) {
         const SWEEP_LIMIT: usize = 16;
-        fn sweep_window<'a, K: Clone + 'a>(len: usize, start: usize, mut keys: impl Iterator<Item = &'a K> + Clone) -> Vec<K> {
-            if len == 0 {
-                return Vec::new();
-            }
-            let limit = SWEEP_LIMIT.min(len);
-            let start = start % len;
-            let mut out: Vec<K> = keys.by_ref().skip(start).take(limit).cloned().collect();
-            if out.len() < limit {
-                out.extend(keys.take(limit - out.len()).cloned());
-            }
-            out
-        }
         let threshold = self.loader.cache().statistics(ctx).entries.max(64);
+        // Pop bounded windows, keeping only entries whose record is still current at the queued revision.
         let (geom_candidates, pending_candidates, full_candidates) = {
             let mut keys = self.keys.lock().unwrap_or_else(PoisonError::into_inner);
-            let geom_keys = if keys.geometry.len() > threshold {
-                let start = keys.geom_cursor % keys.geometry.len();
-                keys.geom_cursor = start + SWEEP_LIMIT;
-                sweep_window(keys.geometry.len(), start, keys.geometry.keys())
+            let geom: Vec<(K, Revision)> = if keys.geometry.len() > threshold {
+                let n = keys.geometry_queue.len().min(SWEEP_LIMIT);
+                let drained: Vec<(K, Revision)> = keys.geometry_queue.drain(..n).collect();
+                drained.into_iter().filter(|(key, rev)| keys.geometry.get(key).is_some_and(|(current, _)| current == rev)).collect()
             } else {
                 Vec::new()
             };
-            let geom: Vec<(K, Revision)> = geom_keys.iter().filter_map(|k| keys.geometry.get(k).map(|(rev, _)| (k.clone(), *rev))).collect();
-            let pending_keys = if keys.pending_geometry.len() > threshold {
-                let start = keys.pending_cursor % keys.pending_geometry.len();
-                keys.pending_cursor = start + SWEEP_LIMIT;
-                sweep_window(keys.pending_geometry.len(), start, keys.pending_geometry.keys())
+            let pending: Vec<(K, Revision, ThumbGeometry)> = if keys.pending_geometry.len() > threshold {
+                let n = keys.pending_queue.len().min(SWEEP_LIMIT);
+                let drained: Vec<(K, Revision)> = keys.pending_queue.drain(..n).collect();
+                drained
+                    .into_iter()
+                    .filter_map(|(key, rev)| {
+                        keys.pending_geometry.get(&key).and_then(|(current, geom)| (*current == rev).then_some((key, rev, *geom)))
+                    })
+                    .collect()
             } else {
                 Vec::new()
             };
-            let pending: Vec<(K, Revision, ThumbGeometry)> =
-                pending_keys.iter().filter_map(|k| keys.pending_geometry.get(k).map(|(rev, geom)| (k.clone(), *rev, *geom))).collect();
             let full: Vec<K> = if keys.force_full.len() > threshold {
-                let start = keys.full_cursor % keys.force_full.len();
-                keys.full_cursor = start + SWEEP_LIMIT;
-                sweep_window(keys.force_full.len(), start, keys.force_full.iter())
+                let n = keys.full_queue.len().min(SWEEP_LIMIT);
+                let drained: Vec<K> = keys.full_queue.drain(..n).collect();
+                drained.into_iter().filter(|key| keys.force_full.contains(key)).collect()
             } else {
                 Vec::new()
             };
             (geom, pending, full)
         };
         let mut gone_geom: Vec<K> = Vec::new();
-        for (key, rev) in &geom_candidates {
-            if self.loader.cache().texture_revision(ctx, key) != Some(*rev) {
-                gone_geom.push(key.clone());
+        let mut kept_geom: Vec<(K, Revision)> = Vec::new();
+        for (key, rev) in geom_candidates {
+            if self.loader.cache().texture_revision(ctx, &key) == Some(rev) {
+                kept_geom.push((key, rev));
+            } else {
+                gone_geom.push(key);
             }
         }
         let mut gone_pending: Vec<K> = Vec::new();
         let mut promoted: Vec<(K, Revision, ThumbGeometry)> = Vec::new();
+        let mut kept_pending: Vec<(K, Revision)> = Vec::new();
         for (key, rev, geom) in pending_candidates {
             if self.loader.waited(ctx, &key).is_some() {
-                continue;
-            }
-            if self.loader.cache().texture_revision(ctx, &key) == Some(rev) {
+                kept_pending.push((key, rev));
+            } else if self.loader.cache().texture_revision(ctx, &key) == Some(rev) {
                 promoted.push((key, rev, geom));
             } else {
                 gone_pending.push(key);
             }
         }
-        let gone_full: Vec<K> = full_candidates
-            .into_iter()
-            .filter(|k| self.loader.waited(ctx, k).is_none() && self.loader.cache().texture_revision(ctx, k).is_none())
-            .collect();
-        if !gone_geom.is_empty() || !gone_pending.is_empty() || !promoted.is_empty() || !gone_full.is_empty() {
+        let mut gone_full: Vec<K> = Vec::new();
+        let mut kept_full: Vec<K> = Vec::new();
+        for key in full_candidates {
+            if self.loader.waited(ctx, &key).is_none() && self.loader.cache().texture_revision(ctx, &key).is_none() {
+                gone_full.push(key);
+            } else {
+                kept_full.push(key);
+            }
+        }
+        if !gone_geom.is_empty()
+            || !gone_pending.is_empty()
+            || !promoted.is_empty()
+            || !gone_full.is_empty()
+            || !kept_geom.is_empty()
+            || !kept_pending.is_empty()
+            || !kept_full.is_empty()
+        {
             let mut keys = self.keys.lock().unwrap_or_else(PoisonError::into_inner);
             for k in &gone_geom {
                 keys.geometry.remove(k);
             }
             for (key, rev, geom) in &promoted {
                 keys.geometry.insert(key.clone(), (*rev, *geom));
+                keys.geometry_queue.push_back((key.clone(), *rev));
                 keys.pending_geometry.remove(key);
             }
             for k in &gone_pending {
@@ -581,6 +608,10 @@ impl<K: TextureKey> Thumbnails<K> {
             for k in &gone_full {
                 keys.force_full.remove(k);
             }
+            // Survivors go to the back: the next windows reach entries queued behind them first.
+            keys.geometry_queue.extend(kept_geom);
+            keys.pending_queue.extend(kept_pending);
+            keys.full_queue.extend(kept_full);
         }
     }
 
@@ -601,6 +632,7 @@ impl<K: TextureKey> Thumbnails<K> {
                         && pending_rev == res_rev
                     {
                         keys.geometry.insert(key.clone(), (res_rev, pending_geom));
+                        keys.geometry_queue.push_back((key.clone(), res_rev));
                         keys.pending_geometry.remove(key);
                     }
                 }
@@ -622,6 +654,7 @@ impl<K: TextureKey> Thumbnails<K> {
                         && pending_rev == revision
                     {
                         keys.geometry.insert(key.clone(), (revision, pending_geom));
+                        keys.geometry_queue.push_back((key.clone(), revision));
                         keys.pending_geometry.remove(key);
                     }
                     keys.force_full.remove(key);
@@ -724,7 +757,7 @@ impl<K: TextureKey> Thumbnails<K> {
             }
         };
         if !can_fallback {
-            self.keys.lock().unwrap_or_else(PoisonError::into_inner).force_full.insert(key.clone());
+            self.mark_force_full(key);
             repaint::request(ctx);
             return TextureState::Loading { stand_in: self.loader.cache().state(ctx, key, revision).shown(), waited: None };
         }
@@ -747,7 +780,7 @@ impl<K: TextureKey> Thumbnails<K> {
                 self.loader.submit_guarded(ctx, key.clone(), revision, priority, guard, job)
             }
             ThumbRender::Region { .. } => {
-                self.keys.lock().unwrap_or_else(PoisonError::into_inner).force_full.insert(key.clone());
+                self.mark_force_full(key);
                 repaint::request(ctx);
                 TextureState::Loading { stand_in: self.loader.cache().state(ctx, key, revision).shown(), waited: None }
             }
@@ -1124,22 +1157,29 @@ mod tests {
             let mut keys = thumbs.keys.lock().unwrap_or_else(PoisonError::into_inner);
             for key in 0..16u32 {
                 keys.geometry.insert(key, (rev, geom));
+                keys.geometry_queue.push_back((key, rev));
             }
             // Stale geometry: textures long gone.
             for key in 100..300u32 {
                 keys.geometry.insert(key, (rev, geom));
+                keys.geometry_queue.push_back((key, rev));
             }
             // Settled pending that never landed (no texture, no job): obsolete.
             for key in 600..850u32 {
                 keys.pending_geometry.insert(key, (never_landed, geom));
+                keys.pending_queue.push_back((key, never_landed));
                 keys.force_full.insert(key);
+                keys.full_queue.push_back(key);
             }
             // A pending record at the resident revision promotes; one at another revision never landed, even
             // though key 8's older texture is still resident.
             keys.pending_geometry.insert(7, (rev, geom));
+            keys.pending_queue.push_back((7, rev));
             keys.pending_geometry.insert(8, (never_landed, geom));
+            keys.pending_queue.push_back((8, never_landed));
             // A force-full intent backed by a resident texture is kept.
             keys.force_full.insert(0);
+            keys.full_queue.push_back(0);
         }
 
         // Churn: keep the maps over the sweep threshold so sweeps keep running while new stale keys arrive in
@@ -1150,10 +1190,13 @@ mod tests {
             let mut keys = thumbs.keys.lock().unwrap_or_else(PoisonError::into_inner);
             for key in 1000 + round * 15..1000 + round * 15 + 15 {
                 keys.geometry.insert(key, (rev, geom));
+                keys.geometry_queue.push_back((key, rev));
             }
             for key in 2000 + round * 15..2000 + round * 15 + 15 {
                 keys.pending_geometry.insert(key, (never_landed, geom));
+                keys.pending_queue.push_back((key, never_landed));
                 keys.force_full.insert(key);
+                keys.full_queue.push_back(key);
             }
         }
         for _ in 0..300 {
@@ -1177,5 +1220,41 @@ mod tests {
         assert!(keys.force_full.contains(&0), "resident-backed force-full is kept");
         assert!(keys.pending_geometry.len() <= 80, "pending bookkeeping stays bounded near the threshold");
         assert!(keys.force_full.len() <= 80, "force-full bookkeeping stays bounded near the threshold");
+    }
+
+    /// Visited-per-call is bounded by the popped window, and rotation wraps: a stale record queued behind 70
+    /// matching keepers survives exactly four sweeps (4 × 16 visited entries, all keepers requeued behind it)
+    /// and is retired by the fifth, when the window reaches it. Deterministic in visits, never wall-clock.
+    #[test]
+    fn prune_sweep_visits_are_bounded_and_wrap() {
+        let ctx = Context::default();
+        let thumbs = Thumbnails::<u32>::in_context(&ctx, "prune-bound-test", ThumbnailOptions::new());
+        let geom = ThumbGeometry { side: 16, region: None };
+        let rev = Revision::new(1);
+        let image = ColorImage::filled([4, 4], Color32::GRAY);
+        for key in 0..70u32 {
+            thumbs.cache().put(&ctx, key, rev, image.clone());
+            thumbs.record_resident_geometry(&key, rev, geom);
+        }
+        // The stale-tailed record: queued last, with no resident texture.
+        {
+            let mut keys = thumbs.keys.lock().unwrap_or_else(PoisonError::into_inner);
+            keys.geometry.insert(999, (rev, geom));
+            keys.geometry_queue.push_back((999, rev));
+        }
+
+        for _ in 0..4 {
+            thumbs.prune_stale_geometry(&ctx);
+        }
+        {
+            let keys = thumbs.keys.lock().unwrap_or_else(PoisonError::into_inner);
+            assert!(keys.geometry.contains_key(&999), "64 visited entries cannot have reached the queued tail");
+        }
+        thumbs.prune_stale_geometry(&ctx);
+        let keys = thumbs.keys.lock().unwrap_or_else(PoisonError::into_inner);
+        assert!(!keys.geometry.contains_key(&999), "the fifth window reaches and retires the tail");
+        for key in 0..70u32 {
+            assert_eq!(keys.geometry.get(&key), Some(&(rev, geom)), "keeper {key} survives every rotation");
+        }
     }
 }

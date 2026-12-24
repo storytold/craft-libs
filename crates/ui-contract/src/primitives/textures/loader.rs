@@ -93,7 +93,9 @@ pub enum LoadedPicture {
     Image(ColorImage),
     /// Replaces the part of the resident picture at `origin` with `image`, in place, when the resident texture is
     /// still at `baseline` (`TextureStore::put_region_checked`); the loader reports a rejected patch through
-    /// [`TextureLoader::patch_rejected`] so the caller can fall back to a full `Image`.
+    /// [`TextureLoader::patch_rejected`] so the caller can fall back to a full `Image`. Construct with
+    /// [`LoadedPicture::region`].
+    #[non_exhaustive]
     Region {
         /// Expected baseline revision of the resident texture. The patch is rejected when it has moved on.
         baseline: Revision,
@@ -105,6 +107,14 @@ pub enum LoadedPicture {
     /// The key has no picture (a file the decoder doesn't read): stored with `TextureStore::put_empty`, so its state
     /// is `Empty` and the row paints its own tile.
     Blank,
+}
+
+impl LoadedPicture {
+    /// A region patch against resident revision `baseline` at top-left texel `origin` (see the `Region` variant).
+    #[must_use]
+    pub fn region(baseline: Revision, origin: [u32; 2], image: ColorImage) -> Self {
+        Self::Region { baseline, origin, image }
+    }
 }
 
 impl From<ColorImage> for LoadedPicture {
