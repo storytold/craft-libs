@@ -1088,10 +1088,10 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> TabStri
     }
 
     /// The least width the strip takes to show every tab of `tabs` with none in the overflow menu, the tab at `shown`
-    /// being the one shown: under a fit that shrinks tabs, each tab at the least the fit shrinks it to (the shown tab
-    /// whole where the fit keeps its width); under any other fit, [`ideal_width`](Self::ideal_width). A measure that
-    /// runs nothing, as `ideal_width` is, so a host that shares a line with the strip can leave the tabs the room to
-    /// shrink before any overflows.
+    /// being the one shown (none, or an index past the last tab, is the last tab, as the fit takes it): under a fit that
+    /// shrinks tabs, each tab at the least the fit shrinks it to (the shown tab whole where the fit keeps its width);
+    /// under any other fit, [`ideal_width`](Self::ideal_width). A measure that runs nothing, as `ideal_width` is, so a
+    /// host that shares a line with the strip can leave the tabs the room to shrink before any overflows.
     pub fn shrunk_width<'r>(&self, ui: &egui::Ui, tabs: impl IntoIterator<Item = Tab<'r>>, shown: Option<usize>) -> f32 {
         let env = crate::runtime::env::Env::of(ui);
         let look = env.get::<super::DocumentTabLook>();
@@ -1110,10 +1110,12 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> TabStri
         // The fit shrinks every tab to one common least, the widest of the tabs' own; tabs that peek shrink each to its own.
         let own = self.kind.peeks_in(look);
         let minimum = widths.iter().map(|&(_, least)| least).fold(0.0, f32::max);
+        // As the fit takes it, no shown tab or one past the last tab is the last tab; with no tabs there is none.
+        let pinned = shown.filter(|&at| at < widths.len()).or(widths.len().checked_sub(1));
         let tabs: f32 = widths
             .iter()
             .enumerate()
-            .map(|(at, &(ideal, least))| if keep_selected && Some(at) == shown { ideal } else { ideal.min(if own { least } else { minimum }) })
+            .map(|(at, &(ideal, least))| if keep_selected && Some(at) == pinned { ideal } else { ideal.min(if own { least } else { minimum }) })
             .sum();
         strip_lead(self.kind, self.width, &env.tokens) + tabs + gap * widths.len().saturating_sub(1) as f32
     }

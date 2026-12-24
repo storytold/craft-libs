@@ -3345,3 +3345,39 @@ fn the_shrunk_width_of_fitting_tabs_uses_each_tabs_own_least() {
     assert_eq!(lay(width), (3, false), "every tab shows in the width measured");
     assert!(lay(width - 8.0).1, "a little less sends a tab to the overflow menu: {width}");
 }
+
+/// With no tab shown, or an index past the last tab, the fit keeps the last tab whole: the shrunk width holds its whole
+/// width too, so the room it reports is enough for every tab.
+#[trial]
+fn the_shrunk_width_of_fitting_tabs_keeps_the_last_tab_whole_where_none_is_shown() {
+    const NAME: &str = "WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW";
+    let measure = |shown: Option<usize>| {
+        let least = Rc::new(Cell::new(0.0_f32));
+        let measured = least.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let strip = TabStrip::<usize>::new("Documents").kind(TabKind::Document);
+            measured.set(strip.shrunk_width(ui, (0..3).map(|_| Tab::new(NAME)), shown));
+        });
+        fixture.root_value(DocumentTabLook::Fitting);
+        fixture.room(egui::vec2(400.0, 100.0)).settle();
+        least.get().ceil()
+    };
+    let lay = |room: f32| {
+        let mut fixture = Fixture::new(move |ui| {
+            ui.set_max_width(room);
+            let keys = [0_usize, 1, 2];
+            let source = keyed(&keys, |key: &usize| *key);
+            let strip = TabStrip::new("Documents").kind(TabKind::Document);
+            let _ = strip.show_items(ui, &source, &mut |_, _| Tab::new(NAME));
+        });
+        fixture.root_value(DocumentTabLook::Fitting);
+        fixture.room(egui::vec2(room + 100.0, 100.0)).settle();
+        (fixture.by_role(Role::TAB).len(), fixture.by_label("More tabs").is_some())
+    };
+    let last = measure(Some(2));
+    for shown in [None, Some(7)] {
+        let width = measure(shown);
+        assert!((width - last).abs() < 1.0, "{shown:?} measures as the last tab shown: {width} against {last}");
+    }
+    assert_eq!(lay(last), (3, false), "every tab shows in the width measured");
+}
