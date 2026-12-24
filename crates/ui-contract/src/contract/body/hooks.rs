@@ -424,14 +424,14 @@ impl BodyHooks<'_> {
             // A share of a scrolling view is laid out as given, so the children that fill share it as the real run
             // shows them; content taller than the share (the children that fill at their least) takes its height and
             // the view scrolls.
-            None if plan.scrolled_share => self.measure_run(pass, at, plan.key, None),
+            None if plan.scrolled_share => self.measure_run(pass, at, &plan.key, None),
             // A capped body takes its content height while that fits its room. Taller, the run is taken back and the body
             // is laid out as given the room, at the footer and header this run measured, so the children that fill share
             // it; its record of the content height lets later runs of the pass and kept transcripts lay it out the same.
             None if self.capped(&self.props, at.env, at.at) => self.measure_capped(pass, at, &plan),
             None if self.footed() => self.measure_footed(pass, at, &plan, false),
             None if self.footed_ranks() => self.measure_footed(pass, at, &plan, true),
-            None => self.measure_run(pass, at, plan.key, None),
+            None => self.measure_run(pass, at, &plan.key, None),
         };
         self.measured_took(took, pad, vertical)
     }
@@ -1347,7 +1347,9 @@ impl BodyHooks<'_> {
 
     /// The measuring run of the regions in `self.room`, under the inputs `key`: what they took together, padding
     /// included. `content`: the size the body's content took in the run taken back before this one, recorded with it.
-    fn measure_run(&mut self, pass: &mut dyn ContainerPass<'_>, at: &Measuring<'_, '_>, key: MeasureKey, content: Option<Vec2>) -> Vec2 {
+    // `key` is borrowed: passed by value, an unoptimized build keeps a copy of it for every call in the caller's frame,
+    // which stays on the stack while the body's children run.
+    fn measure_run(&mut self, pass: &mut dyn ContainerPass<'_>, at: &Measuring<'_, '_>, key: &MeasureKey, content: Option<Vec2>) -> Vec2 {
         let padding = pass.style_padding();
         let (layer, rect) = self.begin_measure_run(at, pass.core_mut(), padding);
         let mut values = AppValues::default();
@@ -1558,7 +1560,7 @@ impl BodyHooks<'_> {
     /// the regions' size with the padding.
     // Kept out of `measure_run`: opt-level 2 inlines it there, and every child of the body runs under that frame.
     #[inline(never)]
-    fn end_measure_run(&mut self, at: &Measuring<'_, '_>, id: Id, key: MeasureKey, content: Option<Vec2>) -> Vec2 {
+    fn end_measure_run(&mut self, at: &Measuring<'_, '_>, id: Id, key: &MeasureKey, content: Option<Vec2>) -> Vec2 {
         let props = Arc::clone(&self.props);
         let ctx = at.ui.ctx();
         let pad = self.frame_size(&props, at.scx.tokens, top_band(&props, ctx, id, at.scx.tokens));
@@ -1592,7 +1594,7 @@ impl BodyHooks<'_> {
             reached.forward(ctx, |columns, past| if row { outer - columns } else { past + outer - body.x });
         }
         let placement = key.placement();
-        layout_memory::end_measure(ctx, id, key, placement);
+        layout_memory::end_measure(ctx, id, key.clone(), placement);
         let body = if self.open { self.body_size.unwrap_or(Vec2::ZERO) } else { Vec2::ZERO };
         let (header, footer, end) =
             (self.header_size.unwrap_or(Vec2::ZERO), self.footer_size.unwrap_or(Vec2::ZERO), self.end_size.unwrap_or(Vec2::ZERO));
@@ -2948,13 +2950,13 @@ impl BodyHooks<'_> {
     #[inline(never)]
     fn measure_capped(&mut self, pass: &mut dyn ContainerPass<'_>, at: &Measuring<'_, '_>, plan: &MeasurePlan) -> Vec2 {
         let fits = self.room.y + plan.tolerance;
-        let (content, kept) = crate::contract::draft(&plan.ctx, || self.measure_run(pass, at, plan.key.clone(), None), |took| took.y <= fits);
+        let (content, kept) = crate::contract::draft(&plan.ctx, || self.measure_run(pass, at, &plan.key, None), |took| took.y <= fits);
         if kept {
             content
         } else {
             self.given.1 = true;
             self.measured_footer = self.footer_size.unwrap_or(Vec2::ZERO);
-            self.measure_run(pass, at, plan.key.clone(), Some(content))
+            self.measure_run(pass, at, &plan.key, Some(content))
         }
     }
 
@@ -2992,12 +2994,12 @@ impl BodyHooks<'_> {
         let reserve = footer_in_end(&self.props);
         let body = sub(pass.core().id, "layout");
         let keep = |took: &Vec2| (took.y <= fits && !reserve) || (ranks && !layout::stack_ranked(&plan.ctx, body));
-        let (took, kept) = crate::contract::draft(&plan.ctx, || self.measure_run(pass, at, plan.key.clone(), None), keep);
+        let (took, kept) = crate::contract::draft(&plan.ctx, || self.measure_run(pass, at, &plan.key, None), keep);
         if kept {
             return took;
         }
         self.measured_footer = self.footer_size.unwrap_or(Vec2::ZERO);
-        self.measure_run(pass, at, plan.key.clone(), None)
+        self.measure_run(pass, at, &plan.key, None)
     }
 
     /// The extent a measuring run reports from what its regions `took`.
