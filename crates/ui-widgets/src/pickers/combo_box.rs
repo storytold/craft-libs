@@ -12,8 +12,8 @@ use super::rows::EntryRows;
 use super::words::PickerWords;
 use crate::buttons::IconButton;
 use crate::contract::{
-    Bind, BindMut, CollectionEvent, Common, Component, Cx, Edit as _, EditResponse, Entry, Focus as _, Input, LeadSource, MeasureCx, Outcome,
-    Overlay, OverlayUi, Overlays as _, PaintUi, PartsCx, Pointer as _, Props as _, Remember as _, Role, ShowCollection as _, WordSetCx as _,
+    Bind, BindMut, CollectionEvent, Common, Component, Cx, Edit as _, EditResponse, Entry, Focus as _, Input, LeadOnOpen, LeadSource, MeasureCx,
+    Outcome, Overlay, OverlayUi, Overlays as _, PaintUi, PartsCx, Pointer as _, Props as _, Remember as _, Role, ShowCollection as _, WordSetCx as _,
     step_stop, step_stops,
 };
 use crate::list::{List, ListRow};
@@ -290,12 +290,14 @@ impl Component for ComboBox<'_> {
         }
     }
 
-    /// The list: one option row per match, the row of the field's text checked and active when the list opens. The
-    /// row the keys make active puts its text in the field as a change of the typing run; the list's Escape puts back
-    /// the text from before the keys. A pick comes back as `Activate` (Enter or a click) and puts the option's text
-    /// in the field. The row under the pointer or the keys is previewed (the field's value stays); the preview ends
-    /// when the pointer leaves the rows, a row is picked or the list closes. Each pass reports only its own input's
-    /// events, so a rerun pass with no new lead reports `Unchanged`.
+    /// The list: one option row per match, the row of the field's text checked and active when the list opens without a
+    /// typed query (while a query narrows the list the lead starts nowhere, so Enter commits what was typed, Down moves
+    /// to the first match and Tab picks it). The row the keys make active puts its text in the field as a change of the
+    /// typing run; the list's Escape puts back the text from before the keys. A pick comes back as `Activate` (Enter,
+    /// Tab or a click) and puts the option's text in the field.
+    /// The row under the pointer or the keys is previewed (the field's value stays); the preview ends when the pointer
+    /// leaves the rows, a row is picked or the list closes. Each pass reports only its own input's events, so a rerun pass
+    /// with no new lead reports `Unchanged`.
     fn overlay(&mut self, ui: &mut OverlayUi<'_>, cx: &mut Cx<'_, Self>) {
         crate::menu::text_menu(ui, cx, &self.text_options());
         let popup = cx.popup("options");
@@ -313,9 +315,12 @@ impl Component for ComboBox<'_> {
         let overlay = cx.env.get::<super::PickListWidth>().apply(Overlay::dropdown().list(list));
         let events = ui.show(popup, overlay, |ui, _| {
             let selection = current.filter(|_| query.trim().is_empty()).map_or_else(Selection::default, Selection::single);
+            // While a query narrows the list the lead starts nowhere, so Enter commits what was typed and Down moves to the first match.
+            let lead = if query.trim().is_empty() { LeadOnOpen::First } else { LeadOnOpen::Selected };
             let shown = List::<usize>::options(name.clone())
                 .id(list)
                 .selection(Bind::given(selection))
+                .lead_on_open(lead)
                 .filter(&query, |key| vec![labels[*key].clone()])
                 .ranked(true)
                 .show_items(ui, &rows, &mut |key, _| rows.row(*key, current, decorate, None));
@@ -333,7 +338,10 @@ impl Component for ComboBox<'_> {
             }
         }
         if let Some(value) = picked.and_then(|key| options.get(key)).and_then(Entry::value) {
-            cx.memory::<Typing>().keyed = None;
+            let typing = cx.memory::<Typing>();
+            typing.keyed = None;
+            typing.draft = Some(value.clone());
+            cx.set_draft(Some(value.clone()));
             self.end_preview(cx);
             cx.set(value.clone());
             popup.close(cx);
