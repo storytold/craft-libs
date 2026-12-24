@@ -180,7 +180,7 @@ fn the_panel_menu_deletes_the_targeted_quick_mask_when_the_host_allows_it() {
             row.quick_mask_footer = opted_in && key == MASK;
             row
         });
-        let enabled = states(&rows).into_iter().any(|(command, state)| command == ChannelsCommands::Delete && state.enabled);
+        let enabled = states(&rows).into_iter().any(|(command, state)| command == ChannelsCommands::Delete && state.is_enabled());
         assert_eq!(enabled, deletes.is_some(), "Delete Channel with row {target} targeted, opted in: {opted_in}");
         let key = match ChannelsCommands::Delete.event(&rows, Default::default()) {
             Some(ChannelsEvent::Command { key, .. }) => key,
