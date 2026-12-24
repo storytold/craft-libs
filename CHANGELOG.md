@@ -109,6 +109,54 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `LinkRecord::validate` checks the day in `created` with jiff, because chrono is unmaintained (RUSTSEC-2026-0543). It
   accepts and rejects the same texts as before, a record is written as the same bytes, and the public API is the same.
 
+### craft-artcraft-account: ArtCraft sign-in and credits (new crate)
+
+- `ArtCraftAccount` signs a person in through the browser, checks a saved session, reads the credit balance and signs
+  out. It draws nothing and opens nothing. A sign-in is saved only after the person confirms whose account it is.
+- `SuiteStore` keeps the sign-in in the suite's shared account store, so one sign-in serves every Craft app. The account
+  cloud storage uses stays as it is. An app can keep the sign-in elsewhere with its own `SignInStore`.
+- The crate tries to end a sign-in that is refused, canceled or not saved on the server. When that fails, the app gets the
+  session back as a `StillOpen` and can try again. When the answer that held the session was lost, there is nothing to try
+  again with: `SignInEnded::maybe_open` is set, and the app warns the person.
+- `credit_notice` compares a balance with the price of a picture.
+- `ArtCraftAccount::library` lists the person's own pictures and folders and downloads a picture or its small version. It
+  only reads.
+- `craft::artcraft_account` behind the feature `artcraft-account`, which is off by default.
+
+### craft-suite-account: each service keeps its own account in use
+
+- `Store::shared_for_service`, `Store::sign_in_for_service` and `Store::set_active_for_service` work with the account of
+  one service. Signing in to a service, switching accounts there or signing out leaves every other service on its
+  account.
+- `shared_for_service` returns an error when the account list is there and cannot be read. `shared` still answers
+  `Shared::None`.
+- `sign_in`, `set_active` and `shared` keep their one current account. `sign_in` and `set_active` also record it as the
+  one its service uses.
+- `Store::discard` of the current account now moves to another account at the same service. When there is none, nobody is
+  signed in for `shared` until the same account signs in again or an application calls `sign_in` or `set_active`. It
+  used to move to the first account on the list, whichever service that was for.
+- A sign-in, a token refresh or a sign-out refused because the account list cannot be read or would be too large to write
+  no longer changes the keychain.
+- `Store::has_token` answers `false` for a keychain entry whose bytes are not a token, and `migrate::adopt` replaces that
+  entry. Both used to return an error.
+- `migrate::adopt` on an account that is on the list with no token stores the token from the file and leaves the accounts
+  in use, and the account's details, as they are. It used to sign the account in, which made it the current one.
+- `migrate::adopt` answers `Adopted::Kept` and leaves the file and the list alone when the account's row on the list is
+  one whose token `shared` never hands out: its service or user no longer matches its handle, or no token may be sent to
+  its service. The file goes on a later start, after a sign-in has replaced the row.
+- `TokenStore::holds_token` is new, with a default that calls `get`. A sign-in calls it before it takes the accounts lock.
+  A `TokenStore` whose `get` fails on bytes that are not a token answers `Ok(false)` for them here, so that a sign-in can
+  replace the entry.
+- `Accounts` has a new optional field, `active_by_service`. Code that builds an `Accounts` by hand adds it or
+  `..Default::default()`. An earlier build reads the file and drops the field when it writes; each service then uses the
+  current account when that is at the service, and its most recently used account otherwise.
+- Each change to the list puts the account a service uses before the service's other accounts, and raises its `last_used`
+  to the latest of theirs when it is earlier. `touch` on another account there can raise it that way.
+- `update_token` sets `last_used` to `now` only on the account its service uses. A token refreshed in the background no
+  longer counts as a use of another account.
+- `Error::InvalidAccount` is new: a service address no token may be sent to, or an empty user. `update_token` answers it,
+  and stores nothing, for a row on the list whose token `shared` never hands out.
+
 ### craft-ui-contract: Shift+Enter in a rename selects the committed name
 
 - In a list, a table or a tile grid that renames in place, Shift+Enter commits the name and leaves the field open with

@@ -1813,6 +1813,7 @@ dependencies = [
  "craft-ai-core",
  "craft-android-res",
  "craft-anicraft-format",
+ "craft-artcraft-account",
  "craft-artcraft-ui",
  "craft-asr",
  "craft-assuan",
@@ -2176,6 +2177,19 @@ dependencies = [
  "objc2-core-graphics",
  "objc2-foundation 0.3.2",
  "raw-window-handle",
+]
+
+[[package]]
+name = "craft-artcraft-account"
+version = "0.1.0"
+dependencies = [
+ "craft-image-codecs",
+ "craft-suite-account",
+ "jiff",
+ "log",
+ "serde_json",
+ "tempfile",
+ "ureq",
 ]
 
 [[package]]

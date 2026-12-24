@@ -75,6 +75,7 @@ craft-gridcraft-format = { path = "crates/gridcraft-format" }
 craft-aaf = { path = "crates/aaf" }
 craft-avid-media-composer = { path = "crates/avid-media-composer" }
 craft-prproj = { path = "crates/prproj" }
+craft-artcraft-account = { path = "crates/artcraft-account" }
 craft-artcraft-ui = { path = "crates/artcraft-ui" }
 craft-behavior = { path = "crates/behavior" }
 craft-atomic = { path = "crates/atomic" }
