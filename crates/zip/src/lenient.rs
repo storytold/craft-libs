@@ -201,7 +201,41 @@ fn parse_directory(
     let mut zip64 = false;
     let mut warnings = Vec::new();
     let mut eocd_record_start = eocd as u64;
-    if total == 0xffff || disk_entries == 0xffff || disk == 0xffff || directory_disk == 0xffff || cd_size == 0xffff_ffff || cd_offset == 0xffff_ffff {
+    let saturated =
+        total == 0xffff || disk_entries == 0xffff || disk == 0xffff || directory_disk == 0xffff || cd_size == 0xffff_ffff || cd_offset == 0xffff_ffff;
+    // Writers that always emit ZIP64 end records leave the classic fields unsaturated, holding
+    // the real values. Adopt such a record only when it agrees with them and the directory it
+    // describes sits where adoption implies, ending at the record: a comment shaped like ZIP64
+    // records, agreeing or not, lies inside that directory and is other data, so the classic
+    // record wins, as in `file::read_named_entry`. The classic bounds are logical (a prepended
+    // stub excluded) while the record offset is physical, so comparing the two is not enough
+    // after a stub; the directory signature at `rec - cd_size` is, as in `recover_zip64_record`.
+    let unsaturated_zip64 = !saturated
+        && eocd.checked_sub(20).is_some_and(|loc| {
+            if r.slice(loc, 4) != Some(b"PK\x06\x07") || r.u32_le(loc + 4) != Some(0) || r.u32_le(loc + 16) != Some(1) {
+                return false;
+            }
+            let declared = r.u64_le(loc + 8).and_then(|rec| usize::try_from(rec).ok()).filter(|&rec| r.slice(rec, 4) == Some(b"PK\x06\x06"));
+            let Some(rec) = declared.or_else(|| recover_zip64_record(data, loc, disk_entries, total, cd_size, cd_offset)) else {
+                return false;
+            };
+            cd_offset.checked_add(cd_size).is_some_and(|end| end <= rec as u64)
+                && (total == 0
+                    || usize::try_from(cd_size)
+                        .ok()
+                        .and_then(|cd_size| rec.checked_sub(cd_size))
+                        .is_some_and(|directory| r.slice(directory, 4) == Some(b"PK\x01\x02")))
+                && r.u64_le(rec + 4)
+                    .is_some_and(|payload| payload >= 44 && (rec as u64).checked_add(12).and_then(|start| start.checked_add(payload)).is_some())
+                && rec.checked_add(ZIP64_FIXED_SIZE).is_some_and(|end| end <= loc)
+                && r.u32_le(rec + 16) == Some(0)
+                && r.u32_le(rec + 20) == Some(0)
+                && r.u64_le(rec + 24) == Some(disk_entries)
+                && r.u64_le(rec + 32) == Some(total)
+                && r.u64_le(rec + 40) == Some(cd_size)
+                && r.u64_le(rec + 48) == Some(cd_offset)
+        });
+    if saturated || unsaturated_zip64 {
         // ZIP64 locator sits right before the classic record.
         if let Some(loc) = eocd.checked_sub(20)
             && r.slice(loc, 4) == Some(b"PK\x06\x07")

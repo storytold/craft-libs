@@ -100,9 +100,24 @@ fn read_directory(file: &mut (impl Read + Seek), max_directory_bytes: u64) -> Re
         }
         None => None,
     };
-    // Unsaturated classic fields must agree with a real ZIP64 record, as `zip::parse` requires;
-    // one that disagrees is other data shaped like it.
-    let zip64 = zip64.filter(|&(_, z_size, z_offset, _)| saturated || (z_size == u64::from(size) && z_offset == u64::from(classic_offset)));
+    // Unsaturated classic fields must agree with a real ZIP64 record after the directory it
+    // describes, as `zip::parse` requires; one that disagrees, or lies inside that directory
+    // (a comment shaped like it), is other data. Classic bounds are logical (a prepended stub
+    // excluded) while the record offset is physical, so also check the directory signature
+    // where adoption implies it sits, ending at the record.
+    let directory_at_record = match &zip64 {
+        Some((record_at, z_size, _, _)) if field(10)? != 0 => {
+            record_at.checked_sub(*z_size).is_some_and(|at| read_at(file, at, 4).is_ok_and(|sig| sig == b"PK\x01\x02"))
+        }
+        _ => true,
+    };
+    let zip64 = zip64.filter(|&(record_at, z_size, z_offset, _)| {
+        saturated
+            || (z_size == u64::from(size)
+                && z_offset == u64::from(classic_offset)
+                && u64::from(classic_offset).checked_add(u64::from(size)).is_some_and(|end| end <= record_at)
+                && directory_at_record)
+    });
     let (directory_end, size, offset, zip64) = match zip64 {
         Some((record_at, size, offset, record)) => (record_at, size, offset, saturated.then_some((record, locator))),
         None => (end_at, u64::from(size), u64::from(classic_offset), None),
@@ -322,6 +337,87 @@ mod tests {
         archive.splice(end..end, fake);
         assert!(zip::parse(&archive, 10).is_ok(), "precondition: a valid archive");
         assert_eq!(read(&archive, "META-INF/MANIFEST.MF").unwrap().as_deref(), Some(MANIFEST));
+    }
+
+    /// The in-memory parser reads the same unsaturated ZIP64 shape the seekable reader does:
+    /// ZIP64 end records present, classic fields holding the real small values.
+    #[test]
+    fn zip64_records_without_saturated_classic_fields_parse_in_memory() {
+        let archive = crate::lenient::testkit::zip_stored(&[("app/Main.class", b"x"), ("META-INF/MANIFEST.MF", MANIFEST)]);
+        let zip64 = as_zip64(&archive, &[]);
+        let parsed = zip::parse(&zip64, 10).unwrap();
+        assert!(parsed.zip64);
+        assert_eq!(parsed.prefix_bytes, 0);
+        assert_eq!(parsed.entries.len(), 2);
+        assert_eq!(zip::read_entry(&zip64, &parsed.entries[1], 1 << 20).unwrap(), MANIFEST);
+        let mut stubbed = b"#!/bin/sh\n".to_vec();
+        stubbed.extend_from_slice(&zip64);
+        let parsed = zip::parse(&stubbed, 10).unwrap();
+        assert_eq!(parsed.prefix_bytes, 10);
+        assert_eq!(zip::read_entry(&stubbed, &parsed.entries[1], 1 << 20).unwrap(), MANIFEST);
+    }
+
+    /// The same comment shape, but agreeing with every classic field: the "record" lies inside
+    /// the directory it claims to describe, so the classic record still wins.
+    #[test]
+    fn a_comment_shaped_like_agreeing_zip64_records_is_not_read_as_them() {
+        let mut archive = crate::lenient::testkit::zip_stored(&[("META-INF/MANIFEST.MF", MANIFEST)]);
+        let end = archive.len() - 22;
+        let last = archive.windows(4).rposition(|w| w == b"PK\x01\x02").unwrap();
+        let offset = Reader::new(&archive).u32_le(end + 16).unwrap();
+        let size = Reader::new(&archive).u32_le(end + 12).unwrap() + 76;
+        let mut fake = b"PK\x06\x06".to_vec();
+        fake.extend_from_slice(&44u64.to_le_bytes());
+        fake.extend_from_slice(&[0; 12]);
+        fake.extend_from_slice(&1u64.to_le_bytes());
+        fake.extend_from_slice(&1u64.to_le_bytes());
+        fake.extend_from_slice(&u64::from(size).to_le_bytes());
+        fake.extend_from_slice(&u64::from(offset).to_le_bytes());
+        fake.extend_from_slice(b"PK\x06\x07\0\0\0\0");
+        fake.extend_from_slice(&(end as u64).to_le_bytes());
+        fake.extend_from_slice(&1u32.to_le_bytes());
+        archive[last + 32..last + 34].copy_from_slice(&(fake.len() as u16).to_le_bytes());
+        archive[end + 12..end + 16].copy_from_slice(&size.to_le_bytes());
+        archive.splice(end..end, fake);
+        let parsed = zip::parse(&archive, 10).unwrap();
+        assert!(!parsed.zip64);
+        assert_eq!(parsed.entries.len(), 1);
+        assert_eq!(zip::read_entry(&archive, &parsed.entries[0], 1 << 20).unwrap(), MANIFEST);
+        assert_eq!(read(&archive, "META-INF/MANIFEST.MF").unwrap().as_deref(), Some(MANIFEST));
+    }
+
+    /// The agreeing comment shape after a prepended stub, its locator declaring the fake
+    /// record at its physical offset: logical classic bounds end before that offset, so only
+    /// checking where the directory would sit keeps the classic record winning.
+    #[test]
+    fn an_agreeing_comment_shaped_zip64_pair_after_a_stub_is_not_read_as_them() {
+        let data = [0u8; 100];
+        let mut archive = crate::lenient::testkit::zip_stored(&[("a.bin", &data)]);
+        let end = archive.len() - 22;
+        let last = archive.windows(4).rposition(|w| w == b"PK\x01\x02").unwrap();
+        let offset = Reader::new(&archive).u32_le(end + 16).unwrap();
+        let size = Reader::new(&archive).u32_le(end + 12).unwrap() + 76;
+        let mut fake = b"PK\x06\x06".to_vec();
+        fake.extend_from_slice(&44u64.to_le_bytes());
+        fake.extend_from_slice(&[0; 12]);
+        fake.extend_from_slice(&1u64.to_le_bytes());
+        fake.extend_from_slice(&1u64.to_le_bytes());
+        fake.extend_from_slice(&u64::from(size).to_le_bytes());
+        fake.extend_from_slice(&u64::from(offset).to_le_bytes());
+        fake.extend_from_slice(b"PK\x06\x07\0\0\0\0");
+        fake.extend_from_slice(&(end as u64 + 100).to_le_bytes());
+        fake.extend_from_slice(&1u32.to_le_bytes());
+        archive[last + 32..last + 34].copy_from_slice(&(fake.len() as u16).to_le_bytes());
+        archive[end + 12..end + 16].copy_from_slice(&size.to_le_bytes());
+        archive.splice(end..end, fake);
+        let mut stubbed = vec![0u8; 100];
+        stubbed.extend_from_slice(&archive);
+        let parsed = zip::parse(&stubbed, 10).unwrap();
+        assert!(!parsed.zip64);
+        assert_eq!(parsed.prefix_bytes, 100);
+        assert_eq!(parsed.entries.len(), 1);
+        assert_eq!(zip::read_entry(&stubbed, &parsed.entries[0], 1 << 20).unwrap(), data);
+        assert_eq!(read(&stubbed, "a.bin").unwrap().as_deref(), Some(&data[..]));
     }
 
     /// ZIP64 end records are read with any classic fields saturated or none (`zip -fz` saturates
