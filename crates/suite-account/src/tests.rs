@@ -380,63 +380,31 @@ fn a_refresh_racing_a_discard_and_re_add_for_the_same_handle_never_overwrites_it
     }
 }
 
+/// The sign-in is held right before it takes the accounts lock while a full discard for the same
+/// handle runs, removing the keychain entry and leaving a tombstone. A sign-in that wrote its token
+/// before the lock would commit a row whose entry the discard had taken.
 #[test]
-fn sign_in_restores_its_token_when_a_concurrent_discard_takes_it_first() {
+fn a_discard_that_lands_during_a_sign_in_does_not_take_its_token() {
     let dir = tempfile::tempdir().unwrap();
     let keychain = Memory::new();
-    let plain = Store::at(Some(dir.path().to_path_buf()), keychain.clone());
-    let first = plain.sign_in(&new_account(), &Secret::new("session-1"), NOW).unwrap();
+    let store = Store::at(Some(dir.path().to_path_buf()), keychain.clone());
+    let first = store.sign_in(&new_account(), &Secret::new("session-1"), NOW).unwrap();
 
-    /// Fires once, on this sign-in's own first token write, before it asks for the accounts
-    /// lock: runs a full discard for the same handle, taking the entry this call just wrote with
-    /// it and leaving a tombstone behind it. By the time the sign-in reaches its own lock, the
-    /// row it is about to commit has no keychain entry behind it unless something restores one.
-    ///
-    /// Armed for a single call only. The fix's own re-assertion put runs inside the lock and must
-    /// land plainly. Firing discard again from inside it would try to take the same accounts
-    /// lock this call already holds. That is the lock module's own deadlock case. This test
-    /// means to cover a different race, the one between two separate lock holders.
-    struct DiscardAfterPut {
-        inner: Memory,
-        dir: PathBuf,
-        id: String,
-        fired: std::sync::atomic::AtomicBool,
-    }
-    impl TokenStore for DiscardAfterPut {
-        fn available(&self) -> Result<(), String> {
-            self.inner.available()
-        }
-        fn get(&self, h: &str) -> Result<Option<Secret>, String> {
-            self.inner.get(h)
-        }
-        fn put(&self, h: &str, t: &Secret) -> Result<(), String> {
-            let r = self.inner.put(h, t);
-            if !self.fired.swap(true, std::sync::atomic::Ordering::SeqCst) {
-                Store::at(Some(self.dir.clone()), self.inner.clone()).discard(&self.id).unwrap();
-            }
-            r
-        }
-        fn remove(&self, h: &str) -> Result<(), String> {
-            self.inner.remove(h)
-        }
-    }
-
-    let racing = Store::at(
-        Some(dir.path().to_path_buf()),
-        DiscardAfterPut {
-            inner: keychain.clone(),
-            dir: dir.path().to_path_buf(),
-            id: first.id.clone(),
-            fired: std::sync::atomic::AtomicBool::new(false),
-        },
-    );
-    let account = racing.sign_in(&new_account(), &Secret::new("session-2"), NOW + 10).unwrap();
+    let gate = store.arm_race_hook();
+    let other = Store::at(Some(dir.path().to_path_buf()), keychain.clone());
+    let id = first.id.clone();
+    let discard = std::thread::spawn(move || -> Result<(), Error> {
+        gate.arrived.recv().map_err(|_| Error::Unknown("the sign-in never reached the pause point".to_owned()))?;
+        other.discard(&id)?;
+        gate.go.send(()).map_err(|_| Error::Unknown("the sign-in gave up waiting for the pause to lift".to_owned()))?;
+        Ok(())
+    });
+    let account = store.sign_in(&new_account(), &Secret::new("session-2"), NOW + 10).unwrap();
+    discard.join().unwrap().unwrap();
 
     assert_eq!(account.id, first.id, "the same deployment and subject is the same handle");
-    assert!(
-        keychain.has(&account.id),
-        "a discard landed between this sign-in's own token write and its row commit; the row this call reported Ok for must not be left without a token"
-    );
+    assert_eq!(account.generation, first.generation + 2, "the sign-in read the tombstone the discard left");
+    assert!(keychain.has(&account.id), "the row this call reported Ok for must not be left without a token");
     match Store::at(Some(dir.path().to_path_buf()), keychain.clone()).shared() {
         Shared::Session { token, .. } => assert_eq!(token, Secret::new("session-2")),
         other => panic!("expected a session, got {other:?}"),
@@ -471,7 +439,7 @@ fn a_refresh_against_an_account_already_at_the_maximum_generation_is_refused() {
     let path = dir.path().join(paths::FILE);
     let id = accounts::handle(SERVICE, USER);
     let list =
-        accounts::Accounts { format: accounts::FORMAT, accounts: vec![account_at(&id, u32::MAX)], active: Some(id.clone()), tombstones: Vec::new() };
+        accounts::Accounts { format: accounts::FORMAT, accounts: vec![account_at(&id, u32::MAX)], active: Some(id.clone()), ..Default::default() };
     accounts::write(&path, &list).unwrap();
     let keychain = Memory::new();
     keychain.put(&id, &Secret::new(TOKEN)).unwrap();
@@ -489,8 +457,8 @@ fn signing_in_over_a_tombstone_at_the_maximum_generation_is_refused() {
     let list = accounts::Accounts {
         format: accounts::FORMAT,
         accounts: Vec::new(),
-        active: None,
         tombstones: vec![accounts::Tombstone { id: id.clone(), generation: u32::MAX }],
+        ..Default::default()
     };
     accounts::write(&path, &list).unwrap();
     let store = Store::at(Some(dir.path().to_path_buf()), Memory::new());
@@ -508,8 +476,7 @@ fn write_refuses_a_list_too_large_for_read_to_ever_open_again() {
     let oversized = accounts::Accounts {
         format: accounts::FORMAT,
         accounts: vec![Account { display: "x".repeat(2 << 20), ..account_at("huge", 0) }],
-        active: None,
-        tombstones: Vec::new(),
+        ..Default::default()
     };
 
     assert!(matches!(accounts::write(&path, &oversized), Err(Error::Malformed(_))));
@@ -521,14 +488,13 @@ fn write_leaves_a_previously_good_file_untouched_when_the_new_one_is_too_large()
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join(paths::FILE);
     let good =
-        accounts::Accounts { format: accounts::FORMAT, accounts: vec![account_at("a", 0)], active: Some("a".to_owned()), tombstones: Vec::new() };
+        accounts::Accounts { format: accounts::FORMAT, accounts: vec![account_at("a", 0)], active: Some("a".to_owned()), ..Default::default() };
     accounts::write(&path, &good).unwrap();
 
     let oversized = accounts::Accounts {
         format: accounts::FORMAT,
         accounts: vec![Account { display: "x".repeat(2 << 20), ..account_at("huge", 0) }],
-        active: None,
-        tombstones: Vec::new(),
+        ..Default::default()
     };
     assert!(accounts::write(&path, &oversized).is_err());
 
@@ -547,7 +513,7 @@ fn the_list_in_a_folder_users_can_read_is_still_this_users_alone() {
     assert!(granted.status.success(), "{}", String::from_utf8_lossy(&granted.stderr));
     let path = dir.path().join(paths::FILE);
     let list =
-        accounts::Accounts { format: accounts::FORMAT, accounts: vec![account_at("a", 0)], active: Some("a".to_owned()), tombstones: Vec::new() };
+        accounts::Accounts { format: accounts::FORMAT, accounts: vec![account_at("a", 0)], active: Some("a".to_owned()), ..Default::default() };
 
     accounts::write(&path, &list).unwrap();
 
@@ -583,7 +549,7 @@ fn a_change_to_the_folders_access_list_does_not_reach_the_list() {
                 format: accounts::FORMAT,
                 accounts: vec![account_at("a", 0)],
                 active: Some("a".to_owned()),
-                tombstones: Vec::new(),
+                ..Default::default()
             };
             accounts::write(&path, &list).unwrap();
         }
@@ -624,7 +590,7 @@ fn a_write_takes_only_the_copy_its_thread_prepared() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join(paths::FILE);
     let list =
-        accounts::Accounts { format: accounts::FORMAT, accounts: vec![account_at("a", 0)], active: Some("a".to_owned()), tombstones: Vec::new() };
+        accounts::Accounts { format: accounts::FORMAT, accounts: vec![account_at("a", 0)], active: Some("a".to_owned()), ..Default::default() };
     let copies = || std::fs::read_dir(dir.path()).unwrap().map(|e| e.unwrap().path()).filter(|p| p != &path).collect::<Vec<_>>();
     let prepared = std::sync::Barrier::new(2);
     // The other thread keeps its copy until `done` is dropped, which a failed assertion does too.
@@ -681,7 +647,7 @@ fn a_prepared_copy_is_private_and_cannot_be_swapped_before_the_write() {
     assert!(std::fs::rename(&dir, root.path().join("moved")).is_err(), "its folder must not be renamed away");
 
     let list =
-        accounts::Accounts { format: accounts::FORMAT, accounts: vec![account_at("a", 0)], active: Some("a".to_owned()), tombstones: Vec::new() };
+        accounts::Accounts { format: accounts::FORMAT, accounts: vec![account_at("a", 0)], active: Some("a".to_owned()), ..Default::default() };
     accounts::write(&path, &list).unwrap();
     assert!(!copy.exists(), "the write used the prepared copy");
     assert_eq!(accounts::read(&path).unwrap(), list);
@@ -743,7 +709,7 @@ fn store_holding(account: Account) -> (tempfile::TempDir, Store<Memory>) {
     let keychain = Memory::new();
     keychain.put(&account.id, &Secret::new(TOKEN)).unwrap();
     let list =
-        accounts::Accounts { format: accounts::FORMAT, accounts: vec![account.clone()], active: Some(account.id.clone()), tombstones: Vec::new() };
+        accounts::Accounts { format: accounts::FORMAT, accounts: vec![account.clone()], active: Some(account.id.clone()), ..Default::default() };
     accounts::write(&path.join(paths::FILE), &list).unwrap();
     (dir, Store::at(Some(path), keychain))
 }
@@ -825,7 +791,7 @@ fn an_account_whose_entry_is_gone_reads_as_nobody_signed_in() {
 fn an_active_account_that_is_no_longer_listed_reads_as_nobody_signed_in() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join(paths::FILE);
-    let list = accounts::Accounts { format: accounts::FORMAT, accounts: Vec::new(), active: Some("vanished".to_owned()), tombstones: Vec::new() };
+    let list = accounts::Accounts { format: accounts::FORMAT, accounts: Vec::new(), active: Some("vanished".to_owned()), ..Default::default() };
     accounts::write(&path, &list).unwrap();
     let store = Store::at(Some(dir.path().to_path_buf()), Memory::new());
     assert!(matches!(store.shared(), Shared::None));

@@ -25,6 +25,29 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `LinkRecord::validate` checks the day in `created` with jiff, because chrono is unmaintained (RUSTSEC-2026-0543). It
   accepts and rejects the same texts as before, a record is written as the same bytes, and the public API is the same.
 
+### craft-suite-account: each service keeps its own account in use
+
+- `Store::shared_for_service`, `Store::sign_in_for_service` and `Store::set_active_for_service` work with the account of
+  one service. Signing in to a service, switching accounts there or signing out leaves every other service on its
+  account.
+- `shared_for_service` returns an error when the account list is there and cannot be read. `shared` still answers
+  `Shared::None`.
+- `sign_in`, `set_active` and `shared` keep their one current account. `sign_in` and `set_active` also record it as the
+  one its service uses.
+- `Store::discard` of the current account now moves to another account at the same service. When there is none, nobody is
+  signed in for `shared` until the same account signs in again or an application calls `sign_in` or `set_active`. It
+  used to move to the first account on the list, whichever service that was for.
+- A sign-in, a token refresh or a sign-out refused because the account list cannot be read or would be too large to write
+  no longer changes the keychain.
+- `Accounts` has a new optional field, `active_by_service`. Code that builds an `Accounts` by hand adds it or
+  `..Default::default()`. An earlier build reads the file and drops the field when it writes; each service then uses the
+  current account when that is at the service, and its most recently used account otherwise.
+- The account a service uses comes before the service's other accounts on the list, and its `last_used` is never earlier
+  than theirs. `touch` on another account there can raise it to the same time.
+- `update_token` sets `last_used` only on the account its service uses. A token refreshed in the background no longer
+  counts as a use of another account.
+- `Error::InvalidAccount` is new: a service address no token may be sent to, or an empty user.
+
 ### craft-ui-contract: a rename started with the pointer leaves no focus ring around its list
 
 - In a list, a table or a tile grid that renames in place, typing the new name used to count as keyboard use of the
