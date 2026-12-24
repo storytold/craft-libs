@@ -1374,6 +1374,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
   it takes the installed clipboard, so `render` may use the clipboard handle. A copy whose items all render `None` is
   `ClipboardError::NoFormat`, as in `Clipboard::copy`.
 
+### craft-ui-contract: Enter on a strip's Paste button pastes the clipboard
+
+- `Cx::fire` queues a command with `FireSource::Pointer` when Enter or Space activated the part, as a component's bound
+  command does. `Key` is a shortcut's alone. With `CommandInput::paste_reads_clipboard`, Paste on a `BarItems` strip
+  reached the app without the clipboard's content, and Show or Hide Panels there did nothing.
+
 ### craft-platform: a system clipboard copy carries every flavour
 
 - `SystemClipboard::write` puts every flavour it has a format for on the clipboard as one offer, in the caller's

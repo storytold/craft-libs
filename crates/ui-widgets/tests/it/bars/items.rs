@@ -5,12 +5,13 @@ use craft_ui::bars::{BarItem, BarItems, BarWords, ItemDisplay, MoreMenu};
 use craft_ui::contract::tooltip::DELAY;
 use craft_ui::contract::{ContextMenuRequest, Role, Show as _, ShowContainer as _};
 use craft_ui::menu::{Menu, MenuItem};
-use craft_ui::runtime::commands::{CommandRef, CommandSet as _, EditCommands};
-use craft_ui::runtime::env::{Env, Label};
+use craft_ui::runtime::commands::{ChromeCommand, CommandInput, CommandRef, CommandSet as _, EditCommands, FireSource};
+use craft_ui::runtime::env::{Env, Label, WindowKey};
 use craft_ui::runtime::focus::{FocusTarget, request};
+use craft_ui::runtime::frame::{ChromeToggle, take_chrome_toggles, take_output};
 use craft_ui::testing::access::Declared;
 use craft_ui::testing::{Fixture, pointer, trial};
-use egui::{Id, Key, Modifiers, Rect, Shape, TextureId, Vec2};
+use egui::{Id, Key, Modifiers, Rect, Shape, TextureId, Vec2, ViewportId};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
@@ -286,5 +287,50 @@ fn an_items_own_label_and_icon_replace_its_commands_in_the_strip_and_in_more() {
         fixture.settle();
         let after = icon_textures(&fixture.frame_shapes(), row.rect);
         assert_ne!(before, after, "the separately built overflow row follows the item's chosen icon");
+    }
+}
+
+/// Paste on a strip waits for the clipboard and reaches the app with its text, however the button is activated.
+#[trial]
+fn a_strips_paste_brings_the_clipboard_from_the_pointer_and_the_keyboard() {
+    for key in [None, Some(Key::Enter), Some(Key::Space)] {
+        let mut fixture = Fixture::new(|ui| {
+            BarItems::new(vec![BarItem::new(EditCommands::Paste)]).show(ui);
+        });
+        fixture.commands(CommandInput::new().paste_reads_clipboard(true)).settle();
+        let paste = fixture.by_label("Paste").expect("the strip's Paste");
+        take_output(fixture.ctx());
+        match key {
+            None => fixture.click(&paste).settle(),
+            Some(key) => fixture.key(Key::Tab, Modifiers::NONE).key(key, Modifiers::NONE).settle(),
+        };
+        let at_once = take_output(fixture.ctx()).fired;
+        assert!(at_once.is_empty(), "{key:?}: the paste waits for the clipboard: {at_once:?}");
+        fixture.frame(vec![egui::Event::Paste("clipboard text".to_owned())]).settle();
+        let fired = take_output(fixture.ctx()).fired;
+        let texts: Vec<_> = fired.iter().map(|fired| fired.pasted.as_ref().and_then(|content| content.text.as_deref())).collect();
+        assert_eq!(texts, [Some("clipboard text")], "{key:?}: one paste with the clipboard's text");
+        assert_eq!(fired[0].source, FireSource::Pointer, "{key:?}: a button is not a shortcut");
+    }
+}
+
+/// Show or Hide Panels on a strip toggles the window's panels once, clicked or pressed with Enter.
+#[trial]
+fn a_strips_panel_toggle_works_from_the_pointer_and_the_keyboard() {
+    for by_key in [false, true] {
+        let mut fixture = Fixture::new(|ui| {
+            BarItems::new(vec![BarItem::new(EditCommands::Paste), BarItem::new(ChromeCommand::TogglePanels)]).show(ui);
+        });
+        fixture.settle();
+        let toggle = fixture.by_label("Show or Hide Panels").expect("the strip's toggle");
+        take_output(fixture.ctx());
+        if by_key {
+            fixture.key(Key::Tab, Modifiers::NONE).key(Key::ArrowRight, Modifiers::NONE).key(Key::Enter, Modifiers::NONE);
+        } else {
+            fixture.click(&toggle);
+        }
+        take_output(fixture.ctx());
+        let toggles = take_chrome_toggles(fixture.ctx(), ViewportId::ROOT, &WindowKey::main());
+        assert_eq!(toggles, [ChromeToggle::Panels], "by key: {by_key}");
     }
 }
