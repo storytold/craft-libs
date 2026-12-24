@@ -51,6 +51,7 @@ enum Found {
     Subfolders(Result<Vec<Folder>, String>),
     Unlisted(Vec<PathBuf>),
     Entries(Result<FolderEntries, String>),
+    IsFile(bool),
 }
 
 /// Which listing a job makes.
@@ -61,6 +62,8 @@ enum Job {
     Unlisted(PathBuf),
     /// A folder's files and folders, up to a limit of entries read.
     Entries(PathBuf, usize),
+    /// Whether a single path names an existing file.
+    IsFile(PathBuf),
 }
 
 /// Folder listings for a places tree, made in jobs on a [`JobQueue`] (lanes from
@@ -83,6 +86,8 @@ pub struct FolderCache {
     unlisted: HashMap<PathBuf, Vec<PathBuf>>,
     /// Files and folders by (folder, limit), each with its stale flag like `listings`.
     entries: HashMap<(PathBuf, usize), (Result<FolderEntries, String>, bool)>,
+    /// Single-path file existence checks, each with its stale flag.
+    is_file: HashMap<PathBuf, (bool, bool)>,
     stale_roots: bool,
     /// What this pass asked for, for [`finish_pass`](Self::finish_pass).
     asked: HashSet<Job>,
@@ -104,6 +109,7 @@ impl FolderCache {
             listings: HashMap::new(),
             unlisted: HashMap::new(),
             entries: HashMap::new(),
+            is_file: HashMap::new(),
             stale_roots: false,
             asked: HashSet::new(),
             generations: HashMap::new(),
@@ -178,6 +184,22 @@ impl FolderCache {
         self.unlisted.get(path).map(Vec::as_slice)
     }
 
+    /// Whether `path` names an existing file ([`Directories::is_file`]), checked in a job so a
+    /// slow or network disk never blocks the pass; `None` until the job lands (or while a stale
+    /// check is re-running).
+    pub fn is_file(&mut self, path: &Path) -> Option<bool> {
+        self.drain();
+        let job = Job::IsFile(path.to_path_buf());
+        self.asked.insert(job.clone());
+        match self.is_file.get(path).copied() {
+            None | Some((_, true)) => {
+                self.submit(job, Priority::VISIBLE);
+                None
+            }
+            Some((exists, false)) => Some(exists),
+        }
+    }
+
     /// Marks every listing and the roots stale (the window regained focus).
     pub fn refresh(&mut self) {
         // new: replaces LightCraft's 2 s refresh (lead call 26).
@@ -191,6 +213,9 @@ impl FolderCache {
         for (_, stale) in self.entries.values_mut() {
             *stale = true;
         }
+        for (_, stale) in self.is_file.values_mut() {
+            *stale = true;
+        }
     }
 
     /// Marks one folder's listings stale: its subfolders and its entries at every limit.
@@ -199,6 +224,7 @@ impl FolderCache {
         for (job, generation) in &mut self.generations {
             let of_folder = match job {
                 Job::Subfolders(path) | Job::Entries(path, _) => path == folder,
+                Job::IsFile(path) => path.parent() == Some(folder),
                 Job::Roots | Job::Unlisted(_) => false,
             };
             if of_folder {
@@ -213,6 +239,11 @@ impl FolderCache {
                 *stale = true;
             }
         }
+        for (path, (_, stale)) in &mut self.is_file {
+            if path.parent() == Some(folder) {
+                *stale = true;
+            }
+        }
     }
 
     /// Drops the listings of folders not asked for since the last call, and cancels their jobs
@@ -223,6 +254,7 @@ impl FolderCache {
         self.listings.retain(|path, _| asked.contains(&Job::Subfolders(path.clone())));
         self.unlisted.retain(|path, _| asked.contains(&Job::Unlisted(path.clone())));
         self.entries.retain(|(path, limit), _| asked.contains(&Job::Entries(path.clone(), *limit)));
+        self.is_file.retain(|path, _| asked.contains(&Job::IsFile(path.clone())));
         self.queue.reprioritize(|job, priority| asked.contains(job).then_some(priority));
         self.generations.retain(|job, _| *job == Job::Roots || asked.contains(job));
     }
@@ -241,6 +273,7 @@ impl FolderCache {
                 Job::Subfolders(folder) => Found::Subfolders(directories.subfolders(&folder, cancel).map_err(|e| e.to_string())),
                 Job::Unlisted(path) => Found::Unlisted(directories.unlisted_ancestors(&path)),
                 Job::Entries(folder, limit) => Found::Entries(directories.entries(&folder, limit, cancel).map_err(|e| e.to_string())),
+                Job::IsFile(path) => Found::IsFile(directories.is_file(&path)),
             };
             (generation, found)
         });
@@ -268,6 +301,9 @@ impl FolderCache {
                 }
                 (Job::Entries(folder, limit), Found::Entries(result)) => {
                     self.entries.insert((folder, limit), (result, !current));
+                }
+                (Job::IsFile(path), Found::IsFile(exists)) => {
+                    self.is_file.insert(path, (exists, !current));
                 }
                 _ => {}
             }

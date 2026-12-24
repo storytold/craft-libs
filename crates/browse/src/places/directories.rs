@@ -95,6 +95,12 @@ pub trait Directories: Send + Sync {
     /// [`subfolders`](Self::subfolders). Stops after `limit` entries read and reports
     /// `truncated`; checks `cancel` between entries.
     fn entries(&self, folder: &Path, limit: usize, cancel: &Cancel) -> io::Result<FolderEntries>;
+
+    /// Whether `path` names an existing file (not a folder), including hidden files and entries
+    /// past a folder listing's scan limit. Follows links to their target.
+    fn is_file(&self, _path: &Path) -> bool {
+        false
+    }
 }
 
 /// [`Directories`] over the file system.
@@ -217,6 +223,10 @@ impl Directories for SystemDirectories {
     fn unlisted_ancestors(&self, path: &Path) -> Vec<PathBuf> {
         // lightcraft: crates/ui-egui/src/panels/left/local.rs:201 (`unlisted_ancestors`).
         path.ancestors().filter(|p| is_hidden(p, || std::fs::symlink_metadata(p))).map(Path::to_path_buf).collect()
+    }
+
+    fn is_file(&self, path: &Path) -> bool {
+        std::fs::metadata(path).is_ok_and(|m| m.is_file())
     }
 }
 
@@ -431,5 +441,19 @@ impl Directories for FakeDirectories {
 
     fn unlisted_ancestors(&self, path: &Path) -> Vec<PathBuf> {
         path.ancestors().filter(|a| self.unlisted.iter().any(|h| h == a)).map(Path::to_path_buf).collect()
+    }
+
+    fn is_file(&self, path: &Path) -> bool {
+        let mut target = path;
+        let mut seen = BTreeSet::new();
+        while let Some(next) = self.links.get(target) {
+            if !seen.insert(target) {
+                return false;
+            }
+            target = next.as_path();
+        }
+        let (Some(parent), Some(name)) = (target.parent(), target.file_name()) else { return false };
+        let files = self.files.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        files.get(parent).is_some_and(|names| names.contains(&*name.to_string_lossy()))
     }
 }

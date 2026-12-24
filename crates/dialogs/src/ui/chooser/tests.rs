@@ -256,6 +256,16 @@ fn an_unavailable_or_forced_pick_opens_the_chooser_and_settles_its_answer() {
         fixture.click(&target);
         fixture.idle(6);
     };
+    fn wait_until(fixture: &mut Fixture, wakes: &std::sync::mpsc::Receiver<()>, mut done: impl FnMut(&Fixture) -> bool) {
+        loop {
+            fixture.idle(2);
+            if done(fixture) {
+                fixture.settle();
+                return;
+            }
+            wakes.recv_timeout(Duration::from_secs(10)).expect("a finished folder job wakes the app");
+        }
+    }
 
     // The panel answers Unavailable: the chooser opens with the cause, and a new name gets the suggested extension.
     let id = service.pick(PickRequest::save("document").directory(&dir).suggested_extension("docx"));
@@ -265,6 +275,7 @@ fn an_unavailable_or_forced_pick_opens_the_chooser_and_settles_its_answer() {
     click(&mut fixture, "File name");
     fixture.type_text("novel");
     click(&mut fixture, "Save");
+    wait_until(&mut fixture, &wakes, |_| !host.borrow().is_open::<FileChooser>());
     assert_eq!(service.take_answer(id), Some(Picked::Saved { path: dir.join("novel.docx"), file_type: None }), "the policy adds the extension");
 
     // A forced chooser: `report` is no listed file, so the chooser asks nothing; the policy's `report.docx` is,
@@ -274,6 +285,7 @@ fn an_unavailable_or_forced_pick_opens_the_chooser_and_settles_its_answer() {
     click(&mut fixture, "File name");
     fixture.type_text("report");
     click(&mut fixture, "Save");
+    wait_until(&mut fixture, &wakes, |f| f.by_label("Replace").is_some());
     assert_eq!(service.take_answer(id), None, "the Replace question waits");
     click(&mut fixture, "Replace");
     assert_eq!(service.take_answer(id), Some(Picked::Saved { path: dir.join("report.docx"), file_type: None }));
@@ -308,4 +320,118 @@ fn an_empty_folder_says_there_are_no_items() {
     fixture.idle(10);
     assert!(fixture.by_label("chapter.docx").is_some(), "the file is listed");
     assert!(fixture.by_label("No items to show.").is_none(), "the hint is gone");
+}
+
+#[trial]
+fn a_hidden_file_asks_replace_before_saving() {
+    let fake = Arc::new(tree().file("/d/.notes").folder("/d/.hidden_dir"));
+    let jobs = Arc::new(ManualJobs::new());
+    let cache = FolderCache::new(fake, jobs.clone(), Wake::none());
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    host.borrow_mut().open(FileChooser::new(PickRequest::save("document").directory("/d").fallback(true), None, cache));
+    let shown = host.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        jobs.run_all();
+        shown.borrow_mut().run(ui);
+    });
+    fixture.idle(10);
+    assert_eq!(fields(&host).get("listed"), Some(&Value::Bool(true)));
+    assert!(fixture.by_label(".notes").is_none(), "hidden files stay out of the listing");
+
+    let click = |fixture: &mut Fixture, label: &str| {
+        let target = fixture.by_label(label).unwrap_or_else(|| panic!("`{label}` is shown"));
+        fixture.click(&target);
+        fixture.idle(6);
+    };
+
+    // Typing an existing hidden file asks Replace; Cancel keeps the chooser open without saving.
+    click(&mut fixture, "File name");
+    fixture.type_text(".notes");
+    fixture.idle(2);
+    click(&mut fixture, "Save");
+    assert_eq!(host.borrow_mut().take::<FileChooser>(), None, "Save asks Replace before overwriting a hidden file");
+    assert!(fixture.by_label("Replace").is_some(), "the Replace prompt opens for `.notes`");
+    click(&mut fixture, "Cancel");
+    assert_eq!(host.borrow_mut().take::<FileChooser>(), None, "Cancelling Replace does not save");
+    assert!(host.borrow().is_open::<FileChooser>(), "the chooser stays open after cancelling Replace");
+
+    // Pressing Save again and choosing Replace answers with the hidden file's path.
+    click(&mut fixture, "Save");
+    assert!(fixture.by_label("Replace").is_some(), "Save asks Replace again");
+    click(&mut fixture, "Replace");
+    assert_eq!(host.borrow_mut().take::<FileChooser>(), saved("/d/.notes"));
+}
+
+#[trial]
+fn an_unlisted_file_past_the_scan_limit_asks_replace_before_saving() {
+    use craft_browse::places::{Directories, Folder, FolderEntries, Volume};
+    use craft_host::queue::Cancel;
+    use std::io;
+    use std::path::PathBuf;
+
+    /// A directory source whose listing truncates before `beyond_limit.txt`, while `is_file` reports it exists.
+    struct TruncatedDir;
+    impl Directories for TruncatedDir {
+        fn standard(&self) -> Vec<(StandardFolder, PathBuf)> {
+            Vec::new()
+        }
+        fn volumes(&self) -> Vec<Volume> {
+            Vec::new()
+        }
+        fn subfolders(&self, _: &Path, _: &Cancel) -> io::Result<Vec<Folder>> {
+            Ok(Vec::new())
+        }
+        fn unlisted_ancestors(&self, _: &Path) -> Vec<PathBuf> {
+            Vec::new()
+        }
+        fn entries(&self, _: &Path, _: usize, _: &Cancel) -> io::Result<FolderEntries> {
+            Ok(FolderEntries { entries: Vec::new(), truncated: true })
+        }
+        fn is_file(&self, path: &Path) -> bool {
+            path == Path::new("/big/beyond_limit.txt")
+        }
+    }
+
+    let jobs = Arc::new(ManualJobs::new());
+    let cache = FolderCache::new(Arc::new(TruncatedDir), jobs.clone(), Wake::none());
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    host.borrow_mut().open(FileChooser::new(PickRequest::save("document").directory("/big").fallback(true), None, cache));
+    let shown = host.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        jobs.run_all();
+        shown.borrow_mut().run(ui);
+    });
+    fixture.idle(10);
+    assert_eq!(fields(&host).get("listed"), Some(&Value::Bool(true)));
+
+    let click = |fixture: &mut Fixture, label: &str| {
+        let target = fixture.by_label(label).unwrap_or_else(|| panic!("`{label}` is shown"));
+        fixture.click(&target);
+        fixture.idle(6);
+    };
+
+    click(&mut fixture, "File name");
+    fixture.type_text("beyond_limit.txt");
+    fixture.idle(2);
+    click(&mut fixture, "Save");
+    assert_eq!(host.borrow_mut().take::<FileChooser>(), None, "Save asks Replace for a file past the scan limit");
+    click(&mut fixture, "Replace");
+    assert_eq!(host.borrow_mut().take::<FileChooser>(), saved("/big/beyond_limit.txt"));
+}
+
+#[trial]
+fn system_directories_is_file_detects_hidden_files_and_not_folders() {
+    use craft_browse::places::{Directories, SystemDirectories};
+
+    let dir = std::env::temp_dir().join(format!("craft-dialogs-is-file-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join(".hidden_dir")).unwrap();
+    let hidden_file = dir.join(".notes");
+    std::fs::write(&hidden_file, b"secret").unwrap();
+
+    let sys = SystemDirectories;
+    assert!(sys.is_file(&hidden_file), "hidden file is detected");
+    assert!(!sys.is_file(&dir.join(".hidden_dir")), "hidden folder is not a file");
+    assert!(!sys.is_file(&dir.join("missing.txt")), "nonexistent path is not a file");
+    let _ = std::fs::remove_dir_all(&dir);
 }
