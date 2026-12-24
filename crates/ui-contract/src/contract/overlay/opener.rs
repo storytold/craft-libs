@@ -17,7 +17,7 @@ pub enum Trigger {
     /// pop-up buttons and dropdowns do, so a press held past the click time still opens it; the release that
     /// completes the click is part of that opening.
     Click,
-    /// A primary press on the opener toggles, and a secondary click inside it toggles too, hanging the layer from the
+    /// A primary press on the opener toggles, and a secondary click where it shows toggles too, hanging the layer from the
     /// opener as a press does (a pop-up menu button). Keyboard and accessibility activation toggle it too.
     Press,
     /// A context request (right click, the Menu key, AccessKit `ShowContextMenu`) opens.
@@ -78,15 +78,20 @@ pub struct Opener {
 
 impl Opener {
     /// The device-independent screen position of this pass's secondary release that would open
-    /// a context menu on `anchor`. Uses the same layer and anchor bounds as the context trigger,
+    /// a context menu on `anchor`. Uses the same layer and visible anchor bounds as the context trigger,
     /// including while the press lifecycle still holds capture. Keyboard requests return none.
     pub fn context_release_at(anchor: &Response) -> Option<Pos2> {
         if !anchor.enabled() {
             return None;
         }
-        pointer::with_pass_pointer(&anchor.ctx, |pass| {
-            pass.frame.as_ref().and_then(|frame| last_secondary(frame).and_then(|pos| context_release_at(anchor, pos)))
-        })
+        // Every release advances Press, even when another button comes up later in the pass.
+        // A move alone can leave a memoized bank of context targets at rest.
+        crate::runtime::replay::note_input(&anchor.ctx, crate::runtime::inputs::Input::Press);
+        let pos = pointer::with_frame(&anchor.ctx, |frame, _| frame.and_then(last_secondary))?;
+        let hit = context_release_at(anchor, pos)?;
+        // The next pass must clear the hit even if no more input arrives.
+        crate::runtime::replay::note_unsettled(&anchor.ctx);
+        Some(hit)
     }
 
     /// The rectangle a keyboard or accessibility context request names, in the opener's layer.
@@ -105,14 +110,8 @@ impl Opener {
         let request = keys::context_request(&anchor.ctx, anchor.id);
         let (fired, opening, pressed, clicked) = pointer::with_pass_raw(&anchor.ctx, |pass| {
             let Some(frame) = pass.frame.as_ref() else { return (false, Opening::Plain, false, false) };
-            let inside = frame
-                .pos
-                .is_some_and(|pos| anchor.rect.contains(areas::layer_map(&anchor.ctx, anchor.layer_id).map_or(pos, |map| map.to_layer(pos))));
-            let released_at = if trigger == Trigger::Context {
-                last_secondary(frame)
-            } else {
-                frame.pos.filter(|_| frame.release == Some(PointerButton::Secondary))
-            };
+            let inside = frame.pos.is_some_and(|pos| over_visible(anchor, pos));
+            let released_at = if trigger == Trigger::Context { last_secondary(frame) } else { press_release(frame) };
             let pointer = released_at.and_then(|pos| context_release_at(anchor, pos));
             let by_pointer = pointer.is_some();
             // A root opener opens on the primary press inside it, as a pop-up button does, however long the press is
@@ -176,11 +175,24 @@ fn last_secondary(frame: &pointer::PointerFrame) -> Option<Pos2> {
     frame.releases.iter().rev().find(|release| release.button == PointerButton::Secondary).map(|release| release.pos)
 }
 
+/// Where the secondary release that toggles a press menu came up. A pointer that left in the same pass toggles nothing: a
+/// press cancelled under it (a palette window that closes) ends in a release and a leave.
+fn press_release(frame: &pointer::PointerFrame) -> Option<Pos2> {
+    last_secondary(frame).filter(|_| frame.release == Some(PointerButton::Secondary) && frame.pos.is_some())
+}
+
+/// Whether the screen position `pos` lies on the part of `anchor`'s rect that its clip shows. A scroll view cuts an opener
+/// taller than it, and what is shown past the view's edge is another component's. The interaction rect alone is too wide: a
+/// labelled control's covers its label, and a right-click there is a context request that hangs the menu from the control.
+fn over_visible(anchor: &Response, pos: Pos2) -> bool {
+    let pos = areas::layer_map(&anchor.ctx, anchor.layer_id).map_or(pos, |map| map.to_layer(pos));
+    anchor.rect.contains(pos) && anchor.interact_rect.contains(pos)
+}
+
 // The pointer branch of a context opener, shared with hosts that handle a distant release themselves.
 fn context_release_at(anchor: &Response, pos: Pos2) -> Option<Pos2> {
-    (anchor.rect.contains(areas::layer_map(&anchor.ctx, anchor.layer_id).map_or(pos, |map| map.to_layer(pos)))
-        && areas::layer_at(&anchor.ctx, pos).is_some_and(|at| areas::within_layer(&anchor.ctx, at, anchor.layer_id)))
-    .then_some(pos)
+    (over_visible(anchor, pos) && areas::layer_at(&anchor.ctx, pos).is_some_and(|at| areas::within_layer(&anchor.ctx, at, anchor.layer_id)))
+        .then_some(pos)
 }
 
 /// Whether a secondary-button release lands inside `response`'s rect, where its clip shows it, in this pass: the secondary click a
@@ -188,11 +200,10 @@ fn context_release_at(anchor: &Response, pos: Pos2) -> Option<Pos2> {
 pub(super) fn secondary_release_in(response: &Response) -> bool {
     pointer::with_pass_raw(&response.ctx, |pass| {
         pass.frame.as_ref().is_some_and(|frame| {
-            frame.release == Some(PointerButton::Secondary)
-                && frame.pos.is_some_and(|pos| {
-                    areas::layer_at(&response.ctx, pos) == Some(response.layer_id)
-                        && response.interact_rect.contains(areas::layer_map(&response.ctx, response.layer_id).map_or(pos, |map| map.to_layer(pos)))
-                })
+            press_release(frame).is_some_and(|pos| {
+                areas::layer_at(&response.ctx, pos) == Some(response.layer_id)
+                    && response.interact_rect.contains(areas::layer_map(&response.ctx, response.layer_id).map_or(pos, |map| map.to_layer(pos)))
+            })
         })
     })
 }
