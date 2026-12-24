@@ -4,6 +4,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-captions: EBU STL export carries the start timecode
+
+- `stl::write` writes `Document::start_timecode` as the start of programme (TCP) and counts the in and out codes and the
+  first in-cue (TCF) from it, as EBU Tech 3264 defines them and as the SCC and MCC writers do. It used to write TCP
+  00000000 and codes from zero whatever the start. A document that starts at zero gives the same bytes as before.
+- `charset_warnings` names the EBU STL time code the file has, start included.
+
 ### craft-ui-widgets: a picked segment has the accent edge at high contrast
 
 - Under `ActiveLook::Accent`, the default, the picked segment of a `Segmented` row has the edge `accent.border` at high

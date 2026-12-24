@@ -223,9 +223,10 @@ pub struct Document {
     pub blocks: Vec<String>,
     /// Non-fatal problems found while reading (skipped cues…).
     pub warnings: Vec<String>,
-    /// SCC / MCC: the time code label of time zero, read as a time ([`label_time`]: a sequence's
-    /// start timecode on export). The writers count their time codes from the label it reads as,
-    /// so 01:00:00:00 at 25 fps is 01:00:00;00 or 01:00:00:00 at 29.97. Readers leave it at zero.
+    /// SCC / MCC / EBU STL: the time code label of time zero, read as a time ([`label_time`]: a
+    /// sequence's start timecode on export). The writers count their time codes from the label it
+    /// reads as, so 01:00:00:00 at 25 fps is 01:00:00;00 or 01:00:00:00 at 29.97. Readers leave it at
+    /// zero; EBU STL's has already counted the cues back from the file's own start of programme.
     pub start_timecode: Tick,
     /// SCC / MCC read from a file: the frame rate of its time code labels and whether they are
     /// drop-frame. [`Document::count_from`] needs it.
@@ -501,7 +502,7 @@ pub fn charset_warnings(doc: &Document, format: Format, opts: WriteOptions) -> V
     }
     if format == Format::Stl {
         let unencodable = |text: &str| -> Vec<(char, Option<char>)> { stl::unencodable(text).into_iter().map(|c| (c, Some('?'))).collect() };
-        lossy_chars(doc, "EBU STL (ISO/IEC 6937)", unencodable, |t| stl::timecode(t, opts.rate), &mut out);
+        lossy_chars(doc, "EBU STL (ISO/IEC 6937)", unencodable, |t| stl::timecode_from(t, opts.rate, doc.start_timecode), &mut out);
     }
     out
 }
@@ -825,6 +826,9 @@ mod tests {
             let back = stl::parse(&write(&doc, Format::Stl, opts)).unwrap();
             assert_eq!(back.cues[0].text, "Espere? custa 5 ?, não?");
         }
+        // a document that starts at 10:00:00:00 names the time codes its file has
+        let master = Document { start_timecode: Tick(36_000 * TICKS_PER_SECOND), ..doc.clone() };
+        assert!(charset_warnings(&master, Format::Stl, WriteOptions::default())[0].ends_with("first in the caption at 10:00:01:05"));
         let clean = Document { cues: vec![cue(0, "Ação “já” ♪ ½ ― Øre")], ..Default::default() };
         assert!(charset_warnings(&clean, Format::Stl, WriteOptions::default()).is_empty());
     }
