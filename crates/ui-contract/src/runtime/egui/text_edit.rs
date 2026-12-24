@@ -333,19 +333,7 @@ pub(crate) fn show(ui: &mut Ui, env: &crate::runtime::env::Env, edit: Edit<'_>) 
         let shown = if read_only {
             build!(&mut read)
         } else {
-            // A middle click pastes the primary selection straight into egui's widget, which joins the lines with spaces
-            // before the buffer sees them, so the cut is made on the event, for the one that lands in this field.
-            if first_line {
-                ui.input_mut(|input| {
-                    for event in &mut input.events {
-                        if let egui::Event::MiddleClickPaste { pos, text: pasted } = event
-                            && placed.contains(*pos)
-                        {
-                            *pasted = cut_first_line(pasted).into_owned();
-                        }
-                    }
-                });
-            }
+            cut_middle_click_pastes(ui, placed, first_line);
             let mut tracked = TrackedText { text, edits: &mut edits, max_utf16_units, first_line, removed: String::new(), refused: &mut refused };
             build!(&mut tracked)
         };
@@ -429,6 +417,39 @@ pub(crate) fn show(ui: &mut Ui, env: &crate::runtime::env::Env, edit: Edit<'_>) 
         galley_pos: output.galley_pos,
         elided: elided.get(),
     }
+}
+
+/// With `first_line`, cuts the text of the middle clicks that land in `rect` to its first line. A middle click pastes the primary selection
+/// straight into egui's widget, which joins the lines with spaces before the buffer sees them, so the cut is made on the
+/// event. The events are shared: a click that lands on a layer above this one belongs to a field there, which keeps its
+/// lines.
+fn cut_middle_click_pastes(ui: &Ui, rect: Rect, first_line: bool) {
+    if !first_line {
+        return;
+    }
+    let clicks: Vec<(usize, egui::Pos2)> = ui.input(|input| {
+        let events = input.events.iter().enumerate();
+        events
+            .filter_map(|(at, event)| match event {
+                egui::Event::MiddleClickPaste { pos, .. } if rect.contains(*pos) => Some((at, *pos)),
+                _ => None,
+            })
+            .collect()
+    });
+    // egui's context is locked while the events are changed, so the layers are read before.
+    let (ctx, layer) = (ui.ctx(), ui.layer_id());
+    let mine: Vec<usize> =
+        clicks.into_iter().filter(|&(_, pos)| super::areas::layer_at(ctx, pos).is_none_or(|top| top == layer)).map(|(at, _)| at).collect();
+    if mine.is_empty() {
+        return;
+    }
+    ui.input_mut(|input| {
+        for at in mine {
+            if let Some(egui::Event::MiddleClickPaste { text, .. }) = input.events.get_mut(at) {
+                *text = cut_first_line(text).into_owned();
+            }
+        }
+    });
 }
 
 /// Selects the characters `refused`, `(start, end)`, that text was entered over in the widget `id` when none of it fit:
