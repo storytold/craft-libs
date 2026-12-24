@@ -18,6 +18,12 @@ fn crosshair(tip: &BrushTip, options: BrushCursorOptions, zoom: f64) -> bool {
     cursor == Cursor::Painted(PaintedCursor::PreciseCrosshair)
 }
 
+/// Whether `tip` shows the precise crosshair under `options` in `view`.
+fn crosshair_in(tip: &BrushTip, options: BrushCursorOptions, view: &CanvasView) -> bool {
+    let rect = Rect::from_min_size(Pos2::ZERO, Vec2::splat(400.0));
+    BrushCursor::new(tip).cursor(&ToolContext::new(rect, None), &options, view) == Cursor::Painted(PaintedCursor::PreciseCrosshair)
+}
+
 fn limited(painting: PaintingCursor) -> BrushCursorOptions {
     BrushCursorOptions::new(painting).max_outline(LIMIT)
 }
@@ -49,4 +55,31 @@ fn full_size_reads_the_outline_it_draws() {
     };
     assert!(!crosshair(&traced(-0.3), full, 1.0), "an off-centre ring narrower than the limit");
     assert!(crosshair(&traced(-1.0), full, 1.0), "a centred ring of the same tip");
+}
+
+#[trial]
+fn the_width_does_not_depend_on_the_outline_kind_under_a_pixel_aspect() {
+    let rect = Rect::from_min_size(Pos2::ZERO, Vec2::splat(400.0));
+    let square = CanvasView::new(rect, Point::new(200.0, 200.0), 1.0);
+    let wide = square.aspect(2.0);
+    let [normal, full] = [PaintingCursor::NormalBrushTip, PaintingCursor::FullSizeBrushTip].map(limited);
+    let round = BrushTip::new(80.0, BrushTipOutline::round(40.0, 40.0));
+    let ring = vec![[-1.0, 0.0], [0.0, 0.2], [1.0, 0.0], [0.0, -0.2]];
+    let traced = BrushTip::new(80.0, BrushTipOutline::traced(TipRings::new(vec![]), TipRings::new(vec![ring])));
+    for (tip, options) in [(&round, normal), (&round, full), (&traced, full)] {
+        assert!(!crosshair_in(tip, options, &square), "{tip:?} fits on a square-pixel view");
+        assert!(crosshair_in(tip, options, &wide), "{tip:?} is drawn twice as wide with a pixel aspect of 2");
+    }
+}
+
+#[trial]
+fn a_traced_full_size_width_does_not_change_with_rotation() {
+    let rect = Rect::from_min_size(Pos2::ZERO, Vec2::splat(400.0));
+    let upright = CanvasView::new(rect, Point::new(200.0, 200.0), 1.0);
+    let ring = vec![[-1.0, 0.0], [0.0, 0.2], [1.0, 0.0], [0.0, -0.2]];
+    let traced = BrushTip::new(130.0, BrushTipOutline::traced(TipRings::new(vec![]), TipRings::new(vec![ring])));
+    let full = limited(PaintingCursor::FullSizeBrushTip);
+    for degrees in [0.0, 30.0, 45.0, 90.0] {
+        assert!(crosshair_in(&traced, full, &upright.rotation(degrees)), "at {degrees}°");
+    }
 }

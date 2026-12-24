@@ -6,7 +6,7 @@ use crate::canvas::canvas_space;
 use crate::contract::{Access, Common, Component, Cx, PaintUi, Role};
 use crate::primitives::{PaintShape, ellipse};
 use crate::style::{ComponentStyle, StyleCx};
-use craft_behavior::kurbo::{Rect as DocRect, Vec2 as DocVec};
+use craft_behavior::kurbo::{Point, Rect as DocRect, Vec2 as DocVec};
 use craft_behavior::{CanvasView, Cursor, CursorBadge, CursorIcon, IconId, Input, Metrics, OutlineWeight, PaintedCursor, RingTone};
 use egui::{CornerRadius, Pos2, Rect, Response, Vec2};
 
@@ -108,7 +108,7 @@ impl BrushCursorOptions {
 ///    precise crosshair.
 /// 4. A tip wider on screen than [`BrushCursorOptions::max_outline`]: the precise crosshair. Normal Brush Tip and a
 ///    [`Pixels`](BrushTipOutline::Pixels) tip read the tip's diameter, Full Size Brush Tip the width of the outline it
-///    draws. The [`pose`](Self::pose) is not read.
+///    draws. The view's zoom and pixel aspect count, its rotation does not; the [`pose`](Self::pose) is not read.
 /// 5. A [`Pixels`](BrushTipOutline::Pixels) tip: a cell narrower than [`PaintedCursor::SMALL_TIP`] on screen shows as a
 ///    small tip around the cell (the disc inside it when `round`, at least a
 ///    [`SMALL_TIP_DOT`](PaintedCursor::SMALL_TIP_DOT) dot), with arms clear of its farthest point from the pointer (the
@@ -236,20 +236,25 @@ impl<'a> BrushCursor<'a> {
 
     /// The width rule 4 reads, in screen points: the tip's diameter, or with `full` the outline's own footprint. Traced
     /// rings are drawn about the pointer without recentring, so theirs is the larger side of the points' bounds, not
-    /// twice the farthest point. 0 for one that is not finite, which rule 7 handles.
+    /// twice the farthest point. Every arm reads the view's zoom, flip and pixel aspect (the longer of the two document
+    /// axes as drawn) and none its rotation. 0 for one that is not finite, which rule 7 handles.
     fn screen_width(&self, full: bool, view: &CanvasView) -> f32 {
         let diameter = sanitize(self.tip.diameter);
+        // A length along each document axis, the longer as drawn: a pixel aspect stretches only one of them.
+        let across = |length: f64| view.map_vec(DocVec::new(length, 0.0)).length().max(view.map_vec(DocVec::new(0.0, length)).length());
         let width = match &self.tip.outline {
-            BrushTipOutline::Round { full_radius, .. } if full => view.map_vec(DocVec::new(0.0, 2.0 * sanitize(*full_radius))).length(),
+            BrushTipOutline::Round { full_radius, .. } if full => across(2.0 * sanitize(*full_radius)),
             BrushTipOutline::Traced { full: widest, .. } if full => {
-                let [x, y] = [DocVec::new(1.0, 0.0), DocVec::new(0.0, 1.0)].map(|axis| view.map_vec(axis * (diameter / 2.0)));
+                // Measured level, so turning the canvas does not change the width.
+                let level = view.level(Point::ZERO);
+                let [x, y] = [DocVec::new(1.0, 0.0), DocVec::new(0.0, 1.0)].map(|axis| level.map_vec(axis * (diameter / 2.0)));
                 let mut bounds = Rect::NOTHING;
                 for p in widest.rings().iter().flatten() {
                     bounds.extend_with((x * p[0] + y * p[1]).to_pos2());
                 }
                 bounds.width().max(bounds.height())
             }
-            _ => view.map_vec(DocVec::new(0.0, diameter)).length(),
+            _ => across(diameter),
         };
         if width.is_finite() { width } else { NO_LENGTH }
     }
