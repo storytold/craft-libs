@@ -565,12 +565,14 @@ impl CommentRow<'_> {
             }
             let resolve = if thread.resolved { &words.reopen } else { &words.resolve };
             let (mut bx, mut tallest) = (x, 0.0_f32);
-            for (slot, label) in [(Slot::Reply, &words.reply_button), (Slot::Resolve, resolve), (Slot::Delete, &words.delete)] {
+            let deletable = first.is_some_and(|message| message.deletable);
+            let buttons = [(Slot::Reply, &words.reply_button, true), (Slot::Resolve, resolve, true), (Slot::Delete, &words.delete, deletable)];
+            for (slot, label, enabled) in buttons {
                 if !replying && slot == Slot::Reply {
                     continue;
                 }
                 let size = sink.push_size(slot, label);
-                sink.push(slot, Rect::from_min_size(Pos2::new(bx, y), size), label, true);
+                sink.push(slot, Rect::from_min_size(Pos2::new(bx, y), size), label, enabled);
                 bx += size.x + gap;
                 tallest = tallest.max(size.y);
             }
@@ -997,8 +999,8 @@ impl Component for CommentRow<'_> {
             access.name(named(cx.resolved.label.to_owned(), first));
             return;
         };
-        if self.actions == CardActions::Inline {
-            // The card is named by all it shows under the author, the resolved state included.
+        if matches!(self.actions, CardActions::Inline | CardActions::Buttons) {
+            // The card is named by all it shows beside the author, the resolved state included.
             let caption = inline_caption(words, thread, self.when(&cx.env, first.modified.unwrap_or(first.created)));
             let name = cx.resolved.label.to_owned();
             access.name(craft_ui::contract::Name::Joined(if caption.is_empty() { vec![name] } else { vec![name, caption] }));

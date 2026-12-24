@@ -6,7 +6,7 @@ use std::rc::Rc;
 use craft_pages::ui::PlacedPage;
 use craft_review::comments::{CommentAnchor, CommentMessage, CommentThread, ThreadId};
 use craft_review::ui::{BalloonItem, BalloonPlace, CommentBalloons, CommentEdit, CommentsPanelState, CommentsWords};
-use craft_ui::contract::{Bind, Show as _};
+use craft_ui::contract::{Bind, Role, Show as _};
 use craft_ui::runtime::env::Direction;
 use craft_ui::testing::{Fixture, trial};
 use craft_ui::text::TextField;
@@ -331,6 +331,32 @@ fn a_selected_card_in_buttons_form_reports_reply_resolve_reopen_and_delete() {
         "Reopen reports not resolved: {:?}",
         shown.edits.borrow()
     );
+}
+
+/// Delete is off in a balloon whose comment can't be deleted, as it is in the card's menu.
+#[trial]
+fn a_balloon_with_a_comment_that_stays_does_not_delete_it() {
+    let words = CommentsWords::default();
+    let mut kept = thread(1, "Kept");
+    kept.messages[0].deletable = false;
+    let mut shown = Shown::new(vec![(kept, 100.0)], selecting(1), BalloonPlace::Column, room(), Direction::Ltr);
+    let delete = shown.fixture.by_label(words.delete.as_str()).expect("the Delete button");
+    shown.fixture.click(&delete).settle();
+    assert!(!shown.edits.borrow().iter().any(|edit| matches!(edit, CommentEdit::Delete { .. })), "{:?}", shown.edits.borrow());
+}
+
+/// A resolved balloon says so in its name, not in its text alone.
+#[trial]
+fn a_resolved_balloon_is_named_resolved() {
+    let words = CommentsWords::default();
+    let mut done = thread(1, "Done");
+    done.resolved = true;
+    let shown =
+        Shown::new(vec![(done, 100.0), (thread(2, "Open"), 300.0)], CommentsPanelState::default(), BalloonPlace::Column, room(), Direction::Ltr);
+    let cards: Vec<String> =
+        shown.fixture.by_role(Role::TREE_ITEM).iter().filter_map(|card| shown.fixture.tree().name_of(card.node).map(str::to_owned)).collect();
+    let resolved: Vec<bool> = cards.iter().map(|name| name.contains(words.resolved.as_str())).collect();
+    assert_eq!(resolved, [true, false], "{cards:?}");
 }
 
 #[trial]
