@@ -634,7 +634,7 @@ struct Pict {
     region_work: u64,
     row_bytes_left: u64,
     pixels_left: u64,
-    clip: Option<Vec<[f64; 4]>>,
+    clip: Option<clip::Rects>,
     pending: BezPath,
     pending_pen: Option<([u8; 3], f64)>,
     skipped_records: u32,
@@ -702,7 +702,7 @@ impl Pict {
             return;
         }
         if !keep_region {
-            if self.clip.as_ref().is_some_and(Vec::is_empty) {
+            if self.clip.as_ref().is_some_and(|c| c.is_empty()) {
                 return;
             }
             raw.set_region(RawClip { rects: self.clip.clone(), paths: Vec::new() });
@@ -828,7 +828,7 @@ impl Pict {
                 if let Some(img) = keep.then(|| pm.to_rgba(&data, w, h, self.fg, self.bg)).flatten() {
                     let px = img.px.as_chunks::<4>().0;
                     if px.windows(2).any(|w| w[0] != w[1]) {
-                        Some(Pat::Tile(Arc::new(RawTile { w: img.w, h: img.h, px: img.px, cell: 1.0 })))
+                        Some(Pat::Tile(Arc::new(RawTile::new(img.w, img.h, img.px, 1.0))))
                     } else if let Some(first) = px.first() {
                         Some(Pat::Rgb([first[0], first[1], first[2]]))
                     } else {
@@ -861,7 +861,7 @@ impl Pict {
                             px.extend([c[0], c[1], c[2], 255]);
                         }
                     }
-                    PaintChoice::Tile(Arc::new(RawTile { w: 8, h: 8, px, cell: 1.0 }))
+                    PaintChoice::Tile(Arc::new(RawTile::new(8, 8, px, 1.0)))
                 }
             }
         }
@@ -1146,7 +1146,7 @@ impl Pict {
             self.ignored_clips = self.ignored_clips.saturating_add(1);
         }
         mapped.truncate(clip::MAX_CLIP_RECTS);
-        self.clip = Some(mapped);
+        self.clip = Some(mapped.into());
         Some(())
     }
 
@@ -1372,10 +1372,10 @@ impl Pict {
             }
             mapped.truncate(clip::MAX_CLIP_RECTS);
             let combined = match &self.clip {
-                Some(cur) => clip::combine(Some(cur.clone()), mapped, clip::RGN_AND, None),
+                Some(cur) => clip::combine(Some(cur.to_vec()), mapped, clip::RGN_AND, None),
                 None => Some(mapped),
             };
-            (RawClip { rects: combined, paths: Vec::new() }, true)
+            (RawClip { rects: combined.map(Into::into), paths: Vec::new() }, true)
         } else {
             (RawClip { rects: self.clip.clone(), paths: Vec::new() }, false)
         };
@@ -1457,10 +1457,11 @@ fn qt_image(d: &[u8]) -> Option<([u8; 4], Affine, Rect, &[u8])> {
 /// Read a QuickDraw picture.
 pub fn parse(bytes: &[u8]) -> Result<Picture, Error> {
     crate::dib::set_decode_budget(crate::dib::MAX_DECODE_PIXELS);
+    crate::budget::start(crate::budget::MAX_WORK);
     parse_nested(bytes)
 }
 
-/// [`parse`] for a picture inside the metafile being parsed: it draws on the outer file's decode budget.
+/// [`parse`] for a picture inside the metafile being parsed: it draws on the outer file's decode and work budgets.
 pub(crate) fn parse_nested(bytes: &[u8]) -> Result<Picture, Error> {
     let h = find(bytes).ok_or(Error::NotPict)?;
     let mut q = Pict::new(h.frame);
