@@ -251,7 +251,8 @@ impl Component for TimecodeReadout<'_> {
                 (Proposal::Ideal | Proposal::Size(_), Some(width)) if width.is_finite() => width,
                 _ => 0.0,
             };
-            let height = self.max_height.map_or(f32::INFINITY, |most| (most - below).max(0.0));
+            let padding = cx.style.metrics.padding.top + cx.style.metrics.padding.bottom;
+            let height = self.max_height.map_or(f32::INFINITY, |most| (most - below - padding).max(0.0));
             let size = self.fill_size(fill, Vec2::new(width, height), color, |text| cx.layout_doc(text));
             let value = self.fill_layout(size, color, |text| cx.layout_doc(text)).size();
             return Vec2::new(value.x.max(caption.x), value.y + below);

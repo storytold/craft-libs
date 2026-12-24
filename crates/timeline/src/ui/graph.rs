@@ -23,7 +23,9 @@ use craft_ui::contract::{
 use craft_ui::primitives::{Dashes, GridInk, GridLines, IconSpec, PaintShape, RectSide, RuleKind, StrokeWidth, TextRun, TickRank};
 use craft_ui::runtime::env::Label;
 use craft_ui::runtime::focus::KeyUse;
-use craft_ui::style::{ComponentStyle, Flags, FocusLook, Resolve as _, State, StateMix, Stateful, States, StyleColor, StyleCx, TextLook, TypeRole};
+use craft_ui::style::{
+    ComponentStyle, Flags, FocusLook, Resolve as _, State, StateMix, Stateful, States, StyleColor, StyleCx, TextLook, TypeRole, within,
+};
 use egui::{Color32, CornerRadius, Pos2, Rect, Response, Vec2};
 use std::ops::Deref;
 use std::sync::Arc;
@@ -514,7 +516,9 @@ pub struct GraphEditorStyle {
     /// The side of a key's square, and the diameter of a handle's dot. The value range stands as much further inside the
     /// plot as an app enlarged them, so the keys at its ends stay in the plot.
     pub key_side: f32,
-    /// A key's and a handle's pointer reach.
+    /// `key_side` by the tokens.
+    #[style(closed = "it is what `key_side` starts from, which tells keys an adjustment enlarged")]
+    own_key: f32,
     /// The side of a key's and a handle's hit area: change it with `key_side`.
     pub hit: f32,
     /// Between the bottom bar's buttons of one group, and how far the rules between the groups stand in from the bar's
@@ -863,8 +867,10 @@ struct Frame {
 }
 
 impl Frame {
-    fn new(plot: Rect, (low, high): (f64, f64)) -> Self {
-        Frame { plot, low, span: (high - low).max(f64::EPSILON) }
+    /// The range from `low` to `high` over the height of `plot`, less at each end what `style` enlarged a key by.
+    fn new(plot: Rect, style: &GraphEditorStyle, (low, high): (f64, f64)) -> Self {
+        let more = within((style.key_side - style.own_key) / 2.0, 0.0, plot.height() / 2.0);
+        Frame { plot: plot.shrink2(Vec2::new(0.0, more)), low, span: (high - low).max(f64::EPSILON) }
     }
 
     fn y_of(&self, value: f64) -> f32 {
@@ -965,6 +971,7 @@ impl Component for GraphEditor<'_> {
             plot: tokens.size.plot.height,
             control: cx.control().height,
             key_side: tokens.size.handle.sm,
+            own_key: tokens.size.handle.sm,
             hit: tokens.size.hit.target,
             gap: tokens.space.gap.inline,
             section_gap: tokens.space.gap.section,
@@ -1000,7 +1007,7 @@ impl Component for GraphEditor<'_> {
     fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
         let Some(axis) = time_axis(&cx.env) else { return };
         let (plot, bar) = self.split(rect, cx.style);
-        let frame = Frame::new(plot, self.shown_range(cx.value()));
+        let frame = Frame::new(plot, cx.style, self.shown_range(cx.value()));
         let hit = cx.style.hit;
         let selection = self.selection;
         cx.part(PLOT, plot).sense(Sense::DRAG | Sense::CLICK | Sense::TAKE_FOCUS).pointer_only("the keyframe lanes pick keys by keyboard");
@@ -1054,7 +1061,7 @@ impl Component for GraphEditor<'_> {
                 cx.set(next);
             }
         }
-        let frame = Frame::new(plot, shown_range);
+        let frame = Frame::new(plot, cx.style, shown_range);
         let left = plot.left();
         let step = nice_step((shown_range.1 - shown_range.0) / GRID_LINES);
         self.shown = self.selection.clone();
@@ -1138,7 +1145,7 @@ impl Component for GraphEditor<'_> {
         let Some(axis) = time_axis(&cx.env) else { return };
         let range = cx.value().copied().unwrap_or_default();
         let shown_range = self.shown_range(Some(&range));
-        let frame = Frame::new(plot, shown_range);
+        let frame = Frame::new(plot, cx.style, shown_range);
         let step = nice_step((shown_range.1 - shown_range.0) / GRID_LINES);
         let x_of = |time: Tick| axis.x_of(time, plot.left());
         let painter = ui.content_painter(cx);
@@ -1146,7 +1153,7 @@ impl Component for GraphEditor<'_> {
         // The grid: time lines at the ruler's labelled ticks, value lines at the nice step.
         let mut grid = GridLines::default();
         grid.extent = Some(kurbo::Rect::new(f64::from(plot.left()), f64::from(plot.top()), f64::from(plot.right()), f64::from(plot.bottom())));
-        let ladder = ruler_ladder(axis.format.rate.timecode_base(), style.button);
+        let ladder = ruler_ladder(axis.format.rate.timecode_base(), style.control);
         grid.x.major = ruler_ticks(&axis, plot.width(), ladder)
             .iter()
             .filter(|tick| matches!(tick.rank, TickRank::Major))

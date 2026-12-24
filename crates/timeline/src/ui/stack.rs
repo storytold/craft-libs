@@ -31,7 +31,7 @@ use craft_ui::choice::{Switch, SwitchLook};
 use craft_ui::contract::{
     Access, Bind, BindMut, Collection, CollectionEvent, CollectionProps, CollectionResponse, ColumnKind, ColumnSpec, Common, Component,
     ContainerProps, ContentAlign, Cx, Edit as _, Focus as _, ItemKeys, ItemOutput, MeasureCx, Name, Outcome, PaintUi, PartsCx, Pointer as _, Props,
-    Remember as _, Role, RowToggle, Scroll, ScrollAnchor, SelectMode, Show as _, Sizing, SpaceAction, ToggleColumn, WordSetCx as _,
+    Remember as _, Role, RowToggle, Scroll, ScrollAnchor, SelectMode, Show as _, Sizing, SpaceAction, Styled as _, ToggleColumn, WordSetCx as _,
 };
 use craft_ui::controls::disclosure::Disclosure;
 use craft_ui::display::Text;
@@ -1320,8 +1320,6 @@ pub struct TrackRowStyle {
     /// The badge of a track with no targeting switch under `HeaderLayout::LabelTarget`: its name's ink on the fill
     /// its clips take (while the track has no label, the caption clips' fill in `clip`), the gap it stands in from its cell, and its corners.
     pub badge: (StyleColor, f32, f32),
-    /// The badge's fill while the track has no label: the caption clip colour, as its unlabelled clips take.
-    badge_fill: StyleColor,
     /// The colour strip while the track has no label and the pointer is over it.
     pub hover: StyleColor,
     /// Under `TimelineLook::Video`, the sync lock's bare glyph while on and while off: muted, and faint off.
@@ -1568,10 +1566,9 @@ impl Component for TrackRow<'_> {
             lane_face: (cx.env::<TimelineLook>() == TimelineLook::Music && cx.contrast() == craft_theme::Contrast::Standard)
                 .then(|| (cx.color(color.surface.panel), cx.tokens.space.gap.tight, UiTokens::corner(cx.tokens.shape.radius.surface))),
             metrics: Metrics::new(),
-            name: TextLook::new(cx.env::<TrackNameRole>().for_layout(cx.env::<HeaderLayout>()), Stateful::new(cx.color(color.text.normal))),
+            name: TextLook::new(cx.env::<TrackNameRole>().for_layout(cx.env::<HeaderLayout>()), Stateful::new(cx.ink(cx.surface_ink))),
             detail: cx.color(color.text.muted),
             badge: (cx.color(color.text.on_picture), cx.tokens.space.gap.tight, cx.tokens.shape.radius.control),
-            badge_fill: cx.color(super::clips::CAPTION_CLIP.0),
             hover: cx.color(color.state.hover),
             sync_lock: (cx.color(color.text.muted), cx.color(color.text.faint)),
             lane_switch: (cx.color(color.data.yellow), cx.color(color.text.disabled)),
@@ -2117,7 +2114,7 @@ impl TrackRow<'_> {
         if let Some((_, name)) = self.group_places(style.sizes.unit, cx.flow.is_rtl()) {
             let flow = craft_behavior::Flow::new(name, cx.flow.is_rtl());
             let text = flow.inset(craft_behavior::Insets::horizontal(style.pad));
-            draw.text(text, &TextRun::new(group.info.name).role(style.name.role).elide());
+            draw.text(text, &TextRun::new(group.info.name).role(style.name.role).color(cx.resolve(&style.name.color)).elide());
         }
         if let (Some(lane), Some(axis), true) = (self.cell(&LANE), time_axis(&cx.env), group.folded) {
             let fill = DataColor::new(tint.unwrap_or_else(|| style.clip.neutral.egui()));
@@ -2158,7 +2155,7 @@ impl TrackRow<'_> {
                     let palette: LabelPalette = label_palette(&cx.env);
                     let fill = match self.track.label {
                         Some(label) => palette.0[usize::from(label.0) % palette.0.len()],
-                        None => style.badge_fill.egui(),
+                        None => style.clip.caption.0.egui(),
                     };
                     draw.data_fill(&PaintShape::Rect(badge, craft_ui::style::UiTokens::corner(corner)), DataColor::new(fill));
                 }
@@ -2173,11 +2170,12 @@ impl TrackRow<'_> {
             let flow = craft_behavior::Flow::new(band, rtl);
             let text = flow.inset(craft_behavior::Insets::horizontal(name_inset(style.pad, self.track)));
             let run = TextRun::new(self.track.name).role(style.name.role).elide();
-            let run = if self.track.muted == Some(true) { run.color(style.detail) } else { run };
+            let run = run.color(if self.track.muted == Some(true) { style.detail } else { cx.resolve(&style.name.color) });
             draw.text(text, &run);
         } else if let Some(cell) = self.cell(&NAME) {
             let flow = craft_behavior::Flow::new(cell, rtl);
             let text = flow.inset(craft_behavior::Insets::horizontal(name_inset(style.pad, self.track)));
+            let ink = cx.resolve(&style.name.color);
             match self.track.detail.filter(|_| self.two_lines) {
                 // Two lines: the name on the first, beside the switches; the detail under it, reaching from the name's
                 // start to the headers' far end, as nothing else shares its line.
@@ -2187,11 +2185,11 @@ impl TrackRow<'_> {
                     let upper = self.first_line(text, line);
                     let (start, end) = if rtl { (headers.left() + style.pad, text.right()) } else { (text.left(), headers.right() - style.pad) };
                     let lower = Rect::from_x_y_ranges(start..=end, upper.bottom()..=upper.bottom() + line);
-                    draw.text(upper, &TextRun::new(self.track.name).role(NAME_ROLE).elide());
-                    draw.text(lower, &TextRun::new(detail).role(NAME_ROLE).elide());
+                    draw.text(upper, &TextRun::new(self.track.name).role(NAME_ROLE).color(ink).elide());
+                    draw.text(lower, &TextRun::new(detail).role(NAME_ROLE).color(ink).elide());
                 }
                 None => {
-                    draw.text(text, &TextRun::new(self.track.name).role(NAME_ROLE).elide());
+                    draw.text(text, &TextRun::new(self.track.name).role(NAME_ROLE).color(ink).elide());
                 }
             }
         }
