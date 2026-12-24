@@ -11,7 +11,7 @@
 //! endnotes, fields and hyperlinks, bookmarks, inline pictures, tracked insertions and deletions,
 //! and the document properties. Floating pictures are written in line; shapes, charts, text
 //! boxes and comments are left out, and a paragraph or table row with more formatting than fits
-//! loses some of it (in a row, cell padding first), each kind logged once per save.
+//! loses some of it (in a row, the cells' own padding first), each kind logged once per save.
 
 mod fkp;
 mod grpprl;

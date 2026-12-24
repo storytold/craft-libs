@@ -2932,6 +2932,28 @@ fn cell_padding_sprms_set_the_sides_they_name() {
 }
 
 #[test]
+fn vertical_merges_come_from_the_cell_descriptors_unless_a_sprm_sets_them() {
+    use craft_wordmodel::props::VMerge;
+    // Cells 0 and 1 start a merge in their TC80s, cell 2 continues one.
+    let mut def = t_def_table(&[0, 1440, 2880, 4320]);
+    let tc80 = def.len() - 3 * 20;
+    for (i, flag) in [3u8, 3, 1].into_iter().enumerate() {
+        def[tc80 + i * 20] = flag << 5;
+    }
+    let row = |papx: &[u8]| {
+        let row_end = [grpprl(&[(0x2416, &[1]), (0x2417, &[1]), (0x6649, &1i32.to_le_bytes())]), papx.to_vec()].concat();
+        let in_tbl = grpprl(&[(0x2416, &[1]), (0x6649, &1i32.to_le_bytes())]);
+        let spec = one_section("A\u{7}B\u{7}C\u{7}\u{7}\r", Vec::new(), vec![(5, 0, in_tbl), (6, 0, row_end), (7, 0, Vec::new())]);
+        let doc = read(&struct_doc(&spec)).expect("opens");
+        let cells = &doc.body[0].as_table().expect("table").rows[0].cells;
+        cells.iter().map(|c| c.props.vmerge).collect::<Vec<_>>()
+    };
+    assert_eq!(row(&def), [VMerge::Restart, VMerge::Restart, VMerge::Continue]);
+    let unmerge_second = sprm_cb(0xD62B, &[1, 0]);
+    assert_eq!(row(&[def, unmerge_second].concat()), [VMerge::Restart, VMerge::None, VMerge::Continue]);
+}
+
+#[test]
 fn a_tracked_default_padding_change_keeps_the_old_padding() {
     // Default padding: itcFirst, itcLim, grfbrc (top 1, left 2, bottom 4, right 8), twips.
     let padding = |sides: u8, w: u16| sprm_cb(0xD634, &[vec![0, 1, sides, 3], w.to_le_bytes().to_vec()].concat());

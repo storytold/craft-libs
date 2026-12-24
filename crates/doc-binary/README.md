@@ -27,8 +27,8 @@ and paragraph formatting, styles, fonts, lists, tables, sections with headers an
 footnotes and endnotes, fields and hyperlinks, bookmarks, inline pictures, tracked insertions
 and deletions, and the document properties. Floating pictures are written in line, nested tables
 become paragraphs of their cell, shapes, charts, text boxes and comments are left out, and a
-paragraph or table row with more formatting than fits loses some of it (in a row, cell padding
-first), each kind logged once per save. It never writes a password-protected file.
+paragraph or table row with more formatting than fits loses some of it (in a row, the
+cells' own padding first), each kind logged once per save. It never writes a password-protected file.
 
 ## Limits
 

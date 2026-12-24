@@ -78,6 +78,9 @@ pub(crate) struct RowInfo {
     merges: Vec<(u8, u8)>,
     /// Per-cell overrides keyed by (pre-merge) cell index.
     vmerge: Vec<(u8, VMerge)>,
+    /// Vertical merges from the `sprmTDefTable` cell descriptors, for cells without a
+    /// `sprmTVertMerge`.
+    def_vmerge: Vec<(u8, VMerge)>,
     /// Later entries win: the `Shd` arrays override the `Shd80` fallback before them, and an
     /// automatic `Shd` (`None`) clears it.
     shading: Vec<(u8, Option<Rgb>)>,
@@ -220,7 +223,10 @@ pub(crate) fn decode_with_revs(papx: &[u8], revs: Option<&Revisions>) -> RowInfo
             P_IN_TABLE => r.in_table = prl.operand.first().copied().unwrap_or(0) != 0,
             P_TTP => r.ttp = prl.operand.first().copied().unwrap_or(0) != 0,
             P_ITAP => r.depth = i32_of(&prl).unwrap_or(0).max(0) as u32,
-            T_DEF_TABLE => r.edges = def_table_edges(prl.operand),
+            T_DEF_TABLE => {
+                r.edges = def_table_edges(prl.operand);
+                r.def_vmerge = def_table_vmerge(prl.operand);
+            }
             T_TABLE_HEADER => r.header = prl.operand.first().copied().unwrap_or(0) != 0,
             T_CANT_SPLIT | T_CANT_SPLIT_90 => r.cant_split = prl.operand.first().copied().unwrap_or(0) != 0,
             T_ROW_HEIGHT => {
@@ -256,11 +262,8 @@ pub(crate) fn decode_with_revs(papx: &[u8], revs: Option<&Revisions>) -> RowInfo
             T_VERT_MERGE => {
                 // cb, itc, flag: 1 = continues the merge from above, 3 = restarts it.
                 if let [_, itc, flag, ..] = prl.operand {
-                    let m = match flag {
-                        3 => VMerge::Restart,
-                        1 => VMerge::Continue,
-                        _ => VMerge::None,
-                    };
+                    let m = vertical_merge(*flag);
+                    r.def_vmerge.retain(|(k, _)| k != itc);
                     // The first override for a cell wins.
                     if m != VMerge::None && !r.vmerge.iter().any(|(k, _)| k == itc) {
                         r.vmerge.push((*itc, m));
@@ -389,7 +392,7 @@ pub(crate) fn assemble(paras: Vec<ParaOut>) -> Blocks {
         cells.push(Cell { props: CellProps { span: 1, ..Default::default() }, blocks, controls: Default::default() });
     }
     fn apply_cell_props(props: &mut CellProps, i: u8, info: &RowInfo) {
-        if let Some((_, m)) = info.vmerge.iter().find(|(k, _)| *k == i) {
+        if let Some((_, m)) = info.vmerge.iter().chain(&info.def_vmerge).find(|(k, _)| *k == i) {
             props.vmerge = *m;
         }
         if let Some((_, w)) = info.widths.iter().rfind(|(k, _)| *k == i) {
@@ -648,6 +651,24 @@ fn def_table_edges(operand: &[u8]) -> Vec<f32> {
         }
     }
     edges
+}
+
+/// The vertical merges in a `sprmTDefTable`'s cell descriptors: a 20-byte TC80 per cell after the
+/// edges, whose first word (TCGRF) holds the merge in bits 5 and 6.
+fn def_table_vmerge(operand: &[u8]) -> Vec<(u8, VMerge)> {
+    let itc = operand.get(2).copied().unwrap_or(0) as usize;
+    let cells = operand.get(3 + (itc + 1) * 2..).unwrap_or(&[]).as_chunks::<20>().0;
+    let merges = cells.iter().take(itc.min(MAX_COLS)).enumerate().map(|(i, tc)| (i as u8, vertical_merge((tc[0] >> 5) & 3)));
+    merges.filter(|(_, m)| *m != VMerge::None).collect()
+}
+
+/// A VerticalMergeFlag: 1 continues the merge from above, 3 starts one.
+fn vertical_merge(flag: u8) -> VMerge {
+    match flag {
+        3 => VMerge::Restart,
+        1 => VMerge::Continue,
+        _ => VMerge::None,
+    }
 }
 
 /// Table borders from `sprmTTableBorders80`: cb (0x18) then six Brc80s in the order top,

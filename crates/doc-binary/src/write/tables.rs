@@ -131,19 +131,13 @@ pub(crate) fn row_end(t: &Table, ri: usize, rows: usize, style_borders: Option<B
     op.extend_from_slice(&body);
     g.raw(T_DEF_TABLE, &op);
 
-    for (ci, cell) in cells.iter().enumerate() {
-        match cell.props.vmerge {
-            VMerge::Restart => g.var(T_VERT_MERGE, &[ci as u8, 3]),
-            VMerge::Continue => g.var(T_VERT_MERGE, &[ci as u8, 1]),
-            VMerge::None => {}
-        }
-    }
     // The table's default padding, whole or not at all: a reader takes the table's margins from
-    // the first row that has any, so some of the sides would change the others.
+    // the first row that has any, so some of the sides would change the others. Its cell range
+    // MUST be 0..1 ([MS-DOC] §2.6.3), though it is for every cell of the row.
     let mut default = Grpprl::default();
     if let Some(m) = tp.cell_margins {
         for (sides, w) in padding_sides(m.map(Some)) {
-            default.var(T_CELL_PADDING_DEFAULT, &cssa(0, n.max(1) as u8, sides, w));
+            default.var(T_CELL_PADDING_DEFAULT, &cssa(0, 1, sides, w));
         }
     }
     let whole_default = g.len() + default.len() <= room;
@@ -170,36 +164,40 @@ pub(crate) fn row_end(t: &Table, ri: usize, rows: usize, style_borders: Option<B
     (g, cut || !whole_default)
 }
 
-/// Per-cell alignment and preferred widths, for the readers that take them from sprms rather than
-/// from the TC80s, then the cells' own margins. Equal neighbours share an operand.
+/// Per-cell preferred widths, alignment and vertical merges, for the readers that take them from
+/// sprms rather than from the TC80s, then the cells' own margins. Equal neighbours share an
+/// operand. The merges come after the widths, which can be percentages the TC80s don't have.
 fn cell_props(g: &mut Grpprl, cells: &[Cell], widths: &[f32]) {
-    let mut valigns = Vec::new();
-    let mut prefs = Vec::new();
+    let mut runs = Vec::new();
     let mut own = Vec::new();
     for (ci, cell) in cells.iter().enumerate() {
         let i = ci as u8;
-        if let Some(v) = cell.props.valign
-            && v != VAlign::Top
-        {
-            share(&mut valigns, i, valign_bits(Some(v)) as u8);
-        }
         // ftsWidth and wWidth: fiftieths of a percent, or twips.
-        let pref = match cell.props.width_pct {
+        let (fts, w) = match cell.props.width_pct {
             Some(pct) => (2u8, (pct.clamp(0.0, 100.0) * 50.0).round() as u16),
             None => (3, twips(widths.get(ci).copied().unwrap_or(0.0)) as u16),
         };
-        share(&mut prefs, i, pref);
+        let [w0, w1] = w.to_le_bytes();
+        share(&mut runs, i, (T_CELL_WIDTH, vec![fts, w0, w1]));
+        if let Some(v) = cell.props.valign
+            && v != VAlign::Top
+        {
+            share(&mut runs, i, (T_VERT_ALIGN, vec![valign_bits(Some(v)) as u8]));
+        }
         let m = cell.props.margins.map(|m| m.map(Some)).or(cell.props.partial_margins).unwrap_or_default();
         for side in padding_sides(m) {
             share(&mut own, i, side);
         }
     }
-    for (first, lim, v) in valigns {
-        g.var(T_VERT_ALIGN, &[first, lim, v]);
+    for (first, lim, (op, value)) in runs {
+        g.var(op, &[&[first, lim], value.as_slice()].concat());
     }
-    for (first, lim, (fts, w)) in prefs {
-        let [w0, w1] = w.to_le_bytes();
-        g.var(T_CELL_WIDTH, &[first, lim, fts, w0, w1]);
+    for (ci, cell) in cells.iter().enumerate() {
+        match cell.props.vmerge {
+            VMerge::Restart => g.var(T_VERT_MERGE, &[ci as u8, 3]),
+            VMerge::Continue => g.var(T_VERT_MERGE, &[ci as u8, 1]),
+            VMerge::None => {}
+        }
     }
     for (first, lim, (sides, w)) in own {
         g.var(T_CELL_PADDING, &cssa(first, lim, sides, w));

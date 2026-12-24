@@ -327,6 +327,32 @@ fn a_wide_row_keeps_the_tables_default_padding_whole_or_not_at_all() {
 }
 
 #[test]
+fn default_padding_is_written_with_the_cell_range_the_format_requires() {
+    let d = padded_row(Some([3.0, 6.0, 3.0, 6.0]), vec![None; 4]);
+    let (g, _) = super::tables::row_end(d.body[0].as_table().unwrap(), 0, 1, None, 480);
+    let operands: Vec<&[u8]> = crate::sprm::iter(&g.0).filter(|p| p.op == 0xD634).map(|p| p.operand).collect();
+    // cb, itcFirst 0, itcLim 1, the sides (top and bottom, left and right), twips, the width.
+    assert_eq!(operands, [[6, 0, 1, 1 | 4, 3, 60, 0], [6, 0, 1, 2 | 8, 3, 120, 0]]);
+}
+
+#[test]
+fn merges_do_not_cost_a_wide_row_its_shading() {
+    let mut d = padded_row(None, vec![None; 11]);
+    if let Block::Table(t) = Arc::make_mut(&mut d.body[0]) {
+        for (i, c) in t.rows[0].cells.iter_mut().enumerate() {
+            c.props.shading = Some(craft_wordmodel::Rgb(200, 100, i as u8));
+            c.props.vmerge = if i < 5 { VMerge::Restart } else { VMerge::None };
+        }
+    }
+    let r = round(&d);
+    let look = |d: &Document| {
+        let cells = &d.body[0].as_table().expect("a table").rows[0].cells;
+        cells.iter().map(|c| (c.props.shading, c.props.vmerge)).collect::<Vec<_>>()
+    };
+    assert_eq!(look(&r), look(&d));
+}
+
+#[test]
 fn sections_headers_and_footers_round_trip() {
     let mut d = Document::new();
     let h1 = d.add_part(PartKind::Header, vec![para_block(para("First header"))]);
