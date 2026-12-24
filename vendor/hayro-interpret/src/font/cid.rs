@@ -650,7 +650,8 @@ impl Type0Font {
             for (cp, glyph) in t.font_ref().charmap().mappings() {
                 // A symbol (3,0) `cmap` gives its glyphs Private Use Area code points, which are no
                 // text; nor are controls, which some fonts map to the space glyph.
-                if let Some(c) = char::from_u32(cp).filter(|c| !c.is_control() && !matches!(c, '\u{E000}'..='\u{F8FF}')) {
+                let private_use = |c: char| matches!(c, '\u{E000}'..='\u{F8FF}' | '\u{F0000}'..='\u{FFFFD}' | '\u{100000}'..='\u{10FFFD}');
+                if let Some(c) = char::from_u32(cp).filter(|&c| !c.is_control() && !private_use(c)) {
                     // Several code points can share a glyph (space and no-break space): keep the lowest.
                     map.entry(glyph).and_modify(|old| *old = (*old).min(c)).or_insert(c);
                 }

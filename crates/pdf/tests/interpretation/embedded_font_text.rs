@@ -81,6 +81,17 @@ trailer << /Root 1 0 R >>
     device.0
 }
 
+/// A `cmap` table whose one subtable (Windows Unicode full repertoire, format 12) maps `character`
+/// to `glyph`.
+fn full_cmap(character: char, glyph: u16) -> Vec<u8> {
+    let code = u32::from(character);
+    // Version 0, one record: platform 3, encoding 10, its subtable at offset 12.
+    let header = [0u16, 1, 3, 10, 0, 12];
+    // Format 12, its length, no language and one group: first code, last code, first glyph.
+    let subtable = [12 << 16, 28, 0, 1, code, code, u32::from(glyph)];
+    header.iter().flat_map(|v| v.to_be_bytes()).chain(subtable.iter().flat_map(|v| v.to_be_bytes())).collect()
+}
+
 fn read(c: char) -> Option<BfString> {
     Some(BfString::Char(c))
 }
@@ -123,6 +134,11 @@ fn private_use_and_control_code_points_are_no_text() {
     let a = glyph('A');
     for (character, expected) in [('B', read('B')), ('\u{F041}', None), ('\t', None)] {
         let face = with_table(TINY_GLYF, b"cmap", Some(&cmap(character, a)));
+        assert_eq!(texts(&face, &[a], None, None), [expected], "{character:?}");
+    }
+    // Planes 15 and 16 are Private Use Areas too; another supplementary character reads.
+    for (character, expected) in [('\u{20000}', read('\u{20000}')), ('\u{F0000}', None), ('\u{100000}', None)] {
+        let face = with_table(TINY_GLYF, b"cmap", Some(&full_cmap(character, a)));
         assert_eq!(texts(&face, &[a], None, None), [expected], "{character:?}");
     }
 }
