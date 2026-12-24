@@ -119,10 +119,15 @@ fn a_block_that_fills_takes_its_room() {
     let room = Vec2::new(400.0, 300.0);
     for entries in [1, 2, 200] {
         let shown = log(0..entries);
+        let heights = Rc::new(Cell::new((0.0, f32::NAN)));
+        let measured = heights.clone();
         let mut fixture = Fixture::new(move |ui| {
-            TextBlock::new("Log", &shown).fills().show(ui);
+            let given = ui.available_height();
+            measured.set((given, TextBlock::new("Log", &shown).fills().show(ui).response.rect.height()));
         });
         fixture.room(room).settle();
+        let (given, taken) = heights.get();
+        assert!((given - taken).abs() < 1.0, "{taken} of {given} points taken");
         let block = fixture.by_label("Copy").expect("a Copy button");
         let (whole, seen) = text(&fixture);
         assert!(whole.height().min(room.y / 2.0) <= seen.height() && seen.bottom() < room.y && block.rect.bottom() < room.y);
@@ -157,6 +162,12 @@ fn the_wheel_goes_on_to_the_page_at_the_end_of_the_text() {
 /// The wheel leaves a text at its end also when the text is so long that its coordinates are rounded.
 #[trial]
 fn a_very_long_log_leaves_the_wheel_to_the_page_at_its_end() {
+    for scale in [1.0, 1.5, 2.0] {
+        check_long_log_leaves_the_wheel_at_its_end(scale);
+    }
+}
+
+fn check_long_log_leaves_the_wheel_at_its_end(scale: f32) {
     let shown = log(0..40_001);
     let mut fixture = Fixture::new(move |ui| {
         Stack::new().scroll(Scroll::vertical()).fill().show(ui, |ui, _| {
@@ -165,12 +176,13 @@ fn a_very_long_log_leaves_the_wheel_to_the_page_at_its_end() {
             TextBlock::new("More", &"more\n".repeat(30)).lines(30).show(ui);
         });
     });
-    fixture.pixels_per_point(1.5).room(Vec2::new(400.0, 200.0)).settle();
+    fixture.pixels_per_point(scale).room(Vec2::new(400.0, 200.0)).settle();
     let seen = text(&fixture).1;
-    for turned in [-1_000_000.0, -7.0, -20.0] {
+    // The first turn leaves the text at a fraction of a point.
+    for turned in [-10.3, -1_000_000.0, -7.0, -20.0] {
         let before = text(&fixture).0.bottom();
         wheel(&mut fixture, seen, Vec2::new(0.0, turned));
-        assert!(text(&fixture).0.bottom() < before - 1.0, "the wheel moves the text, then the page: {turned}");
+        assert!(text(&fixture).0.bottom() < before - 1.0, "the wheel moves the text, then the page: {turned} at {scale}");
         fixture.advance(1.0);
     }
 }
