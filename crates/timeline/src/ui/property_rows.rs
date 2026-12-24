@@ -6,8 +6,8 @@ use std::ops::Deref;
 use std::sync::Arc;
 
 use craft_behavior::{
-    ColumnKey, ColumnWidth, DisplayOrder, EditEvent, IconId, ItemSource, MarqueeSelect, Metrics, Mixed, PartKey, PressCancel, PressPhase, Proposal,
-    Selection, SelectionChange, Sense, SizeHint, SpanLayout,
+    ColumnKey, ColumnWidth, DisplayOrder, EditEvent, GestureId, IconId, ItemSource, MarqueeSelect, Metrics, Mixed, PartKey, PressCancel, PressPhase,
+    Proposal, Selection, SelectionChange, Sense, SizeHint, SpanLayout,
 };
 use craft_theme::ControlSize;
 use craft_ui::buttons::{ActiveLook, IconButton, ToggleButton};
@@ -381,6 +381,7 @@ impl<'a> PropertyRows<'a> {
             })
             .collect();
 
+        let drag_memo = ui.scope_id().with(("property-rows-drag", label.as_str()));
         let dragged = key_drag.value().copied().unwrap_or(Tick::ZERO);
         let mut group = KeyGroup::new(selection, playhead);
         for row in rows.iter().filter(|row| row.enabled && matches!(row.kind, RowKind::Property { .. })) {
@@ -440,6 +441,34 @@ impl<'a> PropertyRows<'a> {
                 }
             }
             ui.set_clip_rect(previous_clip);
+            // A lane's drag lives in its press slot, which goes with the lane: lanes hidden mid-drag still end the
+            // drag, as cancelled, with its preview gone. So the drag the lanes run is remembered with the frame it
+            // ended in, so every pass of that frame reports the same end.
+            let frame = ui.ctx().cumulative_frame_nr();
+            if lanes {
+                match &gathered.keys.delta {
+                    Some(EditEvent::Begin { id, .. }) => {
+                        ui.data_mut(|data| data.insert_temp(drag_memo, (*id, None::<u64>)));
+                    }
+                    Some(EditEvent::Commit { .. } | EditEvent::Cancel { .. }) => {
+                        ui.data_mut(|data| {
+                            data.remove::<(GestureId, Option<u64>)>(drag_memo);
+                        });
+                    }
+                    _ => {}
+                }
+            } else if let Some((id, ended)) = ui.data(|data| data.get_temp::<(GestureId, Option<u64>)>(drag_memo)) {
+                if ended.is_none_or(|at| at == frame) {
+                    let close = EditEvent::cancel(id, PressCancel::Removed.into(), Some(Mixed::Same(Tick::ZERO)));
+                    write_drag(&mut key_drag, &close, label.as_str());
+                    gathered.keys.delta = Some(close);
+                    ui.data_mut(|data| data.insert_temp(drag_memo, (id, Some(frame))));
+                } else {
+                    ui.data_mut(|data| {
+                        data.remove::<(GestureId, Option<u64>)>(drag_memo);
+                    });
+                }
+            }
             if let Some(marquee) = gathered.marquee.take() {
                 let resolved = group.resolve(&marquee, std::mem::take(&mut gathered.places));
                 let lane_select = gathered.keys.select.take();
