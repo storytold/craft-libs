@@ -42,7 +42,14 @@ struct Host {
 /// The bar's host, English whatever the machine's locale is: the trials type digits and read the digits the fields
 /// paint, so the number format has to be the one they write.
 fn english_host() -> Arc<craft_host::Host> {
-    Arc::new(craft_host::Host::builder(AppInfo { id: "trial", name: "Trial", version: "0" }).lang(Lang::EN).build())
+    region_host("en")
+}
+
+/// An English host whose number format is the region `tag`'s, whatever the machine's region is.
+fn region_host(tag: &str) -> Arc<craft_host::Host> {
+    let (i18n, _) = craft_i18n::I18n::from_owned(Vec::new(), &["en"]);
+    i18n.set_format(craft_i18n::Format::from_tag(tag));
+    Arc::new(craft_host::Host::builder(AppInfo { id: "trial", name: "Trial", version: "0" }).lang(Lang::EN).i18n(Arc::new(i18n)).build())
 }
 
 fn harness(tool: PaintTool, eraser: EraserMode, prepare: impl FnOnce(&mut PaintValues<u32>)) -> (Fixture, Rc<RefCell<Host>>) {
@@ -1082,28 +1089,21 @@ fn whole_typing_harness(tool: PaintTool, whole: bool, opacity: f64) -> (Fixture,
     (fixture, host)
 }
 
-/// A host whose locale writes the decimal separator as a comma.
-fn decimal_comma_host() -> Arc<craft_host::Host> {
-    let (i18n, _) = craft_i18n::I18n::from_owned(Vec::new(), &["en"]);
-    i18n.set_format(craft_i18n::Format::from_tag("de"));
-    Arc::new(craft_host::Host::builder(AppInfo { id: "trial", name: "Trial", version: "0" }).i18n(Arc::new(i18n)).build())
-}
-
 /// Whole-percent typing keeps the locale's own decimal separator and drops the other one (photocraft#28391): the own
 /// one rounds to a whole percent (5.5 to 6), the other never reaches the text (55), both without an alert.
 #[trial]
 fn whole_percent_typing_drops_only_the_separator_the_locale_does_not_use() {
-    for (comma, own, other) in [(false, "5.5", "5,5"), (true, "5,5", "5.5")] {
+    for (region, own, other) in [("en", "5.5", "5,5"), ("de", "5,5", "5.5")] {
         for label in ["Opacity", "Flow"] {
             for (typed, kept) in [(own, 0.06), (other, 0.55)] {
                 let (mut fixture, host) = whole_typing_harness(PaintTool::Brush, true, 0.5);
-                fixture.host(if comma { decimal_comma_host() } else { english_host() });
+                fixture.host(region_host(region));
                 fixture.settle();
                 type_into(&mut fixture, label, typed);
                 let host = host.borrow();
                 let value = if label == "Opacity" { host.values.opacity } else { host.values.flow };
-                assert!((value - kept).abs() < 1e-9, "{label} {typed}, decimal comma {comma}: {value} != {kept}");
-                assert!(host.alerts.is_empty(), "{label} {typed}, decimal comma {comma}: no alert");
+                assert!((value - kept).abs() < 1e-9, "{label} {typed}, region {region}: {value} != {kept}");
+                assert!(host.alerts.is_empty(), "{label} {typed}, region {region}: no alert");
             }
         }
     }

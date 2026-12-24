@@ -1497,8 +1497,8 @@ enum KeyField {
     NamedOpen,
 }
 
-/// `key` typed over the whole text of a `kind` field showing 25: whether the pass refused it, and the text before and
-/// after.
+/// `key` typed over the whole text of a `kind` field showing 25, in the English number format whatever the machine's
+/// region is: whether the pass refused it, and the text before and after.
 fn key_over(kind: KeyField, key: &str) -> (bool, String, String) {
     use craft_behavior::{NumberCodec, Reader};
     use craft_ui::runtime::frame;
@@ -1525,7 +1525,7 @@ fn key_over(kind: KeyField, key: &str) -> (bool, String, String) {
         };
         shown_id.set(shown);
     });
-    fixture.settle();
+    fixture.host(region_host("en")).settle();
     let field = fixture.by_label("Share").expect("the field");
     fixture.click(&field).settle();
     fixture.key(Key::A, Modifiers::COMMAND).settle();
