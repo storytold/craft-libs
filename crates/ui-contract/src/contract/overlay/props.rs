@@ -413,6 +413,7 @@ impl Overlay {
 
     /// A popover: a popup anchored below, from its content, at least as wide as its anchor and capped by the window,
     /// taking focus in. It closes when the focus moves out of it. Its content stands `POPOVER_PAD` in from the edges.
+    /// Opened from a palette window, it stays open while the user works in another app, where a menu and a dropdown close.
     pub fn popover() -> Overlay {
         let mut overlay = Overlay::base(Rank::Popup, Overlay::below(), OverlayFit::Content, OwnerClass::Popup, FocusPolicy::POPUP);
         overlay.dismiss = Dismiss::new().focus_left(true);
@@ -489,6 +490,13 @@ impl Overlay {
     /// rank the passive one has. A window that shows the layer follows it too.
     pub(super) fn takes_pointer(&self) -> bool {
         self.rank != Rank::Tooltip && !self.passive_input
+    }
+
+    /// Whether the layer, shown in a popup window of its own, closes once no window of the app has the focus: a menu or
+    /// a list of choices that closes on outside presses. A popover ([`OwnerClass::Popup`]) holds controls the user is
+    /// working with, so it stays open with the panel it was opened from, as it does inside the main window.
+    pub(super) fn closes_when_app_away(&self) -> bool {
+        self.rank == Rank::Popup && self.keys != OwnerClass::Popup && matches!(self.dismiss.outside, Outside::Close | Outside::Absorb)
     }
 
     /// A modal: centred, content capped.

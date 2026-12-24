@@ -1,11 +1,13 @@
 //! The style rows of the details sheet: a collection of rows that hold their own controls. Each row names its
-//! style, offers Install or Remove (or shows the job's progress) at its end, and shows the sample in the style's
-//! face under them.
+//! style, offers Apply, Install or Remove (or shows the job's progress, with Cancel) at its end, and shows the sample
+//! in the style's face under them.
 
-use std::cell::Cell;
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::Arc;
 
 use craft_behavior::{DisplayOrder, Flow, Insets, ItemSource, Proposal, Selection, SpanLayout};
-use craft_ui::buttons::Button;
+use craft_ui::buttons::{Button, ButtonOutput};
 use craft_ui::contract::{
     Collection, CollectionProps, CollectionResponse, Common, Component, ContainerProps, Cx, ItemOutput, MeasureCx, NoValue, Outcome, PaintUi,
     Props as _, Role, SelectMode, Sizing, Styled as _, clicked,
@@ -16,9 +18,11 @@ use craft_ui::runtime::env::Label;
 use craft_ui::style::{ComponentStyle, Metrics, Stateful, StyleCx, TextLook, TypeRole, Variant};
 use egui::{Pos2, Rect, Response, Vec2};
 
-use super::DetailsWords;
+use super::{CancelFocus, DetailsWords};
 use crate::FaceInfo;
 use crate::axes::AxisValues;
+use crate::panel::jobs::Kind;
+use crate::panel::lines;
 use crate::panel::specimen::{FontSample, HeldFace};
 
 /// What a style row offers at its end.
@@ -29,27 +33,67 @@ pub(super) enum Action {
     Install(String),
     /// Remove this installed face.
     Remove(Box<FaceInfo>),
-    /// A job runs for the row; the fraction when known.
-    Running(Option<f32>),
+    /// A job runs for the row, with its operation and fraction when known.
+    Running(Kind, Option<f32>),
+    /// A cancelable download's job ID and progress fraction, when known.
+    Downloading(u64, Option<f32>),
 }
+
+/// A piece at a row's reading end.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Piece {
+    Apply,
+    Install,
+    Remove,
+    Progress,
+    Cancel,
+}
+
+/// What a row shows, independent of its position and action.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(super) enum StyleKey {
+    Installed(Option<Arc<Path>>, u32, Arc<str>),
+    File(Arc<str>, usize),
+    #[cfg(feature = "suite")]
+    Story(usize),
+    Empty,
+}
+
+impl StyleKey {
+    pub(super) fn installed(face: &FaceInfo) -> Self {
+        Self::Installed(face.path.as_deref().map(Arc::from), face.index, Arc::from(face.style.as_str()))
+    }
+}
+
+pub(super) type LineKey = (StyleKey, usize);
 
 /// One style of the sheet.
 #[derive(Clone)]
 pub(super) struct StyleLine {
+    pub key: LineKey,
     pub label: String,
     /// The face the sample is drawn in.
     pub face: Option<HeldFace>,
+    /// Whether the loaded subset covers the selection.
+    pub stock_selection: bool,
     /// The variation coordinates the face is drawn at.
     pub coords: AxisValues,
     /// The line follows the sheet's axis sliders, so it is no style of its own.
     pub sliders: bool,
     pub action: Action,
+    /// The installed face the row's Apply sets on the host's document; no Apply without one.
+    pub apply: Option<Box<FaceInfo>>,
 }
 
 impl StyleLine {
     /// A style drawn in `face` as it is.
-    pub(super) fn new(label: impl Into<String>, face: Option<HeldFace>, action: Action) -> Self {
-        StyleLine { label: label.into(), face, coords: AxisValues::new(), sliders: false, action }
+    pub(super) fn new(key: StyleKey, label: impl Into<String>, face: Option<HeldFace>, action: Action) -> Self {
+        StyleLine { key: (key, 0), label: label.into(), face, stock_selection: false, coords: AxisValues::new(), sliders: false, action, apply: None }
+    }
+
+    /// The style with an Apply for `face` when there is one.
+    pub(super) fn applying(self, face: Option<FaceInfo>) -> Self {
+        StyleLine { apply: face.map(Box::new), ..self }
     }
 
     /// The style at `coords` of its face.
@@ -58,32 +102,65 @@ impl StyleLine {
     }
 }
 
-/// The lines as a collection source, keyed by position.
-pub(super) struct Lines<'a>(pub &'a [StyleLine]);
+/// The lines as a collection source, keyed by style and occurrence.
+pub(super) struct Lines<'a> {
+    lines: &'a [StyleLine],
+    at: HashMap<&'a LineKey, usize>,
+    empty: StyleLine,
+}
 
-impl DisplayOrder<usize> for Lines<'_> {
-    fn len(&self) -> usize {
-        self.0.len()
+impl<'a> Lines<'a> {
+    pub(super) fn new(lines: &'a [StyleLine]) -> Self {
+        let at = lines.iter().enumerate().map(|(at, line)| (&line.key, at)).collect();
+        Self { lines, at, empty: StyleLine::new(StyleKey::Empty, "", None, Action::None) }
     }
 
-    fn key(&self, at: usize) -> usize {
-        at
+    pub(super) fn number_repeats(lines: &mut [StyleLine]) {
+        let mut counts = HashMap::new();
+        for line in lines {
+            let count = counts.entry(line.key.0.clone()).or_insert(0);
+            line.key.1 = *count;
+            *count += 1;
+        }
     }
 
-    fn index_of(&self, key: &usize) -> Option<usize> {
-        (*key < self.0.len()).then_some(*key)
+    pub(super) fn get(&self, key: &LineKey) -> Option<&'a StyleLine> {
+        self.index_of(key).and_then(|at| self.lines.get(at))
     }
 
-    fn text(&self, at: usize) -> Option<std::borrow::Cow<'_, str>> {
-        Some(std::borrow::Cow::Borrowed(self.0[at].label.as_str()))
+    pub(super) fn row(&self, key: &LineKey) -> &StyleLine {
+        self.get(key).unwrap_or(&self.empty)
     }
 }
 
-impl ItemSource<usize> for Lines<'_> {}
+impl DisplayOrder<LineKey> for Lines<'_> {
+    fn len(&self) -> usize {
+        self.lines.len()
+    }
 
-/// A row's Install or Remove button was pressed.
+    fn key(&self, at: usize) -> LineKey {
+        self.lines[at].key.clone()
+    }
+
+    fn index_of(&self, key: &LineKey) -> Option<usize> {
+        self.at.get(key).copied()
+    }
+
+    fn text(&self, at: usize) -> Option<std::borrow::Cow<'_, str>> {
+        Some(std::borrow::Cow::Borrowed(self.lines[at].label.as_str()))
+    }
+}
+
+impl ItemSource<LineKey> for Lines<'_> {}
+
+/// The button of a row that was pressed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct Pressed;
+pub(super) enum Pressed {
+    /// Install, Remove or Cancel, as the row's [`Action`] says.
+    Action,
+    /// Apply.
+    Apply,
+}
 
 /// The style of the list: no look of its own.
 #[derive(Clone, Debug, Default, PartialEq, ComponentStyle)]
@@ -119,7 +196,7 @@ impl StyleList {
 impl Component for StyleList {
     const ROLE: Role = Role::LIST;
     type Style = StyleListStyle;
-    type Output = CollectionResponse<usize, Pressed>;
+    type Output = CollectionResponse<LineKey, Pressed>;
 
     fn style(_: &StyleCx<'_>, _: StyleListStyleKey) -> StyleListStyle {
         StyleListStyle::default()
@@ -131,9 +208,9 @@ impl Component for StyleList {
 }
 
 impl Collection for StyleList {
-    type Key = usize;
+    type Key = LineKey;
     type ItemLayout = SpanLayout;
-    type Selection = Selection<usize>;
+    type Selection = Selection<LineKey>;
     type Item<'r> = StyleRow<'r>;
     type ItemEvent = Pressed;
 
@@ -141,7 +218,7 @@ impl Collection for StyleList {
         &self.items
     }
 
-    fn item_layout(&self, source: &dyn ItemSource<usize>, width: f32, cx: &StyleCx<'_>) -> SpanLayout {
+    fn item_layout(&self, source: &dyn ItemSource<LineKey>, width: f32, cx: &StyleCx<'_>) -> SpanLayout {
         SpanLayout::sized(source, width, cx.control().height)
     }
 }
@@ -158,13 +235,15 @@ pub(super) struct StyleRowStyle {
     /// The name line and the buttons' height.
     height: f32,
     pad: f32,
+    /// Space between the pieces at the end.
+    gap: f32,
 }
 
 /// What a row returns.
 #[non_exhaustive]
 pub(super) struct RowOut {
     pub response: Response,
-    pressed: bool,
+    pressed: Option<Pressed>,
 }
 
 impl Outcome for RowOut {
@@ -177,7 +256,7 @@ impl Outcome for RowOut {
 
 impl ItemOutput<Pressed> for RowOut {
     fn into_event(self) -> Option<Pressed> {
-        self.pressed.then_some(Pressed)
+        self.pressed
     }
 }
 
@@ -191,15 +270,71 @@ pub(super) struct StyleRow<'r> {
     sample: &'r str,
     points: f32,
     words: &'r DetailsWords,
-    pressed: bool,
-    /// The width of the action, measured in the pass's measure step and read by its paint.
-    action: Cell<f32>,
+    cancel_focus: &'r CancelFocus,
+    pressed: Option<Pressed>,
+    /// The pieces at the end with their widths, in reading order, measured in the pass's measure step and read by its
+    /// paint.
+    pieces: Vec<(Piece, f32)>,
+    /// How many of `pieces` sit on each line under the name; empty while all of them fit beside it.
+    under: Vec<usize>,
 }
 
 impl<'r> StyleRow<'r> {
     /// The row of `line`, a style of `family`, with the sample `sample` at `points`.
-    pub(super) fn new(line: &'r StyleLine, family: &'r str, sample: &'r str, points: f32, words: &'r DetailsWords) -> Self {
-        StyleRow { common: Common::new(), line, family, sample, points, words, pressed: false, action: Cell::new(0.0) }.label(line.label.clone())
+    pub(super) fn new(
+        line: &'r StyleLine,
+        family: &'r str,
+        sample: &'r str,
+        points: f32,
+        words: &'r DetailsWords,
+        cancel_focus: &'r CancelFocus,
+    ) -> Self {
+        StyleRow { common: Common::new(), line, family, sample, points, words, cancel_focus, pressed: None, pieces: Vec::new(), under: Vec::new() }
+            .label(line.label.clone())
+    }
+
+    /// What the row has at its end, in reading order.
+    fn ends(&self) -> Vec<Piece> {
+        let action: &[Piece] = match &self.line.action {
+            Action::None => &[],
+            Action::Install(_) => &[Piece::Install],
+            Action::Remove(_) => &[Piece::Remove],
+            Action::Running(..) => &[Piece::Progress],
+            Action::Downloading(..) => &[Piece::Progress, Piece::Cancel],
+        };
+        self.line.apply.iter().map(|_| Piece::Apply).chain(action.iter().copied()).collect()
+    }
+
+    /// The height of the name and the lines of pieces under it.
+    fn top(&self, style: &StyleRowStyle) -> f32 {
+        style.height + self.under.len() as f32 * (style.gap + style.height)
+    }
+
+    /// The room of the name, and where the pieces sit in `rect`, in reading order: the order Tab goes through them.
+    fn place(&self, rect: Rect, style: &StyleRowStyle, rtl: bool) -> (Flow, Vec<(Piece, Rect)>) {
+        let line = |at: usize| {
+            let top = rect.top() + at as f32 * (style.gap + style.height);
+            Flow::new(Rect::from_min_size(Pos2::new(rect.left(), top), Vec2::new(rect.width(), style.height)), rtl)
+        };
+        let mut name = line(0);
+        let mut slots = Vec::with_capacity(self.pieces.len());
+        for (at, pieces) in lines::split(&self.pieces, &self.under).into_iter().enumerate() {
+            let mut rest = line(at + 1);
+            for (piece, width) in pieces {
+                let (slot, after) = rest.take_start(*width);
+                slots.push((*piece, slot));
+                rest = after.take_start(style.gap).1;
+            }
+        }
+        if self.under.is_empty() {
+            for (piece, width) in self.pieces.iter().rev() {
+                let (slot, before) = name.take_end(*width);
+                slots.push((*piece, slot));
+                name = before.take_end(style.gap).1;
+            }
+            slots.reverse();
+        }
+        (name, slots)
     }
 
     fn style_name(&self) -> [(&'static str, &str); 1] {
@@ -214,12 +349,25 @@ impl<'r> StyleRow<'r> {
         Button::new(self.words.remove.clone()).description(self.words.remove_style.fill(&self.style_name())).variant(Variant::DANGER)
     }
 
-    fn progress(&self, fraction: Option<f32>) -> Progress {
+    fn cancel_button(&self) -> Button<'_> {
+        Button::new(self.words.cancel.clone()).description(self.words.cancel_style.fill(&self.style_name())).variant(Variant::SECONDARY)
+    }
+
+    fn apply_button(&self) -> Button<'_> {
+        Button::new(self.words.apply.clone()).description(self.words.apply_style.fill(&self.style_name())).variant(Variant::SECONDARY)
+    }
+
+    fn progress(&self) -> Progress {
+        let (label, fraction) = match &self.line.action {
+            Action::Running(Kind::Remove, fraction) => (&self.words.removing, *fraction),
+            Action::Running(_, fraction) | Action::Downloading(_, fraction) => (&self.words.installing, *fraction),
+            _ => (&self.words.installing, None),
+        };
         match fraction {
             Some(fraction) => Progress::new(fraction),
             None => Progress::indeterminate(),
         }
-        .label(self.words.installing.clone())
+        .label(label.clone())
     }
 
     fn sample_leaf(&self) -> FontSample<'r> {
@@ -240,40 +388,68 @@ impl Component for StyleRow<'_> {
             name: TextLook::new(TypeRole::Label, Stateful::new(cx.color(cx.tokens.color.text.muted))),
             height: control.height,
             pad: control.pad_x,
+            gap: cx.tokens.space.gap.inline,
         }
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
         let style = cx.style;
         let name = cx.layout(&TextRun::new(self.line.label.as_str())).size().x + 2.0 * style.pad;
-        let action = match &self.line.action {
-            Action::None => 0.0,
-            Action::Install(_) => cx.child("action", &mut self.install_button(), Proposal::Ideal).x,
-            Action::Remove(_) => cx.child("action", &mut self.remove_button(), Proposal::Ideal).x,
-            Action::Running(fraction) => cx.child("action", &mut self.progress(*fraction), Proposal::Ideal).x,
-        };
-        self.action.set(action);
-        let room = cx.room.unwrap_or(name + action);
+        let pieces: Vec<(Piece, f32)> = (self.ends().into_iter())
+            .map(|piece| {
+                let id = ("end", piece as u8);
+                let size = match piece {
+                    Piece::Apply => cx.child(id, &mut self.apply_button(), Proposal::Ideal),
+                    Piece::Install => cx.child(id, &mut self.install_button(), Proposal::Ideal),
+                    Piece::Remove => cx.child(id, &mut self.remove_button(), Proposal::Ideal),
+                    Piece::Progress => cx.child(id, &mut self.progress(), Proposal::Ideal),
+                    Piece::Cancel => cx.child(id, &mut self.cancel_button(), Proposal::Ideal),
+                };
+                (piece, size.x)
+            })
+            .collect();
+        let line = name + pieces.iter().map(|(_, width)| width + style.gap).sum::<f32>();
+        let room = lines::given_width(cx.proposal, cx.room).unwrap_or(line);
+        // Half a point of slack: a row shown at its own ideal width keeps the one line it was measured with.
+        let beside = line <= room + 0.5;
+        self.under = if beside { Vec::new() } else { lines::wrapped(pieces.iter().map(|(_, width)| *width), room, style.gap) };
+        self.pieces = pieces;
         let sample = cx.child("sample", &mut self.sample_leaf(), Proposal::Width(room));
-        Vec2::new(room, style.height + sample.y)
+        Vec2::new(room, self.top(style) + sample.y)
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         let style = cx.style;
         let rtl = cx.env.direction().is_rtl();
-        let head = Rect::from_min_size(cx.rect.min, Vec2::new(cx.rect.width(), style.height));
-        let (action, rest) = Flow::new(head, rtl).take_end(self.action.get());
-        let name = TextRun::new(self.line.label.as_str()).role(style.name.role).color(cx.resolve(&style.name.color)).elide();
-        ui.draw().text(rest.inset(Insets::horizontal(style.pad)), &name);
-        match &self.line.action {
-            Action::None => {}
-            Action::Install(_) => self.pressed = clicked(&ui.child("action", action, self.install_button())),
-            Action::Remove(_) => self.pressed = clicked(&ui.child("action", action, self.remove_button())),
-            Action::Running(fraction) => {
-                ui.child("action", action, self.progress(*fraction));
+        let (name_slot, slots) = self.place(cx.rect, style, rtl);
+        let mut pressed = None;
+        for (piece, slot) in &slots {
+            let slot = *slot;
+            let id = ("end", *piece as u8);
+            let action = |button: ButtonOutput| clicked(&button).then_some(Pressed::Action);
+            let answer = match piece {
+                Piece::Apply => clicked(&ui.child(id, slot, self.apply_button())).then_some(Pressed::Apply),
+                Piece::Install => action(ui.child(id, slot, self.install_button())),
+                Piece::Remove => action(ui.child(id, slot, self.remove_button())),
+                Piece::Cancel => {
+                    let Action::Downloading(job, _) = self.line.action else { continue };
+                    self.cancel_focus.pressed(&ui.child(id, slot, self.cancel_button()), job).then_some(Pressed::Action)
+                }
+                Piece::Progress => {
+                    ui.child(id, slot, self.progress());
+                    None
+                }
+            };
+            if *piece == Piece::Remove {
+                pressed = answer.or(pressed);
+            } else {
+                pressed = pressed.or(answer);
             }
         }
-        let band = Rect::from_min_max(Pos2::new(cx.rect.left(), cx.rect.top() + style.height), cx.rect.max);
+        self.pressed = pressed;
+        let name = TextRun::new(self.line.label.as_str()).role(style.name.role).color(cx.resolve(&style.name.color)).elide();
+        ui.draw().text(name_slot.inset(Insets::horizontal(style.pad)), &name);
+        let band = Rect::from_min_max(Pos2::new(cx.rect.left(), cx.rect.top() + self.top(style)), cx.rect.max);
         ui.child("sample", band, self.sample_leaf());
     }
 
