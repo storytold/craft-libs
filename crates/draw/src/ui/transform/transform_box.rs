@@ -690,6 +690,8 @@ pub struct TransformBox<'a> {
     control_bands: Option<[f32; 4]>,
     /// With [`TransformBox::control_bands`], how far inside the box a corner or middle handle takes a press.
     control_handles: Option<f32>,
+    /// With [`TransformBox::control_bands`], how far around it, outside the box too, a corner takes a press.
+    control_corners: Option<f32>,
     /// Whether a press inside moves the box. Off leaves it to the tool.
     #[prop]
     inside_moves: bool,
@@ -775,6 +777,7 @@ impl<'a> TransformBox<'a> {
             rotate_zone: RotateZone::Outside,
             rotate_pointer_reach: None,
             control_bands: None,
+            control_corners: None,
             control_handles: None,
             inside_moves: true,
             mods: None,
@@ -857,6 +860,15 @@ impl<'a> TransformBox<'a> {
     // design: allow[props/point-size](the reach is a measured screen distance the host supplies, not a size the box chooses)
     pub fn control_handles(mut self, reach: f32) -> Self {
         self.control_handles = (reach.is_finite() && reach > 0.0).then_some(reach);
+        self
+    }
+
+    /// With [`TransformBox::control_bands`], lets each corner take a press within `reach` screen points of it, a disc
+    /// over the edges' bands. The host sees to it that the box is large enough for the discs. An invalid reach is
+    /// ignored.
+    // design: allow[props/point-size](the reach is a measured screen distance the host supplies, not a size the box chooses)
+    pub fn control_corners(mut self, reach: f32) -> Self {
+        self.control_corners = (reach.is_finite() && reach > 0.0).then_some(reach);
         self
     }
 
@@ -1597,6 +1609,12 @@ impl TransformBox<'_> {
                 control_edge_band(&quad, usize::from(k), inside, outside),
                 HitPriority::new(HitLevel::Handle, EDGE_SUB),
             );
+        }
+        if let Some(reach) = self.control_corners {
+            for k in (0..4u8).filter(|&k| self.rules.allows(BoxPart::Corner(k))) {
+                let disc = HitShape::circle(quad[usize::from(k)], reach + BAND_LINE);
+                declare(CORNER_REACH.at(2 * u64::from(k) + 1), Some(BoxPart::Corner(k)), disc, handle);
+            }
         }
         if let Some(reach) = self.control_handles {
             // The zones start where the edges' bands do, so nothing is left between them.
@@ -2344,7 +2362,8 @@ pub(crate) mod hit_trials {
                 let control = TransformBox::new("Session", Bind::given(state), start, 0.0)
                     .reference_point(false)
                     .control_bands(-0.5, 12.5, 7.5, 24.5)
-                    .control_handles(11.0);
+                    .control_handles(11.0)
+                    .control_corners(11.0);
                 let env = Env::of(ui);
                 style::with_cx(ui.ctx(), &env.tokens, craft_theme::Variant::SECONDARY, env.size, |style| {
                     let hit = |x: f64, y: f64| control.hit_part(&state, &view, within, view.to_screen(Point::new(x, y)), style);
@@ -2362,6 +2381,11 @@ pub(crate) mod hit_trials {
                             assert_eq!(at(by), Some(BoxPart::Outside), "{line:?}, {by} outside");
                         }
                     }
+                    // A corner is a disc: 9 along the bottom edge is still the corner's, 9 off along both axes the edge's.
+                    for (x, y) in [(291.0, 224.0), (309.0, 224.0), (307.0, 227.0)] {
+                        assert!(matches!(hit(x, y), Some(BoxPart::Corner(_))), "{x},{y}");
+                    }
+                    assert!(matches!(hit(309.0, 229.0), Some(BoxPart::Edge(_))));
                 });
             }
             seen.set(true);
