@@ -1562,7 +1562,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         if comp.items().rename_plain_enter {
             // Held, the chords reach neither the field nor a command of the app, whose run would commit the open name.
             for mods in [craft_keymap::Mods::SHIFT, craft_keymap::Mods::CMD, craft_keymap::Mods::CTRL] {
-                keys::capture(ctx, row_ui.id(), Chord::new(mods, craft_keymap::Key::Enter));
+                keys::capture(ctx, row_ui.scope_id(), Chord::new(mods, craft_keymap::Key::Enter));
             }
         }
         let mut draft = std::mem::take(&mut self.renaming.draft);
