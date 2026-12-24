@@ -1665,7 +1665,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             }
             if comp.items().rename_ignores_down && has_focus && real && !self.ended_rename {
                 // Held, the key reaches neither the collection nor a command of the app. A hold takes the key wherever the
-                // focus is, so an open edit menu of the field, which has the focus then, keeps its arrows.
+                // focus is, so it stands only while the field has the focus.
                 keys::capture(ctx, id, Chord::new(craft_keymap::Mods::NONE, craft_keymap::Key::Down));
             }
             if let Some(forward) = editor.left_by_tab.filter(|_| self.ended_rename) {
