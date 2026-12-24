@@ -993,8 +993,8 @@ impl<'a, 'b> Ctx<'a, 'b> {
     fn tiles(&mut self, t: TileFill, geometry: &Geometry, matrix: &Matrix, linked: bool) -> Option<Tiles> {
         // Sized before its picture is decoded, which takes from the read's bitmap limits.
         let first = if linked {
-            // A shape without an extent shows no tiles wherever linked groups place it. One past
-            // what an f64 holds may be brought back.
+            // A flat shape shows no tiles wherever linked groups place it. One past what an f64
+            // holds, or flat only by rounding, may be brought back.
             if tiles::without_extent(t.size, geometry, matrix) {
                 return None;
             }

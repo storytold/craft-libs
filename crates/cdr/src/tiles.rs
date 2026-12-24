@@ -34,9 +34,13 @@ fn turns_or_scales(m: &Matrix) -> bool {
     [a, b, c, d] != [1.0, 0.0, 0.0, 1.0]
 }
 
-/// Whether the shape `m` places `g` as, or a tile on it, has no extent.
+/// Whether the shape `m` places `g` as takes no tiles of `size` wherever other matrices place it
+/// after `m`: it is empty, or it is flat and its tiles are a share of its box. Measured without the
+/// move of `m`: far out, a box may be flat only because its place takes the digits its width needs,
+/// and a later matrix brings those back.
 pub(crate) fn without_extent(size: TileSize, g: &Geometry, m: &Matrix) -> bool {
-    first(size, g, m) == Ok(None)
+    let [a, b, c, d, _, _] = m.0;
+    first(size, g, &Matrix([a, b, c, d, 0.0, 0.0])) == Ok(None)
 }
 
 /// The first tile as [`first`] gives it, or `None` for tiles without a place. The unsupported-fills
@@ -144,8 +148,8 @@ fn ellipse_bounds(center: Pt, rx: f64, ry: f64, m: &Matrix, b: &mut Bounds) {
 #[derive(Default)]
 struct Bounds {
     sides: Option<[f64; 4]>,
-    /// A point was past what an f64 holds. One that is not a number would leave no trace in
-    /// `sides`.
+    /// A point, or one that controls a curve, was past what an f64 holds. One that is not a number
+    /// would leave no trace in `sides`.
     too_far: bool,
 }
 
@@ -166,6 +170,8 @@ fn path_bounds(p: &Path, m: &Matrix, b: &mut Bounds) {
                 Segment::Line(to) => m.apply(to),
                 Segment::Cubic(c1, c2, to) => {
                     let (c1, c2, to) = (m.apply(c1), m.apply(c2), m.apply(to));
+                    // Without its control points there is no telling where the curve turns back.
+                    b.too_far |= [c1.x, c1.y, c2.x, c2.y].iter().any(|v| !v.is_finite());
                     for t in turns([at.x, c1.x, c2.x, to.x]).into_iter().chain(turns([at.y, c1.y, c2.y, to.y])) {
                         if t > 0.0 && t < 1.0 {
                             b.add(Pt { x: cubic(at.x, c1.x, c2.x, to.x, t), y: cubic(at.y, c1.y, c2.y, to.y, t) });
@@ -269,6 +275,21 @@ mod tests {
         assert_eq!(first(TileSize::Points(4.0, 6.0), &Geometry::Path(Path::default()), &Matrix::IDENTITY), Ok(None));
     }
 
+    /// A box that is flat only far out has its extent back once another matrix brings it back; a
+    /// line that its own matrix turns flat has none.
+    #[test]
+    fn a_far_place_does_not_take_the_extent_of_a_shape() {
+        let share = TileSize::Share(1.0, 1.0);
+        let rect = Geometry::Rect { w: 10.0, h: 10.0, radii: [0.0; 4] };
+        let far = Matrix([1.0, 0.0, 0.0, 1.0, 1e20, 1e20]);
+        assert_eq!(first(share, &rect, &far), Ok(None));
+        assert!(!without_extent(share, &rect, &far));
+        let k = std::f64::consts::FRAC_1_SQRT_2;
+        let line = vec![Segment::Line(pt(10.0, 10.0))];
+        let line = Geometry::Path(Path { subpaths: vec![SubPath { start: pt(0.0, 0.0), segments: line, closed: false }] });
+        assert!(without_extent(share, &line, &Matrix([k, k, -k, k, 5.0, 5.0])));
+    }
+
     #[test]
     fn tiles_past_what_an_f64_holds_are_told_from_none() {
         let size = TileSize::Points(4.0, 6.0);
@@ -278,6 +299,12 @@ mod tests {
         let line = vec![Segment::Line(pt(10.0, 10.0))];
         let path = Geometry::Path(Path { subpaths: vec![SubPath { start: pt(0.0, 0.0), segments: line, closed: false }] });
         assert_eq!(first(size, &path, &Matrix([f64::MAX, 0.0, -f64::MAX, 1.0, 0.0, 0.0])), Err(TooFar));
+        // Both ends of the curve lie at x = 0, and only its control points are past an f64.
+        let bow = vec![Segment::Cubic(pt(-10.0, 0.0), pt(-10.0, 10.0), pt(0.0, 10.0))];
+        let bow = Geometry::Path(Path { subpaths: vec![SubPath { start: pt(0.0, 0.0), segments: bow, closed: false }] });
+        for size in [size, TileSize::Share(1.0, 1.0)] {
+            assert_eq!(first(size, &bow, &far), Err(TooFar));
+        }
         // The box and its width are numbers, three times the width is not.
         let wide = Matrix([f64::MAX / 20.0, 0.0, 0.0, 1.0, -f64::MAX / 4.0, 0.0]);
         let rect = Geometry::Rect { w: 10.0, h: 1.0, radii: [0.0; 4] };

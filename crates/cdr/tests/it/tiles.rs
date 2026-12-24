@@ -353,6 +353,19 @@ fn tiles_are_judged_where_the_last_linked_group_leaves_the_shape() {
     }
 }
 
+/// So far out that its left and right edges are one f64, a shape has no width to size its tiles by
+/// until the linked group around it brings it back.
+#[test]
+fn a_linked_group_brings_back_the_width_that_tiles_are_a_share_of() {
+    let v = V(1200);
+    let by = |x: f64| [1.0, 0.0, 0.0, 1.0, x, 0.0];
+    let fill = v.tiles(1, Tile { picture: 9, size: [100, 50], flags: 4, ..Tile::default() }, Some(inks()));
+    let linked = synth::linked_group(v, 15, Some(by(-1e20)), None, vec![shape(v, 72.0, 36.0, by(1e20))]);
+    let d = read(&drawing(1200, fill, vec![pattern()], vec![linked]), Limits::default()).unwrap();
+    assert!(d.warnings.is_empty(), "{:?}", d.warnings);
+    near(corners(grouped(&d).tiles.as_ref().unwrap()), [0.0, 0.0, 72.0, 18.0]);
+}
+
 #[test]
 fn tiles_past_what_a_number_holds_are_left_out_with_a_warning() {
     let v = V(1200);
