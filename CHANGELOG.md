@@ -883,6 +883,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `Select::mixed_label` sets the word a select shows while its value is mixed; without it the select keeps the
   pickers' "Mixed". A mixed select now reads that word as its accessible value instead of an empty one.
 
+### craft-text: Enter over an emptied size in the type bar takes the smallest size
+
+- `TypeBar`'s size field, emptied and committed with Enter, sets the bar's smallest size (0.01 pt) as one edit and
+  reports nothing. Before, it kept the size. Leaving the emptied field another way still keeps it
+  (storytold/photocraft#28401).
+
 ### craft-text
 
 - `CharacterControls::language_mixed_label` sets the word the Language select shows, and reads as its value, while

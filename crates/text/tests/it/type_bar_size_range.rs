@@ -328,3 +328,32 @@ fn a_size_with_the_other_decimal_mark_keeps_its_leading_number_and_reports_an_in
         assert!(reports.borrow().is_empty(), "{typed}: no range report");
     }
 }
+
+/// photocraft#28401: Enter over an emptied size takes the bar's smallest size with no report; leaving the emptied
+/// field, and Enter over a selection of several sizes, set nothing.
+#[trial]
+fn enter_over_an_emptied_size_takes_the_smallest_without_a_report() {
+    for (size, end, want) in [(Some(50.0), Key::Enter, Some(0.01)), (Some(50.0), Key::Tab, None), (None, Key::Enter, None)] {
+        let edits = Rc::new(RefCell::new(vec![]));
+        let character = CharacterValues { size, ..Default::default() };
+        let paragraph = ParagraphValues::default();
+        let (families, styles) = (families(), families());
+        let seen = edits.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let out = TypeBar::new(&character, &paragraph, &families, &styles).unit(DocUnit::points()).show(ui);
+            assert!(out.size_out_of_range.is_none() && out.size_invalid_entry.is_none(), "no report");
+            seen.borrow_mut().extend(out.edits);
+        });
+        fixture.room(vec2(1200.0, 200.0));
+        fixture.idle(10);
+        let field = fixture.by_label("Set font size").expect("the bar's size field");
+        fixture.click(&field).idle(2);
+        fixture.type_text("7");
+        fixture.key(Key::A, Modifiers::COMMAND);
+        fixture.key(Key::Backspace, Modifiers::NONE);
+        fixture.key(end, Modifiers::NONE);
+        fixture.idle(4);
+        let sizes = bar_sizes(&edits);
+        assert_eq!(sizes.last().copied(), want, "{size:?}, {end:?}: {sizes:?}");
+    }
+}
