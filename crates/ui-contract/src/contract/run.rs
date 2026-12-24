@@ -789,10 +789,12 @@ fn leave_enter(env: &Env, facts: &TypeFacts, keys: &mut focus::KeyUse) {
 }
 
 /// In a region that leaves Enter to its dialog (`EnterConfirms`), a press on a control that takes no Enter takes the
-/// focus. A text field keeps its own rule: a scrub over it leaves the focus alone.
-fn press_confirms(env: &Env, keys: &focus::KeyUse, resolved: &Resolved, own: &mut Sense) {
+/// focus. A text field keeps its own rule: a scrub over it leaves the focus alone. `keys` are those its stop registers
+/// with, before `leave_enter`.
+fn press_confirms(env: &Env, facts: &TypeFacts, mut keys: focus::KeyUse, resolved: &Resolved, own: &mut Sense) {
+    leave_enter(env, facts, &mut keys);
     let stop = resolved.enabled && own.contains(Sense::FOCUS) && own.takes_press() && !own.contains(Sense::KEEP_FOCUS);
-    if stop && !keys.activate.enter() && !focus::takes_letters(keys) && env.values.get::<crate::contract::EnterConfirms>().0 {
+    if stop && !keys.activate.enter() && !focus::takes_letters(&keys) && env.values.get::<crate::contract::EnterConfirms>().0 {
         *own |= Sense::TAKE_FOCUS;
     }
 }
@@ -1280,7 +1282,7 @@ fn sense_steps(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, (host_at, place): (Option<
     let (holder_widget, text_keys) = text_holder(id, &parts, keys, drafting);
     let keeps = env.values.get::<crate::contract::PressKeepsFocus>().0 && !facts.press_takes_focus && !focus::takes_letters(&keys);
     let mut own = own_sense(e, resolved, inert, keeps);
-    press_confirms(env, &keys, resolved, &mut own);
+    press_confirms(env, facts, text_keys.unwrap_or(keys), resolved, &mut own);
     if keeps {
         parts.decls.keep_focus();
     }
