@@ -4,6 +4,7 @@ use super::opener::{Opener, Trigger};
 use super::place::{Anchor, DragBounds, FloatPlace, OverlayFit, Place, Resize, ResizeEdges, SizeLimits, ViewportShare};
 use crate::contract::{POPOVER_PAD, POPUP_PAD, Pad};
 use crate::runtime::access::PopupKind;
+use crate::runtime::env::EnclosingPanel;
 use crate::runtime::focus::{FocusPolicy, Initial};
 use crate::runtime::motion::{MotionSpec, spec};
 use crate::runtime::overlay::{Backdrop, LayerRole, Rank};
@@ -296,6 +297,13 @@ pub struct Overlay {
     pub most_width: Option<crate::contract::LeastWidth>,
     /// `most_width` in points, as the theme the layer opens in names it (`opened_in`).
     pub(crate) most_points: Option<f32>,
+    /// Whether an `OverlayFit::Content` layer opened in a panel is as wide as that panel, `space.pad.regular` in from
+    /// each side, whatever its content and `most_width` ask for. It does nothing outside a panel or for a layer of
+    /// another fit.
+    pub fill_panel: bool,
+    /// The width in screen points of a layer that is as wide as its `bounds`: set where `fill_panel` found its panel
+    /// (`filling`).
+    pub(crate) fill_width: Option<f32>,
     /// The least height of an `OverlayFit::ContentCapped` layer's cap, in points: the cap is the fit's share of the
     /// window or this, whichever is taller, within the safe rect. A dropdown whose fixed parts fill its share keeps
     /// room for a row of its list this way. `None` caps at the share.
@@ -360,6 +368,8 @@ impl Overlay {
             off_edge: false,
             most_width: None,
             most_points: None,
+            fill_panel: false,
+            fill_width: None,
             cap_floor: None,
             opening_height: None,
             opens_at_size: false,
@@ -398,9 +408,10 @@ impl Overlay {
         match &mut mapped.place {
             Place::Float(FloatPlace { pos: Some(pos), .. }) => *pos = to_screen * *pos,
             // An offset is a vector: it scales with the layer's space and does not translate.
-            Place::Anchored { offset, clear, .. } => {
+            Place::Anchored { offset, clear, avoid, .. } => {
                 *offset = offset.map(|by| to_screen.scaling * by);
                 *clear = clear.map(|rect| to_screen * rect);
+                *avoid = avoid.map(|rect| to_screen * rect);
             }
             _ => {}
         }
@@ -713,12 +724,35 @@ impl Overlay {
         self
     }
 
-    /// The narrowest the layer may be beside an anchor `anchor_width` wide, on the side its place prefers (below for
-    /// a layer that is not anchored).
     /// Sets the most width of a content-sized layer, from a size role: its content elides or wraps to it.
     pub fn most_width(mut self, role: crate::contract::LeastWidth) -> Overlay {
         self.most_width = Some(role);
         self
+    }
+
+    /// Sets whether a content-sized layer opened in a panel is as wide as the panel ([`Overlay::fill_panel`]).
+    pub fn fill_panel(mut self, on: bool) -> Overlay {
+        self.fill_panel = on;
+        self
+    }
+
+    /// The overlay kept in the column of `panel`, `pad` of the panel's points in from each side, and as wide as it, for
+    /// one that fills its panel. Its own bounds still hold it. `None` for any other overlay, and where that leaves no
+    /// column.
+    pub(crate) fn filling(&self, panel: &EnclosingPanel, pad: f32) -> Option<Overlay> {
+        if !self.fill_panel || self.fit != OverlayFit::Content {
+            return None;
+        }
+        let column = Rect::from_x_y_ranges(panel.rect.x_range().shrink(pad * panel.point), egui::Rangef::EVERYTHING);
+        let column = self.bounds.map_or(column, |bounds| bounds.intersect(column));
+        if !column.is_positive() {
+            return None;
+        }
+        let mut filling = self.clone();
+        filling.bounds = Some(column);
+        filling.most_width = None;
+        filling.fill_width = Some(column.width() * panel.scale);
+        Some(filling)
     }
 
     /// The least height of a content-capped layer's cap, in points (the `cap_floor` field). A floor that is not
@@ -752,7 +786,12 @@ impl Overlay {
         }
     }
 
+    /// The narrowest the layer may be beside an anchor `anchor_width` wide, on the side its place prefers (below for
+    /// a layer that is not anchored): the width of its bounds when it fills them.
     pub(crate) fn least_width(&self, anchor_width: f32) -> f32 {
+        if let Some(width) = self.fill_width {
+            return width;
+        }
         let side = match &self.place {
             Place::Anchored { side, .. } => *side,
             _ => Side::Below,
