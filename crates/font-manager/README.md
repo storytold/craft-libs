@@ -30,7 +30,7 @@ The layout follows Adobe Fonts' and Google Fonts' browse pages.
   with its count.
 - **Family cards**, one per row: the name, style count, category and source on one line with the
   card's state at its end (Install, whose menu installs for all apps or for Craft apps only, and
-  Preview, Installed, a progress bar while downloading,
+  Preview, Installed, a progress bar while downloading, with Cancel when the store can stop a download,
   Couldn't install with Retry, "Not curated" for a source the user added), and a large sample in
   the face below. The list is virtual: only the cards on screen are laid out, and their faces load
   as they come into view. With a preview service set, families that aren't installed draw from
@@ -55,6 +55,11 @@ The layout follows Adobe Fonts' and Google Fonts' browse pages.
   user added, marked not curated and flagged when the file at their address changed since it was
   added, adding one, and Update sources.
 
+In a panel narrower than 560 points, such as one in a dock, the parts stack: the tabs, the search field with a Filters
+button, the sample toolbar on two lines, and the list. The Filters button shows the filters in place of the list, and
+typing in the search field shows the list again. A card too narrow for its name and its buttons on one line has the
+buttons under the name.
+
 `FontsPanel` fills the `Ui` it is given and has no window, menu or interface fonts of its own; the
 craft-ui's theme gives it the colours and interface fonts. The faces it draws samples in come from
 craft-ui's document-face registry, which loads them on the host's jobs, keeps the ones drawn lately
@@ -65,6 +70,7 @@ The panel follows the `craft_host::Host` installed in the egui context (`Host::b
 its strings and numbers are in `host.lang()` each frame (English without a Host, or when the panel
 has no catalog for the language), its settings section is `fonts_panel`, and installs, removals and
 previews run through `host.jobs()`, one at a time in request order (without a Host, on craft-host's default job service: a thread per runner, inline on wasm32).
+Cancel is available for cancelable installs until the store begins committing the installation.
 
 Native code (`SuiteStore` is not built for wasm32):
 
@@ -97,6 +103,10 @@ panel.ui(ui);
 | `with_previews(previews)` | The preview service's client (craft-font-store's `preview::Previews`), for a host that builds its own (native only) |
 | `reload_preview_settings()` | Reads the preview service and the previews setting again, after a host's settings page changed them. The panel also reads them when it first shows and when its window regains focus |
 | `loading_previews()` | Whether previews are being fetched |
+| `is_busy()` | Whether installs, removals, whole-font downloads, source fetches, or user-requested changes in system font availability are queued, running, or awaiting their next panel pass. Keep the panel while this is true so it can show the result when reopened. Subset previews and startup sharing do not count |
+| `offer_apply(true)` | For a host with a document: an Apply button on installed families' cards and installed styles in the details sheet. Faces covered by a queued or running removal are unavailable for Apply. `FontsPanelOutput::apply`, what `FontsPanelView::show` returns, has the pressed one's `FaceInfo`, which the host sets on its document. Off by default |
+| `set_selected_text(text)` | Uses the host's selected document text for installed and whole-font previews. Subset previews use the selection when a stock subset covers it and otherwise show the typed sample or preset. Preview requests never derive codepoints from the selection. Pass `None` to restore the typed sample or preset for all faces. Line breaks show as spaces, and at most 200 characters show |
+| `allow_injected_installs(false)` | Disables font downloads, installs, removals, and source updates triggered by injected input. On by default. Injected input never adds or removes a source. Setting this to false also prevents the startup copy of shared families to the OS user font folder. Injected installs skip the OS user font folder. Stores that save sharing choices record Craft apps only for new families so they stay private after a restart, and preserve existing choices. Previews are fetched and cached according to the user's settings. License and NOTICE texts are read once the user has allowed downloads. Reading them creates no saved copy |
 | `show_downloads_switch(false)` | For a host with the switch in its own settings |
 | `sources_ui(ui)` | The font sources, for a host's settings page |
 | `set_index(index)` | The indexes, after the host fetched them |
@@ -105,7 +115,8 @@ panel.ui(ui);
 ## Network use
 
 No font is installed or downloaded whole until the user allows it. Downloads are off by default; the
-first Install or Preview asks first. With a preview service set and previews on (a user setting, on by
+first Install or Preview asks first. Injected input cannot grant download permission, change font
+sources, or change an existing sharing choice. With a preview service set and previews on (a user setting, on by
 default), the panel fetches the small preview subsets of the fonts it shows without asking; with
 previews off it uses only those in the disk cache. Files come from each source's repositories at the commit or tag its index
 records, through jsDelivr (raw GitHub as the fallback), and each is checked against the index's
