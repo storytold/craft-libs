@@ -233,6 +233,7 @@ struct Lines {
 
 impl Lines {
     /// The caption's lines for a name of `lines` lines, each `name` high, and a detail in the look `detail`.
+    #[inline]
     fn new(lines: u8, name: f32, detail: &TextLook, sizes: &TypeTokens) -> Lines {
         Lines { name: f32::from(lines) * name, detail: detail.line_height(sizes), beside: detail.grown_line(DETAIL_ROLE, sizes) }
     }
@@ -246,65 +247,12 @@ fn name_role(card: bool, text: CardText, caption_type: CaptionType) -> TypeRole 
 /// The role of a tile's detail and of its offline band's text.
 const DETAIL_ROLE: TypeRole = TypeRole::Caption;
 
-/// What a tile adds around its picture for each caption arrangement, from the sizes: the grid sizes its cards with it.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub(super) struct AroundPicture {
-    below: Around,
-    below_detail: Around,
-    below_inline: Around,
-    wrapped: Around,
-    wrapped_detail: Around,
-    start: Around,
-    bare: Around,
-}
-
 impl TileStyle {
     /// The heights of the caption's text a host keeps room for: an offline tile's name counts too.
     fn most_lines(&self, tokens: &UiTokens) -> Lines {
         let sizes = &tokens.typography;
         let name = self.name.line_height(sizes).max(self.name_failed.line_height(sizes));
         Lines::new(self.sizes.name_lines, name, &self.detail, sizes)
-    }
-}
-
-impl AroundPicture {
-    /// For tiles as `tile` makes them with each caption arrangement, in their style as the app left it.
-    pub(super) fn of<'t>(cx: &StyleCx<'_>, tile: impl Fn(CaptionPlace) -> Tile<'t>) -> AroundPicture {
-        let around = |place: CaptionPlace, detail: bool| {
-            let tile = tile(place);
-            let style = style_of(cx, &tile);
-            let sizes = &style.sizes;
-            let mut around = sizes.around(style.most_lines(cx.tokens), place, detail);
-            if tile.action_place == TileActionPlace::Band {
-                around.start = sizes.glyph + sizes.column(place);
-                around.end = sizes.glyph;
-                around.top += sizes.bar;
-                around.bottom += sizes.bar;
-            }
-            around
-        };
-        AroundPicture {
-            below: around(CaptionPlace::Below, false),
-            below_detail: around(CaptionPlace::Below, true),
-            below_inline: around(CaptionPlace::BelowInline, false),
-            wrapped: around(CaptionPlace::BelowWrapped, false),
-            wrapped_detail: around(CaptionPlace::BelowWrapped, true),
-            start: around(CaptionPlace::Start, false),
-            bare: around(CaptionPlace::None, false),
-        }
-    }
-
-    /// What a tile with its caption in `place` adds, with a detail line reserved or not.
-    pub(super) fn get(&self, place: CaptionPlace, detail: bool) -> Around {
-        match (place, detail) {
-            (CaptionPlace::Below, false) => self.below,
-            (CaptionPlace::Below, true) => self.below_detail,
-            (CaptionPlace::BelowInline, _) => self.below_inline,
-            (CaptionPlace::BelowWrapped, false) => self.wrapped,
-            (CaptionPlace::BelowWrapped, true) => self.wrapped_detail,
-            (CaptionPlace::Start, _) => self.start,
-            _ => self.bare,
-        }
     }
 }
 
@@ -358,8 +306,10 @@ impl Sizes {
         Sizes { ring_out, ..self }
     }
 
-    /// What the tile adds around its picture with its caption in `place`, with a detail line reserved or not.
+    /// What a host of tiles keeps around a picture with the caption in `place`, with a detail line reserved or not.
     fn around(&self, lines: Lines, place: CaptionPlace, detail: bool) -> Around {
+        // A detail beside the name takes no line of its own, so a host reserves none and any tile may show one.
+        let detail = detail || place == CaptionPlace::BelowInline;
         Around::new(self.inset + self.column(place), self.inset, self.inset, self.inset + self.caption(lines, place, detail))
     }
 
@@ -887,6 +837,21 @@ impl<'a> Tile<'a> {
         let tile = Tile::new(Label::default()).caption(place);
         let style = style_of(cx, &tile);
         style.sizes.around(style.most_lines(cx.tokens), place, detail)
+    }
+
+    /// What this tile adds around its picture in a grid that sizes its cards with it, in the style as the app left it, with a
+    /// detail line reserved or not.
+    pub(super) fn around_in_grid(&self, cx: &StyleCx<'_>, detail: bool) -> Around {
+        let style = style_of(cx, self);
+        let sizes = &style.sizes;
+        let mut around = sizes.around(style.most_lines(cx.tokens), self.caption, detail);
+        if self.action_place == TileActionPlace::Band {
+            around.start = sizes.glyph + sizes.column(self.caption);
+            around.end = sizes.glyph;
+            around.top += sizes.bar;
+            around.bottom += sizes.bar;
+        }
+        around
     }
 
     /// Whether the caption band holds a detail line.

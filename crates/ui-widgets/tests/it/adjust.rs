@@ -1,13 +1,14 @@
 //! `Adjust`: an app changes a component's style from the shared one, in the whole app, in a scope or on one instance.
 
+use craft_behavior::keyed;
 use craft_host::target::ShellInfo;
 use craft_theme::{Contrast, Mode, Size};
 use craft_ui::InstallSpec;
 use craft_ui::buttons::{Button, ButtonStyle};
 use craft_ui::choice::{SegmentStyle, Segmented};
-use craft_ui::contract::{Bind, Entry, Looks, MemoProps, MemoView, Props as _, Show as _, ShowContainer as _, Sizing};
+use craft_ui::contract::{Bind, Entry, Looks, MemoProps, MemoView, Props as _, Show as _, ShowCollection as _, ShowContainer as _, Sizing};
 use craft_ui::layout_components::{LayoutStyle, Stack};
-use craft_ui::list::{ListRow, ListRowStyle};
+use craft_ui::list::{ListRow, ListRowStyle, UndoList};
 use craft_ui::menu::{MenuItem, MenuItemStyle};
 use craft_ui::pickers::{Select, SelectStyle};
 use craft_ui::popover::Popover;
@@ -16,6 +17,7 @@ use craft_ui::style::{Adjust, LetterCase, Stateful, TextWeight, TokenAdjust, Typ
 use craft_ui::testing::windows::FakeSystem;
 use craft_ui::testing::{Fixture, trial};
 use craft_ui::text::{FieldStyle, TextField};
+use craft_ui::tile_grid::{CaptionPlace, Tile, TileGrid, TileStyle};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -417,6 +419,32 @@ fn a_text_scale_beyond_any_text_stops_neither_a_value_nor_a_placeholder() {
     }
 }
 
+static TALL_ROWS: Adjust<ListRowStyle> = Adjust::new("test.tall-rows", |style, _| style.text.scale = 3.0);
+
+/// Every row of an undo list is as high as the next, whatever it holds, and higher only in a larger text.
+#[trial]
+fn an_undo_lists_rows_are_as_high_as_a_line_of_their_text() {
+    let height = |detail: bool, change: fn(&mut Overrides)| {
+        let seen = Rc::new(Cell::new(0.0));
+        let out = seen.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            with_env(ui, change, |ui| {
+                let list = UndoList::new("Undo").sizing(Sizing::Content);
+                let shown = list.show_items(ui, &keyed(&[0_usize, 1, 2], |key| *key), &mut |key, _| {
+                    let row = ListRow::new(format!("Step {key}"));
+                    if detail { row.detail("12:00") } else { row }
+                });
+                out.set(shown.response.rect.height());
+            });
+        });
+        fixture.settle();
+        seen.get()
+    };
+    let (plain, detail, tall) = (height(false, |_| {}), height(true, |_| {}), height(false, |scope| _ = scope.adjust(&TALL_ROWS)));
+    assert_eq!(detail, plain);
+    assert!(tall > plain, "{tall} in the larger text, {plain} without it");
+}
+
 static ROW_STRONG: Adjust<ListRowStyle> = Adjust::new("test.row-strong", |style, _| style.text.role = TypeRole::BodyStrong);
 static ROW_REGULAR: Adjust<ListRowStyle> = Adjust::new("test.row-regular", |style, _| style.text.weight = Some(TextWeight::Regular));
 static FIELD_STRONG: Adjust<FieldStyle> = Adjust::new("test.field-strong", |style, _| style.text.role = TypeRole::BodyStrong);
@@ -447,4 +475,27 @@ fn an_app_sets_a_semibold_role_in_the_regular_weight() {
         assert_eq!(regular, plain);
         assert!(strong.1 > plain.1, "{strong:?} in the semibold role, {plain:?} in the regular one");
     }
+}
+
+static BIG_DETAIL: Adjust<TileStyle> = Adjust::new("test.big-detail", |style, _| style.detail.scale = 4.0);
+
+/// A grid keeps room for a detail an app enlarged where it stands beside the name, as a tile alone does.
+#[trial]
+fn a_grid_keeps_room_for_an_enlarged_detail_beside_the_name() {
+    let height = |change: fn(&mut Overrides)| {
+        let rect = Rc::new(Cell::new(egui::Rect::NOTHING));
+        let out = rect.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let grid = TileGrid::new("Items").sizing(Sizing::Content).caption(CaptionPlace::BelowInline);
+            let keys = keyed(&[0_usize], |key| *key);
+            let shown = with_env(ui, change, |ui| grid.show_items(ui, &keys, &mut |_, _| Tile::new("Name").detail("Detail")));
+            out.set(shown.response.response.rect);
+        });
+        fixture.settle();
+        let detail = fixture.texts().iter().find(|text| text.text == "Detail").expect("the detail is painted").rect;
+        assert!(rect.get().expand(0.5).contains_rect(detail), "the detail {detail:?} lies in the grid {:?}", rect.get());
+        rect.get().height()
+    };
+    let (plain, grown) = (height(|_| {}), height(|scope| _ = scope.adjust(&BIG_DETAIL)));
+    assert!(grown > plain + 10.0, "{grown} with a detail four times as large, {plain} without");
 }

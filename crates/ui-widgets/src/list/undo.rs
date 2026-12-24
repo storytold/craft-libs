@@ -124,7 +124,8 @@ pub struct UndoListStyle {
     pub focus: FocusLook,
 }
 
-/// The undo list: one Tab stop, arrows mark rows through the row, Enter or a click picks it.
+/// The undo list: one Tab stop, arrows mark rows through the row, Enter or a click picks it. Every row is as high as one
+/// line, the label's; a detail has no line of its own.
 #[derive(crate::contract::Component, crate::contract::Props)]
 #[component(collection)]
 pub struct UndoList<'a> {
@@ -183,7 +184,7 @@ impl Collection for UndoList<'_> {
     }
 
     fn item_layout(&self, source: &dyn ItemSource<usize>, width: f32, cx: &StyleCx<'_>) -> SpanLayout {
-        SpanLayout::sized(source, width, self.items.row_height.of(cx))
+        SpanLayout::new(source, width, ListRow::line_height(cx, self.items.row_height))
     }
 
     fn dress<'r>(&self, row: Self::Item<'r>, _: &RowState) -> Self::Item<'r> {

@@ -296,6 +296,13 @@ impl ListRow<'_> {
         style.slotted().height(thumb, 1.0, row.text_lines(&style, &cx.tokens.typography), detail)
     }
 
+    /// The height of rows `rows` high that hold one line, for a collection that measures no row: higher only where an app
+    /// made the line of a label higher than a row is.
+    pub(crate) fn line_height(cx: &StyleCx<'_>, rows: RowHeight) -> f32 {
+        let line = style_of(cx, &ListRow::new(Label::default())).text.grown_line(TypeRole::Body, &cx.tokens.typography);
+        rows.of(cx).max(line)
+    }
+
     /// Where this row's disclosure lies when it fills `rect` under `style`, with texts `text_width` wide: the rect at
     /// which a host that owns the disclosure part (`disclosure_by_host`) declares it. `None` for a row without one.
     pub fn disclosure_at(&self, style: &ListRowStyle, rect: Rect, rtl: bool, text_width: &dyn Fn(&TextRun<'_>) -> f32) -> Option<Rect> {
