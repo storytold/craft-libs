@@ -754,7 +754,7 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
                 switch.as_mut().and_then(|on| on.reborrow().read(stack)).and_then(|on| on.same().copied())
             };
             if filter_bar && settings.show_filters && !filter_types.is_empty() {
-                let modes = tree.blend_modes(false, before.same().map_or("normal", |filter| &filter.mode));
+                let modes = tree.filter_blend_modes(before.same().map_or("normal", |filter| &filter.mode));
                 let mut filter_edits = Vec::new();
                 let mut switch_edits = Vec::new();
                 let props = FilterProps {
