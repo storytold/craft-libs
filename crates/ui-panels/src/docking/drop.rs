@@ -6,7 +6,7 @@
 //! windows, and returns the mark the ghost paints. Every drag of a group, a window or a column starts through
 //! [`start_group_drag`], or [`start_icon_drag`] out of a collapsed column.
 
-use super::{DockSpot, DockTargets, DropMarks, FloatSpace, GroupDrag, PanelDrag, PanelKey, Placing, WindowColumn, placed_rect};
+use super::{DockSpot, DockTargets, FloatSpace, GroupDrag, PanelDrag, PanelKey, Placing, WindowColumn, placed_rect};
 use crate::contract::{Component, Cx, DropMark, DropOperation, DropTarget, NameBeside, Pointer as _};
 use crate::primitives::IconSpec;
 use crate::runtime::drag::{self, DragPreview};
@@ -393,7 +393,7 @@ pub struct DockDropTarget<'a, P> {
     /// How the dock lays out its panels, for the region a drop gives them. Without it every mark is the spot's.
     pub placing: Option<Placing<'a, P>>,
     /// How the target marks where the unit lands (`DockConfig::drop_marks`).
-    pub marks: DropMarks,
+    pub marks: super::DropMarks,
 }
 
 impl<'a, P> DockDropTarget<'a, P> {
@@ -409,7 +409,7 @@ impl<'a, P> DockDropTarget<'a, P> {
             float_on_empty: false,
             title_bar_docks: true,
             placing: None,
-            marks: DropMarks::Regions,
+            marks: super::DropMarks::Regions,
         }
     }
 }
@@ -448,7 +448,7 @@ impl<P: Clone + Eq + Hash + Send + 'static> DockDropTarget<'_, P> {
         if let Some((spot, applies)) = DockTargets::<P>::resolve(self.ctx, self.dock, at) {
             if let Some((action, after)) = action_for(self.layout, &spot, &unit, self.permissions) {
                 let region = self.region(&spot, &unit, &after);
-                let lines = (self.marks == DropMarks::Lines).then(|| self.line_mark((&spot, applies), &unit, at, region)).flatten();
+                let lines = (self.marks == super::DropMarks::Lines).then(|| self.line_mark((&spot, applies), &unit, at, region)).flatten();
                 let mark = match (lines, region) {
                     (Some(mark), _) => mark,
                     (None, Some(area)) => match spot.tab_line(applies, self.rtl) {
@@ -478,18 +478,18 @@ impl<P: Clone + Eq + Hash + Send + 'static> DockDropTarget<'_, P> {
         self.float_marked(&unit, at, drag)
     }
 
-    /// The unit floated under `at` ([`Self::float`]). With [`DropMarks::Lines`] nothing marks the area it takes.
+    /// The unit floated under `at` ([`Self::float`]). With [`super::DropMarks::Lines`] nothing marks the area it takes.
     fn float_marked(&self, unit: &DragUnit<P>, at: Pos2, drag: &impl DockDrag<P>) -> Option<DockDropped<P>> {
         let mut dropped = self.float(unit, at, drag)?;
-        if let (DropMarks::Lines, DropMark::Region { area, .. }) = (self.marks, dropped.mark) {
+        if let (super::DropMarks::Lines, DropMark::Region { area, .. }) = (self.marks, dropped.mark) {
             dropped.mark = DropMark::slot(area, None);
         }
         Some(dropped)
     }
 
-    /// The mark of a drop of `unit` on `spot` at `at` with [`DropMarks::Lines`], where the unit takes `area`: the line of
+    /// The mark of a drop of `unit` on `spot` at `at` with [`super::DropMarks::Lines`], where the unit takes `area`: the line of
     /// the spot, as long as `area` along it, or for a tab join the group's frame and tab strip. `None` where the mark is
-    /// the one of [`DropMarks::Regions`]: a reorder inside the unit's own group, a join of a group without a tab strip,
+    /// the one of [`super::DropMarks::Regions`]: a reorder inside the unit's own group, a join of a group without a tab strip,
     /// and a drop that gives the unit no `area` of its own.
     fn line_mark(&self, (spot, applies): (&DockSpot<P>, Rect), unit: &DragUnit<P>, at: Pos2, area: Option<Rect>) -> Option<DropMark> {
         if let DockSpot::Tab { anchor, .. } | DockSpot::Group { anchor, side: DockSide::Center } = spot {
@@ -507,7 +507,7 @@ impl<P: Clone + Eq + Hash + Send + 'static> DockDropTarget<'_, P> {
         let (from, to) = match DockTargets::<P>::line_at(self.ctx, self.dock, at) {
             Some(line) => (line.min, line.max),
             None => match spot.mark(applies, self.rtl)? {
-                DropMark::Line { from, to } => (from, to),
+                DropMark::Line { from, to, .. } => (from, to),
                 _ => return None,
             },
         };
