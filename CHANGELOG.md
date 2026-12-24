@@ -4,6 +4,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-draw: the Solid and Dashed stroke presets set flat caps
+
+- `StrokeStyle::with_line_style` sets `LineCap::Butt` for Solid and Dashed, as it sets `LineCap::Round` for Dotted. They
+  kept the caps, so a line that was dotted before stayed round. The "Dashed line" check of `StrokeEditor` still keeps them.
+
 ### craft-menu: an open Keyboard Shortcuts dialog follows the app's rules and options
 
 - When `Options::visible`, or an `Area`'s `rows`, `order` or `tree_rank`, answers differently than on the last pass, the
