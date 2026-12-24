@@ -288,6 +288,30 @@ pub fn anim_bool_at(ctx: &Context, base: Id, owner: Id, policy: MotionPolicy, na
     shown
 }
 
+/// Animates whether a rectangle in a plain egui `Ui` is hovered, tracking pointer movement for memoized views.
+/// Sizing passes evaluate a read-only motion stage; only the placed pass updates the persistent tween.
+pub fn anim_hover_at(
+    ui: &egui::Ui,
+    base: Id,
+    owner: Id,
+    policy: MotionPolicy,
+    name: &'static str,
+    rect: Rect,
+    spec: MotionSpec,
+) -> f32 {
+    let ctx = ui.ctx();
+    crate::runtime::replay::note_input(ctx, Input::Pointer);
+    let on = rect.is_finite() && ui.rect_contains_pointer(rect);
+    let stage = if ui.is_sizing_pass() {
+        MemoryStage::open_peek(ctx, base)
+    } else {
+        MemoryStage::open_after(ctx, base, owner)
+    };
+    let shown = Driver { stage: &stage, base, policy }.anim_bool(name, on, spec);
+    stage.write_back();
+    shown
+}
+
 /// Ends the open tween of the overlay layer `id` closed, with no fade: its hosts skip it from now on until it opens.
 pub(crate) fn close_layer(ctx: &Context, id: Id) {
     let slot = memory::sub(memory::sub(id, "presence"), ("anim", "open"));

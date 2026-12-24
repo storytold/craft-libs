@@ -282,7 +282,6 @@ fn edge_glow(rect: Rect, color: egui::Color32, strength: f32, height: f32) -> eg
 
 /// The hover strength of a group's glow, eased by the framework motion policy.
 fn glow(ui: &mut Ui, id: Id, rect: Rect) -> f32 {
-    let over = rect.is_finite() && ui.rect_contains_pointer(rect);
     let motion = Env::of(ui).motion;
-    craft_ui::runtime::motion::anim_bool_at(ui.ctx(), id, id, motion, "ribbon.group.glow", over, spec::HOVER)
+    craft_ui::runtime::motion::anim_hover_at(ui, id, id, motion, "ribbon.group.glow", rect, spec::HOVER)
 }
