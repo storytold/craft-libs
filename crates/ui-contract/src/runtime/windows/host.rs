@@ -547,7 +547,8 @@ impl WindowHost {
     }
 
     /// Who draws the running viewport's frame, and the caption buttons it shows. An inset frame whose window was
-    /// measured with the traffic lights at the right end says so ([`MacInset::lights_right`](craft_window::policy::MacInset)).
+    /// measured with the traffic lights at the right end says so ([`MacInset::lights_right`](craft_window::policy::MacInset)),
+    /// and gives the lights' place in the interface's points at its current zoom.
     pub fn frame(&self) -> Frame {
         let viewport = pass::current_viewport(&self.ctx);
         let frame = match shared(&self.ctx, |shared| shared.root_frame.clone()) {
@@ -555,9 +556,9 @@ impl WindowHost {
             _ => frame_in(&self.ctx, viewport),
         };
         match frame {
-            Frame::Inset(inset) if !inset.lights_right => {
-                let right = PerViewport::<Record>::with_existing(&self.ctx, viewport, |record| record.lights.lights_right()).unwrap_or(false);
-                Frame::Inset(inset.with_lights_right(right))
+            Frame::Inset(inset) => {
+                let measured = PerViewport::<Record>::with_existing(&self.ctx, viewport, |record| record.lights.lights_right()).unwrap_or(false);
+                Frame::Inset(inset.with_lights_right(inset.lights_right || measured).at_zoom(self.ctx.zoom_factor()))
             }
             frame => frame,
         }

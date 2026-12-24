@@ -963,6 +963,49 @@ fn the_root_frame_changes_at_once_when_the_app_decides_again() {
     assert_eq!(host.frame(), Frame::Native);
 }
 
+/// The interface zoom does not scale the macOS traffic lights: an inset frame, the lights' room and the window's insets
+/// give them the same number of screen points at every zoom, in the main window and in one the app opened.
+#[trial]
+fn the_traffic_lights_keep_their_size_on_screen_at_every_interface_zoom() {
+    let desktop = Desktop { kind: DesktopKind::Other, ssd: None, gtk_theme: None, icon_theme: None };
+    let decision = Decision { frame: Frame::Inset(MacInset::default()), overridden: None, desktop };
+    for in_child in [false, true] {
+        for zoom in [0.75, 1.0, 2.0] {
+            let windows = Windows::with(InstallSpec::new(ShellInfo::default().os(Os::Mac), Arc::new(FakeSystem::new())).frame(decision.clone()));
+            windows.root_env(RootEnv::default().scale(Scale::new(zoom)));
+            windows.root_info(ViewportInfo { native_pixels_per_point: Some(1.0), ..ViewportInfo::default() });
+            let seen = Cell::new(None);
+            let look = |ctx: &egui::Context| {
+                let host = WindowHost::of(ctx);
+                let Frame::Inset(inset) = host.frame() else { return };
+                seen.set(Some((inset, host.lights_room(), host.shell().window.insets.left)));
+            };
+            for _ in 0..3 {
+                windows.frame(vec![], vec![], |ui| {
+                    if !in_child {
+                        return look(ui.ctx());
+                    }
+                    let mount = Mount::viewport_with(Overlay::floating(), WindowSpec::document());
+                    Palette { common: Common::new(), props: ContainerProps::new().mount(mount) }
+                        .label("Document")
+                        .id_salt("Document")
+                        .show(ui, |ui, _| look(ui.ctx()));
+                });
+            }
+            let (inset, room, reserved) = seen.get().expect("the window has an inset frame");
+            let room = room.expect("the lights are over the content").size() * zoom;
+            let near = |a: f32, b: f32| (a - b).abs() < 0.01;
+            let at = format!("child window: {in_child}, zoom {zoom}");
+            assert!(near(inset.leading * zoom, 78.0) && near(inset.centre_from_top * zoom, 14.0), "{at}: {inset:?}");
+            assert!(near(room.x, 78.0) && near(room.y, 28.0), "{at}: the room is {room:?} on screen");
+            if !in_child {
+                let expected = craft_window::mac::os_default().leading;
+                assert!(near(reserved * zoom, expected), "{at}: the window reserves {} on screen", reserved * zoom);
+            }
+        }
+    }
+}
+
 /// L-37: the app holds the main window's close to ask about unsaved changes, and the question must reach the user: the
 /// held close keeps the window open and brings it forward from behind the user's other windows, restoring it first;
 /// on Wayland, where no client may focus a window, it asks for attention. A frame with no close request sends nothing.
