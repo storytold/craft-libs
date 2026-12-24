@@ -686,7 +686,7 @@ The dock model: the tree of splits over panel frames, the side of a group a drop
   - `pub fn group_index(&self) -> Option<usize>`. The group's index in its column; `None` for a `Tabs` or `Stack` node of the docked tree.
 - `craft_behavior::dock::PanelState`: `pub enum PanelState { Hidden, Open, Front }`. What the Window menu shows for a panel.
 - `craft_behavior::dock::Permissions`: `pub struct Permissions { pub movable: bool, pub floatable: bool, pub closable: bool, pub accepts_tabs: bool, pub accepts_splits: bool, pub collapses: bool, pub shares_column: bool, pub docks_outside_columns: bool, pub side_edge_columns: bool }`. What may happen to a panel. `Layout::apply_with_permissions` enforces these for every action, whoever issues it.
-  - `pub const ALL: Self`. Every right: the panel moves, floats, closes, takes tabs and splits, collapses, shares its column and docks outside dock columns.
+  - `pub const ALL: Self`. Every right: the panel moves, floats, closes, takes tabs and splits, collapses, shares its column and docks outside dock columns. [`Self::side_edge_columns`] is a choice of layout, not a right, and stays off.
   - `pub const PROTECTED: Self`. A document canvas: it stays docked and open, and takes neither tabs nor side splits.
   - `pub const fn movable(mut self, movable: bool) -> Self`. These permissions with [`Self::movable`] set to `movable`.
   - `pub const fn floatable(mut self, floatable: bool) -> Self`. These permissions with [`Self::floatable`] set to `floatable`.
