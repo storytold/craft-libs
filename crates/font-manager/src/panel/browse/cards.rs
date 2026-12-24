@@ -1,6 +1,6 @@
 //! The family card and the collection of cards the panel lists.
 
-use craft_behavior::IconId;
+use craft_behavior::{Axis, IconId, Sense};
 use craft_theme::{Contrast, Rgba, identifiable_outline, over};
 use craft_ui::buttons::{ButtonOutput, IconButton};
 use craft_ui::contract::{ActivateOn, Bind, BindMut, Props as _, RowState, Styled as _, TooltipSpec, clicked};
@@ -12,9 +12,9 @@ use egui::CornerRadius;
 
 use super::{
     Access, Button, Collection, CollectionProps, CollectionResponse, Common, Component, ComponentStyle, ContainerProps, Cow, Cx, DisplayOrder, Flow,
-    FontSample, FontsBrowseWords, HeldFace, Ink, ItemOutput, ItemSource, Kind, Label, MeasureCx, Metrics, Name, NoValue, Outcome, PartsCx, Pos2,
-    Progress, Proposal, Rect, Response, Role, RuleKind, SelectMode, Selection, Shade, Sizing, SpanLayout, Stateful, StyleCx, Text, TextLook, TextRun,
-    Tone, TypeRole, Variant, Vec2,
+    FontSample, FontsBrowseWords, HeldFace, Ink, ItemOutput, ItemSource, Kind, Label, MeasureCx, Metrics, Name, NoValue, Outcome, PLACEHOLDERS,
+    PartsCx, PlaceholderBlock, PlaceholderSize, Pos2, Progress, Proposal, Rect, Response, Role, RuleKind, SelectMode, Selection, Shade, Sizing,
+    SpanLayout, Stateful, StyleCx, Text, TextLook, TextRun, Tone, TypeRole, Variant, Vec2,
 };
 
 use crate::Source;
@@ -734,6 +734,124 @@ impl Component for FamilyCard {
 
     fn finish(self, cx: Cx<'_, Self>) -> CardOut {
         CardOut { response: cx.response.clone(), event: self.event, menu: self.menu }
+    }
+}
+
+/// The widths of the placeholders' samples, as shares of the card: names and samples differ in length.
+const PLACEHOLDER_SAMPLES: [f32; PLACEHOLDERS] = [0.78, 0.62, 0.7, 0.84, 0.56, 0.72];
+/// The widths of a placeholder's name and caption, as shares of the card.
+const PLACEHOLDER_NAME: f32 = 0.38;
+const PLACEHOLDER_CAPTION: f32 = 0.5;
+
+/// The style of a card's placeholder: the measures of a [`FamilyCard`].
+#[derive(Clone, Debug, PartialEq, ComponentStyle)]
+#[non_exhaustive]
+pub(crate) struct CardPlaceholderStyle {
+    #[style(metrics)]
+    metrics: Metrics,
+    /// Space round the card's contents.
+    pad: f32,
+    /// Space between the sample and the name.
+    gap: f32,
+    /// Space between the name and the caption.
+    tight: f32,
+    /// The least height of the name and the caption together.
+    line: f32,
+}
+
+/// A block for the sample, the name and the caption of a card that is still loading, each where the card shows it and
+/// the whole as high as the card, so nothing moves when the cards arrive.
+#[derive(craft_ui::contract::Component)]
+#[component(sample = CardPlaceholder::sample)]
+pub(crate) struct CardPlaceholder {
+    #[common]
+    common: Common,
+    /// The sample size of the cards it stands for, in points.
+    points: f32,
+    /// Its place in the list, from 0.
+    at: usize,
+    /// Where the sample, the name and the caption stand.
+    placed: [Rect; 3],
+}
+
+impl CardPlaceholder {
+    /// The placeholder `at` a place in a list whose samples are `points` large.
+    pub(crate) fn new(points: f32, at: usize) -> Self {
+        CardPlaceholder { common: Common::new(), points, at, placed: [Rect::NOTHING; 3] }
+    }
+
+    /// The first placeholder, for the checks of its style.
+    fn sample() -> Self {
+        CardPlaceholder::new(30.0, 0)
+    }
+
+    /// The heights of the sample, the name and the caption.
+    fn heights(&self, cx: &MeasureCx<'_, Self>, width: f32) -> [f32; 3] {
+        let line = |role| cx.layout(&TextRun::new(BETWEEN).role(role)).size().y;
+        let mut sample = FontSample::new(Label::Empty, "", HeldFace::sample(None), self.points);
+        [cx.child("sample", &mut sample, Proposal::Width(width)).y, line(TypeRole::BodyStrong), line(TypeRole::Caption)]
+    }
+}
+
+impl Component for CardPlaceholder {
+    const ROLE: Role = Role::GROUP;
+    const ALT_ROLES: &'static [Role] = &[Role::None];
+    const STOPS: bool = false;
+    type Style = CardPlaceholderStyle;
+    type Output = Response;
+
+    fn style(cx: &StyleCx<'_>, _: CardPlaceholderStyleKey) -> CardPlaceholderStyle {
+        let space = &cx.tokens.space;
+        CardPlaceholderStyle {
+            metrics: Metrics::new(),
+            pad: space.pad.regular,
+            gap: space.gap.inline,
+            tight: space.gap.tight,
+            line: cx.control().height,
+        }
+    }
+
+    fn sense(&self) -> Sense {
+        Sense::empty()
+    }
+
+    fn fills(&self) -> Option<Axis> {
+        Some(Axis::X)
+    }
+
+    fn access(&self, access: &mut Access, _: &Cx<'_, Self>) {
+        access.role(Role::None);
+    }
+
+    fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
+        let width = lines::given_width(cx.proposal, cx.room).unwrap_or(0.0);
+        let [sample, name, caption] = self.heights(cx, width);
+        Vec2::new(width, 2.0 * cx.style.pad + sample + cx.style.gap + (name + cx.style.tight + caption).max(cx.style.line))
+    }
+
+    fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
+        let inner = rect.shrink(cx.style.pad);
+        let [sample, name, caption] = self.heights(&*cx, inner.width());
+        let band = |top: f32, height: f32| Rect::from_min_size(Pos2::new(inner.left(), top), Vec2::new(inner.width(), height));
+        let header = Rect::from_min_max(Pos2::new(inner.left(), inner.top() + sample + cx.style.gap), inner.max);
+        let start = header.center().y - (name + cx.style.tight + caption) / 2.0;
+        self.placed = [band(inner.top(), sample), band(start, name), band(start + name + cx.style.tight, caption)];
+    }
+
+    fn paint(&mut self, ui: &mut craft_ui::contract::PaintUi<'_>, cx: &Cx<'_, Self>) {
+        let of = [
+            ("sample", PlaceholderSize::Control, PLACEHOLDER_SAMPLES[self.at % PLACEHOLDERS]),
+            ("name", PlaceholderSize::Line(TypeRole::BodyStrong), PLACEHOLDER_NAME),
+            ("caption", PlaceholderSize::Line(TypeRole::Caption), PLACEHOLDER_CAPTION),
+        ];
+        for ((key, size, width), rect) in of.into_iter().zip(self.placed) {
+            ui.child(key, rect, PlaceholderBlock::new(size).width(width).edgeless().nth(self.at, PLACEHOLDERS));
+        }
+        ui.draw().edge_rule(RuleKind::Divider, cx.rect, RectSide::Bottom);
+    }
+
+    fn finish(self, cx: Cx<'_, Self>) -> Response {
+        cx.response.clone()
     }
 }
 

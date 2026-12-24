@@ -593,6 +593,30 @@ fn a_stacked_buttons_corners_stay_tighter_than_a_capsules() {
     assert!(corner(tile) < corner(inline), "a stacked split button's corners are tighter than the capsule's");
 }
 
+/// A filled split button shows a line between its parts whatever its look draws round it; a flat one shows none.
+#[trial]
+fn a_filled_split_button_shows_the_line_between_its_parts() {
+    let lines = |variant: Variant| {
+        let mut fixture = Fixture::new(move |ui| {
+            let filled = |overrides: &mut craft_ui::runtime::env::Overrides| {
+                overrides.values.set(PushButtonLook::Filled);
+            };
+            with_env(ui, filled, |ui| {
+                let _ = SplitButton::new("Paste", &[Entry::new(1_usize, "Keep text only")]).variant(variant).show(ui);
+            });
+        });
+        fixture.settle();
+        let button = fixture.by_label("Paste").expect("the button").rect;
+        let shapes = fixture.frame_shapes();
+        let seen = |line: &[egui::Pos2; 2], stroke: &egui::Stroke| {
+            line[0].x == line[1].x && line[0].x > button.left() && stroke.width > 0.0 && stroke.color.a() > 0
+        };
+        shapes.iter().filter(|shape| matches!(shape, egui::Shape::LineSegment { points, stroke } if seen(points, stroke))).count()
+    };
+    assert!(lines(Variant::PRIMARY) > 0, "on the accent fill");
+    assert_eq!(lines(Variant::GHOST), 0, "a flat button has no line");
+}
+
 /// A round icon button's surface is a circle on its square: its corner reaches half its side, where a square one keeps
 /// tighter control corners.
 #[trial]

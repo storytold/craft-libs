@@ -54,6 +54,7 @@ use crate::panel::samples;
 use crate::panel::specimen::{FontSample, HeldFace};
 use crate::panel::subsets::{Row as SubsetRow, Subsets};
 
+use cards::CardPlaceholder;
 use parts::{ConsentAnswers, FiltersButton};
 
 /// The most source problems the panel spells out.
@@ -71,18 +72,13 @@ const SAMPLE_POINTS: std::ops::RangeInclusive<f64> = 12.0..=120.0;
 
 /// How many placeholder cards stand for the list while it loads.
 const PLACEHOLDERS: usize = 6;
-/// The widths of the placeholders' samples, as shares of the card: names and samples differ in length.
-const PLACEHOLDER_SAMPLES: [f32; PLACEHOLDERS] = [0.78, 0.62, 0.7, 0.84, 0.56, 0.72];
-/// The widths of a placeholder card's name and caption, as shares of the card.
-const PLACEHOLDER_NAME: f32 = 0.38;
-const PLACEHOLDER_CAPTION: f32 = 0.5;
 
 /// A toolbar at least this wide holds the sample text and its size beside the search; a narrower one shows them in a
 /// popover.
 const INLINE_SAMPLE: f32 = 340.0;
-/// Such a toolbar's fields: the search, the sample text, and the sample's size at its own width. The first two share what
-/// it leaves, however little: at their usual widths the fields would stand one under another.
-const INLINE_TOOLBAR: [ColumnWidth; 3] = [ColumnWidth::fill(4.0).giving_way(), ColumnWidth::fill(3.0).giving_way(), ColumnWidth::Content];
+/// Such a toolbar's fields: the search, the sample text, and the sample's size. The first two share what the size leaves,
+/// however little: at their usual widths the fields would stand one under another.
+const INLINE_TOOLBAR: [ColumnWidth; 3] = [ColumnWidth::fill(4.0).giving_way(), ColumnWidth::fill(3.0).giving_way(), ColumnWidth::Fixed(132.0)];
 
 pub use cards::{CardData, CardEvent, CardKey, CardKeys, CardState, FamilyCard, FamilyCards};
 
@@ -274,7 +270,7 @@ impl FontsPanel {
                 Grid::new(&INLINE_TOOLBAR).fill_width().show(ui, |ui, _| {
                     self.search_field(ui, browse, search);
                     self.sample_field(ui, browse, &browse.sample_text);
-                    self.size_field(ui, browse, true);
+                    self.size_field(ui, browse);
                 });
                 return;
             }
@@ -337,7 +333,7 @@ impl FontsPanel {
 
     /// The filter pane beside the list.
     pub(crate) fn filters(&mut self, ui: &mut Ui, texts: &Texts<'_>) {
-        Stack::new().fill().scroll(Scroll::vertical()).pad(Pad::Regular).gap(Gap::Section).label(texts.browse.filters.clone()).show(ui, |ui, _| {
+        filter_pane(texts.browse).show(ui, |ui, _| {
             let browse = texts.browse;
             match self.tab {
                 Tab::Catalogue if self.catalogue.is_ok() => {
@@ -345,7 +341,11 @@ impl FontsPanel {
                     choice_list(ui, browse.category.clone(), texts.format, &mut self.query.category, &rows);
                     self.catalogue_filters(ui, texts, false);
                 }
-                Tab::Catalogue => {}
+                // The font list can't be read, so there is nothing to filter.
+                Tab::Catalogue => {
+                    let idle = Stack::new().fill_width().gap(Gap::Section).id_salt("idle").enabled(false);
+                    idle.show(ui, |ui, _| idle_filters(ui, texts.panel, browse, texts.format));
+                }
                 Tab::Installed => {
                     let rows = self.origins(texts);
                     choice_list(ui, browse.source.clone(), texts.format, &mut self.origin, &rows);
@@ -393,24 +393,24 @@ impl FontsPanel {
     }
 
     /// The categories of the filter, each with its families under the other filters.
-    fn categories(&self, texts: &Texts<'_>, all: &Label) -> Vec<(Option<Category>, Label, usize)> {
-        let mut rows = vec![(None, all.clone(), self.category_counts[0])];
+    fn categories(&self, texts: &Texts<'_>, all: &Label) -> Vec<(Option<Category>, Label, Option<usize>)> {
+        let mut rows = vec![(None, all.clone(), Some(self.category_counts[0]))];
         rows.extend(
             Category::ALL
                 .iter()
                 .enumerate()
-                .map(|(n, c)| (Some(*c), texts.panel.category(*c).clone(), self.category_counts.get(n + 1).copied().unwrap_or(0))),
+                .map(|(n, c)| (Some(*c), texts.panel.category(*c).clone(), Some(self.category_counts.get(n + 1).copied().unwrap_or(0)))),
         );
         rows
     }
 
     /// Where installed families come from, each with its families.
-    fn origins(&self, texts: &Texts<'_>) -> [(Origin, Label, usize); 3] {
+    fn origins(&self, texts: &Texts<'_>) -> [(Origin, Label, Option<usize>); 3] {
         let store = self.installed.iter().filter(|f| f.source == Source::Store).count();
         [
-            (Origin::All, texts.browse.all_sources.clone(), self.installed.len()),
-            (Origin::Store, texts.panel.font_store.clone(), store),
-            (Origin::System, texts.panel.system.clone(), self.installed.len() - store),
+            (Origin::All, texts.browse.all_sources.clone(), Some(self.installed.len())),
+            (Origin::Store, texts.panel.font_store.clone(), Some(store)),
+            (Origin::System, texts.panel.system.clone(), Some(self.installed.len() - store)),
         ]
     }
 
@@ -517,7 +517,7 @@ impl FontsPanel {
         Stack::new().fill_width().gap(Gap::Section).show(ui, |ui, _| {
             FieldGroup::new(browse.sample_text.clone()).gap(Gap::Stack).show(ui, |ui, _| {
                 Field::new(browse.text.clone()).show(ui, |ui, _| self.sample_field(ui, browse, &browse.text));
-                Field::new(browse.size.clone()).show(ui, |ui, _| self.size_field(ui, browse, false));
+                Field::new(browse.size.clone()).show(ui, |ui, _| self.size_field(ui, browse));
             });
             Row::new().fill_width().wrap(true).align(RowAlign::SpaceBetween).show(ui, |ui, _| {
                 for (preset, name) in presets(browse) {
@@ -565,11 +565,11 @@ impl FontsPanel {
         TextField::new(label.clone(), Bind::bound(&mut self.settings.sample)).placeholder(Label::from(hint)).sizing(Sizing::FillWidth).show(ui);
     }
 
-    /// The sample's size; `short` leaves the rest of its row to the fields beside it.
-    fn size_field(&mut self, ui: &mut Ui, browse: &FontsBrowseWords, short: bool) {
+    /// The sample's size.
+    fn size_field(&mut self, ui: &mut Ui, browse: &FontsBrowseWords) {
         let before = f64::from(self.points());
         let mut size = before;
-        size_slider(ui, browse, &mut size, short);
+        size_slider(ui, browse, &mut size);
         if size != before {
             self.settings.size = size as f32;
             self.settings.auto_size = false;
@@ -991,7 +991,7 @@ impl FontsPanel {
     fn installed_list(&mut self, ui: &mut Ui, texts: &Texts<'_>, folder: &Folder, host: Option<&Arc<Host>>, search: Id) {
         let browse = texts.browse;
         if !self.catalog.is_ready() {
-            loading_cards(ui, &browse.looking);
+            loading_cards(ui, &browse.looking, self.points());
             craft_ui::runtime::frame::request_repaint_after(ui.ctx(), SCAN_POLL_SECONDS);
             return;
         }
@@ -1228,12 +1228,15 @@ fn presets(browse: &FontsBrowseWords) -> [(Preset, Label); 3] {
 /// A popover under the toolbar's `row`, ending where the row ends and as wide as its content but no wider than the row,
 /// that `opener` opens.
 fn popover<'a>(ui: &Ui, label: Label, open: &'a mut bool, opener: &Response, row: Rect) -> Popover<'a> {
-    let most = Env::of(ui).tokens.size.popover_max.min(row.width());
-    let under_row = Place::anchored(Anchor::Rect(row), Side::Below, Align::End);
+    let tokens = &Env::of(ui).tokens;
+    let most = tokens.size.popover_max.min(row.width());
+    // The popover's edge stands clear of the row's fields.
+    let row = Anchor::Rect(row.expand2(Vec2::new(0.0, tokens.space.gap.inline)));
+    let under_row = Place::anchored(row.clone(), Side::Below, Align::End);
     Popover::new(label, Bind::bound(open))
         .max_width(LeastWidth::Points(most as u16))
         .opened_by(opener)
-        .overlay(|overlay| overlay.place(under_row).opener_anchor(Anchor::Rect(row)).min_width(MinWidth::None))
+        .overlay(|overlay| overlay.place(under_row).opener_anchor(row).min_width(MinWidth::None))
 }
 
 /// The tabs with their `counts`, `shown` marked; returns the tab that was picked.
@@ -1269,25 +1272,44 @@ fn tab_row(ui: &mut Ui, browse: &FontsBrowseWords, format: &Format, shown: Tab, 
     picked
 }
 
-/// The slider and field of the sample's `size`; a `short` one is as wide as its content.
-fn size_slider(ui: &mut Ui, browse: &FontsBrowseWords, size: &mut f64, short: bool) {
+/// The slider and field of the sample's `size`, across the room they are given.
+fn size_slider(ui: &mut Ui, browse: &FontsBrowseWords, size: &mut f64) {
     let field = SliderField::new(browse.size.clone(), Bind::bound(size), SAMPLE_POINTS).unit_kind(UnitKind::Points).layout(SliderFieldLayout::Inline);
-    field.short(short).field_sizing(Sizing::Content).show(ui);
+    field.field_sizing(Sizing::Content).show(ui);
 }
 
-/// The panel while the host reads its fonts: its tabs without counts and its toolbar, disabled, over the list's
-/// placeholders. `columns` are those of the head and of the main part where the panel is no `column`, and `points` the
-/// sample size it starts with there.
+/// The pane at the list's reading start, for the filters.
+fn filter_pane(browse: &FontsBrowseWords) -> Stack<'static> {
+    Stack::new().fill().scroll(Scroll::vertical()).pad(Pad::Regular).gap(Gap::Section).label(browse.filters.clone())
+}
+
+/// The filter pane without a font list: every category, the form with nothing picked, and no counts.
+fn idle_filters(ui: &mut Ui, panel: &FontsPanelWords, browse: &FontsBrowseWords, format: &Format) {
+    let mut rows = vec![(None, browse.all_categories.clone(), None)];
+    rows.extend(Category::ALL.iter().map(|category| (Some(*category), panel.category(*category).clone(), None)));
+    choice_list(ui, browse.category.clone(), format, &mut None, &rows);
+    FieldGroup::new(browse.filters.clone()).gap(Gap::Stack).show(ui, |ui, _| {
+        for (label, any) in [(&browse.script, &browse.any_script), (&browse.language, &browse.any_language)] {
+            choice_field(ui, label, &mut (), &[Entry::new((), any.clone())], false);
+        }
+        choice_field(ui, &browse.card_sample, &mut Preset::Sentence, &presets(browse).map(|(preset, name)| Entry::new(preset, name)), false);
+    });
+    Checkbox::new(Bind::bound(&mut false)).label(browse.hide_installed.clone()).show(ui);
+}
+
+/// The panel while the host reads its fonts: its tabs, its toolbar and its filters, which take no input yet, round the
+/// list's placeholders. `columns` are those of the head and of the main part where the panel is no `column`, and
+/// `points` the sample size it starts with.
 pub(crate) fn loading_panel(ui: &mut Ui, column: bool, columns: [&'static [ColumnWidth]; 2], points: f32) {
     let env = Env::of(ui);
     let (browse, format) = (env.words::<FontsBrowseWords>(), env.format());
     let tabs = |ui: &mut Ui| {
-        Stack::new().fill_width().gap(Gap::None).id_salt("tab-row").enabled(false).show(ui, |ui, _| {
+        Stack::new().fill_width().gap(Gap::None).id_salt("tab-row").show(ui, |ui, _| {
             tab_row(ui, &browse, format, Tab::Catalogue, [None, None], column);
         });
     };
     let toolbar = |ui: &mut Ui| {
-        Stack::new().fill_width().pad(Pad::Regular).id_salt("toolbar").enabled(false).show(ui, |ui, _| {
+        Stack::new().fill_width().pad(Pad::Regular).id_salt("toolbar").show(ui, |ui, _| {
             let search = |ui: &mut Ui| {
                 let field = TextField::search(browse.search.clone(), Bind::given(String::new())).placeholder(browse.search_catalogue.clone());
                 field.sizing(Sizing::FillWidth).show(ui);
@@ -1297,7 +1319,7 @@ pub(crate) fn loading_panel(ui: &mut Ui, column: bool, columns: [&'static [Colum
                     search(ui);
                     let sample = TextField::new(browse.sample_text.clone(), Bind::given(String::new())).placeholder(browse.sample_text.clone());
                     sample.sizing(Sizing::FillWidth).show(ui);
-                    size_slider(ui, &browse, &mut f64::from(points), true);
+                    size_slider(ui, &browse, &mut f64::from(points));
                 });
                 return;
             }
@@ -1310,23 +1332,27 @@ pub(crate) fn loading_panel(ui: &mut Ui, column: bool, columns: [&'static [Colum
             });
         });
     };
-    Stack::new().fill().gap(Gap::None).show(ui, |ui, _| {
-        if column {
-            tabs(ui);
-            toolbar(ui);
+    // The controls read as they do once the fonts are there.
+    let read_only = |overrides: &mut Overrides| overrides.read_only = Some(true);
+    with_env(ui, read_only, |ui| {
+        Stack::new().fill().gap(Gap::None).show(ui, |ui, _| {
+            if column {
+                tabs(ui);
+                toolbar(ui);
+                Divider::horizontal().show(ui);
+                loading_cards(ui, &browse.loading, points);
+                return;
+            }
+            Grid::new(columns[0]).fill_width().gap(Gap::None).show(ui, |ui, _| {
+                tabs(ui);
+                toolbar(ui);
+            });
             Divider::horizontal().show(ui);
-            loading_cards(ui, &browse.loading);
-            return;
-        }
-        Grid::new(columns[0]).fill_width().gap(Gap::None).show(ui, |ui, _| {
-            tabs(ui);
-            toolbar(ui);
-        });
-        Divider::horizontal().show(ui);
-        Grid::new(columns[1]).fill().gap(Gap::None).show(ui, |ui, _| {
-            Stack::new().fill().show(ui, |_, _| {});
-            Divider::vertical().show(ui);
-            Stack::new().fill().gap(Gap::None).show(ui, |ui, _| loading_cards(ui, &browse.loading));
+            Grid::new(columns[1]).fill().gap(Gap::None).show(ui, |ui, _| {
+                filter_pane(&browse).show(ui, |ui, _| idle_filters(ui, &env.words::<FontsPanelWords>(), &browse, format));
+                Divider::vertical().show(ui);
+                Stack::new().fill().gap(Gap::None).show(ui, |ui, _| loading_cards(ui, &browse.loading, points));
+            });
         });
     });
 }
@@ -1357,9 +1383,9 @@ impl DisplayOrder<usize> for Choices {
 
 impl ItemSource<usize> for Choices {}
 
-/// A titled list that picks `current` from `rows`, each with its count at the end. In high contrast an outline shows the
-/// picked row as well as its fill.
-fn choice_list<T: Clone + PartialEq>(ui: &mut Ui, label: Label, format: &Format, current: &mut T, rows: &[(T, Label, usize)]) {
+/// A titled list that picks `current` from `rows`, each with its count, if it has one, at the end. In high contrast an
+/// outline shows the picked row as well as its fill.
+fn choice_list<T: Clone + PartialEq>(ui: &mut Ui, label: Label, format: &Format, current: &mut T, rows: &[(T, Label, Option<usize>)]) {
     let outlined = Env::of(ui).view().contrast() == Contrast::High;
     Stack::new().fill_width().show(ui, |ui, _| {
         Text::new(label.clone()).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
@@ -1368,7 +1394,8 @@ fn choice_list<T: Clone + PartialEq>(ui: &mut Ui, label: Label, format: &Format,
         let out =
             List::new(label.clone()).natural_height(true).selection(Bind::given(selection)).show_items(ui, &Choices(rows.len()), &mut |at, _| {
                 let Some((value, name, count)) = rows.get(*at) else { return ListRow::new(Label::Empty) };
-                let row = ListRow::new(name.clone()).trailing(Label::from(format.integer(*count as u64)));
+                let row = ListRow::new(name.clone());
+                let row = if let Some(count) = count { row.trailing(Label::from(format.integer(*count as u64))) } else { row };
                 if outlined && value == current { row.outline(Tone::Neutral) } else { row }
             });
         for event in out.events {
@@ -1390,26 +1417,17 @@ fn padded_line(ui: &mut Ui, mut show: impl FnMut(&mut Ui)) {
     });
 }
 
-/// The list while its fonts are read: what is happening, and placeholders the size of cards, each fainter than the one
-/// above.
-pub(crate) fn loading_cards(ui: &mut Ui, what: &Label) {
+/// The list while its fonts are read: what is happening, and placeholders the size of cards with samples `points` large,
+/// each fainter than the one above.
+pub(crate) fn loading_cards(ui: &mut Ui, what: &Label, points: f32) {
     padded_line(ui, |ui| {
         Spinner::new().label(what.clone()).show(ui);
         Text::new(what.clone()).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
     });
     Divider::horizontal().show(ui);
     Stack::new().fill().gap(Gap::None).show(ui, |ui, _| {
-        for (at, sample) in PLACEHOLDER_SAMPLES.into_iter().enumerate() {
-            Stack::new().fill_width().pad(Pad::Regular).id_salt(("placeholder", at)).show(ui, |ui, _| {
-                for (size, width) in [
-                    (PlaceholderSize::Control, sample),
-                    (PlaceholderSize::Line(TypeRole::BodyStrong), PLACEHOLDER_NAME),
-                    (PlaceholderSize::Line(TypeRole::Caption), PLACEHOLDER_CAPTION),
-                ] {
-                    PlaceholderBlock::new(size).width(width).edgeless().nth(at, PLACEHOLDERS).show(ui);
-                }
-            });
-            Divider::horizontal().show(ui);
+        for at in 0..PLACEHOLDERS {
+            CardPlaceholder::new(points, at).id_salt(("placeholder", at)).show(ui);
         }
     });
 }

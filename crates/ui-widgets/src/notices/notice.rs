@@ -335,8 +335,9 @@ pub struct Notice<'a> {
     #[prop(flag)]
     footer_actions: bool,
     /// The actions of a card or an inline notice are plain push buttons, alike, not links: a decision offers its choices
-    /// side by side. Where an inline notice has room for them at its reading end, they and the icon stand in the middle
-    /// of the title and message together. Other layouts ignore it.
+    /// side by side. Where an inline notice has room for them at its reading end and at least half its width for the text,
+    /// they and the icon stand in the middle of the title and message together; else they stand under the text. Other
+    /// layouts ignore it.
     #[prop(flag)]
     button_actions: bool,
     /// The title reads in the normal ink; the icon, and a card's edge, still carry the tone. For a message that is no
@@ -623,9 +624,11 @@ impl<'a> Notice<'a> {
         let dismiss_width = dismiss.map_or(0.0, |size| size.x + gap);
         let actions_width = actions.iter().map(|size| size.x).sum::<f32>() + gap * actions.len().saturating_sub(1) as f32;
         let remaining = width - icon_width - dismiss_width - actions_width - gap;
+        // Beside an inline notice's buttons the text keeps at least half the width; else the buttons go under it.
+        let least_text = if self.layout == NoticeLayout::Inline && !self.links() { actions_width.max(width / 2.0) } else { actions_width };
         let inline_actions = matches!(self.layout, NoticeLayout::Inline | NoticeLayout::Line | NoticeLayout::Bar)
             && !actions.is_empty()
-            && (!width.is_finite() || remaining >= actions_width);
+            && (!width.is_finite() || remaining >= least_text);
         let action_width = if inline_actions { actions_width + gap } else { 0.0 };
         let column = if width.is_finite() { (width - icon_width - dismiss_width - action_width).max(0.0) } else { f32::INFINITY };
         let run = |text: &str, role: TypeRole| cx.layout_at(&self.run(text, role), column).size();

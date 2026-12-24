@@ -4289,7 +4289,7 @@ fn a_host_can_have_the_settings_in_its_menu() {
 }
 
 /// A host that is still reading the font index shows the panel's place, with what it waits for: the tabs and the search
-/// field stand where they do once the fonts are there, and take no input.
+/// field stand where they do once the fonts are there, read as they do then, and take no input.
 #[trial]
 fn the_panel_shows_that_its_fonts_load() {
     for room in [COLUMN_ROOM, DIALOG_ROOM, PANE_ROOM] {
@@ -4304,8 +4304,49 @@ fn the_panel_shows_that_its_fonts_load() {
         let field = loading.by_role(Role::TEXT_INPUT).into_iter().next().expect("the search field shows");
         let search = rig.named(Role::TEXT_INPUT, "Search").rect;
         assert!((field.rect.min - search.min).length() <= 1.0 && (field.rect.max - search.max).length() <= 1.0, "{:?}, {search:?}", field.rect);
-        assert!(loading.tree().is_disabled_key(field.node));
-        assert!(loading.by_role(Role::TAB).into_iter().all(|tab| loading.tree().is_disabled_key(tab.node)), "{room:?}");
+        for control in [Role::TAB, Role::TEXT_INPUT, Role::COMBO_BOX, Role::CHECK_BOX].into_iter().flat_map(|role| loading.by_role(role)) {
+            let nodes = &loading.tree().update().nodes;
+            let node = &nodes.iter().find(|(id, _)| id.0 == control.node.raw()).expect("the control reports its node").1;
+            assert!(!node.is_disabled(), "{:?} is not dimmed in {room:?}", node.label());
+            assert!(node.role() != egui::accesskit::Role::TextInput || node.is_read_only(), "{:?} takes no text in {room:?}", node.label());
+        }
+    }
+}
+
+/// The rects painted in `shapes`.
+fn painted_rects(shapes: &[egui::Shape]) -> Vec<Rect> {
+    let rects = shapes.iter().flat_map(|shape| match shape {
+        egui::Shape::Rect(rect) => vec![rect.rect],
+        egui::Shape::Vec(inner) => painted_rects(inner),
+        _ => Vec::new(),
+    });
+    rects.collect()
+}
+
+/// The list's placeholders stand as far apart as the cards that take their place, in a column and beside the filters, and
+/// the filters are there while the fonts load.
+#[trial]
+fn the_placeholders_are_as_high_as_the_cards() {
+    for room in [COLUMN_ROOM, PANE_ROOM] {
+        let mut loading = Fixture::new(FontsPanelView::show_loading);
+        loading.room(room).settle();
+        // An installed family's card shows its sample.
+        let mut rig = setup("placeholders");
+        rig.allow();
+        rig.type_into("Search", "Hack");
+        rig.click("Install");
+        rig.fx.room(room).settle();
+        let card = rig.named(Role::LIST_ITEM, "Hack").rect;
+        let blocks = painted_rects(&loading.frame_shapes());
+        let above = |a: &Rect, b: &Rect| (a.x_range(), a.height()) == (b.x_range(), b.height()) && a.top() < b.top();
+        // The names of two placeholders after each other are as wide as each other, as are their captions.
+        let step = |block: &Rect| blocks.iter().filter(|other| above(block, other)).map(|other| other.top() - block.top()).min_by(f32::total_cmp);
+        let list = |block: &&Rect| block.left() > card.left() && block.top() >= card.top();
+        let steps: Vec<f32> = blocks.iter().filter(list).filter_map(step).collect();
+        assert!(!steps.is_empty() && steps.iter().all(|step| (step - card.height()).abs() <= 1.0), "{steps:?} for {card:?} in {room:?}");
+
+        let filters = |fx: &Fixture| fx.by_role(Role::COMBO_BOX).iter().map(|field| field.rect).collect::<Vec<_>>();
+        assert_eq!(filters(&loading), filters(&rig.fx), "{room:?}");
     }
 }
 
@@ -4329,31 +4370,36 @@ fn the_tabs_and_the_toolbar_keep_the_panels_padding() {
 #[trial]
 fn a_wide_toolbar_gives_its_room_to_the_fields() {
     let mut rig = setup("toolbar-wide");
-    rig.fx.room(PANE_ROOM).settle();
-    let [search, sample] = ["Search", "Sample Text"].map(|name| rig.named(Role::TEXT_INPUT, name).rect);
-    let slider = rig.named(Role::SLIDER, "Size").rect;
-    assert!(search.right() < sample.left() && sample.right() < slider.left(), "{search:?} {sample:?} {slider:?}");
-    assert!(search.width() > sample.width() && sample.width() > slider.width(), "{search:?} {sample:?} {slider:?}");
+    // The first room with the details pane, and a usual one.
+    for room in [Vec2::new(860.0, 720.0), PANE_ROOM] {
+        rig.fx.room(room).settle();
+        let [search, sample] = ["Search", "Sample Text"].map(|name| rig.named(Role::TEXT_INPUT, name).rect);
+        let slider = rig.named(Role::SLIDER, "Size").rect;
+        assert!(search.right() < sample.left() && sample.right() < slider.left(), "{search:?} {sample:?} {slider:?}");
+        assert!(search.width() > sample.width() && sample.width() > slider.width(), "{search:?} {sample:?} {slider:?}");
+    }
 
     let preset = rig.named(Role::COMBO_BOX, "Sample");
-    assert!(preset.rect.right() < search.left(), "in the filter pane");
+    assert!(preset.rect.right() < rig.named(Role::TEXT_INPUT, "Search").rect.left(), "in the filter pane");
     rig.fx.click(&preset);
     rig.fx.advance(1.0).settle();
     rig.click("Numerals");
     assert!(rig.says("0123456789"), "{:?}", rig.shown_texts());
 }
 
-/// A popover of the toolbar ends where the toolbar's row ends, whichever button opened it, and stays inside a panel
-/// narrower than itself.
+/// A popover of the toolbar ends where the toolbar's row ends, whichever button opened it, stands clear of the row's
+/// fields, and stays inside a panel narrower than itself.
 #[trial]
 fn the_toolbars_popovers_stay_inside_the_panel() {
     let mut rig = setup("popover-place");
     for width in [COLUMN_ROOM.x, 220.0] {
         rig.fx.room(Vec2::new(width, 700.0)).settle();
-        let (start, end) = (rig.named(Role::TEXT_INPUT, "Search").rect.left(), rig.named(Role::BUTTON, "Sample Text").rect.right());
+        let (search, end) = (rig.named(Role::TEXT_INPUT, "Search").rect, rig.named(Role::BUTTON, "Sample Text").rect.right());
+        let start = search.left();
         for opener in ["Filters", "Sample Text"] {
             rig.click(opener);
             let popover = rig.named(Role::DIALOG, opener).rect;
+            assert!(popover.top() - search.bottom() >= 2.0, "{opener} at {width}: {popover:?} under {search:?}");
             assert!((popover.right() - end).abs() <= 1.0, "{opener} at {width}: {popover:?} ends at {end}");
             assert!(popover.left() >= start - 1.0, "{opener} at {width}: {popover:?} starts after {start}");
             rig.key(Key::Escape);
@@ -4526,6 +4572,36 @@ fn the_details_dialog_keeps_its_width_in_a_wide_window() {
     let (narrow, usual, wide) = (width(280.0), width(600.0), width(DIALOG_ROOM.x));
     assert!(narrow < 280.0 && narrow < usual, "{narrow} in a narrow window, {usual} in a usual one");
     assert!((wide - usual).abs() <= 1.0, "{wide} in a wide window, {usual} in a usual one");
+    drop(rig);
+    // With a sample of one letter the dialog is as wide.
+    let mut rig = setup("dialog-width-letter");
+    rig.fx.room(PANE_ROOM).settle();
+    rig.type_into("Sample Text", "i");
+    rig.fx.room(DIALOG_ROOM).settle();
+    rig.open("Ubuntu");
+    let letter = rig.fx.by_role(Role::DIALOG).first().expect("the dialog shows").rect.width();
+    assert!((letter - usual).abs() <= 1.0, "{letter} for a letter, {usual} for a sentence");
+}
+
+/// Beside the list with nothing selected, the details' pane says in its middle what it is for; without a font list there
+/// is nothing to select, and the filters take no input.
+#[trial]
+fn the_details_pane_without_a_font_says_what_it_is_for() {
+    const HINT: &str = "Select a font to see its styles.";
+    let mut rig = setup("details-empty");
+    rig.fx.room(PANE_ROOM).settle();
+    let hint = rig.fx.texts().iter().find(|run| run.text == HINT).expect("the hint shows").rect;
+    let list = rig.named(Role::LIST_ITEM, "Hack").rect;
+    let middle = Pos2::new((list.right() + PANE_ROOM.x) / 2.0, PANE_ROOM.y / 2.0);
+    assert!((hint.center() - middle).length() <= 4.0, "{hint:?} about {middle:?}");
+    assert!(!rig.fx.tree().is_disabled_key(rig.named(Role::COMBO_BOX, "Script").node));
+
+    let root = root("details-damaged");
+    let store = Arc::new(FakeStore::new(root.join("store"), HashMap::new()));
+    let panel = FontsPanel::new(Options::new(catalog(&root), store.clone(), Err("bad checksum".into())));
+    let mut rig = show(panel, store, host_with(Arc::new(MemorySections::default()), Arc::new(InlineJobs)));
+    rig.fx.room(PANE_ROOM).settle();
+    assert!(!rig.says(HINT) && rig.fx.tree().is_disabled_key(rig.named(Role::COMBO_BOX, "Script").node));
 }
 
 /// The number of styles under the dialog's Install All ends where the button does.

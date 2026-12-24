@@ -20,11 +20,13 @@ use craft_behavior::ColumnWidth;
 use craft_host::{Host, Section, Wake};
 use craft_i18n::Folder;
 use craft_i18n::matcher::Matcher;
-use craft_ui::contract::{Animate as _, Bind, Gap, NoValue, Outcome, Pad, Props as _, Scroll, Show as _, ShowContainer as _};
+use craft_theme::variant::Tone;
+use craft_ui::contract::{Animate as _, Bind, Gap, NoValue, Outcome, Pad, Props as _, Scroll, Show as _, ShowContainer as _, Sizing};
 use craft_ui::dialog::Prompt;
-use craft_ui::display::{Divider, Shade, Text};
+use craft_ui::display::Divider;
 use craft_ui::fonts::{EmbeddedFace, I18nScripts, UiFonts};
 use craft_ui::layout_components::{Grid, Stack};
+use craft_ui::notices::{Notice, NoticeLayout};
 use craft_ui::runtime::access::{Politeness, announce};
 use craft_ui::runtime::commands::{CommandSet as _, CommandState, Commands as _, FireSource};
 use craft_ui::runtime::env::{Env, Label, Units, WordTemplate};
@@ -1936,14 +1938,21 @@ impl<'a> FontsPanelView<'a> {
                     let shown = Grid::new(&LIST_AND_DETAILS).fill().gap(Gap::None).show(ui, |ui, _| {
                         let visible = panel.list_area(ui, &area);
                         Divider::vertical().show(ui);
-                        let pane = Stack::new().fill().pad(Pad::Roomy).scroll(Scroll::vertical()).label(details_words.title.clone());
-                        let (_, stops) = focus::stops_in(&ctx, || {
-                            pane.id_salt(("details", panel.detail_name())).show(ui, |ui, _| match &mut details {
-                                Some(details) => details.show(ui, &env, &mut panel.detail_axes),
-                                None => {
-                                    Text::new(details_words.nothing_selected.clone()).shade(Shade::Muted).show(ui);
-                                }
-                            })
+                        let pane = Stack::new().fill().pad(Pad::Roomy).label(details_words.title.clone()).id_salt(("details", panel.detail_name()));
+                        let (_, stops) = focus::stops_in(&ctx, || match &mut details {
+                            Some(details) => {
+                                let pane = pane.scroll(Scroll::vertical());
+                                pane.show(ui, |ui, _| details.show(ui, &env, &mut panel.detail_axes));
+                            }
+                            None => {
+                                pane.show(ui, |ui, _| {
+                                    // Without a font list there is no family to select.
+                                    if panel.tab == Tab::Installed || panel.catalogue.is_ok() {
+                                        let hint = Notice::new(Tone::Neutral, details_words.nothing_selected.clone());
+                                        hint.layout(NoticeLayout::Centred).sizing(Sizing::Fill).show(ui);
+                                    }
+                                });
+                            }
                         });
                         first_stop = stops.first;
                         visible
@@ -2020,11 +2029,13 @@ impl<'a> FontsPanelView<'a> {
     }
 
     /// Shows the panel's place while the host still reads the font index, before it has a [`FontsPanel`] to show: the
-    /// tabs and the toolbar, which wait, over placeholders for the list, beside the details' empty pane where there is
-    /// room for it.
+    /// tabs, the toolbar and the filters, which take no input yet, round placeholders for the list, beside the details'
+    /// empty pane where there is room for it.
     pub fn show_loading(ui: &mut Ui) {
         let width = ui.available_width();
-        let list = |ui: &mut Ui| loading_panel(ui, width < COLUMN_PANEL, [&HEAD, &FILTERS_AND_LIST], WIDE_POINTS);
+        let column = width < COLUMN_PANEL;
+        let points = if column { COLUMN_POINTS } else { WIDE_POINTS };
+        let list = |ui: &mut Ui| loading_panel(ui, column, [&HEAD, &FILTERS_AND_LIST], points);
         if width < WIDE_PANEL {
             return list(ui);
         }

@@ -516,6 +516,8 @@ impl<'a> DetailsSheet<'a> {
         // The sheet is for reading: no field of it takes the keyboard when it opens.
         let dialog = Dialog::prompt(details.words.title.clone())
             .initial_focus(Initial::Keep)
+            // With the most width below, one width for every family.
+            .message_line()
             .overlay(|overlay| {
                 let dismiss = overlay.dismiss.outside(Outside::Absorb);
                 overlay.dismiss(dismiss).most_width(LeastWidth::Line)
@@ -598,7 +600,7 @@ impl Details {
     pub(crate) fn show(&mut self, ui: &mut Ui, env: &Env, axes: &mut HashMap<String, AxisValues>) {
         let Details { sheet, place, words, key, problems, failure, leftovers, cancel_focus, todo, .. } = self;
         Stack::new().fill_width().gap(Gap::Section).show(ui, |ui, _| {
-            Stack::new().fill_width().id_salt("head").show(ui, |ui, _| {
+            Stack::new().fill_width().gap(Gap::Section).id_salt("head").show(ui, |ui, _| {
                 for (salt, problem) in problems.iter().flatten() {
                     Notice::new(Tone::Bad, problem.clone()).id_salt(*salt).announce(Politeness::Assertive).show(ui);
                 }
@@ -869,22 +871,27 @@ impl Sheet {
         match place {
             Place::Pane => {
                 name(ui);
-                Row::new().wrap(true).show(ui, |ui, _| {
-                    self.lead(ui, env, words, cancel_focus, todo);
-                    summary(ui);
+                Stack::new().fill_width().id_salt("controls").show(ui, |ui, _| {
+                    Row::new().wrap(true).show(ui, |ui, _| {
+                        self.lead(ui, env, words, cancel_focus, todo);
+                        summary(ui);
+                    });
+                    self.more(ui, words, todo);
                 });
             }
             Place::Dialog => {
-                Grid::new(&HEAD_COLUMNS).fill_width().show(ui, |ui, _| {
-                    name(ui);
-                    Stack::new().gap(Gap::Tight).show(ui, |ui, _| {
-                        self.lead(ui, env, words, cancel_focus, todo);
-                        Row::new().fill_width().align(RowAlign::End).show(ui, |ui, _| summary(ui));
+                Stack::new().fill_width().id_salt("controls").show(ui, |ui, _| {
+                    Grid::new(&HEAD_COLUMNS).fill_width().show(ui, |ui, _| {
+                        name(ui);
+                        Stack::new().gap(Gap::Tight).show(ui, |ui, _| {
+                            self.lead(ui, env, words, cancel_focus, todo);
+                            Row::new().fill_width().align(RowAlign::End).show(ui, |ui, _| summary(ui));
+                        });
                     });
+                    self.more(ui, words, todo);
                 });
             }
         }
-        self.more(ui, words, todo);
     }
 
     /// The family's main control: Install All, the running job with its Cancel, or that every style is installed.

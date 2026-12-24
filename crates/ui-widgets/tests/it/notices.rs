@@ -776,6 +776,29 @@ fn an_inline_notice_centers_its_buttons_beside_a_plain_title() {
     assert!((button.center().y - text.center().y).abs() <= 1.0, "on its middle line: {button:?}, {text:?}");
 }
 
+/// Beside its buttons an inline notice's text keeps at least half the notice's width; in a narrower notice the buttons
+/// go under the text.
+#[trial]
+fn an_inline_notices_buttons_go_under_a_text_short_of_room() {
+    let beside = |width: f32| {
+        let mut fixture = Fixture::new(|ui| {
+            let notice =
+                Notice::new(Tone::Warn, "Samples load when you reconnect.").title("You're offline").action(NoticeAction::new("Connect Again"));
+            let _ = notice.button_actions().show(ui);
+        });
+        fixture.room(Vec2::new(width, 300.0)).settle();
+        let title = fixture.texts().iter().find(|run| run.text == "You're offline").expect("the title is painted").rect;
+        let button = fixture.by_role(craft_ui::contract::Role::BUTTON).first().expect("the action is a button").rect;
+        assert!(button.left() >= title.right() || button.top() >= title.bottom(), "at {width}: {button:?}, {title:?}");
+        (button.left() >= title.right(), button.width())
+    };
+    let (wide, button) = beside(600.0);
+    assert!(wide, "beside the text where there is room");
+    // Room for the button and as much text, but not for half the width.
+    let (narrow, _) = beside(button * 2.4);
+    assert!(!narrow, "under the text where there is not");
+}
+
 /// A card sized to fill takes the width of its room, past the card width, and wraps its message there, onto fewer lines.
 #[trial]
 fn a_card_fills_its_room_only_when_asked() {
