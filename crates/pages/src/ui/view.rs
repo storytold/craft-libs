@@ -127,7 +127,6 @@ pub struct PageViewState {
     #[serde(skip)]
     pub turn: Option<bool>,
     /// A view with pages placed `offset`, or a follower copied it from one, so a new view keeps it even at 0.
-    #[serde(skip)]
     pub(crate) placed: bool,
 }
 

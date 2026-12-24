@@ -3,7 +3,8 @@
 use craft_i18n::Direction;
 use craft_pages::layout::{Fit, PageDisplay};
 use craft_pages::ui::fixtures::{DemoPages, PAPER};
-use craft_pages::ui::{Lead, PageView, PageViewState, SyncedViews, SyncedViewsState};
+use craft_pages::ui::{Lead, PageSource, PageView, PageViewState, SyncedViews, SyncedViewsState};
+use craft_ui::primitives::textures::{Revision, ThumbRender, ThumbRequest, ThumbSource};
 use craft_ui::testing::{Fixture, trial};
 use egui::{Rect, vec2};
 use std::cell::{Cell, RefCell};
@@ -122,6 +123,66 @@ fn a_follower_drawn_later_keeps_the_offset_zero_of_a_right_to_left_leader() {
     pan.set(true);
     fixture.settle();
     open.set(true);
+    fixture.settle();
+    let [follower, leader] = *offsets.borrow();
+    assert!(follower <= leader, "the follower shows what the leader shows: {follower} and {leader}");
+}
+
+/// Demo pages that are not there until `0` is raised, as a document still loading.
+struct LaterPages(Rc<Cell<usize>>, DemoPages);
+
+impl ThumbSource<usize> for LaterPages {
+    fn revision(&self, key: &usize, request: &ThumbRequest) -> Revision {
+        self.1.revision(key, request)
+    }
+
+    fn render(&self, key: &usize, request: &ThumbRequest) -> ThumbRender {
+        self.1.render(key, request)
+    }
+}
+
+impl PageSource for LaterPages {
+    fn page_count(&self) -> usize {
+        self.0.get()
+    }
+
+    fn page_size(&self, page: usize) -> kurbo::Size {
+        self.1.page_size(page)
+    }
+}
+
+/// The same for a follower that drew a view with no pages while its document loaded.
+#[trial]
+fn a_follower_that_drew_no_pages_keeps_the_offset_zero_of_a_right_to_left_leader() {
+    let offsets: Rc<RefCell<[f64; 2]>> = Rc::default();
+    let seen = Rc::clone(&offsets);
+    let count = Rc::new(Cell::new(0));
+    let loaded = Rc::clone(&count);
+    let pan = Rc::new(Cell::new(false));
+    let panned = Rc::clone(&pan);
+    let (pages, later) = (DemoPages::new(3), LaterPages(count, DemoPages::new(3)));
+    let mut pair = SyncedViewsState::default();
+    let mut leader = PageViewState::default();
+    (leader.display, leader.rtl, leader.fit, leader.zoom) = (PageDisplay::TwoUp, true, Fit::None, 2.0);
+    let (mut left, mut right) = (PageViewState::default(), leader);
+    let mut fixture = Fixture::new(move |ui| {
+        if panned.replace(false) {
+            right.offset.0 = 0.0;
+        }
+        SyncedViews::new("Compare", &mut pair).halves(ui, (&mut left, &mut right), |ui, rect, state, half| {
+            Some(if half == Lead::Left {
+                PageView::new("Old pages", &later, state, PAPER).show_at(ui, rect, |_, _| ())
+            } else {
+                PageView::new("New pages", &pages, state, PAPER).show_at(ui, rect, |_, _| ())
+            })
+        });
+        *seen.borrow_mut() = [left.offset.0, right.offset.0];
+    });
+    fixture.room(vec2(900.0, 600.0)).settle();
+    assert!(offsets.borrow()[1] > 0.0, "precondition: the leader opens past offset 0: {offsets:?}");
+    pan.set(true);
+    fixture.settle();
+    loaded.set(3);
     fixture.settle();
     let [follower, leader] = *offsets.borrow();
     assert!(follower <= leader, "the follower shows what the leader shows: {follower} and {leader}");

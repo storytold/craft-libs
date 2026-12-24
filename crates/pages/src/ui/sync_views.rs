@@ -203,8 +203,11 @@ fn follow(leader: &PageViewState, follower: &mut PageViewState, last_offset: &mu
     follower.rotation = leader.rotation;
     if *last_offset != Some(leader.offset) {
         follower.offset = leader.offset;
-        follower.placed = leader.placed;
         *last_offset = Some(leader.offset);
+    }
+    // Every pass, not only on a copy: a follower that drew no pages placed nothing, and still shows the leader's place.
+    if follower.offset == leader.offset {
+        follower.placed = leader.placed;
     }
     if *last_current != Some(leader.current) {
         if !leader.continuous {
