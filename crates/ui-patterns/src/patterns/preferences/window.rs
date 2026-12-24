@@ -10,13 +10,13 @@ use super::model::{Closed, PreferencesDraft, PreferencesOutput};
 use super::page::{PreferencesLayout, PreferencesPage, SuggestionMemory};
 use super::words::{PreferencesCaptionWords, PreferencesWords};
 use crate::buttons::Button;
-use crate::contract::{Bind, Props as _, SaveKey, Scroll, Show as _, ShowContainer as _, clicked, reset_scroll};
+use crate::contract::{Bind, EnterConfirms, Props as _, SaveKey, Scroll, Show as _, ShowContainer as _, clicked, reset_scroll};
 use crate::dialog::{ButtonPlace, Dialog, DialogOutput};
 use crate::display::{Shade, Text};
 use crate::layout_components::{Row, Stack};
 use crate::notices::{Notice, NoticeLayout};
 use crate::runtime::access::part_key;
-use crate::runtime::env::{Env, Label};
+use crate::runtime::env::{AppValues, Env, Label, with_values};
 use crate::runtime::frame::request_repaint;
 use crate::runtime::memory::{Remember as _, StageAccess};
 use crate::runtime::overlay::{Backdrop, CloseReason};
@@ -114,7 +114,8 @@ impl PreferencesState {
 ///   nothing is saved before OK or Apply. Reset Section resets the shown page's rows in the draft.
 /// - **Buttons.** OK applies and closes, Apply applies and stays (enabled while the draft differs), Cancel drops the
 ///   draft. A failed apply keeps the window open and shows its message in the footer. Enter activates OK and Escape
-///   cancels, once the search text, a field's own gesture and a popup have had them. While
+///   cancels, once the search text, a field's own gesture and a popup have had them. A click on a checkbox takes the
+///   focus from the search field, and a closed list leaves Enter to OK ([`EnterConfirms`]). While
 ///   [`PreferencesDraft::ok_blocked`] gives a reason, OK, Enter and Apply are disabled and the footer shows the reason
 ///   (a failed apply's message takes its place while it shows). With [`help`](PreferencesWindow::help) a Help button
 ///   leads the footer: it opens its page and applies and closes nothing. The buttons are keyed `ok`, `cancel`, `apply`
@@ -518,7 +519,11 @@ impl<'a> PreferencesWindow<'a> {
                         Some(key) => shown_page.automation_key(key.clone()),
                         None => shown_page,
                     };
-                    let shown = shown_page.show(ui, &mut *session.host);
+                    // Enter after a click on a checkbox, or on a closed list, is the window's OK, also in rows the host draws.
+                    let confirms = |values: &mut AppValues| {
+                        values.set(EnterConfirms::new(true));
+                    };
+                    let shown = with_values(ui, confirms, |ui| shown_page.show(ui, &mut *session.host));
                     (color_request, page, pages) = (shown.pick_color, shown.page, shown.pages);
                     escaped = shown.escaped;
                     description = shown.description;

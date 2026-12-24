@@ -16,7 +16,7 @@ use craft_theme::ControlSize;
 use craft_theme::variant::Tone;
 use egui::Rect;
 
-pub use crate::runtime::env::{InBar, PaneEdge, PressKeepsFocus, ThemeScope};
+pub use crate::runtime::env::{EnterConfirms, InBar, PaneEdge, PressKeepsFocus, ThemeScope};
 pub use crate::style::BandFill;
 
 /// Where a container lives.
