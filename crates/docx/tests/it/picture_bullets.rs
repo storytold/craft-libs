@@ -259,3 +259,60 @@ fn a_rebuilt_glossary_has_the_picture_bullets_of_its_entries_lists_only() {
         assert_eq!((count("word/glossaryNumbering1.xml"), count("word/numbering.xml")), (expected, 2), "{num:?}");
     }
 }
+
+#[test]
+fn a_rebuilt_glossary_has_the_picture_bullets_of_text_boxes_defaults_and_tracked_changes() {
+    use craft_wordmodel::para::ShapeKind;
+    use craft_wordmodel::props::{NumRef, ParaProps, PropChange};
+    use craft_wordmodel::{Block, BuildingBlock, Document, InlineObject, Paragraph, PartKind};
+    let listed = || ParaProps { numbering: Some(NumRef { num: 1, level: 0 }), ..Default::default() };
+    // A paragraph with a text box that holds `inside`.
+    fn boxed(doc: &mut Document, inside: Paragraph) -> Paragraph {
+        let story = doc.add_part(PartKind::TextBox, vec![Arc::new(Block::Para(inside))]);
+        let shape = InlineObject::Shape {
+            kind: ShapeKind::TextBox,
+            w: 100.0,
+            h: 50.0,
+            fill: None,
+            stroke: None,
+            stroke_width: 0.75,
+            float: Default::default(),
+            story: Some(story),
+            effects: Default::default(),
+            freeform: None,
+            extra: Default::default(),
+        };
+        let mut p = Paragraph::with_text("box", Default::default());
+        p.insert_object(0, shape, &Default::default()).unwrap();
+        p
+    }
+    type Case = (&'static str, usize, fn(&mut Document, ParaProps) -> Paragraph);
+    let cases: [Case; 6] = [
+        ("no list", 0, |_, _| Paragraph::default()),
+        ("a text box", 1, |doc, props| boxed(doc, Paragraph { props, ..Default::default() })),
+        ("a text box in a text box", 1, |doc, props| {
+            let inner = boxed(doc, Paragraph { props, ..Default::default() });
+            boxed(doc, inner)
+        }),
+        ("the defaults", 1, |doc, props| {
+            Arc::make_mut(&mut doc.styles).default_para = props;
+            Paragraph::default()
+        }),
+        ("a paragraph's change", 1, |_, old| Paragraph {
+            props: ParaProps { fmt_change: PropChange::boxed(0, old), ..Default::default() },
+            ..Default::default()
+        }),
+        ("a style's change", 1, |doc, old| {
+            Arc::make_mut(&mut doc.styles).styles[0].para_change = PropChange::boxed(0, old);
+            Paragraph::default()
+        }),
+    ];
+    for (what, expected, entry) in cases {
+        let mut doc = craft_docx::read(&docx(true)).unwrap();
+        let p = entry(&mut doc, listed());
+        doc.glossary.push(BuildingBlock { name: "Entry".into(), blocks: vec![Arc::new(Block::Para(p))], ..Default::default() });
+        let files = unzip(&craft_docx::write(&doc).unwrap());
+        let numbering = String::from_utf8(files["word/glossaryNumbering1.xml"].clone()).unwrap();
+        assert_eq!(numbering.matches("<w:numPicBullet ").count(), expected, "{what}");
+    }
+}

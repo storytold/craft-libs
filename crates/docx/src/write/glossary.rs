@@ -4,8 +4,9 @@
 
 use std::collections::BTreeSet;
 
+use craft_wordmodel::props::ParaProps;
 use craft_wordmodel::walk::each_para;
-use craft_wordmodel::{Document, QUICK_PARTS_GALLERY};
+use craft_wordmodel::{Blocks, Document, PartKind, QUICK_PARTS_GALLERY};
 
 use super::{CT_WML, PartRels, Writer, numbering_xml, push_part, styles_xml};
 use crate::package::{GLOSSARY_BEHAVIORS, GLOSSARY_CONTENT_TYPE, GLOSSARY_READ, GLOSSARY_TYPES, glossary_fingerprint, rt};
@@ -33,11 +34,31 @@ pub(super) fn edited(doc: &Document) -> bool {
     }
 }
 
-/// The lists the entries' paragraphs are in, their own or a style's.
+/// The lists the written glossary names: those of the entries' paragraphs, the text boxes in them
+/// included, and of the styles written with it, each also as it was before a tracked change.
 fn lists_used(doc: &Document) -> BTreeSet<u32> {
-    let mut used: BTreeSet<u32> = doc.styles.styles.iter().filter_map(|s| s.para.numbering.as_ref()).map(|n| n.num).collect();
-    for b in doc.glossary.iter().flat_map(|e| e.blocks.iter()) {
-        each_para(b, 0, &mut |p| used.extend(p.props.numbering.as_ref().map(|n| n.num)));
+    let mut used = BTreeSet::new();
+    let mut see = |props: &ParaProps| {
+        let before = props.fmt_change.as_deref().and_then(|ch| ch.old.numbering);
+        used.extend(props.numbering.into_iter().chain(before).map(|n| n.num));
+    };
+    see(&doc.styles.default_para);
+    for st in &doc.styles.styles {
+        see(&st.para);
+        if let Some(ch) = &st.para_change {
+            see(&ch.old);
+        }
+    }
+    let mut seen = BTreeSet::new();
+    let mut todo: Vec<&Blocks> = doc.glossary.iter().map(|e| &e.blocks).collect();
+    while let Some(blocks) = todo.pop() {
+        for b in blocks {
+            each_para(b, 0, &mut |p| {
+                see(&p.props);
+                let boxes = p.objects.iter().flat_map(|o| o.text_boxes()).filter(|id| seen.insert(*id));
+                todo.extend(boxes.filter_map(|id| doc.parts.get(&id)).filter(|part| part.kind == PartKind::TextBox).map(|part| &part.blocks));
+            });
+        }
     }
     used
 }
