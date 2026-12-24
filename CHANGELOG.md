@@ -1722,6 +1722,21 @@ Breaking (migrate as shown):
 - Converting an `Image` through floating point no longer makes two `f32` copies of the whole picture. The bytes it
   returns are the same.
 
+### craft-image-codecs, craft-jpeg: JPEG headers are read in linear time, and past stray bytes
+
+- `validate_jpeg_rgba8`, `probe_stored_size`, `jpeg_components`, `jpeg_dimensions`, `jpeg_icc_profile` and
+  `decode_jpeg_inks` no longer take time that grows with the square of the number of Extended XMP fragments in a file.
+  `decode` already hid the fragments from its decoder, and now also does after a restart marker or 0xFF 0x00 in the
+  headers.
+- `jpeg_info`, `jpeg_worst_case_coefficients`, `craft_jpeg::frame` and the metadata of `decode` are read past bytes
+  between two segments that belong to neither, as the pixels are. Such a byte used to end the read, so a progressive
+  file reported no frame and no coefficients, and a CMYK file with its APP14 marker after it decoded with inverted inks.
+- `decode` reads a file with 0xFF 0x00 between two segments, which it could refuse as one that ends early.
+- Where a panic ends the process, as in the browser, a restart marker in the headers no longer hides a frame that the
+  JPEG decoder panics on. `craft_jpeg::finer_than_first` finds such a frame too.
+- `probe_stored_size` refuses a JPEG with Extended XMP when two copies of the file are over `max_alloc`, because it now
+  holds two.
+
 ### craft-image-codecs, craft-heif: grid tiles are decoded once
 
 - A picture that several cells of an AVIF or HEIF grid show is decoded once, so a small file that lists one tile
