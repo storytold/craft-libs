@@ -6,7 +6,8 @@ use crate::contract::{Component, Cx, MeasureCx, PaintUi, Styled as _};
 use crate::list::ThumbAspect;
 use crate::primitives::{HAlign, IconSpec, TextLayout, TextRun, Wrap};
 use crate::style::{
-    ComponentStyle as _, FocusLook, GlyphRole, IconLook, StyleColor, StyleCx, SurfaceKind, SurfaceLook, TextLook, TypeRole, UiTokens, VariantParts,
+    ComponentStyle as _, DataColor, FocusLook, GlyphRole, IconLook, StyleColor, StyleCx, SurfaceKind, SurfaceLook, TextLook, TypeRole, UiTokens,
+    VariantParts,
 };
 use craft_behavior::{Flow, Insets, Metrics, Proposal};
 use craft_theme::{
@@ -457,9 +458,26 @@ pub fn icon_face(cx: &StyleCx<'_>) -> IconFace {
     icon_face_on(cx, &active_parts(cx, look))
 }
 
-/// The on plate, edge and ink of `look`.
+/// The on look of a button on a fill of its host (`StyleCx::on_fill`): the off look inverted, a plate in the host's ink
+/// with the glyph in the ink that reads on that plate, whatever the host's fill is.
+fn on_fill_parts(cx: &StyleCx<'_>) -> VariantParts {
+    let off = cx.variant_look();
+    let host = cx.host_ink(off.text.clone()).off;
+    let (plate, disabled) = (host.rest, host.disabled);
+    let (ink, disabled_ink) = (cx.ink_on(DataColor::new(plate.egui())), cx.ink_on(DataColor::new(disabled.egui())));
+    VariantParts {
+        fill: Stateful::new(plate).off(States::new(plate, plate, plate, disabled)),
+        text: Stateful::new(ink).off(States::new(ink, ink, ink, disabled_ink)),
+        edge: None,
+        ..off
+    }
+}
+
+/// The on plate, edge and ink of `look`. On a fill of its host a look that shows on in the accent takes `on_fill_parts`:
+/// the accent may be that fill, and the off glyph there reads in the brighter ink.
 pub(super) fn active_parts(cx: &StyleCx<'_>, look: ActiveLook) -> VariantParts {
     match look {
+        ActiveLook::Accent | ActiveLook::Indicator | ActiveLook::Ink if cx.on_fill() => on_fill_parts(cx),
         ActiveLook::Accent => on_parts(cx),
         ActiveLook::Pressed => filled_parts(cx, cx.tokens.color.state.pressed, cx.tokens.color.text.normal),
         ActiveLook::Control => filled_parts(cx, cx.tokens.color.surface.control, cx.tokens.color.text.normal),
@@ -500,7 +518,8 @@ pub(crate) fn icon_face_on(cx: &StyleCx<'_>, on: &VariantParts) -> IconFace {
     // (FilmCraft's header pitch) where their faces keep the glyph's square.
     let header_room = if cx.glyph_role() == GlyphRole::Header { cx.tokens.space.gap.tight } else { 0.0 };
     let mut ink = off.text.clone();
-    if let Some(rest) = rest {
+    // On a fill of its host (a selected row) the glyph rests in the ink of that fill: a panel's quiet ink may not read there.
+    if let Some(rest) = rest.filter(|_| !cx.on_fill()) {
         ink.off.rest = cx.color(rest);
     }
     let radius = tile_corners(cx, &off);
