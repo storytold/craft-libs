@@ -156,6 +156,8 @@ pub type FollowHeld = fn(&Context, Id, &CommandChain, Option<&HeldDown>, HeldRun
 pub struct HeldDown {
     /// The key that is down, as its release names it.
     pub key: craft_keymap::Key,
+    /// The window the key went down in: the command can go to an instance in another one.
+    pub viewport: ViewportId,
     /// The key of the binding the press matched: on some layouts not `key`, which is the physical key.
     pub bound: craft_keymap::Key,
     /// The modifiers of the binding the press matched.
@@ -2789,6 +2791,7 @@ pub(crate) fn begin(ctx: &Context) {
                 board.held.retain(|held| held.down.key != key);
                 let down = HeldDown {
                     key,
+                    viewport,
                     bound: hit.trigger.chord().map_or(key, |chord| chord.key),
                     mods: hit.trigger.mods(),
                     double: hit.trigger.press() == Some(PressKind::Double),
@@ -3035,7 +3038,8 @@ pub(crate) fn end(ctx: &Context) {
         let instances = &board.instances;
         let ids = |id: Id| instances.contains(id);
         board.queue.retain(|fired| fired.target.is_some_and(ids));
-        board.held.retain(|held| held.target.is_none_or(ids));
+        // A window that closed with a key down sends no release.
+        board.held.retain(|held| held.target.is_none_or(ids) && live.contains(&held.down.viewport));
         board.followers.retain(|id, _| ids(*id));
         if board.hold_wait.as_ref().is_some_and(|wait| !live.contains(&wait.viewport)) {
             board.hold_wait = None;

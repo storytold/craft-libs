@@ -111,7 +111,17 @@ impl SnapTarget {
     /// A full-height line of `kind` running `along` an axis, at `position` across it: a line along `Axis::Y`
     /// snaps x, a line along `Axis::X` snaps y.
     pub const fn new(along: Axis, position: f64, kind: SnapKind) -> Self {
-        SnapTarget { along, position, kind, span: None, except: None }
+        SnapTarget { along, position, kind, span: None, except: None, pull_extent: None }
+    }
+
+    /// This target pulling only what lies at least partly within `extent` along its line, or touches its end: a guide
+    /// drawn across one page or board only. Unlike [`span`](Self::span) it also holds with
+    /// [`SnapTargets::reach_past_spans`] and shapes no smart guide. A query that gives no extent (a dragged guide) is
+    /// not limited. The ends of `extent` may be given in either order.
+    #[must_use]
+    pub const fn pulls_within(mut self, extent: (f64, f64)) -> Self {
+        self.pull_extent = Some((extent.0.min(extent.1), extent.0.max(extent.1)));
+        self
     }
 
     /// This target without `anchor` of a moved box: that part neither snaps to it nor draws its line. A box dragged
@@ -122,9 +132,9 @@ impl SnapTarget {
         self
     }
 
-    /// Whether `anchor` of a moved box may meet this target; a query without one (a point, a guide) always may.
-    fn takes(&self, anchor: Option<SnapAnchor>) -> bool {
-        anchor.is_none() || self.except != anchor
+    /// Whether `anchor` of a moved box may meet this target.
+    fn takes(&self, anchor: SnapAnchor) -> bool {
+        self.except != Some(anchor)
     }
 }
 
@@ -156,6 +166,9 @@ pub struct SnapTarget {
     pub span: Option<(f64, f64)>,
     /// The part of a moved box this target leaves alone ([`except`](Self::except)); `None` takes every part.
     pub except: Option<SnapAnchor>,
+    /// The extent along its line this target pulls in ([`pulls_within`](Self::pulls_within)); `None` pulls anywhere
+    /// [`span`](Self::span) lets it.
+    pub pull_extent: Option<(f64, f64)>,
 }
 
 /// The line the UI draws for a snap that happened.
@@ -322,12 +335,11 @@ fn extents(r: &Rect, along: Axis) -> ((f64, f64), (f64, f64)) {
 
 /// Whether `target` reaches a point or box spanning `across` on the other axis: a target with a span (a layer's
 /// edge on its page) only where the two overlap, unless `past_spans`; a target without a span, or a query without an
-/// extent, always.
+/// extent, always. The target's own [`pull_extent`](SnapTarget::pull_extent) limits it also with `past_spans`.
 fn reaches(target: &SnapTarget, across: Option<(f64, f64)>, past_spans: bool) -> bool {
-    match (target.span, across) {
-        (Some((a, b)), Some((lo, hi))) if !past_spans => lo <= b && a <= hi,
-        _ => true,
-    }
+    let Some((lo, hi)) = across else { return true };
+    let overlaps = |extent: Option<(f64, f64)>| extent.is_none_or(|(a, b)| lo <= b && a <= hi);
+    overlaps(target.pull_extent) && (past_spans || overlaps(target.span))
 }
 
 /// The line through `target` reaching the snapped object at `a..b` along the line; a target
@@ -405,7 +417,7 @@ impl SnapTargets {
             (Axis::X, r.y1, edge, ys),
             (Axis::X, (r.y0 + r.y1) / 2.0, center, ys),
         ] {
-            self.add(SnapTarget { along, position, kind, span: Some(span), except: None });
+            self.add(SnapTarget { along, position, kind, span: Some(span), except: None, pull_extent: None });
         }
     }
 
@@ -600,24 +612,23 @@ impl SnapTargets {
     }
 
     /// [`nearest_of`](Self::nearest_of) that also takes the query's extent `across` the other axis: a target with a
-    /// span catches only a point or box overlapping that span there; without `across`, or for a target without a
-    /// span, it is `nearest_of`.
+    /// span catches only a point or box overlapping that span there, and a target with a
+    /// [`pull_extent`](SnapTarget::pull_extent) only one inside that extent (with or without a span); without
+    /// `across`, or for a target with neither, it is `nearest_of`.
     pub fn nearest_within(&self, along: Axis, value: f64, across: Option<(f64, f64)>, tolerance: f64, kinds: SnapKinds) -> Option<SnapTarget> {
-        self.nearest_for(None, along, value, across, tolerance, kinds)
+        self.nearest_where(along, value, tolerance, kinds, |t| reaches(t, across, self.past_spans))
     }
 
-    /// [`nearest_within`](Self::nearest_within) for `anchor` of a moved box: only the targets that take it.
-    fn nearest_for(
-        &self,
-        anchor: Option<SnapAnchor>,
-        along: Axis,
-        value: f64,
-        across: Option<(f64, f64)>,
-        tolerance: f64,
-        kinds: SnapKinds,
-    ) -> Option<SnapTarget> {
+    /// [`nearest_of`](Self::nearest_of) for a point or box at `across` on the other axis: a target's span does not limit
+    /// it, as in `nearest_of`, but its [`pull_extent`](SnapTarget::pull_extent) does.
+    pub fn nearest_at(&self, along: Axis, value: f64, across: (f64, f64), tolerance: f64, kinds: SnapKinds) -> Option<SnapTarget> {
+        self.nearest_where(along, value, tolerance, kinds, |t| reaches(t, Some(across), true))
+    }
+
+    /// The nearest target [`nearest_of`](Self::nearest_of) finds among those `catches` accepts.
+    fn nearest_where(&self, along: Axis, value: f64, tolerance: f64, kinds: SnapKinds, catches: impl Fn(&SnapTarget) -> bool) -> Option<SnapTarget> {
         let mut best: Option<(f64, SnapTarget)> = None;
-        let caught = |t: &&SnapTarget| t.along == along && kinds.contains(t.kind) && t.takes(anchor) && reaches(t, across, self.past_spans);
+        let caught = |t: &&SnapTarget| t.along == along && kinds.contains(t.kind) && catches(t);
         for target in self.targets.iter().filter(caught) {
             let distance = (target.position - value).abs();
             if distance > tolerance {
@@ -727,7 +738,8 @@ impl SnapTargets {
             let (_, _, other) = across(along);
             let mut best: Option<f64> = None;
             for (anchor, at) in anchors_of(along) {
-                if let Some(t) = self.nearest_for(Some(anchor), along, at, Some(other), tolerance, kinds) {
+                let catches = |t: &SnapTarget| t.takes(anchor) && reaches(t, Some(other), self.past_spans);
+                if let Some(t) = self.nearest_where(along, at, tolerance, kinds, catches) {
                     let d = t.position - at;
                     if best.is_none_or(|b| d.abs() < b.abs() - TIE) {
                         best = Some(d);
@@ -812,7 +824,7 @@ impl SnapTargets {
                     .filter(|t| {
                         t.along == along
                             && kinds.contains(t.kind)
-                            && t.takes(Some(anchor))
+                            && t.takes(anchor)
                             && reaches(t, Some(other), self.past_spans)
                             && (t.position - moved).abs() < 1e-6
                     })
