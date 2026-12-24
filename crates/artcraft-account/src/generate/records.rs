@@ -159,7 +159,9 @@ impl Records {
         changed.map(drop)
     }
 
-    /// Closes the question whether this picture was started, so that another one can start.
+    /// Closes the question whether this picture was started, so that another one can start. When that
+    /// cannot be written, it holds in this app, and another one asks again, as does this one after a
+    /// restart.
     ///
     /// # Errors
     /// [`ErrorKind::InvalidRequest`] for [`Actor::Automation`], when there is no such question, and
@@ -207,8 +209,8 @@ impl Records {
     ///
     /// # Errors
     /// [`ErrorKind::InvalidRequest`] for [`Actor::Automation`] and for [`Permission::Once`], which goes
-    /// to [`crate::generate::Quote::approve`]. [`ErrorKind::Storage`] when it cannot be written, and
-    /// then nothing is allowed.
+    /// to [`crate::generate::Quote::approve`]. Neither changes the permission. [`ErrorKind::Storage`] when
+    /// it cannot be written. Then no saved permission is in force until the app ends or saves another one.
     pub fn allow(&self, permission: Permission, now: SystemTime, actor: Actor) -> Result<(), Error> {
         only_a_person(actor)?;
         let saved = match permission {
@@ -216,22 +218,17 @@ impl Records {
             Permission::Until(until) => json!({ "kind": "until", "from": unix(now), "until": unix(until) }),
             Permission::Always => json!({ "kind": "always", "from": unix(now) }),
         };
-        self.save("permission", saved)?;
-        self.disk.set_forbidden(false);
-        Ok(())
+        self.disk.change_permission(false, || self.save("permission", saved))
     }
 
-    /// Takes the permission back.
+    /// Takes the saved permission back. An [`crate::generate::Approval`] with [`Permission::Once`] does
+    /// not rest on it, and is still good for its one press.
     ///
     /// # Errors
-    /// [`ErrorKind::Storage`] when the file cannot be written. Until the app ends nothing is allowed
-    /// all the same.
+    /// [`ErrorKind::Storage`] when the file cannot be written. No saved permission is in force all the
+    /// same, until the app ends or saves another one.
     pub fn forbid(&self) -> Result<(), Error> {
-        self.disk.set_forbidden(true);
-        self.save("permission", Value::Null)?;
-        // The file says it from here on, and another window can allow it again.
-        self.disk.set_forbidden(false);
-        Ok(())
+        self.disk.change_permission(true, || self.save("permission", Value::Null))
     }
 
     /// The day this account last saw the notice about low credits, as the app wrote it.

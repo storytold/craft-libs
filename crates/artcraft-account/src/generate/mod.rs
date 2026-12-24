@@ -14,11 +14,12 @@
 //!
 //! - One [`Approval`] sends at most one paid request. When it is not known whether ArtCraft acted on it,
 //!   the result is [`Submitted::Unsure`]. Nothing here sends it again, and no other picture can start
-//!   until the person has answered.
+//!   until the person has answered. A record that cannot be read asks no question and holds up nothing,
+//!   since nobody could answer it. [`JobList::unreadable`] counts it.
 //! - The record of a request is on the disk before the request goes out. When it cannot be written,
 //!   nothing is sent. A crash at any later moment leads to the job or to the question.
-//! - A changed price, account or setting, an older press and a permission that was taken back all stop
-//!   the request.
+//! - A changed price, account or setting, an older press and a saved permission that ended or was taken
+//!   back all stop the request.
 //! - Only the description and the settings are sent. Only [`Actor::Person`] can approve.
 //! - A finished picture is a file before an app gets to place it. This module never deletes a picture.
 //! - No call sends anything while the log records whole addresses (`ureq::util` at trace level) or raw
@@ -100,7 +101,8 @@ impl Generator {
         self.run(cancel, |inner, _| inner.read_models())
     }
 
-    /// Asks what a picture with these settings costs. The description and the session are not sent.
+    /// Asks what a picture with these settings costs. No description is sent, and the price is asked for
+    /// without the session. A generator that has read no model list yet reads it first, with the session.
     ///
     /// # Errors
     /// [`ErrorKind::InvalidRequest`] when the last model list does not have these settings, and then the

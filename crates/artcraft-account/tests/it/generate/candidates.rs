@@ -86,6 +86,17 @@ fn a_job_that_another_picture_has_is_no_candidate() {
 }
 
 #[test]
+fn a_candidate_answers_only_the_question_it_was_found_for() {
+    let studio = Studio::new();
+    let (one, two) = (studio.write(json!({})), studio.write(json!({ "id": "2".repeat(32) })));
+    studio.always(RECENT, || recent_jobs(&[recent("needle_job", 1)]));
+    let candidate = look(&studio, &one).unwrap().found.remove(0);
+    assert_eq!(studio.generator.adopt(&two, &candidate, Actor::Person).unwrap_err().kind, ErrorKind::InvalidRequest);
+    assert_eq!((studio.state(&one), studio.state(&two)), (JobState::Unsure, JobState::Unsure));
+    studio.generator.adopt(&one, &candidate, Actor::Person).unwrap();
+}
+
+#[test]
 fn an_adopted_job_is_followed_to_its_picture() {
     let studio = Studio::new();
     let id = studio.write(json!({}));

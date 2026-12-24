@@ -37,6 +37,8 @@ pub struct Candidates {
 #[derive(Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Candidate {
+    /// The picture it was found for.
+    picture: JobId,
     job: String,
     pub model_name: Option<String>,
     /// In Unix seconds, by ArtCraft's clock.
@@ -68,9 +70,13 @@ impl Generator {
     ///
     /// # Errors
     /// [`ErrorKind::InvalidRequest`] for [`Actor::Automation`], when there is no question, while the
-    /// request is on its way, and when another picture already has this job.
+    /// request is on its way, when the candidate was found for another picture, and when another picture
+    /// already has this job.
     pub fn adopt(&self, id: &JobId, candidate: &Candidate, actor: Actor) -> Result<Job, Error> {
         only_a_person(actor)?;
+        if candidate.picture != *id {
+            return Err(Error::new(ErrorKind::InvalidRequest, "this job was found for another picture"));
+        }
         let records = &self.inner.records;
         if taken(&records.disk.records()?.kept.iter().map(|kept| &kept.record).collect::<Vec<_>>()).contains(candidate.job.as_str()) {
             return Err(Error::new(ErrorKind::InvalidRequest, "another picture already has this job"));
@@ -105,7 +111,7 @@ impl Inner {
         let taken = taken(&records);
         let jobs = reply.body.get("jobs").and_then(Value::as_array).into_iter().flatten();
         let found = jobs
-            .filter_map(|entry| Candidate::read(entry, record.settings.model.as_str()))
+            .filter_map(|entry| Candidate::read(entry, record))
             .filter(|candidate| window.contains(&candidate.created_at) && !taken.contains(candidate.job.as_str()))
             .collect();
         let balance_now = core.credits(&self.signed.session).ok().map(|credits| credits.total);
@@ -115,12 +121,13 @@ impl Inner {
 
 impl Candidate {
     /// `None` for a job of another model and for an entry that cannot be used.
-    fn read(entry: &Value, model: &str) -> Option<Self> {
+    fn read(entry: &Value, record: &Record) -> Option<Self> {
         let text = |path: &str| entry.pointer(path).and_then(Value::as_str).filter(|text| !text.is_empty());
-        if text("/request/maybe_model_type").is_some_and(|theirs| theirs != model) {
+        if text("/request/maybe_model_type").is_some_and(|theirs| theirs != record.settings.model.as_str()) {
             return None;
         }
         Some(Self {
+            picture: record.id.clone(),
             job: token(entry.get("job_token"))?,
             model_name: text("/request/maybe_model_title").map(|name| for_one_line(name, MAX_NAME)).filter(|name| !name.is_empty()),
             created_at: text("/created_at")?.parse::<Timestamp>().ok()?.as_second(),

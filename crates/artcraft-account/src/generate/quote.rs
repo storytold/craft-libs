@@ -103,8 +103,9 @@ impl Approval {
         if recent { self.is_allowed() } else { Err(NotSent::ApprovalTooOld) }
     }
 
-    /// Whether the person still allows it.
-    pub(super) fn is_allowed(&self) -> Result<(), NotSent> {
+    /// Whether the person still allows it. A permission for this press alone is not a saved one, so it
+    /// cannot be taken back.
+    fn is_allowed(&self) -> Result<(), NotSent> {
         let allowed = self.once || self.quote.records.permission(self.quote.clock.date()).is_some();
         if allowed { Ok(()) } else { Err(NotSent::NoPermission) }
     }

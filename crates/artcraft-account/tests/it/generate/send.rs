@@ -312,6 +312,55 @@ fn an_approval_lasts_a_minute_by_both_clocks() {
         assert_eq!(studio.submit(approval).unwrap_err(), NotSent::ApprovalTooOld);
         assert_eq!(studio.server.count(), before, "nothing at all is asked");
     }
+
+    // The minute ends while ArtCraft is asked.
+    for path in [CHECK, COST, CREDITS] {
+        let studio = Studio::new();
+        let approval = studio.approval();
+        let clock = studio.clock.clone();
+        studio.answer(move |request| {
+            if request.path == path {
+                clock.pause(Duration::from_secs(61), None);
+            }
+            None
+        });
+        assert_eq!(studio.submit(approval).unwrap_err(), NotSent::ApprovalTooOld, "{path}");
+        assert_eq!((studio.paid(), studio.records.jobs().unwrap().jobs.len()), (0, 0), "{path}");
+    }
+}
+
+#[test]
+fn an_approval_for_one_time_does_not_rest_on_the_saved_permission() {
+    let studio = Studio::new();
+    studio.records.allow(Permission::Always, studio.clock.date(), Actor::Person).unwrap();
+    let approval = studio.approval();
+    studio.records.forbid().unwrap();
+    assert!(matches!(studio.submit(approval).unwrap(), Submitted::Started(_)));
+    assert_eq!(studio.paid(), 1);
+}
+
+#[test]
+fn the_longest_description_fits_into_the_record() {
+    let studio = Studio::new();
+    studio.answer(|request| match request.path.as_str() {
+        MODELS => {
+            let mut long = model("nano_banana_3");
+            long["text_prompt_max_length"] = json!(300_000);
+            Some(model_list(&[long]))
+        }
+        GENERATE => Some(Reply::Raw(Vec::new())),
+        _ => None,
+    });
+    assert_eq!(studio.generator.models(&CancelToken::new()).unwrap()[0].description_limit, Some(30_000));
+    let quote = studio.quote();
+    let over = quote.approve(&"a".repeat(30_002), Some(Permission::Once), Actor::Person).unwrap_err();
+    assert_eq!(over, NotSent::BadDescription { over_by: Some(2) });
+    // No character takes more room in the file than this one.
+    let approval = quote.approve(&"\u{1}".repeat(30_000), Some(Permission::Once), Actor::Person).unwrap();
+    let Submitted::Unsure(job) = studio.submit(approval).unwrap() else { panic!("unsure") };
+    assert_eq!(studio.records.jobs().unwrap().unreadable, 0);
+    assert_eq!(studio.press().unwrap_err(), NotSent::Unanswered(job.id));
+    assert_eq!(studio.paid(), 1);
 }
 
 #[test]

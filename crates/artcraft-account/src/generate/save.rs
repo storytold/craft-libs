@@ -66,11 +66,11 @@ impl Inner {
                 break Privacy::Failed;
             }
         };
-        self.change_run(id, |run| run.marked = true);
         self.records.disk.change(id, |record| {
             record.private = private;
             Ok(())
         })?;
+        self.change_run(id, |run| run.marked = true);
         Ok(())
     }
 
@@ -81,23 +81,31 @@ impl Inner {
     }
 
     /// Downloads the picture and writes it into `folder`, or into the account's own one. Returns why
-    /// there is no file, once that is in the record.
-    pub(super) fn save(&self, id: &JobId, address: Option<Secret>, folder: Option<&Path>, cancel: &CancelToken) -> Result<Option<Error>, Error> {
+    /// there is no file, once that is in the record. A picture that was written while its record could
+    /// not be changed is not downloaded again, unless the person asks for a new copy.
+    pub(super) fn save(
+        &self,
+        id: &JobId,
+        address: Option<Secret>,
+        folder: Option<&Path>,
+        new_copy: bool,
+        cancel: &CancelToken,
+    ) -> Result<Option<Error>, Error> {
         let record = self.records.disk.known(id)?.record;
-        let folder = folder.unwrap_or(&self.records.pictures);
-        let result = match self.download(&record, address, cancel) {
-            Ok(picture) => {
-                let base = format!("Picture {}", local_time(record.pressed_at));
-                write_picture(self.records.disk.fs(), folder, &base, &picture).map_err(|error| (SaveProblem::Disk, error))
-            }
-            Err(error) if matches!(error.kind, ErrorKind::Cancelled | ErrorKind::Auth | ErrorKind::Internal) => return Err(error),
-            Err(error) => Err((SaveProblem::Download, error)),
+        let written = self.run_of(id).file.filter(|file| file.is_file());
+        let has_written = written.is_some();
+        let result = match written {
+            Some(file) if !new_copy => Ok(file),
+            _ => self.download_into(&record, address, folder.unwrap_or(&self.records.pictures), cancel)?,
         };
-        self.change_run(id, |run| run.saved = true);
         let (file, problem) = match result {
             Ok(file) => (Some(file), None),
             Err(problem) => (None, Some(problem)),
         };
+        if file.is_some() {
+            self.change_run(id, |run| run.file.clone_from(&file));
+        }
+        let is_saved = file.is_some();
         self.records.disk.change(id, |record| {
             if file.is_some() {
                 (record.stage, record.file, record.save_problem) = (Stage::Saved, file, None);
@@ -106,7 +114,33 @@ impl Inner {
             }
             Ok(())
         })?;
+        self.change_run(id, |run| {
+            // Without a new copy, the next call puts the one that was written before into the record.
+            run.saved = is_saved || !has_written;
+            if is_saved {
+                run.file = None;
+            }
+        });
         Ok(problem.map(|(_, error)| error))
+    }
+
+    /// Downloads the picture and writes it into `folder`. The outer error says nothing about the picture:
+    /// the call was stopped or could not ask.
+    fn download_into(
+        &self,
+        record: &Record,
+        address: Option<Secret>,
+        folder: &Path,
+        cancel: &CancelToken,
+    ) -> Result<Result<PathBuf, (SaveProblem, Error)>, Error> {
+        match self.download(record, address, cancel) {
+            Ok(picture) => {
+                let base = format!("Picture {}", local_time(record.pressed_at));
+                Ok(write_picture(self.records.disk.fs(), folder, &base, &picture).map_err(|error| (SaveProblem::Disk, error)))
+            }
+            Err(error) if matches!(error.kind, ErrorKind::Cancelled | ErrorKind::Auth | ErrorKind::Internal) => Err(error),
+            Err(error) => Ok(Err((SaveProblem::Download, error))),
+        }
     }
 
     fn download(&self, record: &Record, known: Option<Secret>, cancel: &CancelToken) -> Result<PictureFile, Error> {

@@ -151,6 +151,9 @@ match generator.submit(approval, &cancel)? {
 - An approval works once, for 60 seconds, and for the price, the account and the settings of its quote.
 - `Submitted::Unsure` means that the answer was lost or says nothing about the credits. No other picture can start
   until the person says which job it is (`Generator::adopt`) or goes on without it (`Records::allow_new_try`).
+- A record that cannot be read stays as it is and does not hold up the next picture. `JobList::unreadable` counts
+  these, so an app can tell the person.
+- `Records::forbid` takes a saved permission back. An approval with `Permission::Once` does not need one.
 - Call `Generator::unfinished` when the app starts and after signing in, and `follow` each job it lists. A picture is
   marked private before it is downloaded. When marking fails, the picture is saved and `Job::private` is `Failed`.
 - One picture is made at a time, across all windows of the app. After `Records::stop_waiting` another one can start,

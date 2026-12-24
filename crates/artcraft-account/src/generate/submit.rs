@@ -43,11 +43,14 @@ impl Generator {
         nothing_is_open(disk)?;
         let balance = self.still_true(&approval, cancel)?;
         let id = JobId::random().ok_or_else(|| NotSent::Record(Error::new(ErrorKind::Internal, "the system gave no random numbers")))?;
-        // The person can take the permission back during the questions above.
-        approval.is_allowed()?;
-        cancel.check().map_err(|_| NotSent::Cancelled)?;
+        // The questions above take time, and so does the disk.
+        still_wanted(&approval, cancel)?;
         let record = self.first_record(id, &approval, balance);
         let _job = start_record(disk, &record)?;
+        if let Err(refused) = still_wanted(&approval, cancel) {
+            disk.delete(&record.id);
+            return Err(refused);
+        }
         let body = generate_body(&record);
         let answer = self.inner.signed.core.http.post_once(GENERATE, &body, &self.inner.signed.session);
         self.note(record, answer)
@@ -135,6 +138,12 @@ impl Generator {
             Once::Unsure => unsure(),
         })
     }
+}
+
+/// The press is recent enough, and the person has neither stopped it nor taken the permission back.
+fn still_wanted(approval: &Approval, cancel: &CancelToken) -> Result<(), NotSent> {
+    approval.is_good()?;
+    cancel.check().map_err(|_| NotSent::Cancelled)
 }
 
 /// An error of a question about the price or the balance.

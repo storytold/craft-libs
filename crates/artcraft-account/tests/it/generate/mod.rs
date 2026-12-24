@@ -160,6 +160,24 @@ impl Studio {
         serde_json::from_slice(&std::fs::read(self.dir().join(format!("{}.json", id.as_str()))).unwrap()).unwrap()
     }
 
+    /// From the first question for `path` on, the record of `id` cannot be read. The result undoes that
+    /// and has to be called. `answer` is given for `path`, and the usual answer elsewhere.
+    fn unreadable_during(&self, id: &JobId, path: &'static str, answer: fn() -> Option<Reply>) -> impl FnOnce() {
+        let file = self.dir().join(format!("{}.json", id.as_str()));
+        let whole = Arc::new(Mutex::new(None));
+        let (theirs, kept) = (file.clone(), Arc::clone(&whole));
+        self.answer(move |request| {
+            if request.path != path {
+                return None;
+            }
+            let bytes = std::fs::read(&theirs).unwrap();
+            std::fs::write(&theirs, "{").unwrap();
+            kept.lock().unwrap().get_or_insert(bytes);
+            answer()
+        });
+        move || std::fs::write(file, whole.lock().unwrap().take().unwrap()).unwrap()
+    }
+
     fn state(&self, id: &JobId) -> JobState {
         self.records.job(id).unwrap().unwrap().state
     }

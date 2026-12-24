@@ -8,6 +8,9 @@ use std::fmt;
 
 /// The longest description, in characters, for a model without a limit of its own.
 pub const MAX_DESCRIPTION: usize = 10_000;
+/// The longest description of any model, in characters. One character takes up to six bytes in the
+/// record of a picture, and the whole record has to fit into its file.
+const LONGEST_DESCRIPTION: usize = 30_000;
 /// The models this module offers. ArtCraft returns the credits of their failed jobs.
 const OFFERED: [&str; 2] = ["nano_banana_2p1", "nano_banana_3"];
 /// Longer than the name of any model.
@@ -125,7 +128,8 @@ pub struct Model {
     pub sizes: Vec<Size>,
     /// One of `sizes`.
     pub default_size: Size,
-    /// In characters. [`MAX_DESCRIPTION`] holds when there is none.
+    /// In characters, and at most 30,000, also when ArtCraft takes more. [`MAX_DESCRIPTION`] holds when
+    /// there is none.
     pub description_limit: Option<usize>,
 }
 
@@ -148,7 +152,7 @@ impl Model {
             default_shape,
             sizes,
             default_size,
-            description_limit: limit.and_then(|limit| usize::try_from(limit).ok()),
+            description_limit: limit.map(|limit| usize::try_from(limit).unwrap_or(usize::MAX).min(LONGEST_DESCRIPTION)),
         })
     }
 

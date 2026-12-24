@@ -47,6 +47,54 @@ fn a_picture_that_cannot_be_made_private_is_saved_all_the_same() {
 }
 
 #[test]
+fn a_mark_that_is_not_in_the_record_is_made_again() {
+    let (studio, id) = Studio::finished(only(PRIVATE, || status(500)));
+    assert_eq!(studio.advance(&id).unwrap().job.private, Privacy::Failed);
+    let next_start = studio.restarted();
+    let mend = studio.unreadable_during(&id, PRIVATE, || None);
+    assert_eq!(next_start.advance(&id, &CancelToken::new()).unwrap_err().kind, ErrorKind::Damaged);
+    mend();
+    studio.answer(|_| None);
+    assert_eq!(next_start.advance(&id, &CancelToken::new()).unwrap().job.private, Privacy::Private);
+}
+
+#[test]
+fn a_saved_picture_that_is_not_in_the_record_is_not_downloaded_again() {
+    let studio = Studio::new();
+    let id = studio.started().id;
+    let mend = studio.unreadable_during(&id, FILE, || None);
+    assert_eq!(studio.advance(&id).unwrap_err().kind, ErrorKind::Damaged);
+    mend();
+    studio.answer(|_| None);
+    let JobState::Ready { file } = studio.advance(&id).unwrap().job.state else { panic!("saved") };
+    assert_eq!((studio.pictures().len(), studio.asked(FILE)), (1, 1));
+    assert_eq!(file.canonicalize().unwrap(), studio.pictures()[0].canonicalize().unwrap());
+
+    // The person asks for another copy, and each one is downloaded, also after one that is not in the record.
+    let chosen = studio.folder.path().join("chosen");
+    let mend = studio.unreadable_during(&id, FILE, || None);
+    assert_eq!(studio.again(&id, Some(&chosen)).unwrap_err().kind, ErrorKind::Damaged);
+    mend();
+    studio.answer(|_| None);
+    studio.again(&id, None).unwrap();
+    assert_eq!((files_in(&chosen).len(), studio.pictures().len(), studio.asked(FILE)), (1, 2, 3));
+}
+
+#[test]
+fn a_new_copy_that_fails_does_not_lose_the_picture_that_was_written() {
+    let studio = Studio::new();
+    let id = studio.started().id;
+    let mend = studio.unreadable_during(&id, FILE, || None);
+    assert_eq!(studio.advance(&id).unwrap_err().kind, ErrorKind::Damaged);
+    mend();
+    studio.always(FILE, || status(404));
+    assert!(studio.again(&id, None).is_err());
+    let asked = studio.asked(FILE);
+    assert!(matches!(studio.advance(&id).unwrap().job.state, JobState::Ready { .. }));
+    assert_eq!((studio.pictures().len(), studio.asked(FILE)), (1, asked));
+}
+
+#[test]
 fn a_second_try_can_make_it_private() {
     let tries = AtomicUsize::new(0);
     let (studio, id) = Studio::finished(move |request| (request.path == PRIVATE && tries.fetch_add(1, Ordering::SeqCst) == 0).then(|| status(502)));

@@ -84,6 +84,8 @@ fn a_record_that_cannot_be_used_is_counted_and_left_as_it_is() {
         assert!(studio.records.stop_waiting(&id).is_err());
         assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
     }
+    studio.started();
+    assert_eq!(studio.paid(), 1, "it holds up nothing");
 }
 
 #[test]

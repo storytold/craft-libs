@@ -19,7 +19,7 @@ const CHANGE_LOCK: &str = "change.lock";
 /// How long to wait for another window to release a lock.
 const LOCK_WAIT: Duration = Duration::from_secs(2);
 const LOCK_POLL: Duration = Duration::from_millis(10);
-/// More than any record needs.
+/// A larger file is not read, and a larger record is not written.
 const MAX_RECORD: u64 = 256 * 1024;
 /// How long the record of a removed row is kept after its last change.
 const REMOVED_KEPT: Duration = Duration::from_secs(30 * 24 * 60 * 60);
@@ -33,16 +33,27 @@ pub(super) struct Disk {
     account: String,
     fs: FileSystem,
     memory: Mutex<Memory>,
+    /// Held while the permission changes.
+    permission: Mutex<()>,
 }
 
 #[derive(Default)]
 struct Memory {
     /// Records that are newer than their file, since the write failed. `None` is a record that
     /// could not be deleted.
-    newer: BTreeMap<JobId, Option<Record>>,
+    newer: BTreeMap<JobId, Option<Newer>>,
     percent: HashMap<JobId, u8>,
-    /// The permission was taken back and the file may still have it.
+    /// The last change of the permission failed. The file may still have an old one.
     forbidden: bool,
+    /// How many calls are taking the permission back.
+    taking_back: usize,
+}
+
+/// A record that could not be written.
+struct Newer {
+    record: Record,
+    /// What the file had when it was last read for a change. `None` when it had no usable record.
+    from: Option<Record>,
 }
 
 /// A record and whether it is newer than its file.
@@ -81,7 +92,13 @@ impl Disk {
         static OPEN: Mutex<BTreeMap<PathBuf, Arc<Disk>>> = Mutex::new(BTreeMap::new());
         let dir = settled(dir);
         let mut open = OPEN.lock().unwrap_or_else(PoisonError::into_inner);
-        let new = || Self { dir: dir.clone(), account: account.to_owned(), fs: fs.unwrap_or_else(|| Arc::new(RealFs)), memory: Mutex::default() };
+        let new = || Self {
+            dir: dir.clone(),
+            account: account.to_owned(),
+            fs: fs.unwrap_or_else(|| Arc::new(RealFs)),
+            memory: Mutex::default(),
+            permission: Mutex::default(),
+        };
         Arc::clone(open.entry(dir.clone()).or_insert_with(|| Arc::new(new())))
     }
 
@@ -106,7 +123,7 @@ impl Disk {
     }
 
     fn open_lock(&self, file: &Path) -> io::Result<File> {
-        create_private_folder(&self.dir)?;
+        create_private_folder(self.fs(), &self.dir)?;
         OpenOptions::new().read(true).write(true).create(true).truncate(false).open(file)
     }
 
@@ -174,10 +191,14 @@ impl Disk {
 
     /// The newest copy of a record.
     fn current(&self, memory: &Memory, id: &JobId) -> Result<Option<Kept>, Error> {
-        let on_disk = self.read_file(id);
+        Self::newest(memory, id, self.read_file(id))
+    }
+
+    /// The newest copy of a record whose file has `on_disk`.
+    fn newest(memory: &Memory, id: &JobId, on_disk: Result<Option<Record>, Error>) -> Result<Option<Kept>, Error> {
         Ok(match memory.newer.get(id) {
             Some(None) => None,
-            Some(Some(newer)) => Some(newest(newer, on_disk.ok().flatten())),
+            Some(Some(newer)) => Some(Kept { record: newer.with(on_disk.ok().flatten().as_ref()), unsaved: true }),
             None => on_disk?.map(|record| Kept { record, unsaved: false }),
         })
     }
@@ -216,11 +237,13 @@ impl Disk {
         Ok(listed)
     }
 
-    /// Writes the first record of a job. A record that may not last through a power failure counts as
-    /// not written, and is taken away again.
+    /// Writes the first record of a job. When its file or the folder cannot be flushed, the record counts
+    /// as not written and is taken away again. A file system that has no way to flush a folder is no
+    /// failure, as in [`craft_atomic`]. A power failure there can still take a new record.
     pub fn create(&self, record: &Record) -> Result<(), Error> {
         let file = self.record_file(&record.id);
-        let error = match private().write_new_custom(self.fs(), &file, record.to_json().as_bytes()) {
+        let text = text_of(record).map_err(|error| storage("write", &error))?;
+        let error = match private().write_new_custom(self.fs(), &file, text.as_bytes()) {
             Ok(()) => return Ok(()),
             Err(error) => error,
         };
@@ -232,7 +255,7 @@ impl Disk {
 
     /// Keeps a record whose file was lost or damaged, to write it again.
     pub fn keep(&self, record: Record) {
-        self.memory().newer.insert(record.id.clone(), Some(record));
+        self.memory().newer.insert(record.id.clone(), Some(Newer { record, from: None }));
     }
 
     /// Reads the record again, changes it and writes it. A change that cannot be written stays in
@@ -240,7 +263,13 @@ impl Disk {
     pub fn change(&self, id: &JobId, change: impl FnOnce(&mut Record) -> Result<(), Error>) -> Result<Kept, Error> {
         let lock = self.lock_change();
         let mut memory = self.memory();
-        let before = self.current(&memory, id)?.ok_or_else(no_such_job)?;
+        let on_disk = self.read_file(id);
+        let from = match &on_disk {
+            Ok(record) => record.clone(),
+            // What the file had is still known from the change before this one.
+            Err(_) => memory.newer.get(id).and_then(|newer| newer.as_ref()?.from.clone()),
+        };
+        let before = Self::newest(&memory, id, on_disk)?.ok_or_else(no_such_job)?;
         let mut record = before.record.clone();
         change(&mut record)?;
         if record == before.record && !before.unsaved {
@@ -248,7 +277,7 @@ impl Disk {
         }
         let unsaved = lock.is_err() || self.write(&record).is_err();
         if unsaved {
-            memory.newer.insert(id.clone(), Some(record.clone()));
+            memory.newer.insert(id.clone(), Some(Newer { record: record.clone(), from }));
         } else {
             memory.newer.remove(id);
         }
@@ -256,7 +285,7 @@ impl Disk {
     }
 
     fn write(&self, record: &Record) -> io::Result<()> {
-        private().atomic_write_custom(self.fs(), RenameRetry::platform(), &self.record_file(&record.id), record.to_json().as_bytes())
+        private().atomic_write_custom(self.fs(), RenameRetry::platform(), &self.record_file(&record.id), text_of(record)?.as_bytes())
     }
 
     /// Tries again to write what is only in memory.
@@ -268,8 +297,8 @@ impl Disk {
             return;
         };
         let mut memory = self.memory();
-        let written = |id: &JobId, newer: &Option<Record>| match newer {
-            Some(record) => self.write(&newest(record, self.read_file(id).ok().flatten()).record).is_ok(),
+        let written = |id: &JobId, newer: &Option<Newer>| match newer {
+            Some(newer) => self.write(&newer.with(self.read_file(id).ok().flatten().as_ref())).is_ok(),
             None => self.delete_file(id),
         };
         memory.newer.retain(|id, newer| !written(id, newer));
@@ -340,12 +369,23 @@ impl Disk {
         kept.record.to_job(kept.record.state(on_its_way, percent), kept.unsaved)
     }
 
-    pub fn set_forbidden(&self, forbidden: bool) {
-        self.memory().forbidden = forbidden;
+    /// Runs `save`, which writes another permission. Nothing is allowed after it failed, until another one
+    /// works. With `at_once` nothing is allowed while it runs either.
+    pub fn change_permission(&self, at_once: bool, save: impl FnOnce() -> Result<(), Error>) -> Result<(), Error> {
+        // Before the wait for another change, which can take as long as the disk does.
+        self.memory().taking_back += usize::from(at_once);
+        let _alone = self.permission.lock().unwrap_or_else(PoisonError::into_inner);
+        let saved = save();
+        let mut memory = self.memory();
+        // The file says it from here on, also when another window changes it.
+        memory.forbidden = saved.is_err();
+        memory.taking_back -= usize::from(at_once);
+        saved
     }
 
     pub fn is_forbidden(&self) -> bool {
-        self.memory().forbidden
+        let memory = self.memory();
+        memory.forbidden || memory.taking_back > 0
     }
 
     /// Reads, changes and writes a small file of this folder. `change` gets no bytes when there is no
@@ -370,19 +410,32 @@ impl Disk {
     }
 }
 
-/// `newer` could not be written. Another window may have changed the file since then.
-fn newest(newer: &Record, on_disk: Option<Record>) -> Kept {
-    let unsaved = |record| Kept { record, unsaved: true };
-    let Some(on_disk) = on_disk else {
-        return unsaved(newer.clone());
-    };
-    let mut record = if on_disk.progress() > newer.progress() { on_disk.clone() } else { newer.clone() };
-    record.waiting = newer.waiting && on_disk.waiting;
-    record.removed = newer.removed || on_disk.removed;
-    if newer.private == Privacy::Private || on_disk.private == Privacy::Private {
-        record.private = Privacy::Private;
+impl Newer {
+    /// This record together with what another window wrote into the file since then.
+    fn with(&self, on_disk: Option<&Record>) -> Record {
+        let newer = &self.record;
+        let Some(on_disk) = on_disk else {
+            return newer.clone();
+        };
+        // A file that is still at the stage this record came from is the older one, also when its stage
+        // is a later one: a job that failed can go on. It can also fail again, for another reason.
+        let place = |record: &Record| (record.stage, record.failure, record.missing_since);
+        let moved = self.from.as_ref().is_none_or(|from| place(from) != place(on_disk));
+        let mut record = if moved && on_disk.progress() > newer.progress() { on_disk.clone() } else { newer.clone() };
+        record.waiting = newer.waiting && on_disk.waiting;
+        record.removed = newer.removed || on_disk.removed;
+        if newer.private == Privacy::Private || on_disk.private == Privacy::Private {
+            record.private = Privacy::Private;
+        }
+        record
     }
-    unsaved(record)
+}
+
+/// The text of a record's file. A record that is too large to be read again is an error.
+fn text_of(record: &Record) -> io::Result<String> {
+    let text = record.to_json();
+    let fits = u64::try_from(text.len()).is_ok_and(|len| len <= MAX_RECORD);
+    if fits { Ok(text) } else { Err(io::ErrorKind::FileTooLarge.into()) }
 }
 
 fn private() -> WriteOptions {
@@ -396,13 +449,37 @@ fn read_up_to(file: &Path, limit: u64) -> io::Result<Option<Vec<u8>>> {
     Ok((u64::try_from(bytes.len()).unwrap_or(u64::MAX) <= limit).then_some(bytes))
 }
 
-/// Creates the folder for this person alone.
-fn create_private_folder(dir: &Path) -> io::Result<()> {
+/// Creates the folder, and those above it that are not there, for this person alone. Each new one is
+/// flushed into the folder that holds it, since a power failure could otherwise take the records too.
+fn create_private_folder(disk: &dyn AtomicFs, dir: &Path) -> io::Result<()> {
+    #[cfg_attr(not(unix), allow(unused_mut))]
     let mut builder = DirBuilder::new();
-    builder.recursive(true);
     #[cfg(unix)]
     std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-    builder.create(dir)
+    // A path that is not absolute ends in an empty one.
+    let is_named = |dir: &Path| !dir.as_os_str().is_empty();
+    let missing: Vec<&Path> = dir.ancestors().take_while(|dir| is_named(dir) && !dir.is_dir()).collect();
+    for dir in missing.into_iter().rev() {
+        let created = match builder.create(dir) {
+            Ok(()) => true,
+            // Another window was faster.
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists && dir.is_dir() => false,
+            Err(error) => return Err(error),
+        };
+        let parent = dir.parent().filter(|parent| is_named(parent)).unwrap_or(Path::new("."));
+        let Err(error) = disk.sync_dir(parent) else {
+            continue;
+        };
+        // The same file systems as in `Disk::create` have no way to do this.
+        if !matches!(error.kind(), io::ErrorKind::Unsupported | io::ErrorKind::InvalidInput) {
+            if created {
+                // The next try creates and flushes it again.
+                let _ = fs::remove_dir(dir);
+            }
+            return Err(error);
+        }
+    }
+    Ok(())
 }
 
 /// One spelling for each folder, whether it is there yet or not.

@@ -12,7 +12,11 @@ use crate::{
 };
 use craft_suite_account::Secret;
 use serde_json::Value;
-use std::{path::Path, sync::PoisonError, time::Duration};
+use std::{
+    path::{Path, PathBuf},
+    sync::PoisonError,
+    time::Duration,
+};
 
 /// How long to wait while another window works on the job.
 const ELSEWHERE: Duration = Duration::from_secs(5);
@@ -26,7 +30,7 @@ const MISSING_FOR: i64 = 24 * 60 * 60;
 const MISSING_ANSWERS: u32 = 3;
 
 /// What a [`Generator`] tried for one job.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Default)]
 pub(super) struct Run {
     /// When this generator asked for the first time.
     first: Option<Duration>,
@@ -35,10 +39,12 @@ pub(super) struct Run {
     empty: u32,
     /// A job that was given up was asked about once more.
     asked_missing: bool,
-    /// Marking private came to an end.
+    /// Marking private came to an end, and the record says how.
     pub marked: bool,
-    /// Saving came to an end.
+    /// Saving came to an end, and the record says how.
     pub saved: bool,
+    /// The picture that was written while its record could not be changed.
+    pub file: Option<PathBuf>,
 }
 
 /// Where a job is after one piece of work.
@@ -58,9 +64,9 @@ impl Generator {
     /// # Errors
     /// [`ErrorKind::Auth`] when the session has ended, [`ErrorKind::OtherAccount`] when it belongs to
     /// another account by now, [`ErrorKind::Gone`] and [`ErrorKind::Damaged`] when there is no usable
-    /// record, and the errors of a request. The record stays as it was, and [`Self::pause_after`] says
-    /// when to call again. A download or a file that failed is no error but a
-    /// [`JobState::Finished`] with the reason.
+    /// record, and the errors of a request. The record keeps what was done before the error: a picture can
+    /// be saved when marking it private gave one. [`Self::pause_after`] says when to call again. A
+    /// download or a file that failed is no error but a [`JobState::Finished`] with the reason.
     pub fn advance(&self, id: &JobId, cancel: &CancelToken) -> Result<Advanced, Error> {
         let id = id.clone();
         self.run(cancel, move |inner, cancel| {
@@ -161,8 +167,8 @@ fn not_finished() -> Error {
 }
 
 impl Inner {
-    fn run_of(&self, id: &JobId) -> Run {
-        self.runs.lock().unwrap_or_else(PoisonError::into_inner).get(id).copied().unwrap_or_default()
+    pub(super) fn run_of(&self, id: &JobId) -> Run {
+        self.runs.lock().unwrap_or_else(PoisonError::into_inner).get(id).cloned().unwrap_or_default()
     }
 
     /// Changes what is known about the tries, and returns it.
@@ -170,7 +176,7 @@ impl Inner {
         let mut runs = self.runs.lock().unwrap_or_else(PoisonError::into_inner);
         let run = runs.entry(id.clone()).or_default();
         change(run);
-        *run
+        run.clone()
     }
 
     /// The job for a caller that holds its lock.
@@ -237,7 +243,7 @@ impl Inner {
             }
             Stage::Finished | Stage::Saved => {
                 self.same_account()?;
-                if let Some(error) = self.save(id, None, folder, cancel)? {
+                if let Some(error) = self.save(id, None, folder, true, cancel)? {
                     return Err(error);
                 }
             }
@@ -319,13 +325,15 @@ impl Inner {
     /// Finished, and without a picture. That happens when the session is not the one of the job.
     fn no_picture(&self, record: &Record) -> Result<Option<Duration>, Error> {
         self.is_ours(&self.signed.check()?)?;
-        let run = self.change_run(&record.id, |run| run.empty += 1);
-        let given_up = run.empty >= EMPTY_ANSWERS;
+        let empty = self.run_of(&record.id).empty.saturating_add(1);
+        let given_up = empty >= EMPTY_ANSWERS;
         self.goes_on(&record.id, |record| {
             if given_up {
                 record.save_problem = Some(SaveProblem::Download);
             }
         })?;
+        // The last answer counts once the record says so. Otherwise nobody would ask again.
+        self.change_run(&record.id, |run| run.empty = empty);
         Ok((!given_up).then(|| self.pause(record)))
     }
 
@@ -356,7 +364,7 @@ impl Inner {
         let marked = if mark { self.mark(id, cancel) } else { Ok(()) };
         cancel.check()?;
         if record.stage == Stage::Finished && !run.saved {
-            self.save(id, address, folder, cancel)?;
+            self.save(id, address, folder, false, cancel)?;
         }
         marked.map(|()| None)
     }

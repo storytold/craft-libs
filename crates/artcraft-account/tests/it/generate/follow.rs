@@ -306,6 +306,24 @@ fn a_finished_job_without_a_picture_is_asked_a_few_times() {
 }
 
 #[test]
+fn the_last_answer_without_a_picture_counts_once_it_is_in_the_record() {
+    fn empty() -> Reply {
+        job(json!({ "status": "complete_success" }), Value::Null)
+    }
+    let studio = Studio::new();
+    let id = studio.started().id;
+    studio.always(JOB, empty);
+    for _ in 0..4 {
+        studio.advance(&id).unwrap();
+    }
+    let mend = studio.unreadable_during(&id, JOB, || Some(empty()));
+    assert_eq!(studio.fails(&id), ErrorKind::Damaged);
+    mend();
+    studio.always(JOB, empty);
+    assert_eq!(studio.advance(&id).unwrap().job.state, JobState::Finished { why: Some(SaveProblem::Download) });
+}
+
+#[test]
 fn a_finished_job_without_a_picture_checks_whose_session_it_is() {
     let studio = Studio::new();
     let id = studio.started().id;

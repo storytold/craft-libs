@@ -1,5 +1,6 @@
 //! What happens when a file cannot be written. The file system can be replaced inside this crate only.
 use super::disk::FileSystem;
+use super::record::{Record, Stage};
 use super::*;
 use crate::{Account, AccountConfig, ArtCraftAccount, Clock};
 use craft_atomic::{AtomicFs, NewFilePermissions, RealFs};
@@ -21,12 +22,22 @@ const GENERATE: &str = "/v1/omni_gen/generate/image";
 struct Trouble {
     full: AtomicBool,
     forgets: AtomicBool,
+    /// There is no way to flush a folder.
+    unable: AtomicBool,
+    /// The folders that were flushed.
+    flushed: Mutex<Vec<PathBuf>>,
+    /// Runs once, while the next file is written.
+    during: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
 struct Disk(Arc<Trouble>);
 
 impl AtomicFs for Disk {
     fn create_new(&self, path: &Path, permissions: NewFilePermissions) -> io::Result<File> {
+        let during = self.0.during.lock().unwrap().take();
+        if let Some(during) = during {
+            during();
+        }
         if self.0.full.load(Ordering::SeqCst) { Err(io::ErrorKind::StorageFull.into()) } else { RealFs.create_new(path, permissions) }
     }
 
@@ -47,7 +58,14 @@ impl AtomicFs for Disk {
     }
 
     fn sync_dir(&self, dir: &Path) -> io::Result<()> {
-        if self.0.forgets.load(Ordering::SeqCst) { Err(io::Error::other("no flush")) } else { RealFs.sync_dir(dir) }
+        if self.0.forgets.load(Ordering::SeqCst) {
+            return Err(io::Error::other("no flush"));
+        }
+        if self.0.unable.load(Ordering::SeqCst) {
+            return Err(io::ErrorKind::Unsupported.into());
+        }
+        self.0.flushed.lock().unwrap().push(dir.to_owned());
+        RealFs.sync_dir(dir)
     }
 
     fn set_permissions(&self, file: &File, permissions: fs::Permissions) -> io::Result<()> {
@@ -134,10 +152,13 @@ impl Desk {
         Self { server, trouble, folder, generator, records }
     }
 
-    fn approval(&self) -> Approval {
+    fn quote(&self) -> Quote {
         let settings = Settings { model: ModelId::new("nano_banana_3"), shape: Shape::Square, size: Size::OneK };
-        let quote = self.generator.quote(&settings, &CancelToken::new()).unwrap();
-        quote.approve("A red fox", Some(Permission::Once), Actor::Person).unwrap()
+        self.generator.quote(&settings, &CancelToken::new()).unwrap()
+    }
+
+    fn approval(&self) -> Approval {
+        self.quote().approve("A red fox", Some(Permission::Once), Actor::Person).unwrap()
     }
 
     fn press(&self) -> Result<Submitted, NotSent> {
@@ -190,9 +211,13 @@ fn files(dir: &Path, ending: &str) -> Vec<PathBuf> {
 #[test]
 fn nothing_is_sent_without_a_record_on_the_disk() {
     let full: fn(&Trouble) -> &AtomicBool = |trouble| &trouble.full;
-    for trouble in [full, |trouble| &trouble.forgets] {
+    let forgets: fn(&Trouble) -> &AtomicBool = |trouble| &trouble.forgets;
+    for (trouble, has_folder) in [(full, false), (full, true), (forgets, false), (forgets, true)] {
         let desk = Desk::new(|_| {});
         let approval = desk.approval();
+        if has_folder {
+            assert!(desk.records.disk.lock_sending().is_ok());
+        }
         trouble(&desk.trouble).store(true, Ordering::SeqCst);
         let refused = desk.generator.submit(approval, &CancelToken::new()).unwrap_err();
         assert!(matches!(&refused, NotSent::Record(error) if error.kind == ErrorKind::Storage), "{refused:?}");
@@ -202,6 +227,104 @@ fn nothing_is_sent_without_a_record_on_the_disk() {
         desk.started();
         assert_eq!(desk.paid(), 1);
     }
+}
+
+#[test]
+fn every_new_folder_is_flushed_into_the_one_above_it() {
+    let desk = Desk::new(|_| {});
+    let top = desk.folder.path().canonicalize().unwrap();
+    let approval = desk.approval();
+    desk.trouble.forgets.store(true, Ordering::SeqCst);
+    assert!(desk.generator.submit(approval, &CancelToken::new()).is_err());
+    assert!(!top.join("records").exists(), "a folder that may not last is made again");
+
+    desk.trouble.forgets.store(false, Ordering::SeqCst);
+    desk.started();
+    let flushed = desk.trouble.flushed.lock().unwrap().clone();
+    assert!(flushed.starts_with(&[top.clone(), top.join("records")]), "{flushed:?}");
+}
+
+#[test]
+fn a_disk_with_no_way_to_flush_a_folder_can_keep_records() {
+    let desk = Desk::new(|_| {});
+    desk.trouble.unable.store(true, Ordering::SeqCst);
+    let job = desk.started();
+    assert_eq!((job.unsaved, desk.files("json").len()), (false, 1));
+}
+
+#[test]
+fn a_press_that_is_taken_back_while_the_record_is_written_sends_nothing() {
+    let now = std::time::SystemTime::now();
+    for (expected, cancels) in [(NotSent::Cancelled, true), (NotSent::NoPermission, false)] {
+        let desk = Desk::new(|_| {});
+        desk.records.allow(Permission::Always, now, Actor::Person).unwrap();
+        let approval = desk.quote().approve("A red fox", None, Actor::Person).unwrap();
+        let cancel = CancelToken::new();
+        let (stop, records) = (cancel.clone(), desk.records.clone());
+        *desk.trouble.during.lock().unwrap() = Some(Box::new(move || if cancels { stop.cancel() } else { records.forbid().unwrap() }));
+        assert_eq!(desk.generator.submit(approval, &cancel).unwrap_err(), expected);
+        assert!(desk.trouble.during.lock().unwrap().is_none(), "it came while the record was written");
+        let list = desk.records.jobs().unwrap();
+        assert_eq!((desk.paid(), list.jobs.len(), list.unreadable), (0, 0, 0));
+        assert!(desk.after_a_restart().is_empty(), "no record asks a question later");
+        desk.started();
+        assert_eq!(desk.paid(), 1);
+    }
+}
+
+#[test]
+fn a_record_that_is_too_large_to_be_read_again_is_not_paid_for() {
+    let desk = Desk::new(|_| {});
+    let mut quote = desk.quote();
+    quote.limit = 300_000;
+    let approval = quote.approve(&"a".repeat(300_000), Some(Permission::Once), Actor::Person).unwrap();
+    let refused = desk.generator.submit(approval, &CancelToken::new()).unwrap_err();
+    assert!(matches!(&refused, NotSent::Record(error) if error.kind == ErrorKind::Storage), "{refused:?}");
+    assert_eq!((desk.paid(), desk.files("json").len()), (0, 0));
+}
+
+#[test]
+fn a_failed_job_that_goes_on_is_newer_than_its_file() {
+    fn set(stage: Stage) -> impl FnOnce(&mut Record) -> Result<(), Error> {
+        move |record| {
+            record.stage = stage;
+            Ok(())
+        }
+    }
+    let desk = Desk::new(|_| {});
+    let id = desk.started().id;
+    let disk = &desk.records.disk;
+    disk.change(&id, set(Stage::Failed)).unwrap();
+    desk.trouble.full.store(true, Ordering::SeqCst);
+    assert!(disk.change(&id, set(Stage::Started)).unwrap().unsaved);
+    let kept = disk.known(&id).unwrap();
+    assert_eq!((kept.record.stage, kept.unsaved), (Stage::Started, true));
+
+    // The file cannot be read for a moment, and the next change comes then.
+    let file = desk.files("json").remove(0);
+    let before = fs::read(&file).unwrap();
+    fs::write(&file, "{").unwrap();
+    desk.records.stop_waiting(&id).unwrap();
+    fs::write(&file, &before).unwrap();
+    let kept = disk.known(&id).unwrap();
+    assert_eq!((kept.record.stage, kept.record.waiting), (Stage::Started, false));
+
+    // Another window brought the job further.
+    let theirs = Record { stage: Stage::Finished, media: Some("m_1".to_owned()), ..kept.record };
+    fs::write(&file, theirs.to_json()).unwrap();
+    assert_eq!(disk.known(&id).unwrap().record.stage, Stage::Finished);
+
+    // Another window saw the job go on and then fail for good.
+    let theirs = Record { stage: Stage::Failed, failure: Some(Failure::Rules), media: None, ..theirs };
+    fs::write(&file, theirs.to_json()).unwrap();
+    let kept = disk.known(&id).unwrap().record;
+    assert_eq!((kept.stage, kept.failure), (Stage::Failed, Some(Failure::Rules)));
+
+    fs::write(&file, before).unwrap();
+    desk.trouble.full.store(false, Ordering::SeqCst);
+    disk.write_newer();
+    assert!(!disk.known(&id).unwrap().unsaved);
+    assert!(matches!(desk.after_a_restart().as_slice(), [job] if job.state == JobState::Making { percent: None }));
 }
 
 #[test]
@@ -262,4 +385,60 @@ fn a_permission_that_cannot_be_taken_back_on_the_disk_is_taken_back_all_the_same
     desk.trouble.full.store(true, Ordering::SeqCst);
     assert_eq!(desk.records.forbid().unwrap_err().kind, ErrorKind::Storage);
     assert_eq!(desk.records.permission(now), None);
+}
+
+#[test]
+fn a_permission_is_in_force_while_another_one_is_saved_and_not_while_it_is_taken_back() {
+    let desk = Desk::new(|_| {});
+    let now = std::time::SystemTime::now();
+    desk.records.allow(Permission::Always, now, Actor::Person).unwrap();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let look = || {
+        let (records, seen) = (desk.records.clone(), Arc::clone(&seen));
+        *desk.trouble.during.lock().unwrap() = Some(Box::new(move || seen.lock().unwrap().push(records.permission(now))));
+    };
+    look();
+    desk.records.allow(Permission::Always, now, Actor::Person).unwrap();
+    look();
+    desk.records.forbid().unwrap();
+    assert_eq!(*seen.lock().unwrap(), [Some(Permission::Always), None]);
+}
+
+#[test]
+fn taking_the_permission_back_does_not_wait_for_one_that_is_being_saved() {
+    let desk = Desk::new(|_| {});
+    let now = std::time::SystemTime::now();
+    desk.records.allow(Permission::Always, now, Actor::Person).unwrap();
+    let records = desk.records.clone();
+    let (sender, taken_back) = std::sync::mpsc::channel();
+    *desk.trouble.during.lock().unwrap() = Some(Box::new(move || {
+        let theirs = records.clone();
+        let taking_back = std::thread::spawn(move || theirs.forbid());
+        // The other permission is written after this, so only the call above can end the loop.
+        while records.permission(now).is_some() {
+            std::thread::yield_now();
+        }
+        sender.send(taking_back).unwrap();
+    }));
+    desk.records.allow(Permission::Always, now, Actor::Person).unwrap();
+    assert!(taken_back.recv().unwrap().join().unwrap().is_ok());
+    assert_eq!(desk.records.permission(now), None);
+}
+
+#[test]
+fn a_permission_that_cannot_be_saved_leaves_none_in_force() {
+    let desk = Desk::new(|_| {});
+    let now = std::time::SystemTime::now();
+    desk.records.allow(Permission::Always, now, Actor::Person).unwrap();
+    // A full disk keeps the old permission in the file. One that cannot be flushed has the new one there.
+    let full: fn(&Trouble) -> &AtomicBool = |trouble| &trouble.full;
+    for trouble in [full, |trouble| &trouble.forgets] {
+        trouble(&desk.trouble).store(true, Ordering::SeqCst);
+        assert_eq!(desk.records.allow(Permission::Always, now, Actor::Person).unwrap_err().kind, ErrorKind::Storage);
+        assert_eq!(desk.records.permission(now), None);
+        trouble(&desk.trouble).store(false, Ordering::SeqCst);
+        assert_eq!(desk.records.permission(now), None, "until one is saved");
+        desk.records.allow(Permission::Always, now, Actor::Person).unwrap();
+        assert_eq!(desk.records.permission(now), Some(Permission::Always));
+    }
 }
