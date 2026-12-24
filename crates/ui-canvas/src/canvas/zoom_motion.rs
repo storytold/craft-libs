@@ -16,7 +16,7 @@ use craft_behavior::{CanvasView, ZoomScheme};
 use egui::{Context, Id, Pos2, Rect, Vec2};
 use std::ops::RangeInclusive;
 
-/// One ease a tool asked for ([`ToolContext::ease_view`](super::ToolContext::ease_view)): no other ease on the same
+/// One ease a tool asked for ([`ToolContext::ease_view_token`](super::ToolContext::ease_view_token)): no other ease on the same
 /// canvas has the same token, so the tool tells its own ease from one that replaced it toward the same view.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct EaseToken(u64);

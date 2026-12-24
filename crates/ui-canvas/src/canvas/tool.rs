@@ -570,10 +570,16 @@ impl<'a> ToolContext<'a> {
 
     /// [`set_view`](Self::set_view) for a change that eases to `view` as a zoom step
     /// ([`ZoomAnimation`](super::ZoomAnimation), [`spec::ZOOM_STEP`](crate::runtime::motion::spec::ZOOM_STEP)),
-    /// keeping `anchor` (a document point and the screen point it stays at) fixed on the way. Returns the ease's
-    /// token: [`CanvasSpace::ease_token`](super::CanvasSpace::ease_token) is it in the passes this ease runs, and no
+    /// keeping `anchor` (a document point and the screen point it stays at) fixed on the way.
+    /// [`ease_view_token`](Self::ease_view_token) is the same call that returns the ease's token.
+    pub fn ease_view(&mut self, view: CanvasView, anchor: Option<(Point, Pos2)>) {
+        self.ease_view_token(view, anchor);
+    }
+
+    /// [`ease_view`](Self::ease_view) that returns the ease's token:
+    /// [`CanvasSpace::ease_token`](super::CanvasSpace::ease_token) is it in the passes this ease runs, and no
     /// longer once another ease replaced it or it ended.
-    pub fn ease_view(&mut self, view: CanvasView, anchor: Option<(Point, Pos2)>) -> EaseToken {
+    pub fn ease_view_token(&mut self, view: CanvasView, anchor: Option<(Point, Pos2)>) -> EaseToken {
         self.set_view(view);
         let token = EaseToken::numbered(self.eases);
         self.eases += 1;
@@ -1251,7 +1257,7 @@ pub(crate) mod rotation_request_trials {
     use crate::testing::trial;
     use craft_behavior::CanvasView;
     use craft_behavior::kurbo::Point;
-    use egui::Rect;
+    use egui::{Pos2, Rect};
 
     #[trial]
     fn a_local_view_supersedes_the_drag_angle_requested_in_the_same_call() {
@@ -1268,6 +1274,20 @@ pub(crate) mod rotation_request_trials {
         let asked = cx.take_requests();
         assert_eq!(asked.view.map(|view| view.rotation), Some(-45.0));
         assert_eq!(asked.rotation, Some(-45.0), "a later drag still reports its absolute angle");
+    }
+
+    #[trial]
+    fn ease_view_returns_nothing_and_ease_view_token_numbers_each_ease() {
+        let view = CanvasView::new(Rect::NOTHING, Point::ZERO, 1.0);
+        // `ease_view` returns `()`: a function pointer of that type accepts it.
+        let old: fn(&mut ToolContext<'static>, CanvasView, Option<(Point, Pos2)>) = ToolContext::ease_view;
+        let mut cx = ToolContext::new(Rect::NOTHING, None);
+        old(&mut cx, view, None);
+        let first = cx.take_requests().ease.map(|ease| ease.token);
+        assert!(first.is_some(), "`ease_view` asks for an ease");
+        let second = cx.ease_view_token(view, None);
+        assert_ne!(first, Some(second), "each ease gets its own token, also one asked for with `ease_view`");
+        assert_eq!(cx.take_requests().ease.map(|ease| ease.token), Some(second));
     }
 
     #[trial]

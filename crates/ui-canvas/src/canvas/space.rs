@@ -362,7 +362,7 @@ impl CanvasSpace {
     }
 
     /// The token of the ease running in this pass when a tool started it
-    /// ([`ToolContext::ease_view`](super::ToolContext::ease_view)): a tool tells its own ease from another with the
+    /// ([`ToolContext::ease_view_token`](super::ToolContext::ease_view_token)): a tool tells its own ease from another with the
     /// same target. `None` while nothing eases, or a view command, the app or the Navigator eases.
     pub fn ease_token(&self) -> Option<EaseToken> {
         self.ease_token

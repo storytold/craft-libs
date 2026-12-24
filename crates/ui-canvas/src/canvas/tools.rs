@@ -1238,7 +1238,7 @@ impl CanvasTool for ZoomTool {
             match step {
                 Some(ZoomClick::Changed(next)) if self.options.animated_zoom => {
                     let anchored = (!self.options.zoom_clicked_point_to_center).then(|| (seen.to_doc(anchor), anchor));
-                    let token = cx.ease_view(next, anchored);
+                    let token = cx.ease_view_token(next, anchored);
                     // Alt chose this step's zoom-out: letting go of it ends the ease.
                     let alt_out = out && !self.out && pointer.mods.alt && !self.lent;
                     self.alt_step = alt_out.then_some(AltStep { token, easing: false, canvas: space.canvas() });

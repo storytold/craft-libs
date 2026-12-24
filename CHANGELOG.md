@@ -19,6 +19,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - Forgetting a save closes its Replace question on the app's dialog host, and no question or second panel opens for a
   save forgotten while its answer is settled.
 
+### craft-ui-canvas: `ToolContext::ease_view_token`
+
+- New `ToolContext::ease_view_token` returns the `EaseToken` of the ease it starts. `ToolContext::ease_view` returns
+  `()` again, as before storytold/craft-libs#6472, so callers written for that signature compile unchanged. A caller that
+  uses the token `ease_view` returned since that change calls `ease_view_token` instead (storytold/craft-libs#6841).
+
 ### craft-atomic: a new file on a volume without hard links is never partly written
 
 - `write_new` and its variants rename the finished file into place on a volume without hard links (exFAT, FAT, some
