@@ -369,6 +369,42 @@ fn a_distorted_box_scaled_about_its_centre_keeps_it_there() {
 }
 
 #[test]
+fn a_drag_about_the_centre_of_a_distorted_box_keeps_the_handle_under_the_pointer() {
+    let rules = BoxRules::default().with_scale_origin(ScaleOrigin::Reference);
+    let strong = [p(0.0, 0.0), p(100.0, 0.0), p(96.0, 30.0), p(0.0, 100.0)];
+    let start = BoxState::new(strong, p(49.0, 32.5));
+    for i in 0..4u8 {
+        let k = usize::from(i);
+        // Along the line from the centre, where a proportional corner goes and a snap line is met.
+        let corner = start.quad[k];
+        let to = start.pivot + (corner - start.pivot) * 1.3;
+        let scaled = drag(&start, &start, BoxPart::Corner(i), corner, to, Mods::NONE, &rules);
+        assert!(near(scaled.quad[k], to), "corner {i}: {scaled:?}");
+        assert!(scaled.quad.iter().zip(start.quad).all(|(a, b)| near(*a, start.pivot + (b - start.pivot) * 1.3)), "the same shape: {scaled:?}");
+
+        let next = (k + 1) % 4;
+        let middle = corner.midpoint(start.quad[next]);
+        for (by, mods) in [(1.4, Mods::NONE), (0.6, Mods::NONE), (-0.5, Mods::NONE), (1.4, Mods::SHIFT), (0.6, Mods::SHIFT)] {
+            let to = start.pivot + (middle - start.pivot) * by + Vec2::new(1.0, -2.0);
+            let scaled = drag(&start, &start, BoxPart::Edge(i), middle, to, mods, &rules);
+            let side = scaled.quad[next] - scaled.quad[k];
+            let off = side.cross(to - scaled.quad[k]) / side.hypot();
+            assert!(off.abs() < 1e-6, "edge {i} to {by} is {off} from the pointer: {scaled:?}");
+            let mean = scaled.quad.iter().fold(Vec2::ZERO, |sum, q| sum + q.to_vec2()) / 4.0;
+            assert!(near(mean.to_point(), start.pivot), "edge {i} to {by}: {scaled:?}");
+        }
+    }
+}
+
+#[test]
+fn a_projective_edge_reference_point_near_the_centre_is_not_the_centre() {
+    let mut flat = BoxState::new([p(0.0, 0.0), p(100.0, 0.0), p(80.0, 1e-6), p(0.0, 45e-6 / 53.0)], p(0.0, 0.0));
+    flat.pivot = flat.point_at(Anchor9::Top);
+    let held = dragged_in(&flat, BoxPart::Corner(2), Vec2::new(0.0, 128.0), TransformMode::Distort);
+    assert!(held.pivot.y.abs() < 1e-6, "on the top edge, which did not move: {:?}", held.pivot);
+}
+
+#[test]
 fn an_edge_reference_point_of_a_thin_box_is_not_its_centre() {
     let rect = Rect::new(0.0, 0.0, 1024.0, 2f64.powi(-24));
     let mut thin = BoxState::from_rect(rect);
