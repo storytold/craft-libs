@@ -55,6 +55,30 @@ fn part_of(field: &Field) -> syn::Result<Option<Part>> {
     Ok(part)
 }
 
+/// Whether the type or field with `attrs` is `#[style(closed = "why")]`. Its value was checked by [`closed`].
+fn is_closed(attrs: &[Attribute]) -> bool {
+    attrs.iter().filter(|attr| attr.path().is_ident("style")).any(|attr| {
+        let mut found = false;
+        let read = attr.parse_nested_meta(|meta| {
+            found |= meta.path.is_ident("closed");
+            if meta.input.peek(Token![=]) { meta.value()?.parse::<Expr>().map(drop) } else { Ok(()) }
+        });
+        read.is_ok() && found
+    })
+}
+
+/// The list of the open fields for the suite's check of adjusted looks. A style outside this repository has none: the
+/// check is of the shared components.
+fn open_fields(k: &TokenStream, input: &DeriveInput, fields: &[Field]) -> Option<TokenStream> {
+    let shared = std::env::var("CARGO_PKG_REPOSITORY").is_ok_and(|repository| repository == env!("CARGO_PKG_REPOSITORY"));
+    if !shared || is_closed(&input.attrs) {
+        return None;
+    }
+    let open = fields.iter().filter(|field| matches!(field.vis, syn::Visibility::Public(_)));
+    let open: Vec<_> = open.filter_map(|field| field.ident.as_ref()).collect();
+    (!open.is_empty()).then(|| quote!(#k::__open_style_fields!(#(#open)*);))
+}
+
 fn variants(attrs: &[Attribute]) -> syn::Result<Option<Vec<Expr>>> {
     let mut found = None;
     for attr in attrs.iter().filter(|attr| attr.path().is_ident("style")) {
@@ -136,6 +160,7 @@ pub(crate) fn derive(input: TokenStream) -> syn::Result<TokenStream> {
     let texts = collector(&texts, "texts", quote!(#k::style::TextLook));
     let icons = collector(&icons, "icons", quote!(#k::style::IconLook));
     let metrics_field = &metrics.ident;
+    let open_fields = open_fields(&k, &input, &fields);
     let variants = variants(&input.attrs)?.map(|list| {
         let list = Punctuated::<Expr, Token![,]>::from_iter(list);
         quote!(const VARIANTS: &'static [#k::style::Variant] = &[#list];)
@@ -152,6 +177,8 @@ pub(crate) fn derive(input: TokenStream) -> syn::Result<TokenStream> {
             fn metrics(&self) -> #k::style::Metrics {
                 self.#metrics_field
             }
+
+            #open_fields
         }
     })
 }

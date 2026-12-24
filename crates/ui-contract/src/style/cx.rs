@@ -326,6 +326,8 @@ impl<'a> StyleCx<'a> {
     /// `Adjust` that branches on `cx.variant` sees the variant of the component this context is for, not the other one's.
     /// A style function never passes its own component's style through it, or the adjustments run twice.
     pub fn adjusted_style<S: super::ComponentStyle>(&self, mut style: S) -> S {
+        #[cfg(feature = "suite")]
+        crate::testing::suite::adjusted::fields::saw(&style);
         super::adjust::run(&super::replacements::Frozen::adjustments(self.ctx), &mut style, self);
         self.values.get::<super::Adjustments>().run(&mut style, self);
         style

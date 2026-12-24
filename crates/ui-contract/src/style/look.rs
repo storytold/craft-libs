@@ -664,6 +664,33 @@ pub trait ComponentStyle: Clone + PartialEq + Send + Sync + 'static {
     /// The component's layout metrics.
     fn metrics(&self) -> Metrics;
 
+    /// Calls `visit` with the name and the value of each open field, for the suite's check of adjusted looks. A style of
+    /// an app lists none.
+    #[cfg(feature = "suite")]
+    #[doc(hidden)]
+    fn open_fields(&mut self, visit: &mut dyn FnMut(&'static str, &mut dyn std::any::Any)) {
+        let _ = visit;
+    }
+}
+
+/// `ComponentStyle::open_fields` of a style of this repository, as its derive writes it; nothing without the suite.
+#[doc(hidden)]
+#[macro_export]
+#[cfg(feature = "suite")]
+macro_rules! __open_style_fields {
+    ($($field:ident)*) => {
+        fn open_fields(&mut self, visit: &mut dyn FnMut(&'static str, &mut dyn ::std::any::Any)) {
+            $(visit(stringify!($field), &mut self.$field);)*
+        }
+    };
+}
+
+/// `ComponentStyle::open_fields` of a style of this repository, as its derive writes it; nothing without the suite.
+#[doc(hidden)]
+#[macro_export]
+#[cfg(not(feature = "suite"))]
+macro_rules! __open_style_fields {
+    ($($field:ident)*) => {};
 }
 
 /// The part of a `ComponentStyle` the pipeline reads, as a trait object: the pipeline is compiled once for every
