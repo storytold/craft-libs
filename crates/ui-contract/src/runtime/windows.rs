@@ -188,9 +188,9 @@ pub(crate) struct Shared {
     /// The pass time until which a closed popup window's focus is on its way to the window it was opened from
     /// ([`FOCUS_HANDOFF_WAIT`]); cleared once a window of the app reports the focus.
     focus_handoff: Option<f64>,
-    /// The popup windows that opened to take the OS focus, each with the pass time until which the focus is on its way
-    /// to it ([`FOCUS_HANDOFF_WAIT`]); each is dropped once its window reports the focus, closes or is no longer shown,
-    /// or its wait is over.
+    /// The popup windows that opened to take the OS focus, each with the pass time until which the focus may still be
+    /// moving between it and its opener ([`FOCUS_HANDOFF_WAIT`]); each is dropped once its window closes or is no longer
+    /// shown, or its wait is over. A focus the window reports does not end the wait: the window can lose it again.
     focus_opening: Vec<(ViewportId, f64)>,
     /// The windows a palette shown again hands the focus back to, each with that palette and the pass time until which
     /// the focus is on its way ([`FOCUS_HANDOFF_WAIT`]); each is dropped once its window reports the focus, closes or
@@ -1626,8 +1626,10 @@ fn follow_activity(ctx: &Context) -> bool {
     // While a closed popup window's focus is on its way back to its opener, no window has it, and the app is not away:
     // its other popups stay open and its palettes keep their level. The same holds while the focus is on its way from
     // the opener to a popup window that just opened: on macOS the opener gives it up a frame or more before the popup
-    // window takes it.
-    // A popup window whose platform has not said it is focused (a focus it reports as unknown) is still waiting for it.
+    // window takes it. A popup window that reported the focus can lose it again while the windows settle, and each
+    // window's focus is read in its own pass, so a frame in which it moves between two of them can show none focused:
+    // the wait of an opened popup window runs to its end.
+    // A window whose platform has not said it is focused (a focus it reports as unknown) is still waiting for it.
     let reported: Vec<ViewportId> = windows
         .iter()
         .copied()
@@ -1643,7 +1645,7 @@ fn follow_activity(ctx: &Context) -> bool {
         if !focused.is_empty() {
             shared.focus_handoff = None;
         }
-        shared.focus_opening.retain(|(popup, due)| windows.contains(popup) && !reported.contains(popup) && now < *due);
+        shared.focus_opening.retain(|(popup, due)| windows.contains(popup) && now < *due);
         // A focus return can go to a window the app opens itself, which is not among the shown windows: every window the
         // root's input lists is still open.
         let returns = |(to, from, due): &(ViewportId, ViewportId, f64)| {
