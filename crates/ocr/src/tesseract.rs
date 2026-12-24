@@ -560,13 +560,25 @@ impl TesseractCli {
         if codes.is_empty() {
             return Err(OcrError::NoTesseract("--list-langs reported no languages".into()));
         }
-        Ok(codes
-            .into_iter()
-            .map(|c| {
-                let name = LANGUAGE_NAMES.iter().find(|(k, _)| *k == c.as_str()).map(|(_, n)| (*n).to_string()).unwrap_or_else(|| c.clone());
-                (c, name)
-            })
-            .collect())
+        Ok(Self::map_listed_langs(&codes))
+    }
+
+    /// Map raw `--list-langs` tessdata codes (`"eng"`, `"deu"`, `"ara"`, `"osd"`, …) to
+    /// allow-listed settings codes (`"en"`, `"de"`, `"ar"`, …) and English display names,
+    /// dropping non-recognition packs such as `"osd"`.
+    fn map_listed_langs(codes: &[String]) -> Vec<(String, String)> {
+        let mut out = Vec::new();
+        for tess in codes {
+            let Some((short, _)) = LANGUAGE_CODES.iter().find(|(_, t)| *t == tess.as_str()) else {
+                continue;
+            };
+            if out.iter().any(|(c, _)| c == short) {
+                continue;
+            }
+            let name = LANGUAGE_NAMES.iter().find(|(k, _)| k == short).map(|(_, n)| (*n).to_string()).unwrap_or_else(|| (*short).to_string());
+            out.push(((*short).to_string(), name));
+        }
+        out
     }
 
     /// The program's first `--version` line (named by `ocr_status`); `None` when the program
@@ -602,24 +614,24 @@ impl TesseractCli {
             // output files above are unaffected.
             command.creation_flags(0x0800_0000);
         }
-        let mut child =
-            command
-                .args(args)
-                .stdin(std::process::Stdio::null())
-                .stdout(out_file)
-                .stderr(err_file)
-                .current_dir(&dir.path)
-                // A minimal environment: nothing from the document or the caller's shell beyond
-                // what an installed tesseract needs — its data prefix, the PATH (bare-name lookup
-                // and DLL loading), the Windows system root, and a temp dir it may write to.
-                .env_clear()
-                .envs(std::env::vars().filter(|(k, _)| {
-                    k.eq_ignore_ascii_case("TESSDATA_PREFIX") || k.eq_ignore_ascii_case("PATH") || k.eq_ignore_ascii_case("SystemRoot")
-                }))
-                .env("TMP", &dir.path)
-                .env("TEMP", &dir.path)
-                .spawn()
-                .map_err(|e| OcrError::NoTesseract(format!("{} could not start: {e}", self.program.display())))?;
+        let mut child = command
+            .args(args)
+            .stdin(std::process::Stdio::null())
+            .stdout(out_file)
+            .stderr(err_file)
+            .current_dir(&dir.path)
+            // A minimal environment: nothing from the document or the caller's shell beyond
+            // what an installed tesseract needs — its data prefix, the PATH (bare-name lookup
+            // and DLL loading), the Windows system root, and a temp dir it may write to.
+            .env_clear()
+            .envs(std::env::vars_os().filter(|(k, _)| {
+                let k = k.to_string_lossy();
+                k.eq_ignore_ascii_case("TESSDATA_PREFIX") || k.eq_ignore_ascii_case("PATH") || k.eq_ignore_ascii_case("SystemRoot")
+            }))
+            .env("TMP", &dir.path)
+            .env("TEMP", &dir.path)
+            .spawn()
+            .map_err(|e| OcrError::NoTesseract(format!("{} could not start: {e}", self.program.display())))?;
         let started = Instant::now();
         let status = loop {
             match child.try_wait() {
@@ -629,12 +641,15 @@ impl TesseractCli {
                     // soon as a file passes its cap, not after it has finished writing. The
                     // read-back below caps what this run KEEPS of stderr; this cap bounds what
                     // the child can write there in the first place.
-                    if std::fs::metadata(&out_path).map(|m| m.len()).unwrap_or(0) > max_output
-                        || std::fs::metadata(&err_path).map(|m| m.len()).unwrap_or(0) > MAX_STDERR
-                    {
+                    if std::fs::metadata(&out_path).map(|m| m.len()).unwrap_or(0) > max_output {
                         let _ = child.kill();
                         let _ = child.wait();
                         break Err(OcrError::OutputTooLarge(max_output));
+                    }
+                    if std::fs::metadata(&err_path).map(|m| m.len()).unwrap_or(0) > MAX_STDERR {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        break Err(OcrError::OutputTooLarge(MAX_STDERR));
                     }
                     if started.elapsed() >= timeout {
                         let _ = child.kill();
@@ -683,12 +698,19 @@ impl TesseractCli {
         Ok((String::from_utf8_lossy(&bytes).into_owned(), stderr))
     }
 
-    /// Retry `--list-langs` once (an install may have appeared since the last try).
+    /// Probe `--list-langs` once and remember whether it succeeded (`1`) or failed (`2`).
     fn refresh(&self) -> Result<(), OcrError> {
-        let langs = self.list_langs()?;
-        *self.langs.lock().unwrap_or_else(|e| e.into_inner()) = langs;
-        self.probed.store(1, Ordering::Relaxed);
-        Ok(())
+        match self.list_langs() {
+            Ok(langs) => {
+                *self.langs.lock().unwrap_or_else(|e| e.into_inner()) = langs;
+                self.probed.store(1, Ordering::Relaxed);
+                Ok(())
+            }
+            Err(e) => {
+                self.probed.store(2, Ordering::Relaxed);
+                Err(e)
+            }
+        }
     }
 }
 
@@ -1560,6 +1582,15 @@ $n = [PdfCraftOcrProbe.Console]::GetConsoleProcessList($ids, 256)
             }
         }
         (w, h, rgba)
+    }
+
+    #[test]
+    fn map_listed_langs_translates_tessdata_and_drops_osd() {
+        let raw = vec!["eng".to_string(), "deu".to_string(), "ara".to_string(), "osd".to_string()];
+        assert_eq!(
+            TesseractCli::map_listed_langs(&raw),
+            vec![("en".to_string(), "English".to_string()), ("de".to_string(), "German".to_string()), ("ar".to_string(), "Arabic".to_string()),]
+        );
     }
 }
 
