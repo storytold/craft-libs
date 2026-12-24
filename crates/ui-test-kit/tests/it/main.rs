@@ -83,6 +83,37 @@ fn refusing_a_child_removes_its_saved_stacking_and_focus() {
     }
 }
 
+/// A frame lists the windows, and the commands one pass sent them, in the order they opened, whatever the order of their
+/// ids. A refused window comes last.
+#[test]
+fn a_frame_lists_its_windows_in_the_order_they_opened() {
+    let kit = Windows::new();
+    let mut ids = ["a", "b", "c", "d"].map(ViewportId::from_hash_of);
+    ids.sort();
+    let [refused, last, middle, first] = ids;
+    kit.refuse(refused);
+    let frame = |windows: &[ViewportId]| {
+        kit.frame(Vec::new(), Vec::new(), |ui| {
+            for window in windows {
+                let _ = ui.ctx().try_show_viewport_immediate(*window, ViewportBuilder::default(), |_, _| {});
+            }
+            for window in windows.iter().chain([&ViewportId::ROOT]) {
+                ui.ctx().send_viewport_cmd_to(*window, ViewportCommand::RequestCut);
+            }
+        })
+    };
+    frame(&[first]);
+    let out = frame(&[refused, middle, last, first]);
+    let opened = [ViewportId::ROOT, first, middle, last, refused];
+    assert_eq!(out.builders.iter().map(|(id, _)| *id).collect::<Vec<_>>(), opened);
+    let told: Vec<ViewportId> = out.commands.iter().filter(|(_, command)| *command == ViewportCommand::RequestCut).map(|(id, _)| *id).collect();
+    assert_eq!(told, opened);
+    // A window that closed and opens again comes after those that stayed open.
+    frame(&[middle, last]);
+    let out = frame(&[first, middle, last]);
+    assert_eq!(out.builders.iter().map(|(id, _)| *id).collect::<Vec<_>>(), [ViewportId::ROOT, middle, last, first]);
+}
+
 /// Files over a named child reach only that child, though another child's pass runs before its own.
 #[test]
 fn files_over_a_named_child_reach_only_it() {
@@ -149,6 +180,33 @@ fn showing_a_normal_window_leaves_it_behind_a_topmost_window() {
     assert!(kit.in_front(palette, child), "the visible normal child stays behind the palette");
     frame(Some(ViewportCommand::WindowLevel(WindowLevel::AlwaysOnTop)));
     assert!(kit.in_front(child, palette), "the child was already visible when it rose to the palette's level");
+}
+
+/// Two ordinary windows stand in the order they came in, and the focus or a trip through the topmost level brings one in
+/// front. Of two windows sent to the bottom, the one sent last is behind.
+#[test]
+fn windows_at_one_level_stand_in_the_order_they_came_in() {
+    let kit = Windows::new();
+    let (a, b) = (ViewportId::from_hash_of("a"), ViewportId::from_hash_of("b"));
+    let order = |commands: &[(ViewportId, WindowLevel)]| {
+        kit.frame(Vec::new(), Vec::new(), |ui| {
+            for window in [a, b] {
+                ui.ctx().show_viewport_immediate(window, ViewportBuilder::default(), |_, _| {});
+            }
+            for (window, level) in commands {
+                ui.ctx().send_viewport_cmd_to(*window, ViewportCommand::WindowLevel(*level));
+            }
+        });
+        (kit.in_front(a, b), kit.in_front(b, a))
+    };
+    assert_eq!(order(&[]), (false, true), "b opened last");
+    assert_eq!(order(&[(a, WindowLevel::AlwaysOnTop), (a, WindowLevel::Normal)]), (true, false), "a came back from the topmost level");
+    kit.focus(b);
+    assert_eq!(order(&[]), (false, true), "b has the focus");
+    order(&[(a, WindowLevel::AlwaysOnBottom)]);
+    assert_eq!(order(&[(b, WindowLevel::AlwaysOnBottom)]), (true, false), "b went to the bottom last");
+    kit.focus(b);
+    assert_eq!(order(&[]), (false, true), "b has the focus at the bottom level");
 }
 
 #[test]

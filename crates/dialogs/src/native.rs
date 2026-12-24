@@ -30,7 +30,7 @@ use crate::{Answer, DialogAnswer, FileDialog, Kind, Message, MessageButtons, Mes
 type Pending<T = Answer> = Pin<Box<dyn Future<Output = T> + Send>>;
 
 /// What [`crate::Dialogs`] keeps while a dialog is on screen: on macOS, the free-standing panel to
-/// raise; on Linux and the BSDs, the cancel of a portal Save in flight.
+/// raise; on Linux and the BSDs, the cancel of a portal Save in flight; on Windows, the windows it blocks.
 #[derive(Default)]
 pub(crate) struct Shown {
     /// The free-standing Open or Folder panel.
@@ -39,9 +39,19 @@ pub(crate) struct Shown {
     /// Stops the portal Save this dialog is.
     #[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "dragonfly", target_os = "netbsd", target_os = "openbsd"))]
     pub(crate) cancel: Option<crate::portal::Cancel>,
+    /// The windows beside the parent that take no input meanwhile.
+    #[cfg(windows)]
+    _blocked: crate::blocked::Blocked,
 }
 
 impl Shown {
+    /// Keeps `blocked` until the dialog closes.
+    #[cfg(windows)]
+    fn blocking(mut self, blocked: crate::blocked::Blocked) -> Self {
+        self._blocked = blocked;
+        self
+    }
+
     /// Closes the portal Save this dialog is; other dialogs cannot be closed from outside.
     pub(crate) fn cancel_save(&mut self) {
         #[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "dragonfly", target_os = "netbsd", target_os = "openbsd"))]
@@ -54,13 +64,18 @@ impl Shown {
 pub(crate) fn show<W: HasWindowHandle + HasDisplayHandle>(request: Request, hint: SaveHint, parent: Option<&W>, reply: Reply) -> Shown {
     // rfd quietly drops a parent whose handles it can't get; the checks below need to know.
     let parent = parent.filter(|w| w.window_handle().is_ok() && w.display_handle().is_ok());
-    match request {
+    #[cfg(windows)]
+    let blocked = parent.map(crate::blocked::Blocked::beside).unwrap_or_default();
+    let shown = match request {
         Request::File(dialog) => show_file(dialog, hint, parent, reply),
         Request::Message(message) => {
             show_message(message, parent, reply);
             Shown::default()
         }
-    }
+    };
+    #[cfg(windows)]
+    let shown = shown.blocking(blocked);
+    shown
 }
 
 /// Shows `d`; only the portal's Save dialog reads `hint`.
@@ -125,7 +140,11 @@ fn show_file<W: HasWindowHandle + HasDisplayHandle>(d: FileDialog, hint: SaveHin
                 match crate::portal::save_as(request, &cancel) {
                     crate::portal::SaveOutcome::Saved(answer) => answer,
                     crate::portal::SaveOutcome::Cancelled => Answer::Cancelled.into(),
-                    crate::portal::SaveOutcome::Unavailable(why) => Answer::Unavailable(why).into(),
+                    crate::portal::SaveOutcome::Ambiguous { path, started_on } => DialogAnswer {
+                        answer: Answer::Unavailable(crate::portal::AMBIGUOUS.into()),
+                        settled_portal_path: None,
+                        given: Some((path, started_on)),
+                    },
                     crate::portal::SaveOutcome::UseRfd(why) => {
                         log::info!("portal save dialog unavailable ({why}), using rfd");
                         retried(dialog, bare, Kind::Save).await.into()
@@ -253,7 +272,13 @@ fn windows_save_file(d: FileDialog, parent_hwnd: Option<isize>) -> Answer {
     use winsafe::{self as w, co};
 
     let run = || -> w::HrResult<Answer> {
-        let _com = w::CoInitializeEx(co::COINIT::APARTMENTTHREADED | co::COINIT::DISABLE_OLE1DDE)?;
+        let com = w::CoInitializeEx(co::COINIT::APARTMENTTHREADED | co::COINIT::DISABLE_OLE1DDE)?;
+        // winsafe returns Ok(guard) for RPC_E_CHANGED_MODE, but COM failed to initialize STA and
+        // must not be unbalanced with a CoUninitialize call on drop.
+        if com.hr() == co::HRESULT::RPC_E_CHANGED_MODE {
+            std::mem::forget(com);
+            return Err(co::HRESULT::RPC_E_CHANGED_MODE);
+        }
         let dialog = w::CoCreateInstance::<w::IFileSaveDialog>(&co::CLSID::FileSaveDialog, None::<&w::IUnknown>, co::CLSCTX::INPROC_SERVER)?;
         let (default_ext, specs) = windows_filter_specs(&d.filters);
         if let Some(ext) = default_ext.as_deref() {
@@ -266,7 +291,7 @@ fn windows_save_file(d: FileDialog, parent_hwnd: Option<isize>) -> Answer {
         if let Some(dir) = d.directory.as_deref().and_then(|p| p.to_str()) {
             let dir = dir.strip_prefix(r"\\?\").unwrap_or(dir).replace('/', r"\");
             if let Ok(item) = w::SHCreateItemFromParsingName::<w::IShellItem>(&dir, None::<&w::IBindCtx>) {
-                let _ = dialog.SetFolder(&item);
+                dialog.SetFolder(&item)?;
             }
         }
         if let Some(name) = d.file_name.as_deref() {
@@ -279,7 +304,13 @@ fn windows_save_file(d: FileDialog, parent_hwnd: Option<isize>) -> Answer {
         if !dialog.Show(&owner)? {
             return Ok(Answer::Cancelled);
         }
-        let path = std::path::PathBuf::from(dialog.GetResult()?.GetDisplayName(co::SIGDN::FILESYSPATH)?);
+        let display = dialog.GetResult()?.GetDisplayName(co::SIGDN::FILESYSPATH)?;
+        // winsafe's WString::Display turns malformed UTF-16 into a "PARSING ERROR: ..." string
+        // instead of returning Err; never report that diagnostic as a saved filesystem path.
+        if display.starts_with("PARSING ERROR: ") {
+            return Ok(Answer::Unavailable(format!("Windows save dialog returned an unreadable path ({display})")));
+        }
+        let path = std::path::PathBuf::from(display);
         let filter = chosen_filter_index(dialog.GetFileTypeIndex().ok(), d.filters.len());
         Ok(Answer::Saved { path, filter })
     };

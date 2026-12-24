@@ -88,8 +88,8 @@ impl AffixDict {
     }
 
     /// Is `w` listed with `FORBIDDENWORD`? Then it is no word, however else it could be built
-    /// (affixes, compounds), as in Hunspell.
-    pub(super) fn is_forbidden(&self, w: &str) -> bool {
+    /// (affixes, compounds), as in Hunspell. `w` is as [`Self::normalize`] gives it.
+    pub(crate) fn is_forbidden(&self, w: &str) -> bool {
         self.forbidden.is_some_and(|f| self.stem_set(w).is_some_and(|set| has(set, f)))
     }
 
@@ -253,7 +253,7 @@ impl AffixDict {
     /// `w` after the `ICONV` conversions (at each position the longest match wins) and without
     /// the `IGNORE` characters. Input longer than [`MAX_INPUT_BYTES`] is no word and comes back
     /// unchanged, so the length check after this rejects it without converting it.
-    pub(super) fn normalize<'a>(&self, w: &'a str) -> std::borrow::Cow<'a, str> {
+    pub(crate) fn normalize<'a>(&self, w: &'a str) -> std::borrow::Cow<'a, str> {
         if w.len() > MAX_INPUT_BYTES {
             return std::borrow::Cow::Borrowed(w);
         }
@@ -534,6 +534,12 @@ impl AffixDict {
         self.check_except(w, self.excluded(false))
     }
 
+    /// [`Self::check`] of a word already read ([`Self::normalize`]), or of another spelling built
+    /// from one, which must not go through `ICONV` again.
+    pub(crate) fn check_read(&self, w: &str) -> bool {
+        self.check_read_except(w, self.excluded(false))
+    }
+
     /// Whether the normalized spelling or its case variant names an explicitly forbidden stem.
     pub(crate) fn explicitly_forbidden(&self, word: &str) -> bool {
         if self.forbidden.is_none() || word.len() > MAX_INPUT_BYTES {
@@ -598,8 +604,11 @@ impl AffixDict {
     }
 
     fn check_except(&self, w: &str, excluded: Excluded) -> bool {
-        let w = self.normalize(w);
-        if self.contains_except(&w, excluded) {
+        self.check_read_except(&self.normalize(w), excluded)
+    }
+
+    fn check_read_except(&self, w: &str, excluded: Excluded) -> bool {
+        if self.contains_except(w, excluded) {
             return true;
         }
         // Over this no case variant can be a word either.
@@ -607,11 +616,11 @@ impl AffixDict {
             return false;
         }
         let keep = excluded.keeping(self.keepcase);
-        match casing(&w) {
+        match casing(w) {
             Casing::Lower => false,
             // A compound may join a capitalized stem to others, and the word start with a
             // capital (`FooQux` from `foo` and `Qux`: right in the CLI).
-            Casing::Mixed => w.chars().next().is_some_and(char::is_uppercase) && self.flag_compound(&decapitalize(&w), keep, true),
+            Casing::Mixed => w.chars().next().is_some_and(char::is_uppercase) && self.flag_compound(&decapitalize(w), keep, true),
             Casing::Initial => {
                 let lower = w.to_lowercase();
                 // CHECKSHARPS: a KEEPCASE word with `ß` may be capitalized (`Gruß` for `Gruß/k`).

@@ -33,11 +33,12 @@ pub(super) fn host(props: &ContainerProps, at: &HostCx<'_>, open: bool, title: &
         let presence = if at.ui.is_sizing_pass() {
             Presence { t: 1.0, visible: open, exiting: false }
         } else {
-            motion::layer_presence(ctx, sub(at.id, "presence"), props.owner.unwrap_or(at.id), at.env.motion, open, overlay.motion)
+            let policy = overlay::layer_motion(ctx, overlay, at.env.motion);
+            motion::layer_presence(ctx, sub(at.id, "presence"), props.owner.unwrap_or(at.id), policy, open, overlay.motion)
         };
         (presence.visible.then_some(presence.t), !open)
     };
-    let closed = || Mounted { host: Box::new(ClosedHost), exiting: false };
+    let closed = || Mounted { host: Box::new(ClosedHost { ended: None }), exiting: false };
     let full_window = |focus: FocusPolicy| match layer(&Overlay::full_window(focus)) {
         (Some(fade), exiting) => Mounted { host: Box::new(FullWindowHost { focus, exiting, fade, dismissed: None }), exiting },
         (None, _) => closed(),
@@ -100,7 +101,10 @@ fn opens_dialog(mount: &Mount) -> bool {
 
 /// A closed layer-like container: nothing shows and no layer is recorded. The layer forgets what it remembered while
 /// shown, so a container closed through its binding, with no exit fade, also closes the popups opened from its body.
-struct ClosedHost;
+struct ClosedHost {
+    /// The close a container that was open until this run has yet to write.
+    ended: Option<CloseReason>,
+}
 
 impl Host for ClosedHost {
     fn run(&mut self, id: Id, parent: &mut Ui, _: &Env, _: &mut HostPass<'_>) {
@@ -108,6 +112,15 @@ impl Host for ClosedHost {
             overlay::forget_layer(parent.ctx(), id, id);
         }
     }
+
+    fn unopened(&self) -> Option<CloseReason> {
+        self.ended
+    }
+}
+
+/// The host of an open container that closes for `why` with nothing of it shown again (`overlay::end_popups`).
+pub(super) fn ended(why: CloseReason) -> Box<dyn Host> {
+    Box::new(ClosedHost { ended: Some(why) })
 }
 
 /// The container fills the room of the `Ui` it is shown in: the window's content rect for the window's root `Ui`.
@@ -159,10 +172,11 @@ impl Host for PaneHost {
                     _ => builder,
                 };
                 let mut ui = crate::runtime::egui::alloc::child(parent, builder);
+                ui.set_clip_rect(ui.clip_rect().intersect(rect));
                 // A layout room of its own, as a docked pane's.
                 let room = env.new_room();
                 Env::run_in(&mut ui, room.clone(), |ui| pass(ui, Some(ShowAt::Flow), Some(&room)));
-                crate::runtime::egui::alloc::advance_past(parent, ui.min_rect());
+                crate::runtime::egui::alloc::advance_past(parent, ui.min_rect().intersect(rect));
             } else {
                 pass(parent, Some(ShowAt::Rect(rect)), None);
             }
