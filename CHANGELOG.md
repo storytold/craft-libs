@@ -26,6 +26,18 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `WebFormat::ALL`, the order of Save for Web's format list, is GIF, JPEG, PNG-8, PNG-24, WBMP, then WebP. It was GIF,
   PNG-8, PNG-24, JPEG, WebP, WBMP. Saved settings and presets name the format, so they pick the same one as before.
 
+### craft-cloud-local: a new file on a volume without hard links appears whole
+
+- On a volume without hard links, such as a FAT drive, a `Job::Create` on Linux, macOS, iOS and Windows renames its
+  finished temporary file to the document's name with the system call that fails when a file has that name. The document
+  used to be written under its own name, where another program could read it half written. That still happens where the
+  rename is not available, on an SMB share without hard links that is mounted on Linux, and on a share that marks the
+  temporary file hidden.
+- On Windows a virus scanner that holds the temporary file for a moment no longer leaves it in the folder: its removal
+  is tried again.
+- A new file cannot be named `COM0`, `LPT0`, `COM¹` to `COM³` or `LPT¹` to `LPT³`, or have a Windows device name with a
+  space before the extension, such as `NUL .txt`. Windows treats these as devices, as it does the names refused before.
+
 ### craft-print: a page that fails to print on Windows is named in the error
 
 - On the XPS route, the error for a page that Windows could not draw or add to the print job has the page's number and
