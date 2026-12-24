@@ -75,6 +75,7 @@ impl File {
     fn timecode(&mut self, start: i32) -> u32 {
         let o = self.component(b"TCCP", self.timecode);
         self.number(o, "OMFI:TCCP:Start", start);
+        self.w.set(o, "OMFI:TCCP:FPS", "omfi:UInt16", &24u16.to_be_bytes());
         self.w.set(o, "OMFI:TCCP:Drop", "omfi:Boolean", &[1]);
         o
     }
@@ -234,6 +235,20 @@ fn clip_fades_are_reported() {
 }
 
 #[test]
+fn a_fade_of_type_none_is_not_reported() {
+    for (length, kind) in [("OMFI:SCLP:FadeInLength", "OMFI:SCLP:FadeInType"), ("OMFI:SCLP:FadeOutLength", "OMFI:SCLP:FadeOutType")] {
+        for (none, reported) in [(0, false), (1, true)] {
+            let mut f = File::new();
+            let clip = f.clip();
+            f.number(clip, length, 480);
+            f.number(clip, kind, none);
+            let (_, report) = f.read(clip, None, 0);
+            assert_eq!(report.mentions(FADES), reported, "{kind} {none}");
+        }
+    }
+}
+
+#[test]
 fn a_timecode_is_found_inside_sequences() {
     for depth in 0..3 {
         let mut f = File::new();
@@ -254,6 +269,28 @@ fn a_gap_before_the_timecode_moves_the_start_back() {
     let segment = f.sequence(f.timecode, &[gap, timecode]);
     let (composition, _) = f.read(clip, Some(segment), 0);
     assert_eq!(composition.start_tc, 86_400 - i64::from(LEN));
+}
+
+/// `LEN` samples of nothing, then a timecode from `start` at 24 fps, in a slot at the sample rate.
+fn start_in_a_slot_of_samples(start: i32) -> (FrameRate, i64) {
+    let mut f = File::new();
+    let (clip, gap, timecode) = (f.clip(), f.component(b"FILL", f.timecode), f.timecode(start));
+    let segment = f.sequence(f.timecode, &[gap, timecode]);
+    let slots = [f.slot((48_000, 1), clip), f.slot((48_000, 1), segment)];
+    let (composition, _) = f.read_slots(&slots, 0);
+    (composition.rate, composition.start_tc)
+}
+
+#[test]
+fn a_gap_in_samples_moves_the_start_back_by_its_frames() {
+    let gap = i64::from(LEN) * 24 / 48_000;
+    assert!(gap > 0);
+    assert_eq!(start_in_a_slot_of_samples(86_400), (FrameRate::new(24, 1), 86_400 - gap));
+}
+
+#[test]
+fn a_gap_longer_than_the_start_starts_at_zero() {
+    assert_eq!(start_in_a_slot_of_samples(0), (FrameRate::new(24, 1), 0));
 }
 
 /// A segment whose search spends all the work allowed.

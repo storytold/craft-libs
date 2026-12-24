@@ -174,6 +174,10 @@ impl R<'_, '_> {
     fn is_set(&self, o: u32, p: &str) -> bool {
         self.c.get(o, p).is_some_and(|v| v.iter().any(|b| *b != 0))
     }
+    /// Whether `o` has a fade of the length property `length`; its type property `kind` is 0 for "no fade".
+    fn is_fade(&self, o: u32, length: &str, kind: &str) -> bool {
+        self.is_set(o, length) && (self.c.get(o, kind).is_none() || self.is_set(o, kind))
+    }
     fn data_kind(&self, o: u32) -> String {
         self.r#ref(o, "OMFI:CPNT:DataKind").and_then(|d| self.string(d, "OMFI:DDEF:DataKindID")).unwrap_or_default()
     }
@@ -219,7 +223,7 @@ impl R<'_, '_> {
         };
         // Whether the slots were all read, one gave a timecode, and one was too large to search for it.
         let (mut all_read, mut has_timecode, mut unsearched) = (true, false, false);
-        if self.is_set(m, "OMFI:CMOB:DefFadeLength") {
+        if self.is_fade(m, "OMFI:CMOB:DefFadeLength", "OMFI:CMOB:DefFadeType") {
             self.report.warn(FADES_WARNING);
         }
         let slots = self.refs(m, "OMFI:MOBJ:Slots");
@@ -245,8 +249,7 @@ impl R<'_, '_> {
                 match found {
                     Ok(Some((offset, tc))) => {
                         has_timecode = true;
-                        comp.start_tc = self.i32(tc, "OMFI:TCCP:Start").unwrap_or(0).saturating_sub(offset);
-                        comp.drop = self.is_set(tc, "OMFI:TCCP:Drop");
+                        self.set_timecode(&mut comp, tc, offset, rate);
                     }
                     Ok(None) => {}
                     Err(SearchLimit) => unsearched = true,
@@ -290,6 +293,19 @@ impl R<'_, '_> {
             self.report.info(super::NO_TIMECODE);
         }
         comp
+    }
+
+    /// Starts `comp` as the timecode `tc` says, `offset` edit units into a slot of `rate`.
+    fn set_timecode(&self, comp: &mut Composition, tc: u32, mut offset: i64, rate: (i64, i64)) {
+        // A slot at the audio rate counts samples, but a start is in frames.
+        if rate.0 / rate.1 >= 8000
+            && let Some(fps) = self.u16(tc, "OMFI:TCCP:FPS").filter(|&fps| fps > 0)
+        {
+            comp.rate = FrameRate::new(fps.into(), 1);
+            offset = comp.rate.frame_at(units_to_ticks(offset, rate.0, rate.1));
+        }
+        comp.start_tc = self.i32(tc, "OMFI:TCCP:Start").unwrap_or(0).saturating_sub(offset).max(0);
+        comp.drop = self.is_set(tc, "OMFI:TCCP:Drop");
     }
 
     /// The first timecode at or under `seg`, which is one or a sequence of them, and its offset there
@@ -448,7 +464,8 @@ impl R<'_, '_> {
     }
 
     fn report_fades(&mut self, clip: u32) {
-        if self.is_set(clip, "OMFI:SCLP:FadeInLength") || self.is_set(clip, "OMFI:SCLP:FadeOutLength") {
+        let fades_in = self.is_fade(clip, "OMFI:SCLP:FadeInLength", "OMFI:SCLP:FadeInType");
+        if fades_in || self.is_fade(clip, "OMFI:SCLP:FadeOutLength", "OMFI:SCLP:FadeOutType") {
             self.report.warn(FADES_WARNING);
         }
     }
