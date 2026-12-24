@@ -3538,7 +3538,7 @@ mod area_shrink_tests {
     }
 
     /// Every band is filled once when no helper can be started, when helpers get no work memory,
-    /// and when they run.
+    /// and when helpers are started.
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn a_band_no_helper_takes_is_filled_by_the_calling_thread() {
