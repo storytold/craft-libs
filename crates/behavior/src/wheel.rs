@@ -459,12 +459,15 @@ pub struct WheelTaker<O> {
     /// inside it, as horizontal scroll.
     pub sideways: Option<SidewaysWheel>,
     /// A value field: while it holds key focus it takes the field's share of the wheel wherever the pointer is
-    /// (`split`), or only inside `field_area` when that is set.
+    /// (`split`), only inside `field_area` when that is set, or only over itself when `pointer_scoped`.
     pub field: bool,
     /// Where a focused value field takes the field's share: with the pointer outside it (over the canvas below an
     /// options bar) that share goes to no taker, as an app's own field's does. `None`: wherever the pointer is. A
     /// field with an area takes the wheel only while focused: arming does not open it.
     pub field_area: Option<Rect>,
+    /// A focused value field takes the field's share only with the pointer over it, and not from a gesture that runs
+    /// for another taker. Otherwise the wheel goes by position, as if the field had no focus.
+    pub pointer_scoped: bool,
     /// A value control (a slider, a field, a closed select), in any wheel scope: when a gesture it owns ends by the
     /// gap or a press, the wheel service hands it one zero-scroll share with `WheelPhase::End`.
     pub value: bool,
@@ -554,6 +557,7 @@ impl<O> WheelTaker<O> {
             sideways: None,
             field: false,
             field_area: None,
+            pointer_scoped: false,
             value: false,
             mods: None,
             gated_shares: Sense::empty(),
@@ -620,6 +624,13 @@ impl<O> WheelTaker<O> {
     #[must_use]
     pub const fn field_area(mut self, area: Option<Rect>) -> Self {
         self.field_area = area;
+        self
+    }
+
+    /// Whether a focused value field takes the wheel only under the pointer (`WheelTaker::pointer_scoped`).
+    #[must_use]
+    pub const fn pointer_scoped(mut self, on: bool) -> Self {
+        self.pointer_scoped = on;
         self
     }
 
@@ -836,7 +847,8 @@ const fn scroll_only(wheel: Wheel) -> Wheel {
 /// pointer is, by the axes it takes, and no one else gets a share; a `WheelTaker::held_only` taker gets a share in no
 /// other way, and its gesture ends with its press. Otherwise, a focused field (a `WheelTaker::field` taker that holds
 /// `focus`, or an app's own text field) takes the field's share of the scroll wherever the pointer is (a field with a
-/// `field_area`: only with the pointer inside it; outside, the share goes to no taker), except over another layer that
+/// `field_area`: only with the pointer inside it; outside, the share goes to no taker; a `pointer_scoped` one: only with
+/// the pointer over it and no gesture of another taker running; otherwise, the share goes by position), except over another layer that
 /// goes by position (a popup
 /// opened above it, the canvas its modal dialog keeps open: `WheelFocus::by_position`): a vertical or Shift wheel without Alt or Cmd/Ctrl; an app's field reads it itself, so
 /// no taker gets it. A running `gesture` (an event at `now` less than [`GESTURE_GAP`] after
@@ -878,8 +890,11 @@ pub fn split<O: Copy + PartialEq>(
     }
     let open_takers: Vec<WheelTaker<O>> = takers.iter().copied().filter(|taker| !taker.held_only || is_captured(taker.owner)).collect();
     let takers: &[WheelTaker<O>] = &open_takers;
+    let gesture_owner = gesture.owner;
+    let under_pointer = |taker: &WheelTaker<O>| taker.rect.contains(at) && (!running || gesture_owner == Some(taker.owner));
+    let holds_wheel = |taker: &WheelTaker<O>| taker.field && !taker.directional && (!taker.pointer_scoped || under_pointer(taker));
     let focused_field =
-        focus.taker.and_then(|focused| takers.iter().find(|taker| !focus.by_position && taker.field && !taker.directional && taker.owner == focused));
+        focus.taker.and_then(|focused| takers.iter().find(|taker| !focus.by_position && taker.owner == focused && holds_wheel(taker)));
     // A focused field with a `field_area` takes the field's share only with the pointer inside it; outside, the share
     // goes to no taker, so the view below an options bar neither steps the field nor moves.
     let field = focused_field.filter(|taker| taker.field_area.is_none_or(|area| area.contains(at))).map(|taker| taker.owner);
@@ -1185,6 +1200,24 @@ mod tests {
         assert_eq!(owners(pos2(100.0, 100.0), alt, focused), [1], "Alt over the canvas stays the view's");
         assert_eq!(owners(pos2(100.0, 100.0), plain, WheelFocus::new(None)), [1], "no focus: the canvas under the pointer");
         assert_eq!(owners(pos2(410.0, 15.0), plain, WheelFocus::new(None)), [] as [u8; 0], "an unfocused gated field takes nothing");
+    }
+
+    /// A pointer-scoped focused field takes the plain wheel over itself; elsewhere the view under the pointer does. A
+    /// gesture that started on the view stays with it over the field.
+    #[test]
+    fn a_pointer_scoped_focused_field_takes_the_wheel_only_over_itself() {
+        let canvas = WheelTaker::new(1u8, rect(300.0)).vertical(true);
+        let field = WheelTaker::new(2u8, rect(20.0)).vertical(true).field(true).value(true).pointer_scoped(true);
+        let owners = |at: Pos2, focus: Option<u8>, gesture: &mut WheelGesture<u8>| {
+            split(&[canvas, field], at, wheel(0.0, 5.0), WheelFocus::new(focus), None, gesture, 0.0).iter().map(|(o, _)| *o).collect::<Vec<_>>()
+        };
+        for focus in [None, Some(2)] {
+            let mut gesture = WheelGesture::default();
+            assert_eq!(owners(pos2(200.0, 200.0), focus, &mut WheelGesture::default()), [1], "{focus:?}: away from the field");
+            assert_eq!(owners(pos2(10.0, 10.0), focus, &mut gesture), [2], "{focus:?}: over the field");
+            assert_eq!(owners(pos2(200.0, 200.0), focus, &mut gesture), [2, 1], "{focus:?}: off it, the field hears its end and the view goes on");
+            assert_eq!(owners(pos2(10.0, 10.0), focus, &mut gesture), [1], "{focus:?}: back over the field in the same gesture");
+        }
     }
 
     /// A field with an area that was clicked (armed) and then lost the focus, the pointer still over it, takes no

@@ -501,19 +501,10 @@ impl State {
     /// wheel and the focus it is split by.
     fn offer(&self, turn: &Turn, over: &Over, hidden: &egui::IdSet, latched: Latched) -> (Vec<WheelTaker<Id>>, Wheel, WheelFocus<Id>) {
         let (at, focused) = (over.at, over.focused);
-        // Clipping stops new pointer-scoped field gestures. A continuing gesture keeps its field route while the pointer
-        // stays inside the field's bounds, including momentum just after a device end.
-        let outside_field = over.field_by_pointer
-            && self
-                .last
-                .iter()
-                .find(|taker| taker.field && Some(taker.owner) == focused)
-                .is_some_and(|taker| !taker.rect.contains(at) || (hidden.contains(&taker.owner) && latched.continuing != Some(taker.owner)));
-        let by_position = over.by_position || outside_field;
         // A point over a modal admits its own wheel takers, not a canvas below the modal.
         // A point over a layer admits the takers of that layer, not those of a floating panel or the canvas below it. The
-        // captured press's owner, the focused field and the owner of the running gesture keep the wheel wherever the
-        // pointer is, as the split has it.
+        // captured press's owner, the focused field (unless it goes by the pointer) and the owner of the running gesture keep the
+        // wheel wherever the pointer is, as the split has it.
         let layer_of = |taker: &WheelTaker<Id>| self.last_layers.get(&taker.owner).copied().flatten();
         let eligible: Vec<_> = self
             .last
@@ -525,11 +516,14 @@ impl State {
                     under.holds(layer_of(taker))
                         || turn.captured == Some(taker.owner)
                         || latched.running == Some(taker.owner)
-                        || (taker.field && focused == Some(taker.owner))
+                        || (taker.field && focused == Some(taker.owner) && !taker.pointer_scoped && !over.field_by_pointer)
                 })
             })
             .filter_map(|taker| taker.for_mods(turn.read.mods))
             .map(|mut taker| {
+                taker.pointer_scoped |= over.field_by_pointer;
+                // Clipping stops new pointer-scoped gestures. A continuing one keeps its route while the pointer stays
+                // inside the taker's bounds, including momentum just after a device end.
                 if hidden.contains(&taker.owner) && latched.continuing != Some(taker.owner) && latched.scroll != Some(taker.owner) {
                     taker.rect = Rect::NOTHING;
                 }
@@ -550,7 +544,7 @@ impl State {
             share.zoom_lines = Vec2::ZERO;
             share.zoom_points = Vec2::ZERO;
         }
-        (eligible, share, WheelFocus::new(focused).app_field(over.app_field).by_position(by_position).captured(turn.captured))
+        (eligible, share, WheelFocus::new(focused).app_field(over.app_field).by_position(over.by_position).captured(turn.captured))
     }
 
     /// Ends the running gesture of a press that no longer holds the wheel when its owner does not take `turn` by

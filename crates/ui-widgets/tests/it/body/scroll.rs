@@ -1173,6 +1173,9 @@ fn wheel_at_strip_field(labelled: bool, gesture: StripWheel) {
     use craft_ui::runtime::env::{WheelScope, with_env};
     use craft_ui::text::NumberField;
 
+    // A free scope lets an unfocused field take the wheel. The focused ones go by the root's setting alone.
+    let scope = if matches!(gesture, StripWheel::New | StripWheel::Running) { WheelScope::Free } else { WheelScope::Plain };
+
     let state = Rc::new((RefCell::new(Some(50.0)), Cell::new(0.0), Cell::new((Id::NULL, Rect::NOTHING)), Cell::new(VIEW.y / 2.0)));
     let observed = Rc::clone(&state);
     let panel = Id::unique("strip wheel panel");
@@ -1184,7 +1187,7 @@ fn wheel_at_strip_field(labelled: bool, gesture: StripWheel) {
                 Block::new(Vec2::new(LINE.x, gap.get())).show(ui);
                 with_env(
                     ui,
-                    |set| set.wheel = Some(WheelScope::Free),
+                    |set| set.wheel = Some(scope),
                     |ui| {
                         let mut value = value.borrow_mut();
                         let number = NumberField::new("Amount", Bind::bound(&mut *value));
