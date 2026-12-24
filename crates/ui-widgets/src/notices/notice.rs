@@ -11,7 +11,9 @@ use crate::contract::{
 use crate::primitives::{HAlign, IconSpec, TextRun, Wrap};
 use crate::runtime::commands::CommandRef;
 use crate::runtime::env::{EnvView, Label};
-use crate::style::{ComponentStyle, FocusLook, IconLook, Insets, StyleColor, StyleCx, SurfaceKind, SurfaceLook, TextLook, TypeRole, UiTokens};
+use crate::style::{
+    ComponentStyle, Flags, FocusLook, IconLook, Insets, StyleColor, StyleCx, SurfaceKind, SurfaceLook, TextInk, TextLook, TypeRole, UiTokens,
+};
 use craft_behavior::{Flow, IconId, Metrics, NavShape, PartKey, Proposal, Roving, Sense};
 use craft_i18n::Format;
 use craft_theme::{Rgba, Stateful, States, Variant, variant::Tone};
@@ -30,7 +32,8 @@ pub enum NoticeLayout {
     Line,
     /// A full-width status surface with button actions, above a document or workspace.
     Bar,
-    /// The inline layout on a floating surface, the card width wide where the room allows. A card of a status tone
+    /// The inline layout on a floating surface, at most the card width wide; with `Sizing::FillWidth` it takes the
+    /// room's whole width instead, as a card among full-width parts of a page or dialog does. A card of a status tone
     /// draws its edge and title in the tone's colour. Its actions are links, or with `Notice::button_actions` a row of
     /// plain push buttons: a notice that asks for a decision.
     Card,
@@ -126,17 +129,29 @@ pub struct NoticeAction {
     tooltip: Option<Label>,
     /// The name of the action's part in the notice's automation key.
     part: Option<&'static str>,
+    primary: bool,
+    loading: bool,
 }
 
 impl NoticeAction {
     /// An action named `label`; the notice reports it as `NoticeOutput.action`.
     pub fn new(label: impl Into<Label>) -> Self {
-        NoticeAction { label: label.into(), command: None, enabled: true, default: false, reason: None, tooltip: None, part: None }
+        NoticeAction {
+            label: label.into(),
+            command: None,
+            enabled: true,
+            default: false,
+            reason: None,
+            tooltip: None,
+            part: None,
+            primary: false,
+            loading: false,
+        }
     }
 
     /// An action that shows `command`'s label and fires it when taken; the notice reports it as well.
     pub fn command(command: impl Into<CommandRef>) -> Self {
-        NoticeAction { label: Label::Empty, command: Some(command.into()), enabled: true, default: false, reason: None, tooltip: None, part: None }
+        NoticeAction { command: Some(command.into()), ..NoticeAction::new(Label::Empty) }
     }
 
     /// Sets whether the action can be focused or taken. Disabled actions remain visible.
@@ -191,6 +206,22 @@ impl NoticeAction {
         self.default = true;
         self
     }
+
+    /// Draws a card's button action (`Notice::button_actions`) as the primary button: the step the notice leads to. The
+    /// first action of a bar and of a centred notice is the primary button without it, and a link shows no difference.
+    #[must_use]
+    pub fn primary(mut self) -> Self {
+        self.primary = true;
+        self
+    }
+
+    /// Sets whether the work this action started is running: the action keeps the focus, takes no press and is busy to a
+    /// screen reader. A button action is dimmed, with a spinner before its label; a link looks the same.
+    #[must_use]
+    pub fn loading(mut self, loading: bool) -> Self {
+        self.loading = loading;
+        self
+    }
 }
 
 /// What a notice reports: its response, the action taken this pass and whether dismiss was pressed.
@@ -236,6 +267,8 @@ const BULLET: &str = "\u{2022}";
 /// The heading level of the centred title: the empty state's top-level heading.
 const TITLE_LEVEL: usize = 1;
 const DISMISS_ICON: &str = "close";
+/// The icon that keeps room for the spinner of a loading action. It is not drawn.
+const LOADING_SLOT: &str = "refresh";
 
 /// The style of a notice.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
@@ -409,7 +442,8 @@ struct Plan {
     inline_actions: bool,
     dismiss: Option<Vec2>,
     /// The height of the head line in a row layout, where the icon, the first line of the text and the dismiss button
-    /// share one centre line; and how far the text sits below the head's top to put its first line there.
+    /// share one centre line (the button may be taller than the line and reach into the padding); and how far the text
+    /// sits below the head's top to put its first line there.
     line: f32,
     text_offset: f32,
     /// The actions sit one under the other because they do not fit side by side.
@@ -571,12 +605,18 @@ impl<'a> Notice<'a> {
     }
 
     /// The face of a centred or bar notice's action `at`: the first is the primary button. A card's or an inline
-    /// notice's button actions (`button_actions`) are all plain push buttons, alike, as a decision offers its choices
-    /// side by side. A plain button asks for no variant, so it takes the app's push button look (`PushButtonLook`) as
-    /// the app's other buttons do.
+    /// notice's button actions (`button_actions`) are plain push buttons, alike, as a decision offers its choices side
+    /// by side, but for one that asks to be the primary button. A plain button asks for no variant, so it takes the
+    /// app's push button look (`PushButtonLook`) as the app's other buttons do.
     fn button(&self, at: usize, label: Label, field: bool) -> Button<'static> {
-        let primary = at == 0 && !matches!(self.layout, NoticeLayout::Card | NoticeLayout::Inline);
-        let button = Button::new(label);
+        let action = self.actions.get(at);
+        let alike = matches!(self.layout, NoticeLayout::Card | NoticeLayout::Inline);
+        let primary = action.is_some_and(|action| action.primary) || (at == 0 && !alike);
+        let mut button = Button::new(label);
+        if action.is_some_and(|action| action.loading) {
+            // The spinner takes the icon's place.
+            button = button.icon(IconId::new(LOADING_SLOT)).loading(true).ink(TextInk::Disabled);
+        }
         let button = if field && self.layout == NoticeLayout::Card { button.frame(crate::buttons::ButtonFrame::Dropdown) } else { button };
         if primary { button.variant(Variant::PRIMARY) } else { button }
     }
@@ -683,11 +723,14 @@ impl<'a> Notice<'a> {
         // The head line: the icon, the first line of the text and the dismiss button share its centre line.
         let first = title_layout.as_ref().or(message_layout.as_ref()).and_then(|layout| layout.galley.rows.first()).map_or(0.0, |row| row.row.size.y);
         let action_line = if inline_actions { actions.iter().map(|size| size.y).fold(0.0, f32::max) } else { 0.0 };
+        // The dismiss button reaches into the padding above and below, so it makes the line no taller where that holds it.
+        let padding = cx.style.metrics.padding;
+        let dismiss_line = dismiss.map_or(0.0, |size| size.y - 2.0 * padding.top.min(padding.bottom));
         let title_gap = if title.is_some() && message.y > 0.0 { cx.style.title_gap } else { 0.0 };
         let text_height = title.map_or(0.0, |size| size.y) + title_gap + message.y;
         // Beside buttons the whole text stands on that line, not its first line alone.
         let centred = if inline_actions && self.layout == NoticeLayout::Inline && !self.links() { text_height } else { first };
-        let line = icon.unwrap_or(0.0).max(dismiss.map_or(0.0, |size| size.y)).max(centred).max(action_line);
+        let line = icon.unwrap_or(0.0).max(dismiss_line).max(centred).max(action_line);
         let text_offset = (line - centred) / 2.0;
         // The head includes the complete wrapped message; details and stacked actions follow it.
         let head = (text_offset + text_height).max(line);
@@ -950,12 +993,11 @@ impl Component for Notice<'_> {
         // text wraps at.
         let padding = cx.style.metrics.padding;
         let column = cx.column_room().map(|column| (column - padding.start - padding.end).max(0.0));
-        let fills = cx.resolved.sizing().is_some_and(|sizing| sizing.fills_width());
         let width = match (self.layout, cx.room) {
-            // A card sized to fill (`Sizing::FillWidth`) takes the room: one that stands in a panel or a dialog.
-            (NoticeLayout::Card, Some(room)) if fills => room,
             // The card is as wide as its text, up to the card width (padding included) where the room allows. A card
-            // that hosts content (a progress bar) has no text width of its own and takes the card width.
+            // that hosts content (a progress bar) has no text width of its own and takes the card width. A card that
+            // fills the width wraps at the room it is shown across.
+            (NoticeLayout::Card, Some(room)) if self.fills() == Some(craft_behavior::Axis::X) => room,
             (NoticeLayout::Card | NoticeLayout::Toast, room) => {
                 let cap = cx.style.card_width - padding.start - padding.end;
                 let width = if self.content_sizes.is_empty() { natural.min(cap) } else { cap };
@@ -1086,7 +1128,8 @@ impl Component for Notice<'_> {
                 part = part.tooltip(hint.to_string());
             }
             if resolved.enabled {
-                let part = part.sense(Sense::CLICK | Sense::FOCUS).focusable();
+                let part = if action.loading { part.sense(Sense::FOCUS).flags(Flags::BUSY) } else { part.sense(Sense::CLICK | Sense::FOCUS) };
+                let part = part.focusable();
                 if default == Some(at) {
                     part.default_stop();
                 }
@@ -1104,6 +1147,7 @@ impl Component for Notice<'_> {
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
         for (at, action) in self.actions.iter().enumerate() {
             if action.enabled
+                && !action.loading
                 && let Some(source) = cx.part_activated(ACTION.at(at as u64))
             {
                 self.taken = Some(at);

@@ -16,8 +16,8 @@ use craft_host::target::{Backend, Caps, Os, ShellInfo, WindowChrome, WindowInfo,
 use craft_keymap::{Key, Mods};
 use craft_ui::contract::overlay::{Dismiss, Outside};
 use craft_ui::contract::{
-    Bind, BindMut, Common, Component, Container, ContainerProps, Cx, Mount, Overlay, Props as _, Role, Scroll, Show as _, ShowContainer as _, Sizing,
-    THUMB,
+    Bind, BindMut, Common, Component, Container, ContainerProps, Cx, MemoView, Mount, Overlay, Props as _, Role, Scroll, Show as _,
+    ShowContainer as _, Sizing, THUMB,
 };
 use craft_ui::runtime::InstallSpec;
 use craft_ui::runtime::env::{Direction, RootEnv, Scale, with_env};
@@ -29,7 +29,7 @@ use craft_ui::testing::input::key_press;
 use craft_ui::testing::pointer::{moved, part_rect_of_node, press, release, trackpad, wheel};
 use craft_ui::testing::style::os_activation_count;
 use craft_ui::testing::windows::{FakeSystem, NoWindows};
-use craft_ui::testing::{Fixture, Frames, forget_measurements, trial};
+use craft_ui::testing::{Fixture, Frames, MemoRun, forget_measurements, last_frame_memo_runs, trial};
 use craft_ui_test_kit::body::Slab;
 use craft_ui_test_kit::contract::{PlainStyle, Probe, Seen};
 use craft_ui_test_kit::windows::{FilesOver, Out, Windows};
@@ -318,6 +318,421 @@ fn a_minimized_window_keeps_its_last_shown_placement() {
     windows.root_info(shown(Pos2::new(200.0, 100.0), Vec2::new(1000.0, 720.0)));
     frames(2);
     assert_eq!(saved(), Some(([1000.0, 720.0], [200.0, 100.0])), "shown again, the window records its placement");
+}
+
+/// A root window that lies over the desktop is placed by the app: its size over the screen is not saved as the window's
+/// placement, no action moves or resizes it, and no room is kept for frame buttons. As a window again, it answers
+/// those actions and records where it is.
+#[trial]
+fn a_root_over_the_desktop_keeps_its_window_placement_and_refuses_to_move() {
+    let store = Arc::new(Mutex::new(Store::in_memory()));
+    let desktop = Desktop { kind: DesktopKind::Other, ssd: None, gtk_theme: None, icon_theme: None };
+    let decision = Decision { frame: Frame::Inset(MacInset::default()), overridden: None, desktop };
+    let shell = ShellInfo::default().os(Os::Mac).caps(Caps::native(Os::Mac));
+    let windows = Windows::with(InstallSpec::new(shell, Arc::new(FakeSystem::new())).frame(decision).placement(store.clone()));
+    let at = |min: Pos2, size: Vec2| ViewportInfo {
+        inner_rect: Some(Rect::from_min_size(min, size)),
+        outer_rect: Some(Rect::from_min_size(min, size)),
+        native_pixels_per_point: Some(1.0),
+        ..ViewportInfo::default()
+    };
+    let saved = || main_entry(&store).map(|placement| (placement.normal.size, placement.normal.pos));
+    let placing = [
+        WindowAction::StartMove,
+        WindowAction::StartResize(craft_ui::runtime::windows::ResizeEdge::Right),
+        WindowAction::ToggleMaximize,
+        WindowAction::SetMaximized(true),
+        WindowAction::ToggleFullscreen,
+        WindowAction::SetFullscreen(true),
+        WindowAction::SetOuterPosition(Pos2::new(5.0, 5.0)),
+        WindowAction::SetInnerSize(Vec2::new(300.0, 200.0)),
+        WindowAction::SetMinInnerSize(Vec2::new(2000.0, 1200.0)),
+    ];
+    // What a frame saw: whether the root lies over the desktop, whether room is kept for the frame buttons, and which
+    // of the actions went out.
+    let frame = |ask: &[WindowAction]| {
+        let seen = Cell::new((false, false));
+        let sent = RefCell::new(Vec::new());
+        windows.frame(vec![], vec![], |ui| {
+            let host = WindowHost::of(ui.ctx());
+            seen.set((host.over_desktop(), host.lights_room().is_some()));
+            for action in ask {
+                if host.act(ViewportId::ROOT, action.clone()) {
+                    sent.borrow_mut().push(action.clone());
+                }
+            }
+        });
+        (seen.get(), sent.into_inner())
+    };
+    windows.root_info(at(Pos2::new(120.0, 80.0), Vec2::new(900.0, 700.0)));
+    frame(&[]);
+    assert_eq!(frame(&[]).0, (false, true), "a window keeps the room of its frame buttons");
+    assert_eq!(saved(), Some(([900.0, 700.0], [120.0, 80.0])), "the window's placement is kept");
+
+    WindowHost::of(&windows.ctx).set_root_over_desktop(true);
+    windows.root_info(at(Pos2::new(0.0, 25.0), Vec2::new(1920.0, 1055.0)));
+    frame(&[]);
+    let (seen, sent) = frame(&placing);
+    assert_eq!(seen, (true, false), "over the desktop, no room is kept for frame buttons");
+    assert!(sent.is_empty(), "nothing moves or resizes it: {sent:?}");
+    assert_eq!(saved(), Some(([900.0, 700.0], [120.0, 80.0])), "the placement stays the window's");
+
+    // Minimized, the window reports no place, also in the passes around the switch back.
+    windows.root_info(ViewportInfo { minimized: Some(true), native_pixels_per_point: Some(1.0), ..ViewportInfo::default() });
+    frame(&[]);
+    WindowHost::of(&windows.ctx).set_root_over_desktop(false);
+    frame(&[]);
+    windows.root_info(at(Pos2::new(0.0, 25.0), Vec2::new(1920.0, 1055.0)));
+    frame(&[]);
+    assert_eq!(saved(), Some(([900.0, 700.0], [120.0, 80.0])), "the OS has not reported the window's own place yet");
+    windows.root_info(at(Pos2::new(200.0, 100.0), Vec2::new(1000.0, 720.0)));
+    frame(&[]);
+    assert_eq!(saved(), Some(([1000.0, 720.0], [200.0, 100.0])), "a window again, it records its placement");
+    let (seen, sent) = frame(&placing[..1]);
+    assert_eq!(seen, (false, true), "the frame buttons have their room again");
+    assert_eq!(sent.len(), 1, "a window again, it can be moved");
+}
+
+/// A root that went from full screen to over the desktop is saved as a window, and its size over the screen is never
+/// the normal size a restart from full screen gets.
+#[trial]
+fn a_root_that_left_full_screen_for_the_desktop_restarts_as_a_window() {
+    let store = Arc::new(Mutex::new(Store::in_memory()));
+    let shell = ShellInfo::default().os(Os::Mac).caps(Caps::native(Os::Mac));
+    let windows = Windows::with(InstallSpec::new(shell, Arc::new(FakeSystem::new())).placement(store.clone()));
+    let host = WindowHost::of(&windows.ctx);
+    let frame = || windows.frame(vec![], vec![], |_| {});
+    let window = Rect::from_min_size(Pos2::new(120.0, 80.0), Vec2::new(900.0, 700.0));
+    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1920.0, 1080.0));
+    let work = Rect::from_min_size(Pos2::new(0.0, 25.0), Vec2::new(1920.0, 1055.0));
+    let saved_full = || main_entry(&store).expect("the window's placement is saved").fullscreen;
+    let enter = || {
+        windows.frame(vec![], vec![], |_| assert!(host.act(ViewportId::ROOT, WindowAction::SetFullscreen(true))));
+        windows.root_info(reported_root(screen, false, true));
+        frame();
+    };
+    windows.root_info(reported_root(window, false, false));
+    frame();
+    enter();
+    assert!(saved_full(), "the window is in full screen");
+    windows.ctx.on_exit();
+    let normal = host.standard_for_graceful_restart().and_then(|standard| standard.placement).expect("the window's normal size");
+
+    windows.root_info(reported_root(window, false, false));
+    host.set_root_over_desktop(true);
+    frame();
+    windows.root_info(reported_root(work, false, false));
+    frame();
+    assert!(!saved_full(), "it left full screen");
+    assert!(host.standard_for_graceful_restart().is_none(), "nothing is left of the full screen");
+
+    // Full screen is asked for before the OS reports the window's own place.
+    host.set_root_over_desktop(false);
+    enter();
+    let standard = host.standard_for_graceful_restart().and_then(|standard| standard.placement).expect("the window's normal size");
+    assert_eq!((standard.normal.size, standard.normal.pos), (normal.normal.size, normal.normal.pos));
+    assert!(saved_full(), "the same full screen is recorded again");
+}
+
+/// A root that lay over the whole display reports the same rect in full screen. The full screen is recorded, the
+/// placement stays the window's, and the place it had over the desktop is not recorded when it leaves full screen.
+#[trial]
+fn full_screen_where_the_root_lay_over_the_desktop_is_recorded() {
+    let store = Arc::new(Mutex::new(Store::in_memory()));
+    let shell = ShellInfo::default().os(Os::Mac).caps(Caps::native(Os::Mac));
+    let windows = Windows::with(InstallSpec::new(shell, Arc::new(FakeSystem::new())).placement(store.clone()));
+    let host = WindowHost::of(&windows.ctx);
+    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1920.0, 1080.0));
+    let at = |rect: Rect, fullscreen: bool| {
+        windows.root_info(reported_root(rect, false, fullscreen));
+        windows.frame(vec![], vec![], |_| {});
+        let saved = main_entry(&store).expect("the window's placement is saved");
+        (saved.fullscreen, saved.normal.size, saved.normal.pos)
+    };
+    let window = Rect::from_min_size(Pos2::new(120.0, 80.0), Vec2::new(900.0, 700.0));
+    assert_eq!(at(window, false), (false, [900.0, 700.0], [120.0, 80.0]));
+    host.set_root_over_desktop(true);
+    at(screen, false);
+    host.set_root_over_desktop(false);
+    windows.frame(vec![], vec![], |_| assert!(host.act(ViewportId::ROOT, WindowAction::SetFullscreen(true))));
+    assert_eq!(at(screen, true), (true, [900.0, 700.0], [120.0, 80.0]), "in full screen");
+    assert_eq!(at(screen, false), (false, [900.0, 700.0], [120.0, 80.0]), "back where it lay over the desktop");
+    let moved = Rect::from_min_size(Pos2::new(200.0, 100.0), Vec2::new(1000.0, 720.0));
+    assert_eq!(at(moved, false), (false, [1000.0, 720.0], [200.0, 100.0]), "at a place of its own again");
+}
+
+/// The app turns the layer off in the pass that first reports a new place over the desktop. That place is not recorded
+/// as the window's.
+#[trial]
+fn a_new_place_over_the_desktop_is_not_recorded_when_the_layer_ends_in_its_pass() {
+    let store = Arc::new(Mutex::new(Store::in_memory()));
+    let shell = ShellInfo::default().os(Os::Mac).caps(Caps::native(Os::Mac));
+    let windows = Windows::with(InstallSpec::new(shell, Arc::new(FakeSystem::new())).placement(store.clone()));
+    let host = WindowHost::of(&windows.ctx);
+    let at = |rect: Rect, over: bool| {
+        windows.root_info(reported_root(rect, false, false));
+        windows.frame(vec![], vec![], |_| host.set_root_over_desktop(over));
+        main_entry(&store).map(|saved| (saved.normal.size, saved.normal.pos))
+    };
+    let own = Some(([900.0, 700.0], [120.0, 80.0]));
+    let window = Rect::from_min_size(Pos2::new(120.0, 80.0), Vec2::new(900.0, 700.0));
+    assert_eq!(at(window, false), own);
+    at(Rect::from_min_size(Pos2::new(0.0, 25.0), Vec2::new(1920.0, 1055.0)), true);
+    let other = Rect::from_min_size(Pos2::new(1920.0, 25.0), Vec2::new(2560.0, 1415.0));
+    assert_eq!(at(other, false), own, "the pass that turns it off");
+    assert_eq!(at(other, false), own, "the OS has not reported the window's own place yet");
+    let moved = Rect::from_min_size(Pos2::new(200.0, 100.0), Vec2::new(1000.0, 720.0));
+    let moved_saved = Some(([1000.0, 720.0], [200.0, 100.0]));
+    assert_eq!(at(moved, false), moved_saved, "a window again, it records its placement");
+    // The app can also turn it off in the pass that reports the window back at its own place.
+    at(other, true);
+    assert_eq!(at(moved, false), moved_saved, "back at its own place");
+    assert_eq!(at(window, false), own, "moved from there, it records its placement");
+}
+
+/// A root that starts over the desktop has no placement as a window to keep, so the pass that turns the layer off records
+/// where it is.
+#[trial]
+fn a_root_that_starts_over_the_desktop_records_its_first_place_as_a_window() {
+    let store = Arc::new(Mutex::new(Store::in_memory()));
+    let shell = ShellInfo::default().os(Os::Mac).caps(Caps::native(Os::Mac));
+    let windows = Windows::with(InstallSpec::new(shell, Arc::new(FakeSystem::new())).placement(store.clone()));
+    let host = WindowHost::of(&windows.ctx);
+    let at = |rect: Rect, over: bool| {
+        windows.root_info(reported_root(rect, false, false));
+        windows.frame(vec![], vec![], |_| host.set_root_over_desktop(over));
+        main_entry(&store).map(|saved| (saved.normal.size, saved.normal.pos))
+    };
+    assert_eq!(at(Rect::from_min_size(Pos2::new(0.0, 25.0), Vec2::new(1920.0, 1055.0)), true), None, "over the desktop");
+    let window = Rect::from_min_size(Pos2::new(120.0, 80.0), Vec2::new(900.0, 700.0));
+    assert_eq!(at(window, false), Some(([900.0, 700.0], [120.0, 80.0])), "a window from this pass on");
+}
+
+/// The app turns the layer off in the pass that first reports the root in full screen. The place the root had over the
+/// desktop is still not recorded when it returns there from full screen.
+#[trial]
+fn full_screen_as_the_layer_ends_does_not_record_where_the_root_lay_over_the_desktop() {
+    let store = Arc::new(Mutex::new(Store::in_memory()));
+    let shell = ShellInfo::default().os(Os::Mac).caps(Caps::native(Os::Mac));
+    let windows = Windows::with(InstallSpec::new(shell, Arc::new(FakeSystem::new())).placement(store.clone()));
+    let host = WindowHost::of(&windows.ctx);
+    let at = |rect: Rect, fullscreen: bool, over: bool| {
+        windows.root_info(reported_root(rect, false, fullscreen));
+        windows.frame(vec![], vec![], |_| host.set_root_over_desktop(over));
+        let saved = main_entry(&store).expect("the window's placement is saved");
+        (saved.fullscreen, saved.normal.size, saved.normal.pos)
+    };
+    let window = Rect::from_min_size(Pos2::new(120.0, 80.0), Vec2::new(900.0, 700.0));
+    let work = Rect::from_min_size(Pos2::new(0.0, 25.0), Vec2::new(1920.0, 1055.0));
+    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1920.0, 1080.0));
+    assert_eq!(at(window, false, false), (false, [900.0, 700.0], [120.0, 80.0]));
+    at(work, false, true);
+    assert_eq!(at(screen, true, false), (true, [900.0, 700.0], [120.0, 80.0]), "in full screen");
+    assert_eq!(at(work, false, false), (false, [900.0, 700.0], [120.0, 80.0]), "back where it lay over the desktop");
+}
+
+/// The same place on the desktop is another rect in egui points after a change of the interface zoom: the size a root
+/// had over the desktop is still not recorded as the window's.
+#[trial]
+fn a_change_of_zoom_does_not_record_where_the_root_lay_over_the_desktop() {
+    let store = Arc::new(Mutex::new(Store::in_memory()));
+    let shell = ShellInfo::default().os(Os::Mac).caps(Caps::native(Os::Mac));
+    let windows = Windows::with(InstallSpec::new(shell, Arc::new(FakeSystem::new())).placement(store.clone()));
+    let host = WindowHost::of(&windows.ctx);
+    // Shows a frame that sets `zoom`, with the window at `rect` in points at zoom 1, reported at the zoom before.
+    let measured_at = Cell::new(1.0);
+    let at = |rect: Rect, zoom: f32| {
+        windows.root_env(RootEnv::default().scale(Scale::new(zoom)));
+        windows.root_info(reported_root(rect / measured_at.replace(zoom), false, false));
+        windows.frame(vec![], vec![], |_| {});
+        main_entry(&store).map(|saved| (saved.normal.size, saved.normal.pos))
+    };
+    let window = Rect::from_min_size(Pos2::new(120.0, 80.0), Vec2::new(900.0, 700.0));
+    let work = Rect::from_min_size(Pos2::new(0.0, 25.0), Vec2::new(1920.0, 1055.0));
+    let own = Some(([900.0, 700.0], [120.0, 80.0]));
+    at(window, 1.0);
+    assert_eq!(at(window, 1.0), own);
+    host.set_root_over_desktop(true);
+    at(work, 1.0);
+    at(work, 1.5);
+    host.set_root_over_desktop(false);
+    assert_eq!(at(work, 1.5), own, "the OS has not reported the window's own place yet");
+    assert_eq!(at(work, 1.5), own, "at the new zoom it is still where it lay over the desktop");
+}
+
+/// A palette can send the root to full screen in its own pass. The place the root had over the desktop is not the
+/// window a restart from that full screen gets.
+#[trial]
+fn full_screen_sent_from_a_palette_keeps_the_roots_own_window() {
+    let shell = ShellInfo::default().os(Os::Mac).caps(Caps::native(Os::Mac));
+    let windows = Windows::with(InstallSpec::new(shell, Arc::new(FakeSystem::new())));
+    let host = WindowHost::of(&windows.ctx);
+    let palette = Rect::from_min_size(Pos2::new(200.0, 100.0), Vec2::new(300.0, 200.0));
+    windows.child_info(reported_root(palette, false, false));
+    let frame = |send: bool| {
+        windows.frame(vec![], vec![], |ui| {
+            Palette::new("tool", Some(WindowSpec::tool())).show(ui, |ui, _| {
+                ui.allocate_exact_size(palette.size(), egui::Sense::hover());
+                if send && ui.ctx().viewport_id() != ViewportId::ROOT {
+                    assert!(host.act(ViewportId::ROOT, WindowAction::SetFullscreen(true)));
+                }
+            });
+        });
+    };
+    windows.root_info(reported_root(Rect::from_min_size(Pos2::new(120.0, 80.0), Vec2::new(900.0, 700.0)), false, false));
+    frame(false);
+    host.set_root_over_desktop(true);
+    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1920.0, 1080.0));
+    windows.root_info(reported_root(screen, false, false));
+    frame(false);
+    host.set_root_over_desktop(false);
+    frame(true);
+    windows.root_info(reported_root(screen, false, true));
+    frame(false);
+    windows.ctx.on_exit();
+    let standard = host.standard_for_graceful_restart().and_then(|standard| standard.placement).expect("the window's normal size");
+    assert_eq!((standard.normal.size, standard.normal.pos), ([900.0, 700.0], [120.0, 80.0]));
+}
+
+/// Only a native root on macOS goes over the desktop. A browser on a Mac reports the same OS, and has no OS window.
+#[trial]
+fn only_a_native_mac_root_goes_over_the_desktop() {
+    let native = |os: Os| ShellInfo::default().os(os).runtime(Runtime::Native).caps(Caps::native(os));
+    let web = ShellInfo::default().os(Os::Mac).runtime(Runtime::Web).caps(Caps::web());
+    let shells = [("mac", native(Os::Mac), true), ("web", web, false), ("windows", native(Os::Windows), false), ("linux", native(Os::Linux), false)];
+    for (name, shell, goes) in shells {
+        let windows = Windows::with(InstallSpec::new(shell, Arc::new(FakeSystem::new())));
+        let host = WindowHost::of(&windows.ctx);
+        for over in [true, false] {
+            host.set_root_over_desktop(over);
+            let seen = Cell::new(false);
+            windows.frame(vec![], vec![], |_| seen.set(host.over_desktop()));
+            assert_eq!(seen.get(), over && goes, "{name}, asked for {over}");
+        }
+    }
+}
+
+/// Over the desktop the root is see-through: a point over another window is that window's even while the root has the
+/// focus, and a modal in the root dims nothing.
+#[trial]
+fn a_root_over_the_desktop_gives_way_to_other_windows_and_its_modal_dims_nothing() {
+    let windows = Windows::with(InstallSpec::new(ShellInfo::default().os(Os::Mac), Arc::new(FakeSystem::new())));
+    let main = Rect::from_min_size(Pos2::ZERO, Vec2::new(1200.0, 800.0));
+    let placed = Rect::from_min_size(Pos2::new(200.0, 100.0), Vec2::new(300.0, 200.0));
+    windows.root_info(ViewportInfo { inner_rect: Some(main), outer_rect: Some(main), focused: Some(true), ..ViewportInfo::default() });
+    let room = Cell::new(Rect::NOTHING);
+    let frame = |modal: bool| {
+        windows.frame(vec![], vec![], |ui| {
+            room.set(ui.ctx().content_rect());
+            if modal {
+                let props = ContainerProps::new().mount(Mount::Layer(Overlay::dialog()));
+                Modal { common: Common::new(), props }.id_salt("modal").show(ui, |_, _| {});
+            } else {
+                // A tool window would lie above the focused root by its level.
+                Palette::new("document", Some(WindowSpec::document())).show(ui, |ui, _| {
+                    ui.allocate_exact_size(placed.size(), egui::Sense::hover());
+                });
+            }
+        })
+    };
+    frame(false);
+    windows.child_info(ViewportInfo { inner_rect: Some(placed), outer_rect: Some(placed), focused: Some(false), ..ViewportInfo::default() });
+    let host = WindowHost::of(&windows.ctx);
+    let under = || {
+        frame(false);
+        frame(false);
+        host.viewport_at(placed.center())
+    };
+    // Whether a fill covers the whole root while its modal shows.
+    let dims = || {
+        for _ in 0..3 {
+            frame(true);
+        }
+        let out = frame(true);
+        let root = out.shapes.iter().filter(|(viewport, _)| *viewport == ViewportId::ROOT).flat_map(|(_, shapes)| shapes);
+        let mut covering =
+            root.filter(|shape| matches!(shape, egui::Shape::Rect(part) if part.fill.a() > 0 && part.rect.expand(1.0).contains_rect(room.get())));
+        covering.next().is_some()
+    };
+    assert_eq!(under(), Some(ViewportId::ROOT), "a focused window is the one under its points");
+    assert!(dims(), "a window's modal dims it");
+    host.set_root_over_desktop(true);
+    let found = under();
+    assert!(found.is_some() && found != Some(ViewportId::ROOT), "the other window shows through the root: {found:?}");
+    assert!(!dims(), "over the desktop nothing is dimmed");
+}
+
+/// A memoized view that shows a modal runs when the root goes over the desktop or comes back, also where the window's
+/// frame was native all along, so the dimming it replays is never the one of before.
+#[trial]
+fn a_memoized_modal_follows_the_root_over_the_desktop_and_back() {
+    fn view(_: &mut (), ui: &mut egui::Ui) {
+        let props = ContainerProps::new().mount(Mount::Layer(Overlay::dialog()));
+        Modal { common: Common::new(), props }.id_salt("modal").show(ui, |_, _| {});
+    }
+    for chrome in [WindowChrome::Native, WindowChrome::Integrated] {
+        let window = WindowInfo::new(WindowKind::Main).chrome(chrome);
+        let windows = Windows::with(InstallSpec::new(ShellInfo::default().os(Os::Mac).window(window), Arc::new(NoWindows)));
+        // Whether a fill covers the whole root, and whether the view replayed in the frame.
+        let settled = || {
+            let room = Cell::new(Rect::NOTHING);
+            let frame = || {
+                windows.frame(vec![], vec![], |ui| {
+                    room.set(ui.ctx().content_rect());
+                    MemoView::new("held", (), view).show(ui);
+                })
+            };
+            for _ in 0..30 {
+                frame();
+            }
+            let out = frame();
+            let replayed = last_frame_memo_runs(&windows.ctx).iter().any(|(_, _, run)| *run == MemoRun::Replayed);
+            let mut root = out.shapes.iter().filter(|(viewport, _)| *viewport == ViewportId::ROOT).flat_map(|(_, shapes)| shapes);
+            let covers =
+                root.any(|shape| matches!(shape, egui::Shape::Rect(part) if part.fill.a() > 0 && part.rect.expand(1.0).contains_rect(room.get())));
+            (covers, replayed)
+        };
+        assert_eq!(settled(), (true, true), "{chrome:?}: a window's modal dims it");
+        WindowHost::of(&windows.ctx).set_root_over_desktop(true);
+        assert_eq!(settled(), (false, true), "{chrome:?}: over the desktop nothing is dimmed");
+        WindowHost::of(&windows.ctx).set_root_over_desktop(false);
+        assert_eq!(settled(), (true, true), "{chrome:?}: a window again, it is dimmed");
+    }
+}
+
+/// A memoized view that reads only the window's frame runs when the root goes over the desktop, where the frame is
+/// native, and when it comes back.
+#[trial]
+fn a_memoized_view_follows_the_frame_of_a_root_over_the_desktop() {
+    fn view(_: &mut (), ui: &mut egui::Ui) {
+        let (rect, _) = ui.allocate_exact_size(Vec2::splat(20.0), egui::Sense::hover());
+        if WindowHost::of(ui.ctx()).frame() != Frame::Native {
+            ui.painter().circle_filled(rect.center(), 5.0, egui::Color32::WHITE);
+        }
+    }
+    let desktop = Desktop { kind: DesktopKind::Other, ssd: None, gtk_theme: None, icon_theme: None };
+    let decision = Decision { frame: Frame::Inset(MacInset::default()), overridden: None, desktop };
+    let windows = Windows::with(InstallSpec::new(ShellInfo::default().os(Os::Mac), Arc::new(FakeSystem::new())).frame(decision));
+    // Whether the view shows a frame of its own, and whether it replayed in the frame.
+    let settled = || {
+        let frame = || {
+            windows.frame(vec![], vec![], |ui| {
+                MemoView::new("held", (), view).show(ui);
+            })
+        };
+        for _ in 0..30 {
+            frame();
+        }
+        let out = frame();
+        let replayed = last_frame_memo_runs(&windows.ctx).iter().any(|(_, _, run)| *run == MemoRun::Replayed);
+        let framed = out.shapes.iter().flat_map(|(_, shapes)| shapes).any(|shape| matches!(shape, egui::Shape::Circle(_)));
+        (framed, replayed)
+    };
+    assert_eq!(settled(), (true, true), "a window's frame");
+    WindowHost::of(&windows.ctx).set_root_over_desktop(true);
+    assert_eq!(settled(), (false, true), "over the desktop the frame is native");
+    WindowHost::of(&windows.ctx).set_root_over_desktop(false);
+    assert_eq!(settled(), (true, true), "a window again, its frame is back");
 }
 
 /// The `main` entry of `store`.
@@ -961,6 +1376,49 @@ fn the_root_frame_changes_at_once_when_the_app_decides_again() {
     assert_eq!(host.frame(), integrated.frame, "a refused decision keeps the frame");
     assert_eq!(decide(native), (true, vec![ViewportCommand::Decorations(true)]), "the system's bar turns the OS frame back on");
     assert_eq!(host.frame(), Frame::Native);
+}
+
+/// The interface zoom does not scale the macOS traffic lights: an inset frame, the lights' room and the window's insets
+/// give them the same number of screen points at every zoom, in the main window and in one the app opened.
+#[trial]
+fn the_traffic_lights_keep_their_size_on_screen_at_every_interface_zoom() {
+    let desktop = Desktop { kind: DesktopKind::Other, ssd: None, gtk_theme: None, icon_theme: None };
+    let decision = Decision { frame: Frame::Inset(MacInset::default()), overridden: None, desktop };
+    for in_child in [false, true] {
+        for zoom in [0.75, 1.0, 2.0] {
+            let windows = Windows::with(InstallSpec::new(ShellInfo::default().os(Os::Mac), Arc::new(FakeSystem::new())).frame(decision.clone()));
+            windows.root_env(RootEnv::default().scale(Scale::new(zoom)));
+            windows.root_info(ViewportInfo { native_pixels_per_point: Some(1.0), ..ViewportInfo::default() });
+            let seen = Cell::new(None);
+            let look = |ctx: &egui::Context| {
+                let host = WindowHost::of(ctx);
+                let Frame::Inset(inset) = host.frame() else { return };
+                seen.set(Some((inset, host.lights_room(), host.shell().window.insets.left)));
+            };
+            for _ in 0..3 {
+                windows.frame(vec![], vec![], |ui| {
+                    if !in_child {
+                        return look(ui.ctx());
+                    }
+                    let mount = Mount::viewport_with(Overlay::floating(), WindowSpec::document());
+                    Palette { common: Common::new(), props: ContainerProps::new().mount(mount) }
+                        .label("Document")
+                        .id_salt("Document")
+                        .show(ui, |ui, _| look(ui.ctx()));
+                });
+            }
+            let (inset, room, reserved) = seen.get().expect("the window has an inset frame");
+            let room = room.expect("the lights are over the content").size() * zoom;
+            let near = |a: f32, b: f32| (a - b).abs() < 0.01;
+            let at = format!("child window: {in_child}, zoom {zoom}");
+            assert!(near(inset.leading * zoom, 78.0) && near(inset.centre_from_top * zoom, 14.0), "{at}: {inset:?}");
+            assert!(near(room.x, 78.0) && near(room.y, 28.0), "{at}: the room is {room:?} on screen");
+            if !in_child {
+                let expected = craft_window::mac::os_default().leading;
+                assert!(near(reserved * zoom, expected), "{at}: the window reserves {} on screen", reserved * zoom);
+            }
+        }
+    }
 }
 
 /// L-37: the app holds the main window's close to ask about unsaved changes, and the question must reach the user: the
@@ -4173,11 +4631,13 @@ impl DialogUnderDocument {
         assert!(self.windows.in_front(lower, document) && self.windows.in_front(upper, lower), "{when}: they stand in the dialogs' order");
     }
 
-    /// The window above the document that paints the dialog `title`.
+    /// The window above the document that belongs to the dialog `title`. A dialog's window also paints the dialogs above it,
+    /// after its own dialog, so the first title it paints is its own.
     fn lifted(out: &Out, title: &str) -> Option<ViewportId> {
         let document = builder_titled(out, "document").0;
-        let others = out.builders.iter().map(|(id, _)| *id).filter(|id| ![ViewportId::ROOT, document].contains(id));
-        others.into_iter().find(|id| texts_of(out, *id).iter().any(|(text, _)| text == title))
+        let mut others = out.builders.iter().map(|(id, _)| *id).filter(|id| ![ViewportId::ROOT, document].contains(id));
+        let own_title = |id: ViewportId| texts_of(out, id).into_iter().map(|(text, _)| text).find(|text| Self::TITLES.contains(&text.as_str()));
+        others.find(|id| own_title(*id).as_deref() == Some(title))
     }
 }
 
@@ -6528,44 +6988,622 @@ fn a_palettes_monitor_asked_across_a_zoom_change_stays_the_monitor_under_it() {
 
 /// A palette's window over the main window is the window under a point inside it while it is shown. While the app's
 /// state hides it (under the main window's modal) or the window is minimized, the main window is the one under that
-/// point, and the palette's window is not listed.
+/// point, and the palette's window is not listed. On Windows only a modal that fills the main window hides the palette;
+/// under a dialog it stays shown, and stays the window under the point.
 #[trial]
 fn a_hidden_or_minimized_window_is_under_no_point() {
-    let windows = Windows::new();
-    let main = Rect::from_min_size(Pos2::ZERO, Vec2::new(1200.0, 800.0));
-    let placed = Rect::from_min_size(Pos2::new(200.0, 100.0), Vec2::new(300.0, 200.0));
-    windows.root_info(ViewportInfo { inner_rect: Some(main), outer_rect: Some(main), ..ViewportInfo::default() });
-    let frame = |modal: bool| {
+    for os in [Os::Windows, Os::Linux, Os::Mac] {
+        let windows = Windows::with(InstallSpec::new(ShellInfo::default().os(os).caps(Caps::native(os)), Arc::new(FakeSystem::new())));
+        let main = Rect::from_min_size(Pos2::ZERO, Vec2::new(1200.0, 800.0));
+        let placed = Rect::from_min_size(Pos2::new(200.0, 100.0), Vec2::new(300.0, 200.0));
+        windows.root_info(ViewportInfo { inner_rect: Some(main), outer_rect: Some(main), ..ViewportInfo::default() });
+        let frame = |modal: Option<&Overlay>| {
+            windows.frame(vec![], vec![], |ui| {
+                Palette::new("tool", Some(WindowSpec::tool())).show(ui, |ui, _| {
+                    ui.allocate_exact_size(placed.size(), egui::Sense::hover());
+                });
+                if let Some(overlay) = modal {
+                    let props = ContainerProps::new().mount(Mount::Layer(overlay.clone()));
+                    Modal { common: Common::new(), props }.id_salt("modal").show(ui, |_, _| {});
+                }
+            })
+        };
+        let (id, _) = builder_titled(&frame(None), "tool");
+        windows.child_info(ViewportInfo { inner_rect: Some(placed), outer_rect: Some(placed), ..ViewportInfo::default() });
+        let host = WindowHost::of(&windows.ctx);
+        let under = |modal: Option<&Overlay>| {
+            for _ in 0..3 {
+                frame(modal);
+            }
+            let point = windows.facts(id).outer_rect.map_or(placed.center(), |rect| rect.center());
+            (host.viewport_at(point), host.viewports_at(point).contains(&id))
+        };
+        let (shown, hidden) = ((Some(id), true), (Some(ViewportId::ROOT), false));
+        assert_eq!(under(None), shown, "{os:?}: the shown palette is under its own center");
+        let facts = windows.facts(id);
+        assert!(
+            facts.outer_rect.is_some_and(|rect| rect.width() > 0.0 && rect.height() > 0.0 && main.contains_rect(rect)),
+            "{os:?}: the palette lies over the main window: {facts:?}"
+        );
+        let under_dialog = if os == Os::Windows { shown } else { hidden };
+        assert_eq!(under(Some(&Overlay::modal())), under_dialog, "{os:?}: a dialog of the main window hides the palette except on Windows");
+        assert_eq!(under(None), shown, "{os:?}: the dialog closed: the palette is under the point");
+        let filling = Overlay::full_window(FocusPolicy::DIALOG);
+        assert_eq!(under(Some(&filling)), hidden, "{os:?}: the palette hidden under the modal: the main window is under the point");
+        assert_eq!(under(None), shown, "{os:?}: the modal closed: the palette is under the point again");
+        windows.child_info(ViewportInfo { minimized: Some(true), ..windows.facts(id) });
+        assert_eq!(under(None), hidden, "{os:?}: the palette minimized: the main window is under the point");
+    }
+}
+
+/// A window that passes the pointer to the windows behind it (a tooltip's) is under no point: the main window's points
+/// behind it are not covered. The same window that takes the pointer covers them.
+#[trial]
+fn a_window_that_passes_the_pointer_covers_nothing() {
+    for passes_pointer in [true, false] {
+        let windows = Windows::new();
+        let main = Rect::from_min_size(Pos2::ZERO, Vec2::new(1200.0, 800.0));
+        let placed = Rect::from_min_size(Pos2::new(200.0, 100.0), Vec2::new(300.0, 200.0));
+        windows.root_info(ViewportInfo { inner_rect: Some(main), outer_rect: Some(main), ..ViewportInfo::default() });
+        let frame = || {
+            windows.frame(vec![], vec![], |ui| {
+                Palette::new("tool", Some(WindowSpec::tool().passes_pointer(passes_pointer))).show(ui, |ui, _| {
+                    ui.allocate_exact_size(placed.size(), egui::Sense::hover());
+                });
+            })
+        };
+        let (id, _) = builder_titled(&frame(), "tool");
+        windows.child_info(ViewportInfo { inner_rect: Some(placed), outer_rect: Some(placed), ..ViewportInfo::default() });
+        for _ in 0..3 {
+            frame();
+        }
+        let shown = windows.facts(id).outer_rect.expect("the palette's window has a place");
+        let host = WindowHost::of(&windows.ctx);
+        assert_eq!(host.viewports_at(shown.center()).contains(&id), !passes_pointer, "listed (passes the pointer: {passes_pointer})");
+        assert_eq!(host.covered_at(ViewportId::ROOT, shown.center()), !passes_pointer, "covered (passes the pointer: {passes_pointer})");
+    }
+}
+
+/// A window the app opens with egui itself stands as its builder says: one that stays on top, or on Windows one the main
+/// window owns, lies over the focused main window. A hidden one, one that passes the pointer and one whose owner Windows
+/// minimized are not listed. Raising a window that stays on top leaves it there, until its builder names another level.
+#[trial]
+fn a_window_opened_with_egui_lies_where_its_builder_puts_it() {
+    let other = ViewportId::from_hash_of("other");
+    let top = || ViewportBuilder::default().with_window_level(egui::WindowLevel::AlwaysOnTop);
+    let windows_on = |os: Os| {
+        let windows = Windows::with(InstallSpec::new(ShellInfo::default().os(os).caps(Caps::native(os)), Arc::new(FakeSystem::new())));
+        let at = |rect: Rect, focused: bool| ViewportInfo {
+            inner_rect: Some(rect),
+            outer_rect: Some(rect),
+            focused: Some(focused),
+            ..ViewportInfo::default()
+        };
+        windows.root_info(at(Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0)), true));
+        windows.child_info(at(Rect::from_min_size(Pos2::new(100.0, 100.0), Vec2::new(200.0, 150.0)), false));
+        windows
+    };
+    let frame = |windows: &Windows, builder: &ViewportBuilder| {
         windows.frame(vec![], vec![], |ui| {
-            Palette::new("tool", Some(WindowSpec::tool())).show(ui, |ui, _| {
-                ui.allocate_exact_size(placed.size(), egui::Sense::hover());
+            ui.ctx().show_viewport_immediate(other, builder.clone(), |_, _| {});
+        })
+    };
+    let under = |windows: &Windows, builder: &ViewportBuilder| {
+        after_frames(3, || frame(windows, builder));
+        WindowHost::of(&windows.ctx).viewports_under(ViewportId::ROOT, Pos2::new(150.0, 150.0))
+    };
+    let owned = ViewportBuilder::default().with_owner(ViewportId::ROOT);
+    let passes = top().with_mouse_passthrough(true);
+    for (case, os, builder, expected) in [
+        ("an ordinary window", Os::Linux, ViewportBuilder::default(), vec![ViewportId::ROOT, other]),
+        ("a window that stays on top", Os::Linux, top(), vec![other, ViewportId::ROOT]),
+        ("a window that passes the pointer", Os::Linux, passes, vec![ViewportId::ROOT]),
+        ("a hidden window", Os::Linux, top().with_visible(false), vec![ViewportId::ROOT]),
+        ("an owned window on Windows", Os::Windows, owned.clone(), vec![other, ViewportId::ROOT]),
+        ("an owned window on Linux", Os::Linux, owned.clone(), vec![ViewportId::ROOT, other]),
+    ] {
+        assert_eq!(under(&windows_on(os), &builder), expected, "{case}");
+    }
+    let main = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0)));
+    for (os, listed) in [(Os::Windows, vec![]), (Os::Linux, vec![other])] {
+        let windows = windows_on(os);
+        windows.root_info(ViewportInfo { inner_rect: main, outer_rect: main, minimized: Some(true), ..ViewportInfo::default() });
+        assert_eq!(under(&windows, &owned), listed, "the owner is minimized on {os:?}");
+    }
+
+    let windows = windows_on(Os::Linux);
+    under(&windows, &top());
+    assert!(WindowHost::of(&windows.ctx).act(other, WindowAction::Raise), "the window is raised");
+    let sent = frame(&windows, &top()).commands.into_iter().filter_map(|(id, command)| match command {
+        ViewportCommand::WindowLevel(level) if id == other => Some(level),
+        _ => None,
+    });
+    // A window system ignores the level a window has, so the window leaves it first.
+    let levels: Vec<_> = sent.collect();
+    assert_eq!(levels, [egui::WindowLevel::Normal, egui::WindowLevel::AlwaysOnTop], "the raised window comes back to its level");
+    assert_eq!(under(&windows, &top()), [other, ViewportId::ROOT], "after the raise");
+    let ordinary = ViewportBuilder::default().with_window_level(egui::WindowLevel::Normal);
+    assert_eq!(under(&windows, &ordinary), [ViewportId::ROOT, other], "once its builder makes it ordinary");
+}
+
+/// An egui command the app sends to a window it opened itself counts over the window's builder, which egui does not
+/// change with it, until the builder names another value or the backend replaces the window.
+#[trial]
+fn a_command_to_a_window_opened_with_egui_counts_over_its_builder() {
+    let other = ViewportId::from_hash_of("other");
+    for os in [Os::Windows, Os::Linux] {
+        let windows = Windows::with(InstallSpec::new(ShellInfo::default().os(os).caps(Caps::native(os)), Arc::new(FakeSystem::new())));
+        let at = |rect: Rect, focused: bool| ViewportInfo {
+            inner_rect: Some(rect),
+            outer_rect: Some(rect),
+            focused: Some(focused),
+            ..ViewportInfo::default()
+        };
+        windows.root_info(at(Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0)), true));
+        windows.child_info(at(Rect::from_min_size(Pos2::new(100.0, 100.0), Vec2::new(200.0, 150.0)), false));
+        let top = ViewportBuilder::default().with_window_level(egui::WindowLevel::AlwaysOnTop);
+        let hidden = top.with_visible(false).with_mouse_passthrough(false);
+        let frame = |builder: &ViewportBuilder, command: Option<ViewportCommand>| {
+            windows.frame(vec![], vec![], |ui| {
+                ui.ctx().show_viewport_immediate(other, builder.clone(), |_, _| {});
+                if let Some(command) = command.clone() {
+                    ui.ctx().send_viewport_cmd_to(other, command);
+                }
+            })
+        };
+        let under = |builder: &ViewportBuilder, command: Option<ViewportCommand>| {
+            frame(builder, command);
+            after_frames(2, || frame(builder, None));
+            WindowHost::of(&windows.ctx).viewports_under(ViewportId::ROOT, Pos2::new(150.0, 150.0))
+        };
+        assert_eq!(under(&hidden, None), [ViewportId::ROOT], "the builder hides the window on {os:?}");
+        for (command, expected, case) in [
+            (ViewportCommand::Visible(true), vec![other, ViewportId::ROOT], "shown by a command"),
+            (ViewportCommand::MousePassthrough(true), vec![ViewportId::ROOT], "made to pass the pointer by a command"),
+            (ViewportCommand::MousePassthrough(false), vec![other, ViewportId::ROOT], "made to take the pointer by a command"),
+            (ViewportCommand::WindowLevel(egui::WindowLevel::Normal), vec![ViewportId::ROOT, other], "made ordinary by a command"),
+            (ViewportCommand::Visible(false), vec![ViewportId::ROOT], "hidden by a command"),
+        ] {
+            assert_eq!(under(&hidden, Some(command)), expected, "{case} on {os:?}");
+        }
+        let shown = hidden.with_visible(true);
+        assert_eq!(under(&shown, None), [ViewportId::ROOT, other], "shown by its builder, at the level the command gave it on {os:?}");
+        let replaced = shown.with_taskbar(false);
+        assert_eq!(under(&replaced, None), [other, ViewportId::ROOT], "replaced by a window at the builder's level on {os:?}");
+    }
+}
+
+/// A window hidden by a command and shown again by one that no pass put out, as eframe takes the commands of a hidden
+/// main window, is listed from the time it reports the focus, also once it loses it.
+#[trial]
+fn a_hidden_window_that_reports_the_focus_is_shown() {
+    let windows = Windows::new();
+    let (other, another) = (ViewportId::from_hash_of("other"), ViewportId::from_hash_of("another"));
+    let info = |size: f32| {
+        let rect = Some(Rect::from_min_size(Pos2::ZERO, Vec2::splat(size)));
+        ViewportInfo { inner_rect: rect, outer_rect: rect, focused: Some(false), ..ViewportInfo::default() }
+    };
+    windows.root_info(info(600.0));
+    windows.child_info(info(300.0));
+    let listed = |hide: bool| {
+        let hide = Cell::new(hide);
+        after_frames(3, || {
+            windows.frame(vec![], vec![], |ui| {
+                for window in [other, another] {
+                    ui.ctx().show_viewport_immediate(window, ViewportBuilder::default(), |_, _| {});
+                }
+                if hide.take() {
+                    ui.ctx().send_viewport_cmd_to(other, ViewportCommand::Visible(false));
+                }
+            })
+        });
+        WindowHost::of(&windows.ctx).viewports_under(ViewportId::ROOT, Pos2::new(100.0, 100.0)).contains(&other)
+    };
+    assert!(!listed(true), "hidden by the command");
+    windows.focus(other);
+    assert!(listed(false), "with the focus");
+    windows.focus(another);
+    assert!(listed(false), "after another window took the focus");
+}
+
+/// A window raised without the focus lies in front of the others at its level, the focused one included, until a window
+/// takes the focus, the focused one is pressed or moves, or another window is raised.
+#[trial]
+fn a_raised_window_lies_in_front_until_the_focus_moves() {
+    let shell = ShellInfo::default().os(Os::Linux).caps(Caps::native(Os::Linux));
+    let windows = Windows::with(InstallSpec::new(shell, Arc::new(FakeSystem::new())));
+    let (first, second) = (ViewportId::from_hash_of("first"), ViewportId::from_hash_of("second"));
+    let info = |size: f32, focused: bool| {
+        let rect = Some(Rect::from_min_size(Pos2::ZERO, Vec2::splat(size)));
+        ViewportInfo { inner_rect: rect, outer_rect: rect, focused: Some(focused), ..ViewportInfo::default() }
+    };
+    windows.root_info(info(600.0, false));
+    windows.child_info(info(300.0, false));
+    let top = ViewportBuilder::default().with_window_level(egui::WindowLevel::AlwaysOnTop);
+    let under = || {
+        after_frames(3, || {
+            windows.frame(vec![], vec![], |ui| {
+                for window in [first, second] {
+                    ui.ctx().show_viewport_immediate(window, top.clone(), |_, _| {});
+                }
+            })
+        });
+        WindowHost::of(&windows.ctx).viewports_under(ViewportId::ROOT, Pos2::new(100.0, 100.0))
+    };
+    let raise = |window: ViewportId| assert!(WindowHost::of(&windows.ctx).act(window, WindowAction::Raise), "the window is raised");
+    under();
+    // The windows are of one size and none had the focus: only the raise tells their order.
+    for (raised, behind) in [(first, second), (second, first)] {
+        raise(raised);
+        assert_eq!(under(), [raised, behind, ViewportId::ROOT], "without the focus in either window");
+    }
+    windows.focus(first);
+    assert_eq!(under(), [first, second, ViewportId::ROOT], "after the first window took the focus");
+    raise(second);
+    assert_eq!(under(), [second, first, ViewportId::ROOT], "the second window raised over the focused first one");
+    windows.send(first, vec![press(Pos2::new(20.0, 20.0)), release(Pos2::new(20.0, 20.0))]);
+    assert_eq!(under(), [first, second, ViewportId::ROOT], "after a press in the focused first window");
+    raise(second);
+    assert_eq!(under(), [second, first, ViewportId::ROOT], "the second window raised again");
+    let moved_to = Some(Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::splat(300.0)));
+    windows.child_info(ViewportInfo { inner_rect: moved_to, outer_rect: moved_to, ..info(300.0, false) });
+    assert_eq!(under(), [first, second, ViewportId::ROOT], "after the focused first window moved");
+}
+
+/// A press in the focused window, and a move of it, ends another window's raise from the focused window's own pass on:
+/// what it asks in that pass already sees itself in front.
+#[trial]
+fn a_press_or_a_move_ends_a_raise_in_the_focused_windows_own_pass() {
+    let shell = ShellInfo::default().os(Os::Linux).caps(Caps::native(Os::Linux));
+    let windows = Windows::with(InstallSpec::new(shell, Arc::new(FakeSystem::new())));
+    let (first, second) = (ViewportId::from_hash_of("first"), ViewportId::from_hash_of("second"));
+    let info = |at: f32, size: f32| {
+        let rect = Some(Rect::from_min_size(Pos2::new(at, at), Vec2::splat(size)));
+        ViewportInfo { inner_rect: rect, outer_rect: rect, focused: Some(false), ..ViewportInfo::default() }
+    };
+    windows.root_info(info(0.0, 600.0));
+    windows.child_info(info(0.0, 300.0));
+    // The front window at a point both cover, as the first window's own pass finds it.
+    let front_in_pass = || {
+        let front = Cell::new(None);
+        windows.frame(vec![], vec![], |ui| {
+            for window in [first, second] {
+                ui.ctx().show_viewport_immediate(window, ViewportBuilder::default(), |ui, _| {
+                    if window == first {
+                        front.set(WindowHost::of(ui.ctx()).viewports_under(ViewportId::ROOT, Pos2::new(100.0, 100.0)).first().copied());
+                    }
+                });
+            }
+        });
+        front.get()
+    };
+    let raise_second = || {
+        assert!(WindowHost::of(&windows.ctx).act(second, WindowAction::Raise), "the window is raised");
+        front_in_pass();
+        assert_eq!(front_in_pass(), Some(second), "the raised window lies over the focused first one");
+    };
+    front_in_pass();
+    windows.focus(first);
+    front_in_pass();
+    raise_second();
+    windows.send(first, vec![press(Pos2::new(20.0, 20.0)), release(Pos2::new(20.0, 20.0))]);
+    assert_eq!(front_in_pass(), Some(first), "in the pass that brings the press");
+    raise_second();
+    windows.child_info(info(10.0, 300.0));
+    assert_eq!(front_in_pass(), Some(first), "in the pass that reports the move");
+}
+
+/// A focused window that moves to a display of another scale comes in front of a window raised over it. One whose scale
+/// changes while the corner of its frame stays where it is on the desktop does not, though its rects in points, its size
+/// and the height of its title bar change.
+#[trial]
+fn a_focused_window_moved_to_a_display_of_another_scale_ends_a_raise() {
+    let shell = ShellInfo::default().os(Os::Linux).caps(Caps::native(Os::Linux));
+    let windows = Windows::with(InstallSpec::new(shell, Arc::new(FakeSystem::new())));
+    let (first, second) = (ViewportId::from_hash_of("first"), ViewportId::from_hash_of("second"));
+    // The frame's corner is at the pixel `corner` of the desktop, with a title bar 30 points high.
+    let info = |corner: f32, size: f32, scale: f32| {
+        let outer = Rect::from_min_size(Pos2::new(corner, corner) / scale, Vec2::splat(size));
+        let inner = Rect::from_min_max(outer.min + Vec2::new(0.0, 30.0), outer.max);
+        ViewportInfo {
+            inner_rect: Some(inner),
+            outer_rect: Some(outer),
+            native_pixels_per_point: Some(scale),
+            focused: Some(false),
+            ..ViewportInfo::default()
+        }
+    };
+    windows.root_info(info(0.0, 900.0, 1.0));
+    windows.child_info(info(40.0, 300.0, 1.0));
+    let under = || {
+        after_frames(3, || {
+            windows.frame(vec![], vec![], |ui| {
+                for window in [first, second] {
+                    ui.ctx().show_viewport_immediate(window, ViewportBuilder::default(), |_, _| {});
+                }
+            })
+        });
+        WindowHost::of(&windows.ctx).viewports_under(ViewportId::ROOT, Pos2::new(200.0, 200.0)).first().copied()
+    };
+    let raise_second = || {
+        assert!(WindowHost::of(&windows.ctx).act(second, WindowAction::Raise), "the window is raised");
+        assert_eq!(under(), Some(second), "the raised window lies over the focused first one");
+    };
+    under();
+    windows.focus(first);
+    under();
+    raise_second();
+    // Without the frame, the content's corner alone does not tell a move: the title bar's height follows the scale.
+    for (scale, framed) in [(2.0, true), (2.0, false), (1.0, false), (1.0, true)] {
+        let placed = info(40.0, 300.0, scale);
+        windows.child_info(ViewportInfo { outer_rect: placed.outer_rect.filter(|_| framed), ..placed });
+        assert_eq!(under(), Some(second), "the corner stayed at scale {scale} (frame reported: {framed})");
+    }
+    windows.child_info(info(120.0, 300.0, 2.0));
+    assert_eq!(under(), Some(first), "the corner moved with the scale");
+    // A maximized window's frame starts 8 points outside its display.
+    windows.child_info(info(-8.0, 300.0, 1.0));
+    under();
+    raise_second();
+    windows.child_info(info(-16.0, 300.0, 2.0));
+    assert_eq!(under(), Some(second), "only the border around the maximized window grew with the scale");
+}
+
+/// On Windows a window raised without the focus brings the windows it owns to the front with it, over the focused main
+/// window. On Linux it comes to the front alone.
+#[trial]
+fn a_raised_window_brings_the_windows_it_owns_on_windows() {
+    let (raised, owned) = (ViewportId::from_hash_of("raised"), ViewportId::from_hash_of("owned"));
+    for (os, expected) in [(Os::Windows, [owned, raised, ViewportId::ROOT]), (Os::Linux, [raised, ViewportId::ROOT, owned])] {
+        let windows = Windows::with(InstallSpec::new(ShellInfo::default().os(os).caps(Caps::native(os)), Arc::new(FakeSystem::new())));
+        let info = |size: f32, focused: bool| {
+            let rect = Some(Rect::from_min_size(Pos2::ZERO, Vec2::splat(size)));
+            ViewportInfo { inner_rect: rect, outer_rect: rect, focused: Some(focused), ..ViewportInfo::default() }
+        };
+        windows.root_info(info(600.0, true));
+        windows.child_info(info(300.0, false));
+        let under = || {
+            after_frames(3, || {
+                windows.frame(vec![], vec![], |ui| {
+                    ui.ctx().show_viewport_immediate(raised, ViewportBuilder::default(), |_, _| {});
+                    ui.ctx().show_viewport_immediate(owned, ViewportBuilder::default().with_owner(raised), |_, _| {});
+                })
             });
-            if modal {
-                let props = ContainerProps::new().mount(Mount::Layer(Overlay::modal()));
-                Modal { common: Common::new(), props }.id_salt("modal").show(ui, |_, _| {});
+            WindowHost::of(&windows.ctx).viewports_under(ViewportId::ROOT, Pos2::new(100.0, 100.0))
+        };
+        assert_eq!(under().first(), Some(&ViewportId::ROOT), "the focused main window lies in front on {os:?}");
+        assert!(WindowHost::of(&windows.ctx).act(raised, WindowAction::Raise), "the window is raised on {os:?}");
+        assert_eq!(under(), expected, "after the raise on {os:?}");
+    }
+}
+
+/// A window the app opens with egui itself, larger than the main window and without the focus, lies in front of the main
+/// window while it is the one that had the focus last.
+#[trial]
+fn a_window_opened_with_egui_that_had_the_focus_last_lies_in_front() {
+    let windows = Windows::new();
+    let other = ViewportId::from_hash_of("other");
+    let info = |size: f32, focused: bool| {
+        let rect = Some(Rect::from_min_size(Pos2::ZERO, Vec2::splat(size)));
+        ViewportInfo { inner_rect: rect, outer_rect: rect, focused: Some(focused), ..ViewportInfo::default() }
+    };
+    let under = |main_focused: bool, other_focused: bool| {
+        windows.root_info(info(300.0, main_focused));
+        windows.child_info(info(500.0, other_focused));
+        for _ in 0..3 {
+            windows.frame(vec![], vec![], |ui| {
+                ui.ctx().show_viewport_immediate(other, ViewportBuilder::default(), |_, _| {});
+            });
+        }
+        WindowHost::of(&windows.ctx).viewports_under(ViewportId::ROOT, Pos2::new(100.0, 100.0))
+    };
+    under(false, true);
+    assert_eq!(under(false, false), [other, ViewportId::ROOT], "after the other window had the focus");
+    under(true, false);
+    assert_eq!(under(false, false), [ViewportId::ROOT, other], "after the main window had the focus");
+}
+
+/// The windows under a point of a window are found at each window's own scale: outside macOS a window's points are its
+/// physical pixels over that scale. A window that reports no place on the desktop has none under its points.
+#[trial]
+fn the_windows_under_a_point_of_a_window_are_found_at_their_own_scales() {
+    let windows = Windows::with(InstallSpec::new(ShellInfo::default().os(Os::Windows), Arc::new(FakeSystem::new())));
+    let at = |rect: Rect, scale: f32, focused: bool| ViewportInfo {
+        inner_rect: Some(rect),
+        outer_rect: Some(rect),
+        native_pixels_per_point: Some(scale),
+        focused: Some(focused),
+        ..ViewportInfo::default()
+    };
+    let main = Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0));
+    // At 2 pixels per point the window covers the pixels from (500, 200) to (900, 500).
+    let child = Rect::from_min_size(Pos2::new(250.0, 100.0), Vec2::new(200.0, 150.0));
+    let other = ViewportId::from_hash_of("other");
+    let frame = || {
+        windows.frame(vec![], vec![], |ui| {
+            ui.ctx().show_viewport_immediate(other, ViewportBuilder::default(), |_, _| {});
+        })
+    };
+    windows.root_info(at(main, 1.0, false));
+    windows.child_info(at(child, 2.0, true));
+    for _ in 0..3 {
+        frame();
+    }
+    let host = WindowHost::of(&windows.ctx);
+    assert_eq!(host.viewports_under(ViewportId::ROOT, Pos2::new(700.0, 400.0)), [other, ViewportId::ROOT], "the focused window lies in front");
+    assert_eq!(host.viewports_under(ViewportId::ROOT, Pos2::new(300.0, 150.0)), [ViewportId::ROOT], "the other window's pixels start further right");
+    assert_eq!(host.viewports_under(other, Pos2::new(100.0, 100.0)), [other, ViewportId::ROOT], "a point of the other window lies over the main one");
+    assert_eq!(host.viewports_under(other, Pos2::new(180.0, 20.0)), [other], "past the main window's right edge only the other window lies there");
+    windows.root_info(ViewportInfo { focused: Some(false), ..ViewportInfo::default() });
+    frame();
+    assert!(host.viewports_under(ViewportId::ROOT, Pos2::new(700.0, 400.0)).is_empty(), "the main window reports no place");
+}
+
+/// Of overlapping windows none of which had the focus, the smallest on the desktop lies in front. A window's size in its
+/// own points does not tell: the main window has fewer points here and covers more pixels.
+#[trial]
+fn the_smallest_of_overlapping_windows_is_found_in_pixels() {
+    let windows = Windows::with(InstallSpec::new(ShellInfo::default().os(Os::Windows), Arc::new(FakeSystem::new())));
+    let at = |size: Vec2, scale: f32| {
+        let rect = Some(Rect::from_min_size(Pos2::ZERO, size));
+        ViewportInfo { inner_rect: rect, outer_rect: rect, native_pixels_per_point: Some(scale), focused: Some(false), ..ViewportInfo::default() }
+    };
+    windows.root_info(at(Vec2::splat(300.0), 2.0));
+    windows.child_info(at(Vec2::splat(500.0), 1.0));
+    let other = ViewportId::from_hash_of("other");
+    for _ in 0..3 {
+        windows.frame(vec![], vec![], |ui| {
+            ui.ctx().show_viewport_immediate(other, ViewportBuilder::default(), |_, _| {});
+        });
+    }
+    let under = WindowHost::of(&windows.ctx).viewports_under(ViewportId::ROOT, Pos2::new(100.0, 100.0));
+    assert_eq!(under, [other, ViewportId::ROOT], "500 pixels wide lies in front of 600 pixels wide");
+}
+
+/// On Windows a tool palette's window comes to the front with the main window that owns it, and lies over the main
+/// window that has the focus, so a document window that had the focus before lies behind both; one that has the focus
+/// lies over both. On Linux a palette stays on top and the other windows come to the front alone.
+#[trial]
+fn a_window_comes_to_the_front_with_its_owner_on_windows() {
+    let (main_window, palette_window, document_window) = ("main", "palette", "document");
+    for (os, focused_palette, focused_document) in [
+        (Os::Windows, [palette_window, main_window, document_window], [document_window, palette_window, main_window]),
+        (Os::Linux, [palette_window, document_window, main_window], [palette_window, document_window, main_window]),
+    ] {
+        let windows = Windows::with(InstallSpec::new(ShellInfo::default().os(os).caps(Caps::native(os)), Arc::new(FakeSystem::new())));
+        let size = Vec2::new(400.0, 300.0);
+        let info = |min: Pos2, size: Vec2, focused: bool| {
+            let rect = Some(Rect::from_min_size(min, size));
+            ViewportInfo { inner_rect: rect, outer_rect: rect, focused: Some(focused), ..ViewportInfo::default() }
+        };
+        let main = |focused: bool| windows.root_info(info(Pos2::ZERO, Vec2::new(1200.0, 800.0), focused));
+        main(false);
+        let frame = || {
+            windows.frame(vec![], vec![], |ui| {
+                for (title, spec) in [(palette_window, WindowSpec::tool()), (document_window, WindowSpec::document())] {
+                    Palette::new(title, Some(spec)).show(ui, |ui, _| {
+                        ui.allocate_exact_size(size, egui::Sense::hover());
+                    });
+                }
+            })
+        };
+        let first = frame();
+        let (palette, document) = (builder_titled(&first, palette_window).0, builder_titled(&first, document_window).0);
+        windows.child_info(info(Pos2::new(200.0, 100.0), size, false));
+        let under = || {
+            for _ in 0..3 {
+                frame();
+            }
+            let shared = windows.facts(palette).outer_rect.expect("the child windows report one place");
+            let host = WindowHost::of(&windows.ctx);
+            let name = |viewport: ViewportId| match viewport {
+                ViewportId::ROOT => main_window,
+                viewport if viewport == palette => palette_window,
+                viewport => {
+                    assert_eq!(viewport, document, "one of the three windows");
+                    document_window
+                }
+            };
+            host.viewports_at(shared.center()).into_iter().map(name).collect::<Vec<_>>()
+        };
+        windows.focus(document);
+        assert_eq!(under(), focused_document, "with the focus in the document window on {os:?}");
+        windows.focus(palette);
+        assert_eq!(under(), focused_palette, "with the focus in the palette on {os:?}");
+        windows.focus(ViewportId::ROOT);
+        main(true);
+        assert_eq!(under(), [palette_window, main_window, document_window], "with the focus in the main window on {os:?}");
+    }
+}
+
+/// On Windows a tool palette that opens while another app has the focus lies over the main window that owns it, though
+/// only the main window had the focus before.
+#[trial]
+fn a_palette_opened_without_the_focus_lies_over_its_owner_on_windows() {
+    let shell = ShellInfo::default().os(Os::Windows).caps(Caps::native(Os::Windows));
+    let windows = Windows::with(InstallSpec::new(shell, Arc::new(FakeSystem::new())));
+    let info = |size: f32, focused: bool| {
+        let rect = Some(Rect::from_min_size(Pos2::ZERO, Vec2::splat(size)));
+        ViewportInfo { inner_rect: rect, outer_rect: rect, focused: Some(focused), ..ViewportInfo::default() }
+    };
+    let frame = |open: bool| {
+        windows.frame(vec![], vec![], |ui| {
+            if open {
+                Palette::new("palette", Some(WindowSpec::tool())).show(ui, |ui, _| {
+                    ui.allocate_exact_size(Vec2::splat(300.0), egui::Sense::hover());
+                });
             }
         })
     };
-    let (id, _) = builder_titled(&frame(false), "tool");
-    windows.child_info(ViewportInfo { inner_rect: Some(placed), outer_rect: Some(placed), ..ViewportInfo::default() });
-    let host = WindowHost::of(&windows.ctx);
-    let under = |modal: bool| {
-        for _ in 0..3 {
-            frame(modal);
+    windows.root_info(info(600.0, true));
+    after_frames(3, || frame(false));
+    windows.root_info(info(600.0, false));
+    windows.child_info(info(300.0, false));
+    windows.focus(ViewportId::from_hash_of("another app's window"));
+    let palette = builder_titled(&frame(true), "palette").0;
+    after_frames(3, || frame(true));
+    let under = WindowHost::of(&windows.ctx).viewports_under(ViewportId::ROOT, Pos2::new(100.0, 100.0));
+    assert_eq!(under, [palette, ViewportId::ROOT], "the owned palette lies over the main window that had the focus");
+}
+
+/// Of overlapping windows the one at the highest level the window system has them at lies in front, whatever sets the
+/// level: a focused document window that stays on top lies over an unfocused palette at the same level, and a main window
+/// that stays on top lies over a focused document. On Windows a palette stays over the main window that owns it, and on
+/// Linux the palette of an app without the focus lies behind its other windows. A main window given the palette level
+/// keeps the level it was sent when the app loses the focus.
+#[trial]
+fn a_window_that_stays_on_top_lies_over_the_ordinary_windows() {
+    let (main_window, palette_window, document_window) = ("main", "palette", "document");
+    let cases = [
+        (Os::Linux, WindowLevel::Normal, WindowLevel::AlwaysOnTop, true, [document_window, palette_window, main_window]),
+        (Os::Windows, WindowLevel::AlwaysOnTop, WindowLevel::Normal, true, [palette_window, main_window, document_window]),
+        (Os::Linux, WindowLevel::Normal, WindowLevel::Normal, false, [document_window, main_window, palette_window]),
+        (Os::Linux, WindowLevel::Palette, WindowLevel::Normal, false, [main_window, document_window, palette_window]),
+    ];
+    for (os, main_level, document_level, active, expected) in cases {
+        let windows = Windows::with(InstallSpec::new(ShellInfo::default().os(os).caps(Caps::native(os)), Arc::new(FakeSystem::new())));
+        let size = Vec2::new(400.0, 300.0);
+        let info = |min: Pos2, size: Vec2| {
+            let rect = Some(Rect::from_min_size(min, size));
+            ViewportInfo { inner_rect: rect, outer_rect: rect, focused: Some(false), ..ViewportInfo::default() }
+        };
+        windows.root_info(info(Pos2::ZERO, Vec2::new(1200.0, 800.0)));
+        let frame = || {
+            windows.frame(vec![], vec![], |ui| {
+                for (title, spec) in [(palette_window, WindowSpec::tool()), (document_window, WindowSpec::document().level(document_level))] {
+                    Palette::new(title, Some(spec)).show(ui, |ui, _| {
+                        ui.allocate_exact_size(size, egui::Sense::hover());
+                    });
+                }
+            })
+        };
+        let first = frame();
+        let (palette, document) = (builder_titled(&first, palette_window).0, builder_titled(&first, document_window).0);
+        windows.child_info(info(Pos2::new(200.0, 100.0), size));
+        windows.focus(palette);
+        after_frames(3, frame);
+        windows.focus(document);
+        after_frames(3, frame);
+        let host = WindowHost::of(&windows.ctx);
+        assert!(host.act(ViewportId::ROOT, WindowAction::SetLevel(main_level)), "the main window takes its level on {os:?}");
+        after_frames(3, frame);
+        if !active {
+            windows.focus(ViewportId::from_hash_of("another app's window"));
+            after_frames(3, frame);
         }
-        let point = windows.facts(id).outer_rect.map_or(placed.center(), |rect| rect.center());
-        (host.viewport_at(point), host.viewports_at(point).contains(&id))
-    };
-    assert_eq!(under(false), (Some(id), true), "the shown palette is under its own center");
-    let shown = windows.facts(id);
-    assert!(
-        shown.outer_rect.is_some_and(|rect| rect.width() > 0.0 && rect.height() > 0.0 && main.contains_rect(rect)),
-        "the palette lies over the main window: {shown:?}"
-    );
-    assert_eq!(under(true), (Some(ViewportId::ROOT), false), "the palette hidden under the modal: the main window is under the point");
-    assert_eq!(under(false), (Some(id), true), "the modal closed: the palette is under the point again");
-    windows.child_info(ViewportInfo { minimized: Some(true), ..windows.facts(id) });
-    assert_eq!(under(false), (Some(ViewportId::ROOT), false), "the palette minimized: the main window is under the point");
+        let shared = windows.facts(palette).outer_rect.expect("the child windows report one place");
+        let name = |viewport: ViewportId| match viewport {
+            ViewportId::ROOT => main_window,
+            viewport if viewport == palette => palette_window,
+            viewport => {
+                assert_eq!(viewport, document, "one of the three windows");
+                document_window
+            }
+        };
+        let under: Vec<_> = host.viewports_at(shared.center()).into_iter().map(name).collect();
+        assert_eq!(under, expected, "{os:?}, the main window {main_level:?}, the document {document_level:?}, the app active: {active}");
+        assert_eq!(host.covered_at(document, Pos2::new(100.0, 100.0)), expected[0] != document_window, "the document's point is covered on {os:?}");
+    }
 }
 
 /// The OS windows the runtime opens carry the app id the app installed, as its main window does: docks and Wayland

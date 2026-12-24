@@ -132,8 +132,10 @@ pub enum ToolKey {
     /// Escape with no gesture running.
     Cancel,
     /// A key press the tool kept with [`ToolClaims::keyboard`]: every key without Ctrl or Cmd, so the app's chords
-    /// still run, but Enter, Escape, Delete and Backspace, which arrive as `Submit`, `Cancel` and `Delete`. It carries
-    /// no release; [`ToolContext::held`] says whether the key is still down.
+    /// still run, but Enter, Escape, Delete and Backspace, which arrive as `Submit`, `Cancel` and `Delete`. Under a
+    /// host with a momentary set ([`ToolHost::momentary`](super::ToolHost::momentary)) Space, with or without Shift,
+    /// is also left out between presses: it stays the momentary Hand's, and arrives as `Kept` only while the tool's
+    /// own press is down. It carries no release; [`ToolContext::held`] says whether the key is still down.
     Kept(Chord),
     /// Alt (Option) pressed and let go with nothing between, while the tool claims it ([`ToolClaims::alt_tap`]).
     AltTap,
@@ -845,7 +847,10 @@ fn fallback() -> &'static (Arc<Format>, Arc<Words>) {
 pub struct ToolClaims {
     /// The canvas's plain keys: every key without Ctrl or Cmd, with Shift or not, arrives as [`ToolKey::Kept`] and the
     /// app's single-key shortcuts leave it. Enter and Escape stay `Submit` and `Cancel`; the deletes are
-    /// [`deletes`](Self::deletes).
+    /// [`deletes`](Self::deletes). Under a host with a momentary set ([`ToolHost::momentary`](super::ToolHost::momentary))
+    /// Space stays the momentary Hand's between presses; while a momentary tool runs, the tool's other keys stay from the
+    /// app and its drawing stays on screen. While the held Hand runs, the keys of its scope (`canvasHand`, Photoshop's
+    /// Space+F) run their commands.
     pub keyboard: bool,
     /// The plain Delete and Backspace arrive as [`ToolKey::Delete`] (a path's selected anchor, an open outline's last
     /// point). With [`keyboard`](Self::keyboard) they are also claimed with Alt held: a polygonal lasso removes its

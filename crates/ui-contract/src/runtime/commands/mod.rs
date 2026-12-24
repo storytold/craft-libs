@@ -215,6 +215,10 @@ pub struct Fired {
     pub cycle: bool,
     /// The chord pressed was a bound chord of the command with Alt added, and the command opted in.
     pub alt_variant: bool,
+    /// A hold binding of the key (`Hold L`) fired it, whatever ended the key's wait: its deadline, its release, another
+    /// key or a modifier change. The release of a momentary or tool command carries what its press did. `false` for the
+    /// key's other bindings, a tap that settles a wait among them, and for the other sources.
+    pub from_hold: bool,
     /// The input time, in seconds of egui's input clock, of the event that fired it: for a key, when its press or
     /// release arrived, also when the runtime held the event back to a later frame; the pass time for the other
     /// sources. A key's hold is the time between its press and its release, however late a frame runs them.
@@ -237,7 +241,7 @@ pub struct Fired {
 
 impl Fired {
     /// `command` fired from `source` in `phase` at the input time `time`, for the app scope (no target), without a group
-    /// cycle, the Alt variant or paste content.
+    /// cycle, the Alt variant, a hold binding or paste content.
     pub fn new(command: CommandRef, source: FireSource, phase: FirePhase, time: f64) -> Fired {
         Fired {
             command,
@@ -246,6 +250,7 @@ impl Fired {
             phase,
             cycle: false,
             alt_variant: false,
+            from_hold: false,
             time,
             mods: craft_keymap::Mods::NONE,
             place: None,
@@ -818,9 +823,16 @@ pub trait Commands: CommandAccess {
 }
 
 /// Fires `command` from a surface that has no component of its own: a menu, the palette or automation. Scoped
-/// commands go to the live instance that contains key focus, else the one that contained it most recently, else
-/// the first live one. Returns whether the command was queued: a disabled command, or a scoped command with no
-/// live instance, is not.
+/// commands go to the window that has the keys (the running viewport when it is that window; a native menu's click
+/// runs from the root's pass, whichever window the user works in): the live instance that contains its key focus, else
+/// the canvas that holds a momentary tool open (the app has one such canvas, and it can be in any viewport: a dialog in
+/// its own window reaches the canvas it holds open), else the one that contained the focus of that window most
+/// recently, else the first live one of that window. Only when none of these is an instance of the scope does the
+/// command go to one in another viewport: the one around that viewport's focus first, and when no focus chain holds an
+/// instance, the first live instance of any viewport. A command that an instance inside the top modal layer declares
+/// (`ModalRule::Declared`) goes to that instance in place of all of these, in whichever viewport it is: the instance
+/// that answers for the command receives it. Returns whether the command was queued: a disabled command, or a scoped
+/// command with no live instance, is not.
 pub fn fire(ctx: &Context, command: impl Into<CommandRef>, source: FireSource) -> bool {
     if !crate::runtime::measure::effect(ctx, "commands::fire") {
         return false;
@@ -1058,7 +1070,8 @@ pub(crate) fn set_modal_open(ctx: &Context, open: bool, viewport: ViewportId, ro
     board::set_modal_open(ctx, open, viewport, root);
 }
 
-/// An undo or redo a text part or editor had nothing to do for goes to the app command of the same id (11.3).
-pub(crate) fn fall_through(ctx: &Context, command: craft_behavior::EditCommand, place: Option<usize>) {
-    board::fall_through(ctx, command, place);
+/// An undo or redo a text part or editor had nothing to do for goes to the app command of the same id (11.3),
+/// with whether a hold binding fired it (`Fired::from_hold`).
+pub(crate) fn fall_through(ctx: &Context, command: craft_behavior::EditCommand, place: Option<usize>, from_hold: bool) {
+    board::fall_through(ctx, command, place, from_hold);
 }

@@ -16,6 +16,7 @@ use std::collections::HashMap;
 use std::hash::Hash;
 
 use crate::Error;
+use crate::geometry::corner_radii;
 use crate::model::{Blend, Cap, Color, Drawing, Geometry, Join, Layer, LayerKind, Matrix, Object, Outline, Path, Pt, Segment, Shape, SubPath};
 
 /// The size of a coordinate unit written: 0.1 µm, the unit of every sample file with 32-bit
@@ -102,7 +103,7 @@ pub struct Written {
     /// The drawing held what the file does not hold: hidden layers, groups or shapes, guide and
     /// grid layers, guidelines, master layers, bitmaps and text (left out), opacity below 1 or a blend mode
     /// (written opaque and normal), clipping (written unclipped), locked layers, groups or shapes
-    /// (written unlocked), art on a desktop layer (written on a drawing layer), shapes whose paths
+    /// (written unlocked), a fill of tiles (written unfilled), art on a desktop layer (written on a drawing layer), shapes whose paths
     /// have no segments (left out) or a layer with nothing on it (written, and left out by the
     /// reader).
     pub left_out: bool,
@@ -952,7 +953,7 @@ impl Writer {
     /// A shape as one curve, or as a group of curves when its path holds more than
     /// [`MAX_CURVE_POINTS`] points.
     fn shape(&mut self, s: &Shape, out: &mut Vec<u8>) -> Result<(), Error> {
-        self.left_out |= s.opacity < 1.0 || s.blend != Blend::Normal || s.flags.locked;
+        self.left_out |= s.opacity < 1.0 || s.blend != Blend::Normal || s.flags.locked || s.tiles.is_some();
         // A path's nodes are at least as many as its segments and starts; a path past what the
         // limits leave is refused before its points are made.
         if let Geometry::Path(p) = &s.geometry {
@@ -1797,23 +1798,11 @@ fn joints_meet(s: &SubPath, budget: &mut u64) -> bool {
 }
 
 /// A rectangle from the origin to (`w`, `h`) with its corners rounded by `radii`, counterclockwise
-/// from the corner at (`w`, 0), as [`Geometry::Rect`] gives them. On each edge a corner's radius
-/// reaches no further than where its neighbor's begins, unless that leaves it less than half the
-/// edge.
+/// from the corner at (`w`, 0), as [`Geometry::Rect`] gives them and [`corner_radii`] holds them.
 fn rect_path(w: f64, h: f64, radii: [f64; 4]) -> Path {
     // A quarter circle as a cubic: the control points lie this share of the radius from the ends.
     const K: f64 = 0.552_284_749_830_793_6;
-    // A negative or NaN radius leaves its corner square.
-    let radii = radii.map(|r| if r.is_finite() { r.max(0.0) } else { 0.0 });
-    // Edge i runs from corner i to corner i + 1: the height, the width, the height, the width.
-    let len = |i: usize| if i.is_multiple_of(2) { h.abs() } else { w.abs() };
-    // On each of its edges a corner reaches up to where its neighbor's corner begins, and at
-    // least halfway.
-    let room = |len: f64, other: f64| (len - other).max(len / 2.0);
-    let radii: [f64; 4] = std::array::from_fn(|i| {
-        let (next, prev) = ((i + 1) % 4, (i + 3) % 4);
-        radii[i].min(room(len(i), radii[next])).min(room(len(prev), radii[prev]))
-    });
+    let radii = corner_radii(w, h, radii);
     let corners = [Pt { x: w, y: 0.0 }, Pt { x: w, y: h }, Pt { x: 0.0, y: h }, Pt { x: 0.0, y: 0.0 }];
     // `r` along the edge from `c` toward `to`.
     let sign = |d: f64| {
