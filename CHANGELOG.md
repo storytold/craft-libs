@@ -4,6 +4,38 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-dialogs: a file dialog that can't be used no longer asks for Linux packages on macOS and Windows
+
+- `UnavailableWords::sentence` names the packages to install (xdg-desktop-portal, libdbus, zenity) only on Linux and the
+  BSDs. Elsewhere, and in the in-app chooser after a dialog that did open, it is the new text
+  `fileService.unavailableNoInstall`.
+- The in-app chooser that replaces a refused Save panel starts with the name, the folder and the file type the user gave
+  that panel. It started with the request's own before. A leading space in that name is kept.
+- A Save in the in-app chooser starts on the file type of the suggested name, as in a system panel, instead of the first.
+- The in-app chooser lists `backup.tar.gz` under a type with the extension `tar.gz`.
+- A Save in the in-app chooser asks before it replaces a file that the picked type leaves out of the list. It no longer
+  asks about a listed file when the type's extension goes onto its name and another file is written. A file that appears
+  after Save is pressed in the chooser, and before the app takes the answer, is asked about too.
+- Forgetting a save closes its Replace question on the app's dialog host, and no question or second panel opens for a
+  save forgotten while its answer is settled.
+
+### craft-atomic: a new file on a volume without hard links is never partly written
+
+- `write_new` and its variants rename the finished file into place on a volume without hard links (exFAT, FAT, some
+  network shares), over an empty file that holds the name. They copied the content into the new file, so a reader could
+  see a part of it, and a crash could leave a part. The copy stays for a volume that refuses the rename too.
+
+### craft-print: list every paper size of a Windows printer
+
+- `windows_paper_sizes(printer)` lists the sizes in the driver's PrintCapabilities as `WindowsPaperSize`, up to 1024.
+  Sides under 1 inch are included, and no margins are read. A custom size, the PostScript custom size included, has the
+  size of the paper in the user's Printing Preferences and is marked `custom`. It is left out when the driver gives no
+  usable size for those settings, and a roll is left out when their paper does not have its fixed side. Sizes with a
+  side that is missing, zero, negative or over 200 inches are left out too. It returns `None` on other systems and when
+  the driver can't be read. `printer_papers`, `windows_paper_choices` and `windows_paper_catalog` give the same
+  results as before.
+- `mac_custom_papers` gives a space for each Unicode line or paragraph separator inside a paper's name.
+
 ### craft-draw, craft-ui-widgets: the transform fields can step by their unit, and a step no longer stalls
 
 - `TransformFields::length_steps` sets what an arrow key, a wheel notch or a scrubbed point changes X, Y and a length W
@@ -64,6 +96,18 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `WebFormat::ALL`, the order of Save for Web's format list, is GIF, JPEG, PNG-8, PNG-24, WBMP, then WebP. It was GIF,
   PNG-8, PNG-24, JPEG, WebP, WBMP. Saved settings and presets name the format, so they pick the same one as before.
 
+### craft-cloud-local: a new file on a volume without hard links appears whole
+
+- On a volume without hard links, such as a FAT drive, a `Job::Create` on Linux, macOS, iOS and Windows renames its
+  finished temporary file to the document's name with the system call that fails when a file has that name. The document
+  used to be written under its own name, where another program could read it half written. That still happens where the
+  rename is not available, on an SMB share without hard links that is mounted on Linux, and on a share that marks the
+  temporary file hidden. When a volume has the rename and it fails, the save fails with that error.
+- On Windows a virus scanner that holds the temporary file for a moment no longer leaves it in the folder: its removal
+  is tried again.
+- A new file cannot be named `COM0`, `LPT0`, `COM¹` to `COM³` or `LPT¹` to `LPT³`, or have a Windows device name with a
+  space before the extension, such as `NUL .txt`. Windows treats these as devices, as it does the names refused before.
+
 ### craft-cdr: contours and brush strokes read as groups
 
 - The objects of a linked group, such as the steps of a contour or the strokes of a brush, read as an `Object::Group`,
@@ -83,6 +127,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 - `LinkRecord::validate` checks the day in `created` with jiff, because chrono is unmaintained (RUSTSEC-2026-0543). It
   accepts and rejects the same texts as before, a record is written as the same bytes, and the public API is the same.
+
+### craft-ui-contract: a fired command says whether a hold binding fired it
+
+- `Fired::from_hold` is `true` when a hold binding of the key (`Hold L`) fired the command, whether the key's wait ended
+  at its deadline, at its release, at another key's press or at a modifier change. The release of a momentary or tool
+  command carries what its press did, and so does an Undo or Redo that the focused text field or editor has no step for
+  and that goes on to the app. `Fired::place` does not tell a hold from a tap: either binding can fire with or
+  without a place.
 
 ### craft-suite-account: each service keeps its own account in use
 
@@ -254,6 +306,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
   as a pen's samples.
 - It asks again after a tool leaves the tablet, so an airbrush that takes a pen's place reads its wheel.
 - A cursor whose type the driver does not report is still read as a pen.
+
+### craft-vectorcraft-format: version 7 for live hearts, arrows and gears
+
+- `VERSION` is 7, and `LIVE_FIGURE_SINCE` names the first version whose documents may hold VectorCraft's live hearts,
+  arrows and gears. VectorCraft writes them as plain paths for an older version, and a reader of version 6 refuses a
+  version 7 file with `Error::TooNew`.
 
 ### craft-table: a delete in an open cell no longer leaves a selection behind
 
@@ -1869,6 +1927,17 @@ Breaking (migrate as shown):
   must add `max_utf16_units: None` or use `..TextOptions::default()`. Default-based construction is unchanged.
 - Ordinary IME commits record their actual displayed-text splice before deferred accessibility selections replay,
   including commits whose preedit suffix is removed by the budget.
+
+### craft-ui-widgets: document tabs that shrink before they overflow
+
+- New `DocumentTabLook::Fitting`: the default look's tabs, fitted as PhotoCraft asks. Titles stay whole while they
+  fit; short of room the widest tabs shrink first, the shown tab keeping its width, each title cut at its end with an
+  ellipsis and a modified tab's `*` kept after it. A tab shrinks no further than its title's first three letters and
+  the ellipsis; then the last tabs go to the overflow menu, and the first of them peeks out, cut off, before the overflow
+  button, where a click shows it and a dragged tab drops beside it. It keeps its modified mark, which
+  `TabStrip::marks` (`TabMark`, `TabMarks`) gives the strip. `TabKind::peeks_in` says whether a strip does this.
+  The other looks are unchanged.
+- `craft_behavior::fit::fit_each`: tabs that shrink around the selected one, each down to a least width of its own.
 
 ### craft-win32: displays and their colour profiles
 
