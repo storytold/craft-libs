@@ -68,9 +68,15 @@ impl<K> PathRow<K> {
 pub enum PathsEvent<K> {
     /// A row was selected; `None` for a click on the empty area, which deselects.
     Select(Option<K>),
-    /// Several rows are selected, in the rows' order; only from a panel with
-    /// [`multi_select`](super::PathsPanel::multi_select). One row or none is a [`Select`](Self::Select).
-    SelectSeveral(Vec<K>),
+    /// Several rows are selected; only from a panel with [`multi_select`](super::PathsPanel::multi_select). One row or
+    /// none is a [`Select`](Self::Select).
+    #[non_exhaustive]
+    SelectSeveral {
+        /// The selected rows, in the rows' order.
+        rows: Vec<K>,
+        /// The row a Cmd/Ctrl-click added to them; `None` when it took one out, and for a range.
+        added: Option<K>,
+    },
     /// A rename committed: never empty after trimming, never unchanged.
     #[non_exhaustive]
     Rename {
@@ -126,6 +132,11 @@ pub enum PathsEvent<K> {
 }
 
 impl<K> PathsEvent<K> {
+    /// A selection of the several `rows`, to which a Cmd/Ctrl-click added `added`.
+    pub fn select_several(rows: Vec<K>, added: Option<K>) -> Self {
+        PathsEvent::SelectSeveral { rows, added }
+    }
+
     /// A committed rename of `key` to `text`.
     pub fn rename(key: K, text: impl Into<String>) -> Self {
         PathsEvent::Rename { key, text: text.into() }

@@ -260,7 +260,7 @@ fn several_panel() -> (Fixture, Seen, Asked) {
         for event in &out.events {
             match event {
                 PathsEvent::Select(key) => *picked.borrow_mut() = key.iter().copied().collect(),
-                PathsEvent::SelectSeveral(keys) => picked.borrow_mut().clone_from(keys),
+                PathsEvent::SelectSeveral { rows, .. } => picked.borrow_mut().clone_from(rows),
                 _ => {}
             }
         }
@@ -292,6 +292,19 @@ fn modified_clicks_select_several_rows_and_a_plain_click_one() {
     assert_eq!(*selected.borrow(), [2], "a plain click selects that row alone");
     click_row(&mut fixture, "Work Path", Modifiers::SHIFT);
     assert_eq!(*selected.borrow(), [2, 3, 4], "a Shift-click selects the range");
+}
+
+/// The app hears which row a command click added; a range and a row taken out name none.
+#[trial]
+fn only_a_command_click_that_adds_a_row_names_it() {
+    let (mut fixture, events, _) = several_panel();
+    click_row(&mut fixture, "One", Modifiers::NONE);
+    events.borrow_mut().clear();
+    click_row(&mut fixture, "Two", Modifiers::SHIFT);
+    click_row(&mut fixture, "Work Path", Modifiers::COMMAND);
+    click_row(&mut fixture, "One", Modifiers::COMMAND);
+    let expected = [(vec![1, 2], None), (vec![1, 2, 4], Some(4)), (vec![2, 4], None)];
+    assert_eq!(*events.borrow(), expected.map(|(rows, added)| PathsEvent::select_several(rows, added)));
 }
 
 /// Escape stays with the app, which may have an operation on the selected paths open.

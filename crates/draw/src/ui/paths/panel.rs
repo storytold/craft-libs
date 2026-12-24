@@ -239,10 +239,16 @@ fn same_rows<K: PartialEq>(a: &Selection<K>, b: &Selection<K>) -> bool {
     a.items.len() == b.items.len() && a.items.iter().all(|key| b.items.contains(key))
 }
 
-/// The event of a changed selection: one row or none as a `Select`, several in the rows' order.
-fn select_event<K: Clone + PartialEq>(rows: &[PathRow<K>], selection: &Selection<K>) -> PathsEvent<K> {
+/// The event of a changed selection: one row or none as a `Select`, several in the rows' order with the row `toggled`
+/// if that is among them now.
+fn select_event<K: Clone + PartialEq>(rows: &[PathRow<K>], selection: &Selection<K>, toggled: Option<K>) -> PathsEvent<K> {
     let mut keys: Vec<K> = rows.iter().filter(|row| selection.items.contains(&row.key)).map(|row| row.key.clone()).collect();
-    if keys.len() > 1 { PathsEvent::SelectSeveral(keys) } else { PathsEvent::Select(keys.pop()) }
+    if keys.len() > 1 {
+        let added = toggled.filter(|key| keys.contains(key));
+        PathsEvent::select_several(keys, added)
+    } else {
+        PathsEvent::Select(keys.pop())
+    }
 }
 
 /// What the list's events mean for the app: selects, loads and renames. `selection` is the one the pass started with.
@@ -275,8 +281,9 @@ fn map_events<K: Clone + PartialEq + Send + Sync + 'static>(
                 if picked.is_some_and(|key| loaded.contains(key)) {
                     continue;
                 }
+                let toggled = if let SelectionChange::Toggle(key) = &change { Some(key.clone()) } else { None };
                 selection.apply(change);
-                events.push(select_event(rows, &selection));
+                events.push(select_event(rows, &selection, toggled));
                 session.picked = Some(selection.clone());
             }
             CollectionEvent::Item(key, RowEvent::ThumbClicked { mods, clicks: 1, .. }) if mods.cmd => {
