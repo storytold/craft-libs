@@ -372,7 +372,17 @@ impl DirectoryBundleWriter {
     /// window. The manifest is atomically published last, then stale previews and objects are
     /// collected while the bundle lock is held. Collection is best-effort after publication:
     /// inaccessible or unsafe leftovers cannot turn a committed save into a reported failure.
+    ///
+    /// A save that fails before the manifest is in place leaves the previous manifest and its
+    /// objects. The objects it had added stay for the next attempt to reuse, unless the disk is full:
+    /// then they are removed, so repeated attempts don't use up the space the user frees. Without a
+    /// working lock they stay too, since another writer may have come to use them.
     pub fn save_directory(&mut self, root: &Path, bundle: ZipBundleWriter) -> Result<DirectoryStats> {
+        self.save_directory_with(&craft_atomic::RealFs, root, bundle)
+    }
+
+    /// [`Self::save_directory`] through an explicit file system, for injected failures.
+    fn save_directory_with(&mut self, files: &dyn craft_atomic::AtomicFs, root: &Path, bundle: ZipBundleWriter) -> Result<DirectoryStats> {
         if !bundle.entries.contains_key(craft_pcraft_format::MANIFEST) {
             return Err(Error::InvalidBundle("manifest not set".into()));
         }
@@ -410,6 +420,8 @@ impl DirectoryBundleWriter {
         let generation = self.generation;
         let recheck = self.rolling_recheck(&bundle.entries);
         let mut stats = DirectoryStats::default();
+        // Declared after `_lock`, so what it removes goes before the lock does.
+        let mut writes = Writes { files, locked: _lock.is_some(), added: Vec::new(), disk_full: false };
 
         for (path, bytes) in bundle.entries.iter().filter(|(path, _)| is_object_path(path)) {
             let target = safe_target(&root, path)?;
@@ -417,7 +429,8 @@ impl DirectoryBundleWriter {
                 ensure_directory(parent)?;
             }
             refuse_symlink(&target)?;
-            if let Some(signature) = file_signature(&target)? {
+            let before = file_signature(&target)?;
+            if let Some(signature) = before {
                 let cached = self.verified.get(path).is_some_and(|entry| entry.signature == signature);
                 if cached && !recheck.contains(path) {
                     stats.reused = stats.reused.saturating_add(1);
@@ -435,7 +448,10 @@ impl DirectoryBundleWriter {
                 }
             }
             let _ = decode_object(path, bytes, 1 << 30)?;
-            craft_atomic::atomic_write(&target, bytes).map_err(io_error)?;
+            writes.write(&target, bytes)?;
+            if before.is_none() {
+                writes.added.push(target.clone());
+            }
             if let Some(signature) = file_signature(&target)? {
                 self.verified.insert(path.clone(), CachedFile { signature, checked_at: generation });
             }
@@ -449,13 +465,13 @@ impl DirectoryBundleWriter {
                 ensure_directory(parent)?;
             }
             refuse_symlink(&target)?;
-            craft_atomic::atomic_write(&target, bytes).map_err(io_error)?;
+            writes.write(&target, bytes)?;
             stats.written = stats.written.saturating_add(1);
         }
 
         let manifest = bundle.entries.get(craft_pcraft_format::MANIFEST).ok_or_else(|| Error::InvalidBundle("manifest not set".into()))?;
         refuse_symlink(&manifest_path)?;
-        craft_atomic::atomic_write(&manifest_path, manifest).map_err(io_error)?;
+        writes.write(&manifest_path, manifest)?;
         stats.written = stats.written.saturating_add(1);
 
         // The durable manifest is the commit boundary. Cleanup owns only canonical regular
@@ -501,6 +517,37 @@ impl DirectoryBundleWriter {
             out.insert(path.clone());
         }
         out
+    }
+}
+
+/// The files one directory save writes. When it fails because the disk is full, the objects it
+/// added where none was are removed as this is dropped.
+struct Writes<'a> {
+    files: &'a dyn craft_atomic::AtomicFs,
+    /// Whether the bundle's lock is held: only then is what was added no other writer's.
+    locked: bool,
+    added: Vec<PathBuf>,
+    disk_full: bool,
+}
+
+impl Writes<'_> {
+    fn write(&mut self, target: &Path, bytes: &[u8]) -> Result<()> {
+        craft_atomic::atomic_write_custom(self.files, craft_atomic::RenameRetry::platform(), target, bytes).map_err(|error| {
+            // A file in place whose folder flush failed may be the manifest, which needs the objects.
+            self.disk_full = !craft_atomic::written_but_not_flushed(&error)
+                && matches!(error.kind(), std::io::ErrorKind::StorageFull | std::io::ErrorKind::QuotaExceeded);
+            io_error(error)
+        })
+    }
+}
+
+impl Drop for Writes<'_> {
+    fn drop(&mut self) {
+        if self.locked && self.disk_full {
+            for path in &self.added {
+                let _ = remove_cleanup_file(path);
+            }
+        }
     }
 }
 
@@ -670,5 +717,135 @@ impl DirectoryBundle {
             return Err(Error::LimitExceeded { entry: path.to_owned(), limit });
         }
         Ok(Some(bytes))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+    use craft_atomic::{AtomicFs, NewFilePermissions, RealFs};
+    use std::cell::Cell;
+    use std::fs::File;
+    use std::io;
+
+    /// The real file system with room for `left` more files; past that, `error` as a file is
+    /// flushed, with its bytes already in the temporary file.
+    struct Room {
+        left: Cell<usize>,
+        error: io::ErrorKind,
+        /// A folder whose flush fails with `error`, after the files in it are in place.
+        unflushed: Option<PathBuf>,
+    }
+
+    impl AtomicFs for Room {
+        fn create_new(&self, path: &Path, permissions: NewFilePermissions) -> io::Result<File> {
+            RealFs.create_new(path, permissions)
+        }
+        fn sync(&self, file: &File) -> io::Result<()> {
+            let left = self.left.get().checked_sub(1).ok_or(self.error)?;
+            self.left.set(left);
+            RealFs.sync(file)
+        }
+        fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
+            RealFs.rename(from, to)
+        }
+        fn hard_link(&self, from: &Path, to: &Path) -> io::Result<()> {
+            RealFs.hard_link(from, to)
+        }
+        fn remove(&self, path: &Path) -> io::Result<()> {
+            RealFs.remove(path)
+        }
+        fn sync_dir(&self, dir: &Path) -> io::Result<()> {
+            if self.unflushed.as_deref() == Some(dir) {
+                return Err(self.error.into());
+            }
+            RealFs.sync_dir(dir)
+        }
+        fn set_permissions(&self, file: &File, perms: fs::Permissions) -> io::Result<()> {
+            RealFs.set_permissions(file, perms)
+        }
+        #[cfg(unix)]
+        fn set_group(&self, file: &File, gid: u32) -> io::Result<()> {
+            RealFs.set_group(file, gid)
+        }
+    }
+
+    fn entries(revision: u8, objects: &[&str]) -> ZipBundleWriter {
+        let mut bundle = ZipBundleWriter::default();
+        bundle.set_manifest(format!("{{\"revision\":{revision}}}").into_bytes()).unwrap();
+        for object in objects {
+            bundle.add_object(ObjectKind::Tile, object.as_bytes()).unwrap();
+        }
+        bundle
+    }
+
+    fn listing(root: &Path) -> Vec<String> {
+        let mut names: Vec<_> = fs::read_dir(root.join(craft_pcraft_format::TILES_DIR))
+            .unwrap()
+            .chain(fs::read_dir(root).unwrap())
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn a_full_disk_leaves_the_previous_save_and_nothing_else() {
+        let root = std::env::temp_dir().join(format!("craft-bundle-full-{}", std::process::id()));
+        let mut writer = DirectoryBundleWriter::default();
+        writer.save_directory(&root, entries(1, &["shared", "old"])).unwrap();
+        let before = listing(&root);
+        let changed = ["shared", "new 1", "new 2", "new 3"];
+        // Three new objects, then the manifest: the disk fills up at each of them.
+        for left in 0..4 {
+            let full = Room { left: Cell::new(left), error: io::ErrorKind::StorageFull, unflushed: None };
+            assert!(matches!(writer.save_directory_with(&full, &root, entries(2, &changed)), Err(Error::Io(_))));
+            assert_eq!(listing(&root), before, "room for {left} files");
+            let bundle = DirectoryBundle::open(&root, Limits::default()).unwrap();
+            assert_eq!(bundle.manifest().unwrap(), br#"{"revision":1}"#);
+        }
+        // Any other failure keeps what was written for the next attempt.
+        let busy = Room { left: Cell::new(2), error: io::ErrorKind::Other, unflushed: None };
+        assert!(writer.save_directory_with(&busy, &root, entries(2, &changed)).is_err());
+        assert_eq!(listing(&root).len(), before.len() + 2);
+        let stats = writer.save_directory(&root, entries(2, &changed)).unwrap();
+        assert_eq!((stats.reused, stats.written, stats.removed), (3, 2, 1));
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// The disk can be full only for the flush of the folder after the manifest is in place. The save
+    /// is reported as failed, but its manifest counts, so its objects stay.
+    #[test]
+    fn a_full_disk_after_the_manifest_is_in_place_keeps_its_objects() {
+        let root = std::env::temp_dir().join(format!("craft-bundle-flush-{}", std::process::id()));
+        let mut writer = DirectoryBundleWriter::default();
+        writer.save_directory(&root, entries(1, &["old"])).unwrap();
+        let unflushed = Some(fs::canonicalize(&root).unwrap());
+        let full = Room { left: Cell::new(usize::MAX), error: io::ErrorKind::StorageFull, unflushed };
+        let next = entries(2, &["new 1", "new 2"]);
+        let objects: Vec<_> = next.entries.keys().filter(|path| is_object_path(path)).cloned().collect();
+        assert!(writer.save_directory_with(&full, &root, next).is_err());
+        let bundle = DirectoryBundle::open(&root, Limits::default()).unwrap();
+        assert_eq!(bundle.manifest().unwrap(), br#"{"revision":2}"#);
+        assert_eq!(objects.len(), 2);
+        for path in &objects {
+            let bytes = bundle.entry(path, 1 << 20).unwrap().unwrap();
+            decode_object(path, &bytes, 1 << 20).unwrap();
+        }
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// Where the lock didn't work, another writer may have come to use what this save added.
+    #[test]
+    fn a_full_disk_without_the_lock_removes_nothing() {
+        let path = std::env::temp_dir().join(format!("craft-bundle-unlocked-{}", std::process::id()));
+        for (locked, stays) in [(true, false), (false, true)] {
+            fs::write(&path, b"object").unwrap();
+            drop(Writes { files: &RealFs, locked, added: vec![path.clone()], disk_full: true });
+            assert_eq!(path.exists(), stays);
+        }
+        fs::remove_file(&path).unwrap();
     }
 }
