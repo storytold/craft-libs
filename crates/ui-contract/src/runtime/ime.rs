@@ -41,6 +41,17 @@ struct Engine {
     /// the OS never saw.
     published: Option<u64>,
     composing: bool,
+    /// An empty preedit ended a composition, the owner's or the app's editor's, in the frame `hooked`, and its commit has
+    /// not arrived. It can still come in the next frame: X11 reports the two in events of their own. It lasts longer
+    /// while events wait in `HeldInput`, where the commit can be, and ends when the focus moves.
+    cleared: bool,
+    /// The frame the last input hook ran in.
+    hooked: Option<u64>,
+    /// The app's editor's `composing` and `cleared` before the last input hook read its events. `defer_after` goes back to
+    /// them when the key stage holds some of those events.
+    before_hook: (bool, bool),
+    /// The framework text stop and the egui widget the focus was on at the last end hook.
+    focus: (Option<Id>, Option<Id>),
     guard: u8,
     /// The commits queued this pass that set the key guard and have not been dropped.
     guarded_commits: usize,
@@ -218,6 +229,10 @@ impl Engine {
     /// hook keeps an event-free second pass from receiving the first pass's edits.
     fn deliver(&mut self) {
         for (raw, place) in std::mem::take(&mut self.queue) {
+            let marked = self.composing;
+            if !self.stale && self.owner.is_some() {
+                follow_marked(&mut self.composing, &mut self.cleared, &raw);
+            }
             match raw {
                 // A completion of an earlier request is stale: the latest request still fences.
                 os::Raw::ResetCompleted(id) => {
@@ -234,7 +249,6 @@ impl Engine {
                 }
                 _ if self.stale || self.owner.is_none() => {}
                 os::Raw::Preedit { text, cursor_chars } => {
-                    self.composing = !text.is_empty();
                     let cursor = cursor_chars.map(|range| {
                         let at = |chars: usize| text.char_indices().nth(chars).map_or(text.len(), |(byte, _)| byte);
                         at(range.start)..at(range.end)
@@ -247,7 +261,6 @@ impl Engine {
                     self.edits.push((EditorInput::delete_surrounding_bytes(before, after), place));
                 }
                 os::Raw::Commit(text) => {
-                    let marked = std::mem::take(&mut self.composing);
                     self.preedit.clear();
                     // An empty commit with nothing marked inserts nothing, so it replaces no selection either, and
                     // ends no composition whose confirming key needs the guard.
@@ -285,6 +298,7 @@ impl Engine {
     /// dropped until the reset completes.
     fn interrupt(&mut self, owner: Id) {
         self.composing = false;
+        self.cleared = false;
         self.preedit.clear();
         self.stale = true;
         self.reset = None;
@@ -341,8 +355,7 @@ impl Engine {
         let Some(host) = self.host.as_mut() else { return };
         for arrived in events {
             match (os::read(&arrived.event), &arrived.event) {
-                (Some(os::Raw::Preedit { text, .. }), _) => host.composing = !text.is_empty(),
-                (Some(os::Raw::Commit(_)), _) => host.composing = false,
+                (Some(raw), _) => follow_marked(&mut host.composing, &mut self.cleared, &raw),
                 (None, Event::PointerButton { pressed: true, .. }) if host.composing => {
                     host.composing = false;
                     let owner = host.owner;
@@ -352,6 +365,18 @@ impl Engine {
                 _ => {}
             }
         }
+    }
+}
+
+/// What `raw` makes of an editor's `composing` and of `Engine::cleared`.
+fn follow_marked(composing: &mut bool, cleared: &mut bool, raw: &os::Raw) {
+    match raw {
+        os::Raw::Preedit { text, .. } => {
+            *cleared = text.is_empty() && (*composing || *cleared);
+            *composing = !text.is_empty();
+        }
+        os::Raw::Commit(_) => (*composing, *cleared) = (false, false),
+        _ => {}
     }
 }
 
@@ -370,10 +395,16 @@ fn current<R>(ctx: &Context, f: impl FnOnce(&mut Engine) -> R) -> R {
 /// With no framework editor, the events after the reset's completion are
 /// the app's own editor's again, and the hook follows that editor's composition (`Engine::watch_host`). The answers to
 /// the app's own reset requests always stay in egui's input for it; when the fence waits for one of them, its
-/// completion ends the fence too.
-pub(crate) fn input_hook(ctx: &Context, events: &mut Vec<Arrived>, viewport: ViewportId) -> Vec<(Arrived, usize)> {
+/// completion ends the fence too. `waiting` is whether events of this frame wait for the next one (`HeldInput::holds`).
+pub(crate) fn input_hook(ctx: &Context, events: &mut Vec<Arrived>, viewport: ViewportId, waiting: bool) -> Vec<(Arrived, usize)> {
     let held_answers = crate::runtime::frame::held_reset_answers(ctx, viewport);
+    let frame = pass::frame_nr(ctx, viewport);
     with(ctx, viewport, |engine| {
+        engine.before_hook = (engine.host.is_some_and(|host| host.composing), engine.cleared);
+        // A repeated pass of the frame the clear arrived in is not the next frame.
+        if engine.hooked.replace(frame) != Some(frame) && !waiting {
+            engine.cleared = false;
+        }
         let take = engine.owner.is_some() || engine.next.is_some() || engine.reset.is_some();
         let host_resets = engine.host_resets.clone();
         engine.host_answers.retain(|id| {
@@ -434,8 +465,16 @@ pub(crate) enum InputSplit {
     AfterEvent(usize),
 }
 
-/// Returns extracted IME events after the key stage's split to the held input in arrival order.
-pub(crate) fn defer_after(ctx: &Context, viewport: ViewportId, split: InputSplit, taken: Vec<(Arrived, usize)>, later: &mut Vec<Arrived>) {
+/// Returns extracted IME events after the key stage's split to the held input in arrival order. `events` are the pass's
+/// events before the split: the composition of the app's editor stands where those leave it.
+pub(crate) fn defer_after(
+    ctx: &Context,
+    viewport: ViewportId,
+    split: InputSplit,
+    taken: Vec<(Arrived, usize)>,
+    events: &[Arrived],
+    later: &mut Vec<Arrived>,
+) {
     // An extracted IME event's place counts the raw events that preceded it. An IME event at
     // that split position arrived before the raw event there, so it stays on this pass either way.
     let (last_ime_place, first_held) = match split {
@@ -491,6 +530,18 @@ pub(crate) fn defer_after(ctx: &Context, viewport: ViewportId, split: InputSplit
                     engine.host_resets.insert(0, reset);
                 }
             }
+        }
+        // The hook followed the app's editor through the held events too (`watch_host`), and ended a clear whose commit
+        // can be among them. An interrupted composition stays ended. The queue that is left moves a framework editor's.
+        if !engine.stale {
+            let (mut composing, mut cleared) = engine.before_hook;
+            for raw in events.iter().filter_map(|arrived| os::read(&arrived.event)) {
+                follow_marked(&mut composing, &mut cleared, &raw);
+            }
+            if let Some(host) = &mut engine.host {
+                host.composing = composing;
+            }
+            engine.cleared = cleared;
         }
     });
 }
@@ -763,6 +814,39 @@ pub(crate) fn composing(ctx: &Context, owner: Id) -> bool {
     })
 }
 
+/// How the last pass of a viewport left its editor's composition.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LeftComposition {
+    /// None is open.
+    None,
+    /// The editor composes.
+    Open,
+    /// An empty preedit cleared the marked text in the last frame, and the commit for it can still come.
+    Cleared,
+}
+
+/// How the last pass of `viewport` left the composition of its editor, the framework's or the app's own. Call it before
+/// this pass's `input_hook`.
+pub(crate) fn left_composition(ctx: &Context, viewport: ViewportId) -> LeftComposition {
+    if any_composing(ctx, viewport) {
+        return LeftComposition::Open;
+    }
+    with(ctx, viewport, |engine| if engine.cleared { LeftComposition::Cleared } else { LeftComposition::None })
+}
+
+/// Whether an editor of `viewport` is composing, the framework's or the app's own, once it has read the IME events that
+/// `input_hook` took so far.
+pub(crate) fn any_composing(ctx: &Context, viewport: ViewportId) -> bool {
+    with(ctx, viewport, |engine| {
+        let arriving = engine.queue.iter().rev().find_map(|(raw, _)| match raw {
+            os::Raw::Preedit { text, .. } => Some(!text.is_empty()),
+            os::Raw::Commit(_) => Some(false),
+            _ => None,
+        });
+        arriving.unwrap_or(engine.composing) || engine.host.is_some_and(|host| host.composing)
+    })
+}
+
 /// Records the caret rect for the OS candidate window. A replay of the run that recorded it records it again, so the
 /// pass writes the IME output and the OS keeps the IME open for a focused field that replays.
 pub(crate) fn note_caret(ctx: &Context, owner: Id, field: Rect, caret: Rect, password: bool) {
@@ -785,10 +869,13 @@ pub(crate) fn end_pass(ctx: &Context) {
     // egui publishes the app's request only in a pass that has an IME output.
     let app_reset = app_wrote.and(os::app_reset(ctx, viewport));
     let next = crate::runtime::focus::text_root(ctx);
+    let focus = (next, crate::runtime::egui::focus::focused(ctx));
     let (owner, interrupt, caret, update, published, host) = with(ctx, viewport, |engine| {
         engine.next = next;
         // Unshown owners still retire this pass's queue, including reset answers; their edits cannot leak to a later pass.
         engine.deliver();
+        // The commit of a cleared composition is not for the editor the focus moved to.
+        engine.cleared &= std::mem::replace(&mut engine.focus, focus) == focus;
         let ran = std::mem::take(&mut engine.ran);
         if !ran {
             engine.edits.clear();
