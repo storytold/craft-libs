@@ -428,9 +428,9 @@ impl<'a, C: Codec + Clone + 'static> TextField<'a, C> {
         self
     }
 
-    /// The Enter that ends an edit commits the typed text and is the field's; an Enter with no edit under way goes on
-    /// to the enclosing dialog's default button. Typing a name, Enter, Enter commits it, then presses the dialog's OK
-    /// (`NumberEnter::EndsEdit` for a number field).
+    /// The Enter that ends an edit (it commits the typed text, or refuses text the codec does not read) is the field's;
+    /// an Enter with no edit under way goes on to the enclosing dialog's default button. Typing a name, Enter, Enter
+    /// commits it, then presses the dialog's OK (`NumberEnter::EndsEdit` for a number field).
     #[must_use]
     pub fn enter_ends_edit(mut self) -> Self {
         self.options.submits_edit = true;
