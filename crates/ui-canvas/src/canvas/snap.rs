@@ -110,7 +110,10 @@ impl Snap {
         let at = match self.reach(mods, false) {
             Some(tolerance) => {
                 let snapped = |along: Axis, position: f64, across: f64| {
-                    self.targets.nearest_at(along, position, (across, across), tolerance, kinds).map_or(position, |target| target.position)
+                    // Rounded here, so every lookup sees the coordinate the point lands on.
+                    self.rounded(
+                        self.targets.nearest_at(along, position, (across, across), tolerance, kinds).map_or(position, |target| target.position),
+                    )
                 };
                 craft_behavior::geometry::snap_both(point, |y| snapped(Axis::Y, point.x, y), |x| snapped(Axis::X, point.y, x))
             }

@@ -679,7 +679,7 @@ impl SnapTargets {
     }
 
     /// [`snap_point`](Self::snap_point) to the targets of a kind in `kinds` only (a Distort corner snaps to guides
-    /// only). A target with a [`pull_extent`](SnapTarget::pull_extent) holds only where the point lands within it.
+    /// only); a target with a [`pull_extent`](SnapTarget::pull_extent) holds only where the point lands within it.
     ///
     /// Public: craft-ui-canvas's `Snap::point` filters through it.
     pub fn snap_point_of(&self, point: Point, tolerance: f64, kinds: SnapKinds) -> (Point, Vec<SnapLine>) {
@@ -736,7 +736,7 @@ impl SnapTargets {
     }
 
     /// [`snap_rect`](Self::snap_rect) to the targets of a kind in `kinds` only (moving a selection skips the selection's
-    /// own edges). A target with a [`pull_extent`](SnapTarget::pull_extent) holds only where the rect lands on it: one
+    /// own edges); a target with a [`pull_extent`](SnapTarget::pull_extent) holds only where the rect lands on it: one
     /// that the other axis's snap moves the rect off is dropped, and the other axis keeps its snap.
     ///
     /// Public: craft-ui-canvas's `Snap::rect` filters through it.
