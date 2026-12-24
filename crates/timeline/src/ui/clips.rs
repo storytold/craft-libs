@@ -13,8 +13,8 @@ use std::sync::Arc;
 pub(crate) mod stories;
 
 use craft_behavior::{
-    Axis, Cursor, CursorIcon, CursorPriority, EditEvent, GestureId, HitLevel, HitPriority, MarqueeMode, MarqueeSelect, Metrics, Mixed, PartKey,
-    PartRef, PointerButton, PressCancel, PressPhase, PressState, SelectionChange, Sense,
+    Axis, Cursor, CursorIcon, CursorPriority, EditEvent, GestureId, HitLevel, HitPriority, KeyRole, MarqueeMode, MarqueeSelect, Metrics, Mixed,
+    PartKey, PartRef, PointerButton, PressCancel, PressPhase, PressState, SelectionChange, Sense,
 };
 use craft_theme::{Mode, Opacity, Rgba, Variant};
 use craft_ui::contract::{
@@ -1021,6 +1021,9 @@ impl Handle {
     }
 }
 
+/// A focused clip keeps no arrow: the lane acts on none, so each arrow chord is left to the commands around it.
+const CLIP_KEYS: KeyRole = KeyRole::new().owner_arrows(true);
+
 /// A drag of a clip's handle under way, kept in the lane's press slot of its own from the drag's start to its release
 /// or cancel: a handle drag edits no [`ClipEdit`], so it is no [`Grab`] of the clip gesture.
 #[derive(Clone, Debug)]
@@ -1572,7 +1575,7 @@ impl<'a> ClipLane<'a> {
         let cuts = (trims && !self.locked && !self.edges_inside).then(|| CutOwners::new(&self.clips));
         for clip in &self.clips {
             let Some(body) = geometry.body(clip) else { continue };
-            let part = cx.part(CLIP.at(clip.id.0), body).sense(sense).priority(CLIP_PRIORITY).nudges().inactive(!clip.enabled);
+            let part = cx.part(CLIP.at(clip.id.0), body).sense(sense).priority(CLIP_PRIORITY).key_role(CLIP_KEYS).inactive(!clip.enabled);
             let part = if self.locked { part.pointer_only("locked clips cannot be edited") } else { part.focusable() };
             let part = match self.tool.body_cursor(self.locked) {
                 Some(cursor) => part.cursor(cursor),

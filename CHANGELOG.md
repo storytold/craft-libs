@@ -19,6 +19,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - Forgetting a save closes its Replace question on the app's dialog host, and no question or second panel opens for a
   save forgotten while its answer is settled.
 
+### craft-timeline: a focused clip leaves the arrow keys to the app's commands
+
+- A clip that had keyboard focus took every arrow chord and did nothing with it, so frame steps, nudges and slips bound
+  to arrows stopped working after a click on a clip.
+
 ### craft-atomic: a new file on a volume without hard links is never partly written
 
 - `write_new` and its variants rename the finished file into place on a volume without hard links (exFAT, FAT, some
