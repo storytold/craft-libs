@@ -603,6 +603,18 @@ fn encode_pcs(pcs: Pcs, kind: LutKind) -> Stage {
     }
 }
 
+/// A profile's lazily computed content hash. Whether it has been computed yet depends on who asked
+/// first (a shared built-in profile is hashed by whichever caller runs first), so it never takes part
+/// in a profile's equality.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct HashCache(std::sync::OnceLock<u64>);
+
+impl PartialEq for HashCache {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -648,17 +660,5 @@ mod tests {
         assert_eq!(eval(&cached(&p3, lab, opts).unwrap()), want);
         // Control: sRGB still gets its own transform after the colliding lookup.
         assert_eq!(eval(&cached(srgb, lab, opts).unwrap()), sr);
-    }
-}
-
-/// A profile's lazily computed content hash. Whether it has been computed yet depends on who asked
-/// first (a shared built-in profile is hashed by whichever caller runs first), so it never takes part
-/// in a profile's equality.
-#[derive(Clone, Debug, Default)]
-pub(crate) struct HashCache(std::sync::OnceLock<u64>);
-
-impl PartialEq for HashCache {
-    fn eq(&self, _: &Self) -> bool {
-        true
     }
 }

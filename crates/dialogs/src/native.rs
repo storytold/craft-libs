@@ -128,7 +128,11 @@ fn show_file<W: HasWindowHandle + HasDisplayHandle>(d: FileDialog, hint: SaveHin
                 match crate::portal::save_as(request, &cancel) {
                     crate::portal::SaveOutcome::Saved(answer) => answer,
                     crate::portal::SaveOutcome::Cancelled => Answer::Cancelled.into(),
-                    crate::portal::SaveOutcome::Unavailable(why) => Answer::Unavailable(why).into(),
+                    crate::portal::SaveOutcome::Ambiguous { path, started_on } => DialogAnswer {
+                        answer: Answer::Unavailable(crate::portal::AMBIGUOUS.into()),
+                        settled_portal_path: None,
+                        given: Some((path, started_on)),
+                    },
                     crate::portal::SaveOutcome::UseRfd(why) => {
                         log::info!("portal save dialog unavailable ({why}), using rfd");
                         retried(dialog, bare, Kind::Save).await.into()
