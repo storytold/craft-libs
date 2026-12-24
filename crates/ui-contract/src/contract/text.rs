@@ -522,12 +522,12 @@ impl<C: Component> PartsCx<'_, C> {
 }
 
 /// Serves the AccessKit requests aimed at the text part: `SetTextSelection` moves the selection, `SetValue` replaces
-/// the draft and commits it, and `ReplaceSelectedText` replaces the selection as typed text does and commits the
-/// draft. The requests apply in the order they came. A selection's character indices refer to the text AccessKit last
-/// read, composing text included; edits made earlier in the same pass (input method edits and replacements, each at
-/// the range it changed) shift them onto the draft. Input method edits from before a selection request apply at the
-/// selection they were made in. Returns whether a request set the selection or the caret, which focus arriving in
-/// this pass then keeps.
+/// the draft and commits it (a value none of which fits the UTF-16 budget changes nothing), and `ReplaceSelectedText`
+/// replaces the selection as typed text does and commits the draft. The requests apply in the order they came. A
+/// selection's character indices refer to the text AccessKit last read, composing text included; edits made earlier in
+/// the same pass (input method edits and replacements, each at the range it changed) shift them onto the draft. Input
+/// method edits from before a selection request apply at the selection they were made in. Returns whether a request
+/// set the selection or the caret, which focus arriving in this pass then keeps.
 fn serve_access(core: &mut CxCore<'_>, state: &mut TextState, widget: egui::Id, decl: &TextPart, read_only: bool) -> bool {
     let (ctx, id) = (core.ctx.clone(), core.id);
     let mut selected = false;
@@ -579,13 +579,11 @@ fn serve_access(core: &mut CxCore<'_>, state: &mut TextState, widget: egui::Id, 
             }
         } else if let Some(text) = text_access::requested_value(&request)
             && !read_only
+            // A value none of which fits the UTF-16 budget is refused: the request changes nothing.
+            && let Some(text) = utf16_insert("", 0..0, &text, decl.options.max_utf16_units)
         {
             end_composition(&ctx, state, widget, decl, place, edits);
-            let text = if let Some(limit) = decl.options.max_utf16_units {
-                utf16_insert("", 0..0, &text, Some(limit)).unwrap_or_default().to_owned()
-            } else {
-                text
-            };
+            let text = text.to_owned();
             edits.extend(Splice::diff(state.draft.as_deref().unwrap_or(&decl.shown), &text));
             state.draft = Some(text);
             state.dirty = true;

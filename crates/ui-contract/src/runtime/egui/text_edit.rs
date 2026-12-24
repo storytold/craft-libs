@@ -602,7 +602,8 @@ struct TrackedText<'a> {
     /// What the last deletion removed. egui enters text over a selection as a deletion, empty with no selection, and
     /// then an insertion.
     removed: String,
-    /// The characters text was entered over last, `(start, end)`, when nothing of it fit and they stayed.
+    /// The characters text was entered over, `(start, end)`, when nothing of it fit and they stayed, until a later
+    /// deletion or insertion changes the text: more refused text in the same pass leaves them.
     refused: &'a mut Option<(usize, usize)>,
 }
 
@@ -621,7 +622,6 @@ impl egui::TextBuffer for TrackedText<'_> {
 
     fn insert_text(&mut self, text: &str, at: egui::text::CharIndex) -> usize {
         let removed = std::mem::take(&mut self.removed);
-        *self.refused = None;
         let Some(text) = utf16_insert(self.text, at.0..at.0, text, self.max_utf16_units) else {
             // Nothing fits: the deletion before it is taken back.
             let kept = egui::TextBuffer::insert_text(self.text, &removed, at);
@@ -633,6 +633,7 @@ impl egui::TextBuffer for TrackedText<'_> {
         };
         let inserted = egui::TextBuffer::insert_text(self.text, text, at);
         if inserted != 0 {
+            *self.refused = None;
             self.edits.push((at.0, 0, inserted));
         }
         inserted
@@ -641,10 +642,10 @@ impl egui::TextBuffer for TrackedText<'_> {
     fn delete_char_range(&mut self, range: Range<egui::text::CharIndex>) {
         let len = self.text.chars().count();
         let (start, end) = (range.start.0.min(len), range.end.0.min(len));
-        *self.refused = None;
         self.removed = self.text.chars().skip(start).take(end.saturating_sub(start)).collect();
         egui::TextBuffer::delete_char_range(self.text, range);
         if end > start {
+            *self.refused = None;
             self.edits.push((start, end - start, 0));
         }
     }

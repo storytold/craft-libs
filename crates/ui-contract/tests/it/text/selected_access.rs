@@ -2807,8 +2807,10 @@ fn a_utf16_budget_keeps_the_selected_text_it_takes_no_replacement_for() {
 /// Text that is refused leaves the selection too, so shorter text entered next still replaces it.
 #[trial]
 fn text_a_utf16_budget_refuses_leaves_the_selection() {
-    let entered: [fn(Id) -> Vec<Event>; 4] = [
+    let entered: [fn(Id) -> Vec<Event>; 5] = [
         |_| vec![Event::Text("\u{1F600}".into())],
+        // The second text of the pass goes to the caret egui left after the selection, and is refused there.
+        |_| vec![Event::Text("\u{1F600}".into()), Event::Text("Y".into())],
         |_| vec![Event::Paste("\u{1F600}".into())],
         |_| vec![Event::Ime(egui::ImeEvent::Commit("\u{1F600}".into()))],
         |id| request(id.accesskit_id(), AccessAction::ReplaceSelectedText, text("\u{1F600}")),
@@ -2828,6 +2830,19 @@ fn text_a_utf16_budget_refuses_leaves_the_selection() {
             assert_eq!(&*value.borrow(), "Yc", "way {way}, {anchor}..{focus}");
         }
     }
+}
+
+/// A value set through assistive technology none of which fits the budget changes nothing; an empty one still clears.
+#[trial]
+fn a_value_a_utf16_budget_takes_nothing_of_changes_nothing() {
+    let (mut fixture, value, id) = field(TextOptions { max_utf16_units: Some(1), ..TextOptions::default() }, false);
+    *value.borrow_mut() = "abc".into();
+    fixture.settle();
+    fixture.frame(request(id.accesskit_id(), AccessAction::Focus, None)).settle();
+    fixture.frame(request(id.accesskit_id(), AccessAction::SetValue, text("\u{1F600}"))).settle();
+    assert_eq!(&*value.borrow(), "abc");
+    fixture.frame(request(id.accesskit_id(), AccessAction::SetValue, text(""))).settle();
+    assert_eq!(&*value.borrow(), "");
 }
 
 /// A composition over a selection that is refused when it is committed gives the selection back with its direction, and
