@@ -68,12 +68,12 @@ pub enum LayersEvent<K> {
         /// Every layer takes the state.
         all: bool,
     },
-    /// A rename committed: never empty after trimming, never the unchanged name.
+    /// A rename committed: never empty, never the unchanged name. A name of only spaces is reported.
     #[non_exhaustive]
     Rename {
         /// The renamed row: a layer or a renamable sub-row.
         row: LayerRowKey<K>,
-        /// The new name, trimmed.
+        /// The new name as typed, with its outer spaces.
         text: String,
     },
     /// A double click or Enter where it isn't a rename: the app opens Layer Style, a fill's or
@@ -214,7 +214,8 @@ impl<K> LayersEvent<K> {
         Self::Activate { row, on }
     }
 
-    /// A committed rename of `row` to `text`, which the panel gives trimmed, not empty and not the unchanged name.
+    /// A committed rename of `row` to `text`, which the panel gives as typed, with its outer spaces (a name of only
+    /// spaces included), never empty and not the unchanged name.
     pub fn rename(row: LayerRowKey<K>, text: impl Into<String>) -> Self {
         Self::Rename { row, text: text.into() }
     }

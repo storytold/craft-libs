@@ -1878,6 +1878,11 @@ even when the embedding binary disables defaults.
 
 - Opening a Windows menu sends release events for held keys ([winit#67](https://github.com/storytold/winit/pull/67)).
 
+### craft-layers: a rename in the Layers panel keeps the spaces typed around the name
+
+- `LayersEvent::Rename` carries the name as typed. Spaces at the start and end used to be removed, and a name of only
+  spaces was dropped. An empty field still reports no rename. An app that wants trimmed names trims the event's text.
+
 ### canvas: modifier-qualified tool regions
 
 - `ToolRegion::primary_modifiers` and `PartBuilder::primary_modifiers` opt a predeclared area into primary presses
