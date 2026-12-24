@@ -56,6 +56,12 @@ const BITMAP_ID_AT: usize = 48;
 /// What a RIFF file that names a version before 3 is refused as.
 const BEFORE_3: &str = "RIFF files of versions before 3";
 
+/// A fill record, and what it is to a transparency once one has named it.
+struct FillChunk<'b> {
+    data: &'b [u8],
+    kind: Option<records::FillKind>,
+}
+
 /// What one read keeps while mapping.
 struct Ctx<'a, 'b> {
     ix: &'b Index<'a>,
@@ -63,7 +69,7 @@ struct Ctx<'a, 'b> {
     budget: &'b mut Budget,
     warn: &'b mut Vec<Warning>,
     /// Fill and outline records by id, decoded on first use.
-    fill_chunks: HashMap<u32, &'b [u8]>,
+    fill_chunks: HashMap<u32, FillChunk<'b>>,
     outline_chunks: HashMap<u32, &'b [u8]>,
     fills: HashMap<u32, Option<Color>>,
     outlines: HashMap<u32, Option<Rc<Outline>>>,
@@ -278,7 +284,7 @@ pub(crate) fn drawing(ix: &Index, budget: &mut Budget, warn: &mut Vec<Warning>) 
     }
     for c in &found.fills {
         if let Some(id) = Rd::new(ix.data(c)).u32() {
-            cx.fill_chunks.entry(id).or_insert(ix.data(c));
+            cx.fill_chunks.entry(id).or_insert(FillChunk { data: ix.data(c), kind: None });
         }
     }
     for c in &found.outlines {
@@ -975,20 +981,36 @@ impl<'a, 'b> Ctx<'a, 'b> {
         (fill_id, outline_id)
     }
 
-    /// An object's opacity and blend mode. A uniform transparency from version 13 applies (R47); a
-    /// lens, and a transparency of another kind or version, is not applied: the object shows
-    /// opaque.
+    /// An object's opacity and blend mode. A uniform transparency from version 7 applies (R47); a
+    /// lens, a transparency made of another kind of fill (R69), and one of an earlier version, is
+    /// not applied: the object shows opaque.
     fn see_through(&mut self, loda: &Loda) -> (f32, Blend) {
-        match loda.arg(ARG_LENS) {
-            None => (1.0, Blend::Normal),
-            Some(b) => match records::transparency(b).filter(|_| self.p.tagged) {
-                Some(t) => t,
-                None => {
-                    push(self.warn, Warning::Lenses);
-                    (1.0, Blend::Normal)
+        let Some(b) = loda.arg(ARG_LENS) else { return (1.0, Blend::Normal) };
+        let read = records::transparency(b, &self.p);
+        // The fill it is made of; `None` for one that is missing.
+        let fill = read.and_then(|t| self.fill_kind(t.fill));
+        match read {
+            // A fill of a type past uniform varies over the object.
+            Some(t) if fill.and_then(|f| f.kind).is_none_or(|k| k <= 1) => {
+                // A fill that is missing or can't be read is damage; id 0 without a record is no
+                // fill. The transparency reads as uniform.
+                if fill.map_or(t.fill != 0, |f| f.damaged) {
+                    push(self.warn, Warning::Damaged);
                 }
-            },
+                (t.opacity, t.blend)
+            }
+            _ => {
+                push(self.warn, Warning::Lenses);
+                (1.0, Blend::Normal)
+            }
         }
+    }
+
+    /// What fill record `id` is to a transparency, found the first time one names it; `None` for a
+    /// record that is missing.
+    fn fill_kind(&mut self, id: u32) -> Option<records::FillKind> {
+        let f = self.fill_chunks.get_mut(&id)?;
+        Some(*f.kind.get_or_insert_with(|| records::fill_kind(f.data, &self.p)))
     }
 
     /// The transform an object keeps in its `trfd` (R8). One that is there but can't be read is
@@ -1649,8 +1671,8 @@ impl<'a, 'b> Ctx<'a, 'b> {
         if id != 0 && !self.fill_chunks.contains_key(&id) {
             push(self.warn, Warning::Damaged);
         }
-        let read = self.fill_chunks.get(&id).and_then(|b| {
-            let read = records::fill(b, &self.p, self.warn);
+        let read = self.fill_chunks.get(&id).and_then(|f| {
+            let read = records::fill(f.data, &self.p, self.warn);
             if read.is_none() {
                 push(self.warn, Warning::Damaged);
             }

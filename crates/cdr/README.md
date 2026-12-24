@@ -27,7 +27,7 @@ with each object's transform. `write` writes a drawing back out as a `.cdr` file
 | Uniform fills: CMYK, CMY, RGB, gray, registration, library colors | colors, spot colors with their tints |
 | The fill's winding flag | the nonzero fill rule, or even-odd |
 | Outlines: width, caps, joins, dashes, the no-outline and behind-the-fill flags, and from version 13 a library color named in their property list | outlines |
-| Uniform transparency (version 13 on) and its merge mode | the shape's opacity and blend mode |
+| Uniform transparency (version 7 on) and its merge mode | the shape's opacity and blend mode |
 | Styles (`LIST stlt`, versions 7 to 15) that objects name | the fill and outline of an object that has none of its own |
 | Bitmaps from version 6 (object type 5 and the `bmp ` chunk it names): RGB, CMYK, grayscale, 1-bit, indexed and L\*a\*b\* pixels, and the transparency mask | images: the pixels from the top row down (1-bit pixels as stored, one bit each), the mask as alpha, the box the object places them in, its transform, and the object's fill and outline; on a 1-bit bitmap the outline's color shows the black pixels and the fill the white ones. A bitmap that several objects show is read once |
 | Artistic and paragraph text of versions 7 to 15 (`txsm`), with the fonts (`font`) and the font, size and alignment each paragraph's style gives | text from a point, or in a frame of its width and height; paragraphs with their alignment; runs of characters with their font name, size, weight, italic, fill and outline |
@@ -47,7 +47,7 @@ warning.
 Text before version 7 and from version 16, bitmaps before version 6 and in other color models,
 linked groups that hold no objects (blends, drop shadows, extrusions), B-spline curves, fountain,
 pattern, texture and PostScript fills, outline arrowheads, lenses, transparency other than uniform
-transparency of version 13 and later, merge modes without a VectorCraft blend mode, and groups that
+transparency of version 7 and later, merge modes without a VectorCraft blend mode, and groups that
 a bitmap or a text object would clip are not read; the drawing's `warnings` name each kind it held.
 Its `left_out` counts the text, bitmaps, linked groups without objects and objects of other types
 left out, and the clipping containers, bitmaps and text objects that lost what they clip: a bitmap

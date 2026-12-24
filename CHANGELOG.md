@@ -4,6 +4,21 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-contract, craft-behavior: the mouse pointer no longer covers a tooltip
+
+- A tooltip opened by a hover stands clear of the mouse pointer: under the pointer's picture, or over the control when
+  there is no room below. It used to hang at the control's lower edge, or start at the pointer with
+  `TooltipAt::Pointer`, so the arrow lay over its text. It stays where it opened while the pointer moves on the control.
+  A tooltip opened by keyboard focus keeps its place at the control. A card painted with `TipStyle::paint` clears the
+  pointer too. One that fits whole on neither side of the pointer's picture stays where it was before, and the pointer
+  can cover part of it.
+- `runtime::cursor::PointerExtent` is the room kept for the pointer. The default fits the standard arrow and hand. A
+  host that knows the size of the system's pointer sets it in `RootEnv::values` with `PointerExtent::new`.
+- `PlaceRequest::avoid` and `Place::avoiding` name a rect at the anchor an overlay stands off where it would cover it.
+  Its body is offered the room past that rect.
+- `overlay::Placement` also holds the `size` the overlay was given and the `anchor` it hangs from, which reaches out to
+  the avoided rect when the overlay stands off it.
+
 ### craft-ui-widgets: a picked segment has the accent edge at high contrast
 
 - Under `ActiveLook::Accent`, the default, the picked segment of a `Segmented` row has the edge `accent.border` at high
@@ -241,6 +256,21 @@ All crates share the workspace version. See [the versioning policy](docs/version
   buttons at their old width: the last ones stood outside the dialog, where a click did not reach them. On Windows this
   was a footer toggle of a properties form with extra buttons; on Linux and macOS it was OK and Cancel.
 
+### craft-ui-contract: an app that catches a panic of its UI can close the popups at once
+
+- `overlay::end_popups` closes every popup of the running viewport, and any popup whose content a panic left unfinished,
+  without a fade and without running the content again. An app calls it when it catches a panic around its UI and goes
+  on. `overlay::close_popups` lets a popup fade, and content that panics did so again in each pass of the fade.
+- A panic in a window of its own (`show_viewport_immediate`) reaches the caller after egui has ended that window's pass,
+  so the main window's pass goes on. It used to leave the window on egui's stack of running viewports.
+
+### craft-platform: a panic that repeats is in the crash log once a minute
+
+- The panic hook of `logs::crash` reports a panic with the message, place and thread of the last reported one once a
+  minute, and once in each day's crash log. Work an app catches and runs again in each frame used to add a log line and
+  a backtrace per frame. `crash::take_last` has every panic as before. When the crash log could not take the report, a
+  repeat tries again once a second.
+
 ### craft-develop: Shadows and Highlights take about half the time
 
 - `camera_raw`'s Shadows and Highlights give the same bits in about half the time on 2 and 4 cores, and faster still on
@@ -469,6 +499,22 @@ All crates share the workspace version. See [the versioning policy](docs/version
   charged as before. A stream whose `/Filter` can't be read, or whose chain can't be decoded here, still pays
   nothing. `decode_stages_within` is unchanged.
 - What those methods return has a capacity of at most twice its length.
+
+### craft-metafile: QuickDraw pictures play their transfer modes and more QuickTime images
+
+- `parse_pict_blended` reads a PICT with the blend each item needs (`Blended`, `Blend`), so inverted shapes and the
+  pen, text and image modes that read what is below them can be drawn.
+- `parse_pict` plays the or, bic, reversed, `blend`, `transparent` and `grayishTextOr` modes, which need no blend. It
+  leaves the invert verbs out and draws the other modes opaque, and counts both.
+- `CompressedQuickTime` images in PNG, GIF, TIFF, `raw `, `rle `, `rpza` and `smc ` are read as well as JPEG, with
+  their transfer mode and mask region, and `UncompressedQuickTime` pixel maps are drawn. A picture's images are held
+  to its 40,000,000 pixels before they are decoded.
+- An image file pays for the pixels its decoder goes through: the image, a GIF's first frame when it is wider or taller
+  than the image, the full width of a TIFF's tiles, the bytes and the strips or tiles of an LZW or deflated TIFF, and
+  the scans of a JPEG. A TIFF with JPEG or fax compression, 64-bit offsets, more than 8 samples a pixel, tiles with
+  samples that are neither color nor alpha, or strips or tiles that name more bytes than the file has or share them to
+  read it many times over is left out (`dropped_images`), in EMF+ too. A PNG's color profile is not inflated, and a
+  format other than PNG, JPEG, GIF, TIFF and BMP is not read, whatever the app's `image` crate can read.
 
 ### craft-layers: the Visible attribute filter counts a layer in a hidden group as not visible
 
@@ -1802,6 +1848,10 @@ Breaking (migrate as shown):
 
 ### craft-cdr
 
+- Uniform transparency of versions 7 to 12 sets `opacity` and `blend`, as it does from version 13. A transparency made
+  of a fill that is not uniform (a fountain, pattern or texture) was read as uniform from version 13; it now leaves the
+  object opaque with `Warning::Lenses`, and so does a record that does not start with 5, the number of a transparency.
+  `synth::transparency_of` lays the argument out for a version and a fill.
 - Text of versions 7 to 15 reads as `Object::Text`, with its paragraphs, runs, fonts, sizes and colors. A match on
   `Object` that lists every variant needs a `Object::Text` arm.
 - `Limits::text` caps the paragraphs, characters and character styles of all text in a read. A text in a clipped group

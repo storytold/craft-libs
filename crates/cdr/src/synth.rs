@@ -888,9 +888,23 @@ pub fn container(id: u32) -> (u32, Vec<u8>) {
 /// The argument 8000 of a uniform transparency from version 13 (R47): one record of version 1300
 /// whose 117-byte body holds `percent` at byte 61 and `merge` at byte 77.
 pub fn transparency(percent: f64, merge: u8) -> (u32, Vec<u8>) {
-    let mut body = vec![0; 117];
-    body[61..69].copy_from_slice(&percent.to_le_bytes());
-    body[77] = merge;
+    transparency_of(V(1300), percent, merge, 0)
+}
+
+/// The argument 8000 of a transparency of version `v` (7 on) made of fill `fill` (R47, R69).
+/// Before version 13 it is 120 bytes that start with 5, with `percent` at byte 64, `merge` at 80
+/// and `fill` at 112; from 13 a record of version 1300 whose 117-byte body starts with 5, with
+/// `percent` at byte 61, `merge` at 77 and `fill` at 105.
+pub fn transparency_of(v: V, percent: f64, merge: u8, fill: u32) -> (u32, Vec<u8>) {
+    let (len, percent_at, merge_at, fill_at) = if v.0 >= 1300 { (117, 61, 77, 105) } else { (120, 64, 80, 112) };
+    let mut body = vec![0; len];
+    body[0] = 5;
+    body[percent_at..percent_at + 8].copy_from_slice(&percent.to_le_bytes());
+    body[merge_at] = merge;
+    body[fill_at..fill_at + 4].copy_from_slice(&fill.to_le_bytes());
+    if v.0 < 1300 {
+        return (8000, body);
+    }
     let mut out = 1300u32.to_le_bytes().to_vec();
     out.extend((body.len() as u32).to_le_bytes());
     out.extend(body);
