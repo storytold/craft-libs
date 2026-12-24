@@ -1308,7 +1308,9 @@ impl<'a, S> AppShell<'a, S> {
                 }
                 if let Some(bar) = bar_extent.filter(|_| !bare) {
                     let floating = floating_options.map(|geometry| (geometry, region));
-                    let target = PlaceTarget { body: regions.body, bar, held, bottom_dock, floating };
+                    let takes_top = |claim: &&Claim| claim.key == keys::OPTIONS && claim.edge == PaneEdge::Top && !claim.overlay;
+                    let freed = claims.iter().find(takes_top).map_or(0.0, |claim| rect_of(claim.key).height());
+                    let target = PlaceTarget { body: regions.body, bar, held, freed, bottom_dock, floating };
                     let zone = DropZone::new(ui.layer_id(), floating.map_or(regions.body, |(_, window)| window));
                     landed = zone_target::<OptionsBarDrag, _>(ui, ui.scope_id().with("options_place"), zone, &target);
                 }
