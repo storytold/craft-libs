@@ -97,7 +97,7 @@ fn a_dialog_page_names_itself_and_has_no_close_button_of_its_own() {
         let (fixture, _) = dialog(page);
         let heading = fixture.texts().iter().any(|text| text.text.contains("Basic Character Formats"));
         let tree = fixture.tree();
-        let closes = tree.keys().into_iter().filter(|node| tree.name_of(*node).as_deref() == Some("Close")).count();
+        let closes = tree.keys().into_iter().filter(|node| tree.name_of(*node) == Some("Close")).count();
         (heading, closes)
     };
     let (own, page) = (closes(false), closes(true));
