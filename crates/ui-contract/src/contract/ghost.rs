@@ -145,8 +145,8 @@ fn paint_pointer(ctx: &Context, env: &Env, painter: &egui::Painter) {
     use craft_behavior::{Cursor, PaintedCursor};
     let Some(at) = areas::pointer_pos(ctx) else { return };
     let Some(Cursor::Painted(cursor)) = cursor::current(ctx).filter(|_| cursor::paints(ctx)) else { return };
-    // The hand closes while the primary or the middle button is down: a middle-button pan holds the view too.
-    let closed = pointer::frame_raw(ctx).buttons.intersects(craft_behavior::Buttons::PRIMARY | craft_behavior::Buttons::MIDDLE);
+    // The hand stays open while the primary button pans; it closes only for a middle-button pan.
+    let closed = pointer::frame_raw(ctx).buttons.contains(craft_behavior::Buttons::MIDDLE);
     let tip = matches!(cursor, PaintedCursor::Circle { .. } | PaintedCursor::Outline { .. } | PaintedCursor::SmallTip { .. });
     let compact = is_compact(env, &cursor);
     // The compact art is fitted to the pixels of the image it goes into: the window's, or on macOS one per point, as winit

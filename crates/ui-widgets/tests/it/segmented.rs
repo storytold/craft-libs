@@ -412,3 +412,137 @@ fn a_marked_segment_names_itself_modified_and_is_no_narrower() {
     assert!(marked_plain.is_none(), "the marked segment is not named by its label alone");
     assert!(marked.width() >= plain.width() - 0.5, "the marked segment is no narrower: {marked:?} against {plain:?}");
 }
+
+use craft_theme::{Contrast, Mode, Rgba, ThemeId, contrast_ratio, non_text_contrast_min};
+use craft_ui::buttons::{ActiveLook, TextToggleLook};
+use craft_ui::runtime::env::with_env;
+use craft_ui::style::{SurfaceEdge, SurfaceKind};
+use egui::Color32;
+
+/// The colours of the visible outlines `shapes` paint inside `within`.
+fn outlines_in(shapes: &[Shape], within: Rect) -> Vec<Color32> {
+    shapes
+        .iter()
+        .flat_map(|shape| match shape {
+            Shape::Rect(rect) if rect.stroke.width > 0.0 && rect.stroke.color.a() > 0 && within.expand(1.0).contains_rect(rect.rect) => {
+                vec![rect.stroke.color]
+            }
+            Shape::Vec(inner) => outlines_in(inner, within),
+            _ => Vec::new(),
+        })
+        .collect()
+}
+
+/// What a row whose first segment is picked paints: the outlines of the picked and of the other segment, and the
+/// theme's colours to tell them by.
+struct Edges {
+    picked: Vec<Color32>,
+    other: Vec<Color32>,
+    accent: Color32,
+    control: Color32,
+    panel: Color32,
+    /// Whether the picked segment has a bevel, and whether every outline of it is painted after that bevel.
+    bevel: Option<bool>,
+}
+
+/// Whether the outlines `shapes` paint inside `within` all come after the bevel they paint around it; `None` without a
+/// bevel. A bevel is a mesh that runs along the edge.
+fn outlined_over_bevel(shapes: &[Shape], within: Rect) -> Option<bool> {
+    let around = |bounds: Rect| within.expand(1.0).contains_rect(bounds) && bounds.contains(within.center());
+    let bevel = shapes.iter().rposition(|shape| matches!(shape, Shape::Mesh(mesh) if around(mesh.calc_bounds())))?;
+    Some(outlines_in(&shapes[..bevel], within).is_empty())
+}
+
+/// A row of text segments, or of icon segments with `icons`, with the first one picked, where the place's look is `look`
+/// and the labelled toggles' own is `own`.
+fn picked_row(look: ActiveLook, own: Option<ActiveLook>, icons: bool) -> Fixture {
+    row(look, own, icons, true)
+}
+
+/// A [`picked_row`] that is `enabled` or not.
+fn row(look: ActiveLook, own: Option<ActiveLook>, icons: bool, enabled: bool) -> Fixture {
+    let mut fixture = Fixture::new(move |ui| {
+        with_env(
+            ui,
+            |overrides| {
+                overrides.values.set(look);
+                if let Some(own) = own {
+                    overrides.values.set(TextToggleLook::new(own));
+                }
+            },
+            |ui| {
+                let mut entries = [Entry::new(0_u8, "Bold"), Entry::new(1, "Italic")];
+                if icons {
+                    entries = [Entry::new(0, "Bold").icon(IconId::new("text_bold")), Entry::new(1, "Italic").icon(IconId::new("text_italic"))];
+                }
+                let _ = Segmented::new("Style", Bind::given(0_u8), &entries).enabled(enabled).show(ui);
+            },
+        );
+    });
+    fixture.room(Vec2::new(300.0, 100.0));
+    fixture
+}
+
+/// The edges `fixture`, a [`picked_row`], paints in `mode` and `contrast`.
+fn edges(mut fixture: Fixture, mode: Mode, contrast: Contrast) -> Edges {
+    fixture.theme(mode, contrast).settle();
+    let rect_of = |name: &str| fixture.by_label(name).expect("a segment's node").rect;
+    let (picked, other) = (rect_of("Bold"), rect_of("Italic"));
+    let shapes = fixture.frame_shapes();
+    let (accent, control, panel) = craft_ui::style::StyleCx::with_root(fixture.ctx(), |cx| {
+        let colors = &cx.tokens.color;
+        (cx.color(colors.accent.border).egui(), cx.color(colors.line.control_edge).egui(), cx.color(colors.surface.panel).egui())
+    });
+    assert_ne!(accent, control, "premise: the theme's two edges differ");
+    let bevel = outlined_over_bevel(&shapes, picked);
+    Edges { picked: outlines_in(&shapes, picked), other: outlines_in(&shapes, other), accent, control, panel, bevel }
+}
+
+/// At high contrast a picked segment in the accent look, with a word or an icon, has the accent edge, which stands out
+/// from the panel. The other segment has no edge.
+#[trial]
+fn a_picked_segment_has_the_accent_edge_at_high_contrast() {
+    for (icons, mode) in [(false, Mode::Light), (true, Mode::Dark)] {
+        let edges = edges(picked_row(ActiveLook::Accent, None, icons), mode, Contrast::High);
+        assert_eq!(edges.picked, [edges.accent], "icons {icons}, {mode:?}");
+        let ratio = contrast_ratio(Rgba::from(edges.picked[0]), Rgba::from(edges.panel));
+        assert!(ratio >= non_text_contrast_min(Contrast::High), "icons {icons}, {mode:?}: the edge stands out at {ratio:.2}:1");
+        assert!(edges.other.is_empty(), "icons {icons}, {mode:?}: the other segment has no edge: {:?}", edges.other);
+    }
+}
+
+/// In a theme whose raised controls have a bevel, the accent edge is drawn over the bevel at high contrast. At standard
+/// contrast and in a disabled row no line is drawn over the bevel.
+#[trial]
+fn a_picked_segment_has_the_accent_edge_over_a_bevel_at_high_contrast() {
+    let classic = |enabled: bool| {
+        let mut fixture = row(ActiveLook::Accent, None, false, enabled);
+        fixture.theme_id(ThemeId::parse("craft.classic").expect("a theme id")).theme(Mode::Light, Contrast::High).settle();
+        let raised = craft_ui::style::StyleCx::with_root(fixture.ctx(), |cx| cx.surface(SurfaceKind::Raised).edge);
+        assert!(matches!(raised, SurfaceEdge::Bevel { .. }), "premise: a raised control has a bevel: {raised:?}");
+        fixture
+    };
+    let high = edges(classic(true), Mode::Light, Contrast::High);
+    assert_eq!(high.picked, [high.accent], "high contrast");
+    assert_eq!(high.bevel, Some(true), "the bevel is painted, and the accent edge after it");
+    let standard = edges(classic(true), Mode::Light, Contrast::Standard);
+    assert!(standard.picked.is_empty(), "standard contrast: {:?}", standard.picked);
+    assert!(standard.bevel.is_some(), "the bevel is painted at standard contrast");
+    let disabled = edges(classic(false), Mode::Light, Contrast::High);
+    assert!(disabled.picked.is_empty(), "a disabled row at high contrast: {:?}", disabled.picked);
+    assert!(disabled.bevel.is_some(), "the bevel is painted in a disabled row");
+}
+
+/// A picked segment keeps the control edge at standard contrast, and at high contrast in a look other than the accent's.
+/// A text segment goes by the labelled toggles' own look where the app names one.
+#[trial]
+fn only_the_accent_look_at_high_contrast_changes_a_picked_segments_edge() {
+    let standard = edges(picked_row(ActiveLook::Accent, None, false), Mode::Dark, Contrast::Standard);
+    assert_eq!(standard.picked, [standard.control], "standard contrast");
+    let pressed = edges(picked_row(ActiveLook::Pressed, None, false), Mode::Dark, Contrast::High);
+    assert_eq!(pressed.picked, [pressed.control], "the pressed look");
+    let own_accent = edges(picked_row(ActiveLook::Pressed, Some(ActiveLook::Accent), false), Mode::Dark, Contrast::High);
+    assert_eq!(own_accent.picked, [own_accent.accent], "a text segment whose own look is the accent's");
+    let own_pressed = edges(picked_row(ActiveLook::Accent, Some(ActiveLook::Pressed), false), Mode::Dark, Contrast::High);
+    assert_eq!(own_pressed.picked, [own_pressed.control], "a text segment whose own look is the pressed one");
+}
