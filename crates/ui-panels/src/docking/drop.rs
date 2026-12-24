@@ -6,6 +6,7 @@
 //! windows, and returns the mark the ghost paints. Every drag of a group, a window or a column starts through
 //! [`start_group_drag`], or [`start_icon_drag`] out of a collapsed column.
 
+use super::frame::split_below;
 use super::{DockSpot, DockTargets, FloatSpace, GroupDrag, PanelDrag, PanelKey, Placing, WindowColumn, placed_rect};
 use crate::contract::{Component, Cx, DropMark, DropOperation, DropTarget, NameBeside, Pointer as _};
 use crate::primitives::IconSpec;
@@ -240,6 +241,9 @@ fn action_for<P: Clone + Eq + Hash>(
     Some((action, after))
 }
 
+/// The size of the split a new row under the canvas makes: the row takes the share an outer edge drop does.
+const NEW_ROW: craft_behavior::dock::SplitSize = craft_behavior::dock::SplitSize::Ratio(0.75);
+
 fn spot_action<P: Clone + Eq + Hash>(
     layout: &Layout<P>,
     spot: &DockSpot<P>,
@@ -286,6 +290,16 @@ fn spot_action<P: Clone + Eq + Hash>(
             Some(anchor) => place(anchor, DockPlacement::group(true, None)),
             None => place(outside(layout, after, &moved)?, DockPlacement::group(false, None)),
         },
+        DockSpot::Row { canvas, .. } => {
+            // The new row takes its room from the canvas, and the row below keeps its height: the size of the split
+            // between them stays as it is once the moved panels are gone.
+            let mut rest = layout.clone();
+            for panel in &moved {
+                rest.apply(Action::close(panel.clone())).ok()?;
+            }
+            let outer = split_below(&rest, canvas)?.size;
+            place(canvas.clone(), DockPlacement::split_sized(DockSide::Bottom, NEW_ROW, outer))
+        }
         DockSpot::Column { anchor, side } => {
             let destination = outside(layout, anchor, &moved)?;
             let placement =
@@ -554,6 +568,7 @@ fn on_unit<P: Clone + Eq + Hash>(layout: &Layout<P>, spot: &DockSpot<P>, unit: &
     match spot {
         DockSpot::Tab { anchor, .. } | DockSpot::Group { anchor, .. } | DockSpot::Column { anchor, .. } => touches(anchor),
         DockSpot::Seam { before, after } => touches(before) || touches(after),
+        DockSpot::Row { below, .. } => touches(below),
         _ => false,
     }
 }
