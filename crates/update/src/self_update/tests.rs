@@ -963,6 +963,7 @@ fn a_standalone_macos_program_needs_a_release_with_a_tarball() {
     let app = &crate::suite::SOUNDCRAFT;
     let release = release_with(&["soundcraft-0.19.0-macos-universal.dmg", "soundcraft-cli-0.19.0-macos-universal.zip"]);
     let with_tarball = release_with(&["soundcraft-0.19.0-macos-universal.dmg", "soundcraft-0.19.0-macos-universal.tar.gz"]);
+    assert!(!release_installs_at(app, Path::new("soundcraft"), true, &release, None));
     let standalone = Install::Standalone(PathBuf::from("/Users/someone/bin/soundcraft"));
     for arch in [crate::Arch::Arm64, crate::Arch::X64] {
         let mac = Some(Platform { os: crate::Os::MacOs, arch });
