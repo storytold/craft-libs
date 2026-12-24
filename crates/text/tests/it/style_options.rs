@@ -92,6 +92,18 @@ fn on_a_dialog_page_the_enter_that_ends_an_edit_stays_in_its_field() {
 }
 
 #[trial]
+fn on_a_dialog_page_the_field_stands_right_beside_its_check() {
+    let gap = |page| {
+        let (fixture, _) = dialog(page);
+        let rect = |label| fixture.by_label(label).expect(label).rect;
+        rect("Font size").left() - rect("Include Font size").right()
+    };
+    let (page, own) = (gap(true), gap(false));
+    assert!(page >= 0.0, "the check does not cover the field: {page}");
+    assert!(page < own, "and the field has the room between them: {page}, {own} without a page");
+}
+
+#[trial]
 fn a_dialog_page_names_itself_and_has_no_close_button_of_its_own() {
     let closes = |page| {
         let (fixture, _) = dialog(page);

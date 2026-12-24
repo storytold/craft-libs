@@ -205,13 +205,13 @@ const ALIGNS: [(TextAlign, &str); 7] = [
     (TextAlign::JustifyAll, "justify-all"),
 ];
 
-/// Whether the rows stand on the page of a dialog ([`TextStyleOptions::page`]): each check is as wide as it is and the
-/// field takes the rest of the row, instead of half the row each.
+/// Whether the rows stand on the page of a dialog ([`TextStyleOptions::page`]): the check has a column of its own
+/// width and the field takes the rest of the row, instead of half the row each.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, craft_ui::runtime::env::EnvValue, craft_ui::contract::MemoProps)]
 struct OnPage(bool);
 
 /// The columns of a row on the page of a dialog.
-const PAGE_COLUMNS: [ColumnWidth; 2] = [ColumnWidth::Content, ColumnWidth::fill(1.0)];
+const PAGE_COLUMNS: [ColumnWidth; 2] = [ColumnWidth::Toggle, ColumnWidth::fill(1.0)];
 
 /// The options of a character or paragraph style: a name field, then one include check and field per row of `rows`.
 /// A row that is not included shows the inherited value and takes no input; every length row is in the type unit.
