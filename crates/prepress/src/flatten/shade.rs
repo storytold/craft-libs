@@ -8,6 +8,7 @@ use craft_pdf::interpret::pattern::ShadingPattern;
 use craft_pdf::interpret::shading::{ShadingFunction, ShadingType, Triangle};
 use kurbo::{Affine, BezPath, PathEl, Point, Rect, Vec2};
 
+use super::pdf::CANVAS_INKS;
 use super::{FillRule, GradientGeometry, ImageItem, ImageSpace, Item, Paint};
 use crate::ink::{InkColor, InkId, InkSet, Overprint, Process};
 
@@ -86,6 +87,11 @@ pub(super) fn rasterize_shading(
     let (w, h) = pixel_size(area, scale)?;
     let cs: &ColorSpace = &sp.shading.color_space;
     let n = cs.components().max(1);
+    let len = cs.ink_space(simulation).len();
+    // A thin area rounds up to many more pixels than its scale was limited to.
+    if (w * h) as f64 * n.max(len) as f64 > MAX_GRID_PIXELS * CANVAS_INKS {
+        return None;
+    }
     let mut comps = vec![0.0_f32; w * h * n];
     let mut covered = vec![false; w * h];
     let to_px = Affine::scale(scale) * Affine::translate(-area.origin().to_vec2());
@@ -151,7 +157,6 @@ pub(super) fn rasterize_shading(
     }
     let mut converted = Vec::new();
     cs.ink_values(&colors, simulation, &mut converted);
-    let len = cs.ink_space(simulation).len();
     let mut values = vec![0.0_f32; w * h * len];
     let mut src = converted.chunks_exact(len.max(1));
     for (i, c) in covered.iter().enumerate() {
