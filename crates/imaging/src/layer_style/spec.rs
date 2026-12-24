@@ -87,7 +87,8 @@ pub enum FieldKind {
         /// moves.
         offset: Cow<'static, str>,
     },
-    /// A pattern from the host's pattern list; the first entry when the value is empty.
+    /// A pattern from the host's pattern list; the first entry when the value is empty. On a Pattern Overlay page, a
+    /// Snap to Origin button beside it sets the pattern's origin (`phaseX`, `phaseY`) to (0, 0) in one edit.
     Pattern,
     /// A contour thumbnail with the preset picker and the Contour Editor; `anti_alias` is the
     /// key of the effect's Anti-aliased check shown beside it, when the effect has one.
@@ -204,7 +205,8 @@ impl EffectSpec {
     /// - Pattern Overlay: blend; opacity; pattern Pattern; angle Angle −360..360 ° (`AngleRange`,
     ///   a typed full turn stored as 0, photocraft#14973); scale Scale 1..1000 %; link Link with
     ///   Layer. Defaults: Normal, 100, "", 0, 100, true. `phaseX` and `phaseY` are two numbers
-    ///   with no field that the drag on the image moves; each counts as 0 when missing.
+    ///   with no field that the drag on the image moves and the page's Snap to Origin sets to 0; each counts as 0 when
+    ///   missing.
     /// - Bevel & Emboss: style Style (outer Outer Bevel, inner Inner Bevel, emboss Emboss, pillow
     ///   Pillow Emboss, stroke Stroke Emboss); technique Technique (smooth Smooth, chiselHard Chisel Hard, chiselSoft
     ///   Chisel Soft); depth Depth 1..1000 %; direction Direction (up Up, down Down); size 0..250

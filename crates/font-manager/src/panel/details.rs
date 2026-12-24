@@ -9,6 +9,7 @@ pub(crate) mod rows;
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -16,34 +17,38 @@ use std::sync::Arc;
 use craft_behavior::ColumnWidth;
 use craft_host::Host;
 use craft_theme::variant::{Emphasis, Tone};
-use craft_ui::buttons::{Button, Link, SplitButton};
+use craft_ui::buttons::{Button, ButtonOutput, Link, SplitButton};
 use craft_ui::contract::overlay::Outside;
 use craft_ui::contract::{
-    Bind, CollectionEvent, Entry, NoValue, Outcome, Props as _, Show as _, ShowCollection as _, ShowContainer as _, Sizing, clicked,
+    Bind, CollectionEvent, Entry, NoValue, Outcome, Politeness, Props as _, Show as _, ShowCollection as _, ShowContainer as _, Sizing, clicked,
 };
 use craft_ui::dialog::Dialog;
 use craft_ui::display::{Badge, Progress, Shade, Text};
 use craft_ui::layout_components::{Grid, Row, Stack};
 use craft_ui::notices::{Notice, NoticeAction};
 use craft_ui::primitives::Wrap;
+use craft_ui::runtime::access::announce;
 use craft_ui::runtime::env::{Env, Label};
-use craft_ui::runtime::focus::Initial;
+use craft_ui::runtime::focus::{self, Initial};
 use craft_ui::style::Variant;
 use craft_ui::text::TextField;
-use egui::{Response, Ui};
+use egui::{Id, Response, Ui};
 
-use self::rows::{Action, Lines, StyleLine, StyleList, StyleRow};
+use self::rows::{Action, Lines, Pressed, StyleKey, StyleLine, StyleList, StyleRow};
 use crate::axes::{AxisSliders, AxisValues, FontAxis, OpticalSize, read_axes, shown_axes};
 use crate::index::{Family, FontFile, Index, script_name, source_label};
+use crate::installed::same_family_name;
 use crate::panel::app::{
-    Detail, FontsPanel, FontsPanelWords, NotCopied, Pending, category_label, family_key, regular, source_name, style_count, style_name,
+    Detail, Failure, FontsPanel, FontsPanelWords, Pending, Retry, SystemFontIssue, category_label, family_key, regular, source_name, style_count,
+    style_name,
 };
 use crate::panel::browse::FontsBrowseWords;
 use crate::panel::faces::Owner;
-use crate::panel::jobs::Kind;
+use crate::panel::installs::StoreKey;
+use crate::panel::jobs::{Kind, Running};
 use crate::panel::legal::{Legal, legal_key};
 use crate::panel::specimen::{FontSample, HeldFace};
-use crate::panel::subsets::SubsetFont;
+use crate::panel::subsets::{PreviewText, SubsetFont};
 use crate::store::LegalText;
 use crate::{FaceInfo, Source};
 
@@ -84,19 +89,30 @@ craft_ui::words! {
         /// `{reason}`.
         only_craft_apps: template "fontDetails.onlyCraftApps" = "Only in Craft apps: {reason}";
         available_to_all: "fontDetails.availableToAll" = "Available to all apps";
+        styles_not_copied: "fontDetails.stylesNotCopied" = "Some styles haven't been copied to your system's fonts folder yet";
         kept_in_craft_apps: "fontDetails.keptInCraftApps" = "Kept in Craft apps only";
         make_available: "fontDetails.makeAvailable" = "Make available to all apps";
         keep_in_craft_apps: "fontDetails.keepInCraftApps" = "Keep in Craft apps only";
         /// `{error}`.
         copy_failed: template "fontDetails.copyFailed" = "Couldn't copy to your system's fonts folder: {error}";
+        /// `{error}`.
+        withdrawal_failed: template "fontDetails.withdrawalFailed" = "Couldn't remove copies from your system's fonts folder: {error}";
+        /// `{error}`.
+        choice_failed: template "fontDetails.choiceFailed" = "Couldn't save where this family should be available: {error}";
         /// `{file}` and `{name}`.
         copy_name_taken: template "fontDetails.copyNameTaken" = "Not copied to your system's fonts folder: {file} already has the font name {name}";
         /// `{file}`.
         copy_in_the_way: template "fontDetails.copyInTheWay" = "Not copied to your system's fonts folder: {file} is in the way";
+        /// `{files}`.
+        copies_left_in_place: template "fontDetails.copiesLeftInPlace" = "Left in your system's fonts folder because the copies changed: {files}";
         remove_all: "fontDetails.removeAll" = "Remove all";
         preview: "fontDetails.preview" = "Preview";
         install: "fontDetails.install" = "Install";
         remove: "fontDetails.remove" = "Remove";
+        apply: "fontDetails.apply" = "Apply";
+        cancel: "fontDetails.cancel" = "Cancel";
+        /// The header's Cancel, to a screen reader.
+        cancel_download: "fontDetails.cancelDownload" = "Cancel the download";
         copyright: "fontDetails.copyright" = "Copyright";
         /// `{url}`.
         upstream: template "fontDetails.upstream" = "Upstream: {url}";
@@ -111,6 +127,10 @@ craft_ui::words! {
         install_style: template "fontDetails.installStyle" = "Install {style}";
         /// `{style}`.
         remove_style: template "fontDetails.removeStyle" = "Remove {style}";
+        /// `{style}`.
+        apply_style: template "fontDetails.applyStyle" = "Apply {style}";
+        /// `{style}`.
+        cancel_style: template "fontDetails.cancelStyle" = "Cancel the download of {style}";
         /// `{size}`.
         download_size_line: template "fontDetails.downloadSizeLine" = "{size} download";
         /// `{size}`.
@@ -209,9 +229,21 @@ fn file_of<'a>(family: &'a Family, face: &FaceInfo) -> Option<&'a FontFile> {
 /// What the sheet asks of the panel once the pass has drawn it.
 enum Do {
     Ask(Pending),
-    Remove { faces: Vec<FaceInfo>, whole: bool },
-    AvailableToAll { files: Vec<PathBuf>, on: bool },
+    Retry(Retry),
+    Remove {
+        faces: Vec<FaceInfo>,
+        whole: bool,
+    },
+    AvailableToAll {
+        key: StoreKey,
+        files: Vec<PathBuf>,
+        on: bool,
+    },
     ReadLegal(LegalText),
+    /// Report this installed face for the host to apply.
+    Apply(Box<FaceInfo>),
+    /// Cancel the displayed download by job ID.
+    Cancel(u64),
 }
 
 /// A licence or NOTICE text as the sheet shows it.
@@ -231,8 +263,8 @@ fn legal_texts(panel: &FontsPanel, family: &Family) -> Vec<(LegalText, LegalShow
         .filter(|(_, has)| *has)
         .filter_map(|(which, _)| {
             let shown = match panel.legal.get(&legal_key(family, which)) {
-                None => LegalShown::Offer,
-                Some(Legal::Loading(_)) => LegalShown::Loading,
+                None | Some(Legal::Refused) => LegalShown::Offer,
+                Some(Legal::Loading { .. }) => LegalShown::Loading,
                 Some(Legal::Ready(text)) => LegalShown::Text(text.clone()?),
                 Some(Legal::Failed(error)) => LegalShown::Failed(error.clone()),
             };
@@ -245,6 +277,32 @@ fn legal_texts(panel: &FontsPanel, family: &Family) -> Vec<(LegalText, LegalShow
 struct Run {
     kind: Kind,
     fraction: Option<f32>,
+    /// The job's ID if it can be canceled.
+    cancel: Option<u64>,
+}
+
+impl Run {
+    fn new(job: &Running, faces: &[FaceInfo]) -> Run {
+        Run { kind: job.kind_for(faces), fraction: job.fraction(), cancel: job.can_cancel().then_some(job.id) }
+    }
+}
+
+/// The sheet's Cancel controls, so that the focus has somewhere to go when the one that has it goes away.
+struct CancelFocus {
+    header_id: Id,
+    /// The controls this pass showed, each with its job.
+    shown: RefCell<Vec<(Id, u64)>>,
+}
+
+impl CancelFocus {
+    fn new(header_id: Id) -> Self {
+        Self { header_id, shown: RefCell::default() }
+    }
+
+    fn pressed(&self, button: &ButtonOutput, job: u64) -> bool {
+        self.shown.borrow_mut().push((button.response.id, job));
+        clicked(button)
+    }
 }
 
 /// What the header's Remove all does.
@@ -261,70 +319,105 @@ enum Removal {
 struct Failed {
     what: Kind,
     error: String,
-    retry: Option<Pending>,
+    retry: Option<Retry>,
+}
+
+impl From<&Failure> for Failed {
+    fn from(failure: &Failure) -> Self {
+        Self { what: failure.kind, error: failure.error.clone(), retry: failure.retry.clone() }
+    }
 }
 
 /// Whether the family's store fonts are in the OS user font folder for all apps, or why not.
 struct SystemFonts {
-    text: Label,
-    tone: Option<Tone>,
+    status: Option<(Label, Option<Tone>)>,
+    key: StoreKey,
     /// The store files.
     files: Vec<PathBuf>,
-    /// What the line's action sets; none while it can't change.
-    switch: Option<bool>,
+    can_copy: bool,
+    can_withdraw: bool,
 }
 
 impl SystemFonts {
     /// The line of the family named `family`; none when `faces` has no store font.
-    fn read(panel: &FontsPanel, words: &DetailsWords, family: &str, faces: &[FaceInfo]) -> Option<SystemFonts> {
+    fn read(panel: &mut FontsPanel, words: &DetailsWords, family: &str, faces: &[FaceInfo], busy: bool) -> Option<SystemFonts> {
         let files: Vec<PathBuf> = faces.iter().filter(|f| f.source == Source::Store).filter_map(|f| f.path.clone()).collect();
         if files.is_empty() {
             return None;
         }
+        let owner = panel.installs.owner_of_files(&files);
+        let key = owner.map_or_else(|| StoreKey { source: String::new(), family: family.to_owned() }, StoreKey::from);
+        let family_key = family_key(&key.source, &key.family);
+        let issue = panel.system_font_issues.get(&family_key);
         let not_here = panel.installer.available_to_all_unsupported();
-        let available = not_here.is_none() && panel.installer.is_available_to_all(family, &files);
-        let (text, tone) = if let Some(reason) = not_here {
-            (Label::from(words.only_craft_apps.fill(&[("reason", &reason)])), None)
+        let shared = not_here.is_none() && panel.installer.is_available_to_all(&key.family, &files);
+        let pending = shared
+            && match &panel.pending_copies {
+                Some((cached_key, cached_files, pending)) if cached_key == &key && cached_files == &files => *pending,
+                _ => {
+                    let pending = !panel.installer.not_yet_available(&key.family, &files).is_empty();
+                    panel.pending_copies = Some((key.clone(), files.clone(), pending));
+                    pending
+                }
+            };
+        let available = shared && !pending;
+        let status = if issue.is_some() || panel.left_in_place.contains_key(&family_key) {
+            None
+        } else if let Some(reason) = not_here {
+            Some((Label::from(words.only_craft_apps.fill(&[("reason", &reason)])), None))
         } else if available {
-            (words.available_to_all.clone(), Some(Tone::Good))
-        } else if let Some(not_copied) = panel.not_copied.get(&family.to_lowercase()) {
-            (Label::from(not_copied_text(words, not_copied)), Some(Tone::Warn))
+            Some((words.available_to_all.clone(), Some(Tone::Good)))
+        } else if pending {
+            Some((words.styles_not_copied.clone(), Some(Tone::Warn)))
         } else {
-            (words.kept_in_craft_apps.clone(), None)
+            Some((words.kept_in_craft_apps.clone(), None))
         };
-        let switch = (panel.installer.available_to_all_supported() && panel.jobs.of("", family).is_none()).then_some(!available);
-        Some(SystemFonts { text, tone, files, switch })
+        let busy = busy || faces.iter().any(|face| panel.jobs.removing(face));
+        let can_change = panel.installer.available_to_all_supported() && !busy;
+        let can_copy = can_change
+            && (!available || matches!(issue, Some(SystemFontIssue::Refused(_) | SystemFontIssue::CopyFailed(_) | SystemFontIssue::ChoiceFailed(_))));
+        let can_withdraw = can_change && (shared || issue.is_some());
+        Some(SystemFonts { status, key, files, can_copy, can_withdraw })
     }
 
     fn show(&self, ui: &mut Ui, words: &DetailsWords, todo: &mut Vec<Do>) {
         Row::new().wrap(true).show(ui, |ui, _| {
-            let text = Text::new(self.text.clone());
-            match self.tone {
-                Some(tone) => text.tone(tone),
-                None => text.shade(Shade::Muted),
-            }
-            .show(ui);
-            if let Some(on) = self.switch {
-                let action = if on { &words.make_available } else { &words.keep_in_craft_apps };
-                if clicked(&Link::new(action.clone()).show(ui)) {
-                    todo.push(Do::AvailableToAll { files: self.files.clone(), on });
+            if let Some((label, tone)) = &self.status {
+                let text = Text::new(label.clone());
+                match tone {
+                    Some(tone) => text.tone(*tone),
+                    None => text.shade(Shade::Muted),
                 }
+                .show(ui);
+            }
+            if self.can_copy && clicked(&Link::new(words.make_available.clone()).show(ui)) {
+                todo.push(Do::AvailableToAll { key: self.key.clone(), files: self.files.clone(), on: true });
+            }
+            if self.can_withdraw && clicked(&Link::new(words.keep_in_craft_apps.clone()).show(ui)) {
+                todo.push(Do::AvailableToAll { key: self.key.clone(), files: self.files.clone(), on: false });
             }
         });
     }
 }
 
-/// What the sheet says about a family an install couldn't copy into the OS user font folder.
-fn not_copied_text(words: &DetailsWords, not_copied: &NotCopied) -> String {
-    let conflict = match not_copied {
-        NotCopied::Failed(error) => return words.copy_failed.fill(&[("error", error)]),
-        NotCopied::Refused(conflicts) => conflicts.first(),
+/// What the panel says about a problem changing a family's system font copies.
+pub(crate) fn system_font_issue_text(words: &DetailsWords, issue: &SystemFontIssue) -> String {
+    let conflict = match issue {
+        SystemFontIssue::CopyFailed(error) => return words.copy_failed.fill(&[("error", error)]),
+        SystemFontIssue::WithdrawalFailed(error) => return words.withdrawal_failed.fill(&[("error", error)]),
+        SystemFontIssue::ChoiceFailed(error) => return words.choice_failed.fill(&[("error", error)]),
+        SystemFontIssue::Refused(conflicts) => conflicts.first(),
     };
     let file = conflict.map(|c| c.path.display().to_string()).unwrap_or_default();
     match conflict.and_then(|c| c.postscript.as_deref()) {
         Some(name) => words.copy_name_taken.fill(&[("file", &file), ("name", name)]),
         None => words.copy_in_the_way.fill(&[("file", &file)]),
     }
+}
+
+pub(crate) fn copies_left_in_place_text(words: &DetailsWords, files: &[PathBuf]) -> String {
+    let files = files.iter().map(|file| file.display().to_string()).collect::<Vec<_>>().join(", ");
+    words.copies_left_in_place.fill(&[("files", &files)])
 }
 
 /// A variable file drawn by the preview service, and its axes.
@@ -369,6 +462,7 @@ struct Sheet {
     /// The family's position in the index; none for an installed family, whose styles cannot be installed.
     index: Option<usize>,
     sample: String,
+    selected: Option<String>,
 }
 
 /// What the details sheet reports.
@@ -414,24 +508,79 @@ impl<'a> DetailsSheet<'a> {
             return DetailsOutput { response: ui.response(), closed: true };
         };
         let points = panel.settings.size.max(MIN_SAMPLE_POINTS);
+        let index = panel.index();
+        let detail_key = sheet.system_fonts.as_ref().map(|fonts| family_key(&fonts.key.source, &fonts.key.family)).or_else(|| {
+            let family = index.as_ref()?.families().get(sheet.index?)?;
+            Some(family_key(&family.source, &family.family))
+        });
+        let problems = panel.notice_labels(ui, &env.words::<FontsPanelWords>(), detail_key.as_deref());
+        let [failure, leftovers] = detail_key.as_deref().map_or([None, None], |key| panel.system_font_messages(&words, key));
         let mut todo: Vec<Do> = Vec::new();
         let mut open = true;
+        let cancel_focus = CancelFocus::new(ui.scope_id().with("font-details-cancel"));
+        let cancels = || {
+            sheet.run.iter().filter_map(|run| run.cancel).chain(sheet.lines.iter().filter_map(|line| match line.action {
+                Action::Downloading(job, _) => Some(job),
+                _ => None,
+            }))
+        };
+        let previous = panel.detail_cancels.iter().copied().find(|(id, _)| focus::has(ui.ctx(), *id));
+        let cancel_gone = previous.filter(|(_, job)| !cancels().any(|current| current == *job));
         // The sheet is for reading: no field of it takes the keyboard when it opens.
-        let mut shown = Dialog::prompt(sheet.title.clone())
+        let dialog = Dialog::prompt(sheet.title.clone())
             .initial_focus(Initial::Keep)
             .overlay(|overlay| {
                 let dismiss = overlay.dismiss.outside(Outside::Absorb);
                 overlay.dismiss(dismiss)
             })
-            .opened(Bind::bound(&mut open))
-            .show(ui, |ui, _| {
+            .opened(Bind::bound(&mut open));
+        let show = |ui: &mut Ui| {
+            dialog.show(ui, |ui, _| {
                 Stack::new().fill_width().show(ui, |ui, _| {
-                    sheet.header(ui, &env, &words, &mut todo);
-                    sheet.body(ui, &env, &words, points, &mut panel.detail_axes, &mut todo);
+                    for (salt, problem) in problems.iter().flatten() {
+                        Notice::new(Tone::Bad, problem.clone()).id_salt(*salt).announce(Politeness::Assertive).show(ui);
+                    }
+                    if let Some(failure) = &failure {
+                        Notice::new(Tone::Bad, failure.clone())
+                            .id_salt(("system-font-failure", &detail_key))
+                            .announce(Politeness::Assertive)
+                            .show(ui);
+                    }
+                    if let Some(leftovers) = &leftovers {
+                        Notice::new(Tone::Warn, leftovers.clone())
+                            .id_salt(("system-font-leftovers", &detail_key))
+                            .announce(Politeness::Assertive)
+                            .show(ui);
+                    }
+                    sheet.header(ui, &env, &words, &cancel_focus, &mut todo);
+                    sheet.styles(ui, &env, &words, points, &cancel_focus, &mut todo);
+                    sheet.body(ui, &env, &words, &mut panel.detail_axes, &mut todo);
                 });
-            });
-        let index = panel.index();
-        let family = sheet.index.zip(index.as_deref()).and_then(|(i, index)| Some((index, index.families().get(i)?, sheet.sample.as_str())));
+            })
+        };
+        // A press in this pass gives the focus to what it hits.
+        let pressed = ui.input(|input| input.pointer.any_pressed());
+        let mut shown = if let Some((_, job)) = cancel_gone {
+            let ctx = ui.ctx().clone();
+            let (shown, stops) = focus::stops_in(&ctx, || show(ui));
+            if let Some(target) = stops.first.filter(|_| !pressed) {
+                focus::request(&ctx, target);
+            }
+            // The end of a job, canceled or not, is announced when it comes.
+            if let Some(run) = panel.jobs.get(job).filter(|run| run.kind == Kind::Install && !run.canceled()) {
+                announce(&ctx, progress_text(&env, &words, &words.installing, run.fraction()), Politeness::Polite);
+            }
+            shown
+        } else {
+            show(ui)
+        };
+        panel.detail_cancels = cancel_focus.shown.into_inner();
+        if let Some(cancel) = previous.filter(|(_, job)| cancel_gone.is_none() && !panel.detail_cancels.iter().any(|(_, shown)| shown == job)) {
+            // A row scrolled out of view is not shown and can keep the focus.
+            panel.detail_cancels.push(cancel);
+        }
+        let text = sheet.preview_text();
+        let family = sheet.index.zip(index.as_deref()).and_then(|(i, index)| Some((index, index.families().get(i)?, text)));
         if !craft_ui::runtime::frame::will_rerun(ui.ctx()) {
             shown.settle(|_, ()| panel.subsets.request_detail(family, &sheet.subset_files));
         }
@@ -442,13 +591,16 @@ impl<'a> DetailsSheet<'a> {
         for action in todo {
             match action {
                 Do::Ask(pending) => panel.ask(host.as_ref(), pending),
+                Do::Retry(retry) => panel.retry(host.as_ref(), retry),
                 Do::Remove { faces, whole } => panel.remove(host.as_ref(), &sheet.title, &faces, whole),
                 Do::ReadLegal(which) => {
                     if let Some(i) = sheet.index {
                         panel.load_legal(host.as_ref(), i, which);
                     }
                 }
-                Do::AvailableToAll { files, on } => panel.set_available_to_all(host.as_ref(), &sheet.title, files, on),
+                Do::AvailableToAll { key, files, on } => panel.set_available_to_all(host.as_ref(), key, files, on),
+                Do::Apply(face) => panel.applied = Some(*face),
+                Do::Cancel(id) => panel.jobs.cancel(id),
             }
         }
         DetailsOutput { response: shown.output.response, closed }
@@ -456,15 +608,21 @@ impl<'a> DetailsSheet<'a> {
 }
 
 impl Sheet {
-    /// The sheet of the panel's open detail; `None` when there is none or its family is gone.
-    fn read(panel: &FontsPanel, env: &Env, words: &DetailsWords) -> Option<Sheet> {
-        match panel.detail.clone()? {
-            Detail::Family(i) => Sheet::family(panel, env, words, i),
-            Detail::Installed(name, source) => Sheet::installed(panel, env, words, &name, source),
-        }
+    fn preview_text(&self) -> PreviewText<'_> {
+        PreviewText { ordinary: &self.sample, selected: self.selected.as_deref() }
     }
 
-    fn family(panel: &FontsPanel, env: &Env, words: &DetailsWords, i: usize) -> Option<Sheet> {
+    /// The sheet of the panel's open detail; `None` when there is none or its family is gone.
+    fn read(panel: &mut FontsPanel, env: &Env, words: &DetailsWords) -> Option<Sheet> {
+        let mut sheet = match panel.detail.clone()? {
+            Detail::Family(i) => Sheet::family(panel, env, words, i),
+            Detail::Installed(name, source) => Sheet::installed(panel, env, words, &name, source),
+        }?;
+        Lines::number_repeats(&mut sheet.lines);
+        Some(sheet)
+    }
+
+    fn family(panel: &mut FontsPanel, env: &Env, words: &DetailsWords, i: usize) -> Option<Sheet> {
         let index = panel.index()?;
         let family = index.families().get(i).cloned()?;
         let key = family_key(&family.source, &family.family);
@@ -472,7 +630,7 @@ impl Sheet {
         let store: Vec<FaceInfo> = installed.iter().filter(|f| f.source == Source::Store).cloned().collect();
         let on_system = !installed.is_empty() && store.is_empty();
         let previewed = panel.previewed.get(&key).cloned();
-        let job = panel.jobs.of(&family.source, &family.family).map(|j| (j.kind, j.file.clone(), j.fraction()));
+        let jobs: Vec<&Running> = panel.jobs.related(&store, |job| job.matches(&family.source, &family.family)).collect();
         let (source, curated) = source_label(&index, &family);
         let names = env.words::<FontsPanelWords>();
         let eyebrow = [source.to_owned(), category_label(&names, &family)].join(" · ");
@@ -482,30 +640,30 @@ impl Sheet {
         let size = env.units().file_size(family.size());
         let all_installed =
             !installed.is_empty() && (on_system || family.files.iter().all(|f| store.iter().any(|x| file_name(x).as_deref() == Some(f.file_name()))));
-        let run = match &job {
-            Some((kind, None, fraction)) => Some(Run { kind: *kind, fraction: *fraction }),
-            _ => None,
-        };
+        let run = jobs.iter().find(|job| job.file.is_none() || job.removes_any(&store)).map(|job| Run::new(job, &store));
         let installed_word = if on_system { &words.installed_on_system } else { &words.installed };
         let sample = panel.family_sample(&index, &family);
-        let unseen = installed.is_empty() && previewed.is_none() && !panel.subsets.draws_detail(&index, &family, &sample);
+        let text = PreviewText { ordinary: &sample, selected: panel.selected_text.as_deref() };
+        let unseen = installed.is_empty() && previewed.is_none() && !panel.subsets.draws_detail(&index, &family, text);
         let uncurated = (!curated).then(|| index.source_of(&family).and_then(|f| f.user_url.clone()).unwrap_or_default());
-        let failure = panel.failed.get(&key).map(|f| Failed { what: f.kind, error: f.error.clone(), retry: f.retry.clone() });
+        let failure = panel.removal_failure(&store).or_else(|| panel.failed.get(&key)).map(Failed::from);
         let styles = FamilyStyles {
             panel,
             names: &names,
             words,
             index: &index,
             family: &family,
-            sample: &sample,
+            text,
             installed: &installed,
             store: &store,
             on_system,
             previewed: previewed.as_deref(),
-            job: &job,
+            jobs: &jobs,
         };
         let (lines, subset_files) = styles.lines();
         let axes = styles.axes(&subset_files);
+        let busy = !jobs.is_empty();
+        let system_fonts = SystemFonts::read(panel, words, &family.family, &store, busy);
         let mut facts = family_facts(env, words, &index, &family, &size);
         let not_curated = env.view().resolve(&words.not_curated);
         let source_fact = if curated { source.to_owned() } else { format!("{source} · {}", not_curated.as_str()) };
@@ -523,11 +681,11 @@ impl Sheet {
             installed_from: installed_from(panel, env, &index, &family, &installed),
             install_all: (!all_installed).then_some(i),
             destinations: panel.installer.available_to_all_supported(),
-            removal: if store.is_empty() { Removal::None } else { Removal::Allowed },
+            removal: if store.is_empty() || store.iter().any(|face| panel.jobs.removing(face)) { Removal::None } else { Removal::Allowed },
             store,
             preview: unseen.then_some(Pending::Preview(i)),
             size_line: Some(words.download_size_line.fill(&[("size", &size)])),
-            system_fonts: SystemFonts::read(panel, words, &family.family, &installed),
+            system_fonts,
             preview_note: unseen.then(|| words.preview_note.fill(&[("size", &size)])),
             uncurated,
             failure,
@@ -540,24 +698,36 @@ impl Sheet {
             legal: legal_texts(panel, &family),
             index: Some(i),
             sample,
+            selected: panel.selected_text.clone(),
         })
     }
 
-    fn installed(panel: &FontsPanel, env: &Env, words: &DetailsWords, name: &str, source: Source) -> Option<Sheet> {
-        let family = panel.installed.iter().find(|f| f.name == name && f.source == source).cloned()?;
+    fn installed(panel: &mut FontsPanel, env: &Env, words: &DetailsWords, name: &str, source: Source) -> Option<Sheet> {
+        let family = panel.installed.iter().find(|f| f.source == source && same_family_name(&f.name, name)).cloned()?;
         let names = env.words::<FontsPanelWords>();
         let hero = regular(&family.faces).cloned().map(|f| HeldFace::local(Owner::Installed, f, &panel.catalog));
-        let job = panel.jobs.of("", &family.name).map(|j| (j.kind, j.file.clone(), j.fraction()));
-        let run = match &job {
-            Some((Kind::Remove, None, _)) => Some(Run { kind: Kind::Remove, fraction: None }),
-            _ => None,
-        };
+        let mut jobs = panel.jobs.related(&family.faces, |job| panel.installs.installed_job(&family, job));
+        let first = jobs.next();
+        let run = first.into_iter().chain(jobs).find(|job| job.file.is_none() || job.kind == Kind::Install).map(|job| Run::new(job, &family.faces));
+        let busy = first.is_some();
         let lines = family
             .faces
             .iter()
             .map(|face| {
-                let action = if face.source == Source::Store { Action::Remove(Box::new(face.clone())) } else { Action::None };
-                StyleLine::new(style_name(&names, face), Some(HeldFace::local(Owner::Installed, face.clone(), &panel.catalog)), action)
+                let action = if panel.jobs.removing(face) {
+                    Action::Running(Kind::Remove, None)
+                } else if face.source == Source::Store {
+                    Action::Remove(Box::new(face.clone()))
+                } else {
+                    Action::None
+                };
+                StyleLine::new(
+                    StyleKey::installed(face),
+                    style_name(&names, face),
+                    Some(HeldFace::local(Owner::Installed, face.clone(), &panel.catalog)),
+                    action,
+                )
+                .applying(panel.applies(face).then(|| face.clone()))
             })
             .collect();
         let mut files: Vec<_> = family.faces.iter().filter_map(|f| f.path.clone()).collect();
@@ -579,14 +749,20 @@ impl Sheet {
             installed_from: None,
             install_all: None,
             destinations: false,
-            removal: if family.removable() { Removal::Allowed } else { Removal::System },
+            removal: if family.faces.iter().any(|face| panel.jobs.removing(face)) {
+                Removal::None
+            } else if family.removable() {
+                Removal::Allowed
+            } else {
+                Removal::System
+            },
             store: family.faces.clone(),
             preview: None,
             size_line: None,
-            system_fonts: SystemFonts::read(panel, words, &family.name, &family.faces),
+            system_fonts: SystemFonts::read(panel, words, &family.name, &family.faces, busy),
             preview_note: None,
             uncurated: None,
-            failure: None,
+            failure: panel.installed_failure(&family).map(Failed::from),
             lines,
             subset_files: Vec::new(),
             axes: Vec::new(),
@@ -596,11 +772,12 @@ impl Sheet {
             legal: Vec::new(),
             index: None,
             sample: panel.installed_sample(&family.name),
+            selected: None,
         })
     }
 
     /// The eyebrow, the "Aa" in the family's face, the byline, and the family's install and remove controls.
-    fn header(&self, ui: &mut Ui, env: &Env, words: &DetailsWords, todo: &mut Vec<Do>) {
+    fn header(&self, ui: &mut Ui, env: &Env, words: &DetailsWords, cancel_focus: &CancelFocus, todo: &mut Vec<Do>) {
         Text::new(self.eyebrow.clone()).shade(Shade::Faint).show(ui);
         if let Some(face) = &self.hero {
             FontSample::new(format!("{}: Aa", self.title), "Aa", HeldFace::sample(Some(face)), HERO_POINTS).show(ui);
@@ -617,6 +794,16 @@ impl Sheet {
                     Kind::SystemFonts => &words.updating_system_fonts,
                 };
                 progress(ui, env, words, what, run.fraction);
+                if let Some(id) = run.cancel {
+                    let cancel = Button::new(words.cancel.clone())
+                        .id(cancel_focus.header_id)
+                        .description(words.cancel_download.as_str())
+                        .variant(Variant::SECONDARY)
+                        .show(ui);
+                    if cancel_focus.pressed(&cancel, id) {
+                        todo.push(Do::Cancel(id));
+                    }
+                }
                 return;
             }
             if let Some(badge) = &self.badge {
@@ -673,9 +860,9 @@ impl Sheet {
             }
             let out = notice.show(ui);
             if out.action.is_some()
-                && let Some(pending) = &failure.retry
+                && let Some(retry) = &failure.retry
             {
-                todo.push(Do::Ask(pending.clone()));
+                todo.push(Do::Retry(retry.clone()));
             }
         }
     }
@@ -693,9 +880,8 @@ impl Sheet {
         out.chosen.map(Some).or_else(|| out.activated.then_some(None))
     }
 
-    /// The styles, the axis sliders of each variable file under its name, the facts, the languages and the licence.
-    fn body(&self, ui: &mut Ui, env: &Env, words: &DetailsWords, points: f32, axes: &mut HashMap<String, AxisValues>, todo: &mut Vec<Do>) {
-        self.styles(ui, env, words, points, todo);
+    /// The axis sliders of each variable file under its name, the facts, the languages and the licence.
+    fn body(&self, ui: &mut Ui, env: &Env, words: &DetailsWords, axes: &mut HashMap<String, AxisValues>, todo: &mut Vec<Do>) {
         for file in &self.axes {
             Text::new(file.label.clone()).shade(Shade::Faint).show(ui);
             let values = axes.entry(file.sha256.clone()).or_default();
@@ -705,18 +891,29 @@ impl Sheet {
         self.licence(ui, words, todo);
     }
 
-    fn styles(&self, ui: &mut Ui, env: &Env, words: &DetailsWords, points: f32, todo: &mut Vec<Do>) {
+    fn styles(&self, ui: &mut Ui, env: &Env, words: &DetailsWords, points: f32, cancel_focus: &CancelFocus, todo: &mut Vec<Do>) {
         let total = self.lines.iter().filter(|line| !line.sliders).count();
         let installed = self.lines.iter().filter(|line| line.face.as_ref().is_some_and(HeldFace::installed)).count();
         let count = env.format().integer(total as u64);
         let counted = if installed == total { &words.styles_installed } else { &words.styles };
         Text::new(counted.text(total as u64, &count)).shade(Shade::Faint).show(ui);
-        let source = Lines(&self.lines);
-        let out = StyleList::new(self.title.clone(), words.no_styles.clone())
-            .show_items(ui, &source, &mut |key, _| StyleRow::new(&self.lines[*key], &self.title, &self.sample, points, words));
+        let source = Lines::new(&self.lines);
+        let text = self.preview_text();
+        let out = StyleList::new(self.title.clone(), words.no_styles.clone()).show_items(ui, &source, &mut |key, _| {
+            let line = source.row(key);
+            let selected = line.stock_selection || matches!(&line.face, Some(HeldFace::Local { .. }));
+            let sample = text.selected.filter(|_| selected).unwrap_or(text.ordinary);
+            StyleRow::new(line, &self.title, sample, points, words, cancel_focus)
+        });
         for event in out.events {
-            let CollectionEvent::Item(key, _) = event else { continue };
-            match &self.lines[key].action {
+            let CollectionEvent::Item(key, pressed) = event else { continue };
+            let Some(line) = source.get(&key) else { continue };
+            if pressed == Pressed::Apply {
+                todo.extend(line.apply.clone().map(Do::Apply));
+                continue;
+            }
+            match &line.action {
+                Action::Downloading(id, _) => todo.push(Do::Cancel(*id)),
                 Action::Install(path) => {
                     if let Some(i) = self.index {
                         todo.push(Do::Ask(Pending::InstallFile(i, path.clone())));
@@ -794,16 +991,20 @@ impl Sheet {
 
 /// A job's progress: the job and the percent done when known, with a bar.
 fn progress(ui: &mut Ui, env: &Env, words: &DetailsWords, what: &Label, fraction: Option<f32>) {
-    let what = env.view().resolve(what);
-    let text = match fraction {
-        Some(f) => words.progress.fill(&[("what", what.as_str()), ("percent", &env.format().percent(f64::from(f), 0))]),
-        None => words.progress_unknown.fill(&[("what", what.as_str())]),
-    };
+    let text = progress_text(env, words, what, fraction);
     Text::new(text.clone()).shade(Shade::Muted).show(ui);
     match fraction {
         Some(f) => Progress::new(f).label(text).show(ui),
         None => Progress::indeterminate().label(text).show(ui),
     };
+}
+
+fn progress_text(env: &Env, words: &DetailsWords, what: &Label, fraction: Option<f32>) -> String {
+    let what = env.view().resolve(what);
+    match fraction {
+        Some(f) => words.progress.fill(&[("what", what.as_str()), ("percent", &env.format().percent(f64::from(f), 0))]),
+        None => words.progress_unknown.fill(&[("what", what.as_str())]),
+    }
 }
 
 /// The styles of a family of the index, as its sheet lists them.
@@ -813,27 +1014,39 @@ struct FamilyStyles<'a> {
     words: &'a DetailsWords,
     index: &'a Index,
     family: &'a Family,
-    sample: &'a str,
+    text: PreviewText<'a>,
     installed: &'a [FaceInfo],
     store: &'a [FaceInfo],
     on_system: bool,
     previewed: Option<&'a [FaceInfo]>,
-    job: &'a Option<(Kind, Option<String>, Option<f32>)>,
+    /// The family's jobs, queued or running.
+    jobs: &'a [&'a Running],
 }
 
 impl FamilyStyles<'_> {
+    /// The family's job of `kind` for the one file at `path`; none without a path.
+    fn job(&self, kind: Kind, path: Option<&str>) -> Option<&Running> {
+        let path = path?;
+        self.jobs
+            .iter()
+            .copied()
+            .find(|job| job.kind == kind && job.file.as_deref() == Some(path) && job.matches(&self.family.source, &self.family.family))
+    }
+
     /// The rows: the installed faces, then the index files not installed, as the previewed faces when the preview has
     /// them, else as the preview service draws them; and the files, by position, of the last kind.
     fn lines(&self) -> (Vec<StyleLine>, Vec<usize>) {
         let mut lines = Vec::new();
         let mut subset_files = Vec::new();
         for face in self.installed {
-            let action = match self.job {
-                Some((Kind::Remove, Some(p), _)) if face.path.as_ref().is_some_and(|x| x.display().to_string() == *p) => Action::Running(None),
-                _ if face.source == Source::Store => Action::Remove(Box::new(face.clone())),
-                _ => Action::None,
+            let action = if self.panel.jobs.removing(face) {
+                Action::Running(Kind::Remove, None)
+            } else if face.source == Source::Store {
+                Action::Remove(Box::new(face.clone()))
+            } else {
+                Action::None
             };
-            lines.push(self.line(Owner::Installed, face, action));
+            lines.push(self.line(StyleKey::installed(face), Owner::Installed, face, action).applying(self.panel.applies(face).then(|| face.clone())));
         }
         if self.on_system {
             return (lines, subset_files);
@@ -844,56 +1057,71 @@ impl FamilyStyles<'_> {
             }
             let preview_faces: Vec<&FaceInfo> =
                 self.previewed.unwrap_or_default().iter().filter(|f| file_of(self.family, f).is_some_and(|x| x.path == file.path)).collect();
-            let action = match self.job {
-                Some((Kind::Install, Some(p), fraction)) if *p == file.path => Action::Running(*fraction),
-                _ => Action::Install(file.path.clone()),
+            let action = match self.job(Kind::Install, Some(&file.path)) {
+                Some(job) if job.can_cancel() => Action::Downloading(job.id, job.fraction()),
+                Some(job) => Action::Running(Kind::Install, job.fraction()),
+                None => Action::Install(file.path.clone()),
             };
+            let path = Arc::from(file.path.as_str());
             if !preview_faces.is_empty() {
                 // A variable file's instances install together: the file's action on its first.
                 let actions = std::iter::once(action).chain(std::iter::repeat(Action::None));
-                lines.extend(preview_faces.into_iter().zip(actions).map(|(face, action)| self.line(Owner::Preview, face, action)));
+                lines.extend(
+                    preview_faces
+                        .into_iter()
+                        .zip(actions)
+                        .enumerate()
+                        .map(|(at, (face, action))| self.line(StyleKey::File(Arc::clone(&path), at), Owner::Preview, face, action)),
+                );
             } else if self.panel.subsets.serves(self.family) {
                 subset_files.push(n);
-                self.subset_lines(file, action, &mut lines);
+                self.subset_lines(file, path, action, &mut lines);
             } else {
-                lines.push(StyleLine::new(file_label(file), None, action));
+                lines.push(StyleLine::new(StyleKey::File(path, 0), file_label(file), None, action));
             }
         }
         (lines, subset_files)
     }
 
-    fn line(&self, owner: Owner, face: &FaceInfo, action: Action) -> StyleLine {
+    fn line(&self, key: StyleKey, owner: Owner, face: &FaceInfo, action: Action) -> StyleLine {
         let catalog = match owner {
             Owner::Installed => &self.panel.catalog,
             Owner::Preview => &self.panel.previews,
         };
-        StyleLine::new(style_name(self.names, face), Some(HeldFace::local(owner, face.clone(), catalog)), action)
+        StyleLine::new(key, style_name(self.names, face), Some(HeldFace::local(owner, face.clone(), catalog)), action)
     }
 
     /// The rows of a file drawn by the preview service: a static file's one, or a variable file's named instances and
     /// the row that follows its axis sliders, all at coordinates of one subset that keeps every axis.
-    fn subset_lines(&self, file: &FontFile, action: Action, lines: &mut Vec<StyleLine>) {
-        let face = self.subset(file).map(HeldFace::Subset);
+    fn subset_lines(&self, file: &FontFile, path: Arc<str>, action: Action, lines: &mut Vec<StyleLine>) {
+        let (face, stock_selection) = self.subset(file).map_or((None, false), |(font, selected)| (Some(HeldFace::Subset(font)), selected));
+        let start = lines.len();
         if !file.is_variable() {
-            lines.push(StyleLine::new(file_label(file), face, action));
+            lines.push(StyleLine { stock_selection, ..StyleLine::new(StyleKey::File(path, 0), file_label(file), face, action) });
             return;
         }
         // A variable file installs whole: the file's action on its first row.
         if file.instances.is_empty() {
-            lines.push(StyleLine::new(self.words.default_style.as_str(), face.clone(), action));
+            lines.push(StyleLine::new(StyleKey::File(Arc::clone(&path), 0), self.words.default_style.as_str(), face.clone(), action));
         } else {
             let actions = std::iter::once(action).chain(std::iter::repeat(Action::None));
-            lines.extend(file.instances.iter().zip(actions).map(|(instance, action)| {
+            lines.extend(file.instances.iter().zip(actions).enumerate().map(|(at, (instance, action))| {
                 let coords = instance.coordinates.iter().filter_map(|(tag, v)| Some((axis_tag(tag)?, *v))).collect();
-                StyleLine::new(instance.name.clone(), face.clone(), action).at(coords)
+                StyleLine::new(StyleKey::File(Arc::clone(&path), at), instance.name.clone(), face.clone(), action).at(coords)
             }));
         }
         let values = self.panel.detail_axes.get(&file.sha256).cloned().unwrap_or_default();
-        lines.push(StyleLine { sliders: true, ..StyleLine::new(file_label(file), face, Action::None).at(values) });
+        lines.push(StyleLine {
+            sliders: true,
+            ..StyleLine::new(StyleKey::File(path, lines.len() - start), file_label(file), face, Action::None).at(values)
+        });
+        for line in &mut lines[start..] {
+            line.stock_selection = stock_selection;
+        }
     }
 
-    fn subset(&self, file: &FontFile) -> Option<SubsetFont> {
-        self.panel.subsets.detail_font(self.index, self.family, file, self.sample)
+    fn subset(&self, file: &FontFile) -> Option<(SubsetFont, bool)> {
+        self.panel.subsets.detail_font(self.index, self.family, file, self.text)
     }
 
     /// The axes of the variable files among `files` that have a slider: the subset's own once it is here, else the index's
@@ -904,7 +1132,7 @@ impl FamilyStyles<'_> {
             .filter_map(|n| self.family.files.get(*n))
             .filter(|file| file.is_variable())
             .map(|file| {
-                let own = self.subset(file).map(|font| read_axes(&font.bytes, 0)).filter(|axes| !axes.is_empty());
+                let own = self.subset(file).map(|(font, _)| read_axes(&font.bytes, 0)).filter(|axes| !axes.is_empty());
                 FileAxes { sha256: file.sha256.clone(), label: file_label(file), axes: own.unwrap_or_else(|| index_axes(file)) }
             })
             .filter(|file| shown_axes(&file.axes, OPTICAL_SIZE).next().is_some())

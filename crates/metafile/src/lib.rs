@@ -7,8 +7,8 @@
 //! each with the clip it was drawn under, in a picture frame with y down. Nothing in the model
 //! belongs to an application: mapping it onto a document (or drawing it) is the caller's.
 //! [`Picture::place`] fits a picture into a rectangle for callers that draw it. [`parse_pict`]
-//! reads QuickDraw pictures and [`parse_cgm`] binary Computer Graphics Metafiles into the same
-//! model.
+//! reads QuickDraw pictures ([`parse_pict_blended`] with the blends their transfer modes need) and
+//! [`parse_cgm`] binary Computer Graphics Metafiles into the same model.
 //!
 //! Text stays font-agnostic: a [`Text`] item names the font the file asks for and carries the
 //! string, its advances and alignment; the caller resolves the font and draws the glyphs.
@@ -22,11 +22,13 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 #![forbid(unsafe_code)]
 
+mod budget;
 mod bytes;
 mod canvas;
 pub mod cgm;
 mod clip;
 mod cliprect;
+mod combine;
 mod dib;
 mod emf;
 mod emfplus;
@@ -34,6 +36,8 @@ mod eof;
 mod geom;
 pub mod pict;
 mod place;
+mod plusclip;
+mod rop;
 mod size;
 mod text;
 mod units;
@@ -53,8 +57,8 @@ use canvas::Raw;
 pub use cgm::{Cgm, CgmError, CgmNotes, is_cgm, parse as parse_cgm};
 pub use eof::ends_early;
 use geom::{Op, P};
-pub use pict::{TruncationReason, is_pict, parse as parse_pict};
-pub use place::{MAX_BITMAP_SIDE, PlacedClip, PlacedItem, bez_path, crop_window};
+pub use pict::{Blend, Blended, TruncationReason, is_pict, parse as parse_pict, parse_blended as parse_pict_blended};
+pub use place::{MAX_BITMAP_SIDE, PlacedClip, PlacedItem, bez_path, crop_window, pull_in_boxes};
 pub use size::size;
 pub use text::{Font, HAlign, SYMBOL_CHARSET, Text, VAlign};
 pub use units::{EmfDevice, EmfPhysicalSize, UnitFacts, unit_facts};
@@ -100,22 +104,21 @@ pub struct Picture {
     /// has no pixels, draws nothing and is not counted. Bitmaps left out while clipping to an EMF+
     /// clip (see the README's limits) are not counted here.
     pub dropped_images: u32,
-    /// Clip changes the reader does not apply as the file asks: GDI clip paths selected with
-    /// `RGN_OR`, `RGN_XOR` or `RGN_DIFF` and EMF+ clips combined with XOR, exclude or complement,
-    /// which leave the clip as it was; EMF+ unions, drawn as the rectangle around both areas; and
-    /// EMF+ clips whose area stands in for the one the file gives (a path that is not one convex
-    /// figure, drawn as its rectangle, or a region built with XOR, exclude or complement).
-    /// Drawing after them may show more or less than the file asks. A change that cannot alter the
-    /// clip is not counted: an area whose figures all lie on a line (except in an EMF+ complement of
-    /// a clip that encloses some area, which would empty it), a GDI `RGN_OR` on a clip that is still
-    /// the whole surface, and an EMF+ union whose rectangle is no larger than the union. The reader
-    /// does not work out whether a GDI path changes a clip that is already set, so such a path is
-    /// counted.
+    /// Clip changes the reader does not apply as the file asks. Clips are intersected, cut and
+    /// combined with shapes beside them exactly. Merging the outlines of overlapping shapes (a
+    /// union, or a combination with a clip made of several shapes) needs the `clip-ops` feature;
+    /// without it, for shapes past the README's limits, and once the file has used up its work
+    /// budget, a GDI clip stays as it was, an EMF+ union is drawn as the rectangle around both areas
+    /// and the other EMF+ modes keep the area they started from. Regions of more rectangles than are
+    /// read, and WMF regions that cannot be read, are counted too. Drawing after a counted change may
+    /// show more or less than the file asks. A change that cannot alter the clip is not counted.
     pub ignored_clips: u32,
-    /// Raster operations the reader does not play: bitmaps drawn as plain copies of their source
-    /// because their operation is not `SRCCOPY`, `SRCAND`, `SRCPAINT` or `SRCINVERT`, and operations
-    /// that take no source bitmap (such as `DSTINVERT` or `PATINVERT`) and are left out. `PATCOPY`,
-    /// `BLACKNESS` and `WHITENESS` are played.
+    /// Raster operations that need the pixels already drawn, which a picture does not hold: those
+    /// that invert some of them, such as `DSTINVERT`, or `PATINVERT` with a brush that is not black.
+    /// The bits an operation takes from the source and the brush are drawn. An operation that reads
+    /// the brush when none is selected draws its source as copied and is counted as well. In a
+    /// QuickDraw picture, the drawing whose transfer mode the reader does not know, or whose result
+    /// can differ from QuickDraw's (see the README).
     pub unplayed_raster_ops: u32,
 }
 
@@ -164,7 +167,8 @@ impl LineStyle {
     }
 }
 
-/// A clip path (`SELECTCLIPPATH`), in picture units. Items clipped by the same path share it, so
+/// A clip path, in picture units: a path the file selects as a clip (`SELECTCLIPPATH`, an EMF+ clip
+/// path or region), or a combination of clips. Items clipped by the same path share it, so
 /// `Arc::ptr_eq` tells which items a clip covers.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ClipPath {
@@ -220,6 +224,17 @@ pub enum Item {
     Text(Box<Text>),
 }
 
+impl Item {
+    /// The clip region and the clip paths the item shows inside.
+    pub(crate) fn clip(&self) -> (Option<&[[f32; 4]]>, &[Arc<ClipPath>]) {
+        let (region, clips) = match self {
+            Item::Path { region, clips, .. } | Item::Bitmap { region, clips, .. } | Item::Pattern { region, clips, .. } => (region, clips),
+            Item::Text(t) => (&t.region, &t.clips),
+        };
+        (region.as_deref(), clips)
+    }
+}
+
 /// A brush tile: RGBA8 rows top-down (transparent where the brush leaves the background), each
 /// pixel `cell` picture units, with a tile's top-left corner at `origin`.
 #[derive(Debug, Clone, PartialEq)]
@@ -229,6 +244,9 @@ pub struct Tile {
     pub rgba: Vec<u8>,
     pub cell: [f32; 2],
     pub origin: [f32; 2],
+    /// The tile is a gradient or a texture sampled over the one shape it fills, which it covers
+    /// without repeating.
+    pub sampled: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -261,6 +279,7 @@ pub(crate) struct Frame {
 /// Parses a WMF (placeable or plain) or EMF file.
 pub fn parse(bytes: &[u8]) -> Result<Picture, Error> {
     dib::set_decode_budget(dib::MAX_DECODE_PIXELS);
+    budget::start(budget::MAX_WORK);
     parse_nested(bytes, 0)
 }
 
@@ -337,6 +356,11 @@ pub fn sniff(bytes: &[u8]) -> Option<Kind> {
 /// Maps device-space output into the picture frame. Without a usable frame the frame is the bounding
 /// box of the drawing, so the origin is still the top-left of what was drawn.
 pub(crate) fn build(raw: Vec<Raw>, frame: Option<Frame>) -> Picture {
+    build_kept(raw, frame, |_| ())
+}
+
+/// [`build`], calling `kept` with the index in `raw` of every item the picture gets, in order.
+pub(crate) fn build_kept(raw: Vec<Raw>, frame: Option<Frame>, mut kept: impl FnMut(usize)) -> Picture {
     let frame = frame.filter(|f| f.rect.iter().all(|v| v.is_finite()) && f.rect[2] > 0.0 && f.rect[3] > 0.0);
     let (rect, size) = match frame {
         Some(f) => (f.rect, f.size.unwrap_or((f.rect[2], f.rect[3]))),
@@ -355,6 +379,7 @@ pub(crate) fn build(raw: Vec<Raw>, frame: Option<Frame>) -> Picture {
     let mut tiles: HashMap<*const canvas::RawTile, (Arc<canvas::RawTile>, Arc<Tile>)> = HashMap::new();
     // So do clip paths. None is a path with a point that is not finite: its items are left out.
     let mut clip_paths: ClipCache = HashMap::new();
+    let everything = everything_drawn(&raw, rect);
     let mut clip = |region: canvas::RawClip| -> Option<ItemClip> {
         let mut paths = Vec::with_capacity(region.paths.len());
         for raw in region.paths {
@@ -362,10 +387,17 @@ pub(crate) fn build(raw: Vec<Raw>, frame: Option<Frame>) -> Picture {
             let mapped = match clip_paths.get(&key) {
                 Some((_, c)) => c.clone(),
                 None => {
-                    let c = raw
-                        .ops
-                        .iter()
-                        .map(|op| seg(op, tf))
+                    // Everything outside a path is, under the even-odd rule, the path in a rectangle
+                    // around it and all that is drawn. An item too far away for the picture does not
+                    // take the rectangle with it.
+                    let outer = if raw.inverse { around(&raw.ops, everything) } else { Vec::new() };
+                    let held = |p: P| {
+                        let ((x, y), most) = (tf(p), f64::from(f32::MAX));
+                        (x.clamp(-most, most), y.clamp(-most, most))
+                    };
+                    let outer = outer.iter().map(|op| seg(op, held));
+                    let c = outer
+                        .chain(raw.ops.iter().map(|op| seg(op, tf)))
                         .collect::<Option<Vec<Seg>>>()
                         .map(|segs| Arc::new(ClipPath { segs, even_odd: raw.even_odd }));
                     // The raw path is kept with its key, so the address is never reused by another.
@@ -375,9 +407,9 @@ pub(crate) fn build(raw: Vec<Raw>, frame: Option<Frame>) -> Picture {
             };
             paths.push(mapped?);
         }
-        Some((map_region(region.rects, &tf)?, paths))
+        Some((map_region(region.rects.as_deref(), &tf)?, paths))
     };
-    let items = raw.into_iter().filter_map(|r| match r {
+    let mut item = |r: Raw| match r {
         Raw::Path { ops, fill, stroke, line, even_odd, region } => {
             let segs = ops.iter().map(|op| seg(op, tf)).collect::<Option<Vec<Seg>>>()?;
             if segs.len() < 2 {
@@ -407,13 +439,14 @@ pub(crate) fn build(raw: Vec<Raw>, frame: Option<Frame>) -> Picture {
             let tile = match tiles.get(&key) {
                 Some((_, t)) => t.clone(),
                 None => {
-                    let (ox, oy) = tf((0.0, 0.0));
+                    let (ox, oy) = tf(tile.origin);
                     let t = Arc::new(Tile {
                         width: u32::try_from(tile.w).ok()?,
                         height: u32::try_from(tile.h).ok()?,
                         rgba: tile.px.clone(),
-                        cell: [f(tile.cell * sx)?, f(tile.cell * sy)?],
+                        cell: [f(tile.cell[0] * sx)?, f(tile.cell[1] * sy)?],
                         origin: [f(ox)?, f(oy)?],
+                        sampled: tile.sampled,
                     });
                     // The raw tile is kept with its key, so the address is never reused by another.
                     tiles.insert(key, (tile.clone(), t.clone()));
@@ -438,9 +471,34 @@ pub(crate) fn build(raw: Vec<Raw>, frame: Option<Frame>) -> Picture {
             (text.region, text.clips) = clip(region)?;
             Some(Item::Text(text))
         }
-    });
-    let items = items.collect();
+    };
+    let items = raw.into_iter().enumerate().filter_map(|(i, r)| item(r).inspect(|_| kept(i))).collect();
     Picture { width: f(size.0).unwrap_or(0.0), height: f(size.1).unwrap_or(0.0), items, ..Picture::default() }
+}
+
+/// A rectangle `[x0, y0, x1, y1]` with room around the frame `[x, y, w, h]` and every item, or None
+/// when no item is clipped to the outside of a path.
+fn everything_drawn(raw: &[Raw], [x, y, w, h]: [f64; 4]) -> Option<[f64; 4]> {
+    raw.iter().any(|r| r.region().paths.iter().any(|p| p.inverse)).then(|| {
+        let frame = [x, y, x + w, y + h];
+        let b = bbox(raw).map_or(frame, |b| [b[0].min(frame[0]), b[1].min(frame[1]), b[2].max(frame[2]), b[3].max(frame[3])]);
+        // Outlines and text reach past the points they are placed by.
+        let room = (b[2] - b[0]) + (b[3] - b[1]);
+        [b[0] - room, b[1] - room, b[2] + room, b[3] + room]
+    })
+}
+
+/// A rectangle around the path `ops` and `everything`, clear of the path's edges.
+fn around(ops: &[Op], everything: Option<[f64; 4]>) -> Vec<Op> {
+    let path = cliprect::ops_bbox(ops).filter(|b| b.iter().all(|v| v.is_finite()));
+    let around = match (path, everything) {
+        (Some(p), Some(e)) => {
+            let room = (p[2] - p[0]) + (p[3] - p[1]);
+            Some([e[0].min(p[0] - room), e[1].min(p[1] - room), e[2].max(p[2] + room), e[3].max(p[3] + room)])
+        }
+        (p, e) => p.or(e),
+    };
+    around.map(|[l, t, r, b]| geom::rect(l, t, r, b)).unwrap_or_default()
 }
 
 /// An item's clip in picture units: the region rectangles and the clip paths.
@@ -449,10 +507,12 @@ type ItemClip = (Option<Vec<[f32; 4]>>, Vec<Arc<ClipPath>>);
 /// Device clip paths already mapped into the picture, by address.
 type ClipCache = HashMap<*const canvas::RawClipPath, (Arc<canvas::RawClipPath>, Option<Arc<ClipPath>>)>;
 
-fn map_region(region: Option<Vec<[f64; 4]>>, tf: &impl Fn(P) -> P) -> Option<Option<Vec<[f32; 4]>>> {
+/// Copies a region for one item. Every item was charged for the rectangles it is drawn under, so the
+/// copies stay within the byte limit.
+fn map_region(region: Option<&[[f64; 4]]>, tf: &impl Fn(P) -> P) -> Option<Option<Vec<[f32; 4]>>> {
     let Some(rects) = region else { return Some(None) };
     let mut out = Vec::with_capacity(rects.len());
-    for [x0, y0, x1, y1] in rects {
+    for &[x0, y0, x1, y1] in rects {
         let (p, q) = (tf((x0, y0)), tf((x1, y1)));
         out.push([f(p.0.min(q.0))?, f(p.1.min(q.1))?, f(p.0.max(q.0))?, f(p.1.max(q.1))?]);
     }
