@@ -1,0 +1,39 @@
+[package]
+name = "craft-agent"
+description = "The in-app agent window every Craft app can show: the person's own command-line agent (Claude Code, Codex, OpenCode) run against the app's tools over a loopback MCP endpoint, and with `ui` the chat panel"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+default = []
+# The chat panel (egui, on craft-ui components and theme tokens).
+ui = ["dep:craft-ui", "dep:egui", "dep:craft-theme"]
+
+[dependencies]
+# The agent folders every tool call is confined to (`Roots`), and the MCP initialize handshake.
+craft-mcp = { workspace = true }
+# The JSON-RPC envelopes of the loopback MCP endpoint, and bounded line reads of the agents' output.
+craft-jsonrpc = { workspace = true }
+craft-theme = { workspace = true, optional = true }
+craft-ui = { workspace = true, optional = true }
+egui = { workspace = true, optional = true }
+log = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+# Starting the agents, the loopback endpoint and its bearer token: desktop only.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+# Attached images, written to files for the agents that take them as files.
+base64 = "0.23"
+# The endpoint's bearer token, from the operating system's secure random source.
+getrandom = "0.4"
+
+[dev-dependencies]
+# The panel's render test shows it in the UI test fixture and reads its accessibility tree.
+craft-ui = { workspace = true, features = ["testing"] }

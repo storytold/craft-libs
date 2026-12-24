@@ -3,7 +3,7 @@
 
 use super::{
     AppCatalog, CommandChain, CommandGate, CommandInput, CommandScope, CommandSet, CommandState, EditCommands, FirePhase, FireSource, Fired,
-    GateDecision, QuitCommand, ResolvedCommand, Scope, ToolWindowCommand, WindowShortcut, registry, yields_default,
+    GateDecision, PlayedKeys, QuitCommand, ResolvedCommand, Scope, ToolWindowCommand, WindowShortcut, registry, yields_default,
 };
 use crate::contract::Revision;
 use crate::runtime::egui::sizing::{Rerun, request_discard};
@@ -221,6 +221,8 @@ pub(crate) struct Board {
     pending_pastes: HashMap<ViewportId, Fired>,
     /// The app's `CommandInput::paste_reads_clipboard`.
     paste_reads_clipboard: bool,
+    /// The app's `CommandInput::played_keys` for this frame.
+    played: Option<PlayedKeys>,
     /// App-scope commands a key pressed while only their own state disabled them, for the next `FrameOutput`.
     declined: Vec<Fired>,
     /// The commands instances took since the last `FrameOutput`, in order.
@@ -553,6 +555,11 @@ fn holds(
 }
 
 /// The edits of the stop that holds key focus in `viewport`, and those of them that do nothing now.
+/// Whether `id` is an open layer whose keys are a dialog's: the root of a dialog an instance chain runs through.
+fn is_dialog_layer(ctx: &Context, id: Id) -> bool {
+    overlay::entry(ctx, id).is_some_and(|entry| entry.keys == OwnerClass::Dialog)
+}
+
 fn focused_edits(ctx: &Context, viewport: ViewportId) -> Option<(EditSet, EditSet)> {
     focus::record(ctx, viewport).keys.map(|keys| (keys.edits, keys.inactive))
 }
@@ -823,7 +830,7 @@ impl Board {
     /// Who answers for `command` ahead of the app: an instance inside the top modal layer that published its state,
     /// else the focused component when it takes the command as an edit (inside a modal layer, only when the focus
     /// is in it), else, outside the modal layers, the innermost instance around the focus that published its state
-    /// (a slide list's Select All with the focus in the list).
+    /// (a slide list's Select All with the focus in the list), within the modeless dialog the focus is in.
     fn declaring(&self, ctx: &Context, command: &CommandRef, from: &Vantage, reads: &mut Reads) -> Option<Declaration> {
         reads.focus = true;
         let dialog_open = from.modal_open || from.dialog_keys;
@@ -834,7 +841,10 @@ impl Board {
         }
         let viewport = pass::current_viewport(ctx);
         let around = || {
-            let (_, chain) = from.focused.iter().find(|(at, _)| *at == viewport).filter(|_| !dialog_open)?;
+            let (_, chain) = from.focused.iter().find(|(at, _)| *at == viewport).filter(|_| !from.modal_open)?;
+            // In a modeless dialog that owns the keys, the instances inside it answer (an editor window's Select All),
+            // never those it was declared inside, which lie behind it.
+            let chain = if from.dialog_keys { &chain[chain.iter().rposition(|id| is_dialog_layer(ctx, *id))?..] } else { &chain[..] };
             let published = |id: &&Id| self.published.contains_key(&(number, Some(**id)));
             chain.iter().rev().find(published).map(|id| Declaration::Instance(*id))
         };
@@ -1297,12 +1307,14 @@ pub(crate) fn set_input(ctx: &Context, input: &CommandInput) {
             board.hold_wait = None;
         }
         board.paste_reads_clipboard = input.paste_reads_clipboard;
+        board.played = input.played.clone();
         let stale = board.keymap.as_ref().is_none_or(|cache| {
             cache.platform != platform
                 || cache.generation != generation
                 || cache.holds != holds
                 || match (&cache.overrides, &input.overrides) {
-                    (Some(a), Some(b)) => !Arc::ptr_eq(a, b),
+                    // An app may hand its overrides anew on every frame: only a change of entries builds a keymap.
+                    (Some(a), Some(b)) => !Arc::ptr_eq(a, b) && **a != **b,
                     (None, None) => false,
                     _ => true,
                 }
@@ -2421,6 +2433,25 @@ fn held_scopes_at(ctx: &Context, viewport: ViewportId, mods: craft_keymap::Mods)
     with(ctx, |board| board.held_scopes(None))
 }
 
+/// Once the held key `up` is released with `mods`, the latest other key that holds the same command there, as
+/// [`held_down`] names it, follows the modifiers in its place if `up` followed them, and keeps what a drag keeps for `up`
+/// either way. A key pressed later in the frame then finds the scope of what that key runs.
+fn pass_hold_on(ctx: &Context, up: &Held, mods: craft_keymap::Mods) {
+    let follower = with(ctx, |board| {
+        let follower = up.target.and_then(|target| board.followers.get(&target))?;
+        (follower.holds)(&up.command).then(|| follower.clone())
+    });
+    let Some(Follower { at, around, follow, .. }) = follower else { return };
+    let runs = follow(ctx, at, &around, None, up.runs, mods);
+    with(ctx, |board| {
+        if let Some(held) = board.held.iter_mut().rev().find(|held| held.target == up.target && held.command == up.command) {
+            held.followed |= up.followed;
+            // A key pressed and let go during a drag has no answer of its own: the one before it keeps what the drag keeps.
+            held.runs = runs.or(held.runs);
+        }
+    });
+}
+
 /// Whether `key` holds down a momentary or tool command: its press fired one and its release has not come yet.
 pub(crate) fn holds_key(ctx: &Context, key: craft_keymap::Key) -> bool {
     with(ctx, |board| board.held.iter().any(|held| held.down.key == key))
@@ -2494,8 +2525,10 @@ pub fn bound_around<S: CommandSet>(ctx: &Context, at: Id, around: &CommandChain,
 }
 
 /// Whether the keymap binds `chord` to an enabled scoped command of the focused component's command chain, matched
-/// as the key stage matches the press. A key the focused stop would activate with is left to that command.
-pub(crate) fn binds_scoped(ctx: &Context, chord: &Chord) -> bool {
+/// as the key stage matches the press. A key the focused stop would activate with is left to that command, and a
+/// component that takes a key of its own only while no panel command takes it (a timeline stack's Insert) claims the
+/// key only while this is `false`. The chain is the one the focused component recorded in its last pass.
+pub fn binds_scoped(ctx: &Context, chord: &Chord) -> bool {
     let viewport = pass::current_viewport(ctx);
     let focused = focus::record(ctx, viewport).focused;
     let layout = keys::layout_of(ctx);
@@ -2708,10 +2741,18 @@ pub(crate) fn begin(ctx: &Context) {
         pasted: None,
         paste_at: None,
     };
-    let (delay, mut wait) = with(ctx, |board| {
+    let (delay, mut wait, played) = with(ctx, |board| {
         let wait = if board.hold_wait.as_ref().is_some_and(|wait| wait.viewport == viewport) { board.hold_wait.take() } else { None };
-        (board.hold_delay, wait)
+        (board.hold_delay, wait, board.played.clone())
     });
+    // A bare press of a key the app plays this frame is the app's input (`CommandInput::played_keys`), not a shortcut.
+    let played = |input: &craft_keymap::KeyInput| {
+        let craft_keymap::Mods { cmd, ctrl, alt, shift, .. } = input.mods;
+        !(cmd || ctrl || alt || shift)
+            && played.as_ref().is_some_and(|played| {
+                input.typed.or(input.physical).is_some_and(|typed| played.plays(typed.to_egui(), input.physical.map(craft_keymap::Key::to_egui)))
+            })
+    };
     // A modal layer or a text field that has the keys ends the wait without firing: the key is no longer the shortcut's.
     // PLAN: a tool claim or an IME composition on the key also ends it; the claim stage (kb.C11c, shortcuts-w2) gives the board no signal for either yet.
     if modal_at_start || shortcuts.typing {
@@ -2807,6 +2848,9 @@ pub(crate) fn begin(ctx: &Context) {
         // When the key event arrived: a frame may run it later, and a double press and a hold read the key's own times.
         let time = shortcut.at.unwrap_or(now);
         let key = shortcut.input.physical.or(shortcut.input.typed);
+        if shortcut.phase != FirePhase::Release && played(&shortcut.input) {
+            continue;
+        }
         match shortcut.phase {
             FirePhase::Release => {
                 if wait.as_ref().is_some_and(|wait| Some(wait.key) == key) {
@@ -2814,6 +2858,9 @@ pub(crate) fn begin(ctx: &Context) {
                 }
                 let held =
                     with(ctx, |board| key.and_then(|key| board.held.iter().position(|held| held.down.key == key)).map(|at| board.held.remove(at)));
+                if let Some(held) = &held {
+                    pass_hold_on(ctx, held, shortcut.input.mods);
+                }
                 fired.extend(held.map(|held| release_fired(held, shortcut.input.mods, time, Some(shortcut.place))));
             }
             FirePhase::Repeat => {

@@ -786,6 +786,16 @@ impl<'a> Draw<'a> {
         }
     }
 
+    /// Fills the area a disc of `radius` swept along `points` covers (a brush stroke's footprint), with round joins
+    /// and ends and each point painted once, so a translucent stroke shows no darker spots where its parts meet
+    /// ([`fill_swept_disc`](super::kit::fill_swept_disc)).
+    pub fn fill_swept_disc(&self, points: &[Pos2], radius: f32, color: StyleColor) {
+        let mesh = super::kit::fill_swept_disc(points, radius, color.egui(), self.feather_reach());
+        if !mesh.is_empty() {
+            self.painter.add(Shape::mesh(mesh));
+        }
+    }
+
     /// Paints the part `uv` of `texture` (from `TextureCache` or a `TextureStore`) into `rect`, untinted. The picture
     /// is data: a disabled component paints it at `Opacity::DISABLED`, and a `Draw` for an inactive part fills `rect`
     /// with the theme's disabled fill instead, as `data_fill` does.

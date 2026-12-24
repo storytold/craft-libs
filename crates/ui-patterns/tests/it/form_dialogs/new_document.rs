@@ -138,6 +138,28 @@ fn automation_writes_reach_the_memory_the_details_rows_read() {
     assert!(shows(&fixture, "Noted count card"), "{:?}", fixture.texts().iter().map(|painted| painted.text.clone()).collect::<Vec<_>>());
 }
 
+/// Host-provided memory reaches automation before the first frame and the actual details rows.
+/// Omitting the seed keeps the default memory.
+#[trial]
+fn initial_host_memory_survives_automation_before_the_first_frame() {
+    for seeded in [false, true] {
+        let host = Rc::new(RefCell::new(DialogHost::new()));
+        let shown = Rc::clone(&host);
+        let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+        fixture.room(Vec2::new(1400.0, 1000.0));
+        let ctx = fixture.ctx().clone();
+        let mut dialog = HostedNewDocument::new(&ctx, Counted::default(), |options| NewDocumentDialog::over(Bind::bound(options)));
+        if seeded {
+            dialog = dialog.memory(vec!["initial".into()]);
+        }
+        let id = host.borrow_mut().open(dialog);
+        assert_eq!(host.borrow_mut().set_json_field(&ctx, id, "count", json!(1)), Ok(()));
+        fixture.settle();
+        let caption = if seeded { "Noted initial count" } else { "Noted count" };
+        assert!(shows(&fixture, caption), "initial host memory survives the first automation edit (seeded={seeded}): {:?}", fixture.texts());
+    }
+}
+
 /// A host's settings type edits its own details row through the dialog; its `fitted` runs after the edit, the action it
 /// asked for comes out once per click, and Create answers the edited settings.
 #[trial]

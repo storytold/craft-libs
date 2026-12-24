@@ -306,6 +306,9 @@ pub struct Overlay {
     /// Whether an anchored `OverlayFit::Resizable` layer with no saved size opens at [`size`](Self::size) instead of taking
     /// the room its anchor leaves; the size is then the layer's own until the user resizes it.
     pub opens_at_size: bool,
+    /// Whether a layer hung centred from its anchor holds only its start edge across its side against a resize
+    /// ([`resize_from_start`](Self::resize_from_start)).
+    pub resize_from_start: bool,
     /// Set only by [`Overlay::full_window`].
     full_window: bool,
 }
@@ -360,6 +363,7 @@ impl Overlay {
             cap_floor: None,
             opening_height: None,
             opens_at_size: false,
+            resize_from_start: false,
             full_window: false,
         }
     }
@@ -409,6 +413,7 @@ impl Overlay {
 
     /// A popover: a popup anchored below, from its content, at least as wide as its anchor and capped by the window,
     /// taking focus in. It closes when the focus moves out of it. Its content stands `POPOVER_PAD` in from the edges.
+    /// Opened from a palette window, it stays open while the user works in another app, where a menu and a dropdown close.
     pub fn popover() -> Overlay {
         let mut overlay = Overlay::base(Rank::Popup, Overlay::below(), OverlayFit::Content, OwnerClass::Popup, FocusPolicy::POPUP);
         overlay.dismiss = Dismiss::new().focus_left(true);
@@ -485,6 +490,13 @@ impl Overlay {
     /// rank the passive one has. A window that shows the layer follows it too.
     pub(super) fn takes_pointer(&self) -> bool {
         self.rank != Rank::Tooltip && !self.passive_input
+    }
+
+    /// Whether the layer, shown in a popup window of its own, closes once no window of the app has the focus: a menu or
+    /// a list of choices that closes on outside presses. A popover ([`OwnerClass::Popup`]) holds controls the user is
+    /// working with, so it stays open with the panel it was opened from, as it does inside the main window.
+    pub(super) fn closes_when_app_away(&self) -> bool {
+        self.rank == Rank::Popup && self.keys != OwnerClass::Popup && matches!(self.dismiss.outside, Outside::Close | Outside::Absorb)
     }
 
     /// A modal: centred, content capped.
@@ -620,6 +632,15 @@ impl Overlay {
         self
     }
 
+    /// Sets whether a layer hung centred from its anchor (`Align::Center`) holds only its start edge across its side
+    /// (the left one, the right one under right to left) against a resize, instead of both: the user resizes it by its
+    /// end edge too, a resize keeps the start edge where it stands for the rest of that opening, and the next opening
+    /// centres it on its anchor again at the new size. A layer that is not centred holds its edges as before.
+    pub fn resize_from_start(mut self, on: bool) -> Overlay {
+        self.resize_from_start = on;
+        self
+    }
+
     /// Sets the least a resizable layer may be resized to.
     pub fn min_size(mut self, min_size: Vec2) -> Overlay {
         self.size_limits.min = min_size;
@@ -632,7 +653,7 @@ impl Overlay {
         self
     }
 
-    /// Fits a remembered resizable float to its current limits and room for this pass, preserving the saved size so
+    /// Fits a remembered resizable layer to its current limits and room for this pass, preserving the saved size so
     /// the layer returns to its user-sized dimensions when the room grows again or a raised minimum drops.
     pub fn fit_saved_layer_size_to_room(mut self, on: bool) -> Overlay {
         self.fit_saved_layer_size_to_room = on;

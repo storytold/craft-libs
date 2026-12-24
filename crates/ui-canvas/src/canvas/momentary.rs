@@ -179,8 +179,12 @@ impl Momentary {
         self.hand.stop_glide();
     }
 
-    /// Takes a fired momentary command: a press puts its tool in effect, a release ends it.
+    /// Takes a fired momentary command: a press puts its tool in effect, a release ends it. The release of a command that
+    /// a later press of another one replaced changes nothing.
     pub fn fired(&mut self, command: MomentaryCommands, phase: FirePhase) {
+        if phase == FirePhase::Release && self.held != Some(command) {
+            return;
+        }
         self.held_from_key = false;
         if phase != FirePhase::Repeat || self.held != Some(command) {
             self.held_start = None;
@@ -195,8 +199,14 @@ impl Momentary {
     /// [`fired`](Self::fired), noting whether a key fired it (`from_key`): only a key's hold ends once its key is no
     /// longer down.
     pub(crate) fn fired_by(&mut self, command: MomentaryCommands, phase: FirePhase, from_key: bool) {
+        // A hold the app started over a key that is down, also of that key's command, outlasts the key's repeats and release.
+        if phase != FirePhase::Press && from_key && self.held.is_some() && !self.held_from_key {
+            return;
+        }
         self.fired(command, phase);
-        self.held_from_key = from_key && self.held.is_some();
+        if phase != FirePhase::Release {
+            self.held_from_key = from_key;
+        }
     }
 
     /// Returns the held command if a key started it.
@@ -204,10 +214,12 @@ impl Momentary {
         self.held.filter(|_| self.held_from_key)
     }
 
-    /// Notes `start` as the press that started the current key hold, unless one is already noted.
+    /// Notes `start` as the press that started the current key hold, unless one of the same key is already noted. The
+    /// press of another key takes over: the key noted before is up.
     pub(crate) fn note_start(&mut self, start: HeldDown) {
-        if self.key_held().is_some() && self.held_start.is_none() {
+        if self.key_held().is_some() && self.held_start.as_ref().is_none_or(|noted| noted.key != start.key) {
             self.held_start = Some(start);
+            self.rebound = None;
         }
     }
 

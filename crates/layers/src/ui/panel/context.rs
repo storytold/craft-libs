@@ -109,6 +109,8 @@ pub(super) struct PanelContext<'a, T: LayerTree> {
     pub(super) trailing: Option<&'a (dyn TrailingCell<T::Id> + 'a)>,
     /// Whether the host's component drops before the name gets narrower than its least width.
     pub(super) trailing_fit: TrailingFit,
+    /// Rows of layers with effects show the `fx` badge and the effects disclosure.
+    pub(super) effects_parts: bool,
     /// What Alt and Alt+Shift on an eye do.
     pub(super) eye_alt: EyeAlt,
     /// Where a double click renames a row.

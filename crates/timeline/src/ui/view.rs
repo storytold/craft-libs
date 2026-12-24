@@ -6,22 +6,25 @@
 
 use super::ruler::{SHIFT_STEP_FRAMES, STEP_FRAMES};
 use crate::clock::{Follow, FollowMode};
+use crate::grid::TimeDivisions;
 use crate::time::{Tick, TimeRange, TimeView, VIEW_EXTENT_PAST_END};
 use crate::timecode::TimeFormat;
+use craft_behavior::kurbo;
 use craft_behavior::scroll::ScrollSpan;
 use craft_behavior::{Axis, EditEvent, Granularity, Intent, Metrics, Mixed, MoveMods, NavMove, PartKey, Sense, Wheel};
+use craft_theme::Opacity;
 use craft_ui::contract::tooltip::TipStyle;
 use craft_ui::contract::{
-    Access, Bind, BindMut, CommandSet, Commands as _, Common, Component, Container, ContainerProps, Cx, Edit as _, EditResponse, Focus as _,
+    Access, Bind, BindMut, CommandSet, Commands as _, Common, Component, Container, ContainerProps, Cx, Edit as _, EditResponse, Focus as _, Gap,
     MeasureCx, Name, Outcome, PaintUi, PartsCx, Pointer as _, Props, Remember as _, Role, Sizing, WordSetCx as _,
 };
-use craft_ui::primitives::{PaintShape, StrokeWidth, TextRun};
+use craft_ui::primitives::{GridInk, GridLines, PaintShape, StrokeWidth, TextRun};
 use craft_ui::runtime::access::Numeric;
 use craft_ui::runtime::commands::CommandState;
 use craft_ui::runtime::env::{AppValues, EnvValue, EnvView, Label};
 use craft_ui::runtime::focus::KeyUse;
 use craft_ui::runtime::motion::{Animate as _, spec};
-use craft_ui::style::{ComponentStyle, ScrollBarKind, ScrollBarLook, StyleColor, StyleCx, UiTokens};
+use craft_ui::style::{ComponentStyle, ScrollBarKind, ScrollBarLook, StyleColor, StyleCx, TypeRole, UiTokens};
 use egui::{CornerRadius, Pos2, Rect, Response, Vec2};
 use std::cell::{Cell, RefCell};
 use std::ops::Deref;
@@ -59,9 +62,29 @@ craft_ui::words! {
         track_height: template "timeline.trackHeight" = "Drag to change the height of {track}";
         track_height_top: template "timeline.trackHeightTop" = "Drag the top edge to change the height of {track}";
         track_expand: template "timeline.trackExpand" = "Toggle the height of {track}";
+        track_rename: template "timeline.trackRename" = "Double-click to rename {track}";
+        track_color_hint: "timeline.trackColorHint" = "Click to pick the track's colour";
+        /// The name of a track group's fold disclosure; `{group}` is the group's name.
+        group_fold: template "timeline.groupFold" = "Fold {group}";
+        /// The tooltip of a track group's name on its header row.
+        group_menu: template "timeline.groupMenu" = "{group}: click for the group's menu";
+        /// The tooltip of a track's header switch: `{switch}` is the switch's name (Mute, Lock, ...).
+        track_switch_hint: template "timeline.trackSwitchHint" = "{switch} {track}: click to switch, or drag across tracks to set them all";
         header_width: "timeline.headerWidth" = "Drag to change the width of the track headers";
         tracks: "timeline.tracks" = "Video and audio tracks";
         divider: "timeline.divider" = "Drag to change how the room is shared between video and audio tracks";
+        /// The name of a clip's gain handle.
+        gain: "timeline.gain" = "Gain";
+        /// The name of a clip's fade-in handle.
+        fade_in: "timeline.fadeIn" = "Fade In";
+        /// The name of a clip's fade-out handle.
+        fade_out: "timeline.fadeOut" = "Fade Out";
+        /// The name of the selected gap.
+        gap: "timeline.gap" = "Gap";
+        /// The name of a through edit's mark.
+        through_edit: "timeline.throughEdit" = "Through Edit";
+        /// The name of a clip's menu arrow; `{clip}` is the clip's name.
+        clip_menu: template "timeline.clipMenu" = "{clip} menu";
         label_violet: "timeline.labelViolet" = "Violet";
         label_iris: "timeline.labelIris" = "Iris";
         label_caribbean: "timeline.labelCaribbean" = "Caribbean";
@@ -119,12 +142,28 @@ pub struct TimeAxis {
     /// The zoom the view settled at before the ease that runs, in points per second: the shown view's while no zoom
     /// eases.
     pub settled_points_per_second: f64,
+    /// How far in from its start edge each pane's time starts, in points: the gutter of the view's
+    /// [`level_scale`](TimelineView::level_scale), else 0. The ruler and the clip lane honour it
+    /// ([`time_rect`](Self::time_rect)), so their time origins line up.
+    pub inset: f32,
+    /// The times the view shows across its time area this pass: from the shown view's start to the time at the
+    /// area's end edge, the area being the view's width after the headers and the [`inset`](Self::inset). A part
+    /// that computes per shown time (spectrum chunks, a sampled trace) bounds its work by it. Empty, at the view's
+    /// start, on an axis no [`TimelineView`] set ([`new`](Self::new)).
+    pub visible: TimeRange,
 }
 
 impl TimeAxis {
-    /// The axis of `view`, settled at its zoom, writing times in `format`, over content that ends at `end`.
+    /// The axis of `view`, settled at its zoom, writing times in `format`, over content that ends at `end`. It knows no
+    /// width, so its [`visible`](Self::visible) range is empty.
     pub fn new(view: TimeView, format: TimeFormat, end: Tick) -> Self {
-        TimeAxis { view, format, end, settled_points_per_second: view.points_per_second }
+        let visible = TimeRange::new(view.start, Tick::ZERO);
+        TimeAxis { view, format, end, settled_points_per_second: view.points_per_second, inset: 0.0, visible }
+    }
+
+    /// The part of a pane's `rect` its time runs in: the part after the start-edge [`inset`](Self::inset).
+    pub fn time_rect(&self, rect: Rect) -> Rect {
+        Rect::from_min_max(Pos2::new((rect.left() + self.inset.max(0.0)).min(rect.right()), rect.top()), rect.max)
     }
 
     /// How much wider content was at the zoom the view settled at before the ease that runs than it is now: 1 while no
@@ -166,6 +205,23 @@ pub fn time_axis(env: &EnvView<'_>) -> Option<TimeAxis> {
     env.get::<InTimeline>().0
 }
 
+/// The env value that carries the level scale of the innermost [`TimelineView`] ([`TimelineView::level_scale`]).
+#[derive(Clone, Debug, PartialEq, craft_ui::contract::MemoProps)]
+#[memo_props(every_pass = "the level scale the timeline rebuilds each pass from its props")]
+struct InLevelScale(Option<Arc<[(f32, Label)]>>);
+
+impl EnvValue for InLevelScale {
+    fn root() -> Self {
+        InLevelScale(None)
+    }
+}
+
+/// The level scale of the `TimelineView` around the component: its `(position, name)` levels, or `None` outside one or
+/// without one.
+pub(crate) fn level_scale(env: &EnvView<'_>) -> Option<Arc<[(f32, Label)]>> {
+    env.get::<InLevelScale>().0
+}
+
 /// The factor one wheel reading zooms by in Alt+wheel (FilmCraft `interact.rs`, Premiere): `1 + dy * 0.01` within half
 /// to double.
 pub(crate) fn wheel_zoom_factor(dy: f32) -> f64 {
@@ -193,7 +249,7 @@ const AUTO_SCROLL_REACHES_PER_SECOND: f32 = 10.0;
 #[env(style)]
 #[non_exhaustive]
 pub enum TimelineLook {
-    /// The accent playhead (a triangle at the ruler's top over a line through it), the work-area bar in muted text
+    /// The playhead in `data.playhead` (a triangle at the ruler's top over a line through it), the work-area bar in muted text
     /// with accent ends, ruler labels seven label heights apart, a fit that leaves 2% of the width past the end, a
     /// floating zoom bar over the time area's bottom edge, a filled accent marquee, a plain snap line, a selected clip
     /// outlined in the accent with its name a pad in from its top, a locked track striped over its clips, the video
@@ -208,6 +264,9 @@ pub enum TimelineLook {
     /// striped over its whole lane, the video pane's rows against the divider with a track's room above them, and the
     /// panel's timecode as inline text in a padded column with the marker and wrench toolbar glyphs.
     Video,
+    /// A music arrangement uses the standard controls, with track dividers and label-coloured title bands above
+    /// tinted note or waveform previews. A compact clip without room for a separate band shows its preview alone.
+    Music,
 }
 
 /// The time area's zoom commands: the keyboard path of the wheel and the bar's zoom. A key reaches the timeline that
@@ -231,6 +290,8 @@ const TIME_COMMANDS: [TimeCommand; 3] = [TimeCommand::ZoomIn, TimeCommand::ZoomO
 
 const BAR: PartKey = PartKey::new("bar");
 const DROP_BAND: PartKey = PartKey::new("drop_band");
+/// A host mark's access node, keyed by the mark's own key.
+const MARK: PartKey = PartKey::new("mark");
 /// The time area's access node, keyed only when the host names it.
 const TRACKS: PartKey = PartKey::new("tracks");
 /// The bar's thumb's access node, keyed only when the host names it ([`TimelineView::bar_keys`]).
@@ -259,6 +320,10 @@ pub struct TimelineViewStyle {
     playhead: StyleColor,
     /// The line at the time a drag snapped to.
     snap: StyleColor,
+    /// A host mark's line and flag ([`TimeMark`]).
+    mark: StyleColor,
+    /// The height of a [`TimeMarkLook::Flag`]'s flag, and the width of a mark's access bounds.
+    mark_flag: f32,
     /// The width of the triangles that end the snap line at the panes' top and bottom.
     snap_end: f32,
     /// Between a placeholder's ghost box and its label.
@@ -289,6 +354,27 @@ pub struct TimelineViewStyle {
     /// The fill and the edge of a filled marquee.
     marquee_fill: StyleColor,
     marquee_edge: StyleColor,
+    /// The fill of a shaded phrase under [`DivisionLook::Phrases`]: the alternate band of striped lists.
+    stripe: StyleColor,
+    /// The inks of a [`TimeBandLook::Loop`] and a [`TimeBandLook::Selection`] band.
+    loop_band: StyleColor,
+    selection_band: StyleColor,
+    /// The least room between two grid lines of the divisions; a finer level that would stand closer is not drawn.
+    grid_gap: f32,
+    /// Subdivisions between beats take a lighter ink on a music grid at standard contrast.
+    music_grid: bool,
+    /// Between a level scale's names and its gutter's edges ([`TimelineView::level_scale`]).
+    scale_pad: f32,
+}
+
+/// The playhead's ink under the app's [`TimelineLook`], for its line, its ruler head and its overview mark: a video
+/// editor's in `line.focus`, else `data.playhead`.
+pub(crate) fn playhead_color(cx: &StyleCx<'_>) -> StyleColor {
+    let c = &cx.tokens.color;
+    cx.color(match cx.env::<TimelineLook>() {
+        TimelineLook::Video => c.line.focus,
+        _ => c.data.playhead,
+    })
 }
 
 /// The room a fitted strip leaves before its origin and past its end: half the ruler's playhead head (`head_width`),
@@ -297,7 +383,8 @@ fn end_room(tokens: &UiTokens) -> f32 {
     tokens.size.icon.glyph_sm / 2.0
 }
 
-/// One shape of a hovering drop's preview the view draws over the panes (`drops::register` works them out): a band
+/// One shape of a hovering drop's preview the view draws over the panes ([`TimelineDropLayer`](super::TimelineDropLayer)
+/// works them out): a band
 /// filled in the accent role, or only its label where the ghost layer already outlines it.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct DropShape {
@@ -405,7 +492,8 @@ pub struct TimelineView<'a> {
     header_extent: f32,
     follow: FollowMode,
     playing: bool,
-    playhead: Tick,
+    /// The playhead [`follow`](Self::follow) gives; `None` for a view with none.
+    playhead: Option<Tick>,
     /// Which playhead `playhead` is (the model's `playhead_scope`).
     #[prop]
     playhead_scope: u64,
@@ -424,6 +512,10 @@ pub struct TimelineView<'a> {
     /// What a plain wheel scrolls.
     #[prop]
     wheel_scroll: WheelScroll,
+    /// Allow zooming closer than [`TimeView::MAX_ZOOM`] in points per second. A sample editor
+    /// can give each sample several points even at high rates. Smaller limits keep the default.
+    #[prop]
+    zoom_limit: u32,
     /// Under [`strip`](Self::strip): keeps the horizontal bar, whose thumb ends zoom.
     #[prop(flag)]
     bar: bool,
@@ -451,6 +543,209 @@ pub struct TimelineView<'a> {
     press_view: PressView,
     /// Under [`PressView::Held`], the view this pass shows in place of the bound one.
     held_view: Option<TimeView>,
+    /// The grid the time area snaps to and draws; the body reads it through [`time_divisions`].
+    #[prop]
+    divisions: Option<Arc<dyn TimeDivisions>>,
+    /// How the divisions are drawn.
+    #[prop]
+    division_look: DivisionLook,
+    /// What Alt+wheel does.
+    #[prop]
+    alt_wheel: AltWheel,
+    /// What the time keys move.
+    #[prop]
+    time_keys: TimeKeys,
+    /// A one-shot request to show a range across the time area in this pass; the result is written to the bound view.
+    #[prop]
+    show_range: Option<TimeRange>,
+    /// The host's marks, drawn over the ruler and the panes beside the playhead; a mark outside the visible range
+    /// draws nothing. They take no presses: the panes under them keep theirs.
+    #[prop]
+    marks: &'a [TimeMark],
+    /// The host's spans shaded down the time area over the divisions, under the panes' content.
+    #[prop]
+    bands: &'a [TimeBand],
+    /// A level scale for the content (an automation editor's curve): the time area starts after a gutter at the start
+    /// edge as wide as the widest of the levels' names with a pad each side, and the view publishes that gutter as the
+    /// axis's [`inset`](TimeAxis::inset), so a [`TimelineRuler`](super::TimelineRuler) and a
+    /// [`ClipLane`](super::ClipLane) in the view keep one time origin. A clip lane's track line names each
+    /// `(position, name)` level (position 0 at the foot of the line's band, 1 at its top) right-aligned in the gutter,
+    /// with a rule across its time area.
+    #[prop]
+    level_scale: &'a [(f32, Label)],
+    /// The width of the level scale's gutter, measured from its names in the pass's `parts`; the pass's later steps
+    /// read it.
+    gutter: f32,
+}
+
+/// How the time area draws its divisions.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum DivisionLook {
+    /// Grid lines by level.
+    #[default]
+    Lines,
+    /// Grid lines by level, and the bands of the phrases the divisions group.
+    Phrases,
+}
+
+/// What Alt+wheel does over the time area.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum AltWheel {
+    /// Zooms time about the pointer.
+    #[default]
+    Zoom,
+    /// Leaves Alt+wheel to the pane under the pointer (a track stack's rows read it as height steps); a pinch and the
+    /// zoom zone still zoom.
+    Pane,
+}
+
+/// What the time area's keys move.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum TimeKeys {
+    /// The arrows step the playhead.
+    #[default]
+    Playhead,
+    /// The arrows step the cell cursor of the hosted track stack or piano roll, which takes them as the focus owner;
+    /// the view keeps Home, End and its zoom commands.
+    Cells,
+}
+
+/// A time the host marks across the ruler and the panes ([`TimelineView::marks`]): a step cursor, the end of a
+/// pattern.
+#[non_exhaustive]
+#[derive(Clone, Debug, PartialEq)]
+pub struct TimeMark {
+    /// The time the mark stands at.
+    pub at: Tick,
+    /// How the mark is drawn.
+    pub look: TimeMarkLook,
+    /// The mark's part, keyed `<view key>.<key>` for automation.
+    pub key: Arc<str>,
+    /// The mark's access name.
+    pub name: Label,
+}
+
+impl TimeMark {
+    /// A mark keyed `key` and named `name`, at `at`, drawn as `look`.
+    pub fn new(key: impl Into<Arc<str>>, name: impl Into<Label>, at: Tick, look: TimeMarkLook) -> Self {
+        TimeMark { at, look, key: key.into(), name: name.into() }
+    }
+}
+
+/// How a [`TimeMark`] is drawn.
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum TimeMarkLook {
+    /// A line in the accent from the ruler's top to the panes' bottom.
+    #[default]
+    Line,
+    /// The same line with a flag at the ruler's top edge.
+    Flag,
+}
+
+/// A span the host shades down the time area, over the grid and under the clips ([`TimelineView::bands`]): a music
+/// editor's loop region or its time selection. A ruler with [`RulerLook::Music`](super::RulerLook::Music) shades its
+/// loop and its marked range over itself in the same inks.
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TimeBand {
+    /// The span shaded.
+    pub range: TimeRange,
+    /// Its ink.
+    pub look: TimeBandLook,
+}
+
+impl TimeBand {
+    /// A band over `range` in `look`'s ink.
+    pub fn new(range: TimeRange, look: TimeBandLook) -> Self {
+        TimeBand { range, look }
+    }
+}
+
+/// The ink of a [`TimeBand`]: a faint wash of it down the time area and a line of it at each end.
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum TimeBandLook {
+    /// The loop region, in the accent.
+    #[default]
+    Loop,
+    /// A time selection, in the text ink.
+    Selection,
+}
+
+/// The env value that carries the divisions of the innermost [`TimelineView`] and how they are drawn.
+#[derive(Clone, craft_ui::contract::MemoProps)]
+#[memo_props(every_pass = "the divisions the timeline rebuilds each pass from its props")]
+struct InDivisions(Option<Arc<dyn TimeDivisions>>, DivisionLook);
+
+impl PartialEq for InDivisions {
+    fn eq(&self, other: &Self) -> bool {
+        let same = match (&self.0, &other.0) {
+            (None, None) => true,
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            _ => false,
+        };
+        same && self.1 == other.1
+    }
+}
+
+impl std::fmt::Debug for InDivisions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("InDivisions").field(&self.0.is_some()).field(&self.1).finish()
+    }
+}
+
+impl EnvValue for InDivisions {
+    fn root() -> Self {
+        InDivisions(None, DivisionLook::Lines)
+    }
+}
+
+/// The divisions of the `TimelineView` around the component, or `None` outside one or without any.
+pub fn time_divisions(env: &EnvView<'_>) -> Option<Arc<dyn TimeDivisions>> {
+    env.get::<InDivisions>().0
+}
+
+/// The env value that carries what the time keys of the innermost [`TimelineView`] move, so a hosted cell cursor knows
+/// whether the arrows are its own.
+#[derive(Clone, Copy, Debug, PartialEq, craft_ui::contract::MemoProps)]
+#[memo_props(every_pass = "the key mode the timeline rebuilds each pass from its props")]
+struct InTimeKeys(TimeKeys);
+
+impl EnvValue for InTimeKeys {
+    fn root() -> Self {
+        InTimeKeys(TimeKeys::Playhead)
+    }
+}
+
+/// What the time keys of the `TimelineView` around the component move: [`TimeKeys::Playhead`] outside one.
+pub fn time_keys(env: &EnvView<'_>) -> TimeKeys {
+    env.get::<InTimeKeys>().0
+}
+
+/// The env value that carries what Alt+wheel does in the innermost [`TimelineView`], so a pane that reads the Alt wheel
+/// knows whether it is its own.
+#[derive(Clone, Copy, Debug, PartialEq, craft_ui::contract::MemoProps)]
+#[memo_props(every_pass = "the Alt+wheel mode the timeline rebuilds each pass from its props")]
+struct InAltWheel(AltWheel);
+
+impl EnvValue for InAltWheel {
+    fn root() -> Self {
+        InAltWheel(AltWheel::default())
+    }
+}
+
+/// What Alt+wheel does in the `TimelineView` around the component: [`AltWheel::Zoom`] outside one.
+pub fn alt_wheel(env: &EnvView<'_>) -> AltWheel {
+    env.get::<InAltWheel>().0
+}
+
+/// How the divisions of the `TimelineView` around the component are drawn.
+pub(crate) fn division_look(env: &EnvView<'_>) -> DivisionLook {
+    env.get::<InDivisions>().1
 }
 
 /// What a [`TimelineView`] shows while a gesture a descendant holds in its time area runs.
@@ -506,7 +801,7 @@ impl<'a> TimelineView<'a> {
             header_extent: 0.0,
             follow: FollowMode::Page,
             playing: false,
-            playhead: Tick::ZERO,
+            playhead: Some(Tick::ZERO),
             playhead_scope: 0,
             edit_points: &[],
             playhead_edit: None,
@@ -515,6 +810,7 @@ impl<'a> TimelineView<'a> {
             overlay: None,
             chrome: Chrome::Full,
             wheel_scroll: WheelScroll::Tracks,
+            zoom_limit: 0,
             bar: false,
             fitted: None,
             fit_asked: false,
@@ -523,8 +819,25 @@ impl<'a> TimelineView<'a> {
             bar_keys: None,
             press_view: PressView::Follow,
             held_view: None,
+            divisions: None,
+            division_look: DivisionLook::Lines,
+            alt_wheel: AltWheel::Zoom,
+            time_keys: TimeKeys::Playhead,
+            show_range: None,
+            marks: &[],
+            bands: &[],
+            level_scale: &[],
+            gutter: 0.0,
         }
         .label(label)
+    }
+
+    /// Sets the spacing between children on the time axis. Use `Gap::None` when the ruler and the tracks
+    /// should meet without a strip of background between them.
+    #[must_use]
+    pub fn gap(mut self, gap: Gap) -> Self {
+        self.props = self.props.body_gap(gap);
+        self
     }
 
     /// Names the bar for automation with whole keys the host supplies: its thumb its own node keyed `thumb` (the
@@ -551,7 +864,8 @@ impl<'a> TimelineView<'a> {
     }
 
     /// A view that fills its room with no time area and no bar, for one lane as tall as the area it is given, on the
-    /// surface it stands on (a monitor's waveform over its picture area).
+    /// surface it stands on (a monitor's waveform over its picture area). A lane that is a control high by default (a
+    /// `ClipLane`) takes the height with `Sizing::Fill`.
     #[must_use]
     pub fn plain(mut self) -> Self {
         self.chrome = Chrome::Strip;
@@ -668,10 +982,12 @@ impl<'a> TimelineView<'a> {
         }
     }
 
-    /// How the view follows the playhead at `playhead` while `playing`.
+    /// How the view follows the playhead at `playhead` while `playing`. `None` is a view with no playhead (a music
+    /// editor's pattern mode): it follows and reveals nothing, draws no playhead line, its arrow and Up/Down keys move
+    /// no playhead, and its zoom keys zoom about the middle of the view.
     #[must_use]
-    pub fn follow(mut self, mode: FollowMode, playing: bool, playhead: Tick) -> Self {
-        (self.follow, self.playing, self.playhead) = (mode, playing, playhead);
+    pub fn follow(mut self, mode: FollowMode, playing: bool, playhead: impl Into<Option<Tick>>) -> Self {
+        (self.follow, self.playing, self.playhead) = (mode, playing, playhead.into());
         self
     }
 
@@ -680,17 +996,17 @@ impl<'a> TimelineView<'a> {
         (rect.width() - self.inset()).max(0.0)
     }
 
-    /// The width of the headers, left of the time area, along the start edge.
+    /// The width of the headers and of a level scale's gutter, left of the time area, along the start edge.
     fn inset(&self) -> f32 {
-        self.header_extent.max(0.0)
+        self.header_extent.max(0.0) + self.gutter
     }
 
-    /// The playhead moved to `to`: one `Set` event, as a key gives it.
+    /// The playhead moved to `to`: one `Set` event, as a key gives it. A view with no playhead moves none.
     fn move_playhead(&mut self, to: Tick, label: &str) {
+        let Some(playhead) = self.playhead else { return };
         let to = to.max(Tick::ZERO);
-        if to != self.playhead {
-            let before = Mixed::Same(self.playhead);
-            self.playhead_edit = Some(EditEvent::set(before, to, Arc::from(label), None));
+        if to != playhead {
+            self.playhead_edit = Some(EditEvent::set(Mixed::Same(playhead), to, Arc::from(label), None));
         }
     }
 
@@ -698,7 +1014,8 @@ impl<'a> TimelineView<'a> {
     fn axis(&self, cx: &Cx<'_, Self>) -> TimeAxis {
         let view = self.shown(cx);
         let settled = self.anim.settled.unwrap_or(view.points_per_second);
-        TimeAxis { settled_points_per_second: settled, ..TimeAxis::new(view, self.format, self.end) }
+        let visible = TimeRange::from_bounds(view.start, view.time_at(self.width(cx.rect), 0.0).max(view.start));
+        TimeAxis { settled_points_per_second: settled, inset: self.gutter, visible, ..TimeAxis::new(view, self.format, self.end) }
     }
 
     /// The view the user sees: the bound view with its zoom eased.
@@ -732,21 +1049,28 @@ impl<'a> TimelineView<'a> {
             None => 0.0..(self.end.max(Tick::ZERO) + VIEW_EXTENT_PAST_END).seconds().max(visible.end),
         };
         let width = f64::from(width);
-        ScrollSpan::new(content, visible).resize_ends(width / TimeView::MAX_ZOOM..=width / TimeView::least_zoom(self.end, width as f32))
+        ScrollSpan::new(content, visible).resize_ends(width / self.max_zoom()..=width / TimeView::least_zoom(self.end, width as f32))
+    }
+
+    fn max_zoom(&self) -> f64 {
+        f64::from(self.zoom_limit).max(TimeView::MAX_ZOOM)
     }
 
     /// `view` zoomed by `factor` about `anchor`, which stays under the same x while the zoom eases.
     fn zoom(&mut self, view: &mut TimeView, factor: f64, anchor: Tick, width: f32) {
         let x = ((anchor - view.start).seconds() * view.points_per_second) as f32;
         let x = if (0.0..=width).contains(&x) { x } else { width / 2.0 };
-        view.zoom_about_within(factor, anchor, width, self.end);
+        view.zoom_clamped(factor, anchor, width, TimeView::least_zoom(self.end, width), self.max_zoom());
         self.anim.anchor = Some((anchor, x));
     }
 
     /// Reads this pass's wheel into `next`.
     fn wheel(&mut self, wheel: Wheel, next: &mut TimeView, at: Tick, width: f32) {
         let pinched = (f64::from(wheel.zoom) - 1.0).abs() > PINCH_EPSILON;
-        if pinched || ((wheel.zooms || wheel.mods.alt) && wheel.scroll.y != 0.0) {
+        // Under `AltWheel::Pane` the Alt wheel belongs to the pane under the pointer (a row's height steps); a pinch and
+        // the zoom zone still zoom.
+        let alt_zooms = wheel.mods.alt && self.alt_wheel == AltWheel::Zoom;
+        if pinched || ((wheel.zooms || alt_zooms) && wheel.scroll.y != 0.0) {
             let factor = if pinched { f64::from(wheel.zoom) } else { wheel_zoom_factor(wheel.scroll.y) };
             if factor.is_finite() {
                 self.zoom(next, factor, at, width);
@@ -770,27 +1094,101 @@ impl<'a> TimelineView<'a> {
         }
     }
 
+    /// The divisions over the time area `area`, under the clips: under [`DivisionLook::Phrases`] the shaded phrases
+    /// first, filled across the area from the view's edge for one that starts before it, then the grid lines, level 0
+    /// in the grid's major ink and the finer levels in its minor ink. On a music grid level 2
+    /// shows the subdivisions behind the beat guides.
+    fn paint_divisions(&self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>, area: Rect) {
+        let Some(divisions) = self.divisions.as_deref() else { return };
+        let axis = self.axis(cx);
+        let pps = axis.view.points_per_second;
+        if !(pps > 0.0 && pps.is_finite() && area.is_positive()) {
+            return;
+        }
+        let left = area.left();
+        let visible = axis.visible;
+        if self.division_look == DivisionLook::Phrases {
+            let draw = ui.draw();
+            for phrase in divisions.phrases(visible).into_iter().filter(|phrase| phrase.shaded) {
+                let from = axis.x_of(phrase.range.start, left).max(area.left());
+                let to = axis.x_of(phrase.range.end(), left).min(area.right());
+                if to > from {
+                    let band = Rect::from_x_y_ranges(from..=to, area.y_range());
+                    draw.fill(&PaintShape::Rect(band, CornerRadius::ZERO), cx.style.stripe);
+                }
+            }
+        }
+        let mut grid = GridLines::default();
+        grid.extent = Some(kurbo::Rect::new(f64::from(area.left()), f64::from(area.top()), f64::from(area.right()), f64::from(area.bottom())));
+        let mut subdivisions = GridLines::default();
+        // The grid draws no labels.
+        for line in divisions.lines(visible, pps, cx.style.grid_gap, f32::INFINITY) {
+            let x = axis.x_of(line.at, left);
+            if !(area.left()..=area.right()).contains(&x) {
+                continue;
+            }
+            let lines = match line.level {
+                0 => &mut grid.x.major,
+                2 if cx.style.music_grid => &mut subdivisions.x.minor,
+                _ => &mut grid.x.minor,
+            };
+            lines.push(f64::from(x));
+        }
+        let painter = ui.content_painter(cx);
+        if !subdivisions.x.minor.is_empty() {
+            subdivisions.extent = grid.extent;
+            painter.faded(Opacity::SPAN, |painter| painter.grid_lines(&subdivisions, &GridInk::new()));
+        }
+        painter.grid_lines(&grid, &GridInk::new());
+    }
+
+    /// The host's [`bands`](Self::bands) over the time area `area`: each a wash of its ink across its span, and a line
+    /// of its ink at each end in view.
+    fn paint_bands(&self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>, area: Rect) {
+        let axis = self.axis(cx);
+        let left = area.left();
+        let draw = ui.draw();
+        for band in self.bands.iter().filter(|band| !band.range.is_empty()) {
+            let ink = match band.look {
+                TimeBandLook::Loop => cx.style.loop_band,
+                TimeBandLook::Selection => cx.style.selection_band,
+            };
+            let (a, b) = (axis.x_of(band.range.start, left), axis.x_of(band.range.end(), left));
+            let (from, to) = (a.max(area.left()), b.min(area.right()));
+            if to > from {
+                let span = Rect::from_x_y_ranges(from..=to, area.y_range());
+                draw.faded(Opacity::WASH, |draw| draw.fill(&PaintShape::Rect(span, CornerRadius::ZERO), ink));
+            }
+            for x in [a, b].into_iter().filter(|x| (area.left()..=area.right()).contains(x)) {
+                let edge = PaintShape::Path(vec![Pos2::new(x, area.top()), Pos2::new(x, area.bottom())]);
+                draw.faded(Opacity::DERIVED, |draw| draw.stroke(&edge, StrokeWidth::Thin, ink));
+            }
+        }
+    }
+
     /// Runs the time area's keys and zoom commands on `next`.
     fn keys(&mut self, cx: &mut Cx<'_, Self>, next: &mut TimeView, width: f32) {
         let rate = self.format.rate;
-        let from = rate.frame_at(self.playhead);
+        let from = self.playhead.map(|playhead| rate.frame_at(playhead));
         let words = cx.words::<TimelineWords>();
         let label = words.move_playhead.as_str().to_owned();
         // Alt+arrow is a nudge of a clip, and Cmd+arrow is not Premiere's: only the bare and Shift chords are taken, so
-        // the others reach the shortcuts scoped around the view (the host's clip nudge).
+        // the others reach the shortcuts scoped around the view (the host's clip nudge). Under `TimeKeys::Cells` the
+        // arrows are the cell cursor's, which the hosted stack or roll takes as the focus owner; Home and End stay here.
+        let cells = self.time_keys == TimeKeys::Cells;
         let ours = |step: NavMove, mods: MoveMods| {
             let arrow = matches!(step, NavMove::Back | NavMove::Forward | NavMove::Up | NavMove::Down);
-            !(mods.fine || mods.lead || (arrow && mods.by != Granularity::Unit))
+            !(mods.fine || mods.lead || (arrow && (cells || mods.by != Granularity::Unit)))
         };
         while let Some((step, mods)) = cx.intents().take_move_where(ours) {
             let frames = if mods.extend { SHIFT_STEP_FRAMES } else { STEP_FRAMES };
             let to = match step {
-                NavMove::Back => Some(rate.tick_of(from.saturating_sub(frames))),
-                NavMove::Forward => Some(rate.tick_of(from.saturating_add(frames))),
+                NavMove::Back => from.map(|from| rate.tick_of(from.saturating_sub(frames))),
+                NavMove::Forward => from.map(|from| rate.tick_of(from.saturating_add(frames))),
                 NavMove::Start => Some(Tick::ZERO),
                 NavMove::End => Some(self.end),
-                NavMove::Up => self.edit_points.iter().copied().filter(|p| *p < self.playhead).max(),
-                NavMove::Down => self.edit_points.iter().copied().filter(|p| *p > self.playhead).min(),
+                NavMove::Up => self.playhead.and_then(|at| self.edit_points.iter().copied().filter(|p| *p < at).max()),
+                NavMove::Down => self.playhead.and_then(|at| self.edit_points.iter().copied().filter(|p| *p > at).min()),
                 _ => None,
             };
             if let Some(to) = to {
@@ -810,9 +1208,11 @@ impl<'a> TimelineView<'a> {
             cx.publish(command, CommandState::new().enabled(true));
         }
         while let Some((command, _)) = cx.take_command::<TimeCommand>() {
+            // About the playhead, or with none about the middle of the view.
+            let anchor = self.playhead.unwrap_or_else(|| next.time_at(width / 2.0, 0.0));
             match command {
-                TimeCommand::ZoomIn => self.zoom(next, KEY_ZOOM, self.playhead, width),
-                TimeCommand::ZoomOut => self.zoom(next, 1.0 / KEY_ZOOM, self.playhead, width),
+                TimeCommand::ZoomIn => self.zoom(next, KEY_ZOOM, anchor, width),
+                TimeCommand::ZoomOut => self.zoom(next, 1.0 / KEY_ZOOM, anchor, width),
                 TimeCommand::Fit => {
                     self.fit_all(next, (width - cx.style.fit_gutter).max(0.0), cx.style.end_room, cx.style.fit_margin);
                     self.fit_asked = true;
@@ -835,19 +1235,25 @@ impl Component for TimelineView<'_> {
         let video = cx.env::<TimelineLook>() == TimelineLook::Video;
         // A video editor's zoom bar is docked in its own row; the standard one floats over the time area's bottom.
         let bar = if video { cx.scroll_bar_of(ScrollBarKind::Docked) } else { cx.scroll_bar() };
-        let playhead = if video { cx.tokens.color.line.focus } else { cx.tokens.color.accent.indicator };
         let fit_gutter = if video { bar.thickness } else { 0.0 };
         TimelineViewStyle {
             metrics: Metrics::new(),
             // The bar's thumb ends zoom; the app's root look says whether they show grips.
             look: bar.zoom_ends(cx.tokens, cx.env::<craft_ui::style::ZoomEnds>()),
-            playhead: cx.color(playhead),
+            playhead: playhead_color(cx),
             snap: cx.color(cx.tokens.color.overlay.line),
+            mark: cx.color(cx.tokens.color.accent.indicator),
+            mark_flag: cx.tokens.size.icon.glyph_sm,
             // as wide as the ruler's playhead head
             snap_end: cx.tokens.size.handle.sm,
             tag_pad: cx.tokens.space.gap.tight,
             ghost: cx.tokens.size.drop.ghost,
-            well: cx.color(cx.tokens.color.surface.lane),
+            // A music timeline keeps the brighter lane colour for its track headers.
+            well: cx.color(if cx.env::<TimelineLook>() == TimelineLook::Music {
+                cx.tokens.color.surface.canvas
+            } else {
+                cx.tokens.color.surface.lane
+            }),
             drop_fill: cx.color(cx.tokens.color.accent.soft),
             drop_edge: cx.color(cx.tokens.color.accent.indicator),
             end_room: end_room(cx.tokens),
@@ -858,6 +1264,12 @@ impl Component for TimelineView<'_> {
             ants: video,
             marquee_fill: cx.color(cx.tokens.color.accent.soft),
             marquee_edge: cx.color(cx.tokens.color.accent.border),
+            stripe: cx.color(cx.tokens.color.state.stripe),
+            loop_band: cx.color(cx.tokens.color.accent.indicator),
+            selection_band: cx.color(cx.tokens.color.text.normal),
+            grid_gap: cx.tokens.space.gap.inline,
+            music_grid: cx.env::<TimelineLook>() == TimelineLook::Music && cx.contrast() == craft_theme::Contrast::Standard,
+            scale_pad: cx.control().pad_x,
         }
     }
 
@@ -878,6 +1290,12 @@ impl Component for TimelineView<'_> {
     /// The bar, from the end of the headers to the end edge: in its own row under the panes (`footer_parts`) under
     /// [`TimelineLook::Video`], else over the bottom edge of the view.
     fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
+        let pad = cx.style.scale_pad;
+        self.gutter = self
+            .level_scale
+            .iter()
+            .map(|(_, name)| cx.layout(&TextRun::new(cx.env.resolve(name).as_str()).role(TypeRole::Caption)).size().x + 2.0 * pad)
+            .fold(0.0, f32::max);
         if self.props.arena {
             cx.part(MOVE_CAPTURE, Rect::from_min_size(rect.min, egui::Vec2::ZERO)).pointer_only("clip moves are controlled by the timeline");
         }
@@ -932,6 +1350,12 @@ impl Component for TimelineView<'_> {
         // What the user's own moves (wheel, keys, bar, auto-scroll) start from: a fitted view stays fitted until
         // one of them changes it.
         let before_user = next;
+        // A host's one-shot request shows its range across the time area, with the fit's own margin; like a user
+        // zoom, it takes a fitted view off its fit.
+        if let Some(range) = self.show_range {
+            next = TimeView::fit(range, width, width * cx.style.fit_margin);
+            self.anim.anchor = None;
+        }
         let span = cx.flow.span(self.inset(), width);
         let left = span.left();
         if let Some(wheel) = cx.take_wheel() {
@@ -948,7 +1372,7 @@ impl Component for TimelineView<'_> {
                 let zoomed = ((shown.end - shown.start) - seconds).abs() > f64::EPSILON;
                 if zoomed {
                     let floor = TimeView::least_zoom(self.end, width);
-                    next.points_per_second = (f64::from(width) / seconds).clamp(floor, TimeView::MAX_ZOOM);
+                    next.points_per_second = (f64::from(width) / seconds).clamp(floor, self.max_zoom());
                 }
                 next.start = Tick::from_seconds_f64(range.start.max(0.0));
                 self.anim.anchor = None;
@@ -964,20 +1388,22 @@ impl Component for TimelineView<'_> {
         }
         // Follow: while playing the view follows the playhead; a jump while stopped reveals it. A playhead outside the
         // times a sequence can hold moves nothing: before zero, or at a bound a non-finite time clamps to.
-        let sane = (Tick::ZERO..Tick::MAX).contains(&self.playhead);
-        let mut moved = sane.then(|| self.anim.follow.update(self.follow, self.playing, &next, width, self.playhead)).flatten();
-        if sane
+        // A view with no playhead follows nothing.
+        let sane = self.playhead.filter(|playhead| (Tick::ZERO..Tick::MAX).contains(playhead));
+        let divisions = self.divisions.as_deref();
+        let mut moved = sane.and_then(|playhead| self.anim.follow.update(self.follow, self.playing, &next, width, playhead, divisions));
+        if let Some(playhead) = sane
             && moved.is_none()
             && !self.playing
-            && self.anim.seen.is_some_and(|(scope, seen)| scope == self.playhead_scope && seen != self.playhead)
+            && self.anim.seen.is_some_and(|(scope, seen)| scope == self.playhead_scope && seen != playhead)
         {
-            moved = next.scroll_to_reveal(self.playhead, width);
+            moved = next.scroll_to_reveal(playhead, width);
         }
         if let Some(start) = moved {
             next.start = start;
             self.anim.anchor = None;
         }
-        self.anim.seen = Some((self.playhead_scope, self.playhead));
+        self.anim.seen = self.playhead.map(|playhead| (self.playhead_scope, playhead));
         // The earliest start is never after zero and the latest never before it, so the bounds stay in order.
         next.start = next.start.clamp(self.earliest_start(&next, cx.style.end_room), next.max_start(self.end, width));
         if next != target {
@@ -988,6 +1414,10 @@ impl Component for TimelineView<'_> {
 
     fn content_env(&self, cx: &Cx<'_, Self>, values: &mut AppValues) {
         values.set(InTimeline(Some(self.axis(cx))));
+        values.set(InDivisions(self.divisions.clone(), self.division_look));
+        values.set(InTimeKeys(self.time_keys));
+        values.set(InAltWheel(self.alt_wheel));
+        values.set(InLevelScale((!self.level_scale.is_empty()).then(|| Arc::from(self.level_scale))));
     }
 
     /// The time area under the panes, from the end of the headers to the end edge, and the bar in its row under them.
@@ -996,12 +1426,14 @@ impl Component for TimelineView<'_> {
             let span = cx.flow.span(self.inset(), self.width(cx.rect));
             let area = Rect::from_min_max(Pos2::new(span.left(), cx.rect.top()), Pos2::new(span.right(), cx.rect.bottom()));
             ui.draw().fill(&PaintShape::Rect(area, CornerRadius::ZERO), cx.style.well);
+            self.paint_divisions(ui, cx, area);
+            self.paint_bands(ui, cx, area);
         }
         self.paint_bar(ui, cx);
     }
 
-    /// The lines, the marquee, a hovering drop's bands and the gesture's tip over the panes, after the body has
-    /// reported them.
+    /// The host's marks, the lines, the marquee, a hovering drop's bands and the gesture's tip over the panes, after the
+    /// body has reported them.
     fn paint_over(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         let Some(overlay) = self.overlay else { return };
         let Some((panes, left)) = overlay.panes.get() else { return };
@@ -1009,7 +1441,17 @@ impl Component for TimelineView<'_> {
         let style = cx.style;
         {
             let draw = ui.draw();
-            for (at, color) in [(overlay.snap.get(), style.snap), (Some(self.playhead), style.playhead)] {
+            // The host's marks, under the snap line and the playhead: a line down the mark's bounds, a flag from the
+            // line's top towards later times.
+            for (_, mark, x, bounds) in self.shown_marks(cx) {
+                draw.stroke(&PaintShape::Path(vec![Pos2::new(x, bounds.top()), Pos2::new(x, bounds.bottom())]), StrokeWidth::Thin, style.mark);
+                if mark.look == TimeMarkLook::Flag {
+                    let (top, size) = (bounds.top(), style.mark_flag);
+                    let flag = vec![Pos2::new(x, top), Pos2::new(x + size, top + size / 2.0), Pos2::new(x, top + size)];
+                    draw.fill(&PaintShape::Polygon(flag), style.mark);
+                }
+            }
+            for (at, color) in [(overlay.snap.get(), style.snap), (self.playhead, style.playhead)] {
                 let Some(at) = at else { continue };
                 let x = axis.x_of(at, left);
                 if x >= left && x <= panes.right() {
@@ -1086,6 +1528,13 @@ impl Component for TimelineView<'_> {
                 node.name = Name::Text(part.name.clone());
             }
         }
+        // Each shown mark is a label keyed `<view key>.<mark key>`: no Tab stop and no hit part.
+        for (index, mark, _, bounds) in self.shown_marks(cx) {
+            let node = access.node(MARK.at(index as u64), Role::LABEL);
+            node.automation_key(&mark.key);
+            node.bounds(bounds);
+            node.name = Name::Text(cx.env.resolve(&mark.name).as_str().to_owned());
+        }
         if let Some(key) = &self.track_key {
             let span = cx.flow.span(self.inset(), self.width(cx.rect));
             let bottom = if self.shows_bar() { Self::bar_row(cx.rect, cx.style).top() } else { cx.rect.bottom() };
@@ -1136,6 +1585,26 @@ impl Component for TimelineView<'_> {
 }
 
 impl TimelineView<'_> {
+    /// Each host mark in the visible range with its index in `marks` (stable while others scroll out), its line's x and
+    /// its bounds, over the panes the body reported: from the view's top, where the ruler stands over the panes, to the
+    /// panes' bottom, a flag wide about the line, or for a flag mark from half a flag left of it to a whole flag right
+    /// of it, which must stay inside the panes. None without panes.
+    fn shown_marks(&self, cx: &Cx<'_, Self>) -> impl Iterator<Item = (usize, &TimeMark, f32, Rect)> {
+        let panes = self.overlay.and_then(|overlay| overlay.panes.get());
+        let axis = self.axis(cx);
+        let half = cx.style.mark_flag / 2.0;
+        let top = cx.rect.top();
+        let flag = cx.style.mark_flag;
+        self.marks.iter().enumerate().filter_map(move |(index, mark)| {
+            let (panes, left) = panes?;
+            let x = axis.x_of(mark.at, left);
+            let top = top.min(panes.top());
+            let right = if mark.look == TimeMarkLook::Flag { x + flag } else { x + half };
+            (x >= left && right <= panes.right())
+                .then(|| (index, mark, x, Rect::from_min_max(Pos2::new(x - half, top), Pos2::new(right, panes.bottom()))))
+        })
+    }
+
     /// The horizontal bar along the bottom edge, when the view shows it.
     fn paint_bar(&self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         if !self.shows_bar() {

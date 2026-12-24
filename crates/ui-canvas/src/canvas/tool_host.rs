@@ -689,7 +689,16 @@ fn follow_held_keys(
     in_gesture: bool,
 ) -> Option<Option<MomentaryCommands>> {
     for (command, event) in fired_momentary(ctx, canvas, around) {
-        momentary.fired_by(command, event.phase, event.source == FireSource::Key);
+        let key = event.source == FireSource::Key;
+        // One of two keys that hold the same command went up: the other one still holds it.
+        if key
+            && event.phase == FirePhase::Release
+            && momentary.key_held() == Some(command)
+            && commands::held_down(ctx, canvas, around, &command).is_some()
+        {
+            continue;
+        }
+        momentary.fired_by(command, event.phase, key);
     }
     release_when_up(ctx, canvas, around, down, momentary);
     commands::follow_held::<MomentaryCommands>(ctx, canvas, around, Some(held_runs));
@@ -737,6 +746,8 @@ pub(super) fn space_held(ctx: &Context) -> bool {
 struct InToolPass(Option<ToolPass>);
 
 impl EnvValue for InToolPass {
+    const KEYED_WHEN_READ: bool = true;
+
     fn root() -> Self {
         InToolPass(None)
     }
@@ -1375,7 +1386,7 @@ fn paint_smart_lines(ui: &Ui, env: &Env, space: Option<CanvasSpace>, lines: &[Sn
     }
     let content = ContentPainterCx::new(ui.painter().clone(), env, env.ink);
     let style = resolve_style(&host_style(ui, env), SmartGuides::new(&[], &[]).style_key(), ui.ctx(), <SmartGuides<'static> as Component>::style);
-    paint_lines(&content, &space.view, &smart, &style, color);
+    paint_lines(&content, &space, &smart, &style, color);
     paint_measures(&content, &space, measures, &style, color, &env.units());
 }
 

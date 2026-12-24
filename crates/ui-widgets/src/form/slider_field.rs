@@ -192,11 +192,15 @@ pub struct SliderField<'a> {
     /// step stay in `lengths.stored`, and the number field shows and reads the value in `lengths.shown`, at that unit's
     /// own decimals. A set `step` is in `lengths.stored`: the field steps by it converted to `lengths.shown` and snaps
     /// typed values to it unless `typed_decimals` is set; without a `step` the field keeps the shown unit's own step.
-    /// `typed_decimals` then has no other effect, and `field_decimals` and `unit_kind` have none. A `number_codec` reads and
+    /// `typed_decimals` then has no other effect; `typing_decimals` sets an explicit shown-unit typing precision.
+    /// `field_decimals` and `unit_kind` have none. A `number_codec` reads and
     /// writes the field's text in `lengths.shown`, and `scrub_step` is a rate in `lengths.shown`. A `key_policy`
     /// amount is in `lengths.stored`.
     #[prop]
     lengths: Option<LengthUnits>,
+    /// The number field's text precision, independent of its native steps and scrubs. Length values use the shown unit.
+    #[prop]
+    typing_decimals: Option<usize>,
     /// A unit shown after the number, for a quantity with no `UnitKind` (a font axis).
     #[prop(into)]
     unit: Option<Label>,
@@ -345,6 +349,7 @@ impl<'a> SliderField<'a> {
             pointer_model_step: None,
             unit_kind: None,
             lengths: None,
+            typing_decimals: None,
             unit: None,
             unit_placement: UnitPlacement::Inside,
             fill: SliderFill::Start,
@@ -431,6 +436,7 @@ impl<'a> SliderField<'a> {
             pointer_model_step: self.pointer_model_step,
             unit_kind: self.unit_kind,
             lengths: self.lengths,
+            typing_decimals: self.typing_decimals,
             unit: self.unit.clone(),
             unit_placement: self.unit_placement,
             fill: self.fill,
@@ -485,6 +491,7 @@ struct Look {
     pointer_model_step: Option<f64>,
     unit_kind: Option<UnitKind>,
     lengths: Option<LengthUnits>,
+    typing_decimals: Option<usize>,
     unit: Option<Label>,
     unit_placement: UnitPlacement,
     fill: SliderFill,
@@ -577,7 +584,7 @@ impl Look {
         // The slider reads the decimals the field shows. A field with a codec, fixed decimals, a length or exact floats
         // does not show the typed ones, so its slider keeps the step's.
         let shows_typed = self.number_codec.is_none() && self.field_decimals == FieldDecimals::Look && self.lengths.is_none() && !self.round_trip_f32;
-        let slider = match self.typed_decimals.filter(|_| shows_typed) {
+        let slider = match self.typing_decimals.or(self.typed_decimals).filter(|_| shows_typed) {
             Some(decimals) => slider.text_decimals(decimals.min(12)),
             None => slider,
         };
@@ -653,6 +660,8 @@ impl Look {
             Some(decimals) => field.max_decimals(decimals),
             None => field,
         };
+        let whole = !self.round_trip_f32 && typed_decimals == Some(0) && self.typing_decimals.unwrap_or(0) == 0;
+        let field = if whole { field.whole_scalar_values() } else { field };
         // Fixed decimals win over the most decimals and over the percent look.
         let shown = match self.field_decimals {
             FieldDecimals::Look | FieldDecimals::AtMost(_) => None,
@@ -704,6 +713,10 @@ impl Look {
         };
         let field = match &self.unit {
             Some(unit) => field.unit(unit.clone()),
+            None => field,
+        };
+        let field = match self.typing_decimals {
+            Some(places) => field.typing_decimals(places).snap_typed(false),
             None => field,
         };
         if self.blank { field.unit_placement(UnitPlacement::After) } else { field }
@@ -831,9 +844,9 @@ impl Component for SliderField<'_> {
             // content-sized, which in a column group are the group's widest. So every row of the column ends its slider
             // at one place.
             SliderFieldLayout::Inline => arrange(cx.rect.size(), cx.style.inline_gap, self.field_size),
-            SliderFieldLayout::Stacked => stack(cx.rect.size(), cx.style.metrics.gap, cx.style.row),
+            SliderFieldLayout::Stacked => stack(cx.rect.size(), cx.style.metrics.gap, cx.style.row.max(self.field_size.y)),
         };
-        let flow = Flow::new(cx.rect, cx.env.direction().is_rtl());
+        let flow = Flow::new(cx.rect, cx.flow.is_rtl());
         let place = |logical: Rect| flow.to_physical(logical.translate(cx.rect.min.to_vec2()));
         // The parts are shown in the order they are read, which is their Tab order: the field's line comes first when
         // stacked, and the slider comes before the field on the inline line.

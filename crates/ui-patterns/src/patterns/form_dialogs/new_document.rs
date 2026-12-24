@@ -885,6 +885,14 @@ pub struct HostedNewDocument<S: DocumentSettings = DocumentOptions> {
 }
 
 impl<S: DocumentSettings> HostedNewDocument<S> {
+    /// Supplies the host's initial details memory before the dialog is opened or receives automation.
+    /// Callers that omit this keep [`Default::default`].
+    #[must_use]
+    pub fn memory(mut self, memory: S::Memory) -> Self {
+        self.memory = memory;
+        self
+    }
+
     /// Names the tab the dialog opens on.
     #[must_use]
     pub fn tab(mut self, key: impl Into<String>) -> Self {
