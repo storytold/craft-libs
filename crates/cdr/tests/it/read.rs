@@ -1541,12 +1541,13 @@ fn an_object_past_the_object_limit_in_a_clipped_group_counts_its_container() {
     assert_eq!(d.left_out, LeftOut { emptied_clips: 1, ..LeftOut::default() });
 }
 
-/// A linked group inside a clipped group is an object left out and not mapped: a container that
-/// clips only it is counted, with the group by kind; one that also clips a shape keeps it.
+/// A linked group without objects inside a clipped group is an object left out and not mapped: a
+/// container that clips only it is counted, with the group by kind; one that also clips a shape
+/// keeps it.
 #[test]
-fn a_linked_group_in_a_clipped_group_counts_its_container() {
+fn an_empty_linked_group_in_a_clipped_group_counts_its_container() {
     let v = V(1100);
-    let linked = || list(b"lnkg", vec![clip_rect(v, 10.0, &[], [0.0, 0.0])]);
+    let linked = || synth::linked_group(v, 7, None, None, vec![]);
     let container = || clip_rect(v, 40.0, &[synth::container(0x77)], [0.0, 0.0]);
     let d = read(&clip_drawing(1100, vec![(0x77, vec![linked()])], vec![container()]), Limits::default()).unwrap();
     assert!(matches!(d.pages[0].layers[0].objects.as_slice(), [Object::Shape(_)]));
@@ -2010,26 +2011,167 @@ fn an_outline_takes_a_named_library_color_from_its_property_list() {
     }
 }
 
+/// The widths and lower left corners of the rectangles of `objects`, rounded, in reading order.
+fn rects(objects: &[Object]) -> Vec<[i64; 3]> {
+    let place = |s: &craft_cdr::model::Shape| {
+        let Geometry::Rect { w, .. } = s.geometry else { panic!("{:?}", s.geometry) };
+        let [a, _, _, _, x, y] = s.matrix.0;
+        [w * a, x, y].map(|v| v.round() as i64)
+    };
+    shapes(objects).into_iter().map(place).collect()
+}
+
+/// A linked group without objects, as a blend's is, is left out with a warning, and an ordinary
+/// group without objects is not.
 #[test]
-fn linked_groups_are_left_out_with_a_warning() {
+fn linked_groups_without_objects_are_left_out_with_a_warning() {
     let v = V(1100);
-    let rect = synth::object(v, 1, &[(30, [v.coord(1.0), v.coord(1.0), v.coord(0.0), v.coord(0.0), v.coord(0.0), v.coord(0.0)].concat())], None);
-    let file = synth::riff(1100, &[synth::page(false, vec![synth::layer(v, [0, 0, 0, 0x98], "L", vec![list(b"lnkg", vec![rect])])])]);
-    let d = read(&file, Limits::default()).unwrap();
-    assert!(d.pages[0].layers[0].objects.is_empty());
-    assert!(d.warnings.contains(&Warning::UnsupportedObjects));
+    let read_with = |objects| read(&clip_drawing(1100, Vec::new(), objects), Limits::default()).unwrap();
+    let ends = |between| vec![clip_rect(v, 10.0, &[], [0.0, 0.0]), between, clip_rect(v, 20.0, &[], [50.0, 0.0])];
+    let d = read_with(ends(synth::linked_group(v, 7, None, None, vec![])));
+    assert_eq!(rects(&d.pages[0].layers[0].objects), [[10, 0, 0], [20, 50, 0]]);
+    assert_eq!(d.warnings, vec![Warning::UnsupportedObjects]);
     assert_eq!(d.left_out, LeftOut { linked_groups: 1, ..LeftOut::default() });
+    let d = read_with(ends(list(b"grp ", vec![])));
+    assert_eq!((d.warnings, d.left_out), (vec![], LeftOut::default()));
+    // One whose only object is left out is counted once, as that object.
+    let unread = synth::object(v, 0x31, &[(30, vec![0; 8])], None);
+    let d = read_with(vec![synth::linked_group(v, 15, None, None, vec![unread])]);
+    assert_eq!(d.left_out, LeftOut { other: 1, ..LeftOut::default() });
+}
+
+/// The objects a linked group holds, such as the steps of a contour, read as a group with the
+/// linked group's flags, in file order beside the object the group belongs to.
+#[test]
+fn a_linked_group_reads_as_a_group_of_its_objects() {
+    for version in [700, 900, 1200, 1300, 1500, 1600, 2000] {
+        let v = V(version);
+        let steps = vec![clip_rect(v, 10.0, &[], [15.0, 15.0]), clip_rect(v, 20.0, &[], [10.0, 10.0])];
+        let contour = synth::flagged(synth::linked_group(v, 15, None, None, steps), [0, 1, 0, 0x10]);
+        let d = read(&clip_drawing(version, Vec::new(), vec![contour, clip_rect(v, 40.0, &[], [0.0, 0.0])]), Limits::default())
+            .unwrap_or_else(|e| panic!("{version}: {e}"));
+        let objects = &d.pages[0].layers[0].objects;
+        let [Object::Group { objects: steps, flags }, Object::Shape(_)] = objects.as_slice() else { panic!("{version}: {objects:?}") };
+        assert_eq!(rects(steps), [[10, 15, 15], [20, 10, 10]], "{version}");
+        assert!(flags.hidden, "{version}");
+        assert_eq!((d.warnings, d.left_out), (vec![], LeftOut::default()), "{version}");
+    }
+}
+
+/// A linked group's matrix places its objects after their own transforms, also those of the
+/// groups, containers and linked groups inside it, whether the group stores its box or not.
+#[test]
+fn a_linked_groups_matrix_places_its_objects() {
+    let v = V(1200);
+    let shift = Some([2.0, 0.0, 0.0, 2.0, 100.0, -30.0]);
+    let stored = |b| synth::linked_group(v, 15, shift, b, vec![clip_rect(v, 10.0, &[], [5.0, 6.0]), clip_rect(v, 20.0, &[], [0.0, 0.0])]);
+    // The box the two rectangles have once the matrix places them, its corners in either order.
+    for bounds in [None, Some([100.0, 10.0, 140.0, -30.0]), Some([140.0, -30.0, 100.0, 10.0])] {
+        let d = read(&clip_drawing(1200, Vec::new(), vec![stored(bounds)]), Limits::default()).unwrap();
+        assert_eq!(rects(&d.pages[0].layers[0].objects), [[20, 110, -18], [40, 100, -30]], "{bounds:?}");
+        assert_eq!(d.warnings, vec![], "{bounds:?}");
+    }
+    let contents = vec![clip_rect(v, 10.0, &[], [1.0, 2.0])];
+    let inner = synth::linked_group(v, 28, Some([1.0, 0.0, 0.0, 1.0, 3.0, 0.0]), None, vec![clip_rect(v, 5.0, &[], [0.0, 0.0])]);
+    let group = list(b"grp ", vec![clip_rect(v, 40.0, &[synth::container(0x77)], [0.0, 0.0]), inner]);
+    let d = read(&clip_drawing(1200, vec![(0x77, contents)], vec![synth::linked_group(v, 28, shift, None, vec![group])]), Limits::default()).unwrap();
+    assert_eq!(rects(&d.pages[0].layers[0].objects), [[80, 100, -30], [20, 102, -26], [10, 106, -30]]);
+}
+
+/// A linked group whose objects lie at its stored box by their own transforms keeps them there:
+/// its matrix is not applied a second time.
+#[test]
+fn a_linked_groups_matrix_is_not_applied_twice() {
+    let v = V(2000);
+    let steps = || vec![clip_rect(v, 10.0, &[], [105.0, 6.0]), clip_rect(v, 20.0, &[], [100.0, 0.0])];
+    let shift = Some([1.0, 0.0, 0.0, 1.0, 100.0, 0.0]);
+    let file = clip_drawing(2000, Vec::new(), vec![synth::linked_group(v, 28, shift, Some([100.0, 20.0, 120.0, 0.0]), steps())]);
+    let d = read(&file, Limits::default()).unwrap();
+    assert_eq!(rects(&d.pages[0].layers[0].objects), [[10, 105, 6], [20, 100, 0]]);
+    assert_eq!(d.warnings, vec![]);
+    // Beside an object that is not read, the others need only lie inside the box, which still
+    // tells: with the matrix they would lie out of it.
+    let mut some = steps();
+    some.push(synth::object(v, 0x31, &[(30, vec![0; 8])], None));
+    let file = clip_drawing(2000, Vec::new(), vec![synth::linked_group(v, 28, shift, Some([0.0, 20.0, 120.0, 0.0]), some)]);
+    let d = read(&file, Limits::default()).unwrap();
+    assert_eq!(rects(&d.pages[0].layers[0].objects), [[10, 105, 6], [20, 100, 0]]);
+    assert_eq!(d.left_out, LeftOut { other: 1, ..LeftOut::default() });
+}
+
+/// A box that is one point says nothing about where a linked group's objects lie, and the matrix
+/// is applied; past the limit of what a read measures it is not, with a warning.
+#[test]
+fn a_linked_groups_matrix_needs_a_box_or_none_and_the_limit() {
+    let v = V(1200);
+    let shift = Some([1.0, 0.0, 0.0, 1.0, 100.0, 0.0]);
+    let rects_of = || vec![clip_rect(v, 10.0, &[], [5.0, 6.0]), clip_rect(v, 20.0, &[], [0.0, 0.0])];
+    let file = clip_drawing(1200, Vec::new(), vec![synth::linked_group(v, 15, shift, Some([0.0; 4]), rects_of())]);
+    let d = read(&file, Limits::default()).unwrap();
+    assert_eq!(rects(&d.pages[0].layers[0].objects), [[10, 105, 6], [20, 100, 0]]);
+    assert_eq!(d.warnings, vec![]);
+    let d = read(&file, Limits { coordinates: 1, ..Limits::default() }).unwrap();
+    assert_eq!(rects(&d.pages[0].layers[0].objects), [[10, 5, 6], [20, 0, 0]]);
+    assert_eq!(d.warnings, vec![Warning::TooDeep]);
+}
+
+/// A linked group's matrix places the guidelines in it too, their angle included.
+#[test]
+fn a_linked_groups_matrix_places_its_guidelines() {
+    let v = V(1200);
+    let mut upright = vec![0; 12];
+    upright.extend(90_000_000i32.to_le_bytes());
+    upright.extend([v.coord(10.0), v.coord(0.0)].concat());
+    let guide = synth::object(v, 0x16, &[(16000, upright)], None);
+    let turn = Some([0.0, 1.0, -1.0, 0.0, 100.0, 0.0]);
+    let d = read(&clip_drawing(1200, Vec::new(), vec![synth::linked_group(v, 15, turn, None, vec![guide])]), Limits::default()).unwrap();
+    let [g] = d.pages[0].layers[0].guides.as_slice() else { panic!("{:?}", d.pages[0].layers[0].guides) };
+    assert!((g.at.x - 100.0).abs() < 0.01 && (g.at.y - 10.0).abs() < 0.01, "{g:?}");
+    assert!((g.angle - 180.0).abs() < 1e-6, "{g:?}");
+    assert_eq!((d.warnings, d.left_out), (vec![], LeftOut::default()));
+}
+
+/// Beside an object a container clips that is not read, the container still tells where the group
+/// lies: it fills the box without the matrix, so it is measured whole.
+#[test]
+fn an_object_left_out_of_a_clipped_group_does_not_move_its_container() {
+    let v = V(2000);
+    let unread = synth::object(v, 0x31, &[(30, vec![0; 8])], None);
+    let container = clip_rect(v, 100.0, &[synth::container(0x77)], [0.0, 0.0]);
+    let half = Some([0.5, 0.0, 0.0, 0.5, 25.0, 25.0]);
+    let linked = synth::linked_group(v, 28, half, Some([0.0, 101.0, 100.0, 0.0]), vec![container]);
+    let d = read(&clip_drawing(2000, vec![(0x77, vec![unread])], vec![linked]), Limits::default()).unwrap();
+    assert_eq!(rects(&d.pages[0].layers[0].objects), [[100, 0, 0]]);
+}
+
+/// The box of a linked group inside another is one on the page: it is compared with the objects
+/// where both groups' matrices place them.
+#[test]
+fn a_linked_group_in_a_linked_group_is_placed_by_both() {
+    let v = V(1200);
+    let by = |x: f64| Some([1.0, 0.0, 0.0, 1.0, x, 0.0]);
+    let bounds = Some([40.0, 10.0, 50.0, 0.0]);
+    let inner = synth::linked_group(v, 15, by(-60.0), bounds, vec![clip_rect(v, 10.0, &[], [0.0, 0.0])]);
+    let d = read(&clip_drawing(1200, Vec::new(), vec![synth::linked_group(v, 28, by(100.0), bounds, vec![inner])]), Limits::default()).unwrap();
+    assert_eq!(rects(&d.pages[0].layers[0].objects), [[10, 40, 0]]);
+    assert_eq!(d.warnings, vec![]);
+    // The same with the inner group clipped by a container the outer one holds.
+    let inner = synth::linked_group(v, 15, by(-60.0), bounds, vec![clip_rect(v, 10.0, &[], [0.0, 0.0])]);
+    let container = clip_rect(v, 40.0, &[synth::container(0x77)], [-80.0, 0.0]);
+    let outer = synth::linked_group(v, 28, by(100.0), Some([20.0, 40.0, 60.0, 0.0]), vec![container]);
+    let d = read(&clip_drawing(1200, vec![(0x77, vec![inner])], vec![outer]), Limits::default()).unwrap();
+    assert_eq!(rects(&d.pages[0].layers[0].objects), [[40, 20, 0], [10, 40, 0]]);
 }
 
 /// The objects left out are counted by kind: text (type 4, here without the `txsm` chunk the text
-/// reader needs), linked groups and the types the reader does not know; the shapes read are not
-/// counted. `bitmap.rs` counts the bitmaps.
+/// reader needs), linked groups without objects and the types the reader does not know; the shapes
+/// read are not counted. `bitmap.rs` counts the bitmaps.
 #[test]
 fn objects_left_out_are_counted_by_kind() {
     let v = V(1100);
     let raw = |kind: u32| synth::object(v, kind, &[(30, vec![0; 8])], None);
     let rect = clip_rect(v, 10.0, &[], [0.0, 0.0]);
-    let objects = vec![raw(4), rect, raw(0x31), raw(4), raw(0x30), list(b"lnkg", vec![raw(1)])];
+    let objects = vec![raw(4), rect, raw(0x31), raw(4), raw(0x30), synth::linked_group(v, 7, None, None, vec![])];
     let d = read(&clip_drawing(1100, Vec::new(), objects), Limits::default()).unwrap();
     assert_eq!(shapes(&d.pages[0].layers[0].objects).len(), 1);
     assert_eq!(d.left_out, LeftOut { text: 2, bitmaps: 0, linked_groups: 1, other: 2, emptied_clips: 0 });

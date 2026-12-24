@@ -11,6 +11,7 @@ use crate::geometry;
 use crate::inline;
 use crate::layout::{self, Profile};
 use crate::limits::Budget;
+use crate::linked::{Bounds, Linked};
 use crate::model::{
     Align, Blend, Color, Drawing, Flags, Geometry, Guideline, Image, Layer, LayerKind, LeftOut, Matrix, Mono, Object, Outline, Page, Paragraph,
     Pixels, Pt, Raster, Run, Shape, Text,
@@ -187,6 +188,8 @@ enum Own {
     Trfd,
     /// Its `txsm`, among its own chunks alone (R81).
     Txsm,
+    /// Its `bbox`, among its own chunks alone (R95).
+    Bounds,
 }
 
 impl Own {
@@ -196,6 +199,7 @@ impl Own {
             Own::Flags => &[b"flgs"],
             Own::Trfd => &[b"trfd"],
             Own::Txsm => &[b"txsm"],
+            Own::Bounds => &[b"bbox"],
         }
     }
 }
@@ -562,6 +566,8 @@ struct Frame<'i> {
     objects: Vec<Object>,
     /// Whether its objects form a group in the frame below.
     group: bool,
+    /// What a linked group does with its objects once they are read; `None` for other lists.
+    linked: Option<Linked>,
     /// The group's own flags.
     flags: Flags,
     /// The first of the guidelines read inside it.
@@ -569,6 +575,12 @@ struct Frame<'i> {
     /// What places its objects after their own transforms: the matrices of the version 3 groups
     /// around them (R33). The identity in other versions, whose objects hold their whole transform.
     outer: Matrix,
+    /// The matrices of the linked groups its objects are in (R95), which are applied when each of
+    /// those groups ends.
+    around: Matrix,
+    /// Whether an object in it, or in a list inside it, was left out. What a container clips does
+    /// not count.
+    partial: bool,
 }
 
 impl<'a, 'b> Ctx<'a, 'b> {
@@ -607,31 +619,54 @@ impl<'a, 'b> Ctx<'a, 'b> {
         };
         let name = loda.and_then(|l| l.arg(ARG_NAME).map(|b| records::name(b, &self.p, self.warn))).unwrap_or_default();
         let mut guides = Vec::new();
-        let objects = self.objects(ix.children(list), &mut guides);
+        let objects = self.objects(ix.children(list), &mut guides, Matrix::IDENTITY);
         let flags = state(ix, list);
         hide_guides(&mut guides, 0, flags);
         Layer { name, kind, flags, objects, guides }
     }
 
-    /// The objects of a layer's chunks, groups nested, front to back; guidelines go to `guides`.
-    fn objects(&mut self, chunks: &'b [Chunk], guides: &mut Vec<Guideline>) -> Vec<Object> {
+    /// The objects of the chunks of a layer or a clipped group, groups nested, front to back;
+    /// guidelines go to `guides`. `around` is what the linked groups around a clipped group's
+    /// container place its objects with later (R95).
+    fn objects(&mut self, chunks: &'b [Chunk], guides: &mut Vec<Guideline>, around: Matrix) -> Vec<Object> {
         let ix = self.ix;
         let mut stack = vec![Frame {
             chunks,
             next: 0,
             objects: Vec::new(),
             group: false,
+            linked: None,
             flags: Flags::default(),
             guides_from: guides.len(),
             outer: Matrix::IDENTITY,
+            around,
+            partial: false,
         }];
         loop {
             let Some(top) = stack.last_mut() else { return Vec::new() };
-            let (here, outer) = (top.chunks, top.outer);
+            let (here, outer, around) = (top.chunks, top.outer, top.around);
             let Some(c) = here.get(top.next) else {
-                let Some(done) = stack.pop() else { return Vec::new() };
+                let Some(mut done) = stack.pop() else { return Vec::new() };
                 // A hidden group hides the guidelines inside it.
                 hide_guides(guides, done.guides_from, done.flags);
+                if let Some(linked) = &done.linked {
+                    if done.objects.is_empty() && self.dropped == linked.dropped && guides.len() == done.guides_from {
+                        // A blend or an effect, whose settings the file keeps without the objects
+                        // it draws, is an object not read.
+                        push(self.warn, Warning::UnsupportedObjects);
+                        self.left_out.linked_groups += 1;
+                        self.dropped += 1;
+                        done.partial = true;
+                    } else {
+                        // In a damaged file, or past a limit, any list may have lost objects.
+                        let whole = !done.partial && !self.warn.iter().any(|w| matches!(w, Warning::Damaged | Warning::TooDeep));
+                        let guides = guides.get_mut(done.guides_from..).unwrap_or_default();
+                        linked.place(&mut done.objects, guides, whole, self.budget, self.warn);
+                    }
+                }
+                if let Some(parent) = stack.last_mut() {
+                    parent.partial |= done.partial;
+                }
                 match stack.last_mut() {
                     // A group counts toward the objects a read maps; past them its objects stay,
                     // ungrouped, with the group's flags.
@@ -662,8 +697,10 @@ impl<'a, 'b> Ctx<'a, 'b> {
                 return Vec::new();
             }
             if c.is_list(b"obj ") {
-                if let Some(o) = self.object(c, guides, &outer) {
-                    top.objects.push(o);
+                let dropped = self.dropped;
+                match self.object(c, guides, &outer, around) {
+                    Some(o) => top.objects.push(o),
+                    None => top.partial |= self.dropped > dropped,
                 }
                 // Past the limit while looking for what the object keeps for itself.
                 if self.clip_cut {
@@ -677,20 +714,60 @@ impl<'a, 'b> Ctx<'a, 'b> {
                 let own = self.group_placement(c);
                 let flags = state(ix, c);
                 let guides_from = guides.len();
-                stack.push(Frame { chunks: ix.children(c), next: 0, objects: Vec::new(), group: true, flags, guides_from, outer: outer.after(&own) });
+                stack.push(Frame {
+                    chunks: ix.children(c),
+                    next: 0,
+                    objects: Vec::new(),
+                    group: true,
+                    linked: None,
+                    flags,
+                    guides_from,
+                    outer: outer.after(&own),
+                    around,
+                    partial: ix.is_cut(c),
+                });
             } else if c.is_list(b"lnkg") {
-                // Linked groups (brush strokes, blends, contours) place their objects with a
-                // matrix of their own, which this reader doesn't apply: they are left out.
-                push(self.warn, Warning::UnsupportedObjects);
-                self.left_out.linked_groups += 1;
-                self.dropped += 1;
+                // A linked group, such as the steps of a contour or the strokes of a brush (R95).
+                let dropped = self.dropped;
+                if ix.is_cut(c) {
+                    self.dropped += 1;
+                }
+                // `None` past the limit while looking for what the group keeps for itself.
+                let Some(linked) = self.linked(c, around, dropped) else { return Vec::new() };
+                let around = around.after(&linked.matrix);
+                let own = self.group_placement(c);
+                let flags = state(ix, c);
+                let guides_from = guides.len();
+                stack.push(Frame {
+                    chunks: ix.children(c),
+                    next: 0,
+                    objects: Vec::new(),
+                    group: true,
+                    linked: Some(linked),
+                    flags,
+                    guides_from,
+                    outer: outer.after(&own),
+                    around,
+                    partial: ix.is_cut(c),
+                });
             } else if c.id == crate::riff::LIST && !c.is_list(b"lgob") {
                 // Other lists under a layer are looked through (R22).
                 if ix.is_cut(c) {
                     self.dropped += 1;
                 }
                 let guides_from = guides.len();
-                stack.push(Frame { chunks: ix.children(c), next: 0, objects: Vec::new(), group: false, flags: Flags::default(), guides_from, outer });
+                stack.push(Frame {
+                    chunks: ix.children(c),
+                    next: 0,
+                    objects: Vec::new(),
+                    group: false,
+                    linked: None,
+                    flags: Flags::default(),
+                    guides_from,
+                    outer,
+                    around,
+                    partial: ix.is_cut(c),
+                });
             }
         }
     }
@@ -699,7 +776,7 @@ impl<'a, 'b> Ctx<'a, 'b> {
     /// once per read, the first time a container's walk needs it, and each chunk the search looks
     /// at counts toward the clipped chunk limit then; past that limit the walk stops (`None`).
     fn own(&mut self, list: &'b Chunk, which: Own) -> Option<Option<&'b Chunk>> {
-        let nested = !matches!(which, Own::Flags | Own::Txsm);
+        let nested = !matches!(which, Own::Flags | Own::Txsm | Own::Bounds);
         if self.open_clips.is_empty() {
             return find_own(self.ix, list, which.ids(), nested, || true);
         }
@@ -725,6 +802,29 @@ impl<'a, 'b> Ctx<'a, 'b> {
         let ix = self.ix;
         let p = &self.p;
         *self.trfds.entry(std::ptr::from_ref(c)).or_insert_with(|| records::trfd(ix.data(c), p))
+    }
+
+    /// What linked group `list` does with its objects (R95), `around` being the matrices of the
+    /// linked groups around it and `dropped` [`Ctx::dropped`] before it. `None` when the walk
+    /// stops at the clipped chunk limit.
+    fn linked(&mut self, list: &'b Chunk, around: Matrix, dropped: usize) -> Option<Linked> {
+        let matrix = self.own_matrix(list)?;
+        let bounds = if matrix == Matrix::IDENTITY {
+            None
+        } else {
+            self.own(list, Own::Bounds)?.and_then(|c| {
+                let mut r = Rd::new(self.ix.data(c));
+                let mut corner = || Some(Pt { x: records::coord(&mut r, &self.p)?, y: records::coord(&mut r, &self.p)? });
+                let corners = corner().zip(corner());
+                if corners.is_none() {
+                    push(self.warn, Warning::Damaged);
+                }
+                corners.and_then(|(a, b)| Bounds::between(a, b))
+            })
+        };
+        // Each of the box's four sides, and the objects', is rounded to a coordinate unit.
+        let nearer = (4.0 * self.p.unit()).max(0.01);
+        Some(Linked { matrix, bounds, nearer, around, dropped })
     }
 
     /// The matrix a group places its objects with. Only a version 3 group has one, in the
@@ -761,8 +861,8 @@ impl<'a, 'b> Ctx<'a, 'b> {
     }
 
     /// One `LIST obj `: a shape placed by its own transform and then by `outer`, or `None` (a
-    /// guideline goes to `guides`).
-    fn object(&mut self, list: &'b Chunk, guides: &mut Vec<Guideline>, outer: &Matrix) -> Option<Object> {
+    /// guideline goes to `guides`). `around` is passed on to the objects it clips.
+    fn object(&mut self, list: &'b Chunk, guides: &mut Vec<Guideline>, outer: &Matrix, around: Matrix) -> Option<Object> {
         let ix = self.ix;
         let Some(loda) = self.own(list, Own::Loda)?.and_then(|c| records::loda(ix.data(c), &self.p, &self.budget.limits, self.warn)) else {
             push(self.warn, Warning::Damaged);
@@ -823,7 +923,7 @@ impl<'a, 'b> Ctx<'a, 'b> {
         Some(match loda.arg(ARG_CONTAINER) {
             None => Object::Shape(shape),
             Some(b) => match self.id(b) {
-                Some(id) => self.clip(shape, id, guides),
+                Some(id) => self.clip(shape, id, guides, around),
                 None => {
                     self.left_out.emptied_clips += 1;
                     Object::Shape(shape)
@@ -1017,7 +1117,7 @@ impl<'a, 'b> Ctx<'a, 'b> {
     /// that lost what it clips; so does one whose clipped group's objects were all left out, a group
     /// past the depth limit among them, whose unread contents count as left out. The
     /// objects of a group left out at a limit count only with that container.
-    fn clip(&mut self, container: Box<Shape>, id: u32, guides: &mut Vec<Guideline>) -> Object {
+    fn clip(&mut self, container: Box<Shape>, id: u32, guides: &mut Vec<Guideline>, around: Matrix) -> Object {
         let Some(&group) = self.clips.get(&id) else {
             push(self.warn, Warning::Damaged);
             self.left_out.emptied_clips += 1;
@@ -1030,7 +1130,7 @@ impl<'a, 'b> Ctx<'a, 'b> {
         }
         self.open_clips.push(id);
         let (ix, mark, counted, dropped) = (self.ix, guides.len(), self.left_out, self.dropped);
-        let objects = self.objects(ix.children(group), guides);
+        let objects = self.objects(ix.children(group), guides, around);
         self.open_clips.pop();
         if std::mem::take(&mut self.clip_cut) {
             guides.truncate(mark);
