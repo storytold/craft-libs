@@ -467,9 +467,39 @@ fn glyph_dialog(ui: &mut Ui, icons: bool, show: impl FnOnce(&mut Ui)) {
     );
 }
 
+/// Compare atlas regions in one context so packing order and texture IDs can change between runs.
+fn glyph_region(mesh: &egui::Mesh) -> (egui::TextureId, egui::Rect) {
+    (mesh.texture_id, egui::Rect::from_points(&mesh.vertices.iter().map(|vertex| vertex.uv).collect::<Vec<_>>()))
+}
+
+/// Paint the named catalog icon at the observed size, independently of the dialog's choice.
+/// A separate layer keeps the reference out of the control's shape list and hit area.
+fn reference_glyph(ctx: &egui::Context, bounds: egui::Rect, name: &'static str) -> (egui::TextureId, egui::Rect) {
+    use craft_ui::primitives::{IconSpec, paint_icon};
+    use craft_ui::runtime::env::Env;
+
+    let env = Env::of_root(ctx);
+    let layer = egui::LayerId::new(egui::Order::Debug, egui::Id::unique(("reference glyph", name)));
+    paint_icon(&ctx.layer_painter(layer), &env.tokens, env.direction, bounds, &IconSpec::svg(IconId::new(name)));
+    ctx.graphics(|layers| {
+        let list = layers.get(layer).expect("reference icon layer");
+        let mut shapes = list.all_entries();
+        let egui::Shape::Mesh(mesh) = &shapes.next().expect("reference icon").shape else {
+            panic!("expected an SVG mesh for {name}");
+        };
+        assert!(shapes.next().is_none(), "one reference mesh for {name}");
+        glyph_region(mesh)
+    })
+}
+
 /// Finds the one decorative SVG inside the named, accessible tab or card. The texture and
 /// UV bounds identify a glyph even when several device icons occupy the same atlas page.
-fn preset_glyph(fixture: &mut Fixture, role: craft_ui::runtime::access::Role, title: &str) -> ((egui::TextureId, egui::Rect), egui::Pos2) {
+fn preset_glyph(
+    fixture: &mut Fixture,
+    role: craft_ui::runtime::access::Role,
+    title: &str,
+    expected: &'static str,
+) -> ((egui::TextureId, egui::Rect), egui::Pos2) {
     let tree = fixture.tree();
     let bounds = tree
         .with_role(role)
@@ -483,14 +513,15 @@ fn preset_glyph(fixture: &mut Fixture, role: craft_ui::runtime::access::Role, ti
         .into_iter()
         .filter_map(|shape| match shape {
             egui::Shape::Mesh(mesh) if mesh.texture_id != egui::TextureId::default() && bounds.contains(mesh.calc_bounds().center()) => {
-                let uv = egui::Rect::from_points(&mesh.vertices.iter().map(|vertex| vertex.uv).collect::<Vec<_>>());
-                Some(((mesh.texture_id, uv), mesh.calc_bounds().center()))
+                Some((glyph_region(&mesh), mesh.calc_bounds()))
             }
             _ => None,
         })
         .collect();
     assert_eq!(glyphs.len(), 1, "one decorative glyph within {title} at {bounds:?}");
-    glyphs[0]
+    let (region, rect) = glyphs[0];
+    assert_eq!(region, reference_glyph(fixture.ctx(), rect, expected), "{title} should show {expected}");
+    (region, rect.center())
 }
 
 /// A tablet-shaped recent called by its matched catalog name is still history. Clicking the
@@ -516,17 +547,17 @@ fn source_and_device_glyphs_follow_identity_and_share_the_named_controls() {
         })
     });
     fixture.motion(MotionMode::Off).room(Vec2::new(1400.0, 1000.0)).settle();
-    let recent = preset_glyph(&mut fixture, Role::LIST_ITEM, "iPad Pro 13\"").0;
+    let recent = preset_glyph(&mut fixture, Role::LIST_ITEM, "iPad Pro 13\"", "clock").0;
     assert!(shows(&fixture, "Clipboard"));
-    let (mobile, at) = preset_glyph(&mut fixture, Role::TAB, "Mobile");
-    let web = preset_glyph(&mut fixture, Role::TAB, "Web").0;
+    let (mobile, at) = preset_glyph(&mut fixture, Role::TAB, "Mobile", "smartphone");
+    let web = preset_glyph(&mut fixture, Role::TAB, "Web", "app_window").0;
     assert_ne!(mobile, web);
     fixture.click_at(at).settle();
     let selected = fixture.by_label("Mobile").expect("the category keeps its accessible name");
     assert_eq!(fixture.tree().selected_of(selected.node), Some(true));
-    let phone = preset_glyph(&mut fixture, Role::LIST_ITEM, "iPhone 16").0;
-    let (ipad, at) = preset_glyph(&mut fixture, Role::LIST_ITEM, "iPad Pro 13\"");
-    let watch = preset_glyph(&mut fixture, Role::LIST_ITEM, "Apple Watch 45mm").0;
+    let phone = preset_glyph(&mut fixture, Role::LIST_ITEM, "iPhone 16", "smartphone").0;
+    let (ipad, at) = preset_glyph(&mut fixture, Role::LIST_ITEM, "iPad Pro 13\"", "tablet");
+    let watch = preset_glyph(&mut fixture, Role::LIST_ITEM, "Apple Watch 45mm", "watch").0;
     let glyphs = [recent, phone, ipad, watch];
     for (index, glyph) in glyphs.iter().enumerate() {
         assert!(!glyphs[..index].contains(glyph), "source snapshots and the three device types must be distinguishable");
