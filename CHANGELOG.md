@@ -4,6 +4,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-panels: a press on a tool slot closes its open flyout
+
+- A left press on a `FlyoutButton` or a `ToolRail` slot whose flyout is open closes the flyout, and the release is the
+  slot's normal click. Before, the flyout stayed open, and a button with a `click` command ignored that click. A press
+  held on opens the flyout again, and the second press of a double-click still opens it (photocraft#28432).
+
 ### craft-ui-widgets: a picked segment has the accent edge at high contrast
 
 - Under `ActiveLook::Accent`, the default, the picked segment of a `Segmented` row has the edge `accent.border` at high

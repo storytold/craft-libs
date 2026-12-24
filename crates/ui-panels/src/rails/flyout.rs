@@ -192,6 +192,9 @@ struct Laid {
 /// a one-row flyout on a one-tool button, and still activates as a click on release. A modified press is never a double
 /// click.
 ///
+/// A press on the button while its flyout is open closes the flyout, and its release is the click it is with the flyout
+/// closed; held past the hold deadline, the press opens the flyout again.
+///
 /// With `tear_off` a bar runs down the flyout's end edge, named by `RailWords::tear_off`: a press on it dragged past
 /// the press slop, a click on it, or the release over it of the press that opened the flyout closes the flyout and
 /// reports the pointer in `torn_off`, once per press. The bar is the pointer's: the rows are the keyboard's way to the
@@ -506,6 +509,12 @@ impl<T: Value + 'static> Component for FlyoutButton<'_, T> {
                 }
                 _ => false,
             };
+            // A press on the slot closes the open flyout at once, so its release is a plain click; held on, the hold above
+            // opens the flyout again. The second press of a double-click opens it instead.
+            let pressed = matches!(phase, PressPhase::Down { start, .. } if start.button == PointerButton::Primary);
+            if pressed && !double_open && menu.is_open(cx) {
+                menu.close(cx);
+            }
             // A reveal of another tool than the shown one opens the flyout on its row; it selects nothing.
             let reveal = self.reveal_row.is_some_and(|at| at != shown_at);
             // One-tool slots opt in to double-click only, never ordinary drag or reveal.
