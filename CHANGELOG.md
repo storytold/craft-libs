@@ -1622,6 +1622,11 @@ even when the embedding binary disables defaults.
   `RingWell::hole_corners` the corners of the open middle. `ring_band(well)`, the band before it is rounded to whole
   pixels, is deprecated: read `RingWell::new(draw, well).band`.
 
+### craft-draw: the transform bar can count X and Y from a point of the document
+
+- `TransformBar::position_zero` sets the document point X and Y count from, such as the corner of an artboard. Without
+  it they count from the document's origin, as before; a relative position ignores it.
+
 ### craft-color-ui, craft-ui-widgets, craft-ui-contract: a swatch pair's back well shows its whole mixed mark
 
 - The well at the back of a `SwatchPair` shows its mixed mark in the part that the front well leaves in view. The front
