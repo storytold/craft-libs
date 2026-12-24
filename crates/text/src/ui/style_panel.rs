@@ -274,7 +274,8 @@ const START_ACTIONS: usize = 2;
 /// - Right-click: selects the row (unless it is selected) and opens its menu: Style Options…, Duplicate Style and Delete
 ///   Style act as the footer's with that row as the lead; Redefine Style redefines the row's style, and Clear Override
 ///   applies it without the overrides.
-/// - With [`layer_clicks`](Self::layer_clicks), Shift-click acts as a click does, and Alt-click does nothing.
+/// - With [`layer_clicks`](Self::layer_clicks), Shift-click applies the style and keeps the overrides, as a click
+///   does (with [`highlighting`](Self::highlighting) it still selects a range), and Alt-click does nothing.
 /// - Footer: Clear Override and Redefine at the start edge; Style Options, Duplicate, New and Delete at the end edge,
 ///   each disabled while its condition doesn't hold. The panel menu ([`TextStylesPanel::panel_rows`]) has the same commands under the same conditions.
 /// - Padding: none of its own. The panel is a dock body, docked or floating, and the dock group insets it.
@@ -301,8 +302,10 @@ pub struct TextStylesPanel<'a> {
     /// Duplicate and Redefine as paragraph style 0 does, is drawn like the other rows, and is still never deleted.
     #[prop]
     base_character_style: bool,
-    /// The clicks for a type target that is a whole layer: Shift-click acts as a click does, and Alt-click neither applies
-    /// the style nor selects the row. Keys, double clicks and several modifiers held together act as without it.
+    /// The clicks for a type target that is a whole layer: Shift-click applies the style and keeps the overrides, as a
+    /// click does (with [`highlighting`](Self::highlighting) it still selects a range), and Alt-click neither applies the
+    /// style nor selects the row. Keys, AccessKit's click, double clicks and several modifiers held together act as
+    /// without it.
     #[prop]
     layer_clicks: bool,
     /// The rows describe Alt-click as clearing the overrides, as it does without [`layer_clicks`](Self::layer_clicks). An
@@ -488,14 +491,19 @@ impl<'a> TextStylesPanel<'a> {
                     None => list,
                 };
                 // The modifiers of the click this pass ends, as the list reads them. A plain or Alt-click picks its row on
-                // release, so a list that selects nothing in that pass leaves the selection as it is.
-                let clicked = craft_ui::runtime::pointer::frame(ui.ctx());
+                // release, so a list that selects nothing in that pass leaves the selection as it is. Reading the pointer
+                // frame makes a memoized view around the panel run on every pointer move, so only `layer_clicks` reads it.
+                let clicked = layer_clicks.then(|| craft_ui::runtime::pointer::frame(ui.ctx()));
                 // The first click into a window without focus can come before that window learns which keys are held: a click
                 // that names no modifier takes the held ones.
-                let by = if clicked.click_mods == Default::default() { clicked.mods } else { clicked.click_mods };
+                let by = clicked
+                    .as_ref()
+                    .map(|clicked| if clicked.click_mods == Default::default() { clicked.mods } else { clicked.click_mods })
+                    .unwrap_or_default();
+                let released = clicked.is_some_and(|clicked| clicked.release.is_some());
                 let only_alt = layer_clicks && by.alt && !by.shift && !by.cmd && !by.ctrl;
                 let only_shift = layer_clicks && by.shift && !by.alt && !by.cmd && !by.ctrl;
-                let list = if only_alt && clicked.release.is_some() { list.select(SelectMode::None) } else { list };
+                let list = if only_alt && released { list.select(SelectMode::None) } else { list };
                 let shown_rows = list.show_items(ui, &source, &mut |id, _| {
                     let Some(row) = rows.iter().find(|row| row.id == *id) else { return ListRow::new(Label::Empty) };
                     let is_current = target && current == Some(*id);
@@ -517,8 +525,10 @@ impl<'a> TextStylesPanel<'a> {
 
                 let mods = craft_ui::runtime::pointer::mods(ui.ctx());
                 let alt = mods.alt;
-                // A key pressed after the button came up, in the same pass, does not change what the click was.
-                let by_pointer = shown_rows.activation_clicks > 0;
+                // A key that goes down after a release which named modifiers does not change the click; a release that names
+                // none takes the keys held at the end of the pass (`by`). AccessKit's click activates with no release, so it
+                // is no pointer click.
+                let by_pointer = released && shown_rows.activation_clicks > 0;
                 let shift_click = only_shift && by_pointer;
                 let plain = shift_click || (!mods.shift && !mods.cmd);
                 let alt = alt && !shift_click;

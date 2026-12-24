@@ -8,6 +8,7 @@ use std::rc::Rc;
 use craft_behavior::Selection;
 use craft_text::ui::style_panel::{TextStyleAction, TextStyleKind, TextStyleRow, TextStylesPanel};
 use craft_ui::contract::{Bind, Role};
+use craft_ui::testing::focus::AccessActionKind;
 use craft_ui::testing::{Fixture, pointer, trial};
 use egui::{Key, Modifiers};
 
@@ -313,6 +314,14 @@ fn layer_clicks_apply_with_shift_and_ignore_alt() {
     fixture.hold(Modifiers::ALT).key(Key::Enter, Modifiers::ALT).idle(4);
     fixture.hold(Modifiers::NONE).idle(2);
     assert_eq!(std::mem::take(&mut state.borrow_mut().1), vec![TextStyleAction::apply(2, true)], "Alt+Enter acts as without the switch");
+
+    // AccessKit's click is no pointer click: with Alt held it selects and applies, as without the switch.
+    state.borrow_mut().0 = Selection::single(1);
+    fixture.advance(1.0).hold(Modifiers::ALT);
+    fixture.access(AccessActionKind::Click, &strong).idle(4);
+    fixture.hold(Modifiers::NONE).idle(2);
+    assert_eq!(std::mem::take(&mut state.borrow_mut().1), vec![TextStyleAction::apply(2, true)], "AccessKit's Alt click");
+    assert_eq!(state.borrow().0.items, [2]);
 }
 
 /// Without `alt_click_tip` a row's description leaves Alt-click out; the default keeps it ([`ROW_TIP`]).
