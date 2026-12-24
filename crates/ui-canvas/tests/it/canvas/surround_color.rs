@@ -46,6 +46,15 @@ const PLAIN: Setup = Setup {
     filled: false,
 };
 
+/// A theme with a pattern, whose divider rule differs from its surround.
+fn root(dots: bool) -> RootEnv {
+    let mut root = RootEnv::default();
+    root.set_theme(ThemeId::parse("craft.studio").expect("a built-in"));
+    root.mode = Mode::Dark.into();
+    root.canvas_pattern = dots;
+    root
+}
+
 fn show(setup: Setup) -> Shown {
     let space = Rc::new(Cell::new(None));
     let seen = Rc::clone(&space);
@@ -67,12 +76,7 @@ fn show(setup: Setup) -> Shown {
         });
         seen.set(shown.space);
     });
-    // A theme with a pattern, whose divider rule differs from its surround.
-    let mut root = RootEnv::default();
-    root.set_theme(ThemeId::parse("craft.studio").expect("a built-in"));
-    root.mode = Mode::Dark.into();
-    root.canvas_pattern = setup.dots;
-    fixture.root(root);
+    fixture.root(root(setup.dots));
     fixture.room(vec2(400.0, 300.0)).settle();
     Shown { fixture, space }
 }
@@ -167,6 +171,7 @@ fn an_outline_turned_off_is_gone_from_a_sample_in_the_same_pass() {
         let at = |x| space.surround_color_at(ui.ctx(), space.view.to_screen(Point::new(x, 45.0)));
         seen.borrow_mut().push((at(-0.5), at(-10.0)));
     });
+    fixture.root(root(false));
     fixture.room(vec2(400.0, 300.0)).settle();
     let (beside, away) = *samples.borrow().last().expect("a pass ran");
     assert_ne!(beside, away, "the outline shows beside the page");
