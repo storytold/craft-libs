@@ -182,8 +182,9 @@ pub struct DockConfig {
     /// control of the flyout's panel.
     pub flyout_pointer_keeps_focus: bool,
     /// The header of an iconic column's flyout shows a Float button before the panel menu button, when the shown panel
-    /// may move and float; a press floats the panel in a window where the flyout stood and closes the flyout. Off: the
-    /// flyout's header has no Float button.
+    /// may move and float and the host does not hold its Float command
+    /// ([`DockPanels::dock_command_enabled`](super::DockPanels::dock_command_enabled)); a press floats the panel in a
+    /// window where the flyout stood and closes the flyout. Off: the flyout's header has no Float button.
     pub flyout_float_button: bool,
     /// Where a panel menu lists the dock's own rows: after the host's rows ([`DockMenuOrder::HostFirst`]), or before
     /// them, closing first ([`DockMenuOrder::DockFirst`]).
