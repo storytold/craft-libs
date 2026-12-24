@@ -93,3 +93,24 @@ fn the_lead_steps_over_unavailable_sections() {
     f.key(Key::ArrowDown, Modifiers::NONE).settle();
     assert_eq!(events.borrow().as_slice(), [BrushSectionEvent::Select(TRANSFER)], "Down from Texture skips the greyed panes");
 }
+
+/// A control's tooltip is its accessible description.
+#[trial]
+fn each_locks_tooltip_names_its_section_and_the_link_row_has_one() {
+    let mut fixture = Fixture::new(|ui| {
+        let list = sections(false);
+        let mut shown = TIP;
+        let _ = BrushSectionList::new("Sections", &list, Bind::bound(&mut shown)).link_row().show(ui);
+    });
+    fixture.room(Vec2::new(320.0, 360.0)).settle();
+    let tip = |label: &str| {
+        let node = fixture.by_label(label).unwrap_or_else(|| panic!("{label} shows")).node;
+        fixture.tree().description_of(node).unwrap_or_else(|| panic!("{label} has a tooltip")).to_owned()
+    };
+    for (name, closed) in [("Texture", false), ("Dual Brush", false), ("Color Dynamics", true), ("Transfer", false), ("Noise", false)] {
+        let tip = tip(&format!("Lock: {name}"));
+        assert!(tip.contains(name), "the lock of {name} names it: {tip}");
+        assert_eq!(tip.starts_with("Unlock"), closed, "{name}: only a closed lock says that a click unlocks: {tip}");
+    }
+    assert!(tip("Brushes").contains("Brushes panel"), "the link row says what it opens");
+}

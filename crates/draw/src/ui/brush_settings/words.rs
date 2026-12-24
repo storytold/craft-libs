@@ -7,14 +7,16 @@ craft_ui::words! {
         sections: "brushSettings.sections" = "Brush settings sections";
         /// The link row at the top of the section list, which opens the Brushes panel.
         brushes: "brushSettings.brushes" = "Brushes";
+        /// The link row's tooltip.
+        brushes_tip: "brushSettings.brushesTip" = "Show or hide the Brushes panel";
         /// A section's enable box: "Enable {name}".
         enable: template "brushSettings.enable" = "Enable {name}";
         /// A section's lock button: "Lock: {name}".
         lock: template "brushSettings.lock" = "Lock: {name}";
-        /// The tooltip of an open lock.
-        lock_tip: "brushSettings.lockTip" = "Lock: keep these settings when picking another preset";
-        /// The tooltip of a closed lock.
-        unlock_tip: "brushSettings.unlockTip" = "Unlock: picking a preset replaces these settings";
+        /// The tooltip of an open lock, with the section's name.
+        lock_tip: template "brushSettings.lockTip" = "Lock {name}: keep these settings when picking another preset";
+        /// The tooltip of a closed lock, with the section's name.
+        unlock_tip: template "brushSettings.unlockTip" = "Unlock {name}: picking a preset replaces these settings";
         /// The stroke preview strip, for AccessKit.
         stroke_preview: "brushSettings.strokePreview" = "Stroke preview";
         /// The New button's name and tooltip.
