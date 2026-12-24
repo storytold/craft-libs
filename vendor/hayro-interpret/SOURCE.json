@@ -26,7 +26,7 @@
       "path": "Cargo.toml",
       "source_sha256": "cdb6fc309585747b98c029d2e2d48f31bc06595871aa3cce041786e5f78f61bf",
       "source_git_blob": "8141e63df329caeebd66392643848cdbdae5fb4e",
-      "sha256": "cc5d05ca378ce1a1a5e426128c95f144b5a81ea59d5b5815faafd7050abf498a"
+      "sha256": "fada6f6980bb507802ebb15a743e233af5ace27ec04cd1fa2226d62df219676b"
     },
     {
       "path": "Cargo.toml.orig",
@@ -182,7 +182,7 @@
       "path": "src/color.rs",
       "source_sha256": "799ce29bb5e59c8fc94db202873e48c2047dd35962e6f26efd215156c47158c1",
       "source_git_blob": "56bb04f24c04ba33ab6bf99c02a24735670959ad",
-      "sha256": "604294b832d86e902a05e82b6623f26728d958e3a63e96d691c089bd35927c55"
+      "sha256": "d5ee693512aefcf89e9bdf53d1a82d0e88637855b684720b5e192f36105681a3"
     },
     {
       "path": "src/context.rs",

@@ -153,9 +153,10 @@ synthetic ICC profiles in `crates/pdf/tests/support/synthetic_icc.rs`.
 
 A craft-libs patch, labeled `Craft patch (ICC threads)` in code comments, runs an 8-bit ICC
 conversion of 131072 pixels or more (two pieces of 65536), such as a page-sized CMYK image's,
-in pieces on rayon's pool; the bytes are those of one transform call. hayro-interpret depends
-on `rayon` except on wasm, where the conversion stays on the calling thread, as it does if
-rayon's pool could not start: the pool is started fallibly, so asking for it does not panic.
+in pieces on the calling thread and up to seven scoped helper threads; the bytes are those of
+one transform call. The seven are shared by the whole process, so conversions running together
+don't each start their own set, and a helper that can't be started leaves its pieces to the
+calling thread. On wasm the conversion stays on the calling thread.
 Tests: `icc_piece_tests` in `color.rs`.
 
 The shared snapshot adds immutable per-document ordinary decode limits, threaded through

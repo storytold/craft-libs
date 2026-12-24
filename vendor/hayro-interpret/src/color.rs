@@ -21,6 +21,11 @@ use std::cell::OnceCell;
 use std::fmt::{Debug, Formatter};
 use std::ops::Deref;
 use std::sync::{Arc, LazyLock, OnceLock};
+#[cfg(not(target_arch = "wasm32"))]
+use std::sync::{
+    Mutex, PoisonError,
+    atomic::{AtomicBool, Ordering},
+};
 
 /// A storage for the components of colors.
 pub type ColorComponents = SmallVec<[f32; 4]>;
@@ -1961,65 +1966,101 @@ impl ToRgb for ICCProfile {
 #[cfg(not(target_arch = "wasm32"))]
 const ICC_PIECE_PIXELS: usize = 1 << 16;
 
+/// Craft patch (ICC threads): helper threads converting at once, at most, in the whole process, so
+/// conversions running together don't each start their own set.
+#[cfg(not(target_arch = "wasm32"))]
+const ICC_HELPERS: usize = 7;
+
+/// Craft patch (ICC threads): how many of [`ICC_HELPERS`] are taken now.
+#[cfg(not(target_arch = "wasm32"))]
+static ICC_BUSY: Mutex<usize> = Mutex::new(0);
+
+/// Craft patch (ICC threads): helpers taken from [`ICC_BUSY`], given back when dropped.
+#[cfg(not(target_arch = "wasm32"))]
+struct Helpers(usize);
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Helpers {
+    /// Up to `want` of the helpers free now.
+    fn take(want: usize) -> Self {
+        let mut busy = ICC_BUSY.lock().unwrap_or_else(PoisonError::into_inner);
+        let taken = want.min(ICC_HELPERS.saturating_sub(*busy));
+        *busy += taken;
+        Self(taken)
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Drop for Helpers {
+    fn drop(&mut self) {
+        *ICC_BUSY.lock().unwrap_or_else(PoisonError::into_inner) -= self.0;
+    }
+}
+
 impl ICCProfile {
     /// Craft patch (ICC threads): the 8-bit transform of `input` into sRGB. A conversion of two
-    /// pieces or more, such as a page-sized image's, runs on the thread pool, where there is one
-    /// (not on wasm).
+    /// pieces or more, such as a page-sized image's, is shared with helper threads, where some are
+    /// free (not on wasm).
     fn transform_in_pieces(&self, input: &[u8], output: &mut [u8]) -> Option<()> {
-        let transform = self.transform_u8();
         #[cfg(not(target_arch = "wasm32"))]
         {
-            use rayon::prelude::*;
-            let components = self.0.number_components;
             let pixels = output.len() / 3;
             // Buffers that don't hold the same pixels are left to the transform to refuse.
             if pixels >= 2 * ICC_PIECE_PIXELS
                 && output.len().is_multiple_of(3)
-                && pixels.checked_mul(components) == Some(input.len())
-                && has_thread_pool()
+                && pixels.checked_mul(self.0.number_components) == Some(input.len())
             {
-                return input
-                    .par_chunks(ICC_PIECE_PIXELS * components)
-                    .zip(output.par_chunks_mut(ICC_PIECE_PIXELS * 3))
-                    .try_for_each(|(input, output)| transform.transform(input, output).ok());
+                let cores =
+                    std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
+                let helpers = Helpers::take(
+                    cores
+                        .min(pixels.div_ceil(ICC_PIECE_PIXELS))
+                        .saturating_sub(1),
+                );
+                if helpers.0 > 0 {
+                    let builder = || std::thread::Builder::new().name("craft-icc".into());
+                    return self.transform_shared(input, output, helpers.0, builder);
+                }
             }
         }
-        transform.transform(input, output).ok()
+        self.transform_u8().transform(input, output).ok()
     }
-}
 
-/// Craft patch (ICC threads): whether rayon has a pool to run on. A global pool that couldn't start
-/// panics on use and stays that way, so it is started here, fallibly, and asked once.
-#[cfg(not(target_arch = "wasm32"))]
-fn has_thread_pool() -> bool {
-    static GLOBAL: OnceLock<bool> = OnceLock::new();
-    rayon::current_thread_index().is_some()
-        || *GLOBAL.get_or_init(|| {
-            start_pool(std::thread::Builder::new().spawn(|| ()), || {
-                rayon::ThreadPoolBuilder::new().build_global()
-            })
-        })
-}
-
-/// Craft patch (ICC threads): whether rayon's global pool starts, or is there already. `thread` is the
-/// outcome of starting one thread: if none starts, the pool is left alone, as a failed start can't
-/// be told from a running pool afterwards. `init` starts the pool.
-#[cfg(not(target_arch = "wasm32"))]
-fn start_pool(
-    thread: std::io::Result<std::thread::JoinHandle<()>>,
-    init: impl FnOnce() -> Result<(), rayon::ThreadPoolBuildError>,
-) -> bool {
-    if !thread.is_ok_and(|thread| thread.join().is_ok()) {
-        return false;
-    }
-    match init() {
-        Ok(()) => true,
-        // Only a pool that was started before has no cause. If that start failed, asking
-        // panics, which is caught where panics unwind.
-        Err(error) => {
-            std::error::Error::source(&error).is_none()
-                && std::panic::catch_unwind(rayon::current_num_threads).is_ok()
-        }
+    /// Craft patch (ICC threads): [`Self::transform_in_pieces`] piece by piece, on this thread and
+    /// up to `helpers` more made by `builder`. A helper that can't be started is done without:
+    /// this thread takes every piece no other thread has.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn transform_shared(
+        &self,
+        input: &[u8],
+        output: &mut [u8],
+        helpers: usize,
+        builder: impl Fn() -> std::thread::Builder,
+    ) -> Option<()> {
+        let transform = self.transform_u8();
+        let pieces = Mutex::new(
+            input
+                .chunks(ICC_PIECE_PIXELS * self.0.number_components)
+                .zip(output.chunks_mut(ICC_PIECE_PIXELS * 3)),
+        );
+        let failed = AtomicBool::new(false);
+        let work = || {
+            // The lock is held only to take a piece, not to convert it.
+            while let Some((input, output)) = pieces.lock().ok().and_then(|mut rest| rest.next()) {
+                if transform.transform(input, output).is_err() {
+                    failed.store(true, Ordering::Relaxed);
+                }
+            }
+        };
+        std::thread::scope(|scope| {
+            for _ in 0..helpers {
+                if builder().spawn_scoped(scope, work).is_err() {
+                    break;
+                }
+            }
+            work();
+        });
+        (!failed.into_inner()).then_some(())
     }
 }
 
@@ -4038,8 +4079,8 @@ endstream",
 mod icc_piece_tests {
     use super::*;
 
-    /// A conversion large enough to run in pieces gives the bytes of one transform call, from
-    /// one, three and four components.
+    /// A conversion split into pieces gives the bytes of one transform call, from one, three and
+    /// four components: with helper threads, and when none can be started.
     #[test]
     fn a_large_icc_conversion_matches_one_transform_call() {
         let from = |source: ColorProfile, components| {
@@ -4064,76 +4105,25 @@ mod icc_piece_tests {
                 .transform_u8()
                 .transform(input, &mut whole)
                 .expect("one call");
-            let mut pieces = vec![0; whole.len()];
-            profile.convert_u8(input, &mut pieces).expect("converts");
-            assert_eq!(pieces, whole, "{components} components");
+            let mut converted = vec![0; whole.len()];
+            profile.convert_u8(input, &mut converted).expect("converts");
+            assert_eq!(converted, whole, "{components} components");
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                let mut shared = vec![0; whole.len()];
+                profile
+                    .transform_shared(input, &mut shared, 3, std::thread::Builder::new)
+                    .expect("converts");
+                assert_eq!(shared, whole, "{components} components, helpers");
+                // No system has that much room for a stack, so no helper starts.
+                let unstartable = || std::thread::Builder::new().stack_size(usize::MAX / 2);
+                assert!(unstartable().spawn(|| ()).is_err());
+                let mut alone = vec![0; whole.len()];
+                profile
+                    .transform_shared(input, &mut alone, 3, unstartable)
+                    .expect("converts");
+                assert_eq!(alone, whole, "{components} components, no helper");
+            }
         }
-    }
-
-    /// A pool that cannot start is never asked for its threads, which would panic. A panic ends
-    /// the child process here, as it would in a build with `panic = "abort"`.
-    #[cfg(not(target_arch = "wasm32"))]
-    #[test]
-    fn a_pool_that_cannot_start_is_not_asked_for_threads() {
-        const CHILD: &str = "CRAFT_TEST_PANIC_ABORTS";
-        if std::env::var_os(CHILD).is_none() {
-            let (_, module) = module_path!().split_once("::").expect("in a module");
-            let child = std::process::Command::new(std::env::current_exe().expect("test executable"))
-                .args([&format!("{module}::a_pool_that_cannot_start_is_not_asked_for_threads"), "--exact", "--nocapture"])
-                .env(CHILD, "1")
-                .output()
-                .expect("child process");
-            let (out, err) = (String::from_utf8_lossy(&child.stdout), String::from_utf8_lossy(&child.stderr));
-            assert!(child.status.success() && out.contains("1 passed"), "{out}{err}");
-            return;
-        }
-        let report = std::panic::take_hook();
-        std::panic::set_hook(Box::new(move |panic| {
-            report(panic);
-            std::process::abort();
-        }));
-        // Not even one thread: rayon is left untouched.
-        let mut touched = false;
-        let started = start_pool(Err(std::io::Error::other("no threads")), || {
-            touched = true;
-            Ok(())
-        });
-        assert!(!started && !touched);
-        // One thread starts, the pool does not.
-        let started = start_pool(std::thread::Builder::new().spawn(|| ()), || {
-            rayon::ThreadPoolBuilder::new()
-                .spawn_handler(|_| Err(std::io::Error::other("no threads")))
-                .build_global()
-        });
-        assert!(!started);
-    }
-
-    /// Without a thread pool a large conversion stays on the calling thread. rayon's global pool
-    /// can't be unmade, so a child process of this test runs without one.
-    #[cfg(not(target_arch = "wasm32"))]
-    #[test]
-    fn a_large_icc_conversion_runs_without_a_thread_pool() {
-        const CHILD: &str = "CRAFT_TEST_NO_THREAD_POOL";
-        if std::env::var_os(CHILD).is_none() {
-            let (_, module) = module_path!().split_once("::").expect("in a module");
-            let child = std::process::Command::new(std::env::current_exe().expect("test executable"))
-                .args([&format!("{module}::a_large_icc_conversion_runs_without_a_thread_pool"), "--exact"])
-                .env(CHILD, "1")
-                .output()
-                .expect("child process");
-            let (out, err) = (String::from_utf8_lossy(&child.stdout), String::from_utf8_lossy(&child.stderr));
-            assert!(child.status.success() && out.contains("1 passed"), "{out}{err}");
-            return;
-        }
-        let pool = rayon::ThreadPoolBuilder::new().spawn_handler(|_| Err(std::io::Error::other("no threads"))).build_global();
-        assert!(pool.is_err(), "the pool started");
-        let profile = ICCProfile::new(CMYK_PROFILE, 4, None).expect("profile");
-        let pixels = 2 * (1_usize << 16) + 77;
-        let input: Vec<u8> = (0..4 * pixels as u32).map(|i| (i % 251) as u8).collect();
-        let mut whole = vec![0; pixels * 3];
-        profile.transform_u8().transform(&input, &mut whole).expect("one call");
-        let mut here = vec![0; whole.len()];
-        profile.convert_u8(&input, &mut here).expect("converts");
-        assert_eq!(here, whole);
     }
 }
