@@ -46,6 +46,22 @@ pub(crate) struct Profile {
     /// Bytes between a `bmp ` chunk's image id and its header (R78); `None` before version 6,
     /// whose bitmaps are not read (R79).
     pub(crate) bmp_head: Option<usize>,
+    /// How a transparency is laid out (R47); `None` before version 7, where no source says.
+    pub(crate) transparency: Option<TransparencyLayout>,
+}
+
+/// Where the fields of a transparency lie in its record: the body of a tagged record from version
+/// 13, the whole argument before (R47).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct TransparencyLayout {
+    /// The record's length.
+    pub(crate) len: usize,
+    /// The transparency in percent, an f64.
+    pub(crate) percent: usize,
+    /// The merge mode, a byte.
+    pub(crate) merge: usize,
+    /// The id of the fill it is made of (R69).
+    pub(crate) fill: usize,
 }
 
 /// The layouts of a color.
@@ -112,6 +128,13 @@ const fn profile(from: u16) -> Profile {
             Some(4)
         } else if !short {
             Some(0)
+        } else {
+            None
+        },
+        transparency: if from >= 1300 {
+            Some(TransparencyLayout { len: 117, percent: 61, merge: 77, fill: 105 })
+        } else if from >= 700 {
+            Some(TransparencyLayout { len: 120, percent: 64, merge: 80, fill: 112 })
         } else {
             None
         },

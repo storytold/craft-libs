@@ -14,6 +14,10 @@ pub enum Error {
     Malformed(String),
     /// The operating system's keychain refused.
     Keychain(String),
+    /// A caller named a service or a user the store cannot keep an account for: a service address no
+    /// token may be sent to ([`crate::accounts::allowed_service_base`]), or an empty user. A refresh
+    /// gives it for a row on the list that [`crate::accounts::validate_target`] refuses.
+    InvalidAccount(String),
     /// No account on file has that handle.
     Unknown(String),
     /// A write named a generation the account has already moved past: another sign-in or removal
@@ -34,7 +38,7 @@ impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Error::Isolated => f.write_str("this process keeps no shared account"),
-            Error::Io(why) | Error::Malformed(why) => f.write_str(why),
+            Error::Io(why) | Error::Malformed(why) | Error::InvalidAccount(why) => f.write_str(why),
             Error::Keychain(why) => write!(f, "the keychain refused: {why}"),
             Error::Unknown(id) => write!(f, "no account {id} is signed in"),
             Error::StaleGeneration { id, expected, current } => {

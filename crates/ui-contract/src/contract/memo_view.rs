@@ -256,9 +256,7 @@ impl<P: MemoProps, R: Clone + PartialEq + Shift + Send + Sync + 'static> MemoVie
         let (scope, scope_follows) = env.memo_scope_key(ctx);
         key.write(&scope.to_le_bytes());
         let mut geometry = MemoKey::of_view(ctx);
-        if env.values.has_read_keys() {
-            env.values.read_key(&mut geometry, Some(reads));
-        }
+        env.geometry_key(&mut geometry, reads);
         props.key(&mut key);
         #[cfg(feature = "testing")]
         crate::runtime::measure::count_memo_key_bytes(ctx, key.bytes() + geometry.bytes());

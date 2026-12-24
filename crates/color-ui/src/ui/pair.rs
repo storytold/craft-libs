@@ -3,7 +3,7 @@
 use craft_behavior::{EditEvents, Flow, HitLevel, HitPriority, HitShape, Metrics, Mixed, NavShape, PartKey, PressPhase, Proposal, Roving, Sense};
 use craft_theme::{Srgba, WellShape};
 use craft_ui::buttons::IconButton;
-use craft_ui::choice::{ChoiceWords, Swatch, SwatchMetrics, SwatchStyle};
+use craft_ui::choice::{ChoiceWords, RingWell, Swatch, SwatchMetrics, SwatchStyle};
 use craft_ui::contract::{
     Access, Bind, BindMut, Common, Component, Cx, DragPreview, DropMark, DropOperation, DropTarget, Edit as _, EditResponse, Focus as _, MeasureCx,
     Meta as _, Name, Outcome, Overlay, OverlayUi, Overlays as _, PaintUi, PartsCx, Pointer as _, Props as _, Remember as _, Role, WordSetCx as _,
@@ -11,11 +11,12 @@ use craft_ui::contract::{
 use craft_ui::primitives::{Glyph, IconSpec, MixedMark, PaintShape, StrokeWidth};
 use craft_ui::runtime::commands::FireSource;
 use craft_ui::runtime::env::Label;
-use craft_ui::style::{ComponentStyle, Flags, FocusLook, GlyphRole, StyleColor, StyleCx, SurfaceEdge, SurfaceStyle, UiTokens};
+use craft_ui::style::{ComponentStyle, Flags, FocusLook, GlyphRole, State, StyleColor, StyleCx, SurfaceEdge, SurfaceStyle, UiTokens};
 use egui::emath::GuiRounding as _;
-use egui::{Color32, CornerRadius, Painter, Pos2, Rect, Response, Shape, Stroke, StrokeKind, Vec2, pos2, vec2};
+use egui::{Color32, CornerRadius, Painter, Pos2, Rangef, Rect, Response, Shape, Stroke, StrokeKind, Vec2, pos2, vec2};
+use std::f32::consts::FRAC_1_SQRT_2;
 
-use super::paint_chip::{WellLook, paint_well};
+use super::paint_chip::{WellLook, paint_mixed_ring_well, paint_well};
 use super::popover::compact_picker;
 use super::{ColorPicker, Paint, PaintWords, PickedColor, ScreenPickGesture};
 
@@ -95,14 +96,15 @@ impl PairWell {
     }
 
     /// Draws the well as a ring (a stroke, as DesignCraft's stroke well) instead of a filled square. The middle shows
-    /// what is behind it.
+    /// what is behind it. A mixed well is a neutral ring with its [`mixed_mark`](Self::mixed_mark) in the middle.
     #[must_use]
     pub fn ring(mut self, ring: bool) -> Self {
         self.ring = ring;
         self
     }
 
-    /// The mark the well shows while its paint is `Mixed`: the dash (the default), or a question mark.
+    /// The mark the well shows while its paint is `Mixed`: the dash (the default), or a question mark. It is in the middle
+    /// of the well in front, and in the part of the well behind that the front one leaves in view.
     #[must_use]
     pub fn mixed_mark(mut self, mark: MixedMark) -> Self {
         self.mixed_mark = mark;
@@ -726,23 +728,33 @@ impl<P: Clone + Send + Sync + 'static> Component for SwatchPair<'_, P> {
                 if well == front {
                     ui.draw().surface_styled(at.expand(style.gap), &ground);
                 }
+                let look = WellLook {
+                    none_fill: style.none_fill,
+                    none_mark: style.none_mark,
+                    edge: style.edge,
+                    height: at.height(),
+                    radius: corners,
+                    ring: shown.ring,
+                    swatch: style.swatch.clone(),
+                };
+                // The back well's mixed mark goes where the front well leaves it whole.
+                let pixel = ui.draw().width(StrokeWidth::Hairline);
+                let covered = cover(rects[front.index() as usize], style, self.frame_active && front == active, pixel);
+                let room = |inside: Rect| if well == front { None } else { mark_room(inside, covered, style.round, shown.mixed_mark) };
                 match shown.paint.same() {
-                    Some(paint) => {
-                        let look = WellLook {
-                            none_fill: style.none_fill,
-                            none_mark: style.none_mark,
-                            edge: style.edge,
-                            height: at.height(),
-                            radius: corners,
-                            ring: shown.ring,
-                            swatch: style.swatch.clone(),
-                        };
-                        paint_well(ui, cx, at, paint, &look);
+                    Some(paint) => paint_well(ui, cx, at, paint, &look),
+                    None if shown.ring => {
+                        let state = if cx.resolved.enabled { State::Rest } else { State::Disabled };
+                        let hole = RingWell::new(&ui.draw(), at).hole;
+                        paint_mixed_ring_well(ui, at, shown.mixed_mark, room(hole.unwrap_or(at)), &look, state);
                     }
-                    None => ui.draw().swatch_well(at, corners, shown.mixed_mark.fill()),
+                    None => match room(at.shrink(style.outline)) {
+                        Some(room) => ui.draw().mixed_well_in(at, corners, shown.mixed_mark, room),
+                        None => ui.draw().swatch_well(at, corners, shown.mixed_mark.fill()),
+                    },
                 }
                 // A ring well draws its own outlines.
-                if shown.paint.same().is_none() || !shown.ring {
+                if !shown.ring {
                     let draw = ui.draw();
                     draw.stroke(&PaintShape::Rect(at, corners), StrokeWidth::Thin, style.mark);
                     draw.stroke(&outline(at, style), StrokeWidth::Thin, style.edge);
@@ -851,6 +863,43 @@ fn frame(at: Rect, style: &SwatchPairStyle) -> PaintShape {
 /// The outline just outside the well `at`, concentric with its corners.
 fn outline(at: Rect, style: &SwatchPairStyle) -> PaintShape {
     PaintShape::Rect(at.expand(style.outline), UiTokens::corner(f32::from(style.corners(at.width()).nw) + style.outline))
+}
+
+/// The least share of the back well, or of its open middle, that the strip or the crescent beside the front well takes
+/// for the back well's mixed mark to move there. A framed pair with a ring behind leaves about a third at the themes'
+/// sizes, and less where a fractional display scale rounds the open middle and the gap to whole pixels.
+const LEAST_ROOM: f32 = 0.25;
+
+/// What the front well `at` covers of the back one: the gap round it, which is a surface on whole pixels (`pixel` points
+/// each), its outline, and its frame where it is `framed`.
+fn cover(at: Rect, style: &SwatchPairStyle, framed: bool, pixel: f32) -> Rect {
+    let lines = at.expand(if framed { style.outline + style.gap } else { style.outline });
+    at.expand(style.gap).round_to_pixels(1.0 / pixel).union(lines)
+}
+
+/// The part of `inside`, the back well or its open middle, that holds its mixed `mark` clear of `cover`, what the front
+/// well covers. The wells are offset alike on both axes, so a square front well leaves a strip along a side of the back
+/// one and a strip along its top or bottom. The upright question mark takes the first and the level dash the second,
+/// each as large as in a well of its own where the strip is wide enough. A `round` front well leaves a crescent, and the
+/// mark takes the largest square on its middle. `None` where the front well leaves less than [`LEAST_ROOM`], in which the
+/// mark could not be read: it stays in the middle, as on a front well.
+fn mark_room(inside: Rect, cover: Rect, round: bool, mark: MixedMark) -> Option<Rect> {
+    let square_in = |circle: Rect| Rect::from_center_size(circle.center(), circle.size() * FRAC_1_SQRT_2);
+    let (inside, cover) = if round { (square_in(inside), square_in(cover)) } else { (inside, cover) };
+    let beside = |inside: Rangef, cover: Rangef| {
+        if cover.center() < inside.center() {
+            Rangef::new(inside.min.max(cover.max), inside.max)
+        } else {
+            Rangef::new(inside.min, inside.max.min(cover.min))
+        }
+    };
+    let (x, y) = (beside(inside.x_range(), cover.x_range()), beside(inside.y_range(), cover.y_range()));
+    let room = match mark {
+        _ if round => Rect::from_x_y_ranges(x, y),
+        MixedMark::Dash => Rect::from_x_y_ranges(inside.x_range(), y),
+        _ => Rect::from_x_y_ranges(x, inside.y_range()),
+    };
+    (room.is_positive() && room.size().min_elem() >= inside.size().min_elem() * LEAST_ROOM).then_some(room)
 }
 
 /// The glyphs of the pair's buttons, drawn on a square grid of `GRID` units; they picture the pair, so they mirror
