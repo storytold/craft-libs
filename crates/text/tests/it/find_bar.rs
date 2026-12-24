@@ -8,6 +8,7 @@ use craft_text::ui::find::{FindBar, FindBarState};
 use craft_ui::contract::{Role, ShowContainer as _};
 use craft_ui::layout_components::Stack;
 use craft_ui::runtime::commands::CommandScope;
+use craft_ui::testing::input::key_press;
 use craft_ui::testing::{Fixture, trial};
 use egui::{Event, ImeEvent, Key, Modifiers};
 
@@ -180,4 +181,26 @@ fn the_previous_and_next_buttons_step_one_match() {
     assert_eq!(current.get(), Some(start), "Find Previous moved exactly one match back");
     press_release(&mut fixture, &previous);
     assert_eq!(current.get(), at(count - 1), "Find Previous from the start wraps to the last match");
+}
+
+/// Enter in the find field steps to the next match and Shift+Enter to the previous one, by the Shift the Enter was
+/// pressed with: a slow frame also holds the Shift that comes up after the Enter, or goes down for the next key.
+#[trial]
+fn enter_steps_by_the_shift_it_was_pressed_with() {
+    let current = Rc::new(Cell::new(None::<usize>));
+    let seen = Rc::clone(&current);
+    let (mut query, mut options, mut matches) = ("the".to_owned(), FindOptions::default(), FindMatches::new(0));
+    matches.set_page(0, vec![0..3, 10..13, 20..23]);
+    let mut fixture = Fixture::new(move |ui| {
+        FindBar::new(&mut query, &mut options, &mut matches).show(ui);
+        seen.set(matches.current());
+    });
+    fixture.settle().key(Key::Tab, Modifiers::NONE).settle();
+    let start = current.get().expect("a match is current");
+    // With three matches a step on and a step back lead to different ones.
+    let at = |offset: usize| Some((start + offset) % 3);
+    fixture.frame(vec![key_press(Key::Enter, Modifiers::NONE), Event::ModifiersChanged(Modifiers::SHIFT)]).settle();
+    assert_eq!(current.get(), at(1), "Enter steps to the next match when Shift goes down after it");
+    fixture.frame(vec![key_press(Key::Enter, Modifiers::SHIFT), Event::ModifiersChanged(Modifiers::NONE)]).settle();
+    assert_eq!(current.get(), at(0), "Shift+Enter steps to the previous match when Shift comes up after it");
 }

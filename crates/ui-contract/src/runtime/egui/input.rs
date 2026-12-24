@@ -1812,6 +1812,17 @@ pub(crate) fn step_key_pressed(ctx: &Context) -> bool {
     ctx.input(|input| [Key::ArrowUp, Key::ArrowDown, Key::PageUp, Key::PageDown].into_iter().any(|key| input.key_pressed(key)))
 }
 
+/// The modifiers of the last Enter pressed this pass that `submits` takes, as the press's own event carries them. The
+/// frame's modifiers can disagree with the Enter when one goes down or comes up after it in the same pass.
+pub(crate) fn submitting_enter(ctx: &Context, submits: impl Fn(&Mods) -> bool) -> Option<Mods> {
+    let os = crate::runtime::windows::os_of(ctx);
+    let enter = |event: &Event| match event {
+        Event::Key { key: Key::Enter, pressed: true, modifiers, .. } => Some(Mods::from_egui(modifiers, os)),
+        _ => None,
+    };
+    ctx.input(|input| input.events.iter().rev().filter_map(enter).find(submits))
+}
+
 /// Removes this pass's presses of `key` with no Ctrl, Cmd or Alt held from the input events; returns whether there
 /// was one. A chord with those modifiers is a shortcut, not a line edit, and stays.
 pub(crate) fn take_line_key(ctx: &Context, key: Key) -> bool {

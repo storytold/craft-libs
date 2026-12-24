@@ -1002,7 +1002,7 @@ fn restore_kept_selection(ctx: &Context, widget: Id, kept: Option<(usize, usize)
     }
 }
 
-/// The modifiers held in this pass, which are the Enter press's.
+/// The modifiers held as this pass's input ends.
 fn held_mods(ctx: &Context) -> Mods {
     let os = crate::runtime::windows::os_of(ctx);
     ctx.input(|input| Mods::from_egui(&input.modifiers, os))
@@ -1449,17 +1449,18 @@ pub(crate) fn run(state: &mut TextState, mut input: AdapterIn<'_>) -> AdapterOut
         && state.preedit.is_none()
         && state.draft.is_some()
         && (key_steps() || wheel_steps() || other_steps());
-    // `entered` is any Enter; which chord submits a multi-line text is decided here, from the held modifiers. Under
-    // `Enter` the widget broke no line on a submitting chord (`text_edit::show` gives it Shift+Enter alone).
+    // `entered` is any Enter; which chord submits a multi-line text is decided here, from the modifiers it was pressed
+    // with. Under `Enter` the widget broke no line on a submitting chord (`text_edit::show` gives it Shift+Enter alone).
     let submit_key = input.options.submit_key;
-    let submitted = (shown.entered && shown.focused).then(|| held_mods(ctx)).filter(|mods| {
+    let submits = |mods: &Mods| {
         !input.options.multiline()
             || (input.options.submits
                 && match submit_key {
                     SubmitKey::CommandEnter => mods.cmd,
                     SubmitKey::Enter => !mods.shift,
                 })
-    });
+    };
+    let submitted = (shown.entered && shown.focused).then(|| egui_input::submitting_enter(ctx, submits)).flatten();
     if let Some(mods) = submitted {
         state.end = Some(End::Submit);
         state.submit_mods = mods;
