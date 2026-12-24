@@ -97,6 +97,8 @@ pub(crate) mod wheel_shift_page;
 
 pub(crate) mod wheel_turn;
 
+pub(crate) mod zoom_lent_out_drag;
+
 pub(crate) mod zoom_shift_fill;
 
 pub(crate) mod zoom_scheme;

@@ -944,6 +944,12 @@ impl ZoomTool {
         self.out != (mods.alt && !self.lent)
     }
 
+    /// Whether the press in progress is a rectangle drag of a lent Zoom Out: it shows no rectangle, and its release
+    /// steps out once about the press point, however far and in whatever direction the pointer went.
+    fn steps_out_on_release(&self) -> bool {
+        self.lent && self.out && self.drag.as_ref().is_some_and(|drag| drag.rect().is_some())
+    }
+
     /// One pass of a press in progress, with the pointer at `at`: the hold zooms once past its delay (and then the
     /// drag has nothing to do), else the drag scrubs or moves the rectangle's corner. The hold runs on the pass clock
     /// in `each_pass` only ([`HoldPass::Pass`]); a `drag` call ([`HoldPass::Move`]) leaves it as the pass left it.
@@ -1012,7 +1018,7 @@ impl ZoomTool {
     /// (Scrubby Zoom off). The sides are measured along the screen, so a turned view reads them as drawn. A press held
     /// still that zooms has no rectangle to size.
     fn show_readout(&self, cx: &mut ToolContext<'_>) {
-        if self.hold.is_some() {
+        if self.hold.is_some() || self.steps_out_on_release() {
             return;
         }
         let (Some(rect), Some(space)) = (self.drag.as_ref().and_then(ZoomDrag::rect), cx.space()) else { return };
@@ -1211,6 +1217,7 @@ impl CanvasTool for ZoomTool {
     }
 
     fn release(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
+        let steps_out = self.steps_out_on_release();
         let (Some((start, _, anchor)), Some(drag), Some(space)) = (self.press.take(), self.drag.take(), cx.space()) else { return };
         let hold = self.hold.take();
         let Some(document) = space.document_bounds() else { return };
@@ -1255,6 +1262,12 @@ impl CanvasTool for ZoomTool {
         }
         // The first scrub sample zooms nothing, so undo the interrupted hold before passing it the release.
         let mut view = if interrupted { start } else { space.view };
+        if steps_out {
+            let next = scheme.step(zoom::device(&view, ppp), -1, size);
+            zoom::anchor(&mut view, anchor, start.to_doc(anchor), next, ppp);
+            cx.set_view(view);
+            return;
+        }
         let mut drag = drag;
         // Shift held at the release fills the view with the rectangle.
         drag.fill(pointer.mods.shift);
@@ -1277,6 +1290,9 @@ impl CanvasTool for ZoomTool {
 
     /// The zoom rectangle while drawn.
     fn paint(&self, _draw: &Draw<'_>, cx: &ToolContext<'_>) {
+        if self.steps_out_on_release() {
+            return;
+        }
         let Some(rect) = self.drag.as_ref().and_then(ZoomDrag::rect) else { return };
         let corners = [rect.left_top(), rect.right_top(), rect.right_bottom(), rect.left_bottom()];
         cx.marching_ants(&corners, true);
