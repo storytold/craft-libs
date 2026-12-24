@@ -285,6 +285,19 @@ impl RowHeight {
     }
 }
 
+/// What Tab and Shift+Tab in an open rename do at an item (`Collection::rename_tab`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum RenameTab {
+    /// They pass the item.
+    Skip,
+    /// They select the item and open its rename field.
+    Rename,
+    /// They select the item and open no field: the walk ends there. Shift+Tab with no item to stop at above goes to the
+    /// last such item (a layer stack's Background).
+    Select,
+}
+
 /// What a collection reads from the app: plain data. A new builder's name is added to the forwarder list in
 /// `crates/ui-macros/src/props.rs`, so the components that embed these props forward it.
 #[derive(Clone, Debug)]

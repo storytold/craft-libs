@@ -285,6 +285,7 @@ pub struct LayersPanel<'a, T: LayerTree> {
     effects_parts: bool,
     eye_alt: EyeAlt,
     rename_on: RenameOn,
+    rename_tab_selects: bool,
     label_colors: Option<&'a [LabelColor]>,
     reveal: Option<(T::Id, Groups)>,
     rename: Option<LayerRowKey<T::Id>>,
@@ -387,6 +388,7 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
             effects_parts: true,
             eye_alt: EyeAlt::default(),
             rename_on: RenameOn::default(),
+            rename_tab_selects: false,
             label_colors: None,
             reveal: None,
             rename: None,
@@ -595,6 +597,14 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
         self
     }
 
+    /// Tab and Shift+Tab in a layer's name field commit, select the next layer below or above and open its field. They
+    /// pass hidden layers. The Background is selected without a field, and Shift+Tab on the top layer goes to it. Off,
+    /// the default, they open the field of the next renamable row and keep the selection.
+    pub fn rename_tab_selects(mut self, on: bool) -> Self {
+        self.rename_tab_selects = on;
+        self
+    }
+
     /// The label colours the eye's menu and the row menu's Label Color submenu offer after "None", in this order;
     /// `LabelColor::ALL` without it.
     pub fn label_colors(mut self, colors: &'a [LabelColor]) -> Self {
@@ -689,6 +699,7 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
             effects_parts,
             eye_alt,
             rename_on,
+            rename_tab_selects,
             label_colors,
             reveal,
             rename,
@@ -728,6 +739,7 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
             effects_parts,
             eye_alt,
             rename_on,
+            rename_tab_selects,
             label_colors: label_colors.unwrap_or(&LabelColor::ALL),
             held: craft_ui::runtime::pointer::mods(ui.ctx()),
             look,

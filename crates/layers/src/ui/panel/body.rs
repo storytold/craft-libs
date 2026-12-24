@@ -12,8 +12,8 @@ use rows::{RevealPlan, list_selection};
 use craft_behavior::{ColumnWidth, CopyKeys, IconId};
 use craft_keymap::Mods;
 use craft_ui::contract::{
-    Bind, CollectionEvent, ColumnSpec, DropAt, DropKind, DropPlace, ListDrag, PendingDrop, Politeness, Props as _, ReorderRule, RowAlign, Show as _,
-    ShowCollection as _, ShowContainer as _, ToggleColumn, announce,
+    Bind, CollectionEvent, ColumnSpec, DropAt, DropKind, DropPlace, ListDrag, PendingDrop, Politeness, Props as _, RenameTab, ReorderRule, RowAlign,
+    Show as _, ShowCollection as _, ShowContainer as _, ToggleColumn, announce,
 };
 use craft_ui::display::Text;
 use craft_ui::layout_components::Row;
@@ -107,6 +107,18 @@ pub(super) fn show_body<T: LayerTree>(
             accepts_part_drop(tree, list_id, drag, at)
         }))
         .edge_press(Mods::ALT, |above: &LayerRowKey<T::Id>, below: &LayerRowKey<T::Id>| clip_cursor(tree, above, below));
+    if cx.rename_tab_selects {
+        list = list.rename_tab(|key| match key {
+            LayerRowKey::Layer(id) => match tree.info(id) {
+                info if !info.visible => RenameTab::Skip,
+                info if info.background => RenameTab::Select,
+                info if info.renamable => RenameTab::Rename,
+                _ => RenameTab::Skip,
+            },
+            sub if sub_row_of(tree, sub).is_some_and(|row| row.renamable) => RenameTab::Rename,
+            _ => RenameTab::Skip,
+        });
+    }
     if let Some(drops) = cx.drops {
         list = drops.kinds(list, &host_place);
     }

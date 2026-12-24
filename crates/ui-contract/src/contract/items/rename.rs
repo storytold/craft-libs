@@ -1,8 +1,9 @@
 //! Renaming an item: the rename field opened by the rename command or by `request_rename`.
 
+use super::lead::PickBy;
 use super::request;
 use super::{ItemsHooks, Renaming};
-use crate::contract::collection::{CollectionEvent, LeadSource, Rename};
+use crate::contract::collection::{CollectionEvent, LeadSource, Rename, RenameTab};
 use crate::contract::{Collection, Cx};
 use crate::runtime::focus;
 use craft_behavior::{EditEvent, ItemLayout as _, Mixed};
@@ -109,21 +110,27 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                 self.refocus = true;
             }
         }
-        let Some(key) = request::take_rename::<C::Key>(&cx.core.ctx, cx.core.id) else { return };
+        let Some((key, picks)) = request::take_rename::<C::Key>(&cx.core.ctx, cx.core.id) else { return };
         // The app applies the commit after this pass, and the field shown now holds the edit it ended. A start of the
         // same item waits for the next pass, whose field is a new one over the name the app then gives.
         if committed.as_ref() == Some(&key) {
-            request::request_rename(&cx.core.ctx, cx.core.id, &key);
+            let again = if picks { request::request_pick } else { request::request_rename };
+            again(&cx.core.ctx, cx.core.id, &key);
             return;
         }
         // An item in a closed group has no editor, so the request opens no rename and leaves the lead where it is.
         if let Some(at) = self.index_of(&key)
             && layout.shown(at)
-            && self.can_rename_at(comp, at)
+            && (self.can_rename_at(comp, at) || (picks && self.pickable(at)))
         {
             self.move_lead(at, LeadSource::Keys);
             self.reveal_with(layout, at);
-            self.begin_rename(comp, cx, at);
+            if picks {
+                self.pick_by(comp, at, false, false, PickBy::Keys);
+            }
+            if self.can_rename_at(comp, at) && !(picks && comp.rename_tab(&key) == Some(RenameTab::Select)) {
+                self.begin_rename(comp, cx, at);
+            }
         }
     }
 }

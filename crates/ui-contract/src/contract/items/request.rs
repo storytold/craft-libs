@@ -9,6 +9,8 @@ use egui::{Context, Id};
 enum Ask<K> {
     /// Open the rename field of this item.
     Start(K),
+    /// Select this item, and open its rename field where it can be renamed: Tab in the rename of another one.
+    Pick(K),
     /// End the open rename without a rename.
     Cancel,
     /// End the open rename with the typed name.
@@ -49,6 +51,15 @@ pub fn request_rename<K: Clone + Send + Sync + 'static>(ctx: &Context, collectio
     });
 }
 
+/// Asks `collection` to select the item `key` at its next item step and to open its rename field where it can be renamed.
+/// It replaces and is replaced as [`request_rename`] is.
+pub(super) fn request_pick<K: Clone + Send + Sync + 'static>(ctx: &Context, collection: Id, key: &K) {
+    post::<K>(ctx, "request_rename", |requests| {
+        requests.retain(|(id, ask)| *id != collection || matches!(ask, Ask::Commit));
+        requests.push((collection, Ask::Pick(key.clone())));
+    });
+}
+
 /// Cancels the collection's rename and withdraws any start it has not taken yet. A later start replaces this request.
 pub fn cancel_rename<K: Clone + Send + Sync + 'static>(ctx: &Context, collection: Id) {
     post::<K>(ctx, "cancel_rename", |requests| {
@@ -65,7 +76,7 @@ pub fn cancel_rename<K: Clone + Send + Sync + 'static>(ctx: &Context, collection
 /// refuses the name, the current draft stays open and the paired start is dropped.
 pub fn commit_rename<K: Clone + Send + Sync + 'static>(ctx: &Context, collection: Id) {
     post::<K>(ctx, "commit_rename", |requests| {
-        requests.retain(|(id, ask)| *id != collection || matches!(ask, Ask::Start(_)));
+        requests.retain(|(id, ask)| *id != collection || matches!(ask, Ask::Start(_) | Ask::Pick(_)));
         requests.push((collection, Ask::Commit));
     });
 }
@@ -78,10 +89,11 @@ pub(super) fn take_commit_rename<K: Send + Sync + 'static>(ctx: &Context, collec
     take::<K>(ctx, collection, |ask| matches!(ask, Ask::Commit)).is_some()
 }
 
-/// The rename request addressed to `collection`, once.
-pub(super) fn take_rename<K: Send + Sync + 'static>(ctx: &Context, collection: Id) -> Option<K> {
-    match take::<K>(ctx, collection, |ask| matches!(ask, Ask::Start(_)))? {
-        Ask::Start(key) => Some(key),
+/// The rename request addressed to `collection`, once, and whether it selects the item too.
+pub(super) fn take_rename<K: Send + Sync + 'static>(ctx: &Context, collection: Id) -> Option<(K, bool)> {
+    match take::<K>(ctx, collection, |ask| matches!(ask, Ask::Start(_) | Ask::Pick(_)))? {
+        Ask::Start(key) => Some((key, false)),
+        Ask::Pick(key) => Some((key, true)),
         Ask::Cancel | Ask::Commit => None,
     }
 }
@@ -100,7 +112,7 @@ fn take<K: Send + Sync + 'static>(ctx: &Context, collection: Id, kind: impl Fn(&
 pub(super) fn peek_rename<K: Clone + Send + Sync + 'static>(ctx: &Context, collection: Id) -> Option<K> {
     store::Service::<RenameRequests<K>>::run(ctx, |requests| {
         requests.0.iter().find_map(|(id, ask)| match ask {
-            Ask::Start(key) if *id == collection => Some(key.clone()),
+            Ask::Start(key) | Ask::Pick(key) if *id == collection => Some(key.clone()),
             _ => None,
         })
     })

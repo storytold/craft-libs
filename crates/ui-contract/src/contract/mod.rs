@@ -70,7 +70,7 @@ pub use collection::{
     ActivateOn, BarZoom, CollectionEvent, CollectionProps, CollectionResponse, ColumnAlign, ColumnEvent, ColumnKind, ColumnLayout, ColumnRemove,
     ColumnRequest, ColumnSort, ColumnSpec, ContextMenuRequest, DragPayload, DragPicture, DragScope, DragSelection, DropAt, DropKind, DropPayload,
     DropPlace, EdgePress, HeaderMenuRequest, HoverKeys, HoverLead, ItemKeys, LeadOnOpen, LeadSource, Line, ListDrag, OpenChange, PendingDrop, Rename,
-    ReorderMove, ReorderRule, RowHeight, RowPressed, RowPreview, RowState, SelectMode, ShownRow, SpaceAction, ToggleColumn, ToggleEdit,
+    RenameTab, ReorderMove, ReorderRule, RowHeight, RowPressed, RowPreview, RowState, SelectMode, ShownRow, SpaceAction, ToggleColumn, ToggleEdit,
 };
 #[doc(hidden)]
 pub use container::InBar;
@@ -856,6 +856,12 @@ pub trait Collection: Component + HasProps + Meta<Shape = shape::Items> {
     /// Whether the item `key` may be renamed; a rename request on another item does nothing.
     fn can_rename(&self, _key: &Self::Key) -> bool {
         true
+    }
+
+    /// What Tab and Shift+Tab in an open rename do at the item `key`: they commit, select the next item to stop at and go
+    /// on there. `None`, the default, keeps the selection and opens the field of the next renamable item.
+    fn rename_tab(&self, _key: &Self::Key) -> Option<RenameTab> {
+        None
     }
 
     /// Whether the section `key` may use the collection's rename lifecycle, while remaining outside selection.
