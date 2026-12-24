@@ -824,7 +824,8 @@ fn a_drag_that_leans_the_box_reads_its_skew_angle() {
         let start = h.screen(from);
         frame(&mut h, vec![pointer::moved(start)]);
         frame(&mut h, vec![pointer::press(start)]);
-        let texts = |h: &Harness| h.fixture.texts().iter().map(|run| run.text.clone()).collect::<Vec<_>>();
+        // The decimal mark is the system's.
+        let texts = |h: &Harness| h.fixture.texts().iter().map(|run| run.text.replace(',', ".")).collect::<Vec<_>>();
         frame(&mut h, vec![pointer::moved(start + by(dx / 2.0, dy / 2.0))]);
         let halfway = texts(&h);
         frame(&mut h, vec![pointer::moved(start + by(dx, dy))]);
