@@ -16,6 +16,7 @@ pub mod corners;
 pub mod curvature;
 pub mod hit;
 pub mod path;
+pub mod pen;
 pub mod projective;
 pub mod recognize;
 pub mod shapes;
