@@ -104,6 +104,12 @@ pub trait AtomicFs {
     fn sync(&self, file: &File) -> io::Result<()>;
     /// Rename `from` over `to`, replacing it atomically.
     fn rename(&self, from: &Path, to: &Path) -> io::Result<()>;
+    /// Rename `from` to `to` in one step that never replaces a file: fails with `AlreadyExists`
+    /// when `to` exists. Any other error leaves both names as they were, and the write goes on with
+    /// [`AtomicFs::hard_link`]. The default returns `Unsupported`.
+    fn rename_new(&self, _from: &Path, _to: &Path) -> io::Result<()> {
+        Err(io::Error::from(io::ErrorKind::Unsupported))
+    }
     /// Give the file `from` the second name `to`; fails with `AlreadyExists` when `to` exists.
     fn hard_link(&self, from: &Path, to: &Path) -> io::Result<()>;
     /// Host location reported by the Linux document portal for a file at `path`.
@@ -171,6 +177,25 @@ impl AtomicFs for RealFs {
         std::fs::rename(from, to)
     }
 
+    fn rename_new(&self, from: &Path, to: &Path) -> io::Result<()> {
+        // Android is left out: its app sandbox ends a process for a system call it does not list.
+        #[cfg(any(target_os = "linux", target_vendor = "apple"))]
+        {
+            use rustix::fs::{CWD, RenameFlags, renameat_with};
+            // `RENAME_NOREPLACE`, `RENAME_EXCL` on Apple platforms.
+            Ok(renameat_with(CWD, from, CWD, to, RenameFlags::NOREPLACE)?)
+        }
+        #[cfg(windows)]
+        {
+            craft_win32::security::rename_new(&long_path(from)?, &long_path(to)?)
+        }
+        #[cfg(not(any(target_os = "linux", target_vendor = "apple", windows)))]
+        {
+            let _ = (from, to);
+            Err(io::Error::from(io::ErrorKind::Unsupported))
+        }
+    }
+
     fn hard_link(&self, from: &Path, to: &Path) -> io::Result<()> {
         std::fs::hard_link(from, to)
     }
@@ -212,6 +237,42 @@ impl AtomicFs for RealFs {
     fn set_group(&self, file: &File, gid: u32) -> io::Result<()> {
         std::os::unix::fs::fchown(file, None, Some(gid))
     }
+}
+
+/// `path` in the form a Windows call takes at any length, as the `std::fs` functions pass it: a path
+/// near the 260-character limit is made absolute and gets the prefix `\\?\`. A shorter one, and one
+/// that has such a prefix, stays as it is.
+#[cfg(windows)]
+fn long_path(path: &Path) -> io::Result<PathBuf> {
+    use std::os::windows::ffi::OsStrExt;
+    use std::path::{Component, Prefix};
+    /// The limit for a folder: 260 less an 8.3 file name.
+    const LONGEST: usize = 248;
+    let full = std::path::absolute(path)?;
+    if full.as_os_str().encode_wide().count() < LONGEST {
+        return Ok(path.to_path_buf());
+    }
+    let mut parts = full.components();
+    let mut long = match parts.next() {
+        Some(Component::Prefix(prefix)) => match prefix.kind() {
+            Prefix::Disk(_) => {
+                let mut start = std::ffi::OsString::from(r"\\?\");
+                start.push(prefix.as_os_str());
+                start
+            }
+            Prefix::UNC(server, share) => {
+                let mut start = std::ffi::OsString::from(r"\\?\UNC\");
+                start.push(server);
+                start.push(r"\");
+                start.push(share);
+                start
+            }
+            _ => return Ok(full),
+        },
+        _ => return Ok(full),
+    };
+    long.push(parts.as_path());
+    Ok(PathBuf::from(long))
 }
 
 /// Flush `file` to stable storage (`sync_all`).
@@ -474,7 +535,7 @@ fn replace_with_options(
         check_writable(&target).map_err(|e| read_only_error(e, path))?;
     }
 
-    let tmp = match stage(fs, (&dir, identity), &name, path, existing.as_ref().map(|m| (target.as_path(), m)), options, fill)? {
+    let tmp = match stage(fs, (&dir, identity, retry), &name, path, existing.as_ref().map(|m| (target.as_path(), m)), options, fill)? {
         (tmp, None) => tmp,
         (tmp, Some(refused)) => {
             // The stage is in the system's temporary folder, outside `dir`.
@@ -724,7 +785,7 @@ mod acl;
 /// in the replaced file's group, so they never open the file to a group that was not granted
 /// them. A name something already has (a leftover file, a link, a folder) is skipped, never
 /// opened, so nothing planted there receives or redirects the write. When any step fails, the
-/// temporary file is removed as [`remove_stage`] removes it.
+/// temporary file is removed as [`remove_stage`] removes it, with `cleanup` retries.
 ///
 /// With `options.copy_when_refused`, a `dir` that refuses the temporary file for a reason other
 /// than a missing folder or a full volume gets it in the system's temporary folder instead. That
@@ -732,7 +793,7 @@ mod acl;
 /// then the error `dir` gave, and the caller copies the stage into the file.
 fn stage(
     fs: &dyn AtomicFs,
-    (dir, folder): (&Path, Option<FolderIdentity>),
+    (dir, folder, cleanup): (&Path, Option<FolderIdentity>, RenameRetry),
     name: &str,
     path: &Path,
     replaced: Option<(&Path, &std::fs::Metadata)>,
@@ -811,7 +872,7 @@ fn stage(
             reason = "File has no drop glue on wasm32-unknown-unknown; on other targets the drop closes it before the next step"
         )]
         drop(file);
-        let stage = Stage { path: tmp, identity: staged };
+        let stage = Stage { path: tmp, identity: staged, cleanup };
         if written.is_err() {
             // A stage in the system's temporary folder is not in `dir`.
             remove_stage(fs, dir, &stage, if refused.is_some() { None } else { folder });
@@ -821,10 +882,12 @@ fn stage(
     Err(io::Error::new(io::ErrorKind::AlreadyExists, format!("{}: could not create a temporary file", dir.display())))
 }
 
-/// A flushed temporary file: its path and, on Unix, its device and inode.
+/// A flushed temporary file: its path, on Unix its device and inode, and how often its removal is
+/// tried again while another program holds it.
 struct Stage {
     path: PathBuf,
     identity: Option<FolderIdentity>,
+    cleanup: RenameRetry,
 }
 
 /// The device and inode in `metadata` on Unix; elsewhere the placeholder, when there is metadata.
@@ -845,11 +908,16 @@ fn file_identity(metadata: Option<&std::fs::Metadata>) -> Option<FolderIdentity>
 /// itself with the same identity. A stage in a folder that was moved or replaced stays where it
 /// is, so a file of the same name in the replacement folder is never removed. Windows has no
 /// identity here; there a checked write holds the folder with [`pin_folder`], so it cannot be
-/// replaced.
+/// replaced. A removal refused because another program holds the file ([`is_held`]) is tried again
+/// as `stage.cleanup` says, with the same check before each attempt.
 fn remove_stage(fs: &dyn AtomicFs, dir: &Path, stage: &Stage, folder: Option<FolderIdentity>) {
-    if file_identity(std::fs::symlink_metadata(&stage.path).ok().as_ref()) == stage.identity && folder_still_here(dir, folder) {
-        let _ = fs.remove(&stage.path);
-    }
+    let _ = retry_while(is_held, stage.cleanup, || {
+        if file_identity(std::fs::symlink_metadata(&stage.path).ok().as_ref()) == stage.identity && folder_still_here(dir, folder) {
+            fs.remove(&stage.path)
+        } else {
+            Ok(())
+        }
+    });
 }
 
 fn folder_still_here(dir: &Path, folder: Option<FolderIdentity>) -> bool {
@@ -939,7 +1007,7 @@ fn stage_elsewhere(fs: &dyn AtomicFs, elsewhere: bool, refused: &io::Error, name
 /// recovery files stay. A failed copy into a created `target` is removed only while it is still
 /// the file at that name.
 ///
-/// A missing `target` is created as [`write_new`] creates a file where hard links fail, never
+/// A missing `target` is created as [`write_new`] creates a file where it has to copy, never
 /// replacing a file that appeared in the meantime, and locked like an existing one before the copy. It takes the stage's mode where that differs,
 /// so a file staged in the system's folder starts owner-only. When a file appeared in the meantime,
 /// or another writer wrote into the created file first, the new content stays and the error names
@@ -1578,6 +1646,8 @@ fn read_xattr_value(
 }
 
 /// Exclusively creates and writes `path` with normal OS permissions, without replacing existing files.
+/// The file appears whole, except on a volume with neither a rename that refuses to replace a file
+/// nor hard links: there a reader can see it while it is written.
 /// Use [`WriteOptions`] for private data.
 pub fn write_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
     write_new_with(path, |f| write_bytes(f, bytes))
@@ -1599,8 +1669,10 @@ pub fn write_new_custom(fs: &dyn AtomicFs, path: &Path, bytes: &[u8]) -> io::Res
 }
 
 /// [`write_new_with`] with `check`, called before creating the temporary file and, after filling
-/// and flushing it, right before creating the hard link. On volumes without hard links, `check`
-/// is called again right before creating the destination for the copy. Once the copy starts,
+/// and flushing it, right before each attempt to rename it (a held file retries the rename on
+/// Windows). Where that rename, which refuses to replace a file, fails for another reason than an
+/// existing file, `check` is called again right before creating the hard link, and without hard
+/// links once more right before creating the destination for the copy. Once the copy starts,
 /// `check` does not stop it. A check error removes any temporary file, leaves the destination
 /// unchanged, and is returned unchanged. As in [`atomic_write_checked`], `check` gets the target
 /// with its folder's links resolved, and removing the temporary file is best effort.
@@ -1609,13 +1681,13 @@ pub fn write_new_checked(path: &Path, write_fn: impl FnOnce(&mut File) -> io::Re
 }
 
 /// The create path behind every `write_new*` function: stage the content beside the target,
-/// then give it the target's name with a hard link, which fails rather than replace a file that
-/// appeared in the meantime. Volumes without hard links get a copy into a newly created file.
+/// then give it the target's name as [`place_new`] does, never replacing a file that appeared in
+/// the meantime.
 fn create(fs: &dyn AtomicFs, path: &Path, fill: impl FnOnce(&mut File) -> io::Result<()>) -> io::Result<()> {
     create_with_options(fs, path, NewFilePermissions::default(), fill, None)
 }
 
-/// `check` is called as in [`replace_with_options`], the second time right before the link.
+/// `check` is called as in [`replace_with_options`], after staging by [`place_new`].
 fn create_with_options(
     fs: &dyn AtomicFs,
     path: &Path,
@@ -1633,38 +1705,109 @@ fn create_with_options(
     }
 
     let options = WriteOptions::default().with_new_file_permissions(new_permissions);
-    let (tmp, _) = stage(fs, (&dir, identity), &name, path, None, options, fill)?;
-    if let Err(e) = run_check(check, &dir, &target, identity) {
+    let (tmp, _) = stage(fs, (&dir, identity, RenameRetry::platform()), &name, path, None, options, fill)?;
+    let placed = place_new(fs, &tmp.path, &dir, &target, new_permissions, identity, check);
+    if !matches!(placed, Ok(Placed::Renamed)) {
         remove_stage(fs, &dir, &tmp, identity);
-        return Err(e);
     }
-
-    // Where hard links fail, the copy creates the file: checked again right before it.
-    let mut refused = None;
-    let placed = match fs.hard_link(&tmp.path, &target) {
-        Err(e) if e.kind() != io::ErrorKind::AlreadyExists => match run_check(check, &dir, &target, identity) {
-            Ok(()) => copy_new(fs, &tmp.path, &dir, &target, new_permissions, identity),
-            Err(e) => {
-                refused = Some(e);
-                Ok(())
-            }
-        },
-        linked => linked,
-    };
-    remove_stage(fs, &dir, &tmp, identity);
-    if let Some(e) = refused {
-        return Err(e);
-    }
-    if let Err(e) = placed {
-        // A file that appeared in the meantime is someone else's and stays as it is.
-        let existed = e.kind() == io::ErrorKind::AlreadyExists;
-        return Err(write_error(e, path, &dir, existed));
+    match placed {
+        Ok(Placed::Renamed | Placed::StageLeft) => {}
+        Ok(Placed::Refused(e)) => return Err(e),
+        Err(e) => {
+            // A file that appeared in the meantime is someone else's and stays as it is.
+            let existed = e.kind() == io::ErrorKind::AlreadyExists;
+            return Err(write_error(e, path, &dir, existed));
+        }
     }
 
     let publication = check_portal_publication(fs, path, &target);
     // As in `replace_with_options`, a checked write reports the file it wrote.
     let written_path = if check.is_some() { &target } else { path };
     sync_written_dir(fs, &dir, written_path, pin.as_ref().map(|p| (p, identity)), publication)
+}
+
+/// How [`place_new`] ended without a file system error.
+enum Placed {
+    /// The stage has the target's name; nothing is left at the stage's.
+    Renamed,
+    /// The target is whole, and the stage is still at its own name.
+    StageLeft,
+    /// The caller's check refused the target with this error; the target was not created.
+    Refused(io::Error),
+}
+
+/// Give the flushed stage at `tmp` the name `target`, never replacing a file that has it: that is
+/// an `AlreadyExists` error. The first of these the volume supports does it:
+///
+/// 1. [`AtomicFs::rename_new`], tried again on Windows while another program holds the stage.
+/// 2. A hard link.
+/// 3. A copy into a newly created file, which a reader can see before it is whole.
+///
+/// A stage that a network share marked hidden for its leading dot is not renamed, since the mark
+/// could stay with the file under its new name.
+fn place_new(
+    fs: &dyn AtomicFs,
+    tmp: &Path,
+    dir: &Path,
+    target: &Path,
+    permissions: NewFilePermissions,
+    folder: Option<FolderIdentity>,
+    check: Option<Check<'_>>,
+) -> io::Result<Placed> {
+    // Checked before every attempt; a refusal is never retried.
+    let hidden = marked_hidden(tmp);
+    let mut refused = None;
+    let renamed = retry_while(is_held, RenameRetry::platform(), || match run_check(check, dir, target, folder) {
+        Ok(()) if hidden => Err(io::Error::from(io::ErrorKind::Unsupported)),
+        Ok(()) => fs.rename_new(tmp, target),
+        Err(e) => {
+            refused = Some(e);
+            Ok(())
+        }
+    });
+    if let Some(e) = refused {
+        return Ok(Placed::Refused(e));
+    }
+    match renamed {
+        Ok(()) => return Ok(Placed::Renamed),
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => return Err(e),
+        // The system has no such rename: nothing was tried since the check above.
+        Err(e) if e.kind() == io::ErrorKind::Unsupported => {}
+        Err(_) => {
+            if let Err(e) = run_check(check, dir, target, folder) {
+                return Ok(Placed::Refused(e));
+            }
+        }
+    }
+    match fs.hard_link(tmp, target) {
+        Err(e) if e.kind() != io::ErrorKind::AlreadyExists => {}
+        linked => return linked.map(|()| Placed::StageLeft),
+    }
+    if let Err(e) = run_check(check, dir, target, folder) {
+        return Ok(Placed::Refused(e));
+    }
+    copy_new(fs, tmp, dir, target, permissions, folder).map(|()| Placed::StageLeft)
+}
+
+/// Whether the file at `path` has the hidden flag (Windows, macOS). Elsewhere there is none.
+fn marked_hidden(path: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_HIDDEN: u32 = 0x2;
+        std::fs::symlink_metadata(path).is_ok_and(|m| m.file_attributes() & FILE_ATTRIBUTE_HIDDEN != 0)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::macos::fs::MetadataExt;
+        const UF_HIDDEN: u32 = 0x8000;
+        std::fs::symlink_metadata(path).is_ok_and(|m| m.st_flags() & UF_HIDDEN != 0)
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        let _ = path;
+        false
+    }
 }
 
 /// Copy `tmp` into `target`, which must not exist yet, and flush it. A partly written `target` is
@@ -1700,7 +1843,10 @@ fn fill_new(
 ) -> io::Result<()> {
     #[cfg(not(unix))]
     let _ = permissions;
-    let created = Stage { path: target.to_path_buf(), identity: file_identity(to.metadata().ok().as_ref()) };
+    // Removed in one attempt: on Windows another program's file at the name looks the same by the
+    // time of a second one.
+    let once = RenameRetry { attempts: 0, first_delay_ms: 0 };
+    let created = Stage { path: target.to_path_buf(), identity: file_identity(to.metadata().ok().as_ref()), cleanup: once };
     let copied = File::open(tmp).and_then(|mut from| {
         #[cfg(unix)]
         let final_permissions = {
@@ -1765,12 +1911,17 @@ const MAX_RETRY_DELAY_MS: u64 = 200;
 
 /// Retries an operation with exponential backoff while it fails because another process holds
 /// the file: `PermissionDenied`, or on Windows a sharing or lock violation.
-pub fn retry_rename(retry: RenameRetry, mut rename: impl FnMut() -> io::Result<()>) -> io::Result<()> {
+pub fn retry_rename(retry: RenameRetry, rename: impl FnMut() -> io::Result<()>) -> io::Result<()> {
+    retry_while(is_transient_lock, retry, rename)
+}
+
+/// [`retry_rename`] for the errors `transient` accepts.
+fn retry_while(transient: fn(&io::Error) -> bool, retry: RenameRetry, mut operation: impl FnMut() -> io::Result<()>) -> io::Result<()> {
     let mut delay = retry.first_delay_ms.min(MAX_RETRY_DELAY_MS);
     let mut left = retry.attempts;
     loop {
-        match rename() {
-            Err(e) if is_transient_lock(&e) && left > 0 => {
+        match operation() {
+            Err(e) if transient(&e) && left > 0 => {
                 left -= 1;
                 sleep_ms(delay);
                 delay = delay.saturating_mul(2).min(MAX_RETRY_DELAY_MS);
@@ -1781,9 +1932,15 @@ pub fn retry_rename(retry: RenameRetry, mut rename: impl FnMut() -> io::Result<(
 }
 
 fn is_transient_lock(e: &io::Error) -> bool {
+    e.kind() == io::ErrorKind::PermissionDenied || is_held(e)
+}
+
+/// Whether Windows refused the operation because another program has the file open or locked. A
+/// refusal by the folder's access rules is not one: trying again would not help.
+fn is_held(e: &io::Error) -> bool {
     const ERROR_SHARING_VIOLATION: i32 = 32;
     const ERROR_LOCK_VIOLATION: i32 = 33;
-    e.kind() == io::ErrorKind::PermissionDenied || (cfg!(windows) && matches!(e.raw_os_error(), Some(ERROR_SHARING_VIOLATION | ERROR_LOCK_VIOLATION)))
+    cfg!(windows) && matches!(e.raw_os_error(), Some(ERROR_SHARING_VIOLATION | ERROR_LOCK_VIOLATION))
 }
 
 #[cfg(not(target_arch = "wasm32"))]

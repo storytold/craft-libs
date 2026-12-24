@@ -38,6 +38,9 @@ fn assert_no_temp(dir: &Path) {
 
 const ORIGINAL: &[u8] = b"the user's precious original document";
 
+/// The Windows error for a file another program holds open.
+const SHARING_VIOLATION: i32 = 32;
+
 #[derive(Default)]
 struct Faulty {
     events: std::cell::RefCell<Vec<&'static str>>,
@@ -49,6 +52,13 @@ struct Faulty {
     /// Simulate a share that refuses every rename.
     refuse_renames: bool,
     refuse_hard_links: bool,
+    /// Offer the system's rename that refuses to replace a file; `locked_renames` applies to it.
+    exclusive_renames: bool,
+    /// Refuse this many removals, as while another program holds the file.
+    locked_removes: Cell<u32>,
+    /// Simulate a server that marks the stage hidden for its leading dot.
+    #[cfg(windows)]
+    hide_stages: bool,
     /// The portal entry and the host location it reports.
     portal_names: Option<(PathBuf, PathBuf)>,
     /// Internal recovery copies can have a different name on the host.
@@ -87,6 +97,11 @@ impl AtomicFs for Faulty {
         }
         if self.refuse_stage_in.as_deref().is_some_and(|d| path.parent() == Some(d)) && path.to_string_lossy().ends_with(".craft_tmp") {
             return Err(io::Error::new(self.stage_refusal.unwrap_or(io::ErrorKind::PermissionDenied), "injected: the share refuses new files"));
+        }
+        #[cfg(windows)]
+        if self.hide_stages && path.extension().is_some_and(|ext| ext == "craft_tmp") {
+            use std::os::windows::fs::OpenOptionsExt;
+            return OpenOptions::new().write(true).create_new(true).attributes(0x2).open(path);
         }
         let file = RealFs.create_new(path, permissions)?;
         #[cfg(unix)]
@@ -127,6 +142,17 @@ impl AtomicFs for Faulty {
         }
         RealFs.rename(from, to)
     }
+    fn rename_new(&self, from: &Path, to: &Path) -> io::Result<()> {
+        if !self.exclusive_renames {
+            return Err(io::Error::from(io::ErrorKind::Unsupported));
+        }
+        self.events.borrow_mut().push("rename_new");
+        if self.locked_renames.get() > 0 {
+            self.locked_renames.set(self.locked_renames.get() - 1);
+            return Err(io::Error::from_raw_os_error(SHARING_VIOLATION));
+        }
+        RealFs.rename_new(from, to)
+    }
     fn hard_link(&self, from: &Path, to: &Path) -> io::Result<()> {
         self.events.borrow_mut().push("hard_link");
         if self.refuse_hard_links {
@@ -136,6 +162,10 @@ impl AtomicFs for Faulty {
     }
     fn remove(&self, path: &Path) -> io::Result<()> {
         self.events.borrow_mut().push("remove");
+        if self.locked_removes.get() > 0 {
+            self.locked_removes.set(self.locked_removes.get() - 1);
+            return Err(io::Error::from_raw_os_error(SHARING_VIOLATION));
+        }
         RealFs.remove(path)
     }
     fn document_portal_host_path(&self, path: &Path) -> io::Result<Option<PathBuf>> {
@@ -228,6 +258,88 @@ fn a_failed_folder_flush_after_a_new_file_is_reported() {
     assert!(e.to_string().contains("may not survive a power loss"), "{e}");
     assert!(written_but_not_flushed(&e), "{e}");
     assert_eq!(std::fs::read(&p).unwrap(), b"created");
+    assert_no_temp(&d.0);
+}
+
+/// On a volume without hard links the stage itself gets the new file's name, so no reader finds a
+/// partly copied file there: the only file created is the stage.
+#[cfg(any(target_os = "linux", target_vendor = "apple", windows))]
+#[test]
+fn a_new_file_is_never_copied_in_where_the_system_renames_without_replacing() {
+    let d = TempDir::new("new-rename");
+    let p = d.0.join("doc.craft");
+    let fs = Faulty { exclusive_renames: true, refuse_hard_links: true, ..Default::default() };
+    write_new_custom(&fs, &p, b"created").unwrap();
+    assert_eq!(std::fs::read(&p).unwrap(), b"created");
+    let created: Vec<_> = fs.creations.borrow().iter().map(|(path, _)| path.clone()).collect();
+    assert!(!created.contains(&p), "{created:?}");
+    assert_no_temp(&d.0);
+}
+
+/// A file another program creates while the stage is written is kept, whichever way the volume
+/// offers to give the stage its name, and the stage is removed.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_new_file_never_replaces_one_created_while_it_was_staged() {
+    for (exclusive_renames, refuse_hard_links) in [(true, false), (false, false), (false, true)] {
+        let d = TempDir::new("new-raced");
+        let p = d.0.join("doc.craft");
+        let fs = Faulty { exclusive_renames, refuse_hard_links, ..Default::default() };
+        let e = WriteOptions::default()
+            .write_new_with_custom(&fs, &p, |f| {
+                std::fs::write(&p, ORIGINAL)?;
+                f.write_all(b"new")
+            })
+            .unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::AlreadyExists, "{e}");
+        assert_eq!(std::fs::read(&p).unwrap(), ORIGINAL, "renames {exclusive_renames}, no links {refuse_hard_links}");
+        assert_no_temp(&d.0);
+    }
+}
+
+/// Another program that holds the stage for a moment delays the new file instead of leaving the
+/// stage behind, both where the stage is renamed and where it is removed after a hard link.
+#[cfg(windows)]
+#[test]
+fn a_stage_held_for_a_moment_is_not_left_beside_a_new_file() {
+    for exclusive_renames in [true, false] {
+        let d = TempDir::new("new-held");
+        let p = d.0.join("doc.craft");
+        let fs = Faulty { exclusive_renames, locked_renames: Cell::new(1), locked_removes: Cell::new(1), ..Default::default() };
+        write_new_custom(&fs, &p, b"created").unwrap();
+        assert_eq!(std::fs::read(&p).unwrap(), b"created");
+        assert_eq!(fs.events.borrow().contains(&"hard_link"), !exclusive_renames, "{:?}", fs.events.borrow());
+        assert_no_temp(&d.0);
+    }
+}
+
+/// A path past the 260-character limit gets the rename too, not the copy.
+#[cfg(windows)]
+#[test]
+fn a_new_file_at_a_long_windows_path_is_renamed_into_place() {
+    let d = TempDir::new("new-long");
+    let folder = d.0.join("a".repeat(120)).join("b".repeat(120));
+    std::fs::create_dir_all(&folder).unwrap();
+    let p = folder.join("doc.craft");
+    let fs = Faulty { exclusive_renames: true, refuse_hard_links: true, ..Default::default() };
+    write_new_custom(&fs, &p, b"created").unwrap();
+    assert_eq!(std::fs::read(&p).unwrap(), b"created");
+    let created: Vec<_> = fs.creations.borrow().iter().map(|(path, _)| path.clone()).collect();
+    assert!(!created.contains(&p), "{created:?}");
+    assert_no_temp(&folder);
+}
+
+/// A server that marks the stage hidden for its leading dot does not get a hidden new file.
+#[cfg(windows)]
+#[test]
+fn a_new_file_does_not_keep_the_hidden_mark_of_its_stage() {
+    use std::os::windows::fs::MetadataExt;
+    let d = TempDir::new("new-hidden");
+    let p = d.0.join("doc.craft");
+    let fs = Faulty { exclusive_renames: true, refuse_hard_links: true, hide_stages: true, ..Default::default() };
+    write_new_custom(&fs, &p, b"created").unwrap();
+    assert_eq!(std::fs::read(&p).unwrap(), b"created");
+    assert_eq!(std::fs::metadata(&p).unwrap().file_attributes() & 0x2, 0);
     assert_no_temp(&d.0);
 }
 
