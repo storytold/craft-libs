@@ -1516,12 +1516,12 @@ fn first_pages(pages: &mut Pages) {
         let Some(sec) = pages.masters.get_mut(&name) else { continue };
         let (own_header, own_footer) = (sec.headers.default, sec.footers.default);
         // Two masters naming each other alternate: this one's own on the odd pages (the first
-        // is odd), the other's on the even ones.
+        // is odd), the other's on the even ones (its left-page one where it has its own).
         let mutual = pages.next.get(&next) == Some(&name);
         sec.headers = after.headers;
         sec.footers = after.footers;
         if mutual {
-            (sec.headers.even, sec.footers.even) = (after.headers.default, after.footers.default);
+            (sec.headers.even, sec.footers.even) = (after.headers.even.or(after.headers.default), after.footers.even.or(after.footers.default));
             (sec.headers.default, sec.footers.default) = (own_header, own_footer);
             pages.doc.alternating = true;
         }

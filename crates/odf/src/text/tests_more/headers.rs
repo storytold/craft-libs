@@ -287,6 +287,25 @@ fn a_section_after_alternating_master_pages_keeps_its_own_header_on_even_pages()
 }
 
 #[test]
+fn alternating_master_pages_show_the_even_masters_left_page_header() {
+    // The even pages are the Left Page's left-hand ones: its own left-page header goes there.
+    let ns = crate::text::tests::NS_T;
+    let styles = format!(
+        r#"<office:document-styles {ns}><office:styles><style:style style:name="Opening" style:family="paragraph" style:master-page-name="Right_20_Page"/></office:styles><office:automatic-styles><style:page-layout style:name="pm1"><style:page-layout-properties fo:page-width="8.5in" fo:page-height="11in"/></style:page-layout></office:automatic-styles><office:master-styles><style:master-page style:name="Left_20_Page" style:page-layout-name="pm1" style:next-style-name="Right_20_Page"><style:header><text:p>Left main</text:p></style:header><style:header-left><text:p>Left even</text:p></style:header-left></style:master-page><style:master-page style:name="Right_20_Page" style:page-layout-name="pm1" style:next-style-name="Left_20_Page"><style:header><text:p>Right head</text:p></style:header></style:master-page></office:master-styles></office:document-styles>"#
+    );
+    let content = format!(
+        r#"<office:document-content {ns}><office:body><office:text><text:p text:style-name="Opening">Recto.</text:p></office:text></office:body></office:document-content>"#
+    );
+    let d = import(&crate::text::tests::package(&content, Some(&styles))).unwrap();
+    let text = |id: Option<u32>| -> String {
+        id.and_then(|id| d.parts.get(&id)).map(|p| p.blocks.iter().filter_map(|b| b.as_para()).map(|p| p.text.clone()).collect()).unwrap_or_default()
+    };
+    let sec = &d.last_section;
+    assert_eq!(text(sec.headers.default), "Right head");
+    assert_eq!(text(sec.headers.even), "Left even", "{:?}", sec.headers);
+}
+
+#[test]
 fn a_watermark_is_a_shape_in_the_header_and_reads_back_as_one() {
     // Written as LibreOffice and Word write theirs (a fontwork shape behind the text in every
     // header, here one made for it), and read back as the watermark, not a shape.
