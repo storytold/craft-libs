@@ -3,9 +3,10 @@
 //! bullet's markup and the parts it needs (as for an embedded object, see `read::embed`) and which
 //! list levels name it, in `Document::passthrough` under [`PICTURE_BULLETS`]. A level keeps its
 //! picture while its number format, text and font are as read: one given another bullet or a
-//! number since then is written without it.
+//! number since then is written without it. A list restarted since then has copies of the levels of
+//! the list it was made from, and shows their pictures.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use craft_wordmodel::Document;
@@ -35,19 +36,25 @@ pub(crate) struct PictureBullets {
     pub bullets: BTreeMap<u32, Embedded>,
     /// List and level index → the bullet's id and the level's [`print`] when read.
     levels: BTreeMap<(ListId, usize), (u32, String)>,
+    /// The `w:num`s of the file: any other was made since.
+    pub nums: BTreeSet<u32>,
 }
 
 /// What a level must still have for its picture to be the one read.
 fn print(l: &Level) -> String {
-    fingerprint(format_args!("{:?} {:?} {:?}", l.format, l.text, l.chr.font))
+    let c = &l.chr;
+    let themes = (&c.font_ascii_theme, &c.font_hansi_theme, &c.font_ea_theme, &c.font_cs_theme);
+    fingerprint(format_args!("{:?} {:?} {:?} {themes:?}", l.format, l.text, (&c.font, &c.font_ea, &c.font_cs)))
 }
 
 impl PictureBullets {
-    /// Level `i` of `list` shows bullet `id`. Ignored when that bullet wasn't kept.
-    pub fn link(&mut self, list: ListId, i: usize, level: &Level, id: u32) {
-        if self.bullets.contains_key(&id) {
-            self.levels.insert((list, i), (id, print(level)));
-        }
+    /// Level `i` of `list` shows bullet `id`, if any; none when that bullet wasn't kept. Said again
+    /// of the same level (a file can define it twice), the last one counts, as for the level itself.
+    pub fn link(&mut self, list: ListId, i: usize, level: &Level, id: Option<u32>) {
+        match id.filter(|id| self.bullets.contains_key(id)) {
+            Some(id) => self.levels.insert((list, i), (id, print(level))),
+            None => self.levels.remove(&(list, i)),
+        };
     }
 
     /// The bullet level `i` of `list` shows, while it is as read.
@@ -55,10 +62,19 @@ impl PictureBullets {
         self.levels.get(&(list, i)).filter(|(_, p)| *p == print(level)).map(|(id, _)| *id)
     }
 
+    /// [`PictureBullets::of`] for a level `num` defines itself. A `num` the file didn't have was made
+    /// by restarting another one of its abstract list, `siblings`, and has copies of its levels.
+    pub fn of_num(&self, num: u32, i: usize, level: &Level, mut siblings: impl Iterator<Item = u32>) -> Option<u32> {
+        if self.nums.contains(&num) {
+            return self.of(ListId::Num(num), i, level);
+        }
+        siblings.find_map(|n| self.of(ListId::Num(n), i, level))
+    }
+
     /// The picture bullets kept in `doc`: `B\tid\tmarkup` per bullet, then `R\tid\trelationship
     /// id\ttype\ttarget\tI|E` per relationship of its markup (`E`: an external URL), then
     /// `A|N\tlist id\tlevel\tbullet id\tprint` per level (`A`: of an abstract list, `N`: of a
-    /// `w:num`).
+    /// `w:num`), and `L\tlist id` per `w:num` of the file.
     pub fn parse(doc: &Document) -> PictureBullets {
         let mut out = PictureBullets::default();
         let Some(kept) = doc.passthrough.get(PICTURE_BULLETS) else { return out };
@@ -83,6 +99,7 @@ impl PictureBullets {
                         });
                     }
                 }
+                ["L", id] => out.nums.extend(num(id)),
                 [list @ ("A" | "N"), id, level, bullet, print] => {
                     if let (Some(id), Some(level), Some(bullet)) = (num(id), num(level), num(bullet)) {
                         let list = if *list == "A" { ListId::Abstract(id) } else { ListId::Num(id) };
@@ -115,6 +132,9 @@ impl PictureBullets {
                 ListId::Num(id) => ("N", id),
             };
             s.push_str(&format!("{kind}\t{id}\t{level}\t{bullet}\t{print}\n"));
+        }
+        for id in &self.nums {
+            s.push_str(&format!("L\t{id}\n"));
         }
         doc.passthrough.insert(PICTURE_BULLETS.into(), Arc::new(s.into_bytes()));
     }

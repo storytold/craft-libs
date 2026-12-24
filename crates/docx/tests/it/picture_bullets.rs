@@ -120,3 +120,64 @@ fn a_picture_bullet_whose_picture_is_missing_falls_back_to_its_text() {
     let saved = craft_docx::write(&craft_docx::read(&docx(false)).unwrap()).unwrap();
     assert_eq!(shown(&saved), [Some(BLUE.to_vec()), None]);
 }
+
+/// `docx(true)` with `from` replaced by `to` in its numbering part.
+fn numbering_changed(from: &str, to: &str) -> Vec<u8> {
+    let mut zw = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    for (name, mut bytes) in unzip(&docx(true)) {
+        if name == "word/numbering.xml" {
+            let xml = String::from_utf8(bytes).unwrap();
+            assert!(xml.contains(from), "{xml}");
+            bytes = xml.replace(from, to).into_bytes();
+        }
+        zw.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
+        zw.write_all(&bytes).unwrap();
+    }
+    zw.finish().unwrap().into_inner()
+}
+
+#[test]
+fn a_bullet_given_another_font_loses_its_picture_whichever_script_the_font_is_for() {
+    use craft_wordmodel::props::{CharProps, ThemeFont};
+    let changes: [fn(&mut CharProps); 4] = [
+        |c| c.font = Some("Wingdings".into()),
+        |c| c.font_ea = Some("SimSun".into()),
+        |c| c.font_cs = Some("Arial".into()),
+        |c| c.font_hansi_theme = Some(ThemeFont::MinorHAnsi),
+    ];
+    for (i, change) in changes.into_iter().enumerate() {
+        let mut doc = craft_docx::read(&docx(true)).unwrap();
+        change(&mut Arc::make_mut(&mut doc.numbering).abstracts[0].levels[0].chr);
+        assert_eq!(shown(&craft_docx::write(&doc).unwrap()), [None, Some(RED.to_vec())], "change {i}");
+    }
+}
+
+#[test]
+fn a_restarted_list_shows_the_pictures_of_the_list_it_restarts() {
+    let mut doc = craft_docx::read(&docx(true)).unwrap();
+    let restarted = Arc::make_mut(&mut doc.numbering).restart(2).unwrap();
+    // A second time too, when the list restarted is in the file itself.
+    for _ in 0..2 {
+        let saved = craft_docx::write(&doc).unwrap();
+        let xml = craft_xml::parse(&unzip(&saved)["word/numbering.xml"]).unwrap();
+        for num in [2, restarted] {
+            let list = xml.children("w:num").find(|n| n.attr("w:numId") == Some(&num.to_string())).unwrap();
+            let level = list.children("w:lvlOverride").find_map(|o| o.child("w:lvl")).unwrap();
+            assert_eq!(level.child_attr("w:lvlPicBulletId", "w:val"), Some("0"), "list {num}");
+        }
+        doc = craft_docx::read(&saved).unwrap();
+    }
+}
+
+#[test]
+fn of_a_level_defined_twice_the_definition_kept_has_the_picture_or_not() {
+    let plain = |pic: u32| lvl(pic).replace(&format!(r#"<w:lvlPicBulletId w:val="{pic}"/>"#), "");
+    // An abstract list keeps its last definition of a level.
+    let saved = |from: &str, to: &str| shown(&craft_docx::write(&craft_docx::read(&numbering_changed(from, to)).unwrap()).unwrap());
+    assert_eq!(saved(&lvl(1), &(lvl(1) + &plain(1))), [None, Some(RED.to_vec())]);
+    assert_eq!(saved(&lvl(1), &(plain(1) + &lvl(1))), [Some(BLUE.to_vec()), Some(RED.to_vec())]);
+    // A list keeps its first definition of its own.
+    let own = |l: String| format!(r#"<w:lvlOverride w:ilvl="0">{l}</w:lvlOverride>"#);
+    assert_eq!(saved(&own(lvl(0)), &(own(lvl(0)) + &own(plain(0)))), [Some(BLUE.to_vec()), Some(RED.to_vec())]);
+    assert_eq!(saved(&own(lvl(0)), &(own(plain(0)) + &own(lvl(0)))), [Some(BLUE.to_vec()), None]);
+}

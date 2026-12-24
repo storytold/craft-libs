@@ -274,7 +274,7 @@ pub(super) fn numbering_xml(wr: &mut Writer<'_>, rels: &mut PartRels) -> Vec<u8>
         }
         None => false,
     });
-    let picture = |list, i, l: &Level| pictures.of(list, i, l).filter(|id| pictures.bullets.contains_key(id));
+    let written = |id: &u32| pictures.bullets.contains_key(id);
     let mut nsids: std::collections::HashSet<&str> = std::collections::HashSet::new();
     for a in &doc.numbering.abstracts {
         let id = a.id.to_string();
@@ -297,7 +297,7 @@ pub(super) fn numbering_xml(wr: &mut Writer<'_>, rels: &mut PartRels) -> Vec<u8>
             w.val("w:name", n);
         }
         for (i, l) in a.levels.iter().take(9).enumerate() {
-            write_level(&mut w, i, l, picture(ListId::Abstract(a.id), i, l));
+            write_level(&mut w, i, l, pictures.of(ListId::Abstract(a.id), i, l).filter(written));
         }
         w.close("w:abstractNum");
     }
@@ -315,7 +315,8 @@ pub(super) fn numbering_xml(wr: &mut Writer<'_>, rels: &mut PartRels) -> Vec<u8>
                 w.val("w:startOverride", &start.to_string());
             }
             if let Some(level) = level {
-                write_level(&mut w, lvl as usize, level, picture(ListId::Num(n.id), lvl as usize, level));
+                let siblings = doc.numbering.nums.iter().filter(|m| m.abstract_id == n.abstract_id).map(|m| m.id);
+                write_level(&mut w, lvl as usize, level, pictures.of_num(n.id, lvl as usize, level, siblings).filter(written));
             }
             w.close("w:lvlOverride");
         }

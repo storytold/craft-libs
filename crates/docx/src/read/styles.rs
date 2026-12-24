@@ -406,9 +406,7 @@ impl Reader<'_> {
                 let Some(i) = numbering_level_index(l.attr("w:ilvl")) else { continue };
                 levels[i] = self.level(l, i);
                 explicit_levels[i] = true;
-                if let Some(b) = bullet(l) {
-                    pictures.link(ListId::Abstract(id), i, &levels[i], b);
-                }
+                pictures.link(ListId::Abstract(id), i, &levels[i], bullet(l));
             }
             if let Some(link) = a.child_val("w:numStyleLink") {
                 links.push((id, link.to_string()));
@@ -453,12 +451,14 @@ impl Reader<'_> {
                     if let (None, Some(s)) = (own, override_start) {
                         level.start = s;
                     }
-                    if let Some(b) = bullet(l) {
-                        pictures.link(ListId::Num(id), lvl as usize, &level, b);
+                    // Of two definitions of a level here the first counts, unlike an abstract list's.
+                    if !level_overrides.iter().any(|(i, _)| *i == lvl) {
+                        pictures.link(ListId::Num(id), lvl as usize, &level, bullet(l));
                     }
                     level_overrides.push((lvl, level));
                 }
             }
+            pictures.nums.insert(id);
             nums.push(Num { id, abstract_id: abs, start_overrides, level_overrides });
         }
         // Abstracts that only link to a numbering style take that style's list levels.
@@ -471,9 +471,8 @@ impl Reader<'_> {
                 .map(|a| (a.id, a.levels.clone(), a.explicit_levels));
             if let (Some((from, levels, explicit_levels)), Some(a)) = (source, abstracts.iter_mut().find(|a| a.id == aid)) {
                 for (i, l) in levels.iter().enumerate() {
-                    if let Some(b) = pictures.of(ListId::Abstract(from), i, l) {
-                        pictures.link(ListId::Abstract(aid), i, l, b);
-                    }
+                    let shown = pictures.of(ListId::Abstract(from), i, l);
+                    pictures.link(ListId::Abstract(aid), i, l, shown);
                 }
                 a.levels = levels;
                 a.explicit_levels = explicit_levels;
