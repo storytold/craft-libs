@@ -485,8 +485,10 @@ mod outline {
         origin: P,
         k: f64,
         /// The precision of the merge, which leaves out any part of the result thinner than this. It
-        /// is at most an eighth of a unit of the drawing, or the step between 32-bit coordinates
-        /// where that is more, up to half a unit: so a thin part of a long shape stays.
+        /// is at most an eighth of a unit of the drawing, or 2^-23 of the farthest coordinate where
+        /// that is more, up to half a unit: so a thin part of a long shape stays. A 32-bit float is
+        /// stored in steps of at most that share of its value, and scaling the shapes keeps the
+        /// share, where the steps at the scaled coordinates can be smaller.
         precision: f64,
     }
 
@@ -881,6 +883,11 @@ mod tests {
         // Near three million those coordinates are a quarter of a unit apart.
         let short = RawClipPath::new(rect(0.0, 0.0, 3.0e6 - 0.25, 3.0e6), true);
         assert!(combine(&square(0.0, 0.0, 3.0e6), &short, Combine::Diff).unwrap().is_nothing());
+        // Shapes are scaled before they are merged. A step of an eighth at 1,900,000 is 0.1375
+        // here, more than the eighth between 32-bit coordinates just below 2^21.
+        let (side, less) = (1.9e6 * 1.1, (1.9e6 - 0.125) * 1.1);
+        let short = RawClipPath::new(rect(0.0, 0.0, less, side), true);
+        assert!(combine(&square(0.0, 0.0, side), &short, Combine::Diff).unwrap().is_nothing(), "a scaled step");
     }
 
     #[test]
