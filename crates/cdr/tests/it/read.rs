@@ -2251,14 +2251,29 @@ fn a_linked_group_in_one_whose_matrix_is_lost_is_not_measured_whole() {
         let d = read_with(vec![], list(b"lnkg", kids));
         assert_eq!(rects(&d.pages[0].layers[0].objects), [[50, 25, 25]]);
     }
-    // An outer group whose own `loda` was read without a `lgob` list loses nothing of its own.
-    let d = read_with(vec![], list(b"lnkg", vec![chunk(b"loda", v.loda(28, &[])), inner(), lost()]));
-    assert_eq!(rects(&d.pages[0].layers[0].objects), [[100, 0, 0]]);
-    assert_eq!(d.warnings, vec![Warning::Damaged]);
+    // A list that takes the `trfl` list beside the outer group's own `loda` for its own.
+    let loda = || chunk(b"loda", v.loda(28, &[]));
+    let trfl = |x| list(b"trfl", vec![chunk(b"trfd", v.trfd(&[[1.0, 0.0, 0.0, 1.0, x, 0.0]]))]);
+    let d = read_with(vec![], list(b"lnkg", vec![loda(), list(b"lost", vec![]), trfl(9.0), inner()]));
+    assert_eq!(rects(&d.pages[0].layers[0].objects), [[50, 25, 25]]);
+    // An outer group whose own `loda` was read without a `lgob` list loses nothing of its own after
+    // its box or its objects, nor once its `trfl` list was read, here with a matrix that moves
+    // nothing.
+    let cases = [
+        vec![loda(), inner(), lost()],
+        vec![loda(), chunk(b"bbox", vec![0; 16]), list(b"lost", vec![]), inner()],
+        vec![loda(), trfl(0.0), list(b"lost", vec![]), inner()],
+    ];
+    for kids in cases {
+        let d = read_with(vec![], list(b"lnkg", kids));
+        assert_eq!(rects(&d.pages[0].layers[0].objects), [[100, 0, 0]]);
+        assert_eq!(d.warnings, vec![Warning::Damaged]);
+    }
 }
 
 /// The matrix of a linked group is lost as well when the redirect record of its own `trfd`, or of
-/// its `lgob` list, leads to no stream. The record of another chunk or list does not count.
+/// its `lgob` list, or of the `trfl` list beside its own `loda`, leads to no stream. The record of
+/// another chunk or list does not count.
 #[test]
 fn a_linked_group_whose_own_record_is_lost_does_not_place_another_by_the_whole_box() {
     let v = V(1700);
@@ -2267,12 +2282,17 @@ fn a_linked_group_whose_own_record_is_lost_does_not_place_another_by_the_whole_b
     let cases = [
         ("trfd", vec![long(b"trfd"), own()], [50, 25, 25]),
         ("lgob", vec![own()], [50, 25, 25]),
+        ("trfl", vec![list(b"trfl", vec![long(b"trfd")]), chunk(b"loda", v.loda(28, &[]))], [50, 25, 25]),
         ("another chunk", vec![long(b"othr"), own()], [100, 0, 0]),
         ("another list", vec![list(b"othr", vec![]), own()], [100, 0, 0]),
     ];
     for (what, mut kids, expected) in cases {
         // A list has a redirect record only when it is moved.
-        let moved: &[[u8; 4]] = if what == "lgob" { &[*b"lgob"] } else { &[*b"othr"] };
+        let moved: &[[u8; 4]] = match what {
+            "lgob" => &[*b"lgob"],
+            "trfl" => &[*b"trfl"],
+            _ => &[*b"othr"],
+        };
         let half = Some([0.5, 0.0, 0.0, 0.5, 25.0, 25.0]);
         kids.push(synth::linked_group(v, 28, half, Some([0.0, 200.0, 200.0, 0.0]), vec![clip_rect(v, 100.0, &[], [0.0, 0.0])]));
         let mut body = vec![chunk(b"vrsn", 1700u16.to_le_bytes().to_vec())];

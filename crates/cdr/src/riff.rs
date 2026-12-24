@@ -229,7 +229,7 @@ impl<'a> Index<'a> {
     }
 
     /// Whether list `c` lost chunks of its `lgob` or `trfl` list, which hold what it keeps for
-    /// itself, a `trfd` of its own, or what may have been the `lgob` list.
+    /// itself, a `trfd` of its own, or what may have been one of those lists.
     pub(crate) fn lost_own(&self, c: &Chunk) -> bool {
         self.lossy.contains(&((c.src, c.start), true))
     }
@@ -261,7 +261,8 @@ impl<'a> Index<'a> {
     }
 
     /// Records that list `p` lost the chunk at `at`, and the chunks after it when `rest`. A `trfd`
-    /// is one the list keeps for itself. Returns whether its `lgob` list may be among them.
+    /// is one the list keeps for itself. Returns whether its `lgob` or `trfl` list may be
+    /// among them.
     fn lose(&mut self, p: &Pending, at: usize, rest: bool) -> bool {
         let id = self.span(p.src, at, at.saturating_add(4).min(p.end));
         let (trfd, list) = (id == Some(b"trfd".as_slice()), id == Some(LIST.as_slice()));
@@ -275,14 +276,16 @@ impl<'a> Index<'a> {
         let first = self.chunks.len();
         let mut at = p.start;
         let mut lists = Vec::new();
-        // Whether what it keeps for itself was read, a `lgob` list or a `loda` among its own chunks
-        // (R22), and whether a `lgob` list may be among the chunks lost.
-        let (mut has_own, mut may_lack_own) = (false, false);
+        // How many chunks the table held at the first loss that may have taken a `lgob` or `trfl`
+        // list of its own.
+        let mut lost_at = None;
         while at < p.end {
             let from = at;
             let Some((read, next, cut)) = self.read_chunk(p.src, at, p.end, p.pool) else {
                 push(warn, Warning::Damaged);
-                may_lack_own |= self.lose(&p, from, true);
+                if self.lose(&p, from, true) {
+                    lost_at.get_or_insert(self.chunks.len());
+                }
                 break;
             };
             if cut {
@@ -294,27 +297,25 @@ impl<'a> Index<'a> {
             budget.take_chunk()?;
             let chunk = match read {
                 Read::Chunk(chunk) => chunk,
-                Read::Lost => {
-                    push(warn, Warning::Damaged);
-                    may_lack_own |= self.lose(&p, from, cut);
-                    continue;
-                }
-                Read::PastLimit => {
-                    may_lack_own |= self.lose(&p, from, cut);
-                    continue;
-                }
-                Read::SharedPastLimit => {
-                    push(warn, Warning::TooDeep);
-                    may_lack_own |= self.lose(&p, from, cut);
+                Read::Lost | Read::PastLimit | Read::SharedPastLimit => {
+                    match read {
+                        Read::Lost => push(warn, Warning::Damaged),
+                        Read::SharedPastLimit => push(warn, Warning::TooDeep),
+                        _ => {}
+                    }
+                    if self.lose(&p, from, cut) {
+                        lost_at.get_or_insert(self.chunks.len());
+                    }
                     continue;
                 }
             };
             if cut {
                 // What came after it in this list reads as its own.
-                may_lack_own |= self.lose(&p, from, true);
+                if self.lose(&p, from, true) {
+                    lost_at.get_or_insert(self.chunks.len() + 1);
+                }
                 self.lossy.insert(owner(&chunk));
             }
-            has_own |= chunk.is_list(b"lgob") || chunk.id == *b"loda" || chunk.id == *b"lobj";
             if p.entry == 0 && chunk.id == *b"vrsn" && self.vrsn.is_none() {
                 let at = chunk.start as usize;
                 self.vrsn = Some(self.span(chunk.src, at, at + chunk.len as usize).and_then(|b| Rd::new(b).u16()));
@@ -324,8 +325,17 @@ impl<'a> Index<'a> {
             }
             self.chunks.push(chunk);
         }
-        if may_lack_own && !has_own {
-            self.lossy.insert((p.owner.0, true));
+        if let Some(lost_at) = lost_at {
+            // It keeps its `loda` and its `trfl` list in one place, among its own chunks or in a
+            // `lgob` list (R22), before its box and its objects (R95).
+            let own = self.chunks.get(first..).unwrap_or_default();
+            let before = self.chunks.get(first..lost_at).unwrap_or_default();
+            let comes_after = |c: &Chunk| c.id == *b"bbox" || c.is_list(b"obj ") || c.is_list(b"grp ") || c.is_list(b"lnkg");
+            let matrix = own.iter().any(|c| c.is_list(b"trfl") || c.id == *b"trfd") || before.iter().any(comes_after);
+            let read = own.iter().any(|c| c.is_list(b"lgob") || matrix && (c.id == *b"loda" || c.id == *b"lobj"));
+            if !read {
+                self.lossy.insert((p.owner.0, true));
+            }
         }
         let count = (self.chunks.len() - first) as u32;
         if let Some(parent) = self.chunks.get_mut(p.entry) {
