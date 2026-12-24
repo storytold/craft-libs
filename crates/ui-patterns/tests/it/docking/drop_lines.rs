@@ -82,8 +82,10 @@ fn a_dock_that_marks_lines_marks_the_edge_a_drop_goes_in_at() {
     let Some(DropMark::Slot { area, line: Some([from, end]), .. }) = mark else { panic!("an edge drop marks a line: {mark:?}") };
     assert!(from.y >= area.bottom() - SLACK && (end.x - from.x - area.width()).abs() <= SLACK, "along the bottom edge {area:?}: {from:?} {end:?}");
     assert!((area.width() - ROOM.x).abs() <= SLACK, "the new row is as wide as the layout: {area:?}");
+    // The band is in the drop mark's colour; the halo under it is the panel surface's.
+    let ink = StyleCx::with_root(bed.fixture.ctx(), |cx| cx.color(cx.tokens.color.accent.indicator).egui());
     let band = |rect: Rect| rect.width() >= area.width() && rect.height() < 8.0 && (rect.center().y - from.y).abs() <= SLACK;
-    let painted = bed.fixture.frame_shapes().iter().any(|shape| matches!(shape, Shape::Rect(rect) if band(rect.rect)));
+    let painted = bed.fixture.frame_shapes().iter().any(|shape| matches!(shape, Shape::Rect(rect) if rect.fill == ink && band(rect.rect)));
     assert!(painted && washes(&mut bed, area) == 0, "the line is painted and the area is not");
     bed.fixture.frame(vec![release(to)]);
 }
@@ -99,18 +101,25 @@ fn a_dock_that_marks_lines_keeps_the_line_at_the_windows_edge_inside_the_window(
     let mark = drag::mark(bed.fixture.ctx());
     let Some(DropMark::Slot { area, line: Some([from, end]), .. }) = mark else { panic!("an edge drop marks a line: {mark:?}") };
     assert!((from.y - ROOM.y).abs() <= SLACK && from.y == end.y, "the line lies on the window's bottom edge: {from:?} {end:?}");
+    // The band is in the drop mark's colour; the halo under it is the panel surface's.
+    let ink = StyleCx::with_root(bed.fixture.ctx(), |cx| cx.color(cx.tokens.color.accent.indicator).egui());
     let bands: Vec<Rect> = bed
         .fixture
         .frame_shapes()
         .iter()
         .filter_map(|shape| match shape {
-            Shape::Rect(rect) if rect.rect.width() >= area.width() && rect.rect.height() < 8.0 && (rect.rect.center().y - from.y).abs() < 8.0 => {
+            Shape::Rect(rect)
+                if rect.fill == ink
+                    && rect.rect.width() >= area.width()
+                    && rect.rect.height() < 8.0
+                    && (rect.rect.center().y - from.y).abs() < 8.0 =>
+            {
                 Some(rect.rect)
             }
             _ => None,
         })
         .collect();
-    assert!(!bands.is_empty(), "the line is painted");
+    assert!(!bands.is_empty(), "the line's band is painted");
     assert!(bands.iter().all(|band| band.bottom() <= ROOM.y + SLACK), "all of the line shows inside the window: {bands:?}");
     assert!(bands.iter().any(|band| band.center().y < from.y - SLACK), "the line is moved in from the edge: {bands:?}");
     bed.fixture.frame(vec![release(to)]);

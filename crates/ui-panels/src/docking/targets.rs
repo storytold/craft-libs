@@ -579,7 +579,10 @@ impl<P: Clone> DockTargets<P> {
     fn add(&mut self, spot: DockSpot<P>, rect: Rect, applies: Rect, over_strip: Rect, line: Option<Rect>) {
         let (rect, over_strip, line) = match self.clip {
             Some(clip) => {
-                let line = line.map(|line| line.intersect(clip)).filter(|line| line.is_finite() && line.is_positive());
+                // A line has no thickness, so it is kept while its bounds are not inverted and it keeps some length:
+                // `is_positive` needs an area, and drops every line.
+                let shown = |line: &Rect| line.is_finite() && line.min.x <= line.max.x && line.min.y <= line.max.y && line.size().max_elem() > 0.0;
+                let line = line.map(|line| line.intersect(clip)).filter(shown);
                 (rect.intersect(clip), over_strip.intersect(clip), line)
             }
             None => (rect, over_strip, line),
