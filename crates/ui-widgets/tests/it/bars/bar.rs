@@ -930,7 +930,13 @@ fn the_status_readout_shows_the_apps_text_for_the_current_tool() {
         });
     });
     fixture.room(Vec2::new(600.0, 80.0)).settle();
-    assert!(fixture.texts().iter().any(|text| text.text == "Gradient/Linear"), "the app's text is shown");
+    let readout = fixture.texts().iter().find(|text| text.text == "Gradient/Linear").expect("the app's text");
+    assert!(
+        !readout.elided && readout.rect.min.x + SLACK >= readout.clip.min.x && readout.rect.max.x <= readout.clip.max.x + SLACK,
+        "the app's text is clipped: {:?} outside {:?}",
+        readout.rect,
+        readout.clip,
+    );
 }
 
 fn status_zoom(zoom: f64, comma: bool) -> Fixture {
