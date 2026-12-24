@@ -294,6 +294,9 @@ impl CropTool {
         if !self.dragging {
             self.session.straighten_mut().set_held(pointer::mods(ui.ctx()).cmd);
         }
+        // A mode switched since the last pass brings the selection's frame to the new mode before the overlay shows it.
+        let (pass_settings, dragging) = (self.effective(settings), self.dragging);
+        self.follow_mode(&pass_settings, document, &units, dragging);
         let selects = self.selects(settings);
         // The selection's frame is held to no stored ratio.
         let ratio = if selects { None } else { settings.ratio_value(document, &units) };
@@ -567,6 +570,38 @@ impl CropTool {
         settings.image_mode() && self.session.is_default() && self.session.from_selection() && !self.session.dismissed()
     }
 
+    /// `settings` as the pass works with them: with the stored ratio and size cleared while an edit that does so waits for
+    /// [`CanvasTool::each_pass`] to report it.
+    fn effective(&self, settings: &CropSettings) -> CropSettings {
+        let mut settings = settings.clone();
+        if self.clears_options {
+            settings.clear();
+        }
+        settings
+    }
+
+    /// Brings the untouched default frame of the selection to the mode `settings` are in, when the mode changed since the
+    /// last pass: only Classic Mode fits that frame to the stored ratio. The frame is made anew only when the new mode
+    /// makes another one, so the box history of one that stays survives the switch. Everything that reads the frame in the
+    /// first pass after the switch (the overlay, Enter, the bar's check mark) calls this before it does, so none sees the
+    /// frame of the old mode as the selection's untouched one. Nothing while a drag runs.
+    fn follow_mode(&mut self, settings: &CropSettings, document: &CropDocument, units: &Units, dragging: bool) {
+        let classic = !settings.image_mode();
+        if dragging || !self.session.from_selection() || !self.classic_seen.is_some_and(|seen| seen != classic) {
+            return;
+        }
+        let session = &self.session;
+        let selects = !classic && session.frames_selection(document);
+        let ratio = if selects { None } else { settings.ratio_value(document, units) };
+        let next = default_box(&session.framed(document), ratio).map(|(frame, _)| frame);
+        if next != session.frame() {
+            self.session.drop_default();
+            if self.session.ensure_frame(document, dragging, ratio) {
+                self.synced = None;
+            }
+        }
+    }
+
     /// The Selection entry was picked: the selection's frame is set as a drawn frame, one box step.
     /// `None` unless the untouched default frame is the selection's, or while a drag runs.
     pub fn take_selection_frame(&mut self) -> Option<CropEvent> {
@@ -606,6 +641,9 @@ impl CropTool {
 
     /// [`CropTool::apply`] for what the overlay reported: the commit carries `cause`.
     fn apply_for(&mut self, cause: Option<CropApply>, settings: &CropSettings, document: &CropDocument, units: &Units) -> Option<CropEvent> {
+        // A mode switched since the last pass: the frame may still be the old mode's.
+        let (pass_settings, dragging) = (self.effective(settings), self.dragging);
+        self.follow_mode(&pass_settings, document, units, dragging);
         if !self.session.applies() {
             return None;
         }
@@ -869,17 +907,8 @@ impl CanvasTool for CropToolPass<'_> {
         }
         let classic = !self.image_mode();
         let units = cx.units();
-        if !dragging && self.tool.session.from_selection() && self.tool.classic_seen.is_some_and(|seen| seen != classic) {
-            // Only Classic Mode fits the selection's frame to the stored ratio: the default frame is made anew when the
-            // new mode makes another one, so the box history of one that stays survives the switch.
-            let session = &self.tool.session;
-            let selects = !classic && session.frames_selection(document);
-            let ratio = if selects { None } else { settings.ratio_value(document, &units) };
-            let next = default_box(&session.framed(document), ratio).map(|(frame, _)| frame);
-            if next != session.frame() {
-                self.tool.session.drop_default();
-            }
-        }
+        // Only Classic Mode fits the selection's frame to the stored ratio.
+        self.tool.follow_mode(&settings, document, &units, dragging);
         let selects = !classic && self.tool.session.frames_selection(document);
         let ratio = if selects { None } else { settings.ratio_value(document, &units) };
         if self.tool.session.ensure_frame(document, dragging, ratio) {

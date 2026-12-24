@@ -578,7 +578,10 @@ fn a_drag_on_the_selections_frame_that_ends_untouched_keeps_the_stored_ratio_and
     let mut rig = selected(CropRatio::Size);
     rig.fixture.key(Key::Enter, Modifiers::NONE);
     rig.run();
+    assert!(cleared(&rig));
     rig.host.borrow_mut().tool.applied(true);
+    // The app has cropped the document to the selection.
+    rig.host.borrow_mut().document = sized(2, SELECTION.width(), SELECTION.height());
     rig.run();
     assert!(cleared(&rig), "an accepted crop");
 }
@@ -598,15 +601,43 @@ fn crop_to_over_the_selections_frame_does_not_bring_the_stored_size_back() {
 #[trial]
 fn a_nudge_and_a_tool_key_in_one_pass_keep_the_stored_size_cleared() {
     let mut rig = selected(CropRatio::Size);
+    let stored = rig.host.borrow().settings.clone();
+    // The tool keys are claimed from the pass before: an edit makes the crop pending, and an Undo between two passes
+    // brings back the selection's untouched frame, with the stored size back in the settings.
+    let from = rig.at(300.0, 125.0);
+    rig.fixture.drag_at(from, Vec2::new(30.0, 0.0));
+    rig.run();
+    assert!(rig.host.borrow().tool.session().pending());
     rig.focus_canvas();
+    assert!(rig.host.borrow_mut().tool.undo());
+    rig.host.borrow_mut().settings = stored;
+    assert!(!cleared(&rig));
     let guide = rig.host.borrow().settings.guide;
-    let key = |key| Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE };
+    let key = |key| Event::Key { key, physical_key: Some(key), pressed: true, repeat: false, modifiers: Modifiers::NONE };
     rig.fixture.frame(vec![key(Key::ArrowRight), key(Key::O)]);
     rig.run();
     let host = rig.host.borrow();
     assert_ne!(host.settings.guide, guide, "O cycled the overlay");
     drop(host);
     assert!(cleared(&rig), "the later event builds on the cleared settings");
+}
+
+#[trial]
+fn enter_in_the_first_pass_after_leaving_classic_mode_crops_the_selection_itself() {
+    let mut rig = Rig::new(square());
+    rig.host.borrow_mut().document = document(2).selection(Some(SELECTION));
+    rig.run();
+    let fitted = rig.frame().expect("a frame").rect;
+    assert!((fitted.width() - fitted.height()).abs() < 1e-6, "Classic Mode fits the selection to the ratio: {fitted:?}");
+    rig.host.borrow_mut().events.clear();
+    rig.host.borrow_mut().settings.shield.classic_mode = false;
+    // No pass between the switch and the key.
+    rig.fixture.key(Key::Enter, Modifiers::NONE);
+    rig.run();
+    let host = rig.host.borrow();
+    let commit = host.events.iter().find_map(|event| if let CropEvent::Apply(commit) = event { Some(*commit) } else { None });
+    let commit = commit.expect("Enter applies the selection's frame");
+    assert_eq!((commit.frame, commit.target), (CropBox::upright(SELECTION), None));
 }
 
 #[trial]
