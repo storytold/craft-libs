@@ -19,6 +19,8 @@
 //! dialog is a modal owned by the parent window.
 #![warn(missing_docs)]
 
+#[cfg(windows)]
+mod blocked;
 mod filter;
 #[cfg(any(target_os = "macos", test))]
 mod format_menu;
