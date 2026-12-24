@@ -621,7 +621,9 @@ impl<P: Clone + Send + Sync + 'static> Component for SwatchPair<'_, P> {
             {
                 let rects = self.placed(cx.style, cx.rect, cx.flow.is_rtl());
                 let front = self.front(active);
-                let under = [front, front.other()].into_iter().find(|w| well_shape(cx.style, rects[w.index() as usize]).hit(pos));
+                // A well's clipped-away part is off the well, as it is for the press.
+                let under =
+                    [front, front.other()].into_iter().find(|w| cx.visible.contains(pos) && well_shape(cx.style, rects[w.index() as usize]).hit(pos));
                 if under != Some(well) {
                     self.released_away = Some(well);
                 }

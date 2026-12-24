@@ -810,6 +810,28 @@ fn a_press_released_off_its_well_reports_the_pressed_well() {
     }
 }
 
+/// A press on the shown part of a clipped well that ends where the clip hides the well is let go away from it.
+#[trial]
+fn a_press_released_on_the_clipped_part_of_its_well_is_released_away() {
+    let (clip, away) = (Rc::new(Cell::new(Rect::EVERYTHING)), Rc::new(Cell::new(None)));
+    let (shown, seen) = (clip.clone(), away.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        ui.set_clip_rect(shown.get().intersect(ui.clip_rect()));
+        let wells = [PairWell::new("Fore", Srgba::BLACK), PairWell::new("Back", Srgba::WHITE)];
+        let out = SwatchPair::<()>::new("Colours", wells, Bind::given(Well::Primary)).popover(false).show(ui);
+        seen.set(seen.get().or(out.released_away));
+    });
+    fixture.room(vec2(200.0, 200.0)).settle();
+    let well = fixture.by_role(Role::RADIO_BUTTON)[0].rect;
+    let (from, to) = (well.lerp_inside(vec2(0.2, 0.1)), well.lerp_inside(vec2(0.2, 0.9)));
+    fixture.drag_at(from, to - from);
+    assert_eq!(away.get(), None, "the whole well shows");
+    clip.set(Rect::everything_above(well.center().y));
+    fixture.settle();
+    fixture.drag_at(from, to - from);
+    assert_eq!(away.get(), Some(Well::Primary), "the clip hides the well's lower half");
+}
+
 /// A payload drag whose well turns mixed on the way, and so offers its payload no more, still ends as a drag: no release
 /// away.
 #[trial]
