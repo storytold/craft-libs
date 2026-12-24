@@ -132,7 +132,9 @@ pub(super) fn show_footer<Id: Clone + Eq + Hash + Debug + Send + Sync + 'static>
             .enabled(state.delete_enabled)
             .takes_drops_disabled(true)
             .accepts_drops(takes(LayersFooterButton::Delete)),
-        FooterAction::new(icon("new_layer"), words.new_layer.clone()).accepts_drops(takes(LayersFooterButton::NewLayer)),
+        FooterAction::new(icon("new_layer"), words.new_layer.clone())
+            .enabled(state.new_layer_enabled)
+            .accepts_drops(takes(LayersFooterButton::NewLayer)),
         FooterAction::new(icon("new_folder"), words.new_group.clone()).accepts_drops(takes(LayersFooterButton::NewGroup)),
         FooterAction::new(icon("adjustment_layer"), words.add_adjustment.clone()).popup(PopupKind::Menu),
         FooterAction::new(icon("layer_mask"), mask_name).enabled(state.mask_label.is_some()),

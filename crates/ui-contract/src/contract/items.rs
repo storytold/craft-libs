@@ -30,7 +30,11 @@ fn with_item_facts<R>(ui: &mut Ui, at: crate::runtime::access::SetPosition, body
         menu_open: false,
         view: egui::Rect::EVERYTHING,
     };
-    let installed = Env::install_for(ui, Env::of(ui).derive_local(|scoped| scoped.item_facts = Some(Arc::new(facts))));
+    let env = Env::of(ui).derive_local(|scoped| {
+        scoped.item_facts = Some(Arc::new(facts));
+        scoped.sweep_group = None;
+    });
+    let installed = Env::install_for(ui, env);
     let shown = body(ui, id);
     Env::restore(ui.ctx(), installed);
     shown
@@ -73,7 +77,7 @@ pub(crate) use header::HeaderFacts;
 #[doc(hidden)]
 pub use header::{RowToggle, put_toggle_names};
 pub use press::item_part_open;
-pub use request::{cancel_rename, rename_pending, request_rename};
+pub use request::{cancel_rename, commit_rename, rename_pending, request_rename};
 #[doc(hidden)]
 pub use request::{lead_position, lead_slack};
 
@@ -167,17 +171,41 @@ impl<K> Default for Lead<K> {
 struct Renaming<K> {
     key: Option<K>,
     draft: String,
+    /// The item's text when the editor opened, even if its displayed text changes during the edit.
+    original: Option<String>,
     gesture: GestureId,
     focused: bool,
     /// The field has held the focus: losing it afterwards ends the rename.
     held: bool,
     /// The field opened with a draft the collection proposed that differs from the row's text.
     proposed: bool,
+    /// Whether the rename began from the keyboard, or with the focus ring showing (`focus::request_rings`): with
+    /// `Some(false)` its end leaves the ring hidden, whatever was typed in the field. With no `key` it is the answer of
+    /// the rename that ended, for the one that continues it. A start that replaces an open rename continues it too: the
+    /// keys typed in the open field would otherwise count as a start from the keyboard. `Some(true)` does not turn the
+    /// ring on: a press in the field hides it, as a press anywhere does, and it stays hidden at the end.
+    ring: Option<bool>,
 }
 
 impl<K> Default for Renaming<K> {
     fn default() -> Self {
-        Renaming { key: None, draft: String::new(), gesture: GestureId::default(), focused: false, held: false, proposed: false }
+        Renaming {
+            key: None,
+            draft: String::new(),
+            original: None,
+            gesture: GestureId::default(),
+            focused: false,
+            held: false,
+            proposed: false,
+            ring: None,
+        }
+    }
+}
+
+impl<K> Renaming<K> {
+    /// Closes the rename field. `ring` stays until the end of the pass, or until a rename asked for in it begins.
+    fn close(&mut self) {
+        *self = Renaming { ring: self.ring, ..Renaming::default() };
     }
 }
 
@@ -246,6 +274,8 @@ pub(super) struct ItemsHooks<'s, 'r, C: Collection> {
     in_view: bool,
     /// The collection shows at most `max_rows` rows: its height is bounded by its rows, whatever its sizing.
     capped: bool,
+    /// The least height of a collection that fills along its rows: its header and `min_rows` rows, with its padding.
+    least_height: f32,
     /// The distance one wheel notch scrolls the rows, from `CollectionProps::notch`.
     notch: craft_behavior::WheelNotch,
     /// The axis the rows overflow along.
@@ -309,8 +339,8 @@ pub(super) struct ItemsHooks<'s, 'r, C: Collection> {
     drags: Drags<C::Key>,
     /// The row a key move brought to the lead in a collection without its own scroll: the page's scroll owner shows it.
     page_reveal: Option<usize>,
-    /// The row this pass scrolls into view, placed before the rows are built (`place_reveal`).
-    revealing: Option<usize>,
+    /// What this pass scrolls into view, placed before the rows are built (`place_reveal`).
+    revealing: Option<Revealing>,
     /// The row an AccessKit Scroll Into View brings into the collection's own view this pass: once placed, its visible
     /// piece goes to the scroll owner around the collection (`content`), as a scroll body passes a reveal on.
     reveal_around: Option<usize>,
@@ -321,6 +351,16 @@ pub(super) struct ItemsHooks<'s, 'r, C: Collection> {
     /// The item rows that declare their `ROW` part this pass: the hash of the row's key, the row and its rect in the
     /// rows' view.
     row_parts: Vec<(u64, usize, Rect)>,
+}
+
+/// What a pass scrolls into the collection's own view (`ItemsHooks::place_reveal`).
+#[derive(Clone, Copy, Debug)]
+enum Revealing {
+    /// The row at this index.
+    Row(usize),
+    /// A span of the body below the rows (`Collection::show_tail_body`) that a control in it asked to show: its top
+    /// and bottom, down from the body's top.
+    Tail(f32, f32),
 }
 
 /// The primary-ness, click count, position in the layout's coordinates and scroll offset of a press on a row.
@@ -358,6 +398,7 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
             own_wheel: false,
             in_view: false,
             capped: false,
+            least_height: 0.0,
             notch: craft_behavior::WheelNotch::DEFAULT,
             overflow: Axis::Y,
             selection: C::Selection::default(),

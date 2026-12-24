@@ -55,9 +55,9 @@ pub use adjust::{
     AdjustContext, AdjustDialogCx, AdjustField, AdjustSession, AdjustSliders, AdjustTrack, AdjustWords, AdjustmentKind, AdjustmentsPanel,
     AdjustmentsPanelOutput, BlackWhite, BlackWhiteEditor, BrightnessContrast, BrightnessContrastEditor, ChannelMixer, ChannelMixerEditor,
     ColorBalance, ColorBalanceEditor, CurvesMode, CurvesPanel, CurvesPanelOutput, HostedAdjustDialog, HueSaturation, HueSaturationEditor, Levels,
-    LevelsClip, LevelsEditor, LevelsEditorOutput, LevelsPanel, LevelsPanelOutput, LevelsPart, LevelsWords, PhotoFilter, PhotoFilterEditor,
-    SelectiveColor, SelectiveColorEditor, ThresholdEditor, ToneChannelCommands, ToneCurves, TonePick, TonePickTool, TonePicker, TonePickerRow,
-    TonePickerRowOutput,
+    LevelsClip, LevelsEditor, LevelsEditorOutput, LevelsFields, LevelsOutputs, LevelsPanel, LevelsPanelOutput, LevelsPart, LevelsWords, PhotoFilter,
+    PhotoFilterEditor, SelectiveColor, SelectiveColorEditor, ThresholdEditor, ToneAutoCommands, ToneChannelCommands, ToneCurves, TonePick,
+    TonePickTool, TonePicker, TonePickerRow, TonePickerRowOutput,
 };
 
 pub use blur_pins::{
@@ -86,7 +86,7 @@ pub use filter_gallery::{
 };
 pub use histogram::{
     BinCount, ChannelColor, Histogram, HistogramAxis, HistogramData, HistogramInks, HistogramLook, HistogramOutput, HistogramScale, LevelRange,
-    PlotFrame, PlotHeight, StaleMark,
+    PlotFrame, PlotHeight, QuarterGuides, StaleMark,
 };
 pub use layer_style::{
     BlendIfBar, BlendIfWords, ContourField, ContourFieldOutput, ContourWords, GradientAction, GradientField, GradientFieldOutput, GradientFieldWords,

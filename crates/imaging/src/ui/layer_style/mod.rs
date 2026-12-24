@@ -31,7 +31,7 @@ pub(crate) mod gradient;
 pub(crate) mod hosted;
 mod labels;
 mod list;
-mod page;
+pub(crate) mod page;
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
 mod styles;

@@ -52,6 +52,8 @@ pub enum FaceKind {
     /// A chip on a bar's line: a thumbnail at `size.icon.sm` over its caption and the chevron beside them, with the
     /// field's padding at the start and end only.
     Chip,
+    /// A card: a thumbnail at `size.thumb.sm`, the name over a muted elided detail, and no chevron.
+    Card,
 }
 
 /// The closed box of a picker: `text` elided to the room left of a trailing chevron. The box is as wide as the text
@@ -90,10 +92,13 @@ pub struct SelectFace<'a> {
     #[style_key]
     #[prop]
     fit: bool,
-    /// How the face is sized: a field, or a chip on a bar's line.
+    /// How the face is sized: a field, a chip on a bar's line, or a card.
     #[style_key]
     #[prop]
     kind: FaceKind,
+    /// A muted line of text under the name, elided to the room; it shows on a [`FaceKind::Card`] face only.
+    #[prop(into)]
+    detail: Option<Label>,
     /// The thumbnail's side in place of the one `kind` gives: a field whose picture is the point of the pick (a
     /// pattern's tile). `ThumbSize::None` keeps the kind's side.
     #[style_key]
@@ -118,6 +123,7 @@ impl<'a> SelectFace<'a> {
             name: true,
             fit: false,
             kind: FaceKind::Field,
+            detail: None,
             thumb_size: None,
             role: TypeRole::Body,
         }
@@ -148,6 +154,25 @@ impl<'a> SelectFace<'a> {
             .as_ref()
             .and(self.thumb_caption.as_ref())
             .map(|caption| TextRun::spans(vec![Span::new(caption.as_str()).tabular()]).role(look.role))
+    }
+
+    /// The detail's run, on a card that shows its name.
+    fn detail_run<'s>(&'s self, look: &TextLook) -> Option<TextRun<'s>> {
+        self.detail.as_ref().filter(|_| self.kind == FaceKind::Card && self.name).map(|detail| TextRun::new(detail.as_str()).role(look.role).elide())
+    }
+
+    /// The rects of a card's name over its detail, of sizes `name` and `detail`: each as wide as `room`, the pair
+    /// centred on its height.
+    fn stack(name: Vec2, detail: Vec2, room: Rect) -> (Rect, Rect) {
+        let top = room.center().y - (name.y + detail.y) / 2.0;
+        let name_rect = Rect::from_min_size(Pos2::new(room.left(), top), Vec2::new(room.width(), name.y));
+        let detail_rect = Rect::from_min_size(name_rect.left_bottom(), Vec2::new(room.width(), detail.y));
+        (name_rect, detail_rect)
+    }
+
+    /// The trailing adornments of the face out of `chevron`: a card has none.
+    fn trailing<'c>(&self, chevron: &'c [Adornment; 1]) -> &'c [Adornment] {
+        if self.kind == FaceKind::Card { &chevron[..0] } else { &chevron[..] }
     }
 
     fn leading_glyphs(&self) -> Vec<Adornment> {
@@ -233,13 +258,21 @@ impl Component for SelectFace<'_> {
         } else {
             (cx.layout_at(&run, f32::INFINITY).size(), 0.0)
         };
+        // A card's detail sits under the name, elided as the name is.
+        if let Some(run) = self.detail_run(&cx.style.caption) {
+            let detail = if cx.proposal == Proposal::Min { cx.least(&run).size() } else { cx.layout_at(&run, f32::INFINITY).size() };
+            let room = Rect::from_min_size(Pos2::ZERO, Vec2::new(text.x.max(detail.x), 0.0));
+            let (name_rect, detail_rect) = Self::stack(text, detail, room);
+            text = name_rect.union(detail_rect).size();
+        }
         let caption = self.caption_run(&cx.style.caption).map_or(Vec2::ZERO, |run| cx.layout(&run).size());
         let picture = match (&self.thumb, caption.y > 0.0) {
             (None, _) => 0.0,
             (Some(_), false) => cx.style.thumb,
             (Some(_), true) => cx.style.thumb + cx.style.caption_gap + caption.y,
         };
-        let beside = self.lead(cx.style, caption.x) + reserve(self.trailing_field(cx.style), &self.leading_glyphs(), &[self.chevron(cx.env.get())]);
+        let chevron = [self.chevron(cx.env.get())];
+        let beside = self.lead(cx.style, caption.x) + reserve(self.trailing_field(cx.style), &self.leading_glyphs(), self.trailing(&chevron));
         if self.fit && self.name {
             // A fitted box is at most a field length, padding included; a longer text elides, down to its readable
             // least.
@@ -251,7 +284,7 @@ impl Component for SelectFace<'_> {
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
-        let chevron = self.chevron(cx.env.get());
+        let chevron = [self.chevron(cx.env.get())];
         let rtl = cx.flow.is_rtl();
         let mut flow = Flow::new(cx.content_rect, rtl);
         let caption = self.caption_run(&cx.style.caption).map(|run| ui.draw().layout(&run.color(cx.resolve(&cx.style.caption.color)), f32::INFINITY));
@@ -271,16 +304,30 @@ impl Component for SelectFace<'_> {
             flow = if self.name { rest.take_start(cx.style.field.metrics().gap).1 } else { rest };
         }
         let leading = self.leading_glyphs();
-        let placed = place(flow.rect(), self.trailing_field(cx.style), &leading, std::slice::from_ref(&chevron), rtl);
+        let trailing = self.trailing(&chevron);
+        let placed = place(flow.rect(), self.trailing_field(cx.style), &leading, trailing, rtl);
         let look = if self.placeholder { &cx.style.placeholder } else { &cx.style.text };
         if let (Some(rect), Some(icon)) = (placed.leading.first(), leading.first()) {
             icon.paint(ui, *rect, cx.resolve(&cx.style.chevron.color), look.role);
         }
         if self.name {
             let run = TextRun::new(cx.resolved.label).role(look.role).elide().color(cx.resolve(&look.color));
-            ui.draw().text(placed.text, &run);
+            match self.detail_run(&cx.style.caption) {
+                Some(detail) => {
+                    let detail = detail.color(cx.resolve(&cx.style.caption.color));
+                    let width = placed.text.width();
+                    let name_size = ui.draw().layout(&run, width).size();
+                    let detail_size = ui.draw().layout(&detail, width).size();
+                    let (name_rect, detail_rect) = Self::stack(name_size, detail_size, placed.text);
+                    ui.draw().text(name_rect, &run);
+                    ui.draw().text(detail_rect, &detail);
+                }
+                None => {
+                    ui.draw().text(placed.text, &run);
+                }
+            }
         }
-        if let Some(rect) = placed.trailing.first() {
+        if let (Some(rect), Some(chevron)) = (placed.trailing.first(), trailing.first()) {
             chevron.paint(ui, *rect, cx.resolve(&cx.style.chevron.color), look.role);
         }
     }

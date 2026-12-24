@@ -38,7 +38,7 @@ fn deletable<K>(row: &ChannelRow<K>) -> bool {
     match row.kind {
         ChannelKind::Composite => false,
         ChannelKind::Color => row.can_delete_color(),
-        ChannelKind::QuickMask(_) => row.quick_mask_footer,
+        ChannelKind::QuickMask(_) => row.can_delete_quick_mask(),
         _ => true,
     }
 }

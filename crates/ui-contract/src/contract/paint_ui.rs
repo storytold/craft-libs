@@ -377,7 +377,7 @@ impl PaintUi<'_> {
             alloc::child(parent, if self.node { access::with_parent(builder, self.id) } else { builder })
         });
         let ctx = kids.ctx().clone();
-        let env = super::cx::child_env(&outer, &super::cx::Under { enabled: self.enabled, size: self.size, inside });
+        let env = super::cx::child_env(&outer, &super::cx::Under { inside, ..super::cx::Under::new(self.enabled, self.size) });
         // A child shown while the owner's fade runs lies under the owner's veil, so a faded child adds none of its own.
         let env = match self.fade {
             Some(_) => {
@@ -386,6 +386,11 @@ impl PaintUi<'_> {
                     scoped.inherited_mut().values.set(super::steps::UnderVeil(Some(layer)));
                 })
             }
+            None => env,
+        };
+        // A composite that hosts row children (`Cx::host_row_children`) shows them in its row group.
+        let env = match self.record.borrow().row_group {
+            Some(group) => env.derive_local(|scoped| scoped.row = Some(group)),
             None => env,
         };
         let installed = Env::install_for(kids, env.clone());
@@ -401,13 +406,20 @@ impl PaintUi<'_> {
     /// colour through `StyleCx::host_ink` and its muted colour through `StyleCx::host_muted_ink`. It registers no id, senses nothing, opens no memory stage and
     /// fires nothing.
     pub fn face<C: Show>(&mut self, part: impl Into<PartRef>, face: C) {
-        self.face_with(part.into(), face, self.text, true);
+        self.face_with(part.into(), face, (self.text, false), true);
     }
 
     /// `face`, for a face on a fill the composite draws for that part alone (a plate over a picture): the face reads
     /// `ink` through `StyleCx::host_ink` instead of the composite's text colour.
     pub fn face_in<C: Show>(&mut self, part: impl Into<PartRef>, face: C, ink: &Stateful<StyleColor>) {
-        self.face_with(part.into(), face, Some(ink), true);
+        self.face_with(part.into(), face, (Some(ink), false), true);
+    }
+
+    /// `face_in`, for a face on a fill that replaces the panel under the whole composite (a selected row), `ink` being
+    /// the ink the composite pairs with that fill: a neutral ghost button and a disclosure draw their glyph in `ink`,
+    /// and the button's hover and pressed fills are translucent tints of it (`StyleCx::on_fill`).
+    pub fn face_on_fill<C: Show>(&mut self, part: impl Into<PartRef>, face: C, ink: &Stateful<StyleColor>) {
+        self.face_with(part.into(), face, (Some(ink), true), true);
     }
 
     /// [`face`](Self::face) painted `share` as opaque as it would be (1 paints as `face` does, 0 paints nothing): a
@@ -419,15 +431,16 @@ impl PaintUi<'_> {
         if share.is_finite() {
             self.ui.set_opacity(kept * share.clamp(0.0, 1.0));
         }
-        self.face_with(part.into(), face, self.text, false);
+        self.face_with(part.into(), face, (self.text, false), false);
         self.ui.set_opacity(kept);
     }
 
     /// Paints `face` for `part`; a `reported` face gives the part's sub-node its facts (`steps::report_parts`).
+    /// `(ink, on_fill)` is the ink the face reads and whether it is the ink of a fill under the face.
     /// The face paints under the composite's resolved size, the size `MeasureCx::face` measured it at: a composite
     /// sized apart from its scope (`ControlSize::Sm` in an `Md` scope) lays its parts out at its own size, and a face
     /// painted at the scope's size would not fit them.
-    fn face_with<C: Show>(&mut self, part: PartRef, face: C, ink: Option<&Stateful<StyleColor>>, reported: bool) {
+    fn face_with<C: Show>(&mut self, part: PartRef, face: C, (ink, on_fill): (Option<&Stateful<StyleColor>>, bool), reported: bool) {
         let Some(result) = self.results.get(&(part.key, part.index)) else {
             debug_assert!(false, "face for a part `parts` did not declare");
             return;
@@ -448,19 +461,25 @@ impl PaintUi<'_> {
             response: self.response,
             ink,
             muted: self.muted,
+            on_fill,
             flags: self.flags,
             on_look: self.on_look,
             enabled: self.enabled,
             faded: self.fade.is_some(),
             reported: reported && self.node,
         };
-        let (baseline, elided, record) = run::paint_face(self.ui, env, &source, part, face);
+        let (baseline, cut, record) = run::paint_face(self.ui, env, &source, part, face);
         let mut own = self.record.borrow_mut();
         if let Some(baseline) = baseline {
             own.baseline.get_or_insert(baseline);
         }
-        if let Some(elided) = elided {
-            own.cut_faces.push((part, elided));
+        if let Some(cut) = cut {
+            // A face with no node of its own (unreported, or a look with no role) leaves its cut text to the host's
+            // node; the face's part shows the whole text on hover either way.
+            if !source.reported || !matches!(C::ROLE, crate::contract::Role::Node(_)) {
+                own.elided.get_or_insert_with(|| cut.clone());
+            }
+            own.cut_faces.push((part, cut));
         }
         own.faces.extend(record);
     }

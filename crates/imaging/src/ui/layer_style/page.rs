@@ -1,13 +1,13 @@
 //! The effect page: one field per entry of the effect's [`EffectSpec`], drawn by kind.
 
-use craft_behavior::{EditEvent, EditEvents, Mixed, NumberCodec};
+use craft_behavior::{EditEvent, EditEvents, GestureId, Mixed, NumberCodec};
 use craft_color_ui::gradient::GradientStops;
 use craft_color_ui::ui::gradient::GradientEditor;
 use craft_theme::variant::Tone;
 use craft_theme::{Srgba, TypeRole};
 use craft_ui::buttons::Button;
 use craft_ui::choice::{Checkbox, Radio, RadioGroup, Swatch};
-use craft_ui::contract::{Bind, EditResponse, Entry, Props as _, Show as _, ShowContainer as _, clicked};
+use craft_ui::contract::{Bind, EditResponse, Entry, Props as _, Remember as _, Show as _, ShowContainer as _, clicked};
 use craft_ui::display::Text;
 use craft_ui::form::{Field, FieldGroup, SliderField, SliderFieldLayout};
 use craft_ui::layout::RowAlign;
@@ -27,8 +27,8 @@ use super::contour::{ContourAction, ContourField, ContourKey, ContourRequest, Co
 use super::gradient::{GradientAction, GradientField, GradientPresetGroup, GradientRequest};
 use super::labels::LayerStyleWords;
 use crate::layer_style::{
-    Contour, EffectField, EffectId, EffectInstance, EffectSpec, FieldKind, FieldUnit, GradientOffsetDrag, LayerStyle, LayerStyleDraft, StyleParams,
-    StyleValue,
+    Contour, EffectField, EffectId, EffectInstance, EffectKind, EffectSpec, FieldKind, FieldUnit, GradientOffsetDrag, LayerStyle, LayerStyleDraft,
+    StyleParams, StyleValue,
 };
 
 /// The angle field shows whole degrees.
@@ -37,6 +37,73 @@ const WHOLE: usize = 0;
 const ANGLE_RANGE: std::ops::RangeInclusive<f64> = -180.0..=180.0;
 /// One turn, in degrees.
 const TURN: f64 = 360.0;
+/// The hidden keys of a pattern's origin offset, which Snap to Origin sets to 0.
+const PHASE_KEYS: [&str; 2] = ["phaseX", "phaseY"];
+
+#[derive(Clone, Default)]
+struct AngleHistory {
+    normalized_start: Option<GestureId>,
+}
+
+impl AngleHistory {
+    fn take_start(&mut self, id: GestureId) -> bool {
+        if self.normalized_start != Some(id) {
+            return false;
+        }
+        self.normalized_start = None;
+        true
+    }
+
+    /// Normalize settled full turns and keep the successor history step continuous. Live proposals need
+    /// their original value so they round-trip while the gesture is held.
+    fn normalize(&mut self, events: EditEvents<f64>) -> EditEvents<f64> {
+        let mut previous_normalized = false;
+        events
+            .into_iter()
+            .filter_map(|mut event| {
+                let update_baseline = std::mem::take(&mut previous_normalized);
+                match &mut event {
+                    EditEvent::Begin { id, before, .. } if update_baseline => {
+                        *before = Mixed::Same(0.0);
+                        self.normalized_start = Some(*id);
+                    }
+                    EditEvent::Set { before, after, .. } => {
+                        if update_baseline {
+                            *before = Mixed::Same(0.0);
+                        }
+                        previous_normalized = normalize_full_turn(after);
+                        if matches!(before, Mixed::Same(was) if was == after) {
+                            return None;
+                        }
+                    }
+                    EditEvent::Commit { id, before, after, .. } => {
+                        if self.take_start(*id) {
+                            *before = Mixed::Same(0.0);
+                        }
+                        previous_normalized = normalize_full_turn(after);
+                    }
+                    EditEvent::Cancel { id, before, .. } => {
+                        if self.take_start(*id)
+                            && let Some(before) = before
+                        {
+                            *before = Mixed::Same(0.0);
+                        }
+                    }
+                    _ => {}
+                }
+                Some(event)
+            })
+            .collect()
+    }
+}
+
+fn normalize_full_turn(value: &mut f64) -> bool {
+    if value.abs() != TURN {
+        return false;
+    }
+    *value = 0.0;
+    true
+}
 
 /// A host's settings for the picker of every Pattern field: it takes the picker the page builds and returns it with
 /// the host's props, such as a gear menu in the browser's toolbar (`tools`), the field's thumbnail size
@@ -70,6 +137,15 @@ pub(super) fn apply_op(op: &StyleOp, style: &LayerStyle) -> Option<LayerStyle> {
         StyleOp::Blending(op) => op.apply(&mut draft.style.blending),
     }
     (draft.style != *style).then_some(draft.style)
+}
+
+/// One `Set` that writes both parts of instance `id`'s pattern origin as 0, labelled `label`.
+fn snap_to_origin_edit(style: &LayerStyle, id: EffectId, label: &str) -> Option<EditEvent<LayerStyle>> {
+    let mut draft = LayerStyleDraft::new(style.clone());
+    for key in PHASE_KEYS {
+        draft.set_param(id, key, StyleValue::Number(0.0));
+    }
+    (draft.style != *style).then(|| EditEvent::set(Mixed::Same(style.clone()), draft.style, label.into(), None))
 }
 
 /// The style edits of a child's edits: its events with every value replaced by `style` after `op` of that value, so a
@@ -162,7 +238,9 @@ pub(super) struct PageOutput {
 /// - `GradientMethod`: Perceptual, Linear, Classic, Smooth, with Custom first while the value names none of them (an
 ///   imported gradient without a method, kept as it is until one is picked).
 /// - `Pattern`: a `PresetPicker` over `patterns`, with the host's `pattern_picker` settings; an empty value shows the
-///   first pattern and reports it as `fill_default`, not as an edit.
+///   first pattern and reports it as `fill_default`, not as an edit. On a Pattern Overlay page, Snap to Origin beside
+///   it is one `Set` that writes `phaseX` and `phaseY` as 0, and no edit when the page already shows both as 0 (a
+///   missing or non-finite value counts as 0).
 /// - `Contour`: a [`ContourField`] with the Anti-aliased check of the field's `anti_alias` key.
 /// - `Check`: a `Checkbox`.
 /// - `Group`: a `Section` around a `FieldGroup` titled with the group's word ([`LayerStyleWords::group`], else the row's
@@ -361,14 +439,15 @@ fn field_row(ui: &mut Ui, input: &PageInput<'_>, field: &EffectField, shown: &St
                 _ => None,
             };
             let value = shown.number(key).unwrap_or(0.0);
-            // The dial reports the same direction within its own half turn either way (a stored 270 as −90).
-            let pointed = half_turn(value);
+            // Wide angles keep the stored binding so the dial can distinguish equivalent external writes.
+            let dial_binding = if wide { value } else { half_turn(value) };
             let edits = Field::new(label.clone())
                 .id_salt(key)
-                .show(ui, |ui, _| {
-                    Row::new()
+                .show(ui, |ui, cx| {
+                    let edits = Row::new()
                         .show(ui, |ui, _| {
-                            let dial = AngleDial::new(Bind::given(pointed)).label(label.clone()).id_salt("dial").show(ui);
+                            let dial =
+                                AngleDial::new(Bind::given(dial_binding)).normalize_display(wide).label(label.clone()).id_salt("dial").show(ui);
                             let number = NumberField::new(label.clone(), Bind::given(Some(value)))
                                 .codec(NumberCodec::new(input.units.reader(Some(UnitKind::Degrees)), WHOLE))
                                 .unit_kind(UnitKind::Degrees)
@@ -380,18 +459,26 @@ fn field_row(ui: &mut Ui, input: &PageInput<'_>, field: &EffectField, shown: &St
                                 reset_point.is_some() && clicked(&Button::new(words.reset_alignment.clone()).id_salt("resetAlignment").show(ui));
                             (dial, number, reset)
                         })
-                        .inner
+                        .inner;
+                    edits.map(|(dial, number, reset)| {
+                        let out_of_range = number.out_of_range;
+                        let response_id = number.edit.response.id;
+                        let mut number = number.edit.map(|v| v.unwrap_or(value));
+                        if wide {
+                            number.events = cx.memory::<AngleHistory>().normalize(number.events);
+                        }
+                        (dial, number, out_of_range.map(|alert| (alert, response_id)), reset)
+                    })
                 })
                 .inner
                 .flatten();
-            if let Some((dial, number, reset)) = edits {
-                let dial = dial_from_stored(ui, dial, pointed, value);
-                push_edit(&mut out.edit, style_edit(&dial, input.style, |v| param(StyleValue::Number(*v))));
-                if let Some(alert) = number.out_of_range {
-                    out.range_alert = Some((alert, number.edit.response.id));
+            if let Some((dial, number, alert, reset)) = edits {
+                if let Some(alert) = alert {
+                    out.range_alert = Some(alert);
                 }
-                let typed = typed_angle(number.edit.map(|v| v.unwrap_or(value)), wide);
-                push_edit(&mut out.edit, style_edit(&typed, input.style, |v| param(StyleValue::Number(*v))));
+                let dial = if wide { dial } else { dial_from_stored(ui, dial, dial_binding, value) };
+                push_edit(&mut out.edit, style_edit(&dial, input.style, |v| param(StyleValue::Number(*v))));
+                push_edit(&mut out.edit, style_edit(&number, input.style, |v| param(StyleValue::Number(*v))));
                 // Reset Alignment centres the point and leaves every other value alone. A point the page shows at the
                 // centre already (stored there, or absent over a centred default) has nothing to reset, so the click
                 // writes nothing, not even the default into a sparse instance.
@@ -533,22 +620,37 @@ fn field_row(ui: &mut Ui, input: &PageInput<'_>, field: &EffectField, shown: &St
             let stored = text_of(shown.get(key)).filter(|t| !t.is_empty());
             let first = input.patterns.rows(ui.ctx(), &Env::of(ui)).iter().find(|row| !row.is_group()).map(|row| row.key.clone());
             let current = stored.map(str::to_owned).or(first.clone());
-            let picker = Field::new(label.clone())
+            let snaps = input.instance.kind == EffectKind::PatternOverlay;
+            let shown_field = Field::new(label.clone())
                 .id_salt(key)
                 .show(ui, |ui, _| {
-                    let picker = PresetPicker::new(label.clone(), Bind::given(current.clone()), input.patterns, Bind::kept());
-                    match input.pattern_picker {
-                        Some(adjust) => adjust(picker).show(ui).edit,
-                        None => picker.show(ui).edit,
-                    }
+                    Row::new()
+                        .show(ui, |ui, _| {
+                            let picker = PresetPicker::new(label.clone(), Bind::given(current.clone()), input.patterns, Bind::kept());
+                            let picker = match input.pattern_picker {
+                                Some(adjust) => adjust(picker).show(ui).edit,
+                                None => picker.show(ui).edit,
+                            };
+                            let snap = snaps && clicked(&Button::new(words.snap_to_origin.clone()).id_salt("snap").show(ui));
+                            (picker, snap)
+                        })
+                        .inner
                 })
-                .inner;
+                .inner
+                .flatten();
+            let (picker, snapped) = shown_field.map_or((None, false), |(picker, snap)| (Some(picker), snap));
             if let Some(edit) = picker {
                 if edit.events.is_empty() && stored.is_none() && first.is_some() {
                     out.fill_default = current.map(|text| (key.to_owned(), StyleValue::Text(text)));
                 }
                 let edit = edit.map(Option::unwrap_or_default);
                 push_edit(&mut out.edit, style_edit(&edit, input.style, |v| param(StyleValue::Text(v.clone()))));
+            }
+            // Both parts already showing 0 (a missing or non-finite one counts as 0) leave nothing to move, and writing
+            // the missing keys must not count as an edit.
+            let at_origin = PHASE_KEYS.iter().all(|phase| shown.number(phase).filter(|v| v.is_finite()).unwrap_or(0.0) == 0.0);
+            if snapped && !at_origin {
+                push_edit(&mut out.edit, snap_to_origin_edit(input.style, id, words.snap_to_origin.as_str()));
             }
         }
         FieldKind::Contour { anti_alias } => {
@@ -608,28 +710,6 @@ fn angle_field(kind: &FieldKind) -> (std::ops::RangeInclusive<f64>, bool) {
         FieldKind::AngleRange { .. } => (ANGLE_RANGE, true),
         _ => (ANGLE_RANGE, false),
     }
-}
-
-/// The degree field's edit with a committed full turn either way, ±360°, as 0 (the same direction) when `wide`, and a
-/// one-step change that then changes nothing dropped. Only the value a `Set` or `Commit` stores is mapped: every
-/// `before` keeps the value the edit started from (an imported 360 stays 360 there), and a running gesture's proposals
-/// keep their value, so the field's gesture goes on from what it proposed; its commit stores the 0.
-fn typed_angle(mut typed: EditResponse<f64>, wide: bool) -> EditResponse<f64> {
-    if wide {
-        let zero = |degrees: f64| if degrees.abs() == TURN { 0.0 } else { degrees };
-        typed.events = std::mem::take(&mut typed.events)
-            .into_iter()
-            .filter_map(|event| match event {
-                EditEvent::Commit { id, before, after, .. } => Some(EditEvent::commit(id, before, zero(after))),
-                EditEvent::Set { before, after, label, doc_key, .. } => {
-                    let after = zero(after);
-                    (!matches!(&before, Mixed::Same(was) if *was == after)).then(|| EditEvent::set(before, after, label, doc_key))
-                }
-                event => Some(event),
-            })
-            .collect();
-    }
-    typed
 }
 
 /// `degrees` as the same direction within −180..=180, the dial's range: a value inside it stays, one past it is
@@ -699,4 +779,49 @@ fn first_invalid<'s>(spec: &'s EffectSpec, params: &StyleParams) -> Option<&'s E
         }
         FieldKind::Group | FieldKind::Heading => false,
     })
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use craft_behavior::CancelReason;
+    use craft_ui::testing::trial;
+
+    #[trial]
+    fn wheel_restart_keeps_the_normalized_baseline_across_passes() {
+        let old = GestureId::new(1);
+        let next = GestureId::new(2);
+        for terminal in [
+            EditEvent::commit(next, Mixed::Same(360.0), 359.0),
+            EditEvent::cancel(next, CancelReason::Escape, Some(Mixed::Same(360.0))),
+            EditEvent::cancel(next, CancelReason::HostChanged, None),
+        ] {
+            let mut history = AngleHistory::default();
+            let events = history.normalize(
+                [
+                    EditEvent::commit(old, Mixed::Same(359.0), 360.0),
+                    EditEvent::begin(next, Mixed::Same(360.0), "Angle".into(), None),
+                    EditEvent::update(next, 359.0),
+                ]
+                .into_iter()
+                .collect(),
+            );
+            let first_pass: Vec<_> = events.into_iter().collect();
+            assert!(matches!(&first_pass[0], EditEvent::Commit { after: 0.0, .. }));
+            assert!(matches!(&first_pass[1], EditEvent::Begin { before: Mixed::Same(0.0), .. }));
+            assert!(matches!(&first_pass[2], EditEvent::Update { value: 359.0, .. }));
+
+            let expected = match &terminal {
+                EditEvent::Cancel { before: None, .. } => None,
+                _ => Some(Mixed::Same(0.0)),
+            };
+            let result = history.normalize(std::iter::once(terminal).collect());
+            let baseline = match result.into_iter().next().expect("the gesture closes") {
+                EditEvent::Commit { before, .. } => Some(before),
+                EditEvent::Cancel { before, .. } => before,
+                _ => panic!("the gesture neither committed nor cancelled"),
+            };
+            assert_eq!(baseline, expected);
+        }
+    }
 }

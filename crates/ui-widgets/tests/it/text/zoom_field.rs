@@ -440,6 +440,72 @@ fn rail_width_zoom_shows_its_whole_value() {
     }
 }
 
+#[trial]
+fn a_positive_tiny_zoom_is_visible_in_the_fractional_zoom_field() {
+    let mut fixture = Fixture::new(|ui| {
+        let (rect, _) = ui.allocate_exact_size(Vec2::new(140.0, 30.0), egui::Sense::hover());
+        let canvas = Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0));
+        let view = CanvasView::new(canvas, Point::new(1000.0, 750.0), 0.000004);
+        ZoomField::new(ZOOM, Some(view), Size::new(1e9, 1e9)).show_at(ui, rect);
+    });
+    fixture.settle();
+    let text = fixture.texts().iter().find(|run| run.text == "0.0004" || run.text == "0,0004").expect("positive zoom must be displayed");
+    assert!(!text.elided && text.clip.contains_rect(text.rect), "{text:?}");
+}
+
+#[trial]
+fn the_zoom_range_message_displays_accepted_percent_endpoints() {
+    use craft_behavior::Codec;
+    let (mut fixture, kept) = focused(false, false);
+    fixture.frame(vec![Event::Paste("80..2".to_owned())]);
+    fixture.key(Key::Enter, Modifiers::NONE);
+    fixture.settle();
+    let mut invalid = kept.invalid.borrow().clone().expect("the cut entry reports its range");
+    invalid.low = 0.00095;
+    invalid.high = 0.00096;
+    let mut message = Fixture::new(move |ui| {
+        let env = Env::of(ui);
+        let shown = invalid.message(&env);
+        let codec = env.units().zoom_codec();
+        for value in [invalid.low, invalid.high] {
+            let endpoint = env.format().percent_value(value, 5);
+            assert!(shown.contains(&endpoint), "{shown}");
+            let number = env.format().number_ungrouped(value, 5);
+            let parsed = codec.parse(&number, &None).unwrap().unwrap();
+            assert!((invalid.low..=invalid.high).contains(&parsed), "{number}");
+        }
+    });
+    message.settle();
+}
+
+#[trial]
+fn a_power_of_two_zoom_endpoint_round_trips_from_its_range_message() {
+    use craft_behavior::Codec;
+    let (mut fixture, kept) = focused(false, false);
+    fixture.frame(vec![Event::Paste("80..2".to_owned())]);
+    fixture.key(Key::Enter, Modifiers::NONE);
+    fixture.settle();
+    let mut invalid = kept.invalid.borrow().clone().expect("the cut entry reports its range");
+    invalid.low = 2f64.powi(-24);
+    invalid.high = invalid.low.next_up();
+    let mut message = Fixture::new(move |ui| {
+        let env = Env::of(ui);
+        let places = invalid.low.to_string().split_once('.').unwrap().1.len();
+        let codec = env.units().zoom_codec();
+        let range = invalid.low..=invalid.high;
+        let accepted = (places..=places + 4)
+            .find(|&places| {
+                let number = env.format().number_ungrouped(invalid.low, places);
+                codec.parse(&number, &None).is_ok_and(|v| v.is_some_and(|n| range.contains(&n)))
+            })
+            .expect("the actual endpoint has an accepted decimal spelling");
+        let expected = env.format().percent_value(invalid.low, accepted);
+        let shown = invalid.message(&env);
+        assert!(shown.contains(&expected), "{shown}");
+    });
+    message.settle();
+}
+
 /// A zoom field follows the env's zoom precision as the print preview's row does: whole under `Whole`, with its
 /// fraction under the default.
 #[trial]

@@ -5,7 +5,7 @@ mod map;
 mod rows;
 
 use map::map_events;
-pub(in crate::ui::panel) use map::start_rename;
+pub(in crate::ui::panel) use map::{commit_typed_rename, start_rename};
 pub(in crate::ui::panel) use rows::{LayerRows, ToggleSweeps, reveal_plan, thumb_click_replaces_select};
 use rows::{RevealPlan, list_selection};
 
@@ -23,10 +23,12 @@ use egui::Ui;
 
 use super::Session;
 use super::context::PanelContext;
-use super::drag::{LayersDrag, accepts_drop, accepts_gap, accepts_part_drop, clip_cursor, host_drop_place, layer_drop, mask_release_event, own_mask};
+use super::drag::{
+    LayersDrag, accepted_layer_drop, accepts_drop, accepts_gap, accepts_part_drop, clip_cursor, host_drop_place, mask_release_event, own_mask,
+};
 use super::events::{LayerDrop, LayerMove, LayersEvent};
 use super::row::{EYE, LOCK, NAME, build_row};
-use crate::ui::tree::{LayerRowKey, LayerTree};
+use crate::ui::tree::{LayerRowKey, LayerTree, sub_row_of};
 
 /// What the rows' pass returns.
 pub(super) struct BodyOutput<Id> {
@@ -71,21 +73,29 @@ pub(super) fn show_body<T: LayerTree>(
     let parent_of = |id: &T::Id| tree.parent(id);
     let ctx = ui.ctx().clone();
     let list_id = cx.list;
-    let host_place = |at: &DropAt<LayerRowKey<T::Id>>| host_drop_place(order, &parent_of, at);
+    let host_place = |at: &DropAt<LayerRowKey<T::Id>>| host_drop_place(order, &parent_of, filtered, at);
 
+    // The space below the rows is the bottom of the top level, except in a flattened view, whose drops land beside the
+    // neighbouring listed layers wherever their groups are.
+    let reorder = ReorderRule::new().into_groups().copy_with(CopyKeys::Alt);
     let mut list = List::new(cx.words.list.clone())
         .id(cx.list)
         .tree(true)
-        .reorder(ReorderRule::new().into_groups().copy_with(CopyKeys::Alt))
+        .reorder(if relaxed { reorder } else { reorder.below_rows_at_top_level() })
         .allow_empty(true)
+        // Cmd/Ctrl+A with the rows focused is the app's Select All (pixels); selecting every layer is its own command.
+        .select_all(false)
         .deletable(cx.deletable)
         .focus_on_press(cx.focus_rows_on_press)
         .rename(true)
         .rename_column(NAME)
-        .rename_on_name_only(true)
+        .rename_on_name_only(cx.rename_on == super::RenameOn::Name)
         .columns(columns)
         .selection(Bind::bound(&mut selection))
-        .can_rename(|key| matches!(key, LayerRowKey::Layer(id) if tree.info(id).renamable))
+        .can_rename(|key| match key {
+            LayerRowKey::Layer(id) => tree.info(id).renamable,
+            sub => sub_row_of(tree, sub).is_some_and(|row| row.renamable),
+        })
         .accepts(|drag: &ListDrag<LayerRowKey<T::Id>>, over, insert| accepts_gap(drag, rows, order, (over, insert)))
         .accepts_move(|mv| accepts_drop(tree, mv, order, relaxed, craft_ui::runtime::drag::drop_modifiers(&ctx)))
         .top_level_takes(|drag| relaxed || tree.top_level_takes(&drag.keys))
@@ -168,7 +178,7 @@ pub(super) fn show_body<T: LayerTree>(
 
     let mut events: Vec<LayersEvent<T::Id>> = reveal.opens.iter().cloned().map(LayersEvent::Open).collect();
     let drop_preview = match &out.pending_drop {
-        Some(PendingDrop::Reorder(mv)) if cx.options.preview_on_canvas_when_reordering => match layer_drop(mv, order, &parent_of, relaxed) {
+        Some(PendingDrop::Reorder(mv)) if cx.options.preview_on_canvas_when_reordering => match accepted_layer_drop(tree, mv, order, relaxed) {
             Some(LayerDrop::Layers(layers)) => Some(layers),
             _ => None,
         },
@@ -177,7 +187,7 @@ pub(super) fn show_body<T: LayerTree>(
     let selection_changed = out.events.iter().any(|event| matches!(event, CollectionEvent::Selection { .. }));
     let list_events = out.events;
     let primary_click = ui.ctx().input(|input| input.pointer.primary_pressed() || input.pointer.primary_released());
-    map_events(cx, order, &parent_of, relaxed, lock_name, session, list_events, primary_click, &mut events);
+    map_events(cx, order, &parent_of, relaxed, filtered, lock_name, session, list_events, primary_click, &mut events);
     if mask_drag {
         // A row counts where it shows: inside the list and its clip.
         let shown = out.response.rect.intersect(ui.clip_rect());

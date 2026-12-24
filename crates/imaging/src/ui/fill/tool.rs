@@ -7,7 +7,9 @@ use craft_behavior::{CancelReason, Cursor, CursorIcon, PaintedCursor, PointerBut
 use craft_keymap::Mods;
 use craft_ui::canvas::{CanvasTool, ToolAction, ToolClaims, ToolContext, ToolKey, ToolPath, ToolPointer};
 use craft_ui::canvas_controls::CanvasControlWords;
-use craft_ui::canvas_controls::brush::{BrushCursor, BrushCursorOptions, BrushDimensions, BrushResize, BrushResizeOptions, BrushTip, PaintingCursor};
+use craft_ui::canvas_controls::brush::{
+    BrushCursor, BrushCursorOptions, BrushDimensions, BrushResize, BrushResizeOptions, BrushTip, PaintingCursor, ResizeAxes, ResizeChords,
+};
 use craft_ui::primitives::Draw;
 use craft_ui::rails::{RailTool, ToolSlot};
 
@@ -263,12 +265,12 @@ impl FillCanvasTool<'_> {
         self.canvas.resize.show_readout(cx, vec![(words.diameter.clone(), pixels)]);
     }
 
-    fn begin_resize(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) -> ToolAction {
+    fn begin_resize(&mut self, pointer: &ToolPointer, axes: ResizeAxes, cx: &mut ToolContext<'_>) -> ToolAction {
         let Some(space) = cx.space() else { return ToolAction::Ignored };
         // The size only: no vertical travel changes a level.
         let options = BrushResizeOptions::new(FillToolOptions::SIZE_MAX).travel(0.0);
         let start = BrushDimensions::new(self.options.brush_size, 0.0);
-        if self.canvas.resize.begin(&space.view, pointer.pos, start, &options).is_none() {
+        if self.canvas.resize.begin(&space.view, pointer.pos, axes, start, &options).is_none() {
             return ToolAction::Ignored;
         }
         self.show_readout(cx);
@@ -296,9 +298,9 @@ impl CanvasTool for FillCanvasTool<'_> {
     }
 
     fn takes(&self, button: PointerButton, mods: Mods) -> bool {
-        // The brush takes the resize chord's buttons (`BrushResize::takes`); the lasso only the primary button.
+        // The brush takes the resize chords' buttons (`ResizeChords::takes`); the lasso only the primary button.
         match self.tool {
-            FillTool::SamplingBrush => BrushResize::takes(button, mods),
+            FillTool::SamplingBrush => ResizeChords::AltDrag.takes(button, mods),
             FillTool::PolygonalLasso => button == PointerButton::Primary || (button == PointerButton::Secondary && self.canvas.lasso.is_some()),
             _ => button == PointerButton::Primary,
         }
@@ -309,8 +311,8 @@ impl CanvasTool for FillCanvasTool<'_> {
         let Some(space) = cx.space() else { return ToolAction::Ignored };
         match self.tool {
             FillTool::SamplingBrush => {
-                if BrushResize::chord(pointer.button, pointer.mods) {
-                    return self.begin_resize(pointer, cx);
+                if let Some(axes) = ResizeChords::AltDrag.axes(pointer.button, pointer.mods) {
+                    return self.begin_resize(pointer, axes, cx);
                 }
                 if pointer.button != PointerButton::Primary {
                     return ToolAction::Ignored;
@@ -383,7 +385,7 @@ impl CanvasTool for FillCanvasTool<'_> {
         // pc: crates/ui-egui/src/dialogs/caf_ui/controls.rs:110-113, :128-134.
         let Some(space) = cx.space() else { return };
         if self.canvas.resize.active() {
-            self.canvas.resize.track(&space.view, pointer.pos);
+            self.canvas.resize.track(&space.view, pointer.pos, pointer.mods);
             self.show_readout(cx);
         } else if self.canvas.stroke.is_some() {
             self.extend(space.view.to_doc(pointer.pos));
@@ -397,7 +399,7 @@ impl CanvasTool for FillCanvasTool<'_> {
         // pc: crates/ui-egui/src/dialogs/caf_ui/controls.rs:114-117, :135-141.
         let Some(space) = cx.space() else { return };
         if self.canvas.resize.active() {
-            if let Some(step) = self.canvas.resize.finish(&space.view, pointer.pos) {
+            if let Some(step) = self.canvas.resize.finish(&space.view, pointer.pos, pointer.mods) {
                 self.options.brush_size = step.dimensions.diameter;
             }
             return;

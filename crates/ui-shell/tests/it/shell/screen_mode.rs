@@ -9,6 +9,7 @@ use craft_ui::runtime::InstallSpec;
 use craft_ui::runtime::commands::CommandScope;
 use craft_ui::runtime::env::WindowKey;
 use craft_ui::runtime::frame::take_output;
+use craft_ui::runtime::windows::WindowHost;
 use craft_ui::shell::{AppShell, PageKind, ScreenMode, ScreenModeSet, Slot};
 use craft_ui::testing::pointer::{moved, press, release};
 use craft_ui::testing::windows::FakeSystem;
@@ -99,6 +100,61 @@ fn on_windows_a_maximized_window_leaves_maximized_before_full_screen_and_returns
     assert_eq!(screen_commands(&frame(&windows, &mut mode)), [ViewportCommand::Fullscreen(false), ViewportCommand::Maximized(true)]);
 }
 
+/// The app writes Standard in the pass that first reports the window out of full screen.
+#[trial]
+fn on_windows_standard_written_as_the_os_leaves_full_screen_still_maximizes_the_window() {
+    let windows = Windows::with(InstallSpec::new(ShellInfo::default().os(Os::Windows), Arc::new(FakeSystem::new())));
+    windows.root_info(root(false, true));
+    let mut mode = ScreenMode::Standard;
+    settle(&windows, &mut mode);
+    mode = ScreenMode::FullScreen;
+    frame(&windows, &mut mode);
+    windows.root_info(root(true, false));
+    settle(&windows, &mut mode);
+    windows.root_info(root(false, false));
+    mode = ScreenMode::Standard;
+    let sent = screen_commands(&frame(&windows, &mut mode));
+    assert!(sent.contains(&ViewportCommand::Maximized(true)), "it was maximized before full screen: {sent:?}");
+}
+
+/// A root window over the desktop goes to no full screen, and a mode chosen meanwhile reaches it once it is a window
+/// again. Focus blackens what is behind the body of a window, never the desktop.
+#[trial]
+fn a_root_over_the_desktop_goes_to_full_screen_once_it_is_a_window_again() {
+    let windows = Windows::with(InstallSpec::new(ShellInfo::default().os(Os::Mac), Arc::new(FakeSystem::new())));
+    windows.root_info(root(false, false));
+    let fills_window = |out: &Out| {
+        let shapes = out.shapes.iter().filter(|(viewport, _)| *viewport == ViewportId::ROOT).flat_map(|(_, shapes)| shapes);
+        let filled =
+            |shape: &egui::Shape| matches!(shape, egui::Shape::Rect(part) if part.fill.a() > 0 && part.rect.expand(1.0).contains_rect(WINDOW));
+        shapes.into_iter().any(filled)
+    };
+    let mut mode = ScreenMode::Standard;
+    settle(&windows, &mut mode);
+    WindowHost::of(&windows.ctx).set_root_over_desktop(true);
+    mode = ScreenMode::Focus;
+    for _ in 0..SETTLED_FRAMES {
+        let out = frame(&windows, &mut mode);
+        assert_eq!(screen_commands(&out), [], "a window over the desktop stays where the app put it");
+        assert!(!fills_window(&out), "nothing covers the desktop");
+    }
+    WindowHost::of(&windows.ctx).set_root_over_desktop(false);
+    let out = frame(&windows, &mut mode);
+    assert_eq!(screen_commands(&out), [ViewportCommand::Fullscreen(true)]);
+    assert!(fills_window(&out), "a window's Focus mode covers what is behind it");
+    windows.root_info(root(true, false));
+    assert_eq!(screen_commands(&frame(&windows, &mut mode)), [], "it is sent once");
+    // The app takes the window out of full screen itself, writes Standard and goes over the desktop again.
+    windows.root_info(root(false, false));
+    mode = ScreenMode::Standard;
+    WindowHost::of(&windows.ctx).set_root_over_desktop(true);
+    settle(&windows, &mut mode);
+    mode = ScreenMode::Focus;
+    settle(&windows, &mut mode);
+    WindowHost::of(&windows.ctx).set_root_over_desktop(false);
+    assert_eq!(screen_commands(&frame(&windows, &mut mode)), [ViewportCommand::Fullscreen(true)], "the window had left full screen");
+}
+
 /// A presentation page uses the shell's real hold path; rerunning the frame must not repeat its window actions.
 fn presentation_frame(windows: &Windows, mode: &mut ScreenMode, shown: bool, rerun: bool) -> Out {
     windows.frame(vec![], vec![], |ui| {
@@ -121,6 +177,57 @@ fn presentation_frame(windows: &Windows, mode: &mut ScreenMode, shown: bool, rer
             ui.ctx().request_discard("the trial reruns the presentation pass");
         }
     })
+}
+
+/// The app takes a window in full screen out of it and puts it over the desktop. A mode chosen in the pass that first
+/// sees the exit reaches the window once it is a window again; the mode that was on before the exit ends with it.
+#[trial]
+fn a_mode_chosen_as_the_root_leaves_full_screen_for_the_desktop_waits_for_the_window() {
+    for (chosen, kept) in [(ScreenMode::Focus, ScreenMode::Focus), (ScreenMode::FullScreen, ScreenMode::Standard)] {
+        let windows = Windows::with(InstallSpec::new(ShellInfo::default().os(Os::Mac), Arc::new(FakeSystem::new())));
+        let host = WindowHost::of(&windows.ctx);
+        windows.root_info(root(true, false));
+        let mut mode = ScreenMode::FullScreen;
+        settle(&windows, &mut mode);
+        windows.root_info(root(false, false));
+        host.set_root_over_desktop(true);
+        mode = chosen;
+        for _ in 0..SETTLED_FRAMES {
+            assert_eq!(screen_commands(&frame(&windows, &mut mode)), [], "nothing is sent over the desktop");
+            assert_eq!(mode, kept, "the bound mode after {chosen:?}");
+        }
+        host.set_root_over_desktop(false);
+        let sent = screen_commands(&frame(&windows, &mut mode));
+        let enters = sent.contains(&ViewportCommand::Fullscreen(true));
+        assert_eq!(enters, kept.is_full_screen(), "a window again after {chosen:?}: {sent:?}");
+    }
+}
+
+/// A presentation that opens in the pass that first sees the root out of full screen, over the desktop, was not the one
+/// in full screen: it holds full screen once the root is a window again. One that was already open is released, and one
+/// that closes in that pass leaves the bound mode as it is.
+#[trial]
+fn a_presentation_opened_as_the_root_leaves_full_screen_for_the_desktop_keeps_its_hold() {
+    for (before, after, full) in [(false, true, true), (true, true, false), (true, false, true)] {
+        let windows = Windows::with(InstallSpec::new(ShellInfo::default().os(Os::Mac), Arc::new(FakeSystem::new())));
+        let host = WindowHost::of(&windows.ctx);
+        windows.root_info(root(true, false));
+        let mut mode = ScreenMode::FullScreen;
+        for _ in 0..SETTLED_FRAMES {
+            presentation_frame(&windows, &mut mode, before, false);
+        }
+        windows.root_info(root(false, false));
+        host.set_root_over_desktop(true);
+        for _ in 0..SETTLED_FRAMES {
+            let sent = screen_commands(&presentation_frame(&windows, &mut mode, after, true));
+            assert_eq!(sent, [], "nothing is sent over the desktop");
+        }
+        host.set_root_over_desktop(false);
+        let sent = screen_commands(&presentation_frame(&windows, &mut mode, after, true));
+        let enters = sent.contains(&ViewportCommand::Fullscreen(true));
+        assert_eq!(enters, full, "a window again, with the presentation open {before} and then {after}: {sent:?}");
+        assert_eq!(mode, ScreenMode::FullScreen, "a hold does not write the bound mode");
+    }
 }
 
 /// A page holds full screen without changing the user's mode, restores maximization when hidden, and respects an

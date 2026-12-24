@@ -29,6 +29,7 @@ fn settled_by(mut q: Quantized, img: &Raster, own: &[bool], per_share: usize) ->
     let bands: Vec<(usize, Changes)> = over_rows(w, h, per_share, |rows| {
         let (first, end) = (rows.start * w, rows.end * w);
         let mut band = Changes::new(end - first);
+        let mut near: Vec<u16> = Vec::new();
         for i in first..end {
             let mine_l = before[i];
             if own[i] || mine_l == TRANSPARENT {
@@ -36,7 +37,7 @@ fn settled_by(mut q: Quantized, img: &Raster, own: &[bool], per_share: usize) ->
             }
             let (x, y) = (i % w, i / w);
             // The colours of the picture's own pixels within two pixels (seldom more than three).
-            let mut near: Vec<u16> = Vec::new();
+            near.clear();
             for yy in y.saturating_sub(2)..=(y + 2).min(h - 1) {
                 for xx in x.saturating_sub(2)..=(x + 2).min(w - 1) {
                     let j = yy * w + xx;
@@ -607,6 +608,7 @@ pub(crate) fn settle_cut_edges(q: &mut Quantized, img: &Raster, gray: bool) -> V
     let edge = cut_edge(img);
     let mut changed = false;
     let mut stack: Vec<(usize, usize)> = Vec::new();
+    let mut near: Vec<(u16, usize)> = Vec::new();
     for (i, blend) in blended.iter_mut().enumerate() {
         let mine = q.labels[i];
         if mine == TRANSPARENT || !edge.get(i).copied().unwrap_or(false) {
@@ -616,7 +618,7 @@ pub(crate) fn settle_cut_edges(q: &mut Quantized, img: &Raster, gray: bool) -> V
         let own = oklab(color(p).map(f64::from));
         // The colors of the fully opaque pixels within two pixels that it reaches and is a blend
         // of, and how many have each.
-        let mut near: Vec<(u16, usize)> = Vec::new();
+        near.clear();
         let mut keep = false;
         reached_opaque(img, (i % w, i / w), &mut stack, |j| {
             let l = q.labels[j];
@@ -693,12 +695,11 @@ fn cut_edge(img: &Raster) -> Vec<bool> {
     let alpha = |j: usize| px.get(j).map_or(0, |p| p[3]);
     (0..px.len())
         .map(|i| {
+            if !(128..=254).contains(&alpha(i)) {
+                return false;
+            }
             let (x, y) = (i % w.max(1), i / w.max(1));
-            (128..=254).contains(&alpha(i))
-                && ((x > 0 && alpha(i - 1) < 128)
-                    || (x + 1 < w && alpha(i + 1) < 128)
-                    || (y > 0 && alpha(i - w) < 128)
-                    || (y + 1 < h && alpha(i + w) < 128))
+            (x > 0 && alpha(i - 1) < 128) || (x + 1 < w && alpha(i + 1) < 128) || (y > 0 && alpha(i - w) < 128) || (y + 1 < h && alpha(i + w) < 128)
         })
         .collect()
 }
