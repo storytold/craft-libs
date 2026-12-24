@@ -173,6 +173,23 @@ fn rect_f64(b: &[u8], p: &Profile) -> Option<Geometry> {
     Some(Geometry::Rect { w, h, radii })
 }
 
+/// The corner radii a rectangle of `w` by `h` is drawn with, in the order of [`Geometry::Rect`]. On
+/// each edge a corner's radius reaches no further than where its neighbor's begins, unless that
+/// leaves it less than half the edge.
+pub(crate) fn corner_radii(w: f64, h: f64, radii: [f64; 4]) -> [f64; 4] {
+    // A negative or NaN radius leaves its corner square.
+    let radii = radii.map(|r| if r.is_finite() { r.max(0.0) } else { 0.0 });
+    // Edge i runs from corner i to corner i + 1: the height, the width, the height, the width.
+    let len = |i: usize| if i.is_multiple_of(2) { h.abs() } else { w.abs() };
+    // On each of its edges a corner reaches up to where its neighbor's corner begins, and at
+    // least halfway.
+    let room = |len: f64, other: f64| (len - other).max(len / 2.0);
+    std::array::from_fn(|i| {
+        let (next, prev) = ((i + 1) % 4, (i + 3) % 4);
+        radii[i].min(room(len(i), radii[next])).min(room(len(prev), radii[prev]))
+    })
+}
+
 /// An ellipse record (R17): the box's width and height, the start and end angles and whether
 /// the arc closes through the centre. Equal angles make a whole ellipse.
 pub(crate) fn ellipse(b: &[u8], p: &Profile) -> Option<Geometry> {

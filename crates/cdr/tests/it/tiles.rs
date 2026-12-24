@@ -117,6 +117,19 @@ fn tiles_keep_their_size_and_stay_upright_on_a_turned_and_scaled_shape() {
 }
 
 #[test]
+fn tiles_start_at_the_arc_of_a_corner_rounded_past_half_a_side() {
+    let v = V(1200);
+    let k = std::f64::consts::FRAC_1_SQRT_2;
+    // 100 points a side, the corner at (100, 0) rounded by 75 and turned to point down.
+    let rect = [v.coord(100.0), v.coord(100.0), v.coord(75.0), v.coord(0.0), v.coord(0.0), v.coord(0.0)].concat();
+    let object = synth::object(v, 1, &[(20, 1u32.to_le_bytes().to_vec()), (30, rect)], Some([k, -k, k, k, 100.0, 50.0]));
+    let fill = v.tiles(1, Tile { picture: 9, size: [100, 100], flags: 4, ..Tile::default() }, Some(inks()));
+    let d = read(&drawing(1200, fill, vec![pattern()], vec![object]), Limits::default()).unwrap();
+    assert!(d.warnings.is_empty(), "{:?}", d.warnings);
+    near(corners(tiles(&d)), [100.0, 50.0 * k - 25.0, 100.0 + 200.0 * k, 50.0 + 100.0 * k]);
+}
+
+#[test]
 fn a_tile_sized_to_its_object_is_a_length_or_a_percentage() {
     let v = V(700);
     for (size, corner) in [(SIZE, [136.0, 68.0]), ([100, 100], [172.0, 86.0]), ([50, 25], [136.0, 59.0])] {

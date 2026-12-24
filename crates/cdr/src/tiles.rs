@@ -2,6 +2,7 @@
 //! bottom left corner of the shape's box in the drawing, and keep upright however the shape is
 //! turned.
 
+use crate::geometry::corner_radii;
 use crate::model::{Geometry, Matrix, Path, Pt, Raster, Segment};
 use crate::records::TileSize;
 
@@ -29,17 +30,43 @@ fn bounds(g: &Geometry, m: &Matrix) -> Option<[f64; 4]> {
     match g {
         Geometry::Path(p) => path_bounds(p, m, &mut b),
         Geometry::Rect { w, h, radii } => {
-            // The outline spans the circles in its corners, a radius of 0 the corner itself.
-            let most = w.abs().min(h.abs()) / 2.0;
-            for ((x, y), r) in [(*w, 0.0), (*w, *h), (0.0, *h), (0.0, 0.0)].into_iter().zip(radii) {
-                let r = r.min(most).max(0.0);
-                let inward = |v: f64, side: f64| if v == 0.0 { r.copysign(side) } else { v - r.copysign(side) };
-                ellipse_bounds(Pt { x: inward(x, *w), y: inward(y, *h) }, r, r, m, &mut b);
+            // Away from the rectangle, along x and along y, at the sides with x = w and y = h.
+            let (right, top) = (1f64.copysign(*w), 1f64.copysign(*h));
+            let corners = [
+                (Pt { x: *w, y: 0.0 }, right, -top),
+                (Pt { x: *w, y: *h }, right, top),
+                (Pt { x: 0.0, y: *h }, -right, top),
+                (Pt { x: 0.0, y: 0.0 }, -right, -top),
+            ];
+            for ((corner, out_x, out_y), r) in corners.into_iter().zip(corner_radii(*w, *h, *radii)) {
+                corner_bounds(corner, out_x, out_y, r, m, &mut b);
             }
         }
         Geometry::Ellipse { w, h } => ellipse_bounds(Pt { x: w / 2.0, y: h / 2.0 }, w / 2.0, h / 2.0, m, &mut b),
     }
     b.0.filter(|b| b.iter().all(|v| v.is_finite()))
+}
+
+/// The quarter circle of radius `r` that rounds `corner`, where `out_x` and `out_y` (1 or -1) point
+/// away from the rectangle: its ends, and the points between them where it turns back in the
+/// drawing's x or y. A radius of 0 gives the corner itself.
+fn corner_bounds(corner: Pt, out_x: f64, out_y: f64, r: f64, m: &Matrix, b: &mut Bounds) {
+    let [ma, mb, mc, md, _, _] = m.0;
+    // The point `along_x` and `along_y` radii outward from the circle's center.
+    let mut add = |along_x: f64, along_y: f64| {
+        b.add(m.apply(Pt { x: corner.x - out_x * r * (1.0 - along_x), y: corner.y - out_y * r * (1.0 - along_y) }));
+    };
+    add(1.0, 0.0);
+    add(0.0, 1.0);
+    // The circle is farthest along the drawing's x in the direction (ma, mc) and its opposite, along
+    // y in (mb, md) and its opposite. One of the two is on this quarter when both parts point outward
+    // or both inward.
+    for (u, v) in [(ma * out_x, mc * out_y), (mb * out_x, md * out_y)] {
+        if (u > 0.0 && v > 0.0) || (u < 0.0 && v < 0.0) {
+            let length = u.hypot(v);
+            add(u.abs() / length, v.abs() / length);
+        }
+    }
 }
 
 fn ellipse_bounds(center: Pt, rx: f64, ry: f64, m: &Matrix, b: &mut Bounds) {
@@ -130,6 +157,23 @@ mod tests {
         let bow = vec![Segment::Cubic(pt(10.0, 0.0), pt(10.0, 10.0), pt(0.0, 10.0))];
         let path = Geometry::Path(Path { subpaths: vec![SubPath { start: pt(0.0, 0.0), segments: bow, closed: false }] });
         near(bounds(&path, &Matrix::IDENTITY).unwrap(), [0.0, 0.0, 7.5, 10.0]);
+    }
+
+    #[test]
+    fn a_corner_rounded_past_half_a_side_reaches_only_as_far_as_its_arc() {
+        let k = std::f64::consts::FRAC_1_SQRT_2;
+        let turned = Matrix([k, -k, k, k, 0.0, 0.0]);
+        // The rounded corner points down. Its arc is 75 from (25, 75), which lies at y = 50 k; the
+        // whole circle would reach past the left edge, to x = 100 k - 75.
+        let large = Geometry::Rect { w: 100.0, h: 100.0, radii: [75.0, 0.0, 0.0, 0.0] };
+        near(bounds(&large, &turned).unwrap(), [0.0, 50.0 * k - 75.0, 200.0 * k, 100.0 * k]);
+        // The same outline drawn to the left and down from the origin: the corner points up.
+        let negative = Geometry::Rect { w: -100.0, h: -100.0, radii: [75.0, 0.0, 0.0, 0.0] };
+        near(bounds(&negative, &turned).unwrap(), [-200.0 * k, -100.0 * k, 0.0, 75.0 - 50.0 * k]);
+        // A neighbor of 40 holds a radius of 80 to 60, around (40, 60), which lies at y = 20 k. The
+        // neighbor's arc is 40 from (60, 60), which lies at x = 120 k.
+        let held = Geometry::Rect { w: 100.0, h: 100.0, radii: [80.0, 40.0, 0.0, 0.0] };
+        near(bounds(&held, &turned).unwrap(), [0.0, 20.0 * k - 60.0, 120.0 * k + 40.0, 100.0 * k]);
     }
 
     #[test]
