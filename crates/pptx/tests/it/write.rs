@@ -395,6 +395,166 @@ fn a_default_namespace_layout_and_master_keep_their_extensions_in_the_presentati
     }
 }
 
+/// A layout's and a master's transition and header and footer settings, which the model doesn't have, are written back
+/// where the schema wants them, with the extensions after them, and a second save changes nothing.
+#[test]
+fn a_layout_and_a_master_keep_their_transition_and_header_footer_settings() {
+    let p14 = "http://schemas.microsoft.com/office/powerpoint/2010/main";
+    let mc = "http://schemas.openxmlformats.org/markup-compatibility/2006";
+    let plain = r#"<p:transition spd="slow" advClick="0"><p:push dir="u"/></p:transition>"#.to_owned();
+    let newer = format!(
+        r#"<mc:AlternateContent xmlns:mc="{mc}"><mc:Choice xmlns:p14="{p14}" Requires="p14"><p:transition p14:dur="1200"><p14:ripple/></p:transition></mc:Choice><mc:Fallback><p:transition><p:fade/></p:transition></mc:Fallback></mc:AlternateContent>"#
+    );
+    let settings = r#"<p:hf hdr="0" dt="0""#;
+    let exts = r#"<p:extLst><p:ext uri="{11111111-2222-3333-4444-555555555555}"/><p:ext uri="{66666666-2222-3333-4444-555555555555}"/></p:extLst>"#;
+    let pptx = craft_pptx::export(&deck(), &Plain).unwrap();
+    for (name, before, root) in [
+        ("ppt/slideLayouts/slideLayout1.xml", "</p:clrMapOvr>", "</p:sldLayout>"),
+        ("ppt/slideMasters/slideMaster1.xml", "</p:sldLayoutIdLst>", "</p:sldMaster>"),
+    ] {
+        for transition in [&plain, &newer] {
+            let doc = common::rewrite(
+                &pptx,
+                |n, data| {
+                    if n != name {
+                        return Some(data.to_vec());
+                    }
+                    let xml = String::from_utf8(data.to_vec()).unwrap();
+                    assert!(xml.contains(before) && !xml.contains("extLst"), "{xml}");
+                    Some(xml.replace(before, &format!("{before}{transition}{settings}/>")).replace(root, &format!("{exts}{root}")).into_bytes())
+                },
+                &[],
+            );
+            let save = |bytes: &[u8]| craft_pptx::export(&craft_pptx::import(bytes, &Plain).unwrap(), &Plain).unwrap();
+            let saved = save(&doc);
+            let xml = part(&saved, name);
+            let children: Vec<String> = craft_xml::Options::default()
+                .strict()
+                .parse(xml.as_bytes())
+                .unwrap()
+                .elements()
+                .map(|e| e.local().to_owned())
+                .filter(|n| !matches!(n.as_str(), "cSld" | "clrMap" | "clrMapOvr" | "sldLayoutIdLst" | "txStyles"))
+                .collect();
+            let wrapped = if transition == &plain { "transition" } else { "AlternateContent" };
+            assert_eq!(children, [wrapped, "hf", "extLst"], "{name}: {xml}");
+            assert!(xml.contains(settings) && xml.matches("<p:ext ").count() == 2, "{name}: {xml}");
+            assert!(xml.find("<p:txStyles").is_none_or(|styles| xml.find("<p:hf").is_some_and(|hf| hf < styles)), "{name}: {xml}");
+            if transition == &plain {
+                assert!(xml.contains(r#"<p:transition spd="slow" advClick="0""#) && xml.contains(r#"<p:push dir="u"/>"#), "{name}: {xml}");
+            } else {
+                assert_eq!(namespaces_of(&xml, "ripple"), [p14], "{name}: {xml}");
+                assert_eq!(namespaces_of(&xml, "fade"), [NS_P], "older readers get a plain transition: {name}: {xml}");
+            }
+            assert_eq!(part(&save(&saved), name), xml, "a second save changes nothing");
+        }
+    }
+}
+
+/// Kept layout transitions handle default namespaces, local `mc:Ignorable`, aliased prefixes, stop-sound actions in
+/// the fallback, and transitions too deep to wrap without poisoning their owning layout.
+#[test]
+fn kept_layout_transitions_preserve_compatibility_and_survive_reopen() {
+    let p14 = "http://schemas.microsoft.com/office/powerpoint/2010/main";
+    let mc = "http://schemas.openxmlformats.org/markup-compatibility/2006";
+    let layout = "ppt/slideLayouts/slideLayout1.xml";
+    let pptx = craft_pptx::export(&deck(), &Plain).unwrap();
+    let inject = |snippet: &str| {
+        common::rewrite(
+            &pptx,
+            |n, data| {
+                if n != layout {
+                    return Some(data.to_vec());
+                }
+                let xml = String::from_utf8(data.to_vec()).unwrap();
+                Some(xml.replace("</p:clrMapOvr>", &format!("</p:clrMapOvr>{snippet}")).into_bytes())
+            },
+            &[],
+        )
+    };
+    let save = |bytes: &[u8]| craft_pptx::export(&craft_pptx::import(bytes, &Plain).unwrap(), &Plain).unwrap();
+
+    // 1. Default-namespace effect, both with and without p14:dur, is wrapped and falls back to p:fade.
+    for snippet in [
+        format!(r#"<p:transition><ripple xmlns="{p14}"/></p:transition>"#),
+        format!(r#"<p:transition xmlns:p14="{p14}" p14:dur="1200"><ripple xmlns="{p14}"/></p:transition>"#),
+    ] {
+        let saved = save(&inject(&snippet));
+        let xml = part(&saved, layout);
+        let root = craft_xml::Options::default().strict().parse(xml.as_bytes()).unwrap();
+        let ac = root.child(craft_xml::Local("AlternateContent")).expect("default-ns effect must be wrapped");
+        let choice = ac.child(craft_xml::Local("Choice")).unwrap();
+        let fallback = ac.child(craft_xml::Local("Fallback")).unwrap();
+        assert_eq!(choice.attr("Requires"), Some("p14"), "{xml}");
+        assert_eq!(namespaces_of(&xml, "ripple"), [p14], "{xml}");
+        assert!(fallback.find(craft_xml::Local("ripple")).is_none(), "fallback must not copy newer default-ns effect: {xml}");
+        assert!(fallback.find(craft_xml::Local("fade")).is_some(), "fallback uses p:fade: {xml}");
+        assert_eq!(part(&save(&saved), layout), xml, "reopen and second save keep default-ns effect");
+    }
+
+    // 2. Local mc:Ignorable="p14" does not put `mc` in Requires; reopen keeps the modern choice.
+    let ignorable = format!(r#"<p:transition xmlns:mc="{mc}" mc:Ignorable="p14" xmlns:p14="{p14}" p14:dur="1200"><p14:ripple/></p:transition>"#);
+    let saved = save(&inject(&ignorable));
+    let xml = part(&saved, layout);
+    let root = craft_xml::Options::default().strict().parse(xml.as_bytes()).unwrap();
+    let choice = root.find(craft_xml::Local("Choice")).unwrap();
+    assert_eq!(choice.attr("Requires"), Some("p14"), "mc must not be listed in Requires: {xml}");
+    assert_eq!(part(&save(&saved), layout), xml, "reopen preserves choice when mc:Ignorable is present");
+
+    // 3. Aliased p14 prefix gets canonical Requires="p14" so reopen keeps the modern transition instead of falling back.
+    let aliased = format!(r#"<p:transition xmlns:ppt10="{p14}" ppt10:dur="1200"><ppt10:ripple/></p:transition>"#);
+    let saved = save(&inject(&aliased));
+    let xml = part(&saved, layout);
+    let root = craft_xml::Options::default().strict().parse(xml.as_bytes()).unwrap();
+    assert_eq!(root.find(craft_xml::Local("Choice")).and_then(|c| c.attr("Requires")), Some("p14"), "{xml}");
+    assert_eq!(namespaces_of(&xml, "ripple"), [p14], "{xml}");
+    assert_eq!(part(&save(&saved), layout), xml, "aliased p14 survives reopen without collapsing to fallback");
+
+    // 4. Relationship-free stop-sound action (`p:sndAc/p:endSnd`) is kept in both Choice and Fallback.
+    let stop_snd = format!(r#"<p:transition xmlns:p14="{p14}" p14:dur="1200"><p14:ripple/><p:sndAc><p:endSnd/></p:sndAc></p:transition>"#);
+    let saved = save(&inject(&stop_snd));
+    let xml = part(&saved, layout);
+    let root = craft_xml::Options::default().strict().parse(xml.as_bytes()).unwrap();
+    let choice = root.find(craft_xml::Local("Choice")).unwrap();
+    let fallback = root.find(craft_xml::Local("Fallback")).unwrap();
+    assert!(choice.find(craft_xml::Local("endSnd")).is_some(), "{xml}");
+    assert!(fallback.find(craft_xml::Local("endSnd")).is_some(), "fallback must preserve endSnd: {xml}");
+    assert_eq!(part(&save(&saved), layout), xml);
+
+    // 5. An unknown default-namespace effect gets a synthesized prefix declared on Choice and falls back to p:fade.
+    let unknown_default = r#"<p:transition><custom xmlns="urn:example:future"/></p:transition>"#;
+    let saved = save(&inject(unknown_default));
+    let xml = part(&saved, layout);
+    let root = craft_xml::Options::default().strict().parse(xml.as_bytes()).unwrap();
+    let choice = root.find(craft_xml::Local("Choice")).expect("unknown default-ns effect must be wrapped");
+    let req = choice.attr("Requires").expect("Choice must declare Requires");
+    assert_eq!(choice.attr(&format!("xmlns:{req}")), Some("urn:example:future"), "{xml}");
+    let fallback = root.find(craft_xml::Local("Fallback")).unwrap();
+    assert!(fallback.find(craft_xml::Local("custom")).is_none() && fallback.find(craft_xml::Local("fade")).is_some(), "{xml}");
+
+    // 6. A modern transition nested right up to the parser depth limit (254 inside p:transition = 255 in layout) would
+    // exceed MAX_DEPTH (256) if wrapped in AlternateContent/Choice (+2); export omits it so reopen keeps the layout.
+    let open = "<p:extLst>".repeat(253);
+    let close = "</p:extLst>".repeat(253);
+    let deep = format!(r#"<p:transition xmlns:p14="{p14}" p14:dur="1200">{open}{close}</p:transition><p:hf hdr="0"/>"#);
+    let saved = save(&inject(&deep));
+    let xml = part(&saved, layout);
+    let reopened = craft_pptx::import(&saved, &Plain).unwrap();
+    assert!(
+        reopened.masters[0].layouts[0].raw_ext.as_deref().is_some_and(|r| r.contains("hf")),
+        "layout must be reopened with its sibling hf setting instead of discarded: {xml}"
+    );
+    assert!(!xml.contains("AlternateContent"), "too-deep transition is omitted rather than exceeding MAX_DEPTH: {xml}");
+
+    // 7. An hf element whose namespace prefix is unbound is omitted rather than emitted as invalid XML.
+    let mut bad = deck();
+    Arc::make_mut(&mut bad.masters[0]).layouts[0].raw_ext = Some(r#"<x:hf hdr="0"/>"#.into());
+    let exported = craft_pptx::export(&bad, &Plain).unwrap();
+    let xml = part(&exported, layout);
+    craft_xml::Options::default().strict().parse(xml.as_bytes()).unwrap();
+    assert!(!xml.contains("x:hf"), "unbound hf must be omitted: {xml}");
+}
+
 #[test]
 fn templates_and_shows_differ_in_the_main_content_type() {
     let p = deck();

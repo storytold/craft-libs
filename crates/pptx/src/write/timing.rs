@@ -1,13 +1,15 @@
 //! Transitions and the animation timing tree.
 
+use std::collections::{BTreeMap, HashMap, HashSet};
+
 use crate::anim::{AnimClass, AnimStart, Animation, BuildRole, TextBuild, Transition, build_filled, paragraph_build_roles};
 use crate::{Shape, ShapeId, ShapeKind};
 
 use super::shapes::IdMap;
 use super::{Exp, Out};
 use craft_drawingml::write as dml;
-use craft_drawingml::xmlx::{A, TagExt};
-use craft_xml::Writer;
+use craft_drawingml::xmlx::{self, A, TagExt};
+use craft_xml::{El, Local, Writer};
 
 use super::{NS_MC, NS_P14};
 
@@ -111,6 +113,227 @@ pub fn transition(w: &mut Writer, x: &mut Exp, o: &mut Out, t: &Transition) {
         }
     }
     snd(w);
+    w.close();
+    w.close();
+    w.close();
+}
+
+/// Canonical `mc:Choice` prefixes recognized by `craft_drawingml::xmlx::SUPPORTED_MC`, by namespace URI.
+const SUPPORTED_NS: &[(&str, &str)] = &[
+    (super::NS_P14, "p14"),
+    (NS_P15, "p15"),
+    (NS_P159, "p159"),
+    ("http://schemas.microsoft.com/office/powerpoint/2015/10/main", "p1510"),
+    (super::NS_P188, "p188"),
+    (craft_drawingml::ns::NS_A14, "a14"),
+    ("http://schemas.microsoft.com/office/drawing/2012/main", "a15"),
+    ("http://schemas.microsoft.com/office/drawing/2014/main", "a16"),
+    ("http://schemas.microsoft.com/office/drawing/2010/chart", "c14"),
+    ("http://schemas.microsoft.com/office/drawing/2015/9/8/chartex", "cx1"),
+];
+
+fn is_base_ns(uri: &str) -> bool {
+    matches!(uri, super::NS_A | super::NS_P | super::NS_R | super::NS_MC)
+}
+
+#[derive(Clone)]
+struct NsScope<'a> {
+    default: Option<&'a str>,
+    prefixes: HashMap<&'a str, &'a str>,
+}
+
+impl<'a> NsScope<'a> {
+    /// Namespaces declared on a slide layout or slide master root element.
+    fn part_root() -> Self {
+        let mut prefixes = HashMap::new();
+        prefixes.insert("a", super::NS_A);
+        prefixes.insert("p", super::NS_P);
+        prefixes.insert("r", super::NS_R);
+        Self { default: None, prefixes }
+    }
+
+    /// Scope after applying `el`'s own `xmlns` and `xmlns:*` declarations.
+    fn with_decls(&self, el: &'a El) -> Self {
+        let mut next = self.clone();
+        for (name, value) in &el.attrs {
+            if name == "xmlns" {
+                next.default = (!value.is_empty()).then_some(value.as_str());
+            } else if let Some(prefix) = name.strip_prefix("xmlns:")
+                && !prefix.is_empty()
+            {
+                if value.is_empty() {
+                    next.prefixes.remove(prefix);
+                } else {
+                    next.prefixes.insert(prefix, value.as_str());
+                }
+            }
+        }
+        next
+    }
+}
+
+#[derive(Default)]
+struct NsScan<'a> {
+    /// Newer namespace URIs used by elements or attributes, with the first source prefix seen for each.
+    newer: BTreeMap<&'a str, Option<&'a str>>,
+    /// Prefixes declared anywhere in the scanned subtree.
+    bound_prefixes: HashSet<&'a str>,
+    /// True if any element or attribute uses a prefix not bound in scope.
+    unbound: bool,
+}
+
+/// Resolves element and attribute names in `el` against in-scope namespaces, including default `xmlns`.
+fn scan_ns<'a>(el: &'a El, parent: &NsScope<'a>, out: &mut NsScan<'a>, depth: usize) {
+    if depth > xmlx::MAX_DEPTH {
+        return;
+    }
+    let scope = parent.with_decls(el);
+    for (name, value) in &el.attrs {
+        if let Some(prefix) = name.strip_prefix("xmlns:")
+            && !prefix.is_empty()
+            && !value.is_empty()
+        {
+            out.bound_prefixes.insert(prefix);
+        }
+    }
+    let mut record = |uri: &'a str, prefix: Option<&'a str>| {
+        if is_base_ns(uri) {
+            return;
+        }
+        let slot = out.newer.entry(uri).or_insert(None);
+        if slot.is_none() {
+            *slot = prefix;
+        }
+    };
+    match el.name.split_once(':') {
+        Some((prefix, _)) => match scope.prefixes.get(prefix) {
+            Some(&uri) => record(uri, Some(prefix)),
+            None => out.unbound = true,
+        },
+        None => {
+            if let Some(uri) = scope.default {
+                record(uri, None);
+            }
+        }
+    }
+    for (name, _) in &el.attrs {
+        if name == "xmlns" || name.starts_with("xmlns:") {
+            continue;
+        }
+        if let Some((prefix, _)) = name.split_once(':')
+            && prefix != "xml"
+        {
+            match scope.prefixes.get(prefix) {
+                Some(&uri) => record(uri, Some(prefix)),
+                None => out.unbound = true,
+            }
+        }
+    }
+    for child in el.elements() {
+        scan_ns(child, &scope, out, depth + 1);
+    }
+}
+
+/// Does `el` or a descendant use a prefix not declared in `el` or on the part root?
+pub fn has_unbound_prefix(el: &El) -> bool {
+    let mut scan = NsScan::default();
+    scan_ns(el, &NsScope::part_root(), &mut scan, 0);
+    scan.unbound
+}
+
+/// Maximum element nesting depth of `el` (1 for a leaf), capped at [`xmlx::MAX_DEPTH`].
+fn subtree_depth(el: &El) -> usize {
+    fn rec(el: &El, depth: usize) -> usize {
+        if depth >= xmlx::MAX_DEPTH {
+            return depth;
+        }
+        el.elements().map(|c| rec(c, depth + 1)).max().unwrap_or(depth)
+    }
+    rec(el, 1)
+}
+
+/// Assigns `(prefix, uri)` bindings for `mc:Choice`, using canonical `SUPPORTED_MC` prefixes when the namespace URI
+/// is known, and avoiding collisions with the root prefixes (`a`, `p`, `r`) and `mc`.
+fn choice_bindings<'a>(scan: &NsScan<'a>) -> Vec<(String, &'a str)> {
+    let mut taken: HashSet<String> = ["a", "p", "r", "mc"].into_iter().map(str::to_owned).collect();
+    let mut out: Vec<(String, &'a str)> = Vec::with_capacity(scan.newer.len());
+    let mut remaining: Vec<(&'a str, Option<&'a str>)> = Vec::new();
+    for (&uri, &src) in &scan.newer {
+        if let Some(&(_, canon)) = SUPPORTED_NS.iter().find(|(u, _)| *u == uri)
+            && taken.insert(canon.to_owned())
+        {
+            out.push((canon.to_owned(), uri));
+        } else {
+            remaining.push((uri, src));
+        }
+    }
+    let mut synth = 1usize;
+    for (uri, src) in remaining {
+        let prefix = match src {
+            Some(p) if p != "xml" && taken.insert(p.to_owned()) => p.to_owned(),
+            _ => loop {
+                let candidate = format!("ns{synth}");
+                synth += 1;
+                if !scan.bound_prefixes.contains(candidate.as_str()) && taken.insert(candidate.clone()) {
+                    break candidate;
+                }
+            },
+        };
+        out.push((prefix, uri));
+    }
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    out
+}
+
+/// A transition kept as it was read. One that uses names newer than the 2006 schema is written as PowerPoint does, as a
+/// choice of `mc:AlternateContent` with a plain transition for readers that don't know them.
+pub fn kept_transition(w: &mut Writer, t: &El) {
+    let root_scope = NsScope::part_root();
+    let mut scan = NsScan::default();
+    scan_ns(t, &root_scope, &mut scan, 0);
+    if scan.unbound {
+        return;
+    }
+    if scan.newer.is_empty() {
+        w.raw(&t.to_xml());
+        return;
+    }
+    // The compatibility wrapper places `t` at depth 4 (`root > AlternateContent > Choice > t`); omit the transition
+    // rather than write a part deeper than the reader's limit.
+    if subtree_depth(t) + 3 > xmlx::MAX_DEPTH {
+        log::warn!("pptx: kept transition too deep to wrap in mc:AlternateContent; omitted");
+        return;
+    }
+    let bindings = choice_bindings(&scan);
+    w.tag("mc:AlternateContent").attr("xmlns:mc", NS_MC).open();
+    let requires: Vec<&str> = bindings.iter().map(|(prefix, _)| prefix.as_str()).collect();
+    let choice = bindings.iter().fold(w.tag("mc:Choice"), |tag, (prefix, uri)| tag.attr(&format!("xmlns:{prefix}"), uri));
+    choice.attr("Requires", requires.join(" ")).open();
+    w.raw(&t.to_xml());
+    w.close();
+    w.open("mc:Fallback", &[]);
+    let plain = |name: &str| t.attr(name);
+    w.tag("p:transition").attr_opt("spd", plain("spd")).attr_opt("advClick", plain("advClick")).attr_opt("advTm", plain("advTm")).open();
+    let t_scope = root_scope.with_decls(t);
+    let t_decls = xmlx::ns_decls(t);
+    if let Some(effect) = t.elements().find(|e| !matches!(e.local(), "sndAc" | "extLst")) {
+        let mut eff_scan = NsScan::default();
+        scan_ns(effect, &t_scope, &mut eff_scan, 1);
+        if eff_scan.newer.is_empty() && !eff_scan.unbound {
+            w.raw(&xmlx::keep_xml(effect, &t_decls));
+        } else {
+            w.empty("p:fade", &[]);
+        }
+    }
+    if let Some(snd) = t.child(Local("sndAc"))
+        && !xmlx::has_rel_refs(snd)
+    {
+        let mut snd_scan = NsScan::default();
+        scan_ns(snd, &t_scope, &mut snd_scan, 1);
+        if snd_scan.newer.is_empty() && !snd_scan.unbound {
+            w.raw(&xmlx::keep_xml(snd, &t_decls));
+        }
+    }
     w.close();
     w.close();
     w.close();

@@ -866,6 +866,7 @@ pub struct Layout {
     /// (dark "section" layouts map `bg1` to `dk1`); None follows the master.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub color_map: Option<Vec<(String, String)>>,
+    /// Unmodelled XML kept for round-trip: the transition, the header and footer settings (`p:hf`) and the extensions.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub raw_ext: Option<String>,
 }
@@ -905,6 +906,7 @@ pub struct Master {
     /// `bg1`→`lt1` etc. Default mapping when empty.
     pub color_map: Vec<(String, String)>,
     pub preserve: bool,
+    /// Unmodelled XML kept for round-trip: the transition, the header and footer settings (`p:hf`) and the extensions.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub raw_ext: Option<String>,
 }

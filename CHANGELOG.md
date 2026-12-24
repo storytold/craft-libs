@@ -4,6 +4,10 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-pptx: a layout and a master keep their transition and header and footer settings
+
+- `import` keeps the `p:transition` and `p:hf` of a slide layout or master in `raw_ext`, with the extensions already kept there, and `export` writes them back in their schema places. A transition that uses names newer than the 2006 schema is written as a choice with a plain fallback. One that plays a sound is still not kept.
+
 ### craft-dialogs: a file dialog that can't be used no longer asks for Linux packages on macOS and Windows
 
 - `UnavailableWords::sentence` names the packages to install (xdg-desktop-portal, libdbus, zenity) only on Linux and the

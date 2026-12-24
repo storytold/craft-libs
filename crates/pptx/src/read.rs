@@ -1157,9 +1157,7 @@ fn read_master(imp: &mut Imp, path: &str, doc: &Doc, docs: &HashMap<String, Doc>
             ..Default::default()
         });
     }
-    if let Some(ext) = root.child(Local("extLst")).filter(|e| !has_rel_refs(e)) {
-        m.raw_ext = Some(ext.elements().map(|e| part.keep(e)).collect());
-    }
+    m.raw_ext = kept_xml(&part, root);
     m
 }
 
@@ -1181,10 +1179,17 @@ fn read_layout(imp: &mut Imp, part: &Part, doc: &Doc) -> Layout {
         }
     }
     l.color_map = color_map_override(root);
-    if let Some(ext) = root.child(Local("extLst")).filter(|e| !has_rel_refs(e)) {
-        l.raw_ext = Some(ext.elements().map(|e| part.keep(e)).collect());
-    }
+    l.raw_ext = kept_xml(part, root);
     l
+}
+
+/// What a layout or master has that the model doesn't: its extensions, its transition and its header and footer
+/// settings, one element after another. Extensions keep first call on the part's namespace-copy budget.
+fn kept_xml(part: &Part, root: &El) -> Option<String> {
+    let exts = root.child(Local("extLst")).filter(|e| !has_rel_refs(e)).into_iter().flat_map(El::elements);
+    let own = ["transition", "hf"].into_iter().filter_map(|name| root.child(Local(name))).filter(|e| !has_rel_refs(e));
+    let kept: String = exts.map(|e| part.keep(e)).chain(own.map(|e| part.keep_inner(e))).collect();
+    (!kept.is_empty()).then_some(kept)
 }
 
 /// A layout's or slide's `clrMapOvr/overrideClrMapping` (None for `masterClrMapping` or none).
@@ -1381,4 +1386,29 @@ fn header_footer(p: &Presentation) -> HeaderFooter {
         }
     }
     hf
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn kept_xml_gives_extensions_first_call_on_namespace_budget() {
+        let doc = crate::package::parse(
+            br#"<p:sldLayout xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:p14="http://schemas.microsoft.com/office/powerpoint/2010/main" xmlns:q="urn:ext"><p:transition p14:dur="1200"><p14:ripple/></p:transition><p:extLst><p:ext uri="{1}"><q:item/></p:ext></p:extLst></p:sldLayout>"#,
+        )
+        .unwrap();
+        let ns = doc.ns_decls();
+        // Enough budget for the extension's `xmlns:p` + `xmlns:q`, not for both the transition and the extension.
+        let ext_cost = "xmlns:p".len() + "http://schemas.openxmlformats.org/presentationml/2006/main".len() + "xmlns:q".len() + "urn:ext".len();
+        let part = Part {
+            name: "ppt/slideLayouts/slideLayout1.xml".into(),
+            rels: Rels::default(),
+            inner_ns: xmlx::inner_decls(&doc.root, &ns),
+            ns,
+            ns_budget: Cell::new(ext_cost),
+        };
+        let kept = kept_xml(&part, &doc.root).unwrap();
+        assert!(kept.contains(r#"xmlns:q="urn:ext""#), "extension must keep its inherited namespace: {kept}");
+    }
 }
