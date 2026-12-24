@@ -30,7 +30,8 @@ pub enum NoticeLayout {
     Line,
     /// A full-width status surface with button actions, above a document or workspace.
     Bar,
-    /// The inline layout on a floating surface, the card width wide where the room allows. A card of a status tone
+    /// The inline layout on a floating surface, at most the card width wide; with `Sizing::FillWidth` it takes the
+    /// room's whole width instead, as a card among full-width parts of a page or dialog does. A card of a status tone
     /// draws its edge and title in the tone's colour. Its actions are links, or with `Notice::button_actions` a row of
     /// plain push buttons: a notice that asks for a decision.
     Card,
@@ -912,7 +913,9 @@ impl Component for Notice<'_> {
         let column = cx.column_room().map(|column| (column - padding.start - padding.end).max(0.0));
         let width = match (self.layout, cx.room) {
             // The card is as wide as its text, up to the card width (padding included) where the room allows. A card
-            // that hosts content (a progress bar) has no text width of its own and takes the card width.
+            // that hosts content (a progress bar) has no text width of its own and takes the card width. A card that
+            // fills the width wraps at the room it is shown across.
+            (NoticeLayout::Card, Some(room)) if self.fills() == Some(craft_behavior::Axis::X) => room,
             (NoticeLayout::Card | NoticeLayout::Toast, room) => {
                 let cap = cx.style.card_width - padding.start - padding.end;
                 let width = if self.content_sizes.is_empty() { natural.min(cap) } else { cap };

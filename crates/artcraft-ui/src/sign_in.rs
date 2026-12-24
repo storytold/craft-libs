@@ -4,10 +4,10 @@ use std::cell::Cell;
 use std::fmt;
 use std::time::Duration;
 
-use craft_ui::contract::{Bind, Props as _, RowAlign, Show as _, ShowContainer as _};
+use craft_ui::contract::{Bind, Gap, Props as _, RowAlign, Show as _, ShowContainer as _};
 use craft_ui::dialog::{Dialog, DialogId, DialogResult, DialogStack, StackDialog, dialog_id};
 use craft_ui::display::{Shade, Text};
-use craft_ui::layout_components::Row;
+use craft_ui::layout_components::{Row, Stack};
 use craft_ui::runtime::access::{Politeness, announce};
 use craft_ui::runtime::env::{Env, Label};
 use craft_ui::runtime::focus::{FocusRequest, Initial};
@@ -405,11 +405,10 @@ impl StackDialog for SignInDialog {
             .collect();
         let side_pressed = Cell::new(None);
         let leave = if stopped { common.close.clone() } else { common.cancel.clone() };
-        // While opening, Cancel stands where Try Again stood, and a `Cancel` button always closes: `takes_press`
-        // answers for it.
-        let opening = self.stage == SignInStage::Opening;
-        let role = if opening { DialogRole::Other } else { DialogRole::Cancel };
-        buttons.push(FooterButton::new(leave, role).stays_open(opening).key("cancel"));
+        // Cancel stands where Try Again stood, also when the new code arrives between the presses of a double click. A
+        // `Cancel` button always closes: `takes_press` answers for this one.
+        let role = if stopped { DialogRole::Cancel } else { DialogRole::Other };
+        buttons.push(FooterButton::new(leave, role).stays_open(!stopped).key("cancel"));
 
         // Each stage opens as a dialog of its own, so its first control takes the focus and the control that opened
         // the first one gets it back.
@@ -426,31 +425,32 @@ impl StackDialog for SignInDialog {
             if let Some(message) = &message {
                 warning(ui, message.clone());
             }
-            if let Some(replaced) = &replaced {
-                Text::new(replaced.clone()).show(ui);
-            }
             match current {
-                SignInStage::Opening => busy(ui, words.opening.clone()),
+                SignInStage::Opening => {
+                    busy(ui, words.opening.clone());
+                    notes(ui, [&replaced, &None]);
+                }
                 SignInStage::Waiting(approval) => {
-                    Text::new(words.approve.clone()).show(ui);
-                    centered_plate(ui, |ui| {
-                        let mut code = DetailText::new(approval.code.grouped(), words.approve.clone())
-                            .spoken(approval.code.spelled())
-                            .role(TypeRole::Display)
-                            .default_stop();
-                        if let Some(request) = code_focus {
-                            code = code.request_focus(request);
-                        }
-                        code.show(ui);
-                    });
-                    if let Some(page_name) = &page_name {
-                        Text::new(page_name.clone()).shade(Shade::Muted).show(ui);
+                    // The card of a browser that did not open says what to do in place of this line.
+                    if approval.trouble != Some(WaitTrouble::BrowserDidNotOpen) {
+                        Text::new(words.approve.clone()).show(ui);
                     }
-                    let align = if approval.trouble.is_none() { RowAlign::SpaceBetween } else { RowAlign::End };
-                    Row::new().fill_width().wrap(true).align(align).show(ui, |ui, _| {
-                        if approval.trouble.is_none() {
-                            busy(ui, words.waiting.clone());
-                        }
+                    Stack::new().fill_width().gap(Gap::Stack).id_salt("code").show(ui, |ui, _| {
+                        Text::new(words.check_code.clone()).show(ui);
+                        centered_plate(ui, |ui| {
+                            let mut code = DetailText::new(approval.code.grouped(), words.check_code.clone())
+                                .spoken(approval.code.spelled())
+                                .role(TypeRole::Display)
+                                .default_stop();
+                            if let Some(request) = code_focus {
+                                code = code.request_focus(request);
+                            }
+                            code.show(ui);
+                        });
+                        notes(ui, [&page_name, &replaced]);
+                    });
+                    Row::new().fill_width().wrap(true).align(RowAlign::SpaceBetween).id_salt("wait").show(ui, |ui, _| {
+                        busy(ui, words.waiting.clone());
                         if let Some(left) = left {
                             let time = Span::new(words.time_left.fill(&[("time", &env.format().clock(left))])).tabular();
                             Text::styled(vec![time]).shade(Shade::Muted).show(ui);
@@ -483,6 +483,13 @@ impl StackDialog for SignInDialog {
             }
         }
         None
+    }
+}
+
+/// The supporting lines there are of `lines`.
+fn notes(ui: &mut Ui, lines: [&Option<String>; 2]) {
+    for line in lines.into_iter().flatten() {
+        Text::new(line.clone()).shade(Shade::Muted).show(ui);
     }
 }
 

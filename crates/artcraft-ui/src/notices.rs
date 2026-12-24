@@ -2,9 +2,9 @@
 
 use craft_theme::variant::Tone;
 use craft_ui::contract::{Props as _, Show as _};
-use craft_ui::notices::{Notice, NoticeAction, NoticeLayout};
+use craft_ui::notices::NoticeAction;
 use craft_ui::runtime::access::{Politeness, announce};
-use craft_ui::runtime::env::{Env, Word, WordRows, WordsOverride, with_env};
+use craft_ui::runtime::env::{Env, Overrides, Word, WordRows, WordsOverride, with_env};
 use craft_ui::runtime::focus::{FocusRequest, focus_in_run, has_any};
 use craft_ui::runtime::frame::{clock, request_repaint, request_repaint_after};
 use craft_ui::runtime::measure;
@@ -13,6 +13,7 @@ use craft_ui::runtime::words::CommonWords;
 use egui::{Id, Ui};
 
 use crate::account::{Account, AccountAction, AccountName, Balance, SignedIn, SignedOut, credits_text, last_balance_text};
+use crate::look::{card, with_flat_cards};
 use crate::words::ArtCraftWords;
 
 /// The notices, the most pressing first: one shows at a time.
@@ -73,7 +74,18 @@ struct Held {
     owner: Id,
     /// The account it was signed in to.
     name: Option<AccountName>,
+    /// The focus was on the Refresh of its credits line.
+    on_credits: bool,
     pass: u64,
+}
+
+/// Where the focus is in a page or row.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct FocusIn {
+    /// On one of its controls.
+    pub(crate) panel: bool,
+    /// On the Refresh of its credits line.
+    pub(crate) credits: bool,
 }
 
 /// What a pass tells the notices beside the account.
@@ -109,6 +121,9 @@ pub(crate) struct Step {
     pub(crate) owner: Id,
     /// The notice due.
     pub(crate) kind: Option<Kind>,
+    /// The credits line shows. It gives way to the notice that says the balance is not known, which has a Refresh of its
+    /// own, until a reading succeeds.
+    pub(crate) credits: bool,
     /// The control of `owner` that had the focus is gone, with its notice or with the account: the focus belongs on the
     /// control that stands now.
     pub(crate) focus_lost: bool,
@@ -205,16 +220,18 @@ impl AccountNotices {
         let kind = due.filter(|_| !pass.dragging || due == self.shown);
         let left = |focused: &mut Focused| focused.owner == owner && Some(focused.kind) != kind;
         let notice_left = self.focused.take_if(left).is_some_and(|focused| pass.number.saturating_sub(focused.pass) <= 1);
-        let focus_lost = self.control_left(pass, account) || notice_left;
+        let credits = account.signed_in().is_some() && kind != Some(Kind::BalanceUnknown);
+        let focus_lost = self.control_left(pass, account, credits) || notice_left;
         self.shown = kind;
         let read = self.reading(pass, account);
         let say = kind.is_some_and(|kind| !std::mem::replace(&mut self.marks[kind as usize].said, true));
-        Step { owner, kind, focus_lost, say, read }
+        Step { owner, kind, credits, focus_lost, say, read }
     }
 
     /// Whether the change of the account took away the control of this page or row that had the focus, or that a closing
-    /// dialog would have given it back to. Focus the person moved elsewhere stays there.
-    fn control_left(&mut self, pass: Pass, account: &Account) -> bool {
+    /// dialog would have given it back to; `credits` is whether the credits line shows. Focus the person moved elsewhere
+    /// stays there.
+    fn control_left(&mut self, pass: Pass, account: &Account, credits: bool) -> bool {
         let Some(held) = self.held.as_mut().filter(|held| held.owner == pass.owner) else { return false };
         if pass.number.saturating_sub(held.pass) > SOON {
             self.held = None;
@@ -224,7 +241,8 @@ impl AccountNotices {
             held.pass = pass.number;
             return false;
         }
-        let lost = !pass.focused && held.name.as_ref() != account.signed_in().map(|signed_in| &signed_in.name);
+        let other_account = held.name.as_ref() != account.signed_in().map(|signed_in| &signed_in.name);
+        let lost = !pass.focused && (other_account || (held.on_credits && !credits));
         if lost {
             self.held = None;
         }
@@ -238,7 +256,7 @@ impl AccountNotices {
             self.asked = Asked::No;
             return None;
         };
-        let running = signed_in.refreshing || signed_in.balance == Balance::Loading;
+        let running = signed_in.reading();
         let ended = match self.asked {
             Asked::No => false,
             Asked::Pressed { .. } if running => {
@@ -263,16 +281,17 @@ impl AccountNotices {
         }
     }
 
-    /// Follows what the person asked for on a page or row, whose content had the focus with `focused`.
-    pub(crate) fn asked_for(&mut self, ui: &Ui, account: &Account, action: Option<AccountAction>, focused: bool) {
+    /// Follows what the person asked for on a page or row, and where its focus is.
+    pub(crate) fn asked_for(&mut self, ui: &Ui, account: &Account, action: Option<AccountAction>, focus: FocusIn) {
         let ctx = ui.ctx();
         if measure::active(ctx) {
             return;
         }
         let pass = ctx.cumulative_pass_nr();
         let signed_in = account.signed_in();
-        if focused {
-            self.held = Some(Held { owner: ui.scope_id(), name: signed_in.map(|signed_in| signed_in.name.clone()), pass });
+        if focus.panel {
+            let name = signed_in.map(|signed_in| signed_in.name.clone());
+            self.held = Some(Held { owner: ui.scope_id(), name, on_credits: focus.credits, pass });
         }
         if let (Some(AccountAction::Refresh), Some(signed_in)) = (action, signed_in) {
             self.asked = Asked::Pressed { at: clock(ctx), balance: signed_in.balance };
@@ -287,23 +306,30 @@ impl AccountNotices {
     }
 
     /// Draws the notice of `step`, when there is one, and reports its action. Dismissing it takes effect in the next
-    /// pass.
-    pub(crate) fn show(&mut self, ui: &mut Ui, app: &str, account: &Account, step: &Step) -> Option<AccountAction> {
+    /// pass. With `invites` the page's invitation to sign in stands under a signed-out account's notice, which then has
+    /// no Sign In of its own.
+    pub(crate) fn show(&mut self, ui: &mut Ui, app: &str, account: &Account, step: &Step, invites: bool) -> Option<AccountAction> {
         let kind = step.kind?;
         let ctx = ui.ctx().clone();
         let env = Env::of(ui);
         let words = env.words::<ArtCraftWords>();
-        let actions = actions(kind);
+        let actions = if invites && matches!(kind, Kind::NotAccepted | Kind::Ended) { &[] } else { actions(kind) };
         let tone = match kind {
             Kind::Locked | Kind::NotAccepted | Kind::Ended | Kind::BalanceUnknown => Tone::Warn,
             Kind::OtherApp => Tone::Info,
         };
-        let mut notice = Notice::new(tone, message(kind, &env, &words, app, account)).layout(NoticeLayout::Card).footer_actions().button_actions();
+        let mut notice = card(tone, message(kind, &env, &words, app, account)).footer_actions().button_actions();
+        // While the app reads, the button that asks for a reading says so. It keeps its place and the focus, so nothing
+        // moves under the pointer, and a press asks for no second reading.
+        let reading = account.signed_in().is_some_and(SignedIn::reading);
+        let waits = |action: AccountAction| reading && action == AccountAction::Refresh;
         for action in actions {
-            notice = notice.action(NoticeAction::new(label(*action, kind, &words)));
+            let label = if waits(*action) { words.credits_loading.clone() } else { label(*action, kind, &words) };
+            notice = notice.action(NoticeAction::new(label));
         }
         let close = kind == Kind::Locked;
-        if close && step.focus_lost {
+        // The notice takes the focus where no Refresh of a credits line stands to take it.
+        if step.focus_lost && (close || (kind == Kind::BalanceUnknown && !step.credits)) {
             notice = notice.request_focus(FocusRequest::Take);
         }
         if close {
@@ -312,8 +338,8 @@ impl AccountNotices {
             notice = notice.dismiss();
         }
         let dismiss = WordRows::new().row(Word::keyed("notice.dismiss", "Dismiss"), words.dismiss.as_str());
-        let (out, focused) =
-            focus_in_run(&ctx, || with_env(ui, |overrides| overrides.words = Some(WordsOverride::Overlay(dismiss)), |ui| notice.show(ui)));
+        let dismiss = |overrides: &mut Overrides| overrides.words = Some(WordsOverride::Overlay(dismiss));
+        let (out, focused) = focus_in_run(&ctx, || with_flat_cards(ui, |ui| with_env(ui, dismiss, |ui| notice.show(ui))));
         if measure::active(&ctx) {
             return None;
         }
@@ -324,7 +350,7 @@ impl AccountNotices {
             self.marks[kind as usize].dismissed = true;
             request_repaint(&ctx);
         }
-        out.action.and_then(|at| actions.get(at)).copied()
+        out.action.and_then(|at| actions.get(at)).copied().filter(|action| !waits(*action))
     }
 }
 

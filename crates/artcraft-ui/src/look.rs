@@ -5,17 +5,21 @@ use std::cell::Cell;
 
 use craft_theme::variant::Tone;
 use craft_ui::buttons::Button;
-use craft_ui::contract::{Gap, Pad, Props as _, RowAlign, Show as _, ShowContainer as _, clicked};
+use craft_ui::contract::{Gap, LeastWidth, Pad, Props as _, RowAlign, Show as _, ShowContainer as _, Sizing, clicked};
 use craft_ui::display::{Spinner, SpinnerSize, Text};
 use craft_ui::layout_components::{Row, Stack};
-use craft_ui::notices::{Notice, NoticeLayout};
-use craft_ui::runtime::env::Label;
+use craft_ui::notices::{Notice, NoticeCardLook, NoticeLayout};
+use craft_ui::runtime::env::{Label, Overrides, with_env};
+use craft_ui::runtime::measure;
 use craft_ui::style::SurfaceKind;
 use egui::Ui;
 
-/// The body of a dialog: its parts one under another, as far apart as the groups of a page.
+/// The body of a dialog: its parts one under another, as far apart as the groups of a page. It has one width, whatever
+/// a step shows, so the dialog does not change its width from step to step. Only a footer with longer buttons makes the
+/// dialog wider, and the body then fills it.
 pub(crate) fn body(ui: &mut Ui, mut content: impl FnMut(&mut Ui)) {
-    Stack::new().gap(Gap::Section).id_salt("body").show(ui, |ui, _| content(ui));
+    let sizing = if measure::active(ui.ctx()) { Sizing::RoleWidthAtMost(LeastWidth::Dialog) } else { Sizing::FillWidth };
+    Stack::new().sizing(sizing).gap(Gap::Section).id_salt("body").show(ui, |ui, _| content(ui));
 }
 
 /// The sunken plate a screen's large value stands on: the code, the account, the credits.
@@ -38,9 +42,22 @@ pub(crate) fn busy(ui: &mut Ui, text: Label) {
     });
 }
 
+/// A notice of the screens: a flat card as wide as what stands above and below it. Show it in [`with_flat_cards`].
+pub(crate) fn card(tone: Tone, message: impl Into<Label>) -> Notice<'static> {
+    Notice::new(tone, message).layout(NoticeLayout::Card).sizing(Sizing::FillWidth)
+}
+
+/// Shows `content` with cards that cast no shadow: the screens' cards are parts of a page or dialog and do not float.
+pub(crate) fn with_flat_cards<R>(ui: &mut Ui, content: impl FnOnce(&mut Ui) -> R) -> R {
+    let flat = |overrides: &mut Overrides| {
+        overrides.values.set(NoticeCardLook::Flat);
+    };
+    with_env(ui, flat, content)
+}
+
 /// What went wrong, as a dialog's card.
 pub(crate) fn warning(ui: &mut Ui, message: impl Into<Label>) {
-    Notice::new(Tone::Warn, message).layout(NoticeLayout::Card).show(ui);
+    with_flat_cards(ui, |ui| card(Tone::Warn, message).show(ui));
 }
 
 /// A button at the start edge of a dialog's footer, away from the ones that answer the dialog.

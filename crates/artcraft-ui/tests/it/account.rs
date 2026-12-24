@@ -5,9 +5,10 @@ use std::sync::Arc;
 use craft_artcraft_ui::{Account, AccountAction, AccountName, Balance, Installation, SignedIn, SignedOut, WebPage};
 use craft_host::{AppInfo, Host};
 use craft_i18n::{Format, I18n};
+use craft_ui::contract::Role;
 use craft_ui::runtime::env::{Scale, Word, WordRows, WordsOverride, with_env};
 use craft_ui::testing::relations::{above, inside};
-use craft_ui::testing::{Fixture, trial};
+use craft_ui::testing::{Fixture, Target, trial};
 use egui::{Rect, vec2};
 
 use crate::support::{APP, AccountRig, Shows, click, find, has, inject_click, mira, name, names, press_by_screen_reader};
@@ -99,12 +100,69 @@ fn a_balance_that_is_not_known_is_never_shown_as_a_number() {
     let mut rig = AccountRig::new(PAGE, Account::SignedIn(mira(Balance::Loading)));
     assert!(has(&rig.fixture, "Checking your credits..."));
     rig.set(Account::SignedIn(mira(Balance::Unknown(None))));
-    assert!(has(&rig.fixture, "Credits not available"));
+    assert!(!has(&rig.fixture, "Checking your credits..."));
     assert!(!names(&rig.fixture).contains("0 credits"), "{}", names(&rig.fixture));
     rig.set(signed_in(1));
     assert!(has(&rig.fixture, "1 credit"), "one credit is singular");
     rig.set(signed_in(0));
     assert!(has(&rig.fixture, "0 credits"), "a balance read as 0 is shown");
+}
+
+fn refreshes(rig: &AccountRig) -> Vec<Target> {
+    let buttons = rig.fixture.by_role(Role::BUTTON).into_iter();
+    buttons.filter(|button| rig.fixture.tree().name_of(button.node) == Some("Refresh")).collect()
+}
+
+/// The notice says that the balance is not known and has the one Refresh. While the app reads, that button says so in
+/// its place and takes no press.
+#[trial]
+fn an_unknown_balance_is_said_once_with_one_refresh() {
+    for shows in [PAGE, Shows::Row] {
+        let mut rig = AccountRig::new(shows, Account::SignedIn(mira(Balance::Unknown(None))));
+        assert_eq!(rig.fixture.texts().iter().filter(|text| text.text.contains("not available")).count(), 1, "{:?}", rig.fixture.texts());
+        assert_eq!(refreshes(&rig).len(), 1);
+        let (refresh, buy) = (refreshes(&rig)[0].rect, find(&rig.fixture, "Buy Credits on Website").rect);
+        click(&mut rig.fixture, "Refresh");
+        assert_eq!(rig.asked(), [AccountAction::Refresh]);
+        assert!(refreshes(&rig).is_empty(), "{}", names(&rig.fixture));
+        let checking = find(&rig.fixture, "Checking your credits...").rect;
+        assert_eq!((checking.min.y, checking.max.y), (refresh.min.y, refresh.max.y), "the button keeps its line");
+        assert_eq!(find(&rig.fixture, "Buy Credits on Website").rect, buy, "and nothing else moves");
+        rig.fixture.click_at(refresh.center()).settle();
+        assert!(rig.asked().is_empty(), "the second half of a double click asks for no second reading");
+        rig.set(Account::SignedIn(mira(Balance::Unknown(None))));
+        assert_eq!(refreshes(&rig)[0].rect, refresh, "a reading that fails leaves it as it was");
+    }
+}
+
+/// A reading changes no place on the page and takes no second press.
+#[trial]
+fn a_reading_moves_nothing_under_the_credits() {
+    for shows in [PAGE, Shows::Row] {
+        let mut rig = AccountRig::new(shows, signed_in(512));
+        let places = |rig: &AccountRig| (refreshes(rig)[0].rect, find(&rig.fixture, "Buy Credits on Website").rect);
+        let still = places(&rig);
+        click(&mut rig.fixture, "Refresh");
+        assert_eq!(rig.asked(), [AccountAction::Refresh]);
+        assert_eq!(places(&rig), still, "the spinner stands in the icon's place");
+        click(&mut rig.fixture, "Refresh");
+        assert!(rig.asked().is_empty(), "the reading already runs");
+        rig.set(Account::SignedIn(mira(Balance::Loading)));
+        assert_eq!(places(&rig).1, still.1, "nor does the first reading move what stands under it");
+    }
+}
+
+/// The page's own button signs in, so the notice above it has no second one. A row has only the notice's.
+#[trial]
+fn a_sign_in_that_ended_is_offered_one_way_back() {
+    for ended in [SignedOut::Ended, SignedOut::NotAccepted] {
+        for shows in [PAGE, Shows::Row] {
+            let rig = AccountRig::new(shows, Account::SignedOut(ended));
+            let ways = rig.fixture.by_role(Role::BUTTON).into_iter();
+            let ways = ways.filter(|button| rig.fixture.tree().name_of(button.node) == Some("Sign In with Browser")).count();
+            assert_eq!(ways, 1, "{ended:?}: {}", names(&rig.fixture));
+        }
+    }
 }
 
 #[trial]
@@ -144,7 +202,13 @@ fn a_name_of_wide_letters_is_cut_at_the_edge_of_a_narrow_row() {
         let _ = craft_artcraft_ui::AccountRow::new(APP, &account, &mut notices).show(ui);
     });
     fixture.room(vec2(260.0, 500.0)).settle();
-    assert!(fixture.texts().iter().any(|painted| painted.elided && painted.text.starts_with("@WWW")), "{:?}", fixture.texts());
+    let texts = fixture.texts();
+    let shown: Vec<_> = texts.iter().filter(|painted| painted.text.contains("@WWW")).collect();
+    assert_eq!(shown.len(), 2, "the name, and the line that says which account the website needs: {texts:?}");
+    for painted in shown {
+        assert!(painted.text.ends_with("W…"), "one ellipsis ends it and no period follows: {painted:?}");
+        assert!(painted.rect.right() <= 260.0 && painted.clip.contains_rect(painted.rect), "{painted:?}");
+    }
     assert!(has(&fixture, "512 credits") && has(&fixture, "Refresh"), "{}", names(&fixture));
 }
 

@@ -5,6 +5,7 @@ use std::time::Duration;
 use craft_artcraft_ui::{
     Approval, IdentityDialog, Installation, InvalidCode, SignInDialog, SignInProblem, SignInRequest, SignInStage, UserCode, WaitTrouble,
 };
+use craft_ui::contract::Role;
 use craft_ui::dialog::DialogResult;
 use craft_ui::testing::focus::AccessActionKind;
 use craft_ui::testing::trial;
@@ -119,14 +120,65 @@ fn the_code_takes_the_focus_of_a_button_that_is_gone() {
 /// With one button in the place of another, the second half of a double click must not close the dialog.
 #[trial]
 fn a_double_click_on_try_again_does_not_cancel() {
-    let mut rig = at(SignInStage::Stopped(SignInProblem::Unreachable));
-    click(&mut rig.fixture, "Try Again");
-    rig.with(|dialog: &mut SignInDialog| dialog.set_stage(SignInStage::Opening));
-    click(&mut rig.fixture, "Cancel");
-    assert!(rig.is_open::<SignInDialog>());
-    rig.wait();
-    click(&mut rig.fixture, "Cancel");
-    assert!(matches!(rig.answer::<SignInDialog>(), Some(DialogResult::Cancel)));
+    // The service may answer with a new code before the second click.
+    for answer in [SignInStage::Opening, waiting(1182, None)] {
+        let mut rig = at(SignInStage::Stopped(SignInProblem::Unreachable));
+        click(&mut rig.fixture, "Try Again");
+        rig.with(|dialog: &mut SignInDialog| dialog.set_stage(answer.clone()));
+        click(&mut rig.fixture, "Cancel");
+        assert!(rig.is_open::<SignInDialog>(), "{answer:?}");
+        rig.wait();
+        click(&mut rig.fixture, "Cancel");
+        assert!(matches!(rig.answer::<SignInDialog>(), Some(DialogResult::Cancel)), "{answer:?}");
+
+        let mut rig = at(SignInStage::Stopped(SignInProblem::Unreachable));
+        click(&mut rig.fixture, "Try Again");
+        rig.with(|dialog: &mut SignInDialog| dialog.set_stage(answer.clone()));
+        key(&mut rig.fixture, Key::Escape);
+        assert!(!rig.is_open::<SignInDialog>(), "Escape is no second click: {answer:?}");
+    }
+}
+
+/// From the left edge of the title to the right edge of the close button beside it.
+fn width(rig: &DialogRig, title: &str) -> f32 {
+    let texts = rig.fixture.texts();
+    let title = texts.iter().find(|text| text.text == title).expect("the title");
+    let close = rig.fixture.by_role(Role::BUTTON).into_iter().filter(|button| rig.fixture.tree().name_of(button.node) == Some("Close"));
+    let close = close.min_by(|a, b| a.rect.top().total_cmp(&b.rect.top())).expect("the close button");
+    close.rect.right() - title.rect.left()
+}
+
+#[trial]
+fn the_dialog_keeps_its_width_from_step_to_step() {
+    let mut rig = at(SignInStage::Opening);
+    let first = width(&rig, "Sign In to ArtCraft");
+    for stage in [
+        waiting(1182, None),
+        waiting(1182, Some(WaitTrouble::BrowserDidNotOpen)),
+        waiting(1182, Some(WaitTrouble::Interrupted)),
+        SignInStage::Stopped(SignInProblem::Declined),
+        SignInStage::Stopped(SignInProblem::NoSecureStorage),
+    ] {
+        rig.with(|dialog: &mut SignInDialog| dialog.set_stage(stage.clone()));
+        assert!((width(&rig, "Sign In to ArtCraft") - first).abs() < 1.0, "{stage:?}: {} and {first}", width(&rig, "Sign In to ArtCraft"));
+    }
+    let identity = DialogRig::open(IdentityDialog::new(name("mira")));
+    assert!((width(&identity, "Is this you?") - first).abs() < 1.0, "nor does the question that follows");
+}
+
+/// The time left stands beside what it is about, and the code right under the line that names it.
+#[trial]
+fn the_wait_says_what_the_time_is_for_in_every_trouble() {
+    for trouble in [None, Some(WaitTrouble::BrowserDidNotOpen), Some(WaitTrouble::Interrupted)] {
+        let rig = at(waiting(1182, trouble));
+        let texts = rig.fixture.texts();
+        let line = |text: &str| texts.iter().find(|line| line.text == text).unwrap_or_else(|| panic!("{trouble:?}: no `{text}`")).rect;
+        let (wait, left) = (line("Waiting for your approval..."), line("19:42 left"));
+        assert!((wait.center().y - left.center().y).abs() < wait.height() / 2.0, "{trouble:?}: on one line");
+        let (check, code) = (line("Check that the page shows this code:"), line("BCDF-GHJK"));
+        let between = texts.iter().filter(|text| text.rect.top() > check.top() && text.rect.bottom() < code.bottom()).count();
+        assert!(check.bottom() < code.top() && between == 0, "{trouble:?}: {check:?} and {code:?}");
+    }
 }
 
 /// The app answers a request before the next pass, as it does after each run of the host.

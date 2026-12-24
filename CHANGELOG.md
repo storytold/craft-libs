@@ -22,6 +22,15 @@ All crates share the workspace version. See [the versioning policy](docs/version
   a code spelled letter by letter.
 - `DetailText::wraps` continues a text that does not fit on the next line instead of cutting it with an ellipsis.
 
+### craft-ui-widgets: a card notice that fills the width, `IconButton::loading`, `Link::muted_sentence` and `keep_together`
+
+- A `Notice` in the `Card` layout with `Sizing::FillWidth` wraps its message at the width of its room. Before, its
+  surface filled the room and its message still wrapped at the card width.
+- `IconButton::loading` shows a spinner in the glyph's place while the work the button started runs. The button keeps
+  its box and the focus, ignores presses and reports busy to a screen reader.
+- `Link::muted_sentence` sets the words around a link in the muted ink. `Link::keep_together` keeps the words of a link
+  in a sentence on one line where the line can hold them.
+
 ### craft-ui-panels: `FooterButton::focus_without_enter` is public
 
 - An app's own dialog can give a footer button the first focus while Enter answers nothing.

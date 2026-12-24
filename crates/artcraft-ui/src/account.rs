@@ -7,9 +7,18 @@ use craft_ui::runtime::env::Env;
 
 use crate::words::ArtCraftWords;
 
-/// Most characters of an account's name the page, the row and the notices show: a name is one word, so a longer one
+/// How much room a name takes in a sentence at most, in halves of a small letter: a name is one word, so a longer one
 /// would run past the edge of a narrow panel.
-const MAX_NAME: usize = 32;
+const MAX_NAME: usize = 64;
+
+/// The room `letter` takes in a name, in halves of a small letter.
+const fn room(letter: char) -> usize {
+    match letter {
+        'W' | 'M' | 'w' | 'm' | '@' | '%' | '\u{1100}'.. => 4,
+        'A'..='Z' | '\u{80}'.. => 3,
+        _ => 2,
+    }
+}
 
 /// An account's name ("@mira"), made from the name the server sent, without control, bidi and other format characters.
 /// [`IdentityDialog`](crate::IdentityDialog) shows it whole; the other screens cut a very long one with an ellipsis.
@@ -29,10 +38,20 @@ impl AccountName {
         &self.0
     }
 
-    /// The name with its "@", cut when it is very long.
+    /// The name with its "@", cut when it is too long for a line of a narrow panel.
     pub(crate) fn short(&self) -> String {
-        shown(&self.0, MAX_NAME)
+        let mut taken = 0;
+        let fits = self.0.chars().take_while(|letter| {
+            taken += room(*letter);
+            taken <= MAX_NAME
+        });
+        shown(&self.0, fits.count())
     }
+}
+
+/// `sentence` without the period after a name that was cut: "…." reads as four dots.
+pub(crate) fn one_ending(sentence: &str) -> String {
+    sentence.replace("….", "…")
 }
 
 /// The last balance read, and when.
@@ -86,6 +105,11 @@ impl SignedIn {
     /// Signed in as `name` with `balance`.
     pub const fn new(name: AccountName, balance: Balance) -> Self {
         SignedIn { name, balance, refreshing: false, from_other_app: false }
+    }
+
+    /// Whether the app is reading the balance, for the first time or again.
+    pub(crate) fn reading(&self) -> bool {
+        self.refreshing || self.balance == Balance::Loading
     }
 
     /// Sets whether a reading of the balance is running.

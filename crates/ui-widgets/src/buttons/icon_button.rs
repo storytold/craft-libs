@@ -2,19 +2,23 @@
 
 use super::button::ButtonOutput;
 use super::face::{self, tinted};
-use crate::contract::{Access, Common, Component, Cx, MeasureCx, PaintUi, Pointer as _, PopupKind, Props, Role, Styled as _};
+use crate::contract::{Access, Common, Component, Cx, MeasureCx, PaintUi, PartsCx, Pointer as _, PopupKind, Props, Role, Styled as _};
 use crate::controls::disclosure::{DisclosureGlyph, DropdownArrow};
+use crate::display::Spinner;
 use crate::primitives::{Draw, IconSpec, PaintShape, StrokeWidth};
 use crate::runtime::commands::{CommandRef, ResolvedCommand};
 use crate::runtime::env::Label;
-use crate::style::{ComponentStyle, FocusLook, IconLook, StyleColor, StyleCx, SurfaceLook, UiTokens};
-use craft_behavior::{Metrics, PointerButton, PressPhase, Sense};
+use crate::style::{ComponentStyle, Flags, FocusLook, IconLook, StyleColor, StyleCx, SurfaceLook, UiTokens};
+use craft_behavior::{Metrics, PartKey, PointerButton, PressPhase, Sense};
 use craft_i18n::Direction;
 use craft_theme::{
     Stateful, States, Variant,
     variant::{Emphasis, Tone},
 };
 use egui::{Pos2, Vec2};
+
+/// The part a loading button shows its spinner in.
+const SPINNER: PartKey = PartKey::new("spinner");
 
 const OVER_PICTURE_LOOK: craft_theme::CustomVariant =
     craft_theme::CustomVariant::new::<IconButtonStyleKey>("craft_ui.over-picture", over_picture_look);
@@ -192,6 +196,10 @@ pub struct IconButton<'a> {
     /// The row the menu it opens has picked, for a button that picks one of its menu's rows.
     #[prop(into)]
     choice: Option<Label>,
+    /// What the button started is under way: a spinner takes the glyph's place in the same box. The button keeps its
+    /// place and the focus, ignores presses and reports busy.
+    #[prop]
+    loading: bool,
     drag_source: Option<DragSource<'a>>,
 }
 
@@ -211,6 +219,7 @@ impl<'a> IconButton<'a> {
             popup_mark: PopupMark::None,
             expanded: None,
             choice: None,
+            loading: false,
             drag_source: None,
         }
     }
@@ -233,12 +242,31 @@ impl<'a> IconButton<'a> {
     pub fn shows_marker(command: &ResolvedCommand) -> bool {
         command.marked && command.checked != Some(true)
     }
+
+    /// Where the glyph stands in `rect` and, with [`PopupMark::Beside`], the arrow after it. A rect too small for them
+    /// shrinks both.
+    fn places(&self, rect: egui::Rect, style: &IconButtonStyle, rtl: bool) -> (egui::Rect, Option<egui::Rect>) {
+        let side = style.glyph.side.min(rect.width()).min(rect.height());
+        let center = rect.center();
+        if self.popup.is_none() || self.popup_mark != PopupMark::Beside {
+            return (egui::Rect::from_center_size(center, Vec2::splat(side)), None);
+        }
+        let (gap, arrow) = (style.mark_inset, style.arrow);
+        let fit = (rect.width() / (side + gap + arrow)).min(1.0);
+        let direction = if rtl { -1.0 } else { 1.0 };
+        let icon_center = center - Vec2::new(direction * (gap + arrow) * fit / 2.0, 0.0);
+        let arrow_center = center + Vec2::new(direction * (side + gap) * fit / 2.0, 0.0);
+        (
+            egui::Rect::from_center_size(icon_center, Vec2::splat(side * fit)),
+            Some(egui::Rect::from_center_size(arrow_center, Vec2::splat(arrow * fit))),
+        )
+    }
 }
 
 impl Component for IconButton<'_> {
     const ROLE: Role = Role::BUTTON;
     const ALT_ROLES: &'static [Role] = &[Role::COMBO_BOX];
-    const PARTS: bool = false;
+    const PARTS: bool = true;
     const SHOWS_LABEL: bool = false;
     const OVERLAYS: bool = false;
     type Style = IconButtonStyle;
@@ -299,14 +327,22 @@ impl Component for IconButton<'_> {
     }
 
     fn sense(&self) -> Sense {
-        let sense = if self.drag_source.is_some() { Sense::DRAG } else { Sense::CLICK };
+        // A busy button hovers for its tooltip and keeps the focus it has.
+        let sense = if self.loading {
+            Sense::HOVER
+        } else if self.drag_source.is_some() {
+            Sense::DRAG
+        } else {
+            Sense::CLICK
+        };
         let sense = if self.focusable { sense | Sense::FOCUS } else { sense };
         if self.press_focus == PressFocus::Keep { sense | Sense::KEEP_FOCUS } else { sense }
     }
 
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
         cx.join_roving();
-        if matches!(cx.press().phase, PressPhase::DragStart { start, .. } if start.button == PointerButton::Primary)
+        if !self.loading
+            && matches!(cx.press().phase, PressPhase::DragStart { start, .. } if start.button == PointerButton::Primary)
             && let Some(start) = &self.drag_source
         {
             start(cx);
@@ -314,29 +350,31 @@ impl Component for IconButton<'_> {
     }
 
     fn activated(&self, cx: &Cx<'_, Self>) -> bool {
-        self.drag_source.is_none() && cx.activation().is_some()
+        !self.loading && self.drag_source.is_none() && cx.activation().is_some()
+    }
+
+    fn flags(&self) -> Flags {
+        if self.loading { Flags::BUSY } else { Flags::empty() }
+    }
+
+    /// The spinner of a loading button paints as the face of its part, in the glyph's place.
+    fn parts(&mut self, rect: egui::Rect, cx: &mut PartsCx<'_, Self>) {
+        if self.loading {
+            let (glyph, _) = self.places(rect, &cx.style, cx.flow.is_rtl());
+            cx.part(SPINNER, glyph);
+        }
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         let mark = self.popup.map(|_| self.popup_mark);
         let rtl = cx.flow.is_rtl();
-        let mut glyph = egui::Rect::from_center_size(cx.rect.center(), Vec2::splat(cx.style.glyph.side.min(cx.rect.width()).min(cx.rect.height())));
+        let (glyph, beside) = self.places(cx.rect, &cx.style, rtl);
         let draw = ui.draw();
         if let Some(overlay) = &cx.style.overlay {
             draw.fill(&PaintShape::Rect(cx.rect, cx.style.surface.radius), cx.resolve(overlay));
         }
         let ink = cx.resolve(&cx.style.glyph.color);
-        if mark == Some(PopupMark::Beside) {
-            let side = glyph.width();
-            let gap = cx.style.mark_inset;
-            let arrow = cx.style.arrow;
-            let fit = (cx.rect.width() / (side + gap + arrow)).min(1.0);
-            let direction = if rtl { -1.0 } else { 1.0 };
-            let center = cx.rect.center();
-            let icon_center = center - Vec2::new(direction * (gap + arrow) * fit / 2.0, 0.0);
-            let arrow_center = center + Vec2::new(direction * (side + gap) * fit / 2.0, 0.0);
-            glyph = egui::Rect::from_center_size(icon_center, Vec2::splat(side * fit));
-            let arrow_rect = egui::Rect::from_center_size(arrow_center, Vec2::splat(arrow * fit));
+        if let Some(arrow_rect) = beside {
             match cx.env.get::<DropdownArrow>() {
                 DropdownArrow::Chevron => {
                     let points = DisclosureGlyph::dropdown_form().path(arrow_rect, cx.env.direction());
@@ -348,7 +386,12 @@ impl Component for IconButton<'_> {
                 }
             }
         }
-        draw.icon(glyph, &tinted(&self.icon, ink));
+        if self.loading {
+            ui.face_in(SPINNER, Spinner::new().size(cx.resolved.size), &cx.style.glyph.color);
+        } else {
+            ui.draw().icon(glyph, &tinted(&self.icon, ink));
+        }
+        let draw = ui.draw();
         match mark {
             Some(PopupMark::ToolGroup) => {
                 // The corner square takes at most a third of the button's side. The inset shrinks before the triangle does.

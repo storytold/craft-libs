@@ -17,8 +17,8 @@ use egui::Ui;
 use crate::account::{Account, AccountAction, Installation, SignedIn, WebPage};
 use crate::by_person;
 use crate::look::plate;
-use crate::notices::{AccountNotices, Kind};
-use crate::row::{buy, credits, refresh};
+use crate::notices::{AccountNotices, FocusIn, Kind};
+use crate::row::{buy, credits_line};
 use crate::words::ArtCraftWords;
 
 /// The account page of an app's Preferences: signed in, the account with Sign Out, its credits with Refresh, the
@@ -26,8 +26,9 @@ use crate::words::ArtCraftWords;
 /// account's notice stands under its name. In the web build the page only leads to the desktop app.
 ///
 /// The page's title ([`ArtCraftWords::page_title`]) is the Preferences window's to show. Its dialogs open as children
-/// of that window (`DialogHost::open_child`). When signing in or out takes away the button that had the focus, Refresh
-/// or Sign In with Browser takes it.
+/// of that window (`DialogHost::open_child`). When signing in or out takes away the button that had the focus, Refresh,
+/// the notice in its place or Sign In with Browser takes it. The credits give way to the notice that says the balance is
+/// not known, and the notice of a sign-in that ended leaves signing in to the page's button.
 #[must_use = "show the page with `show`"]
 #[derive(craft_ui::contract::Pattern)]
 pub struct AccountPage<'a> {
@@ -58,20 +59,21 @@ impl<'a> AccountPage<'a> {
         }
         let step = notices.settle(ui, app, account);
         let ctx = ui.ctx().clone();
+        let mut credits_focused = false;
         let (_, focused) = focus_in_run(&ctx, || {
             Stack::new().fill_width().gap(Gap::Section).show(ui, |ui, _| {
                 match account.signed_in() {
                     Some(signed_in) => {
                         action = action.or(identity(ui, &words, signed_in));
-                        action = action.or(notices.show(ui, app, account, &step));
+                        action = action.or(notices.show(ui, app, account, &step, false));
                         plate(ui, |ui| {
-                            action = action.or(balance(ui, signed_in, step.focus_lost));
+                            action = action.or(credits_line(ui, signed_in, &step, TypeRole::Heading, &mut credits_focused));
                             action = action.or(buy(ui, app, signed_in));
                         });
                         action = action.or(website(ui, &words));
                     }
                     None => {
-                        action = action.or(notices.show(ui, app, account, &step));
+                        action = action.or(notices.show(ui, app, account, &step, true));
                         // The locked storage's message stands in place of the invitation: somebody is signed in.
                         if step.kind != Some(Kind::Locked) {
                             action = action.or(invitation(ui, &words, step.focus_lost));
@@ -87,13 +89,15 @@ impl<'a> AccountPage<'a> {
                     let agents = Link::new(words.agents_link.clone())
                         .role(TypeRole::Label)
                         .in_sentence(words.agents_before.clone(), words.agents_after.clone())
+                        .muted_sentence()
+                        .keep_together()
                         .show(ui);
                     action = action.or(clicked(&agents).then_some(AccountAction::AiIntegrations));
                 });
             })
         });
         let action = action.filter(|_| by_person(&ctx));
-        notices.asked_for(ui, account, action, focused.is_some());
+        notices.asked_for(ui, account, action, FocusIn { panel: focused.is_some(), credits: credits_focused });
         action
     }
 }
@@ -118,16 +122,6 @@ fn strong_name(line: String, name: &str) -> Vec<Span<'static>> {
         }
         None => vec![Span::new(line)],
     }
-}
-
-/// The credits as the page's large value, with Refresh beside them. Refresh takes the focus with `take_focus`.
-fn balance(ui: &mut Ui, signed_in: &SignedIn, take_focus: bool) -> Option<AccountAction> {
-    let mut pressed = false;
-    Row::new().id_salt("balance").show(ui, |ui, _| {
-        credits(ui, signed_in, TypeRole::Display);
-        pressed |= refresh(ui, take_focus);
-    });
-    pressed.then_some(AccountAction::Refresh)
 }
 
 /// What the website is for, with its links.

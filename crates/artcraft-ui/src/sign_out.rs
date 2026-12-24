@@ -162,19 +162,15 @@ impl SignOutDialog {
         format!("{which} {}", words.stays.as_str())
     }
 
-    /// The buttons of the stage beside Cancel. The main one stands where an `Accept` button does, without its accent and
-    /// its Enter.
+    /// The buttons of the stage beside Cancel, which keeps the focus and Enter from them.
     fn answers(&self, words: &ArtCraftWords) -> Vec<(Press, Label, DialogRole)> {
         match self.stage {
-            Stage::Question => vec![(Press::SignOut, words.sign_out.clone(), DialogRole::Alternative)],
+            Stage::Question => vec![(Press::SignOut, words.sign_out.clone(), DialogRole::Accept)],
             Stage::Unreachable => {
-                vec![
-                    (Press::SignOut, words.try_again.clone(), DialogRole::Alternative),
-                    (Press::WarnRemove, words.remove_here.clone(), DialogRole::Other),
-                ]
+                vec![(Press::SignOut, words.try_again.clone(), DialogRole::Accept), (Press::WarnRemove, words.remove_here.clone(), DialogRole::Other)]
             }
-            Stage::RemoveWarning => vec![(Press::Remove, words.remove_here.clone(), DialogRole::Destructive)],
-            Stage::NotRemoved => vec![(Press::Again, words.try_again.clone(), DialogRole::Alternative)],
+            Stage::RemoveWarning => vec![(Press::Remove, words.remove_sign_in.clone(), DialogRole::Destructive)],
+            Stage::NotRemoved => vec![(Press::Again, words.try_again.clone(), DialogRole::Accept)],
             Stage::Working | Stage::Done => Vec::new(),
         }
     }
@@ -236,15 +232,16 @@ impl StackDialog for SignOutDialog {
             .iter()
             .map(|(press, label, role)| {
                 let button = FooterButton::new(label.clone(), *role).stays_open(true).key(key(*press));
-                // The button of the same name led here: a double click must not answer the warning too.
+                // Another Remove button led here: a double click must not answer the warning too.
                 if *press == Press::Remove { button.armed_after(ARMED_AFTER) } else { button }
             })
             .collect();
-        // Close stands where the pressed button stood, and a `Cancel` button always closes: `takes_press` answers for it.
-        let leave = if self.stage == Stage::Working {
-            FooterButton::new(common.close.clone(), DialogRole::Other).stays_open(true)
-        } else {
-            FooterButton::new(common.cancel.clone(), DialogRole::Cancel)
+        // Close stands where the pressed button stood, and so may the Cancel of an answer that comes at once. A `Cancel`
+        // button always closes: `takes_press` answers for these.
+        let leave = match self.stage {
+            Stage::Working => FooterButton::new(common.close.clone(), DialogRole::Other).stays_open(true),
+            Stage::Unreachable | Stage::NotRemoved => FooterButton::new(common.cancel.clone(), DialogRole::Other).stays_open(true),
+            Stage::Question | Stage::RemoveWarning | Stage::Done => FooterButton::new(common.cancel.clone(), DialogRole::Cancel),
         };
         buttons.push(leave.focus_without_enter().key("cancel"));
 

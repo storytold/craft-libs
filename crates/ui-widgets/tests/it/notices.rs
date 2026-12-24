@@ -344,6 +344,31 @@ fn a_card_is_as_wide_as_its_text_up_to_the_card_width() {
     assert!(long < 400.0, "a long card wraps at the card width: {long}");
 }
 
+/// A card that fills the width takes its room's width and wraps its message there, so it is no taller than its lines.
+#[trial]
+fn a_card_that_fills_the_width_wraps_at_the_room() {
+    use craft_ui::contract::Sizing;
+    let size = |message: &str, room: f32, fills: bool| {
+        let message = message.to_owned();
+        let seen = Rc::new(Cell::new(Vec2::ZERO));
+        let out = seen.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let card = Notice::new(Tone::Neutral, message.clone()).layout(NoticeLayout::Card);
+            let card = if fills { card.sizing(Sizing::FillWidth) } else { card };
+            out.set(card.show(ui).response.rect.size());
+        });
+        fixture.room(Vec2::new(room, 600.0)).settle();
+        seen.get()
+    };
+    let long = "Couldn't read the file. ".repeat(20);
+    for room in [240.0, 700.0] {
+        assert_eq!(size("No recent files", room, true).x, room, "a short message");
+        assert_eq!(size(&long, room, true).x, room, "a long message");
+    }
+    let (filled, plain) = (size(&long, 700.0, true), size(&long, 700.0, false));
+    assert!(filled.y < plain.y, "the wider card holds the message in fewer lines: {filled:?} and {plain:?}");
+}
+
 fn luminance(color: egui::Color32) -> f32 {
     f32::from(color.r()) * 0.2126 + f32::from(color.g()) * 0.7152 + f32::from(color.b()) * 0.0722
 }

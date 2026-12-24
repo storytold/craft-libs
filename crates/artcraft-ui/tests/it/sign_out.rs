@@ -64,6 +64,24 @@ fn a_double_click_on_sign_out_does_not_close_the_dialog() {
     assert!(!rig.is_open::<SignOutDialog>(), "Escape is no second click");
 }
 
+/// The app may answer before the second half of a double click, and Cancel stands beside the pressed button.
+#[trial]
+fn a_double_click_does_not_cancel_the_answer_that_comes_at_once() {
+    for answer in [SignOutDialog::unreachable, SignOutDialog::not_removed] {
+        let mut rig = open(Installation::Shared);
+        click(&mut rig.fixture, "Sign Out");
+        rig.with(answer);
+        click(&mut rig.fixture, "Cancel");
+        assert!(rig.is_open::<SignOutDialog>(), "the person would not see how it went");
+        key(&mut rig.fixture, Key::Enter);
+        assert!(rig.is_open::<SignOutDialog>() && request(&mut rig).is_some(), "Enter answers nothing");
+        assert_eq!(request(&mut rig), None, "nor asks again");
+        rig.wait();
+        click(&mut rig.fixture, "Cancel");
+        assert!(matches!(rig.answer::<SignOutDialog>(), Some(DialogResult::Cancel)));
+    }
+}
+
 #[trial]
 fn the_question_names_who_is_signed_out_and_what_a_running_picture_does() {
     for (installation, line) in [
@@ -91,10 +109,10 @@ fn an_unreachable_artcraft_warns_before_removing_the_sign_in_here() {
     click(&mut rig.fixture, "Remove from This Computer");
     assert_eq!(request(&mut rig), None, "the first press only warns");
     assert!(names(&rig.fixture).contains("ArtCraft will still accept it until it expires"));
-    click(&mut rig.fixture, "Remove from This Computer");
+    click(&mut rig.fixture, "Remove Sign-In");
     assert_eq!(request(&mut rig), None, "a double click does not answer the warning");
     rig.wait();
-    click(&mut rig.fixture, "Remove from This Computer");
+    click(&mut rig.fixture, "Remove Sign-In");
     assert!(matches!(request(&mut rig), Some(SignOutRequest::RemoveHere { forget: false, .. })));
 }
 
@@ -117,7 +135,7 @@ fn a_sign_in_the_computer_keeps_is_said_and_removed_on_another_try() {
     rig.with(SignOutDialog::unreachable);
     click(&mut rig.fixture, "Remove from This Computer");
     rig.wait();
-    click(&mut rig.fixture, "Remove from This Computer");
+    click(&mut rig.fixture, "Remove Sign-In");
     request(&mut rig);
     said(&rig.fixture);
     rig.with(SignOutDialog::not_removed);

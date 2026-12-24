@@ -52,7 +52,9 @@ craft_ui::words! {
 
         sign_in_title: "artcraft.signInTitle" = "Sign In to ArtCraft";
         opening: "artcraft.opening" = "Opening your browser...";
-        approve: "artcraft.approve" = "Approve the sign-in in your browser. Check that the page shows this code:";
+        approve: "artcraft.approve" = "Approve the sign-in in your browser.";
+        /// The line right above the code.
+        check_code: "artcraft.checkCode" = "Check that the page shows this code:";
         waiting: "artcraft.waiting" = "Waiting for your approval...";
         /// `{time}` is a clock ("19:42").
         time_left: template "artcraft.timeLeft" = "{time} left";
@@ -99,6 +101,8 @@ craft_ui::words! {
         sign_out_unreachable: "artcraft.signOutUnreachable" = "ArtCraft could not be reached. Try again when you are online to sign out completely.";
         not_removed: "artcraft.notRemoved" = "This computer could not remove your sign-in, so it is still saved here. Unlock the password storage or allow access, then try again.";
         remove_here: "artcraft.removeHere" = "Remove from This Computer";
+        /// The button under `remove_warning`, which has said what is removed and from where.
+        remove_sign_in: "artcraft.removeSignIn" = "Remove Sign-In";
         remove_warning: "artcraft.removeWarning" = "This computer will forget your sign-in, but ArtCraft will still accept it until it expires. If someone may have copied it, reset your ArtCraft password, which signs out all devices, and check the API keys in your ArtCraft account.";
     }
 }

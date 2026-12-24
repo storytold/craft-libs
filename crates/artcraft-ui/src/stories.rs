@@ -4,13 +4,14 @@ use std::time::Duration;
 
 use craft_i18n::{CalendarDate, DateTime};
 use craft_ui::dialog::stories::hosted;
-use craft_ui::runtime::env::{Word, WordRows, WordsOverride, with_env};
+use craft_ui::runtime::env::{WordRows, WordSet as _, WordsOverride, with_env};
+use craft_ui::runtime::words::CommonWords;
 use craft_ui::testing::{Drive, StoryData, StoryOutput, story};
 use egui::Ui;
 
 use crate::{
-    Account, AccountName, AccountNotices, AccountPage, AccountRow, Approval, Balance, IdentityDialog, Installation, LastBalance, SignInDialog,
-    SignInProblem, SignInStage, SignOutDialog, SignedIn, SignedOut, UserCode, WaitTrouble,
+    Account, AccountName, AccountNotices, AccountPage, AccountRow, Approval, ArtCraftWords, Balance, IdentityDialog, Installation, LastBalance,
+    SignInDialog, SignInProblem, SignInStage, SignOutDialog, SignedIn, SignedOut, UserCode, WaitTrouble,
 };
 
 const APP: &str = "Sample App";
@@ -36,30 +37,66 @@ fn long_name() -> Option<AccountName> {
     AccountName::new("mirabellawatercolorandinkstudio-of-the-northern-lakes")
 }
 
-/// Shows `body` with texts as long as a German translation. They are made up for these stories.
+/// A name of wide letters.
+fn wide_name() -> Option<AccountName> {
+    AccountName::new(&"W".repeat(31))
+}
+
+/// Shows `body` in German, which runs longer than English. The texts are written for these stories.
 fn in_long_words<R>(ui: &mut Ui, body: impl FnOnce(&mut Ui) -> R) -> R {
-    let rows = LONG_WORDS.iter().fold(WordRows::new(), |rows, (key, english, long)| rows.row(Word::keyed(key, english), *long));
+    let words = || ArtCraftWords::WORDS.iter().chain(CommonWords::WORDS);
+    let rows = LONG_WORDS.iter().filter_map(|(id, long)| Some((*words().find(|word| word.id == *id)?, *long)));
+    let rows = rows.fold(WordRows::new(), |rows, (word, long)| rows.row(word, long));
     with_env(ui, |overrides| overrides.words = Some(WordsOverride::Overlay(rows)), body)
 }
 
-const LONG_WORDS: &[(&str, &str, &str)] = &[
-    ("artcraft.signedInAs", "Signed in as {name}", "Sie sind derzeit angemeldet als {name}"),
-    ("artcraft.checkWebsite", "Check that the website is signed in as {name}.", "Prüfen Sie, ob Sie auf der Website als {name} angemeldet sind."),
-    ("artcraft.refresh", "Refresh", "Guthaben jetzt aktualisieren"),
-    ("artcraft.creditsUnknown", "Credits not available", "Guthaben ist zurzeit nicht verfügbar"),
-    ("artcraft.buy", "Buy Credits on Website", "Zusätzliches Guthaben auf der Website kaufen"),
-    ("artcraft.signOutOpen", "Sign Out...", "Vom Konto abmelden..."),
-    ("artcraft.website", "Open ArtCraft Website", "Website von ArtCraft im Browser öffnen"),
-    ("artcraft.help", "Get Help", "Hilfe und Unterstützung"),
-    ("artcraft.useAnother", "Use Another Account...", "Ein anderes Benutzerkonto verwenden..."),
-    (
-        "artcraft.approve",
-        "Approve the sign-in in your browser. Check that the page shows this code:",
-        "Bestätigen Sie die Anmeldung in Ihrem Browser. Prüfen Sie, ob auf der Seite dieser Code angezeigt wird:",
-    ),
-    ("artcraft.waiting", "Waiting for your approval...", "Es wird auf Ihre Bestätigung im Browser gewartet..."),
-    ("artcraft.openAgain", "Open Page Again", "Anmeldeseite noch einmal öffnen"),
-    ("artcraft.signInTitle", "Sign In to ArtCraft", "Mit Ihrem Konto bei ArtCraft anmelden"),
+/// The German text of each word the stories in German show, by the word's id.
+const LONG_WORDS: &[(&str, &str)] = &[
+    ("common.cancel", "Abbrechen"),
+    ("common.close", "Schließen"),
+    ("artcraft.credits", "{n} Credits"),
+    ("artcraft.creditsLoading", "Ihr Guthaben wird geprüft..."),
+    ("artcraft.creditsUnknown", "Guthaben nicht verfügbar"),
+    ("artcraft.refresh", "Aktualisieren"),
+    ("artcraft.refreshTip", "Es kann einige Minuten dauern, bis neue Credits erscheinen."),
+    ("artcraft.buy", "Credits auf der Website kaufen"),
+    ("artcraft.buyTip", "{app} verwendet {name}. Credits, die Sie in einem anderen Konto kaufen, erscheinen hier nicht."),
+    ("artcraft.checkWebsite", "Prüfen Sie, ob Sie auf der Website als {name} angemeldet sind."),
+    ("artcraft.signedInAs", "Angemeldet als {name}"),
+    ("artcraft.signOutOpen", "Abmelden..."),
+    ("artcraft.website", "ArtCraft-Website öffnen"),
+    ("artcraft.onWebsite", "Tarife, Zahlungen und Kontoeinstellungen finden Sie auf der Website."),
+    ("artcraft.help", "Hilfe erhalten"),
+    ("artcraft.createAccount", "Konto erstellen"),
+    ("artcraft.opensBrowser", "Öffnet eine Seite in Ihrem Browser."),
+    ("artcraft.invite", "Melden Sie sich an, um Ihr Guthaben zu sehen und Ihr ArtCraft-Konto in den Craft-Apps zu verwenden."),
+    ("artcraft.signIn", "Mit dem Browser anmelden"),
+    ("artcraft.pageNote", "Änderungen auf dieser Seite gelten sofort. Mit Abbrechen werden sie nicht zurückgenommen."),
+    ("artcraft.agentsBefore", "Damit KI-Agenten dieses Fenster verwenden können, siehe "),
+    ("artcraft.agentsLink", "KI-Integrationen"),
+    ("artcraft.shared", "Diese Anmeldung gilt für alle Craft-Apps auf diesem Computer."),
+    ("artcraft.signedOut", "Sie sind bei ArtCraft abgemeldet. Melden Sie sich an, um Ihr Guthaben zu sehen und Bilder zu erstellen."),
+    ("artcraft.balanceUnknown", "Ihr Guthaben ist im Moment nicht verfügbar."),
+    ("artcraft.balanceUnknownLast", "Ihr Guthaben ist im Moment nicht verfügbar. Der letzte bekannte Stand war {credits} um {time}."),
+    ("artcraft.dismiss", "Hinweis zum Guthaben schließen"),
+    ("artcraft.otherApp", "In einer anderen Craft-App als {name} angemeldet."),
+    ("artcraft.useAnother", "Anderes Konto verwenden..."),
+    ("artcraft.tryAgain", "Erneut versuchen"),
+    ("artcraft.signInTitle", "Bei ArtCraft anmelden"),
+    ("artcraft.approve", "Bestätigen Sie die Anmeldung in Ihrem Browser."),
+    ("artcraft.checkCode", "Prüfen Sie, ob auf der Seite dieser Code steht:"),
+    ("artcraft.waiting", "Warten auf Ihre Bestätigung..."),
+    ("artcraft.timeLeft", "noch {time}"),
+    ("artcraft.openAgain", "Seite erneut öffnen"),
+    ("artcraft.identityTitle", "Sind Sie das?"),
+    ("artcraft.browserSignedIn", "Der Browser hat sich angemeldet als"),
+    ("artcraft.approvedAs", "Der Browser hat sich als {name} angemeldet."),
+    ("artcraft.notYou", "Wenn Sie dieses Konto nicht kennen, wählen Sie Nicht ich. Es wurde noch nichts gespeichert."),
+    ("artcraft.notMe", "Nicht ich"),
+    ("artcraft.continue", "Fortfahren"),
+    ("artcraft.signOutTitle", "Bei ArtCraft abmelden?"),
+    ("artcraft.signOutUnreachable", "ArtCraft war nicht erreichbar. Versuchen Sie es erneut, wenn Sie online sind, um sich vollständig abzumelden."),
+    ("artcraft.removeHere", "Von diesem Computer entfernen"),
 ];
 
 fn last_known() -> Balance {
@@ -92,7 +129,18 @@ fn account_page_long_name(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     page(ui, data, long_name().map(|name| Account::SignedIn(SignedIn::new(name, Balance::Known(1_234_567)))), Installation::PortableFolder)
 }
 
-/// Every text about twice as long as the English, as a translation can be.
+#[story(AccountPage, covers = [], drive = Drive::Never)]
+fn account_page_wide_name(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    page(ui, data, wide_name().map(|name| Account::SignedIn(SignedIn::new(name, Balance::Known(512)))), Installation::Shared)
+}
+
+/// A balance that is known, read once more.
+#[story(AccountPage, covers = [], drive = Drive::Never)]
+fn account_page_refreshing(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    page(ui, data, mira(Balance::Known(512)).map(|account| Account::SignedIn(account.refreshing(true))), Installation::Shared)
+}
+
+/// Every text in a language that runs longer than English.
 #[story(AccountPage, covers = [], drive = Drive::Never)]
 fn account_page_long_translation(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     in_long_words(ui, |ui| page(ui, data, mira(last_known()).map(Account::SignedIn), Installation::Shared))
@@ -146,6 +194,17 @@ fn account_row_loading(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
 #[story(AccountRow, covers = [], drive = Drive::Never)]
 fn account_row_long_name(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     row(ui, data, long_name().map(|name| Account::SignedIn(SignedIn::new(name, Balance::Known(1_234_567)))))
+}
+
+#[story(AccountRow, covers = [], drive = Drive::Never)]
+fn account_row_wide_name(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    row(ui, data, wide_name().map(|name| Account::SignedIn(SignedIn::new(name, Balance::Known(512)))))
+}
+
+/// A balance that was not known, read once more.
+#[story(AccountRow, covers = [], drive = Drive::Never)]
+fn account_row_refreshing(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    row(ui, data, mira(last_known()).map(|account| Account::SignedIn(account.refreshing(true))))
 }
 
 #[story(AccountRow, covers = [], drive = Drive::Never)]
@@ -232,6 +291,17 @@ fn sign_out_unreachable(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
         let mut dialog = SignOutDialog::new(APP, Installation::Shared);
         dialog.unreachable();
         dialog
+    })
+}
+
+#[story(SignOutDialog, covers = [], drive = Drive::Never)]
+fn sign_out_long_translation(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    in_long_words(ui, |ui| {
+        hosted(ui, data, (), || {
+            let mut dialog = SignOutDialog::new(APP, Installation::Shared);
+            dialog.unreachable();
+            dialog
+        })
     })
 }
 

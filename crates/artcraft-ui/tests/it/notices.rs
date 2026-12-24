@@ -150,7 +150,7 @@ fn the_focus_stays_in_the_panel_of_the_notice_that_had_it() {
         let refresh = rig.fixture.by_role(Role::BUTTON).into_iter().filter(|button| rig.fixture.tree().name_of(button.node) == Some("Refresh"));
         refresh.max_by(|a, b| a.rect.top().total_cmp(&b.rect.top())).expect("a Refresh")
     };
-    // The notice stands under the row's Refresh, so its own Refresh is the lowest.
+    // Each row has the Refresh of its notice alone.
     let action = lowest(&rig);
     rig.fixture.access(AccessActionKind::Focus, &action).settle();
     assert_eq!(focused_key(rig.fixture.tree()), action.node);
@@ -158,6 +158,28 @@ fn the_focus_stays_in_the_panel_of_the_notice_that_had_it() {
     let row = lowest(&rig);
     assert_ne!(row.node, action.node, "the notice and its Refresh are gone");
     assert_eq!(focused_key(rig.fixture.tree()), row.node, "the lower panel's Refresh has the focus");
+}
+
+/// The credits line gives way to the notice when a reading fails, with the Refresh that started it.
+#[trial]
+fn a_reading_that_fails_leaves_the_focus_of_refresh_to_the_notice() {
+    for shows in [PAGE, Shows::Row] {
+        let mut rig = AccountRig::new(shows, known(512));
+        press_by_keyboard(&mut rig.fixture, "Refresh");
+        assert_eq!(focused(&rig.fixture), "Refresh", "the reading keeps the focus in place");
+        rig.set(unknown());
+        assert_eq!(focused(&rig.fixture), UNKNOWN, "the notice takes it");
+        press_by_keyboard(&mut rig.fixture, "Refresh");
+        assert_eq!(rig.asked(), [AccountAction::Refresh; 2]);
+        rig.set(known(700));
+        assert_eq!(focused(&rig.fixture), "Refresh", "the credits line has it back");
+        assert!(!rig.focus_lost.get());
+    }
+
+    let mut elsewhere = AccountRig::new(Shows::Row, known(512));
+    press_by_keyboard(&mut elsewhere.fixture, "Buy Credits on Website");
+    elsewhere.set(unknown());
+    assert_eq!(focused(&elsewhere.fixture), "Buy Credits on Website", "a control that stays keeps it");
 }
 
 #[trial]
@@ -206,7 +228,6 @@ fn a_refresh_the_app_answers_without_a_reading_is_announced_once() {
 fn a_try_that_fails_again_is_announced() {
     let mut rig = AccountRig::new(Shows::Row, unknown());
     assert_eq!(count(&said(&rig.fixture), UNKNOWN), 1);
-    // The row's own Refresh and the notice's have one name.
     click(&mut rig.fixture, "Refresh");
     assert_eq!(count(&said(&rig.fixture), UNKNOWN), 0, "the reading still runs");
     rig.set(unknown());
