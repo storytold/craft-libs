@@ -1405,29 +1405,34 @@ impl<'a> BezierOverlay<'a> {
             *cx.press_slot::<PressCursor>() = None;
         }
         if let Some((_, hit, mods, beyond_reach)) = hovered {
-            self.report.hover = Some(hit);
-            self.hover_mark = tools::hover_mark(self.tool, hit, mods, self.selection);
-            let cursor = match cx.press_slot::<PressCursor>().clone() {
-                Some(kept) => {
-                    if space.precise() {
-                        kept.precise
-                    } else {
-                        kept.usual
-                    }
+            self.report_pointer_hover(cx, hit, mods, space.precise(), beyond_reach);
+        }
+    }
+
+    /// Reports the hovered part and uses the cursor latched by an open press, if any.
+    fn report_pointer_hover(&mut self, cx: &mut Cx<'_, Self>, hit: BezierHit, mods: Mods, precise: bool, beyond_reach: bool) {
+        self.report.hover = Some(hit);
+        self.hover_mark = tools::hover_mark(self.tool, hit, mods, self.selection);
+        let cursor = match cx.press_slot::<PressCursor>().clone() {
+            Some(kept) => {
+                if precise {
+                    kept.precise
+                } else {
+                    kept.usual
                 }
-                None => tools::hover_cursor(
-                    tools::cursor_tool(self.tool, self.cursor_tool, Some(&hit), mods),
-                    self.cursor_tool,
-                    hit,
-                    mods,
-                    space.precise(),
-                    cx.resolved.enabled && !cx.resolved.read_only && !beyond_reach,
-                    self.selection,
-                ),
-            };
-            if let Some(cursor) = cursor {
-                cx.cursor(cursor, CursorPriority::Part);
             }
+            None => tools::hover_cursor(
+                tools::cursor_tool(self.tool, self.cursor_tool, Some(&hit), mods),
+                self.cursor_tool,
+                hit,
+                mods,
+                precise,
+                cx.resolved.enabled && !cx.resolved.read_only && !beyond_reach,
+                self.selection,
+            ),
+        };
+        if let Some(cursor) = cursor {
+            cx.cursor(cursor, CursorPriority::Part);
         }
     }
 
