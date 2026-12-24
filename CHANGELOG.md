@@ -1475,6 +1475,16 @@ even when the embedding binary disables defaults.
   `RingWell::hole_corners` the corners of the open middle. `ring_band(well)`, the band before it is rounded to whole
   pixels, is deprecated: read `RingWell::new(draw, well).band`.
 
+### craft-color-ui, craft-ui-widgets, craft-ui-contract: a swatch pair's back well shows its whole mixed mark
+
+- The well at the back of a `SwatchPair` shows its mixed mark in the part that the front well leaves in view. The front
+  well and the gap round it used to cover a corner of the mark. The question mark is beside the front well, and the dash
+  is under or over it. In a round well the mark is in the crescent. A mark with too little room is drawn smaller.
+- `Draw::mixed_well_in` and `paint_mixed_ring_in` paint a mixed well with its mark in a part of the well, for a host that
+  paints something over the rest. `Draw::mark_within` centers a short text run in a rect by the bounds of its glyphs, turned
+  as the run is, and scales it down where the whole pixels of the rect hold less. In a rect too small for the smallest
+  glyph, the mark is cut to the whole pixels inside the rect, or to the pixel at its middle where it has none.
+
 ### craft-ui-widgets, craft-color-ui: a mixed stroke well stays a ring
 
 - A ring well whose values differ (a `Swatch` with `stroke()`, a `PaintChip` or a `SwatchPair` well with `ring(true)`)
