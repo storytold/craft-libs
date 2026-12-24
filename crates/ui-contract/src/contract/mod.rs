@@ -77,9 +77,9 @@ pub use container::InBar;
 #[doc(hidden)]
 pub use container::InMenu;
 pub use container::{
-    BandFill, Bracket, Collapse, ContainerProps, ContentAlign, DragBand, EndRegion, FooterPlace, FooterRegion, Gap, HeaderEdge, HeaderParts,
-    HeaderRegion, HeaderRoom, LeastHeight, LeastWidth, MostHeight, Mount, MoveBandCursor, Notch, POPOVER_PAD, POPUP_PAD, Pad, PadEdges, PaneEdge,
-    PastEnd, PressKeepsFocus, QuietHeader, Scroll, ScrollAnchor, ScrollAxes, ScrollIndicator, SectionRhythm, ShellPane, Sizing, ThemeScope,
+    BandFill, Bracket, Collapse, ContainerProps, ContentAlign, DragBand, EndRegion, EnterConfirms, FooterPlace, FooterRegion, Gap, HeaderEdge,
+    HeaderParts, HeaderRegion, HeaderRoom, LeastHeight, LeastWidth, MostHeight, Mount, MoveBandCursor, Notch, POPOVER_PAD, POPUP_PAD, Pad, PadEdges,
+    PaneEdge, PastEnd, PressKeepsFocus, QuietHeader, Scroll, ScrollAnchor, ScrollAxes, ScrollIndicator, SectionRhythm, ShellPane, Sizing, ThemeScope,
     WrapWidth,
 };
 pub use craft_tracked::{PlainData, Revision, Tracked};

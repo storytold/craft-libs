@@ -57,6 +57,7 @@ pub(crate) use tokens::TokenInputs;
 #[cfg(feature = "testing")]
 pub(crate) use tokens::root_token_resolves;
 use tokens::tokens_for;
+pub use values::EnterConfirms;
 pub use values::{
     AltCodeKeys, AltCodePages, ArenaId, ColumnAlign, InBar, InDialogButtonRow, MotionPolicy, PaneEdge, PopupRegion, PressKeepsFocus, RowPressed,
     Scale, ScaleChoice, WheelSpeed,
@@ -743,6 +744,7 @@ impl Scoped {
         self.inherited_mut().values.set(InBar(false));
         self.inherited_mut().values.set(InDialogButtonRow(false));
         self.inherited_mut().values.set(PressKeepsFocus(false));
+        self.inherited_mut().values.set(EnterConfirms(false));
         self.inherited_mut().values.set(windows::OnMoveBand(false));
     }
 
