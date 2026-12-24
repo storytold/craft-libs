@@ -1113,10 +1113,12 @@ pub(crate) fn idle_control(ctx: &Context, id: Id) -> bool {
 /// the layer before it (a canvas drawn underneath, one that takes only drags too) lose the press and the hover there,
 /// and the roots registered after it (what the caller shows over it) keep theirs, their drags included. Nothing handles
 /// the root's press: a press on none of the later roots ends there. A dock drawn over a host's canvas holds its rect
-/// so, and a press on its empty body never reaches the canvas.
+/// so, and a press on its empty body never reaches the canvas. The wheel there does not reach what registered before
+/// it either; a scroll body over it scrolls as elsewhere.
 pub fn hold_ground(ui: &egui::Ui, id: Id, rect: Rect) {
     let shape = Shape::new(craft_behavior::HitShape::Rect(rect), craft_behavior::Sense::PRESS, id, None, craft_behavior::HitPriority::BODY, 0);
     record_shapes_in(ui.ctx(), pass::current_viewport(ui.ctx()), ui.layer_id(), id, ui.clip_rect(), [shape]);
+    crate::runtime::wheel::register(ui.ctx(), craft_behavior::WheelTaker::new(id, rect).covers(true), Some(ui.clip_rect()));
 }
 
 /// Records that what the running pass shows in `rect` (screen points) follows the pointer: a cursor drawn at the

@@ -256,6 +256,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
   in body-only mode: for a full-screen mode that keeps its panels. Off by default.
 - A panel dropped on a dock that lies over the canvas, in body-only mode too, no longer lands in the canvas group under
   the dock.
+- The wheel, a pinch included, over a dock that lies over the canvas, in body-only mode too, no longer moves the canvas
+  under the dock (`WheelTaker::covers`, which `runtime::pointer::hold_ground` registers).
 
 ### craft-ui-panels, craft-ui-patterns: the Float button in icon-column flyouts is a dock setting
 
