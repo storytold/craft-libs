@@ -313,8 +313,11 @@ impl<W: TransformWarp> TransformSession<W> {
         }
     }
 
-    /// Read a half turn produced by two same-direction quarter-turn presets as both scales
-    /// negative at zero degrees. Other command origins keep the normal geometric decomposition.
+    /// Read a half turn of a rectangle produced by two same-direction quarter-turn presets as
+    /// both scales negative at zero degrees. Other command origins keep the normal geometric
+    /// decomposition of a rectangle. The flag governs the half turn of a rectangle only: a leaned
+    /// or distorted box reads from its corners either way, so a half turn of one can read as both
+    /// sides negative at zero degrees whether or not the flag is set.
     /// The hint follows session undo/redo; document geometry and commit results are unchanged.
     pub fn paired_quarter_turn_readout(mut self) -> Self {
         self.paired_quarter_turn_readout = true;
