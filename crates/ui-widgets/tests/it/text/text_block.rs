@@ -1,7 +1,8 @@
 //! `TextBlock`: a long read-only text that scrolls in its own box and copies whole.
 
 use craft_ui::contract::Role;
-use craft_ui::contract::{Scroll, ShowContainer as _};
+use craft_ui::contract::{Scroll, Show as _, ShowContainer as _};
+use craft_ui::display::Text;
 use craft_ui::layout_components::Stack;
 use craft_ui::testing::{Fixture, input, pointer, trial};
 use craft_ui::text::TextBlock;
@@ -150,6 +151,27 @@ fn the_wheel_goes_on_to_the_page_at_the_end_of_the_text() {
         }
         wheel(&mut fixture, seen, Vec2::new(0.0, -60.0));
         assert!(copy(&fixture) < top - 1.0, "the page scrolls: {} from {top}, {entries} entries", copy(&fixture));
+    }
+}
+
+/// The wheel leaves a text at its end also when the text is so long that its coordinates are rounded.
+#[trial]
+fn a_very_long_log_leaves_the_wheel_to_the_page_at_its_end() {
+    let shown = log(0..40_001);
+    let mut fixture = Fixture::new(move |ui| {
+        Stack::new().scroll(Scroll::vertical()).fill().show(ui, |ui, _| {
+            Text::new("Above").show(ui);
+            TextBlock::new("Log", &shown).lines(5).show(ui);
+            TextBlock::new("More", &"more\n".repeat(30)).lines(30).show(ui);
+        });
+    });
+    fixture.pixels_per_point(1.5).room(Vec2::new(400.0, 200.0)).settle();
+    let seen = text(&fixture).1;
+    for turned in [-1_000_000.0, -7.0, -20.0] {
+        let before = text(&fixture).0.bottom();
+        wheel(&mut fixture, seen, Vec2::new(0.0, turned));
+        assert!(text(&fixture).0.bottom() < before - 1.0, "the wheel moves the text, then the page: {turned}");
+        fixture.advance(1.0);
     }
 }
 

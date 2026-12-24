@@ -76,21 +76,19 @@ impl<'a> TextBlock<'a> {
     /// Shows the block.
     pub fn show(self, ui: &mut Ui) -> TextBlockOutput {
         let copy = Env::of(ui).words::<TextWords>().copy.clone();
-        let mut copied = false;
+        let mut asked = false;
         let sized = if self.height == BoxHeight::Fills { Stack::new().fill() } else { Stack::new().fill_width() };
         let response = sized
             .label(self.label.clone())
             .surface(SurfaceKind::Sunken)
             .pad(Pad::Control)
-            .footer(|ui, _| copied = clicked(&IconButton::new(IconId::new("copy")).label(copy.clone()).show(ui).response))
+            .footer(|ui, _| asked = clicked(&IconButton::new(IconId::new("copy")).label(copy.clone()).show(ui).response))
             .footer_beside()
             .show(ui, |ui, _| {
                 ScrolledText::new(self.label.clone(), self.text, self.wrap, self.height, self.follows_end).show(ui);
             })
             .output;
-        if copied {
-            let _ = ClipboardHandle::of(ui.ctx()).offer(&[ClipItem::Text(self.text.into())]);
-        }
+        let copied = asked && ClipboardHandle::of(ui.ctx()).offer(&[ClipItem::Text(self.text.into())]).is_ok();
         TextBlockOutput { response, copied }
     }
 }
@@ -101,7 +99,7 @@ impl<'a> TextBlock<'a> {
 pub struct TextBlockOutput {
     /// The box's response.
     pub response: Response,
-    /// Whether the Copy button copied the text in this pass.
+    /// Whether the Copy button put the text on the clipboard in this pass.
     pub copied: bool,
 }
 

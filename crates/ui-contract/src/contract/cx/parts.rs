@@ -586,10 +586,19 @@ impl<C: Component> PartsCx<'_, C> {
     /// [`PartsCx::scroll`] moves the region; this names what it moves. A wheel the component senses is
     /// the region's: with Shift it goes sideways, and at the end of the content it goes on to the region around it.
     pub fn scroll_view(&mut self, view: Rect, content: Rect) {
-        *self.wheel_room = Some(craft_behavior::WheelRoom::new((view.min - content.min).max(Vec2::ZERO), (content.max - view.max).max(Vec2::ZERO)));
+        *self.wheel_room = Some(wheel_room(view, content));
         let ui = self.measure.ui;
         if !ui.is_sizing_pass() {
             crate::runtime::egui::widgets::note_scroll_region(ui.ctx(), view.intersect(ui.clip_rect()), content);
         }
     }
+}
+
+/// How far `content` still scrolls through `view` each way.
+fn wheel_room(view: Rect, content: Rect) -> craft_behavior::WheelRoom {
+    // The coordinates of a very long content are rounded, and what that leaves at an end is no room.
+    let rounding = 4.0 * f32::EPSILON * content.min.to_vec2().abs().max(content.max.to_vec2().abs()).max_elem();
+    let room = |past: f32| if past > rounding { past } else { 0.0 };
+    let (before, after) = (view.min - content.min, content.max - view.max);
+    craft_behavior::WheelRoom::new(Vec2::new(room(before.x), room(before.y)), Vec2::new(room(after.x), room(after.y)))
 }
