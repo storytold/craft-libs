@@ -15,9 +15,13 @@ use egui::{Key, Modifiers, Vec2};
 
 /// The dialog over the factory tables; every change it reports is applied to the draft.
 fn rig(draft: LayerStyleDraft) -> (Fixture, Rc<RefCell<LayerStyleDraft>>) {
+    rig_with(draft, EffectKind::ALL.into_iter().map(EffectSpec::photoshop).collect())
+}
+
+/// [`rig`] over the given tables.
+fn rig_with(draft: LayerStyleDraft, specs: Vec<EffectSpec>) -> (Fixture, Rc<RefCell<LayerStyleDraft>>) {
     let draft = Rc::new(RefCell::new(draft));
     let shown = draft.clone();
-    let specs: Vec<EffectSpec> = EffectKind::ALL.into_iter().map(EffectSpec::photoshop).collect();
     let channels = ["R", "G", "B"].map(String::from).to_vec();
     let mut fixture = Fixture::new(move |ui| {
         let mut draft = shown.borrow_mut();
@@ -89,6 +93,30 @@ fn the_plus_of_an_unused_effect_adds_a_ticked_one_above_an_unticked_one() {
     assert!(!lower.on);
     assert_eq!(upper.params, lower.params);
     assert_eq!(draft.page, LayerStylePage::Effect(upper.id));
+}
+
+#[trial]
+fn the_plus_of_an_unused_drop_shadow_adds_the_ticked_one_below() {
+    let (mut fixture, draft) = rig(LayerStyleDraft::new(LayerStyle::default()));
+    click_button(&mut fixture, "Add another Drop Shadow");
+    let draft = draft.borrow();
+    let shadows = effects(&draft, EffectKind::DropShadow);
+    let [upper, lower] = shadows.as_slice() else { panic!("two shadows: {shadows:?}") };
+    assert!(!upper.on);
+    assert!(lower.on);
+    assert_eq!(draft.page, LayerStylePage::Effect(lower.id));
+}
+
+#[trial]
+fn the_plus_of_an_unused_effect_limited_to_one_adds_only_a_ticked_one() {
+    let spec = EffectSpec { max_instances: Some(1), ..EffectSpec::photoshop(EffectKind::ColorOverlay) };
+    let (mut fixture, draft) = rig_with(LayerStyleDraft::new(LayerStyle::default()), vec![spec]);
+    click_button(&mut fixture, "Add another Color Overlay");
+    let draft = draft.borrow();
+    let overlays = effects(&draft, EffectKind::ColorOverlay);
+    let [only] = overlays.as_slice() else { panic!("one overlay: {overlays:?}") };
+    assert!(only.on);
+    assert_eq!(draft.page, LayerStylePage::Effect(only.id));
 }
 
 #[trial]

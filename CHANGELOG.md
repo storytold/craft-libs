@@ -7,8 +7,10 @@ All crates share the workspace version. See [the versioning policy](docs/version
 ### craft-imaging: the layer style "+" is on unused effects and always adds a ticked one
 
 - In the Layer Style effect list, the rows of effects the layer does not have now show the "+" when the effect allows
-  several. It adds the effect twice: a ticked, selected copy and an unticked one, both with the starting values.
-- "+" on a switched-off effect adds a copy that is switched on. The source stays off.
+  several. It adds a ticked, selected instance and, if the effect's instance limit has room, an unticked one too, both
+  with the starting values.
+- "+" on a selected, switched-off Stroke, Inner Shadow or Drop Shadow adds a copy that is switched on. The source stays
+  off.
 
 ### craft-ui-contract, craft-ui-widgets: the buttons at the end of a selected row blend with its fill
 
