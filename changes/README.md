@@ -28,7 +28,9 @@ Use plain Markdown paragraphs, lists, properly closed fenced code blocks and
 absolute HTTPS inline links (`[label](https://example.com/path)`) or bare URLs.
 Relative links, reference-style links, raw HTML, and release-level headings are
 not supported in fragments: moving them can change their meaning or boundaries.
-Indentation and fenced code are preserved.
+Indentation, fenced code and complete same-line inline code spans are preserved.
+Percent-encode literal parentheses in HTTPS link destinations (`%28`, `%29`);
+complex Markdown link syntax is outside this small pilot.
 
 ## Release preparation
 

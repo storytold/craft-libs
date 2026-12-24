@@ -129,6 +129,28 @@ class CollectorTests(unittest.TestCase):
         self.assertEqual(self.run_cli(True).returncode, 0)
         self.assertIn(b"[guide](https://example.com/guide)", self.log.read_bytes())
 
+    def test_standalone_code_span_does_not_hide_release_heading(self):
+        span = "```literal <text>[x]```"
+        old = ORIGINAL.replace("Keep existing.", "Keep existing.\n\n" + span)
+        self.log.write_bytes(old.encode())
+        self.write("code", note(summary="Use `Vec<T>`").replace("- Detail.", span + "\n\n- Use ``[a] <b> `c``."))
+        result = self.run_cli(True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        out = self.log.read_text(encoding="utf-8")
+        self.assertEqual(out.count(span), 2)
+        self.assertIn("Use `Vec<T>`", out)
+        self.assertLess(out.index("Category: fixed"), out.index("Keep old."))
+
+    def test_html_link_label_rejected_and_encoded_url_retained(self):
+        bad = note().replace("- Detail.", "[<b>label</b>](https://example.com)")
+        path = self.write("markup", bad)
+        self.assertNotEqual(self.run_cli(True).returncode, 0)
+        self.assertEqual(self.log.read_bytes(), ORIGINAL.encode())
+        self.assertTrue(path.exists())
+        self.write("markup", note().replace("- Detail.", "[guide](https://example.com/a%28b%29)"))
+        self.assertEqual(self.run_cli(True).returncode, 0)
+        self.assertIn(b"https://example.com/a%28b%29", self.log.read_bytes())
+
     def test_stale_changelog_never_overwritten(self):
         path = self.write("stale", note())
         changed = ORIGINAL.encode() + b"\nIntervening note.\n"

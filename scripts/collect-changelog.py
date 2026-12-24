@@ -12,7 +12,7 @@ ID = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
 MARKER = re.compile(r"^<!-- fragment: ([a-z0-9-]+) ([0-9a-f]{64}) -->$")
 FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
 HEADING = re.compile(r"^ {0,3}## (.+?)\s*$")
-LINK = re.compile(r"\[[^\[\]\n]+\]\(https://[^\s()<>]+\)")
+LINK = re.compile(r"\[[^\[\]<>\n]+\]\(https://[^\s()<>]+\)")
 
 
 def outside_fences(text):
@@ -25,7 +25,7 @@ def outside_fences(text):
         if fence:
             if match and match[1][0] == fence[0] and len(match[1]) >= len(fence) and not match[2].strip():
                 fence = None
-        elif match:
+        elif match and not (match[1][0] == chr(96) and chr(96) in match[2]):
             fence = match[1]
         else:
             yield offset, plain
@@ -34,10 +34,36 @@ def outside_fences(text):
         raise ValueError("unclosed Markdown fence")
 
 
+def outside_code_spans(text):
+    """Replace complete same-line code spans for markup validation only."""
+    runs = list(re.finditer(r"`+", text))
+    result = []
+    cursor = 0
+    i = 0
+    while i < len(runs):
+        opener = runs[i]
+        # A backslash-escaped opener is literal Markdown, not opaque code.
+        before = text[:opener.start()]
+        if (len(before) - len(before.rstrip("\\"))) % 2:
+            i += 1
+            continue
+        end = next((j for j in range(i + 1, len(runs))
+                    if len(runs[j][0]) == len(opener[0])), None)
+        if end is None:
+            i += 1
+            continue
+        result.append(text[cursor:opener.start()])
+        result.append("code")
+        cursor = runs[end].end()
+        i = end + 1
+    result.append(text[cursor:])
+    return "".join(result)
+
+
 def validate_links(text, path):
     # Only self-contained absolute HTTPS inline links; do not relocate relative
     # links or share Markdown reference labels between independently authored notes.
-    remaining = LINK.sub("", text)
+    remaining = LINK.sub("", outside_code_spans(text))
     if any(c in remaining for c in "[]<>"):
         raise ValueError(f"{path}: use absolute HTTPS inline links or bare URLs; no reference links or HTML")
 
