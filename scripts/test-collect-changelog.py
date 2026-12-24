@@ -181,6 +181,48 @@ class CollectorTests(unittest.TestCase):
                 self.assertEqual(self.log.read_bytes(), old.encode())
                 self.assertTrue(path.exists())
 
+    def test_inline_comment_refusal_and_fenced_retry(self):
+        path = self.write("comment-literal", note(summary="Use `<!-- example -->`"))
+        for apply in (False, True):
+            result = self.run_cli(apply)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("unsupported HTML comments", result.stderr)
+            self.assertEqual(self.log.read_bytes(), ORIGINAL.encode())
+            self.assertTrue(path.exists())
+        raw = note() + "\n~~~text\n<!-- example -->\n~~~\n"
+        self.write("comment-literal", raw)
+        self.assertEqual(self.run_cli(True).returncode, 0)
+        collected = self.log.read_bytes()
+        self.write("comment-literal", raw)
+        self.assertEqual(self.run_cli(True).returncode, 0)
+        self.assertEqual(self.log.read_bytes(), collected)
+        self.assertFalse(path.exists())
+
+    def test_closing_hash_heading_and_duplicate_refusal(self):
+        old = ORIGINAL.replace("## " + RELEASE, "## " + RELEASE + " ##")
+        self.log.write_bytes(old.encode())
+        path = self.write("hash", note())
+        raw = path.read_bytes()
+        self.assertEqual(self.run_cli(True).returncode, 0)
+        collected = self.log.read_bytes()
+        path.write_bytes(raw)
+        self.assertEqual(self.run_cli(True).returncode, 0)
+        self.assertEqual(self.log.read_bytes(), collected)
+        duplicate = old + "\n## " + RELEASE + "\n"
+        self.log.write_bytes(duplicate.encode())
+        path.write_bytes(raw)
+        self.assertNotEqual(self.run_cli(True).returncode, 0)
+        self.assertEqual(self.log.read_bytes(), duplicate.encode())
+        self.assertTrue(path.exists())
+
+    def test_non_ascii_fence_suffix_is_not_a_closer(self):
+        old = ORIGINAL.replace("Keep existing.", "~~~text\n~~~\u00a0\nKeep existing.")
+        self.log.write_bytes(old.encode())
+        path = self.write("suffix", note())
+        self.assertNotEqual(self.run_cli(True).returncode, 0)
+        self.assertEqual(self.log.read_bytes(), old.encode())
+        self.assertTrue(path.exists())
+
     def test_indented_inline_span_is_not_a_fence(self):
         span = "  " + chr(96)*3 + "[example]" + chr(96)*3
         self.write("inline", note().replace("- Detail.", span))

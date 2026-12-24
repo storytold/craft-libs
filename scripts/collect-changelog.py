@@ -29,7 +29,7 @@ def outside_fences(text, top_level_only=False):
                 and not (indented[1][0] == chr(96) and chr(96) in indented[2])):
             raise ValueError("fragment fences must start at column one")
         if fence:
-            if match and match[1][0] == fence[0] and len(match[1]) >= len(fence) and not match[2].strip():
+            if match and match[1][0] == fence[0] and len(match[1]) >= len(fence) and not match[2].strip(" \t"):
                 fence = None
         elif match and not (match[1][0] == chr(96) and chr(96) in match[2]):
             fence = match[1]
@@ -54,7 +54,7 @@ def release_layout(text):
         else:
             match = HEADING.fullmatch(line)
             if match:
-                title = (match[1] or "").strip()
+                title = re.sub(r"[ \t]+#+$", "", (match[1] or "")).strip(" \t")
                 headings.append((offset, title))
     return headings, markers
 
@@ -194,12 +194,6 @@ def collect(root, release, apply):
                 raise ValueError(f"ID {ident} already collected with different content or release")
         else:
             blocks.append(block)
-    if not apply:
-        boundary = headings[i + 1][1] if i + 1 < len(headings) else "end of changelog"
-        print(f"Target release: {release}; insert before: {boundary!r}")
-        print("\n".join(blocks), end="")
-        print(f"\n{len(notes)} fragment(s), {len(blocks)} new; no files changed.")
-        return
     expected_log = original_bytes
     if blocks:
         insertion = newline.join("\n".join(blocks).split("\n")) + newline
@@ -208,7 +202,38 @@ def collect(root, release, apply):
             insertion = newline + insertion
         if not prefix.endswith(newline * 2):
             insertion = newline + insertion
-        expected_log = (prefix + insertion + original[end:]).encode("utf-8")
+        candidate = prefix + insertion + original[end:]
+        # Reopen the complete output before writing or consuming anything.
+        next_headings, next_markers = release_layout(candidate)
+        if [title for _, title in next_headings] != [title for _, title in headings]:
+            raise ValueError("collection would change release boundaries")
+        next_start = next_headings[i][0]
+        next_end = next_headings[i + 1][0] if i + 1 < len(next_headings) else len(candidate)
+        next_section = candidate[next_start:next_end].replace("\r\n", "\n")
+        next_known = {}
+        next_here = {}
+        for offset, match in next_markers:
+            if match[1] in next_known:
+                raise ValueError(f"duplicate collected ID: {match[1]}")
+            next_known[match[1]] = match[2]
+            if next_start <= offset < next_end:
+                next_here[match[1]] = match[2]
+        expected_known = dict(known)
+        expected_known.update((ident, digest) for _, _, ident, digest, *_ in notes)
+        if next_known != expected_known:
+            raise ValueError("collection would change fragment receipts")
+        for _, _, ident, digest, block, *_ in notes:
+            if next_here.get(ident) != digest or block not in next_section:
+                raise ValueError(f"ID {ident} would not be reopenable in selected release")
+        expected_log = candidate.encode("utf-8")
+
+    if not apply:
+        boundary = headings[i + 1][1] if i + 1 < len(headings) else "end of changelog"
+        print(f"Target release: {release}; insert before: {boundary!r}")
+        print("\n".join(blocks), end="")
+        print(f"\n{len(notes)} fragment(s), {len(blocks)} new; no files changed.")
+        return
+    if blocks:
         temp_name = None
         try:
             with tempfile.NamedTemporaryFile(dir=root, delete=False) as temp:

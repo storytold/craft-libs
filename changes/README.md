@@ -52,7 +52,10 @@ Use the actual target heading, not the illustrative historic date. The first
 command previews the selected release and insertion boundary without writing.
 The canonical changelog must use ordinary level-two ATX release headings
 and no HTML comments outside fenced code except generated fragment receipts.
-If it contains other comments, the collector refuses rather than guessing. The second inserts the fragments sorted by
+If it contains other comments, the collector refuses rather than guessing.
+Literal HTML comment delimiters in inline code are also unsupported outside
+fences. Preview and apply recheck the complete resulting release layout and
+fragment receipts before changing files. The second inserts the fragments sorted by
 category, area and ID into that existing entry, then consumes the inputs.
 Existing notes are preserved. Run `--apply` only in an exclusive release-prep
 worktree: close editors and stop other writers. The collector lock serializes
