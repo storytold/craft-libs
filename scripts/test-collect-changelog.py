@@ -1,0 +1,127 @@
+"""Exercise the collector through the release-preparation CLI with synthetic notes."""
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+SCRIPT = Path(__file__).with_name("collect-changelog.py").resolve()
+RELEASE = "v0.2.0 — 2026-12-31"
+ORIGINAL = "# Changelog\n\n## Unreleased\n\nKeep pending.\n\n## " + RELEASE + "\n\nKeep existing.\n\n## v0.1.0 — 2026-10-12\n\nKeep old.\n"
+
+
+def note(category="fixed", area="craft-example", summary="A fix", extra=""):
+    return (
+        f"Category: {category}\nArea: {area}\nSummary: {summary}\n"
+        "Link: https://example.com/change\nCredit: Example contributor\n"
+        f"{extra}\n- Detail.\n"
+    )
+
+
+class CollectorTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.log = self.root / "CHANGELOG.md"
+        self.log.write_bytes(ORIGINAL.encode())
+        self.changes = self.root / "changes"
+        self.changes.mkdir()
+
+    def run_cli(self, apply=False, release=RELEASE):
+        return subprocess.run(
+            [sys.executable, str(SCRIPT), "--root", str(self.root), "--release", release]
+            + (["--apply"] if apply else []),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            check=False,
+        )
+
+    def write(self, ident, text):
+        path = self.changes / (ident + ".md")
+        self.changes.mkdir(exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+        return path
+
+    def test_preview_order_is_independent_of_file_creation_order_and_apply_preserves_notes(self):
+        b = self.write("2-b", note("fixed", summary="Later"))
+        a = self.write("1-a", note("breaking", summary="Earlier", extra="Migration: Use new API.\n"))
+        preview = self.run_cli()
+        self.assertEqual(preview.returncode, 0, preview.stderr)
+        self.assertLess(preview.stdout.index("Earlier"), preview.stdout.index("Later"))
+        self.assertEqual(self.log.read_bytes(), ORIGINAL.encode())
+        self.assertTrue(a.exists() and b.exists())
+        self.assertEqual(self.run_cli(True).returncode, 0)
+        first = self.log.read_bytes()
+        out = first.decode()
+        self.assertIn("Keep pending.", out)
+        self.assertIn("Keep existing.", out)
+        self.assertIn("Keep old.", out)
+        self.assertIn("Use new API.", out)
+        self.assertIn("Example contributor", out)
+        self.assertIn("https://example.com/change", out)
+        self.assertLess(out.index("Earlier"), out.index("Later"))
+        self.assertLess(out.index("Later"), out.index("Keep old."))
+        self.assertFalse(a.exists() or b.exists())
+        self.assertEqual(self.run_cli(True).returncode, 0)
+        self.assertEqual(self.log.read_bytes(), first)
+        # Simulate retry after the changelog was replaced but input deletion was interrupted.
+        self.write("1-a", note("breaking", summary="Earlier", extra="Migration: Use new API.\n"))
+        self.assertEqual(self.run_cli(True).returncode, 0)
+        self.assertEqual(self.log.read_bytes(), first)
+        self.assertFalse(a.exists())
+        self.write("1-a", note("breaking", summary="Different", extra="Migration: Use new API.\n"))
+        self.assertNotEqual(self.run_cli(True).returncode, 0)
+        self.assertEqual(self.log.read_bytes(), first)
+        self.assertTrue(a.exists())
+
+    def test_bad_fragment_does_not_modify_log_or_consume_any_inputs(self):
+        valid = self.write("valid", note())
+        bad = self.write("bad", note("breaking"))
+        result = self.run_cli(True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Migration", result.stderr)
+        self.assertEqual(self.log.read_bytes(), ORIGINAL.encode())
+        self.assertTrue(valid.exists() and bad.exists())
+        bad.write_text(note(extra="Summary: duplicated\n"), encoding="utf-8")
+        self.assertNotEqual(self.run_cli(True).returncode, 0)
+        self.assertEqual(self.log.read_bytes(), ORIGINAL.encode())
+        self.assertTrue(valid.exists() and bad.exists())
+
+    def test_missing_or_wrong_release_does_not_consume(self):
+        valid = self.write("valid", note())
+        self.assertNotEqual(self.run_cli(True, release="Unreleased").returncode, 0)
+        self.assertNotEqual(self.run_cli(True, release="v9.9.9 — 2026-12-31").returncode, 0)
+        self.assertEqual(self.log.read_bytes(), ORIGINAL.encode())
+        self.assertTrue(valid.exists())
+
+    def test_independent_fragment_branches_merge_without_touching_the_shared_log(self):
+        env = dict(os.environ, GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
+        def git(*args):
+            return subprocess.check_output(["git", *args], cwd=self.root, env=env, stderr=subprocess.STDOUT)
+        git("init", "--initial-branch=main", "--template=")
+        git("config", "user.email", "fixture@example.com")
+        git("config", "user.name", "Fixture")
+        git("add", "CHANGELOG.md")
+        git("commit", "-m", "fixture")
+        git("switch", "-c", "first")
+        self.write("first", note(summary="First"))
+        git("add", "changes/first.md")
+        git("commit", "-m", "first fragment")
+        git("switch", "main")
+        git("switch", "-c", "second")
+        self.write("second", note(summary="Second"))
+        git("add", "changes/second.md")
+        git("commit", "-m", "second fragment")
+        git("merge", "--no-edit", "first")
+        self.assertEqual(self.log.read_bytes(), ORIGINAL.encode())
+        self.assertEqual(self.run_cli(True).returncode, 0)
+        text = self.log.read_text(encoding="utf-8")
+        self.assertIn("First", text)
+        self.assertIn("Second", text)
+
+
+if __name__ == "__main__":
+    unittest.main()
