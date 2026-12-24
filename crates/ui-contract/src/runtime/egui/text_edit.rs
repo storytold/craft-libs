@@ -347,13 +347,7 @@ pub(crate) fn show(ui: &mut Ui, env: &crate::runtime::env::Env, edit: Edit<'_>) 
         }
         shown
     };
-    // egui put the caret after the characters it entered text over: they are selected again, as they were.
-    if let Some((start, end)) = refused
-        && self::selection(ui.ctx(), id) == Some((end, end))
-    {
-        let (caret, anchor) = selected.filter(|&(caret, anchor)| (caret.min(anchor), caret.max(anchor)) == (start, end)).unwrap_or((end, start));
-        select(ui.ctx(), id, anchor, caret);
-    }
+    reselect_refused(ui.ctx(), id, refused, selected);
     if let Some(history) = history
         && let Some(mut state) = TextEditState::load(ui.ctx(), id)
     {
@@ -419,6 +413,14 @@ pub(crate) fn show(ui: &mut Ui, env: &crate::runtime::env::Env, edit: Edit<'_>) 
         galley_pos: output.galley_pos,
         elided: elided.get(),
     }
+}
+
+/// Selects the characters `refused`, `(start, end)`, that text was entered over in the widget `id` when none of it fit:
+/// egui put the caret after them. `before` is the selection the pass began with, whose direction they keep.
+fn reselect_refused(ctx: &Context, id: Id, refused: Option<(usize, usize)>, before: Option<(usize, usize)>) {
+    let Some((start, end)) = refused.filter(|&(_, end)| selection(ctx, id) == Some((end, end))) else { return };
+    let (caret, anchor) = before.filter(|&(caret, anchor)| (caret.min(anchor), caret.max(anchor)) == (start, end)).unwrap_or((end, start));
+    select(ctx, id, anchor, caret);
 }
 
 /// Moves the selection of the widget `id`, counted in the characters of the cut line `shown`, to the same characters of
