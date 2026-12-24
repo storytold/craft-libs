@@ -11,7 +11,7 @@ use super::{HueTarget, LeadAlign, LeadLine, ListRow, ProgressLayout, RowDragSpot
 use crate::buttons::ControlPlace;
 use crate::contract::{
     Access, Bind, Component, Cx, DragPreview, Focus as _, MAX_EXTENT, MeasureCx, Name, OpenChange, PaintUi, PartsCx, Pointer as _, Props as _, Role,
-    RowPressed, Styled as _, TooltipAt, TooltipSpec, WordSetCx as _,
+    RowPressed, Styled as _, WordSetCx as _,
 };
 use crate::controls::disclosure::Disclosure;
 use crate::display::Progress;
@@ -838,7 +838,7 @@ impl ListRow<'_> {
         }
         let x = if cx.flow.is_rtl() { placed.label.left() } else { placed.label.left() + from };
         let free = Rect::from_x_y_ranges(x..=x + room, rect.y_range());
-        cx.part(ROOM_TIP, free).tooltip(TooltipSpec::new(tip.clone()).at(TooltipAt::Pointer));
+        cx.part(ROOM_TIP, free).tooltip(tip.clone());
     }
 
     /// Declares a part per thumbnail, in the row's order; whether one of them is a focus stop.

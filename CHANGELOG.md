@@ -23,8 +23,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ### craft-layers, craft-ui-widgets: the empty part of a layer row can show a tooltip
 
-- `LayerTree::row_tip` gives the tooltip over the empty part of a layer's row, right of its name. It shows at the
-  pointer; the name, the thumbnails and the indicators keep their own. The default is none, so no panel changes until
+- `LayerTree::row_tip` gives the tooltip over the empty part of a layer's row, right of its name. It shows below
+  the row; the name, the thumbnails and the indicators keep their own. The default is none, so no panel changes until
   its app gives one.
 - `ListRow::room_tip` is the same for any list row: a tooltip over the room between the label's end and the trailing
   items.

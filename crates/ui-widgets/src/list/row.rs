@@ -1015,8 +1015,8 @@ impl<'a> ListRow<'a> {
         self
     }
 
-    /// A tooltip at the pointer over the empty room between the end of the label and the trailing items. The label
-    /// keeps its own, its whole text while it is cut; a row whose label leaves no room shows no tooltip here.
+    /// A tooltip over the empty room between the end of the label and the trailing items, shown below the row. The
+    /// label keeps its own, its whole text while it is cut; a row whose label leaves no room shows no tooltip here.
     #[must_use]
     pub fn room_tip(mut self, tip: impl Into<Label>) -> Self {
         self.room_tip = Some(tip.into());
