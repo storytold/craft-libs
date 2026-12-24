@@ -54,6 +54,20 @@ impl PixelFit {
         let size = ink.span();
         Self { origin: middle, fits: false, shrink: ((size - (first - last)).max(1.0) / size).min(1.0) }
     }
+
+    /// The origin of the mark and the pixels it is cut to, for this place of `ink` in `room`. A mark that fits keeps its
+    /// place and is not cut. One that does not is cut to the whole pixels inside `room`, or to the pixel that holds its
+    /// middle where it has none. A renderer rounds each edge of a clip rect to the nearest pixel, so `room` itself could
+    /// let a neighboring pixel show, or none.
+    fn cut(&self, room: Rangef, ink: Rangef) -> (f32, Rangef) {
+        if self.fits {
+            return (self.origin, Rangef::new(room.min.floor(), room.max.ceil()));
+        }
+        let (first, last) = ((room.min - PIXEL_SLACK).ceil(), (room.max + PIXEL_SLACK).floor());
+        let middle = room.center().floor();
+        let pixels = if first < last { Rangef::new(first, last) } else { Rangef::new(middle, middle + 1.0) };
+        (Self::new(pixels, ink).origin, pixels)
+    }
 }
 
 /// The corners of the polygon a round well's checkerboard is cut to.
@@ -972,17 +986,19 @@ impl<'a> Draw<'a> {
 
     /// Paints `run`, a mark of a glyph or two, with the glyphs' own bounds, turned as the run is, centered in `room` to the
     /// nearest pixel, scaled down where the whole pixels of `room` hold less. A glyph takes a pixel at least: where no size
-    /// fits, the smallest one tried is cut to `room`, so a part of the mark shows and nothing outside it is painted. A
-    /// `room` with no area paints nothing.
+    /// fits, the last one tried is cut to the whole pixels inside `room`. Along an axis where `room` has no whole pixel
+    /// inside it, the mark is cut to the pixel at the middle of `room`, which reaches less than a pixel outside it. A `room`
+    /// with no area, or one a hundredth of a pixel wide or high at most, paints nothing.
     pub fn mark_within(&self, run: &TextRun<'_>, room: Rect) {
-        if !room.is_positive() {
-            return;
-        }
         let ctx = self.painter.ctx();
         let to_screen = areas::layer_to_screen(ctx, self.painter.layer_id());
         let to_screen = if to_screen.is_valid() && to_screen.scaling > 0.0 { to_screen } else { TSTransform::IDENTITY };
         let to_pixels = TSTransform::from_scaling(ctx.pixels_per_point()) * to_screen;
         let room_pixels = to_pixels * room;
+        // Two rects that only touch can meet in a room a rounding error wide.
+        if !room.is_positive() || room_pixels.size().min_elem() <= PIXEL_SLACK {
+            return;
+        }
         let (mut scale, mut tries) = (1.0, 0);
         loop {
             let layout = self.layout(&run.clone().size_scale(run.size_scale * scale), f32::INFINITY);
@@ -1000,7 +1016,11 @@ impl<'a> Draw<'a> {
                 return self.galley(origin, &layout);
             }
             if tries == MARK_FITS || shrink >= 1.0 {
-                return self.clipped(room, |draw| draw.galley(origin, &layout));
+                let (left, columns) = x.cut(room_pixels.x_range(), ink.x_range());
+                let (top, rows) = y.cut(room_pixels.y_range(), ink.y_range());
+                let origin = to_pixels.inverse() * Pos2::new(left, top);
+                let cut = to_pixels.inverse() * Rect::from_x_y_ranges(columns, rows);
+                return self.clipped(cut, |draw| draw.galley(origin, &layout));
             }
             // A glyph is drawn in whole pixels, so one scaled to fit can come out a pixel larger and is scaled again.
             scale *= shrink;

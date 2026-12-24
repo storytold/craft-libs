@@ -1259,7 +1259,7 @@ even when the embedding binary disables defaults.
 - `Draw::mixed_well_in` and `paint_mixed_ring_in` paint a mixed well with its mark in a part of the well, for a host that
   paints something over the rest. `Draw::mark_within` centers a short text run in a rect by the bounds of its glyphs, turned
   as the run is, and scales it down where the whole pixels of the rect hold less. In a rect too small for the smallest
-  glyph, the mark is cut to the rect.
+  glyph, the mark is cut to the whole pixels inside the rect, or to the pixel at its middle where it has none.
 
 ### craft-ui-widgets, craft-color-ui: a mixed stroke well stays a ring
 
