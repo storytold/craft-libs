@@ -222,6 +222,9 @@ pub struct CropTool {
     /// The crop of the selection's untouched frame started: the next [`CanvasTool::each_pass`] clears the stored ratio
     /// or size ([`CropEvent::Settings`]).
     clears_options: bool,
+    /// The document of the selection's untouched frame and the options stored when it was made, which do not count for
+    /// it. A ratio or size field typed since then does show, also while the other field is still empty.
+    ignored: Option<(CropDocKey, CropSettings)>,
     /// The name of a box step made by a key, from the words of the last pass.
     step: Arc<str>,
 }
@@ -519,7 +522,18 @@ impl CropTool {
     /// The preset list's Selection entry is the chosen one: the untouched default frame is the
     /// selection's bounds. In Classic Mode, and while the frame is hidden, only with a free ratio.
     pub fn shows_selection_entry(&self, settings: &CropSettings) -> bool {
-        self.selects(settings) || (self.session.is_default() && self.session.from_selection() && settings.ratio == CropRatio::Free)
+        if self.selects(settings) {
+            return !self.typed(settings);
+        }
+        self.session.is_default() && self.session.from_selection() && settings.ratio == CropRatio::Free
+    }
+
+    /// The ratio or size fields hold something other than what was stored when the selection was framed.
+    fn typed(&self, settings: &CropSettings) -> bool {
+        let same = |other: &CropSettings| settings.ratio == other.ratio && settings.ratio_fields == other.ratio_fields && settings.size == other.size;
+        let mut empty = settings.clone();
+        empty.clear();
+        !same(&empty) && self.ignored.as_ref().is_some_and(|(_, stored)| !same(stored))
     }
 
     /// The frame is the selection's untouched one, shown in image mode: the stored ratio and size do not count for it.
@@ -567,7 +581,8 @@ impl CropTool {
         let frame = self.session.frame()?;
         // The selection's frame is cropped as it is, not resampled to a stored size.
         let mut settings = settings.clone();
-        if self.selects(&settings) {
+        // An edit of this pass has already taken the frame out of its untouched state.
+        if self.clears_options || self.selects(&settings) {
             settings.clear();
             self.clears_options = true;
         }
@@ -615,6 +630,7 @@ impl CropTool {
     pub fn leave(&mut self, settings: &CropSettings, document: &CropDocument, units: &Units, keeps_pending: bool) -> Option<CropEvent> {
         self.end_nudges();
         self.clears_options = false;
+        self.ignored = None;
         if self.dragging {
             self.session.finish_drag();
             self.dragging = false;
@@ -791,6 +807,11 @@ impl CanvasTool for CropToolPass<'_> {
         let ratio = if selects { None } else { settings.ratio_value(document, &cx.units()) };
         if self.tool.session.ensure_frame(document, dragging, ratio) {
             self.tool.synced = None;
+        }
+        if !self.tool.selects(&settings) {
+            self.tool.ignored = None;
+        } else if self.tool.ignored.as_ref().is_none_or(|(key, _)| *key != document.key) {
+            self.tool.ignored = Some((document.key, settings.clone()));
         }
         // A document that turns upright under a pending turned frame (its mode changed on the same document) levels the
         // frame about its rect, as one box step, so the overlay shows and a commit crops the upright frame.
