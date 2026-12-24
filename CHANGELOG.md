@@ -68,12 +68,6 @@ All crates share the workspace version. See [the versioning policy](docs/version
   A status line that changes while the page is open is announced to screen readers.
 - `AgentLink::jobs` takes the app's `Jobs`. An app test that reads the link right after one `sync` passes `InlineJobs`.
 
-### craft-behavior, craft-ui-contract: the hollow arrow can carry a mark
-
-- `PaintedCursor::hollow_arrow_badged(badge)` is the hollow arrow with a mark at its lower right, both in the arrow's
-  own colours, for a selection tool whose keys add to what it does. `PaintedCursor::Arrow` has a `badge` for it;
-  `arrow` and `arrow_toward` draw as before.
-
 ### craft-ui-contract: measuring keeps the focus of an app's own widget
 
 - An app's own egui widget that holds the keyboard focus keeps it while a container measures its body and while
@@ -288,6 +282,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
   the Adobe panels; before, the last row became the lead. Select All came to collections in craft-libs#7965.
 - `PageList::select_all(false)` leaves Select All to the app's commands, as `CollectionProps::select_all` does for any
   collection: an app whose Select All selects the art outside the artboard tool sets it from its tool.
+
+### craft-behavior, craft-ui-contract: the hollow arrow can carry a mark
+
+- `PaintedCursor::hollow_arrow_badged(badge)` is the hollow arrow with a mark at its lower right, both in the arrow's
+  own colours, for a selection tool whose keys add to what it does. `PaintedCursor::Arrow` has a `badge` for it;
+  `arrow` and `arrow_toward` draw as before.
 
 ### craft-audio: check a WAV file from its header alone
 
