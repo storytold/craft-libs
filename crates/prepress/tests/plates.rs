@@ -3,6 +3,10 @@
 use std::sync::Arc;
 
 use craft_cms::{Profile, builtin};
+use craft_pdf::interpret::InterpreterSettings;
+use craft_pdf::interpret::color::{Ink as PdfInk, Plate};
+use craft_pdf::open_slice;
+use craft_pdf::raster::{self, RenderCache};
 use craft_prepress::{Alternate, CmsConversion, Error, Fallback, Ink, InkId, Options, Process, plates, press_profile};
 
 /// A 40 × 40 pt page with `content` and `resources`, `catalog` entries, and `objects`
@@ -127,5 +131,45 @@ fn escaped_spot_names_are_decoded_once_and_each_gets_its_own_plate() {
             let expected = if (x / 10) as usize == i { 255 } else { 0 };
             assert_eq!(p.tint(id, x, 35), Some(expected), "spot {i} at x = {x}");
         }
+    }
+}
+
+#[test]
+fn every_plate_of_a_page_equals_that_ink_rendered_alone() {
+    // Process inks and two spots, images, overprint and a transparency group: more inks than one
+    // thread, so helpers take some of them where cores and helpers are free.
+    let samples: Vec<u8> = (0..64u32).map(|n| (n * 37 % 256) as u8).collect();
+    let image = |space: &str, data: &[u8]| {
+        stream(&format!("/Type /XObject /Subtype /Image /Width 4 /Height 4 /ColorSpace {space} /BitsPerComponent 8"), data)
+    };
+    // Objects 5 and 6 are the images, 7 the transparency group.
+    let objects = [
+        image("/DeviceCMYK", &samples),
+        image(GOLD, &samples[..16]),
+        stream("/Type /XObject /Subtype /Form /BBox [0 0 40 40] /Group << /S /Transparency /CS /DeviceCMYK >>", b"0.5 0 0.5 0 k 0 0 30 30 re f"),
+    ];
+    let spaces =
+        format!("/CS0 {GOLD} /CS1 [/Separation /Violet /DeviceCMYK << /FunctionType 2 /Domain [0 1] /C0 [0 0 0 0] /C1 [0.7 0.8 0 0] /N 1 >>]");
+    let resources = format!(
+        "/ColorSpace << {spaces} >> /XObject << /A 5 0 R /B 6 0 R /G 7 0 R >> /ExtGState << /OP << /op true >> /Half << /ca 0.5 /BM /Multiply >> >>"
+    );
+    let content = "0 0 0 1 k 0 0 40 40 re f q 20 0 0 20 0 0 cm /A Do Q q 20 0 0 20 20 0 cm /B Do Q \
+                   /OP gs /CS0 cs 0.5 scn 10 10 20 20 re f /CS1 cs 0.8 scn 5 25 30 10 re f /Half gs /G Do";
+    let pdf = page_pdf(content, &resources, "", &objects);
+    let formulas = Options { fallback: Fallback::DeviceFormulas, ..Options::default() };
+    let together = plates(&pdf, 0, 144.0, &formulas).unwrap();
+    assert_eq!(together.planes.len(), 6, "four process inks and two spots");
+
+    let doc = open_slice(&pdf, None).unwrap();
+    let pages = doc.pages();
+    let page = pages.first().unwrap();
+    let names = together.inks.spots().map(|(_, spot)| PdfInk::Spot(spot.name.as_str().into()));
+    for (at, ink) in PdfInk::PROCESS.into_iter().chain(names).enumerate() {
+        let plate = Plate { ink: ink.clone(), overprint: true, simulation: None, spots_as_process: false };
+        let settings = InterpreterSettings { plate: Some(plate), ..Default::default() };
+        let options = raster::Options { scale: [2.0, 2.0], background: [255; 4], ..Default::default() };
+        let film = raster::render(page, &RenderCache::new(), &settings, &options).unwrap();
+        let alone: Vec<u8> = film.bytes().as_chunks::<4>().0.iter().map(|[red, ..]| 255 - red).collect();
+        assert_eq!(together.planes[at], alone, "{ink:?}");
     }
 }

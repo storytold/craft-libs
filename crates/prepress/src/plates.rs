@@ -14,6 +14,8 @@
 use std::collections::HashSet;
 use std::ops::ControlFlow;
 use std::panic::{AssertUnwindSafe, catch_unwind};
+#[cfg(not(target_arch = "wasm32"))]
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use craft_cms::Profile;
@@ -23,6 +25,7 @@ use craft_pdf::raster::{self, MAX_SIDE, RenderCache};
 use craft_pdf::syntax::Pdf;
 use craft_pdf::syntax::object::dict::keys::{DEST_OUTPUT_PROFILE, OUTPUT_CONDITION, OUTPUT_CONDITION_IDENTIFIER, OUTPUT_INTENTS, S};
 use craft_pdf::syntax::object::{Array, Dict, Name, Stream, String as PdfText};
+use craft_pdf::syntax::page::Page;
 use craft_pdf::{OpenError, open_slice};
 
 use crate::cms::{CmsConversion, ProfileError, srgb8_to_lab};
@@ -266,15 +269,15 @@ fn separate(
     let mut top = 0;
     while top < page_height {
         let height = rows.min(page_height - top);
-        let mut planes = Vec::with_capacity(separated.len());
-        for ink in &separated {
+        let plane: &PlaneOf<'_> = &|ink, cache, p| {
             let plate = Plate { ink: ink.clone(), overprint: opts.overprint, simulation: simulation.clone(), spots_as_process: false };
             let settings = InterpreterSettings { plate: Some(plate), ..Default::default() };
             let viewport = raster::Options { size: Some([width, height]), offset: [0.0, top as f32], ..film(scale) };
-            let film = raster::render(p, &cache, &settings, &viewport)?;
+            let film = raster::render(p, cache, &settings, &viewport)?;
             // The film is gray on white: its red channel is the paper left uncovered.
-            planes.push(film.bytes().as_chunks::<4>().0.iter().map(|[red, ..]| 255 - red).collect());
-        }
+            Ok(film.bytes().as_chunks::<4>().0.iter().map(|[red, ..]| 255 - red).collect())
+        };
+        let planes = render_planes((&doc, page), &separated, &cache, p, plane)?;
         let plates =
             Plates { inks: inks.clone(), unseparated: unseparated.clone(), width, height, dpi: scale * 72.0, conversion: conversion.clone(), planes };
         if each(Band { top, page_height, plates }).is_break() {
@@ -283,6 +286,114 @@ fn separate(
         top += height;
     }
     Ok(())
+}
+
+/// Renders one ink's plane of a page through the given cache.
+type PlaneOf<'f> = dyn for<'a> Fn(&PdfInk, &RenderCache<'a>, &'a Page<'a>) -> Result<Vec<u8>, Error> + Sync + 'f;
+
+/// Plates rendered at once, at most. Each one in flight holds its own film and decoded images.
+#[cfg(not(target_arch = "wasm32"))]
+const PLATE_THREADS: usize = 4;
+
+/// Helper threads rendering plates now, in the whole process. There are never more than
+/// [`PLATE_THREADS`] - 1, so separations running together don't each add that much memory.
+#[cfg(not(target_arch = "wasm32"))]
+static HELPERS: AtomicUsize = AtomicUsize::new(0);
+
+/// Helpers taken from [`HELPERS`], given back when dropped.
+#[cfg(not(target_arch = "wasm32"))]
+struct Helpers(usize);
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Helpers {
+    /// Up to `want` of the helpers free now.
+    fn take(want: usize) -> Self {
+        let mut taken = 0;
+        let _ = HELPERS.try_update(Ordering::AcqRel, Ordering::Acquire, |busy| {
+            taken = want.min((PLATE_THREADS - 1).saturating_sub(busy));
+            Some(busy + taken)
+        });
+        Self(taken)
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Drop for Helpers {
+    fn drop(&mut self) {
+        HELPERS.fetch_sub(self.0, Ordering::AcqRel);
+    }
+}
+
+/// Renders the inks no other thread has taken, each with its place in `inks`.
+#[cfg(not(target_arch = "wasm32"))]
+fn render_free<'a>(
+    next: &AtomicUsize,
+    inks: &[PdfInk],
+    cache: &RenderCache<'a>,
+    p: &'a Page<'a>,
+    plane: &PlaneOf<'_>,
+) -> Vec<(usize, Result<Vec<u8>, Error>)> {
+    let mut made = Vec::new();
+    loop {
+        let at = next.fetch_add(1, Ordering::Relaxed);
+        let Some(ink) = inks.get(at) else { return made };
+        made.push((at, plane(ink, cache, p)));
+    }
+}
+
+/// The planes of `inks`, in that order. Plates don't depend on each other, so this thread and
+/// as many helpers as are free render them at once, each helper with a cache of its own. With
+/// no helper (one core, all of them busy, no thread to be had) and on the web they render in
+/// turn on this thread.
+fn render_planes<'a>(
+    (doc, page): (&Pdf, usize),
+    inks: &[PdfInk],
+    cache: &RenderCache<'a>,
+    p: &'a Page<'a>,
+    plane: &PlaneOf<'_>,
+) -> Result<Vec<Vec<u8>>, Error> {
+    #[cfg(target_arch = "wasm32")]
+    let _ = (doc, page);
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let cores = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
+        let helpers = Helpers::take(cores.min(inks.len()).saturating_sub(1));
+        if helpers.0 > 0 {
+            return render_shared(helpers.0, (doc, page), inks, cache, p, plane);
+        }
+    }
+    inks.iter().map(|ink| plane(ink, cache, p)).collect()
+}
+
+/// [`render_planes`] with `helpers` threads beside this one.
+#[cfg(not(target_arch = "wasm32"))]
+fn render_shared<'a>(
+    helpers: usize,
+    (doc, page): (&Pdf, usize),
+    inks: &[PdfInk],
+    cache: &RenderCache<'a>,
+    p: &'a Page<'a>,
+    plane: &PlaneOf<'_>,
+) -> Result<Vec<Vec<u8>>, Error> {
+    let next = AtomicUsize::new(0);
+    let helper = || doc.pages().get(page).map_or_else(Vec::new, |p| render_free(&next, inks, &RenderCache::new(), p, plane));
+    let made = std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..helpers)
+            // The stack is a main thread's: pages can nest forms deeply.
+            .filter_map(|_| std::thread::Builder::new().name("craft-plate".into()).stack_size(8 << 20).spawn_scoped(scope, helper).ok())
+            .collect();
+        let mut made = render_free(&next, inks, cache, p, plane);
+        made.extend(handles.into_iter().flat_map(|handle| handle.join().unwrap_or_default()));
+        made
+    });
+    let mut planes: Vec<_> = inks.iter().map(|_| None).collect();
+    for (at, result) in made {
+        if let Some(slot) = planes.get_mut(at) {
+            *slot = Some(result);
+        }
+    }
+    // A plate nothing came back for is one whose thread panicked outside the renderer.
+    planes.into_iter().map(|plate| plate.unwrap_or(Err(Error::Render(raster::Error::BackendPanic)))).collect()
 }
 
 /// The inks page `p` paints, found at `scale`, a low resolution: the process inks, then up to
@@ -512,6 +623,21 @@ endstream endobj
 %%EOF",
         );
         out
+    }
+
+    /// Threads take inks as they come free; the planes still come back in the inks' order. The
+    /// helpers are asked for here, as `plates` gets none while other tests hold them.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn planes_rendered_with_helpers_keep_the_inks_order() {
+        let pdf = disc_and_spot();
+        let doc = open_slice(&pdf, None).unwrap();
+        let p = doc.pages().first().unwrap();
+        // Each stand-in plane names its ink.
+        let named = |ink: &PdfInk| format!("{ink:?}").into_bytes();
+        let inks = PdfInk::PROCESS;
+        let planes = render_shared(3, (&doc, 0), &inks, &RenderCache::new(), p, &|ink, _, _| Ok(named(ink))).unwrap();
+        assert_eq!(planes, inks.iter().map(named).collect::<Vec<_>>());
     }
 
     #[test]
