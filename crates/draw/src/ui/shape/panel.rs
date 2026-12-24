@@ -330,8 +330,9 @@ impl NumberCell {
         self
     }
 
-    /// A whole number typed as the reference bar's Sides takes it: letters and the decimal separator the locale does not
-    /// write never reach the text, and a typed fraction waits for the commit, which rounds it with the range alert.
+    /// A whole number typed as the reference bar's Sides takes it: letters (but `x` and `X`, which multiply) and the
+    /// decimal separator the locale does not write never reach the text, and a typed fraction waits for the commit, which
+    /// rounds it with the range alert.
     pub fn whole_typing(mut self) -> Self {
         self.whole_typing = true;
         self

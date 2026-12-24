@@ -564,8 +564,9 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     refuse_typed_decimal: bool,
     /// Typing takes no letters and only the locale's own decimal separator: a typed letter, or the one of ".", "," and
     /// the Arabic decimal separator (U+066B) the locale does not write, never reaches the text, so it neither replaces
-    /// the selection nor moves the caret (`TextOptions::refuse_keys`). Digits, signs and operators still type, and
-    /// pasted and composed text is unchanged. Off by default.
+    /// the selection nor moves the caret (`TextOptions::refuse_keys`). Digits, signs and operators still type,
+    /// including the letters `x` and `X` that multiply ("4x5"), and pasted and composed text is unchanged. Off by
+    /// default.
     #[prop]
     refuse_typed_letters: bool,
     /// A typed number with a fraction stays a draft until it is committed: the field keeps the last whole number typed

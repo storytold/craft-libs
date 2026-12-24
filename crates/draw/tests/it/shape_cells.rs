@@ -635,14 +635,16 @@ fn polygon_sides_drops_letters_and_the_other_separator_and_reports_a_rounded_dec
     }
 }
 
-/// Only typed keys meet the Polygon's rule: a pasted letter still reaches the text, typed arithmetic still computes, and
-/// the Star's points, built from the same cell, take letters and round a decimal without an alert as before.
+/// Only typed keys meet the Polygon's rule: a pasted letter still reaches the text, typed arithmetic still computes (`x`
+/// multiplies), and the Star's points, built from the same cell, take letters and round a decimal without an alert as before.
 #[trial]
 fn the_sides_typing_rule_leaves_pastes_arithmetic_and_the_star_alone() {
     let (_, kept, text, alerts) = enter_sides(ShapeKind::Polygon, "en-US", Event::Paste("a7b".to_owned()));
     assert_eq!((kept, text.as_str(), alerts.len()), (50, "a7b", 0), "a pasted letter is not dropped");
     let (_, kept, _, alerts) = enter_sides(ShapeKind::Polygon, "en-US", Event::Text("30/2".to_owned()));
     assert_eq!((kept, alerts.len()), (15, 0), "typed arithmetic computes");
+    let (_, kept, _, alerts) = enter_sides(ShapeKind::Polygon, "en-US", Event::Text("4x5".to_owned()));
+    assert_eq!((kept, alerts.len()), (20, 0), "a typed x multiplies");
     let (_, kept, text, _) = enter_sides(ShapeKind::Star, "en-US", Event::Text("a7b".to_owned()));
     assert_eq!((kept, text.as_str()), (15, "a7b"), "the Star keeps a typed letter");
     let (_, kept, _, alerts) = enter_sides(ShapeKind::Star, "en-US", Event::Text("5.5".to_owned()));

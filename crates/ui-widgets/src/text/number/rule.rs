@@ -347,8 +347,8 @@ pub(super) struct Ruled<V> {
     pub(super) whole_only: bool,
     /// A typed decimal separator never reaches the text (`NumberField::refuse_typed_decimal`).
     pub(super) refuse_typed_decimal: bool,
-    /// A typed letter or the decimal separator the locale does not write never reaches the text
-    /// (`NumberField::refuse_typed_letters`).
+    /// A typed letter other than the product sign `x` or `X`, or the decimal separator the locale does not write, never
+    /// reaches the text (`NumberField::refuse_typed_letters`).
     pub(super) refuse_typed_letters: bool,
     /// A typed number with a fraction is not applied as typed; it waits for the commit (`NumberField::commit_fractions`).
     pub(super) fractions_wait: bool,
@@ -654,12 +654,13 @@ impl<V: NumberValue> Codec for Ruled<V> {
     }
 
     /// A field that refuses a typed decimal separator takes none of ".", "," and U+066B (the Arabic one), whatever the
-    /// locale writes; a pasted fraction keeps its separator. One that refuses typed letters takes neither them nor a
-    /// separator the locale does not write.
+    /// locale writes; a pasted fraction keeps its separator. One that refuses typed letters takes neither them, except
+    /// the reader's product signs `x` and `X`, nor a separator the locale does not write.
     fn key_rule(&self, c: char) -> bool {
         let separator = matches!(c, '.' | ',' | '\u{66b}');
         let foreign = separator && c != self.inner.reader().decimal_separator();
-        !(self.refuse_typed_decimal && separator) && !(self.refuse_typed_letters && (c.is_alphabetic() || foreign)) && self.inner.key_rule(c)
+        let letter = c.is_alphabetic() && !matches!(c, 'x' | 'X');
+        !(self.refuse_typed_decimal && separator) && !(self.refuse_typed_letters && (letter || foreign)) && self.inner.key_rule(c)
     }
 
     fn normalise(&self, text: &str, v: &V) -> String {
