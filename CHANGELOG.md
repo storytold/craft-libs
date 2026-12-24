@@ -4,13 +4,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
-### craft-docx: caller-selectable package unpack budget
+### craft-docx: a caller can choose how much a package may unpack to
 
-- `ReadOptions::max_package_bytes` lets `read_with` callers override the decompressed total budget for a `.docx`
-  package (for example `Some(2 << 30)` for long manuscripts with many EMF figures, wordcraft#11409), while keeping the
-  shared default (`MAX_PACKAGE` / `MAX_TOTAL`) bounded at 512 MiB.
-- Breaking: code that builds `ReadOptions` with an exhaustive struct literal must add `max_package_bytes: None` or
-  `..Default::default()`.
+- `read_with_budget(bytes, &options, max_total)` is `read_with` with a limit of the caller's for all parts of a package
+  together, up to 2 GiB, for long manuscripts with many EMF figures (wordcraft#11409). `read`, `read_with` and
+  `read_with_password` keep the 512 MiB they had, and `ReadOptions` is unchanged.
 
 ### craft-menu: an open Keyboard Shortcuts dialog follows the app's rules and options
 

@@ -1,39 +1,28 @@
 use std::io::Cursor;
 
-use craft_docx::{DocxError, ReadOptions, encrypt, read, read_with, write};
+use craft_docx::{DocxError, ReadOptions, encrypt, read, read_with, read_with_budget, write};
 use craft_wordmodel::{Document, StoryRef};
 
+/// A budget of exactly the unpacked size reads a package, plain or encrypted, and one byte less refuses it. The other
+/// readers and the options they take stay as they were.
 #[test]
-fn read_with_respects_caller_package_budget_on_plain_and_encrypted_packages() {
+fn a_package_is_read_within_the_callers_budget() {
     let doc = Document::from_text("Hello\nWorld");
-    let bytes = write(&doc).unwrap();
+    let plain = write(&doc).unwrap();
+    let encrypted = encrypt(&plain, "secret").unwrap();
+    let mut archive = zip::ZipArchive::new(Cursor::new(&plain)).unwrap();
+    let unpacked: u64 = (0..archive.len()).map(|i| archive.by_index_raw(i).unwrap().size()).sum();
 
-    let mut archive = zip::ZipArchive::new(Cursor::new(&bytes)).unwrap();
-    let total_uncompressed: u64 = (0..archive.len()).map(|i| archive.by_index_raw(i).unwrap().size()).sum();
-    assert!(total_uncompressed > 0);
-
-    // Default bounded read succeeds on ordinary packages.
-    let default_doc = read(&bytes).unwrap();
-    assert_eq!(default_doc.plain_text(StoryRef::Body), doc.plain_text(StoryRef::Body));
-
-    // Exact budget succeeds; one byte below is refused with DocxError::Limit.
-    let at_limit = read_with(&bytes, &ReadOptions { max_package_bytes: Some(total_uncompressed), ..Default::default() }).unwrap();
-    assert_eq!(at_limit.plain_text(StoryRef::Body), doc.plain_text(StoryRef::Body));
-
-    let below_limit = read_with(&bytes, &ReadOptions { max_package_bytes: Some(total_uncompressed - 1), ..Default::default() });
-    assert!(matches!(below_limit, Err(DocxError::Limit(_))), "expected Limit error, got {below_limit:?}");
-
-    // Budgets above the 2 GiB ceiling are clamped rather than rejected upfront on small files.
-    let generous = read_with(&bytes, &ReadOptions { max_package_bytes: Some(u64::MAX), ..Default::default() }).unwrap();
-    assert_eq!(generous.plain_text(StoryRef::Body), doc.plain_text(StoryRef::Body));
-
-    // Encrypted packages route the caller-supplied budget through the same path after decryption.
-    let encrypted = encrypt(&bytes, "secret").unwrap();
-    let enc_at_limit =
-        read_with(&encrypted, &ReadOptions { password: Some("secret"), max_package_bytes: Some(total_uncompressed), ..Default::default() }).unwrap();
-    assert_eq!(enc_at_limit.plain_text(StoryRef::Body), doc.plain_text(StoryRef::Body));
-
-    let enc_below_limit =
-        read_with(&encrypted, &ReadOptions { password: Some("secret"), max_package_bytes: Some(total_uncompressed - 1), ..Default::default() });
-    assert!(matches!(enc_below_limit, Err(DocxError::Limit(_))), "expected Limit error, got {enc_below_limit:?}");
+    let text = doc.plain_text(StoryRef::Body);
+    for (bytes, password) in [(&plain, None), (&encrypted, Some("secret"))] {
+        // Every field is named: a new one would break the callers who write it so.
+        let options = ReadOptions { password, chunks: None };
+        for budget in [unpacked, u64::MAX] {
+            assert_eq!(read_with_budget(bytes, &options, budget).unwrap().plain_text(StoryRef::Body), text, "{budget}");
+        }
+        let over = read_with_budget(bytes, &options, unpacked - 1);
+        assert!(matches!(over, Err(DocxError::Limit(_))), "{over:?}");
+        assert_eq!(read_with(bytes, &options).unwrap().plain_text(StoryRef::Body), text);
+    }
+    assert_eq!(read(&plain).unwrap().plain_text(StoryRef::Body), text);
 }

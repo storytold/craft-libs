@@ -9,10 +9,7 @@ use crate::xml::{self, El};
 
 /// Largest single part we decompress.
 pub const MAX_PART: u64 = 256 * 1024 * 1024;
-/// Largest total of all decompressed parts of a zipped package by default (callers can override
-/// this per read via [`crate::ReadOptions::max_package_bytes`]).
-pub const MAX_PACKAGE: u64 = 512 * 1024 * 1024;
-/// Largest total of the parts of a Word XML file, or of a file's alternative format chunks.
+/// Largest total of all decompressed parts.
 pub const MAX_TOTAL: u64 = 512 * 1024 * 1024;
 /// Most zip entries we look at.
 pub const MAX_ENTRIES: usize = 20_000;
@@ -213,7 +210,7 @@ pub fn rel_is(t: &str, full: &str) -> bool {
 }
 
 /// The limits a DOCX package is read within.
-pub const LIMITS: craft_opc::Limits = craft_opc::Limits::new(MAX_ENTRIES, MAX_PART, MAX_PACKAGE);
+pub const LIMITS: craft_opc::Limits = craft_opc::Limits::new(MAX_ENTRIES, MAX_PART, MAX_TOTAL);
 
 fn opc_error(e: craft_opc::Error) -> DocxError {
     match e {
@@ -242,7 +239,7 @@ pub struct Package {
 impl Package {
     #[cfg(test)]
     pub fn open(bytes: &[u8]) -> Result<Package, DocxError> {
-        Package::open_limited(bytes, MAX_PART, MAX_PACKAGE)
+        Package::open_limited(bytes, MAX_PART, MAX_TOTAL)
     }
 
     /// Every part inflated within these limits: a part over `max_part`, or a package over

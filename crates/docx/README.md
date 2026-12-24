@@ -18,7 +18,8 @@ assert_eq!(back.plain_text(craft_wordmodel::StoryRef::Body), doc.plain_text(craf
 
 ## Reading
 
-- `read(bytes)`, `read_with(bytes, &ReadOptions { password, chunks, max_package_bytes })`, `read_with_password`.
+- `read(bytes)`, `read_with(bytes, &ReadOptions { password, chunks })`, `read_with_password`.
+- `read_with_budget(bytes, &options, max_total)`: `read_with` with a limit of the caller's for all parts together.
 - `read_xml(bytes)`: a Word XML Document or a Word 2003 XML Document, told apart by its root.
 - `package_title(reader, max_part)`: the title in `docProps/core.xml`, inflating only that part.
 
@@ -28,8 +29,7 @@ The reader is lenient (unknown markup is skipped, bad numbers fall back to defau
 | --- | --- |
 | ZIP entries | 20,000 (checked before the archive is indexed) |
 | One part | 256 MiB |
-| All parts of a `.docx` | 512 MiB by default (`ReadOptions::max_package_bytes` overrides up to 2 GiB), counting entries that fail their checksum |
-| All parts of a Word XML file, or all alternative format chunks | 512 MiB |
+| All parts | 512 MiB (`read_with_budget`: the caller's, up to 2 GiB), counting entries that fail their checksum |
 | XML nesting | 256 open elements |
 | XML elements | 8,000,000 in one part |
 | Attributes | 1,024 on one element |
