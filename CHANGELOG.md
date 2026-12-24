@@ -19,6 +19,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - Forgetting a save closes its Replace question on the app's dialog host, and no question or second panel opens for a
   save forgotten while its answer is settled.
 
+### craft-settings: a browser settings item over the cap opens the store read-only
+
+- `LocalStorageFiles` reads a stored item over its byte cap (4 MB by default) as a `FileTooLarge` error instead of
+  an absent item. For `config.toml` the store then opens read-only with `ReadOnlyReason::Unreadable` and never saves
+  over it. It used to start on defaults, and the first save replaced the user's settings with a small item
+  (storytold/craft-libs#9645).
+
 ### craft-atomic: a new file on a volume without hard links is never partly written
 
 - `write_new` and its variants rename the finished file into place on a volume without hard links (exFAT, FAT, some

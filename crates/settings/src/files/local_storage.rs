@@ -9,8 +9,9 @@ use super::{Items, SettingsFiles};
 /// How many `.aside-<n>` names `move_aside` tries before giving up.
 const MAX_ASIDE: u32 = 1000;
 
-/// Settings files kept as browser storage [`Items`] under a byte cap. A stored value over the cap reads as absent,
-/// so the store uses defaults, and is not reported as damaged. The backup is keyed by
+/// Settings files kept as browser storage [`Items`] under a byte cap. A stored value over the cap fails to read with
+/// `ErrorKind::FileTooLarge`. For `config.toml` the store then goes read-only and leaves it untouched; for a legacy
+/// item the error goes to its parser, and if nothing imports the store stays writable. The backup is keyed by
 /// [`backup_path`](crate::recovery::backup_path).
 ///
 /// Each file is one item keyed by the path's text, so [`Location::Dir`](crate::Location::Dir) names the key prefix.
@@ -27,7 +28,7 @@ impl std::fmt::Debug for LocalStorageFiles {
 }
 
 impl LocalStorageFiles {
-    /// The page's localStorage, ignoring a stored value over `cap` bytes and refusing to write one.
+    /// The page's localStorage, refusing to read or write a value over `cap` bytes.
     #[cfg(target_arch = "wasm32")]
     pub fn new(cap: usize) -> Self {
         Self::over(Arc::new(super::LocalStorage), cap)
@@ -57,9 +58,8 @@ fn key(path: &Path) -> String {
 
 impl SettingsFiles for LocalStorageFiles {
     fn read_bytes(&self, path: &Path) -> io::Result<Option<Vec<u8>>> {
-        let text = self.items.get(&key(path))?;
-        // An oversized item is ignored rather than reported as damaged: the next save replaces it.
-        Ok(text.filter(|text| text.len() <= self.cap).map(String::into_bytes))
+        // An oversized item is an error, not an absent item.
+        super::item_bytes(self.items.get(&key(path))?, self.cap)
     }
 
     fn write(&self, path: &Path, text: &str) -> io::Result<()> {

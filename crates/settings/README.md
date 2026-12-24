@@ -232,8 +232,8 @@ In a browser `OpenOptions::default()` stores files in localStorage through
 `LocalStorageFiles::new(4 << 20)`, which keeps settings files as `Items`, the browser storage layer the suite
 themes (`craft-theme-store`) use too; tests use `testing::MemoryItems`. Each file is one item keyed by its path, so
 `Location::Dir(dir)` names the key prefix, and `Location::Auto` keeps settings in memory, as a
-browser has no folders. A stored item over the cap reads as absent (the store uses defaults and
-the next save replaces it); a write over the cap fails and leaves the old item. A damaged item is
+browser has no folders. A stored item over the cap fails to read with `FileTooLarge` (for `config.toml` the store
+opens read-only and never saves over it); a write over the cap fails and leaves the old item. A damaged item is
 moved aside to `config.aside-<n>.toml`, as `std::time::SystemTime` does not work in a browser
 to give the native timestamp name. A fresh store uses the first legacy import that parses, read from its files
 through the same storage. Legacy paths are literal, including localStorage keys; native apps supply absolute paths.

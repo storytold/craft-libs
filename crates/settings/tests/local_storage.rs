@@ -37,12 +37,12 @@ fn parse_legacy(files: &[craft_settings::migrate::LegacyInput<'_>]) -> Result<(W
     Ok((Web { dark: text == "dark", note: String::new() }, Vec::new()))
 }
 
-// Settings on the web live in localStorage: a reload must see the last save, an oversized save must not destroy the
-// saved settings, and the old hand-written item must carry over once.
+// Settings on the web live in localStorage: a reload must see the last save, an oversized save or stored item must not
+// destroy the saved settings, and the old hand-written item must carry over once.
 #[wasm_bindgen_test]
 fn a_store_over_local_storage_round_trips_refuses_over_the_cap_and_imports_the_legacy_item() {
     let storage = web_sys::window().unwrap().local_storage().unwrap().unwrap();
-    for key in ["/web/config.toml", "/web/config.toml.bak", "/fresh/config.toml", "wordcraft.ui"] {
+    for key in ["/web/config.toml", "/web/config.toml.bak", "/fresh/config.toml", "/big/config.toml", "wordcraft.ui"] {
         storage.remove_item(key).unwrap();
     }
 
@@ -69,4 +69,13 @@ fn a_store_over_local_storage_round_trips_refuses_over_the_cap_and_imports_the_l
     assert!(fresh.get().dark, "{report:?}");
     assert!(matches!(report.source, Source::Legacy(_)), "{report:?}");
     fresh.flush().unwrap();
+
+    // A stored item over the cap opens the store read-only, and a save leaves the item as it was.
+    let big = "x".repeat(CAP + 1);
+    storage.set_item("/big/config.toml", &big).unwrap();
+    let (mut over, report) = SettingsStore::<Web>::open_with(options("/big"));
+    assert!(over.is_read_only(), "{report:?}");
+    assert!(over.update(|w| w.dark = true));
+    assert!(over.flush().is_err());
+    assert_eq!(storage.get_item("/big/config.toml").unwrap(), Some(big));
 }

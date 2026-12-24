@@ -13,6 +13,18 @@ use std::any::Any;
 use std::io;
 use std::path::{Path, PathBuf};
 
+/// A stored item as bytes. One over `cap` bytes is an `ErrorKind::FileTooLarge` error, not an absent item, so the
+/// store goes read-only instead of starting on defaults and saving over it.
+fn item_bytes(text: Option<String>, cap: usize) -> io::Result<Option<Vec<u8>>> {
+    match text {
+        Some(text) if text.len() > cap => Err(io::Error::new(
+            io::ErrorKind::FileTooLarge,
+            format!("the stored item is {} bytes, over the {cap} byte limit for browser settings", text.len()),
+        )),
+        text => Ok(text.map(String::into_bytes)),
+    }
+}
+
 /// How the store reads and writes its files. [`DiskFiles`] is the file system, the default; an
 /// app plugs in its own through [`OpenOptions::files`](crate::OpenOptions::files).
 ///
@@ -171,4 +183,17 @@ fn restrict_permissions(file: &std::fs::File) -> io::Result<()> {
 #[cfg(all(not(unix), not(target_arch = "wasm32")))]
 fn restrict_permissions(_file: &std::fs::File) -> io::Result<()> {
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn item_over_the_cap_is_too_large_not_absent() {
+        assert_eq!(item_bytes(None, 4).unwrap(), None);
+        assert_eq!(item_bytes(Some("abcd".into()), 4).unwrap().as_deref(), Some(&b"abcd"[..]));
+        let err = item_bytes(Some("abcde".into()), 4).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::FileTooLarge);
+    }
 }
