@@ -1,10 +1,13 @@
 //! `AlignBar`: "More" opens a panel of icons in headed groups, which the user works in until they leave it.
 
-use craft_ui::bars::{AlignBar, BarItem, BarItems, MoreMenu, PanelGroup};
-use craft_ui::contract::{Role, Show as _};
+use craft_ui::bars::{AlignBar, BarItem, BarItems, FitKeep, MoreMenu, PanelGroup};
+use craft_ui::contract::{Bind, Role, Show as _};
 use craft_ui::runtime::commands::{CommandState, EditCommands};
 use craft_ui::testing::{Fixture, pointer, trial};
+use craft_ui::text::TextField;
 use egui::{Event, Key, Modifiers, Vec2, pos2};
+use std::cell::RefCell;
+use std::rc::Rc;
 
 const BAR: [&str; 8] = [
     "Align left edges",
@@ -149,4 +152,57 @@ fn a_key_names_one_button_while_the_panel_is_open() {
     };
     assert_eq!(owners(300.0), ([1, 1, 1], [1, 1, 1]), "the strip has room for every item");
     assert_eq!(owners(70.0), ([1, 0, 0], [1, 1, 1]), "the hidden items have their keys in the panel");
+}
+
+#[trial]
+fn a_panels_edit_command_reaches_the_text_field_that_had_the_focus() {
+    let text = Rc::new(RefCell::new("hello".to_owned()));
+    let held = text.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        TextField::new("Name", Bind::bound(&mut *held.borrow_mut())).show(ui);
+        BarItems::new(Vec::new()).panel(vec![PanelGroup::new("Clipboard", vec![BarItem::new(EditCommands::Cut)])]).show(ui);
+    });
+    fixture.room(Vec2::new(300.0, 300.0)).settle();
+    fixture.key(Key::Tab, Modifiers::NONE).key(Key::A, Modifiers::COMMAND).settle();
+    let field = fixture.focused_stop();
+    click_more(&mut fixture);
+    let cut = fixture.by_label("Cut").expect("the panel's Cut");
+    fixture.click(&cut).settle();
+    assert_eq!(*text.borrow(), "", "Cut takes the field's selection");
+    assert_eq!(fixture.focused_stop(), field, "the field keeps the focus");
+}
+
+#[trial]
+fn the_panel_shows_every_item_as_an_icon_however_little_room_it_has() {
+    let mut narrow = align_bar();
+    narrow.window(Vec2::new(150.0, 400.0)).settle();
+    click_more(&mut narrow);
+    assert!(narrow.by_label(DISTRIBUTE[5]).is_some(), "a window narrower than a row");
+
+    let mut kept = Fixture::new(|ui| {
+        let items = vec![BarItem::new(EditCommands::Cut).keep(FitKeep::Menu)];
+        BarItems::new(items).panel(vec![PanelGroup::new("Clipboard", vec![BarItem::new(EditCommands::Copy).keep(FitKeep::Menu)])]).show(ui);
+    });
+    kept.room(Vec2::new(300.0, 300.0)).settle();
+    click_more(&mut kept);
+    assert!(kept.by_label("Cut").is_some() && kept.by_label("Copy").is_some(), "items kept off the strip");
+}
+
+#[trial]
+fn a_groups_item_stands_for_the_strips_item_of_its_command() {
+    for width in [300.0, 70.0] {
+        let mut fixture = Fixture::new(|ui| {
+            let undo = BarItem::new(EditCommands::Undo);
+            let copy = BarItem::new(EditCommands::Copy).section(1).automation_key("copy").enabled(false);
+            // Built apart from the strip's item: no key, and enabled.
+            let panel = vec![PanelGroup::new("Edit", vec![BarItem::new(EditCommands::Copy)])];
+            BarItems::new(vec![undo, copy]).panel(panel).show(ui);
+        });
+        fixture.room(Vec2::new(width, 300.0)).settle();
+        click_more(&mut fixture);
+        assert_eq!(fixture.tree().find_key("copy").len(), 1, "the key names one button at width {width}");
+        let buttons: Vec<_> =
+            fixture.by_role(Role::BUTTON).into_iter().filter(|button| fixture.tree().name_of(button.node) == Some("Copy")).collect();
+        assert!(!buttons.is_empty() && buttons.iter().all(|button| fixture.tree().is_disabled_key(button.node)), "Copy is greyed at width {width}");
+    }
 }

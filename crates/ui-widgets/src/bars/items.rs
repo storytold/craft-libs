@@ -358,7 +358,9 @@ pub struct BarItems {
     more: MoreMenu,
     /// Makes "More" open a compact panel of these groups, each a heading over a row of icons, in place of the menu.
     /// "More" then always shows. An item the strip has no room for that is in no group follows them in a row of its
-    /// own. The panel stays open while its commands run and on Escape; "More", a press outside or the focus leaving
+    /// own. Every item of a row shows in it, whatever its `keep`; a row wider than the panel scrolls sideways. A
+    /// group's item is disabled where a strip item of its command is, and takes the automation key of one the strip
+    /// hides. The panel stays open while its commands run and on Escape; "More", a press outside or the focus leaving
     /// closes it.
     #[prop]
     panel: Vec<PanelGroup>,
@@ -552,7 +554,10 @@ impl Component for BarItems {
             }
         }
         if let Some(more) = more {
-            cx.part(MORE, more).sense(Sense::CLICK | Sense::FOCUS).focusable().toggles("menu");
+            // A panel does not give the focus back as a menu does: the press that opens it leaves the focus where it
+            // is, so an edit command in the panel reaches the focused component.
+            let keep = if self.panel.is_empty() { Sense::CLICK } else { Sense::CLICK | Sense::KEEP_FOCUS };
+            cx.part(MORE, more).sense(keep | Sense::FOCUS).focusable().toggles("menu");
         }
         cx.roving(Roving::new(NavShape::Flat));
         self.laid = Some(Laid { present, shown, rules, overflow, more });
@@ -578,29 +583,52 @@ impl Component for BarItems {
         let (present, overflow) = (&laid.present, &laid.overflow);
         if !self.panel.is_empty() {
             let grouped = |command: &CommandRef| self.panel.iter().any(|group| group.items.iter().any(|item| item.command == *command));
-            let rest: Vec<BarItem> = overflow.iter().map(|&index| &present[index].item).filter(|item| !grouped(&item.command)).cloned().collect();
-            // A key names one button: the strip's, while it shows the item.
-            let on_strip = |key: &str| laid.shown.iter().any(|&(index, _)| present[index].item.automation_key.as_deref() == Some(key));
-            let row = |items: &[BarItem]| {
-                let mut items = items.to_vec();
-                for item in &mut items {
-                    item.automation_key = item.automation_key.take().filter(|key| !on_strip(key));
-                }
-                BarItems::new(items).glyphs(cx.style.glyphs)
+            let mut rest: Vec<BarItem> = overflow.iter().map(|&index| &present[index].item).filter(|item| !grouped(&item.command)).cloned().collect();
+            let on_strip = |index: usize| laid.shown.iter().any(|&(shown, _)| shown == index);
+            // A key names one button: the strip's while it shows the item, else the first in the panel that takes it.
+            let mut keys: Vec<_> = laid.shown.iter().filter_map(|&(index, _)| present[index].item.automation_key.clone()).collect();
+            let mut claim = |key: Option<std::sync::Arc<str>>| {
+                let key = key.filter(|key| !keys.contains(key))?;
+                keys.push(key.clone());
+                Some(key)
+            };
+            // A group's item stands for the strip's items of its command: it can't run where one of them can't, and takes
+            // the key of one the strip hides.
+            let mut groups = self.panel.clone();
+            for item in groups.iter_mut().flat_map(|group| &mut group.items) {
+                let command = item.command.clone();
+                let same = || present.iter().enumerate().filter(|(_, present)| present.item.command == command);
+                item.enabled &= same().all(|(_, present)| present.item.enabled);
+                let hidden = same().filter(|&(index, _)| !on_strip(index)).find_map(|(_, present)| claim(present.item.automation_key.clone()));
+                item.automation_key = hidden.or_else(|| claim(item.automation_key.take()));
+            }
+            for item in &mut rest {
+                item.automation_key = claim(item.automation_key.take());
+            }
+            // Every item shows in its row, none behind a "More" of the row's own; a row wider than the panel scrolls
+            // sideways.
+            let row = |ui: &mut egui::Ui, items: &[BarItem], name: Option<&Label>| {
+                Stack::new().scroll(Scroll::horizontal()).show(ui, |ui, _| {
+                    let strip = BarItems::new(items.iter().map(|item| item.clone().keep(FitKeep::Free)).collect()).glyphs(cx.style.glyphs);
+                    match name {
+                        Some(name) => strip.label(name.clone()).show(ui),
+                        None => strip.show(ui),
+                    };
+                });
             };
             ui.show(popup, panel_layer(), |ui, _| {
                 // A popup's body does not scroll: the rows scroll themselves in a window too short for them.
                 Stack::new().scroll(Scroll::vertical()).show(ui, |ui, _| {
-                    for (at, group) in self.panel.iter().enumerate() {
+                    for (at, group) in groups.iter().enumerate() {
                         if at > 0 {
                             Divider::horizontal().show(ui);
                         }
                         Text::new(group.heading.clone()).shade(Shade::Muted).show(ui);
-                        row(&group.items).label(group.heading.clone()).show(ui);
+                        row(ui, &group.items, Some(&group.heading));
                     }
                     if !rest.is_empty() {
                         Divider::horizontal().show(ui);
-                        row(&rest).show(ui);
+                        row(ui, &rest, None);
                     }
                 });
             });
