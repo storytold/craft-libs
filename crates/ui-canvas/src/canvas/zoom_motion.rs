@@ -417,6 +417,8 @@ pub struct ZoomDrag {
     scrub_limit: Option<(f32, f64)>,
     left_first_scrub_limit: bool,
     corner: Option<Pos2>,
+    /// The view the rectangle was last placed on.
+    placed: CanvasView,
     fill: bool,
 }
 
@@ -438,13 +440,16 @@ impl ZoomDrag {
             scrub_limit: None,
             left_first_scrub_limit: false,
             corner: (!scrubby).then_some(screen),
+            placed: *view,
             fill: false,
         }
     }
 
     /// The pointer moved to `pointer`: a scrub zooms `view` about the press point; a rectangle moves its corner (the
-    /// view is unchanged).
+    /// view is unchanged). On a view that moved since the last call (the edge scroll) the rectangle's other corner stays
+    /// on its document point, so the rectangle grows.
     pub fn drag(&mut self, view: &mut CanvasView, pointer: Pos2, size: Size, pixels_per_point: f32, scheme: &ZoomScheme) {
+        self.follow(view);
         match self.corner.as_mut() {
             Some(corner) => *corner = pointer,
             None => {
@@ -480,12 +485,33 @@ impl ZoomDrag {
     }
 
     /// Moves a rectangle by `by` on `view`, keeping its size, as Space held during the drag moves a marquee. A rectangle
-    /// with no size yet stays at the press point, so the drag sizes it; a scrub has no rectangle to move.
+    /// with no size yet stays at the press point, so the drag sizes it; a scrub has no rectangle to move. On a view that
+    /// moved since the last call the rectangle keeps its place on screen, also with no `by`.
     pub fn shift(&mut self, view: &CanvasView, by: Vec2) {
-        if self.corner.is_some_and(|corner| corner != self.anchor) {
+        if self.sized() {
             self.anchor += by;
             self.doc = view.to_doc(self.anchor);
+            self.placed = *view;
         }
+    }
+
+    /// Whether the rectangle's corner has left the press point.
+    fn sized(&self) -> bool {
+        self.corner.is_some_and(|corner| corner != self.anchor)
+    }
+
+    /// Brings a rectangle to `view`, which may have moved under it: the corner under the press stays on its document
+    /// point. A rectangle with no size yet stays under the pointer.
+    fn follow(&mut self, view: &CanvasView) {
+        if self.corner.is_none() || *view == self.placed {
+            return;
+        }
+        if self.sized() {
+            self.anchor = view.to_screen(self.doc);
+        } else {
+            self.doc = view.to_doc(self.anchor);
+        }
+        self.placed = *view;
     }
 
     /// Whether the release fills the view with the rectangle instead of fitting it (Shift held at the release): its

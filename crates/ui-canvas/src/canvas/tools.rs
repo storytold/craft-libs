@@ -871,8 +871,9 @@ impl CanvasTool for HandTool {
 /// continuously ([`HoldZoom`], Animated Zoom only), a drag scrubs or draws a zoom rectangle ([`ZoomDrag`], Scrubby Zoom,
 /// once the pointer is [`ZoomDrag::START`] points away; Shift at the release
 /// snaps a scrub to the nearest rung), which Space moves while held. Space held since the press (Cmd+Space lends the
-/// tool) sizes the rectangle until it is let go. The cursor is the magnifier, with a minus while the tool zooms out. At a
-/// zoom limit the view stays put. The tool reads the document's size from the canvas's
+/// tool) sizes the rectangle until it is let go. A rectangle's corner held at the canvas edge or past it scrolls the
+/// view, and the corner under the press stays on its document point. The cursor is the magnifier, with a minus while the
+/// tool zooms out. At a zoom limit the view stays put. The tool reads the document's size from the canvas's
 /// [`CanvasSpace`](super::CanvasSpace) (the size given to [`Canvas::document`](super::Canvas::document)); on a canvas
 /// given no document it does nothing.
 #[derive(Clone, Debug)]
@@ -948,6 +949,17 @@ impl ZoomTool {
     /// steps out once about the press point, however far and in whatever direction the pointer went.
     fn steps_out_on_release(&self) -> bool {
         self.lent && self.out && self.drag.as_ref().is_some_and(|drag| drag.rect().is_some())
+    }
+
+    /// While Space moves the rectangle, brings it along with the pointer from its last sample to `at`, and with a view
+    /// that scrolled under it.
+    fn move_with_space(&mut self, at: Pos2, cx: &ToolContext<'_>) {
+        if self.space_moves
+            && cx.held(Key::Space)
+            && let (Some(drag), Some(space)) = (self.drag.as_mut(), cx.space())
+        {
+            drag.shift(&space.view, at - self.last);
+        }
     }
 
     /// One pass of a press in progress, with the pointer at `at`: the hold zooms once past its delay (and then the
@@ -1168,6 +1180,7 @@ impl CanvasTool for ZoomTool {
         if self.press.is_some() {
             self.eased |= cx.space().is_some_and(|space| space.easing());
             let (at, mods, time) = (self.last, cx.mods, cx.time);
+            self.move_with_space(at, cx);
             self.advance(at, mods, time, HoldPass::Pass, cx);
         }
     }
@@ -1194,11 +1207,8 @@ impl CanvasTool for ZoomTool {
     }
 
     fn drag(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
-        let space = cx.held(Key::Space);
-        self.space_moves |= !space;
-        if let (true, Some(drag), Some(view)) = (space && self.space_moves, self.drag.as_mut(), cx.space().map(|space| space.view)) {
-            drag.shift(&view, pointer.pos - self.last);
-        }
+        self.space_moves |= !cx.held(Key::Space);
+        self.move_with_space(pointer.pos, cx);
         self.last = pointer.pos;
         // A scrub starts only once the pointer is far enough from the press; short of that the press is still a click
         // or a hold.
@@ -1313,8 +1323,10 @@ impl CanvasTool for ZoomTool {
         PaintedCursor::zoom(self.zooms_out(cx.mods)).into()
     }
 
+    /// Only a rectangle being drawn scrolls: not a scrub, a press held still that zooms, or a lent zoom-out drag, which
+    /// has no rectangle to grow.
     fn autoscrolls(&self) -> bool {
-        false
+        self.dragged && self.hold.is_none() && !self.steps_out_on_release() && self.drag.as_ref().is_some_and(|drag| drag.rect().is_some())
     }
 
     fn command_form(&self) -> ToolPath {
