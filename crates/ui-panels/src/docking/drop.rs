@@ -546,6 +546,20 @@ impl<P: Clone + Eq + Hash + Send + 'static> DockDropTarget<'_, P> {
     }
 }
 
+/// Whether a release of `panel` alone at `at` in the dock `dock` lands on the side edge its dock column stands at
+/// already ([`in_place`]): no target takes it, and the panel stays docked instead of being torn off.
+#[doc(hidden)]
+pub fn released_in_place<P: Clone + Eq + Hash + Send + 'static>(
+    ctx: &Context,
+    dock: Id,
+    at: Pos2,
+    layout: &Layout<P>,
+    panel: &P,
+    permissions: &dyn Fn(&P) -> Permissions,
+) -> bool {
+    DockTargets::<P>::resolve(ctx, dock, at).is_some_and(|(spot, _)| in_place(layout, &spot, &DragUnit::Panel(panel.clone()), permissions))
+}
+
 /// Whether `spot` is a side edge the dock column of `unit` stands at already: the model takes the drop and it changes
 /// nothing, so a release there leaves the unit where it is.
 fn in_place<P: Clone + Eq + Hash>(layout: &Layout<P>, spot: &DockSpot<P>, unit: &DragUnit<P>, permissions: &dyn Fn(&P) -> Permissions) -> bool {
