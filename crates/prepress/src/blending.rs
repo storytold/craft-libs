@@ -1,3 +1,5 @@
+// Portions adapted from pdfcer (https://github.com/KenM76/pdfcer).
+// Copyright (c) 2026 Ken Mantle. MIT License; the permission notice is in LICENSE-MIT.
 //! Whether a page blends in ink, read from the file without rendering it.
 //!
 //! A page is a transparency group, and its blending colour space is the one its `/Group`
