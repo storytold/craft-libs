@@ -47,11 +47,38 @@ fn values_of(color: Srgba, hue: Option<f32>) -> ModelValues {
     values
 }
 
-/// The sizes of the HUD's content, from tokens, so that nothing is measured in an earlier pass: the area is a plot
-/// square, the strip stands to its right.
+/// The sizes of a [`ColorHud`]'s square and hue strip, in points, which a host gives through [`ColorHud::geometry`]
+/// in place of the sizes from theme tokens. Points follow the display scaling, not a document's zoom: the HUD is the
+/// same size on screen at every zoom.
+///
+/// The strip stands to the right of the square, `gap` from it, and is as tall as the square. Its width is the strip's
+/// whole rect, the room of its markers included.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HudGeometry {
+    square: Vec2,
+    strip_width: f32,
+    gap: f32,
+}
+
+impl HudGeometry {
+    /// A square `square` wide and tall, and a strip `strip_width` wide, `gap` right of the square. A size below zero,
+    /// or not a number, is taken as zero.
+    pub fn new(square: Vec2, strip_width: f32, gap: f32) -> Self {
+        HudGeometry { square: vec2(square.x.max(0.0), square.y.max(0.0)), strip_width: strip_width.max(0.0), gap: gap.max(0.0) }
+    }
+}
+
+impl From<HudGeometry> for Geometry {
+    fn from(HudGeometry { square, strip_width, gap }: HudGeometry) -> Self {
+        Geometry { square, strip_width, gap }
+    }
+}
+
+/// The sizes of the HUD's content, from tokens or the host, so that nothing is measured in an earlier pass: the area
+/// is a square, the strip stands to its right.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Geometry {
-    plot: f32,
+    square: Vec2,
     strip_width: f32,
     gap: f32,
 }
@@ -59,21 +86,30 @@ struct Geometry {
 impl Geometry {
     fn of(tokens: &UiTokens) -> Self {
         // The strip's colours are `size.icon.lg` wide with a pointer triangle's room on each side (its own padding).
-        Geometry { plot: tokens.size.plot.width, strip_width: tokens.size.icon.lg + 2.0 * tokens.size.handle.sm, gap: tokens.space.gap.inline }
+        Geometry {
+            square: Vec2::splat(tokens.size.plot.width),
+            strip_width: tokens.size.icon.lg + 2.0 * tokens.size.handle.sm,
+            gap: tokens.space.gap.inline,
+        }
+    }
+
+    /// The host's sizes, else the tokens'.
+    fn chosen(host: Option<HudGeometry>, tokens: &UiTokens) -> Self {
+        host.map_or_else(|| Geometry::of(tokens), Geometry::from)
     }
 
     fn size(self) -> Vec2 {
-        vec2(self.plot + self.gap + self.strip_width, self.plot)
+        vec2(self.square.x + self.gap + self.strip_width, self.square.y)
     }
 
     /// The area's rect in content whose top left is `min`.
     fn area(self, min: Pos2) -> Rect {
-        Rect::from_min_size(min, Vec2::splat(self.plot))
+        Rect::from_min_size(min, self.square)
     }
 
     /// The strip's rect in content whose top left is `min`.
     fn strip(self, min: Pos2) -> Rect {
-        Rect::from_min_size(pos2(min.x + self.plot + self.gap, min.y), vec2(self.strip_width, self.plot))
+        Rect::from_min_size(pos2(min.x + self.square.x + self.gap, min.y), vec2(self.strip_width, self.square.y))
     }
 }
 
@@ -89,10 +125,9 @@ fn start_point(geometry: Geometry, start: Option<Srgba>) -> Pos2 {
     }
 }
 
-/// The popover's top left, so that the start colour's point in the area sits at `at`.
-fn origin(tokens: &UiTokens, at: Pos2, start: Option<Srgba>) -> Pos2 {
-    let point = start_point(Geometry::of(tokens), start);
-    let pad = pad_of(tokens, POPOVER_PAD);
+/// The popover's top left, so that the start colour's point in the area sits at `at`; `pad` is the popover's padding.
+fn origin(geometry: Geometry, pad: f32, at: Pos2, start: Option<Srgba>) -> Pos2 {
+    let point = start_point(geometry, start);
     pos2(at.x - pad - point.x, at.y - pad - point.y)
 }
 
@@ -114,12 +149,14 @@ pub struct ColorHud<'a> {
     held: bool,
     hue: Option<f32>,
     edge_crossing: bool,
+    geometry: Option<HudGeometry>,
+    unframed: bool,
 }
 
 impl<'a> ColorHud<'a> {
     /// A HUD named `label` at `at` over `color`.
     pub fn new(label: impl Into<Label>, at: Pos2, color: Bind<'a, Srgba>) -> Self {
-        ColorHud { label: label.into(), at, color, start: None, held: true, hue: None, edge_crossing: false }
+        ColorHud { label: label.into(), at, color, start: None, held: true, hue: None, edge_crossing: false, geometry: None, unframed: false }
     }
 
     /// The colour under `at` when the host's press began; the popover is placed so this colour's point sits at `at`.
@@ -150,18 +187,38 @@ impl<'a> ColorHud<'a> {
         self
     }
 
+    /// The sizes of the square and the strip, in place of the sizes from theme tokens.
+    pub fn geometry(mut self, geometry: HudGeometry) -> Self {
+        self.geometry = Some(geometry);
+        self
+    }
+
+    /// Draws the square and the strip straight over what lies under the HUD, without the popover's plate, frame,
+    /// padding or shadow: what lies under it shows in the gap between them. The HUD still takes the focus when it
+    /// opens, closes on Escape and stands in its own layer above the canvas, as the framed HUD does.
+    pub fn unframed(mut self) -> Self {
+        self.unframed = true;
+        self
+    }
+
     /// Draws the HUD.
     pub fn show(self, ui: &mut Ui) -> ColorHudOutput {
-        let ColorHud { label, at, mut color, start, held, hue, edge_crossing } = self;
+        let ColorHud { label, at, mut color, start, held, hue, edge_crossing, geometry: host, unframed } = self;
         let mut shown = hue.unwrap_or(0.0);
-        let origin = origin(&Env::of(ui).tokens, at, start);
-        let popover = Popover::new(label.clone(), Bind::given(true)).at_point(origin).initial_focus(Initial::First).show(ui, |ui, body| {
+        let tokens = &Env::of(ui).tokens;
+        let geometry = Geometry::chosen(host, tokens);
+        let pad = if unframed { 0.0 } else { pad_of(tokens, POPOVER_PAD) };
+        let origin = origin(geometry, pad, at, start);
+        let popover = Popover::new(label.clone(), Bind::given(true)).at_point(origin).initial_focus(Initial::First);
+        // The popover without a surface keeps its layer, focus, close rules, role and name, and pads nothing.
+        let popover = if unframed { popover.content_surface() } else { popover };
+        let popover = popover.show(ui, |ui, body| {
             // A released press closes the HUD; the pick below commits in this same pass.
             if !held {
                 body.request_close();
             }
             let live = held && body.is_open();
-            let edit = HudPick::new(label.clone(), color.reborrowed(), at, live, hue, &mut shown, edge_crossing).show(ui);
+            let edit = HudPick::new(label.clone(), color.reborrowed(), at, live, hue, &mut shown, edge_crossing).sized(host).show(ui);
             // A commit while the press is held is Escape's: the picked colour stays and the popover closes.
             if held && (&edit.events).into_iter().any(|event| matches!(event, EditEvent::Commit { .. })) {
                 body.request_close_as(CloseReason::Escape);
@@ -204,14 +261,12 @@ impl Outcome for ColorHudOutput {
     }
 }
 
-/// The style of the HUD's picking content: its sizes.
+/// The style of the HUD's picking content: its sizes from tokens.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 struct HudPickStyle {
     #[style(metrics)]
     metrics: Metrics,
-    plot: f32,
-    strip_width: f32,
-    gap: f32,
+    geometry: Geometry,
     strip_inset: f32,
 }
 
@@ -288,12 +343,6 @@ fn pick_sample(area: Rect, strip: Rect, ppp: f32, previous: Option<Pos2>, at: Po
     square.is_some() || hue
 }
 
-impl HudPickStyle {
-    fn geometry(&self) -> Geometry {
-        Geometry { plot: self.plot, strip_width: self.strip_width, gap: self.gap }
-    }
-}
-
 /// The HUD's value component: it shows the area and the strip and owns the colour's gesture. The gesture slot belongs
 /// to a value component, which drives it from the pass pointer and its props (the host's press) instead of a press of its own:
 /// the first pick begins it, later picks update it, and the host's release or the popover's close commits it. Escape
@@ -316,11 +365,24 @@ struct HudPick<'a> {
     /// The hue shown after this pass, reported to the host.
     shown: &'a mut f32,
     edge_crossing: bool,
+    /// The host's sizes, in place of the style's.
+    host: Option<HudGeometry>,
 }
 
 impl<'a> HudPick<'a> {
     fn new(label: impl Into<Label>, color: Bind<'a, Srgba>, at: Pos2, live: bool, hue: Option<f32>, shown: &'a mut f32, edge_crossing: bool) -> Self {
-        HudPick { common: Common::new(), color, at, live, hue, shown, edge_crossing }.label(label)
+        HudPick { common: Common::new(), color, at, live, hue, shown, edge_crossing, host: None }.label(label)
+    }
+
+    /// Takes the host's sizes, if it gave any, in place of the style's.
+    fn sized(mut self, host: Option<HudGeometry>) -> Self {
+        self.host = host;
+        self
+    }
+
+    /// The host's sizes, else the style's.
+    fn geometry(&self, style: &HudPickStyle) -> Geometry {
+        self.host.map_or(style.geometry, Geometry::from)
     }
 
     /// The colour's values, with the hue to show in place of the hue of a colour that has none.
@@ -339,14 +401,7 @@ impl Component for HudPick<'_> {
     type Output = EditResponse<Srgba>;
 
     fn style(cx: &StyleCx<'_>, _: HudPickStyleKey) -> HudPickStyle {
-        let geometry = Geometry::of(cx.tokens);
-        HudPickStyle {
-            metrics: Metrics::new(),
-            plot: geometry.plot,
-            strip_width: geometry.strip_width,
-            gap: geometry.gap,
-            strip_inset: cx.tokens.size.handle.sm,
-        }
+        HudPickStyle { metrics: Metrics::new(), geometry: Geometry::of(cx.tokens), strip_inset: cx.tokens.size.handle.sm }
     }
 
     fn sense(&self) -> Sense {
@@ -354,13 +409,13 @@ impl Component for HudPick<'_> {
     }
 
     fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
-        let geometry = cx.style.geometry();
+        let geometry = self.geometry(cx.style);
         cx.part(AREA, geometry.area(rect.min));
         cx.part(STRIP, geometry.strip(rect.min));
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
-        Geometry::of(cx.tokens).size()
+        Geometry::chosen(self.host, cx.tokens).size()
     }
 
     fn bind(&mut self) -> Option<BindMut<'_, Srgba>> {
@@ -417,7 +472,7 @@ impl Component for HudPick<'_> {
 impl HudPick<'_> {
     /// Samples the pass's pointer and proposes the pick.
     fn pick(&mut self, cx: &mut Cx<'_, Self>, current: Srgba, phase: Option<GesturePhase>, running: bool) {
-        let geometry = cx.style.geometry();
+        let geometry = self.geometry(cx.style);
         let area = geometry.area(cx.rect.min);
         let strip = geometry.strip(cx.rect.min);
         // A cancelled pass still samples its moves, as the default picker does.
