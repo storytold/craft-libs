@@ -86,7 +86,8 @@ fn mark_painted(scale: f32, view: TSTransform, angle: f32, room: Rect) -> Option
         let env = DrawEnv { tokens: &tokens, direction: Direction::Ltr, ink: Ink::default(), mark: FlagMark::default() };
         Draw::new(ui.painter(), &record, env).mark_within(&TextRun::new("?").rotated(angle), room);
     });
-    let paint = frames.take_paint().expect("the frame's paint is kept");
+    let mut paint = frames.take_paint().expect("the frame's paint is kept");
+    paint.textures_delta.clear();
     let marks: Vec<_> = paint.shapes.into_iter().filter(|clipped| matches!(&clipped.shape, Shape::Text(text) if text.galley.text() == "?")).collect();
     assert!(marks.len() <= 1, "one mark at most: {marks:?}");
     if marks.is_empty() {
