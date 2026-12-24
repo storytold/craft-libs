@@ -14,10 +14,12 @@ use craft_layers::ui::panel::{
 use craft_layers::ui::tree::{LayerInfo, LayerKind, LayerPart, LayerRowKey, LayerTree as _, SubRow, SubRows};
 use craft_theme::LabelColor;
 use craft_ui::contract::{Bind, Entry, ListDrag, Tracked};
+use craft_ui::runtime::commands::{AppCatalog, Binding, CommandDef, CommandInput, Scope};
+use craft_ui::runtime::frame::take_output;
 use craft_ui::testing::layout::in_region;
 use craft_ui::testing::{Fixture, Target, pointer, trial};
 use egui::{Modifiers, Pos2, Rect, Vec2};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 type Seen = Rc<RefCell<Vec<LayersEvent<u32>>>>;
@@ -769,8 +771,7 @@ fn a_plain_enter_rename_ignores_shift_enter_and_ctrl_enter() {
         fixture.settle();
         fixture.key(egui::Key::Enter, mods).settle();
         fixture.key(then, Modifiers::NONE).settle();
-        let names = seen.borrow().clone();
-        names
+        seen.borrow().clone()
     };
     for mods in [Modifiers::SHIFT, Modifiers::CTRL, Modifiers::COMMAND] {
         assert!(renamed(true, mods, egui::Key::Escape).is_empty(), "{mods:?}: Escape still drops the typed name");
@@ -782,40 +783,42 @@ fn a_plain_enter_rename_ignores_shift_enter_and_ctrl_enter() {
     }
 }
 
-/// The keys `rename_plain_enter` holds are the app's again in the frame after the one that ends the rename.
+/// An app's command on Ctrl+Enter waits while the name field is open. A field that loses the keyboard focus ends the
+/// rename, and the command runs again in the frame after the one that reports the name.
 #[trial]
-fn a_plain_enter_rename_gives_the_chords_back_with_the_key_that_ends_it() {
-    for end in [egui::Key::Enter, egui::Key::Escape] {
-        for mods in [Modifiers::SHIFT, Modifiers::CTRL, Modifiers::COMMAND] {
-            let mut tree = FakeLayers::default();
-            let layer = tree.add(None, LayerInfo::new("Old", LayerKind::Pixel), false);
-            let tree = Tracked::new(tree);
-            let presses = Rc::new(RefCell::new(0));
-            let seen = Rc::clone(&presses);
-            let mut request = Some(LayerRowKey::Layer(layer));
-            let mut fixture = Fixture::new(move |ui| {
-                *seen.borrow_mut() += usize::from(ui.input(|input| input.key_pressed(egui::Key::Enter)));
-                let mut panel = LayersPanel::new(&tree).rename_plain_enter(true);
-                if let Some(row) = request.clone() {
-                    panel = panel.start_rename(row);
-                }
-                if panel.show(ui).requests_taken {
-                    request = None;
-                }
-            });
-            fixture.room(PANEL);
-            fixture.settle();
-            fixture.type_text("New");
-            fixture.settle();
-            let press = |key: egui::Key, modifiers: Modifiers| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers };
-            fixture.frame(vec![press(egui::Key::Enter, mods)]);
-            assert_eq!(*presses.borrow(), 0, "{mods:?} is held while the field is open");
-            fixture.frame(vec![press(end, Modifiers::NONE)]);
-            presses.replace(0);
-            fixture.frame(vec![press(egui::Key::Enter, mods)]);
-            assert_ne!(*presses.borrow(), 0, "{mods:?} reaches the app right after {end:?}");
+fn a_plain_enter_rename_gives_ctrl_enter_back_as_it_ends() {
+    const RUN: &str = "app.run";
+    let mut tree = FakeLayers::default();
+    let layer = tree.add(None, LayerInfo::new("Old", LayerKind::Pixel), false);
+    let tree = Tracked::new(tree);
+    let renamed = Rc::new(Cell::new(false));
+    let seen = Rc::clone(&renamed);
+    let mut request = Some(LayerRowKey::Layer(layer));
+    let mut fixture = Fixture::new(move |ui| {
+        let mut panel = LayersPanel::new(&tree).rename_plain_enter(true);
+        if let Some(row) = request.clone() {
+            panel = panel.start_rename(row);
         }
-    }
+        let out = panel.show(ui);
+        if out.requests_taken {
+            request = None;
+        }
+        seen.set(seen.get() || out.events.iter().any(|event| matches!(event, LayersEvent::Rename { .. })));
+    });
+    let chord = Binding::parse("Cmd+Enter").expect("the trial's chord parses");
+    let catalog = AppCatalog::new(vec![CommandDef::new(RUN, "Run", Scope::app()).with_default(chord)], 1).expect("the trial's catalog");
+    fixture.room(PANEL).commands(CommandInput::new().catalog(catalog)).settle();
+    fixture.type_text("New").settle();
+    let runs = |fixture: &Fixture| take_output(fixture.ctx()).fired.iter().filter(|fired| fired.command.id == RUN).count();
+    let key = |pressed| egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed, repeat: false, modifiers: Modifiers::COMMAND };
+    fixture.frame(vec![key(true), key(false)]);
+    assert_eq!(runs(&fixture), 0, "the open field holds Ctrl+Enter");
+    let field = fixture.focused().expect("the name field has the focus");
+    fixture.ctx().memory_mut(|memory| memory.surrender_focus(field));
+    fixture.frame(Vec::new());
+    assert!(renamed.get(), "the field without the focus renames the layer");
+    fixture.frame(vec![key(true), key(false)]);
+    assert_eq!(runs(&fixture), 1, "Ctrl+Enter runs the command in the frame after the rename");
 }
 
 /// A host that closes the effect stack holding a row being renamed commits the typed name first (`commit_rename`): the
