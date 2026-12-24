@@ -1287,7 +1287,15 @@ impl Job<'_> {
             vec![(node.start, node.end, String::new())]
         } else if plain.segments.len() > 1 {
             // text split around objects: each group of text runs cleared, the objects between kept
-            plain.segments.iter().enumerate().map(|(k, &((s, e), _))| (s, e, if k == 0 { plain.tail.clone() } else { String::new() })).collect()
+            // the first group may start inside a run whose settings stay (`open_key`): that run
+            // is still closed
+            let close = plain.open_key.as_ref().map(|o| sec.runs_xml(&[], &plain.key, None, Some(o))).unwrap_or_default();
+            plain
+                .segments
+                .iter()
+                .enumerate()
+                .map(|(k, &((s, e), _))| (s, e, if k == 0 { close.clone() + &plain.tail } else { String::new() }))
+                .collect()
         } else {
             vec![cleared]
         };

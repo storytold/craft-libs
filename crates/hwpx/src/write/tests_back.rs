@@ -811,3 +811,24 @@ fn a_deleted_paragraph_keeps_a_picture_between_its_texts() {
     assert!(!out.contains("왼쪽") && !out.contains("오른쪽"), "{out}");
     assert_eq!(out.matches("<hp:pic ").count(), 1, "{out}");
 }
+
+/// A deleted paragraph whose first run holds section settings before its text, with a picture
+/// between its texts, keeps the settings in a closed run. Before, the first text group was cleared
+/// with the run's end tag, leaving the run open.
+#[test]
+fn a_deleted_paragraph_with_settings_and_a_picture_closes_its_first_run() {
+    let pic = r#"<hp:pic id="1" zOrder="1" textWrap="IN_FRONT_OF_TEXT"><hp:offset x="0" y="0"/><hp:orgSz width="1000" height="1000"/><hp:curSz width="1000" height="1000"/><hc:img binaryItemIDRef="image1"/><hp:sz width="1000" height="1000"/><hp:pos treatAsChar="0" vertRelTo="PARA" horzRelTo="COLUMN" vertAlign="TOP" horzAlign="LEFT" vertOffset="0" horzOffset="0"/></hp:pic>"#;
+    let sec = format!(
+        r#"<hs:sec {NS} xmlns:hc="http://www.hancom.co.kr/hwpml/2011/core"><hp:p><hp:run><hp:t>앞</hp:t></hp:run></hp:p><hp:p><hp:run><hp:secPr/><hp:t>왼쪽</hp:t></hp:run><hp:run>{pic}</hp:run><hp:run><hp:t>오른쪽</hp:t></hp:run></hp:p><hp:p><hp:run><hp:t>뒤</hp:t></hp:run></hp:p></hs:sec>"#
+    );
+    let original = package_with_manifest(&sec);
+    let mut doc = crate::read(&original).unwrap();
+    let at = doc.body.iter().position(|b| b.as_para().is_some_and(|p| p.text.contains("왼쪽"))).expect("the paragraph");
+    doc.body.remove(at);
+    let (bytes, _) = write_back(&original, &doc);
+    let out = zip_part(&bytes, "Contents/section0.xml");
+    assert!(!out.contains("왼쪽") && !out.contains("오른쪽"), "{out}");
+    assert!(out.contains("<hp:secPr/></hp:run>"), "{out}");
+    assert_eq!(out.matches("<hp:secPr").count(), 1, "{out}");
+    assert_eq!(out.matches("<hp:pic ").count(), 1, "{out}");
+}
