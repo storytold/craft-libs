@@ -1050,6 +1050,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `PageList::select_all(false)` leaves Select All to the app's commands, as `CollectionProps::select_all` does for any
   collection: an app whose Select All selects the art outside the artboard tool sets it from its tool.
 
+### craft-behavior, craft-ui-contract: the hollow arrow can carry a mark
+
+- `PaintedCursor::hollow_arrow_badged(badge)` is the hollow arrow with a mark at its lower right, both in the arrow's
+  own colours, for a selection tool whose keys add to what it does. `PaintedCursor::Arrow` has a `badge` for it;
+  `arrow` and `arrow_toward` draw as before.
+
 ### craft-audio: check a WAV file from its header alone
 
 - `wav_range::probe_header(source)` reads a RIFF/WAVE header without loading sample data: the file header, chunk headers
@@ -1636,6 +1642,12 @@ even when the embedding binary disables defaults.
 - A drag of a flyout's side edge no longer saves the height the flyout had. With block tabs (`PanelTabLook::Block`) a
   flyout is as tall as its group: it was up to two item gaps taller, and each drag of its top or bottom edge saved the
   extra height.
+
+### craft-text: letters in the type bar's size field are reported
+
+- Enter over text that is no number ("abc", "a7b") in `TypeBar`'s size field puts the size back in the field and is
+  reported once in `TypeBarOutput::size_invalid_entry`. Before, the text stayed in the field, marked invalid, with no
+  report (storytold/photocraft#28396).
 
 ### Minimized and covered floating windows are no longer painted
 
