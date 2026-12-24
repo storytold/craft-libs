@@ -272,6 +272,26 @@ fn drag_held(setup: Setup, start: f64, by: f32) -> (Fixture, Rc<Cell<Option<f64>
     (fixture, value, at + vec2(by, 0.0))
 }
 
+/// A wheel notch in the frame of the label press reaches the focused field before the drag starts. Its wheel run ends
+/// with the drag's start: the run's end commits nothing of the drag, and Escape puts back the value the drag started
+/// from.
+#[trial]
+fn a_notch_in_the_label_press_s_frame_is_no_part_of_the_drag_s_edit() {
+    let setup = Setup { label_scrub_only: true, bar_keys: true, ..OPACITY };
+    let (mut fixture, value) = field(setup, 20.0);
+    let at = caption(&fixture);
+    // The first drag focuses the field.
+    fixture.drag_at(at, vec2(10.0, 0.0)).settle();
+    fixture.advance(1.0).frame(vec![moved(at)]).frame(vec![wheel_lines(1.0), press(at)]);
+    assert_eq!(value.get(), Some(31.0), "the notch");
+    fixture.frame(vec![moved(at + vec2(5.0, 0.0))]).frame(vec![moved(at + vec2(10.0, 0.0))]);
+    // Past the gap that ends a wheel gesture, with the button still down.
+    fixture.advance(1.0).idle(2);
+    assert_eq!(value.get(), Some(41.0), "the drag goes on from the notch");
+    fixture.key(Key::Escape, Modifiers::NONE).settle();
+    assert_eq!(value.get(), Some(31.0), "Escape puts back the value the drag started from");
+}
+
 /// A wheel notch whose value the binding's check corrects goes on with the drag from the corrected value, the one the
 /// field shows: the move after it does not count from the value the check replaced.
 #[trial]
