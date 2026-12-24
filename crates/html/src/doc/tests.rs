@@ -2889,7 +2889,17 @@ fn display_block_makes_inline_elements_paragraphs() {
         assert_eq!(shown(&parse(&two(&format!("display:block;display:{reset}"))).blocks), vec!["onetwo"], "{reset}");
     }
     // A block inside an inline box stays on its line.
-    for display in ["inline-block", "inline-flex", "inline-table", "inline-grid", "table-cell", "inline flow-root", "-webkit-inline-box"] {
+    for display in [
+        "inline-block",
+        "inline-flex",
+        "inline-table",
+        "inline-grid",
+        "table-cell",
+        "inline flow-root",
+        "inline\tflow-root",
+        "inline\n flow-root",
+        "-webkit-inline-box",
+    ] {
         let html = format!("<p>Hello <span style=\"display:{display}\">{}</span> world</p>", b("badge"));
         assert_eq!(shown(&parse(&html).blocks), vec!["Hello badge world"], "{display}");
     }
