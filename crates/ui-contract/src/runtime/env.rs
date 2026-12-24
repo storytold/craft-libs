@@ -28,6 +28,7 @@ pub use craft_i18n::{AgeStyle, Count, Counted, WordRows, WordSet, WordTemplate, 
 use craft_i18n::{CalendarDate, DateFormat, Format};
 use craft_theme::ControlSize;
 pub use craft_ui_macros::EnvValue;
+use egui::emath::TSTransform;
 use egui::{Context, Id, Rect, Ui, ViewportId};
 use std::ops::Deref;
 use std::sync::Arc;
@@ -81,6 +82,35 @@ impl Deref for Env {
 pub(crate) struct FooterSlotOf {
     pub owner: Id,
     pub size: egui::Vec2,
+}
+
+/// The panel a scope sits in, as the scope's layer sees it (`Scoped::panel`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct EnclosingPanel {
+    /// The scope's layer.
+    pub layer: areas::Layer,
+    /// The panel's placed rect, in the scope's layer space.
+    pub rect: Rect,
+    /// How long a point of the panel's own layer is in the scope's layer.
+    pub point: f32,
+    /// How long a point of the scope's layer is on the screen.
+    pub scale: f32,
+    /// Whether any of the panel lay inside its clip when it was placed: a panel a scroll moved out of view does not.
+    pub shown: bool,
+}
+
+impl EnclosingPanel {
+    /// The panel placed at `rect` in `layer`, which is shown on the screen through `to_screen`.
+    pub(crate) fn placed((layer, rect): (areas::Layer, Rect), to_screen: TSTransform) -> EnclosingPanel {
+        EnclosingPanel { layer, rect, point: 1.0, scale: to_screen.scaling, shown: true }
+    }
+
+    /// The panel as a transformed body in its scope sees it: the scope's layer is shown through `outer`, and the body's
+    /// own layer `layer` through `body`.
+    pub(crate) fn seen_from(self, layer: areas::Layer, outer: TSTransform, body: TSTransform) -> EnclosingPanel {
+        let into = body.inverse();
+        EnclosingPanel { layer, rect: into * (outer * self.rect), point: self.point * outer.scaling * into.scaling, scale: body.scaling, ..self }
+    }
 }
 
 /// Which control shown in the body of a beside label fills the width the label leaves (`Scoped::cell_fills`).
@@ -243,12 +273,9 @@ pub struct Scoped {
     /// The surface the scope's content sits on: the innermost container surface that paints a fill, set by that
     /// container for its body. The window's background at the root and where a layer starts.
     pub(crate) surface: SurfaceKind,
-    /// The placed rect of the nearest enclosing container whose surface is a panel, for `Anchor::Panel`, and the layer
-    /// whose space it is in: the container's, or that of a transformed body inside it (`Env::on_body_layer`). Not part
+    /// The nearest enclosing container whose surface is a panel, for `Anchor::Panel` and `Overlay::fill_panel`. Not part
     /// of `key`: it moves whenever a panel resizes, and only a layer that opens reads it.
-    pub(crate) panel_rect: Option<(areas::Layer, Rect)>,
-    /// Whether any of that panel lay inside its clip when it was placed: a panel a scroll moved out of view does not.
-    pub(crate) panel_shown: bool,
+    pub(crate) panel: Option<EnclosingPanel>,
     /// The key of everything above that the style cache depends on.
     #[doc(hidden)]
     pub key: EnvKey,
@@ -710,8 +737,7 @@ impl Scoped {
         self.ink = Ink::default();
         self.surface = SurfaceKind::Background;
         // A panel rect is in its layer's space: a layer's content sees only its own panels.
-        self.panel_rect = None;
-        self.panel_shown = true;
+        self.panel = None;
         self.footer_slot = None;
         self.inherited_mut().values.set(InBar(false));
         self.inherited_mut().values.set(PressKeepsFocus(false));
@@ -1102,8 +1128,7 @@ impl Env {
                 view_version: None,
                 ink: Ink::default(),
                 surface: SurfaceKind::Background,
-                panel_rect: None,
-                panel_shown: true,
+                panel: None,
                 size: ControlSize::Md,
                 glyphs: GlyphRole::Control,
                 enabled: true,
@@ -1283,16 +1308,6 @@ impl Env {
         f(&mut scoped);
         scoped.scope_key = std::sync::OnceLock::new();
         Env { scoped: Arc::new(scoped) }
-    }
-
-    /// This env for a body shown on the layer `layer` of its own, through `to_screen`: the panel around it is in that
-    /// layer's space there, as the rects of the body's children are.
-    // Not inlined: the caller's frame stays on the stack while the body runs, and the scope would take room in it.
-    #[inline(never)]
-    pub(crate) fn on_body_layer(&self, ctx: &Context, layer: areas::Layer, to_screen: egui::emath::TSTransform) -> Env {
-        let Some((from, panel)) = self.panel_rect else { return self.clone() };
-        let panel = to_screen.inverse() * (areas::layer_to_screen(ctx, from) * panel);
-        self.derive_local(|scoped| scoped.panel_rect = Some((layer, panel)))
     }
 
     /// Reuse a sweep's scope while it is uniquely held. A captured child env keeps its snapshot. The scope key is

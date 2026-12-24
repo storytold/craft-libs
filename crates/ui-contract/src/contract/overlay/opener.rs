@@ -248,8 +248,12 @@ pub(crate) enum Opening {
 
 /// The least width the layer `id` of `overlay` asks of its content: its `min_width` rule applied to the width on screen
 /// of the anchor of the opener that opened it, which the host places it from, else of the rect its place hangs it from;
-/// 0 for an anchor that is not a rect, such as the pointer a context request opened it at. `exiting`: the layer fades out.
+/// 0 for an anchor that is not a rect, such as the pointer a context request opened it at. A layer that fills its bounds
+/// asks for their width from any anchor. `exiting`: the layer fades out.
 pub(crate) fn anchor_floor(ctx: &Context, id: Id, overlay: &Overlay, exiting: bool) -> f32 {
+    if let Some(width) = overlay.fill_width {
+        return width;
+    }
     let width = match &overlay.opener {
         Some(first) => {
             let (opener, opening) = first.active(ctx, stored_opening(ctx, id, overlay, exiting));

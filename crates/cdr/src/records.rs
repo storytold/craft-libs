@@ -298,6 +298,25 @@ pub(crate) fn fill(b: &[u8], p: &Profile, warn: &mut Vec<Warning>) -> Option<(u3
     Some((id, color))
 }
 
+/// What a fill record is to a transparency made of it (R69), which does not use its color.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct FillKind {
+    /// The fill's type: 0 none, 1 uniform (R11). `None` for a record that is cut before it.
+    pub(crate) kind: Option<u16>,
+    /// Whether [`fill`] finds the record damaged, as when a uniform fill's color is missing.
+    pub(crate) damaged: bool,
+}
+
+/// The type of a fill record, and whether the record is damaged. The other warnings its color would
+/// give are left out.
+pub(crate) fn fill_kind(b: &[u8], p: &Profile) -> FillKind {
+    let mut r = Rd::at(b, 4);
+    let kind = if p.tagged { tagged_body(&mut r).and_then(|body| Rd::new(body).u16()) } else { r.u16() };
+    let mut warn = Vec::new();
+    let damaged = fill(b, p, &mut warn).is_none() || warn.contains(&Warning::Damaged);
+    FillKind { kind, damaged }
+}
+
 /// The body of the record tagged 1300 that follows tagged records of later layouts (R11).
 fn tagged_body<'a>(r: &mut Rd<'a>) -> Option<&'a [u8]> {
     for _ in 0..=MAX_SKIPPED {
@@ -395,33 +414,50 @@ pub(crate) fn outline(b: &[u8], p: &Profile, warn: &mut Vec<Warning>) -> Option<
     Some((id, Some(Outline { width, color, cap, join, dashes, behind_fill, scale_with })))
 }
 
-/// The opacity and blend of argument 8000 from version 13 (R47): records of a u32 version, a u32
-/// length and a body. A body of version 1300 that is [`UNIFORM_LEN`] bytes long is a uniform
-/// transparency: an f64 at byte 61 and the merge mode at byte 77. VectorCraft reads the f64 as the
-/// transparency in percent, 0 opaque and 100 clear. `None` for any other argument, such as a lens,
-/// and for a value out of range or a merge mode without a VectorCraft blend mode.
-pub(crate) fn transparency(b: &[u8]) -> Option<(f32, Blend)> {
+/// The transparency an argument 8000 holds (R47).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Transparency {
+    pub(crate) opacity: f32,
+    pub(crate) blend: Blend,
+    /// The id of the fill it is made of (R69).
+    pub(crate) fill: u32,
+}
+
+/// The transparency of argument 8000 (R47). From version 13 the argument holds records of a u32
+/// version, a u32 length and a body, and the body of version 1300 is the transparency's; before,
+/// the whole argument is. VectorCraft reads the stored f64 as the transparency in percent, 0
+/// opaque and 100 clear. `None` for any other argument, such as a lens, for a version whose layout
+/// no source gives, and for a value out of range or a merge mode without a VectorCraft blend mode.
+pub(crate) fn transparency(b: &[u8], p: &Profile) -> Option<Transparency> {
+    let at = p.transparency?;
+    let body = if p.tagged { transparency_body(b)? } else { b };
+    // The first byte tells a transparency from a lens.
+    if body.len() != at.len || *body.first()? != TRANSPARENCY {
+        return None;
+    }
+    let percent = Rd::at(body, at.percent).f64()?;
+    if !(0.0..=100.0).contains(&percent) {
+        return None;
+    }
+    let blend = blend(*body.get(at.merge)?)?;
+    Some(Transparency { opacity: (1.0 - percent / 100.0) as f32, blend, fill: Rd::at(body, at.fill).u32()? })
+}
+
+/// What argument 8000 starts with when it holds a transparency; a lens has 1 there (R47).
+const TRANSPARENCY: u8 = 5;
+
+/// The body of the first record of version 1300 in an argument 8000 (R47).
+fn transparency_body(b: &[u8]) -> Option<&[u8]> {
     let mut r = Rd::new(b);
     while r.left() >= 8 {
         let (since, len) = (r.u32()?, r.u32()? as usize);
         let body = r.bytes(len)?;
-        if since != TAG_1300 {
-            continue;
+        if since == TAG_1300 {
+            return Some(body);
         }
-        if body.len() != UNIFORM_LEN {
-            return None;
-        }
-        let value = Rd::at(body, 61).f64()?;
-        if !(0.0..=100.0).contains(&value) {
-            return None;
-        }
-        return Some(((1.0 - value / 100.0) as f32, blend(*body.get(77)?)?));
     }
     None
 }
-
-/// The length of a uniform transparency's record body (R47).
-const UNIFORM_LEN: usize = 117;
 
 /// The blend mode of a transparency's merge mode byte (R47); `None` for the modes VectorCraft has
 /// no blend mode for.

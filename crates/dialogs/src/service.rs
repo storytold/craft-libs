@@ -935,6 +935,16 @@ impl FilePanels {
         }
     }
 
+    /// `answered`, whose extension is the picked type's in another spelling, after the lowercase step of `policy`. The step
+    /// takes accented capitals here too: `RÉS` for a listed `rés` is not to become `rÉs`, which no type has. A file that
+    /// exists keeps its name, as in [`Self::settled_save_path`].
+    fn respelled_save_path(policy: ExtensionPolicy, answered: PathBuf) -> PathBuf {
+        match answered.extension().and_then(|e| e.to_str()) {
+            Some(ext) if policy.lowercase && !answered.exists() => answered.with_extension(ext.to_lowercase()),
+            _ => answered,
+        }
+    }
+
     /// Whether the settled path names an existing file the panel did not ask about: the panel
     /// asked when the settled path equals the answered path, so only an extension change (the
     /// policy's or the picked type's) can make a new collision.
@@ -988,13 +998,19 @@ impl FilePanels {
                 // A portal panel reports a settled path only when it was opened under the picked-type
                 // policy, so that path holds even if the policy changed while the panel was open. The
                 // portal has already given that path its suffix, so the suggested extension does not apply.
-                let settled = settled_portal_path.unwrap_or_else(|| match asked_name.filter(|_| from_panel) {
-                    Some(name) => {
+                // The macOS sheet reports one, under any policy, for an extension it changed only in part. It
+                // reports the answered path for one it returned in another spelling: the name has the type's
+                // extension then, and only the lowercase step applies.
+                let policy = self.request_extension_policy(&request);
+                let settled = match (settled_portal_path, asked_name.filter(|_| from_panel)) {
+                    (Some(settled), _) if settled == path => Self::respelled_save_path(policy, settled),
+                    (Some(settled), _) => settled,
+                    (None, Some(name)) => {
                         let asked = PickRequest { file_name: Some(name), ..request.clone() };
-                        Self::settled_save_path(self.request_extension_policy(&request), &path, &asked, filter)
+                        Self::settled_save_path(policy, &path, &asked, filter)
                     }
-                    None => Self::settled_save_path(self.request_extension_policy(&request), &path, &request, filter),
-                });
+                    (None, None) => Self::settled_save_path(policy, &path, &request, filter),
+                };
                 // Only a native panel's answer comes from the portal; a forced answer and the
                 // in-app chooser's are settled as before, without a panel the caller did not ask for.
                 // A later panel can only suggest a UTF-8 name; any other name keeps the answered one.
@@ -1903,6 +1919,26 @@ pub(crate) mod service_tests {
             let id = service.pick(request);
             panels.pump(NONE);
             assert_eq!(answered(&service, id), Picked::Saved { path: expected.into(), file_type: None });
+        }
+    }
+
+    /// An answered path reported as settled has the picked type's extension in another spelling: the type adds none, and
+    /// the capitals still go.
+    #[trial]
+    fn an_extension_in_another_spelling_is_lowercased_and_not_added_again() {
+        for (answered_as, listed_as, policy, expected) in [
+            ("backup.Re\u{301}s.GZ", "rés.gz", ExtensionPolicy::default(), "/scratch/backup.Re\u{301}s.gz"),
+            ("backup.Re\u{301}s.GZ", "rés.gz", ExtensionPolicy::AS_TYPED, "/scratch/backup.Re\u{301}s.GZ"),
+            ("backup.RÉS", "rés", ExtensionPolicy::default(), "/scratch/backup.rés"),
+            ("backup.RÉS", "rés", ExtensionPolicy::AS_TYPED, "/scratch/backup.RÉS"),
+        ] {
+            let raw = Path::new("/scratch").join(answered_as);
+            let reply = DialogAnswer { answer: Answer::Saved { path: raw.clone(), filter: Some(0) }, settled_portal_path: Some(raw.clone()) };
+            let (service, mut panels, _) = service_with_panel_answers(vec![reply]);
+            panels.set_extension_policy(policy);
+            let id = service.pick(PickRequest::save("export").file_name(format!("backup.{listed_as}")).filter("Archive", &[listed_as]));
+            panels.pump(NONE);
+            assert_eq!(answered(&service, id), Picked::Saved { path: expected.into(), file_type: Some(0) });
         }
     }
 

@@ -1,7 +1,7 @@
 //! `Picture`: an image from pixels the caller makes, a content painter or an SVG asset, at the icon side or a
 //! thumbnail step.
 
-use super::display_sense;
+use super::{EmptyFace, display_sense, empty_edge};
 use crate::contract::{Access, Common, Component, Cx, DisabledLook, MeasureCx, PaintUi, Props as _, Role};
 use crate::list::{ThumbAspect, ThumbSize};
 use crate::primitives::{
@@ -10,7 +10,7 @@ use crate::primitives::{
 };
 use crate::primitives::{HAlign, TextRun};
 use crate::runtime::env::Label;
-use crate::style::{ComponentStyle, StyleCx, TypeRole};
+use crate::style::{ComponentStyle, StyleColor, StyleCx, TypeRole};
 use craft_behavior::{Metrics, Proposal, Sense};
 use egui::{ColorImage, Id, Rect, Response, Vec2};
 use std::collections::hash_map::DefaultHasher;
@@ -56,6 +56,8 @@ pub struct PictureStyle {
     metrics: Metrics,
     /// The picture's height.
     height: f32,
+    /// The edge of an empty face.
+    empty_edge: StyleColor,
 }
 
 /// A content painter that paints into the picture's rect.
@@ -117,6 +119,11 @@ pub struct Picture<'a> {
     /// screen reader as the image's description: a picture with nothing of its own to show ("Audio only").
     #[prop(into)]
     placeholder: Option<Label>,
+    /// The face shown in place of the picture. While it is set the source is neither asked for nor painted, so a render
+    /// that failed shows no failure icon; what `over` paints and the `placeholder` text still show on it. A
+    /// `PictureSize::DevicePixels` picture, whose size is its image's, has the icon side then.
+    #[prop]
+    empty_face: EmptyFace,
 }
 
 impl<'a> Picture<'a> {
@@ -180,6 +187,7 @@ impl<'a> Picture<'a> {
             over: None,
             priority: Priority::VISIBLE,
             placeholder: None,
+            empty_face: EmptyFace::None,
         }
         .label(label)
     }
@@ -269,7 +277,7 @@ impl Component for Picture<'_> {
             PictureSize::Sample(step) => step.pick([thumbs.sample.sm, thumbs.sample.md, thumbs.sample.lg]),
             PictureSize::Band => thumbs.band,
         };
-        PictureStyle { metrics: Metrics::new(), height }
+        PictureStyle { metrics: Metrics::new(), height, empty_edge: empty_edge(cx) }
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
@@ -279,7 +287,7 @@ impl Component for Picture<'_> {
             let width = cx.room.filter(|room| room.is_finite()).map_or(cx.style.height, |room| room.max(0.0));
             return Vec2::new(width, cx.style.height);
         }
-        if let (PictureSize::DevicePixels, Source::Image { key, image }) = (self.extent, &self.source) {
+        if let (PictureSize::DevicePixels, EmptyFace::None, Source::Image { key, image }) = (self.extent, self.empty_face, &self.source) {
             // The texture is the measured content: its size is known only once the image is made, so it is made here
             // and `paint` finds it at this revision and makes nothing.
             let ctx = cx.ui.ctx();
@@ -350,12 +358,15 @@ impl Component for Picture<'_> {
 }
 
 impl Picture<'_> {
-    /// What the source paints into the picture's rect.
+    /// What the source, or the empty face in its place, paints into the picture's rect.
     fn paint_content(&self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         // A centred picture's rect is its room; it draws at its aspect in the room's middle.
         let aspect = Vec2::new(self.width(cx.style.height), cx.style.height);
         let rect = if self.extent == PictureSize::FitCentred { fit_rect(cx.content_rect, aspect) } else { cx.content_rect };
-        self.paint_source(ui, cx, rect);
+        match self.empty_face {
+            EmptyFace::None => self.paint_source(ui, cx, rect),
+            face => face.paint(&ui.draw(), rect, Some(cx.env.surface()), cx.style.empty_edge),
+        }
         if let Some(over) = &self.over {
             over(&ui.content_painter(cx), rect);
         }
