@@ -138,6 +138,34 @@ fn an_in_range_size_sets_without_a_report() {
     }
 }
 
+/// photocraft#28398: a size typed with more decimals than the bar shows sets the two it shows, and it is rounded before
+/// its range is checked, so 0.006 is the 0.01 pt minimum with no report. In another unit the typed size stays whole.
+/// `d` stands for the env's decimal mark.
+#[trial]
+fn a_typed_size_is_rounded_to_two_decimals_before_its_range_is_checked() {
+    let inches = DocUnit::new(UnitKind::Inches, 72.0);
+    let cases = [
+        (DocUnit::points(), "12d345", 12.35, 0),
+        (DocUnit::points(), "0d006", 0.01, 0),
+        (DocUnit::points(), "1296d004", 1296.0, 0),
+        (DocUnit::points(), "0d004", 0.01, 1),
+        (DocUnit::points(), "1296d006", 1296.0, 1),
+        (inches, "0d1234", 0.1234 * 72.0, 0),
+    ];
+    for (unit, typed, kept, reported) in cases {
+        let (edits, reports) = (Rc::new(RefCell::new(vec![])), Rc::new(RefCell::new(vec![])));
+        let mark = Rc::new(Cell::new('.'));
+        let seen = mark.clone();
+        Fixture::new(move |ui| seen.set(Env::of(ui).units().reader(None).decimal_separator())).idle(1);
+        let mut fixture = bar(20.0, unit, &edits, &reports);
+        fixture.idle(10);
+        type_into(&mut fixture, "Set font size", &typed.replace('d', &mark.get().to_string()));
+        let sizes = bar_sizes(&edits);
+        assert!(!sizes.is_empty() && sizes.iter().all(|size| (f64::from(*size) - kept).abs() < 1e-5), "{typed}: the size becomes {kept}: {sizes:?}");
+        assert_eq!(reports.borrow().len(), reported, "{typed}: range reports");
+    }
+}
+
 #[trial]
 fn the_character_panel_size_field_keeps_its_own_minimum() {
     let edits = Rc::new(RefCell::new(vec![]));
