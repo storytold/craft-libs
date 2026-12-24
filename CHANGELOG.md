@@ -59,6 +59,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
   counts as a use of another account.
 - `Error::InvalidAccount` is new: a service address no token may be sent to, or an empty user.
 
+### craft-ui-contract: a menu or list of a palette stays open while the focus settles after it opens
+
+- A menu or a list of choices that opens in its own window from a palette no longer closes when, in the first half
+  second, a frame passes in which no window of the app has the focus. Before, it closed in the first such frame after
+  its window had taken the focus.
+- Where the system does not say whether the app is active, switching to another app within that half second closes the
+  layer when the half second is over. After it, the layer closes at once, as before.
+
 ### craft-ui-contract: a rename started with the pointer leaves no focus ring around its list
 
 - In a list, a table or a tile grid that renames in place, typing the new name used to count as keyboard use of the
