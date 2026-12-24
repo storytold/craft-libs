@@ -4,12 +4,6 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
-### craft-ui-panels: a press on a tool slot closes its open flyout
-
-- A left press on a `FlyoutButton` or a `ToolRail` slot whose flyout is open closes the flyout, and the release is the
-  slot's normal click. Before, the flyout stayed open, and a button with a `click` command ignored that click. A press
-  held on opens the flyout again, and a double-click still ends with it open (photocraft#28432).
-
 ### craft-ui-widgets: a picked segment has the accent edge at high contrast
 
 - Under `ActiveLook::Accent`, the default, the picked segment of a `Segmented` row has the edge `accent.border` at high
@@ -196,6 +190,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - With `HeaderPlace::end_capped(0.0)` the items take one control at every width. The tab strip has the rest of the line,
   where a drag moves the group, and the drag band narrows before any title is cut.
 - Tab and assistive technology reach end-placed items after the tabs.
+
+### craft-ui-panels: a press on a tool slot closes its open flyout
+
+- A left press on a `FlyoutButton` or a `ToolRail` slot whose flyout is open closes the flyout, and the release is the
+  slot's normal click. Before, the flyout stayed open, and a button with a `click` command ignored that click. A press
+  held on opens the flyout again, and a double-click still ends with it open (photocraft#28432).
 
 ### craft-ui-contract: `EguiStyle::Theme` gives egui's text and outlines the theme's colors, and holds in every OS mode
 

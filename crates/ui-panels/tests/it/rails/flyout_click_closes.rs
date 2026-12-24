@@ -5,7 +5,7 @@ use craft_ui::contract::{Role, Show as _, Tracked};
 use craft_ui::rails::{FlyoutButton, LastUsed, ToolRail, ToolSlot};
 use craft_ui::runtime::commands::{CommandRef, EditCommands};
 use craft_ui::runtime::frame::take_output;
-use craft_ui::testing::pointer::{moved, secondary};
+use craft_ui::testing::pointer::{moved, press, release, secondary};
 use craft_ui::testing::{Fixture, Target, trial};
 use egui::Vec2;
 use std::cell::RefCell;
@@ -89,19 +89,43 @@ fn a_double_click_on_a_slot_with_an_open_flyout_ends_with_it_open() {
     assert!(open(&fixture), "the second one opens it");
 }
 
-/// A button with a `click` command (the "…" slot without extra tools) ignores the release of a press that opened its
-/// flyout; a click that closed the flyout runs the command.
-#[trial]
-fn a_click_that_closes_the_flyout_of_a_command_button_runs_its_command() {
+/// A button over two tools whose click runs Cut and whose hold selects nothing, as the "…" slot without extra tools.
+fn command_button() -> (Fixture, Target) {
     let mut fixture = Fixture::new(|ui| {
         FlyoutButton::new(&tools(&[UNDO, REDO]), &UNDO).hold_selects(false).click(EditCommands::Cut).show(ui);
     });
     fixture.settle();
     let button = fixture.by_role(Role::BUTTON).into_iter().next().expect("the button");
+    (fixture, button)
+}
+
+fn fired(fixture: &Fixture) -> Vec<CommandRef> {
+    take_output(fixture.ctx()).fired.into_iter().map(|fired| fired.command).collect()
+}
+
+/// A button with a `click` command ignores the release of a press that opened its flyout; a click that closed the
+/// flyout runs the command.
+#[trial]
+fn a_click_that_closes_the_flyout_of_a_command_button_runs_its_command() {
+    let (mut fixture, button) = command_button();
     right_click(&mut fixture, &button);
-    let _ = take_output(fixture.ctx());
+    let _ = fired(&fixture);
     fixture.click(&button).idle(3);
     assert!(!open(&fixture), "the click closes the flyout");
-    let fired: Vec<CommandRef> = take_output(fixture.ctx()).fired.into_iter().map(|fired| fired.command).collect();
-    assert_eq!(fired, [CommandRef::from(EditCommands::Cut)], "and runs the click command once");
+    assert_eq!(fired(&fixture), [CommandRef::from(EditCommands::Cut)], "and runs the click command once");
+}
+
+/// The press after a hold may come in the very next frame, before the button is seen at rest.
+#[trial]
+fn a_click_right_after_the_hold_that_opened_the_flyout_still_runs_the_command() {
+    let (mut fixture, button) = command_button();
+    let at = button.center();
+    fixture.press(&button).advance(HELD).idle(3);
+    assert!(open(&fixture), "the hold opens the flyout");
+    fixture.frame(vec![release(at)]);
+    assert!(fired(&fixture).is_empty(), "the hold's release runs nothing");
+    fixture.frame(vec![press(at)]);
+    fixture.frame(vec![release(at)]).idle(3);
+    assert!(!open(&fixture), "the click closes the flyout");
+    assert_eq!(fired(&fixture), [CommandRef::from(EditCommands::Cut)], "and runs the click command once");
 }

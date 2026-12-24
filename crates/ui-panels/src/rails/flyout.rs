@@ -528,7 +528,12 @@ impl<T: Value + 'static> Component for FlyoutButton<'_, T> {
         let pressing = cx.press().phase.is_press();
         let activated = cx.activation().is_some();
         let held = {
+            let new_press = matches!(cx.press().phase, PressPhase::Down { .. });
             let slot = cx.memory::<Held>();
+            // A press can follow a release with no pass between them: what the last press opened is not this one's.
+            if new_press {
+                slot.0 = false;
+            }
             if pressing {
                 slot.0 |= open;
             }
