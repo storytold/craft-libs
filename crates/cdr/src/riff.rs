@@ -3,7 +3,7 @@
 //! inflated from `LIST cmpr`, or of a package's data stream (layouts R1 to R4, R27).
 
 use std::cell::Cell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read as _;
 
 use crate::bytes::{Rd, u32_at};
@@ -39,6 +39,12 @@ impl Chunk {
     pub(crate) fn is_list(&self, form: &[u8; 4]) -> bool {
         self.id == LIST && &self.form == form
     }
+
+    /// Whether the payload is in a data stream, which is read, and charged to the limits, only
+    /// when a chunk in it is first read.
+    pub(crate) fn in_stream(&self) -> bool {
+        self.src > 0
+    }
 }
 
 /// Every chunk of a file, and the bytes they point into.
@@ -62,6 +68,9 @@ pub(crate) struct Index<'a> {
     /// The first `vrsn` chunk among the file's own chunks, once seen, and the version it names
     /// (`None` when it can't be read) (R2).
     vrsn: Option<Option<u16>>,
+    /// The lists past the depth limit that hold bytes, by source and start; their chunks were not
+    /// read.
+    cut: BTreeSet<(u32, u32)>,
 }
 
 /// A list still to be split into its children.
@@ -144,6 +153,7 @@ impl<'a> Index<'a> {
             leaves: Cell::default(),
             shared_left: Cell::new(budget.limits.member),
             vrsn: None,
+            cut: BTreeSet::new(),
         };
         ix.chunks.push(Chunk { id: *b"RIFF", form, src: 0, start: 12, len: 0, first: 0, count: 0 });
         let mut queue = vec![Pending { entry: 0, src: 0, start: 12, end, pool: None, depth: 0 }];
@@ -194,6 +204,11 @@ impl<'a> Index<'a> {
     pub(crate) fn children(&self, c: &Chunk) -> &[Chunk] {
         let first = c.first as usize;
         self.chunks.get(first..first + c.count as usize).unwrap_or_default()
+    }
+
+    /// Whether list `c` is past the depth limit, so that the chunks it holds were not read.
+    pub(crate) fn is_cut(&self, c: &Chunk) -> bool {
+        !self.cut.is_empty() && self.cut.contains(&(c.src, c.start))
     }
 
     pub(crate) fn root(&self) -> Option<&Chunk> {
@@ -275,6 +290,9 @@ impl<'a> Index<'a> {
             }
             if p.depth + 1 > budget.limits.depth {
                 push(warn, Warning::TooDeep);
+                if c.len > 0 {
+                    self.cut.insert((c.src, c.start));
+                }
                 continue;
             }
             let (start, end) = (c.start as usize, c.start as usize + c.len as usize);

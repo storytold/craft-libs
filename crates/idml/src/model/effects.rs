@@ -99,6 +99,12 @@ pub struct GradientFeatherValues {
 
 impl GradientFeatherValues {
     pub fn to_el(&self, id_prefix: &str) -> El {
+        self.to_el_in(id_prefix, "TransparencySetting")
+    }
+
+    /// The setting as a child of `parent` (`TransparencySetting`, `FillTransparencySetting`, ...),
+    /// whose name goes into the stops' ids so the settings of several levels keep unique ids.
+    pub fn to_el_in(&self, id_prefix: &str, parent: &str) -> El {
         let mut element =
             El::new("GradientFeatherSetting").with_attr("Applied", "true").with_attr("Type", if self.radial { "Radial" } else { "Linear" });
         if let Some(value) = self.angle {
@@ -111,7 +117,7 @@ impl GradientFeatherValues {
             element.set_attr("GradientStart", format!("{} {}", crate::value::num(x), crate::value::num(y)));
         }
         for (index, stop) in self.stops.iter().enumerate() {
-            let stop_id = format!("{id_prefix}TransparencySetting1GradientFeatherSetting1OpacityGradientStop{index}");
+            let stop_id = format!("{id_prefix}{parent}1GradientFeatherSetting1OpacityGradientStop{index}");
             element.push(stop.to_el(&stop_id, index > 0));
         }
         element
@@ -138,6 +144,234 @@ impl DirectionalFeatherValues {
     }
 }
 
+/// An `InnerShadowSetting`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct InnerShadowValues {
+    pub applied: bool,
+    pub blend_mode: Option<String>,
+    pub color: Option<String>,
+    pub opacity: Option<f64>,
+    pub angle: Option<f64>,
+    pub distance: Option<f64>,
+    pub use_global_light: Option<bool>,
+    pub choke_amount: Option<f64>,
+    pub size: Option<f64>,
+}
+
+impl InnerShadowValues {
+    pub fn to_el(&self) -> El {
+        let mut element = applied_el("InnerShadowSetting", self.applied);
+        set_strs(&mut element, [("BlendMode", &self.blend_mode), ("EffectColor", &self.color)]);
+        set_nums(
+            &mut element,
+            [("Opacity", self.opacity), ("Angle", self.angle), ("Distance", self.distance), ("ChokeAmount", self.choke_amount), ("Size", self.size)],
+        );
+        set_bool(&mut element, "UseGlobalLight", self.use_global_light);
+        element
+    }
+
+    fn from_values(values: &Values) -> Self {
+        Self {
+            applied: values.boolean("Applied") == Some(true),
+            blend_mode: values.prop("BlendMode"),
+            color: values.prop("EffectColor"),
+            opacity: values.num("Opacity"),
+            angle: values.num("Angle"),
+            distance: values.num("Distance"),
+            use_global_light: values.boolean("UseGlobalLight"),
+            choke_amount: values.num("ChokeAmount"),
+            size: values.num("Size"),
+        }
+    }
+}
+
+/// An `OuterGlowSetting`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct OuterGlowValues {
+    pub applied: bool,
+    pub blend_mode: Option<String>,
+    pub color: Option<String>,
+    pub opacity: Option<f64>,
+    /// `Softer` or `Precise`.
+    pub technique: Option<String>,
+    pub spread: Option<f64>,
+    pub size: Option<f64>,
+}
+
+impl OuterGlowValues {
+    pub fn to_el(&self) -> El {
+        let mut element = applied_el("OuterGlowSetting", self.applied);
+        set_strs(&mut element, [("BlendMode", &self.blend_mode), ("EffectColor", &self.color), ("Technique", &self.technique)]);
+        set_nums(&mut element, [("Opacity", self.opacity), ("Spread", self.spread), ("Size", self.size)]);
+        element
+    }
+
+    fn from_values(values: &Values) -> Self {
+        Self {
+            applied: values.boolean("Applied") == Some(true),
+            blend_mode: values.prop("BlendMode"),
+            color: values.prop("EffectColor"),
+            opacity: values.num("Opacity"),
+            technique: values.prop("Technique"),
+            spread: values.num("Spread"),
+            size: values.num("Size"),
+        }
+    }
+}
+
+/// An `InnerGlowSetting`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct InnerGlowValues {
+    pub applied: bool,
+    pub blend_mode: Option<String>,
+    pub color: Option<String>,
+    pub opacity: Option<f64>,
+    /// `Softer` or `Precise`.
+    pub technique: Option<String>,
+    /// InDesign's "Choke" for Inner Glow is written as `Spread` in IDML.
+    pub spread: Option<f64>,
+    pub size: Option<f64>,
+    /// `EdgeSourced` or `CenterSourced`.
+    pub source: Option<String>,
+}
+
+impl InnerGlowValues {
+    pub fn to_el(&self) -> El {
+        let mut element = applied_el("InnerGlowSetting", self.applied);
+        set_strs(
+            &mut element,
+            [("BlendMode", &self.blend_mode), ("EffectColor", &self.color), ("Technique", &self.technique), ("Source", &self.source)],
+        );
+        set_nums(&mut element, [("Opacity", self.opacity), ("Spread", self.spread), ("Size", self.size)]);
+        element
+    }
+
+    fn from_values(values: &Values) -> Self {
+        Self {
+            applied: values.boolean("Applied") == Some(true),
+            blend_mode: values.prop("BlendMode"),
+            color: values.prop("EffectColor"),
+            opacity: values.num("Opacity"),
+            technique: values.prop("Technique"),
+            spread: values.num("Spread"),
+            size: values.num("Size"),
+            source: values.prop("Source"),
+        }
+    }
+}
+
+/// A `BevelAndEmbossSetting`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct BevelAndEmbossValues {
+    pub applied: bool,
+    /// `InnerBevel`, `OuterBevel`, `Emboss` or `PillowEmboss`.
+    pub style: Option<String>,
+    pub size: Option<f64>,
+    pub depth: Option<f64>,
+    pub angle: Option<f64>,
+    pub use_global_light: Option<bool>,
+    pub highlight_color: Option<String>,
+    pub highlight_opacity: Option<f64>,
+    pub shadow_color: Option<String>,
+    pub shadow_opacity: Option<f64>,
+}
+
+impl BevelAndEmbossValues {
+    pub fn to_el(&self) -> El {
+        let mut element = applied_el("BevelAndEmbossSetting", self.applied);
+        set_strs(&mut element, [("Style", &self.style), ("HighlightColor", &self.highlight_color), ("ShadowColor", &self.shadow_color)]);
+        set_nums(
+            &mut element,
+            [
+                ("Size", self.size),
+                ("Depth", self.depth),
+                ("Angle", self.angle),
+                ("HighlightOpacity", self.highlight_opacity),
+                ("ShadowOpacity", self.shadow_opacity),
+            ],
+        );
+        set_bool(&mut element, "UseGlobalLight", self.use_global_light);
+        element
+    }
+
+    fn from_values(values: &Values) -> Self {
+        Self {
+            applied: values.boolean("Applied") == Some(true),
+            style: values.prop("Style"),
+            size: values.num("Size"),
+            depth: values.num("Depth"),
+            angle: values.num("Angle"),
+            use_global_light: values.boolean("UseGlobalLight"),
+            highlight_color: values.prop("HighlightColor"),
+            highlight_opacity: values.num("HighlightOpacity"),
+            shadow_color: values.prop("ShadowColor"),
+            shadow_opacity: values.num("ShadowOpacity"),
+        }
+    }
+}
+
+/// A `SatinSetting`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SatinValues {
+    pub applied: bool,
+    pub blend_mode: Option<String>,
+    pub color: Option<String>,
+    pub opacity: Option<f64>,
+    pub angle: Option<f64>,
+    pub distance: Option<f64>,
+    pub size: Option<f64>,
+    pub invert_effect: Option<bool>,
+}
+
+impl SatinValues {
+    pub fn to_el(&self) -> El {
+        let mut element = applied_el("SatinSetting", self.applied);
+        set_strs(&mut element, [("BlendMode", &self.blend_mode), ("EffectColor", &self.color)]);
+        set_nums(&mut element, [("Opacity", self.opacity), ("Angle", self.angle), ("Distance", self.distance), ("Size", self.size)]);
+        set_bool(&mut element, "InvertEffect", self.invert_effect);
+        element
+    }
+
+    fn from_values(values: &Values) -> Self {
+        Self {
+            applied: values.boolean("Applied") == Some(true),
+            blend_mode: values.prop("BlendMode"),
+            color: values.prop("EffectColor"),
+            opacity: values.num("Opacity"),
+            angle: values.num("Angle"),
+            distance: values.num("Distance"),
+            size: values.num("Size"),
+            invert_effect: values.boolean("InvertEffect"),
+        }
+    }
+}
+
+fn applied_el(name: &str, applied: bool) -> El {
+    El::new(name).with_attr("Applied", if applied { "true" } else { "false" })
+}
+
+fn set_strs<const N: usize>(element: &mut El, values: [(&str, &Option<String>); N]) {
+    for (key, value) in values {
+        if let Some(value) = value {
+            element.set_attr(key, value);
+        }
+    }
+}
+
+fn set_nums<const N: usize>(element: &mut El, values: [(&str, Option<f64>); N]) {
+    for (key, value) in values {
+        if let Some(value) = value {
+            element.set_attr(key, crate::value::num(value));
+        }
+    }
+}
+
+fn set_bool(element: &mut El, key: &str, value: Option<bool>) {
+    if let Some(value) = value {
+        element.set_attr(key, if value { "true" } else { "false" });
+    }
+}
+
 /// A typed view of an IDML `TransparencySetting` and its effect elements.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct TransparencySetting {
@@ -147,11 +381,23 @@ pub struct TransparencySetting {
     pub feather: Option<FeatherValues>,
     pub gradient_feather: Option<GradientFeatherValues>,
     pub directional_feather: Option<DirectionalFeatherValues>,
+    pub inner_shadow: Option<InnerShadowValues>,
+    pub outer_glow: Option<OuterGlowValues>,
+    pub inner_glow: Option<InnerGlowValues>,
+    pub bevel_and_emboss: Option<BevelAndEmbossValues>,
+    pub satin: Option<SatinValues>,
 }
 
 impl TransparencySetting {
     pub fn to_el(&self, id_prefix: &str) -> El {
-        let mut element = El::new("TransparencySetting");
+        self.to_el_named("TransparencySetting", id_prefix)
+    }
+
+    /// The setting written as the element `name`: `TransparencySetting` for the object, or
+    /// `FillTransparencySetting`, `StrokeTransparencySetting` or `ContentTransparencySetting` for
+    /// one part of it. All four hold the same children.
+    pub fn to_el_named(&self, name: &str, id_prefix: &str) -> El {
+        let mut element = El::new(name);
         if self.blend_mode.is_some() || self.opacity.is_some() {
             let mut blending = El::new("BlendingSetting");
             if let Some(value) = &self.blend_mode {
@@ -168,11 +414,26 @@ impl TransparencySetting {
         if let Some(effect) = &self.feather {
             element.push(effect.to_el());
         }
+        if let Some(effect) = &self.inner_shadow {
+            element.push(effect.to_el());
+        }
+        if let Some(effect) = &self.outer_glow {
+            element.push(effect.to_el());
+        }
+        if let Some(effect) = &self.inner_glow {
+            element.push(effect.to_el());
+        }
+        if let Some(effect) = &self.bevel_and_emboss {
+            element.push(effect.to_el());
+        }
+        if let Some(effect) = &self.satin {
+            element.push(effect.to_el());
+        }
         if let Some(effect) = &self.directional_feather {
             element.push(effect.to_el());
         }
         if let Some(effect) = &self.gradient_feather {
-            element.push(effect.to_el(id_prefix));
+            element.push(effect.to_el_in(id_prefix, name));
         }
         element
     }
@@ -238,6 +499,45 @@ impl TransparencySetting {
             feather,
             gradient_feather,
             directional_feather,
+            inner_shadow: child("InnerShadowSetting").map(|el| InnerShadowValues::from_values(&Values::of(el))),
+            outer_glow: child("OuterGlowSetting").map(|el| OuterGlowValues::from_values(&Values::of(el))),
+            inner_glow: child("InnerGlowSetting").map(|el| InnerGlowValues::from_values(&Values::of(el))),
+            bevel_and_emboss: child("BevelAndEmbossSetting").map(|el| BevelAndEmbossValues::from_values(&Values::of(el))),
+            satin: child("SatinSetting").map(|el| SatinValues::from_values(&Values::of(el))),
+        }
+    }
+}
+
+/// A group's Isolate Blending and Knockout Group: the `IsolateBlending` and `KnockoutGroup`
+/// attributes on the `BlendingSetting` of its `TransparencySetting`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct BlendingGroup {
+    pub isolate_blending: Option<bool>,
+    pub knockout_group: Option<bool>,
+}
+
+impl BlendingGroup {
+    /// The flags of a `TransparencySetting` element.
+    pub fn from_el(transparency: &El) -> Self {
+        let blending = transparency.child(Local("BlendingSetting")).map(Values::of);
+        BlendingGroup {
+            isolate_blending: blending.as_ref().and_then(|values| values.boolean("IsolateBlending")),
+            knockout_group: blending.as_ref().and_then(|values| values.boolean("KnockoutGroup")),
+        }
+    }
+
+    /// Writes the flags that are set onto the `BlendingSetting` of `transparency`, adding that
+    /// element as its first child when it has none.
+    pub fn write(&self, transparency: &mut El) {
+        if self.isolate_blending.is_none() && self.knockout_group.is_none() {
+            return;
+        }
+        if transparency.child(Local("BlendingSetting")).is_none() {
+            transparency.children.insert(0, Node::El(El::new("BlendingSetting")));
+        }
+        if let Some(blending) = transparency.child_mut(Local("BlendingSetting")) {
+            set_bool(blending, "IsolateBlending", self.isolate_blending);
+            set_bool(blending, "KnockoutGroup", self.knockout_group);
         }
     }
 }

@@ -103,6 +103,74 @@ pub enum FloatAlign {
     Outside,
 }
 
+/// What an anchored object's relative width or height is a share of (`relativeFrom` of
+/// `wp14:sizeRelH` and `wp14:sizeRelV`, [MS-ODRAWXML]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SizeFrom {
+    /// The page's text area (the page less its margins).
+    Margin,
+    Page,
+    LeftMargin,
+    RightMargin,
+    TopMargin,
+    BottomMargin,
+    InsideMargin,
+    OutsideMargin,
+}
+
+impl SizeFrom {
+    /// From a `relativeFrom` for a width (`horizontal`) or a height.
+    pub fn from_ooxml(v: &str, horizontal: bool) -> Option<SizeFrom> {
+        Some(match (v, horizontal) {
+            ("margin", _) => SizeFrom::Margin,
+            ("page", _) => SizeFrom::Page,
+            ("leftMargin", true) => SizeFrom::LeftMargin,
+            ("rightMargin", true) => SizeFrom::RightMargin,
+            ("topMargin", false) => SizeFrom::TopMargin,
+            ("bottomMargin", false) => SizeFrom::BottomMargin,
+            ("insideMargin", _) => SizeFrom::InsideMargin,
+            ("outsideMargin", _) => SizeFrom::OutsideMargin,
+            _ => return None,
+        })
+    }
+
+    pub fn ooxml(self) -> &'static str {
+        match self {
+            SizeFrom::Margin => "margin",
+            SizeFrom::Page => "page",
+            SizeFrom::LeftMargin => "leftMargin",
+            SizeFrom::RightMargin => "rightMargin",
+            SizeFrom::TopMargin => "topMargin",
+            SizeFrom::BottomMargin => "bottomMargin",
+            SizeFrom::InsideMargin => "insideMargin",
+            SizeFrom::OutsideMargin => "outsideMargin",
+        }
+    }
+}
+
+/// An anchored object's width or height as a share of the page or a margin (`wp14:sizeRelH` with
+/// `wp14:pctWidth`, `wp14:sizeRelV` with `wp14:pctHeight`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RelSize {
+    pub from: SizeFrom,
+    /// Thousandths of a percent: 100000 is the whole length. 0 leaves the object its own size, as
+    /// Word does.
+    pub pct: u32,
+}
+
+impl RelSize {
+    /// The most a file's share is read as (ten times the length); Word draws a larger share at
+    /// that size too, past the page.
+    pub const MAX_PCT: u32 = 1_000_000;
+
+    /// The length this share gives of `base` (points), `None` for a share of 0.
+    pub fn of(self, base: f32) -> Option<f32> {
+        (self.pct > 0).then(|| base.max(0.0) * self.pct as f32 / 100_000.0)
+    }
+}
+
 impl FloatAlign {
     /// From an OOXML alignment (`wp:align`, `w:tblpXSpec`, `w:tblpYSpec`).
     pub fn from_ooxml(v: &str) -> Option<FloatAlign> {
@@ -172,7 +240,7 @@ pub struct Float {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub wrap_polygon: Option<std::sync::Arc<crate::wrap::WrapPolygon>>,
     /// What the drawing is, for screen readers and exports (`wp:docPr` `@descr`, `@title` and the
-    /// decorative mark). See [`InlineObject::alt_text`].
+    /// decorative mark). See `InlineObject::alt_text`.
     #[serde(skip_serializing_if = "AltText::is_empty")]
     pub alt: AltText,
     /// Hidden (`wp:docPr/@hidden`, VML `visibility:hidden`): kept and saved, but neither drawn nor
@@ -195,6 +263,13 @@ pub struct Float {
     /// drawing on its anchor paragraph's page.
     #[serde(skip_serializing_if = "is_zero_u32")]
     pub page: u32,
+    /// The width and the height as a share of the page or a margin (`wp14:sizeRelH`,
+    /// `wp14:sizeRelV`), which Word sizes the object by instead of its own size: a cover page's
+    /// sidebar is as tall as any page. See [`RelSize`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rel_w: Option<RelSize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rel_h: Option<RelSize>,
     /// Turned, but the file keeps no room for the turn (`wp:effectExtent` missing or zero, as
     /// files from other tools have): Word then keeps an inline one's line to its frame and lets
     /// the turned object overhang it (see [`Float::line_pad`]). Cleared by [`Float::set_spin`].
@@ -359,7 +434,7 @@ pub const MAX_ALT_TEXT: usize = 10_000;
 #[serde(default, rename_all = "camelCase")]
 pub struct AltText {
     /// The description of a shape, text box or group. Pictures and charts keep theirs in their
-    /// own `alt`; read it with [`InlineObject::alt_text`], which knows where it is.
+    /// own `alt`; read it with `InlineObject::alt_text`, which knows where it is.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub text: String,
     /// The short title (`wp:docPr/@title`).

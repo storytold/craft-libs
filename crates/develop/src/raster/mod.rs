@@ -202,11 +202,11 @@ impl<T: Copy + Default> Image<T> {
     }
     /// Apply an EXIF orientation (stored → displayed).
     /// [`Self::oriented`] without a copy when `o` is the identity.
-    pub fn into_oriented(self, o: craft_geom::Orientation) -> Self {
-        if o == craft_geom::Orientation::Normal { self } else { self.oriented(o) }
+    pub fn into_oriented(self, o: craft_crop_geom::Orientation) -> Self {
+        if o == craft_crop_geom::Orientation::Normal { self } else { self.oriented(o) }
     }
 
-    pub fn oriented(&self, o: craft_geom::Orientation) -> Self {
+    pub fn oriented(&self, o: craft_crop_geom::Orientation) -> Self {
         let (flip, turns) = o.to_parts();
         let mut img = if flip { self.flip_h() } else { self.clone() };
         match turns {
@@ -312,7 +312,7 @@ impl Rgba8 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use craft_geom::Orientation;
+    use craft_crop_geom::Orientation;
 
     /// A sample at an infinite coordinate (the inverse mapping of a crop of no size) cast to
     /// isize::MAX, and its right / lower neighbour overflowed (a panic where overflow is checked):

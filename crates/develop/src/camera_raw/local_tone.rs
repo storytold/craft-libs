@@ -20,7 +20,7 @@
 //! mean error against Photoshop is 2.8–9.4 levels (of 255) where the previous heuristic's was
 //! 3.7–14.3.
 
-use super::util::par_rows;
+use super::util::{par_map, par_rows};
 use super::{Encoding, luma, quantile_rank};
 
 /// Spacing of the fast filter's reference values in stops. Its remapping changes within about
@@ -128,16 +128,53 @@ impl TonePass {
     /// The remapping of log luminance `x` around the reference `g`, in an image range that
     /// starts at `lo` and is `span` stops wide.
     pub fn remap(&self, x: f32, g: f32, lo: f32, span: f32) -> f32 {
+        let k = self.around((g - lo) / span);
         match self.kind {
-            ToneKind::Highlights => x + knot((g - lo) / span, &self.knots[0]) * self.amount * excess((x - g).max(0.0), self.sigma),
-            ToneKind::Shadows => {
-                let below = ((g - x) / self.sigma).clamp(0.0, 1.0);
-                if below == 0.0 {
-                    return x;
-                }
-                let w = below * below * (3.0 - 2.0 * below);
-                x + self.amount * knot((x - lo) / span, &self.knots[0]) * knot((g - lo) / span, &self.knots[1]) * w
-            }
+            ToneKind::Highlights => self.pull(x, g, k),
+            ToneKind::Shadows => self.raise(x, g, self.lift_of(x, lo, span), k),
+        }
+    }
+
+    /// [`Self::remap`] of every value of `u`, with what one reference shares worked out once.
+    /// `lift` is [`Self::lift`] of `u`.
+    fn remap_all(&self, u: &[f32], lift: &[f32], g: f32, lo: f32, span: f32) -> Vec<f32> {
+        let k = self.around((g - lo) / span);
+        match self.kind {
+            ToneKind::Highlights => u.iter().map(|&x| self.pull(x, g, k)).collect(),
+            ToneKind::Shadows => u.iter().zip(lift).map(|(&x, &lift)| self.raise(x, g, lift, k)).collect(),
+        }
+    }
+
+    /// The strength set by the reference's place in the image range.
+    fn around(&self, place: f32) -> f32 {
+        match self.kind {
+            ToneKind::Highlights => knot(place, &self.knots[0]) * self.amount,
+            ToneKind::Shadows => knot(place, &self.knots[1]),
+        }
+    }
+
+    /// The Highlights remapping of `x` around `g`; `k` is [`Self::around`].
+    fn pull(&self, x: f32, g: f32, k: f32) -> f32 {
+        if x > g { x + k * excess(x - g, self.sigma) } else { x }
+    }
+
+    /// The Shadows remapping of `x` around `g`; `lift` is [`Self::lift_of`] `x`, `k` is
+    /// [`Self::around`]. Without a branch, so the compiler can take several pixels at once.
+    fn raise(&self, x: f32, g: f32, lift: f32, k: f32) -> f32 {
+        let below = ((g - x) / self.sigma).clamp(0.0, 1.0);
+        x + lift * k * (below * below * (3.0 - 2.0 * below))
+    }
+
+    /// The part of the Shadows remapping of `x` that is the same around every reference.
+    fn lift_of(&self, x: f32, lo: f32, span: f32) -> f32 {
+        self.amount * knot((x - lo) / span, &self.knots[0])
+    }
+
+    /// [`Self::lift_of`] every value of `u` (empty for Highlights, which has none).
+    fn lift(&self, u: &[f32], lo: f32, span: f32) -> Vec<f32> {
+        match self.kind {
+            ToneKind::Highlights => Vec::new(),
+            ToneKind::Shadows => u.iter().map(|&x| self.lift_of(x, lo, span)).collect(),
         }
     }
 
@@ -145,7 +182,8 @@ impl TonePass {
     fn run(&self, u: &Plane) -> Plane {
         let (lo, hi) = range(u);
         let span = (hi - lo).max(1.0);
-        let o = llf(u, |x, g| self.remap(x, g, lo, span));
+        let lift = self.lift(&u.v, lo, span);
+        let o = llf(u, |g| self.remap_all(&u.v, &lift, g, lo, span));
         let shift = quantile(&u.v, self.keep) - quantile(&o.v, self.keep);
         Plane { w: o.w, h: o.h, v: o.v.iter().map(|v| v + shift).collect() }
     }
@@ -319,8 +357,15 @@ fn gaussian(p: Plane, n: usize) -> Vec<Plane> {
     g
 }
 
-/// The local Laplacian filter of `u` with `remap(value, reference)`; the coarsest level is kept.
-fn llf(u: &Plane, remap: impl Fn(f32, f32) -> f32 + Sync) -> Plane {
+/// References whose pyramids are built side by side and held together (up to 14 MB each). One on
+/// wasm32, where [`par_map`] builds them one after another and holding more would only take memory.
+const BATCH: usize = if cfg!(target_arch = "wasm32") { 1 } else { 8 };
+/// Neighbouring pixels tested together for whether a reference reaches any of them.
+const RUN: usize = 16;
+
+/// The local Laplacian filter of `u`, where `remap(reference)` is `u` remapped around it; the
+/// coarsest level is kept.
+fn llf(u: &Plane, remap: impl Fn(f32) -> Vec<f32> + Sync) -> Plane {
     let n = depth(u.w, u.h);
     let g = gaussian(Plane { w: u.w, h: u.h, v: u.v.clone() }, n);
     // References span the image's tones (see `REF_LOW_QUANTILE`).
@@ -332,24 +377,30 @@ fn llf(u: &Plane, remap: impl Fn(f32, f32) -> f32 + Sync) -> Plane {
     let refs = (((hi - lo) / REF_STEP).ceil() as usize + 1).clamp(2, MAX_REFS);
     let step = (hi - lo) / (refs - 1) as f32;
     let mut lap: Vec<Vec<f32>> = g[..n - 1].iter().map(|p| vec![0.0; p.v.len()]).collect();
-    for k in 0..refs {
-        let r = lo + step * k as f32;
-        let mut m = Plane { w: u.w, h: u.h, v: u.v.clone() };
-        rows(&mut m.v, u.w, |_, row| {
-            for v in row.iter_mut() {
-                *v = remap(*v, r);
-            }
+    for start in (0..refs).step_by(BATCH) {
+        let pyramids = par_map(BATCH.min(refs - start), |k| {
+            let r = lo + step * (start + k) as f32;
+            (r, gaussian(Plane { w: u.w, h: u.h, v: remap(r) }, n))
         });
-        let gr = gaussian(m, n);
         for l in 0..n - 1 {
-            let (gl, fine, lw, lh, coarse) = (&g[l].v, &gr[l].v, g[l].w, g[l].h, &gr[l + 1]);
+            let (gl, lw, lh) = (&g[l].v, g[l].w, g[l].h);
             rows(&mut lap[l], lw, |y, row| {
-                let taps = up_rows(coarse, lh, y);
-                for (x, o) in row.iter_mut().enumerate() {
-                    let i = y * lw + x;
-                    let wgt = (1.0 - (gl[i].clamp(lo, hi) - r).abs() / step).max(0.0);
-                    if wgt > 0.0 {
-                        *o += wgt * (fine[i] - up_at(coarse, lw, &taps, x));
+                let tones = &gl[y * lw..(y + 1) * lw];
+                for (r, gr) in &pyramids {
+                    let (fine, coarse) = (&gr[l].v[y * lw..(y + 1) * lw], &gr[l + 1]);
+                    let taps = up_rows(coarse, lh, y);
+                    let off = |t: f32| (t.clamp(lo, hi) - r).abs();
+                    for (i, (out, tones)) in row.chunks_mut(RUN).zip(tones.chunks(RUN)).enumerate() {
+                        // No early exit, so the compiler can test several pixels at once.
+                        if !tones.iter().fold(false, |any, t| any | (off(*t) < step)) {
+                            continue;
+                        }
+                        for (x, (o, t)) in (i * RUN..).zip(out.iter_mut().zip(tones)) {
+                            let wgt = (1.0 - off(*t) / step).max(0.0);
+                            if wgt > 0.0 {
+                                *o += wgt * (fine[x] - up_at(coarse, lw, &taps, x));
+                            }
+                        }
                     }
                 }
             });
@@ -394,6 +445,10 @@ fn range(u: &Plane) -> (f32, f32) {
 
 /// `d` past the detail threshold: about 0 below `sigma`, `d − sigma` well above it.
 fn excess(d: f32, sigma: f32) -> f32 {
+    if sigma > 0.0 && d > 10.0 * sigma {
+        // There the hyperbolic tangent is 1 in `f32`.
+        return d - sigma;
+    }
     d - sigma * (d / sigma).tanh()
 }
 
@@ -403,50 +458,22 @@ fn knot(t: f32, k: &[f32; KNOTS]) -> f32 {
     k[i] + (k[i + 1] - k[i]) * (x - i as f32)
 }
 
-/// Applies Shadows and Highlights (−100 … 100) to straight RGBA pixels encoded with `enc`
-/// (`Encoding::of(DevelopInputs::encoding_gamma)`). The filter is deterministic, so it reads no grain seed.
-pub(crate) fn apply(px: &mut [[f32; 4]], w: usize, h: usize, shadows: f32, highlights: f32, enc: Encoding) {
-    let Some(tone) = LocalTone::new(shadows, highlights) else { return };
-    if w < 2 || h < 2 {
-        return;
-    }
-    let u = Plane { w, h, v: px.iter().map(|q| (luma([0, 1, 2].map(|c| enc.decode(q[c]))).max(0.0) + LOG_FLOOR).log2()).collect() };
-    // The filter on a copy at most WORK_SIDE across (box-averaged in log).
-    let f = w.max(h).div_ceil(WORK_SIDE).max(1);
-    let small = if f == 1 { Plane { w, h, v: u.v.clone() } } else { shrink(&u, f) };
-    let mut o = Plane { w: small.w, h: small.h, v: small.v.clone() };
-    for pass in &tone.passes {
-        o = pass.run(&o);
-    }
-    // The change in log luminance, at full size.
-    let change: Vec<f32> = if f == 1 {
-        o.v.iter().zip(&u.v).map(|(a, b)| a - b).collect()
-    } else {
-        let d: Vec<f32> = o.v.iter().zip(&small.v).map(|(a, b)| a - b).collect();
-        guided_upsample(&small, &d, &u)
-    };
-    par_rows(px, w, 1, |y, row| {
-        for (x, q) in row.iter_mut().enumerate() {
-            let gain = change[y * w + x].exp2();
-            for c in 0..3 {
-                q[c] = enc.encode(enc.decode(q[c]) * gain);
-            }
-        }
-    });
+fn log_luma(q: &[f32; 4], enc: Encoding) -> f32 {
+    (luma([0, 1, 2].map(|c| enc.decode(q[c]))).max(0.0) + LOG_FLOOR).log2()
 }
 
-/// `u` averaged over `f × f` blocks.
-fn shrink(u: &Plane, f: usize) -> Plane {
-    let (sw, sh) = (u.w.div_ceil(f), u.h.div_ceil(f));
+/// Source log luminance averaged over frame-aligned `f × f` blocks.
+fn shrink(w: usize, h: usize, f: usize, sample: impl Fn(usize, usize) -> f32 + Sync) -> Plane {
+    let (sw, sh) = (w.div_ceil(f), h.div_ceil(f));
     let mut v = vec![0.0f32; sw * sh];
     par_rows(&mut v, sw, 1, |y, row| {
         for (x, o) in row.iter_mut().enumerate() {
             let (x0, y0) = (x * f, y * f);
-            let (x1, y1) = ((x0 + f).min(u.w), (y0 + f).min(u.h));
+            let (x1, y1) = ((x0 + f).min(w), (y0 + f).min(h));
             let mut s = 0.0f64;
             for yy in y0..y1 {
                 for xx in x0..x1 {
-                    s += f64::from(u.v[yy * u.w + xx]);
+                    s += f64::from(sample(xx, yy));
                 }
             }
             *o = (s / ((x1 - x0) * (y1 - y0)) as f64) as f32;
@@ -455,10 +482,27 @@ fn shrink(u: &Plane, f: usize) -> Plane {
     Plane { w: sw, h: sh, v }
 }
 
-/// The change `d` computed on `small` brought to the size of `full`, following its edges: a local
-/// linear model of the change against the log luminance (the guided filter of K. He, J. Sun,
-/// *Fast Guided Filter*, 2015), fitted on the small copy and evaluated on the full one.
-fn guided_upsample(small: &Plane, d: &[f32], full: &Plane) -> Vec<f32> {
+struct GuidedChange {
+    size: [usize; 2],
+    scale: [f32; 2],
+    slope: Vec<f32>,
+    offset: Vec<f32>,
+}
+
+impl GuidedChange {
+    fn at(&self, x: usize, y: usize, log_luma: f32) -> f32 {
+        let [sw, sh] = self.size;
+        let sx = (x as f32 + 0.5) * self.scale[0] - 0.5;
+        let sy = (y as f32 + 0.5) * self.scale[1] - 0.5;
+        let a = super::util::bilinear(&self.slope, sw, sh, 1, 0, sx, sy);
+        let b = super::util::bilinear(&self.offset, sw, sh, 1, 0, sx, sy);
+        a * log_luma + b
+    }
+}
+
+/// Fit the change against log luminance on the small copy for guided interpolation at frame
+/// coordinates (K. He and J. Sun, *Fast Guided Filter*, 2015).
+fn guided_change(small: &Plane, d: &[f32], frame_size: [usize; 2]) -> GuidedChange {
     let (sw, sh) = (small.w, small.h);
     let r = 2;
     let eps = 0.01;
@@ -468,19 +512,100 @@ fn guided_upsample(small: &Plane, d: &[f32], full: &Plane) -> Vec<f32> {
     let (mu, md, mud, muu) = (mean(&small.v), mean(d), mean(&ud), mean(&uu));
     let a: Vec<f32> = (0..sw * sh).map(|i| (mud[i] - mu[i] * md[i]) / (muu[i] - mu[i] * mu[i] + eps)).collect();
     let b: Vec<f32> = (0..sw * sh).map(|i| md[i] - a[i] * mu[i]).collect();
-    let (ma, mb) = (mean(&a), mean(&b));
-    let (fx, fy) = (sw as f32 / full.w as f32, sh as f32 / full.h as f32);
-    let mut out = vec![0.0f32; full.w * full.h];
-    par_rows(&mut out, full.w, 1, |y, row| {
-        let sy = (y as f32 + 0.5) * fy - 0.5;
-        for (x, o) in row.iter_mut().enumerate() {
-            let sx = (x as f32 + 0.5) * fx - 0.5;
-            let av = super::util::bilinear(&ma, sw, sh, 1, 0, sx, sy);
-            let bv = super::util::bilinear(&mb, sw, sh, 1, 0, sx, sy);
-            *o = av * full.v[y * full.w + x] + bv;
+    GuidedChange { size: [sw, sh], scale: [sw as f32 / frame_size[0] as f32, sh as f32 / frame_size[1] as f32], slope: mean(&a), offset: mean(&b) }
+}
+
+enum ToneChange {
+    Direct(Vec<f32>),
+    Guided(GuidedChange),
+}
+
+pub(super) struct PreparedLocalTone {
+    frame_size: [usize; 2],
+    change: ToneChange,
+    enc: Encoding,
+}
+
+impl PreparedLocalTone {
+    pub(super) fn measure(
+        px: &[[f32; 4]],
+        frame_size: [usize; 2],
+        tone: &LocalTone,
+        enc: Encoding,
+        map: impl Fn(usize, usize, [f32; 4]) -> [f32; 4] + Sync,
+    ) -> Option<Self> {
+        let [w, h] = frame_size;
+        if w < 2 || h < 2 {
+            return None;
+        }
+        let f = w.max(h).div_ceil(WORK_SIDE);
+        let sample = |x, y| log_luma(&map(x, y, px[y * w + x]), enc);
+        let small = if f == 1 {
+            let sample = &sample;
+            Plane { w, h, v: (0..h).flat_map(|y| (0..w).map(move |x| sample(x, y))).collect() }
+        } else {
+            shrink(w, h, f, sample)
+        };
+        Some(Self::from_plane(&small, frame_size, tone, enc, f))
+    }
+
+    fn from_plane(small: &Plane, frame_size: [usize; 2], tone: &LocalTone, enc: Encoding, factor: usize) -> Self {
+        let mut o = Plane { w: small.w, h: small.h, v: small.v.clone() };
+        for pass in &tone.passes {
+            o = pass.run(&o);
+        }
+        for (value, before) in o.v.iter_mut().zip(&small.v) {
+            *value -= before;
+        }
+        let change = if factor == 1 { ToneChange::Direct(o.v) } else { ToneChange::Guided(guided_change(small, &o.v, frame_size)) };
+        Self { frame_size, change, enc }
+    }
+
+    fn apply_at(&self, q: &mut [f32; 4], x: usize, y: usize, log: impl FnOnce(&[f32; 4]) -> f32) {
+        let change = match &self.change {
+            ToneChange::Direct(d) => d[y * self.frame_size[0] + x],
+            ToneChange::Guided(d) => d.at(x, y, log(q)),
+        };
+        let gain = change.exp2();
+        for channel in &mut q[..3] {
+            *channel = self.enc.encode(self.enc.decode(*channel) * gain);
+        }
+    }
+
+    pub(super) fn apply_pixel(&self, q: &mut [f32; 4], x: usize, y: usize) {
+        self.apply_at(q, x, y, |pixel| log_luma(pixel, self.enc));
+    }
+
+    pub(super) fn apply(&self, px: &mut [[f32; 4]], w: usize, origin: [usize; 2]) {
+        par_rows(px, w, 1, |y, row| {
+            for (x, q) in row.iter_mut().enumerate() {
+                self.apply_pixel(q, origin[0] + x, origin[1] + y);
+            }
+        });
+    }
+}
+
+/// Applies Shadows and Highlights (−100 … 100) to straight RGBA pixels encoded with `enc`.
+pub(crate) fn apply(px: &mut [[f32; 4]], w: usize, h: usize, shadows: f32, highlights: f32, enc: Encoding) {
+    let Some(tone) = LocalTone::new(shadows, highlights) else { return };
+    if w < 2 || h < 2 {
+        return;
+    }
+    let full = Plane { w, h, v: px.iter().map(|q| log_luma(q, enc)).collect() };
+    let factor = w.max(h).div_ceil(WORK_SIDE);
+    let small;
+    let working = if factor == 1 {
+        &full
+    } else {
+        small = shrink(w, h, factor, |x, y| full.v[y * w + x]);
+        &small
+    };
+    let prepared = PreparedLocalTone::from_plane(working, [w, h], &tone, enc, factor);
+    par_rows(px, w, 1, |y, row| {
+        for (x, q) in row.iter_mut().enumerate() {
+            prepared.apply_at(q, x, y, |_| full.v[y * w + x]);
         }
     });
-    out
 }
 
 #[cfg(test)]
@@ -548,6 +673,77 @@ mod tests {
                     for x in 0..uw {
                         assert_eq!(up_at(&p, uw, &taps, x).to_bits(), full.v[y * uw + x].to_bits(), "up_at {w}×{h} → {uw}×{uh} at {x},{y}");
                     }
+                }
+            }
+        }
+    }
+
+    /// The plain filter: every reference on its own, the remapping and the weight worked out for each pixel.
+    fn run_reference(pass: &TonePass, u: &Plane) -> Vec<f32> {
+        let (range_lo, range_hi) = range(u);
+        let span = (range_hi - range_lo).max(1.0);
+        let place = |t: f32| (t - range_lo) / span;
+        let remap = |x: f32, g: f32| match pass.kind {
+            ToneKind::Highlights => {
+                let d = (x - g).max(0.0);
+                x + knot(place(g), &pass.knots[0]) * pass.amount * (d - pass.sigma * (d / pass.sigma).tanh())
+            }
+            ToneKind::Shadows => {
+                let below = ((g - x) / pass.sigma).clamp(0.0, 1.0);
+                x + pass.amount * knot(place(x), &pass.knots[0]) * knot(place(g), &pass.knots[1]) * (below * below * (3.0 - 2.0 * below))
+            }
+        };
+        let n = depth(u.w, u.h);
+        let g = gaussian(Plane { w: u.w, h: u.h, v: u.v.clone() }, n);
+        let hi = u.v.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+        let lo = quantile(&u.v, REF_LOW_QUANTILE);
+        let refs = (((hi - lo) / REF_STEP).ceil() as usize + 1).clamp(2, MAX_REFS);
+        let step = (hi - lo) / (refs - 1) as f32;
+        let mut lap: Vec<Vec<f32>> = g[..n - 1].iter().map(|p| vec![0.0; p.v.len()]).collect();
+        for r in (0..refs).map(|k| lo + step * k as f32) {
+            let gr = gaussian(Plane { w: u.w, h: u.h, v: u.v.iter().map(|x| remap(*x, r)).collect() }, n);
+            for (l, lap) in lap.iter_mut().enumerate() {
+                let coarse = up(&gr[l + 1], g[l].w, g[l].h);
+                for (i, o) in lap.iter_mut().enumerate() {
+                    let wgt = (1.0 - (g[l].v[i].clamp(lo, hi) - r).abs() / step).max(0.0);
+                    if wgt > 0.0 {
+                        *o += wgt * (gr[l].v[i] - coarse.v[i]);
+                    }
+                }
+            }
+        }
+        let mut o = Plane { w: g[n - 1].w, h: g[n - 1].h, v: g[n - 1].v.clone() };
+        for (l, lap) in lap.iter().enumerate().rev() {
+            o = up(&o, g[l].w, g[l].h);
+            o.v.iter_mut().zip(lap).for_each(|(a, b)| *a += b);
+        }
+        let shift = quantile(&u.v, pass.keep) - quantile(&o.v, pass.keep);
+        o.v.iter().map(|v| v + shift).collect()
+    }
+
+    #[test]
+    fn the_fast_filter_matches_the_plain_one_exactly() {
+        // Noise over 20 stops (the most references), then a smooth ramp with a hard edge.
+        let ramp = Plane { w: 61, h: 47, v: (0..61 * 47).map(|i| (i % 61) as f32 * 0.09 - 9.0 + if i / 61 > 20 { 3.0 } else { 0.0 }).collect() };
+        for u in [noise_plane(53, 38, 4), ramp] {
+            for (shadows, highlights) in [(50.0, 0.0), (-70.0, 0.0), (0.0, 60.0), (0.0, -100.0)] {
+                for pass in LocalTone::new(shadows, highlights).unwrap().passes {
+                    let bits = |v: Vec<f32>| v.into_iter().map(f32::to_bits).collect::<Vec<_>>();
+                    assert!(bits(pass.run(&u).v) == bits(run_reference(&pass, &u)), "shadows {shadows}, highlights {highlights}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn one_value_remaps_as_the_whole_plane_does() {
+        let u = noise_plane(53, 38, 7);
+        let (lo, span) = (-16.0, 20.0);
+        for pass in LocalTone::new(-70.0, 60.0).unwrap().passes {
+            let lift = pass.lift(&u.v, lo, span);
+            for g in [-12.0, -5.0, 1.5] {
+                for (&x, all) in u.v.iter().zip(pass.remap_all(&u.v, &lift, g, lo, span)) {
+                    assert_eq!(pass.remap(x, g, lo, span).to_bits(), all.to_bits(), "{:?}: {x} around {g}", pass.kind);
                 }
             }
         }
@@ -652,7 +848,7 @@ mod tests {
             apply(&mut px, n, n, 70.0, -60.0, SRGB);
             [px[(n / 8) * n + n / 8][0], px[(3 * n / 4) * n + 3 * n / 4][0]]
         };
-        let (a, b) = (at(96), at(384));
+        let (a, b) = (at(64), at(256));
         assert!((a[0] - b[0]).abs() < 0.02 && (a[1] - b[1]).abs() < 0.02, "{a:?} {b:?}");
     }
 }
