@@ -364,6 +364,33 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `Canvas::whole_pixel_smart_lines` draws the smart lines over that canvas as one opaque pixel instead of centred on the
   edge they mark, for an app that wants that look where it draws the picture without the GPU. The default is centred.
 
+### craft-ui-contract: a drag between windows drops in the window under the pointer
+
+- On Windows and Linux, a drag released over a window whose display has another scale than the source window's lands
+  under the pointer. The drop used to land at another place in that window, or nowhere. The drop mark and the end the
+  source reads are placed the same way.
+- A drag whose window closes while the button is held ends without a drop. Its session used to stay, and no other drag
+  could start.
+- New: `WindowHost::viewports_under(viewport, at)` lists the shown windows under a point of a window, the topmost first,
+  at each window's own scale. `WindowHost::viewports_at` still takes a desktop point in one shared scale.
+- Of overlapping windows that never had the focus, `WindowHost::viewport_at` and `viewports_at` list first the one that
+  is smallest on the desktop, whatever the scales of their displays.
+- `WindowHost::viewport_at`, `viewports_at` and `viewports_under` list a palette or another window that stays on top
+  before the ordinary windows, and one kept at the bottom after them. On Windows, a window that came to the front is
+  listed together with its OS owner and the other windows that owner owns: a focused palette puts the main window in
+  front of the document windows that had the focus before it. On X11 the same holds for a document window that belongs to
+  the main window, which is listed before it. A window that passes the pointer to the windows behind it
+  (a tooltip's) is not listed. A window the app opens with egui itself counts with the level, the visibility, the pointer
+  passthrough and the owner of its `ViewportBuilder`, or with the level, the visibility and the passthrough an egui
+  command gave it since. `WindowAction::Raise` leaves such a window at its level.
+- A window that `WindowAction::Raise` brought to the front is listed before the other windows at its level, the focused
+  one included, until a window takes the focus or the focused one is pressed, moved or resized.
+- New: `WindowHost::covered_at(viewport, at)` tells whether a point of a window lies behind another window of the app, or
+  the window is minimized or hidden. After `drag::front_window_only(ctx)` the running drag drops only in the frontmost
+  window under the pointer, and selects no tab in a window behind it. A window-wide target follows the same rule; the one
+  in the source's window still takes a drop outside every window of the app. Where the platform tells no window position
+  (Wayland), targets take drops as they do without it.
+
 ### craft-ui-contract: a container with a left-to-right axis scrolls in that order under a right-to-left interface
 
 - The body of a container that declares `ltr_axis` shows the left of its content at offset zero under a right-to-left
