@@ -528,7 +528,8 @@ pub struct Options {
     pub scope_areas: bool,
     /// `None`: every catalog entry is listed. Otherwise the table, its Show entries and search
     /// list only the entries it returns true for; the others keep their bindings and still count
-    /// in conflicts.
+    /// in conflicts. The dialog asks it, and the rules of [`areas`](Self::areas), again on each pass, so
+    /// a rule that reads the app's own state shows its new answer at once.
     pub visible: Option<fn(&CommandDef) -> bool>,
     /// false: the on-screen keyboard pane.
     pub keyboard: bool,
@@ -1009,7 +1010,7 @@ struct Session<'s, 'e> {
 
 /// One pass: take the keys the body does not, show the dialog, close it as the user asked, report.
 fn frame(ui: &mut Ui, env: &mut Env<'_>, state: &mut DialogState, key: Option<std::sync::Arc<str>>) -> ShortcutsOutput {
-    state.begin(env);
+    state.begin_shown(env);
     if !state.is_showing() {
         return ShortcutsOutput { response: ui.response(), outcome: state.finish() };
     }

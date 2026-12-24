@@ -367,6 +367,7 @@ impl Outcome for TransformFieldsOutput {
 ///   [rulers'](Self::rulers) zero in their units and move the box with it; W and H scale it about the reference point, as a
 ///   percentage of the box before the transform or as a length ([`size_unit`](Self::size_unit)); the angle and the two
 ///   skews turn and lean it about the reference point. A flipped box reads as a negative W or H and keeps its sign.
+///   W or H of a side with no length, as a straight line has, changes nothing.
 ///   With [`relative`](Self::relative) on, X and Y are the reference point's offset instead of its position.
 ///   Limits: position ±300 000 document units, angle −180° to 180°, skew ±89°, scale as far as the box stays
 ///   within the position limit.
