@@ -6,8 +6,8 @@ use std::io::{Cursor, Write};
 use std::sync::Arc;
 
 use craft_opc::{
-    Compression, Error, LazyPackage, Limits, Oversized, Package, PackageOut, RT_BASE, RelsOut, ZipOut, compression_for, declared_oversized,
-    zip_entries,
+    Compression, Error, LazyPackage, Limits, Oversized, Package, PackageOut, RT_BASE, RelsOut, SeekablePackage, ZipOut, compression_for,
+    declared_oversized, normalize, zip_entries,
 };
 
 const LIMITS: Limits = Limits::new(20_000, 256 << 20, 512 << 20);
@@ -406,4 +406,123 @@ fn an_entry_name_repeated_exactly_still_opens() {
     }
     assert_eq!(Package::open(&z, &LIMITS).unwrap().names().collect::<Vec<_>>(), ["word/a.xml"]);
     assert!(LazyPackage::open(&z, &LIMITS).unwrap().read("word/a.xml").unwrap().is_some());
+}
+
+/// Central directory and end records a test package needs at most.
+const INDEX: u64 = 1 << 16;
+
+/// Read from a file, a package gives the parts, names and spellings the in-memory readers give,
+/// on demand or all at once, for deflated and stored parts, legacy and traversal names included.
+#[test]
+fn a_seekable_package_reads_what_the_lazy_one_does() {
+    let mut z = zip_of(&[
+        ("PPT\\Slides\\Slide1.xml", b"<a/>".to_vec()),
+        ("xdocProps/core.xml", b"<b/>".to_vec()),
+        ("xx/evil.xml", b"<e/>".to_vec()),
+        ("ppt/media/media1.mp4", vec![7; 300]),
+    ]);
+    rename_entries(&mut z, b"xdocProps/core.xml", b"/docProps/core.xml");
+    rename_entries(&mut z, b"xx/evil.xml", b"../evil.xml");
+    let full = Package::open(&z, &LIMITS).unwrap();
+    let mut lazy = LazyPackage::open(&z, &LIMITS).unwrap();
+    let mut file = SeekablePackage::open(Cursor::new(&z), &LIMITS, INDEX).unwrap();
+    assert_eq!(file.names(), lazy.names());
+    let mut stored: Vec<String> = full.names().map(normalize).collect();
+    stored.sort();
+    assert_eq!(file.names(), stored, "the same parts, by normalized name");
+    for name in ["ppt/slides/slide1.xml", "/DOCPROPS/core.xml", "ppt/media/media1.mp4", "../evil.xml", "evil.xml", "nothing"] {
+        assert_eq!(file.canonical(name), lazy.canonical(name), "{name}");
+        assert_eq!(file.canonical(name).as_deref(), full.canonical(name), "{name}");
+        let read = file.read(name);
+        assert_eq!(read, lazy.read(name), "{name}");
+        assert_eq!(read, Ok(full.get(name).map(<[u8]>::to_vec)), "{name}");
+    }
+    assert_eq!(file.spent(), lazy.spent());
+}
+
+/// The running total and the per-read maximum hold as they do for [`LazyPackage`].
+#[test]
+fn a_seekable_package_keeps_the_package_budget() {
+    let z = zip_of(&[("a.xml", b"0123456789".to_vec()), ("b.xml", b"hello".to_vec())]);
+    let mut pkg = SeekablePackage::open(Cursor::new(&z), &limits(100, 12), INDEX).unwrap();
+    assert!(pkg.read("a.xml").unwrap().is_some());
+    assert_eq!(pkg.read("b.xml"), Err(Error::PackageTooLarge { limit: 12 }));
+    assert_eq!(pkg.read("b.xml"), Err(Error::PackageTooLarge { limit: 12 }), "the failed read spent the rest");
+    let mut pkg = SeekablePackage::open(Cursor::new(&z), &limits(100, 100), INDEX).unwrap();
+    assert_eq!(pkg.read_limited("a.xml", 4), Err(Error::PartTooLarge { part: "a.xml".into(), limit: 4 }));
+    let two = Limits::new(1, 100, 100);
+    assert_eq!(SeekablePackage::open(Cursor::new(&z), &two, INDEX).err(), Some(Error::TooManyEntries { declared: 2, limit: 1 }));
+}
+
+/// A part stored without compression is a range of the file holding exactly its bytes, read in
+/// place without spending the package total; a compressed part has none.
+#[test]
+fn a_stored_part_is_a_range_of_the_file() {
+    let video: Vec<u8> = (0..5000u32).map(|i| (i % 251) as u8).collect();
+    let z = zip_of(&[("ppt/slides/slide1.xml", b"<a/>".repeat(50)), ("ppt/media/media1.mp4", video.clone())]);
+    let mut pkg = SeekablePackage::open(Cursor::new(&z), &limits(100, 100), INDEX).unwrap();
+    let range = pkg.stored_range("PPT/Media/media1.mp4").unwrap().expect("a stored part");
+    let (start, end) = (range.start as usize, (range.start + range.len) as usize);
+    assert_eq!(&z[start..end], &video[..]);
+    assert_eq!(pkg.spent(), 0, "larger than the total, and charged nothing");
+    assert_eq!(pkg.stored_range("ppt/slides/slide1.xml").unwrap(), None, "deflated");
+    assert_eq!(pkg.stored_range("ppt/media/media2.mp4").unwrap(), None);
+    // With data before the archive (a self-extractor's stub), the range is still one of the file.
+    let mut file = vec![0xAA; 1000];
+    file.extend_from_slice(&z);
+    let mut pkg = SeekablePackage::open(Cursor::new(&file), &limits(100, 100), INDEX).unwrap();
+    let range = pkg.stored_range("ppt/media/media1.mp4").unwrap().expect("a stored part");
+    assert_eq!(&file[range.start as usize..(range.start + range.len) as usize], &video[..]);
+}
+
+/// A stored entry whose sizes claim more bytes than the file holds gives no range past its end.
+#[test]
+fn a_stored_range_past_the_file_is_refused() {
+    let mut z = zip_of(&[("ppt/media/media1.mp4", vec![1; 64])]);
+    let huge = (z.len() as u32 + 1000).to_le_bytes();
+    for (sig, sizes) in [([0x50u8, 0x4B, 0x01, 0x02], 20), ([0x50, 0x4B, 0x03, 0x04], 18)] {
+        let pos = z.windows(4).position(|w| w == sig).unwrap();
+        z[pos + sizes..pos + sizes + 4].copy_from_slice(&huge);
+        z[pos + sizes + 4..pos + sizes + 8].copy_from_slice(&huge);
+    }
+    let mut pkg = SeekablePackage::open(Cursor::new(&z), &LIMITS, INDEX).unwrap();
+    assert!(pkg.stored_range("ppt/media/media1.mp4").is_err());
+}
+
+/// Whether a part is stored as it is comes from the central directory: a compressed part with a
+/// damaged local header has no range, rather than an error.
+#[test]
+fn a_compressed_part_with_a_damaged_header_has_no_range() {
+    let mut z = zip_of(&[("a.xml", b"<a/>".repeat(40)), ("ppt/media/media1.mp4", vec![3; 64])]);
+    let local = z.windows(5).position(|w| w == b"a.xml").unwrap() - 30;
+    assert_eq!(&z[local..local + 4], b"PK\x03\x04");
+    z[local] = b'X';
+    let mut pkg = SeekablePackage::open(Cursor::new(&z), &LIMITS, INDEX).unwrap();
+    assert_eq!(pkg.stored_range("a.xml"), Ok(None));
+    assert!(pkg.stored_range("ppt/media/media1.mp4").unwrap().is_some());
+}
+
+/// A part that ends before the size its entry declares, its checksum matching what it holds, is
+/// read short from memory but refused from a file, as a damaged part that ends the running total.
+#[test]
+fn a_part_shorter_than_it_declares_is_refused_from_a_file() {
+    let mut z = zip_of(&[("a.xml", b"<a/>".to_vec()), ("b.xml", b"<b/>".to_vec())]);
+    let mut patched = 0;
+    for sig in [[0x50u8, 0x4B, 0x01, 0x02], [0x50, 0x4B, 0x03, 0x04]] {
+        if let Some(pos) = z.windows(4).position(|w| w == sig) {
+            let off = if sig[2] == 1 { pos + 24 } else { pos + 22 };
+            z[off..off + 4].copy_from_slice(&10u32.to_le_bytes());
+            patched += 1;
+        }
+    }
+    assert_eq!(patched, 2, "a.xml declares more than it holds");
+    let mut lazy = LazyPackage::open(&z, &LIMITS).unwrap();
+    assert_eq!(lazy.read("a.xml"), Ok(Some(b"<a/>".to_vec())));
+    assert!(lazy.read("b.xml").unwrap().is_some());
+    let mut file = SeekablePackage::open(Cursor::new(&z), &LIMITS, INDEX).unwrap();
+    assert!(matches!(file.read("a.xml"), Err(Error::Zip(_))));
+    assert!(file.read("b.xml").is_err(), "the refused part ended the running total");
+    let mut file = SeekablePackage::open(Cursor::new(&z), &LIMITS, INDEX).unwrap();
+    assert!(file.read_optional_limited("a.xml", 64).is_err());
+    assert!(file.read("b.xml").unwrap().is_some(), "an optional read costs only its allowance");
 }

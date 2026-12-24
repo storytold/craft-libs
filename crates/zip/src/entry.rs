@@ -78,7 +78,12 @@ pub(crate) fn is_directory_record(name: &[u8], host: u8, external_attributes: u3
 
 /// [`is_directory_record`] for an entry of a parsed archive.
 pub(crate) fn zip_file_is_dir<R: std::io::Read + ?Sized>(file: &zip::read::ZipFile<'_, R>) -> bool {
-    let host = match file.system() {
+    is_directory_entry(file.name_raw(), file.system(), file.external_attributes())
+}
+
+/// [`is_directory_record`] for a central-directory record's name, host system and attributes.
+pub(crate) fn is_directory_entry(name: &[u8], system: zip::System, external_attributes: u32) -> bool {
+    let host = match system {
         zip::System::Dos => 0,
         zip::System::Unix => 3,
         zip::System::WindowsNTFS => 10,
@@ -86,7 +91,7 @@ pub(crate) fn zip_file_is_dir<R: std::io::Read + ?Sized>(file: &zip::read::ZipFi
         zip::System::OsDarwin => 19,
         _ => u8::MAX,
     };
-    is_directory_record(file.name_raw(), host, file.external_attributes())
+    is_directory_record(name, host, external_attributes)
 }
 
 /// An archive of one empty stored entry named `name`, with its central record's host byte and
