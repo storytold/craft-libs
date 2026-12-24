@@ -718,10 +718,11 @@ fn a_content_tall_flyout_ignores_the_docked_height_that_its_docked_group_keeps()
 }
 
 /// A panel that asks for a flyout wider than its column opens one that wide, while another panel of the same group keeps
-/// the column's width; a width the user gave the group wins over both, and a width that is no width asks for nothing.
+/// the column's width, also when the asking panel's least width is over it; a width the user gave the group wins over
+/// both, and a width that is no width asks for nothing.
 #[trial]
 fn a_panel_can_ask_for_the_width_its_flyout_opens_with() {
-    let width_of = |name: &'static str, asked: Option<f32>, given: Option<f32>| {
+    let width_at = |name: &'static str, asked: Option<f32>, given: Option<f32>, least: f32| {
         let shown = Rc::new(Cell::new(None));
         let (seen, open) = (Rc::clone(&shown), Cell::new(None));
         let mut fixture = Fixture::new(move |ui| {
@@ -729,7 +730,7 @@ fn a_panel_can_ask_for_the_width_its_flyout_opens_with() {
             group.flyout_width = given;
             let column = Column::new(vec![group]);
             let spec = |panel: &u8| match (panel, asked) {
-                (0, Some(width)) => PanelSpec::new("Swatches").flyout_width(width).limits(SizeLimits::at_least(Vec2::new(LEAST, 0.0))),
+                (0, Some(width)) => PanelSpec::new("Swatches").flyout_width(width).limits(SizeLimits::at_least(Vec2::new(least, 0.0))),
                 (0, None) => PanelSpec::new("Swatches"),
                 _ => PanelSpec::new("Brushes"),
             };
@@ -752,10 +753,14 @@ fn a_panel_can_ask_for_the_width_its_flyout_opens_with() {
         shown.get().expect("the flyout is open").width()
     };
     const LEAST: f32 = 120.0;
+    let width_of = |name, asked, given| width_at(name, asked, given, LEAST);
     let column = width_of("Swatches", None, None);
     let wide = column + 80.0;
     assert!(near(width_of("Swatches", Some(wide), None), wide), "the flyout opens as wide as its panel asks");
     assert!(near(width_of("Brushes", Some(wide), None), column), "the other panel of the group keeps the column's width");
+    let over = column + 30.0;
+    assert!(near(width_at("Brushes", Some(wide), None, over), column), "nor does the asking panel's least width widen it");
+    assert!(near(width_at("Swatches", Some(over - 10.0), None, over), over), "a panel's least width holds in its own flyout");
     assert!(near(width_of("Swatches", Some(column - 40.0), None), column), "a narrower ask leaves the column's width");
     assert!(near(width_of("Swatches", Some(wide), Some(column + 30.0)), column + 30.0), "the width the user gave wins");
     assert!(near(width_of("Swatches", Some(wide), Some(1.0)), LEAST), "a width given stays at least the panel's least");

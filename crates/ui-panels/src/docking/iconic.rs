@@ -14,8 +14,8 @@ use crate::buttons::{ActiveLook, IconButton};
 use crate::contract::overlay::{Anchor, PlacementKind};
 use crate::contract::{
     Access, Bind, BindMut, BodyCx, Common, Component, Container, ContainerProps, Cx, Edit as _, EditResponse, HeaderEdge, HeaderParts, HeaderRegion,
-    MeasureCx, Name, Outcome, OverlayUi, Overlays as _, Pad, PaintUi, PartsCx, Pointer as _, Props as _, Role, ShowContainer as _, Sizing,
-    WordSetCx as _,
+    MeasureCx, Name, Outcome, OverlayUi, Overlays as _, Pad, PaintUi, PartsCx, Pointer as _, Props as _, Role, ShowContainer as _, SizeLimits,
+    Sizing, WordSetCx as _,
 };
 use crate::menu::{GroupItem, Menu, MenuWords, PanelMenu, PanelRow};
 use crate::primitives::TextRun;
@@ -630,8 +630,9 @@ impl<'a, P: Value + Hash + Debug + 'static> IconicColumn<'a, P> {
 
     /// The flyout of the cell `at` beside `column`, inside `bounds`, on the screen side `right` of the column: its top
     /// is the top of its group's icons shifted by the group's saved offset and kept inside the bounds, its width the
-    /// group's flyout width else `expanded` or the shown panel's wider [`PanelSpec::flyout_width`], its height the group's own else what its panels ask for, and neither is
-    /// less than `least`, nor the width less than the least width of a shown panel that sets a flyout width.
+    /// group's flyout width else `expanded` or the shown panel's wider [`PanelSpec::flyout_width`], its height the
+    /// group's own else what its panels ask for, and neither is less than `least`, nor the width less than the least
+    /// width of a shown panel that sets a flyout width.
     fn flyout_plan(
         &self,
         at: usize,
@@ -954,7 +955,13 @@ impl<P: Value + Hash + Debug + 'static> Component for IconicColumn<'_, P> {
             return;
         }
         let least = Vec2::new(sizes.least_pane, sizes.strip + sizes.least).min(bounds.size());
-        let expanded = sizes.expanded_width(self.column, self.spec);
+        // A panel that asks for its flyout's width does not widen the flyouts of the column's other panels: its own
+        // limits hold in its own flyout (`flyout_plan`).
+        let others = |panel: &P| {
+            let spec = (self.spec)(panel);
+            if spec.flyout_width.is_some() { spec.limits(SizeLimits::default()) } else { spec }
+        };
+        let expanded = sizes.expanded_width(self.column, &others);
         let plans: Vec<Option<FlyoutPlan<P>>> =
             (0..self.flat().len()).map(|at| self.flyout_plan(at, column, bounds, right, (expanded, least), &sizes)).collect();
         let Some(view) = self.view.as_mut() else { return };
