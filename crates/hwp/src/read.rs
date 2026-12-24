@@ -9,7 +9,7 @@
 //! through one converter. Where the specification and real files disagree, the comment says what the
 //! files showed.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use craft_hwpx::owpml::{Binary, Element};
 
@@ -559,10 +559,14 @@ pub(crate) fn open(bytes: &[u8]) -> Result<Rebuilt> {
         };
         data_of.insert(it.href.as_str(), data);
     }
-    // an item whose stream is missing is left out: the picture referring to it has no image
+    // an item whose stream is missing is left out: the picture referring to it has no image.
+    // Items naming one stream (by name and by number, or repeated records) share its entry: the
+    // package keeps the first one's bytes, so the others carry none rather than a copy each.
+    let found: HashSet<&str> = data_of.keys().copied().collect();
     let binaries = items
         .iter()
-        .filter_map(|it| data_of.get(it.href.as_str()).map(|d| Binary { id: it.id.clone(), name: it.href.clone(), data: d.clone() }))
+        .filter(|it| found.contains(it.href.as_str()))
+        .map(|it| Binary { id: it.id.clone(), name: it.href.clone(), data: data_of.remove(it.href.as_str()).unwrap_or_default() })
         .collect();
     Ok(Rebuilt { header, sections, binaries })
 }
