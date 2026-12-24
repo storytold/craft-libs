@@ -60,9 +60,10 @@ pub(super) fn keep_ground(ctx: &Context, canvas: Id, ground: Ground, look: &Surr
     });
 }
 
-/// Keeps the outline a picture on `canvas` painted after `mark`; `in_slot` when it moves into the picture slot.
-pub(super) fn keep_outline(ctx: &Context, canvas: Id, mark: PaintSlot, in_slot: bool) {
-    let shapes = mark.shapes_after(ctx);
+/// Keeps the outline a picture on `canvas` painted after `mark`; `in_slot` when it moves into the picture slot. A
+/// picture without an outline has no `mark`, and still counts as painted: the outline of the paint before is gone.
+pub(super) fn keep_outline(ctx: &Context, canvas: Id, mark: Option<PaintSlot>, in_slot: bool) {
+    let shapes = mark.map(|mark| mark.shapes_after(ctx)).unwrap_or_default();
     let pass = ctx.cumulative_pass_nr();
     with_drawn(ctx, canvas, |drawn| {
         // A canvas without a pasteboard never hands its outlines on, so they are dropped here.

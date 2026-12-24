@@ -10,7 +10,7 @@ use craft_ui::runtime::env::RootEnv;
 use craft_ui::style::{DataColor, StyleCx, SurroundLook};
 use craft_ui::testing::{Fixture, trial};
 use egui::{Color32, Pos2, vec2};
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 const PAGE: Rect = Rect::new(0.0, 0.0, 120.0, 90.0);
@@ -145,6 +145,37 @@ fn the_outline_of_the_picture_shows_on_the_pixel_beside_the_page() {
     let away = show(Setup { outlined: true, ..PLAIN }).at(-10.0, 45.0).unwrap();
     assert_ne!(beside(true), away, "the line is drawn just outside the page");
     assert_eq!(beside(false), away, "without it the surround shows there");
+}
+
+#[trial]
+fn an_outline_turned_off_is_gone_from_a_sample_in_the_same_pass() {
+    let outlined = Rc::new(Cell::new(true));
+    // The colour beside the page and away from it, sampled after the canvas's body in every pass.
+    let samples = Rc::new(RefCell::new(Vec::new()));
+    let (on, seen) = (Rc::clone(&outlined), Rc::clone(&samples));
+    let mut fixture = Fixture::new(move |ui| {
+        let view = CanvasView::new(ui.available_rect_before_wrap(), Point::new(60.0, 45.0), 1.0);
+        let shown = Canvas::new("Document").view(view).show(ui, |ui, body| {
+            Pasteboard::new("Pasteboard", &[PageFrame::new(PAGE)]).border(PageBorder::None).show_at(ui, body.rect);
+            let picture = |name| RasterDisplay::painted(name, PixelSize::new(120, 90), AppPaint::new(|_, _| {})).picture();
+            let page = picture("Picture");
+            if on.get() { page.outlined() } else { page }.show_at(ui, body.rect);
+            // A second picture, never outlined, leaves the first one's outline alone.
+            picture("Overlay").show_at(ui, body.rect);
+        });
+        let space = shown.space.expect("the canvas published its space");
+        let at = |x| space.surround_color_at(ui.ctx(), space.view.to_screen(Point::new(x, 45.0)));
+        seen.borrow_mut().push((at(-0.5), at(-10.0)));
+    });
+    fixture.room(vec2(400.0, 300.0)).settle();
+    let (beside, away) = *samples.borrow().last().expect("a pass ran");
+    assert_ne!(beside, away, "the outline shows beside the page");
+
+    outlined.set(false);
+    samples.borrow_mut().clear();
+    fixture.frame(Vec::new());
+    let samples = samples.borrow();
+    assert!(!samples.is_empty() && samples.iter().all(|&(beside, now)| beside == away && now == away), "{samples:?}, the surround is {away:?}");
 }
 
 #[trial]
