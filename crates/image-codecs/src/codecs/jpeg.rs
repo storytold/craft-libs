@@ -294,13 +294,18 @@ fn photoshop_ends_mid_block(resources: &[u8], walked: &mut usize) -> bool {
 /// The markers are found as it finds them: any byte but 0x00 and 0xFF after a 0xFF, whatever
 /// stands between the segments, where [`scan_metadata`] stops at the first stray byte. None of the
 /// metadata is copied.
-///
-/// zune-jpeg 0.5.15 reads five bytes of an APP0 that holds four, and later releases read four. Where
-/// the two lead to different frames, this is the one that takes more.
 fn frame_coefficients(b: &[u8]) -> Vec<u64> {
-    let [four, five] = [0, 1].map(|extra| walk_to_frame(b, extra));
-    if five.iter().sum::<u64>() > four.iter().sum() { five } else { four }
+    walk_to_frame(b, *SHORT_APP0_OVERREAD)
 }
+
+/// How many bytes past an APP0 that holds four `zune-jpeg` reads: 0.5.15 reads one, and so misses a
+/// marker right after it, and later releases read none. Found by whether it sees such a frame header.
+static SHORT_APP0_OVERREAD: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| {
+    let app0 = [0xFF, 0xD8, 0xFF, 0xE0, 0, 6, 0, 0, 0, 0];
+    let frame_and_scan = [0xFF, 0xC0, 0, 11, 8, 0, 1, 0, 1, 1, 1, 0x11, 0, 0xFF, 0xDA, 0, 8, 1, 1, 0, 0, 63, 0];
+    let file = [&app0[..], &frame_and_scan].concat();
+    usize::from(zune_jpeg::JpegDecoder::new(ZCursor::new(&file[..])).decode_headers().is_err())
+});
 
 /// [`frame_coefficients`], for a decoder that reads `extra` bytes past an APP0 that holds four.
 fn walk_to_frame(b: &[u8], extra: usize) -> Vec<u64> {
@@ -1537,12 +1542,33 @@ mod tests {
         let decoded = |file: &[u8]| decode(file, &Limits::default());
         assert_eq!(decoded(&file).unwrap().dimensions(), (40, 24));
         assert_eq!(refusal::count(|| decoded(&file)), refusal::count(|| decoded(&progressive)));
+    }
 
-        // After an APP0 of four bytes zune-jpeg 0.5.15 misses the next marker, and reads the frame
-        // inside that APP1 rather than the one after it, which later releases read.
-        let held = (progressive.len() as u16).to_be_bytes();
-        let file = [&[0xFF, 0xD8, 0xFF, 0xE0, 0, 6, 0, 0, 0, 0, 0xFF, 0xE1][..], &held, &progressive[2..], &small[..23]].concat();
-        assert_eq!(frame_coefficients(&file), frame_coefficients(&progressive));
+    /// After an APP0 of four bytes zune-jpeg 0.5.15 misses the next marker, and reads the picture inside
+    /// that APP1 rather than the one after it, which 0.5.17 reads. The coefficients are those of the
+    /// picture the decoder takes, whichever of the two needs more.
+    #[test]
+    fn the_coefficients_after_a_short_app0_are_those_of_the_picture_decoded() {
+        use crate::options::refusal;
+        let written = |width: u16, progressive| {
+            let mut out = Vec::new();
+            let mut enc = jpeg_encoder::Encoder::new(&mut out, 90);
+            enc.set_progressive(progressive);
+            enc.encode(&vec![90; usize::from(width) * 24 * 3], width, 24, jpeg_encoder::ColorType::Rgb).unwrap();
+            out
+        };
+        let (baseline, progressive) = (written(16, false), written(40, true));
+        let validated = |file: &[u8]| validate_jpeg_rgba8(file, 40 * 24);
+        for [inside, after] in [[&baseline, &progressive], [&progressive, &baseline]] {
+            // An APP1's length counts its own two bytes, as many as the SOI left out.
+            let length = (inside.len() as u16).to_be_bytes();
+            let file = [&[0xFF, 0xD8, 0xFF, 0xE0, 0, 6, 0, 0, 0, 0, 0xFF, 0xE1][..], &length, &inside[2..], &after[2..]].concat();
+            let mut decoder = zune_jpeg::JpegDecoder::new(ZCursor::new(&file[..]));
+            decoder.decode_headers().unwrap();
+            let taken = if decoder.info().unwrap().width == 40 { &progressive } else { &baseline };
+            assert_eq!(frame_coefficients(&file), frame_coefficients(taken));
+            assert_eq!(refusal::count(|| validated(&file)), refusal::count(|| validated(taken)));
+        }
     }
 
     /// The coefficients to make room for are those of the frame before the scan, found past metadata
@@ -1559,10 +1585,13 @@ mod tests {
         // Metadata that holds a frame header is not one; 0xFF 0x00 is no marker.
         let thumbnail = [&[0xFF, 0xE1, 0, 21][..], &frame(0xC0)].concat();
         let short_app0 = [0xFF, 0xE0, 0, 6, 0, 0, 0, 0];
-        for before in [&[][..], &exif, &thumbnail, &short_app0, &[0], &[0xFF], &[7, 0xFF, 0]] {
+        for before in [&[][..], &exif, &thumbnail, &[0], &[0xFF], &[7, 0xFF, 0]] {
             let held = frame_coefficients(&file(&[before, &frame(0xC2), &scan]));
             assert_eq!(held, [4 * block, block, block], "after {before:?}");
         }
+        let after_short_app0 = file(&[&short_app0, &frame(0xC2), &scan]);
+        assert_eq!(walk_to_frame(&after_short_app0, 0), [4 * block, block, block]);
+        assert!(walk_to_frame(&after_short_app0, 1).is_empty(), "the frame's marker is missed");
         // One component sampled 4 × 4 still has one block for each 8 × 8 pixels of whole MCUs.
         let gray = [0xFF, 0xC2, 0, 11, 8, 0, 64, 0, 64, 1, 1, 0x44, 0];
         assert_eq!(frame_coefficients(&file(&[&gray, &scan])), [8 * 8 * block]);
