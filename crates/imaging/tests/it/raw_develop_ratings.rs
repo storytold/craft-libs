@@ -7,7 +7,7 @@ use std::rc::Rc;
 use craft_imaging::ui::raw_develop::{RawDevelopEvent, RawDevelopWorkspace, RawFilmItem, RawLabel, RawTarget};
 use craft_ui::dialog::{DialogHost, FullWindowWorkspace as _, HostedWorkspace, StackDialog as _, dialog_id};
 use craft_ui::runtime::access::Role;
-use craft_ui::testing::{Fixture, pointer, trial};
+use craft_ui::testing::{Fixture, Target, pointer, trial};
 use egui::{Key, Modifiers, Vec2};
 use serde_json::json;
 
@@ -34,6 +34,16 @@ fn tile_name(fixture: &Fixture, name: &str) -> String {
         .filter_map(|key| tree.name_of(key).map(str::to_owned))
         .find(|text| text.starts_with(name) && text != name)
         .unwrap_or_default()
+}
+
+/// The open menu's row `name`: the bar under the preview has buttons of the same names.
+fn menu_row(fixture: &Fixture, name: &str) -> Target {
+    let tree = fixture.tree();
+    [Role::MENU_ITEM, Role::MENU_ITEM_CHECK_BOX, Role::MENU_ITEM_RADIO]
+        .into_iter()
+        .flat_map(|role| fixture.by_role(role))
+        .find(|target| tree.name_of(target.node) == Some(name))
+        .expect("the menu's row")
 }
 
 #[trial]
@@ -96,7 +106,7 @@ fn with_several_photos_selected_a_key_marks_each_of_them() {
     fixture.idle(4);
     let events = host.borrow_mut().get_mut::<Hosted>().map(Hosted::take_events).unwrap_or_default();
     assert!(!events.iter().any(|event| matches!(event, RawDevelopEvent::Show(_))), "the right-click shows no other photo: {events:?}");
-    let reject = fixture.by_label("Set as Reject").expect("the menu's Set as Reject");
+    let reject = menu_row(&fixture, "Set as Reject");
     fixture.click(&reject).idle(4);
     let rejected = photos(&host);
     assert!(rejected.len() == 2 && rejected.iter().all(|photo| photo.rejected), "both selected photos are rejected: {rejected:?}");
@@ -154,7 +164,7 @@ fn the_filmstrip_menu_sets_a_rating_and_a_label() {
     fixture.idle(4);
     let label = fixture.by_label("Set Label").expect("the menu's Set Label");
     fixture.click(&label).idle(4);
-    let second = fixture.by_label("Second").expect("Set Label's rows");
+    let second = menu_row(&fixture, "Second");
     fixture.click(&second).idle(4);
     assert_eq!(photos(&host)[0].label, Some(RawLabel::Second), "the row labels the photo");
 }
@@ -196,4 +206,39 @@ fn a_label_reads_from_its_name_or_its_colour() {
     for label in RawLabel::ALL {
         assert_eq!(RawLabel::from_xmp(label.xmp_name()), Some(label), "{label:?} reads back what it writes");
     }
+}
+
+#[trial]
+fn the_bar_under_the_preview_sets_and_clears_the_shown_photos_colour_label() {
+    let (host, mut fixture) = opened(RawTarget::OpenRaw);
+    let review = fixture.by_label("Review").expect("the blue label's toggle");
+    let canvas = fixture.by_role(Role::CANVAS).into_iter().next().expect("the preview");
+    assert!(review.rect.min.y >= canvas.rect.max.y - 1.0, "the labels sit under the preview");
+    fixture.click(&review).idle(4);
+    assert_eq!(photos(&host)[0].label, Some(RawLabel::Review));
+    assert_eq!(photos(&host)[1].label, None, "the photo not selected keeps its label");
+    let review = fixture.by_label("Review").expect("the toggle");
+    fixture.click(&review).idle(4);
+    assert_eq!(photos(&host)[0].label, None, "the label the photo has takes it off");
+
+    let (_, fixture) = opened(RawTarget::Filter);
+    assert!(fixture.by_label("Review").is_none(), "a filter has no labels");
+}
+
+#[trial]
+fn the_bar_under_the_preview_rejects_and_restores_the_shown_photo() {
+    let (host, mut fixture) = opened(RawTarget::OpenRaw);
+    let reject = fixture.by_label("Set as Reject").expect("the reject button beside the stars");
+    let canvas = fixture.by_role(Role::CANVAS).into_iter().next().expect("the preview");
+    assert!(reject.rect.min.y >= canvas.rect.max.y - 1.0, "the button sits under the preview");
+    fixture.click(&reject).idle(4);
+    let marked = photos(&host);
+    assert!(marked[0].rejected && !marked[0].delete, "rejected, not marked for deletion");
+    assert!(!marked[1].rejected);
+    let reject = fixture.by_label("Set as Reject").expect("the button");
+    fixture.click(&reject).idle(4);
+    assert!(!photos(&host)[0].rejected, "a second press takes it back");
+
+    let (_, fixture) = opened(RawTarget::Filter);
+    assert!(fixture.by_label("Set as Reject").is_none(), "a filter has nothing to reject");
 }
