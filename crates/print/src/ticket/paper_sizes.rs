@@ -41,7 +41,7 @@ pub(crate) fn paper_sizes(capabilities: &str, default_ticket: impl FnOnce() -> O
         .filter(|n| n.has_tag_name((NS_PSF, "Option")))
         .filter_map(|option| {
             let sides = (side(option, WIDTH)?, side(option, HEIGHT)?);
-            let (size, custom) = match sides {
+            let ((width, height), custom) = match sides {
                 (Side::Fixed(width), Side::Fixed(height)) => ((width, height), false),
                 (width, height) => {
                     let size = (*set)?;
@@ -56,7 +56,6 @@ pub(crate) fn paper_sizes(capabilities: &str, default_ticket: impl FnOnce() -> O
                     (size, true)
                 }
             };
-            let (width, height) = listed(size)?;
             let key = option.attribute("name").map(|name| shown(&expanded(option, name).1)).unwrap_or_default();
             let name = display_name(option)
                 .or_else(|| (!key.is_empty()).then(|| key.clone()))
@@ -69,29 +68,29 @@ pub(crate) fn paper_sizes(capabilities: &str, default_ticket: impl FnOnce() -> O
 }
 
 /// The size of the paper `ticket` chooses, in micrometres; `None` when a side is missing or is not
-/// a size [`listed`] takes.
+/// one that is [`listed`].
 fn ticket_paper(ticket: &str) -> Option<(u32, u32)> {
     let document = crate::xml::parse(ticket).ok()?;
     let media = document.root_element().children().find(|n| n.has_tag_name((NS_PSF, "Feature")) && named(*n, "PageMediaSize"))?;
     let side = |keywords: [&str; 2]| keywords.into_iter().find_map(|keyword| integer(&document, media, "ScoredProperty", keyword));
-    listed((side(WIDTH)?, side(HEIGHT)?))
+    Some((side(WIDTH).filter(listed)?, side(HEIGHT).filter(listed)?))
 }
 
-/// `size` when each side is over zero and at most [`MAX_SIDE`].
-fn listed(size: (u32, u32)) -> Option<(u32, u32)> {
-    let side = 1..=MAX_SIDE;
-    (side.contains(&size.0) && side.contains(&size.1)).then_some(size)
+/// Whether a side of `um` micrometres is over zero and at most [`MAX_SIDE`].
+fn listed(um: &u32) -> bool {
+    (1..=MAX_SIDE).contains(um)
 }
 
 /// The side of `option` that one of `keywords` names; `None` when it has none, or a value that is
-/// not a whole number of zero or more.
+/// not a whole number or not [`listed`]. A roll's fixed side is refused here, before
+/// [`PAPER_TOLERANCE`] compares it with the ticket's.
 fn side(option: Node<'_, '_>, keywords: [&str; 2]) -> Option<Side> {
     let property = option.children().find(|n| n.has_tag_name((NS_PSF, "ScoredProperty")) && keywords.iter().any(|keyword| named(*n, keyword)))?;
     if property.children().any(|n| n.has_tag_name((NS_PSF, "ParameterRef"))) {
         return Some(Side::Parameter);
     }
     let value = property.children().find(|n| n.has_tag_name((NS_PSF, "Value")))?;
-    value.text()?.trim().parse().ok().map(Side::Fixed)
+    value.text()?.trim().parse().ok().filter(listed).map(Side::Fixed)
 }
 
 /// The name the driver shows for `option`; `None` when it has none or a blank one.

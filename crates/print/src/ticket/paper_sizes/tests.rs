@@ -112,6 +112,30 @@ fn a_roll_with_one_fixed_side_is_listed_only_when_the_ticket_is_for_that_width()
     assert_eq!(listed_from(&roll, Some(cut)), [("Roll62".into(), 62_000, 100_000, true)]);
 }
 
+/// Fails when a roll's fixed side is compared with the ticket's before it is checked itself: a side
+/// of zero or over 200 inches is within the tolerance of a ticket's side that is neither.
+#[trial]
+fn a_roll_whose_fixed_side_is_no_listed_size_is_left_out() {
+    for (fixed, set) in [("5080001", "5080000"), ("0", "250")] {
+        let wide = option("v:Roll", "Roll", &(value("MediaSizeWidth", fixed) + &reference("MediaSizeHeight")));
+        let tall = option("v:Roll", "Roll", &(reference("MediaSizeWidth") + &value("MediaSizeHeight", fixed)));
+        let sized = |width, height| ticket(&custom(), &[("MediaSizeWidth", width), ("MediaSizeHeight", height)]);
+        assert!(listed_from(&wide, Some(sized(set, "100000"))).is_empty(), "a width of {fixed}");
+        assert!(listed_from(&tall, Some(sized("100000", set))).is_empty(), "a height of {fixed}");
+        // The ticket's own size is one that is listed.
+        assert_eq!(listed_from(&custom(), Some(sized(set, "100000"))).len(), 1, "a ticket {set} wide");
+    }
+}
+
+/// Fails when a roll's fixed side must equal the ticket's to the micrometre.
+#[trial]
+fn a_roll_whose_fixed_side_rounds_differently_in_the_ticket_is_listed() {
+    let roll = option("v:Roll62", "62 mm", &(value("MediaSizeWidth", "62000") + &reference("MediaSizeHeight")));
+    let sized = |width| ticket(&custom(), &[("MediaSizeWidth", width), ("MediaSizeHeight", "100000")]);
+    assert_eq!(listed_from(&roll, Some(sized("61750"))), [("Roll62".into(), 61_750, 100_000, true)]);
+    assert!(listed_from(&roll, Some(sized("61749"))).is_empty());
+}
+
 /// Fails when the 1 inch minimum of `printer_papers` applies, a repeated paper is merged, or an
 /// option without two usable sides is listed.
 #[trial]

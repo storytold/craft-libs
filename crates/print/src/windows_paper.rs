@@ -43,7 +43,8 @@ pub struct WindowsPaperSize {
     /// Sheet height in micrometres, in the driver's orientation.
     pub height: u32,
     /// Whether this is a custom size of the driver's, whose sides are settings. It has the size of
-    /// the paper in the user's default settings: the size set there for this paper, or the size of
+    /// the paper in the user's default settings (Printing Preferences, or the printer's defaults
+    /// when Windows gives none for the user): the size set there for this paper, or the size of
     /// another paper when the settings choose that one.
     pub custom: bool,
 }
@@ -177,7 +178,7 @@ pub fn windows_paper_catalog(printer: &str) -> Option<WindowsPaperCatalog> {
 /// List every paper size of one Windows queue's driver, in the driver's order and with repeats:
 /// sides under 1 inch are included, and no margins are read. A custom size
 /// ([`WindowsPaperSize::custom`]) has the size the user's default settings give, so it takes a
-/// second query of the driver; it is left out when those settings can't be read.
+/// second query of the driver; it is left out when the driver gives no ticket for those settings.
 /// Left out as well are papers with a side that is missing, zero, negative or over 200 inches, and
 /// papers past the first 1024.
 /// This is synchronous. Call it off the UI thread, since a driver can hold the query.

@@ -259,8 +259,11 @@ pub(crate) fn paper_sizes(name: &str) -> Option<Vec<crate::WindowsPaperSize>> {
     ticket::paper_sizes::paper_sizes(std::str::from_utf8(&xml).ok()?, || {
         let ticket = {
             let _provider = print_ticket_provider();
-            // The Printing Preferences of this user, else the printer's own defaults.
-            PrintTicket::user_default(&device).or_else(|_| PrintTicket::default_for(&device)).ok()?
+            // This user's Printing Preferences, or the printer's defaults when Windows gives none for
+            // the user (winprint makes that choice). An error here is the driver not answering for
+            // those settings. The custom size is then left out: `default_for` could give the size
+            // of other settings.
+            PrintTicket::user_default(&device).ok()?
         };
         String::from_utf8(ticket.get_xml().to_vec()).ok()
     })
