@@ -16,7 +16,7 @@ use zune_core::options::DecoderOptions;
 use zune_jpeg::JpegDecoder;
 
 use crate::Format;
-use crate::codecs::jpeg::{decode_samples, frame_coefficients, scan_too_short};
+use crate::codecs::jpeg::{decode_samples, scan_too_short};
 use crate::error::CodecError;
 use crate::image::{ChannelLayout, Image, SampleType};
 use crate::options::Limits;
@@ -79,7 +79,7 @@ pub fn decode_jpeg_inks(bytes: &[u8], limits: &Limits) -> Result<Image, CodecErr
     d.set_options(DecoderOptions::default().jpeg_set_out_colorspace(space));
     // zune-jpeg 0.5 asserts on some subsampled four-component frames whose first component isn't
     // the largest (a scratch row too short for its upsampler): that is an error here, not a panic.
-    let mut data = decode_samples(&mut d, &frame_coefficients(bytes), |e| CodecError::unsupported(Format::Jpeg, format!("inks: {e}")))?
+    let mut data = decode_samples(&mut d, bytes, |e| CodecError::unsupported(Format::Jpeg, format!("inks: {e}")))?
         .ok_or_else(|| CodecError::unsupported(Format::Jpeg, "inks: zune-jpeg failed on this file"))?;
     for p in data.as_chunks_mut::<4>().0 {
         if space == ColorSpace::YCCK {

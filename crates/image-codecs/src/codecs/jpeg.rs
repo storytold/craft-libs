@@ -107,21 +107,25 @@ fn validate_jpeg_rgba8_with_panic_policy(bytes: &[u8], max_pixels: u64, panic_ab
 /// `zune-jpeg` allocates those buffers itself and unchecked, and a refused allocation there ends
 /// the process. Another thread can still take the memory in between.
 fn check_room(held: &[u64]) -> Result<(), CodecError> {
-    let room = |&bytes: &u64| alloc_empty::<u8>(usize::try_from(bytes).unwrap_or(usize::MAX));
-    held.iter().map(room).collect::<Result<Vec<_>, _>>().map(drop)
+    let Some((&bytes, rest)) = held.split_first() else { return Ok(()) };
+    let room = alloc_empty::<u8>(usize::try_from(bytes).unwrap_or(usize::MAX))?;
+    // The compiler may leave out an allocation nothing uses, and its refusal with it.
+    std::hint::black_box(&room);
+    // `room` is held until there is room for the others too.
+    check_room(rest)
 }
 
-/// The samples of the frame whose headers `dec` has read, decoded into a buffer allocated
-/// fallibly. `held` is the file's [`frame_coefficients`], for which there must be room as
-/// well. `None` when `zune-jpeg` panics on the frame; its errors go through `map`.
+/// The samples of the frame whose headers `dec` has read from `file`, decoded into a buffer
+/// allocated fallibly. There must be room for its [`frame_coefficients`] as well. `None` when
+/// `zune-jpeg` panics on the frame; its errors go through `map`.
 pub(crate) fn decode_samples(
     dec: &mut zune_jpeg::JpegDecoder<ZCursor<&[u8]>>,
-    held: &[u64],
+    file: &[u8],
     map: impl Fn(zune_jpeg::errors::DecodeErrors) -> CodecError,
 ) -> Result<Option<Vec<u8>>, CodecError> {
     let size = dec.output_buffer_size().ok_or_else(|| err("the frame has no size"))?;
     let mut out = alloc_zeroed::<u8>(size)?;
-    check_room(held)?;
+    check_room(&frame_coefficients(file))?;
     match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| dec.decode_into(&mut out))) {
         Ok(decoded) => decoded.map(|()| Some(out)).map_err(map),
         Err(_) => Ok(None),
@@ -286,10 +290,56 @@ fn photoshop_ends_mid_block(resources: &[u8], walked: &mut usize) -> bool {
     }
 }
 
-/// Calls `each` with the marker and the contents of every segment of `b` before its first scan, up
-/// to the first one that cannot be followed. The number of components in that scan, when the walk
-/// reaches it.
-fn walk_segments<'a>(b: &'a [u8], mut each: impl FnMut(u8, &'a [u8])) -> Option<u8> {
+/// The [`component_coefficients`] of the frame of `b`, a file whose headers `zune-jpeg` has read.
+/// The markers are found as it finds them: any byte but 0x00 and 0xFF after a 0xFF, whatever
+/// stands between the segments, where [`scan_metadata`] stops at the first stray byte. None of the
+/// metadata is copied.
+///
+/// zune-jpeg 0.5.15 reads five bytes of an APP0 that holds four, and later releases read four. Where
+/// the two lead to different frames, this is the one that takes more.
+fn frame_coefficients(b: &[u8]) -> Vec<u64> {
+    let [four, five] = [0, 1].map(|extra| walk_to_frame(b, extra));
+    if five.iter().sum::<u64>() > four.iter().sum() { five } else { four }
+}
+
+/// [`frame_coefficients`], for a decoder that reads `extra` bytes past an APP0 that holds four.
+fn walk_to_frame(b: &[u8], extra: usize) -> Vec<u64> {
+    let mut frame = None;
+    let (mut at, mut last) = (2, 0);
+    while let Some(&marker) = b.get(at) {
+        at += 1;
+        let after = std::mem::replace(&mut last, marker);
+        if after != 0xFF || matches!(marker, 0 | 0xFF) {
+            continue;
+        }
+        let Some(&[hi, lo]) = b.get(at..at + 2) else { break };
+        let end = at + usize::from(u16::from_be_bytes([hi, lo]));
+        let Some(seg) = b.get(at + 2..end) else { break };
+        match (marker, frame) {
+            (0xC0..=0xC2, _) => frame = Some((marker, seg)),
+            (0xDA, Some((marker, header))) => return component_coefficients(marker, header, seg.first().copied()),
+            _ => {}
+        }
+        at = if marker == 0xE0 && seg.len() == 4 { end + extra } else { end };
+    }
+    Vec::new()
+}
+
+/// Walk the marker segments up to SOS and collect metadata.
+pub(crate) fn scan_metadata(b: &[u8]) -> JpegMeta {
+    let mut m = JpegMeta::default();
+    let mut icc_parts: Vec<(u8, u8, &[u8])> = Vec::new();
+    // One resource block can be spread over consecutive APP13 segments; join them back. The
+    // segments after the first may repeat the identifier, or carry only the rest of the block.
+    let mut photoshop: Vec<u8> = Vec::new();
+    // Where in `photoshop` the first block not yet seen whole starts.
+    let mut photoshop_walked = 0usize;
+    // Whether the previous marker segment was a Photoshop APP13 one.
+    let mut after_photoshop = false;
+    let mut jfif_dpi = None;
+    // The first frame header and the number of components in the first scan.
+    let mut sof: Option<(u8, &[u8])> = None;
+    let mut scan_components = None;
     let mut i = 2;
     while i + 4 <= b.len() {
         if b[i] != 0xFF {
@@ -305,48 +355,14 @@ fn walk_segments<'a>(b: &'a [u8], mut each: impl FnMut(u8, &'a [u8])) -> Option<
             continue;
         }
         if marker == 0xDA || marker == 0xD9 {
-            return (marker == 0xDA).then(|| b.get(i + 4).copied()).flatten();
+            scan_components = (marker == 0xDA).then(|| b.get(i + 4).copied()).flatten();
+            break;
         }
         let len = u16::from_be_bytes([b[i + 2], b[i + 3]]) as usize;
         if len < 2 || i + 2 + len > b.len() {
             break;
         }
-        each(marker, &b[i + 4..i + 2 + len]);
-        i += 2 + len;
-    }
-    None
-}
-
-/// Whether the segment `seg` of `marker` is a frame header (SOFn) with its size and component count.
-fn is_frame_header(marker: u8, seg: &[u8]) -> bool {
-    matches!(marker, 0xC0..=0xCF) && !matches!(marker, 0xC4 | 0xC8 | 0xCC) && seg.len() >= 6
-}
-
-/// The [`component_coefficients`] of the first frame of `b`, from its markers alone: unlike
-/// [`scan_metadata`], it copies none of the metadata.
-pub(crate) fn frame_coefficients(b: &[u8]) -> Vec<u64> {
-    let mut frame = None;
-    let scan_components = walk_segments(b, |marker, seg| {
-        if frame.is_none() && is_frame_header(marker, seg) {
-            frame = Some((marker, seg));
-        }
-    });
-    frame.map_or_else(Vec::new, |(marker, seg)| component_coefficients(marker, seg, scan_components))
-}
-
-/// Walk the marker segments up to SOS and collect metadata.
-pub(crate) fn scan_metadata(b: &[u8]) -> JpegMeta {
-    let mut m = JpegMeta::default();
-    let mut icc_parts: Vec<(u8, u8, &[u8])> = Vec::new();
-    // One resource block can be spread over consecutive APP13 segments; join them back. The
-    // segments after the first may repeat the identifier, or carry only the rest of the block.
-    let mut photoshop: Vec<u8> = Vec::new();
-    // Where in `photoshop` the first block not yet seen whole starts.
-    let mut photoshop_walked = 0usize;
-    // Whether the previous marker segment was a Photoshop APP13 one.
-    let mut after_photoshop = false;
-    let mut jfif_dpi = None;
-    walk_segments(b, |marker, seg| {
+        let seg = &b[i + 4..i + 2 + len];
         let photoshop_part = match marker {
             0xED if seg.starts_with(PHOTOSHOP_HEADER) => Some(&seg[PHOTOSHOP_HEADER.len()..]),
             // Without the identifier, only the rest of a block cut short by the segment before.
@@ -383,10 +399,11 @@ pub(crate) fn scan_metadata(b: &[u8]) -> JpegMeta {
             0xE2 if seg.len() >= 14 && seg.starts_with(ICC_HEADER) => {
                 icc_parts.push((seg[12], seg[13], &seg[14..]));
             }
-            _ if is_frame_header(marker, seg) && m.frame.is_none() => {
+            0xC0..=0xCF if !matches!(marker, 0xC4 | 0xC8 | 0xCC) && seg.len() >= 6 && m.frame.is_none() => {
                 let h = u16::from_be_bytes([seg[1], seg[2]]) as u32;
                 let w = u16::from_be_bytes([seg[3], seg[4]]) as u32;
                 m.frame = Some((w, h, seg[5]));
+                sof = Some((marker, seg));
                 m.later_component_sampled_larger = later_component_sampled_larger(seg);
             }
             0xEE if seg.starts_with(b"Adobe") => {
@@ -397,8 +414,9 @@ pub(crate) fn scan_metadata(b: &[u8]) -> JpegMeta {
             }
             _ => {}
         }
-    });
-    m.held_coefficients = frame_coefficients(b).iter().sum();
+        i += 2 + len;
+    }
+    m.held_coefficients = sof.map_or(0, |(marker, seg)| component_coefficients(marker, seg, scan_components).iter().sum());
     m.dpi = photoshop_resolution(&photoshop)
         .filter(|&d| crate::resolution_probe::usable(d))
         .or_else(|| m.xmp.as_deref().and_then(xmp_resolution).filter(|&d| crate::resolution_probe::usable(d)))
@@ -763,7 +781,8 @@ pub(crate) fn decode(bytes: &[u8], limits: &Limits) -> Result<Image, CodecError>
     }
     let options = DecoderOptions::default().set_strict_mode(false).set_max_width(65535).set_max_height(65535);
     let stripped = without_extended_xmp(bytes);
-    let mut dec = zune_jpeg::JpegDecoder::new_with_options(ZCursor::new(stripped.as_deref().unwrap_or(bytes)), options);
+    let read = stripped.as_deref().unwrap_or(bytes);
+    let mut dec = zune_jpeg::JpegDecoder::new_with_options(ZCursor::new(read), options);
     dec.decode_headers().map_err(err)?;
     let (w, h) = dec.dimensions().ok_or_else(|| err("no dimensions"))?;
     let (w, h) = (w as u32, h as u32);
@@ -787,7 +806,7 @@ pub(crate) fn decode(bytes: &[u8], limits: &Limits) -> Result<Image, CodecError>
     dec.set_options(dec.options().jpeg_set_out_colorspace(out_cs));
     // zune-jpeg 0.5 asserts on some subsampled four-component frames whose first component isn't
     // the largest (its upsampler's scratch row is sized from that component): craft-jpeg reads them.
-    let Some(mut px) = decode_samples(&mut dec, &frame_coefficients(bytes), err)? else {
+    let Some(mut px) = decode_samples(&mut dec, read, err)? else {
         return decode_whole(bytes, limits, meta, end, scan_bytes);
     };
     let expected = w as usize * h as usize * layout.channels();
@@ -1483,21 +1502,52 @@ mod tests {
             out
         };
         let more_when_progressive = |components: u8, ty, read: &dyn Fn(&[u8]) -> Result<(), CodecError>| {
-            let [baseline, progressive] = [false, true].map(|p| {
-                let file = written(components, ty, p);
-                refusal::count(|| read(&file))
-            });
+            let [baseline, progressive] = [false, true].map(|p| written(components, ty, p));
+            // `zune-jpeg` also reads a frame that comes after stray bytes.
+            let stray = [&progressive[..2], &[0, 7], &progressive[2..]].concat();
+            let [baseline, progressive, stray] = [baseline, progressive, stray].map(|file| refusal::count(|| read(&file)));
             assert!(baseline > 0, "the pixels");
             // Each component's coefficients are a buffer of their own.
             assert_eq!(progressive, baseline + usize::from(components), "the coefficients");
+            assert_eq!(stray, progressive, "the coefficients after stray bytes");
         };
         more_when_progressive(4, jpeg_encoder::ColorType::Cmyk, &|b| crate::jpeg_inks::decode_jpeg_inks(b, &limits).map(drop));
         more_when_progressive(4, jpeg_encoder::ColorType::Cmyk, &|b| decode(b, &limits).map(drop));
         more_when_progressive(3, jpeg_encoder::ColorType::Rgb, &|b| validate_jpeg_rgba8(b, 40 * 24));
     }
 
-    /// The coefficients to make room for are those of the first frame, found past metadata segments
-    /// and before the scan; a file whose segments cannot be followed to a frame has none.
+    /// The coefficients are those of the frame `zune-jpeg` decodes from the file without its Extended
+    /// XMP, also where the whole file leads to another frame.
+    #[test]
+    fn the_coefficients_are_those_of_the_file_the_decoder_reads() {
+        use crate::options::refusal;
+        let mut progressive = Vec::new();
+        let mut enc = jpeg_encoder::Encoder::new(&mut progressive, 90);
+        enc.set_progressive(true);
+        enc.encode(&[90; 40 * 24 * 3], 40, 24, jpeg_encoder::ColorType::Rgb).unwrap();
+        // `zune-jpeg` reads a length after a restart marker. Here that is the next marker: 0xFFE1
+        // of the Extended XMP, up to the small frame after it, or, without the Extended XMP, 0xFFC0
+        // of that small frame, up to the progressive one.
+        let mut xmp = [&[0xFF, 0xE1][..], &(0xFFE1u16 - 2).to_be_bytes(), EXTENDED_XMP_HEADER].concat();
+        xmp.resize(0xFFE1, 0);
+        let mut small = vec![0xFF, 0xC0, 0, 11, 8, 0, 8, 0, 8, 1, 1, 0x11, 0, 0xFF, 0xDA, 0, 8, 1, 1, 0, 0, 63, 0];
+        small.resize(0xFFC0, 0);
+        let file = [&[0xFF, 0xD8, 0xFF, 0xD0][..], &xmp, &small, &progressive[2..]].concat();
+        assert!(frame_coefficients(&file).is_empty(), "the whole file leads to the small frame");
+        let decoded = |file: &[u8]| decode(file, &Limits::default());
+        assert_eq!(decoded(&file).unwrap().dimensions(), (40, 24));
+        assert_eq!(refusal::count(|| decoded(&file)), refusal::count(|| decoded(&progressive)));
+
+        // After an APP0 of four bytes zune-jpeg 0.5.15 misses the next marker, and reads the frame
+        // inside that APP1 rather than the one after it, which later releases read.
+        let held = (progressive.len() as u16).to_be_bytes();
+        let file = [&[0xFF, 0xD8, 0xFF, 0xE0, 0, 6, 0, 0, 0, 0, 0xFF, 0xE1][..], &held, &progressive[2..], &small[..23]].concat();
+        assert_eq!(frame_coefficients(&file), frame_coefficients(&progressive));
+    }
+
+    /// The coefficients to make room for are those of the frame before the scan, found past metadata
+    /// segments, fill bytes and stray bytes; a file whose segments cannot be followed to a frame has
+    /// none.
     #[test]
     fn frame_coefficients_are_read_past_the_metadata() {
         // Three components in a 16 × 16 progressive frame, the first sampled 2 × 2: one MCU.
@@ -1506,8 +1556,16 @@ mod tests {
         let exif = [&[0xFF, 0xE1, 0, 12][..], EXIF_HEADER, &[7; 4]].concat();
         let file = |parts: &[&[u8]]| [&[0xFF, 0xD8][..], &parts.concat()].concat();
         let block = 64 * 2;
-        let held = frame_coefficients(&file(&[&exif, &frame(0xC2), &frame(0xC0), &scan]));
-        assert_eq!(held, [4 * block, block, block]);
+        // Metadata that holds a frame header is not one; 0xFF 0x00 is no marker.
+        let thumbnail = [&[0xFF, 0xE1, 0, 21][..], &frame(0xC0)].concat();
+        let short_app0 = [0xFF, 0xE0, 0, 6, 0, 0, 0, 0];
+        for before in [&[][..], &exif, &thumbnail, &short_app0, &[0], &[0xFF], &[7, 0xFF, 0]] {
+            let held = frame_coefficients(&file(&[before, &frame(0xC2), &scan]));
+            assert_eq!(held, [4 * block, block, block], "after {before:?}");
+        }
+        // One component sampled 4 × 4 still has one block for each 8 × 8 pixels of whole MCUs.
+        let gray = [0xFF, 0xC2, 0, 11, 8, 0, 64, 0, 64, 1, 1, 0x44, 0];
+        assert_eq!(frame_coefficients(&file(&[&gray, &scan])), [8 * 8 * block]);
         assert!(frame_coefficients(&file(&[&frame(0xC0), &scan])).is_empty(), "a baseline frame in one scan");
         assert!(frame_coefficients(&file(&[&exif[..8], &frame(0xC2), &scan])).is_empty(), "a cut segment");
         assert!(frame_coefficients(&file(&[&scan, &frame(0xC2)])).is_empty(), "a frame after the scan");
