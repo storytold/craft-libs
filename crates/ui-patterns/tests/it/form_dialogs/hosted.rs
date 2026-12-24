@@ -160,6 +160,74 @@ fn an_ordinary_image_size_focuses_width() {
     assert_eq!(tree.name_of(tree.focused_key()), Some("Width"));
 }
 
+/// Image Size keeps which side was explicitly accepted while exposing whether that edit was constrained.
+#[trial]
+fn hosted_image_size_reports_constrained_single_side_edits() {
+    let ctx = egui::Context::default();
+    let mut host = DialogHost::new();
+    let id = host.open(image_size());
+    assert!(host.confirm_by_id(&ctx, id));
+    let answer = host.take::<HostedImageSize>().and_then(DialogResult::ok).expect("the untouched hosted dialog answers");
+    assert_eq!(answer.accepted_typed, None, "seeded dimensions do not imply an explicit axis edit");
+
+    for (axis, field, value) in [("width", true, 800.0), ("height", false, 450.0)] {
+        let ctx = egui::Context::default();
+        let mut host = DialogHost::new();
+        let id = host.open(image_size());
+        assert_eq!(host.set_json_field(&ctx, id, axis, json!(value)), Ok(()));
+        assert!(host.confirm_by_id(&ctx, id));
+        let answer = host.take::<HostedImageSize>().and_then(DialogResult::ok).expect("the hosted dialog answers");
+        let edit = answer.accepted_typed.expect("the changed dimension is the accepted typed side");
+        assert_eq!(edit.width, field);
+        assert!(edit.constrained, "the default linked edit is recorded as constrained");
+        assert!(answer.linked, "Image Size is still linked at acceptance");
+    }
+
+    // Typing while unlocked and relinking afterwards cannot turn two explicit dimensions into a constrained edit.
+    let ctx = egui::Context::default();
+    let mut host = DialogHost::new();
+    let id = host.open(image_size());
+    assert_eq!(host.set_json_field(&ctx, id, "constrain", json!(false)), Ok(()));
+    assert_eq!(host.set_json_field(&ctx, id, "width", json!(800.0)), Ok(()));
+    assert_eq!(host.set_json_field(&ctx, id, "constrain", json!(true)), Ok(()));
+    assert!(host.confirm_by_id(&ctx, id));
+    let answer = host.take::<HostedImageSize>().and_then(DialogResult::ok).expect("the hosted dialog answers");
+    assert!(answer.linked, "the link is on at acceptance");
+    assert_eq!(answer.typed, None, "the current link differs from the link at the edit");
+    assert_eq!(answer.accepted_typed.map(|edit| edit.constrained), Some(false), "the original unlocked edit stays explicit");
+
+    // An explicit value for each side must preserve both dimensions for recording.
+    let ctx = egui::Context::default();
+    let mut host = DialogHost::new();
+    let id = host.open(image_size());
+    assert_eq!(host.set_json_field(&ctx, id, "width", json!(800.0)), Ok(()));
+    assert_eq!(host.set_json_field(&ctx, id, "height", json!(500.0)), Ok(()));
+    assert!(host.confirm_by_id(&ctx, id));
+    let answer = host.take::<HostedImageSize>().and_then(DialogResult::ok).expect("the hosted dialog answers");
+    assert_eq!(answer.accepted_typed.map(|edit| edit.constrained), Some(false), "both explicit axes are not a single-axis intent");
+
+    // Seeded values alone carry no edit. A real typed pixel edit still stands after a resolution change, while a
+    // unit change that makes it stop describing the shown value removes the recorded intent.
+    let ctx = egui::Context::default();
+    let mut host = DialogHost::new();
+    let id = host.open(image_size());
+    assert_eq!(host.set_json_field(&ctx, id, "resolution", json!(144.0)), Ok(()));
+    assert_eq!(host.set_json_field(&ctx, id, "width", json!(800.0)), Ok(()));
+    assert_eq!(host.set_json_field(&ctx, id, "resolution", json!(288.0)), Ok(()));
+    assert!(host.confirm_by_id(&ctx, id));
+    let answer = host.take::<HostedImageSize>().and_then(DialogResult::ok).expect("the hosted dialog answers");
+    assert_eq!(answer.accepted_typed.map(|edit| edit.constrained), Some(true), "pixels keep their accepted axis across resolution changes");
+
+    let ctx = egui::Context::default();
+    let mut host = DialogHost::new();
+    let id = host.open(image_size());
+    assert_eq!(host.set_json_field(&ctx, id, "width", json!(800.0)), Ok(()));
+    assert_eq!(host.set_json_field(&ctx, id, "unit", json!(UnitKind::Inches)), Ok(()));
+    assert!(host.confirm_by_id(&ctx, id));
+    let answer = host.take::<HostedImageSize>().and_then(DialogResult::ok).expect("the hosted dialog answers");
+    assert_eq!(answer.accepted_typed, None, "a different displayed unit no longer represents the accepted input");
+}
+
 #[trial]
 fn a_hosted_image_size_can_leave_focus_unset_until_tab() {
     let host = Rc::new(RefCell::new(DialogHost::new()));
@@ -170,7 +238,8 @@ fn a_hosted_image_size_can_leave_focus_unset_until_tab() {
     assert!(fixture.focused_stop().is_none());
     fixture.key(Key::Tab, Modifiers::NONE);
     fixture.idle(1);
-    assert!(fixture.focused_stop().is_some());
+    let tree = fixture.tree();
+    assert_eq!(tree.name_of(tree.focused_key()), Some("Width"), "the first Tab enters the dimensions");
     assert!(host.borrow_mut().confirm_by_id(fixture.ctx(), id));
     assert!(!host.borrow().is_open::<HostedImageSize>());
 }
@@ -280,6 +349,27 @@ fn each_hosted_form_opens_on_the_host_and_escape_reaches_the_app() {
     opens_and_cancels(|_| HostedExportAs::new("Poster", PICTURE, ExportOptions::default()), "Export As", DialogResult::Cancel);
     // Escape closes About like OK: a notice has no Cancel.
     opens_and_cancels(|_| about(), "About PhotoCraft", DialogResult::Ok(()));
+}
+
+/// A modeless About (L-194, as production's plain window) leaves the app behind it in the access view, where an agent
+/// still finds its controls; the default About is modal and hides them.
+#[trial]
+fn a_modeless_about_leaves_the_app_behind_it_in_the_access_view() {
+    use craft_ui::buttons::Button;
+    use craft_ui::contract::Show as _;
+    for modeless in [false, true] {
+        let host = Rc::new(RefCell::new(DialogHost::new()));
+        let shown = Rc::clone(&host);
+        let mut fixture = Fixture::new(move |ui| {
+            Button::new("Behind").show(ui);
+            shown.borrow_mut().run(ui);
+        });
+        fixture.room(Vec2::new(1400.0, 1000.0));
+        host.borrow_mut().open(if modeless { about().modeless() } else { about() });
+        fixture.idle(10);
+        assert!(fixture.by_label("About PhotoCraft").is_some(), "the About shows (modeless {modeless})");
+        assert_eq!(fixture.by_label("Behind").is_some(), modeless, "the app behind is in the access view only under a modeless About");
+    }
 }
 
 #[trial]

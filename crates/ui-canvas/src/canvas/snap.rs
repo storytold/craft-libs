@@ -99,6 +99,21 @@ impl Snap {
         (Point::new(self.rounded(at.x), self.rounded(at.y)), lines)
     }
 
+    /// Every line `point` could snap to, not only the nearest on each axis: for a tool that moves the point along a path
+    /// of its own. None when snapping is off.
+    pub fn lines_in_reach(&self, point: Point, mods: Mods, gesture: GestureSnap) -> Vec<SnapLine> {
+        match self.reach(mods, gesture.reads_suspend_key) {
+            Some(tolerance) => self.targets.lines_near(point, tolerance, gesture.kinds),
+            None => Vec::new(),
+        }
+    }
+
+    /// `line` (of [`lines_in_reach`](Self::lines_in_reach)) drawn to `point` on it, or `None` where the point lies beside
+    /// the line's extent.
+    pub fn line_to(&self, line: &SnapLine, point: Point) -> Option<SnapLine> {
+        self.targets.line_to(line, point)
+    }
+
     /// The offset that moves `rect` onto a snap target, with the lines to draw; zero when snapping is off.
     pub fn rect(&self, rect: craft_behavior::kurbo::Rect, mods: Mods) -> (Vec2, Vec<SnapLine>) {
         self.rect_of(rect, mods, craft_behavior::geometry::SnapKinds::ALL)
@@ -199,6 +214,8 @@ pub fn snap_tolerance(view: &CanvasView, mods: Mods, os: Platform, suspend: Snap
 struct InCanvasSnap(Option<Snap>);
 
 impl EnvValue for InCanvasSnap {
+    const KEYED_WHEN_READ: bool = true;
+
     fn root() -> Self {
         InCanvasSnap(None)
     }

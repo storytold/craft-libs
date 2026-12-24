@@ -1304,6 +1304,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "caseless"
+version = "0.2.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8b6fd507454086c8edfd769ca6ada439193cdb209c7681712ef6275cccbfe5d8"
+dependencies = [
+ "unicode-normalization",
+]
+
+[[package]]
 name = "cast"
 version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1436,11 +1445,7 @@ version = "0.4.45"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1aa79e62e7697b8e29b513a68abacf485adcd1fe8284a4316c5ae868e6633327"
 dependencies = [
- "iana-time-zone",
- "js-sys",
  "num-traits",
- "wasm-bindgen",
- "windows-link",
 ]
 
 [[package]]
@@ -1803,6 +1808,7 @@ dependencies = [
  "craft-aaf",
  "craft-aep",
  "craft-affinity",
+ "craft-agent",
  "craft-ai",
  "craft-ai-core",
  "craft-android-res",
@@ -1872,10 +1878,18 @@ dependencies = [
  "craft-flags",
  "craft-flow",
  "craft-font-catalog",
+ "craft-font-cff2",
+ "craft-font-cmap",
+ "craft-font-color",
  "craft-font-features",
  "craft-font-info",
+ "craft-font-instructions",
  "craft-font-manager",
+ "craft-font-marks",
+ "craft-font-metrics",
+ "craft-font-os-fontconfig",
  "craft-font-os-windows",
+ "craft-font-source",
  "craft-font-store",
  "craft-font-subset",
  "craft-format",
@@ -2080,6 +2094,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-agent"
+version = "0.1.0"
+dependencies = [
+ "base64 0.23.1",
+ "craft-jsonrpc",
+ "craft-mcp",
+ "craft-theme",
+ "craft-ui",
+ "egui",
+ "getrandom 0.4.3",
+ "log",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "craft-ai"
 version = "0.1.0"
 dependencies = [
@@ -2137,11 +2167,13 @@ name = "craft-appkit"
 version = "0.1.0"
 dependencies = [
  "block2 0.6.2",
+ "libc",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
  "objc2-core-foundation",
  "objc2-core-graphics",
  "objc2-foundation 0.3.2",
+ "raw-window-handle",
 ]
 
 [[package]]
@@ -2174,6 +2206,7 @@ name = "craft-atomic"
 version = "0.1.0"
 dependencies = [
  "rustix 1.1.6",
+ "sha2 0.10.9",
  "winapi-util",
 ]
 
@@ -2182,9 +2215,11 @@ name = "craft-audio"
 version = "0.1.0"
 dependencies = [
  "craft-behavior",
+ "craft-keymap",
  "craft-media",
  "craft-media-testkit",
  "craft-theme",
+ "craft-timeline",
  "craft-ui",
  "craft-xml",
  "egui",
@@ -2927,17 +2962,50 @@ dependencies = [
 name = "craft-font-catalog"
 version = "0.1.0"
 dependencies = [
+ "craft-font-cmap",
+ "craft-font-instructions",
+ "craft-font-os-fontconfig",
  "craft-font-os-windows",
  "encoding_rs",
  "fontique",
  "harfrust 0.13.3",
  "kurbo",
+ "rustix 1.1.6",
+ "serde_json",
  "skrifa 0.47.0",
  "thiserror 2.0.21",
  "unicode-bidi",
  "unicode-segmentation",
  "windows-registry",
+ "winx",
  "write-fonts 0.54.1",
+ "yeslogic-fontconfig-sys",
+]
+
+[[package]]
+name = "craft-font-cff2"
+version = "0.1.0"
+dependencies = [
+ "rustybuzz",
+ "ttf-parser",
+ "write-fonts 0.55.0",
+]
+
+[[package]]
+name = "craft-font-cmap"
+version = "0.1.0"
+dependencies = [
+ "skrifa 0.47.0",
+ "thiserror 2.0.21",
+ "write-fonts 0.54.1",
+]
+
+[[package]]
+name = "craft-font-color"
+version = "0.1.0"
+dependencies = [
+ "ttf-parser",
+ "write-fonts 0.55.0",
 ]
 
 [[package]]
@@ -2948,6 +3016,17 @@ version = "0.1.0"
 name = "craft-font-info"
 version = "0.1.0"
 dependencies = [
+ "craft-font-cmap",
+ "icu_locale_core",
+ "skrifa 0.47.0",
+ "write-fonts 0.54.1",
+]
+
+[[package]]
+name = "craft-font-instructions"
+version = "0.1.0"
+dependencies = [
+ "craft-skrifa",
  "skrifa 0.47.0",
  "write-fonts 0.54.1",
 ]
@@ -2956,9 +3035,12 @@ dependencies = [
 name = "craft-font-manager"
 version = "0.1.0"
 dependencies = [
+ "chrono",
  "craft-behavior",
  "craft-font-catalog",
+ "craft-font-cmap",
  "craft-font-info",
+ "craft-font-instructions",
  "craft-font-manager",
  "craft-font-store",
  "craft-font-subset",
@@ -2973,7 +3055,36 @@ dependencies = [
  "serde",
  "serde_json",
  "skrifa 0.47.0",
+ "tempfile",
  "write-fonts 0.54.1",
+]
+
+[[package]]
+name = "craft-font-marks"
+version = "0.1.0"
+dependencies = [
+ "craft-font-catalog",
+ "craft-settings",
+ "serde",
+ "skrifa 0.47.0",
+ "tempfile",
+ "write-fonts 0.54.1",
+ "xxhash-rust",
+]
+
+[[package]]
+name = "craft-font-metrics"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "craft-font-os-fontconfig"
+version = "0.1.0"
+dependencies = [
+ "yeslogic-fontconfig-sys",
 ]
 
 [[package]]
@@ -2987,22 +3098,38 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-font-source"
+version = "0.1.0"
+dependencies = [
+ "caseless",
+ "craft-plist",
+ "craft-xml",
+ "craft-zip",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "craft-font-store"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "brotli-decompressor 5.0.3",
  "cap-primitives",
  "craft-atomic",
  "craft-font-catalog",
+ "craft-font-cmap",
+ "craft-font-info",
  "craft-font-os-windows",
  "craft-zip",
  "flate2",
  "log",
+ "pkcs8 0.11.0",
  "ruzstd",
  "serde",
  "serde_json",
  "sha2 0.10.9",
  "skrifa 0.47.0",
+ "slh-dsa",
  "tar",
  "thiserror 2.0.21",
  "toml",
@@ -3242,9 +3369,9 @@ version = "0.1.0"
 dependencies = [
  "brotli 9.1.1",
  "brotli-decompressor 6.3.1",
- "chrono",
  "craft-testkit",
  "fixed_decimal",
+ "iana-time-zone",
  "icu_calendar",
  "icu_collator",
  "icu_datetime",
@@ -3258,9 +3385,12 @@ dependencies = [
  "icu_provider_adapters",
  "icu_provider_blob",
  "icu_time",
+ "jiff",
+ "js-sys",
  "log",
  "objc2-foundation 0.3.2",
  "sys-locale",
+ "time",
  "unicode-bidi",
  "wasmi",
  "windows-registry",
@@ -3381,9 +3511,9 @@ dependencies = [
 name = "craft-ipc"
 version = "0.1.0"
 dependencies = [
- "chrono",
  "getrandom 0.2.17",
  "interprocess",
+ "jiff",
  "jsonschema",
  "libc",
  "serde",
@@ -4102,6 +4232,7 @@ dependencies = [
  "async-channel",
  "async-io",
  "async-process",
+ "blocking",
  "clipboard-win",
  "craft-appkit",
  "craft-atomic",
@@ -4129,6 +4260,7 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "raw-window-handle",
  "rfd",
+ "rustix 1.1.6",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -4137,6 +4269,8 @@ dependencies = [
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "wasm-bindgen-test",
+ "wayland-protocols",
+ "wayland-server",
  "web-sys",
  "winapi-util",
  "windows",
@@ -4310,6 +4444,7 @@ name = "craft-ps"
 version = "0.1.0"
 dependencies = [
  "craft-eps",
+ "craft-font-instructions",
  "craft-prepress",
  "craft-testkit",
  "flate2",
@@ -4512,6 +4647,7 @@ dependencies = [
  "craft-settings",
  "dirs",
  "log",
+ "rustix 1.1.6",
  "serde",
  "serde_json",
  "tempfile",
@@ -4567,6 +4703,14 @@ dependencies = [
  "serde_json",
  "thiserror 2.0.21",
  "zip",
+]
+
+[[package]]
+name = "craft-skrifa"
+version = "0.47.0"
+dependencies = [
+ "bytemuck",
+ "read-fonts 0.44.0",
 ]
 
 [[package]]
@@ -4900,12 +5044,14 @@ name = "craft-theme-store"
 version = "0.1.0"
 dependencies = [
  "craft-atomic",
+ "craft-behavior",
  "craft-settings",
  "craft-theme",
  "craft-tracked",
- "craft-ui",
  "craft-ui-macros",
+ "craft-ui-widgets",
  "dirs",
+ "egui",
  "serde",
  "serde_json",
  "tempfile",
@@ -4939,6 +5085,7 @@ name = "craft-timeline"
 version = "0.1.0"
 dependencies = [
  "craft-behavior",
+ "craft-host",
  "craft-keymap",
  "craft-theme",
  "craft-time",
@@ -5333,6 +5480,7 @@ dependencies = [
  "wayland-backend",
  "wayland-client",
  "wayland-protocols",
+ "wayland-protocols-wlr",
  "wayland-server",
 ]
 
@@ -5385,6 +5533,7 @@ dependencies = [
  "craft-behavior",
  "craft-host",
  "craft-settings",
+ "craft-wayland",
  "craft-win32",
  "egui",
  "muda",
@@ -5429,6 +5578,7 @@ version = "0.1.0"
 dependencies = [
  "craft-testkit",
  "flate2",
+ "png 0.18.1",
  "thiserror 2.0.21",
 ]
 
@@ -6315,7 +6465,7 @@ dependencies = [
 [[package]]
 name = "ecolor"
 version = "0.37.0"
-source = "git+https://github.com/storytold/egui.git?rev=600b52a40c0198f45567e3768eb359182aae7675#600b52a40c0198f45567e3768eb359182aae7675"
+source = "git+https://github.com/storytold/egui.git?rev=3825167ffcd80f99c1c72993f084d7cd86c50ba9#3825167ffcd80f99c1c72993f084d7cd86c50ba9"
 dependencies = [
  "bytemuck",
  "emath",
@@ -6374,7 +6524,7 @@ dependencies = [
 [[package]]
 name = "eframe"
 version = "0.37.0"
-source = "git+https://github.com/storytold/egui.git?rev=600b52a40c0198f45567e3768eb359182aae7675#600b52a40c0198f45567e3768eb359182aae7675"
+source = "git+https://github.com/storytold/egui.git?rev=3825167ffcd80f99c1c72993f084d7cd86c50ba9#3825167ffcd80f99c1c72993f084d7cd86c50ba9"
 dependencies = [
  "ahash",
  "bytemuck",
@@ -6409,7 +6559,7 @@ dependencies = [
 [[package]]
 name = "egui"
 version = "0.37.0"
-source = "git+https://github.com/storytold/egui.git?rev=600b52a40c0198f45567e3768eb359182aae7675#600b52a40c0198f45567e3768eb359182aae7675"
+source = "git+https://github.com/storytold/egui.git?rev=3825167ffcd80f99c1c72993f084d7cd86c50ba9#3825167ffcd80f99c1c72993f084d7cd86c50ba9"
 dependencies = [
  "accesskit",
  "ahash",
@@ -6428,7 +6578,7 @@ dependencies = [
 [[package]]
 name = "egui-wgpu"
 version = "0.37.0"
-source = "git+https://github.com/storytold/egui.git?rev=600b52a40c0198f45567e3768eb359182aae7675#600b52a40c0198f45567e3768eb359182aae7675"
+source = "git+https://github.com/storytold/egui.git?rev=3825167ffcd80f99c1c72993f084d7cd86c50ba9#3825167ffcd80f99c1c72993f084d7cd86c50ba9"
 dependencies = [
  "ahash",
  "bytemuck",
@@ -6447,7 +6597,7 @@ dependencies = [
 [[package]]
 name = "egui-winit"
 version = "0.37.0"
-source = "git+https://github.com/storytold/egui.git?rev=600b52a40c0198f45567e3768eb359182aae7675#600b52a40c0198f45567e3768eb359182aae7675"
+source = "git+https://github.com/storytold/egui.git?rev=3825167ffcd80f99c1c72993f084d7cd86c50ba9#3825167ffcd80f99c1c72993f084d7cd86c50ba9"
 dependencies = [
  "arboard",
  "block2 0.6.2",
@@ -6468,7 +6618,7 @@ dependencies = [
 [[package]]
 name = "egui_glow"
 version = "0.37.0"
-source = "git+https://github.com/storytold/egui.git?rev=600b52a40c0198f45567e3768eb359182aae7675#600b52a40c0198f45567e3768eb359182aae7675"
+source = "git+https://github.com/storytold/egui.git?rev=3825167ffcd80f99c1c72993f084d7cd86c50ba9#3825167ffcd80f99c1c72993f084d7cd86c50ba9"
 dependencies = [
  "bytemuck",
  "egui",
@@ -6481,7 +6631,7 @@ dependencies = [
 [[package]]
 name = "egui_kittest"
 version = "0.37.0"
-source = "git+https://github.com/storytold/egui.git?rev=600b52a40c0198f45567e3768eb359182aae7675#600b52a40c0198f45567e3768eb359182aae7675"
+source = "git+https://github.com/storytold/egui.git?rev=3825167ffcd80f99c1c72993f084d7cd86c50ba9#3825167ffcd80f99c1c72993f084d7cd86c50ba9"
 dependencies = [
  "eframe",
  "egui",
@@ -6558,7 +6708,7 @@ dependencies = [
 [[package]]
 name = "emath"
 version = "0.37.0"
-source = "git+https://github.com/storytold/egui.git?rev=600b52a40c0198f45567e3768eb359182aae7675#600b52a40c0198f45567e3768eb359182aae7675"
+source = "git+https://github.com/storytold/egui.git?rev=3825167ffcd80f99c1c72993f084d7cd86c50ba9#3825167ffcd80f99c1c72993f084d7cd86c50ba9"
 dependencies = [
  "bytemuck",
 ]
@@ -6631,7 +6781,7 @@ dependencies = [
 [[package]]
 name = "epaint"
 version = "0.37.0"
-source = "git+https://github.com/storytold/egui.git?rev=600b52a40c0198f45567e3768eb359182aae7675#600b52a40c0198f45567e3768eb359182aae7675"
+source = "git+https://github.com/storytold/egui.git?rev=3825167ffcd80f99c1c72993f084d7cd86c50ba9#3825167ffcd80f99c1c72993f084d7cd86c50ba9"
 dependencies = [
  "ahash",
  "bytemuck",
@@ -6657,7 +6807,7 @@ dependencies = [
 [[package]]
 name = "epaint_default_fonts"
 version = "0.37.0"
-source = "git+https://github.com/storytold/egui.git?rev=600b52a40c0198f45567e3768eb359182aae7675#600b52a40c0198f45567e3768eb359182aae7675"
+source = "git+https://github.com/storytold/egui.git?rev=3825167ffcd80f99c1c72993f084d7cd86c50ba9#3825167ffcd80f99c1c72993f084d7cd86c50ba9"
 dependencies = [
  "brotli 9.1.1",
  "brotli-decompressor 6.3.1",
@@ -8554,9 +8704,9 @@ checksum = "8f42a60cbdf9a97f5d2305f08a87dc4e09308d1276d28c869c684d7777685682"
 
 [[package]]
 name = "jiff"
-version = "1.1.0"
+version = "1.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "379ed44bd4e16d3926160e2b3a78b79ca0952ef5c037f124f554842ba272ef92"
+checksum = "9d5393684dfd5427b4d4082e58d89fcbf1d7ed781ccb099fa4abd2274a77c2ec"
 dependencies = [
  "jiff-core",
  "jiff-static",
@@ -8569,18 +8719,18 @@ dependencies = [
 
 [[package]]
 name = "jiff-core"
-version = "1.1.0"
+version = "1.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0df46fc314b4f458aee614afcd8676ed6cb3637413aa359d47d2646cbc038b79"
+checksum = "b1f918f02a7e79250969f68b51dd20caaf737427f9d48d66067690338cbce62c"
 dependencies = [
  "log",
 ]
 
 [[package]]
 name = "jiff-static"
-version = "1.1.0"
+version = "1.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "27b729c549d3efb5855b3c80b0ee8ee1850d56330a127382fe2760965741c1f3"
+checksum = "b59343d353d716f83000dd6cb7aad197cdb44001e4ada78d71f93d4e57bb851b"
 dependencies = [
  "jiff-core",
  "proc-macro2",
@@ -9909,6 +10059,15 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.119",
+]
+
+[[package]]
+name = "num_threads"
+version = "0.1.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cabcc654086861f9e1bc5115258de62ef92c79b20f4615a1b0cc57c4e82027d4"
+dependencies = [
+ "libc",
 ]
 
 [[package]]
@@ -12712,6 +12871,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "shake"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "09057cb2149ad4cbd2da1e26b351f9a4c354219421229c69c3063e6f61947c4a"
+dependencies = [
+ "digest 0.11.3",
+ "keccak 0.2.2",
+ "sponge-cursor",
+]
+
+[[package]]
 name = "shlex"
 version = "1.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -12845,6 +13015,25 @@ name = "slab"
 version = "0.4.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0c790de23124f9ab44544d7ac05d60440adc586479ce501c1d6d7da3cd8c9cf5"
+
+[[package]]
+name = "slh-dsa"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0dd7976c8380341ee0de5d3f492465e8dd7d4f8a8d77819676346de9143313a8"
+dependencies = [
+ "const-oid 0.10.3",
+ "digest 0.11.3",
+ "hmac 0.13.0",
+ "hybrid-array",
+ "pkcs8 0.11.0",
+ "rand_core 0.10.1",
+ "sha2 0.11.1",
+ "shake",
+ "signature 3.0.0",
+ "typenum",
+ "zerocopy",
+]
 
 [[package]]
 name = "slotmap"
@@ -13548,7 +13737,9 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cdb87b95ec50ddfa440816d227a17b2ccbdda963a316a727fda0fc4334f7d134"
 dependencies = [
  "deranged",
+ "libc",
  "num-conv",
+ "num_threads",
  "powerfmt",
  "serde_core",
  "time-core",

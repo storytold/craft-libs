@@ -5,12 +5,15 @@
 //! and use its result (tint transforms, BuildChar, `pathforall`) call [`Interp::call`], a
 //! nested run of the loop with a bounded depth.
 
+use std::rc::Rc;
+
 use crate::read::gstate::GState;
 use crate::read::obj::{Key, Obj, PArr, PDict, PStr, name};
 use crate::read::ops::{self, OpId};
 use crate::read::pdf::Out;
 use crate::read::scan;
 use crate::read::source::{Source, Sources};
+use crate::read::type1::Glyph;
 
 /// A PostScript error (`typecheck`, …), `stop`, `quit`, or a fatal problem that ends the run.
 #[derive(Debug, Clone, PartialEq)]
@@ -106,7 +109,9 @@ pub struct Limits {
 impl Default for Limits {
     /// Generous for real EPS files: an Illustrator file with its procsets takes about 0.6 million
     /// steps and 2 MB, one carrying a 15 MB CJK font 2 million steps and 30 MB. A program that
-    /// runs into the step limit ends within a few seconds. Smaller on the web.
+    /// runs into the step limit ends within a few seconds, plus the time its fonts' TrueType
+    /// programs take: their own limit, in proportion to `steps`, lets a hostile font run for some
+    /// minutes. Smaller on the web.
     fn default() -> Self {
         if cfg!(target_arch = "wasm32") {
             Limits {
@@ -201,8 +206,8 @@ pub struct Interp {
     pub cmaps: Vec<crate::read::composite::CMap>,
     /// CFF font sets read by StartData.
     pub cff: Vec<std::rc::Rc<crate::read::cff::FontSet>>,
-    /// Type 42 fonts' TrueType data by FID.
-    pub sfnts: std::collections::HashMap<usize, std::rc::Rc<Vec<u8>>>,
+    /// Type 42 fonts' TrueType data.
+    pub faces: crate::read::type42::Faces,
     /// `charpath` is running: glyphs add to the path instead of painting.
     pub charpath: bool,
     /// Glyph outlines by font (FID) and glyph name.
@@ -252,7 +257,7 @@ impl Interp {
             recent: std::collections::VecDeque::new(),
             glyphs: std::collections::HashMap::new(),
             charpath: false,
-            sfnts: std::collections::HashMap::new(),
+            faces: crate::read::type42::Faces::new(limits.steps),
             cmaps: Vec::new(),
             cells: std::collections::HashMap::new(),
             cff: Vec::new(),
@@ -367,7 +372,8 @@ impl Interp {
     }
 
     /// Charge memory for `n` bytes made (new objects and copies alike; the cap bounds what one
-    /// conversion makes in all, not only what it keeps).
+    /// conversion makes in all, not only what it keeps). The one exception is the TrueType data of a font that a file
+    /// writes over: its memory is given back, and `steps` bound the copies.
     pub fn alloc(&mut self, n: usize) -> R {
         self.memory = self.memory.saturating_add(n);
         if self.memory > self.limits.memory { Err(PsErr::Fatal("out of memory".into())) } else { Ok(()) }
@@ -724,6 +730,14 @@ impl Interp {
         let n = self.gs.path.len() + self.gs.dash.0.len() + self.gs.clip_saves.len() + self.gs.color.len();
         self.charge(n as u64 / 4 + 1)?;
         self.alloc(n.saturating_mul(SEG_BYTES).saturating_add(GSTATE_BYTES))
+    }
+
+    /// Charge the work and memory that making `glyph` took. The fonts that share it afterwards pay nothing more. Over a
+    /// limit, the run ends at the next step.
+    pub fn made(&mut self, glyph: Glyph) -> Rc<Glyph> {
+        let _ = self.charge(glyph.cost as u64 / 4 + 1);
+        let _ = self.alloc(glyph.path.len().saturating_mul(SEG_BYTES));
+        Rc::new(glyph)
     }
 
     /// Charge work and memory for copying or walking `n` path segments.

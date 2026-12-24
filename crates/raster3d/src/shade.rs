@@ -174,6 +174,13 @@ const UNIT_STEP: f32 = 8_388_608.0;
 /// by the texture's modes. A texture with a zero side samples as white, and a texel past the
 /// end of `texels` as transparent black.
 pub fn sample(t: &TexInfo, texels: &[[f32; 4]], u: f32, v: f32) -> [f32; 4] {
+    sample_channels::<false>(t, texels, u, v)
+}
+
+/// Sample alpha-consuming base color with each visible RGB weighted by its texel alpha.
+/// The resulting alpha is still the ordinary bilinear alpha, so mask and shadow coverage agree.
+/// All other texture roles continue to use straight-channel interpolation.
+fn sample_channels<const ALPHA_WEIGHTED: bool>(t: &TexInfo, texels: &[[f32; 4]], u: f32, v: f32) -> [f32; 4] {
     let (w, h) = (t.width as i64, t.height as i64);
     if w == 0 || h == 0 {
         return [1.0; 4];
@@ -211,8 +218,34 @@ pub fn sample(t: &TexInfo, texels: &[[f32; 4]], u: f32, v: f32) -> [f32; 4] {
     // A coordinate past i64 saturates; the next texel saturates too rather than overflowing.
     let (x1, y1) = (x0.saturating_add(1), y0.saturating_add(1));
     let (a, b, c, d) = (get(x0, y0), get(x1, y0), get(x0, y1), get(x1, y1));
+    let color_weights = if ALPHA_WEIGHTED && (a[3] != b[3] || a[3] != c[3] || a[3] != d[3]) {
+        let (fx, fy) = (f64::from(fx), f64::from(fy));
+        // The weights combine spatial coverage with alpha. Using f64 keeps even large finite
+        // colors and tiny alpha values bounded, without changing the existing alpha interpolation.
+        let weights = [
+            (1.0 - fx) * (1.0 - fy) * f64::from(a[3]),
+            fx * (1.0 - fy) * f64::from(b[3]),
+            (1.0 - fx) * fy * f64::from(c[3]),
+            fx * fy * f64::from(d[3]),
+        ];
+        let total = weights.iter().sum::<f64>();
+        (total > 0.0).then_some((weights, total))
+    } else {
+        None
+    };
     let mut o = [0.0; 4];
     for k in 0..4 {
+        // Equal colors already have the right value through straight interpolation. This also
+        // keeps the original exact results for constant-colored masked textures.
+        if let Some((weights, total)) = color_weights
+            && k < 3
+            && (a[k] != b[k] || a[k] != c[k] || a[k] != d[k])
+        {
+            let weighted = f64::from(a[k]) * weights[0] + f64::from(b[k]) * weights[1] + f64::from(c[k]) * weights[2] + f64::from(d[k]) * weights[3];
+            o[k] = (weighted / total).clamp(f64::from(f32::MIN), f64::from(f32::MAX)) as f32;
+            continue;
+        }
+
         let top = a[k] + (b[k] - a[k]) * fx;
         let bot = c[k] + (d[k] - c[k]) * fx;
         o[k] = top + (bot - top) * fy;
@@ -566,9 +599,13 @@ pub(crate) fn shade(s: &Scene, f: &Frag) -> Option<[f32; 4]> {
     if !f.front && !m.double_sided {
         return None;
     }
-    let tex = |i: i32| -> Option<[f32; 4]> { (i >= 0).then(|| s.textures.get(i as usize).map(|t| sample(t, &s.texels, f.uv[0], f.uv[1]))).flatten() };
+    let texture = |i: i32| usize::try_from(i).ok().and_then(|i| s.textures.get(i));
+    let tex = |i: i32| texture(i).map(|t| sample(t, &s.texels, f.uv[0], f.uv[1]));
     let mut base = m.base;
-    if let Some(t) = tex(m.tex_base) {
+    if let Some(info) = texture(m.tex_base) {
+        // A zero-cutoff mask discards nothing, so its RGB is used like an opaque texture.
+        let alpha_consuming = m.alpha_mode > 1 || (m.alpha_mode == 1 && m.alpha_cutoff > 0.0);
+        let t = if alpha_consuming { sample_channels::<true>(info, &s.texels, f.uv[0], f.uv[1]) } else { sample(info, &s.texels, f.uv[0], f.uv[1]) };
         for k in 0..4 {
             base[k] *= t[k];
         }

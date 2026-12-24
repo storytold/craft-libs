@@ -151,6 +151,33 @@ fn showing_a_normal_window_leaves_it_behind_a_topmost_window() {
     assert!(kit.in_front(child, palette), "the child was already visible when it rose to the palette's level");
 }
 
+/// Two ordinary windows stand in the order they came in, and the focus or a trip through the topmost level brings one in
+/// front. Of two windows sent to the bottom, the one sent last is behind.
+#[test]
+fn windows_at_one_level_stand_in_the_order_they_came_in() {
+    let kit = Windows::new();
+    let (a, b) = (ViewportId::from_hash_of("a"), ViewportId::from_hash_of("b"));
+    let order = |commands: &[(ViewportId, WindowLevel)]| {
+        kit.frame(Vec::new(), Vec::new(), |ui| {
+            for window in [a, b] {
+                ui.ctx().show_viewport_immediate(window, ViewportBuilder::default(), |_, _| {});
+            }
+            for (window, level) in commands {
+                ui.ctx().send_viewport_cmd_to(*window, ViewportCommand::WindowLevel(*level));
+            }
+        });
+        (kit.in_front(a, b), kit.in_front(b, a))
+    };
+    assert_eq!(order(&[]), (false, true), "b opened last");
+    assert_eq!(order(&[(a, WindowLevel::AlwaysOnTop), (a, WindowLevel::Normal)]), (true, false), "a came back from the topmost level");
+    kit.focus(b);
+    assert_eq!(order(&[]), (false, true), "b has the focus");
+    order(&[(a, WindowLevel::AlwaysOnBottom)]);
+    assert_eq!(order(&[(b, WindowLevel::AlwaysOnBottom)]), (true, false), "b went to the bottom last");
+    kit.focus(b);
+    assert_eq!(order(&[]), (false, true), "b has the focus at the bottom level");
+}
+
 #[test]
 fn changing_a_hidden_windows_level_does_not_raise_it_until_it_shows() {
     let kit = Windows::new();

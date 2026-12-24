@@ -47,7 +47,8 @@ captured output.
   (storytold/pdfcraft#3752). A tray the job names wins, as does one in the user's `lpoptions`
   defaults, which `lp` adds to every job. `apply_queue_defaults` puts the same choice in the
   driver's tray option: `AUTO_SELECT` (an empty keyword, which `lp_args` never sends), labelled
-  "Auto Select", first and as the default unless the user's defaults name another tray. Apps
+  "Auto Select", first and as the default unless the user's defaults name another tray. Options
+  listed by `lpoptions` because no local PPD gives any don't get this choice. Apps
   may show their own translation of the label. Other CUPS builds don't know `AP_D_InputSlot`,
   so Linux jobs are unchanged.
 - **Flatpak:** the Freedesktop runtime has libcups but not `lpstat`/`lp`/`lpoptions`, so the app
@@ -58,9 +59,12 @@ captured output.
   - `--system-talk-name=org.freedesktop.Avahi`: driverless network printers (`lpstat -e`).
     Without it the list keeps the spooler's queues and loses only those.
   - `lp`: submitting jobs.
-  - Driver options (`printer_options`) come from the queue's PPD in `/etc/cups/ppd`; `lpoptions`
-    only marks which choices are current. Flatpak reserves `/etc`, so the host's PPDs, and with
-    them these options, are out of reach in a Flatpak whether or not `lpoptions` is there.
+  - `lpoptions` and `--share=network`: driver options (`printer_options`). For a queue of the
+    local scheduler they come from its PPD in `/etc/cups/ppd`, and `lpoptions` marks the current
+    choices. When that PPD gives none of them, as in a Flatpak, where the host's
+    `/etc` is hidden, or for a queue on a remote server, the options and their choices come from
+    `lpoptions -p NAME -l`. With CUPS 2.4.7 and only `--socket=cups`, `lpoptions` can't get the
+    PPD ("No printer-uri found") and the list is empty.
   - `--filesystem=~/.cups:ro`: the user's default printer and saved options, and a server named
     in their `client.conf`. A network server also needs `--share=network`. A server named only
     in the host's `/etc/cups/client.conf` is invisible in the sandbox, as is all of `/etc`;
@@ -76,7 +80,7 @@ captured output.
   support, which can wait on the device (a networked printer in power save); `printer_queues`
   lists the same queues without asking any driver, so a Print dialog's list never waits on a
   device, and `two_sided(name)` asks the driver of just the printer picked. `printer_papers(name)` lists the papers that driver offers (its PrintCapabilities'
-  page sizes; empty elsewhere, where a CUPS queue's papers are in `printer_options`). A job asks the
+  page sizes; empty elsewhere, where `cups::media_catalog` lists a CUPS queue's papers). A job asks the
   driver too before it is sent; `submit_cancellable` with a
   `Cancel` token lets the app stop a job still waiting on it, and a cancelled job is never
   sent. A job is drawn as vectors by the in-box `Windows.Data.Pdf` with Direct2D

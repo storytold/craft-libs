@@ -134,6 +134,12 @@ fn kind_icon(kind: LayerKind) -> Option<IconId> {
     }))
 }
 
+/// Whether the row of a layer showing `info` has the effects disclosure: the layer has Smart Filters, or effects while
+/// the panel shows their parts (`effects_parts`).
+pub(super) fn has_effects_disclosure(info: &LayerInfo, effects_parts: bool) -> bool {
+    info.has_smart_filters || (info.has_effects && effects_parts)
+}
+
 /// The row's description for assistive technology: its kind, its flags and its target.
 pub(super) fn row_description(words: &LayersPanelWords, info: &LayerInfo, target: Option<LayerPart>) -> String {
     // The film-strip badge is painted, with no access node of its own: the row names the layer a video layer. A
@@ -619,7 +625,7 @@ fn layer_row<'r, T: LayerTree>(cx: &'r PanelContext<'r, T>, id: &T::Id) -> ListR
     // The first trailing item is the outermost: the lock closes the row, the effects disclosure sits inside it, and the
     // blend label is the first to drop out when the panel is narrow.
     row = lock_indicator(row, words, &info);
-    if info.has_effects || info.has_smart_filters {
+    if has_effects_disclosure(&info, cx.effects_parts) {
         let open = cx.tree.sub_rows_open(id, SubRowGroup::Effects);
         let pattern = if open { &words.collapse_effects } else { &words.expand_effects };
         let name = craft_i18n::fmt(pattern.as_str(), &[("layer", info.name.as_str())]);
@@ -628,7 +634,7 @@ fn layer_row<'r, T: LayerTree>(cx: &'r PanelContext<'r, T>, id: &T::Id) -> ListR
     if info.has_smart_filters {
         row = row.trailing_icon(IconSpec::svg(IconId::new("smart_filters")), words.smart_filters.clone());
     }
-    if info.has_effects {
+    if info.has_effects && cx.effects_parts {
         // The badge drags every effect of the layer (Photoshop); a click on it is a click on the row.
         let badge = TrailingPart::new(FX_BADGE);
         row = row.trailing_part(badge, TrailingFace::Icon(IconSpec::svg(IconId::new("fx"))), words.has_effects.clone());
