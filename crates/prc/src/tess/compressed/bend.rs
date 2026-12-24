@@ -1,3 +1,5 @@
+// Portions adapted from pdfcer (https://github.com/KenM76/pdfcer).
+// Copyright (c) 2026 Ken Mantle. MIT License; the permission notice is in LICENSE-MIT.
 //! The planar-face check made while walking: a planar face [WD 7.8.9.1] must rebuild flat, so
 //! a vertex that leaves its face's running plane fails the step that placed it, while the
 //! search can still change the fold that caused it. [`super::search::flat`] then judges each

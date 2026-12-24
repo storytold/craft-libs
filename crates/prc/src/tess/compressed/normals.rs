@@ -1,3 +1,5 @@
+// Portions adapted from pdfcer (https://github.com/KenM76/pdfcer).
+// Copyright (c) 2026 Ken Mantle. MIT License; the permission notice is in LICENSE-MIT.
 //! The stored normals of a `TESS_3D_Compressed`, read triangle by triangle as the walk
 //! produces them [WD 7.8.9.3-7.8.9.4].
 //!
