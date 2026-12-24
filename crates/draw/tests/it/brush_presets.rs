@@ -304,23 +304,43 @@ fn modified_clicks_in_the_brushes_panel_select_several_brushes_that_delete_repor
     }
 }
 
-/// The Delete key acts on the brushes that show selected, never on the one a Ctrl or Cmd click just took out.
+/// The Delete key follows the row menu's rule: the selected brushes when the focused one is selected, else the focused
+/// brush alone, such as one a Ctrl or Cmd click just took out.
 #[trial]
-fn delete_in_the_brushes_panel_leaves_a_brush_that_was_taken_out_of_the_selection() {
+fn delete_in_the_brushes_panel_acts_on_the_focused_brush_that_is_not_selected() {
     for view in [PresetView::Grid, PresetView::List] {
         let (mut fixture, picks) = brushes_panel(view);
-        click_with(&mut fixture, "Soft Round", Modifiers::COMMAND);
-        click_with(&mut fixture, "Soft Round", Modifiers::COMMAND);
         let deleted = |fixture: &mut Fixture| {
             picks.borrow_mut().clear();
             fixture.key(Key::Delete, Modifiers::NONE).settle();
             let picks = picks.borrow();
             picks.iter().filter_map(|pick| if let BrushPick::List(PresetEvent::Delete(key)) = pick { Some(*key) } else { None }).collect::<Vec<_>>()
         };
-        assert_eq!(deleted(&mut fixture), [HARD], "{view:?}: the brush still selected");
+        click_with(&mut fixture, "Soft Round", Modifiers::COMMAND);
+        assert_eq!(deleted(&mut fixture), [1, HARD], "{view:?}: the focused brush is selected");
+        click_with(&mut fixture, "Soft Round", Modifiers::COMMAND);
+        assert_eq!(deleted(&mut fixture), [1], "{view:?}: the brush just taken out of the selection");
         click_with(&mut fixture, "Hard Round", Modifiers::COMMAND);
-        assert!(deleted(&mut fixture).is_empty(), "{view:?}: nothing is selected");
+        assert_eq!(deleted(&mut fixture), [HARD], "{view:?}: nothing is selected, so the focused brush");
     }
+}
+
+/// A selected brush in a closed group is not shown, and the footer's Delete leaves it out.
+#[trial]
+fn delete_in_the_brushes_panel_leaves_a_selected_brush_in_a_closed_group() {
+    let (mut fixture, picks) = brushes_panel(PresetView::Grid);
+    click_with(&mut fixture, "Soft Round", Modifiers::COMMAND);
+    // A click on a group's title in the grid closes the group.
+    click_with(&mut fixture, "General Brushes", Modifiers::NONE);
+    fixture.advance(1.0).settle();
+    assert!(fixture.by_label("Hard Round").is_none(), "the group is closed");
+    picks.borrow_mut().clear();
+    let button =
+        fixture.by_role(Role::BUTTON).into_iter().find(|target| name(fixture.tree(), target.node) == Some("Delete")).expect("the footer's Delete");
+    fixture.click(&button).settle();
+    let deletes: Vec<u32> =
+        picks.borrow().iter().filter_map(|pick| if let BrushPick::List(PresetEvent::Delete(key)) = pick { Some(*key) } else { None }).collect();
+    assert_eq!(deletes, [1], "only the brush that is shown");
 }
 
 /// The app's keys can count positions. A selection told of the new keys stays on its brushes, the loaded one's outline

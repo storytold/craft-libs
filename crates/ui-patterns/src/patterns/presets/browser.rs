@@ -463,8 +463,9 @@ pub struct PresetBrowser<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 's
     /// Keep selection in the view. Seed it from the host when its selection changes or the selected rows are removed.
     /// Editing the search clears the view and reports the change without writing to the host binding.
     /// A pick that holds no preset (a group's row) leaves the selection. The host does not hold it, so the
-    /// Delete keys, the row menu's Delete on a selected preset and the footer's Delete report `PresetEvent::Delete` for
-    /// each selected preset.
+    /// Delete keys on a selected preset, the row menu's Delete on a selected preset and the footer's Delete report
+    /// `PresetEvent::Delete` for each selected preset that is shown (not in a closed group). The Delete keys on a preset
+    /// that is not selected, such as one the arrow keys moved to, report that preset alone.
     #[prop]
     view_selection: bool,
     /// The host's controls at the reading end of the toolbar.
@@ -994,6 +995,9 @@ struct BrowserMemory<K> {
     local: PresetState<K>,
     host_selection: Selection<K>,
     view_selection: Selection<K>,
+    /// The keys of the rows the presets view showed in its last run (under `view_selection`): a selected preset in a
+    /// closed group is none of them.
+    shown_keys: Vec<K>,
 }
 
 impl<K> Default for BrowserMemory<K> {
@@ -1004,6 +1008,7 @@ impl<K> Default for BrowserMemory<K> {
             local: PresetState::new(),
             host_selection: Selection::default(),
             view_selection: Selection::default(),
+            shown_keys: Vec::new(),
         }
     }
 }
@@ -1344,7 +1349,9 @@ impl<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser<'_,
             };
             let _ = MemoView::new("presets", props, list_view::<K>).show(ui);
             let mut menu_target = cx.keep::<BrowserMemory<K>>().menu_target.clone();
+            let mut shown_keys = None;
             for run in sent {
+                shown_keys = Some(run.shown_keys);
                 for event in run.events {
                     match event {
                         // A bound selection takes the change; a given one reports it.
@@ -1371,6 +1378,10 @@ impl<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser<'_,
             let memory = cx.keep::<BrowserMemory<K>>();
             memory.local = local;
             memory.menu_target = menu_target;
+            // A pass that does not run the view (its props are as they were) leaves the rows it showed.
+            if let Some(shown_keys) = shown_keys {
+                memory.shown_keys = shown_keys;
+            }
             let mut announcement = None;
             if view_selection && memory.view_selection != held {
                 // The selection's lead or anchor can change without changing which presets are selected.
@@ -1402,7 +1413,8 @@ impl<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser<'_,
             for event in pressed {
                 // The host does not hold the view's own selection, so the button names the presets itself.
                 let deletes = if view_selection && matches!(event, PresetFooterEvent::Delete) {
-                    selected_deletes(&cx.keep::<BrowserMemory<K>>().view_selection, rows, source)
+                    let memory = cx.keep::<BrowserMemory<K>>();
+                    selected_deletes(&memory.view_selection, rows, source, &memory.shown_keys)
                 } else {
                     Vec::new()
                 };
@@ -1531,6 +1543,8 @@ struct ListProps<'p, 'a, K: 'static> {
 struct ListRun<K> {
     events: Vec<PresetEvent<K>>,
     menu_target: Option<K>,
+    /// The keys of the rows the view showed, which the browser's Delete keeps to; only under `view_selection`.
+    shown_keys: Vec<K>,
 }
 
 /// The presets view: the grid or the list of the shown rows, the drop zone and the row menu. The pointer is read only
@@ -1610,6 +1624,7 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
     let query = props.query.clone();
     let matcher = (!query.is_empty()).then(|| Matcher::new(&env.folder(), &query));
     let shown = shown_rows(rows, &open_flags, matcher.as_ref(), props.group_search);
+    let shown_keys: Vec<K> = if props.view_selection { shown.iter().map(|&at| rows[at].key.clone()).collect() } else { Vec::new() };
     let counted = |at: usize| rows[at].count.map(|n| words.group_count.text(n as u64, &env.format().integer(n as u64)));
     let ruled_heads = group_heads == GroupHeads::Rule;
     let select_groups = props.select_groups && !ruled_heads && !names && select != SelectMode::None;
@@ -2062,11 +2077,14 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
                 // Delete and Backspace give the same event as the row menu's Delete and the footer button; an
                 // open rename field takes the keys itself.
                 Seen::Delete(keys) => {
-                    // The keys name the lead alone when it is not selected, such as a preset just toggled off. The view's
-                    // own selection is what the user sees outlined, so Delete acts on that; on a group it acts on the group.
+                    // The keys name the lead alone when it is not selected, such as a preset the arrow keys moved to or one
+                    // just toggled off, and the selected rows when the lead is selected. The view's own selection is what
+                    // the user sees outlined, so Delete follows the row menu's rule: it acts on that selection when it
+                    // holds the lead, else on the lead alone; on a group it acts on the group.
                     let on_group = keys.iter().filter_map(BrowserKey::app::<K>).any(|key| row_of(&key).is_some_and(|at| rows[at].is_group()));
-                    if props.view_selection && !on_group {
-                        events.extend(selected_deletes(&held, rows, source));
+                    let lead_held = keys.iter().filter_map(BrowserKey::app::<K>).any(|key| held.contains(&key));
+                    if props.view_selection && !on_group && lead_held {
+                        events.extend(selected_deletes(&held, rows, source, &shown_keys));
                         continue;
                     }
                     for key in keys {
@@ -2133,7 +2151,7 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
             }
             if standard && MenuItem::command(delete).enabled(deletable).show(ui).ran {
                 if props.view_selection && held.contains(&target) {
-                    ran.extend(selected_deletes(&held, rows, source));
+                    ran.extend(selected_deletes(&held, rows, source, &shown_keys));
                 } else {
                     ran.push(PresetEvent::Delete(target.clone()));
                 }
@@ -2165,16 +2183,21 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
         }
         events.extend(ran);
     }
-    props.sent.send(ListRun { events, menu_target });
+    props.sent.send(ListRun { events, menu_target, shown_keys });
 }
 
-/// A Delete for each preset of `held` that `source` lets go, in the order of `rows`.
+/// A Delete for each preset of `held` that is among the `shown` keys and that `source` lets go, in the order of `rows`.
+/// A selected preset in a closed group is not shown and stays out, as it does from the collection's own Delete.
 fn selected_deletes<K: Clone + Eq + Hash + Send + Sync + 'static>(
     held: &Selection<K>,
     rows: &[PresetRow<K>],
     source: &PresetSource<'_, K>,
+    shown: &[K],
 ) -> Vec<PresetEvent<K>> {
-    rows.iter().filter(|row| held.contains(&row.key) && source.can_delete(&row.key)).map(|row| PresetEvent::Delete(row.key.clone())).collect()
+    rows.iter()
+        .filter(|row| held.contains(&row.key) && shown.contains(&row.key) && source.can_delete(&row.key))
+        .map(|row| PresetEvent::Delete(row.key.clone()))
+        .collect()
 }
 
 /// The row of the header `group` of the grid's plan over the shown rows.

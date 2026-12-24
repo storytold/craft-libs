@@ -481,13 +481,15 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - For an app with its own settings type, `DocumentSettings::set_resolution_units` hands the units to its setup; it does
   nothing by default.
 
-### craft-draw, craft-ui-patterns: several brushes can be selected in the Brushes panel
+### craft-draw, craft-ui-contract, craft-ui-patterns: several brushes can be selected in the Brushes panel
 
 - In `BrushesPanel` a Ctrl or Cmd click adds a brush to the selection or takes it out, and a Shift click selects the
   brushes from the last one to the one clicked. A plain click still selects one brush and loads it. Select All stays with
   the app.
-- With `PresetBrowser::view_selection`, the Delete keys, Delete in the row menu of a selected preset and the footer's
-  Delete report one `PresetEvent::Delete` for each selected preset, in display order. The footer still reports
+- With `PresetBrowser::view_selection`, the Delete keys on a selected preset, Delete in the row menu of a selected preset
+  and the footer's Delete report one `PresetEvent::Delete` for each selected preset that is shown, in display order; a
+  selected preset in a closed group is left out. The Delete keys on a preset that is not selected (one the arrow keys
+  moved to, or one a Ctrl or Cmd click took out) report that preset alone, as the row menu does. The footer still reports
   `PresetFooterEvent::Delete` while no preset that can be deleted is selected.
 - With `view_selection`, a pick of a group's row leaves the selection. In the Brushes panel's list a click on a group's
   title removed the loaded brush's outline.
