@@ -244,6 +244,20 @@ fn an_approval_in_the_last_seconds_is_still_collected() {
 }
 
 #[test]
+fn a_wait_that_starts_in_the_last_two_seconds_asks_once() {
+    let late = |fake: Fake| {
+        let fake = fake.create(|| created_at("Wed, 23 Dec 2026 10:19:42 GMT", &link(APPROVAL)));
+        let request = fake.account.start_sign_in().unwrap();
+        fake.clock.pause(Duration::from_secs(17), None);
+        let ended = request.wait(&CancelToken::new(), &mut |_| {}).map(|found| found.account().username.clone());
+        (fake, ended)
+    };
+    assert_eq!(late(Fake::new()).1.unwrap(), "mira");
+    let (fake, ended) = late(Fake::new().poll(pending).poll(pending));
+    assert_eq!((ended.unwrap_err().reason, fake.polled()), (EndReason::Expired, 1));
+}
+
+#[test]
 fn a_pause_the_server_asks_for_is_kept_up_to_two_minutes() {
     for (asked, kept) in [("40", 40), ("120", 120), ("3600", 120)] {
         let fake = Fake::new().poll(move || busy(asked));

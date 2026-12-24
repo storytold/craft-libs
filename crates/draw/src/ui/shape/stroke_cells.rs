@@ -4,7 +4,7 @@
 use super::panel::{NumberCell, length_menu};
 use super::{ShapeAppearance, ShapeChange, ShapeWords};
 use crate::ui::stroke::StrokeButton;
-use craft_behavior::{EditEvent, EditEvents};
+use craft_behavior::{EditEvent, EditEvents, Mixed};
 use craft_ui::contract::{Bind, LabelKind, Props as _, Show as _, ShowContainer as _, SideLabel, Sizing};
 use craft_ui::form::Field;
 use craft_ui::runtime::env::{Env, UnitKind, Units};
@@ -27,6 +27,26 @@ pub(super) fn take_width(appearance: &ShapeAppearance, events: EditEvents<f64>, 
             out.push(event.map(ShapeChange::StrokeWidth));
         }
     }
+}
+
+/// The new widths of `events` rounded to the two decimals an options bar's field shows in pixels (2.345 is 2.35,
+/// photocraft#28398). The width from before an edit stays as it is, so a cancel or an undo restores it. An edit that
+/// rounds to the width it started from, which a host may hold as an f32, changes nothing and is dropped.
+fn bar_pixels(events: EditEvents<f64>) -> EditEvents<f64> {
+    let stored = |width: f64| (width * 100.0).round() / 100.0;
+    events
+        .into_iter()
+        .filter_map(|event| match event {
+            EditEvent::Update { id, value, .. } => Some(EditEvent::update(id, stored(value))),
+            EditEvent::Commit { id, before, after, .. } => Some(EditEvent::commit(id, before, stored(after))),
+            EditEvent::Set { before, after, label, doc_key, .. } => {
+                let after = stored(after);
+                let same = matches!(before, Mixed::Same(held) if held as f32 == after as f32);
+                (!same).then(|| EditEvent::set(before, after, label, doc_key))
+            }
+            event => Some(event),
+        })
+        .collect()
 }
 
 /// Shows the Stroke style button over the appearance's stroke style and adds its events to `out`. It is off while the
@@ -99,8 +119,9 @@ impl<'a> StrokeCells<'a> {
         self
     }
 
-    /// The width is an options bar's field: a drag on it selects its text and never scrubs, and the pointer over it is
-    /// the text cursor. Off by default (the drag on the field scrubs).
+    /// The width is an options bar's field: a drag on it selects its text and never scrubs, the pointer over it is
+    /// the text cursor, and a width shown in pixels is stored with the two decimals it shows (2.345 is 2.35). Off by
+    /// default (the drag on the field scrubs, and the width keeps every decimal typed).
     pub fn bar_field(mut self) -> Self {
         self.bar = true;
         self
@@ -135,6 +156,7 @@ impl<'a> StrokeCells<'a> {
             Some(unit) => cell.shown_in(&units, unit),
             None => cell,
         };
+        let shown = unit;
         let menu = unit.map(|_| length_menu(&units));
         let hidden = SideLabel::new().kind(LabelKind::Hidden);
         let (width, out_of_range, unit) = Field::new(cell.caption.clone())
@@ -150,7 +172,9 @@ impl<'a> StrokeCells<'a> {
             })
             .inner
             .unwrap_or_default();
-        take_width(appearance, width, &mut events);
+        // A unit picked or typed is the one the width shows in from now on.
+        let in_pixels = bar && unit.or(shown).is_none_or(|unit| unit == UnitKind::Pixels);
+        take_width(appearance, if in_pixels { bar_pixels(width) } else { width }, &mut events);
         if let Some(open) = stroke_open.as_mut() {
             style_button(ui, &words, appearance, open, corners, &mut events);
         }
