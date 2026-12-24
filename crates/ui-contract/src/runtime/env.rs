@@ -270,7 +270,8 @@ pub struct Scoped {
     /// container for its body. The window's background at the root and where a layer starts.
     pub(crate) surface: SurfaceKind,
     /// The nearest enclosing container whose surface is a panel, for `Anchor::Panel` and `Overlay::fill_panel`. Not part
-    /// of `key`: it moves whenever a panel resizes, and only a layer that opens reads it.
+    /// of `key`: it moves whenever a panel resizes, and only a layer that opens reads it. That layer notes the read
+    /// (`AppValues::enclosing_panel`), so a memoized view that shows it runs again when the panel changes.
     pub(crate) panel: Option<EnclosingPanel>,
     /// The key of everything above that the style cache depends on.
     #[doc(hidden)]
@@ -964,6 +965,19 @@ impl Scoped {
             crate::runtime::replay::note_app_values(ctx, &[AppValues::whole_scope()]);
         }
         (scope, follows)
+    }
+
+    /// Feeds the geometry a memoized view's kept runs read, by the types in `reads`: the values keyed when read, and the
+    /// panel around the view where a layer in it is placed from its panel ([`AppValues::enclosing_panel`]).
+    pub(crate) fn geometry_key(&self, key: &mut crate::contract::MemoKey, reads: &[std::any::TypeId]) {
+        self.values.read_key(key, Some(reads));
+        if reads.contains(&AppValues::enclosing_panel()) {
+            key.feed_hash(
+                &self
+                    .panel
+                    .map(|EnclosingPanel { rect, point, scale }| [rect.min.x, rect.min.y, rect.max.x, rect.max.y, point, scale].map(f32::to_bits)),
+            );
+        }
     }
 
     /// The flow facts of the enclosing body a memoized view shown in this scope is laid out by (`Flow`), without where
