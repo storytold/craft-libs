@@ -95,20 +95,28 @@ fn image_size_can_unlink_and_preserves_exact_pixels() {
 
 #[trial]
 fn a_confirmation_includes_a_colour_answered_just_before_it() {
-    for choice in ["done", "save"] {
+    for (choice, answered) in [("done", false), ("save", false), ("done", true), ("save", true)] {
         let (host, mut fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()));
-        {
+        let id = {
             let mut host = host.borrow_mut();
             let id = host.get_mut::<HostedSaveForWeb>().expect("open").id();
             host.set_json_field(fixture.ctx(), id, "choice", choice.into()).expect("the choice is set");
-            host.set_json_field(fixture.ctx(), id, "path", "poster.jpg".into()).expect("the path is set");
+            if answered {
+                host.get_mut::<HostedSaveForWeb>().expect("open").answer_path(SAVE_PATH_KEY, PathBuf::from("poster.jpg"));
+            } else {
+                host.set_json_field(fixture.ctx(), id, "path", "poster.jpg".into()).expect("the path is set");
+            }
             host.answer_color(id, MATTE_COLOR_KEY, Srgba::rgb(1.0, 0.0, 1.0));
             assert!(!host.confirm_by_id(fixture.ctx(), id), "{choice}: the colour is not applied yet");
             assert_eq!(host.held_state(id), Some(craft_ui::dialog::HeldOk::Waiting));
-        }
+            id
+        };
+        fixture.frame(Vec::new());
+        assert_eq!(host.borrow().held_state(id), Some(craft_ui::dialog::HeldOk::Accepted), "{choice}, path answered: {answered}");
         fixture.settle();
         let result = host.borrow_mut().take::<HostedSaveForWeb>().and_then(DialogResult::ok).expect("the held confirmation finishes");
         assert_eq!(result.options.matte, [255, 0, 255], "{choice}");
+        assert_eq!(result.path.is_some(), choice == "save", "path answered: {answered}");
     }
 }
 

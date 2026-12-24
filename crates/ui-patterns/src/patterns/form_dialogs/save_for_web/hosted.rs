@@ -677,11 +677,13 @@ impl StackDialog for HostedSaveForWeb {
         self.zoom = shown.zoom;
         self.selection = shown.selection;
         self.optimize_state = shown.optimize_state;
+        // A path answer closes the dialog with a result; a held confirmation still decides what it publishes.
+        let path_closed = shown.closed.is_some() && shown.result.is_some();
         if !measuring
-            && !self.variant_pending
-            && shown.closed.is_none()
+            && (path_closed || (!self.variant_pending && shown.closed.is_none()))
             && let Some(action) = self.confirm_after_variant.take()
         {
+            shown.closed = None;
             // A held confirmation already chose Save or Done. A footer click cannot publish a different completion.
             let _ = shown.requests.take_path();
             let accepted = match (action, shown.result.take()) {
