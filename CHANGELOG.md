@@ -4,6 +4,21 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-draw, craft-ui-widgets: the transform fields can step by their unit, and a step no longer stalls
+
+- `TransformFields::length_steps` sets what an arrow key, a wheel notch or a scrubbed point changes X, Y and a length W
+  or H by, for each field's own unit. With `UnitKind::step`, a field in centimeters moves by 0.1 cm and one in
+  millimeters by 1 mm. Without it the fields move by one whole unit, as before.
+- An arrow key moves a field whose value lies just below or above the next step. X at 100.7 pixels, shown as 101, used
+  to stay there however often Up was pressed. A side too thin to show still takes no such step.
+- Up and Down that arrive in one frame both apply, so the field ends where it began. An arrow key that takes a running
+  wheel turn back to the value it began from applies too.
+- A wheel turn that begins in the frame another one ends, or in the frame of an arrow key, is no longer canceled.
+- A W or H left at 0 takes the next value, stepped, typed or dragged. The box used to stay collapsed.
+  It also opens after the app moved it or an undo made it flat again.
+- `NumberOutput::stepped` reports that a key, a step button or an assistive step ran in the pass and that no value was
+  set whole after it.
+
 ### craft-ui-contract, craft-behavior: the mouse pointer no longer covers a tooltip
 
 - A tooltip opened by a hover stands clear of the mouse pointer: under the pointer's picture, or over the control when
