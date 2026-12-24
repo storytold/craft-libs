@@ -1525,7 +1525,8 @@ fn key_over(kind: KeyField, key: &str) -> (bool, String, String) {
         };
         shown_id.set(shown);
     });
-    fixture.settle();
+    // The rows type a decimal point, so the format is not the machine's.
+    fixture.host(region_host("en-US")).settle();
     let field = fixture.by_label("Share").expect("the field");
     fixture.click(&field).settle();
     fixture.key(Key::A, Modifiers::COMMAND).settle();

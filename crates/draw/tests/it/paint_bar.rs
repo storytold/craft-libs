@@ -1077,16 +1077,16 @@ fn whole_typing_harness(tool: PaintTool, whole: bool, opacity: f64) -> (Fixture,
             alerts.extend(out.out_of_range);
         });
     });
-    fixture.host(english_host());
+    fixture.host(format_host("en"));
     fixture.in_room(Room::Window).settle();
     (fixture, host)
 }
 
-/// A host whose locale writes the decimal separator as a comma.
-fn decimal_comma_host() -> Arc<craft_host::Host> {
+/// An English host that writes numbers as `tag` does, not as the machine's region does.
+fn format_host(tag: &str) -> Arc<craft_host::Host> {
     let (i18n, _) = craft_i18n::I18n::from_owned(Vec::new(), &["en"]);
-    i18n.set_format(craft_i18n::Format::from_tag("de"));
-    Arc::new(craft_host::Host::builder(AppInfo { id: "trial", name: "Trial", version: "0" }).i18n(Arc::new(i18n)).build())
+    i18n.set_format(craft_i18n::Format::from_tag(tag));
+    Arc::new(craft_host::Host::builder(AppInfo { id: "trial", name: "Trial", version: "0" }).lang(Lang::EN).i18n(Arc::new(i18n)).build())
 }
 
 /// Whole-percent typing keeps the locale's own decimal separator and drops the other one (photocraft#28391): the own
@@ -1097,7 +1097,7 @@ fn whole_percent_typing_drops_only_the_separator_the_locale_does_not_use() {
         for label in ["Opacity", "Flow"] {
             for (typed, kept) in [(own, 0.06), (other, 0.55)] {
                 let (mut fixture, host) = whole_typing_harness(PaintTool::Brush, true, 0.5);
-                fixture.host(if comma { decimal_comma_host() } else { english_host() });
+                fixture.host(format_host(if comma { "de" } else { "en" }));
                 fixture.settle();
                 type_into(&mut fixture, label, typed);
                 let host = host.borrow();
@@ -1188,7 +1188,7 @@ fn whole_percent_typing_filters_smoothing_but_not_the_mixer_brushs() {
     let typed_value = |tool: PaintTool, whole: bool, comma: bool, typed: &str| {
         let (mut fixture, host) = whole_typing_harness(tool, whole, 0.5);
         host.borrow_mut().values.smoothing.amount = 0.5;
-        fixture.host(if comma { decimal_comma_host() } else { english_host() });
+        fixture.host(format_host(if comma { "de" } else { "en" }));
         fixture.settle();
         page_to_end(&mut fixture);
         type_into(&mut fixture, "Smoothing", typed);
