@@ -25,8 +25,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 - Dragging the divider under the canvas of a `DockArea` makes all the rows below it taller or lower, each in proportion
   to its height and within its limits. Before, only the row that touches the canvas grew. Columns side by side below
-  it change by the same height, each shared among its own rows. The keys and the divider's range follow. A divider
-  between two rows moves as before.
+  it change by the same height, each shared among its own rows. Rows beyond a side-by-side split that holds the canvas
+  keep their height. The keys and the divider's range follow. A divider between two rows moves as before.
 - `FrameRules::canvas` names the canvas for a host that builds its own rules. Without it nothing changes.
 
 ### craft-ui-patterns: Save for Web lists its formats as GIF, JPEG, PNG-8, PNG-24, WBMP, WebP

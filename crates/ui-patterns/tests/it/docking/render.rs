@@ -238,3 +238,29 @@ fn a_canvas_at_the_bottom_of_an_accordion_shares_the_room() {
         assert_eq!(height(&root) > before + 20.0, together, "sections {panels:?}");
     }
 }
+
+/// A split above the canvas that a drag does not move keeps its stored size, also while its limits hold it back.
+#[trial]
+fn a_row_above_the_canvas_that_stays_keeps_its_stored_size() {
+    let canvas = |panel: &usize| *panel == A;
+    let rules = FrameRules::new(&row_limits).canvas(&canvas);
+    let below = rows(SplitSize::Ratio(0.5), tabs(A), rows(SplitSize::Ratio(0.5), tabs(B), tabs(C)));
+    let root = rows(SplitSize::Ratio(0.02), tabs(3), below);
+    for delta in [40.0, -40.0] {
+        let edits = tree::drag_sizes(&root, ROOM, &sizes(), &rules, &[true], delta);
+        assert!(edits.iter().any(|(path, _)| path.as_slice() == [true]), "the dragged split changes");
+        assert!(edits.iter().all(|(path, _)| !path.is_empty()), "the split above it does not: {edits:?}");
+    }
+}
+
+/// Only the divider under the lowest canvas shares the room; the one between two canvases moves those two.
+#[trial]
+fn a_divider_between_two_canvases_leaves_the_rows_below_alone() {
+    let canvas = |panel: &usize| *panel == A || *panel == B;
+    let rules = FrameRules::new(&row_limits).canvas(&canvas);
+    let mut root = rows(SplitSize::FixedFirst(300.0), tabs(A), rows(SplitSize::FixedFirst(250.0), tabs(B), tabs(C)));
+    let [a, b, c] = heights(&root, &rules);
+    drag(&mut root, &rules, &[], -80.0);
+    let [new_a, new_b, new_c] = heights(&root, &rules);
+    assert!((new_a - a + 80.0).abs() < EPS && (new_b - b - 80.0).abs() < EPS && (new_c - c).abs() < EPS, "{new_a}, {new_b}, {new_c}");
+}

@@ -9,7 +9,8 @@
 //!
 //! The divider under the canvas is the top edge of the rows below it: those rows grow and shrink together, each in
 //! proportion to its height and within its limits (`FrameRules::canvas`). Columns side by side under it all change by the
-//! same height, each shared among the column's own rows. A divider between two rows moves as any other.
+//! same height, each shared among the column's own rows. Rows beyond a split across the canvas's own column keep their
+//! height. A divider between two rows, or between two canvases, moves as any other.
 //!
 //! The maths runs in reading order: a dock on `DockEdge::Start` is at the left of its rect. `frames` mirrors the
 //! rects it returns for right-to-left.
@@ -23,6 +24,9 @@ use egui::{Rect, Vec2, pos2, vec2};
 /// How far each divider beside a group that a drop makes smaller can still travel both ways: the group keeps this
 /// much above its minimum, or the groups beyond it give the room.
 pub const DROP_MARGIN: f32 = 1.0;
+
+/// Growth up to this many points is rounding, not a move.
+const UNMOVED: f32 = 0.01;
 
 type DockWidthFn<'a, P> = dyn Fn(&[Column<P>]) -> f32 + 'a;
 
@@ -589,6 +593,17 @@ impl<P> Sizer<'_, '_, P> {
         }
     }
 
+    /// Whether a canvas is anywhere in `node`.
+    fn holds_canvas(&self, node: &Node<P>) -> bool {
+        let Some(canvas) = self.rules.canvas else { return false };
+        match node {
+            Node::Tabs { panels, .. } => panels.iter().any(canvas),
+            Node::Stack { entries, .. } => entries.iter().any(|entry| canvas(&entry.panel)),
+            Node::Split { first, second, .. } => self.holds_canvas(first) || self.holds_canvas(second),
+            _ => false,
+        }
+    }
+
     /// The rows of `node` drawn in `rect`, top to bottom: the parts its splits of rows stack.
     fn rows<'n>(&self, node: &'n Node<P>, rect: Rect, out: &mut Vec<(&'n Node<P>, Rect)>) {
         match (node, self.children(node, rect)) {
@@ -601,7 +616,7 @@ impl<P> Sizer<'_, '_, P> {
     }
 
     /// The rows under the canvas that the divider above `second` resizes together, top to bottom: those of `second` and
-    /// those further down the `line`. `None` when the divider is not the canvas's bottom edge.
+    /// those further down the `line`. `None` when the divider is not the bottom edge of the lowest canvas.
     fn rows_under_canvas<'n>(
         &self,
         axis: Axis,
@@ -619,7 +634,7 @@ impl<P> Sizer<'_, '_, P> {
                 self.rows(below.0, below.1, &mut rows);
             }
         }
-        Some(rows)
+        (!rows.iter().any(|(row, _)| self.holds_canvas(row))).then_some(rows)
     }
 
     /// How much taller `node` drawn in `rect` can get when all its rows grow together: the rows of a column add up, and
@@ -662,8 +677,10 @@ impl<P> Sizer<'_, '_, P> {
             path.push(true);
             let b_grow = self.resize_rows(b, grows, path, out);
             path.pop();
-            let first_size = a.1.height() + a_grow;
-            push_size(path, *size, first_size, first_size + b.1.height() + b_grow, out);
+            if a_grow != 0.0 || b_grow != 0.0 {
+                let first_size = a.1.height() + a_grow;
+                push_size(path, *size, first_size, first_size + b.1.height() + b_grow, out);
+            }
             return a_grow + b_grow;
         }
         let grow = grows.next().unwrap_or(0.0);
@@ -726,7 +743,10 @@ impl<P> Sizer<'_, '_, P> {
             };
             path.pop();
             grown = a_grow + b_grow;
-            if let Some((Node::Split { size, .. }, _)) = chain.get(*depth) {
+            // A split whose parts both stay keeps its stored size, which its limits may hold back for now.
+            if (a_grow.abs() > UNMOVED || b_grow.abs() > UNMOVED)
+                && let Some((Node::Split { size, .. }, _)) = chain.get(*depth)
+            {
                 let first_size = a.1.height() + a_grow;
                 push_size(&path, *size, first_size, first_size + b.1.height() + b_grow, &mut out);
             }
