@@ -30,7 +30,7 @@ const RHYTHM: TrackId = TrackId(100);
 const MEMBERS: [TrackId; 2] = [DRUMS, KEYS];
 
 /// One-second cells.
-struct Seconds;
+pub(super) struct Seconds;
 
 impl TimeDivisions for Seconds {
     fn lines(&self, visible: TimeRange, _: f64, _: f32, _: f32) -> Vec<Division> {

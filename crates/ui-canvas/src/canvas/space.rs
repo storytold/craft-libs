@@ -52,6 +52,7 @@ pub struct CanvasSpace {
     canvas: Option<egui::Id>,
     pasteboard: PasteboardColor,
     precise: bool,
+    whole_pixel_smart_lines: bool,
     zoom_scheme: ZoomScheme,
     space_held: bool,
     /// The canvas's picture slot for this pass, which [`paint_picture`](Self::paint_picture) appends to; `None` in a
@@ -82,6 +83,7 @@ impl CanvasSpace {
             canvas: None,
             pasteboard: PasteboardColor::Default,
             precise: false,
+            whole_pixel_smart_lines: false,
             zoom_scheme: ZoomScheme::PHOTOSHOP,
             space_held: false,
             picture: None,
@@ -160,6 +162,18 @@ impl CanvasSpace {
     pub fn with_precise(mut self, precise: bool) -> Self {
         self.precise = precise;
         self
+    }
+
+    #[must_use]
+    pub(crate) fn with_whole_pixel_smart_lines(mut self, whole: bool) -> Self {
+        self.whole_pixel_smart_lines = whole;
+        self
+    }
+
+    /// Whether smart lines are drawn on whole pixels in place of centred on the edge they mark
+    /// ([`Canvas::whole_pixel_smart_lines`](super::Canvas::whole_pixel_smart_lines)).
+    pub fn whole_pixel_smart_lines(&self) -> bool {
+        self.whole_pixel_smart_lines
     }
 
     /// Whether pointers over the canvas show their precise cursor (a crosshair) in this pass: Preferences > Cursors >

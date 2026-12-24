@@ -405,6 +405,7 @@ fn blank_core<'a>(
         state: StateSet::default(),
         stated: false,
         hover_report: Default::default(),
+        enabled_changed: false,
         on_look: false,
         parted: false,
         ink,
@@ -2230,7 +2231,7 @@ fn run_passes(
     let env = begun.env();
     let id = resolved.id;
     let mut core = blank_core(env.view(), resolved, stage, begun.ctx.clone(), env.ink, steps::inert_response(ui, id), begun.step1.command.clone());
-    core.pointer_group = Some(ui.scope_id());
+    core.pointer_group = Some(env.sweep_group.unwrap_or_else(|| ui.scope_id()));
     core.faded = begun.facts.faded && !resolved.enabled;
     // 6 to 16, in the host's `Ui`, once per call of the host.
     let mut host: Box<dyn Host> =
@@ -2407,6 +2408,8 @@ pub(crate) struct FaceSource<'a> {
     /// The muted text colour of the host part, which a face reads through `StyleCx::host_muted_ink`; `None` when the
     /// host has no muted text look.
     pub muted: Option<&'a crate::style::Stateful<crate::style::StyleColor>>,
+    /// `ink` is the ink of a fill the host painted under the face (`PaintUi::face_on_fill`).
+    pub on_fill: bool,
     /// The flags the host owns for its faces: whether its value is invalid or warns.
     pub flags: crate::style::Flags,
     /// The host asked for the `on` look of its style: its faces take it.
