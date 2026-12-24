@@ -16,7 +16,7 @@ pub use units::{ColumnSize, InchSpelling, LengthUnits, PointSize, SignSpacing, U
 
 use crate::runtime::commands::CommandChain;
 use crate::runtime::egui::memory::{self, FastMap};
-use crate::runtime::egui::{pass, repaint, scale, stack, style};
+use crate::runtime::egui::{areas, pass, repaint, scale, stack, style};
 use crate::runtime::frame::PerViewport;
 use crate::runtime::windows;
 use crate::style::{AppIconArt, EnvKey, GlyphRole, Ink, SurfaceKind, UiTokens};
@@ -87,25 +87,29 @@ pub(crate) struct FooterSlotOf {
 /// The panel a scope sits in, as the scope's layer sees it (`Scoped::panel`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct EnclosingPanel {
+    /// The scope's layer.
+    pub layer: areas::Layer,
     /// The panel's placed rect, in the scope's layer space.
     pub rect: Rect,
     /// How long a point of the panel's own layer is in the scope's layer.
     pub point: f32,
     /// How long a point of the scope's layer is on the screen.
     pub scale: f32,
+    /// Whether any of the panel lay inside its clip when it was placed: a panel a scroll moved out of view does not.
+    pub shown: bool,
 }
 
 impl EnclosingPanel {
-    /// The panel placed at `rect` in a layer shown on the screen through `to_screen`.
-    pub(crate) fn placed(rect: Rect, to_screen: TSTransform) -> EnclosingPanel {
-        EnclosingPanel { rect, point: 1.0, scale: to_screen.scaling }
+    /// The panel placed at `rect` in `layer`, which is shown on the screen through `to_screen`.
+    pub(crate) fn placed((layer, rect): (areas::Layer, Rect), to_screen: TSTransform) -> EnclosingPanel {
+        EnclosingPanel { layer, rect, point: 1.0, scale: to_screen.scaling, shown: true }
     }
 
-    /// The panel as a transformed body in its scope sees it: the scope's layer is shown through `outer` and the body's
-    /// through `body`.
-    pub(crate) fn seen_from(self, outer: TSTransform, body: TSTransform) -> EnclosingPanel {
+    /// The panel as a transformed body in its scope sees it: the scope's layer is shown through `outer`, and the body's
+    /// own layer `layer` through `body`.
+    pub(crate) fn seen_from(self, layer: areas::Layer, outer: TSTransform, body: TSTransform) -> EnclosingPanel {
         let into = body.inverse();
-        EnclosingPanel { rect: into * (outer * self.rect), point: self.point * outer.scaling * into.scaling, scale: body.scaling }
+        EnclosingPanel { layer, rect: into * (outer * self.rect), point: self.point * outer.scaling * into.scaling, scale: body.scaling, ..self }
     }
 }
 
