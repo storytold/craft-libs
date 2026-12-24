@@ -187,13 +187,14 @@ fn a_paper_is_named_by_its_display_name_then_its_key_then_its_size() {
     let options = [
         option("v:Long", &"é".repeat(MAX_NAME + 1), &sides),
         option("v:Lines", " Two\nlines ", &sides),
+        option("v:Separators", "Line\u{2028}and\u{2029}paragraph", &sides),
         option("v:Blank", "  ", &sides),
         format!("<f:Option>{sides}</f:Option>"),
     ]
     .concat();
     let sizes = paper_sizes(&capabilities(&options), || None).unwrap();
     let names: Vec<&str> = sizes.iter().map(|p| p.name.as_str()).collect();
-    assert_eq!(names, ["é".repeat(MAX_NAME).as_str(), "Two lines", "Blank", "72.0 x 144.0 pt"]);
+    assert_eq!(names, ["é".repeat(MAX_NAME).as_str(), "Two lines", "Line and paragraph", "Blank", "72.0 x 144.0 pt"]);
 }
 
 /// Fails when unreadable capabilities look like a driver that lists no papers.

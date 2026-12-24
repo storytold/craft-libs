@@ -100,9 +100,11 @@ fn display_name(option: Node<'_, '_>) -> Option<String> {
     (!name.is_empty()).then_some(name)
 }
 
-/// `text` as one trimmed line of at most [`MAX_NAME`] characters.
+/// `text` as one trimmed line of at most [`MAX_NAME`] characters. The Unicode line and paragraph
+/// separators break a line too, and `char::is_control` does not cover them.
 fn shown(text: &str) -> String {
-    text.trim().chars().take(MAX_NAME).map(|c| if c.is_control() { ' ' } else { c }).collect()
+    let breaks = |c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}');
+    text.trim().chars().take(MAX_NAME).map(|c| if breaks(c) { ' ' } else { c }).collect()
 }
 
 #[cfg(test)]

@@ -11,6 +11,7 @@ All crates share the workspace version. See [the versioning policy](docs/version
   size of the paper in the user's Printing Preferences and is marked `custom`. It returns `None` on other systems and
   when the driver can't be read. `printer_papers`, `windows_paper_choices` and `windows_paper_catalog` give the same
   results as before.
+- `mac_custom_papers` gives a space for each Unicode line or paragraph separator inside a paper's name.
 
 ### craft-ui-widgets: a picked segment has the accent edge at high contrast
 
