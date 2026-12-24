@@ -4350,6 +4350,16 @@ fn the_placeholders_are_as_high_as_the_cards() {
     }
 }
 
+/// A low panel shows only the placeholders it has room for.
+#[trial]
+fn the_placeholders_stay_inside_a_low_panel() {
+    let room = Vec2::new(COLUMN_ROOM.x, 400.0);
+    let mut loading = Fixture::new(FontsPanelView::show_loading);
+    loading.room(room).settle();
+    let bottom = painted_rects(&loading.frame_shapes()).iter().map(|block| block.bottom()).fold(0.0, f32::max);
+    assert!(bottom <= room.y + 1.0, "{bottom} in {room:?}");
+}
+
 /// In a column the tabs, the search field and the cards' text start on one line, and the toolbar fills its row: its last
 /// button ends as far from the panel's edge as the search field starts.
 #[trial]

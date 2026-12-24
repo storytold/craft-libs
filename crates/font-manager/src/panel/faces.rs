@@ -535,27 +535,30 @@ pub(crate) fn sample_line(layout: impl Fn(&DocText<'_>) -> TextLayout, sample: S
         let runs = [DocRun::new(text, font.clone(), size, color).coords(coords)];
         layout(&if fades { DocText::new(&runs) } else { sample_text(&runs, room) })
     };
-    let mut size = points;
-    let mut laid = at(size, None);
-    for _ in 0..FIT_STEPS {
-        let ink = laid.galley.mesh_bounds;
-        if !ink.is_positive() {
-            break;
+    let fitted = |room: Option<f32>| {
+        let mut size = points;
+        let mut laid = at(size, room);
+        for _ in 0..FIT_STEPS {
+            let ink = laid.galley.mesh_bounds;
+            if !ink.is_positive() {
+                break;
+            }
+            let above = laid.first_baseline - ink.top();
+            let below = ink.bottom() - laid.first_baseline;
+            let fit = share(baseline, above).min(share(band - baseline, below));
+            if fit >= 1.0 || fit <= 0.0 {
+                break;
+            }
+            size *= fit;
+            laid = at(size, room);
         }
-        let above = laid.first_baseline - ink.top();
-        let below = ink.bottom() - laid.first_baseline;
-        let fit = share(baseline, above).min(share(band - baseline, below));
-        if fit >= 1.0 || fit <= 0.0 {
-            break;
-        }
-        size *= fit;
-        laid = at(size, None);
-    }
+        laid
+    };
+    let whole = fitted(None);
     // A sample measured without a room is painted in a rect of its own width, which rounding can leave a hair short.
-    if !fades && room.is_some_and(|room| laid.size().x > room + ROUNDING) {
-        laid = at(size, room);
-    }
-    SampleLine { layout: laid, baseline }
+    // One that is cut is sized by the ink of the part that shows.
+    let cut = !fades && room.is_some_and(|room| whole.size().x > room + ROUNDING);
+    SampleLine { layout: if cut { fitted(room) } else { whole }, baseline }
 }
 
 /// The share of `ink` that `room` holds, at most all of it.

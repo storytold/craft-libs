@@ -1418,7 +1418,7 @@ fn padded_line(ui: &mut Ui, mut show: impl FnMut(&mut Ui)) {
 }
 
 /// The list while its fonts are read: what is happening, and placeholders the size of cards with samples `points` large,
-/// each fainter than the one above.
+/// each fainter than the one above, as many as there is room for.
 pub(crate) fn loading_cards(ui: &mut Ui, what: &Label, points: f32) {
     padded_line(ui, |ui| {
         Spinner::new().label(what.clone()).show(ui);
@@ -1427,7 +1427,10 @@ pub(crate) fn loading_cards(ui: &mut Ui, what: &Label, points: f32) {
     Divider::horizontal().show(ui);
     Stack::new().fill().gap(Gap::None).show(ui, |ui, _| {
         for at in 0..PLACEHOLDERS {
-            CardPlaceholder::new(points, at).id_salt(("placeholder", at)).show(ui);
+            let shown = CardPlaceholder::new(points, at).id_salt(("placeholder", at)).show(ui);
+            if ui.available_height() < shown.rect.height() {
+                break;
+            }
         }
     });
 }

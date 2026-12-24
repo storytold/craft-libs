@@ -369,8 +369,14 @@ fn a_service_marked_down_gets_no_requests() {
     previews.request(key.clone(), 1);
     service.reports.wait_until(|| previews.pending() == 0);
     previews.retry_service();
-    previews.request(key, 1);
+    previews.request(key.clone(), 1);
     assert!(service.wait_for(&previews, 1).first().is_some_and(|p| p.font.is_ok()));
+
+    // A preview that came before the user asks again is still there.
+    previews.request(key.clone(), 1);
+    service.reports.wait_until(|| previews.pending() == 0);
+    previews.retry_service();
+    assert_eq!(previews.poll().iter().map(|p| (&p.key, p.font.is_ok())).collect::<Vec<_>>(), [(&key, true)]);
     let _ = std::fs::remove_dir_all(dir);
 }
 

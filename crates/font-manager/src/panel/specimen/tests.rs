@@ -177,6 +177,31 @@ fn a_sample_shrunk_to_its_band_is_not_cut_for_its_full_size() {
     assert!(!cut(points, band, room), "at the size its band leaves it, it fits");
 }
 
+/// A sample that is cut keeps its size where only the part past the cut would leave the band.
+#[trial]
+fn a_cut_sample_keeps_its_size_for_the_part_that_shows() {
+    let catalog = Arc::new(Catalog::new(FontEnv { os: Os::None, ..FontEnv::default() }).with_font_service(false));
+    let Some((face, _)) = faces(&catalog) else { return };
+    let size = |sample: &'static str, room: f32| {
+        let (catalog, face) = (Arc::clone(&catalog), face.clone());
+        let mut fixture = Fixture::new(move |ui| {
+            let face = SampleFace::Face { catalog: &catalog, owner: Owner::Installed, face: &face };
+            FontSample::new("Sarabun: sample", sample, face, 40.0).band(48.0).show(ui);
+        });
+        fixture.host(host()).room(egui::vec2(room, 200.0)).settle();
+        let shapes = fixture.frame_shapes();
+        shapes.iter().find_map(|shape| match shape {
+            Shape::Text(text) => text.galley.job.sections.first().map(|section| section.format.font_id.size),
+            _ => None,
+        })
+    };
+    let plain = size("Hands Hands Hands Hands", 200.0);
+    assert!(plain.is_some(), "the sample is drawn");
+    // Marks stacked over a tall letter reach over the band.
+    assert!(size("Hands Hands Hands ปี่ปี่", 2000.0) < plain, "whole, the marks set the size");
+    assert_eq!(size("Hands Hands Hands ปี่ปี่", 200.0), plain);
+}
+
 /// A sample with a line break shows its first line, as large as that line alone.
 #[trial]
 fn a_sample_of_two_lines_shows_the_first_at_its_size() {

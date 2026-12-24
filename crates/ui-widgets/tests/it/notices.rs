@@ -4,7 +4,7 @@ use craft_theme::variant::Tone;
 use craft_ui::buttons::Button;
 use craft_ui::contract::tooltip::DELAY;
 use craft_ui::contract::{CommandSet, Politeness, Props as _, Show as _, ShowContainer as _};
-use craft_ui::layout_components::Stack;
+use craft_ui::layout_components::{Row, Stack};
 use craft_ui::notices::{Notice, NoticeAction, NoticeCenter, NoticeEnd, NoticeId, NoticeLayout, PostedNotice, ToastStack};
 use craft_ui::runtime::commands::{CommandState, Commands as _};
 use craft_ui::runtime::env::WindowKey;
@@ -797,6 +797,17 @@ fn an_inline_notices_buttons_go_under_a_text_short_of_room() {
     // Room for the button and as much text, but not for half the width.
     let (narrow, _) = beside(button * 2.4);
     assert!(!narrow, "under the text where there is not");
+
+    // Sized by its content, the notice is as wide as its text and its button on one line.
+    let mut fixture = Fixture::new(|ui| {
+        Row::new().show(ui, |ui, _| {
+            let _ = Notice::new(Tone::Warn, "A font is missing").action(NoticeAction::new("Connect Again")).button_actions().show(ui);
+        });
+    });
+    fixture.room(Vec2::new(600.0, 300.0)).settle();
+    let text = fixture.texts().iter().find(|run| run.text == "A font is missing").expect("the text is painted").rect;
+    let button = fixture.by_role(craft_ui::contract::Role::BUTTON).first().expect("the action is a button").rect;
+    assert!(button.left() >= text.right(), "{button:?} beside {text:?}");
 }
 
 /// A card sized to fill takes the width of its room, past the card width, and wraps its message there, onto fewer lines.
