@@ -9,7 +9,7 @@ use craft_automation::access::{AMBIGUOUS, NO_CONTROL, NO_TREE, NodeTarget, acces
 use craft_automation::synthetic::input_method;
 use craft_ui::buttons::Button;
 use craft_ui::choice::Segmented;
-use craft_ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _, clicked};
+use craft_ui::contract::{Bind, Entry, Props as _, Role, Show as _, ShowContainer as _, clicked};
 use craft_ui::dialog::Dialog;
 use craft_ui::menu::{Menu, MenuItem};
 use craft_ui::runtime::egui::access::Declared;
@@ -503,7 +503,7 @@ fn a_part_key_is_the_owner_key_and_the_part_name() {
     assert_eq!(tree.name_of(keyed[0]), Some("OK"), "it is the keyed segment");
     assert_eq!(tree.find_key("dlg").len(), 1, "the owner keeps its own key");
     assert!(tree.find_key("ok").is_empty(), "a part name is never a key alone");
-    let oks: Vec<_> = tree.keys().into_iter().filter(|key| tree.name_of(*key) == Some("OK")).collect();
+    let oks: Vec<_> = tree.with_role(Role::RADIO_BUTTON).into_iter().filter(|key| tree.name_of(*key) == Some("OK")).collect();
     assert_eq!(oks.len(), 2, "both owners show the part");
     assert_eq!(oks.iter().filter(|key| tree.key_of(**key).is_some()).count(), 1, "the part of the unkeyed owner reports no key");
     assert_eq!(resolve(&tree, &NodeTarget::Key("dlg.ok".into()), Declared::Click), Ok(keyed[0]), "a click by the part key reaches it");
