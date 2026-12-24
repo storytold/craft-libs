@@ -633,6 +633,111 @@ fn a_backward_wheel_from_the_only_visible_last_tab_reaches_the_first() {
     assert_eq!(visible.borrow().as_slice(), &[1]);
 }
 
+/// The tabs in sight and the scroll that reached the region around the strip, as `browse_rig` shows them.
+#[derive(Clone, Default)]
+struct Browsing {
+    tabs: Rc<RefCell<Vec<usize>>>,
+    around: Rc<Cell<egui::Vec2>>,
+}
+
+impl Browsing {
+    /// Turns the wheel by `delta` lines, as a gesture of its own, and returns whether the tabs in sight changed and the
+    /// scroll that reached the region around the strip.
+    fn turn(&self, fixture: &mut Fixture, delta: egui::Vec2) -> (bool, egui::Vec2) {
+        self.turn_with(fixture, delta, egui::Modifiers::NONE)
+    }
+
+    /// `turn` with the keys `held`.
+    fn turn_with(&self, fixture: &mut Fixture, delta: egui::Vec2, held: egui::Modifiers) -> (bool, egui::Vec2) {
+        let before = self.tabs.borrow().clone();
+        self.around.set(egui::Vec2::ZERO);
+        let mut wheel = craft_ui::testing::pointer::wheel_lines(1.0);
+        if let egui::Event::MouseWheel { delta: turned, modifiers, .. } = &mut wheel {
+            (*turned, *modifiers) = (delta, held);
+        }
+        fixture.advance(1.0).frame(vec![wheel]).idle(2);
+        (before != *self.tabs.borrow(), self.around.get())
+    }
+}
+
+/// A strip of `count` tabs, `chosen` shown and with the longest title, that the wheel browses, in a region that scrolls
+/// both ways, `width` wide with the pointer over the strip.
+fn browse_rig(count: usize, chosen: usize, width: f32, look: DocumentTabLook, direction: craft_ui::runtime::env::Direction) -> (Fixture, Browsing) {
+    let seen = Browsing::default();
+    let out = seen.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let around = egui::Id::unique("around the strip");
+        let taker = craft_behavior::WheelTaker::new(around, ui.max_rect()).vertical(true).horizontal(true).scrolls(true);
+        craft_ui::testing::wheel::register(ui.ctx(), taker);
+        if let Some(by) = craft_ui::testing::wheel::take(ui.ctx(), around) {
+            out.around.set(out.around.get() + by);
+        }
+        let keys: Vec<usize> = (0..count).collect();
+        let source = keyed(&keys, |key: &usize| *key);
+        let id = ui.scope_id().with("tab viewport");
+        let strip = TabStrip::new("Documents").shown(chosen).wheel_browse(id);
+        let title = |key: &usize| format!("Document {}{key}", "long ".repeat(if *key == chosen { 5 } else { key % 3 }));
+        let shown = strip.show_items(ui, &source, &mut |key, _| Tab::new(title(key)));
+        *out.tabs.borrow_mut() = shown.tab_rects.iter().map(|(key, _)| *key).collect();
+    });
+    fixture.root_value(look).direction(direction).room(egui::vec2(width, 100.0)).settle();
+    let at = fixture.by_role(Role::TAB).first().expect("a tab").center();
+    fixture.frame(vec![moved(at)]).idle(1);
+    (fixture, seen)
+}
+
+/// A strip with every tab in sight leaves the wheel to the region around it, until a narrower room hides some.
+#[trial]
+fn the_wheel_over_a_browsed_strip_without_hidden_tabs_scrolls_what_is_around_it() {
+    use craft_ui::runtime::env::Direction;
+    use egui::vec2;
+    let (mut fixture, seen) = browse_rig(3, 0, 900.0, DocumentTabLook::Shrinking, Direction::Ltr);
+    assert_eq!(seen.tabs.borrow().len(), 3, "every tab fits");
+    for delta in [vec2(0.0, -1.0), vec2(0.0, 1.0), vec2(-1.0, 0.0), vec2(1.0, 0.0)] {
+        let (_, around) = seen.turn(&mut fixture, delta);
+        assert!(around.dot(delta) > 0.0, "a turn of {delta:?} scrolls the region: {around:?}");
+    }
+    let (_, around) = seen.turn_with(&mut fixture, vec2(0.0, -1.0), egui::Modifiers::SHIFT);
+    assert!(around.x < 0.0 && around.y == 0.0, "Shift turns the wheel sideways, as beside the strip: {around:?}");
+    fixture.room(vec2(200.0, 100.0)).settle();
+    assert!(seen.tabs.borrow().len() < 3, "the narrower room hides tabs");
+    assert_eq!(seen.turn(&mut fixture, vec2(0.0, -1.0)), (true, egui::Vec2::ZERO), "the strip browses once tabs are hidden");
+}
+
+/// Each new turn of the wheel over a browsed strip either brings other tabs into sight or scrolls the region around the
+/// strip, never both and never neither: at its first and last tab the strip passes the wheel on, as a list at its end does.
+#[trial]
+fn a_browsed_strip_at_its_end_hands_the_wheel_to_what_is_around_it() {
+    use craft_ui::runtime::env::Direction;
+    use egui::{Vec2, vec2};
+    const TABS: usize = 7;
+    let looks = [DocumentTabLook::Whole, DocumentTabLook::Shrinking, DocumentTabLook::Fitting];
+    let ways =
+        [(Direction::Ltr, vec2(0.0, -1.0)), (Direction::Ltr, vec2(-1.0, 0.0)), (Direction::Rtl, vec2(0.0, -1.0)), (Direction::Rtl, vec2(1.0, 0.0))];
+    let widths = [150.0, 320.0, 450.0, 600.0, 700.0];
+    let strips =
+        looks.iter().flat_map(|look| [0, 4].map(|chosen| (*look, chosen))).flat_map(|(look, chosen)| widths.map(|width| (look, chosen, width)));
+    for (look, chosen, width) in strips {
+        for (direction, later) in ways {
+            let case = format!("{look:?} {direction:?} {later:?} in {width}, tab {chosen} shown");
+            let (mut fixture, seen) = browse_rig(TABS, chosen, width, look, direction);
+            for (delta, end) in [(-later, 0), (later, TABS - 1), (-later, 0)] {
+                let mut turns = 0;
+                loop {
+                    let (browsed, around) = seen.turn(&mut fixture, delta);
+                    assert_ne!(browsed, around != Vec2::ZERO, "{case}: turn {turns} by {delta:?} moves one of the two");
+                    if !browsed {
+                        break;
+                    }
+                    turns += 1;
+                    assert!(turns < TABS, "{case}: the strip comes to its end");
+                }
+                assert!(seen.tabs.borrow().contains(&end), "{case}: the strip passes the wheel on with tab {end} in sight");
+            }
+        }
+    }
+}
+
 /// A tab is a member of the strip's run, reported as a sub-node of the strip's node: that node offers the context menu,
 /// and AccessKit's `ShowContextMenu` on it asks for the menu of that tab, not of the shown one.
 #[trial]

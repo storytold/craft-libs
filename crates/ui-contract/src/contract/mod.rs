@@ -925,6 +925,13 @@ pub trait Collection: Component + HasProps + Meta<Shape = shape::Items> {
         false
     }
 
+    /// How far a collection that senses the wheel itself (`Component::sense`) can still move each way, right to left
+    /// when `rtl`: a turn on an axis with no room left goes on to the view around the collection. Read after the rows
+    /// are laid out. `None`, the default, takes every turn the sense asks for.
+    fn wheel_room(&self, _rtl: bool) -> Option<craft_behavior::WheelRoom> {
+        None
+    }
+
     /// The point whose row stays in place across a zoom step this collection takes in the current pass, in screen
     /// points. `wheel` is the point of the `CollectionEvent::Zoom` the items step reported in this pass, `None` when
     /// it reported none; a collection that also takes zoom keys answers the pointer it read with them. Read by the

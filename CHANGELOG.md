@@ -884,6 +884,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
   on the types they concern.
 - `fixtures` has sample payloads, and `fixtures/v1.0-sample.craftobjects` is the version 1.0 sample a test decodes.
 
+### craft-ui-widgets: the wheel over a tab strip with no hidden tabs scrolls the page
+
+- A `TabStrip` with `wheel_browse` takes a turn of the wheel only while a tab is hidden in its direction. With every tab
+  in sight, or at its first or last tab, a new turn scrolls the region around the strip (storytold/craft-libs#7314).
+- The wheel now reaches the last tabs of a strip whose tabs keep their whole titles.
+- craft-ui-contract: `Collection::wheel_room` states how far a collection that takes the wheel itself can still move.
+
 ### craft-ui-contract, craft-pages: Select All in a list keeps the lead, and a page list can leave it to the app
 
 - Select All on a focused multi-select collection keeps the lead on its row when that row is in the new selection:

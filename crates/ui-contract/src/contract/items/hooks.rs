@@ -355,6 +355,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
             rows,
             max_y: extent - f64::from(rows.height()),
             zooms: comp.zooms(),
+            room: comp.wheel_room(cx.core.flow.is_rtl()),
         };
         register_wheel(cx.core, sense, &taker);
     }
@@ -1334,6 +1335,8 @@ struct RowsWheel {
     max_y: f64,
     /// The collection takes the zoom chord of the wheel (`Collection::zooms`).
     zooms: bool,
+    /// How far the collection's own wheel can still move it (`Collection::wheel_room`).
+    room: Option<WheelRoom>,
 }
 
 /// Registers the wheel taker of a collection that senses `sense`: one in its own notches when the wheel is its own,
@@ -1344,7 +1347,11 @@ fn register_wheel(core: &CxCore<'_>, sense: Sense, rows: &RowsWheel) {
         if core.resolved.enabled
             && let Some(taker) = WheelTaker::for_sense(core.id, core.rect, sense)
         {
-            wheel::register(&core.ctx, taker.notch(rows.notch).gated(taker.gated || core.env.wheel() == WheelScope::Gated), Some(core.clip));
+            let mut taker = taker.notch(rows.notch).gated(taker.gated || core.env.wheel() == WheelScope::Gated);
+            // One that comes to an end scrolls, as rows do (Shift sideways).
+            taker.scrolls |= rows.room.is_some();
+            taker.room = rows.room;
+            wheel::register(&core.ctx, taker, Some(core.clip));
         }
     } else if rows.scrolls {
         // The wheel over the header scrolls the rows (Shift sideways).

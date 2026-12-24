@@ -35,7 +35,7 @@ use crate::style::{ComponentStyle, FocusLook, StyleColor, StyleCx};
 use craft_behavior::fit::{FitItem, TabFit, fit_each, fit_items};
 use craft_behavior::{
     CursorIcon, Flow, HitLevel, HitPriority, IconId, Insets, ItemLayout, ItemSource, Metrics, NavShape, PartKey, PressPhase, ScrollPos, Selection,
-    SelectionChange, Sense,
+    SelectionChange, Sense, WheelRoom,
 };
 use egui::{Id, Pos2, Rect, Response, Vec2};
 use std::cell::RefCell;
@@ -280,6 +280,14 @@ struct Report {
     peek: Option<Peek>,
 }
 
+impl Report {
+    /// Whether wheel browsing can bring an earlier tab into sight, and whether a later one.
+    fn browses(&self) -> (bool, bool) {
+        let Some(&(anchor, ..)) = self.placed.first() else { return (false, false) };
+        (anchor > 0, self.hidden.iter().any(|&at| at > anchor))
+    }
+}
+
 /// A hidden tab that peeks out after the shown tabs, cut off by the overflow button.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Peek {
@@ -399,6 +407,18 @@ pub struct StripLayout {
     /// The layout was made in a measuring run, which computes the fit and leaves the report to the real pass
     /// (`measure::effect`).
     measuring: bool,
+}
+
+/// The first tab from which a browsed strip shows every tab to the last in `room`: that tab as wide as `at_start` says,
+/// each after it at its `least` width.
+fn furthest_start(at_start: &[f32], least: &[f32], room: f32) -> usize {
+    let mut start = least.len().saturating_sub(1);
+    let mut after = 0.0f64;
+    while start > 0 && f64::from(at_start[start - 1]) + f64::from(least[start]) + after <= f64::from(room) {
+        after += f64::from(least[start]);
+        start -= 1;
+    }
+    start
 }
 
 impl StripLayout {
@@ -539,16 +559,19 @@ impl StripLayout {
         {
             // Reserve the existing overflow button, including at the far end where only earlier tabs are hidden.
             let room = available - fit.overflow_width;
-            let mut start = padded.len() - 1;
-            let mut used = padded[start].min(floors[start]);
-            while start > 0 && used + padded[start - 1].min(floors[start - 1]) <= room {
-                start -= 1;
-                used += padded[start].min(floors[start]);
-            }
-            let start = first.min(start);
+            let least: Vec<f32> = match mode {
+                FitMode::Whole if !*own_least => padded.clone(),
+                _ => padded.iter().zip(&floors).map(|(whole, floor)| whole.min(*floor)).collect(),
+            };
+            let start_is_whole = *own_least || matches!(mode, FitMode::Shrink { keep_selected: true });
+            let furthest = furthest_start(if start_is_whole { &padded } else { &least }, &least, room);
+            // A long shown tab can hide others that fit once it shrinks: one turn onward still hides the first tab.
+            let start = first.min(furthest.max(1)).min(padded.len() - 1);
             let visible = fit_from(start, 0, &[], room, 0.0);
-            fit.shown = visible.shown.into_iter().map(|(index, width)| (start + index, width)).collect();
-            fit.overflow = (0..start).chain(visible.overflow.into_iter().map(|index| start + index)).collect();
+            if start > 0 || !visible.overflow.is_empty() {
+                fit.shown = visible.shown.into_iter().map(|(index, width)| (start + index, width)).collect();
+                fit.overflow = (0..start).chain(visible.overflow.into_iter().map(|index| start + index)).collect();
+            }
         }
         *shown = vec![false; count];
         *left = vec![*width; count];
@@ -892,7 +915,8 @@ pub struct TabStrip<'a, K: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + '
     /// Ctrl or Cmd held.
     #[prop(flag)]
     wheel_selects: bool,
-    /// A stable viewport identifier for browsing overflowing document tabs without selecting them.
+    /// A stable viewport identifier for browsing overflowing document tabs with the wheel without selecting them. A turn
+    /// that starts with no tab hidden that way goes on to what is around the strip.
     #[prop]
     wheel_browse: Option<egui::Id>,
     /// Which tabs may be dragged.
@@ -1050,9 +1074,10 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> TabStri
                     && let Some(&(anchor, _, _)) = report.placed.first()
                 {
                     let last = self.texts.borrow().len().saturating_sub(1);
-                    let next = anchor.saturating_add_signed(steps).min(last);
-                    if next != anchor && (steps < 0 || report.hidden.iter().any(|&i| i > anchor)) {
-                        first = Some(next);
+                    let (earlier, later) = report.browses();
+                    let more = if steps < 0 { earlier } else { later };
+                    if more {
+                        first = Some(anchor.saturating_add_signed(steps).min(last));
                         ctx.request_repaint();
                     }
                 }
@@ -1690,6 +1715,16 @@ impl<K: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> Collection 
     fn selection(&mut self) -> Option<BindMut<'_, Selection<K>>> {
         self.held = Bind::given(self.shown.clone().map_or_else(Selection::default, Selection::single));
         Some(self.held.reborrow())
+    }
+
+    /// A browsed strip has room toward its hidden tabs only, on both axes: the vertical wheel follows the reading order
+    /// and the horizontal one the strip (`browse`).
+    fn wheel_room(&self, rtl: bool) -> Option<WheelRoom> {
+        self.wheel_browse?;
+        let (earlier, later) = self.report().browses();
+        let (right, left) = if rtl { (later, earlier) } else { (earlier, later) };
+        let toward = |x: bool, y: bool| Vec2::new(f32::from(u8::from(x)), f32::from(u8::from(y)));
+        Some(WheelRoom::new(toward(right, earlier), toward(left, later)))
     }
 
     fn item_layout(&self, source: &dyn ItemSource<K>, width: f32, cx: &StyleCx<'_>) -> StripLayout {
