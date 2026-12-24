@@ -324,7 +324,9 @@ impl Drop for Helpers {
     }
 }
 
-/// Renders the inks no other thread has taken, each with its place in `inks`.
+/// Renders the inks no other thread has taken, each with its place in `inks`. A render that
+/// fails ends this thread and leaves no ink for the others to take: after a backend panic the
+/// cache and document must not render again.
 #[cfg(not(target_arch = "wasm32"))]
 fn render_free<'a>(
     next: &AtomicUsize,
@@ -337,7 +339,13 @@ fn render_free<'a>(
     loop {
         let at = next.fetch_add(1, Ordering::Relaxed);
         let Some(ink) = inks.get(at) else { return made };
-        made.push((at, plane(ink, cache, p)));
+        let result = plane(ink, cache, p);
+        let failed = result.is_err();
+        made.push((at, result));
+        if failed {
+            next.store(inks.len(), Ordering::Relaxed);
+            return made;
+        }
     }
 }
 
@@ -392,7 +400,8 @@ fn render_shared<'a>(
             *slot = Some(result);
         }
     }
-    // A plate nothing came back for is one whose thread panicked outside the renderer.
+    // A plate nothing came back for is one after a failed render, whose error comes first here,
+    // or one whose thread panicked outside the renderer.
     planes.into_iter().map(|plate| plate.unwrap_or(Err(Error::Render(raster::Error::BackendPanic)))).collect()
 }
 
@@ -638,6 +647,22 @@ endstream endobj
         let inks = PdfInk::PROCESS;
         let planes = render_shared(3, (&doc, 0), &inks, &RenderCache::new(), p, &|ink, _, _| Ok(named(ink))).unwrap();
         assert_eq!(planes, inks.iter().map(named).collect::<Vec<_>>());
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn no_ink_is_rendered_after_a_failed_one() {
+        let pdf = disc_and_spot();
+        let doc = open_slice(&pdf, None).unwrap();
+        let p = doc.pages().first().unwrap();
+        let calls = AtomicUsize::new(0);
+        // No helpers, as when none can be started: this thread alone takes the inks.
+        let failed = render_shared(0, (&doc, 0), &PdfInk::PROCESS, &RenderCache::new(), p, &|_, _, _| {
+            calls.fetch_add(1, Ordering::Relaxed);
+            Err(Error::Render(raster::Error::BackendPanic))
+        });
+        assert!(matches!(failed, Err(Error::Render(raster::Error::BackendPanic))));
+        assert_eq!(calls.into_inner(), 1);
     }
 
     #[test]
