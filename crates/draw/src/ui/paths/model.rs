@@ -74,7 +74,7 @@ pub enum PathsEvent<K> {
     SelectSeveral {
         /// The selected rows, in the rows' order.
         rows: Vec<K>,
-        /// The row a Cmd/Ctrl-click added to them; `None` when it took one out, and for a range.
+        /// The row a Cmd/Ctrl-click or Space added to them; `None` when it took one out, and for a range.
         added: Option<K>,
     },
     /// A rename committed: never empty after trimming, never unchanged.
@@ -132,7 +132,7 @@ pub enum PathsEvent<K> {
 }
 
 impl<K> PathsEvent<K> {
-    /// A selection of the several `rows`, to which a Cmd/Ctrl-click added `added`.
+    /// A selection of the several `rows`, to which a Cmd/Ctrl-click or Space added `added`.
     pub fn select_several(rows: Vec<K>, added: Option<K>) -> Self {
         PathsEvent::SelectSeveral { rows, added }
     }
