@@ -811,7 +811,9 @@ fn parse_timecode_with_negative_policy(
 pub fn parse_feet_frames(input: &str, per_foot: i64, current: i64) -> Result<i64, ParseError> {
     let s = input.trim();
     let bad = || ParseError(format!("not feet+frames: `{input}`"));
-    let num = |t: &str| -> Result<i64, ParseError> {
+    // Wide: at one frame per foot, i64::MIN's label has its magnitude in
+    // the feet field, and that magnitude has no i64 form.
+    let num = |t: &str| -> Result<i128, ParseError> {
         let t = t.trim();
         if t.is_empty() {
             return Ok(0);
@@ -819,7 +821,7 @@ pub fn parse_feet_frames(input: &str, per_foot: i64, current: i64) -> Result<i64
         if !t.bytes().all(|b| b.is_ascii_digit()) {
             return Err(bad());
         }
-        t.parse::<i64>().map_err(|_| ParseError("number too large".into()))
+        t.parse::<i128>().map_err(|_| ParseError("number too large".into()))
     };
     if s.is_empty() {
         return Err(ParseError("empty feet+frames".into()));
@@ -832,11 +834,18 @@ pub fn parse_feet_frames(input: &str, per_foot: i64, current: i64) -> Result<i64
     match body.rfind('+') {
         Some(i) => {
             let (feet, frames) = (num(&body[..i])?, num(&body[i + 1..])?);
-            let v = feet.checked_mul(per_foot.max(1)).and_then(|v| v.checked_add(frames)).ok_or_else(|| ParseError("number too large".into()))?;
-            Ok(if sign < 0 { -v } else { v })
+            // Checked, so a field near i128::MAX errors instead of
+            // overflowing; anything past the i64 range is still
+            // "number too large".
+            let v = feet
+                .checked_mul(i128::from(per_foot.max(1)))
+                .and_then(|v| v.checked_add(frames))
+                .ok_or_else(|| ParseError("number too large".into()))?;
+            i64::try_from(if sign < 0 { -v } else { v }).map_err(|_| ParseError("number too large".into()))
         }
         None => {
-            let v = num(body)?;
+            // A bare count keeps its old i64 field range.
+            let v = i64::try_from(num(body)?).map_err(|_| ParseError("number too large".into()))?;
             Ok(match sign {
                 0 => v,
                 -1 => current.saturating_sub(v),
@@ -894,16 +903,20 @@ fn parse_time_display_with_negative_policy(
         }
     };
     let parts: Vec<&str> = body.split(['+', ':', ';', '.', ',']).collect();
-    let frames = match parts.as_slice() {
-        [number] => field(number)?,
-        [feet, frames] if per_foot > 1 => field(feet)?.saturating_mul(per_foot).saturating_add(field(frames)?),
+    // i64::MIN's magnitude has no i64 form, so keep it wide: the absolute
+    // negative label below then reaches i64::MIN instead of saturating one
+    // frame short. The other branches keep the saturating i64 arithmetic.
+    let magnitude: i128 = match parts.as_slice() {
+        [number] => i128::from(field(number)?),
+        [feet, frames] if per_foot > 1 => i128::from(field(feet)?) * i128::from(per_foot) + i128::from(field(frames)?),
         _ => return Err(ParseError(format!("not a time: `{input}`"))),
     };
+    let frames = i64::try_from(magnitude).unwrap_or(i64::MAX);
     Ok(match relative {
         // A two-field feet label with a leading - is the absolute negative label
         // format_feet_frames prints, as a full timecode is; a bare signed count, and
         // the relative parser, stay offsets from the current frame.
-        Some(-1) if full_negative_is_absolute && parts.len() == 2 => -frames,
+        Some(-1) if full_negative_is_absolute && parts.len() == 2 => i64::try_from(-magnitude).unwrap_or(i64::MIN),
         Some(sign) => current.saturating_add(frames.saturating_mul(sign)),
         None => frames,
     })
@@ -1140,6 +1153,34 @@ mod tests {
         assert_eq!(parse_time_display_relative(&label, FrameRate::FPS_24, false, TimeDisplay::Feet35, 100), Ok(86));
         // A bare signed count is still an offset in both parsers.
         assert_eq!(parse_time_display("-14", FrameRate::FPS_24, false, TimeDisplay::Feet35, 100), Ok(86));
+    }
+
+    #[test]
+    fn the_most_negative_feet_label_round_trips() {
+        // i64::MIN has no positive i64 magnitude, so computing the label's
+        // magnitude in i64 saturates one frame short of it.
+        let label = format_feet_frames(i64::MIN, 16);
+        assert_eq!(label, "-576460752303423488+00");
+        assert_eq!(parse_time_display(&label, FrameRate::FPS_24, false, TimeDisplay::Feet35, 100), Ok(i64::MIN));
+        assert_eq!(parse_feet_frames(&label, 16, 100), Ok(i64::MIN));
+        let label16 = format_feet_frames(i64::MIN, 40);
+        assert_eq!(parse_time_display(&label16, FrameRate::FPS_24, false, TimeDisplay::Feet16, 100), Ok(i64::MIN));
+        // At one frame per foot the feet field itself is i64::MIN magnitude,
+        // which has no i64 form; per_foot <= 0 clamps to 1 in both directions.
+        let label1 = format_feet_frames(i64::MIN, 1);
+        assert_eq!(label1, "-9223372036854775808+00");
+        assert_eq!(parse_feet_frames(&label1, 1, 100), Ok(i64::MIN));
+        assert_eq!(parse_feet_frames(&label1, 0, 100), Ok(i64::MIN));
+        assert_eq!(parse_feet_frames(&label1, -5, 100), Ok(i64::MIN));
+        // Past the i64 range, and fields too wide even for i128 arithmetic,
+        // are errors, never a panic or a wrapped value.
+        assert!(parse_feet_frames("-9223372036854775808+01", 1, 100).is_err());
+        assert!(parse_feet_frames("9223372036854775808+00", 1, 100).is_err());
+        assert!(parse_feet_frames("170141183460469231731687303715884105727+00", 16, 0).is_err());
+        assert!(parse_feet_frames("9999999999999999999999999999999999999999+00", 16, 0).is_err());
+        // The relative parser stays an offset from the current frame, with
+        // its existing saturating arithmetic.
+        assert_eq!(parse_time_display_relative(&label, FrameRate::FPS_24, false, TimeDisplay::Feet35, 100), Ok(i64::MIN + 101));
     }
 
     #[test]
