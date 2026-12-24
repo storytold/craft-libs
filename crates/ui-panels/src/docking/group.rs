@@ -452,6 +452,9 @@ pub struct DockGroup<'a, P: Clone + Hash + Send + Sync + 'static> {
     /// The wheel over the tabs shows the next or previous panel, one per wheel notch.
     #[prop(flag)]
     wheel_selects_tabs: bool,
+    /// The tabs keep their whole titles and overflow instead of shrinking to their first letters.
+    #[prop]
+    whole_tab_titles: bool,
     /// The look of the tabs: [`tab_look`](DockGroup::tab_look).
     tab_look: PanelTabLook,
     /// The header shows the shown panel's title (with its count) and a close button in place of the tab strip, as a
@@ -561,6 +564,7 @@ impl<'a, P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> DockGroup<
             movable: true,
             closable: false,
             wheel_selects_tabs: false,
+            whole_tab_titles: false,
             tab_look: PanelTabLook::Plain,
             titled: false,
             centered_title: false,
@@ -776,10 +780,18 @@ impl<'a, P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> DockGroup<
         let panels = self.panels.as_slice();
         let env = crate::runtime::env::Env::of(cx.ui);
         let (tabs, marks) = (strip_tabs(panels, self.closable), tab_marks(cx.ui.ctx(), panels));
-        let whole =
-            panel_strip(Label::default(), self.tab_look).ideal_width(cx.ui, tabs.iter().map(|tab| strip_tab(&tab.key, Some(tab), &marks, &[], &env)));
+        let whole = self.measured_strip().ideal_width(cx.ui, tabs.iter().map(|tab| strip_tab(&tab.key, Some(tab), &marks, &[], &env)));
         // A whole point up, so no rounding of the line leaves the strip a hair short of the titles.
         whole.ceil()
+    }
+
+    /// The tab strip as the header measures it: titles and padding as the shown strip has them.
+    fn measured_strip(&self) -> TabStrip<'static, PanelKey> {
+        let mut strip = panel_strip(Label::default(), self.tab_look);
+        if self.whole_tab_titles {
+            strip = strip.whole_titles();
+        }
+        strip
     }
 
     /// Starts a drag of the whole group: its drop region shows the group's name.
@@ -1369,7 +1381,7 @@ impl<P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> Container for 
                     // none, and handing that forward made every real run's width a change, a discard pass each frame.
                     (Some(hook), Some((share, when))) => {
                         let listed = strip_tabs(self.panels.as_slice(), self.closable);
-                        let strip = panel_strip(Label::default(), self.tab_look);
+                        let strip = self.measured_strip();
                         let dressed = || listed.iter().map(|tab| strip_tab(&tab.key, Some(tab), &marks, &keys, &env));
                         let tabs_ideal = strip.ideal_width(ui, dressed());
                         let shown_key = shown_tab(self.panels.as_slice(), self.active);
@@ -1442,6 +1454,7 @@ impl<P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> Container for 
                     active: self.active,
                     closable: self.closable,
                     wheel_selects: self.wheel_selects_tabs,
+                    whole_titles: self.whole_tab_titles,
                     look: self.tab_look,
                     take_focus: self.take_focus,
                     dock: self.dock,
@@ -1593,6 +1606,7 @@ struct TabRow<'a, P> {
     active: PanelKey,
     closable: bool,
     wheel_selects: bool,
+    whole_titles: bool,
     look: PanelTabLook,
     /// The strip takes key focus in this pass (`DockGroup::take_focus`): in the key, so the row runs and the strip
     /// takes it while it runs.
@@ -1856,6 +1870,9 @@ fn tab_row<P: Clone + PartialEq + Debug + Hash + Send + Sync + 'static>(row: &mu
     }
     if row.wheel_selects {
         strip = strip.wheel_selects();
+    }
+    if row.whole_titles {
+        strip = strip.whole_titles();
     }
     // The strip takes the focus while it runs, so it runs focused and the keys of the next pass route through it.
     if row.take_focus {

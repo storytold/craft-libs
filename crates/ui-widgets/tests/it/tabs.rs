@@ -2,7 +2,7 @@
 //! member of the strip's run.
 
 use craft_behavior::{SelectionChange, keyed};
-use craft_ui::contract::{CollectionEvent, Props as _, Role, ShowCollection as _};
+use craft_ui::contract::{CollectionEvent, Props as _, Role, ShowCollection as _, Sizing};
 use craft_ui::runtime::egui::access::AccessTree;
 use craft_ui::tabs::{DocumentTabLook, Tab, TabKind, TabRole, TabStrip};
 use craft_ui::testing::focus::AccessActionKind;
@@ -1589,6 +1589,57 @@ fn a_very_long_document_name_is_cut_to_a_compact_tab() {
     let short = fixture.by_label("Short").expect("the next tab").rect;
     assert!(tab.width() < 320.0, "the long name is cut short, got {}", tab.width());
     assert!(short.left() >= tab.right(), "the next tab follows it");
+}
+
+/// The width of a document tab named `long` in a strip under `DocumentTabLook::Shrinking`, with or without
+/// `TabStrip::whole_titles`.
+fn long_document_tab_width(long: &'static str, whole: bool) -> f32 {
+    let mut fixture = Fixture::new(move |ui| {
+        ui.set_max_width(1200.0);
+        let keys = [0_usize];
+        let source = keyed(&keys, |key: &usize| *key);
+        let strip = TabStrip::new("Documents").shown(0);
+        let strip = if whole { strip.whole_titles() } else { strip };
+        let _ = strip.show_items(ui, &source, &mut |_, _| Tab::new(long));
+    });
+    fixture.root_value(DocumentTabLook::Shrinking);
+    fixture.idle(6);
+    fixture.by_label(long).expect("the long tab").rect.width()
+}
+
+/// `TabStrip::whole_titles` keeps a long document name whole under `DocumentTabLook::Shrinking`, where a strip without
+/// it cuts the tab near 22 characters wide.
+#[trial]
+fn whole_titles_keep_a_long_document_name_whole_under_the_shrinking_look() {
+    let long = "a-very-long-synthetic-document-file-name-for-truncation-test-1234567890.pdf";
+    let capped = long_document_tab_width(long, false);
+    let whole = long_document_tab_width(long, true);
+    assert!(capped < 320.0, "without whole titles the name is cut short, got {capped}");
+    assert!(whole > capped + 100.0, "with whole titles the tab takes the whole name: {whole} against {capped}");
+}
+
+/// `TabStrip::whole_titles` set at run time on a strip as wide as its tabs, whose rows stamp holds: the kept measure of
+/// the tabs is of the cut names, so the strip measures them again.
+#[trial]
+fn whole_titles_set_at_run_time_measure_the_tabs_again() {
+    let long = "a-very-long-synthetic-document-file-name-for-truncation-test-1234567890.pdf";
+    let whole = Rc::new(Cell::new(false));
+    let held = whole.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        ui.set_max_width(1200.0);
+        let keys = [0_usize];
+        let source = keyed(&keys, |key: &usize| *key);
+        let strip = TabStrip::new("Documents").shown(0).sizing(Sizing::Content).rows_stamp(1);
+        let strip = if held.get() { strip.whole_titles() } else { strip };
+        let _ = strip.show_items(ui, &source, &mut |_, _| Tab::new(long));
+    });
+    fixture.root_value(DocumentTabLook::Shrinking);
+    fixture.idle(6);
+    let capped = fixture.by_label(long).expect("the long tab").rect.width();
+    whole.set(true);
+    fixture.idle(6);
+    let grown = fixture.by_label(long).expect("the long tab").rect.width();
+    assert!(grown > capped + 100.0, "the tab takes the whole name once the flag is set: {grown} against {capped}");
 }
 
 const PANELS: [&str; 6] = ["Layers", "Channels", "Properties", "Adjustments", "History", "Navigator"];
