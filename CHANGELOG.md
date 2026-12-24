@@ -4,12 +4,6 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
-### craft-text: the styles panels can select several styles for Delete alone
-
-- `TextStylesPanel::pick_several` makes Ctrl or Cmd-click, and Ctrl+Space at the keyboard, add or remove a row without
-  applying it. While several rows are selected, Delete is the only command on a style that is enabled, in the footer, the
-  panel menu and the row menu. Shift selects no range and rows do not drag, unlike `highlighting`. Off by default.
-
 ### craft-font-catalog: a link put in a confined folder after the scan gives no font from outside it
 
 - A font file found in a folder set with `Catalog::set_confined_dirs` is checked again once it is open, by the scan and
@@ -461,6 +455,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 - `Select::mixed_label` sets the word a select shows while its value is mixed; without it the select keeps the
   pickers' "Mixed". A mixed select now reads that word as its accessible value instead of an empty one.
+
+### craft-text: the styles panels can select several styles for Delete alone
+
+- `TextStylesPanel::pick_several` makes Ctrl or Cmd-click, and Ctrl+Space at the keyboard, add or remove a row without
+  applying it. While several rows are selected, Delete is the only command on a style that is enabled, in the footer, the
+  panel menu and the row menu. Shift selects no range and rows do not drag, unlike `highlighting`. Off by default.
 
 ### craft-text
 

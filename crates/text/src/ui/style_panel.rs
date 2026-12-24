@@ -3,12 +3,12 @@
 //! Clear Override and Redefine, then Style Options, Duplicate, New and Delete. The styles, their attributes and the
 //! commands are the app's; the panel reports what the user asked for.
 
-use craft_behavior::{IconId, Mixed, Selection, SelectionChange, keyed};
+use craft_behavior::{EditEvent, IconId, Mixed, Selection, SelectionChange, keyed};
 use craft_theme::variant::Tone;
 use craft_ui::bars::StatusMessage;
 use craft_ui::contract::{
-    ActivateOn, Bind, CollectionEvent, CommandSet, Commands as _, EditEvent, ListDrag, NoValue, Outcome, Pad, Props as _, Remember as _, SelectMode,
-    Show as _, ShowCollection as _, ShowContainer as _,
+    ActivateOn, Bind, CollectionEvent, CommandSet, Commands as _, ListDrag, NoValue, Outcome, Pad, Props as _, Remember as _, SelectMode, Show as _,
+    ShowCollection as _, ShowContainer as _,
 };
 use craft_ui::display::Divider;
 use craft_ui::list::{List, ListRow, RowInk};
