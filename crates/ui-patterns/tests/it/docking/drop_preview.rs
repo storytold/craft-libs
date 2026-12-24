@@ -4,12 +4,12 @@ use super::Numbered;
 use craft_behavior::Axis;
 use craft_behavior::dock::{Column, DockEdge, Group, Layout, Node, SplitSize, Workspace};
 use craft_ui::contract::{Bind, BodyCx, Role, Tracked};
-use craft_ui::docking::{DockConfig, DockPanels, DockSizes, DragUnit, FloatSpace, GroupAt, WindowColumn, float_drop};
+use craft_ui::docking::{DockConfig, DockPanels, DockSizes, DragUnit, DropMarks, FloatSpace, GroupAt, WindowColumn, float_drop};
 use craft_ui::patterns::dock::DockArea;
 use craft_ui::runtime::drag::{self, DropMark};
 use craft_ui::testing::pointer::{moved, press, release};
 use craft_ui::testing::{Fixture, trial};
-use egui::{Pos2, Rect, Shape, Ui, Vec2};
+use egui::{Modifiers, Pos2, Rect, Shape, Ui, Vec2};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -54,13 +54,23 @@ fn bed() -> Bed {
 }
 
 fn bed_on(root: Node<usize>) -> Bed {
+    bed_with(root, DockConfig::default())
+}
+
+/// The row under `[4]` in a dock that marks drops with lines.
+fn lined_bed() -> Bed {
+    let root = Node::split(Axis::Y, SplitSize::Ratio(0.3), Node::tabs(vec![4], 0), row());
+    bed_with(root, DockConfig::default().drop_marks(DropMarks::Lines))
+}
+
+fn bed_with(root: Node<usize>, config: DockConfig) -> Bed {
     let workspace = Rc::new(RefCell::new(Arc::new(Workspace::new(Layout::new(Some(root), Vec::new())))));
     let shown: Shown = Rc::default();
     let (held, seen, specs) = (Rc::clone(&workspace), Rc::clone(&shown), Tracked::new(Numbered));
     let mut fixture = Fixture::new(move |ui| {
         let mut workspace = held.borrow().clone();
         let mut panels = Panels { shown: Rc::clone(&seen) };
-        DockArea::new("Dock", Bind::bound(&mut workspace), &specs, &mut panels, DockConfig::default()).show(ui);
+        DockArea::new("Dock", Bind::bound(&mut workspace), &specs, &mut panels, config.clone()).show(ui);
         *held.borrow_mut() = workspace;
     });
     fixture.room(ROOM).settle();
@@ -262,5 +272,97 @@ fn a_collapsed_strip_taller_than_the_float_area_marks_the_whole_landed_strip() {
                 "the chip's clear area {clear:?} matches the landed strip {landed:?}"
             );
         }
+    }
+}
+
+/// The filled rects the frame painted, without the panels' own: those inside `area` and at least half as large.
+fn washes(bed: &mut Bed, area: Rect) -> usize {
+    let covers = |rect: Rect| area.expand(SLACK).contains_rect(rect) && rect.area() > area.area() * 0.5;
+    bed.fixture
+        .frame_shapes()
+        .iter()
+        .filter(|shape| matches!(shape, Shape::Rect(rect) if covers(rect.rect) && rect.fill != egui::Color32::TRANSPARENT))
+        .count()
+}
+
+/// With `DropMarks::Lines` a drop beside a group or at the layout's edge marks a line along that edge, as long as the
+/// row it makes, and paints no area.
+#[trial]
+fn a_dock_that_marks_lines_marks_the_edge_a_drop_goes_in_at() {
+    let mut bed = lined_bed();
+    let right = group_rect(&bed, 3);
+    let to = Pos2::new(right.center().x, right.bottom() - right.height() * 0.2);
+    let mark = drop_tab(&mut bed, 2, to);
+    let DropMark::Slot { area, line: Some([from, end]), .. } = mark else { panic!("a side drop marks a line: {mark:?}") };
+    let placed = group_rect(&bed, 2);
+    assert!(same(area, placed), "the slot {area:?} is the rect the panel took: {placed:?}");
+    assert!((from.y - right.bottom()).abs() <= SLACK && from.y == end.y, "the line runs along the group's bottom edge: {from:?} {end:?}");
+    assert!((from.x - placed.left()).abs() <= SLACK && (end.x - placed.right()).abs() <= SLACK, "as long as the new row {placed:?}");
+
+    let mut bed = lined_bed();
+    let to = Pos2::new(group_rect(&bed, 3).center().x, ROOM.y - 2.0);
+    hold_tab_at(&mut bed, 2, to);
+    let mark = drag::mark(bed.fixture.ctx());
+    let Some(DropMark::Slot { area, line: Some([from, end]), .. }) = mark else { panic!("an edge drop marks a line: {mark:?}") };
+    assert!(from.y >= area.bottom() - SLACK && (end.x - from.x - area.width()).abs() <= SLACK, "along the bottom edge {area:?}: {from:?} {end:?}");
+    assert!((area.width() - ROOM.x).abs() <= SLACK, "the new row is as wide as the layout: {area:?}");
+    let band = |rect: Rect| rect.width() > ROOM.x * 0.9 && rect.height() < 8.0 && rect.bottom() > ROOM.y - 8.0;
+    let bands: Vec<Rect> = bed
+        .fixture
+        .frame_shapes()
+        .iter()
+        .filter_map(|shape| match shape {
+            Shape::Rect(rect) if band(rect.rect) => Some(rect.rect),
+            _ => None,
+        })
+        .collect();
+    assert!(!bands.is_empty() && bands.iter().all(|rect| rect.bottom() <= ROOM.y + 0.01), "the whole line shows in the window: {bands:?}");
+    bed.fixture.frame(vec![release(to)]);
+}
+
+/// With `DropMarks::Lines` a tab join, over the strip or the middle of the group, marks the group's frame and its tab
+/// strip; a reorder in the panel's own strip still marks its line only.
+#[trial]
+fn a_dock_that_marks_lines_marks_a_joined_group_and_its_tab_strip() {
+    for over_strip in [true, false] {
+        let mut bed = lined_bed();
+        let (group, target) = (group_rect(&bed, 3), tab(&bed, 3));
+        let to = if over_strip { Pos2::new(target.right() + 20.0, target.center().y) } else { group.center() };
+        let mark = drop_tab(&mut bed, 2, to);
+        let DropMark::Tabs { area, strip, line, .. } = mark else { panic!("a tab join marks the group: {mark:?}") };
+        assert!(same(area, group), "the frame {area:?} is the group as it was: {group:?}");
+        assert!(group.contains_rect(strip) && strip.contains_rect(target) && strip.height() < group.height() / 2.0, "the strip {strip:?}");
+        assert!((strip.width() - group.width()).abs() <= SLACK, "the whole strip: {strip:?}");
+        assert_eq!(line.is_some(), over_strip, "the tab's place shows where the pointer picks it");
+        assert_eq!(group_rect(&bed, 2), group_rect(&bed, 3), "the tab joined the group");
+
+        let after = tab(&bed, 2);
+        let mark = drop_tab(&mut bed, 3, Pos2::new(after.right() + 10.0, after.center().y));
+        assert!(matches!(mark, DropMark::Line { .. }), "a reorder marks its line only: {mark:?}");
+    }
+}
+
+/// With `DropMarks::Lines` a drop that floats the panel paints no mark; the panel's name still shows where it lands.
+#[trial]
+fn a_dock_that_marks_lines_paints_no_mark_for_a_float() {
+    for marks in [DropMarks::Regions, DropMarks::Lines] {
+        let mut bed = bed_with(row(), DockConfig::default().drop_marks(marks));
+        let to = group_rect(&bed, 3).center();
+        hold_tab_at(&mut bed, 2, to);
+        // Held with the key that floats a panel.
+        bed.fixture.hold(Modifiers::COMMAND);
+        bed.fixture.frame(vec![moved(to)]).frame(vec![moved(to)]);
+        let (area, line) = match drag::mark(bed.fixture.ctx()) {
+            Some(DropMark::Region { area, line, .. }) if marks == DropMarks::Regions => (area, line),
+            Some(DropMark::Slot { area, line, .. }) if marks == DropMarks::Lines => (area, line),
+            mark => panic!("{marks:?}: the float's mark: {mark:?}"),
+        };
+        assert!(area.contains(to) && line.is_none(), "{marks:?}: the window lands under the pointer: {area:?} {line:?}");
+        assert_eq!(washes(&mut bed, area) > 0, marks == DropMarks::Regions, "{marks:?}: only a region is painted");
+        let named =
+            bed.fixture.frame_shapes().iter().any(|shape| {
+                matches!(shape, Shape::Text(text) if text.galley.text() == "Panel 2") && area.contains_rect(shape.visual_bounding_rect())
+            });
+        assert!(named, "{marks:?}: the panel's name shows where it lands");
     }
 }

@@ -234,12 +234,14 @@ fn paint_drag(ctx: &Context, env: &Env, painter: &egui::Painter, session: &drag:
                 (Some(beside), mark) => {
                     let line = match mark {
                         DropMark::Line { from, to } => Some([from, to]),
-                        DropMark::Region { line, .. } => line,
+                        DropMark::Region { line, .. } | DropMark::Slot { line, .. } | DropMark::Tabs { line, .. } => line,
                         _ => None,
                     };
                     chip.show_beside(beside.clear, line);
                 }
-                (None, DropMark::Region { area, line }) => chip.show_in(area, line),
+                (None, DropMark::Region { area, line } | DropMark::Slot { area, line } | DropMark::Tabs { area, line, .. }) => {
+                    chip.show_in(area, line)
+                }
                 (None, _) => {}
             }
         }
@@ -495,9 +497,23 @@ fn mark_half(tokens: &UiTokens, ppp: f32) -> f32 {
     width / 2.0 + halo
 }
 
+/// The line from `from` to `to`, moved across its direction to lie inside `window`; its ends stay as they are.
+fn shifted_into(window: Rect, from: Pos2, to: Pos2) -> (Pos2, Pos2) {
+    // `max` before `min`: a window too small for the band has its edges crossed, which `clamp` would panic on.
+    if (to.x - from.x).abs() >= (to.y - from.y).abs() {
+        let y = from.y.max(window.top()).min(window.bottom());
+        (Pos2::new(from.x, y), Pos2::new(to.x, y))
+    } else {
+        let x = from.x.max(window.left()).min(window.right());
+        (Pos2::new(x, from.y), Pos2::new(x, to.y))
+    }
+}
+
 /// The drop mark: bands of the drop rule on a halo of the panel surface one thin stroke wide, so the mark reads over
 /// any content. An area mark is the same band along the inside of its rect; a region is also washed with the rule's
-/// colour, so the area the payload takes reads as one piece, and carries its line band.
+/// colour, so the area the payload takes reads as one piece, and carries its line band. A slot paints its line alone,
+/// moved in from the window's edge so the whole band shows; a tab join paints the group's outline, its tab strip tinted
+/// with the rule's colour, and its line.
 fn paint_mark(painter: &egui::Painter, tokens: &UiTokens, mark: DropMark) {
     let look = rule_look(tokens, RuleKind::DropMark);
     let ppp = painter.ctx().pixels_per_point();
@@ -512,6 +528,14 @@ fn paint_mark(painter: &egui::Painter, tokens: &UiTokens, mark: DropMark) {
         DropMark::Into(rect) => outline(rect).collect(),
         DropMark::Region { area, line } => {
             painter.rect_filled(area, CornerRadius::ZERO, look.color.gamma_multiply(craft_theme::Opacity::WASH));
+            outline(area).chain(line.map(|[from, to]| (from, to))).collect()
+        }
+        DropMark::Slot { line, .. } => {
+            let window = painter.ctx().content_rect().shrink(half);
+            line.map(|[from, to]| shifted_into(window, from, to)).into_iter().collect()
+        }
+        DropMark::Tabs { area, strip, line } => {
+            painter.rect_filled(strip, CornerRadius::ZERO, look.color.gamma_multiply(craft_theme::Opacity::TINT));
             outline(area).chain(line.map(|[from, to]| (from, to))).collect()
         }
         DropMark::None => return,

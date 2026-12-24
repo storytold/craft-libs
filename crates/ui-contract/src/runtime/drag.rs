@@ -100,6 +100,26 @@ pub enum DropMark {
         /// Where in it the payload goes in, such as the tab position of a panel joining a group.
         line: Option<[Pos2; 2]>,
     },
+    /// The payload will occupy this area once dropped, as with [`DropMark::Region`], but the area itself is not painted:
+    /// only the line is. Without a line nothing is marked, such as for a panel that will float; the payload's name
+    /// still shows in the area.
+    #[non_exhaustive]
+    Slot {
+        /// The rect the payload takes.
+        area: Rect,
+        /// The edge the payload goes in at, such as the side of the window a panel docks to.
+        line: Option<[Pos2; 2]>,
+    },
+    /// The payload joins the tabs of a group: a frame around the group and a tint over its tab strip.
+    #[non_exhaustive]
+    Tabs {
+        /// The rect of the group.
+        area: Rect,
+        /// The group's tab strip.
+        strip: Rect,
+        /// Where in the strip the payload's tab goes in.
+        line: Option<[Pos2; 2]>,
+    },
     /// No mark: the target takes the drop but the ghost layer draws nothing and reports no mark node, as a window
     /// that takes OS files where the app shows no veil (L-92).
     None,
@@ -115,18 +135,24 @@ impl crate::runtime::Shift for DropMark {
     fn snapped(&self, to: &Self, within: f32) -> Self {
         let pos = |value: Pos2, to: Pos2| crate::runtime::Shift::snapped(&value, &to, within);
         let rect = |value: Rect, to: Rect| Rect::from_min_max(pos(value.min, to.min), pos(value.max, to.max));
+        let line = |value: Option<[Pos2; 2]>, to: Option<[Pos2; 2]>| match (value, to) {
+            (Some([a, b]), Some([to_a, to_b])) => Some([pos(a, to_a), pos(b, to_b)]),
+            _ => value,
+        };
         match (self, to) {
             (DropMark::Line { from, to: end }, DropMark::Line { from: to_from, to: to_end }) => {
                 DropMark::Line { from: pos(*from, *to_from), to: pos(*end, *to_end) }
             }
             (DropMark::Into(target), DropMark::Into(to_target)) => DropMark::Into(rect(*target, *to_target)),
-            (DropMark::Region { area, line }, DropMark::Region { area: to_area, line: to_line }) => DropMark::Region {
-                area: rect(*area, *to_area),
-                line: match (line, to_line) {
-                    (Some([a, b]), Some([to_a, to_b])) => Some([pos(*a, *to_a), pos(*b, *to_b)]),
-                    _ => *line,
-                },
-            },
+            (DropMark::Region { area, line: at }, DropMark::Region { area: to_area, line: to_at }) => {
+                DropMark::Region { area: rect(*area, *to_area), line: line(*at, *to_at) }
+            }
+            (DropMark::Slot { area, line: at }, DropMark::Slot { area: to_area, line: to_at }) => {
+                DropMark::Slot { area: rect(*area, *to_area), line: line(*at, *to_at) }
+            }
+            (DropMark::Tabs { area, strip, line: at }, DropMark::Tabs { area: to_area, strip: to_strip, line: to_at }) => {
+                DropMark::Tabs { area: rect(*area, *to_area), strip: rect(*strip, *to_strip), line: line(*at, *to_at) }
+            }
             _ => *self,
         }
     }
@@ -148,6 +174,16 @@ impl DropMark {
         DropMark::Region { area, line: Some([from, to]) }
     }
 
+    /// The payload will occupy `area`, of which only `line` is painted.
+    pub const fn slot(area: Rect, line: Option<[Pos2; 2]>) -> Self {
+        DropMark::Slot { area, line }
+    }
+
+    /// The payload joins the tabs of the group at `area`, whose tab strip is `strip`, at `line`.
+    pub const fn tabs(area: Rect, strip: Rect, line: Option<[Pos2; 2]>) -> Self {
+        DropMark::Tabs { area, strip, line }
+    }
+
     /// The mark with every point passed through `map`.
     pub(crate) fn mapped(self, map: impl Fn(Pos2) -> Pos2) -> Self {
         let rect = |rect: Rect| Rect::from_two_pos(map(rect.min), map(rect.max));
@@ -155,6 +191,8 @@ impl DropMark {
             DropMark::Line { from, to } => DropMark::Line { from: map(from), to: map(to) },
             DropMark::Into(target) => DropMark::Into(rect(target)),
             DropMark::Region { area, line } => DropMark::Region { area: rect(area), line: line.map(|line| line.map(&map)) },
+            DropMark::Slot { area, line } => DropMark::Slot { area: rect(area), line: line.map(|line| line.map(&map)) },
+            DropMark::Tabs { area, strip, line } => DropMark::Tabs { area: rect(area), strip: rect(strip), line: line.map(|line| line.map(&map)) },
             DropMark::None => DropMark::None,
         }
     }
@@ -1276,7 +1314,7 @@ fn report_mark_node(ui: &egui::Ui, owner: Id, layer: Layer, mark: DropMark, key:
     let mark = areas::layer_map(ctx, layer).map_or(mark, |map| mark.mapped(|point| map.to_screen(point)));
     let rect = match mark {
         DropMark::Line { from, to } => Rect::from_two_pos(from, to),
-        DropMark::Into(rect) | DropMark::Region { area: rect, .. } => rect,
+        DropMark::Into(rect) | DropMark::Region { area: rect, .. } | DropMark::Slot { area: rect, .. } | DropMark::Tabs { area: rect, .. } => rect,
         DropMark::None => return,
     };
     let mut node = SubNode::new(MARK_NODE.at(crate::runtime::memory::key_salt(&key)), Role::GRAPHICS_OBJECT);
