@@ -5,7 +5,7 @@
 //! No `unsafe` here: craft-win32 holds the subclassing and handle calls, and winsafe wraps the rest.
 
 use crate::Button;
-use crate::native::{CaptionEvent, Hits, hit_code, near_origin};
+use crate::native::{CaptionEvent, Hits, ORIGIN_SLOP, hit_code, near_origin};
 use std::collections::{HashMap, HashSet, hash_map::Entry};
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 use winsafe::{self as w, co};
@@ -55,9 +55,6 @@ static ROUTED: LazyLock<Mutex<HashMap<isize, Routed>>> = LazyLock::new(Default::
 fn routed<R>(f: impl FnOnce(&mut HashMap<isize, Routed>) -> R) -> R {
     f(&mut ROUTED.lock().unwrap_or_else(PoisonError::into_inner))
 }
-
-/// How far, in physical pixels, a window's client origin may lie from the one the app reported.
-const ORIGIN_SLOP: u32 = 2;
 
 /// The window of this thread titled `title` that is not routed yet. With `client_origin` (physical screen pixels) it
 /// must be the only such window whose client area starts within [`ORIGIN_SLOP`] of it; without, the only one. `None`

@@ -1,0 +1,33 @@
+//! A resize handle at a guide that pulls within an extent of its line only (storytold/photocraft#27081).
+
+use super::*;
+use craft_behavior::geometry::{SnapKind, SnapKinds, SnapTarget, SnapTargets};
+use craft_ui::testing::trial;
+
+/// A side handle's edge meets the guide by the edge's own extent, a corner by the pointer.
+#[trial]
+fn a_side_handle_meets_a_guide_by_its_edge_and_a_corner_by_the_pointer() {
+    // A vertical guide at x 200 over y 0 to 100, and the pointer 3 units right of it.
+    let mut targets = SnapTargets::new();
+    targets.add(SnapTarget::new(Axis::Y, 200.0, SnapKind::Guide).pulls_within((0.0, 100.0)));
+    let snap = |along: Axis, at: f64, across: (f64, f64)| targets.nearest_at(along, at, across, 4.0, SnapKinds::ALL).map_or(at, |t| t.position);
+    let x = |rect: Rect, handle: [i8; 2], y: f64| snapped_handle(rect, handle, Point::new(203.0, y), &snap).x;
+    let on = Rect::new(50.0, 40.0, 150.0, 160.0);
+    let below = Rect::new(50.0, 140.0, 150.0, 260.0);
+    assert_eq!(x(on, [1, 0], 150.0), 200.0, "the edge reaches the guide though the pointer is below it");
+    assert_eq!(x(below, [1, 0], 50.0), 203.0, "the edge lies below the guide though the pointer is beside it");
+    assert_eq!(x(on, [1, 1], 150.0), 203.0);
+    assert_eq!(x(below, [1, -1], 50.0), 200.0);
+}
+
+/// A corner near where two limited guides cross lands on the crossing: its y is queried from the snapped x.
+#[trial]
+fn a_corner_near_two_limited_guides_lands_on_where_they_cross() {
+    let mut targets = SnapTargets::new();
+    targets.add(SnapTarget::new(Axis::Y, 100.0, SnapKind::Guide).pulls_within((0.0, 100.0)));
+    targets.add(SnapTarget::new(Axis::X, 100.0, SnapKind::Guide).pulls_within((0.0, 100.0)));
+    let snap = |along: Axis, at: f64, across: (f64, f64)| targets.nearest_at(along, at, across, 4.0, SnapKinds::ALL).map_or(at, |t| t.position);
+    let rect = Rect::new(0.0, 0.0, 50.0, 50.0);
+    let to = snapped_handle(rect, [1, 1], Point::new(102.0, 98.0), &snap);
+    assert_eq!(to, Point::new(100.0, 100.0));
+}

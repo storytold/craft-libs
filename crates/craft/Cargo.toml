@@ -272,7 +272,9 @@ craft-agent = { workspace = true, optional = true }
 craft-font-cff2 = { workspace = true, optional = true }
 craft-font-cmap = { workspace = true, optional = true }
 craft-font-color = { workspace = true, optional = true }
+craft-font-instructions = { workspace = true, optional = true }
 craft-font-marks = { workspace = true, optional = true }
+craft-haptics = { workspace = true, optional = true }
 
 [features]
 ui = [
@@ -579,7 +581,10 @@ font-features = ["dep:craft-font-features"]
 
 font-info = ["dep:craft-font-info"]
 
-font-manager = ["dep:craft-font-manager", "font-cmap"]
+font-instructions = ["dep:craft-font-instructions"]
+font-instructions-test-support = ["font-instructions", "craft-font-instructions/test-support"]
+
+font-manager = ["dep:craft-font-manager", "font-cmap", "font-instructions"]
 font-manager-subset = ["font-manager", "craft-font-manager/subset"]
 
 font-marks = ["dep:craft-font-marks"]
@@ -639,6 +644,8 @@ gpu-yuv = ["dep:craft-gpu-yuv"]
 gridcraft-format = ["dep:craft-gridcraft-format"]
 
 gzip = ["dep:craft-gzip"]
+
+haptics = ["dep:craft-haptics"]
 
 har = ["dep:craft-har"]
 
@@ -793,6 +800,7 @@ mesh-ops = ["dep:craft-mesh-ops"]
 metadata = ["dep:craft-metadata"]
 
 metafile = ["dep:craft-metafile"]
+metafile-clip-ops = ["metafile", "craft-metafile/clip-ops"]
 metafile-write = ["metafile", "craft-metafile/write"]
 
 midi = ["dep:craft-midi"]
@@ -875,6 +883,8 @@ platform-browser = ["platform", "craft-platform/browser"]
 platform-clipboard = ["platform", "craft-platform/clipboard"]
 platform-clipboard-system = ["platform", "craft-platform/clipboard-system"]
 platform-diagnostics = ["platform", "craft-platform/diagnostics"]
+platform-drag-out = ["platform", "craft-platform/drag-out"]
+platform-drag-out-system = ["platform", "craft-platform/drag-out-system"]
 platform-screen = ["platform", "craft-platform/screen"]
 platform-testing = ["platform", "craft-platform/testing"]
 platform-trash = ["platform", "craft-platform/trash"]
@@ -1157,6 +1167,7 @@ webp-vp8 = ["webp", "craft-webp/vp8"]
 
 window = ["dep:craft-window"]
 window-appkit = ["window", "craft-window/appkit"]
+window-wayland = ["window", "craft-window/wayland"]
 
 wordmodel = ["dep:craft-wordmodel"]
 wordmodel-test-support = ["wordmodel", "craft-wordmodel/test-support"]

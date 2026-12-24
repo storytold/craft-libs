@@ -1343,6 +1343,23 @@ pub fn held(ctx: &Context) -> Vec<Key> {
     held_keys(ctx).keys().collect()
 }
 
+/// The keys down in `viewport`, as [`held`] lists those of the running one; none once the viewport is no longer open. A
+/// canvas asks it for a momentary hold that began in another window.
+#[doc(hidden)]
+pub fn held_in(ctx: &Context, viewport: ViewportId) -> Vec<Key> {
+    crate::runtime::replay::note_input(ctx, crate::runtime::inputs::Input::Keys);
+    if !crate::runtime::egui::pass::live_viewports(ctx).contains(&viewport) {
+        return Vec::new();
+    }
+    let mut keys: Vec<Key> = with(ctx, viewport, |stage| stage.down.iter().map(|(key, _)| *key).collect());
+    for key in crate::runtime::windows::WindowHost::of(ctx).injected_holds(viewport) {
+        if !keys.contains(&key) {
+            keys.push(key);
+        }
+    }
+    keys
+}
+
 /// The keys down in the running viewport this pass, as [`held`] lists them, with what a held chord is matched against:
 /// each key's press, the modifiers held now, the viewport's keyboard layout and the platform. A guard, never an event.
 pub fn held_keys(ctx: &Context) -> HeldKeys {
@@ -1414,13 +1431,19 @@ pub(crate) fn pressed_in(ctx: &Context, viewport: ViewportId) -> Vec<(Key, Optio
     with(ctx, viewport, |stage| stage.pressed.clone())
 }
 
+/// Whether a key ([`pressed_in`]) or a modifier is held in the running pass's viewport.
+pub(crate) fn any_held(ctx: &Context) -> bool {
+    ctx.input(|input| input.modifiers.any()) || current(ctx, |stage| !stage.pressed.is_empty())
+}
+
 /// The key state the tracked input `Keys` compares: keys down, a key arrival and a textless paste.
 pub(crate) fn keys_state(ctx: &Context) -> (Vec<Key>, bool, bool) {
     current(ctx, |stage| (stage.down.iter().map(|(key, _)| *key).collect(), stage.keyed, stage.textless_paste))
 }
 
 /// Counts an input of `viewport` whose `events` hold one sent to the focus: a key, text, IME, clipboard or AccessKit
-/// action event (`Input::Sent`). Read before any stage takes events, so the IME's and the ones a shortcut takes count.
+/// action event, or the window losing the focus, which ends a composition (`Input::Sent`). Read before any stage takes
+/// events, so the IME's and the ones a shortcut takes count.
 pub(crate) fn count_sent(ctx: &Context, viewport: ViewportId, events: &[Arrived]) {
     let sent = events.iter().any(|arrived| {
         matches!(
@@ -1434,6 +1457,7 @@ pub(crate) fn count_sent(ctx: &Context, viewport: ViewportId, events: &[Arrived]
                 | egui::Event::PasteImage(_)
                 | egui::Event::MiddleClickPaste { .. }
                 | egui::Event::AccessKitActionRequest(_)
+                | egui::Event::WindowFocused(false)
         )
     });
     if sent {

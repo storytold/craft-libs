@@ -1,5 +1,5 @@
 //! One call for the OS's colour scheme, contrast and reduced-motion preferences on every target:
-//! the settings portal's [`Watcher`] where one exists, the browser's media queries on the web,
+//! the desktop's [`Watcher`] where one exists, the browser's media queries on the web,
 //! and the colour scheme the windowing integration reports.
 
 use super::{CaretBlink, Contrast, Theme, Watcher};
@@ -112,9 +112,29 @@ impl SystemReader {
     }
 
     /// Takes the colour scheme the windowing integration reports (egui's `Event::SystemTheme`).
+    ///
+    /// An integration reports no change while the window has a mode of its own, so this alone goes stale in an app
+    /// that is fixed to light or dark. On Windows and macOS a running watcher reads the system's mode as well: a
+    /// report counts at once, and stands until the watcher's next read. On Windows one that repeats the last report,
+    /// and the first one where the watcher has read a mode, change nothing: each new window sends one, and before
+    /// Windows 10 1809 it says light in either mode. Where the watcher could read none, the report is the only answer.
     pub fn report_theme(&self, theme: Theme) {
         let reported = &self.reported;
-        reported.set(&reported.theme, if theme == Theme::Dark { 1 } else { 2 });
+        let code = if theme == Theme::Dark { 1 } else { 2 };
+        #[cfg(any(windows, target_os = "macos"))]
+        if let Some(watcher) = &self.watcher {
+            let changed = match reported.theme.swap(code, Ordering::AcqRel) {
+                0 => watcher.current().is_none(),
+                last => last != code,
+            };
+            // macOS sends no event when an app that goes back to the system's mode finds its window in it already, so
+            // there the next change can equal the last report.
+            if changed || cfg!(target_os = "macos") {
+                watcher.shared.report_theme(theme);
+            }
+            return;
+        }
+        reported.set(&reported.theme, code);
     }
 
     /// Takes a contrast preference in place of an OS source.
@@ -236,5 +256,67 @@ impl SystemReader {
                 reduced_motion: watcher.and_then(Watcher::reduced_motion).or(reduced_motion),
             }
         }
+    }
+}
+
+#[cfg(all(test, any(windows, target_os = "macos")))]
+mod tests {
+    use super::{Ordering, Reported, SystemReader};
+    use crate::appearance::{Shared, Theme, Watcher, Worker};
+    use std::sync::{Arc, mpsc};
+
+    /// A reader, and the slots its watcher's worker writes: the test stands in for the worker.
+    fn watched() -> (SystemReader, Arc<Shared>) {
+        let shared = Arc::new(Shared::new(true, Box::new(|| {})));
+        // No thread listens or answers: with the other ends gone, dropping the watcher waits for neither.
+        let (stop, _) = mpsc::channel();
+        let (_, finished) = mpsc::channel();
+        let watcher = Watcher { shared: Arc::clone(&shared), worker: Worker::Native { stop, finished, thread: None } };
+        (SystemReader { watcher: Some(watcher), reported: Reported::default() }, shared)
+    }
+
+    /// On Windows the first window's report, which can be wrong before Windows 10 1809, does not replace the mode the
+    /// watcher has read.
+    #[test]
+    fn the_first_report_after_a_read_counts_on_macos_only() {
+        let (reader, shared) = watched();
+        shared.publish_theme(0, Theme::Dark);
+        reader.report_theme(Theme::Light);
+        assert_eq!(reader.read().theme, Some(if cfg!(windows) { Theme::Dark } else { Theme::Light }));
+    }
+
+    /// A window fixed to dark, then to light, while the system turns light: it reports nothing, and the reader has the
+    /// system's mode when the app follows the system again.
+    #[test]
+    fn the_watcher_hears_the_mode_a_fixed_window_does_not_report() {
+        let (reader, shared) = watched();
+
+        reader.report_theme(Theme::Dark);
+        assert_eq!(reader.read().theme, Some(Theme::Dark), "the window's report counts before the first read");
+        let reported = reader.generation();
+        assert!(reported > 0);
+
+        shared.publish_theme(shared.value.load(Ordering::Acquire), Theme::Light);
+        assert_eq!(reader.read().theme, Some(Theme::Light));
+        assert!(reader.generation() > reported, "hosts resolve their theme again");
+
+        // The last report again: on macOS the system turned dark once more, on Windows it is what a new window sends.
+        reader.report_theme(Theme::Dark);
+        assert_eq!(reader.read().theme, Some(if cfg!(windows) { Theme::Light } else { Theme::Dark }));
+
+        // A window that follows the system reports its changes before the next read.
+        reader.report_theme(Theme::Light);
+        assert_eq!(reader.read().theme, Some(Theme::Light));
+        reader.report_theme(Theme::Dark);
+        assert_eq!(reader.read().theme, Some(Theme::Dark));
+    }
+
+    /// Without a watcher the window's report is the only source.
+    #[test]
+    fn a_reader_without_a_watcher_answers_the_report() {
+        let reader = SystemReader::unwatched();
+        assert_eq!(reader.read().theme, None);
+        reader.report_theme(Theme::Light);
+        assert_eq!(reader.read().theme, Some(Theme::Light));
     }
 }

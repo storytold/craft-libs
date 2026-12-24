@@ -47,7 +47,9 @@ pub use host::{KeyEquivalent, WindowFacts, WindowHost};
 pub(crate) use host::{clear_source_pointer, end_tracked_move, note_moved_pointer, note_source_pointer, system_pointer, system_primary_held};
 #[cfg(feature = "testing")]
 pub(crate) use lift::has_lift_state;
-pub(crate) use lift::{LiftOpen, LiftedButtons, begin_liftable, finish_lifted_input, keep_lifted_ghost, lift_layer, lifted_input};
+pub(crate) use lift::{LiftOpen, LiftedButtons, begin_liftable, finish_lifted_input, keep_lifted_paint, lift_layer, lifted_input};
+#[doc(hidden)]
+pub use native::note_x11_root;
 #[cfg(windows)]
 #[doc(hidden)]
 pub use native::route_root;
@@ -170,11 +172,19 @@ pub(crate) struct Shared {
     modal_focus: Option<f64>,
     /// The frame when the last root pass's top modal opened.
     modal_opened: Option<u64>,
+    /// The root window's X11 window, which owns the floating document windows there.
+    x11_root: Option<craft_window::native::X11Window>,
     /// The app-modal and popup layers the root window showed in the last root pass, which the palette windows yield to
     /// ([`PalettesYield`]).
     palettes_yield: PalettesYield,
     /// Inline popups in Windows document windows, in desktop coordinates.
     document_popups: Vec<(ViewportId, Vec<Rect>)>,
+    /// The windows whose app-modal layers leave the palettes they own on Windows shown, each with the desktop rects of
+    /// those layers that show in no window above the palettes ([`follow_inline_modals`]).
+    inline_modals: Vec<(ViewportId, Vec<Rect>)>,
+    /// The windows that show app-modal layers, each with the desktop rects of those that show in the window itself, which
+    /// a document window over one makes way for ([`follow_modal_places`]).
+    modal_places: Vec<(ViewportId, Vec<Rect>)>,
     /// The layers shown in windows above the palettes ([`lift_layer`]).
     lifts: lift::Lifts,
     /// The app's windows from the one focused longest ago to the one focused last: the stacking order of
@@ -185,9 +195,9 @@ pub(crate) struct Shared {
     /// The pass time until which a closed popup window's focus is on its way to the window it was opened from
     /// ([`FOCUS_HANDOFF_WAIT`]); cleared once a window of the app reports the focus.
     focus_handoff: Option<f64>,
-    /// The popup windows that opened to take the OS focus, each with the pass time until which the focus is on its way
-    /// to it ([`FOCUS_HANDOFF_WAIT`]); each is dropped once its window reports the focus, closes or is no longer shown,
-    /// or its wait is over.
+    /// The popup windows that opened to take the OS focus, each with the pass time until which the focus may still be
+    /// moving between it and its opener ([`FOCUS_HANDOFF_WAIT`]); each is dropped once its window closes or is no longer
+    /// shown, or its wait is over. A focus the window reports does not end the wait: the window can lose it again.
     focus_opening: Vec<(ViewportId, f64)>,
     /// The windows a palette shown again hands the focus back to, each with that palette and the pass time until which
     /// the focus is on its way ([`FOCUS_HANDOFF_WAIT`]); each is dropped once its window reports the focus, closes or
@@ -214,10 +224,15 @@ pub(crate) struct Record {
     /// The viewport that opened this window.
     owner: Option<ViewportId>,
     /// Whether the builder names the current opener as its owner (`spec::owned_by_opener`). Once true, this stays
-    /// true until the viewport closes or becomes a document, even if the current opener is a windowless root.
+    /// true until the viewport closes or becomes a document, even if the current opener is a windowless root. A popup
+    /// window is the exception: its host decides it in each pass.
     owned: bool,
     /// Whether the builder names an opener that has an OS window in the current pass.
     has_os_owner: bool,
+    /// The window's X11 window, once it is marked as belonging to the root window ([`native::own_on_x11`]).
+    x11_owned: Option<craft_window::native::X11Window>,
+    /// The search for the X11 window while it is not marked.
+    x11_search: craft_window::native::X11Search,
     /// How many times this viewport's OS window has counted as recreated. The root window's count stays zero.
     recreations: u64,
     /// The owner's recreation count when this viewport last built its window with an owner.
@@ -238,9 +253,17 @@ pub(crate) struct Record {
     lowered: bool,
     /// The level the window was last built at.
     stood_at: Option<egui::WindowLevel>,
+    /// Whether the window last stood as one of an app without the focus, and the root frame in which that last changed.
+    /// A popup window follows a frame after its opener's (`viewport::away_after_opener`).
+    stood_away: Option<(bool, Option<u64>)>,
     /// The root frame in which the window last came in front of the other windows at its level: it appeared or took the
     /// level. `None` while the window is hidden.
     in_front_since: Option<u64>,
+    /// The root frame in which a press, the focus or the app last brought the window in front of the others at its level
+    /// ([`note_came_forward`]).
+    came_forward: Option<u64>,
+    /// Whether the window reported the focus in its last pass.
+    focus_in_pass: Option<bool>,
     /// The root frame in which a palette without an opener became shown by the app's state.
     palette_shown_since: Option<u64>,
     /// The root frame since which only a popup of the root window over the window hides it: it shows again once the
@@ -339,6 +362,13 @@ pub(crate) struct Record {
     /// The window an Escape nothing in this one takes goes to: the one it was opened from, where its spec says so
     /// (`WindowSpec::hands_on_cancel`).
     cancel_to: Option<ViewportId>,
+}
+
+impl Record {
+    /// Whether the window system keeps the window above its owner's.
+    fn kept_above_owner(&self, os: Os) -> bool {
+        self.has_os_owner && (os == Os::Windows || self.x11_owned.is_some())
+    }
 }
 
 /// The raise of the window holding an app-modal layer above the palettes the modal lowered. The raise goes out in the
@@ -924,14 +954,32 @@ pub(crate) fn begin(ctx: &Context) {
     }
     let gained_focus = facts.focused && had_focus_before == Some(false);
     let dropped_press = overlay::take_dropped_press(ctx, viewport);
+    // The focus as the window's own passes report it: the root's listing of it, which also goes into its facts, can be a
+    // frame old. A second press can come before the focus that the first one took is seen to go back.
+    let focus = facts.focus_reported;
+    let had_focus = PerViewport::<Record>::with(ctx, viewport, |record| record.focus_in_pass.replace(focus));
+    if dropped_press || (focus && had_focus == Some(false)) {
+        note_came_forward(ctx, viewport);
+    }
     if (dropped_press || gained_focus)
         && let Some(modal) = blocking_modal(ctx)
     {
+        // The window system brought the window forward with the focus: a modal shown above it comes in front again.
+        if gained_focus {
+            PerViewport::<Record>::with(ctx, viewport, |record| record.in_front_since = record.in_front_since.map(|_| frame));
+        }
         if dropped_press {
             restore_modal_owners(ctx, modal);
         }
         act(ctx, modal, WindowAction::Focus);
     }
+}
+
+/// Records that a press, the focus or the app brought `viewport`'s window in front of the others at its level in this
+/// root frame.
+fn note_came_forward(ctx: &Context, viewport: ViewportId) {
+    let frame = pass::root_frame_nr(ctx);
+    PerViewport::<Record>::with(ctx, viewport, |record| record.came_forward = Some(frame));
 }
 
 /// The window whose app-modal layer blocks the running viewport ([`overlay::modal_viewport`]).
@@ -1094,6 +1142,8 @@ pub(crate) struct PopupRoom {
     /// The room its layers may take, in its viewport's points: the work area of the monitor the window is on, or where
     /// no monitor is listed, the area the app's windows other than popups span.
     pub room: Rect,
+    /// Whether the palette window has an OS owner itself, so on Windows it stands as an ordinary window in every state.
+    pub owned: bool,
 }
 
 /// The room of the layers opened in the running viewport when it is a palette window (a dock window or a popup
@@ -1106,7 +1156,9 @@ pub(crate) fn popup_room(ctx: &Context) -> Option<PopupRoom> {
     if !base_shell(ctx).window_positions() || !opens_over(ctx, viewport) || is_document(ctx, viewport) {
         return None;
     }
-    let facts = PerViewport::<Record>::with_existing(ctx, viewport, |record| record.facts.filter(|_| record.level == Some(WindowLevel::Palette)))??;
+    let (facts, owned) = PerViewport::<Record>::with_existing(ctx, viewport, |record| {
+        record.facts.filter(|_| record.level == Some(WindowLevel::Palette)).map(|facts| (facts, record.has_os_owner))
+    })??;
     let origin = facts.inner?.min;
     // The window's points are its pixels over its scale and the interface zoom.
     let scale = (host::scale_of(ctx, &facts).unwrap_or(1.0) * ctx.zoom_factor()).max(f32::EPSILON);
@@ -1125,7 +1177,7 @@ pub(crate) fn popup_room(ctx: &Context) -> Option<PopupRoom> {
             .fold(Rect::NOTHING, Rect::union)
     };
     let room = work.unwrap_or_else(spanned).translate(-origin.to_vec2());
-    Some(PopupRoom { origin, room })
+    Some(PopupRoom { origin, room, owned })
 }
 
 /// Whether a primary press landed, in this root frame (or in the last one, unless the popup window `appeared` in
@@ -1258,8 +1310,13 @@ pub(crate) fn end(ctx: &Context) {
     publish_regions(ctx, viewport);
     sync_movable(ctx);
     if viewport != ViewportId::ROOT {
-        if os_of(ctx) == Os::Windows && is_document(ctx, viewport) {
-            follow_document_popups(ctx, viewport);
+        if is_document(ctx, viewport) {
+            if follow_modal_places(ctx, viewport) {
+                ctx.request_repaint_of(ViewportId::ROOT);
+            }
+            if os_of(ctx) == Os::Windows {
+                follow_document_layers(ctx, viewport);
+            }
         }
         return;
     }
@@ -1268,6 +1325,9 @@ pub(crate) fn end(ctx: &Context) {
     follow_documents(ctx);
     let app_focused = follow_activity(ctx);
     follow_overlays(ctx);
+    if follow_modal_places(ctx, ViewportId::ROOT) {
+        ctx.request_repaint();
+    }
     follow_layout(ctx, viewports::current(ctx).focused);
     follow_system_reader(ctx, app_focused);
     // The root window's placement is the app's `main` entry; a windowless root has no window to place.
@@ -1596,8 +1656,10 @@ fn follow_activity(ctx: &Context) -> bool {
     // While a closed popup window's focus is on its way back to its opener, no window has it, and the app is not away:
     // its other popups stay open and its palettes keep their level. The same holds while the focus is on its way from
     // the opener to a popup window that just opened: on macOS the opener gives it up a frame or more before the popup
-    // window takes it.
-    // A popup window whose platform has not said it is focused (a focus it reports as unknown) is still waiting for it.
+    // window takes it. A popup window that reported the focus can lose it again while the windows settle, and each
+    // window's focus is read in its own pass, so a frame in which it moves between two of them can show none focused:
+    // the wait of an opened popup window runs to its end.
+    // A window whose platform has not said it is focused (a focus it reports as unknown) is still waiting for it.
     let reported: Vec<ViewportId> = windows
         .iter()
         .copied()
@@ -1613,7 +1675,7 @@ fn follow_activity(ctx: &Context) -> bool {
         if !focused.is_empty() {
             shared.focus_handoff = None;
         }
-        shared.focus_opening.retain(|(popup, due)| windows.contains(popup) && !reported.contains(popup) && now < *due);
+        shared.focus_opening.retain(|(popup, due)| windows.contains(popup) && now < *due);
         // A focus return can go to a window the app opens itself, which is not among the shown windows: every window the
         // root's input lists is still open.
         let returns = |(to, from, due): &(ViewportId, ViewportId, f64)| {
@@ -1649,10 +1711,11 @@ fn follow_activity(ctx: &Context) -> bool {
         repaint::request_after(ctx, ViewportId::ROOT, ACTIVE_POLL_SECONDS);
     }
     let frame = pass::root_frame_nr(ctx);
+    let documents_yield = modal.is_some_and(|modal| !lift::lifts_modal_of(ctx, modal));
     let (repaint, raise) = shared(ctx, |shared| {
         shared.stacking.retain(|viewport| windows.contains(viewport) && !focused.contains(viewport));
         shared.stacking.extend(&focused);
-        let app = AppState { away, modal, minimized };
+        let app = AppState { away, modal, minimized, documents_yield };
         let lowered = std::mem::take(&mut shared.lowered);
         let anew = std::mem::take(&mut shared.lowered_anew) || lowered.iter().any(|viewport| !shared.stood_lowered.contains(viewport));
         let modal_changed = app.modal != shared.app.modal;
@@ -1731,8 +1794,9 @@ impl PalettesYield {
 }
 
 /// Records the root window's app-modal and popup layers. While a modal shows, palette-level documents, lifted layer
-/// windows, and palettes that stand above the root's layers ([`viewport::stands_above_layers`]) stay shown. Other
-/// palette windows hide. A popup over a palette's window is shown above it ([`lift_layer`]), and the palette stays.
+/// windows, and palettes that stand above the root's layers ([`viewport::stands_above_layers`]) stay shown. So do the
+/// palettes the root window owns on Windows, behind the modal ([`follow_inline_modals`]). Other palette windows hide. A
+/// popup over a palette's window is shown above it ([`lift_layer`]), and the palette stays.
 /// Where the popup could not be lifted, an overlapping palette hides while the popup shows, so a click on the palette
 /// cannot bring it over the layer.
 /// A palette away from every popup stays shown while the user opens a menu or a flyout. The palettes' mounts hide and
@@ -1741,48 +1805,99 @@ impl PalettesYield {
 /// does not touch it. A floating layer that takes keys only in its own focus scope (a canvas's task bar) is neither, so
 /// the palettes stay.
 fn follow_overlays(ctx: &Context) {
-    let (modal, popups) = overlay::popups_and_modal(ctx);
-    let popups = inline_popup_rects(ctx, popups);
+    let overlay::ModalsAndPopups { modals, popups } = overlay::modals_and_popups(ctx);
+    let modal = !modals.is_empty();
+    let modals_changed = follow_inline_modals(ctx, ViewportId::ROOT, modals);
+    let popups = inline_layer_rects(ctx, popups);
     let shows = PalettesYield { modal, unknown_popup: popups.is_none(), popups: popups.unwrap_or_default() };
-    let documents = shared(ctx, |shared| !shared.document_popups.is_empty()).then(|| viewports::reported(ctx));
+    let documents = shared(ctx, |shared| !shared.document_popups.is_empty() || !shared.inline_modals.is_empty()).then(|| viewports::reported(ctx));
     if shared(ctx, |shared| {
-        let before = shared.document_popups.len();
+        let before = (shared.document_popups.len(), shared.inline_modals.len());
         if let Some(documents) = documents {
-            shared.document_popups.retain(|(owner, _)| documents.iter().any(|(id, facts)| id == owner && !facts.minimized));
+            let open = |owner: ViewportId| documents.iter().any(|(id, facts)| *id == owner && !facts.minimized);
+            shared.document_popups.retain(|(owner, _)| open(*owner));
+            shared.inline_modals.retain(|(owner, _)| *owner == ViewportId::ROOT || open(*owner));
         }
-        std::mem::replace(&mut shared.palettes_yield, shows.clone()) != shows || shared.document_popups.len() != before
+        let closed = before != (shared.document_popups.len(), shared.inline_modals.len());
+        std::mem::replace(&mut shared.palettes_yield, shows.clone()) != shows || closed || modals_changed
     }) {
         ctx.request_repaint();
     }
 }
 
-fn follow_document_popups(ctx: &Context, owner: ViewportId) {
-    let (_, popups) = overlay::popups_and_modal(ctx);
-    let places = inline_popup_rects(ctx, popups).unwrap_or_else(|| vec![Rect::EVERYTHING]);
-    let changed = shared(ctx, |shared| {
-        let entries = &mut shared.document_popups;
-        let previous = entries.iter().find(|(id, _)| *id == owner).map(|(_, rects)| rects.as_slice()).unwrap_or_default();
-        if previous == places.as_slice() {
-            return false;
-        }
-        entries.retain(|(id, _)| *id != owner);
-        if !places.is_empty() {
-            entries.push((owner, places));
-        }
-        true
-    });
-    if changed {
+/// Records the app-modal and popup layers of the Windows document window `owner`, at the end of its pass.
+fn follow_document_layers(ctx: &Context, owner: ViewportId) {
+    let overlay::ModalsAndPopups { modals, popups } = overlay::modals_and_popups(ctx);
+    let modals_changed = follow_inline_modals(ctx, owner, modals);
+    let places = inline_layer_rects(ctx, popups).unwrap_or_else(|| vec![Rect::EVERYTHING]);
+    let places = Some(places).filter(|places| !places.is_empty());
+    if shared(ctx, |shared| keep_places(&mut shared.document_popups, owner, places)) || modals_changed {
         ctx.request_repaint_of(ViewportId::ROOT);
     }
 }
 
-fn inline_popup_rects(ctx: &Context, popups: Vec<(Id, Rect)>) -> Option<Vec<Rect>> {
+/// Records where the app-modal layers `modals` of the running window `owner` show inline, at the end of its pass. On
+/// Windows a palette `owner` owns stays above it in the window stack, so a modal layer over the palette shows in a
+/// window above it ([`lift_layer`]) and the palette stays behind that window. A palette over a modal layer that does not
+/// show in such a window yet (it fades in, or the app has no focus) hides until the layer does. So does a palette over
+/// the part of a floating layer or toast that reaches past the modal it is over. A window is not recorded,
+/// and its palettes hide, while a modal of it can show in no other window (it fills its window or a region of it, or it
+/// is the app's own egui modal) or has no known place. Returns whether the record changed.
+fn follow_inline_modals(ctx: &Context, owner: ViewportId, modals: Vec<(Id, Option<Rect>)>) -> bool {
+    let own_modal = crate::runtime::frame::app_modal(ctx).is_some_and(|(viewport, _)| viewport == owner);
+    let recorded = os_of(ctx) == Os::Windows && !modals.is_empty() && !own_modal;
+    let modals = modals.into_iter().map(|(id, rect)| Some((id, rect?))).collect::<Option<Vec<_>>>().filter(|_| recorded);
+    let places = modals.and_then(|mut layers| {
+        layers.extend(overlay::beside_modals(ctx));
+        inline_layer_rects(ctx, layers)
+    });
+    shared(ctx, |shared| keep_places(&mut shared.inline_modals, owner, places))
+}
+
+/// Records where the app-modal layers of the running window `owner` show in the window itself, at the end of its pass. A
+/// document window over one of them makes way for it ([`viewport::covers_modal_of`]). A modal that fills the window counts
+/// as the whole of it, and so does the app's own egui modal, whose rect is unknown. A window whose place is unknown has no entry. Returns whether the record changed.
+fn follow_modal_places(ctx: &Context, owner: ViewportId) -> bool {
+    let mut modals = overlay::modal_rects(ctx);
+    if crate::runtime::frame::app_modal(ctx).is_some_and(|(viewport, _)| viewport == owner) {
+        modals.push((Id::NULL, None));
+    }
+    let window = viewports::current(ctx).inner.map_or(Rect::EVERYTHING, |inner| Rect::from_min_size(Pos2::ZERO, inner.size()));
+    let modals: Vec<(Id, Rect)> = modals.into_iter().map(|(id, rect)| (id, rect.unwrap_or(window))).collect();
+    let places = Some(modals).filter(|modals| !modals.is_empty()).and_then(|modals| inline_layer_rects(ctx, modals));
+    let open: Vec<ViewportId> = viewports::reported(ctx).into_iter().map(|(window, _)| window).collect();
+    shared(ctx, |shared| {
+        shared.modal_places.retain(|(window, _)| *window == owner || *window == ViewportId::ROOT || open.contains(window));
+        keep_places(&mut shared.modal_places, owner, places)
+    })
+}
+
+/// Keeps `places` as the entry of `owner` in `entries`, or no entry for `None`. Returns whether that changed `entries`.
+fn keep_places(entries: &mut Vec<(ViewportId, Vec<Rect>)>, owner: ViewportId, places: Option<Vec<Rect>>) -> bool {
+    let at = entries.iter().position(|(id, _)| *id == owner);
+    match (at, places) {
+        (None, None) => false,
+        (Some(at), None) => {
+            entries.remove(at);
+            true
+        }
+        (Some(at), Some(places)) => std::mem::replace(&mut entries[at].1, places.clone()) != places,
+        (None, Some(places)) => {
+            entries.push((owner, places));
+            true
+        }
+    }
+}
+
+/// The desktop rects of those of the running window's `layers` that show in no window above the palettes; `None` when
+/// the window's place is unknown.
+fn inline_layer_rects(ctx: &Context, layers: Vec<(Id, Rect)>) -> Option<Vec<Rect>> {
     let window = viewports::current(ctx);
     let origin = window.inner.map(|inner| inner.min.to_vec2());
     let scale = host::desktop_scale_of(ctx, &window);
-    // A popup without a size yet (a submenu in the pass that opens it) covers nothing.
+    // A layer without a size yet (a submenu in the pass that opens it) covers nothing.
     let covers = |(id, rect): &(Id, Rect)| (rect.is_positive() || !rect.is_finite()) && !lift::is_lifted(ctx, *id);
-    popups
+    layers
         .into_iter()
         .filter(covers)
         .map(|(_, rect)| {

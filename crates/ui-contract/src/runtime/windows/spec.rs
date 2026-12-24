@@ -18,12 +18,18 @@ pub enum WindowLevel {
     /// app's windows has focus, so it stays shown without covering other apps or the modal. Hidden while the main
     /// window is minimized, except on macOS, where the app stays active and its palettes stay. A palette other than a
     /// document window also hides while the main window shows an app-modal layer, or a popup over the palette's window;
-    /// a document window stays shown, and stands as an ordinary window under the modal like any palette, so the modal
-    /// is not covered. On Windows a palette owned by the window it was opened from ([`WindowSpec::owned`]) stands as an
-    /// ordinary window in every state, and Windows keeps it above that window: once the app is inactive it stays shown
-    /// above its owner, behind the activated app's windows. It hides while an OS owner reached through owners or popup
-    /// openers shows a modal, unless the palette stands above that modal. An owned tool palette without a modal of its
-    /// own also hides while a window reached through OS owners or popup openers is minimized.
+    /// a document window stays shown. Where the platform can place windows, a modal layer of the main window or of a
+    /// document window is shown above the document windows, which keep their place under it. Where the modal cannot show
+    /// above them, a document window over it stands as an ordinary window under the modal, or hides if its OS owner keeps
+    /// it in front; one beside it keeps its place. On Windows a palette owned by the window it was opened from ([`WindowSpec::owned`]) stands as an ordinary
+    /// window in every state, and Windows keeps it above that window: once the app is inactive it stays shown above its
+    /// owner, behind the activated app's windows. While an OS owner shows a modal layer inside its window, a palette
+    /// other than a document window stays shown and takes no input, and the layer shows above it where they overlap. It
+    /// hides instead while the layer covers it and does not show above it: as the layer fades in and, unless a document
+    /// window keeps the layer in a window of its own, while the app is inactive. It also hides when the layer fills its
+    /// window or a region of it, when the layer's place is unknown, when a newer modal shows in another window, and when
+    /// the OS owner is reached through a popup opener, unless the palette stands above that modal. An owned tool palette
+    /// without a modal of its own also hides while a window reached through OS owners or popup openers is minimized.
     ///
     /// A palette stands above another window's layers, and does not hide for them, if it or one of its popup openers
     /// holds a modal and that window either holds no modal or opened its top modal in the same frame or earlier. Only
@@ -44,13 +50,20 @@ pub(super) struct AppState {
     pub modal: Option<ViewportId>,
     /// The main window is minimized.
     pub minimized: bool,
+    /// The modal cannot show above the document windows ([`super::lift::lifts_modal_of`]), so those over it make way for
+    /// it ([`super::viewport::covers_modal_of`]).
+    pub documents_yield: bool,
 }
 
 impl AppState {
     /// Whether the active app's modal lowers a palette. The modal's own window keeps its level, as does a popup
-    /// whose opener chain reaches that window without passing through a popup layer beneath a modal.
+    /// whose opener chain reaches that window without passing through a popup layer beneath a modal, and a document
+    /// window that does not cover the modal or that the modal shows above.
     pub(super) fn modal_lowers(self, ctx: &Context, viewport: ViewportId) -> bool {
         let Some(modal) = self.modal.filter(|_| !self.away) else { return false };
+        if super::is_document(ctx, viewport) && !(self.documents_yield && super::viewport::covers_modal_of(ctx, viewport, modal)) {
+            return false;
+        }
         !modal_family(ctx, viewport).contains(&modal)
     }
 }
@@ -74,17 +87,17 @@ impl WindowLevel {
     /// that a modal lowers (`modal_lowers`, from [`AppState::modal_lowers`]) stands as an ordinary window, so the
     /// modal's window can be raised above it.
     ///
-    /// A palette that Windows keeps above its OS owner (`has_os_owner`) stands as an ordinary window in every state: it
-    /// stays above its owner, and behind the windows of another app the user activates. Raising a modal's window does
-    /// not put that window above a palette it owns, directly or through other owned windows, so such a palette hides
-    /// while the modal shows (`show_viewport`).
-    pub(super) fn standing(self, modal_lowers: bool, app: AppState, os: Os, has_os_owner: bool) -> Standing {
+    /// A palette that the window system keeps above its owner (`kept_above_owner`) stands as an ordinary window in every
+    /// state: it stays above its owner, and behind the windows of another app the user activates. Raising a modal's window does
+    /// not put that window above a palette it owns, directly or through other owned windows, so a modal layer over such
+    /// a palette shows in a window above it (`lift_layer`), or the palette hides (`show_viewport`).
+    pub(super) fn standing(self, modal_lowers: bool, app: AppState, os: Os, kept_above_owner: bool) -> Standing {
         let palette = self == WindowLevel::Palette;
         let lowered = palette && modal_lowers;
         let level = match self {
             WindowLevel::Normal => egui::WindowLevel::Normal,
             WindowLevel::AlwaysOnTop => egui::WindowLevel::AlwaysOnTop,
-            WindowLevel::Palette if has_os_owner && os == Os::Windows => egui::WindowLevel::Normal,
+            WindowLevel::Palette if kept_above_owner => egui::WindowLevel::Normal,
             WindowLevel::Palette if app.away && os != Os::Mac => egui::WindowLevel::AlwaysOnBottom,
             WindowLevel::Palette if app.away || lowered => egui::WindowLevel::Normal,
             WindowLevel::Palette => egui::WindowLevel::AlwaysOnTop,
@@ -96,10 +109,15 @@ impl WindowLevel {
 /// Whether the builder starts naming the opener as its owner. A dialog always names its opener. A tool window at the
 /// palette level without a taskbar entry names its opener when `spec` requests ownership ([`WindowSpec::owned`]) and
 /// `opener_has_window` is true. Once a mount qualifies, its builder names the current opener until the mount closes or
-/// becomes a document. A document has no OS owner. Windows keeps an owned window above its owner and minimizes it with it.
+/// becomes a document. A popup window's builder names its opener only while the popup qualifies. A document window names
+/// its opener while its spec asks for ownership at the palette level, with a taskbar entry or without. Windows keeps an
+/// owned window above its owner and minimizes it with it.
 pub(super) fn owned_by_opener(spec: &WindowSpec, level: WindowLevel, opener_has_window: bool) -> bool {
     spec.kind == WindowKind::Dialog
-        || (opener_has_window && spec.owned && spec.kind == WindowKind::Tool && level == WindowLevel::Palette && !spec.taskbar)
+        || (opener_has_window
+            && spec.owned
+            && level == WindowLevel::Palette
+            && (spec.kind == WindowKind::Document || (spec.kind == WindowKind::Tool && !spec.taskbar)))
 }
 
 /// How an OS window opens (21.2): what it is for, who draws its frame, where it stands and whether it has a taskbar entry.
@@ -137,14 +155,19 @@ pub struct WindowSpec {
     pub over_full_screen: bool,
     /// Whether the window is transparent where its content draws nothing, as around a popup's rounded frame.
     pub transparent: bool,
-    /// Whether a tool window at the palette level without a taskbar entry names its opener as its owner on Windows. Its
+    /// Whether a window at the palette level names its opener as its owner: a tool window without a taskbar entry on
+    /// Windows, and a document window, with a taskbar entry or without, on Windows and, from the main window, on X11. Its
     /// builder starts naming the opener the first time the window qualifies, when it opens or in a later pass, and names
     /// the current opener until the window closes or becomes a document. When the opener changes, the builder names
     /// the new opener. A later `owned(false)` or taskbar entry leaves this behavior in place. The window has an OS
     /// owner only while that opener has an OS window. A windowless root (`InstallSpec::windowless_root`) gives none.
-    /// Windows keeps an owned window above its owner and minimizes it with it. Other platforms ignore this field.
-    /// A dialog always names its opener as its owner. A mount that becomes a document names itself as its builder's
-    /// owner until it qualifies again, so eframe opens it without an OS owner.
+    /// Windows keeps an owned window above its owner and minimizes it with it. Other platforms ignore this field for a
+    /// tool window. A dialog always names its opener as its owner. A mount that becomes a document without this field
+    /// names itself as its builder's owner until it qualifies again, so eframe opens it without an OS owner.
+    ///
+    /// A document window at the palette level (a floating document) with this field is owned on Windows, and on X11 it
+    /// is marked as belonging to the main window, which window managers keep it above. It then stays in front of its
+    /// owner while a dialog is open and while another app is active.
     pub owned: bool,
 }
 
@@ -161,9 +184,14 @@ impl WindowSpec {
     /// A popup window: a layer opened from a palette window (a flyout, menu or tooltip) in an OS window of its own. It
     /// has no frame, no taskbar entry and a palette level, and appears once its first pass ran, at the size and place
     /// its layer took in that pass. The window is transparent outside the layer's frame, so its rounded corners show
-    /// the windows behind. It has no OS owner and follows the rules for [`WindowLevel::Palette`], including lowering
-    /// to an ordinary window when a modal blocks it in the active app. On Windows a popup without a modal of its own
-    /// hides when its opener is minimized or hidden by minimization. A modal in the opener can keep the opener visible.
+    /// the windows behind. It follows the rules for [`WindowLevel::Palette`], including lowering to an ordinary window
+    /// when a modal blocks it in the active app, and once the app loses or gets back the focus it takes its new level
+    /// one frame after its opener's window, so it comes in front of that window as the focus returns. It has no OS owner
+    /// unless the caller asks for one ([`owned`](Self::owned)). The layer host asks for one for a layer that takes the
+    /// pointer and stays open while the app is inactive, when the opener has an OS owner too, and for the window that
+    /// shows a dialog above the palettes on Windows, so a system dialog opened from that dialog comes in front of it. On
+    /// Windows a popup without a modal of its own hides when its opener is minimized or hidden by minimization. A modal
+    /// in the opener can keep the opener visible.
     pub fn popup() -> Self {
         WindowSpec { chrome: Some(WindowChrome::Integrated), shown_after_first_paint: true, transparent: true, owned: false, ..Self::tool() }
     }
@@ -283,10 +311,10 @@ impl WindowSpec {
         self
     }
 
-    /// Sets whether a tool window at the palette level without a taskbar entry names its opener as its owner on Windows
-    /// ([`owned`](Self::owned)). Once the mount qualifies, the builder names the window the mount is shown from in the
-    /// current pass. Moving the mount to another window changes the owner. If the mount becomes a document, the
-    /// builder names the document itself until the mount qualifies again.
+    /// Sets whether a tool window without a taskbar entry, or a document window, names its opener as its owner at the
+    /// palette level ([`owned`](Self::owned)). Once the mount qualifies, the builder names the window the mount is shown from in the
+    /// current pass. Moving the mount to another window changes the owner. If the mount becomes a document that does not
+    /// ask for an owner, the builder names the document itself until the mount qualifies again.
     #[must_use]
     pub fn owned(mut self, owned: bool) -> Self {
         self.owned = owned;
