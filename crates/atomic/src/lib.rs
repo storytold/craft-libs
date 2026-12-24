@@ -182,6 +182,18 @@ impl AtomicFs for RealFs {
         #[cfg(any(target_os = "linux", target_vendor = "apple"))]
         {
             use rustix::fs::{CWD, RenameFlags, renameat_with};
+            // Linux's SMB client accepts the flag and looks for the name itself, then asks the
+            // server for a rename that replaces a file. One that another computer created in
+            // between would be lost, so an SMB mount goes on with the hard link.
+            #[cfg(target_os = "linux")]
+            {
+                const CIFS_MAGIC_NUMBER: u32 = 0xFF53_4D42;
+                const SMB2_MAGIC_NUMBER: u32 = 0xFE53_4D42;
+                // The field's type differs by architecture; both numbers are 32-bit.
+                if matches!(rustix::fs::statfs(from)?.f_type as u32, CIFS_MAGIC_NUMBER | SMB2_MAGIC_NUMBER) {
+                    return Err(io::Error::from(io::ErrorKind::Unsupported));
+                }
+            }
             // `RENAME_NOREPLACE`, `RENAME_EXCL` on Apple platforms.
             Ok(renameat_with(CWD, from, CWD, to, RenameFlags::NOREPLACE)?)
         }

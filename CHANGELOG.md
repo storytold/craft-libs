@@ -8,8 +8,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 - On Linux, macOS, iOS and Windows the `write_new*` functions rename the staging file to its final name with the system
   call that fails when a file has that name. A volume without hard links but with that rename no longer gets the file by
-  a copy, which another program could read half written. Where the rename is not available the hard link and then the
-  copy are used, as before.
+  a copy, which another program could read half written. Where the rename is not available, and on an SMB share mounted
+  on Linux, the hard link and then the copy are used, as before.
 - On Windows a virus scanner that holds the staging file for a moment no longer leaves it beside the new file: the
   rename is tried again, and so is a removal of the staging file. A file another program puts at the staging file's
   name in the meantime is kept.
