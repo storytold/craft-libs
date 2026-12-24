@@ -2356,20 +2356,29 @@ fn a_linked_group_in_one_whose_matrix_is_lost_is_not_measured_whole() {
 
 /// The matrix of a linked group is lost as well when the redirect record of its own `trfd`, or of
 /// its `lgob` list, or of the `trfl` list beside its own `loda`, leads to no stream. The record of
-/// another chunk or list does not count.
+/// another chunk or list does not count, nor does that of a list after the group's box or its
+/// objects.
 #[test]
 fn a_linked_group_whose_own_record_is_lost_does_not_place_another_by_the_whole_box() {
     let v = V(1700);
-    let own = || list(b"lgob", vec![chunk(b"loda", v.loda(28, &[]))]);
+    let loda = || chunk(b"loda", v.loda(28, &[]));
+    let own = || list(b"lgob", vec![loda()]);
     let long = |id| chunk(id, vec![0; 12]);
+    let other = || list(b"othr", vec![]);
+    let objects = || list(b"gobj", vec![clip_rect(v, 100.0, &[], [0.0, 0.0])]);
+    // The group's chunks, the ids of the records that are lost, and the place of each square.
     let cases = [
-        ("trfd", vec![long(b"trfd"), own()], [50, 25, 25]),
-        ("lgob", vec![own()], [50, 25, 25]),
-        ("trfl", vec![list(b"trfl", vec![long(b"trfd")]), chunk(b"loda", v.loda(28, &[]))], [50, 25, 25]),
-        ("another chunk", vec![long(b"othr"), own()], [100, 0, 0]),
-        ("another list", vec![list(b"othr", vec![]), own()], [100, 0, 0]),
+        ("trfd", vec![long(b"trfd"), own()], vec![b"trfd"], vec![[50, 25, 25]]),
+        ("lgob", vec![own()], vec![b"LIST"], vec![[50, 25, 25]]),
+        ("trfl", vec![list(b"trfl", vec![long(b"trfd")]), loda()], vec![b"LIST"], vec![[50, 25, 25]]),
+        ("another chunk", vec![long(b"othr"), own()], vec![b"othr"], vec![[100, 0, 0]]),
+        ("another list", vec![other(), own()], vec![b"LIST"], vec![[100, 0, 0]]),
+        ("a list before the box", vec![loda(), other(), long(b"bbox")], vec![b"LIST", b"bbox"], vec![[50, 25, 25]]),
+        ("a list after the box", vec![loda(), long(b"bbox"), other()], vec![b"bbox", b"LIST"], vec![[100, 0, 0]]),
+        ("a list after the loda and the box", vec![loda(), long(b"bbox"), other()], vec![b"loda", b"LIST"], vec![[100, 0, 0]]),
+        ("a list after objects in a list", vec![loda(), objects(), other()], vec![b"LIST"], vec![[100, 0, 0], [100, 0, 0]]),
     ];
-    for (what, mut kids, expected) in cases {
+    for (what, mut kids, lost, expected) in cases {
         // A list has a redirect record only when it is moved.
         let moved: &[[u8; 4]] = match what {
             "lgob" => &[*b"lgob"],
@@ -2382,13 +2391,15 @@ fn a_linked_group_whose_own_record_is_lost_does_not_place_another_by_the_whole_b
         body.extend(clip_content(1700, Vec::new(), vec![list(b"lnkg", kids)]));
         let mut members = synth::package16_members(1700, &body, false, moved);
         let root = &mut members[0].data;
-        // The stream number of the group's first record comes after the group's form type and the
-        // record's id and size.
-        let at = root.windows(4).position(|w| w == b"lnkg").unwrap() + 12;
-        assert_eq!(root[at - 4..at], 16u32.to_le_bytes(), "{what}");
-        root[at..at + 4].copy_from_slice(&99u32.to_le_bytes());
+        let group = root.windows(4).position(|w| w == b"lnkg").unwrap();
+        for id in lost {
+            // A record's stream number comes after its id and its size.
+            let record = [id.as_slice(), &16u32.to_le_bytes()].concat();
+            let at = group + root[group..].windows(8).position(|w| w == record).unwrap() + 8;
+            root[at..at + 4].copy_from_slice(&99u32.to_le_bytes());
+        }
         let d = read(&synth::zip(&members, b""), Limits::default()).unwrap();
-        assert_eq!(rects(&d.pages[0].layers[0].objects), [expected], "{what}");
+        assert_eq!(rects(&d.pages[0].layers[0].objects), expected, "{what}");
         assert_eq!(d.warnings, vec![Warning::Damaged], "{what}");
     }
 }

@@ -94,6 +94,18 @@ struct Pending {
     depth: usize,
 }
 
+/// What a list lost while it was split into its children.
+#[derive(Default)]
+struct Lost {
+    /// How many chunks the table held at the first loss that may have taken a `lgob` or `trfl`
+    /// list of its own.
+    list_at: Option<usize>,
+    /// Whether its `bbox` was lost, no later than that.
+    bbox: bool,
+    /// Whether a `loda` (or `lobj`) among its own chunks was lost.
+    loda: bool,
+}
+
 /// What reading one chunk header gives.
 enum Read {
     Chunk(Chunk),
@@ -261,13 +273,15 @@ impl<'a> Index<'a> {
     }
 
     /// Records that list `p` lost the chunk at `at`, and the chunks after it when `rest`. A `trfd`
-    /// is one the list keeps for itself. Returns whether its `lgob` or `trfl` list may be
-    /// among them.
-    fn lose(&mut self, p: &Pending, at: usize, rest: bool) -> bool {
-        let id = self.span(p.src, at, at.saturating_add(4).min(p.end));
-        let (trfd, list) = (id == Some(b"trfd".as_slice()), id == Some(LIST.as_slice()));
-        self.lossy.insert((p.owner.0, p.owner.1 || trfd));
-        rest || list
+    /// is one the list keeps for itself. `held` is how many chunks the table held before that loss.
+    fn lose(&mut self, p: &Pending, at: usize, rest: bool, held: usize, lost: &mut Lost) {
+        let id: [u8; 4] = self.span(p.src, at, at.saturating_add(4).min(p.end)).and_then(|b| b.try_into().ok()).unwrap_or_default();
+        self.lossy.insert((p.owner.0, p.owner.1 || id == *b"trfd"));
+        lost.loda |= id == *b"loda" || id == *b"lobj";
+        lost.bbox |= lost.list_at.is_none() && id == *b"bbox";
+        if rest || id == LIST {
+            lost.list_at.get_or_insert(held);
+        }
     }
 
     /// Split list `p` into its children, appended to the table together; their lists are queued.
@@ -276,16 +290,12 @@ impl<'a> Index<'a> {
         let first = self.chunks.len();
         let mut at = p.start;
         let mut lists = Vec::new();
-        // How many chunks the table held at the first loss that may have taken a `lgob` or `trfl`
-        // list of its own.
-        let mut lost_at = None;
+        let mut lost = Lost::default();
         while at < p.end {
             let from = at;
             let Some((read, next, cut)) = self.read_chunk(p.src, at, p.end, p.pool) else {
                 push(warn, Warning::Damaged);
-                if self.lose(&p, from, true) {
-                    lost_at.get_or_insert(self.chunks.len());
-                }
+                self.lose(&p, from, true, self.chunks.len(), &mut lost);
                 break;
             };
             if cut {
@@ -303,17 +313,13 @@ impl<'a> Index<'a> {
                         Read::SharedPastLimit => push(warn, Warning::TooDeep),
                         _ => {}
                     }
-                    if self.lose(&p, from, cut) {
-                        lost_at.get_or_insert(self.chunks.len());
-                    }
+                    self.lose(&p, from, cut, self.chunks.len(), &mut lost);
                     continue;
                 }
             };
             if cut {
                 // What came after it in this list reads as its own.
-                if self.lose(&p, from, true) {
-                    lost_at.get_or_insert(self.chunks.len() + 1);
-                }
+                self.lose(&p, from, true, self.chunks.len() + 1, &mut lost);
                 self.lossy.insert(owner(&chunk));
             }
             if p.entry == 0 && chunk.id == *b"vrsn" && self.vrsn.is_none() {
@@ -325,15 +331,16 @@ impl<'a> Index<'a> {
             }
             self.chunks.push(chunk);
         }
-        if let Some(lost_at) = lost_at {
+        if let Some(lost_at) = lost.list_at {
             // It keeps its `loda` and its `trfl` list in one place, among its own chunks or in a
-            // `lgob` list (R22), before its box and its objects (R95).
+            // `lgob` list (R22), before its box and its objects (R95), which may be in a `gobj`
+            // list. A `loda` or a box that was lost itself shows as much as one that was read.
             let own = self.chunks.get(first..).unwrap_or_default();
             let before = self.chunks.get(first..lost_at).unwrap_or_default();
-            let comes_after = |c: &Chunk| c.id == *b"bbox" || c.is_list(b"obj ") || c.is_list(b"grp ") || c.is_list(b"lnkg");
-            let matrix = own.iter().any(|c| c.is_list(b"trfl") || c.id == *b"trfd") || before.iter().any(comes_after);
-            let read = own.iter().any(|c| c.is_list(b"lgob") || matrix && (c.id == *b"loda" || c.id == *b"lobj"));
-            if !read {
+            let comes_after = |c: &Chunk| c.id == *b"bbox" || [b"obj ", b"grp ", b"lnkg", b"gobj"].into_iter().any(|form| c.is_list(form));
+            let matrix = lost.bbox || own.iter().any(|c| c.is_list(b"trfl") || c.id == *b"trfd") || before.iter().any(comes_after);
+            let loda = lost.loda || own.iter().any(|c| c.id == *b"loda" || c.id == *b"lobj");
+            if !(matrix && loda || own.iter().any(|c| c.is_list(b"lgob"))) {
                 self.lossy.insert((p.owner.0, true));
             }
         }
