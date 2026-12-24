@@ -57,6 +57,9 @@ struct IconMenuAsked(Option<(PanelKey, Pos2)>);
 /// The rows a host adds to the top of an icon's menu, for the icon's panel.
 type IconRowsFn<'a, P> = &'a dyn Fn(&P) -> Vec<PanelRow>;
 
+/// Whether a dock command may run on an icon's panel.
+type IconRunsFn<'a, P> = &'a dyn Fn(&P, super::DockCommands) -> bool;
+
 /// The sizes of an iconic column on top of the column sizes.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
@@ -342,6 +345,10 @@ pub struct IconicColumn<'a, P: Value + Hash + 'static> {
     /// the menu is open.
     #[prop]
     icon_menu_after: Option<IconRowsFn<'a, P>>,
+    /// Whether the host lets a dock command run on the icon's panel: `false` greys the column's own row for it in the
+    /// icon's menu (`CollapseToIcons`, `AutoCollapse`). Every command runs without one.
+    #[prop]
+    icon_command_enabled: Option<IconRunsFn<'a, P>>,
     /// The row picked in an icon's menu this pass, with the icon's panel.
     icon_picked: Option<(P, GroupItem)>,
 }
@@ -422,6 +429,7 @@ impl<'a, P: Value + Hash + Debug + 'static> IconicColumn<'a, P> {
             front: None,
             icon_menu: None,
             icon_menu_after: None,
+            icon_command_enabled: None,
             icon_picked: None,
         }
         .label(label)
@@ -437,8 +445,12 @@ impl<'a, P: Value + Hash + Debug + 'static> IconicColumn<'a, P> {
         }
         let toggle = if self.expanded() { &words.panel_collapse_to_icons } else { &words.panel_expand_panels };
         let auto = Label::from(words.panel_auto_collapse.as_str().to_owned());
-        rows.push(PanelRow::Item(crate::contract::Entry::new(GroupItem::CollapseToIcons, Label::from(toggle.as_str().to_owned()))));
-        rows.push(PanelRow::Item(crate::contract::Entry::new(GroupItem::AutoCollapse, auto).checked(self.auto_collapse)));
+        let toggle = Label::from(toggle.as_str().to_owned());
+        let runs = |command| self.icon_command_enabled.is_none_or(|runs| runs(panel, command));
+        let toggle = crate::contract::Entry::new(GroupItem::CollapseToIcons, toggle);
+        rows.push(PanelRow::Item(toggle.enabled(runs(super::DockCommands::CollapseToIcons))));
+        let auto = crate::contract::Entry::new(GroupItem::AutoCollapse, auto).checked(self.auto_collapse);
+        rows.push(PanelRow::Item(auto.enabled(runs(super::DockCommands::AutoCollapse))));
         if let Some(after) = self.icon_menu_after {
             rows.extend(after(panel));
         }
