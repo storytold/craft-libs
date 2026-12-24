@@ -37,8 +37,9 @@ All crates share the workspace version. See [the versioning policy](docs/version
   out. It draws nothing and opens nothing. A sign-in is saved only after the person confirms whose account it is.
 - `SuiteStore` keeps the sign-in in the suite's shared account store, so one sign-in serves every Craft app. The account
   cloud storage uses stays as it is. An app can keep the sign-in elsewhere with its own `SignInStore`.
-- A sign-in that is refused, canceled or not saved is ended on the server. When that fails, the app gets the session back
-  as a `StillOpen` and can try again.
+- The crate tries to end a sign-in that is refused, canceled or not saved on the server. When that fails, the app gets the
+  session back as a `StillOpen` and can try again. When the answer that held the session was lost, there is nothing to try
+  again with: `SignInEnded::maybe_open` is set, and the app warns the person.
 - `credit_notice` compares a balance with the price of a picture.
 - `craft::artcraft_account` behind the feature `artcraft-account`, which is off by default.
 

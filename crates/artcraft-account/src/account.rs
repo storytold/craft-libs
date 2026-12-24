@@ -177,7 +177,9 @@ impl ArtCraftAccount {
     /// stays.
     ///
     /// Call it for [`ErrorKind::Damaged`]. When another error does not go away, ask the person
-    /// first: the session may work again later, and nothing ends it on the server.
+    /// first: the session may work again later, and nothing ends it on the server. Nobody can tell
+    /// whose sign-in an unreadable one is, so one that another app saved since `why` is removed too
+    /// when reading it fails the same way.
     ///
     /// # Errors
     /// The store could not remove it, or gives an error of another kind than `why` by now. Then
