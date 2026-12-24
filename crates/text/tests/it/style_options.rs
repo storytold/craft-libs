@@ -89,7 +89,8 @@ fn on_a_dialog_page_the_enter_that_ends_an_edit_stays_in_its_field() {
         fixture.key(Key::A, Modifiers::COMMAND).type_text(typed).key(Key::Enter, Modifiers::NONE).idle(4);
         assert_eq!(state.borrow().0, 0, "{field}: the first Enter only commits");
         let style = state.borrow().1.clone();
-        assert!(style.name == typed || style.size == 20.0, "{field}: the first Enter commits: {style:?}");
+        let committed = if field == "Font size" { style.size == 20.0 } else { style.name == typed };
+        assert!(committed, "{field}: the first Enter commits: {style:?}");
         fixture.key(Key::Enter, Modifiers::NONE).idle(4);
         assert_eq!(state.borrow().0, 1, "{field}: the second Enter is OK");
     }
