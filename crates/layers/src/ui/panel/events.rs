@@ -68,12 +68,12 @@ pub enum LayersEvent<K> {
         /// Every layer takes the state.
         all: bool,
     },
-    /// A rename committed: never empty after trimming, never the unchanged name.
+    /// A rename committed: never empty, never the unchanged name. A name of only spaces is reported.
     #[non_exhaustive]
     Rename {
         /// The renamed row: a layer or a renamable sub-row.
         row: LayerRowKey<K>,
-        /// The new name, trimmed.
+        /// The new name as typed, with its outer spaces.
         text: String,
     },
     /// A double click or Enter where it isn't a rename: the app opens Layer Style, a fill's or

@@ -161,12 +161,11 @@ pub(super) fn map_events<T: LayerTree>(
                     LayerRowKey::Layer(id) => Some(tree.info(id).name),
                     sub => sub_row_of(tree, sub).map(|row| row.label),
                 };
-                let text = after.name.trim();
                 if let Some(current) = current
-                    && !text.is_empty()
-                    && text != current
+                    && !after.name.is_empty()
+                    && after.name != current
                 {
-                    events.push(LayersEvent::Rename { row: after.key.clone(), text: text.to_owned() });
+                    events.push(LayersEvent::Rename { row: after.key.clone(), text: after.name.clone() });
                 }
             }
             CollectionEvent::Item(row, RowEvent::LinkToggled { thumb, linked, .. }) => {
