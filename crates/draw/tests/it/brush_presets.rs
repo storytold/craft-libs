@@ -207,10 +207,13 @@ fn loads_a_brush(picks: &RefCell<Vec<BrushPick<u32>>>) -> bool {
     picks.borrow().iter().any(|pick| matches!(pick, BrushPick::Select(_)))
 }
 
-/// A brush's stroke takes much of its row in the list, so a modified click on it selects as one on the name does.
+/// A brush's stroke takes much of its row in the list, so a modified click on it selects as one on the name does. With
+/// no brush selected, a Shift click ranges from the lead the press found, not from the brush clicked.
 #[trial]
 fn modified_clicks_on_a_stroke_in_the_brushes_panels_list_select_several_brushes() {
-    for modifiers in [Modifiers::COMMAND, Modifiers::SHIFT] {
+    for (modifiers, loaded) in
+        [(Modifiers::COMMAND, Some(HARD)), (Modifiers::SHIFT, Some(HARD)), (Modifiers::SHIFT, None), (Modifiers::SHIFT | Modifiers::COMMAND, None)]
+    {
         let mut state = PresetState::new();
         state.view = PresetView::List;
         let mut diameter = 12.0;
@@ -218,17 +221,23 @@ fn modified_clicks_on_a_stroke_in_the_brushes_panels_list_select_several_brushes
         let seen_picks = Rc::clone(&picks);
         let mut fixture = Fixture::new(move |ui| {
             let source = PresetSource::new(BrushCardParts::default(), PresetFns::new(two_rows));
-            let out = BrushesPanel::new("Brushes", &source, Bind::bound(&mut state), Bind::bound(&mut diameter), 5000.0).selected(HARD).show(ui);
+            let mut panel = BrushesPanel::new("Brushes", &source, Bind::bound(&mut state), Bind::bound(&mut diameter), 5000.0);
+            if let Some(key) = loaded {
+                panel = panel.selected(key);
+            }
+            let out = panel.show(ui);
             seen_picks.borrow_mut().extend(out.picks);
         });
         fixture.room(Vec2::new(480.0, 480.0)).settle();
-        let row = fixture.by_label("Soft Round, 45 px").expect("the row shows").rect;
+        // With no brush loaded, the second row is the one clicked: the range reaches back to the first.
+        let clicked = if loaded.is_some() { "Soft Round, 45 px" } else { "Hard Round, 12 px" };
+        let row = fixture.by_label(clicked).expect("the row shows").rect;
         fixture.hold(modifiers).click_at(Pos2::new(row.left() + 50.0, row.center().y)).settle();
         fixture.hold(Modifiers::NONE).settle();
         for name in ["Soft Round, 45 px", "Hard Round, 12 px"] {
-            assert!(brush_is_outlined(&fixture, name), "{modifiers:?}: {name} is selected");
+            assert!(brush_is_outlined(&fixture, name), "{modifiers:?} {loaded:?}: {name} is selected");
         }
-        assert!(!loads_a_brush(&picks), "{modifiers:?}: no brush is loaded");
+        assert!(!loads_a_brush(&picks), "{modifiers:?} {loaded:?}: no brush is loaded");
     }
 }
 
