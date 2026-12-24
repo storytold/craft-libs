@@ -24,7 +24,8 @@ pub struct ChangeCx<'a> {
 
 /// Changes the options of every `C` shown in a scope, those a dialog, a panel or another composite builds inside
 /// included. It runs once on the component as its owner built it, before it is measured and shown, so it calls the
-/// setters an app calls on a component of its own. What its owner sets after measuring it wins over the change.
+/// setters an app calls on a component of its own; one that two scopes around the component name runs for each. What its
+/// owner sets after measuring it wins over the change.
 ///
 /// It is for one type, its parameters included: a `Change<Select<String>>` leaves a `Select<UnitKind>` as it is.
 ///

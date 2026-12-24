@@ -140,7 +140,7 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
             return found.took;
         }
         // A kept measure serves only the outermost measuring run, which this opens when none is open.
-        let inputs = self.items_inputs(comp, env, room);
+        let inputs = self.items_inputs(&ctx, comp, env, room);
         if let Some(inputs) = &inputs
             && crate::runtime::measure::measuring(&ctx, || layout_memory::kept_serves(&ctx, key, inputs))
             && let Some(found) = found(&ctx)
@@ -173,16 +173,14 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
 
     /// What the items' measure reads besides the rows' content: the room, the item count, the env and what `dress`
     /// reads of the collection. `None` when the source declares no content version (rows stamp or revision): the rows
-    /// may change unseen, so every pass measures them.
-    fn items_inputs(&self, comp: &C, env: &Env, room: Vec2) -> Option<ItemsInputs> {
+    /// may change unseen, so every pass measures them. `None` too under a `Change` in a scope whose values no key follows.
+    fn items_inputs(&self, ctx: &egui::Context, comp: &C, env: &Env, room: Vec2) -> Option<ItemsInputs> {
         let content = (comp.items().rows_stamp, self.source.revision());
-        (content.0.is_some() || content.1.is_some()).then(|| ItemsInputs {
-            room,
-            count: self.source.len(),
-            content,
-            dress: comp.dress_inputs(),
-            env: EnvFacts::of(env),
-        })
+        if content.0.is_none() && content.1.is_none() {
+            return None;
+        }
+        let read_by_changes = if env.has_changes { Some(env.inherited_key(ctx)?) } else { None };
+        Some(ItemsInputs { room, count: self.source.len(), content, dress: comp.dress_inputs(), env: EnvFacts::of(env), read_by_changes })
     }
 
     /// The rows side by side, their ideal widths added up and their count, as the last measure of the largest row
@@ -594,6 +592,9 @@ struct ItemsInputs {
     content: (Option<u64>, Option<u64>),
     dress: u64,
     env: EnvFacts,
+    /// Every value of the scope, where a `Change` runs on the rows: it may read any (`ChangeCx::env`), and the rows' stamp
+    /// does not speak for them.
+    read_by_changes: Option<u128>,
 }
 
 /// Preserve the containing view for a collection that leaves its wheel to that view. A capped or independent

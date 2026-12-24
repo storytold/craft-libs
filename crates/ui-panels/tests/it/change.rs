@@ -8,18 +8,19 @@ use craft_theme::{Size, TypeRole};
 use craft_ui::bars::BreadcrumbBar;
 use craft_ui::buttons::{Button, Link};
 use craft_ui::contract::{
-    AnyChange, Bind, Change, Common, Component, Cx, Entry, FieldLayout, MeasureCx, MemoProps, MemoView, PaintUi, Props as _, Role, SetPosition,
-    Show as _, ShowCollection as _, ShowContainer as _, SideLabel, Sizing, measure_item,
+    AnyChange, Bind, Change, ChangeCx, Common, Component, Cx, Entry, FieldLayout, MeasureCx, MemoProps, MemoView, PaintUi, Props as _, Role,
+    SetPosition, Show as _, ShowCollection as _, ShowContainer as _, SideLabel, Sizing, measure_item,
 };
 use craft_ui::display::{Picture, PictureSize, Text};
 use craft_ui::form::{SliderField, SliderFieldLayout};
 use craft_ui::layout::{Placed, arrange};
 use craft_ui::layout_components::{Row, Stack};
 use craft_ui::list::{LeadColumn, List, ListRow, ThumbAspect, ThumbSize};
+use craft_ui::menu::{Menu, MenuItem};
 use craft_ui::notices::{Notice, NoticeAction, NoticeLayout};
 use craft_ui::pickers::{Select, UnitSelect};
 use craft_ui::popover::Popover;
-use craft_ui::runtime::env::{Overrides, UnitKind, with_env};
+use craft_ui::runtime::env::{EnvValue, Overrides, UnitKind, with_env};
 use craft_ui::sections::{DialogRole, FooterBar, FooterButton};
 use craft_ui::style::StyleCx;
 use craft_ui::tabs::{Tab, TabStrip};
@@ -34,17 +35,37 @@ use std::rc::Rc;
 /// The label the changes give, longer than any their owners build.
 const LONG: &str = "Longer than its owner built it";
 
-static BUTTONS: Change<Button<'static>> = Button::change("test.long-button", |button, _| button.label(LONG).icon(IconId::new("plus")));
-static LINKS: Change<Link> = Link::change("test.long-link", |link, _| link.label(LONG));
-static TABS: Change<Tab<'static>> = Tab::change("test.long-tab", |tab, _| tab.label(LONG));
-static ROWS: Change<ListRow<'static>> = ListRow::change("test.long-row", |row, _| row.label(LONG));
-static NUMBERS: Change<NumberField<'static>> = NumberField::change("test.long-unit", |field, _| field.unit(LONG).sizing(Sizing::Content));
-static PICTURES: Change<Picture<'static>> = Picture::change("test.wide-picture", |picture, _| {
-    picture.extent(PictureSize::Thumb(ThumbSize::Large)).aspect(ThumbAspect::new(8, 1)).placeholder(LONG)
+/// An app value that no style reads: whether the changes below do anything.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, EnvValue, MemoProps)]
+struct Changing(bool);
+
+impl Default for Changing {
+    fn default() -> Self {
+        Changing(true)
+    }
+}
+
+/// `comp` changed by `change`, unless the app's [`Changing`] says not.
+fn when<C>(comp: C, cx: &ChangeCx<'_>, change: impl FnOnce(C) -> C) -> C {
+    if cx.env.get::<Changing>().0 { change(comp) } else { comp }
+}
+
+static BUTTONS: Change<Button<'static>> =
+    Button::change("test.long-button", |button, cx| when(button, cx, |button| button.label(LONG).icon(IconId::new("plus"))));
+static LINKS: Change<Link> = Link::change("test.long-link", |link, cx| when(link, cx, |link| link.label(LONG)));
+static TABS: Change<Tab<'static>> = Tab::change("test.long-tab", |tab, cx| when(tab, cx, |tab| tab.label(LONG)));
+static ROWS: Change<ListRow<'static>> = ListRow::change("test.long-row", |row, cx| when(row, cx, |row| row.label(LONG)));
+static ITEMS: Change<MenuItem<'static>> = MenuItem::change("test.long-item", |item, cx| when(item, cx, |item| item.label(LONG)));
+static NUMBERS: Change<NumberField<'static>> =
+    NumberField::change("test.long-unit", |field, cx| when(field, cx, |field| field.unit(LONG).sizing(Sizing::Content)));
+static PICTURES: Change<Picture<'static>> = Picture::change("test.wide-picture", |picture, cx| {
+    when(picture, cx, |picture| picture.extent(PictureSize::Thumb(ThumbSize::Large)).aspect(ThumbAspect::new(8, 1)).placeholder(LONG))
 });
-static TEXTS: Change<Text> = Text::change("test.title-text", |text, _| text.role(TypeRole::Title));
-static SLIDERS: Change<Slider<'static>> = Slider::change("test.captioned-marks", |slider, _| slider.marks_labelled([(0.0, LONG), (1.0, LONG)]));
-static UNITS: Change<Select<'static, UnitKind>> = Select::change("test.select-icon", |select, _| select.face_icon(IconId::new("search")));
+static TEXTS: Change<Text> = Text::change("test.title-text", |text, cx| when(text, cx, |text| text.role(TypeRole::Title)));
+static SLIDERS: Change<Slider<'static>> =
+    Slider::change("test.captioned-marks", |slider, cx| when(slider, cx, |slider| slider.marks_labelled([(0.0, LONG), (1.0, LONG)])));
+static UNITS: Change<Select<'static, UnitKind>> =
+    Select::change("test.select-icon", |select, cx| when(select, cx, |select| select.face_icon(IconId::new("search"))));
 
 /// The unit the unit select shows, wider than the select's least width.
 const UNIT: &str = "Pixels of the whole page, bleed and slug included";
@@ -71,6 +92,8 @@ const CASES: &[Case] = &[
     Case { name: "a control a list row hosts", change: &LINKS, whole: LONG, show: hosted },
     Case { name: "a tab strip's tabs", change: &TABS, whole: LONG, show: tabs },
     Case { name: "a content-sized list's rows", change: &ROWS, whole: LONG, show: list },
+    Case { name: "the rows of a list with a stamp", change: &ROWS, whole: LONG, show: stamped },
+    Case { name: "a menu's items", change: &ITEMS, whole: LONG, show: menu },
     Case { name: "an inline slider field", change: &NUMBERS, whole: LONG, show: slider_inline },
     Case { name: "a stacked slider field", change: &SLIDERS, whole: LONG, show: slider_stacked },
     Case { name: "linked fields", change: &NUMBERS, whole: LONG, show: linked },
@@ -162,6 +185,16 @@ fn list(ui: &mut Ui) -> Rect {
     List::new("Artboards").sizing(Sizing::Content).show_items(ui, &rows(), &mut |key, _| ListRow::new(format!("Row {key}"))).response.rect
 }
 
+fn stamped(ui: &mut Ui) -> Rect {
+    let list = List::new("Artboards").sizing(Sizing::Content).rows_stamp(7);
+    list.show_items(ui, &rows(), &mut |key, _| ListRow::new(format!("Row {key}"))).response.rect
+}
+
+fn menu(ui: &mut Ui) -> Rect {
+    let mut open = true;
+    Menu::new("Edit").open(Bind::bound(&mut open)).show(ui, |ui, _| drop(MenuItem::new("Cut").show(ui))).output.response.rect
+}
+
 fn slider(ui: &mut Ui, layout: SliderFieldLayout) -> Rect {
     Stack::new()
         .sizing(Sizing::Content)
@@ -213,15 +246,27 @@ fn wrong(case: &Case, fixture: &Fixture, owner: Rect) -> Option<String> {
     over.map(|over| format!("a text lies over {over:?}"))
 }
 
-/// A fixture that shows `case`, in the scope of its change while `on` says so, and the rect of its composite.
-fn shown(case: &'static Case, on: &Rc<Cell<bool>>, (density, direction): (Size, Direction)) -> (Fixture, Rc<Cell<Rect>>) {
+/// What turns a case's change on and off.
+#[derive(Clone, Copy, Debug)]
+enum Switch {
+    /// The scope has the change or not.
+    Scope,
+    /// The scope has it, and it reads an app value.
+    Value,
+}
+
+/// A fixture that shows `case` with its change while `on` says so, and the rect of its composite.
+fn shown(case: &'static Case, by: Switch, on: &Rc<Cell<bool>>, (density, direction): (Size, Direction)) -> (Fixture, Rc<Cell<Rect>>) {
     let owner = Rc::new(Cell::new(Rect::NOTHING));
     let (now, out) = (on.clone(), owner.clone());
     let mut fixture = Fixture::new(move |ui| {
         let scope = |scope: &mut Overrides| {
-            if now.get() {
-                scope.change(case.change);
+            match by {
+                Switch::Scope if !now.get() => return,
+                Switch::Scope => {}
+                Switch::Value => _ = scope.values.set(Changing(now.get())),
             }
+            scope.change(case.change);
         };
         out.set(with_env(ui, scope, case.show));
     });
@@ -239,29 +284,32 @@ fn composites_measure_their_inner_controls_with_the_change_they_show_them_with()
             (Size::Comfortable, Direction::Rtl),
             (Size::Compact, Direction::Rtl),
         ] {
-            let (fixture, owner) = shown(case, &Rc::new(Cell::new(true)), setting);
+            let (fixture, owner) = shown(case, Switch::Scope, &Rc::new(Cell::new(true)), setting);
             failures.extend(wrong(case, &fixture, owner.get()).map(|wrong| format!("{} ({setting:?}): {wrong}", case.name)));
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
-/// A scope that starts and stops changing its controls leaves no size behind: with the change off the composite is as
-/// it is without one, and with it on again as in a scope that always had it.
+/// A change that starts and stops leaves no size behind, whether its scope comes and goes or it reads an app value that
+/// no style and no stamp of a list tells: without it the composite is as it is without one, and with it again as where it
+/// always was.
 #[trial]
-fn a_scope_that_switches_its_change_measures_afresh() {
+fn a_change_that_switches_measures_afresh() {
     let setting = (Size::Compact, Direction::Ltr);
     let mut failures = Vec::new();
     for case in CASES {
-        let settled = |on: bool| shown(case, &Rc::new(Cell::new(on)), setting).1.get();
+        let settled = |on: bool| shown(case, Switch::Scope, &Rc::new(Cell::new(on)), setting).1.get();
         let (off, on) = (settled(false), settled(true));
-        let switch = Rc::new(Cell::new(true));
-        let (mut fixture, owner) = shown(case, &switch, setting);
-        for (state, expected) in [(false, off), (true, on), (false, off)] {
-            switch.set(state);
-            fixture.settle();
-            if owner.get() != expected {
-                failures.push(format!("{} switched to {state}: {:?}, not {expected:?}", case.name, owner.get()));
+        for by in [Switch::Scope, Switch::Value] {
+            let switch = Rc::new(Cell::new(true));
+            let (mut fixture, owner) = shown(case, by, &switch, setting);
+            for (state, expected) in [(false, off), (true, on), (false, off)] {
+                switch.set(state);
+                fixture.settle();
+                if owner.get() != expected {
+                    failures.push(format!("{} switched to {state} by its {by:?}: {:?}, not {expected:?}", case.name, owner.get()));
+                }
             }
         }
     }
