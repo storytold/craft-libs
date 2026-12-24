@@ -42,10 +42,16 @@ fn drag(s: &mut TransformSession, by: Offsets) {
     drag_to(s, &[to]);
 }
 
+/// Types an angle or a skew, or a size after one.
 fn type_fields(s: &mut TransformSession, set: impl Fn(&mut Parts)) {
+    edit_fields(s, true, set);
+}
+
+fn edit_fields(s: &mut TransformSession, typed: bool, set: impl Fn(&mut Parts)) {
     let mut to = s.state().parts(FRAME, s.skew_v());
     set(&mut to);
-    let row = TransformRow::new(s.state().with_parts(FRAME, s.skew_v(), to), to.skew_v);
+    let mut row = TransformRow::new(s.state().with_parts(FRAME, s.skew_v(), to), to.skew_v);
+    row.typed = typed;
     s.apply(TransformEdit::Fields(EditEvent::set(Mixed::Mixed, row, Arc::from(""), None)), 0.0);
     s.settle(0.0, false);
 }
@@ -176,7 +182,7 @@ fn a_typed_v_skew_stays_until_a_drag_leans_the_box() {
     // The same box leaned by a drag reads its corners once turned, also after a typed width.
     let mut s = session();
     drag(&mut s, [STAY, (0.0, 50.0), (0.0, 50.0), STAY]);
-    type_fields(&mut s, |to| to.w = 1.5);
+    edit_fields(&mut s, false, |to| to.w = 1.5);
     assert!(s.parts().skew_v > 1.0, "the slope is the V skew: {:?}", s.parts());
     let turned = s.state().turned_about_pivot(20f64.to_radians());
     drag_to(&mut s, &[turned]);
@@ -190,6 +196,31 @@ fn a_box_without_a_width_keeps_its_typed_v_skew_when_moved() {
     type_fields(&mut s, |to| to.w = 0.0);
     drag(&mut s, [(13.0, -7.0); 4]);
     assert_eq!(s.skew_v(), 10.0);
+
+    // Collapsed by the drag itself, the right edge onto the left one.
+    let mut s = session();
+    type_fields(&mut s, |to| to.skew_v = 10.0);
+    let [top_left, _, _, bottom_left] = s.state().quad;
+    let pivot = s.state().pivot;
+    drag_to(&mut s, &[BoxState::new([top_left, top_left, bottom_left, bottom_left], pivot)]);
+    assert_eq!(s.skew_v(), 10.0);
+}
+
+#[trial]
+fn a_typed_v_skew_of_a_distorted_box_stays_when_the_box_is_only_turned() {
+    let mut s = session();
+    drag(&mut s, [(100.0, 50.0), STAY, STAY, STAY]);
+    type_fields(&mut s, |to| to.skew_v = 10.0);
+    let typed = s.parts();
+    let turned = s.state().turned_about_pivot(20f64.to_radians());
+    drag_to(&mut s, &[turned]);
+    let want = |angle: f64| [typed.w * 100.0, typed.h * 100.0, typed.angle + angle, typed.skew_h, 10.0];
+    assert_reads(&s, want(20.0), "turned by a drag");
+    s.apply(TransformEdit::Preset(TransformPreset::Rotate90Clockwise), 0.0);
+    assert_reads(&s, want(110.0), "and by a quarter turn");
+    // Distorted further, it reads its corners.
+    drag(&mut s, [STAY, STAY, (90.0, 40.0), STAY]);
+    assert_eq!(s.skew_v(), 0.0);
 }
 
 #[trial]

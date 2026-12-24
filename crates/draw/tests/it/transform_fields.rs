@@ -143,6 +143,27 @@ fn hostile_typed_lengths_flip_clamp_or_collapse() {
     assert!(row.state.quad.iter().all(|p| p.x.is_finite() && p.y.is_finite()), "{row:?}");
 }
 
+/// Only the angle and the skews mark the row's reading as typed. Both sides made negative turn the angle by half without
+/// anyone typing an angle.
+#[trial]
+fn only_an_angle_or_a_skew_marks_the_reading_as_typed() {
+    let mut h = harness();
+    h.host.borrow_mut().linked = false;
+    let angle = h.parts().angle;
+    h.type_into("Width", "-50");
+    h.type_into("Height", "-50");
+    assert!((h.parts().angle - angle).abs() > 90.0, "the sizes turned the angle: {:?}", h.parts());
+    h.type_into("X position", "30");
+    assert!(!h.row().typed);
+    for field in ["Angle", "Horizontal skew", "Vertical skew"] {
+        let mut h = harness();
+        h.type_into(field, "10");
+        assert!(h.row().typed, "{field}");
+        h.type_into("Width", "50");
+        assert!(h.row().typed, "a size after {field}");
+    }
+}
+
 /// A typed percentage in X and Y is read against the document's sides, in W against the box's.
 #[trial]
 fn x_and_y_read_a_typed_percent_against_the_document() {

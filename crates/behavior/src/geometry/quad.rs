@@ -997,9 +997,10 @@ impl BoxState {
     pub fn reading_after(&self, before: &BoxState, held: Reading, rect: Rect) -> Reading {
         let by = self.quad[0] - before.quad[0];
         let rounding = self.rounding() + before.rounding();
-        // Asked of the corners, since a box with a side of no length has no lean to compare.
+        // Asked of the corners, since a box with a side of no length has no lean to compare: moved or just collapsed, it
+        // keeps its skew.
         let only_moved = self.quad.iter().zip(before.quad).all(|(now, was)| (*now - was - by).hypot() <= rounding);
-        let leaned_as_before = only_moved || self.leans_like(before);
+        let leaned_as_before = only_moved || self.sides().is_none() || self.leans_like(before);
         if self.is_square_cornered() {
             return if leaned_as_before { Reading { half_turn: false, ..held } } else { Reading::default() };
         }
@@ -1016,16 +1017,31 @@ impl BoxState {
         self.is_parallelogram() && u.dot(s).abs() <= u.hypot() * s.hypot() * 1e-9 + self.rounding() * (u.hypot() + s.hypot())
     }
 
-    /// Whether both boxes are parallelograms whose sides meet at the same angle, so that moving, scaling, flipping or
-    /// turning takes one to the other.
+    /// Whether the sides both boxes are read from meet at the same angle and both are distorted alike, so that moving,
+    /// turning and scaling along those sides takes one to the other.
     fn leans_like(&self, other: &BoxState) -> bool {
         let lean = |b: &BoxState| {
             let [u, s] = b.sides()?;
-            b.is_parallelogram().then(|| Vec2::new(u.dot(s), u.cross(s)) / (u.hypot() * s.hypot()))
+            Some(Vec2::new(u.dot(s), u.cross(s)) / (u.hypot() * s.hypot()))
         };
+        let (Some(now), Some(was)) = (self.distortion(), other.distortion()) else { return false };
+        if (now - was).hypot() > 1e-9 {
+            return false;
+        }
         let (Some(a), Some(b)) = (lean(self), lean(other)) else { return false };
         // A side scaled past nothing points the other way.
         (a - b).hypot().min((a + b).hypot()) <= 1e-9
+    }
+
+    /// Where the bottom right corner is, counted in the top and the left side from the top left corner: (1, 1) in a
+    /// parallelogram, and unchanged when the box is moved, scaled or turned. `None` when those sides give no measure.
+    fn distortion(&self) -> Option<Vec2> {
+        if self.is_parallelogram() {
+            return Some(Vec2::new(1.0, 1.0));
+        }
+        let [across, to, down] = [1, 2, 3].map(|corner| self.quad[corner] - self.quad[0]);
+        let area = across.cross(down);
+        (area.abs() > 1e-9 * across.hypot() * down.hypot()).then(|| Vec2::new(to.cross(down), across.cross(to)) / area)
     }
 
     /// The two sides the box is read from, along its width and along its height; `None` when either has no length.

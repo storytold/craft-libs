@@ -326,8 +326,11 @@ impl<W: TransformWarp> TransformSession<W> {
         self.before.as_ref().unwrap_or(&self.draft).reading()
     }
 
-    pub(super) fn half_turn_scales(&self) -> bool {
-        self.draft.half_turn_scales
+    /// The row the fields edit.
+    pub(super) fn row(&self) -> TransformRow {
+        let mut row = TransformRow::new(self.draft.state, self.draft.skew_v);
+        (row.half_turn_scales, row.typed) = (self.draft.half_turn_scales, self.draft.typed_reading);
+        row
     }
 
     /// The mode the session opens in (Edit › Transform › Rotate opens in Rotate).
@@ -539,21 +542,13 @@ impl<W: TransformWarp> TransformSession<W> {
                     draft.set_reading(state.reading_after(&before, held, draft.frame));
                 });
             }
-            TransformEdit::Fields(event) => {
-                let from = self.before.as_ref().unwrap_or(&self.draft);
-                let (was, held) = (from.state.parts_read(from.frame, from.reading()), from.reading());
-                self.gesture(event, now, false, |draft, row| {
-                    if draft.state != row.state || draft.skew_v != row.skew_v {
-                        draft.quarter_turns = 0;
-                    }
-                    draft.state = row.state;
-                    let reading = Reading::new(row.skew_v, row.half_turn_scales);
-                    // A typed position or size leaves the origin of the angle and the skews.
-                    let to = row.state.parts_read(draft.frame, reading);
-                    let turned = [to.angle - was.angle, to.skew_h - was.skew_h, to.skew_v - was.skew_v].iter().any(|by| by.abs() > 1e-6);
-                    draft.set_reading(reading.as_typed(held.typed || turned));
-                });
-            }
+            TransformEdit::Fields(event) => self.gesture(event, now, false, |draft, row| {
+                if draft.state != row.state || draft.skew_v != row.skew_v {
+                    draft.quarter_turns = 0;
+                }
+                draft.state = row.state;
+                draft.set_reading(Reading::new(row.skew_v, row.half_turn_scales).as_typed(row.typed));
+            }),
             TransformEdit::Mode(mode) => self.mode = mode,
             TransformEdit::Preset(preset) => {
                 if let Some(state) = self.preset_state(preset) {
