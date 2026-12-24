@@ -804,7 +804,7 @@ pub struct Parts {
     pub h: f64,
     /// Rotation in degrees, clockwise on screen.
     pub angle: f64,
-    /// The sides' lean.
+    /// The sides' lean, read in the turned box: negative where the top edge leans to the right.
     pub skew_h: f64,
     /// The top and bottom's lean. Any parallelogram can be read with any V skew short of ±90°:
     /// the host keeps the one typed into the V field.
@@ -841,15 +841,15 @@ impl Frame {
         // X edge = sx · R(angle) · (1, tan v): its direction is the angle plus v.
         let angle = c0.atan2() - skew_v;
         let sx = c0.hypot() * skew_v.cos();
-        // Y edge = sy · R(angle) · (−tan h, 1).
+        // Y edge = sy · R(angle) · (tan h, 1).
         let g = unturn(c1, angle);
-        let skew_h = if g.y.abs() < 1e-12 { 0.0 } else { (-g.x / g.y).atan() };
+        let skew_h = if g.y.abs() < 1e-12 { 0.0 } else { (g.x / g.y).atan() };
         Frame { sx, sy: g.y, angle, skew_h, skew_v }
     }
 
     fn columns(self) -> [Vec2; 2] {
         let turn = |v: Vec2| Vec2::from_angle(self.angle) * v.x + Vec2::from_angle(self.angle + std::f64::consts::FRAC_PI_2) * v.y;
-        [turn(Vec2::new(self.sx, self.sx * self.skew_v.tan())), turn(Vec2::new(-self.sy * self.skew_h.tan(), self.sy))]
+        [turn(Vec2::new(self.sx, self.sx * self.skew_v.tan())), turn(Vec2::new(self.sy * self.skew_h.tan(), self.sy))]
     }
 }
 

@@ -152,6 +152,19 @@ fn a_straight_lines_length_typed_with_the_other_sign_clears_the_pair_hint() {
         assert_eq!((value(&h, label), value(&h, "Angle")), (100.0, 0.0), "{label} typed positive");
     }
 }
+/// Against a frame of no width, a W typed with the other sign mirrors a box that got a width once: it then reads as typed.
+#[trial]
+fn a_width_the_frame_lacks_typed_with_the_other_sign_clears_the_pair_hint() {
+    let mut h = host_of(Rect::new(100.0, 100.0, 100.0, 300.0), true);
+    let (before, wide) = (*h.session.borrow().state(), BoxState::from_rect(FRAME));
+    h.session.borrow_mut().apply(TransformEdit::Box(EditEvent::set(Mixed::Same(before), wide, "Distort".into(), None)), 0.0);
+    h.fixture.settle();
+    preset(&mut h, TransformPreset::Rotate90Clockwise);
+    preset(&mut h, TransformPreset::Rotate90Clockwise);
+    assert_eq!(value(&h, "Width"), -100.0, "after two quarter turns");
+    type_into(&mut h, "Width", "100");
+    assert_eq!(value(&h, "Width"), 100.0, "typed positive");
+}
 #[trial]
 fn flip_vertical_keeps_its_signed_height_and_later_presets_clear_the_pair_hint() {
     let mut h = host(true);

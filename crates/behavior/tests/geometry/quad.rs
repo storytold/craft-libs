@@ -127,6 +127,33 @@ fn a_distort_corner_stops_before_the_box_folds() {
     assert_eq!(q, [p(5.0, 5.0), p(1.0, 0.0), p(2.0, 0.0), p(3.0, 0.0)]);
 }
 
+/// H skew is negative where the top edge leans to the right, read in the turned box, by hand and typed alike
+/// (storytold/photocraft#27201). The numbers are the reference application's readings.
+#[test]
+fn a_top_edge_leaning_right_reads_as_a_negative_h_skew() {
+    let rect = Rect::new(100.0, 100.0, 800.0, 500.0);
+    let rules = BoxRules::in_mode(TransformMode::Skew);
+    let start = BoxState::from_rect(rect);
+    let grab = p(450.0, 100.0);
+    let leaning = drag(&start, &start, start.part_at(grab, 8.0), grab, grab + Vec2::new(100.0, 0.0), Mods::NONE, &rules);
+    assert!(near(leaning.quad[0], p(200.0, 100.0)) && near(leaning.quad[3], p(100.0, 500.0)), "{:?}", leaning.quad);
+    let read = leaning.parts(rect, 0.0);
+    assert!((read.skew_h + 14.04).abs() < 0.005, "{read:?}");
+    assert!((read.w - 1.0).abs() < 1e-9 && (read.h - 1.0).abs() < 1e-9 && read.angle.abs() < 1e-9, "only the skew changes: {read:?}");
+
+    // Turned a quarter clockwise, the side on top is the box's left one.
+    let turned = start.turned_about_pivot(std::f64::consts::FRAC_PI_2);
+    let grab = turned.quad[3].midpoint(turned.quad[0]);
+    let read = drag(&turned, &turned, turned.part_at(grab, 8.0), grab, grab + Vec2::new(80.0, 0.0), Mods::NONE, &rules).parts(rect, 0.0);
+    assert!(read.skew_h > 0.0 && read.w > 1.0 && read.h < 1.0, "{read:?}");
+
+    let mut to = start.parts(rect, 0.0);
+    to.skew_h = 20.0;
+    let typed = start.with_parts(rect, 0.0, to);
+    assert!(typed.quad[0].x < start.quad[0].x && typed.quad[3].x > start.quad[3].x, "a positive skew leans the top to the left: {:?}", typed.quad);
+    assert!((typed.parts(rect, 0.0).skew_h - 20.0).abs() < 1e-9, "reads back as typed: {:?}", typed.parts(rect, 0.0));
+}
+
 #[test]
 fn a_corners_box_keeps_a_corner_proportional_until_shift_and_stretches_an_edge_on_one_axis() {
     let linked = BoxRules::default().with_scale(ScaleRule::Corners);
