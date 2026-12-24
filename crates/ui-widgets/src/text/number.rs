@@ -1720,12 +1720,16 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
                 (false, next) => {
                     let stepped = next.is_some();
                     cx.wheel_run(wheel.phase, next);
-                    // A notch during a drag on an options bar's label adds to the drag (photocraft#27194).
-                    if self.label_scrub_focuses()
-                        && stepped
-                        && let Some(at) = self.shown_number(cx.value())
-                    {
-                        cx.rebase_label_scrub(at);
+                    // A notch during a drag on an options bar's label adds to the drag (photocraft#27194), from the
+                    // value the binding's check leaves it, which the field shows from this pass on.
+                    if self.label_scrub_focuses() && stepped {
+                        let checked = cx.value().map(|value| match self.value.reborrow().validity(value) {
+                            Validity::Fix(fixed) => fixed,
+                            _ => value.clone(),
+                        });
+                        if let Some(at) = self.shown_number(checked.as_ref()) {
+                            cx.rebase_label_scrub(at);
+                        }
                     }
                 }
             }

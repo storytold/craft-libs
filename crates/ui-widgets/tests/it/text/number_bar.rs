@@ -260,3 +260,69 @@ fn wheel_notches_add_to_a_label_drag() {
     fixture.frame(vec![moved(at + vec2(5.0, 0.0))]).frame(vec![release(at + vec2(5.0, 0.0))]).settle();
     assert_eq!(value.get(), Some(20.0), "and the rest of that drag changes nothing");
 }
+
+/// A label drag of a bar's field started from `start` and moved `by` points, the button still down. Returns the
+/// fixture, the value the field shows and where the pointer is.
+fn drag_held(setup: Setup, start: f64, by: f32) -> (Fixture, Rc<Cell<Option<f64>>>, egui::Pos2) {
+    let (mut fixture, value) = field(setup, start);
+    let at = caption(&fixture);
+    fixture.frame(vec![moved(at)]).frame(vec![press(at)]);
+    fixture.frame(vec![moved(at + vec2(by / 2.0, 0.0))]).frame(vec![moved(at + vec2(by, 0.0))]);
+    fixture.settle();
+    (fixture, value, at + vec2(by, 0.0))
+}
+
+/// A wheel notch whose value the binding's check corrects goes on with the drag from the corrected value, the one the
+/// field shows: the move after it does not count from the value the check replaced.
+#[trial]
+fn a_notch_the_check_corrects_continues_a_label_drag_from_the_corrected_value() {
+    use craft_ui::contract::Validity;
+    let value = Rc::new(Cell::new(Some(20.0)));
+    let shown = Rc::clone(&value);
+    let mut fixture = Fixture::new(move |ui| {
+        Field::new("Amount").side(SideLabel::new().scrub(true)).show(ui, |ui, _| {
+            let mut current = shown.get();
+            let binding = Bind::bound(&mut current).check(|value: &Option<f64>| match value {
+                Some(value) => Validity::Fix(Some((value / 10.0).round() * 10.0)),
+                None => Validity::Ok,
+            });
+            NumberField::new("Amount", binding)
+                .step(1.0)
+                .range(1.0..=100.0)
+                .bar_steps()
+                .scrub_by_label()
+                .label_scrub_only()
+                .keys(NumberKeys::Bar)
+                .show(ui);
+            shown.set(current);
+        });
+    });
+    fixture.settle();
+    let at = caption(&fixture);
+    fixture.frame(vec![moved(at)]).frame(vec![press(at)]);
+    fixture.frame(vec![moved(at + vec2(5.0, 0.0))]).frame(vec![moved(at + vec2(10.0, 0.0))]);
+    fixture.settle();
+    assert_eq!(value.get(), Some(30.0));
+    fixture.frame(vec![wheel_lines(1.0)]).settle();
+    assert_eq!(value.get(), Some(30.0), "the check puts the notch back to 30");
+    fixture.frame(vec![moved(at + vec2(14.0, 0.0))]).settle();
+    fixture.frame(vec![release(at + vec2(14.0, 0.0))]).settle();
+    assert_eq!(value.get(), Some(30.0), "4 more points from 30, not from the 31 the check replaced");
+}
+
+/// The app replacing the value while the label is held ends the drag's gesture before its release. The release still
+/// gives the text its restore point back, so an Escape after a later step puts back the replaced value.
+#[trial]
+fn a_label_drag_the_host_replaced_the_value_of_still_ends_clean() {
+    let setup = Setup { label_scrub_only: true, bar_keys: true, ..OPACITY };
+    let (mut fixture, value, at) = drag_held(setup, 20.0, 10.0);
+    assert_eq!(value.get(), Some(30.0));
+    value.set(Some(60.0));
+    fixture.frame(vec![]).settle();
+    fixture.frame(vec![release(at)]).settle();
+    assert_eq!(value.get(), Some(60.0), "the host's value stays");
+    fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
+    assert_eq!(value.get(), Some(61.0), "Up steps it");
+    fixture.key(Key::Escape, Modifiers::NONE).settle();
+    assert_eq!(value.get(), Some(60.0), "Escape puts back the value the drag ended with");
+}
