@@ -49,7 +49,8 @@ pub struct AppIconStyle {
     pub side: f32,
     /// The placeholder's tile: `accent.fill`.
     pub tile: StyleColor,
-    /// The placeholder's letter: `text.on_accent_fill`. Its size is a share of the side, times the look's factor.
+    /// The placeholder's letter: `text.on_accent_fill`. Its size is a share of the side, times the look's factor. A role
+    /// an app sets changes it by that role's size over the size of the role set here.
     pub initial: TextLook,
 }
 

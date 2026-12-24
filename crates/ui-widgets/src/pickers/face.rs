@@ -21,7 +21,8 @@ pub struct SelectFaceStyle {
     /// of a fitted box is 0, and it is as wide as its text, at most a field's length: set, it is the box's width.
     #[style(metrics)]
     pub metrics: Metrics,
-    /// The picked option's text. In a picker's box its ink starts as the box's (`SelectStyle::text`).
+    /// The picked option's text. In a picker's box its ink starts as the box's (`SelectStyle::text`). A text
+    /// longer than a fitted box may be (`metrics`) elides.
     #[style(text)]
     pub text: TextLook,
     /// The text shown when nothing is picked.

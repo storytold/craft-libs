@@ -55,10 +55,11 @@ pub struct SelectStyle {
     /// narrows to its least face only where a row shrinks it.
     #[style(metrics)]
     pub metrics: Metrics,
-    /// The ink of the face's text; its type role is `SelectFaceStyle::text`'s.
+    /// The face's text: its ink, and with `SelectFaceStyle::text` its role, case, weight and size, whose factors multiply. A
+    /// fitted box is at most a field's length wide, and a longer text elides.
     #[style(text)]
     pub text: TextLook,
-    /// The ink of the face's placeholder text; its type role is `SelectFaceStyle::placeholder`'s.
+    /// The face's placeholder text, as `text` with `SelectFaceStyle::placeholder`.
     #[style(text)]
     pub muted: TextLook,
     /// The width of one number cell at the control's size (`size.length.number`), which a
@@ -549,7 +550,7 @@ impl<T: Value + 'static> Component for Select<'_, T> {
     /// The widest face of an entry (its closed label with its icon, or its picture), the placeholder and the mixed word,
     /// so the field keeps its size whichever is shown; a quiet select's face as it shows now, which the style's metrics
     /// floor; a number cell's width with [`number_cell`](Select::number_cell). The widest face is kept across passes while
-    /// the faces' texts and pictures stay the same, and which of them have icons (`MeasureCx::kept`).
+    /// the faces' texts, looks and pictures stay the same, and which of them have icons (`MeasureCx::kept`).
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
         let mixed = self.mixed_word(&cx.words::<PickerWords>());
         let fit = self.fits(cx.resolved.sizing(), cx.env.get::<InBar>().0);

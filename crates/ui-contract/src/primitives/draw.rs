@@ -429,6 +429,7 @@ impl<'a> Draw<'a> {
 
     /// [`text_on_line`](Self::text_on_line) for a line whose text is set at `scale` times its role's size, as a text
     /// look's `scale` sets it.
+    #[doc(hidden)]
     pub fn text_on_line_at(&self, rect: Rect, run: &TextRun<'_>, line: TypeRole, scale: f32) -> TextLayout {
         let layout = run.layout(self.painter.ctx(), &self.text_env(), rect.width());
         let x = self.text_x(rect, run, &layout);

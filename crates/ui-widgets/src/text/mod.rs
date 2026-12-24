@@ -100,6 +100,7 @@ impl FieldStyle {
 
     /// The look a field sized by the texts it can hold measures them in: body text is measured in the label role, half a
     /// point smaller, and scrolls the rest; any other role is measured as it is drawn.
+    #[doc(hidden)]
     pub fn sample_text(text: &TextLook) -> TextLook {
         // design: allow[style/text-role](picks the role the same look is measured in)
         if text.role == TypeRole::Body { text.in_role(TypeRole::Label) } else { text.clone() }

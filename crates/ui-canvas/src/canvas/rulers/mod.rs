@@ -176,6 +176,7 @@ pub struct RulersStyle {
 impl RulersStyle {
     /// The strips' thickness and the corner's side: `thickness`, deeper by what a larger size of the labels adds to the
     /// digits' height, or to an upright number across the left strip.
+    #[doc(hidden)]
     pub fn depth(&self, sizes: &TypeTokens) -> f32 {
         let own = sizes.get(LABEL_ROLE).size;
         let larger = if own > 0.0 { self.label.size(sizes) / own - 1.0 } else { 0.0 };
