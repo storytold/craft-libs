@@ -470,6 +470,7 @@ pub(crate) fn decode(bytes: &[u8], mode: Mode, limits: &Limits) -> Result<RawIma
 /// the red and blue one (16320), above most clipped greens: highlight reconstruction takes those for unclipped and
 /// a blown wall turns pink in a stripe down the middle of the frame. Taking each colour's plateau and the lowest of
 /// them gives about 16100 there, so every saturated photosite reaches white, as the measured NIKON D4 white does.
+/// A colour whose plateau the shared rule can't see may still have one spread over a few levels: [`spread_plateau`].
 fn lowest_colour_white(samples: &[u16], w: usize, cfa: &Cfa, bits: u32) -> Option<(f32, crate::LevelSource)> {
     use rayon::prelude::*;
     let levels = 1usize << bits.clamp(1, 16);
@@ -504,11 +505,50 @@ fn lowest_colour_white(samples: &[u16], w: usize, cfa: &Cfa, bits: u32) -> Optio
     (0..3)
         .filter(|&c| counts[c] > 0)
         .filter_map(|c| {
-            let (white, source) = crate::shared::plateau_in_hist(hist.get(c * levels..(c + 1) * levels)?, 1, counts[c], bits);
-            (source == crate::LevelSource::Inferred).then_some(white)
+            let hist = hist.get(c * levels..(c + 1) * levels)?;
+            let (white, source) = crate::shared::plateau_in_hist(hist, 1, counts[c], bits);
+            if source == crate::LevelSource::Inferred { Some(white) } else { spread_plateau(hist, counts[c]) }
         })
         .min_by(f32::total_cmp)
         .map(|white| (white, crate::LevelSource::Inferred))
+}
+
+/// The lower edge of a saturation plateau that lossy compression split over a few levels, in one colour's histogram
+/// (one bin per level) of `len` samples.
+///
+/// The curve of a lossy NEF leaves only every 15th or so of the brightest 12-bit levels. That is as wide as the bands
+/// `plateau_in_hist` compares, so when a colour saturates over two or three of those levels, the band it expects to
+/// be nearly empty holds part of the plateau. A NIKON D40's blown sky (storytold/lightcraft#4424) has its greens at
+/// 3967, 3981 and 3996 with next to none below, a D60's at 3981 to 4026, while red and blue run on to 4095.
+///
+/// The edge is the lowest level near the top that holds a good part of all samples from it up and many times those of
+/// the levels below it. A bright area short of saturation has no such edge: its noise spans several levels each way.
+fn spread_plateau(hist: &[usize], len: usize) -> Option<f32> {
+    // as in `plateau_in_hist`: what counts as a plateau, and the strays above it
+    let min_plateau = (len / 20_000).max(16);
+    let mut above = 0usize;
+    let mx = hist.iter().rposition(|&n| {
+        above += n;
+        above > min_plateau / 2
+    })?;
+    if mx <= hist.len() / 2 {
+        return None;
+    }
+    let reach = mx / 40;
+    let used: Vec<(usize, usize)> = hist.iter().copied().enumerate().take(mx + 1).skip(mx - 2 * reach).rev().filter(|&(_, n)| n > 0).collect();
+    // levels closer together than this are not the curve's, and `plateau_in_hist` has judged them
+    let apart = mx / 512;
+    let steps = used.windows(2).take_while(|w| w[0].0 - w[1].0 > apart).count();
+    let mut top = above - used.first()?.1;
+    let mut edge = None;
+    for (i, &(level, n)) in used.iter().enumerate().take(steps + 1).take_while(|(_, (level, _))| mx - level <= reach) {
+        top += n;
+        let below = used.iter().skip(i + 1).take(i + 1).map(|&(_, n)| n).max().unwrap_or(0);
+        if top >= min_plateau && n >= top / 8 && n >= 8 * below + 8 {
+            edge = Some(level as f32);
+        }
+    }
+    edge
 }
 
 /// Uncompressed strips: 16-bit words or 12-bit packed, told apart by the strip size. Packed 12-bit data is an MSB-first
@@ -1228,6 +1268,38 @@ mod tests {
         // green clipping with red and blue: the shared plateau, all of the headroom
         let shared = file(16383);
         assert!(shared.white[0] > white && shared.white[0] >= 16300.0, "{:?}", shared.white);
+    }
+
+    /// storytold/lightcraft#4424: lossy compression leaves every 15th of the brightest 12-bit levels, and a D40's or
+    /// D60's green saturates over two or three of them. The white level is still the green's, so a blown sky stays white.
+    #[test]
+    fn a_plateau_split_over_the_levels_of_a_lossy_curve_is_found() {
+        let (w, h) = (64usize, 64usize);
+        // the top half has green at `greens` in turn below full red and blue; the bottom half is dark
+        let decoded = |greens: &[u16]| {
+            let px = (0..h).flat_map(|y| (0..w).map(move |x| (x, y))).map(|(x, y)| match ((x + y) % 2 == 1, y < h / 2) {
+                (_, false) => (1000 + 10 * x) as u16,
+                (true, true) => greens[(x / 2 + y * 5) % greens.len()],
+                (false, true) => 4095,
+            });
+            let strip = px.flat_map(u16::to_be_bytes).collect();
+            decode(&nef(1, 12, vec![strip], w as u32, h as u32, h as u32), Mode::Full, &Limits::default()).unwrap().white[0]
+        };
+        let only_red_and_blue = decoded(&[1500]);
+        for split in [&[3996u16, 3981, 3967][..], &[3996, 3967], &[4026, 4011, 3996, 3981]] {
+            let lowest = f32::from(*split.iter().min().unwrap());
+            let white = decoded(split);
+            assert!(lowest >= 0.99 * white && white < only_red_and_blue, "{split:?}: white {white}");
+        }
+        // a green that only gets bright, as many samples at each level on the way up, has no plateau
+        let ramp = [3996, 3981, 3967, 3952, 3937, 3923, 3908, 3893, 3879, 3864, 3850, 3835, 3821, 3806, 3792, 3777];
+        assert_eq!(decoded(&ramp), only_red_and_blue);
+        // nor has an evenly lit area just short of saturation, whose noise falls off over a few levels each way
+        let lit: Vec<u16> = [(3908, 1), (3893, 4), (3879, 14), (3864, 28), (3850, 36), (3835, 28), (3821, 14), (3806, 4), (3792, 1)]
+            .into_iter()
+            .flat_map(|(level, n)| std::iter::repeat_n(level, n))
+            .collect();
+        assert_eq!(decoded(&lit), only_red_and_blue);
     }
 
     /// storytold/lightcraft#976: the D7000 and D5100 record no CropArea, and their 36 masked columns at ~600 were developed as a
