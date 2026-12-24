@@ -8,8 +8,8 @@ pub(crate) fn pixels_per_point(ctx: &Context) -> f32 {
     ctx.pixels_per_point()
 }
 
-/// How egui tessellates the shapes it paints, for code that needs the triangles of a painted shape itself.
-pub fn tessellation_options(ctx: &Context) -> TessellationOptions {
+/// How egui tessellates the shapes it paints.
+pub(crate) fn tessellation_options(ctx: &Context) -> TessellationOptions {
     ctx.options(|options| options.tessellation_options)
 }
 

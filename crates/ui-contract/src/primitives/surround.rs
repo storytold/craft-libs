@@ -2,8 +2,9 @@
 
 use super::textures::{TextureCache, UNTINTED};
 use super::{CheckerArea, fill_polygon};
+use crate::runtime::egui::scale::tessellation_options;
 use crate::style::SurroundLook;
-use egui::epaint::{RectShape, Vertex};
+use egui::epaint::{RectShape, Tessellator, Vertex};
 use egui::{Color32, ColorImage, Mesh, Pos2, Rect, Shape, TextureFilter, TextureOptions, TextureWrapMode};
 
 /// The side of the pattern's tile, in points: one dot per tile.
@@ -43,6 +44,12 @@ pub fn paint_surround(painter: &egui::Painter, area: CheckerArea, look: &Surroun
         }
     };
     painter.add(shape);
+}
+
+/// A tessellator that turns the shapes painted around a page into the triangles egui draws at `pixels_per_point`. It has
+/// no font atlas, which only text and small discs use.
+pub fn surround_tessellator(ctx: &egui::Context, pixels_per_point: f32) -> Tessellator {
+    Tessellator::new(pixels_per_point, tessellation_options(ctx), [1, 1], Vec::new())
 }
 
 /// The repeating tile a surround's pattern is painted with: its texture and what the texture shows, for code that has to

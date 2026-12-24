@@ -3947,6 +3947,7 @@ Painters, `Draw`, the sensing core, the text adapter and `ImeSurface`.
 - `craft_ui::primitives::ramp`: `pub fn ramp(rect: Rect, radius: CornerRadius, stops: &[(f32, DataColor)], axis: Axis) -> Vec<Shape>`. A colour ramp over `rect` with corners of `radius` (`CornerRadius::ZERO` for square ones): the strip shades from stop to stop along `axis` (`Axis::X` runs left to right, `Axis::Y` top to bottom).
 - `craft_ui::primitives::reduce_image`: `pub fn reduce_image(image: &ColorImage, factor: u32) -> ColorImage`. `image` box-averaged by the whole `factor`, in premultiplied values.
 - `craft_ui::primitives::register_app_icons`: `pub fn register_app_icons(set: &'static AppIcons)`. Registers `set` in the process-wide list beside the built-in catalog; runs before the first pass.
+- `craft_ui::primitives::surround_tessellator`: `pub fn surround_tessellator(ctx: &egui::Context, pixels_per_point: f32) -> Tessellator`. A tessellator that turns the shapes painted around a page into the triangles egui draws at `pixels_per_point`. It has no font atlas, which only text and small discs use.
 - `craft_ui::primitives::swath`: `pub fn swath(tokens: &UiTokens, points: &[Pos2], width: f32) -> Vec<Shape>`. A line `width` points wide along `points`, with round dots at every point, in the theme's text-selection fill (translucent, so the content under it shows): the swath a rubbing tool leaves.
 - `craft_ui::primitives::texture_factor`: `pub fn texture_factor(size: PixelSize, side: u32) -> u32`. How many document pixels per side one texel of the base texture holds for a document of `size` with textures at most `side` per side: 1 when it fits.
 - `craft_ui::primitives::texture_side`: `pub fn texture_side(ctx: &Context) -> u32`. The texture side on this device: [`MAX_TEXTURE`], or the device's smaller limit (2048 on some older GPUs and WebGL); past it egui asserts and the backend fails.
@@ -4547,12 +4548,6 @@ The plugin impl, its registration and hook order, and the plugin lock.
 - `craft_ui::runtime::egui::repaint::Waker`: `pub struct Waker`. Asks for a pass of one viewport from code that runs outside a pass: a worker when its job ends, a tool whose result arrives later.
   - `pub fn of_pass(ctx: &Context) -> Self`. A waker of the viewport the running pass belongs to.
   - `pub fn wake(&self)`. Asks for a pass of the waker's viewport at once.
-
-## `craft_ui::runtime::egui::scale`
-
-Pixels per point, read into `Scale`, and how shapes become triangles at that density.
-
-- `craft_ui::runtime::egui::scale::tessellation_options`: `pub fn tessellation_options(ctx: &Context) -> TessellationOptions`. How egui tessellates the shapes it paints, for code that needs the triangles of a painted shape itself.
 
 ## `craft_ui::runtime::egui::screenshot`
 

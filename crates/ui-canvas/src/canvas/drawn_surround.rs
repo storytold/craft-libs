@@ -3,8 +3,7 @@
 //! was painted (the surround's pattern, a page's shadow, its border line) with no second description of it, and never
 //! sees what lies over the canvas: a tool's cursor, its sampling ring or a panel.
 
-use crate::primitives::{PaintSlot, SurroundTile};
-use crate::runtime::egui::scale::tessellation_options;
+use crate::primitives::{PaintSlot, SurroundTile, surround_tessellator};
 use crate::runtime::memory::{sub, with_session};
 use crate::style::SurroundLook;
 use egui::epaint::{ClippedShape, Tessellator, Vertex};
@@ -87,10 +86,8 @@ pub(super) fn color_at(ctx: &Context, canvas: Id, pos: Pos2, pixels_per_point: f
     // The renderer shades a pixel at its centre.
     let centre = |v: f32| ((v * pixels_per_point).floor() + 0.5) / pixels_per_point;
     let at = Pos2::new(centre(pos.x), centre(pos.y));
-    let options = tessellation_options(ctx);
     let pass = ctx.cumulative_pass_nr();
-    // The atlas size and discs only matter to text and small circles, and the surround has neither.
-    let mut tessellator = Tessellator::new(pixels_per_point, options, [1, 1], Vec::new());
+    let mut tessellator = surround_tessellator(ctx, pixels_per_point);
     with_drawn(ctx, canvas, |drawn| {
         let holds = |&[a, b, c, d]: &[Pos2; 4]| weights([a, b, c], at).or_else(|| weights([a, c, d], at)).is_some();
         if !drawn.ground.quads.iter().any(holds) {
