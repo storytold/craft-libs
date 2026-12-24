@@ -285,6 +285,7 @@ pub struct LayersPanel<'a, T: LayerTree> {
     effects_parts: bool,
     eye_alt: EyeAlt,
     rename_on: RenameOn,
+    rename_max_utf16_units: Option<usize>,
     label_colors: Option<&'a [LabelColor]>,
     reveal: Option<(T::Id, Groups)>,
     rename: Option<LayerRowKey<T::Id>>,
@@ -387,6 +388,7 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
             effects_parts: true,
             eye_alt: EyeAlt::default(),
             rename_on: RenameOn::default(),
+            rename_max_utf16_units: None,
             label_colors: None,
             reveal: None,
             rename: None,
@@ -595,6 +597,13 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
         self
     }
 
+    /// The name field takes text up to `units` UTF-16 units, cut at whole characters and without a message; no limit
+    /// without it. A name that is longer already opens and commits whole.
+    pub fn rename_max_utf16_units(mut self, units: usize) -> Self {
+        self.rename_max_utf16_units = Some(units);
+        self
+    }
+
     /// The label colours the eye's menu and the row menu's Label Color submenu offer after "None", in this order;
     /// `LabelColor::ALL` without it.
     pub fn label_colors(mut self, colors: &'a [LabelColor]) -> Self {
@@ -689,6 +698,7 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
             effects_parts,
             eye_alt,
             rename_on,
+            rename_max_utf16_units,
             label_colors,
             reveal,
             rename,
@@ -728,6 +738,7 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
             effects_parts,
             eye_alt,
             rename_on,
+            rename_max_utf16_units,
             label_colors: label_colors.unwrap_or(&LabelColor::ALL),
             held: craft_ui::runtime::pointer::mods(ui.ctx()),
             look,

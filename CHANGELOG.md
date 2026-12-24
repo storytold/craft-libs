@@ -68,6 +68,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
   A status line that changes while the page is open is announced to screen readers.
 - `AgentLink::jobs` takes the app's `Jobs`. An app test that reads the link right after one `sync` passes `InlineJobs`.
 
+### craft-layers, craft-ui-contract, craft-ui-widgets: a rename can have a length limit
+
+- `LayersPanel::rename_max_utf16_units(units)` limits the text the name field takes, and `rename_max_utf16_units` does
+  so for the rename editor of a `List`, a `Table` or a `TileGrid`. Longer text is cut at a whole character, without a
+  message. A name that is longer already opens and commits whole. Without the call there is no limit, as before.
+
 ### craft-ui-contract: measuring keeps the focus of an app's own widget
 
 - An app's own egui widget that holds the keyboard focus keeps it while a container measures its body and while

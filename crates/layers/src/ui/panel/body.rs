@@ -107,6 +107,9 @@ pub(super) fn show_body<T: LayerTree>(
             accepts_part_drop(tree, list_id, drag, at)
         }))
         .edge_press(Mods::ALT, |above: &LayerRowKey<T::Id>, below: &LayerRowKey<T::Id>| clip_cursor(tree, above, below));
+    if let Some(units) = cx.rename_max_utf16_units {
+        list = list.rename_max_utf16_units(units);
+    }
     if let Some(drops) = cx.drops {
         list = drops.kinds(list, &host_place);
     }

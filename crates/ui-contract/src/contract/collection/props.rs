@@ -310,6 +310,9 @@ pub struct CollectionProps {
     /// The rename editor selects the name without its extension, the text before its last dot, as a file browser
     /// renames a file; off, it selects the whole name.
     pub rename_selects_name: bool,
+    /// The most UTF-16 units the rename editor's text grows to by typing, pasting or dictation, cut at whole characters;
+    /// `None` sets no limit. A name that is longer already opens and commits whole.
+    pub rename_max_utf16_units: Option<usize>,
     /// A double click on the label of a renamable item opens its rename editor instead of activating it; a double
     /// click elsewhere on the row activates it, on the release.
     pub label_double_click_rename: bool,
@@ -552,6 +555,7 @@ impl CollectionProps {
             rename_column: None,
             slow_click_rename: false,
             rename_selects_name: false,
+            rename_max_utf16_units: None,
             label_double_click_rename: false,
             rename_on_name_only: false,
             columns: Vec::new(),
@@ -723,6 +727,13 @@ impl CollectionProps {
     #[must_use]
     pub const fn rename_selects_name(mut self, on: bool) -> Self {
         self.rename_selects_name = on;
+        self
+    }
+
+    /// The rename editor takes text up to `units` UTF-16 units, cut at whole characters. A longer name stays whole.
+    #[must_use]
+    pub const fn rename_max_utf16_units(mut self, units: usize) -> Self {
+        self.rename_max_utf16_units = Some(units);
         self
     }
 

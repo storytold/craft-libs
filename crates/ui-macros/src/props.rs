@@ -186,6 +186,11 @@ const COLLECTION: &[Forwarded] = &[
         "The rename editor selects the name without its extension, the text before its last dot, as a file browser renames a file.",
     ),
     (
+        "rename_max_utf16_units",
+        "usize",
+        "The rename editor takes text up to this many UTF-16 units, cut at whole characters. A longer name stays whole.",
+    ),
+    (
         "label_double_click_rename",
         "bool",
         "A double click on the label of a renamable row opens its rename editor; elsewhere on the row it activates, on the release.",
