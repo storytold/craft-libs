@@ -537,7 +537,8 @@ struct ListState {
 /// The file a scan found before it read it.
 struct ReadAs {
     identity: saved::Identity,
-    /// The file hadn't changed for a while then ([`saved::Identity::settled_by`]).
+    /// The file hadn't changed for a while then ([`saved::Identity::settled_by`]), and the faces were read from it: its
+    /// path didn't lead to another file, nor did it change, by the time they were.
     settled: bool,
 }
 
@@ -580,6 +581,8 @@ impl ScanState {
             }
         }
         self.list.reads = reads;
+        #[cfg(test)]
+        saved::recalled();
         recalled
     }
 
@@ -1897,6 +1900,7 @@ impl Catalog {
         if let Some(dir) = &list_dir {
             // Faces from the list are new to the index, as ones read from the file are.
             read = state.recall(dir, &walk, &walked);
+            walk.keeps_list = true;
         }
         let looks = in_parallel(&walked, |file| walk.look_at(file, state.files.get(&file.path), hide_unnamed));
         for (file, look) in walked.into_iter().zip(looks) {
@@ -1921,8 +1925,11 @@ impl Catalog {
                     relisted |= c.faces.iter().any(|f| f.info.hidden != hidden || f.unlisted != unlisted);
                     c.faces
                 }
-                (Faces::Read(faces), _) => {
+                (Faces::Read(faces, from), _) => {
                     read = true;
+                    if let Some(noted) = state.list.reads.get_mut(&path) {
+                        noted.settled &= from == Some(noted.identity);
+                    }
                     faces
                 }
                 // Remembered, so a file that still can't be opened isn't news to every rescan.
@@ -2041,12 +2048,11 @@ struct Look {
 enum Faces {
     /// The file is the one the last scan read.
     Unchanged,
-    Read(Vec<Face>),
+    /// The faces read, and with [`Walk::keeps_list`] the file they came from, where the system tells.
+    Read(Vec<Face>, Option<saved::Identity>),
     /// The file couldn't be opened, or with `refused` is outside the confined folders. A refused one is not remembered:
     /// the next scan looks at the file that is there then.
-    Failed {
-        refused: bool,
-    },
+    Failed { refused: bool },
     /// Not a font file. Not remembered either.
     None,
 }
@@ -2138,6 +2144,8 @@ pub(crate) struct Walk {
     /// What the threads reading files may hold together.
     reads: ReadBudget,
     ignore_case: bool,
+    /// The scan keeps a saved font list ([`Catalog::set_saved_list_dir`]).
+    keeps_list: bool,
     /// The confined folders ([`Catalog::set_confined_dirs`]).
     confinement: Option<Confinement>,
     /// The keys of the app's folders and the font store, whose files a change check compares first.
@@ -2319,10 +2327,10 @@ impl Walk {
             // Held while the file is read: a suitcase font's fork is read whole, so a few large ones read at the same
             // time could hold more than the scan had on one thread. Other files are read in parts, a few tables each.
             let _held = self.reads.take(crate::suitcase::read_cost(path));
-            match scan::confined_faces(path, MAX_SCAN_READ, *source, confinement) {
-                Ok(mut faces) => {
+            match scan::confined_faces(path, MAX_SCAN_READ, *source, confinement, self.keeps_list) {
+                Ok((mut faces, from)) => {
                     stamp.record_parse(path, &mut faces);
-                    Faces::Read(faces)
+                    Faces::Read(faces, from)
                 }
                 Err(error) => Faces::Failed { refused: is_refused(&error) },
             }

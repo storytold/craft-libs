@@ -108,6 +108,19 @@ thread_local! {
     pub(crate) static AHEAD: std::cell::Cell<i128> = const { std::cell::Cell::new(0) };
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Run once by this thread's next scan, after it has noted which files are there and before it opens one.
+    pub(crate) static AFTER_RECALL: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+pub(crate) fn recalled() {
+    if let Some(step) = AFTER_RECALL.take() {
+        step();
+    }
+}
+
 /// Which file a path led to, and in which state.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Identity {
@@ -136,6 +149,12 @@ impl Identity {
         #[cfg(not(any(unix, windows)))]
         let (changed, id) = (None, 0);
         Self { len: meta.len(), modified: meta.modified().ok().map(nanos), changed, id }
+    }
+
+    /// The identity of the suitcase font at `path`, whose opened resource fork has the metadata `fork`: that has the
+    /// fork's size, where the metadata of the file has the size of its data, which is empty.
+    pub(crate) fn of_suitcase(path: &Path, fork: &Metadata) -> Self {
+        Self { len: 0, ..Self::of(path, fork) }
     }
 
     /// Whether a file has this size and modification time.
@@ -276,6 +295,24 @@ pub(crate) fn read(dir: &Path) -> Option<Vec<u8>> {
     (bytes.len() <= MAX_LIST).then_some(bytes)
 }
 
+/// Removes the unfinished lists ([`craft_atomic::temp_name`]) that apps ending during a write left in `dir`. Other
+/// unfinished files there belong to what else the app keeps in its folder.
+fn remove_abandoned(dir: &Path) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let after_list = name.to_str().and_then(|name| name.strip_prefix('.')?.strip_prefix(LIST_FILE)?.strip_prefix('.'));
+        if !after_list.is_some_and(|rest| rest.ends_with(".craft_tmp")) {
+            continue;
+        }
+        let Ok(meta) = std::fs::symlink_metadata(entry.path()) else { continue };
+        let age = meta.modified().ok().and_then(|time| time.elapsed().ok());
+        if meta.is_file() && age.is_some_and(|age| age >= ABANDONED) {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+}
+
 /// Replaces the list in `dir` with `bytes` in one step, so another copy of the app reads the old one or the new one.
 /// Paths can hold the user's name: on Unix only the user can read the file, and a `dir` made here.
 pub(crate) fn write(dir: &Path, bytes: &[u8]) -> io::Result<()> {
@@ -285,8 +322,7 @@ pub(crate) fn write(dir: &Path, bytes: &[u8]) -> io::Result<()> {
     #[cfg(unix)]
     std::os::unix::fs::DirBuilderExt::mode(&mut folder, 0o700);
     folder.create(dir)?;
-    // What an app that ended during a write left behind.
-    let _ = craft_atomic::sweep_temp_files(dir, ABANDONED);
+    remove_abandoned(dir);
     // A replaced file keeps its permissions, and a link is written through: neither may be left at the list's place.
     if std::fs::symlink_metadata(&path).is_ok_and(|meta| !meta.is_file() || is_open_to_others(&meta)) {
         std::fs::remove_file(&path)?;

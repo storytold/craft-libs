@@ -203,20 +203,72 @@ fn a_damaged_or_oversized_list_is_replaced_after_a_full_scan() {
     assert_eq!(std::fs::read(list_file(&root)).unwrap(), list);
 }
 
-/// An app that ends during a write leaves the unfinished file, which a later write removes, but not one still written.
+/// An app that ends during a write leaves the unfinished file, which a later write removes, but not one still written,
+/// nor one of another file the app keeps in the folder.
 #[test]
 fn an_abandoned_unfinished_list_is_removed() {
     let root = temp("list-abandoned");
     let _remove = RemoveOnDrop(root.clone());
     write(&root.join("home/.local/share/fonts/Own.ttf"), font(&spec("Own", "Regular", 400)));
-    let [old, new] = [(); 2].map(|()| list_dir(&root).join(craft_atomic::temp_name(saved::LIST_FILE)));
-    write(&old, b"half");
-    write(&new, b"half");
+    let [old, new, other] = [saved::LIST_FILE, saved::LIST_FILE, "settings.json"].map(|file| list_dir(&root).join(craft_atomic::temp_name(file)));
     let days_ago = SystemTime::now() - Duration::from_secs(3 * 24 * 60 * 60);
-    std::fs::File::options().write(true).open(&old).unwrap().set_modified(days_ago).unwrap();
+    for (file, time) in [(&old, days_ago), (&new, SystemTime::now()), (&other, days_ago)] {
+        write(file, b"half");
+        std::fs::File::options().write(true).open(file).unwrap().set_modified(time).unwrap();
+    }
     launch(plain(&root), &root);
     assert!(list_file(&root).is_file());
-    assert_eq!((old.exists(), new.exists()), (false, true));
+    assert_eq!((old.exists(), new.exists(), other.exists()), (false, true, true));
+}
+
+/// The metadata of the opened resource fork has another size than the file's.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_suitcase_is_not_read_again_at_the_next_launch() {
+    let root = temp("list-suitcase");
+    let _remove = RemoveOnDrop(root.clone());
+    let file = root.join("home/.local/share/fonts/Suitcase");
+    write(&file, b"");
+    std::fs::write(file.join("..namedfork/rsrc"), crate::suitcase::tests::fork_of(&[font(&spec("Case", "Regular", 400))])).unwrap();
+    assert_eq!(&*launch(plain(&root), &root).families(), ["Case"]);
+    assert_eq!(files_read(&root), ["Suitcase"]);
+    assert_eq!(&*launch(plain(&root), &root).families(), ["Case"]);
+    assert!(files_read(&root).is_empty());
+}
+
+/// A path can lead to another file for a moment, so the faces a scan reads may not be those of the file it found.
+#[cfg(unix)]
+#[test]
+fn a_font_read_from_another_file_than_the_scan_found_is_not_saved() {
+    let root = temp("list-swapped");
+    let _remove = RemoveOnDrop(root.clone());
+    let link = root.join("home/.local/share/fonts/Font.ttf");
+    let (one, two) = (root.join("one"), root.join("two"));
+    write(&one, font(&spec("One", "Regular", 400)));
+    write(&two, font(&spec("Two", "Regular", 400)));
+    // Of one size and modification time.
+    let modified = std::fs::metadata(&one).unwrap().modified().unwrap();
+    std::fs::File::options().write(true).open(&two).unwrap().set_modified(modified).unwrap();
+    assert_eq!(FileStamp::now(&one), FileStamp::now(&two));
+    std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(&one, &link).unwrap();
+    let lead_to = |file: PathBuf| {
+        let link = link.clone();
+        move || {
+            std::fs::remove_file(&link).unwrap();
+            std::os::unix::fs::symlink(&file, &link).unwrap();
+        }
+    };
+
+    saved::AFTER_RECALL.set(Some(Box::new(lead_to(two))));
+    assert_eq!(&*launch(plain(&root), &root).families(), ["Two"]);
+    assert!(saved::AFTER_RECALL.take().is_none(), "the scan ran the swap");
+    lead_to(one)();
+    files_read(&root);
+    assert_eq!(&*launch(plain(&root), &root).families(), ["One"]);
+    assert_eq!(files_read(&root), ["Font.ttf"]);
+    launch(plain(&root), &root);
+    assert!(files_read(&root).is_empty());
 }
 
 /// The folder can be one no list can be written to: the fonts are there all the same.
@@ -237,30 +289,51 @@ fn a_list_that_cannot_be_written_leaves_the_catalog_as_without_one() {
 /// A file that was only partly readable can hold more faces than it gave.
 #[test]
 fn a_file_the_system_failed_to_read_whole_is_not_saved() {
-    /// A font file whose bytes from `bad` on give a read error.
-    struct Failing(std::io::Cursor<Vec<u8>>, u64);
+    use std::io::SeekFrom;
+    /// Where the system fails.
+    #[derive(Clone, Copy)]
+    enum Fails {
+        Never,
+        /// Reading from this place on.
+        Read(u64),
+        /// Going to this place or past it.
+        Seek(u64),
+        /// Telling the file's size.
+        Size,
+    }
+    struct Failing(std::io::Cursor<Vec<u8>>, Fails);
     impl std::io::Read for Failing {
         fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-            if self.0.position() >= self.1 { Err(std::io::Error::other("bad sector")) } else { self.0.read(buf) }
+            match self.1 {
+                Fails::Read(from) if self.0.position() >= from => Err(std::io::Error::other("bad sector")),
+                _ => self.0.read(buf),
+            }
         }
     }
     impl std::io::Seek for Failing {
-        fn seek(&mut self, to: std::io::SeekFrom) -> std::io::Result<u64> {
-            self.0.seek(to)
+        fn seek(&mut self, to: SeekFrom) -> std::io::Result<u64> {
+            match (self.1, to) {
+                (Fails::Seek(from), SeekFrom::Start(at)) if at >= from => Err(std::io::Error::other("drive gone")),
+                (Fails::Size, SeekFrom::End(_)) => Err(std::io::Error::other("drive gone")),
+                _ => self.0.seek(to),
+            }
         }
     }
     let root = temp("list-partly");
     let _remove = RemoveOnDrop(root.clone());
     let (one, two) = (font(&spec("One", "Regular", 400)), font(&spec("Two", "Regular", 400)));
     let half = (20 + one.len()) as u64;
-    let both = collection(&[one, two]);
-    let faces = |bytes: &[u8], bad| {
-        let file = Failing(std::io::Cursor::new(bytes.to_vec()), bad);
-        scan::reader_faces(file, scan::MAX_FACES, MAX_SCAN_READ, Path::new("/Both.ttc"), Source::System)
+    let both = collection(&[one.clone(), two]);
+    let partly = |bytes: &[u8], fails| {
+        let file = Failing(std::io::Cursor::new(bytes.to_vec()), fails);
+        let faces = scan::reader_faces(file, scan::MAX_FACES, MAX_SCAN_READ, Path::new("/Both.ttc"), Source::System);
+        faces.iter().map(|f| (f.info.family.clone(), f.partly_read)).collect::<Vec<_>>()
     };
-    let partly = |faces: &[Face]| faces.iter().map(|f| (f.info.family.clone(), f.partly_read)).collect::<Vec<_>>();
-    assert_eq!(partly(&faces(&both, half)), [("One".to_owned(), true)]);
-    assert_eq!(partly(&faces(&both[..half as usize], u64::MAX)), [("One".to_owned(), false)], "a file cut short stays so");
+    let one_face = |partly_read| [("One".to_owned(), partly_read)];
+    assert_eq!(partly(&both, Fails::Read(half)), one_face(true));
+    assert_eq!(partly(&both, Fails::Seek(half)), one_face(true));
+    assert_eq!(partly(&one, Fails::Size), one_face(true), "its size is not known");
+    assert_eq!(partly(&both[..half as usize], Fails::Never), one_face(false), "a file cut short stays so");
 
     write(&root.join("home/.local/share/fonts/Both.ttc"), &both);
     let catalog = launch(plain(&root), &root);
