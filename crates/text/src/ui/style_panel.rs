@@ -400,7 +400,7 @@ impl<'a> TextStylesPanel<'a> {
         // its memory is not the body's.
         let shown_facts = RefCell::new(Facts::default());
         let buttons: &[TextStyleCommand] = if four_button_footer { &FOUR_BUTTON_FOOTER } else { &FOOTER };
-        let (clear_icon, new_icon) = if four_button_footer { ("rotate_ccw", "square_plus") } else { ("ban", "plus") };
+        let (clear_icon, new_icon) = if four_button_footer { ("reset", "square_plus") } else { ("ban", "plus") };
         let (redefine_text, new_text, delete_text) = if four_button_footer && !paragraph {
             (&words.redefine_character, &words.new_character, &words.delete_character)
         } else {
