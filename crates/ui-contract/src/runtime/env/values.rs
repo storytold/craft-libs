@@ -2,6 +2,7 @@
 
 use super::EnvValue;
 use craft_behavior::{ColumnKey, MotionMode};
+use craft_platform::appearance::CaretBlink;
 use craft_theme::MotionTokens;
 use egui::Id;
 use std::hash::Hash;
@@ -28,9 +29,12 @@ impl Default for Scale {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum ScaleChoice {
-    /// The root's `scale`, as the user set it.
+    /// The root's `scale` over the display's own scale: a text size the window's scale carries is taken out of it.
     #[default]
     Set,
+    /// The root's `scale` over the window's own scale as it is, with any text size it carries: a scale of 1 draws at
+    /// the window's native pixels per point.
+    OverWindow,
     /// The OS's text scale ([`system_text_scale`](super::system_text_scale)) within 50–250%, else 100%: the interface
     /// follows the desktop's text size, as contrast and motion follow the OS under their `System` choices.
     System,
@@ -104,12 +108,15 @@ pub struct MotionPolicy {
     pub mode: MotionMode,
     /// The durations and curves of the theme's motions; reduced motion keeps them.
     pub tokens: MotionTokens,
+    /// How a text caret blinks where `mode` lets it: the system's setting, or [`CaretBlink::DEFAULT`] where the system
+    /// gives none. Read through `Driver::blink` only, which notes the read (`Input::Caret`).
+    pub(crate) caret: CaretBlink,
 }
 
 impl MotionPolicy {
-    /// The policy that runs animations at `mode` with `tokens`.
+    /// The policy that runs animations at `mode` with `tokens`, and blinks a caret at [`CaretBlink::DEFAULT`].
     pub const fn new(mode: MotionMode, tokens: MotionTokens) -> Self {
-        Self { mode, tokens }
+        Self { mode, tokens, caret: CaretBlink::DEFAULT }
     }
 }
 
