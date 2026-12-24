@@ -1,3 +1,5 @@
+// Portions adapted from pdfcer (https://github.com/KenM76/pdfcer).
+// Copyright (c) 2026 Ken Mantle. MIT License; the permission notice is in LICENSE-MIT.
 //! Which PDF/X level a file claims (ISO 15930), read from where each part puts the claim. A
 //! claim only: nothing here checks conformance (`pdfx1a::check_pdfx1a`, feature `flatten`,
 //! checks PDF/X-1a:2003).
