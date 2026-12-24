@@ -13,6 +13,21 @@ pub fn sniff(b: &[u8]) -> bool {
 
 const MAX_CHUNKS: usize = 1 << 16;
 const IXML_MAX: u64 = 1 << 20;
+
+/// One entry of an iXML `TRACK_LIST`: a track a production recorder wrote into the file, with the
+/// name it gave the microphone.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct IxmlTrack {
+    /// `CHANNEL_INDEX`: the recorder's own track number, from 1.
+    pub channel_index: Option<u16>,
+    /// `INTERLEAVE_INDEX`: the channel of this file that carries the track, from 1.
+    pub interleave_index: Option<u16>,
+    /// `NAME`, trimmed; empty when the recorder gave none.
+    pub name: String,
+    /// `FUNCTION` (such as `MID`, `SIDE`, `LEFT`), trimmed; empty when absent.
+    pub function: String,
+}
 /// Maximum sample data returned by a single range read.
 pub const MAX_RANGE_BYTES: u64 = 4 << 20;
 
@@ -43,6 +58,8 @@ pub struct WavRange<S> {
     pub float: bool,
     /// BWF time reference in samples, from bext or iXML.
     pub time_reference: Option<u64>,
+    /// The iXML `TRACK_LIST` entries, in document order; empty without iXML or a track list.
+    pub ixml_tracks: Vec<IxmlTrack>,
     data_off: u64,
 }
 
@@ -55,6 +72,7 @@ impl<S: ByteSource> WavRange<S> {
         let mut data = None;
         let mut bext_tr = None;
         let mut ixml_tr = None;
+        let mut ixml_tracks = Vec::new();
         let mut ds64_data = None;
         for _ in 0..MAX_CHUNKS {
             let Some(body) = pos.checked_add(8).filter(|&b| b <= len) else { break };
@@ -93,6 +111,7 @@ impl<S: ByteSource> WavRange<S> {
                 b"iXML" => {
                     let b = read_range(&source, body, clen.min(IXML_MAX) as usize)?;
                     ixml_tr = ixml_time_reference(&b);
+                    ixml_tracks = ixml_track_list(&b);
                 }
                 _ => {}
             }
@@ -111,7 +130,20 @@ impl<S: ByteSource> WavRange<S> {
             return Err(AudioError::Unsupported(format!("WAV format tag {tag}, {bits} bits")));
         }
         let frames = dlen / (u64::from(channels) * u64::from(bits / 8));
-        Ok(Self { source, frames, channels, rate, bits, float, time_reference: bext_tr.or(ixml_tr), data_off })
+        Ok(Self { source, frames, channels, rate, bits, float, time_reference: bext_tr.or(ixml_tr), ixml_tracks, data_off })
+    }
+    /// The name the recorder gave the microphone on channel `ch` (from 0), from the iXML track
+    /// list: the entry whose `INTERLEAVE_INDEX` is `ch + 1`, or, in a list that gives no
+    /// interleave indices, the entry at position `ch`. `None` when that entry is missing or its
+    /// name is empty.
+    pub fn channel_name(&self, ch: usize) -> Option<&str> {
+        let by_index = self.ixml_tracks.iter().any(|t| t.interleave_index.is_some());
+        let track = if by_index {
+            self.ixml_tracks.iter().find(|t| t.interleave_index.is_some_and(|i| usize::from(i) == ch + 1))
+        } else {
+            self.ixml_tracks.get(ch)
+        };
+        track.map(|t| t.name.as_str()).filter(|n| !n.is_empty())
     }
     /// Bytes in one whole frame.
     pub fn frame_bytes(&self) -> usize {
@@ -309,6 +341,45 @@ fn ixml_time_reference(x: &[u8]) -> Option<u64> {
     Some(low | field("BWF_TIME_REFERENCE_HIGH").unwrap_or(0) << 32)
 }
 
+/// The `TRACK` entries of a `BWFXML` document's `TRACK_LIST`, parsed as XML within the same bounds
+/// as the reader's other iXML: no doctype, a 1 MiB document, limited depth and nodes. A document
+/// that fails to parse, or has no track list, gives none. An index that is not a plain positive
+/// number is left out.
+fn ixml_track_list(x: &[u8]) -> Vec<IxmlTrack> {
+    let options = craft_xml::Options {
+        doctype: craft_xml::Doctype::Reject,
+        ..craft_xml::Options::default().strict().with_limits(craft_xml::Limits {
+            max_input: IXML_MAX as usize,
+            max_depth: 32,
+            max_nodes: 8192,
+            max_attrs: 64,
+            max_attrs_total: 8192,
+            ..craft_xml::Limits::default()
+        })
+    };
+    let Ok(root) = options.parse(x) else { return Vec::new() };
+    if root.name != "BWFXML" {
+        return Vec::new();
+    }
+    let Some(list) = root.child("TRACK_LIST") else { return Vec::new() };
+    let text = |t: &craft_xml::El, name: &str| t.child_text(name).map(|s| s.trim().to_owned()).unwrap_or_default();
+    let index = |t: &craft_xml::El, name: &str| {
+        let s = text(t, name);
+        if s.is_empty() || !s.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        s.parse::<u16>().ok().filter(|&i| i > 0)
+    };
+    list.children("TRACK")
+        .map(|t| IxmlTrack {
+            channel_index: index(t, "CHANNEL_INDEX"),
+            interleave_index: index(t, "INTERLEAVE_INDEX"),
+            name: text(t, "NAME"),
+            function: text(t, "FUNCTION"),
+        })
+        .collect()
+}
+
 /// Write interleaved samples as 16-bit PCM WAVE, using symmetric 32767 scaling.
 #[cfg(feature = "pcm-encode")]
 pub fn write_wav16(samples: &[f32], channels: u16, rate: u32) -> Vec<u8> {
@@ -424,6 +495,47 @@ mod probe_tests {
         v.extend(len.to_le_bytes());
         v.extend(vec![0x55; present]);
         v
+    }
+
+    fn ixml(doc: &str) -> Vec<u8> {
+        chunk(b"iXML", doc.as_bytes())
+    }
+    fn open(chunks: &[Vec<u8>]) -> WavRange<Reads<'static>> {
+        let bytes: &'static [u8] = Box::leak(riff(chunks).into_boxed_slice());
+        WavRange::open(Reads(bytes, Mutex::default()), 64, 384_000).unwrap()
+    }
+
+    /// A recorder may list its tracks in its own order: the name goes with the file channel its
+    /// interleave index names, an unnamed or unlisted channel has none, and markup is decoded.
+    #[test]
+    fn ixml_channel_names_follow_the_interleave_index() {
+        let doc = "<?xml version=\"1.0\" encoding=\"UTF-8\"?><BWFXML><TRACK_LIST><TRACK_COUNT>3</TRACK_COUNT>\
+            <TRACK><CHANNEL_INDEX>2</CHANNEL_INDEX><INTERLEAVE_INDEX>2</INTERLEAVE_INDEX><NAME>Lav &amp; Ana</NAME></TRACK>\
+            <TRACK><CHANNEL_INDEX>1</CHANNEL_INDEX><INTERLEAVE_INDEX>1</INTERLEAVE_INDEX><NAME> Boom </NAME><FUNCTION>MID</FUNCTION></TRACK>\
+            <TRACK><CHANNEL_INDEX>4</CHANNEL_INDEX><INTERLEAVE_INDEX>4</INTERLEAVE_INDEX><NAME></NAME></TRACK>\
+            </TRACK_LIST></BWFXML>";
+        let wav = open(&[fmt(1, 4, 16, &[]), ixml(doc), data(8, 8)]);
+        let names: Vec<_> = (0..5).map(|ch| wav.channel_name(ch)).collect();
+        assert_eq!(names, [Some("Boom"), Some("Lav & Ana"), None, None, None]);
+        assert_eq!(wav.ixml_tracks[1].function, "MID");
+    }
+
+    /// Without interleave indices the list goes by position. A document the reader won't parse (a
+    /// doctype, another root) names nothing, and an index that is not a plain number is dropped.
+    #[test]
+    fn ixml_track_lists_without_indices_or_well_formed_markup() {
+        let positional = "<BWFXML><TRACK_LIST><TRACK><NAME>A</NAME></TRACK><TRACK><NAME>B</NAME></TRACK></TRACK_LIST></BWFXML>";
+        let wav = open(&[fmt(1, 2, 16, &[]), ixml(positional), data(4, 4)]);
+        assert_eq!((wav.channel_name(0), wav.channel_name(1)), (Some("A"), Some("B")));
+        let doctype = "<!DOCTYPE BWFXML [<!ENTITY x \"Boom\">]><BWFXML><TRACK_LIST><TRACK><NAME>&x;</NAME></TRACK></TRACK_LIST></BWFXML>";
+        let other = "<OTHER><TRACK_LIST><TRACK><NAME>Boom</NAME></TRACK></TRACK_LIST></OTHER>";
+        for doc in [doctype, other] {
+            assert!(open(&[fmt(1, 1, 16, &[]), ixml(doc), data(2, 2)]).ixml_tracks.is_empty(), "{doc}");
+        }
+        let signed = "<BWFXML><TRACK_LIST><TRACK><INTERLEAVE_INDEX>+1</INTERLEAVE_INDEX><NAME>Boom</NAME></TRACK></TRACK_LIST></BWFXML>";
+        let wav = open(&[fmt(1, 1, 16, &[]), ixml(signed), data(2, 2)]);
+        assert_eq!(wav.ixml_tracks[0].interleave_index, None);
+        assert_eq!(wav.channel_name(0), Some("Boom"), "with no usable index, by position");
     }
 
     // Ported from SoundCraft's `wav_info` test, plus the data placement it did not report.

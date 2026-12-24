@@ -917,3 +917,9 @@ WAV timestamps use `bext` when present, including a zero timestamp. Otherwise a 
 `BWFXML/BEXT` time reference supplies the timestamp (two unsigned 32-bit words; an omitted high
 word is zero). Only the first iXML chunk is considered. Invalid or oversized optional XML is
 ignored without rejecting the audio. This works for byte-backed and streaming sources.
+
+The range-backed reader (`wav_range::WavRange`) also returns the iXML `TRACK_LIST`, with each
+track's channel and interleave index, name and function, under the same bounds. A production
+recorder writes its microphone names there. `WavRange::channel_name` gives the name of a file
+channel: the track whose interleave index matches it, or the track at that position in a list
+without indices.
