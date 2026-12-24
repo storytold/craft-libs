@@ -19,6 +19,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - Forgetting a save closes its Replace question on the app's dialog host, and no question or second panel opens for a
   save forgotten while its answer is settled.
 
+### craft-pathops: offsetting a curve with a handle on its end point
+
+- `try_offset_path` no longer returns `NonFinite` at some distances for a finite outline where a curve's handle sits on
+  its own end point. `offset_path` and `outline_stroke` use the same stroking step and are covered too.
+
 ### craft-atomic: a new file on a volume without hard links is never partly written
 
 - `write_new` and its variants rename the finished file into place on a volume without hard links (exFAT, FAT, some
