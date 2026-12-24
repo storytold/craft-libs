@@ -527,26 +527,30 @@ impl<K: TextureKey> Thumbnails<K> {
         // Pop bounded windows, keeping only entries whose record is still current at the queued revision.
         let (geom_candidates, pending_candidates, full_candidates) = {
             let mut keys = self.keys.lock().unwrap_or_else(PoisonError::into_inner);
-            let geom: Vec<(K, Revision)> = if keys.geometry.len() > threshold {
+            // A sweep also runs when a worklist has outgrown its map by a bounded slack: entries for records
+            // removed by other paths are only skipped when popped, so without this the queues could grow
+            // without bound while the maps stay under the threshold.
+            let geom: Vec<(K, Revision)> = if keys.geometry.len() > threshold || keys.geometry_queue.len() > keys.geometry.len() + 64 {
                 let n = keys.geometry_queue.len().min(SWEEP_LIMIT);
                 let drained: Vec<(K, Revision)> = keys.geometry_queue.drain(..n).collect();
                 drained.into_iter().filter(|(key, rev)| keys.geometry.get(key).is_some_and(|(current, _)| current == rev)).collect()
             } else {
                 Vec::new()
             };
-            let pending: Vec<(K, Revision, ThumbGeometry)> = if keys.pending_geometry.len() > threshold {
-                let n = keys.pending_queue.len().min(SWEEP_LIMIT);
-                let drained: Vec<(K, Revision)> = keys.pending_queue.drain(..n).collect();
-                drained
-                    .into_iter()
-                    .filter_map(|(key, rev)| {
-                        keys.pending_geometry.get(&key).and_then(|(current, geom)| (*current == rev).then_some((key, rev, *geom)))
-                    })
-                    .collect()
-            } else {
-                Vec::new()
-            };
-            let full: Vec<K> = if keys.force_full.len() > threshold {
+            let pending: Vec<(K, Revision, ThumbGeometry)> =
+                if keys.pending_geometry.len() > threshold || keys.pending_queue.len() > keys.pending_geometry.len() + 64 {
+                    let n = keys.pending_queue.len().min(SWEEP_LIMIT);
+                    let drained: Vec<(K, Revision)> = keys.pending_queue.drain(..n).collect();
+                    drained
+                        .into_iter()
+                        .filter_map(|(key, rev)| {
+                            keys.pending_geometry.get(&key).and_then(|(current, geom)| (*current == rev).then_some((key, rev, *geom)))
+                        })
+                        .collect()
+                } else {
+                    Vec::new()
+                };
+            let full: Vec<K> = if keys.force_full.len() > threshold || keys.full_queue.len() > keys.force_full.len() + 64 {
                 let n = keys.full_queue.len().min(SWEEP_LIMIT);
                 let drained: Vec<K> = keys.full_queue.drain(..n).collect();
                 drained.into_iter().filter(|key| keys.force_full.contains(key)).collect()
@@ -1256,5 +1260,25 @@ mod tests {
         for key in 0..70u32 {
             assert_eq!(keys.geometry.get(&key), Some(&(rev, geom)), "keeper {key} survives every rotation");
         }
+    }
+
+    /// Worklist entries for records removed by other paths are drained even while the map itself is under the
+    /// sweep threshold, so the queues cannot grow without bound in a long session.
+    #[test]
+    fn prune_drains_stale_worklist_backlog_under_threshold() {
+        let ctx = Context::default();
+        let thumbs = Thumbnails::<u32>::in_context(&ctx, "prune-backlog-test", ThumbnailOptions::new());
+        let rev = Revision::new(1);
+        {
+            let mut keys = thumbs.keys.lock().unwrap_or_else(PoisonError::into_inner);
+            for key in 0..200u32 {
+                keys.geometry_queue.push_back((key, rev));
+            }
+        }
+        for _ in 0..20 {
+            thumbs.prune_stale_geometry(&ctx);
+        }
+        let keys = thumbs.keys.lock().unwrap_or_else(PoisonError::into_inner);
+        assert!(keys.geometry_queue.len() <= 64, "stale queue entries drained to the bounded slack");
     }
 }
