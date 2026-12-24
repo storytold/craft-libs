@@ -99,6 +99,11 @@ pub(super) fn observe_root_standard(ctx: &Context) {
     shared(ctx, |shared| shared.standard_restart.observe(fullscreen, normal));
 }
 
+/// Whether the root has a placement as a window: one in the store, or one seen in this run.
+pub(super) fn window_known(ctx: &Context) -> bool {
+    saved_placement(ctx, craft_window::restore::MAIN).is_some() || shared(ctx, |shared| shared.standard_restart.normal.is_some())
+}
+
 /// Records that the root is out of full screen while it lies over the desktop. Its size and place there are not a
 /// window's and are not recorded.
 pub(super) fn left_full_screen_for_desktop(ctx: &Context) {

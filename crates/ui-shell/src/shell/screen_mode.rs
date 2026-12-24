@@ -173,10 +173,18 @@ pub(super) struct FollowBy {
 /// user's window mode. An OS exit releases the hold and keeps the window in Standard until the hold ends, without
 /// writing the binding. Without a hold, an OS exit writes Standard. The actions of [`sequence`] bring the window to its target
 /// in one pass, whoever wrote the binding (the F key, a menu command, an app writing Standard on Escape).
+///
+/// Over the desktop, an exit ends only what brought the window to full screen. A mode chosen or a hold begun in the
+/// pass that first sees the exit stays, and so does the bound mode when a hold ends in that pass. It reaches the window
+/// once it is a window again.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct ScreenModeFollow {
     /// The mode last sent to the window.
     applied: ScreenMode,
+    /// The bound mode after the last pass.
+    bound: ScreenMode,
+    /// The hold of the last pass.
+    held: Option<ScreenMode>,
     /// The window was last brought to full screen. A window over the desktop ([`WindowHost::set_root_over_desktop`]) is
     /// not brought anywhere, so it goes to the target's state once it is a window again.
     window_full: bool,
@@ -216,12 +224,15 @@ impl ScreenModeFollow {
         }
         let mut target = if self.released { ScreenMode::Standard } else { held.unwrap_or(mode) };
         if os {
-            target = self.follow_window(ctx, target, held.is_some());
+            let new = held != self.held || held.is_none() && mode != self.bound;
+            target = self.follow_window(ctx, target, held.is_some(), new);
             if held.is_none() {
                 mode = target;
             }
         }
         self.applied = target;
+        self.bound = mode;
+        self.held = held;
         if mode != before {
             let event = EditEvent::set(Mixed::Same(before), mode, name, None);
             let _ = bind.write(cx, &event);
@@ -230,8 +241,9 @@ impl ScreenModeFollow {
     }
 
     /// An OS exit selects Standard as the window target, releasing an active hold without writing its binding.
+    /// Over the desktop, a `new` target stays instead: its hold began or ended in this pass, or its mode was chosen in it.
     /// Sends the actions that bring the window to the target, keeping its maximized state through a full-screen hold.
-    fn follow_window(&mut self, ctx: &Context, mut target: ScreenMode, held: bool) -> ScreenMode {
+    fn follow_window(&mut self, ctx: &Context, mut target: ScreenMode, held: bool, new: bool) -> ScreenMode {
         let host = WindowHost::of(ctx);
         let viewport = pass::current_viewport(ctx);
         let state = host.facts(viewport).map(|facts| facts.state);
@@ -241,7 +253,8 @@ impl ScreenModeFollow {
             self.os_full = in_full_screen;
             // The app took a window over the desktop out of full screen, whatever the binding says.
             self.window_full &= !(left && host.over_desktop());
-            if left && target.is_full_screen() && self.applied.is_full_screen() {
+            let stays = new && host.over_desktop();
+            if left && !stays && target.is_full_screen() && self.applied.is_full_screen() {
                 if held && !self.released {
                     self.released = true;
                     target = ScreenMode::Standard;

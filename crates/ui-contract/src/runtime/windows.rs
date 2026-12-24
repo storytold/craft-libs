@@ -1510,11 +1510,11 @@ fn stands_over_desktop(ctx: &Context) -> bool {
 /// Keeps where the root window lies over the desktop, and forgets it once the OS reports the window somewhere else.
 /// Full screen is not a place of the window: it can return from there to where it lay over the desktop.
 fn follow_desktop_place(ctx: &Context) {
-    let (Some(at), fullscreen) = root_place(ctx) else { return };
+    let (Some(at), false) = root_place(ctx) else { return };
     shared(ctx, |shared| {
         if shared.over_desktop {
             shared.over_desktop_at = Some(at);
-        } else if !fullscreen && shared.over_desktop_at.is_some_and(|held| !same_place(at, held)) {
+        } else if shared.over_desktop_at.is_some_and(|held| !same_place(at, held)) {
             shared.over_desktop_at = None;
         }
     });

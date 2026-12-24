@@ -2,7 +2,7 @@
 
 use super::hit::{CaptionRegions, HitSink, with_exclusive};
 use super::native::{WindowAction, act};
-use super::placement::{StandardRestart, placement_of};
+use super::placement::{StandardRestart, placement_of, window_known};
 use super::shell::{base_shell, os_of, shell_of, window_info};
 use super::spec::frame_of;
 use super::{Record, keep_root_frame, shared};
@@ -309,7 +309,9 @@ impl WindowHost {
     /// desktop, and a modal layer in the root dims nothing; the root reports a native frame, with no room kept for frame
     /// buttons; [`act`](Self::act) refuses to move, resize, maximize or fill the screen with the root window or to set
     /// its smallest size, and a full-screen mode reaches it once this is off; and the placement store keeps the
-    /// placement the root had as a window until the OS reports another one than it had over the desktop.
+    /// placement the root had as a window. Once this is off, the store records the root again when the OS reports it
+    /// somewhere else than in the pass that turned this off, or in full screen. A root that had no placement as a window
+    /// yet is recorded as soon as the OS reports it somewhere else than over the desktop.
     ///
     /// The app takes the window out of full screen and waits until the OS reports that it left, then turns this on. It
     /// makes the OS window transparent and immovable, clears its frames to a transparent color
@@ -318,6 +320,11 @@ impl WindowHost {
     /// platforms, and a root without a window of its own, ignore this.
     pub fn set_root_over_desktop(&self, over: bool) {
         let over = over && os_of(&self.ctx) == Os::Mac && !crate::runtime::egui::root::windowless(&self.ctx);
+        if !over && window_known(&self.ctx) {
+            // The end hook has not seen this pass's report yet, which can be a new place over the desktop. It must not
+            // replace the placement the root had as a window.
+            super::follow_desktop_place(&self.ctx);
+        }
         let changed = shared(&self.ctx, |shared| std::mem::replace(&mut shared.over_desktop, over) != over);
         if changed {
             self.ctx.request_repaint_of(ViewportId::ROOT);

@@ -179,6 +179,57 @@ fn presentation_frame(windows: &Windows, mode: &mut ScreenMode, shown: bool, rer
     })
 }
 
+/// The app takes a window in full screen out of it and puts it over the desktop. A mode chosen in the pass that first
+/// sees the exit reaches the window once it is a window again; the mode that was on before the exit ends with it.
+#[trial]
+fn a_mode_chosen_as_the_root_leaves_full_screen_for_the_desktop_waits_for_the_window() {
+    for (chosen, kept) in [(ScreenMode::Focus, ScreenMode::Focus), (ScreenMode::FullScreen, ScreenMode::Standard)] {
+        let windows = Windows::with(InstallSpec::new(ShellInfo::default().os(Os::Mac), Arc::new(FakeSystem::new())));
+        let host = WindowHost::of(&windows.ctx);
+        windows.root_info(root(true, false));
+        let mut mode = ScreenMode::FullScreen;
+        settle(&windows, &mut mode);
+        windows.root_info(root(false, false));
+        host.set_root_over_desktop(true);
+        mode = chosen;
+        for _ in 0..SETTLED_FRAMES {
+            assert_eq!(screen_commands(&frame(&windows, &mut mode)), [], "nothing is sent over the desktop");
+            assert_eq!(mode, kept, "the bound mode after {chosen:?}");
+        }
+        host.set_root_over_desktop(false);
+        let sent = screen_commands(&frame(&windows, &mut mode));
+        let enters = sent.contains(&ViewportCommand::Fullscreen(true));
+        assert_eq!(enters, kept.is_full_screen(), "a window again after {chosen:?}: {sent:?}");
+    }
+}
+
+/// A presentation that opens in the pass that first sees the root out of full screen, over the desktop, was not the one
+/// in full screen: it holds full screen once the root is a window again. One that was already open is released, and one
+/// that closes in that pass leaves the bound mode as it is.
+#[trial]
+fn a_presentation_opened_as_the_root_leaves_full_screen_for_the_desktop_keeps_its_hold() {
+    for (before, after, full) in [(false, true, true), (true, true, false), (true, false, true)] {
+        let windows = Windows::with(InstallSpec::new(ShellInfo::default().os(Os::Mac), Arc::new(FakeSystem::new())));
+        let host = WindowHost::of(&windows.ctx);
+        windows.root_info(root(true, false));
+        let mut mode = ScreenMode::FullScreen;
+        for _ in 0..SETTLED_FRAMES {
+            presentation_frame(&windows, &mut mode, before, false);
+        }
+        windows.root_info(root(false, false));
+        host.set_root_over_desktop(true);
+        for _ in 0..SETTLED_FRAMES {
+            let sent = screen_commands(&presentation_frame(&windows, &mut mode, after, true));
+            assert_eq!(sent, [], "nothing is sent over the desktop");
+        }
+        host.set_root_over_desktop(false);
+        let sent = screen_commands(&presentation_frame(&windows, &mut mode, after, true));
+        let enters = sent.contains(&ViewportCommand::Fullscreen(true));
+        assert_eq!(enters, full, "a window again, with the presentation open {before} and then {after}: {sent:?}");
+        assert_eq!(mode, ScreenMode::FullScreen, "a hold does not write the bound mode");
+    }
+}
+
 /// A page holds full screen without changing the user's mode, restores maximization when hidden, and respects an
 /// OS exit until the page is hidden and shown again.
 #[trial]
