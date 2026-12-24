@@ -28,6 +28,10 @@ impl layout_memory::Contribution for Reported {
         Some((self.section.with("height"), self.height))
     }
 
+    fn is_open(&self, ctx: &Context) -> bool {
+        with_frame(ctx, self.group, |_| ()).is_some()
+    }
+
     fn undo(&self, ctx: &Context) -> layout_memory::TakeBack {
         let (group, section) = (self.group, self.section);
         let was = with_frame(ctx, group, |tallest| tallest.get(&section).copied());

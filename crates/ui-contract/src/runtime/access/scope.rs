@@ -465,6 +465,11 @@ pub(crate) fn in_label(ctx: &Context) -> bool {
     pass_state::with::<Stack, _>(ctx, |stack| stack.0.iter().any(|scope| matches!(scope.kind, Kind::Label(_))))
 }
 
+/// Whether the label scope of `container` is open.
+fn label_open(ctx: &Context, container: Id) -> bool {
+    pass_state::with::<Stack, _>(ctx, |stack| stack.0.iter().any(|scope| scope.container == container && matches!(scope.kind, Kind::Label(_))))
+}
+
 /// The container of the innermost open label scope.
 pub(crate) fn label_container(ctx: &Context) -> Option<Id> {
     pass_state::with::<Stack, _>(ctx, |stack| stack.0.iter().rev().find(|scope| matches!(scope.kind, Kind::Label(_))).map(|scope| scope.container))
@@ -524,6 +529,10 @@ impl layout_memory::Contribution for ControlMin {
     fn report(&self) -> Option<(Id, f32)> {
         // A row's shrink step sweeps only in a measuring run, so a real run has no row least to compare.
         (!self.whole).then(|| (sub(self.container, "control_min"), self.width))
+    }
+
+    fn is_open(&self, ctx: &Context) -> bool {
+        label_open(ctx, self.container)
     }
 
     fn undo(&self, ctx: &Context) -> layout_memory::TakeBack {

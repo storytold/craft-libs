@@ -4,6 +4,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-contract: a control's report inside a measured body no longer lays the window out twice
+
+- A control that reports its least width to a label inside the same measured body, such as a check box in a `Field` with
+  a hidden label, no longer counts as a change around that body. A settled window with such rows runs one pass a frame;
+  it ran two on every other frame. The public API is the same.
+
 ### craft-ui-contract, craft-ui-widgets: the buttons at the end of a selected row blend with its fill
 
 - The icon buttons and toggles at the end of a selected `ListRow`, its "More" button included, show the pointer and the

@@ -95,6 +95,13 @@ pub(crate) trait Contribution: Send + Sync {
     /// compared with the transcript's by these. `None` for a report only a measuring run makes.
     fn report(&self) -> Option<(Id, f32)>;
 
+    /// Whether the aggregator it reports to is open now. Read once a body's measuring run closed, it tells a report to
+    /// an aggregator around the body from one to an aggregator inside it (a field's label scope), which closed with
+    /// the run and whose result the body's records hold. Asked only of a contribution that reports.
+    fn is_open(&self, _ctx: &Context) -> bool {
+        true
+    }
+
     /// What takes the contribution back, read before it is made: a [`draft`] that is taken back runs it.
     fn undo(&self, ctx: &Context) -> TakeBack;
 }
@@ -290,9 +297,9 @@ enum Undo {
     Contribution(TakeBack),
     /// What restores a write the draft made to a store outside layout memory (`note_undo`).
     Store(TakeBack),
-    /// A run of a hole (`Kept::holes`), or of a body with its last measure, the draft made: checked when the outermost
-    /// draft is kept (`check_hole`).
-    Hole(Id, Arc<Transcript>, Option<Arc<Transcript>>),
+    /// A run of a hole (`Kept::holes`), or of a body that made other reports than its last measure, the draft made:
+    /// checked when the outermost draft is kept (`check_hole`).
+    Hole(Id, Arc<Transcript>, bool),
     /// The hole a transcript the draft took served around, before the draft opened it, and whether opening it
     /// displaced another transcript's unchecked hole (`Entries::displaced`).
     HoleOpen(Id, Option<Hole>, bool),
@@ -598,8 +605,8 @@ impl Entries {
             self.changed(frame, Some(from));
         }
         for undo in draft.undo {
-            if let Undo::Hole(body, now, last) = undo {
-                check_hole(self, frame, body, &now, last, tolerance);
+            if let Undo::Hole(body, now, other_reports) = undo {
+                check_hole(self, frame, body, &now, other_reports, tolerance);
             }
         }
     }
@@ -1167,19 +1174,54 @@ fn reports_differ(was: &[(Id, f32)], now: &[(Id, f32)], tolerance: f32) -> bool 
     was.len() != now.len() || was.iter().zip(now).any(|(was, now)| was.0 != now.0 || (was.1 - now.1).abs() > tolerance)
 }
 
-/// The reports of the contributions `transcript` and the transcripts nested in it hold, as a report set.
-fn transcript_reports(transcript: &Transcript, tolerance: f32) -> Vec<(Id, f32)> {
-    let mut reports = Vec::new();
-    let mut open = vec![transcript];
-    while let Some(transcript) = open.pop() {
-        for item in &transcript.items {
+/// The contributions that report among `items` and the transcripts nested in them.
+fn reporting(items: &[Item]) -> Vec<Arc<dyn Contribution>> {
+    let mut reporting = Vec::new();
+    let mut open = vec![items];
+    while let Some(items) = open.pop() {
+        for item in items {
             match item {
-                Item::Body(_, inner) => open.push(inner),
-                item => reports.extend(item.report()),
+                Item::Body(_, inner) => open.push(&inner.items),
+                Item::Contribute(contribution) if contribution.report().is_some() => reporting.push(Arc::clone(contribution)),
+                Item::Contribute(_) | Item::Record(..) => {}
             }
         }
     }
-    report_set(reports, tolerance)
+    reporting
+}
+
+/// Whether the contributions `was` and `now` make other reports (`report_set`).
+fn contributions_differ(was: &[Arc<dyn Contribution>], now: &[Arc<dyn Contribution>], tolerance: f32) -> bool {
+    let set = |made: &[Arc<dyn Contribution>]| report_set(made.iter().filter_map(|contribution| contribution.report()).collect(), tolerance);
+    reports_differ(&set(was), &set(now), tolerance)
+}
+
+/// Whether the measuring run of `body` about to close reported otherwise to the aggregators around the body than its
+/// last measure in the same `placement`, for a body no transcript served around. A run that takes a component's record
+/// of the pass in place of measuring it makes no report to an aggregator inside that component, so only the reports to
+/// the aggregators open now, once the body's own closed, are compared.
+fn reports_otherwise<P: PartialEq + 'static>(ctx: &Context, moment: &Moment, body: Id, placement: &P, tolerance: f32) -> bool {
+    let other = with(ctx, moment, |memory| {
+        // Only a run from a real run that checks a kept transcript is checked for it, or a draft's once the outermost
+        // draft is kept in one (`check_hole`, `checked_around`): any other is not compared.
+        let from_real = memory.drafts.first().map_or(memory.measuring.len() == 1, |outermost| outermost.floor == 0);
+        if memory.holes.contains_key(&body) || !from_real || memory.scopes.iter().all(|scope| scope.served.is_none()) {
+            return None;
+        }
+        let last = memory.kept.get(&body).filter(|kept| kept.transcript.placement.downcast_ref::<P>() == Some(placement))?;
+        let items = memory.measuring.iter().rev().find_map(|open| match open {
+            Open::Body { id, items, .. } if *id == body => Some(items),
+            _ => None,
+        })?;
+        let (was, now) = (reporting(&last.transcript.items), reporting(items));
+        contributions_differ(&was, &now, tolerance).then_some((was, now))
+    });
+    // Whether an aggregator is open is read outside the memory's lock.
+    other.is_some_and(|(mut was, mut now)| {
+        was.retain(|contribution| contribution.is_open(ctx));
+        now.retain(|contribution| contribution.is_open(ctx));
+        contributions_differ(&was, &now, tolerance)
+    })
 }
 
 fn hole_differs(was: &Transcript, now: &Transcript, tolerance: f32) -> HoleRun {
@@ -1267,26 +1309,23 @@ enum HoleRun {
 }
 
 /// Checks a run of `body` (`now`, its transcript) against the transcript that served around it in this pass, when
-/// `body` is a hole of one: a difference drops that transcript. A body that is no hole is checked against its own last
-/// measure in the same placement, `last`, for what it reports to the aggregators around it.
-fn check_hole(memory: &mut Entries, frame: u64, body: Id, now: &Arc<Transcript>, last: Option<Arc<Transcript>>, tolerance: f32) {
+/// `body` is a hole of one: a difference drops that transcript. For a body that is no hole, `other_reports` says
+/// whether it reported otherwise to the aggregators around it than its last measure did (`reports_otherwise`).
+fn check_hole(memory: &mut Entries, frame: u64, body: Id, now: &Arc<Transcript>, other_reports: bool, tolerance: f32) {
     let hole = memory.holes.get(&body).cloned();
     // A draft's run counts only once the draft is kept.
-    if (hole.is_some() || last.is_some())
+    if (hole.is_some() || other_reports)
         && let Some(draft) = memory.drafts.last_mut()
     {
-        draft.undo.push(Undo::Hole(body, now.clone(), last));
+        draft.undo.push(Undo::Hole(body, now.clone(), other_reports));
         return;
     }
     let Some(Hole { from, was, several, .. }) = hole else {
-        // A body measured again from a real run (its own kept transcript `last`, in the same placement, did not serve:
-        // its props changed) inside a run that checks a kept transcript: other reports to the aggregators around it (a
-        // shared column's widths) than `last` made change the content around, as a real run's do (`close_content`).
-        // The discard pass measures it again, and every row of the column reads the new width.
-        if let Some(last) = last
-            && memory.checked_around()
-            && reports_differ(&transcript_reports(&last, tolerance), &transcript_reports(now, tolerance), tolerance)
-        {
+        // A body measured again from a real run (its own kept transcript, in the same placement, did not serve: its
+        // props changed) inside a run that checks a kept transcript: other reports to the aggregators around it (a
+        // shared column's widths) than its last measure made change the content around, as a real run's do
+        // (`close_content`). The discard pass measures it again, and every row of the column reads the new width.
+        if other_reports && memory.checked_around() {
             log::debug!(target: sizing::RERUN_LOG, "{body:?} measured again reports other widths than its last measure");
             memory.changed(frame, None);
         }
@@ -2080,15 +2119,14 @@ pub(crate) fn end_measure<K: PartialEq + Send + Sync + 'static, P: PartialEq + S
     crate::runtime::replay::note_layout_keep(ctx, body);
     let moment = Moment::of(ctx);
     let tolerance = measure_tolerance(crate::runtime::egui::scale::pixels_per_point(ctx));
+    let other_reports = reports_otherwise(ctx, &moment, body, &placement, tolerance);
     with(ctx, &moment, |memory| {
         let Some(at) = memory.measuring.iter().rposition(|open| matches!(open, Open::Body { id, .. } if *id == body)) else { return };
         let Open::Body { items, leaves, least, read, .. } = memory.measuring.remove(at) else { return };
         let read = read.with_nested(&items);
-        let last_measure =
-            memory.kept.get(&body).map(|kept| kept.transcript.clone()).filter(|last| last.placement.downcast_ref::<P>() == Some(&placement));
         let transcript =
             Arc::new(Transcript { key: Box::new(key), placement: Box::new(placement), items, leaves, least, read, real: Mutex::new(None) });
-        check_hole(memory, moment.frame, body, &transcript, last_measure, tolerance);
+        check_hole(memory, moment.frame, body, &transcript, other_reports, tolerance);
         let served = memory.served.remove(&body);
         let last = memory.kept.remove(&body);
         // A hole whose content changed again since its last run keeps changing: it measures in its own run in the next
@@ -2235,7 +2273,7 @@ pub(crate) fn kept_serves<K: PartialEq + Send + Sync + 'static>(ctx: &Context, b
         let transcript = kept.transcript.clone();
         let holes = kept.holes.clone();
         // This body may itself be a hole a transcript further out served around.
-        check_hole(memory, moment.frame, body, &transcript, None, tolerance);
+        check_hole(memory, moment.frame, body, &transcript, false, tolerance);
         let mut contributions = Vec::new();
         // A body in `holes`, and every body inside it, measures in its own run: its records serve the placements
         // around it, and its run, or its own kept transcript, is checked against them (`check_hole`).
