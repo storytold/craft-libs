@@ -51,6 +51,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `NumberOutput::stepped` reports that a key, a step button or an assistive step ran in the pass and that no value was
   set whole after it.
 
+### craft-scraft-format: an insert remembers the bus it is keyed from
+
+- `Insert::key` is the bus the plugin's key (sidechain) input listens to. Code that builds an `Insert` field by field
+  needs `key: None`. A session without a key input saves as before.
+- `Session::FORMAT_VERSION` is 6. Only a session with a key input declares it, so a reader through v5 asks for a newer
+  version instead of dropping the key on its next save.
+
 ### craft-ui-contract, craft-behavior: the mouse pointer no longer covers a tooltip
 
 - A tooltip opened by a hover stands clear of the mouse pointer: under the pointer's picture, or over the control when
