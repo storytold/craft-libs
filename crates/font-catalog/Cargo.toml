@@ -16,6 +16,7 @@ system = ["dep:fontique", "dep:craft-font-os-windows", "dep:craft-font-os-fontco
 
 [dependencies]
 craft-font-cmap = { workspace = true }
+craft-font-instructions = { workspace = true }
 # Name records in the legacy Chinese, Japanese and Korean encodings (scan.rs).
 encoding_rs = { workspace = true }
 harfrust = "0.13"
@@ -47,6 +48,7 @@ windows-registry = "0.6"
 winx = "0.36.4"
 
 [dev-dependencies]
+craft-font-instructions = { workspace = true, features = ["test-support"] }
 write-fonts = "0.54"
 
 [target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dev-dependencies]
