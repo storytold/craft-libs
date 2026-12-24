@@ -8,7 +8,7 @@ use crate::model::{CItem, Composition, Gain};
 use crate::{Report, omf::write, testdoc};
 
 const FADES: &str = "clip fades were not imported";
-const GAIN_AROUND_SEVERAL: &str = "audio gain around several clips was not imported";
+const GAIN_AROUND_SEVERAL: &str = "audio gain around more than one clip or gap was not imported";
 const MASTER: [u8; 12] = [2; 12];
 const FILE: [u8; 12] = [1; 12];
 /// The length of every component built here, in samples.
@@ -197,18 +197,17 @@ fn nested_gains_are_multiplied() {
 }
 
 #[test]
-fn a_gain_around_several_clips_is_reported() {
-    for (clips, reported) in [(0, false), (1, false), (2, true)] {
+fn a_gain_around_several_components_is_reported() {
+    // A gain around gaps alone changes nothing.
+    for (clips, gaps, reported) in [(0, 1, false), (0, 2, false), (1, 0, false), (1, 1, true), (2, 0, true)] {
         let mut f = File::new();
         let mut components: Vec<u32> = (0..clips).map(|_| f.clip()).collect();
-        if clips == 0 {
-            components.push(f.component(b"FILL", f.sound));
-        }
+        components.extend((0..gaps).map(|_| f.component(b"FILL", f.sound)));
         let (sequence, level) = (f.sequence(f.sound, &components), f.constant((1, 2)));
         let gain = f.gain(level, sequence);
         let (composition, report) = f.read(gain, None, 0);
         assert_eq!(composition.tracks[0].items.len(), components.len());
-        assert_eq!(report.mentions(GAIN_AROUND_SEVERAL), reported, "{clips} clips: {report}");
+        assert_eq!(report.mentions(GAIN_AROUND_SEVERAL), reported, "{clips} clips, {gaps} gaps: {report}");
     }
 }
 
@@ -294,23 +293,24 @@ fn a_slot_too_large_to_search_is_not_reported_when_another_gives_the_timecode() 
     for (search, found_first) in [(long as fn(&mut File) -> u32, true), (long, false), (nested, true), (nested, false)] {
         let mut f = File::new();
         let (timecode, large) = (f.timecode(86_400), search(&mut f));
-        let mut slots = [f.slot((24, 1), timecode), f.slot((24, 1), large)];
+        let mut slots = [f.slot((24, 1), timecode), f.slot((30, 1), large)];
         if !found_first {
             slots.reverse();
         }
         let (composition, report) = f.read_slots(&slots, 0);
-        assert_eq!(composition.start_tc, 86_400);
+        assert_eq!((composition.rate, composition.start_tc), (FrameRate::new(24, 1), 86_400));
         assert!(!report.has_warnings() && !report.mentions(NO_TIMECODE), "{report}");
     }
 }
 
 #[test]
 fn a_composition_without_timecode_is_reported() {
-    for with_empty_slot in [false, true] {
+    // An empty timecode slot, at 24 fps here, still gives the frame rate.
+    for (with_empty_slot, rate) in [(false, FrameRate::FPS_25), (true, FrameRate::new(24, 1))] {
         let mut f = File::new();
         let (clip, gap) = (f.clip(), f.component(b"FILL", f.timecode));
         let (composition, report) = f.read(clip, with_empty_slot.then_some(gap), 0);
-        assert_eq!((composition.rate, composition.start_tc), (FrameRate::FPS_25, 0));
+        assert_eq!((composition.rate, composition.start_tc), (rate, 0));
         assert!(report.mentions(NO_TIMECODE) && !report.has_warnings(), "{report}");
     }
 

@@ -237,10 +237,14 @@ impl R<'_, '_> {
             let rate = self.rational(s, "OMFI:MSLT:EditRate").filter(|r| r.0 > 0 && r.1 > 0).unwrap_or((25, 1));
             let kind = self.data_kind(seg);
             if self.class(seg) == *b"TCCP" || kind == "omfi:data:Timecode" {
-                match self.first_timecode(seg, 0) {
+                let found = self.first_timecode(seg, 0);
+                // A slot without a timecode still says the frame rate, unless another slot gave both.
+                if !has_timecode || matches!(found, Ok(Some(_))) {
+                    comp.rate = FrameRate::new(rate.0, rate.1);
+                }
+                match found {
                     Ok(Some((offset, tc))) => {
                         has_timecode = true;
-                        comp.rate = FrameRate::new(rate.0, rate.1);
                         comp.start_tc = self.i32(tc, "OMFI:TCCP:Start").unwrap_or(0).saturating_sub(offset);
                         comp.drop = self.is_set(tc, "OMFI:TCCP:Drop");
                     }
@@ -400,7 +404,7 @@ impl R<'_, '_> {
                 },
             },
             _ if items.iter().all(|item| matches!(item, CItem::Filler(_))) => {}
-            _ => self.report.warn("audio gain around several clips was not imported"),
+            _ => self.report.warn("audio gain around more than one clip or gap was not imported"),
         }
     }
 

@@ -1604,8 +1604,8 @@ Breaking (migrate as shown):
 ### craft-aaf: the OMF reader keeps nested gain and reports what it leaves out
 
 - Two gains around one clip are multiplied. The inner one was lost.
-- A gain around several clips, a gain without a readable level and the fades of clips are reported. A composition without timecode, which is
-  given 25 fps, puts the new `omf::NO_TIMECODE` in the report.
+- A gain around more than one clip or gap, a gain without a readable level and the fades of clips are reported. A
+  composition without timecode puts the new `omf::NO_TIMECODE` in the report.
 - The start of a composition's timecode is read when it is inside a sequence. It was 0.
 
 ### craft-host, craft-platform, craft-web-host: Save a Copy tells the host

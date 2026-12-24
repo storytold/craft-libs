@@ -33,9 +33,9 @@ pub fn write(doc: &Document, identity: &Identity<'_>, report: &mut Report) -> Re
     write::write(doc, identity, report)
 }
 
-/// In the [`Report`] of [`fn@read`] when a composition has no timecode. It is then given 25 fps and a
-/// start of 0, which say nothing about the file. With several compositions it doesn't tell which.
-pub const NO_TIMECODE: &str = "an OMF composition has no timecode (25 fps was assumed)";
+/// In the [`Report`] of [`fn@read`] when a composition has no timecode. It then starts at 0, at the rate
+/// of its empty timecode slot or, without one, at 25 fps. With several compositions it doesn't tell which.
+pub const NO_TIMECODE: &str = "an OMF composition has no timecode (a start of 0 was assumed)";
 
 /// Read an OMF 2.0 file (as written by [`fn@write`] and by applications using the same structures).
 pub fn read(bytes: &[u8], report: &mut Report) -> Result<Document> {
