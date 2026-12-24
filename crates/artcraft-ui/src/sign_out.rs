@@ -237,10 +237,10 @@ impl StackDialog for SignOutDialog {
             })
             .collect();
         // Close stands where the pressed button stood, and so may the Cancel of an answer that comes at once. A `Cancel`
-        // button always closes: `takes_press` answers for these.
+        // button always closes: `takes_press` answers for these, which an `Alternate` button of the same look allows.
         let leave = match self.stage {
-            Stage::Working => FooterButton::new(common.close.clone(), DialogRole::Other).stays_open(true),
-            Stage::Unreachable | Stage::NotRemoved => FooterButton::new(common.cancel.clone(), DialogRole::Other).stays_open(true),
+            Stage::Working => FooterButton::new(common.close.clone(), DialogRole::Alternate).stays_open(true),
+            Stage::Unreachable | Stage::NotRemoved => FooterButton::new(common.cancel.clone(), DialogRole::Alternate).stays_open(true),
             Stage::Question | Stage::RemoveWarning | Stage::Done => FooterButton::new(common.cancel.clone(), DialogRole::Cancel),
         };
         buttons.push(leave.focus_without_enter().key("cancel"));

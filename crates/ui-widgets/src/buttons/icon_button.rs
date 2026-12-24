@@ -408,10 +408,11 @@ impl Component for IconButton<'_> {
                 }
             }
         }
-        if self.loading && self.shape == IconButtonShape::Glyph {
-            spinner::draw(ui, cx, glyph, cx.style.busy_inset, ink);
-        } else if self.loading {
+        if self.loading && cx.part_if_declared(SPINNER).is_some() {
             ui.face_in(SPINNER, Spinner::new().size(cx.resolved.size), &cx.style.glyph.color);
+        } else if self.loading {
+            // A button that is the face of another component's part declares no parts of its own either.
+            spinner::draw(ui, cx, glyph, cx.style.busy_inset, ink);
         } else {
             ui.draw().icon(glyph, &tinted(&self.icon, ink));
         }

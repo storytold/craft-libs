@@ -10,6 +10,8 @@ use craft_ui::buttons::Button;
 use craft_ui::contract::{Props as _, Show as _};
 use craft_ui::dialog::{DialogHost, DialogResult, StackDialog};
 use craft_ui::runtime::windows::WindowHost;
+use craft_ui::sections::DialogButtonLook;
+use craft_ui::style::Variant;
 use craft_ui::testing::focus::AccessActionKind;
 use craft_ui::testing::{Fixture, Target};
 use egui::{Event, Key, Modifiers, ViewportId, vec2};
@@ -151,6 +153,12 @@ impl AccountRig {
     pub fn asked(&self) -> Vec<AccountAction> {
         std::mem::take(&mut self.actions.borrow_mut())
     }
+}
+
+/// Whether a button is plain text in an app whose dialogs show Cancel that way.
+pub fn quiet_look_has_plain_text(fixture: &mut Fixture) -> bool {
+    fixture.root_value(DialogButtonLook::Quiet).settle();
+    fixture.styles_of(std::any::type_name::<Button<'static>>()).iter().any(|style| style.variant == Variant::GHOST)
 }
 
 /// The name of the button that opens the dialog of a [`DialogRig`].

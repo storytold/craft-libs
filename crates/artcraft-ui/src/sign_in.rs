@@ -410,11 +410,11 @@ impl StackDialog for SignInDialog {
             .collect();
         let side_pressed = Cell::new(None);
         let leave = if stopped { common.close.clone() } else { common.cancel.clone() };
-        // Cancel may stand where Try Again or Copy Link stood, also when the stage changes between the presses of a double
-        // click. A `Cancel` button always closes: `takes_press` answers for this one.
-        let role = if stopped { DialogRole::Cancel } else { DialogRole::Other };
+        // Cancel or Close may stand where Try Again or Copy Link stood, also when the stage changes between the presses of
+        // a double click. A `Cancel` button always closes: `takes_press` answers for this one, which an `Alternate` button
+        // of the same look allows.
         // First, so it keeps the focus when the main button comes or goes: the roles place the buttons.
-        let mut buttons = vec![FooterButton::new(leave, role).stays_open(!stopped).key("cancel")];
+        let mut buttons = vec![FooterButton::new(leave, DialogRole::Alternate).stays_open(true).key("cancel")];
         buttons.extend(main.iter().map(|(request, label)| FooterButton::new(label.clone(), DialogRole::Accept).stays_open(true).key(key(*request))));
 
         // Each stage opens as a dialog of its own, so its first control takes the focus and the control that opened

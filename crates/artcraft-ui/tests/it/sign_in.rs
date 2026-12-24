@@ -12,7 +12,8 @@ use craft_ui::testing::trial;
 use egui::{Key, vec2};
 
 use crate::support::{
-    APP, DialogRig, OPENER, click, find, focused, has, inject_click, key, name, names, press_by_keyboard, press_by_screen_reader, said,
+    APP, DialogRig, OPENER, click, find, focused, has, inject_click, key, name, names, press_by_keyboard, press_by_screen_reader,
+    quiet_look_has_plain_text, said,
 };
 
 const SPELLED: &str = "B, C, D, F, G, H, J, K";
@@ -137,6 +138,41 @@ fn a_double_click_on_try_again_does_not_cancel() {
         key(&mut rig.fixture, Key::Escape);
         assert!(!rig.is_open::<SignInDialog>(), "Escape is no second click: {answer:?}");
     }
+}
+
+/// The try can fail before the second click, and the stopped dialog has a Close.
+#[trial]
+fn a_double_click_on_try_again_does_not_close_the_failure_it_brings() {
+    // The title row has a Close too; the footer's is the lower one.
+    let close = |rig: &mut DialogRig| {
+        let buttons = rig.fixture.by_role(Role::BUTTON).into_iter().filter(|button| rig.fixture.tree().name_of(button.node) == Some("Close"));
+        let close = buttons.max_by(|a, b| a.rect.top().total_cmp(&b.rect.top())).expect("a Close button");
+        rig.fixture.click(&close).settle();
+    };
+    let failed = || {
+        let mut rig = at(SignInStage::Stopped(SignInProblem::Unreachable));
+        click(&mut rig.fixture, "Try Again");
+        rig.with(|dialog: &mut SignInDialog| dialog.set_stage(SignInStage::Stopped(SignInProblem::NotResponding)));
+        rig
+    };
+    let mut rig = failed();
+    close(&mut rig);
+    assert!(rig.is_open::<SignInDialog>(), "the person would not see why it stopped");
+    rig.wait();
+    close(&mut rig);
+    assert!(matches!(rig.answer::<SignInDialog>(), Some(DialogResult::Cancel)));
+
+    let mut rig = failed();
+    key(&mut rig.fixture, Key::Escape);
+    assert!(!rig.is_open::<SignInDialog>(), "Escape is no second click");
+}
+
+/// Cancel and Close look as in the app's other dialogs, whatever a press on them has to wait for.
+#[trial]
+fn the_button_that_leaves_has_the_look_of_a_cancel() {
+    let stages = [SignInStage::Opening, waiting(1182, None), SignInStage::Stopped(SignInProblem::Unreachable)];
+    let outlined: Vec<_> = stages.into_iter().filter(|stage| !quiet_look_has_plain_text(&mut at(stage.clone()).fixture)).collect();
+    assert!(outlined.is_empty(), "{outlined:?}");
 }
 
 /// The answer to a press can put another button in the pressed one's place.

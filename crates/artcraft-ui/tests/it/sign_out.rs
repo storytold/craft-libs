@@ -6,7 +6,7 @@ use craft_ui::dialog::{DialogHost, DialogResult};
 use craft_ui::testing::{Fixture, trial};
 use egui::{Key, vec2};
 
-use crate::support::{APP, DialogRig, OPENER, click, focused, has, inject_click, key, names, said};
+use crate::support::{APP, DialogRig, OPENER, click, focused, has, inject_click, key, names, quiet_look_has_plain_text, said};
 
 const FORGET: &str = "Also remove this account's descriptions and picture list from this computer";
 
@@ -82,6 +82,22 @@ fn a_double_click_does_not_cancel_the_answer_that_comes_at_once() {
         click(&mut rig.fixture, "Cancel");
         assert!(matches!(rig.answer::<SignOutDialog>(), Some(DialogResult::Cancel)));
     }
+}
+
+/// Cancel and Close look as in the app's other dialogs, whatever a press on them has to wait for.
+#[trial]
+fn the_button_that_leaves_has_the_look_of_a_cancel() {
+    let answers: [fn(&mut SignOutDialog); 3] = [|_| {}, SignOutDialog::unreachable, SignOutDialog::not_removed];
+    let mut outlined = Vec::new();
+    for (at, answer) in answers.into_iter().enumerate() {
+        let mut rig = open(Installation::Shared);
+        click(&mut rig.fixture, "Sign Out");
+        rig.with(answer);
+        if !quiet_look_has_plain_text(&mut rig.fixture) {
+            outlined.push(at);
+        }
+    }
+    assert!(outlined.is_empty(), "{outlined:?}");
 }
 
 #[trial]
