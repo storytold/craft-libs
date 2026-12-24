@@ -426,6 +426,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
   rename field over the tile. A slow second click now renames only on a caption. F2 and `request_rename` still open the
   field over a tile without a caption.
 
+### craft-ui-panels: a panel can ask for the width its flyout opens with
+
+- `PanelSpec::flyout_width` is the least width a panel's flyout opens with from a column collapsed to icons. It applies
+  while the panel is the one shown and until the user sizes the flyout, and is held to the most width of the panel's
+  limits. Such a panel's flyout is also at least the least width of those limits, both when it opens and after the user
+  sizes it: when that least width is wider, it wins over the ask. The other panels of the column keep their widths, also
+  when that least width is over the column's.
+
 ### craft-tablet: a tablet's own mouse or puck is not read as a pen
 
 - The WinTab reader (`wintab`) asks the driver what each cursor is (`CSR_TYPE`). A tablet mouse or a puck reports
