@@ -246,6 +246,8 @@ pub struct Scoped {
     /// The placed rect of the nearest enclosing container whose surface is a panel, in that container's layer space,
     /// for `Anchor::Panel`. Not part of `key`: it moves whenever a panel resizes, and only a layer that opens reads it.
     pub(crate) panel_rect: Option<Rect>,
+    /// Whether any of that panel lay inside its clip when it was placed: a panel a scroll moved out of view does not.
+    pub(crate) panel_shown: bool,
     /// The key of everything above that the style cache depends on.
     #[doc(hidden)]
     pub key: EnvKey,
@@ -708,6 +710,7 @@ impl Scoped {
         self.surface = SurfaceKind::Background;
         // A panel rect is in its layer's space: a layer's content sees only its own panels.
         self.panel_rect = None;
+        self.panel_shown = true;
         self.footer_slot = None;
         self.inherited_mut().values.set(InBar(false));
         self.inherited_mut().values.set(PressKeepsFocus(false));
@@ -1099,6 +1102,7 @@ impl Env {
                 ink: Ink::default(),
                 surface: SurfaceKind::Background,
                 panel_rect: None,
+                panel_shown: true,
                 size: ControlSize::Md,
                 glyphs: GlyphRole::Control,
                 enabled: true,

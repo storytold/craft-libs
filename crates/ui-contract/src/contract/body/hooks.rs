@@ -20,7 +20,7 @@ use super::{BodyHooks, BodyView};
 use crate::contract::cx::CxCore;
 use crate::contract::cx::{BodyCx, BodyOwner, RegionShare};
 use crate::contract::label::{self, LabelIn};
-use crate::contract::overlay::{Anchor, Place};
+use crate::contract::overlay::{Anchor, Opener, Place, fits_by_panel};
 use crate::contract::run::{Measuring, ShapeHooks, ShowAt};
 use crate::contract::{Container, ContainerProps, Cx, DragBand, Gap, Internal, Mount, PartsCx, Resolved, Scroll, SetPosition, Sizing, ValueOf};
 use crate::layout::{self};
@@ -309,7 +309,7 @@ impl BodyHooks<'_> {
 
     fn host_in(&mut self, props: &ContainerProps, at: crate::contract::run::HostCx<'_>) -> Box<dyn crate::contract::run::Host> {
         let moving = overlay_of(props).filter(|overlay| overlay.movable).and_then(|_| self.mode.running_move(at.ui.ctx(), at.id));
-        let resolved = panel_anchored(props, at.env.panel_rect);
+        let resolved = panel_anchored(props, at.ui.ctx(), at.env);
         let props = resolved.as_ref().unwrap_or(props);
         let sized = self.body_sized(props, at.size);
         let mounted = crate::contract::mount::host(sized.as_ref().unwrap_or(props), &at, self.open, at.label, moving);
@@ -361,6 +361,8 @@ impl BodyHooks<'_> {
     }
 
     fn extent_in(&mut self, props: &ContainerProps, ui: &Ui, env: &Env, at: ShowAt, id: Id, scx: &StyleCx<'_>) -> Vec2 {
+        let anchored = on_panel_of(props, ui.ctx(), env);
+        let props = anchored.as_deref().unwrap_or(props);
         self.room = self.mount_room(props, (ui, env), id, at, scx.tokens);
         self.given = self.given_axes(props, env, at, None);
         self.fixed_height = self.fixed_height(props, at);
@@ -1038,6 +1040,9 @@ impl BodyHooks<'_> {
     /// Whether the stage only peeks (a peek or a measuring pass), which the rest of the step needs too.
     fn read_before_open(&mut self, stage: &mut MemoryStage, id: Id, env: &Env) -> bool {
         let ctx = stage.ctx().clone();
+        if let Some(anchored) = on_panel_of(&self.props, &ctx, env) {
+            self.props = anchored;
+        }
         // A header the OS title bar stands for is gone in a window whose frame the OS draws: every later step and
         // region reads the props without it.
         if let Mount::Viewport { spec, .. } = &self.props.mount
@@ -1730,17 +1735,26 @@ fn body_ui(run: &BodyRun<'_>, parent: &mut Ui, at: Rect) -> Box<Ui> {
     body_ui
 }
 
-/// `props` with every `Anchor::Panel` of its layer (the place's and each opener's) turned into `panel_rect`, the rect of
-/// the panel the container's caller runs in, in that caller's layer space, which is the opener's: the host places the
-/// layer from it as from any rect anchor. `None` when nothing names `Anchor::Panel` or no panel encloses the caller;
-/// the variant then hangs from the opener's rect (`resolve_anchor`). `Opener::new` sees only the opener's response,
-/// so this is the first step that holds both the layer's overlay and the caller's env.
-fn panel_anchored(props: &ContainerProps, panel_rect: Option<Rect>) -> Option<ContainerProps> {
-    let panel = panel_rect?;
+/// `props` with every `Anchor::Panel` of its layer (the place's and each opener's) turned into the rect of the panel the
+/// container's caller runs in (`env`, the caller's), in that caller's layer space, which is the opener's: the host places
+/// the layer from it as from any rect anchor. An opener with no anchor of its own takes the place's `Panel`
+/// (`opener_anchor`), which as a rect would leave the layer at the opener. An opener whose caller no panel encloses, or
+/// whose panel leaves the layer no room beside it (`fits_by_panel`), takes its own rect (`Anchor::Response`) instead.
+/// `None` when nothing changes. `Opener::new` sees only the opener's response, so this is the first step that holds both
+/// the layer's overlay and the caller's env.
+fn panel_anchored(props: &ContainerProps, ctx: &Context, env: &Env) -> Option<ContainerProps> {
     let overlay = overlay_of(props)?;
-    let named = matches!(&overlay.place, Place::Anchored { anchor: Anchor::Panel, .. })
-        || overlay.opener.as_ref().is_some_and(|opener| std::iter::once(opener).chain(&opener.others).any(|one| one.anchor == Some(Anchor::Panel)));
-    if !named {
+    let placed = matches!(&overlay.place, Place::Anchored { anchor: Anchor::Panel, .. });
+    let on_panel = |opener: &Opener| match &opener.anchor {
+        Some(anchor) => *anchor == Anchor::Panel,
+        None => placed,
+    };
+    let opened = overlay.opener.as_ref().is_some_and(|opener| std::iter::once(opener).chain(&opener.others).any(on_panel));
+    if !placed && !opened {
+        return None;
+    }
+    let panel = env.panel_rect.filter(|panel| fits_by_panel(ctx, env, overlay, *panel));
+    if panel.is_none() && !opened {
         return None;
     }
     let mut resolved = props.clone();
@@ -1748,21 +1762,32 @@ fn panel_anchored(props: &ContainerProps, panel_rect: Option<Rect>) -> Option<Co
         Mount::Layer(overlay) | Mount::Viewport { fallback: overlay, .. } => overlay,
         _ => return None,
     };
-    if let Place::Anchored { anchor, .. } = &mut overlay.place
+    if let (Some(panel), Place::Anchored { anchor, .. }) = (panel, &mut overlay.place)
         && *anchor == Anchor::Panel
     {
         *anchor = Anchor::Rect(panel);
     }
-    let to_rect = |anchor: &mut Option<Anchor>| {
-        if *anchor == Some(Anchor::Panel) {
-            *anchor = Some(Anchor::Rect(panel));
+    let to_rect = |opener: &mut Opener| {
+        if on_panel(opener) {
+            opener.anchor = Some(panel.map_or(Anchor::Response, Anchor::Rect));
+            opener.on_panel = panel.is_some();
+            opener.panel_shown = env.panel_shown;
         }
     };
     if let Some(opener) = &mut overlay.opener {
-        to_rect(&mut opener.anchor);
-        opener.others.iter_mut().for_each(|other| to_rect(&mut other.anchor));
+        to_rect(opener);
+        opener.others.iter_mut().for_each(to_rect);
+        opener.names_panel = true;
     }
     Some(resolved)
+}
+
+/// [`panel_anchored`] for the steps that read and measure the container, whose caller's env is `env`: they take the
+/// least width and the room the layer has beside its panel, as the host places it.
+// Not inlined: the callers' frames stay on the stack while a body is measured, and the props would take room in them.
+#[inline(never)]
+fn on_panel_of(props: &ContainerProps, ctx: &Context, env: &Env) -> Option<Arc<ContainerProps>> {
+    panel_anchored(props, ctx, env).map(Arc::new)
 }
 
 struct BodyFacts<'p> {
@@ -1836,11 +1861,13 @@ impl BodyHooks<'_> {
         if real {
             register_instances(&ctx, props, id, window);
         }
+        let shown = rect.intersect(ui.clip_rect()).is_positive();
         let region_env = env.derive(|scoped| {
             self.scope_regions(scoped, props, core, window, values, real);
             scoped.surface = SurfaceKind::under(surface, scoped.surface);
             if surface == Some(SurfaceKind::Panel) {
                 scoped.panel_rect = Some(rect);
+                scoped.panel_shown = shown;
             }
         });
         // The size and glyph role the container gives its children reach every region: header, body, end region and

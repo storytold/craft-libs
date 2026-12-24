@@ -120,6 +120,23 @@ pub(crate) fn screen_for(ctx: &Context, env: &Env, overlay: &Overlay) -> Rect {
     region_for(env, overlay).map_or(safe, |region| region.intersect(safe))
 }
 
+/// Whether a layer of `overlay`, opened in `env`, has room on its side of the rect `panel` of its opener's panel or on
+/// the opposite one: its least size and the size it opens at, and no less than a popup's least width and three controls'
+/// height. `panel` is in the opener's layer space. A layer with no opener has no other rect to hang from.
+pub(crate) fn fits_by_panel(ctx: &Context, env: &Env, overlay: &Overlay, panel: Rect) -> bool {
+    let (Some(first), Place::Anchored { side, .. }) = (&overlay.opener, &overlay.place) else { return true };
+    let to_screen = areas::layer_to_screen(ctx, first.layer);
+    let (panel, overlay) = (to_screen * panel, overlay.in_screen(to_screen));
+    let bounds = within_bounds(&overlay, screen_for(ctx, env, &overlay));
+    let popup = egui::Vec2::new(env.tokens.size.popup_min, 3.0 * env.tokens.size.control.md);
+    let least = overlay.size_limits.min.max(overlay.sized_by_body().size.unwrap_or_default()).max(popup);
+    if matches!(side, Side::Below | Side::Above) {
+        (panel.top() - bounds.top()).max(bounds.bottom() - panel.bottom()) >= least.y
+    } else {
+        (panel.left() - bounds.left()).max(bounds.right() - panel.right()) >= least.x.max(overlay.least_width(panel.width()))
+    }
+}
+
 impl Overlay {
     /// The overlay as a layer opened in `env` shows: a modal or window layer contained in an embedded shell's region
     /// may take the whole region, since the region is what the host has to give; a popup kept in a [`PopupRegion`]

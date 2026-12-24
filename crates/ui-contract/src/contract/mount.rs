@@ -16,6 +16,7 @@ use crate::runtime::motion::{self, Presence};
 use crate::runtime::overlay::CloseReason;
 use crate::runtime::windows::{self, ViewportOpen, WindowSpec};
 use craft_behavior::ScopeKind;
+use craft_behavior::overlay::MinWidth;
 use egui::{Id, Pos2, Rect, Ui, Vec2};
 
 /// The host a mount chose, and whether it shows the container fading out.
@@ -238,6 +239,11 @@ impl Host for LayerHost {
         // A resizable layer with a default size is placed by it until the user or the caller sizes it.
         let region = overlay::region_for(env, &self.overlay);
         let mut overlay = self.overlay.opened_in(env);
+        // The panel can move while the view that shows the layer keeps its room, and the env's key leaves the panel's
+        // rect out, so a record of the view is not replayed while the layer is open.
+        if overlay.opener.as_ref().is_some_and(|opener| opener.names_panel) {
+            crate::runtime::replay::note_unsettled(&ctx);
+        }
         // The caller's placement, float position and bounds are in the parent's layer space; the layer is placed, and
         // its body moves and resizes it, in screen space. The body's reports go back to the parent's space.
         let to_screen = areas::layer_to_screen(&ctx, parent.layer_id());
@@ -282,6 +288,11 @@ impl Host for LayerHost {
             placement.size = Some(size.into());
         }
         if let Some(pos) = placement.pos {
+            // A float takes the width of an anchor below which it hangs (`Overlay::least_width`). One moved off its
+            // opener's panel keeps the least width it had there.
+            if overlay.min_width == MinWidth::Anchor && overlay.opener.as_ref().is_some_and(|opener| opener.on_panel) {
+                overlay.min_width = MinWidth::Points(overlay::anchor_floor(&overlay));
+            }
             overlay.place = Place::Float(FloatPlace::at(Pos2::from(pos)));
         }
         // The opening height holds a layer sized from its content; one the user or the caller sized keeps that size.
