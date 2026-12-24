@@ -74,6 +74,8 @@ pub struct ColumnBarStyle {
     pub fill_alt: StyleColor,
     /// Each column's percentage: `text.normal`.
     pub label: StyleColor,
+    /// The corners of the bar's outline.
+    #[style(closed = "the columns' fills have square corners, which would stand outside a rounder outline")]
     radius: CornerRadius,
     /// How far from a divider the pointer still grabs it.
     pub grab: f32,

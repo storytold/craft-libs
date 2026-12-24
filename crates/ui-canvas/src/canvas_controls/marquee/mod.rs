@@ -97,7 +97,9 @@ pub struct Run {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct MarqueeStyle {
+    /// Padding, the least size and the gap between parts.
     #[style(metrics)]
+    #[style(closed = "it is shown over the whole canvas and draws where the view puts the document")]
     metrics: Metrics,
     /// The band's line and the halo of an outline being drawn.
     pub light: StyleColor,

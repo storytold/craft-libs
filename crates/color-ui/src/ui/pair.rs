@@ -143,6 +143,7 @@ pub struct SwatchPairStyle {
     /// The light line just inside a well's edge, so any colour reads against the surface.
     pub mark: StyleColor,
     /// A swatch's look, for the lines that stand out from a ring well's colour.
+    #[style(closed = "it is the swatch's own style; an `Adjust` of `SwatchStyle` changes both")]
     swatch: SwatchStyle,
     /// The No Color well's fill: the paint chip's.
     pub none_fill: StyleColor,

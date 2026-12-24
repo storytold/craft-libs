@@ -11,7 +11,8 @@ const MIN_SIDE: f32 = 30.0;
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct CornerStyle {
-    #[style(metrics)]
+    /// The control takes its canvas's rect.
+    #[style(metrics, closed = "it is shown over the whole canvas and draws where the view puts the document")]
     pub(super) metrics: Metrics,
     /// The widget's diameter.
     pub widget: f32,
@@ -20,6 +21,7 @@ pub struct CornerStyle {
     /// How far from a widget's centre a press takes it: change it with `widget`.
     pub reach: f32,
     /// The least distance inside a corner: [`CornerWidgets::INSET`](super::CornerWidgets::INSET).
+    #[style(closed = "a host that hit-tests the widgets itself reads `CornerWidgets::INSET`")]
     pub(super) inset: f32,
     /// The shortest side, on the screen, whose corners show widgets.
     pub min_side: f32,

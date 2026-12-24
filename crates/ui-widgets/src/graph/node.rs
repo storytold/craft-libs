@@ -37,7 +37,11 @@ pub struct NodeStyle {
     /// The surface: fill, border and corners.
     #[style(surface)]
     pub surface: SurfaceLook,
+    /// The type role of the title, in a row `title_height` high or the kind's header band.
+    #[style(closed = "the text has no `TextLook` yet, by which an app changes its type and ink together")]
     role: TypeRole,
+    /// A port's dot: its diameter, its fill in each state and its edge colour. The edge is always `stroke.thin` wide.
+    #[style(closed = "the node is clipped to the port size of the same tokens; a `TokenAdjust` changes both")]
     handle: HandleLook,
     /// How far from a port's centre a press or drop still reaches it.
     pub reach: f32,
@@ -77,7 +81,8 @@ pub struct DimmedLook {
     pub title: StyleColor,
     /// The footer's caption: `text.muted`, moved to read on the veiled surface.
     pub footer: StyleColor,
-    /// The accent edge of a selected node, which is how the graph shows the node the keys are on.
+    /// The accent edge of a selected node, which is how the graph shows the node the keys are on. Closed: the node paints
+    /// it from `NodeStyle::ring`, which is open.
     ring: StyleColor,
     /// The edge of a failed node: `status.bad.solid`, moved to show on the veiled surface.
     pub failed: StyleColor,

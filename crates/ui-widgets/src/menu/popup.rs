@@ -28,9 +28,12 @@ use std::sync::Arc;
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct MenuStyle {
+    /// No padding beyond the container's, and no least size.
     #[style(metrics)]
+    #[style(closed = "a submenu hangs `pad` from its row, the padding of the menu's container; a `TokenAdjust` changes both")]
     metrics: Metrics,
     /// The padding of the popup around the rows.
+    #[style(closed = "the menu's container pads the rows by the same token; a `TokenAdjust` changes both")]
     pad: f32,
 }
 

@@ -413,6 +413,7 @@ pub struct GalleryTileStyle {
     pub gap: f32,
     /// The picture's height at each thumbnail size, small, medium and large (`size.thumb.sm`, `md`, `lg`), as `thumb`
     /// sizes it.
+    #[style(closed = "it is the height the pictures measure; an `Adjust` of `PictureStyle` changes both")]
     thumbs: [f32; 3],
 }
 
@@ -562,6 +563,7 @@ pub struct GalleryStyle {
     /// The least height of a button in a strip shorter than three rows: a small control's.
     pub least_button: f32,
     /// Between the rows of a ribbon's body.
+    #[style(closed = "the ribbon stacks its rows with the same gap; a `TokenAdjust` changes both")]
     row_gap: f32,
 }
 

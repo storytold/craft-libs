@@ -47,6 +47,7 @@ pub struct TableStyle {
     #[style(focus)]
     pub focus: FocusLook,
     /// The width of the leading label column (`label_chip_column`): a row's chip slot and the gap after it.
+    #[style(closed = "it is the rows' `sizes.icon` and `sizes.gap` of `ListRowStyle`, which are open")]
     chip_column: f32,
 }
 

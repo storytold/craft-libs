@@ -115,7 +115,9 @@ impl TipFalloff {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct FalloffPreviewStyle {
+    /// Padding, the least size and the gap between parts.
     #[style(metrics)]
+    #[style(closed = "it is shown over the whole canvas and draws where the view puts the document")]
     metrics: Metrics,
     /// The preview's colour at its centre, unless the app gives one: `status.bad.solid`, faded.
     pub tint: StyleColor,

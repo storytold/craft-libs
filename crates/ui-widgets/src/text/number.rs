@@ -310,13 +310,18 @@ pub struct NumberStyle {
     /// The unit shown after the number, inside the box.
     #[style(text)]
     pub unit: TextLook,
-    /// The field look the adornments are placed by; `surface` and `metrics` are its own.
+    /// The field look the adornments are placed by.
+    #[style(
+        closed = "`metrics` has the padding and the gap the adornments keep; their sizes are the field's, and an `Adjust` of `FieldStyle` changes both"
+    )]
     field: FieldStyle,
     /// The colour of the inside label's glyph, a scrub handle.
     pub handle: Stateful<StyleColor>,
-    /// The ink of the split face's two runs.
+    /// The ink of a split face's two runs ([`NumberFace::SplitFraction`]): `accent.text`.
+    #[style(closed = "the text has no `TextLook` yet, by which an app changes its type and ink together")]
     face_ink: Stateful<StyleColor>,
-    /// The ink of the readout face's run.
+    /// The ink of a readout's run ([`NumberFace::Readout`]): `text.normal`.
+    #[style(closed = "the text has no `TextLook` yet, by which an app changes its type and ink together")]
     readout_ink: Stateful<StyleColor>,
     /// The fill of a readout's well, where the field's surface has none of its own: `surface.sunken`.
     pub well: Stateful<StyleColor>,
@@ -324,6 +329,7 @@ pub struct NumberStyle {
     /// padding makes the cell wider.
     pub cell: f32,
     /// The popup slider track length between the centres of the end thumbs.
+    #[style(closed = "the popup shows a `Slider`; an `Adjust` of its `SliderStyle` changes both")]
     popup_slider_travel: f32,
 }
 

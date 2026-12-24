@@ -765,6 +765,8 @@ pub struct LinedScriptStyle {
     /// The scroll bars along the takes and the rows. `min_thumb` only draws: a drag takes the thumb at the least length
     /// the tokens give.
     pub bar: ScrollBarLook,
+    /// The corners of the take number boxes and of the outline round a setup's thumbnail.
+    #[style(closed = "a thumbnail's plate and picture keep their own corners, so the outline would leave them")]
     radius: CornerRadius,
 }
 

@@ -171,7 +171,9 @@ fn run(text: &str, role: TypeRole, title_scale: f32) -> TextRun<'_> {
     if role == TypeRole::Title { run.size_scale(title_scale) } else { run }
 }
 
+/// The style of the layer a card shown over a body sits in.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
+#[style(closed = "a wrapper that only places the card, whose look is `StatusCardStyle`")]
 struct StatusHostStyle {
     #[style(metrics)]
     metrics: Metrics,

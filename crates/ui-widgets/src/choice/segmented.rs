@@ -482,6 +482,8 @@ pub struct SegmentStyle {
     /// The icon of an icon-only segment, in the word's ink.
     #[style(icon)]
     pub icon: IconLook,
+    /// The sizes the shared button face takes.
+    #[style(closed = "the sizes of a stacked face and of a trailing arrow, which a segment has none of")]
     face: FaceLook,
     /// The side of a marked segment's modified dot.
     pub mark: f32,

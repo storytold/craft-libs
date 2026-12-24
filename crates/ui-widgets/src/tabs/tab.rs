@@ -201,7 +201,7 @@ pub struct Sizes {
     pub middle: bool,
     /// The label centred across the tab's width and, where the shown tab is underlined, the underline across the whole
     /// tab: an even or fill text tab ([`TabWidth::Even`](super::TabWidth::Even), [`TabWidth::Fill`](super::TabWidth::Fill)),
-    /// and an icon tab that has no icon to show.
+    /// and an icon tab that has no icon to show. Closed: the strip gives such tabs one width by the same kind and `TabWidth`.
     centred: bool,
 }
 
@@ -278,13 +278,16 @@ pub struct TabStyle {
     pub sizes: Sizes,
     /// Document tabs in [`DocumentTabLook::Shrinking`](super::DocumentTabLook::Shrinking): a name capped at
     /// `MAX_NAME_DIGITS` digits' width, a readable prefix at their least, and the marker dot for a modified tab.
+    #[style(closed = "the strip fits its tabs by the same `DocumentTabLook`, which an app sets")]
     shrinking: bool,
     /// A label too long for the tab is clipped at its edge, as panel tabs that shrink to their first letters are
     /// in most looks ([`PanelTabLook::clips_label`]), instead of ending in an ellipsis.
     pub clips: bool,
     /// A tab shrunk to its least letters keeps room for an ellipsis after them ([`PanelTabLook::least_ellipsis`]).
+    #[style(closed = "a closable panel tab narrows to letters of its own; an app sets the `PanelTabLook`")]
     least_ellipsis: bool,
     /// How many of the title's first letters the tab shows at its least ([`PanelTabLook::least_letters`]).
+    #[style(closed = "a closable panel tab narrows to letters of its own; an app sets the `PanelTabLook`")]
     least_letters: usize,
     /// Document tabs in [`DocumentTabLook::Semibold`](super::DocumentTabLook::Semibold): the label and its `*` in the
     /// role's semibold face, the [`TypeRole::TabTitle`] role for a tab that is not large unless the app's

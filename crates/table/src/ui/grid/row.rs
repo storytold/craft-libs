@@ -12,7 +12,9 @@ use super::{CellAt, GridModel, edges};
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct GridRowStyle {
+    /// Padding, the least size and the gap between parts.
     #[style(metrics)]
+    #[style(closed = "the sheet lays out its rows and cells")]
     metrics: Metrics,
     /// The fill of every cell, under its tint: `surface.background`.
     pub background: StyleColor,

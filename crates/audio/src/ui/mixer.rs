@@ -664,6 +664,8 @@ pub struct StripNameStyle {
     /// Padding around the name and the least size: none.
     #[style(metrics)]
     pub metrics: Metrics,
+    /// The longest an upward name stands before it elides.
+    #[style(closed = "the strip keeps an upward name's room from the same token; a `TokenAdjust` changes both")]
     most: f32,
     /// The name of a strip that is not audible: `text.muted`.
     pub muted: StyleColor,

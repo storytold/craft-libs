@@ -24,9 +24,11 @@ pub struct GraphScaleStyle {
     /// The range's high and low values; its type also sets the curves' names in the legend.
     #[style(text)]
     pub end: TextLook,
-    /// The inks of the dimensions in order, as the graph draws its curves (`GraphInks`).
+    /// The inks of the dimensions in order, as the graph draws its curves.
+    #[style(closed = "the legend takes the inks of the graph beside it: change `GraphEditorStyle::dimensions` app-wide or in a scope")]
     dimensions: [StyleColor; 4],
     /// The control height, which the graph beside the scale counts its height in (`inline_plot`).
+    #[style(closed = "the graph beside the scale counts its height in the same token; a `TokenAdjust` changes both")]
     control: f32,
     /// Between the legend's names.
     pub gap: f32,

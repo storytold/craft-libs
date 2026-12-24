@@ -103,7 +103,8 @@ pub struct HistogramStyle {
     pub transfer: Color32,
     /// The colour of the quarter guides' labels: `text.muted`.
     pub guide_label: StyleColor,
-    /// The height of the label row under the plot: a caption row with [`QuarterGuides::Labelled`], else none.
+    /// The height of the label row under the plot: a control's with [`QuarterGuides::Labelled`], else none.
+    #[style(closed = "the least height in `metrics` holds the plot and this row; a `TokenAdjust` changes both")]
     label_row: f32,
     /// Over the bins outside the kept range: `surface.scrim`.
     pub scrim: Color32,

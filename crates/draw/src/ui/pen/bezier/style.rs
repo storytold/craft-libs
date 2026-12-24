@@ -8,7 +8,8 @@ use craft_ui::style::{ComponentStyle, FocusLook, HandleLook, StyleColor, StyleCx
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct BezierStyle {
-    #[style(metrics)]
+    /// The control takes its canvas's rect.
+    #[style(metrics, closed = "it is shown over the whole canvas and draws where the view puts the document")]
     metrics: Metrics,
     /// The outline of a path that has no colour of its own, and the fill of a selected anchor and of a solid handle end.
     pub line: StyleColor,

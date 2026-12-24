@@ -105,6 +105,7 @@ pub struct PresetPickerStyle {
     pub surface: SurfaceLook,
     /// No padding of its own: the face carries the field's.
     #[style(metrics)]
+    #[style(closed = "the face over the whole field carries the field's padding and size")]
     metrics: Metrics,
     /// The focus ring.
     #[style(focus)]

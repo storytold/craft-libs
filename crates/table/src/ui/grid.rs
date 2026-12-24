@@ -123,7 +123,9 @@ pub struct CellGridStyle {
     /// The surface: fill, border and corners.
     #[style(surface)]
     pub surface: SurfaceLook,
+    /// Padding, the least size and the gap between parts.
     #[style(metrics)]
+    #[style(closed = "the padding holds the headers and the outline bands, which `sheet` and `OutlineBandStyle` size")]
     metrics: Metrics,
     /// The sizes of the row and column headers at 100 % zoom.
     pub sheet: SheetMetrics,

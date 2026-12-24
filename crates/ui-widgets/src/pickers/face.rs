@@ -40,6 +40,10 @@ pub struct SelectFaceStyle {
     /// The gap between the thumbnail and its caption: `gap.tight`.
     pub caption_gap: f32,
     /// The field look the chevron is placed by.
+    /// The field look the text and the glyphs are placed by.
+    #[style(
+        closed = "`metrics`, `chevron` and `mark` set its gap and glyph; an `Adjust` of `FieldStyle` sets the length a fitted box without an `ideal_width` stops at"
+    )]
     field: FieldStyle,
     /// The field look a mark is placed by: its glyph at `size.icon.md`, the size of the icons beside it in an app's
     /// header, where the chevron keeps the control's glyph size.

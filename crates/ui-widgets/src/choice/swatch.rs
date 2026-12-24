@@ -138,8 +138,12 @@ pub struct SwatchStyle {
     /// The side of an icon cell's glyph: `size.icon.sm`, cut to the well.
     pub glyph: f32,
     /// The checkerboard behind a translucent colour: the colours of its corners and its other cells.
+    #[style(
+        closed = "the well draws its checkerboard from the same tokens, and this only picks the inks that read on it; a `TokenAdjust` changes both"
+    )]
     checker: [StyleColor; 2],
     /// The mixed well's colour, which `inner_edge` contrasts with.
+    #[style(closed = "the mixed well is drawn from the same token, and this only picks the inks that read on it; a `TokenAdjust` changes both")]
     mixed: StyleColor,
     /// The size of a [`SwatchShape::Bar`] well: `size.stroke.heavy` wide, `size.icon.md` high.
     pub bar: Vec2,

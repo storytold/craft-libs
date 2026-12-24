@@ -117,13 +117,19 @@ pub struct TitleFaceStyle {
     /// The room on each side of the title's text and the title's height, as [`MenuTitleLook`] and [`MenuTitlePad`] set them.
     #[style(metrics)]
     pub metrics: Metrics,
+    /// The focus ring of a title on its own.
     #[style(focus)]
+    #[style(closed = "the bar rings its titles with `MenuBarStyle::focus`")]
     focus: FocusLook,
     /// The title, in the type of [`MenuTitleRole`]: `text.normal`, and the command highlight's ink on the active title.
     #[style(text)]
     pub text: TextLook,
+    /// The icon look the shared button face takes.
     #[style(icon)]
+    #[style(closed = "a title shows no icon")]
     icon: IconLook,
+    /// The gaps and extra sizes the shared button face takes.
+    #[style(closed = "a title is one word with nothing beside it")]
     face: FaceLook,
 }
 

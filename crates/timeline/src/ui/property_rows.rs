@@ -931,6 +931,7 @@ impl RowsCollection {
 /// The rows' collection has no look of its own: its rows draw everything.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
+#[style(closed = "it draws nothing, and its lanes line up with the time axis around it, which doesn't read it")]
 pub struct RowsCollectionStyle {
     #[style(metrics)]
     metrics: Metrics,
@@ -977,6 +978,7 @@ impl Collection for RowsCollection {
 #[non_exhaustive]
 pub struct RowItemStyle {
     #[style(metrics)]
+    #[style(closed = "the rows and the controls over them are placed from the tokens before a row's style is read; a `TokenAdjust` changes both")]
     metrics: Metrics,
     /// The row's name. Its ink only: a name is set in the label role and a heading in its own.
     #[style(text)]

@@ -150,6 +150,7 @@ pub struct OverviewStyle {
     /// The overview's height.
     pub height: f32,
     /// The shortest the window box gets, the scroll part's least thumb, so the box and its hit zones agree.
+    #[style(closed = "the scroll part takes its presses by the same token; a `TokenAdjust` changes both")]
     min_thumb: f32,
 }
 

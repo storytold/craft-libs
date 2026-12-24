@@ -9,7 +9,11 @@ use super::CompareTile;
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct CompareTileStyle {
-    #[style(metrics)]
+    /// The tile takes the rect the comparison gives it.
+    #[style(
+        metrics,
+        closed = "the comparison gives the tile its rect, and the tile lays its picture and caption out in it before the style resolves"
+    )]
     metrics: Metrics,
     /// The veil over a rejected picture (`surface.scrim`).
     pub veil: StyleColor,

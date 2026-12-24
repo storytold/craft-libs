@@ -161,7 +161,9 @@ pub fn bands((rows, columns): (u8, u8), headings: bool, zoom: f32, lane_size: f3
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct OutlineBandStyle {
+    /// Padding, the least size and the gap between parts.
     #[style(metrics)]
+    #[style(closed = "the bands lie where the sheet's geometry puts them")]
     metrics: Metrics,
     /// The focus ring.
     #[style(focus)]

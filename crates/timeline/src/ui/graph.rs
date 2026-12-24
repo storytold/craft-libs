@@ -508,7 +508,8 @@ pub struct GraphEditorStyle {
     pub button: f32,
     /// The plot's height where the editor is shown in a flow rather than over a given rect.
     pub plot: f32,
-    /// The control height, which an inline plot's height counts in ([`inline_plot`]).
+    /// The control height, which an inline plot's height counts in ([`inline_plot`]) and the time lines are spaced by.
+    #[style(closed = "the scale beside an inline graph counts its height in the same token; a `TokenAdjust` changes both")]
     control: f32,
     /// The side of a key's square, and the diameter of a handle's dot. The value range stands as much further inside the
     /// plot as an app enlarged them, so the keys at its ends stay in the plot.

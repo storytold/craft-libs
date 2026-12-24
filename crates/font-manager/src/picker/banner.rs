@@ -29,6 +29,7 @@ pub struct FontPreviewBannerStyle {
     /// Between the name and the sample: `space.gap.tight`.
     pub gap: f32,
     /// The name's line: the caption role's line height.
+    #[style(closed = "the name is set in the caption role, whose line height this is; a `TokenAdjust` changes both")]
     name_line: f32,
     /// The name's ink: `text.faint`.
     pub name: StyleColor,

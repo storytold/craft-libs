@@ -37,7 +37,9 @@ const PRODUCTIVITY_GAP_RATIO: f32 = 1.5;
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct PageMetricsStyle {
+    /// The padding and the least size.
     #[style(metrics)]
+    #[style(closed = "it is shown at no size: the page view reads its spacing alone")]
     metrics: Metrics,
     /// Between pages, and between rows.
     pub gap: f32,
@@ -150,6 +152,7 @@ impl Component for PageMetrics {
 /// The style of the page pictures: they paint the pictures the source renders and nothing of their own.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
+#[style(closed = "the pictures are painted on their page frames, whatever the style says")]
 pub struct PagePicturesStyle {
     #[style(metrics)]
     metrics: Metrics,

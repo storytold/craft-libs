@@ -111,6 +111,7 @@ craft_ui::words! {
 #[non_exhaustive]
 pub struct TrimMonitorStyle {
     #[style(metrics)]
+    #[style(closed = "the drag area is shown over the pictures' own rects")]
     metrics: Metrics,
     #[style(focus)]
     focus: FocusLook,

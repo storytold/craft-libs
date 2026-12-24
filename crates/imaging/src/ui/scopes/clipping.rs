@@ -207,7 +207,9 @@ impl Component for ClipWarning<'_> {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct ClippingOverlayStyle {
+    /// The padding and the least size.
     #[style(metrics)]
+    #[style(closed = "it is shown at the canvas's rect and paints in document units, whatever the padding and the least size say")]
     metrics: Metrics,
     /// The colour drawn over a pixel by its channels: `data.red`, `data.green` and `data.blue` added, `data.scope` for none.
     inks: ChannelInks,

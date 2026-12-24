@@ -79,7 +79,9 @@ fn thumb_of(bar: PartKey) -> PartRef {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct ScrollbarsStyle {
+    /// Padding, the least size and the gap between parts.
     #[style(metrics)]
+    #[style(closed = "the bars lie along the edges of the whole canvas")]
     metrics: Metrics,
     /// The tracks, thumbs and thickness of the two bars. Under document chrome a thumb is three quarters of its bar,
     /// whatever `thumb_width` says.

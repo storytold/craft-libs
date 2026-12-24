@@ -123,6 +123,7 @@ pub struct RailFooter {
 
 /// The style of a tool rail: it paints its chrome surface and takes its spacing from the body gap its props name.
 #[derive(Clone, Debug, Default, PartialEq, ComponentStyle)]
+#[style(closed = "the dock sizes the rail's column and its steps from the tokens its buttons read; a `TokenAdjust` changes them all")]
 #[non_exhaustive]
 pub struct ToolRailStyle {
     /// Padding, the least size and the gap between parts.

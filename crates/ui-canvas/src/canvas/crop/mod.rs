@@ -58,7 +58,9 @@ const SWAP: Chord = Chord::plain(Key::X);
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct CropStyle {
+    /// Padding, the least size and the gap between parts.
     #[style(metrics)]
+    #[style(closed = "it is shown over the whole canvas and draws where the view puts the document")]
     metrics: Metrics,
     /// The frame line, corner brackets and edge bars: the white of the handles on the document.
     pub line: StyleColor,
@@ -69,6 +71,7 @@ pub struct CropStyle {
     /// The composition guide lines: an opaque light grey that reads on grey, black and white alike.
     pub guide: StyleColor,
     /// The theme's canvas colour: the shield matches it on a canvas whose pasteboard takes the theme's colour.
+    #[style(closed = "the shield takes the colour of the canvas under it: change `CanvasStyle::surface` app-wide or in a scope")]
     canvas: StyleColor,
     /// The line of a frame the binding refuses.
     pub invalid: StyleColor,

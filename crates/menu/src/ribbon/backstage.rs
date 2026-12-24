@@ -252,6 +252,7 @@ impl Navigation {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, ComponentStyle)]
+#[style(closed = "a plain wrapper of the side menu's rows, which are buttons with their own style")]
 struct NavigationStyle {
     #[style(metrics)]
     metrics: Metrics,

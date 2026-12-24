@@ -143,6 +143,7 @@ pub struct ShortcutTableStyle {
     #[style(metrics)]
     pub metrics: Metrics,
     /// A group header: a heading row, which places the disclosure the table declares.
+    #[style(closed = "it only places the headers' disclosures; an `Adjust` of `ListRowStyle` changes the headers and this alike")]
     header: ListRowStyle,
 }
 
@@ -294,7 +295,9 @@ impl Collection for ShortcutTable<'_> {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct CommandRowStyle {
+    /// Padding and the least size.
     #[style(metrics)]
+    #[style(closed = "the table lays out its rows and their cells")]
     metrics: Metrics,
     /// The command's name, and the keys of a fixed row.
     #[style(text)]
@@ -303,6 +306,7 @@ pub struct CommandRowStyle {
     #[style(text)]
     pub dim: TextLook,
     /// The row and control height.
+    #[style(closed = "the table lays out its rows from the same control height; a `TokenAdjust` changes both")]
     height: f32,
     /// Between a cell's edges and the command's name, or a fixed row's keys.
     pub pad: f32,
@@ -311,6 +315,8 @@ pub struct CommandRowStyle {
     /// The side of the conflict mark and of the command's icon, at most the row's height.
     pub icon: f32,
     /// One step of a tree's indent, as a menu row's.
+    /// A level of a tree's indent, as a menu row's.
+    #[style(closed = "the commands step in with their group headers; an `Adjust` of `ListRowStyle` changes both")]
     indent: f32,
 }
 

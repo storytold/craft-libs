@@ -35,7 +35,8 @@ pub(super) fn area(snapshot: &Snapshot) -> MonitorArea {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct CaptureStyle {
-    #[style(metrics)]
+    /// No padding: the window covers its monitor and the view the window.
+    #[style(metrics, closed = "the window covers its monitor and the view the window, which no metric changes")]
     metrics: Metrics,
     /// The loupe's inner margin, and the space between its pixels and its text.
     pub pad: f32,

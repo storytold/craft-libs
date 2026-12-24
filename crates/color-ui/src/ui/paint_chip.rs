@@ -242,6 +242,7 @@ pub struct PaintChipStyle {
     /// other sizes.
     pub slot: egui::Vec2,
     /// The gap between swatch chips in a row: `space.gap.tight`.
+    #[style(closed = "the row the chips stand in spaces them by the same token; a `TokenAdjust` changes both")]
     swatch_gap: f32,
     /// The largest side a swatch chip takes in a wide row: a rail button at the rail's density.
     pub swatch_most: f32,
@@ -254,6 +255,7 @@ pub struct PaintChipStyle {
     /// The No Color diagonal.
     pub none_mark: StyleColor,
     /// The swatch look the ring is painted with.
+    #[style(closed = "it is the swatch's own style; an `Adjust` of `SwatchStyle` changes both")]
     swatch: SwatchStyle,
     /// The side of the dropdown arrow a chip with [`PopupMark::Menu`] shows after its well.
     pub arrow: f32,

@@ -149,6 +149,8 @@ pub struct LevelPlotStyle {
     pub inks: HistogramInks,
     /// The corners of the plot's background: a control well's.
     pub radius: CornerRadius,
+    /// The text size of the scale's numbers: the caption role's.
+    #[style(closed = "the margins at both sides are made for numbers of this size")]
     font: f32,
     /// The width of a plot that is offered no room, and the plot's height, in points.
     pub height: [f32; 2],

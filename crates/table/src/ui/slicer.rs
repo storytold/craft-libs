@@ -323,7 +323,9 @@ pub struct SlicerTileStyle {
     /// The tile's fill and corners: `accent.fill` while its value is on, `state.hover` while off.
     #[style(surface)]
     pub surface: SurfaceLook,
+    /// Padding and the least size. The slicer's columns and zoom set the size a tile shows at.
     #[style(metrics)]
+    #[style(closed = "the slicer lays out its tiles from the same control height; a `TokenAdjust` changes both")]
     metrics: Metrics,
     /// The focus ring.
     #[style(focus)]

@@ -163,16 +163,29 @@ impl<P> Outcome for DockColumnOutput<P> {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct DockColumnStyle {
+    /// Padding, the least size and the gap between parts.
     #[style(metrics)]
+    #[style(closed = "the dock gives it its rect, and its parts are laid out in the whole of it")]
     metrics: Metrics,
     /// The ring around the chevron or the divider that has keyboard focus.
     #[style(focus)]
     pub focus: FocusLook,
+    /// The docking sizes: the column bar, the group headers, the dividers and the drop bands.
+    #[style(closed = "the dock lays its columns and windows out from the same tokens; a `TokenAdjust` changes both")]
     sizes: DockSizes,
+    /// The padding at the end edge of a tool rail docked at the start: its resize divider reaches into at most half of
+    /// it (`space.pad.control`).
+    #[style(closed = "the rail in the column pads its buttons by the same token; a `TokenAdjust` changes both")]
     rail_end_pad: f32,
     /// The card of a column shown as one ([`card`](DockColumn::card)).
+    #[style(
+        closed = "every column of the dock takes the same card, and the groups paint their own surfaces over it; a `TokenAdjust` changes them all"
+    )]
     card: SurfaceStyle,
     /// The bar across a card's top beside block tabs ([`card_bar_style`]).
+    #[style(
+        closed = "every column of the dock takes the same card, and the groups paint their own surfaces over it; a `TokenAdjust` changes them all"
+    )]
     card_bar: SurfaceStyle,
 }
 

@@ -377,7 +377,8 @@ pub struct TimelineRulerStyle {
     pub band: f32,
     /// The render bar under the body.
     pub render: f32,
-    /// The playhead head's width.
+    /// The width of the pentagon head.
+    #[style(closed = "the view keeps room for the head at a fitted strip's ends from the same token; a `TokenAdjust` changes both")]
     head_width: f32,
     /// The height of the pentagon head (a monitor's, and [`TimelineLook::Video`]'s), from its top edge to its point.
     pub head_height: f32,
@@ -392,25 +393,33 @@ pub struct TimelineRulerStyle {
     /// How far from a snap target a scrub still snaps to it.
     pub reach: f32,
     /// The label row's height.
+    #[style(closed = "it is the line of the caption role, which the labels are set in; a `TokenAdjust` changes both")]
     line: f32,
     /// The [`RulerLook::Music`] row's height: the label line, no thinner than a small icon.
     pub music: f32,
     /// The height of a split-edit bracket: that of an audio edit rises from the marks into the labels when it is higher.
     pub bracket_height: f32,
     /// The marker row along the top under [`MarkerPlacement::InRuler`], as high as the marker strip; none beside.
+    #[style(closed = "it is the height of the marker strip shown in it; an `Adjust` of `MarkerStripStyle` changes both")]
     markers: f32,
     /// How far the markers' hit areas reach below their row, over the work-area bar's top edge.
+    #[style(closed = "the marker strip is shown in the room this adds, and its flags would stand over the work-area bar")]
     marker_reach: f32,
     /// How many label heights apart labelled ticks stand at least.
     pub label_gap: f32,
     /// Under [`TimelineLook::Video`]: the room over the marker row's flags (an empty row a marker strip high and a
     /// small inset, as production's ruler stood under the timecode's room). The other looks don't use it.
     pub marker_inset: f32,
+    /// Under [`TimelineLook::Video`]: the major ticks' length, and the height of the row In and Out shade.
+    #[style(closed = "the label line stands over the ticks in `body`, which keeps its height")]
     tick_depth: f32,
+    /// Under [`TimelineLook::Video`]: between the ticks' lower ends and the render bar.
+    #[style(closed = "the label line stands over the ticks in `body`, which keeps its height")]
     tick_gap: f32,
     /// The app's timeline look is [`TimelineLook::Video`]: the pentagon head on the tick row, In and Out shading the
     /// ticks under the labels' line. Else the head is a triangle at the top over a line through the ruler, and In and
     /// Out shade the whole tick row.
+    #[style(closed = "the rows and colours beside it follow the same look: set `TimelineLook`")]
     video: bool,
 }
 

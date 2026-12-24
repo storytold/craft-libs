@@ -10,7 +10,9 @@ use egui::{Response, Vec2};
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct SplitterStyle {
+    /// Padding, the least size and the gap between parts.
     #[style(metrics)]
+    #[style(closed = "a split area or a dock column draws it over the handle it lays out")]
     metrics: Metrics,
     /// The line between two panes: `line.border` at rest (none with [`SplitterRest::Clear`]), the accent under the pointer.
     pub line: Stateful<StyleColor>,
@@ -18,6 +20,7 @@ pub struct SplitterStyle {
     /// under the pointer.
     pub edge_line: Stateful<StyleColor>,
     /// The line's width: thin at rest, thick under the pointer.
+    #[style(closed = "a column keeps the room beyond its edge for the line from the same token; a `TokenAdjust` changes both")]
     width: Stateful<f32>,
 }
 

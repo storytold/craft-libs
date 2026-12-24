@@ -212,6 +212,7 @@ pub struct MarkerStripStyle {
     /// The bin's glyph while it is hovered or a marker is being dragged: `accent.indicator`.
     pub bin_hot: StyleColor,
     /// Where the names show.
+    #[style(closed = "the strip's height follows it: set `MarkerNames`")]
     names: MarkerNames,
     /// The width of a marker's flag: `size.handle.md`.
     pub flag_width: f32,

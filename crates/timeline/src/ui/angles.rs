@@ -96,6 +96,7 @@ pub struct AngleGridStyle {
     pub chip_margin: f32,
     /// How far the Record chip stands in from the view's top start corner: the regular pad, as a monitor's overlay
     /// controls stand in from its picture area.
+    #[style(closed = "the Record chip is placed by the same token; a `TokenAdjust` changes both")]
     record_inset: f32,
     chip_horizontal_padding: f32,
     /// The corners of the name chips and of the plate behind the Record control.

@@ -464,7 +464,9 @@ pub enum EditorSelectionFill {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct TextEditorStyle {
+    /// The padding and the least size.
     #[style(metrics)]
+    #[style(closed = "the editor is shown at its text's rect, whatever the padding and the least size say")]
     metrics: Metrics,
     /// The fill over selected text: `state.text_selection`, faded under `EditorSelectionFill::ReadThrough`.
     pub selection: StyleColor,

@@ -702,6 +702,7 @@ impl Component for GripBar {
 /// The style of the task bar's layer: the surface comes from the container.
 #[derive(Clone, Debug, Default, PartialEq, ComponentStyle)]
 #[non_exhaustive]
+#[style(closed = "a wrapper that only mounts the bar in a layer")]
 pub struct TaskBarLayerStyle {
     #[style(metrics)]
     metrics: Metrics,

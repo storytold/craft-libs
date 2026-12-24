@@ -61,6 +61,7 @@ pub struct PianoKeysStyle {
     /// A white key's breadth in a horizontal keyboard: a control's height.
     pub breadth: f32,
     /// The height of a name's line: a white key's row at least this tall is named.
+    #[style(closed = "it is the line of the caption role, which the names are set in; a `TokenAdjust` changes both")]
     line: f32,
     /// The room between a name and its key's edge.
     pub gap: f32,

@@ -53,19 +53,27 @@ const BAR: PartKey = PartKey::new("bar");
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct FlyoutButtonStyle {
+    /// Padding, the least size and the gap between parts.
     #[style(metrics)]
+    #[style(
+        closed = "the dock sizes the rail's column and its steps from the tokens, whatever an `Adjust` gives a button; a `TokenAdjust` changes both"
+    )]
     metrics: Metrics,
     /// The ring the button shows while it has keyboard focus: a face paints none.
     #[style(focus)]
     pub focus: FocusLook,
     /// The side of the corner square a press opens the flyout from: the painted triangle's side with its inset on
     /// either side.
+    #[style(closed = "it is the size of the mark the face paints; an `Adjust` of `IconButtonStyle` changes both")]
     mark: f32,
     /// The side of the painted triangle with its inset from the corner: the corner square never shrinks below it.
+    #[style(closed = "it is the size of the mark the face paints; an `Adjust` of `IconButtonStyle` changes both")]
     painted: f32,
     /// The side of the glyph the face draws in the button's middle, which the corner square's padding stays clear of.
+    #[style(closed = "it is the side of the glyph the face draws; an `Adjust` of `IconButtonStyle` changes both")]
     glyph: f32,
     /// The button's glyph role, which its face shows the icon in.
+    #[style(closed = "the corner square keeps clear of the glyph of the same role, which the rail sets for its buttons")]
     glyphs: GlyphRole,
 }
 

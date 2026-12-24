@@ -50,6 +50,7 @@ pub struct AppIconStyle {
     /// The placeholder's tile: `accent.fill`.
     pub tile: StyleColor,
     /// The placeholder's letter: `text.on_accent_fill`.
+    #[style(closed = "the text has no `TextLook` yet, by which an app changes its type and ink together")]
     ink: StyleColor,
     /// The scale of [`INITIAL_ROLE`] that sets the placeholder's letter at [`INITIAL_SHARE`] of the side.
     initial_scale: f32,

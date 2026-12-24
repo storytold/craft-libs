@@ -211,10 +211,16 @@ pub struct HudPickStyle {
     /// The least size. The square and the strip keep their sizes at the start of a larger one, and `gap` spaces them.
     #[style(metrics)]
     pub metrics: Metrics,
+    /// The side of the saturation and brightness square: `size.plot.width`.
+    #[style(closed = "the popover is placed from the same tokens before the picker resolves its style; a `TokenAdjust` changes both")]
     plot: f32,
+    /// The width of the hue strip with the room for its pointers at both sides.
+    #[style(closed = "it is the strip's own width; an `Adjust` of `ColorStripStyle` changes both")]
     strip_width: f32,
     /// The gap between the square and the hue strip: `space.gap.inline`.
     pub gap: f32,
+    /// The room at each side of the hue strip that picks no hue under `ColorHud::with_edge_crossing`: the pointers'.
+    #[style(closed = "it is where the strip's colours start; an `Adjust` of `ColorStripStyle::pointer_size` changes both")]
     strip_inset: f32,
 }
 

@@ -34,6 +34,7 @@ pub struct LabelStyle {
     /// The side of the icon before the text.
     pub icon: f32,
     /// The gap between the icon, the text and the detail.
+    #[style(closed = "the label step keeps the reset dot's room from the same token; a `TokenAdjust` changes both")]
     gap: f32,
     /// The detail: `text.muted`, `text.disabled` with a disabled control.
     pub detail: Stateful<StyleColor>,

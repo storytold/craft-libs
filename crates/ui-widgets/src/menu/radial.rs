@@ -376,7 +376,9 @@ impl RadialRing {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct RadialMenuStyle {
+    /// No padding and no least size.
     #[style(metrics)]
+    #[style(closed = "the ring is placed by its radius, which `control` sets, before it is shown")]
     metrics: Metrics,
     /// The focus ring, round the highlighted item or the disc. An adjustment of the scope reaches it, and one of the
     /// instance does not.
@@ -676,6 +678,7 @@ impl RingLayer {
 
 /// The style of the ring's layer.
 #[derive(Clone, Debug, Default, PartialEq, ComponentStyle)]
+#[style(closed = "a layer with no look that only places the ring, whose look is `RadialMenuStyle`")]
 #[non_exhaustive]
 struct RingLayerStyle {
     #[style(metrics)]

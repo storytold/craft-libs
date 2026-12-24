@@ -15,10 +15,22 @@ enum Part {
     Icon,
 }
 
+/// Reads `closed = "why"`: why an app can't change the style or the field. `style/open` of craft-design-lint asks for it.
+fn closed(meta: &syn::meta::ParseNestedMeta<'_>) -> syn::Result<()> {
+    let why: syn::LitStr = meta.value()?.parse()?;
+    if why.value().trim().is_empty() {
+        return Err(syn::Error::new_spanned(why, "`closed` says why an app can't change it"));
+    }
+    Ok(())
+}
+
 fn part_of(field: &Field) -> syn::Result<Option<Part>> {
     let mut part = None;
     for attr in field.attrs.iter().filter(|attr| attr.path().is_ident("style")) {
         attr.parse_nested_meta(|meta| {
+            if meta.path.is_ident("closed") {
+                return closed(&meta);
+            }
             let found = if meta.path.is_ident("surface") {
                 Part::Surface
             } else if meta.path.is_ident("focus") {
@@ -47,8 +59,11 @@ fn variants(attrs: &[Attribute]) -> syn::Result<Option<Vec<Expr>>> {
     let mut found = None;
     for attr in attrs.iter().filter(|attr| attr.path().is_ident("style")) {
         attr.parse_nested_meta(|meta| {
+            if meta.path.is_ident("closed") {
+                return closed(&meta);
+            }
             if !meta.path.is_ident("variants") {
-                return Err(meta.error("the type takes `#[style(variants = [..])]`"));
+                return Err(meta.error("the type takes `#[style(variants = [..])]` and `#[style(closed = \"why\")]`"));
             }
             let list: syn::ExprArray = meta.value()?.parse()?;
             found = Some(list.elems.into_iter().collect());

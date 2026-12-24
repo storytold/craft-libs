@@ -35,7 +35,9 @@ impl Default for InspectLayers {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct InspectOverlayStyle {
+    /// No padding and no least size.
     #[style(metrics)]
+    #[style(closed = "the drawing lies over the region it inspects, which a padding would cut")]
     metrics: Metrics,
     /// The hairline round each component's content, inside its padding: `overlay.guide`.
     pub guide: StyleColor,
@@ -56,6 +58,7 @@ pub struct InspectOverlayStyle {
     /// The number on a badge: `text.on_status`.
     pub badge_text: StyleColor,
     /// The width of the ring round a badge: `stroke.thin`.
+    #[style(closed = "the ring is drawn `stroke.thin` wide; a `TokenAdjust` changes both")]
     badge_ring: f32,
     /// Hit areas under this size across are flagged.
     pub min_target: f32,

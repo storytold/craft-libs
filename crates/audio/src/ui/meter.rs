@@ -52,6 +52,7 @@ pub struct LevelMeterStyle {
     /// The thickness of the peak line and of the notches at the thresholds: `stroke.thin`.
     pub thin: f32,
     /// The app's meter look ([`MeterLook`]).
+    #[style(closed = "other fields follow the look too; the app sets `MeterLook` at its root, which changes all of them")]
     look: MeterLook,
     /// The video and desk looks' good tone at the floor, from which the good zone shades up to `good`; an app changes the
     /// two together. The standard look does not read it.
@@ -493,12 +494,22 @@ pub struct MeterBridgeStyle {
     /// The height of a line of the scale, of the channel names and of the readout: the caption role's line height.
     pub line: f32,
     /// A scale label's widths: the widest digit's, and the minus sign's.
+    #[style(closed = "the text's own width, which the bridge keeps for it; a `TokenAdjust` of its type role changes both")]
     scale_digit: f32,
+    /// The width of the minus sign in a scale label.
+    #[style(closed = "the text's own width, which the bridge keeps for it; a `TokenAdjust` of its type role changes both")]
     scale_sign: f32,
     /// The width of the "dB" under the scale.
+    #[style(closed = "the text's own width, which the bridge keeps for it; a `TokenAdjust` of its type role changes both")]
     unit_width: f32,
+    /// The width of the readout's captions ("M", "S", "I", "TP"): the widest one's.
+    #[style(closed = "the text's own width, which the bridge keeps for it; a `TokenAdjust` of its type role changes both")]
     label_width: f32,
+    /// The width the readout keeps for a value without its unit ("−88.8").
+    #[style(closed = "the text's own width, which the bridge keeps for it; a `TokenAdjust` of its type role changes both")]
     value_width: f32,
+    /// The width the readout keeps for a value with its unit ("−88.8 dBTP"); a narrower bridge leaves the units out.
+    #[style(closed = "the text's own width, which the bridge keeps for it; a `TokenAdjust` of its type role changes both")]
     units_width: f32,
     readout_height: f32,
     /// The least height for the bars and their names together at which the names show: five lines.
@@ -509,6 +520,7 @@ pub struct MeterBridgeStyle {
     pub scale_height: f32,
     readout_padding: f32,
     /// The app's meter look ([`MeterLook`]).
+    #[style(closed = "other fields follow the look too; the app sets `MeterLook` at its root, which changes all of them")]
     look: MeterLook,
     /// The quieter ink of the video look's scale, names and captions: `text.faint`.
     pub faint: Stateful<StyleColor>,
