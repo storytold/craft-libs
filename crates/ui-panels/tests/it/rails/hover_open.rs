@@ -146,6 +146,27 @@ fn down_moves_into_a_flyout_the_pointer_opened() {
 }
 
 #[trial]
+fn down_stays_with_a_text_field_the_app_drew() {
+    let typed = Rc::new(RefCell::new(String::from("text")));
+    let (slots, last) = (Tracked::new(vec![ToolSlot::new(0, tools(&[UNDO, REDO]))]), Tracked::new(LastUsed::default()));
+    let text = Rc::clone(&typed);
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = ToolRail::new("Tools", &slots, &UNDO, &last).hover_flyouts().show_column(ui, |_, _| {});
+        ui.put(Rect::from_center_size(ASIDE - Vec2::new(60.0, 0.0), Vec2::new(100.0, 20.0)), egui::TextEdit::singleline(&mut *text.borrow_mut()));
+    });
+    fixture.room(Vec2::new(500.0, 600.0)).settle();
+    let field = ASIDE - Vec2::new(60.0, 0.0);
+    fixture.frame(vec![moved(field)]).frame(vec![press(field)]).frame(vec![release(field)]).idle(2);
+    let focused = fixture.focused();
+    assert!(focused.is_some(), "the field has the focus");
+    let slot = fixture.by_role(Role::BUTTON)[0].center();
+    fixture.frame(vec![moved(slot)]).idle(2);
+    assert_eq!(fixture.by_role(Role::MENU).len(), 1);
+    fixture.key(Key::ArrowDown, Modifiers::NONE).idle(2);
+    assert_eq!(fixture.focused(), focused, "Down is the field's");
+}
+
+#[trial]
 fn a_press_beside_a_hover_flyout_reaches_what_it_lands_on() {
     let hits = Rc::new(std::cell::Cell::new(0));
     let (slots, last) = (Tracked::new(vec![ToolSlot::new(0, tools(&[UNDO, REDO]))]), Tracked::new(LastUsed::default()));

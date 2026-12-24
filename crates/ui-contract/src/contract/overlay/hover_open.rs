@@ -184,7 +184,8 @@ fn pointer_in(ctx: &Context, popup: Id) -> bool {
     overlay::entry(ctx, popup).zip(areas::pointer_pos(ctx)).is_some_and(|(entry, at)| entry.rect.contains(at))
 }
 
-/// Whether the focus is where letters are typed: a text field, a shortcut recorder or a document's text.
+/// Whether the focus is where letters are typed: a text field (the app's own egui ones too), a shortcut recorder or a
+/// document's text.
 fn typing(ctx: &Context) -> bool {
-    focus::focused_rec(ctx).is_some_and(|rec| matches!(rec.stop.keys.owner, OwnerClass::Text | OwnerClass::Recorder))
+    focus::focused_rec(ctx).is_some_and(|rec| rec.stop.text || matches!(rec.stop.keys.owner, OwnerClass::Text | OwnerClass::Recorder))
 }
