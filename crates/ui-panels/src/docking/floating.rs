@@ -16,7 +16,7 @@ use crate::contract::overlay::{PlacementChange, PlacementKind, Popup, ResizeEdge
 use crate::contract::{
     Access, Bind, BindMut, Common, Component, Container, ContainerProps, Cx, DragBand, HeaderEdge, HeaderParts, HeaderRegion, Inner, MeasureCx,
     Mount, NoValue, OsFiles, Outcome, Overlay, Pad, PaintUi, PartsCx, Pointer as _, Props as _, Role, Show as _, ShowContainer as _, Sizing,
-    WindowKeys, WordSetCx as _,
+    WindowKeys, WordSetCx as _, style_of,
 };
 use crate::display::Icon;
 use crate::primitives::IconSpec;
@@ -48,7 +48,8 @@ pub(crate) fn title_row(cx: &StyleCx<'_>, titled: bool) -> f32 {
 /// title bar has beside its double arrow; the menu opens from the band.
 const ACTIONS: [HeaderAction; 1] = [HeaderAction::Close];
 
-/// The frame around a floating dock group. An app chooses the palette frame for its tool windows.
+/// The frame around a floating dock group. An app chooses the palette frame for its tool windows, or sets
+/// [`FloatingGroupStyle::surface`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
 #[env(style)]
 #[non_exhaustive]
@@ -60,7 +61,7 @@ pub enum FloatingGroupLook {
     Palette,
 }
 
-/// The style of a floating group: the surface and padding come from the container, and the ring from the theme.
+/// The style of a floating group.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct FloatingGroupStyle {
@@ -71,6 +72,9 @@ pub struct FloatingGroupStyle {
     /// The ring around the chevron while it has keyboard focus.
     #[style(focus)]
     pub focus: FocusLook,
+    /// The surface the group stands on: its fill, corners, edge and shadow. The app value [`FloatingGroupLook`] chooses
+    /// what it starts from.
+    pub surface: SurfaceKind,
 }
 
 /// The column a dock's floating window holds. The window's title row is the column's bar: it shows the column's
@@ -546,10 +550,7 @@ impl<'a> FloatingGroup<'a> {
         self.props = self.props.mount(mount);
         let minimized = self.minimized;
         // The window's lower corners: its body ends at the window's foot and sides.
-        let kind = match env.get::<FloatingGroupLook>() {
-            FloatingGroupLook::Window => SurfaceKind::Floating,
-            FloatingGroupLook::Palette => SurfaceKind::ToolPalette,
-        };
+        let kind = style_of(&StyleCx::of_env(ui.ctx(), &env), &self).surface;
         self.props.surface = Some(kind);
         let window = StyleCx::of_env(ui.ctx(), &env).surface(kind).radius;
         let lower = egui::CornerRadius { nw: 0, ne: 0, sw: window.sw, se: window.se };
@@ -671,7 +672,11 @@ impl Component for FloatingGroup<'_> {
     type Output = FloatingGroupOutput;
 
     fn style(cx: &StyleCx<'_>, _: FloatingGroupStyleKey) -> FloatingGroupStyle {
-        FloatingGroupStyle { metrics: Metrics::new(), focus: cx.focus_look() }
+        let surface = match cx.env::<FloatingGroupLook>() {
+            FloatingGroupLook::Window => SurfaceKind::Floating,
+            FloatingGroupLook::Palette => SurfaceKind::ToolPalette,
+        };
+        FloatingGroupStyle { metrics: Metrics::new(), focus: cx.focus_look(), surface }
     }
 
     fn sense(&self) -> Sense {

@@ -856,6 +856,8 @@ pub struct TileLayout {
     pub tile: Vec2,
     /// The space between tiles, on both axes.
     pub gap: f32,
+    /// The space between the rows of tiles where it is not `gap`.
+    pub row_gap: Option<f32>,
     /// Number of tiles.
     pub count: usize,
     /// The width the tiles wrap in.
@@ -882,7 +884,13 @@ pub enum TileNav {
 impl TileLayout {
     /// One tile of `tile` per entry of `source`, `gap` apart, wrapping at `width`.
     pub fn new<K>(source: &dyn DisplayOrder<K>, width: f32, tile: Vec2, gap: f32) -> Self {
-        Self { tile, gap, count: source.len(), width, fixed_columns: None, room_for: 0, nav: TileNav::Wrapped }
+        Self { tile, gap, row_gap: None, count: source.len(), width, fixed_columns: None, room_for: 0, nav: TileNav::Wrapped }
+    }
+
+    /// The rows of tiles `gap` apart (at least 0), whatever the space between the tiles of a row.
+    pub fn row_gap(mut self, gap: f32) -> Self {
+        self.row_gap = Some(gap.max(0.0));
+        self
     }
 
     /// Keeps the content as tall as the rows of `tiles` tiles, so it does not grow while a shorter list fills up.
@@ -916,14 +924,14 @@ impl TileLayout {
     }
 
     fn pitch(&self) -> Vec2 {
-        Vec2::new(self.tile.x + self.gap, self.tile.y + self.gap)
+        Vec2::new(self.tile.x + self.gap, self.tile.y + self.row_gap.unwrap_or(self.gap))
     }
 }
 
 impl ItemLayout for TileLayout {
     fn content_size(&self) -> ScrollPos {
         let rows = self.count.max(self.room_for).div_ceil(self.columns()) as f64;
-        let height = if rows == 0.0 { 0.0 } else { rows * f64::from(self.pitch().y) - f64::from(self.gap) };
+        let height = if rows == 0.0 { 0.0 } else { rows * f64::from(self.pitch().y) - f64::from(self.row_gap.unwrap_or(self.gap)) };
         ScrollPos { x: f64::from(self.width), y: height }
     }
 

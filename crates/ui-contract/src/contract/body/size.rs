@@ -305,7 +305,7 @@ impl<'b> BodyHooks<'b> {
 
     /// The container's padding on each side along each axis.
     pub(super) fn pads(&self, props: &ContainerProps, tokens: &crate::style::UiTokens) -> Vec2 {
-        super::regions::pad_vec(tokens, props.pad, self.pad_edges(props))
+        super::regions::pad_vec(tokens, props, self.pad_edges(props))
     }
 
     /// The least height of a container whose row line has a least height (`ContainerProps::least_height`): that line

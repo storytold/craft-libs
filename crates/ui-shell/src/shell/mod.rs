@@ -49,7 +49,7 @@ pub use recent::{RecentFile, RecentSort, RecentView, Template, ThumbKey, sort_re
 pub use recent_list::{RecentList, RecentRemove, RecentRows};
 pub use start::{
     FolderListing, GreetingInset, PINNED_FILES_SHOWN, PinnedFile, PinnedFolder, StartAction, StartLayout, StartLink, StartLinkTarget, StartOutput,
-    StartPinnedCommands, StartPlace, StartRecentCommands, StartScreen,
+    StartPinnedCommands, StartPlace, StartRecentCommands, StartScreen, StartScreenStyle,
 };
 pub use viewport_window::{ViewportWindow, ViewportWindowKind, ViewportWindowOutput};
 

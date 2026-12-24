@@ -14,7 +14,7 @@ use crate::style::{GlyphRole, SurfaceKind};
 use craft_behavior::{CanvasTransform, Roving};
 use craft_theme::ControlSize;
 use craft_theme::variant::Tone;
-use egui::Rect;
+use egui::{Rect, Vec2};
 
 pub use crate::runtime::env::{InBar, PaneEdge, PressKeepsFocus, ThemeScope};
 pub use crate::style::BandFill;
@@ -496,8 +496,8 @@ pub enum MoveBandCursor {
 
 /// How much of the container's padding a ruled stacked header keeps above its row, and as much again between the row
 /// and the rule, so the row stands centered between the top edge and the rule. It applies to a stacked header with a
-/// rule and no fill, and shares out the padding the container applies above its regions: none where its padding edges
-/// leave the top unpadded. A `HeaderRegion::rule_gap` and a rule above the header add their own bands.
+/// rule and no fill, or with a band `ContainerStyle::header_fill` adds, and shares out the padding the container applies
+/// above its regions: none where its padding edges leave the top unpadded. A `HeaderRegion::rule_gap` and a rule above the header add their own bands.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum HeaderRoom {
@@ -1190,6 +1190,9 @@ pub struct ContainerProps {
     /// The least width of the content in points, for a width that comes from content and no size role names (a column
     /// that rows share). The wider of it and `least_width` holds.
     pub least_points: f32,
+    /// The padding on each side along each axis in points, in place of the tier `pad` names, for a component whose own
+    /// style gives it. `pad_edges` says which edges take it.
+    pub pad_points: Option<Vec2>,
     /// The least height of an unwrapped `Row` body's line: the line is at least this high, as if a child of more than
     /// one line this high stood in it, so the children that fill the line's height take at least it. Other layouts
     /// ignore it.
@@ -1294,6 +1297,7 @@ impl ContainerProps {
             && self.least_width == other.least_width
             && self.most_width == other.most_width
             && self.least_points == other.least_points
+            && self.pad_points == other.pad_points
             && self.least_height == other.least_height
             && self.wrap_width == other.wrap_width
             && self.child_size == other.child_size
@@ -1338,6 +1342,7 @@ impl ContainerProps {
             least_width: None,
             most_width: None,
             least_points: 0.0,
+            pad_points: None,
             least_height: None,
             wrap_width: None,
             edge_rule: false,
@@ -1548,6 +1553,12 @@ impl ContainerProps {
     /// The least width of the content in points ([`least_points`](Self::least_points)).
     pub const fn least_points(mut self, width: f32) -> Self {
         self.least_points = width;
+        self
+    }
+
+    /// The padding in points ([`pad_points`](Self::pad_points)).
+    pub const fn pad_points(mut self, pad: Vec2) -> Self {
+        self.pad_points = Some(pad);
         self
     }
 
