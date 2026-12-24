@@ -28,15 +28,22 @@ assert!(pkg.get("XL/Workbook.xml").is_some());
 
 ## Reading
 
-Two readers, because the apps read in two ways:
+Three readers, because the apps read in three ways:
 
-| | `Package` | `LazyPackage` |
-| --- | --- | --- |
-| Inflates | every part, in `open` | a part when `read` asks for it |
-| Borrows the file's bytes | no | yes |
-| A part over a limit | refuses the package, or is left out (`Limits::oversized`) | is that read's error |
-| A damaged entry | left out with a logged warning | is that read's error, and ends the budget (`read_optional_limited`: costs only its own allowance) |
-| Came from | WordCraft (refuse), DeckCraft (leave out) | GridCraft |
+| | `Package` | `LazyPackage` | `SeekablePackage` |
+| --- | --- | --- | --- |
+| Inflates | every part, in `open` | a part when `read` asks for it | a part when `read` asks for it |
+| Reads from | the file's bytes | the file's bytes, borrowed | the file itself (`Read + Seek`): only the index and the parts asked for |
+| A part over a limit | refuses the package, or is left out (`Limits::oversized`) | is that read's error | as `LazyPackage` |
+| A damaged entry | left out with a logged warning | is that read's error, and ends the budget (`read_optional_limited`: costs only its own allowance) | as `LazyPackage`; an entry shorter than it declares is damaged too, where `LazyPackage` returns its bytes |
+| Came from | WordCraft (refuse), DeckCraft (leave out) | GridCraft | DeckCraft (packages larger than memory, storytold/deckcraft#2369) |
+
+`SeekablePackage::stored_range(part)` gives a part stored without compression (pictures, audio,
+video: `compression_for`) as a byte range of the file, which a player can read and seek in place.
+Nothing is inflated or charged to the total, and the range is checked to lie within the file; the
+part's checksum is not verified. A range holds only while the file is unchanged: after a save
+rewrites or replaces it, reopen the package and ask for the ranges again. Read a range through a
+handle of its own: the file opened again, not a cloned `File`, which shares the package's position.
 
 Both look parts up without regard to case, leading `/` or `\` for `/`.
 
@@ -79,6 +86,12 @@ warning for an unreadable one.
 - `PackageOut`: `xml_part` (with an Override), `binary` (a Default for its extension, or an
   Override when the extension already has another type), `raw`, `rels`; `finish` writes
   `[Content_Types].xml` first and leaves out a second part under a name already written.
+- Saving a package that was opened with `SeekablePackage` without holding its large parts:
+  `PackageOut::copy(name, content_type, from)` names a part of the source to keep, and
+  `finish_to(file, &mut source)` writes the package straight to `file`, copying those parts as
+  they are stored (not inflated, not compressed again; their checksums and timestamps are the
+  source's, and their extra fields as the source's central directory gives them). `finish` refuses a package with copied parts. Write to a new file
+  and replace the old one afterwards: the source must stay readable and unchanged until then.
 - `RelsOut`: `add` reuses the relationship already made for a type, target and mode; `add_new`
   never does. Ids are `rId1`, `rId2`…
 - `ZipOut` and `zip_entries` for a writer that builds its own content types. Output is

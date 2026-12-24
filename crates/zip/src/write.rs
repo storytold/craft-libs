@@ -1,5 +1,6 @@
 //! A ZIP archive being written.
 
+use std::collections::{BTreeMap, HashMap};
 use std::io::{Cursor, Seek, Write};
 
 use crate::Error;
@@ -22,11 +23,14 @@ pub struct Writer<W: Write + Seek = Cursor<Vec<u8>>> {
     zip: zip::ZipWriter<W>,
     legacy_utf8: bool,
     rollback_failed: bool,
+    /// For each source archive ([`crate::SeekableArchive::id`]), the stored bytes copied from it
+    /// into this archive: start to end, and the entry. See [`Writer::copy_from`].
+    copied: HashMap<u64, BTreeMap<u64, (u64, usize)>>,
 }
 
 impl Default for Writer<Cursor<Vec<u8>>> {
     fn default() -> Writer<Cursor<Vec<u8>>> {
-        Writer { zip: zip::ZipWriter::new(Cursor::new(Vec::new())), legacy_utf8: false, rollback_failed: false }
+        Writer { zip: zip::ZipWriter::new(Cursor::new(Vec::new())), legacy_utf8: false, rollback_failed: false, copied: HashMap::new() }
     }
 }
 
@@ -58,7 +62,7 @@ impl<W: Write + Seek> Writer<W> {
     /// Starts writing an archive directly to a seekable destination without buffering the whole
     /// archive in memory.
     pub fn to_writer(destination: W) -> Self {
-        Self { zip: zip::ZipWriter::new(destination), legacy_utf8: false, rollback_failed: false }
+        Self { zip: zip::ZipWriter::new(destination), legacy_utf8: false, rollback_failed: false, copied: HashMap::new() }
     }
 
     /// Adds a directory entry with the deterministic 1980 timestamp.
@@ -142,6 +146,40 @@ impl<W: Write + Seek> Writer<W> {
         Ok(())
     }
 
+    /// Adds entry `index` of `source` under `name`, copying its bytes as they are stored:
+    /// nothing is inflated or compressed again, so a large entry costs no memory. Its compression,
+    /// checksum and timestamp are the source's, not this writer's, and so are its extra fields as
+    /// its central directory record gives them (`zip` rebuilds both headers from that record, so a
+    /// field only the source's local header carries is not copied, and a ZIP64 field is written
+    /// anew). The checksum is not verified while copying. The entry's stored bytes must lie within
+    /// the source archive, and must not overlap those of another entry already copied from it into
+    /// this writer (two names for one payload, or overlapping entries): so what one archive copies
+    /// out of one source, counting each entry once, is never more than its length. The same entry
+    /// may be copied again; a caller copying entries it doesn't control should not. Another writer
+    /// copying from the same source starts afresh.
+    ///
+    /// A name the archive already has, a name with traversal components, and an index with no
+    /// entry ([`crate::SeekableArchive::virtual_entry_name`]) are errors. Discard the writer after a
+    /// write error, as for [`Self::add`].
+    pub fn copy_from<R: std::io::Read + Seek>(&mut self, source: &mut crate::SeekableArchive<R>, index: usize, name: &str) -> Result<(), Error> {
+        self.check_rollback()?;
+        if crate::entry::has_traversal_component(name) {
+            return Err(Error::Write(format!("{name}: path traversal components are not permitted")));
+        }
+        let id = source.id();
+        let Some((from, range, file)) = source.raw_entry(index)? else {
+            return Err(Error::Write(format!("{name}: the source has no entry {index}")));
+        };
+        let claims = self.copied.entry(id).or_default();
+        check_copy(claims, index, &range).map_err(|e| Error::Write(format!("{name} (from {from}): {e}")))?;
+        self.zip.raw_copy_file_rename(file, name).map_err(|e| Error::Write(format!("{name} (from {from}): {e}")))?;
+        // Only bytes actually written are claimed: a copy refused (a name already used) claims none.
+        if !range.is_empty() {
+            claims.insert(range.start, (range.end, index));
+        }
+        Ok(())
+    }
+
     fn check_rollback(&self) -> Result<(), Error> {
         if self.rollback_failed {
             return Err(Error::Write("an earlier ZIP entry could not be rolled back".into()));
@@ -162,6 +200,20 @@ impl<W: Write + Seek> Writer<W> {
             return Err(Error::Write("legacy UTF-8 output requires Writer::finish".into()));
         }
         self.zip.finish().map_err(|e| Error::Write(e.to_string()))
+    }
+}
+
+/// Whether entry `index`'s stored bytes, `range` of its source, may be copied: not when another
+/// entry already copied from that source shares some of those bytes (two names for one payload,
+/// or overlapping entries), which would write them twice. The same entry may be copied again.
+/// `copied` holds the ranges written so far, start to end and entry, none overlapping.
+fn check_copy(copied: &BTreeMap<u64, (u64, usize)>, index: usize, range: &std::ops::Range<u64>) -> Result<(), String> {
+    if range.is_empty() {
+        return Ok(());
+    }
+    match copied.range(..range.end).next_back().filter(|(_, (end, _))| *end > range.start) {
+        Some((_, (_, other))) if *other != index => Err(format!("its stored bytes overlap those of entry {other}, already copied")),
+        _ => Ok(()),
     }
 }
 
@@ -284,5 +336,24 @@ mod streaming_rollback {
         let mut read = SeekableArchive::open(Cursor::new(archive.finish().unwrap()), limits).unwrap();
         assert_eq!(read.read("one", 128).unwrap().as_deref(), Some(b"finished".as_slice()));
         assert_eq!(read.read("two", 128).unwrap().as_deref(), Some(b"retried".as_slice()));
+    }
+
+    /// A copy refused before writing (its name already taken) claims none of its source's bytes,
+    /// so another name for the same payload can still be copied.
+    #[test]
+    fn a_refused_copy_claims_nothing() {
+        let mut source = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        source.start_file("media1.mp4", zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored)).unwrap();
+        source.write_all(&[5; 256]).unwrap();
+        source.shallow_copy_file("media1.mp4", "media2.mp4").unwrap();
+        let limits = SeekableLimits { max_entries: 2, max_metadata_bytes: 1 << 20, max_total_bytes: 1024 };
+        let mut source = SeekableArchive::open(Cursor::new(source.finish().unwrap().into_inner()), limits).unwrap();
+        let index = |source: &mut SeekableArchive<_>, name: &str| (0..2).find(|&i| source.entry_name(i).unwrap().as_deref() == Some(name)).unwrap();
+        let (one, two) = (index(&mut source, "media1.mp4"), index(&mut source, "media2.mp4"));
+        let mut out = Writer::new();
+        out.add("taken.mp4", b"other", Compression::Stored).unwrap();
+        assert!(out.copy_from(&mut source, one, "taken.mp4").is_err(), "the name is taken");
+        out.copy_from(&mut source, two, "kept.mp4").unwrap();
+        assert!(out.copy_from(&mut source, one, "again.mp4").is_err(), "media2's bytes are written now");
     }
 }
