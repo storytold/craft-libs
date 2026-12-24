@@ -653,7 +653,7 @@ All crates share the workspace version. See [the versioning policy](docs/version
   on the types they concern.
 - `fixtures` has sample payloads, and `fixtures/v1.0-sample.craftobjects` is the version 1.0 sample a test decodes.
 
-### craft-ui-panels, craft-ui-patterns: a drop on the boundary under the canvas adds a row above the bottom row
+### craft-behavior, craft-ui-panels, craft-ui-patterns: a drop on the boundary under the canvas adds a row above the bottom row
 
 - A panel, group or window released on the boundary between the canvas and the row of panels under it becomes a new row
   between them, as wide as the canvas, and the boundary is marked while it is held there. The new row takes its room
