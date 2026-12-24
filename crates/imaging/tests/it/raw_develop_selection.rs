@@ -321,3 +321,32 @@ fn the_shown_tile_follows_a_demosaic_change() {
     assert_eq!(tiles[1], Some(Demosaic::Mhc), "the other selected raw's tile");
     assert_eq!(tiles[2], Some(Demosaic::Ahd), "a raw not selected keeps its own");
 }
+
+#[trial]
+fn a_mark_made_before_the_app_shows_a_picked_raw_reaches_the_raw_picked_alone() {
+    let mut harness = Harness::new(open());
+    harness.click_tile(2, Modifiers::NONE);
+    assert!(harness.events().contains(&RawDevelopEvent::Show(2)), "a plain click asks for the raw");
+    // The app has not shown it yet: the first raw is still on screen.
+    assert_eq!(harness.selected(), vec![2], "the raw picked is selected alone");
+    harness.fixture.key(Key::Delete, Modifiers::ALT).idle(4);
+    let rejected = |harness: &Harness| harness.with(|hosted| hosted.workspace().items().iter().map(|item| item.rejected).collect::<Vec<bool>>());
+    assert_eq!(rejected(&harness), [false, false, true, false], "Set as Reject reaches the raw picked, not the one still shown");
+
+    harness.click_tile(3, Modifiers::COMMAND);
+    assert_eq!(harness.selected(), vec![2, 3], "a modified click adds to the raw picked");
+    harness.show(2, RawDevelopSettings::default());
+    assert_eq!(harness.selected(), vec![2], "the raw shown is selected alone");
+    harness.fixture.key(Key::Delete, Modifiers::ALT).idle(4);
+    assert_eq!(rejected(&harness), [false; 4], "and the next mark is its own");
+}
+
+#[trial]
+fn open_before_the_app_shows_a_picked_raw_names_the_raw_shown_too() {
+    let mut harness = Harness::new(open());
+    harness.click_tile(2, Modifiers::NONE);
+    let button = harness.fixture.by_label("Open").expect("Open");
+    harness.fixture.click(&button).idle(4);
+    let result = harness.host.borrow_mut().take::<Hosted>().and_then(DialogResult::ok).expect("Open finishes");
+    assert_eq!(result.selected, vec![0, 2], "the result's settings are the shown raw's, so it is named");
+}

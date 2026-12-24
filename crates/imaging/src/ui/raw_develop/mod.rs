@@ -428,8 +428,11 @@ pub struct RawDevelopWorkspace {
     history: EditHistory<Develop>,
     filmstrip: Vec<RawFilmItem>,
     current: usize,
-    /// The filmstrip raws selected beside the current one, which always stays among them.
+    /// The filmstrip raws selected beside the current one, which stays among them unless `apart` is set.
     selected: Selection<usize>,
+    /// The selection leaves the raw shown out: a raw was picked and the app has not shown it yet. The marks then act
+    /// on the raw picked, not on the one still on screen.
+    apart: bool,
     /// The other filmstrip raws' settings, which an edit changes on the selected ones; the current raw's slot is unused.
     items: Arc<Vec<Option<RawDevelopSettings>>>,
     /// How many raws were selected when the count was last announced.
@@ -549,6 +552,7 @@ impl RawDevelopWorkspace {
             requested: None,
             browse: None,
             browse_written: None,
+            apart: false,
         }
     }
 
@@ -558,7 +562,8 @@ impl RawDevelopWorkspace {
     }
 
     /// The photos the ratings, labels and marks act on: the selected ones, the shown one first, so a toggle follows
-    /// what the shown photo has.
+    /// what the shown photo has. After a pick the app has not answered yet they are the photo picked, without the one
+    /// still shown.
     ///
     /// In the grid view only the photos the filter shows: a shown photo the filter hides is not in the grid, so the marks
     /// leave it alone (the preview still shows it outside the grid view).
@@ -572,6 +577,12 @@ impl RawDevelopWorkspace {
             targets.swap(0, at);
         }
         targets
+    }
+
+    /// The photo whose marks the bar and the menus show: the shown one, or the first the marks act on while the
+    /// selection leaves the shown one out.
+    fn lead(&self) -> Option<usize> {
+        if self.apart { self.targets().first().copied() } else { Some(self.current) }
     }
 
     /// Sets `mark` on `targets`; only raws being opened have marks.
@@ -651,7 +662,7 @@ impl RawDevelopWorkspace {
     fn command_states(&self) -> Vec<(RawDevelopCommands, CommandState)> {
         let browse = self.browse.clone().unwrap_or_default();
         let marks = self.target == RawTarget::OpenRaw && !self.targets().is_empty();
-        let shown = self.filmstrip.get(self.current);
+        let shown = self.lead().and_then(|index| self.filmstrip.get(index));
         let strip = self.filmstrip.len() > 1;
         let checked = |on: bool| CommandState::new().checked(on);
         let mut states = vec![
@@ -711,6 +722,7 @@ impl RawDevelopWorkspace {
         self.demosaic = demosaic;
         self.current = current;
         self.selected = Selection::single(current);
+        self.apart = false;
         self.diagnostic = None;
     }
 
@@ -731,9 +743,13 @@ impl RawDevelopWorkspace {
 
     /// The filmstrip raws selected, in filmstrip order: the shown one and the ones selected beside it. Empty without a
     /// filmstrip.
+    ///
+    /// From a pick in the filmstrip or the grid until [`show_item`](Self::show_item) answers it, the raw picked is
+    /// selected alone and the raw still shown is not among them.
     pub fn selected(&self) -> Vec<usize> {
         let len = self.filmstrip.len();
-        let mut selected: Vec<usize> = self.selected.items.iter().copied().chain([self.current]).filter(|index| *index < len).collect();
+        let shown = (!self.apart).then_some(self.current);
+        let mut selected: Vec<usize> = self.selected.items.iter().copied().chain(shown).filter(|index| *index < len).collect();
         selected.sort_unstable();
         selected.dedup();
         selected
@@ -748,6 +764,7 @@ impl RawDevelopWorkspace {
         let mut items = vec![self.current];
         items.extend(indices.iter().copied().filter(|index| *index != self.current));
         self.selected = Selection::new(items, Some(self.current), Some(self.current));
+        self.apart = false;
         Ok(())
     }
 
@@ -942,7 +959,13 @@ impl RawDevelopWorkspace {
 
     /// The result the button `finish` answers.
     fn result(&self, finish: RawFinish) -> RawDevelopResult {
-        RawDevelopResult { finish, settings: self.settings.clone(), demosaic: self.demosaic, selected: self.selected() }
+        // The settings are the shown raw's, so it is among the raws named also while a pick is unanswered.
+        let mut selected = self.selected();
+        if self.current < self.filmstrip.len() && !selected.contains(&self.current) {
+            selected.push(self.current);
+            selected.sort_unstable();
+        }
+        RawDevelopResult { finish, settings: self.settings.clone(), demosaic: self.demosaic, selected }
     }
 
     /// The part of the picture the preview shows, in document pixels, and the zoom (screen pixels per document
@@ -1089,6 +1112,7 @@ struct Checkpoint {
     items: Arc<Vec<Option<RawDevelopSettings>>>,
     history: EditHistory<Develop>,
     selected: Selection<usize>,
+    apart: bool,
     demosaic: Option<Demosaic>,
     demosaics: Vec<Option<Demosaic>>,
     /// Each tile's stars, label, reject and delete marks.
@@ -1113,6 +1137,7 @@ impl Checkpoint {
             items: w.items.clone(),
             history: w.history.clone(),
             selected: w.selected.clone(),
+            apart: w.apart,
             demosaic: w.demosaic,
             demosaics: w.filmstrip.iter().map(|item| item.demosaic).collect(),
             marks: w.filmstrip.iter().map(|item| (item.rating, item.label, item.rejected, item.delete)).collect(),
@@ -1135,6 +1160,7 @@ impl Checkpoint {
         w.items = self.items;
         w.history = self.history;
         w.selected = self.selected;
+        w.apart = self.apart;
         w.demosaic = self.demosaic;
         for (item, demosaic) in w.filmstrip.iter_mut().zip(self.demosaics) {
             item.demosaic = demosaic;
@@ -1405,6 +1431,9 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                 let offers_save = !w.save_formats.is_empty();
                 let current = Cell::new(w.current);
                 let selected = RefCell::new(w.selected.clone());
+                let apart = Cell::new(w.apart);
+                // The photo the bar's stars show and set.
+                let lead = w.lead();
                 let rated = RefCell::new(None::<(Vec<usize>, u8)>);
                 let star_mark = Cell::new(None::<Mark>);
                 let mut hover = None;
@@ -1414,13 +1443,16 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                     let browse_now = browse.borrow().clone();
                     let mut at = current.get();
                     let mut selection = selected.borrow_mut();
+                    let mut left_out = apart.get();
                     let out = RawFilmstrip::new(&items, Bind::bound(&mut at))
                         .selected(&mut selection)
+                        .apart(&mut left_out)
                         .order(&order)
                         .orientation(browse_now.orientation)
                         .shows(browse_now.show_names, browse_now.show_marks)
                         .save_rows(offers_save)
                         .show(ui);
+                    apart.set(left_out);
                     current.set(at);
                     if let Some(found) = out.rated {
                         *rated.borrow_mut() = Some(found);
@@ -1442,8 +1474,9 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                         if marks_on || (show_strip && !vertical) {
                             body = body.footer(|ui, _| {
                                 if marks_on
-                                    && (!grid_on || order.contains(&current.get()))
-                                    && let Some(item) = items.get(current.get())
+                                    && let Some(lead) = lead
+                                    && (!grid_on || order.contains(&lead))
+                                    && let Some(item) = items.get(lead)
                                 {
                                     Row::new().fill_width().align(craft_ui::layout::RowAlign::Center).show(ui, |ui, _| {
                                         if let Some(mark) = grid::star_bar(ui, &words, item) {
@@ -1512,7 +1545,10 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                                 None => canvas,
                             };
                             if grid_on {
-                                let out = grid::grid_view(ui, &items, &order, current.get(), &mut selected.borrow_mut(), &mut browse.borrow_mut());
+                                let mut left_out = apart.get();
+                                let picks = grid::GridPicks { current: current.get(), selection: &mut selected.borrow_mut(), apart: &mut left_out };
+                                let out = grid::grid_view(ui, &items, &order, picks, &mut browse.borrow_mut());
+                                apart.set(left_out);
                                 if let Some(index) = out.picked {
                                     current.set(index);
                                 }
@@ -1544,6 +1580,7 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                 w.take_sampler_events();
                 w.browse = Some(browse.into_inner());
                 w.selected = selected.into_inner();
+                w.apart = apart.get();
                 let picked = current.get();
                 if picked != w.current && picked < w.filmstrip.len() {
                     actions.borrow_mut().push(Action::Show(picked));
