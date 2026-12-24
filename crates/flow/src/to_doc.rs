@@ -481,7 +481,7 @@ impl<'a> Builder<'a> {
                     fill: look.fill.clone().and_then(|f| f.sanitized()),
                     stroke,
                     stroke_width,
-                    float: float.as_deref().cloned().unwrap_or_default(),
+                    float: fit_float(float).unwrap_or_default(),
                     story,
                     freeform: path
                         .clone()
@@ -523,7 +523,7 @@ impl<'a> Builder<'a> {
                 (!children.is_empty()).then(|| InlineObject::Group {
                     w,
                     h,
-                    float: float.as_deref().cloned().unwrap_or_default(),
+                    float: fit_float(float).unwrap_or_default(),
                     ch_w: w,
                     ch_h: h,
                     children,
@@ -1106,10 +1106,10 @@ pub fn part_blocks(doc: &mut Document, blocks: &[FBlock]) -> Blocks {
 mod tests {
     use std::sync::Arc;
 
-    use craft_wordmodel::para::{Float, InlineObject, Wrap};
+    use craft_wordmodel::para::{Float, InlineObject, ShapeKind, Wrap};
 
     use super::to_doc;
-    use crate::{FBlock, Flow, Img, Inline, Para};
+    use crate::{BoxLook, FBlock, Flow, Img, Inline, Member, Para};
 
     /// Verifies that `to_doc` sanitizes each floating image wrap distance independently (clamping
     /// negative and NaN values to `0.0` and oversized values to `1584.0`) while leaving valid
@@ -1145,5 +1145,65 @@ mod tests {
         let [f0, f1] = floats.as_slice() else { panic!("expected 2 images: {:?}", p.objects) };
         assert_eq!((f0.dist_left, f0.dist_right, f0.dist_top, f0.dist_bottom), (0.0, 0.0, 1584.0, 5.0));
         assert_eq!((f1.dist_left, f1.dist_right, f1.dist_top, f1.dist_bottom), (12.0, 7.0, 8.0, 5.0));
+    }
+
+    /// Verifies that `to_doc` runs shape and group floats through the same sanitizer as
+    /// picture and chart floats: offsets clamp to +/-1584 (non-finite to 0) and each wrap
+    /// distance clamps per side (negative and NaN to 0, oversized to 1584).
+    #[test]
+    fn shape_and_group_floats_are_sanitized_like_pictures() {
+        let hostile = Float {
+            wrap: Wrap::Square,
+            x: 2000.0,
+            y: f32::NAN,
+            dist_left: -5.0,
+            dist_right: f32::NAN,
+            dist_top: 2000.0,
+            dist_bottom: 5.0,
+            ..Float::default()
+        };
+        let shape = Inline::Shape {
+            kind: ShapeKind::Rectangle,
+            w: 72.0,
+            h: 36.0,
+            float: Some(Box::new(hostile.clone())),
+            blocks: Vec::new(),
+            look: BoxLook::default(),
+            path: None,
+            link: None,
+        };
+        let member = Member {
+            x: 0.0,
+            y: 0.0,
+            inline: Inline::Image(Img {
+                data: Arc::new(vec![1, 2, 3, 4]),
+                ext: "png".into(),
+                w: 72.0,
+                h: 36.0,
+                alt: String::new(),
+                float: None,
+                object: None,
+                crop: [0.0; 4],
+                link: None,
+            }),
+            link: None,
+        };
+        let group = Inline::Group { w: 72.0, h: 36.0, float: Some(Box::new(hostile)), members: vec![member], link: None };
+        let flow = Flow { blocks: vec![FBlock::Para(Para { inlines: vec![shape, group], ..Para::default() })], meta: Default::default() };
+        let doc = to_doc(&flow);
+        let p = doc.body[0].as_para().expect("paragraph");
+        let floats: Vec<_> = p
+            .objects
+            .iter()
+            .filter_map(|o| match o {
+                InlineObject::Shape { float, .. } | InlineObject::Group { float, .. } => Some(float.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(floats.len(), 2, "expected shape and group objects: {:?}", p.objects);
+        for f in &floats {
+            assert_eq!((f.x, f.y), (1584.0, 0.0));
+            assert_eq!((f.dist_left, f.dist_right, f.dist_top, f.dist_bottom), (0.0, 0.0, 1584.0, 5.0));
+        }
     }
 }
