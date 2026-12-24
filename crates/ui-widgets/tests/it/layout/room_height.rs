@@ -3,10 +3,10 @@
 //! taller takes the room, in the measuring run and in the real run. A filling panel whose content outgrows the room
 //! takes the room and shares it between its list and the bar under it.
 
-use craft_behavior::{DisplayOrder, ItemSource};
+use craft_behavior::{Axis, DisplayOrder, ItemSource};
 use craft_ui::buttons::Button;
 use craft_ui::contract::{Bind, Props as _, Scroll, Show as _, ShowCollection as _, ShowContainer as _};
-use craft_ui::layout_components::Stack;
+use craft_ui::layout_components::{Row, Stack};
 use craft_ui::list::{List, ListRow};
 use craft_ui::testing::{Fixture, forget_measurements, last_pass_measuring_runs, measured_contributions, trial};
 use craft_ui::value_drag::Slider;
@@ -180,4 +180,38 @@ fn a_filling_panel_taller_than_its_room_hands_each_contribution_forward_once() {
     assert!(short < tall && tall <= 200.0 + TOLERANCE, "the short panel fits its room and the long one fills it: {short}, {tall}");
     assert!(fits > 0, "the panel's measuring run hands contributions forward");
     assert_eq!(over, fits, "the panel taller than its room hands forward as many contributions as one that fits");
+}
+
+/// A vertical slider fills across its row. Its ideal track length used to carry through the outer scroller
+/// into a panel with its own finite room and cover the button at the foot of that panel.
+#[trial]
+fn a_vertical_slider_stays_above_the_footer_in_a_scrolling_panel_with_a_room_height() {
+    const ROOM: Vec2 = Vec2::new(400.0, 300.0);
+    let seen = Rc::new(Cell::new([Rect::NOTHING; 3]));
+    let out = Rc::clone(&seen);
+    let mut value = 0.5;
+    let mut fixture = Fixture::new(move |ui| {
+        let room = ui.available_height() / 3.0;
+        Stack::new().fill().scroll(Scroll::vertical()).show(ui, |ui, _| {
+            let mut footer = Rect::NOTHING;
+            let mut slider = Rect::NOTHING;
+            let host = Stack::new().fill_width().room_height(room).show(ui, |ui, _| {
+                Stack::new().fill().footer(|ui, _| footer = Button::new("Reset").show(ui).rect).show(ui, |ui, _| {
+                    Row::new().fill().show(ui, |ui, _| {
+                        slider = Slider::new(Bind::bound(&mut value), 0.0..=1.0).axis(Axis::Y).label("Level").show(ui).response.rect;
+                    });
+                });
+            });
+            if !ui.is_sizing_pass() {
+                out.set([host.output.rect, slider, footer]);
+            }
+        });
+    });
+    fixture.room(ROOM).settle();
+    let [host, slider, footer] = seen.get();
+    let dump = format!("host {host:?}, slider {slider:?}, footer {footer:?}");
+    assert!(host.height() <= ROOM.y / 3.0 + TOLERANCE, "the panel stops at its room height: {dump}");
+    assert!(slider.height() > 0.0 && footer.height() > 0.0, "both controls show: {dump}");
+    assert!(slider.bottom() <= footer.top() + TOLERANCE, "the slider leaves the footer clear: {dump}");
+    assert!(host.contains_rect(footer.shrink(TOLERANCE)), "the footer stays inside the panel: {dump}");
 }

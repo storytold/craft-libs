@@ -22,7 +22,7 @@ use egui::{CornerRadius, Pos2, Rect, Response, Vec2};
 
 use super::model::{SplitAt, WarpEdit, WarpMesh, WarpSide, WarpSplit};
 
-/// How far from the pointer the mesh's handles show, in hit targets (`size.hit.target`; 56 at an 8 target).
+/// How far from the pointer the handles show that are not always drawn, in hit targets (`size.hit.target`; 56 at an 8 target).
 const REVEAL_IN_TARGETS: f32 = 7.0;
 
 /// An anchor or a handle end: `POINT.at(index)` with the index into [`WarpMesh::points`].
@@ -83,7 +83,8 @@ pub struct WarpGridStyle {
     end: HandleLook,
     /// How far from an anchor or a handle end a press takes it.
     reach: f32,
-    /// How far from the pointer a handle and its arm show; measured to the handle or to its anchor.
+    /// How far from the pointer a handle and its arm show where they are not always drawn; measured to
+    /// the handle or to its anchor.
     reveal: f32,
 }
 
@@ -169,6 +170,10 @@ impl Default for Press {
 #[derive(Clone, Default)]
 struct Slot {
     picked: Option<usize>,
+    /// The point the primary button pressed last, until the keys move to another point, and whether it has become the
+    /// active part (that follows a pass after the press). Its Enter is the canvas tool's, which applies the warp. It
+    /// outlives a loss of focus: a context menu that closes gives the focus back to the point.
+    pressed: Option<(usize, bool)>,
     selected_anchors: Vec<usize>,
     knots: (Vec<f64>, Vec<f64>),
     /// The anchor or handle being dragged.
@@ -214,9 +219,12 @@ struct Report {
 ///
 /// - Look: patch boundaries `overlay.line` at `stroke.thin`, and the thin guide lines inside each cell
 ///   under them: the one-patch mesh's rule-of-thirds lines, or the colour, share, density and
-///   show-mode of [`guides`](Self::guides). Anchors always show; a handle and its arm only near the
+///   show-mode of [`guides`](Self::guides). Anchors always show, and so do the handles and arms of an
+///   uncut mesh, unless [`handles_near_pointer`](Self::handles_near_pointer) is set. Any other handle
+///   and its arm show only near the
 ///   pointer, while its anchor or one of its handles is dragged, or while one of its anchor's parts is
-///   picked and the grid has the keyboard.
+///   picked and the grid has the keyboard. With [`points_by_keyboard`](Self::points_by_keyboard) no point
+///   shows but the ones the keyboard is on.
 /// - Pointer: the nearest anchor or handle within the hit reach drags that point; elsewhere on the
 ///   surface the press pulls it. Shift-click toggles anchors, and Shift-drag from the surface adds
 ///   anchors inside the rectangle to the selection. Dragging a selected
@@ -225,7 +233,8 @@ struct Report {
 ///   click inserts them. With no tool, Alt or Ctrl at the press is a quick split chosen by the pointer.
 /// - Keyboard: one Tab stop. Page Down and Page Up pick the next and previous point (anchors row by row,
 ///   each followed by its handles), Home and End the first and last; the arrows move the selected anchors
-///   or the picked point. With no split tool, Enter toggles the focused anchor in the selection.
+///   or the picked point. With no split tool, Enter toggles an anchor picked by these keys in the selection; after a
+///   pick by the pointer Enter is left to the canvas's tool, which applies the warp.
 ///   With a split tool set, Enter splits the picked anchor's patch in the middle.
 /// - Nothing mirrors in a right-to-left interface: the mesh is the document's.
 #[derive(craft_ui::contract::Component, craft_ui::contract::Props)]
@@ -239,10 +248,19 @@ pub struct WarpGrid<'a> {
     /// the warp styles).
     #[prop(flag)]
     lines_only: bool,
+    /// The anchors and handles are the keyboard's alone: the pointer neither shows nor takes them, and an anchor draws
+    /// only while the keyboard is on it. A press on an anchor or with Shift does nothing; elsewhere it pulls the
+    /// surface. For a preset style, whose one point is its bend handle (photocraft#29157).
+    #[prop(flag)]
+    points_by_keyboard: bool,
     /// The mesh is a preset fitted as one patch: a split cuts it as it is instead of making its
     /// rule-of-thirds lines real first.
     #[prop(flag)]
     preset: bool,
+    /// The handles of an uncut mesh, too, show only near the pointer: a warp style shapes the mesh, and
+    /// its points are not what the user came to drag.
+    #[prop(flag)]
+    handles_near_pointer: bool,
     /// The split tool, when one is armed.
     #[prop]
     split: Option<WarpSplit>,
@@ -268,8 +286,10 @@ impl<'a> WarpGrid<'a> {
             common: Common::new(),
             mesh,
             bounds,
+            points_by_keyboard: false,
             lines_only: false,
             preset: false,
+            handles_near_pointer: false,
             split: None,
             guides: None,
             surface: None,
@@ -309,6 +329,12 @@ impl<'a> WarpGrid<'a> {
         }
     }
 
+    /// Whether `at` is within reach of an anchor that is the keyboard's alone: a pull of the surface there would drag
+    /// that anchor along.
+    fn on_keyboard_anchor(&self, cx: &Cx<'_, Self>, space: &CanvasSpace, mesh: &WarpMesh, at: Pos2) -> bool {
+        self.points_by_keyboard && mesh.anchors().any(|anchor| space.view.to_screen(mesh.points[anchor]).distance(at) <= cx.style.reach)
+    }
+
     /// The anchors row by row, each followed by its handles.
     fn points(mesh: &WarpMesh) -> Vec<usize> {
         mesh.anchors().flat_map(|anchor| std::iter::once(anchor).chain(mesh.handles(anchor).into_iter().map(|(index, _)| index))).collect()
@@ -317,6 +343,20 @@ impl<'a> WarpGrid<'a> {
     /// One press phase of a point part (`point`) or of the surface (`None`).
     fn run_press(&mut self, cx: &mut Cx<'_, Self>, space: &CanvasSpace, mesh: &WarpMesh, point: Option<usize>, press: PressState) {
         let view = &space.view;
+        if matches!(press.phase, PressPhase::Down { start, .. } if start.button == PointerButton::Primary)
+            && let Some(index) = point
+        {
+            cx.memory::<Slot>().pressed = Some((index, false));
+        }
+        // The host turned the points over to the keyboard under a point press the pointer already owns: end that press
+        // without a result, so a later move or release does not edit or toggle a point.
+        if self.points_by_keyboard
+            && !matches!(press.phase, PressPhase::Down { .. } | PressPhase::Cancel { .. })
+            && cx.press_slot::<Press>().as_ref().is_some_and(|held| matches!(held.target, Target::Point(_)))
+        {
+            Self::end_press(cx);
+            return;
+        }
         match press.phase {
             PressPhase::Down { start, .. } if start.button == PointerButton::Primary => {
                 let splitting = self.split.is_some() || press.mods.alt || press.mods.cmd;
@@ -326,7 +366,9 @@ impl<'a> WarpGrid<'a> {
                 } else if let Some(index) = point {
                     Some(Target::Point(index))
                 } else if press.mods.shift {
-                    Some(Target::Marquee)
+                    (!self.points_by_keyboard).then_some(Target::Marquee)
+                } else if self.on_keyboard_anchor(cx, space, mesh, start.origin) {
+                    None
                 } else {
                     self.surface_params(mesh, view.to_doc(start.origin)).map(|(s, t)| Target::Surface(s, t))
                 };
@@ -334,7 +376,8 @@ impl<'a> WarpGrid<'a> {
                     if !toggle_on_click {
                         cx.memory::<Slot>().pick_for_drag(mesh, index);
                     }
-                } else if !matches!(target, Some(Target::Marquee)) {
+                } else if !matches!(target, Some(Target::Marquee)) && !(self.points_by_keyboard && press.mods.shift && point.is_none()) {
+                    // A Shift press does nothing when the keyboard has the points: it keeps the keyboard's selection.
                     cx.memory::<Slot>().selected_anchors.clear();
                 }
                 cx.memory::<Slot>().press_open = matches!(target, Some(Target::Point(_)) | Some(Target::Surface(..)));
@@ -401,7 +444,9 @@ impl<'a> WarpGrid<'a> {
                             }
                         }
                         if let Some(&index) = selected.first() {
-                            cx.memory::<Slot>().picked = Some(index);
+                            let slot = cx.memory::<Slot>();
+                            slot.picked = Some(index);
+                            slot.pressed = Some((index, false));
                             cx.focus_part(POINT.at(index as u64));
                         }
                     }
@@ -457,6 +502,7 @@ impl<'a> WarpGrid<'a> {
                 && self.split.is_none()
                 && let Some(at) = hover_at
                 && self.surface_params(mesh, space.view.to_doc(at)).is_some()
+                && !self.on_keyboard_anchor(cx, space, mesh, at)
             {
                 cx.cursor(CursorIcon::Grab, CursorPriority::Part);
             }
@@ -480,15 +526,22 @@ impl<'a> WarpGrid<'a> {
         slot.preview = preview;
     }
 
-    /// The keys of the picked point: the arrows move it, Enter splits its patch under a split tool.
+    /// The keys of the picked point: the arrows move it, Enter splits its patch under a split tool. With no split tool,
+    /// Enter toggles an anchor reached by keyboard; one picked by the pointer leaves it to the canvas's tool.
     fn run_keys(&mut self, cx: &mut Cx<'_, Self>, space: &CanvasSpace, mesh: &WarpMesh) {
         let focused = cx.active_part().filter(|part| part.key == POINT).and_then(|part| part.index).map(|index| index as usize);
         let Some(index) = focused else { return };
-        cx.memory::<Slot>().picked = Some(index);
-        if self.split.is_none()
-            && mesh.anchor_of(index) == Some(index)
-            && cx.intents().take(Intent::Submit)
-            && !cx.press_slot::<Press>().as_ref().is_some_and(|press| press.began)
+        let slot = cx.memory::<Slot>();
+        slot.picked = Some(index);
+        let by_pointer = slot.pressed.is_some_and(|(pressed, _)| pressed == index);
+        slot.pressed = match slot.pressed {
+            Some((pressed, _)) if pressed == index => Some((pressed, true)),
+            Some((_, true)) => None,
+            other => other,
+        };
+        // A running drag keeps an Enter pressed during it, and does nothing with it.
+        let dragging = cx.press_slot::<Press>().as_ref().is_some_and(|press| press.began);
+        if self.split.is_none() && mesh.anchor_of(index) == Some(index) && (dragging || !by_pointer) && cx.intents().take(Intent::Submit) && !dragging
         {
             cx.memory::<Slot>().toggle_anchor(index);
         }
@@ -583,14 +636,13 @@ impl Component for WarpGrid<'_> {
             return;
         }
         let armed = self.split.is_some();
-        let sense = if armed { Sense::CLICK | Sense::TAKE_FOCUS } else { Sense::DRAG | Sense::CLICK | Sense::TAKE_FOCUS };
+        let sense = Sense::CLICK | Sense::TAKE_FOCUS | Sense::PASSES_MIDDLE | if armed { Sense::empty() } else { Sense::DRAG };
+        // Under the surface, which covers the whole content rect, no press or hover reaches a point.
+        let level = if self.points_by_keyboard { HitLevel::Background } else { HitLevel::Handle };
         for index in Self::points(mesh) {
             let at = space.view.to_screen(mesh.points[index]);
-            let part = cx
-                .part(POINT.at(index as u64), HitShape::circle(at, cx.style.reach))
-                .sense(sense)
-                .priority(HitPriority::new(HitLevel::Handle, 0))
-                .focusable();
+            let part =
+                cx.part(POINT.at(index as u64), HitShape::circle(at, cx.style.reach)).sense(sense).priority(HitPriority::new(level, 0)).focusable();
             if !armed {
                 part.cursor(CursorIcon::Crosshair);
             }
@@ -599,7 +651,7 @@ impl Component for WarpGrid<'_> {
         // is armed or Alt or Cmd is held at the press, which cuts at the nearest point of the mesh.
         let part = cx
             .part(SURFACE, HitShape::Rect(cx.content_rect))
-            .sense(Sense::DRAG | Sense::CLICK | Sense::TAKE_FOCUS)
+            .sense(Sense::DRAG | Sense::CLICK | Sense::TAKE_FOCUS | Sense::PASSES_MIDDLE)
             .priority(HitPriority::new(HitLevel::Body, 0))
             .keyboard_via(POINT);
         if !armed {
@@ -681,10 +733,12 @@ impl Component for WarpGrid<'_> {
         let screen = |index: usize| view.to_screen(mesh.points[index]);
         let near = |p: Pos2| slot.hover.is_some_and(|hover| hover.distance(p) <= cx.style.reveal);
         let kept = [slot.dragging, slot.picked.filter(|_| cx.focus_visible())].map(|index| index.and_then(|index| mesh.anchor_of(index)));
+        // An uncut mesh has no other points to drag than its corners and their handles: they all show.
+        let all = !self.handles_near_pointer && mesh.columns() == 1 && mesh.rows() == 1;
         let mut ends = Vec::new();
-        for anchor in mesh.anchors() {
+        for anchor in mesh.anchors().filter(|&anchor| !self.points_by_keyboard || kept.contains(&Some(anchor))) {
             for (index, _) in mesh.handles(anchor) {
-                if near(screen(index)) || near(screen(anchor)) || kept.contains(&Some(anchor)) {
+                if all || near(screen(index)) || near(screen(anchor)) || kept.contains(&Some(anchor)) {
                     draw.stroke(&PaintShape::Path(vec![screen(anchor), screen(index)]), StrokeWidth::Hairline, style.arm);
                     ends.push(index);
                 }
@@ -694,7 +748,10 @@ impl Component for WarpGrid<'_> {
         let look = |index: usize, fill: &craft_ui::style::Stateful<craft_ui::style::StyleColor>| {
             if cx.part_if_declared(POINT.at(index as u64)).is_some() { cx.resolve_part(POINT.at(index as u64), fill) } else { cx.resolve(fill) }
         };
-        for anchor in mesh.anchors() {
+        let shown = |anchor: usize| {
+            !self.points_by_keyboard || kept.contains(&Some(anchor)) || (cx.focus_visible() && slot.selected_anchors.contains(&anchor))
+        };
+        for anchor in mesh.anchors().filter(|&anchor| shown(anchor)) {
             let square = PaintShape::Rect(Rect::from_center_size(screen(anchor), Vec2::splat(style.anchor.side)), CornerRadius::ZERO);
             let selected = slot.selected_anchors.contains(&anchor) || slot.marquee.is_some_and(|rect| rect.contains(screen(anchor)));
             let fill = if selected { style.arm } else { look(anchor, &style.anchor.fill) };
