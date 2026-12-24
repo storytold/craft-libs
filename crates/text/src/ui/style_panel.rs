@@ -3,7 +3,7 @@
 //! Clear Override and Redefine, then Style Options, Duplicate, New and Delete. The styles, their attributes and the
 //! commands are the app's; the panel reports what the user asked for.
 
-use craft_behavior::{IconId, Selection, keyed};
+use craft_behavior::{IconId, Selection, SelectionModel as _, keyed};
 use craft_theme::variant::Tone;
 use craft_ui::bars::StatusMessage;
 use craft_ui::contract::{
@@ -182,11 +182,14 @@ impl Outcome for TextStylesPanelOutput {
     }
 }
 
-/// The list's keyboard row with [`TextStylesPanel::one_highlight`], and the lead of the selection it last followed.
+/// The list's keyboard row with [`TextStylesPanel::one_highlight`], the lead of the selection it last followed, and
+/// whether the list has changed the selection since: the app may take such a change back before the next pass, so that
+/// pass follows the selection whatever its lead.
 #[derive(Clone, Debug, Default)]
 struct KeyRow {
     row: Option<u64>,
     followed: Option<u64>,
+    picked: bool,
 }
 
 /// What the panel knows of the last pass: the rules the footer, the panel menu and the keys share.
@@ -485,8 +488,8 @@ impl<'a> TextStylesPanel<'a> {
                     None => list,
                 };
                 let mut key_row = cx.memory::<KeyRow>().clone();
-                if key_row.followed != held.lead {
-                    key_row = KeyRow { row: held.lead, followed: held.lead };
+                if key_row.picked || key_row.followed != held.lead {
+                    key_row = KeyRow { row: held.lead, followed: held.lead, picked: false };
                 }
                 let list = if one_highlight { list.keyboard_lead(Bind::bound(&mut key_row.row)) } else { list };
                 let list = match &empty {
@@ -505,7 +508,24 @@ impl<'a> TextStylesPanel<'a> {
                     let styled = ListRow::new(name).accessible_name(spoken).description(description).highlight(is_current);
                     if none { styled.ink(RowInk::Dimmed) } else { styled }
                 });
+                // The list takes a click or a key before it draws its rows, so they can show another selection than
+                // `held`.
+                let mut drawn = held;
+                for event in &shown_rows.events {
+                    if let CollectionEvent::Selection { change, .. } = event {
+                        drawn.apply(change.clone());
+                        key_row.picked = true;
+                    }
+                }
                 *cx.memory::<KeyRow>() = key_row;
+                if one_highlight && rows.iter().any(|row| drawn.contains(&row.id)) != picks_shown {
+                    // The style in use was drawn for the selection before the change: another pass draws it again.
+                    if craft_ui::runtime::frame::discardable(ui.ctx()) {
+                        craft_ui::runtime::frame::discard_pass(ui.ctx(), "text styles: the selection changed under the rows");
+                    } else {
+                        ui.ctx().request_repaint();
+                    }
+                }
                 let (events, second) = (shown_rows.events, shown_rows.activation_clicks >= 2);
                 if let Some(row) = events.iter().rev().find_map(|event| match event {
                     CollectionEvent::ContextMenu(request) => Some(request.key),

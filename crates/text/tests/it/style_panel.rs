@@ -50,6 +50,11 @@ fn a_click_applies_alt_clears_overrides_and_a_double_click_opens_options_except_
 /// or has the hover look.
 fn surfaces(fixture: &mut Fixture, name: &str) -> usize {
     let row = fixture.by_label(name).expect("the row is shown").rect;
+    surfaces_on(&fixture.frame_shapes(), row)
+}
+
+/// How many of `shapes` are surfaces behind `row`.
+fn surfaces_on(shapes: &[egui::Shape], row: egui::Rect) -> usize {
     let on_row = |shape: &egui::Shape| {
         let rect = match shape {
             egui::Shape::Rect(rect) if rect.fill != egui::Color32::TRANSPARENT => rect.rect,
@@ -57,7 +62,7 @@ fn surfaces(fixture: &mut Fixture, name: &str) -> usize {
         };
         rect.width() > row.width() / 2.0 && row.expand(1.0).contains_rect(rect)
     };
-    fixture.frame_shapes().iter().filter(|shape| on_row(shape)).count()
+    shapes.iter().filter(|shape| on_row(shape)).count()
 }
 
 /// With `one_highlight`, the style in use has a look of its own only while no row is selected; its "+" stays.
@@ -109,6 +114,57 @@ fn one_highlight_moves_the_keyboard_row_with_the_selection() {
     assert_eq!(surfaces(&mut fixture, "Plain"), surfaces(&mut fixture, "Quiet"), "the row clicked last has no mark");
     fixture.key(Key::ArrowDown, Modifiers::NONE).idle(4);
     assert_eq!(state.borrow().items, [2], "the arrow starts from the selected row");
+}
+
+/// With `one_highlight`, the frames that take a click never mark the style in use beside the row they select.
+#[trial]
+fn one_highlight_marks_one_style_in_the_frame_that_takes_a_click() {
+    let state = Rc::new(RefCell::new(Selection::<u64>::default()));
+    let shared = state.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let rows = [TextStyleRow::new(1, "Emphasis"), TextStyleRow::new(2, "Strong"), TextStyleRow::new(3, "Plain")];
+        TextStylesPanel::new("Character Styles", TextStyleKind::Character, &rows, Bind::bound(&mut *shared.borrow_mut()))
+            .current(Some(1), false)
+            .target(true)
+            .one_highlight(true)
+            .show(ui);
+    });
+    fixture.idle(10);
+    let [in_use, other, clicked] = ["Emphasis", "Strong", "Plain"].map(|name| fixture.by_label(name).expect("the row is shown").rect);
+    fixture.frame(vec![pointer::moved(clicked.center())]);
+    for event in [pointer::press(clicked.center()), pointer::release(clicked.center())] {
+        let shapes = fixture.frame_shapes_with(vec![event]);
+        if !state.borrow().items.is_empty() {
+            assert_eq!(surfaces_on(&shapes, in_use), surfaces_on(&shapes, other), "the style in use beside the clicked row");
+        }
+    }
+    assert_eq!(state.borrow().items, [3], "a click selects the row");
+}
+
+/// With `one_highlight`, a host that takes a click's selection back before the next pass takes the keyboard's row
+/// along.
+#[trial]
+fn one_highlight_follows_a_host_that_takes_a_click_back() {
+    let picks = Rc::new(RefCell::new(Vec::<u64>::new()));
+    let shared = picks.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let rows = [TextStyleRow::new(1, "Emphasis"), TextStyleRow::new(2, "Strong"), TextStyleRow::new(3, "Plain"), TextStyleRow::new(4, "Quiet")];
+        // The host keeps the selection on row 1, whatever the panel was asked to select.
+        let mut selection = Selection::single(1);
+        TextStylesPanel::new("Character Styles", TextStyleKind::Character, &rows, Bind::bound(&mut selection)).one_highlight(true).show(ui);
+        if selection.lead != Some(1) {
+            shared.borrow_mut().extend(selection.lead);
+        }
+    });
+    fixture.idle(10);
+    let plain = fixture.by_label("Plain").expect("the Plain row is shown");
+    fixture.click(&plain).idle(4);
+    assert!(std::mem::take(&mut *picks.borrow_mut()).contains(&3), "a click selects the row");
+    fixture.frame(vec![pointer::moved(egui::Pos2::new(-50.0, -50.0))]);
+    fixture.idle(10);
+    assert_eq!(surfaces(&mut fixture, "Plain"), surfaces(&mut fixture, "Quiet"), "the row clicked last has no mark");
+    fixture.key(Key::ArrowDown, Modifiers::NONE).idle(4);
+    assert_eq!(*picks.borrow(), [2], "the arrow starts from the row the host keeps");
 }
 
 #[trial]
