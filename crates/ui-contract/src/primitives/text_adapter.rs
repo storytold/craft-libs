@@ -527,9 +527,9 @@ fn replace(text: &mut String, selection: (usize, usize), insert: &str, max_utf16
     let len = text.chars().count();
     let (lo, hi) = (selection.0.min(selection.1).min(len), selection.0.max(selection.1).min(len));
     let (start, end) = (byte_of(text, lo), byte_of(text, hi));
-    let insert = utf16_insert(text, lo..hi, insert, max_utf16_units);
+    let insert = utf16_insert(text, lo..hi, insert, max_utf16_units).to_owned();
     let inserted = insert.chars().count();
-    text.replace_range(start..end, insert);
+    text.replace_range(start..end, &insert);
     (lo + inserted, inserted)
 }
 

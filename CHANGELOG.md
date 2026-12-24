@@ -420,6 +420,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `LayersPanel::rename_max_utf16_units(units)` limits the text the name field takes, and `rename_max_utf16_units` does
   so for the rename editor of a `List`, a `Table` or a `TileGrid`. Longer text is cut at a whole character, without a
   message. A name that is longer already opens and commits whole. Without the call there is no limit, as before.
+- A text field with a UTF-16 limit whose value is longer already no longer deletes the selected text when it takes none
+  of the text entered over it.
 
 ### craft-ui-contract: measuring keeps the focus of an app's own widget
 

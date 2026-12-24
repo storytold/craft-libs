@@ -2781,6 +2781,29 @@ fn a_utf16_budget_preserves_existing_text_and_refuses_a_partial_pair_prefix() {
     assert_eq!(&*value.borrow(), &"A".repeat(239), "an unfitting first character does not admit a later one");
 }
 
+/// A value can be longer than the budget from before. Text entered over a selection in it is refused as long as the rest
+/// fills the budget, and the selected text is not lost.
+#[trial]
+fn a_utf16_budget_keeps_the_selected_text_it_takes_no_replacement_for() {
+    let long = format!("abcde{}", "o".repeat(300));
+    let entered: [fn(&Fixture, Id) -> Vec<Event>; 3] = [
+        |_, _| vec![Event::Text("XY".into())],
+        |_, _| vec![Event::Paste("XY".into())],
+        |_, id| request(id.accesskit_id(), AccessAction::ReplaceSelectedText, text("XY")),
+    ];
+    for enter in entered {
+        for (selected, expected) in [(5, long.clone()), (100, format!("XY{}", &long[100..]))] {
+            let (mut fixture, value, id) = field(TextOptions { max_utf16_units: Some(240), ..TextOptions::default() }, false);
+            *value.borrow_mut() = long.clone();
+            fixture.settle();
+            fixture.frame(request(id.accesskit_id(), AccessAction::Focus, None)).settle();
+            fixture.frame(select(&fixture, id, 0, selected)).settle();
+            fixture.frame(enter(&fixture, id)).settle();
+            assert_eq!(&*value.borrow(), &expected, "{selected} characters selected");
+        }
+    }
+}
+
 #[trial]
 fn a_field_without_a_utf16_budget_keeps_the_existing_character_semantics() {
     let (mut fixture, value, id) = field(TextOptions::default(), false);
