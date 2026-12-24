@@ -34,7 +34,7 @@ use std::time::Duration;
 
 use craft_behavior::edit_history::Step;
 use craft_behavior::kurbo::Rect as DocRect;
-use craft_behavior::{CancelReason, EditEvent, EditHistory, Mixed, PixelSize, Selection};
+use craft_behavior::{CancelReason, EditEvent, EditHistory, Mixed, PixelSize, Proposal, Selection};
 use craft_color_ui::ui::{ColorSamplerMarks, ColorSamplerTool, ColorSamplers, SamplerCache, SamplerEvent};
 use craft_host::target::WindowChrome;
 use craft_theme::{ControlSize, TypeRole};
@@ -45,7 +45,7 @@ use craft_ui::dialog::{
     DialogResult, FieldRefusal, FullWindowCanvas, FullWindowDialog, FullWindowSide, FullWindowStatus, FullWindowTitle, FullWindowView,
     FullWindowWorkspace, FullWindowZoomBar, WorkspaceCx, WorkspacePass, serde_fields, set_serde_field,
 };
-use craft_ui::display::Text;
+use craft_ui::display::{Badge, Text};
 use craft_ui::layout_components::{Row, Stack};
 use craft_ui::primitives::Checker;
 use craft_ui::runtime::commands::{CommandSet as _, CommandState, Commands as _, FirePhase};
@@ -1493,6 +1493,8 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                             let samplers = &w.samplers;
                             let clipping_label = words.clipping.clone();
                             let samplers_label = words.samplers.clone();
+                            // Says on the picture itself which one shows, for Y held as much as for Show Before.
+                            let before_label = w.shows_before().then(|| words.before.clone());
                             // The mask the source hands out is held for the pass; the overlay borrows it.
                             let clipping = mode.and_then(|mode| preview::clipping_state(source, mode).map(|held| (held, mode)));
                             let controls = move |ui: &mut Ui, rect: egui::Rect| {
@@ -1505,6 +1507,11 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                                     None => marks,
                                 };
                                 marks.show_at(ui, rect);
+                                if let Some(label) = &before_label {
+                                    let mut badge = Badge::new(label.clone());
+                                    let size = badge.measure_in(ui, Proposal::Ideal);
+                                    badge.show_at(ui, egui::Rect::from_min_size(rect.min + ui.spacing().item_spacing, size));
+                                }
                             };
                             let canvas = FullWindowCanvas::new(Bind::bound(&mut view), raster).navigation(navigation).controls(controls);
                             let canvas = match checkerboard {
