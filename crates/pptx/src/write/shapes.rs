@@ -824,14 +824,7 @@ fn media(w: &mut Writer, x: &mut Exp, o: &mut Out, id: u32, s: &Shape, m: &crate
     w.open("p:nvPicPr", &[]);
     let mut s2 = s.clone();
     if s2.click.is_none() {
-        s2.click = Some(crate::text::Hyperlink {
-            action: crate::text::Action::PlayMedia,
-            tooltip: String::new(),
-            highlight_click: false,
-            sound: None,
-            stop_sound: false,
-            zoom_return: None,
-        });
+        s2.click = Some(crate::text::Hyperlink::new(crate::text::Action::PlayMedia));
     }
     cnvpr(w, x, o, id, &s2);
     w.open("p:cNvPicPr", &[]);

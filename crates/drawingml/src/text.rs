@@ -476,6 +476,17 @@ pub struct Hyperlink {
     /// advanced past, go back to the slide with the zoom. Saved to .pptx as a plain slide link.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub zoom_return: Option<crate::SlideId>,
+    /// The linked text keeps its own colour instead of the theme's hyperlink colour
+    /// (`ahyp:hlinkClr val="tx"`, [MS-ODRAWXML] 5.33). Whoever draws the text applies it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub keep_text_color: bool,
+}
+
+impl Hyperlink {
+    /// A link that only runs `action`. Set the other fields on it, so a new field breaks no caller.
+    pub fn new(action: Action) -> Self {
+        Self { action, tooltip: String::new(), highlight_click: false, sound: None, stop_sound: false, zoom_return: None, keep_text_color: false }
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

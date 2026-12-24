@@ -559,7 +559,13 @@ pub fn hyperlink(src: &mut dyn Source, h: &El) -> Option<Hyperlink> {
         stop_sound: h.attr_local("endSnd").and_then(value::to_bool).unwrap_or(false),
         sound: h.child(Local("snd")).and_then(|s| media_ref(src, s)),
         zoom_return: None,
+        keep_text_color: keeps_text_color(h),
     })
+}
+
+/// Does the link's extension list say `ahyp:hlinkClr val="tx"`? The other value, `hlink`, is the default.
+fn keeps_text_color(h: &El) -> bool {
+    h.child(Local("extLst")).and_then(|x| x.find(Local("hlinkClr"))).and_then(|c| c.attr_local("val")) == Some("tx")
 }
 
 fn typeface(e: &El) -> Option<String> {

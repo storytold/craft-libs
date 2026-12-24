@@ -181,6 +181,34 @@ mod tests {
     }
 
     #[test]
+    fn a_link_keeps_the_text_colour_only_when_its_extension_says_so() {
+        let link = |children: &str| {
+            let xml = format!(r#"<a:hlinkClick xmlns:a="A" xmlns:r="R" xmlns:h="H" r:id="rId2">{children}</a:hlinkClick>"#);
+            crate::read::hyperlink(&mut Part::new(), &parse(xml.as_bytes()).unwrap()).unwrap()
+        };
+        let other = r#"<a:ext uri="{0}"><h:other val="tx"/></a:ext>"#;
+        let color = |val: &str| format!(r#"<a:ext uri="{{A12FA001-AC4F-418D-AE19-62706E023703}}"><h:hlinkClr val="{val}"/></a:ext>"#);
+        for (exts, keeps) in [
+            (color("tx"), true),
+            (format!("{other}{}", color("tx")), true),
+            (color("hlink"), false),
+            (other.to_string(), false),
+            (String::new(), false),
+        ] {
+            let read = link(&format!(r#"<a:snd r:embed="rId1" name="ding.wav"/><a:extLst>{exts}</a:extLst>"#));
+            assert_eq!(read.keep_text_color, keeps, "{exts}");
+            for h in [Hyperlink { sound: None, ..read.clone() }, read] {
+                let mut w = craft_xml::Writer::new();
+                crate::write::hyperlink(&mut w, &mut Part::new(), "a:hlinkClick", &h);
+                let written = parse(w.finish().as_bytes()).unwrap();
+                let children: Vec<&str> = written.elements().map(|e| e.local()).collect();
+                let expected: Vec<&str> = [("snd", h.sound.is_some()), ("extLst", keeps)].into_iter().filter(|c| c.1).map(|c| c.0).collect();
+                assert_eq!(children, expected, "the schema's order, and nothing the link doesn't have");
+            }
+        }
+    }
+
+    #[test]
     fn a_theme_survives_writing_and_reading() {
         let mut t = Theme { name: "Round trip".into(), ..Theme::default() };
         t.fonts.major.latin = "Head".into();
