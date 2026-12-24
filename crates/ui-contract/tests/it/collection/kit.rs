@@ -312,6 +312,12 @@ impl<'a> List<'a> {
         self
     }
 
+    /// Reordering between the siblings of the grabbed row, where a drag with Alt held copies.
+    pub fn copy_among_siblings(mut self) -> Self {
+        self.items = self.items.reorder(craft_ui::contract::ReorderRule::new().siblings_only().copy_with(craft_behavior::CopyKeys::Alt));
+        self
+    }
+
     /// No dragged row may lie at the top level.
     pub fn nested_only(mut self, on: bool) -> Self {
         self.nested_only = on;

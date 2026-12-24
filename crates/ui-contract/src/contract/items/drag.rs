@@ -792,11 +792,12 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             }
         }
         // Nothing lands inside itself. A copy of all there is has no other row to go beside, so over its own rows it
-        // goes beside the dragged one, where the items may lie at the top level.
+        // goes beside the dragged one, where the items may lie at the top level. A `siblings_only` rule keeps its drops
+        // between the siblings of the grabbed row, so it has no such place.
         let spot = spot.and_then(|spot| {
             let Some(step) = step else { return Some(spot) };
             let Some(root) = self.dragged_around(payload, spot.parent) else { return Some(spot) };
-            if !copies || !self.drags_every_root(payload) || !comp.top_level_takes(payload) {
+            if rule.siblings_only || !copies || !self.drags_every_root(payload) || !comp.top_level_takes(payload) {
                 return None;
             }
             let outline = Outline::new(&*self.source);
