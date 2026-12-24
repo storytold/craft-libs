@@ -75,9 +75,9 @@ pub(crate) struct Index<'a> {
     lossy: BTreeSet<Owner>,
 }
 
-/// The list that counts as having lost a chunk, by source and start, and whether the chunk was in
-/// a `lgob` or `trfl` list. Those hold what the list around them keeps for itself, so that list is
-/// the one that lost it.
+/// The list that counts as having lost a chunk, by source and start, and whether the chunk was one
+/// of those it keeps for itself. A `lgob` or `trfl` list holds what the list around it keeps for
+/// itself, so that list is the one that lost it.
 type Owner = ((u32, u32), bool);
 
 /// A list still to be split into its children.
@@ -229,7 +229,7 @@ impl<'a> Index<'a> {
     }
 
     /// Whether list `c` lost chunks of its `lgob` or `trfl` list, which hold what it keeps for
-    /// itself.
+    /// itself, a `trfd` of its own, or what may have been the `lgob` list.
     pub(crate) fn lost_own(&self, c: &Chunk) -> bool {
         self.lossy.contains(&((c.src, c.start), true))
     }
@@ -260,16 +260,29 @@ impl<'a> Index<'a> {
         }
     }
 
+    /// Records that list `p` lost the chunk at `at`, and the chunks after it when `rest`. A `trfd`
+    /// is one the list keeps for itself. Returns whether its `lgob` list may be among them.
+    fn lose(&mut self, p: &Pending, at: usize, rest: bool) -> bool {
+        let id = self.span(p.src, at, at.saturating_add(4).min(p.end));
+        let (trfd, list) = (id == Some(b"trfd".as_slice()), id == Some(LIST.as_slice()));
+        self.lossy.insert((p.owner.0, p.owner.1 || trfd));
+        rest || list
+    }
+
     /// Split list `p` into its children, appended to the table together; their lists are queued.
     fn split(&mut self, p: Pending, queue: &mut Vec<Pending>, budget: &mut Budget, warn: &mut Vec<Warning>) -> Result<(), Error> {
         let owner = |c: &Chunk| if c.is_list(b"lgob") || c.is_list(b"trfl") { (p.owner.0, true) } else { ((c.src, c.start), false) };
         let first = self.chunks.len();
         let mut at = p.start;
         let mut lists = Vec::new();
+        // Whether what it keeps for itself was read, a `lgob` list or a `loda` among its own chunks
+        // (R22), and whether a `lgob` list may be among the chunks lost.
+        let (mut has_own, mut may_lack_own) = (false, false);
         while at < p.end {
+            let from = at;
             let Some((read, next, cut)) = self.read_chunk(p.src, at, p.end, p.pool) else {
                 push(warn, Warning::Damaged);
-                self.lossy.insert(p.owner);
+                may_lack_own |= self.lose(&p, from, true);
                 break;
             };
             if cut {
@@ -283,23 +296,25 @@ impl<'a> Index<'a> {
                 Read::Chunk(chunk) => chunk,
                 Read::Lost => {
                     push(warn, Warning::Damaged);
-                    self.lossy.insert(p.owner);
+                    may_lack_own |= self.lose(&p, from, cut);
                     continue;
                 }
                 Read::PastLimit => {
-                    self.lossy.insert(p.owner);
+                    may_lack_own |= self.lose(&p, from, cut);
                     continue;
                 }
                 Read::SharedPastLimit => {
                     push(warn, Warning::TooDeep);
-                    self.lossy.insert(p.owner);
+                    may_lack_own |= self.lose(&p, from, cut);
                     continue;
                 }
             };
             if cut {
                 // What came after it in this list reads as its own.
-                self.lossy.extend([p.owner, owner(&chunk)]);
+                may_lack_own |= self.lose(&p, from, true);
+                self.lossy.insert(owner(&chunk));
             }
+            has_own |= chunk.is_list(b"lgob") || chunk.id == *b"loda" || chunk.id == *b"lobj";
             if p.entry == 0 && chunk.id == *b"vrsn" && self.vrsn.is_none() {
                 let at = chunk.start as usize;
                 self.vrsn = Some(self.span(chunk.src, at, at + chunk.len as usize).and_then(|b| Rd::new(b).u16()));
@@ -308,6 +323,9 @@ impl<'a> Index<'a> {
                 lists.push(self.chunks.len());
             }
             self.chunks.push(chunk);
+        }
+        if may_lack_own && !has_own {
+            self.lossy.insert((p.owner.0, true));
         }
         let count = (self.chunks.len() - first) as u32;
         if let Some(parent) = self.chunks.get_mut(p.entry) {

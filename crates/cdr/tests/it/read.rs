@@ -1276,6 +1276,11 @@ fn a_style_table_that_does_not_parse_is_damage_when_an_object_needs_it() {
 
 /// A drawing with fill 1 (red), whose `LIST clpt` holds `groups` and whose page holds `objects`.
 fn clip_drawing(version: u16, groups: Vec<(u32, Vec<synth::Node>)>, objects: Vec<synth::Node>) -> Vec<u8> {
+    synth::file_of(version, clip_content(version, groups, objects))
+}
+
+/// The document list and the page of [`clip_drawing`].
+fn clip_content(version: u16, groups: Vec<(u32, Vec<synth::Node>)>, objects: Vec<synth::Node>) -> Vec<synth::Node> {
     let v = V(version);
     let doc = list(
         b"doc ",
@@ -1286,7 +1291,7 @@ fn clip_drawing(version: u16, groups: Vec<(u32, Vec<synth::Node>)>, objects: Vec
         ],
     );
     let page = synth::page(false, vec![synth::layer(v, [0, 0, 0, 0x98], "L", objects)]);
-    synth::file_of(version, vec![doc, page])
+    vec![doc, page]
 }
 
 fn clip_rect(v: V, w: f64, extra: &[(u32, Vec<u8>)], at: [f64; 2]) -> synth::Node {
@@ -2238,6 +2243,51 @@ fn a_linked_group_in_one_whose_matrix_is_lost_is_not_measured_whole() {
     let container = clip_rect(v, 40.0, &[synth::container(0x77)], [0.0, 0.0]);
     let d = read_with(vec![(0x77, vec![inner()])], outer(container));
     assert_eq!(rects(&d.pages[0].layers[0].objects), [[40, 0, 0], [50, 25, 25]]);
+    // A list that takes the outer group's own `lgob` list for its own, and one that may have been
+    // lost after the objects.
+    let own = list(b"lgob", vec![chunk(b"loda", v.loda(28, &[])), chunk(b"trfd", v.trfd(&[[1.0, 0.0, 0.0, 1.0, 9.0, 0.0]]))]);
+    let lost = || chunk(b"lost", vec![0; 4]);
+    for kids in [vec![list(b"lost", vec![]), own, inner()], vec![inner(), lost()]] {
+        let d = read_with(vec![], list(b"lnkg", kids));
+        assert_eq!(rects(&d.pages[0].layers[0].objects), [[50, 25, 25]]);
+    }
+    // An outer group whose own `loda` was read without a `lgob` list loses nothing of its own.
+    let d = read_with(vec![], list(b"lnkg", vec![chunk(b"loda", v.loda(28, &[])), inner(), lost()]));
+    assert_eq!(rects(&d.pages[0].layers[0].objects), [[100, 0, 0]]);
+    assert_eq!(d.warnings, vec![Warning::Damaged]);
+}
+
+/// The matrix of a linked group is lost as well when the redirect record of its own `trfd`, or of
+/// its `lgob` list, leads to no stream. The record of another chunk or list does not count.
+#[test]
+fn a_linked_group_whose_own_record_is_lost_does_not_place_another_by_the_whole_box() {
+    let v = V(1700);
+    let own = || list(b"lgob", vec![chunk(b"loda", v.loda(28, &[]))]);
+    let long = |id| chunk(id, vec![0; 12]);
+    let cases = [
+        ("trfd", vec![long(b"trfd"), own()], [50, 25, 25]),
+        ("lgob", vec![own()], [50, 25, 25]),
+        ("another chunk", vec![long(b"othr"), own()], [100, 0, 0]),
+        ("another list", vec![list(b"othr", vec![]), own()], [100, 0, 0]),
+    ];
+    for (what, mut kids, expected) in cases {
+        // A list has a redirect record only when it is moved.
+        let moved: &[[u8; 4]] = if what == "lgob" { &[*b"lgob"] } else { &[*b"othr"] };
+        let half = Some([0.5, 0.0, 0.0, 0.5, 25.0, 25.0]);
+        kids.push(synth::linked_group(v, 28, half, Some([0.0, 200.0, 200.0, 0.0]), vec![clip_rect(v, 100.0, &[], [0.0, 0.0])]));
+        let mut body = vec![chunk(b"vrsn", 1700u16.to_le_bytes().to_vec())];
+        body.extend(clip_content(1700, Vec::new(), vec![list(b"lnkg", kids)]));
+        let mut members = synth::package16_members(1700, &body, false, moved);
+        let root = &mut members[0].data;
+        // The stream number of the group's first record comes after the group's form type and the
+        // record's id and size.
+        let at = root.windows(4).position(|w| w == b"lnkg").unwrap() + 12;
+        assert_eq!(root[at - 4..at], 16u32.to_le_bytes(), "{what}");
+        root[at..at + 4].copy_from_slice(&99u32.to_le_bytes());
+        let d = read(&synth::zip(&members, b""), Limits::default()).unwrap();
+        assert_eq!(rects(&d.pages[0].layers[0].objects), [expected], "{what}");
+        assert_eq!(d.warnings, vec![Warning::Damaged], "{what}");
+    }
 }
 
 /// A 10 by 10 rectangle whose `trfd` chunk is too short to read.
