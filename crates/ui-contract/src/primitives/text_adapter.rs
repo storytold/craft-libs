@@ -608,20 +608,9 @@ fn paste(input: &AdapterIn<'_>, state: &mut TextState, text: &mut String, widget
     record_access_edits(input.ctx, input.id, state, &before, text, &changes);
 }
 
-/// Records with `back` that the characters composing text was shown in place of are back. When the change before it put
-/// that text there, and it may go (`cancels`), the two leave no change: a selection reported for those characters keeps
-/// them selected.
-fn take_back_preedit(changes: &mut Vec<Splice>, back: Splice, cancels: bool) {
-    let undone = |last: &Splice| (last.start, last.removed, last.inserted) == (back.start, back.inserted, back.removed);
-    if cancels && changes.last().is_some_and(undone) {
-        changes.pop();
-    } else {
-        changes.push(back);
-    }
-}
-
 /// Applies the IME engine's edits to the draft, recording changes in displayed-text coordinates. Committed text
-/// takes only what the UTF-16 budget `max_utf16_units` leaves room for, and its change records that much.
+/// takes only what the UTF-16 budget `max_utf16_units` leaves room for, and its change records that much. The changes
+/// already in `changes` stay as they are: callers slice it at the length it had.
 pub(crate) fn apply_ime(
     ctx: &Context,
     state: &mut TextState,
@@ -632,6 +621,8 @@ pub(crate) fn apply_ime(
     changes: &mut Vec<Splice>,
 ) -> bool {
     let mut changed = false;
+    // Where the changes of a composition that started among `edits` begin, while they are the last ones.
+    let mut composed_from = None;
     let selection = |text: &str| {
         let end = text.chars().count();
         text_edit::selection(ctx, widget).map_or((end, end), |(caret, anchor)| (caret.min(end), anchor.min(end)))
@@ -659,6 +650,7 @@ pub(crate) fn apply_ime(
                     if old.is_none() {
                         // The widget's history stands still while text is composed (`text_edit::show`).
                         text_edit::add_undo(ctx, widget, text);
+                        composed_from = Some(changes.len());
                     }
                     // What the text showed there: the marked text so far, or the selection the composition starts over.
                     let shown = old.map_or(replaced.len(), |p| p.text.chars().count());
@@ -683,6 +675,7 @@ pub(crate) fn apply_ime(
             EditorInput::ImeCommit => {}
             EditorInput::Text(typed) => {
                 let first_change = changes.len();
+                let composed_from = composed_from.take();
                 let preedit = state.preedit.take();
                 let end = text.chars().count();
                 let at = preedit.as_ref().map(|p| p.replaced(text)).map_or_else(|| selection(text), |replaced| (replaced.start, replaced.end));
@@ -702,7 +695,12 @@ pub(crate) fn apply_ime(
                 } else if let Some(preedit) = &preedit {
                     let (caret, anchor) = if preedit.backwards { (lo, hi) } else { (hi, lo) };
                     text_edit::select(ctx, widget, anchor, caret);
-                    take_back_preedit(changes, Splice::replacement(lo, removed, hi - lo), kept.is_none());
+                    match composed_from.filter(|_| kept.is_none()) {
+                        // The composition came and went here and leaves no change: a selection reported for the
+                        // characters it was shown in place of keeps them selected.
+                        Some(from) => changes.truncate(from),
+                        None => changes.push(Splice::replacement(lo, removed, hi - lo)),
+                    }
                 }
                 if let Some((caret, anchor)) = kept {
                     let (anchor, caret) = Splice::selection(&changes[first_change..], anchor, caret);
@@ -728,6 +726,7 @@ pub(crate) fn apply_ime(
                 let saved = state.composing_selection.filter(|saved| {
                     state.preedit.as_ref().is_some_and(|preedit| saved.span == preedit.span(text)) && saved.matches_draft((caret, anchor))
                 });
+                composed_from = None;
                 let first_change = changes.len();
                 // The input method deletes two stretches, not one: `[lo - gone_before, lo)` before the selection and
                 // `[hi, hi + gone_after)` after it. The characters between the stretches remain selected.
