@@ -228,9 +228,8 @@ fn a_list_that_cannot_be_written_leaves_the_catalog_as_without_one() {
     write(&root.join("home/app data"), b"a file in the place of the folder");
     let catalog = launch(plain(&root), &root);
     assert_eq!(&*catalog.families(), ["Own"]);
-    // Once it can be, the next scan that finds a change writes it.
+    // Once it can be, the next scan writes it.
     std::fs::remove_file(root.join("home/app data")).unwrap();
-    write(&root.join("home/.local/share/fonts/New.ttf"), font(&spec("New", "Regular", 400)));
     catalog.rescan();
     assert!(list_file(&root).is_file());
 }

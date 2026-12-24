@@ -1233,8 +1233,8 @@ impl Catalog {
     }
 
     /// Writes the saved font list when the last scan found other fonts than it has. Called once the scan's fonts are
-    /// published, so no lookup waits for the write. A list that can't be written is left out: the next launch reads the
-    /// font files.
+    /// published, so no lookup waits for the write. A list that can't be written is left out, and the next scan tries
+    /// again.
     fn save_list(&self) {
         if self.read_config().list_dir.is_none() {
             return;
@@ -1245,7 +1245,9 @@ impl Catalog {
         if let Some((dir, bytes)) = list
             && saved::write(&dir, &bytes).is_err()
         {
-            lock(&self.scan).list.digest = None;
+            let mut state = lock(&self.scan);
+            state.list.digest = None;
+            state.list.unsaved = true;
         }
     }
 
