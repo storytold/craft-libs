@@ -114,6 +114,22 @@ fn typing_after_an_arrow_starts_the_search_over() {
     assert_eq!(seen.borrow().picks, [rows[0].clone()], "the first Down after typing selects the first result again");
 }
 
+/// A typo that finds nothing and is taken back leaves the highlight where the arrows put it.
+#[trial]
+fn a_corrected_typo_keeps_the_row_the_arrows_reached() {
+    for after in [vec![Key::Enter], vec![Key::ArrowDown, Key::Enter]] {
+        let (mut fx, seen) = search("inter");
+        let rows = listed(&fx);
+        press(&mut fx, &[Key::ArrowDown, Key::ArrowDown]);
+        fx.type_text("x").settle();
+        assert!(listed(&fx).is_empty(), "the typo finds nothing");
+        press(&mut fx, &[Key::Backspace]);
+        assert_eq!(listed(&fx), rows, "the results are back");
+        press(&mut fx, &after);
+        assert_eq!(seen.borrow().picks, [rows[1].clone()], "{after:?}");
+    }
+}
+
 #[trial]
 fn down_goes_on_from_the_row_the_pointer_reached() {
     let (mut fx, seen) = search("e");

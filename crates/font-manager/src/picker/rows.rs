@@ -1259,9 +1259,12 @@ impl SearchLead {
         enters
     }
 
-    /// The lead to keep for the next pass: a list that is no longer `open` starts over.
-    fn kept(self, open: bool) -> Self {
-        if open { self } else { Self::First }
+    /// Keeps the lead of the rows with `stamp` for the next pass: a list that is no longer `open` starts over. With no
+    /// rows the list is not shown and keeps its highlight for when they come back, so what moved it is kept too.
+    fn keep(self, typing: &mut Typing, stamp: u64, open: bool, has_rows: bool) {
+        if has_rows {
+            typing.search_lead = (stamp, if open { self } else { Self::First });
+        }
     }
 
     /// The list's lead moved.
@@ -1750,7 +1753,7 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
     typing.rows_width = rows_width;
     typing.popup_floor = popup_floor;
     typing.over_rows = over_rows;
-    typing.search_lead = (stamp, search_lead.kept(open));
+    search_lead.keep(typing, stamp, open, !slots.is_empty());
     typing.unavailable = unavailable;
     // A preview the pointer proposed ends when the pointer leaves the rows (a keyed row keeps its preview). The
     // collection keeps its lead on the row, so the pointer coming back to that row reports no move: the row under it
