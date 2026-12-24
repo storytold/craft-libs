@@ -2038,9 +2038,27 @@ Breaking (migrate as shown):
   with "cannot allocate", when the system refuses the memory for the picture. Such a refusal used to end the process.
   For a JPEG whose coefficients the decoder holds for the whole picture, as for a progressive one, there must be room
   for those as well.
-- `craft_jpeg::decode` and `decode_reduced` return `Error::LimitExceeded` the same way.
+- `craft_jpeg::decode` and `decode_reduced` return `Error::LimitExceeded` the same way, also for the buffers that
+  interpolate subsampled components. `Bands::new` does for its maps. The new `Bands::try_reader` does for a reader's
+  buffers, where `Bands::reader` ends the process. `JpegBands` and `craft-video`'s MJPEG decoder use it.
 - Converting an `Image` through floating point no longer makes two `f32` copies of the whole picture. The bytes it
   returns are the same.
+
+### craft-image-codecs, craft-jpeg: JPEG headers are read in linear time, and past stray bytes
+
+- `validate_jpeg_rgba8`, `probe_stored_size`, `jpeg_components`, `jpeg_dimensions`, `jpeg_icc_profile` and
+  `decode_jpeg_inks` no longer take time that grows with the square of the number of Extended XMP fragments in a file.
+  `decode` already hid the fragments from its decoder, and now also does after a restart marker or 0xFF 0x00 in the
+  headers.
+- `jpeg_info`, `jpeg_worst_case_coefficients`, `craft_jpeg::frame` and the metadata of `decode` are read past bytes
+  between two segments that belong to neither, as the pixels are. Such a byte used to end the read, so a progressive
+  file reported no frame and no coefficients, and a CMYK file with its APP14 marker after it decoded with inverted inks.
+- `decode` reads a file with 0xFF 0x00 between two segments, which it could refuse as one that ends early.
+- Where a panic ends the process, as in the browser, a restart marker or a frame header of an unsupported coding no
+  longer hides a frame that the JPEG decoder panics on. `craft_jpeg::finer_than_first` finds such a frame too, and is
+  false for a frame of a coding that decoder never reads (SOF6, SOF10, SOF14).
+- `probe_stored_size` refuses a JPEG with Extended XMP when two copies of its headers are over `max_alloc`, because it
+  now holds two.
 
 ### craft-image-codecs, craft-heif: grid tiles are decoded once
 

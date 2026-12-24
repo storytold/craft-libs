@@ -57,7 +57,8 @@ pub(crate) struct JpegMeta {
     pub adobe_transform: Option<u8>,
     /// (width, height, components) from the first SOFn.
     pub frame: Option<(u32, u32, u8)>,
-    /// [`crate::JpegInfo::held_coefficients`] of the first SOFn and the first scan.
+    /// [`crate::JpegInfo::held_coefficients`] of the first SOFn and the first scan, or of the frame
+    /// `zune-jpeg` finds when that holds more.
     pub held_coefficients: u64,
     /// Whether a component after the first in that frame has a larger horizontal or vertical
     /// sampling factor than the first (#12588).
@@ -81,7 +82,8 @@ fn validate_jpeg_rgba8_with_panic_policy(bytes: &[u8], max_pixels: u64, panic_ab
     }
     let decode = || {
         let options = DecoderOptions::default().jpeg_set_out_colorspace(ColorSpace::RGBA);
-        let mut decoder = zune_jpeg::JpegDecoder::new_with_options(std::io::Cursor::new(bytes), options);
+        let file = DecoderBytes::exact(bytes)?;
+        let mut decoder = zune_jpeg::JpegDecoder::new_with_options(std::io::Cursor::new(&*file), options);
         decoder.decode_headers().map_err(|error| CodecError::malformed(F, format_args!("{error:?}")))?;
         let info = decoder.info().ok_or_else(|| CodecError::malformed(F, "missing frame dimensions"))?;
         let pixels = u64::from(info.width) * u64::from(info.height);
@@ -96,7 +98,7 @@ fn validate_jpeg_rgba8_with_panic_policy(bytes: &[u8], max_pixels: u64, panic_ab
             return Err(CodecError::malformed(F, "unexpected RGBA output"));
         }
         let mut output = alloc_zeroed::<u8>(length)?;
-        check_room(&frame_coefficients(bytes))?;
+        check_room(&frame_coefficients(&file))?;
         decoder.decode_into(&mut output).map_err(|error| CodecError::malformed(F, format_args!("{error:?}")))
     };
     std::panic::catch_unwind(decode).map_err(|_| CodecError::malformed(F, "JPEG decoder failed on this frame"))?
@@ -120,7 +122,7 @@ fn check_room(held: &[u64]) -> Result<(), CodecError> {
 /// `zune-jpeg` panics on the frame; its errors go through `map`.
 pub(crate) fn decode_samples(
     dec: &mut zune_jpeg::JpegDecoder<ZCursor<&[u8]>>,
-    file: &[u8],
+    file: &DecoderBytes,
     map: impl Fn(zune_jpeg::errors::DecodeErrors) -> CodecError,
 ) -> Result<Option<Vec<u8>>, CodecError> {
     let size = dec.output_buffer_size().ok_or_else(|| err("the frame has no size"))?;
@@ -180,23 +182,28 @@ fn component_coefficients(marker: u8, seg: &[u8], scan_components: Option<u8>) -
 ///   the largest wins; each charges 2 bytes a coefficient: per component, `2 * 64 * h * v` per
 ///   MCU, with `h` and `v` clamped to 1..=4 and the MCUs covering the frame at the largest `h`, `v`;
 /// - a header that can't be followed (a segment that is cut, a length under 2, a frame header
-///   without its components, no `0xFF` where a marker belongs) charges the costliest frame,
-///   four components sampled 4 × 4, at the first frame's size (as `scan_metadata` reads it), and 0 without one.
+///   without its components, no marker left before a scan) charges the costliest frame, four
+///   components sampled 4 × 4, at the first frame's size (as `scan_metadata` reads it), and 0
+///   without one. Stray bytes before a marker are passed over, as the decoders do.
 ///
 /// Never less than either rule. Frames `craft-jpeg` decodes (arithmetic, lossless, 12-bit)
 /// enforce `max_alloc` on their own buffers, and SOF6/SOF14 (hierarchical) are not decoded at all,
 /// so charging them is only a conservative budget. Arithmetic saturates; the scan is linear.
 pub(crate) fn worst_case_coefficients(b: &[u8]) -> u64 {
+    if !b.starts_with(&[0xFF, 0xD8]) {
+        return 0;
+    }
     let m = scan_metadata(b);
     let mut at = 2usize;
     let mut most = 0u64;
     let first: Option<(u64, u64)> = m.frame.map(|(w, h, _)| (u64::from(w), u64::from(h)));
     let mut broken = false;
     while !broken {
-        if b.get(at) != Some(&0xFF) {
+        let Some(stray) = b.get(at..).and_then(find_ff) else {
             broken = true;
             break;
-        }
+        };
+        at += stray;
         while b.get(at) == Some(&0xFF) {
             at += 1;
         }
@@ -206,7 +213,7 @@ pub(crate) fn worst_case_coefficients(b: &[u8]) -> u64 {
         };
         at += 1;
         match code {
-            0xD8 | 0x01 | 0xD0..=0xD7 => continue,
+            0x00 | 0x01 | 0xD0..=0xD8 => continue,
             0xD9 | 0xDA => break,
             _ => {}
         }
@@ -291,11 +298,44 @@ fn photoshop_ends_mid_block(resources: &[u8], walked: &mut usize) -> bool {
 }
 
 /// The [`component_coefficients`] of the frame of `b`, a file whose headers `zune-jpeg` has read.
-/// The markers are found as it finds them: any byte but 0x00 and 0xFF after a 0xFF, whatever
-/// stands between the segments, where [`scan_metadata`] stops at the first stray byte. None of the
-/// metadata is copied.
+/// None of the metadata is copied.
 fn frame_coefficients(b: &[u8]) -> Vec<u64> {
-    walk_to_frame(b, *SHORT_APP0_OVERREAD)
+    let mut frame = None;
+    for (marker, seg) in decoder_segments(b) {
+        let seg = &b[seg];
+        match marker {
+            0xC0..=0xC2 => frame = Some((marker, seg)),
+            0xDA => return frame.map_or_else(Vec::new, |(sof, header)| component_coefficients(sof, header, seg.first().copied())),
+            _ => {}
+        }
+    }
+    Vec::new()
+}
+
+/// The marker segments of `b` that `zune-jpeg` parses for a file's headers, each marker with
+/// where its segment stands after the length, up to the first scan's or one that is cut. A marker
+/// is any byte but 0x00 and 0xFF after a 0xFF, whatever stands between the segments, and each one
+/// is followed by a length, the restart markers, SOI and TEM (0x01) included.
+fn decoder_segments(b: &[u8]) -> impl Iterator<Item = (u8, std::ops::Range<usize>)> {
+    let (mut at, mut last) = (2, 0);
+    std::iter::from_fn(move || {
+        loop {
+            let &marker = b.get(at)?;
+            at += 1;
+            let after = std::mem::replace(&mut last, marker);
+            if after != 0xFF || matches!(marker, 0 | 0xFF) {
+                continue;
+            }
+            let &[hi, lo] = b.get(at..at + 2)? else { return None };
+            let seg = at + 2..at + usize::from(u16::from_be_bytes([hi, lo]));
+            at = match (marker, b.get(seg.clone())?.len()) {
+                (0xDA, _) => b.len(),
+                (0xE0, 4) => seg.end + *SHORT_APP0_OVERREAD,
+                _ => seg.end,
+            };
+            return Some((marker, seg));
+        }
+    })
 }
 
 /// How many bytes past an APP0 that holds four `zune-jpeg` reads: 0.5.15 reads one, and so misses a
@@ -307,32 +347,13 @@ static SHORT_APP0_OVERREAD: std::sync::LazyLock<usize> = std::sync::LazyLock::ne
     usize::from(zune_jpeg::JpegDecoder::new(ZCursor::new(&file[..])).decode_headers().is_err())
 });
 
-/// [`frame_coefficients`], for a decoder that reads `extra` bytes past an APP0 that holds four.
-fn walk_to_frame(b: &[u8], extra: usize) -> Vec<u64> {
-    let mut frame = None;
-    let (mut at, mut last) = (2, 0);
-    while let Some(&marker) = b.get(at) {
-        at += 1;
-        let after = std::mem::replace(&mut last, marker);
-        if after != 0xFF || matches!(marker, 0 | 0xFF) {
-            continue;
-        }
-        let Some(&[hi, lo]) = b.get(at..at + 2) else { break };
-        let end = at + usize::from(u16::from_be_bytes([hi, lo]));
-        let Some(seg) = b.get(at + 2..end) else { break };
-        match (marker, frame) {
-            (0xC0..=0xC2, _) => frame = Some((marker, seg)),
-            (0xDA, Some((marker, header))) => return component_coefficients(marker, header, seg.first().copied()),
-            _ => {}
-        }
-        at = if marker == 0xE0 && seg.len() == 4 { end + extra } else { end };
-    }
-    Vec::new()
-}
-
-/// Walk the marker segments up to SOS and collect metadata.
+/// Walk the marker segments up to SOS and collect metadata. Bytes between segments that belong to
+/// none are passed over, as `zune-jpeg` does. Nothing for bytes that don't start a JPEG.
 pub(crate) fn scan_metadata(b: &[u8]) -> JpegMeta {
     let mut m = JpegMeta::default();
+    if !b.starts_with(&[0xFF, 0xD8]) {
+        return m;
+    }
     let mut icc_parts: Vec<(u8, u8, &[u8])> = Vec::new();
     // One resource block can be spread over consecutive APP13 segments; join them back. The
     // segments after the first may repeat the identifier, or carry only the rest of the block.
@@ -348,14 +369,16 @@ pub(crate) fn scan_metadata(b: &[u8]) -> JpegMeta {
     let mut i = 2;
     while i + 4 <= b.len() {
         if b[i] != 0xFF {
-            break;
+            let Some(p) = find_ff(&b[i..]) else { break };
+            i += p;
+            continue;
         }
         let marker = b[i + 1];
         if marker == 0xFF {
             i += 1;
             continue;
         }
-        if marker == 0xD8 || (0xD0..=0xD7).contains(&marker) || marker == 0x01 {
+        if marker == 0xD8 || (0xD0..=0xD7).contains(&marker) || matches!(marker, 0x00 | 0x01) {
             i += 2;
             continue;
         }
@@ -421,7 +444,9 @@ pub(crate) fn scan_metadata(b: &[u8]) -> JpegMeta {
         }
         i += 2 + len;
     }
-    m.held_coefficients = sof.map_or(0, |(marker, seg)| component_coefficients(marker, seg, scan_components).iter().sum());
+    let held: u64 = sof.map_or(0, |(marker, seg)| component_coefficients(marker, seg, scan_components).iter().sum());
+    // `zune-jpeg` can find another frame: it reads a length after a restart marker, too.
+    m.held_coefficients = held.max(frame_coefficients(b).iter().sum());
     m.dpi = photoshop_resolution(&photoshop)
         .filter(|&d| crate::resolution_probe::usable(d))
         .or_else(|| m.xmp.as_deref().and_then(xmp_resolution).filter(|&d| crate::resolution_probe::usable(d)))
@@ -507,8 +532,7 @@ fn data_end_mode(b: &[u8], strict: bool) -> (DataEnd, u64) {
         match code {
             0xD9 => return (DataEnd::Complete, scanned),
             0xFF => i += 1,
-            0x01 | 0xD0..=0xD8 => i += 2,
-            0x00 if strict => i += 2,
+            0x00 | 0x01 | 0xD0..=0xD8 => i += 2,
             _ => {
                 let Some(len) = b.get(i + 2..i + 4).and_then(|s| <[u8; 2]>::try_from(s).ok()).map(u16::from_be_bytes) else {
                     return cut(scan_data, scanned);
@@ -547,91 +571,91 @@ fn err(e: impl std::fmt::Display) -> CodecError {
 
 const EXTENDED_XMP_HEADER: &[u8] = b"http://ns.adobe.com/xmp/extension/\0";
 
-/// The file without its Extended XMP APP1 segments (`None` when it has none), for `zune-jpeg`.
+/// What stands between that header and a fragment's data: its GUID, the size of the whole and the
+/// fragment's offset in it.
+const EXTENDED_XMP_FIELDS: usize = 32 + 4 + 4;
+
+/// A JPEG file as `zune-jpeg` is given it: with its Extended XMP segments made unknown APP1 ones,
+/// which it skips.
 ///
-/// zune-jpeg keeps every Extended XMP fragment until a GUID's set is complete and re-sorts and
-/// re-checks all pending fragments after every marker it parses, so many small, consistent but
+/// zune-jpeg 0.5.15 keeps every Extended XMP fragment until a GUID's set is complete and re-sorts
+/// and re-checks all pending fragments after every marker it parses, so many small, consistent but
 /// incomplete fragments (or a few followed by many other markers) cost quadratic time before a
 /// pixel is decoded. Nothing here reads its reassembled Extended XMP ([`scan_metadata`] works on
-/// the original bytes), so the fragments are left out of what it parses. The walk stops at the
-/// first scan, as the header parse does, and skips stray bytes to the next `FF` as it does.
-fn without_extended_xmp(b: &[u8]) -> Option<Vec<u8>> {
-    let mut drop: Vec<std::ops::Range<usize>> = Vec::new();
-    let mut i = 2; // past SOI
-    while let Some(&byte) = b.get(i) {
-        if byte != 0xFF {
-            i += b.get(i..)?.iter().position(|&v| v == 0xFF)?;
-            continue;
+/// the original bytes). The segments keep their place and length, so it reads the rest of the file
+/// as it would the original.
+pub(crate) struct DecoderBytes<'a>(std::borrow::Cow<'a, [u8]>);
+
+impl<'a> DecoderBytes<'a> {
+    /// `b` as `zune-jpeg` reads it, with the error it has for a fragment too short for its fields.
+    pub(crate) fn exact(b: &'a [u8]) -> Result<Self, CodecError> {
+        Self::hide(b, EXTENDED_XMP_FIELDS)
+    }
+
+    /// As [`Self::exact`], for a reader of the headers alone: nothing after the first scan's header
+    /// is given to it, or copied.
+    pub(crate) fn headers(b: &'a [u8]) -> Result<Self, CodecError> {
+        let end = decoder_segments(b).find(|(marker, _)| *marker == 0xDA).map_or(b.len(), |(_, scan)| scan.end);
+        Self::exact(&b[..end])
+    }
+
+    /// `b` where a fragment too short for its fields is no error either.
+    fn lenient(b: &'a [u8]) -> Result<Self, CodecError> {
+        Self::hide(b, 0)
+    }
+
+    /// Whether these are a copy of the file, because it has fragments to hide.
+    pub(crate) fn is_copy(&self) -> bool {
+        matches!(self.0, std::borrow::Cow::Owned(_))
+    }
+
+    /// Hides the fragments with at least `least` bytes after the header. A file with none is not
+    /// copied.
+    fn hide(b: &'a [u8], least: usize) -> Result<Self, CodecError> {
+        let mut fragments = decoder_segments(b)
+            .filter(|(marker, seg)| *marker == 0xE1 && b[seg.clone()].strip_prefix(EXTENDED_XMP_HEADER).is_some_and(|rest| rest.len() >= least))
+            .map(|(_, seg)| seg.start)
+            .peekable();
+        if fragments.peek().is_none() {
+            return Ok(Self(b.into()));
         }
-        let Some(&code) = b.get(i + 1) else { break };
-        match code {
-            0xFF => i += 1,
-            0x01 | 0xD0..=0xD8 => i += 2,
-            0xD9 | 0xDA => break,
-            _ => {
-                let Some(len) = b.get(i + 2..i + 4).and_then(|s| <[u8; 2]>::try_from(s).ok()).map(u16::from_be_bytes) else { break };
-                let end = i.saturating_add(2 + usize::from(len));
-                if code == 0xE1 && b.get(i + 4..).is_some_and(|p| p.starts_with(EXTENDED_XMP_HEADER)) {
-                    drop.push(i..end.min(b.len()));
-                }
-                i = end;
-            }
+        let mut file = alloc_empty(b.len())?;
+        file.extend_from_slice(b);
+        for start in fragments {
+            file[start] = 0;
         }
+        Ok(Self(file.into()))
     }
-    if drop.is_empty() {
-        return None;
+}
+
+impl std::ops::Deref for DecoderBytes<'_> {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        &self.0
     }
-    // Reserve what is kept, not the input: the dropped fragments may be most of it.
-    let kept = b.len().saturating_sub(drop.iter().map(|r| r.end - r.start).sum::<usize>());
-    let mut out = Vec::with_capacity(kept);
-    let mut at = 0;
-    for r in drop {
-        out.extend_from_slice(b.get(at..r.start)?);
-        at = r.end;
-    }
-    out.extend_from_slice(b.get(at..)?);
-    Some(out)
 }
 
 /// Whether the first frame header of `b` samples its first component below the largest
 /// horizontal or vertical sampling factor of the frame. zune-jpeg 0.5 sizes its upsampler's
 /// scratch row from the first component and asserts on some such frames (jpeg-encoder writes
-/// CMYK that way: C, M and Y at 1×1, K larger). `false` when no frame header can be read.
+/// CMYK that way: C, M and Y at 1×1, K larger). `false` when no frame header can be read. The
+/// frame is the one zune-jpeg finds ([`decoder_segments`]); it skips a frame header of a coding it
+/// doesn't know, any but SOF0 to SOF2, as an unknown segment.
 fn first_component_subsampled(b: &[u8]) -> bool {
     if b.get(..2) != Some(&[0xFF, 0xD8]) {
         return false;
     }
-    let mut i = 2;
-    while let Some(&prefix) = b.get(i) {
-        // The decoder searches forward between segments. Stray bytes and
-        // stuffed FF 00 pairs must not hide a frame from the abort-build guard.
-        if prefix != 0xFF {
-            i += 1;
-            continue;
-        }
-        let Some(&m) = b.get(i + 1) else { return false };
-        match m {
-            0xFF => i += 1,
-            0x00 | 0x01 | 0xD0..=0xD8 => i += 2,
-            0xD9 | 0xDA => return false,
-            _ => {
-                let Some(len) = b.get(i + 2..i + 4).map(|l| usize::from(u16::from_be_bytes([l[0], l[1]]))) else { return false };
-                if matches!(m, 0xC0..=0xCF) && !matches!(m, 0xC4 | 0xC8 | 0xCC) {
-                    let Some(seg) = b.get(i + 4..i + 2 + len.max(2)) else { return false };
-                    let n = usize::from(seg.get(5).copied().unwrap_or(0));
-                    let factors: Vec<(u8, u8)> = (0..n).filter_map(|c| seg.get(6 + c * 3 + 1)).map(|f| (f >> 4, f & 0x0F)).collect();
-                    let (Some(&(h0, v0)), Some(hmax), Some(vmax)) =
-                        (factors.first(), factors.iter().map(|f| f.0).max(), factors.iter().map(|f| f.1).max())
-                    else {
-                        return false;
-                    };
-                    return h0 < hmax || v0 < vmax;
-                }
-                i += 2 + len;
-            }
-        }
-    }
-    false
+    let Some((_, seg)) = decoder_segments(b).find(|(m, _)| matches!(m, 0xC0..=0xC2)) else {
+        return false;
+    };
+    let seg = &b[seg];
+    let n = usize::from(seg.get(5).copied().unwrap_or(0));
+    let factors: Vec<(u8, u8)> = (0..n).filter_map(|c| seg.get(6 + c * 3 + 1)).map(|f| (f >> 4, f & 0x0F)).collect();
+    let (Some(&(h0, v0)), Some(hmax), Some(vmax)) = (factors.first(), factors.iter().map(|f| f.0).max(), factors.iter().map(|f| f.1).max()) else {
+        return false;
+    };
+    h0 < hmax || v0 < vmax
 }
 
 /// Whether a frame header's component list (`seg`, the SOFn segment after its length) gives a
@@ -785,9 +809,8 @@ pub(crate) fn decode(bytes: &[u8], limits: &Limits) -> Result<Image, CodecError>
         return decode_whole(bytes, limits, meta, end, scan_bytes);
     }
     let options = DecoderOptions::default().set_strict_mode(false).set_max_width(65535).set_max_height(65535);
-    let stripped = without_extended_xmp(bytes);
-    let read = stripped.as_deref().unwrap_or(bytes);
-    let mut dec = zune_jpeg::JpegDecoder::new_with_options(ZCursor::new(read), options);
+    let file = DecoderBytes::lenient(bytes)?;
+    let mut dec = zune_jpeg::JpegDecoder::new_with_options(ZCursor::new(&*file), options);
     dec.decode_headers().map_err(err)?;
     let (w, h) = dec.dimensions().ok_or_else(|| err("no dimensions"))?;
     let (w, h) = (w as u32, h as u32);
@@ -811,7 +834,7 @@ pub(crate) fn decode(bytes: &[u8], limits: &Limits) -> Result<Image, CodecError>
     dec.set_options(dec.options().jpeg_set_out_colorspace(out_cs));
     // zune-jpeg 0.5 asserts on some subsampled four-component frames whose first component isn't
     // the largest (its upsampler's scratch row is sized from that component): craft-jpeg reads them.
-    let Some(mut px) = decode_samples(&mut dec, read, err)? else {
+    let Some(mut px) = decode_samples(&mut dec, &file, err)? else {
         return decode_whole(bytes, limits, meta, end, scan_bytes);
     };
     let expected = w as usize * h as usize * layout.channels();
@@ -1024,7 +1047,7 @@ impl<'a> JpegBands<'a> {
         let plan = self.plan();
         let this = &*self;
         let pool = std::sync::Mutex::new(Vec::new());
-        let mut in_order = this.bands.reader();
+        let mut in_order = this.bands.try_reader().map_err(craft_jpeg_error)?;
         let mut damaged = false;
         let (mut spare, mut ready): (Vec<u8>, Option<Rows>) = (Vec::new(), None);
         for group in plan.iter().map(Some).chain([None]) {
@@ -1096,7 +1119,8 @@ impl<'a> JpegBands<'a> {
         // Every byte is written by the bands: the allocation is reused, not cleared.
         let mut data = std::mem::take(buf);
         data.truncate(len);
-        data.try_reserve_exact(len - data.len()).map_err(|_| CodecError::LimitExceeded(format!("{len} bytes for a group of rows")))?;
+        data.try_reserve_exact(len - data.len())
+            .map_err(|_| CodecError::LimitExceeded(format!("cannot allocate {len} bytes for a group of rows")))?;
         data.resize(len, 0);
         fill(&mut data)?;
         // Match the whole-image adapter for direct inks in non-Adobe CMYK files.
@@ -1156,7 +1180,7 @@ fn read_stretches<'b>(
     }
     let read = |(range, part): (std::ops::Range<usize>, &mut [u8])| -> Result<bool, CodecError> {
         let pooled = pool.lock().unwrap_or_else(std::sync::PoisonError::into_inner).pop();
-        let mut reader = pooled.unwrap_or_else(|| bands.reader());
+        let mut reader = pooled.map_or_else(|| bands.try_reader(), Ok).map_err(craft_jpeg_error)?;
         let was = reader.damaged();
         let r = reader.seek(range.start).map_err(craft_jpeg_error).and_then(|()| read_bands(&mut reader, range, part));
         let hurt = reader.damaged() && !was;
@@ -1521,8 +1545,8 @@ mod tests {
         more_when_progressive(3, jpeg_encoder::ColorType::Rgb, &|b| validate_jpeg_rgba8(b, 40 * 24));
     }
 
-    /// The coefficients are those of the frame `zune-jpeg` decodes from the file without its Extended
-    /// XMP, also where the whole file leads to another frame.
+    /// The coefficients are those of the frame `zune-jpeg` decodes, also where the markers lead
+    /// another reader to a smaller one, and [`info`] reports them.
     #[test]
     fn the_coefficients_are_those_of_the_file_the_decoder_reads() {
         use crate::options::refusal;
@@ -1530,18 +1554,46 @@ mod tests {
         let mut enc = jpeg_encoder::Encoder::new(&mut progressive, 90);
         enc.set_progressive(true);
         enc.encode(&[90; 40 * 24 * 3], 40, 24, jpeg_encoder::ColorType::Rgb).unwrap();
-        // `zune-jpeg` reads a length after a restart marker. Here that is the next marker: 0xFFE1
-        // of the Extended XMP, up to the small frame after it, or, without the Extended XMP, 0xFFC0
-        // of that small frame, up to the progressive one.
-        let mut xmp = [&[0xFF, 0xE1][..], &(0xFFE1u16 - 2).to_be_bytes(), EXTENDED_XMP_HEADER].concat();
-        xmp.resize(0xFFE1, 0);
-        let mut small = vec![0xFF, 0xC0, 0, 11, 8, 0, 8, 0, 8, 1, 1, 0x11, 0, 0xFF, 0xDA, 0, 8, 1, 1, 0, 0, 63, 0];
-        small.resize(0xFFC0, 0);
-        let file = [&[0xFF, 0xD8, 0xFF, 0xD0][..], &xmp, &small, &progressive[2..]].concat();
-        assert!(frame_coefficients(&file).is_empty(), "the whole file leads to the small frame");
+        // `zune-jpeg` reads a length after a restart marker, and skips the small frame there.
+        let small = [0xFF, 0xC0, 0, 11, 8, 0, 8, 0, 8, 1, 1, 0x11, 0, 0xFF, 0xDA, 0, 8, 1, 1, 0, 0, 63, 0];
+        let file = [&[0xFF, 0xD8, 0xFF, 0xD0, 0, 2 + small.len() as u8][..], &small, &progressive[2..]].concat();
         let decoded = |file: &[u8]| decode(file, &Limits::default());
         assert_eq!(decoded(&file).unwrap().dimensions(), (40, 24));
         assert_eq!(refusal::count(|| decoded(&file)), refusal::count(|| decoded(&progressive)));
+        let held = info(&progressive).unwrap().held_coefficients;
+        assert!(held > 0);
+        assert_eq!(info(&file).unwrap().held_coefficients, held);
+    }
+
+    /// Bytes that belong to no segment, which `zune-jpeg` reads past, hide neither the frame and
+    /// its coefficients nor the metadata after them, and the file decodes as it does without them.
+    #[test]
+    fn stray_bytes_between_segments_hide_nothing() {
+        let mut progressive = Vec::new();
+        let mut enc = jpeg_encoder::Encoder::new(&mut progressive, 90);
+        enc.set_progressive(true);
+        enc.encode(&[90; 40 * 24 * 4], 40, 24, jpeg_encoder::ColorType::Cmyk).unwrap();
+        // The APP14 marker says that the inks are inverted.
+        let adobe = [&[0xFF, 0xEE, 0, 14][..], b"Adobe", &[0, 100, 0, 0, 0, 0, 0]].concat();
+        let with = |stray: &[u8]| [&progressive[..2], stray, &adobe, &progressive[2..]].concat();
+        let plain = with(&[]);
+        assert!(info(&plain).unwrap().held_coefficients > 0);
+        for stray in [&[0][..], &[7, 9, 0], &[0xFF, 0], &[0xFF, 0, 0]] {
+            let file = with(stray);
+            assert_eq!(info(&file), info(&plain), "after {stray:?}");
+            assert_eq!(worst_case_coefficients(&file), worst_case_coefficients(&plain), "after {stray:?}");
+            assert!(scan_metadata(&file).adobe_marker, "after {stray:?}");
+            assert_eq!(decode(&file, &Limits::default()).unwrap(), decode(&plain, &Limits::default()).unwrap(), "after {stray:?}");
+        }
+        // A file decoded a line of MCUs at a time still has no coefficients to budget for, and a
+        // 12-bit one still goes to craft-jpeg.
+        let baseline = [&[0xFF, 0xD8, 0][..], &header(&[(0xC0, 8, 640, 480, &[0x11])], Some(1))[2..]].concat();
+        assert_eq!(worst_case_coefficients(&baseline), 0);
+        let twelve = [&[0xFF, 0xD8, 0][..], &header(&[(0xC1, 12, 640, 480, &[0x11])], Some(1))[2..]].concat();
+        assert!(info(&twelve).unwrap().whole_coefficients);
+        // Only a JPEG is searched for markers.
+        let other = [&[0, 0], &plain[2..]].concat();
+        assert_eq!((info(&other), worst_case_coefficients(&other)), (None, 0));
     }
 
     /// After an APP0 of four bytes zune-jpeg 0.5.15 misses the next marker, and reads the picture inside
@@ -1584,14 +1636,15 @@ mod tests {
         let block = 64 * 2;
         // Metadata that holds a frame header is not one; 0xFF 0x00 is no marker.
         let thumbnail = [&[0xFF, 0xE1, 0, 21][..], &frame(0xC0)].concat();
-        let short_app0 = [0xFF, 0xE0, 0, 6, 0, 0, 0, 0];
-        for before in [&[][..], &exif, &thumbnail, &[0], &[0xFF], &[7, 0xFF, 0]] {
+        // With the byte zune-jpeg 0.5.15 reads past it.
+        let short_app0 = [0xFF, 0xE0, 0, 6, 0, 0, 0, 0, 0];
+        for before in [&[][..], &exif, &thumbnail, &short_app0, &[0], &[0xFF], &[7, 0xFF, 0]] {
             let held = frame_coefficients(&file(&[before, &frame(0xC2), &scan]));
             assert_eq!(held, [4 * block, block, block], "after {before:?}");
         }
-        let after_short_app0 = file(&[&short_app0, &frame(0xC2), &scan]);
-        assert_eq!(walk_to_frame(&after_short_app0, 0), [4 * block, block, block]);
-        assert!(walk_to_frame(&after_short_app0, 1).is_empty(), "the frame's marker is missed");
+        // Without that byte zune-jpeg 0.5.15 misses the frame's marker.
+        let held = frame_coefficients(&file(&[&short_app0[..8], &frame(0xC2), &scan]));
+        assert_eq!(held.is_empty(), *SHORT_APP0_OVERREAD == 1);
         // One component sampled 4 × 4 still has one block for each 8 × 8 pixels of whole MCUs.
         let gray = [0xFF, 0xC2, 0, 11, 8, 0, 64, 0, 64, 1, 1, 0x44, 0];
         assert_eq!(frame_coefficients(&file(&[&gray, &scan])), [8 * 8 * block]);
@@ -1707,11 +1760,15 @@ mod tests {
             let mcus = width.div_ceil(8 * hm).checked_mul(height.div_ceil(8 * vm))?;
             s.iter().try_fold(0u64, |sum, &(h, v)| sum.checked_add(mcus.checked_mul(2 * 64 * h * v)?))
         }
+        if !bytes.starts_with(&[0xFF, 0xD8]) {
+            return 0;
+        }
         let mut at = 2;
         let mut most = 0u64;
         loop {
-            if bytes.get(at) != Some(&0xFF) {
-                return worst(bytes).max(most);
+            // The consumer stopped here at a stray byte; the shared estimate reads on.
+            while bytes.get(at).is_some_and(|&b| b != 0xFF) {
+                at += 1;
             }
             while bytes.get(at) == Some(&0xFF) {
                 at += 1;
@@ -1719,7 +1776,7 @@ mod tests {
             let Some(&code) = bytes.get(at) else { return worst(bytes).max(most) };
             at += 1;
             match code {
-                0xD8 | 0x01 | 0xD0..=0xD7 => continue,
+                0x00 | 0x01 | 0xD0..=0xD8 => continue,
                 0xD9 | 0xDA => return most,
                 _ => {}
             }
@@ -1976,11 +2033,11 @@ mod tests {
         }
     }
 
-    /// An APP1 Extended XMP fragment (GUID, total size, offset, data).
-    fn extended_xmp(offset: u32) -> Vec<u8> {
+    /// An APP1 Extended XMP fragment (GUID, `total` size, offset, one byte of data).
+    fn extended_xmp(offset: u32, total: u32) -> Vec<u8> {
         let mut seg = EXTENDED_XMP_HEADER.to_vec();
         seg.extend_from_slice(&[b'A'; 32]);
-        seg.extend_from_slice(&1_000_000u32.to_be_bytes());
+        seg.extend_from_slice(&total.to_be_bytes());
         seg.extend_from_slice(&offset.to_be_bytes());
         seg.push(b'x');
         let mut out = vec![0xFF, 0xE1];
@@ -1989,21 +2046,70 @@ mod tests {
         out
     }
 
+    /// `zune-jpeg` holds no Extended XMP fragment of any file a reader gives it, wherever the
+    /// fragments stand. Of the original it holds all of them at once, each until the last is there,
+    /// and checks those it holds after every one: n fragments cost n(n + 1) / 2 checks.
     #[test]
-    fn extended_xmp_fragments_are_left_out_of_the_backend_parse() {
+    fn extended_xmp_fragments_are_hidden_from_the_decoder() {
+        use crate::options::refusal;
+        const FRAGMENTS: u32 = 50;
         let img = Image::from_raw(16, 16, ChannelLayout::Rgb, SampleType::U8, vec![120; 16 * 16 * 3]).unwrap();
         let plain = crate::encode(&img, Format::Jpeg, &EncodeOptions::default()).unwrap();
-        assert!(without_extended_xmp(&plain).is_none());
-        // 20000 consistent but incomplete fragments right after SOI: zune-jpeg would re-sort and
-        // re-check the growing pending list after each one.
-        let mut hostile = plain[..2].to_vec();
-        for k in 0..20_000u32 {
-            hostile.extend_from_slice(&extended_xmp(k * 2));
+        assert!(!DecoderBytes::exact(&plain).unwrap().is_copy(), "nothing to hide");
+        // A byte of data each: the whole that `zune-jpeg` puts together counts those it held.
+        let held = |file: &[u8]| {
+            let mut decoder = zune_jpeg::JpegDecoder::new(ZCursor::new(file));
+            decoder.decode_headers().unwrap();
+            decoder.info().unwrap().extended_xmp.map_or(0, |xmp| xmp.len())
+        };
+        let fragments: Vec<u8> = (0..FRAGMENTS).flat_map(|k| extended_xmp(k, FRAGMENTS)).collect();
+        // Right after SOI, after fill and stray bytes, after a restart marker, whose length covers
+        // an end marker, and after an APP0 of four bytes with the byte zune-jpeg 0.5.15 reads past it.
+        for before in [&[][..], &[0xFF], &[0], &[0xFF, 0], &[0xFF, 0xD0, 0, 4, 0xFF, 0xD9], &[0xFF, 0xE0, 0, 6, 0, 0, 0, 0, 0]] {
+            let file = [&plain[..2], before, &fragments, &plain[2..]].concat();
+            assert_eq!(held(&file), FRAGMENTS as usize, "after {before:x?}");
+            assert_eq!(held(&DecoderBytes::exact(&file).unwrap()), 0, "after {before:x?}");
+            assert_eq!(held(&DecoderBytes::lenient(&file).unwrap()), 0, "after {before:x?}");
+            assert_eq!(decode(&file, &Limits::default()).unwrap().data(), decode(&plain, &Limits::default()).unwrap().data());
+            validate_jpeg_rgba8(&file, 256).unwrap();
+            assert_eq!(crate::jpeg_inks::jpeg_dimensions(&file), Some((16, 16)));
+            if file.starts_with(&[0xFF, 0xD8, 0xFF]) {
+                let probe = || crate::probe_stored_size(&file, &Limits::default());
+                assert_eq!(refusal::count(probe), 1, "the copy");
+                assert_eq!(probe().unwrap(), (16, 16));
+                // The copy and the header reader's own are held at once, both of the headers alone.
+                let within = |file: &[u8], max_alloc| crate::probe_stored_size(file, &Limits { max_alloc, ..Default::default() }).is_ok();
+                let headers = DecoderBytes::headers(&file).unwrap().len();
+                assert!(headers < file.len() && file.len() < 2 * headers);
+                let both = 2 * headers as u64;
+                assert_eq!((within(&file, both), within(&file, both - 1)), (true, false));
+                // A file longer than that needs no more than its own length.
+                let long = [&file[..], &vec![0; 2 * headers]].concat();
+                assert!(within(&long, long.len() as u64));
+            }
+            // The copy is one more allocation that can be refused.
+            let [with, without] = [&file, &plain].map(|file| refusal::count(|| validate_jpeg_rgba8(file, 256)));
+            assert_eq!(with, without + 1);
         }
-        hostile.extend_from_slice(&plain[2..]);
-        assert_eq!(without_extended_xmp(&hostile).as_deref(), Some(&plain[..]));
-        let back = decode(&hostile, &Limits::default()).unwrap();
-        assert_eq!(back.dimensions(), (16, 16));
+    }
+
+    /// `zune-jpeg` refuses a fragment too short for its fields. So do the readers that answer for
+    /// it, and `decode` reads the picture.
+    #[test]
+    fn a_short_extended_xmp_fragment_stays_an_error_of_the_decoder() {
+        let img = Image::from_raw(16, 16, ChannelLayout::Rgb, SampleType::U8, vec![120; 16 * 16 * 3]).unwrap();
+        let plain = crate::encode(&img, Format::Jpeg, &EncodeOptions::default()).unwrap();
+        let with = |fields: usize| {
+            let length = (2 + EXTENDED_XMP_HEADER.len() + fields) as u16;
+            [&plain[..2], &[0xFF, 0xE1], &length.to_be_bytes(), EXTENDED_XMP_HEADER, &vec![b'0'; fields], &plain[2..]].concat()
+        };
+        for (fields, read) in [(EXTENDED_XMP_FIELDS - 1, false), (EXTENDED_XMP_FIELDS, true)] {
+            let file = with(fields);
+            assert_eq!(zune_jpeg::JpegDecoder::new(ZCursor::new(&file[..])).decode_headers().is_ok(), read);
+            assert_eq!(validate_jpeg_rgba8(&file, 256).is_ok(), read);
+            assert_eq!(crate::jpeg_inks::jpeg_components(&file), read.then_some(3));
+            assert_eq!(decode(&file, &Limits::default()).unwrap().dimensions(), (16, 16));
+        }
     }
 
     /// A tiny truncated scan under a frame patched to 20000×20000 is refused before the backend
@@ -2335,10 +2441,11 @@ mod tests {
     #[test]
     fn jpeg_sampling_guard_finds_frame_after_marker_padding() {
         let header = progressive_frame_header(&[(1, 1), (1, 1), (1, 1), (2, 2)]);
-        // Exercise the shared header guard, without a pixel payload.
+        // Exercise the shared header guard, without a pixel payload. The last two paddings are a
+        // restart marker, whose length covers an end marker, and an SOF5, which the decoder skips.
         for split in [2, 8] {
             let (before, after) = header.split_at(split);
-            for padding in [&[0][..], &[0x7F, 0][..], &[0xFF, 0][..], &[0xFF][..]] {
+            for padding in [&[0][..], &[0x7F, 0][..], &[0xFF, 0][..], &[0xFF][..], &[0xFF, 0xD0, 0, 4, 0xFF, 0xD9], &[0xFF, 0xC5, 0, 2]] {
                 let padded = [before, padding, after].concat();
                 assert!(first_component_subsampled(&padded), "offset {split}, padding {padding:?}");
                 let got = validate_jpeg_rgba8_with_panic_policy(&padded, 64, true);
