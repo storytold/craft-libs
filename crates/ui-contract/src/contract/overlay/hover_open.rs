@@ -33,6 +33,7 @@ pub struct HoverOpen {
 
 /// What an opener reads in one pass for [`HoverOpen::follow`].
 #[derive(Clone, Copy, Debug)]
+#[non_exhaustive]
 pub struct HoverOpener {
     /// The opener.
     pub id: Id,
@@ -46,8 +47,30 @@ pub struct HoverOpener {
     pub open: bool,
 }
 
+impl HoverOpener {
+    /// The opener `id` of the layer `popup`, with the pointer elsewhere and the popup closed.
+    pub fn new(id: Id, popup: Option<Id>) -> Self {
+        Self { id, popup, over: false, pressed: false, open: false }
+    }
+
+    /// Whether the pointer is over the enabled opener, and whether a press on it is under way.
+    #[must_use]
+    pub fn pointer(mut self, over: bool, pressed: bool) -> Self {
+        (self.over, self.pressed) = (over, pressed);
+        self
+    }
+
+    /// Whether the popup is open in this pass.
+    #[must_use]
+    pub fn open(mut self, open: bool) -> Self {
+        self.open = open;
+        self
+    }
+}
+
 /// What the opener does with its popup in this pass.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum HoverStep {
     /// Opens it.
     Open,

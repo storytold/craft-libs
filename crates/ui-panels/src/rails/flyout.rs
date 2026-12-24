@@ -523,19 +523,14 @@ impl<T: Value + 'static> Component for FlyoutButton<'_, T> {
                 menu.open(cx);
             }
             if self.hover_opens {
-                let seen = HoverOpener {
-                    id: cx.id,
-                    popup: Some(menu.id()),
-                    over: cx.response.hovered(),
-                    pressed: cx.press().phase.is_press() || self.has_flyout() && cx.part(MARK).press.phase.is_press(),
-                    open: menu.is_open(cx),
-                };
+                let pressed = cx.press().phase.is_press() || self.has_flyout() && cx.part(MARK).press.phase.is_press();
+                let seen = HoverOpener::new(cx.id, Some(menu.id())).pointer(cx.response.hovered(), pressed).open(menu.is_open(cx));
                 let ctx = cx.ctx.clone();
                 match cx.memory::<HoverOpen>().follow(&ctx, &seen) {
                     Some(HoverStep::Open) => menu.open(cx),
                     Some(HoverStep::Close) => menu.close_and_refresh(cx),
                     Some(HoverStep::Enter) => self.enter = true,
-                    None => {}
+                    _ => {}
                 }
             }
             open = menu.is_open(cx);
