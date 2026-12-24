@@ -269,7 +269,7 @@ graph TD
 
 ### 3.3 The `craft` facade
 
-- Every public UI type is re-exported at `<crate>::ui`; every core type at the crate root: `craft::color_ui::ui::ColorPicker`, `craft::color_ui::Palette`.
+- Every public UI type is re-exported at `<crate>::ui`; every core type at the crate root: `craft::color_ui::ui::ColorPicker`, `craft::color_ui::Palette`. `craft-artcraft-ui` holds screens only and has no `ui` module, so its types are at the crate root: `craft::artcraft_ui::AccountPage`.
 - `craft::prelude` holds `AppInfo`, `Host`, `Section`, `Tokens`, `DialogStack` and `Outcome`. There are no other preludes.
 - A feature can move between crates as long as `craft::<family>` stays.
 
@@ -1148,7 +1148,7 @@ Shared data model for AI connections, roles, requests and jobs. No egui.
 
 #### craft-artcraft-ui
 
-The ArtCraft account screens the apps share. They take plain data and report the button pressed: no network, and never the approval link or the session.
+The ArtCraft account screens the apps share. They take plain data and report the button pressed: no network, and never the approval link or the session. The facade exports them at `craft::artcraft_ui` with the feature `artcraft-ui`.
 
 | Module | Holds | State |
 | --- | --- | --- |
