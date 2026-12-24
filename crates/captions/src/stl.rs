@@ -8,8 +8,10 @@
 //! `0x82`/`0x83` underline on/off; `0x00`–`0x1F` teletext control codes are skipped on read).
 //!
 //! - **Frame rates:** `STL25.01` is 25 fps; `STL30.01` is read and written as 29.97 fps with
-//!   non-drop-frame timecode labels (how it is used in practice). Timecodes are made relative to
-//!   the start-of-programme timecode (TCP).
+//!   non-drop-frame timecode labels (how it is used in practice).
+//! - **Start of programme:** TCP is the time code of the programme's first frame, and the in and out
+//!   codes are the recording's own, so they count from it. The writer takes it from
+//!   [`Document::start_timecode`]; the reader makes cue times relative to it.
 //! - **Text:** character code table `00` (Latin, ISO/IEC 6937): ASCII, the 0xA0–0xFF specials and
 //!   accented letters as a non-spacing diacritic (0xC1–0xCF) followed by the base letter. Other
 //!   tables are read as Latin. Characters with no 6937 code are written as `?`.
@@ -402,17 +404,56 @@ fn file_rate(rate: Option<FrameRate>) -> (FrameRate, &'static str) {
     }
 }
 
-/// The time code [`fn@write`] gives a caption starting at `t` in a programme at `rate`.
+/// The time code [`fn@write`] gives a caption starting at `t` in a programme at `rate` that starts at
+/// 00:00:00:00.
 pub fn timecode(t: Tick, rate: Option<FrameRate>) -> String {
+    timecode_from(t, rate, Tick::ZERO)
+}
+
+/// [`timecode`] in a programme whose start time code is `start` ([`Document::start_timecode`]).
+pub(crate) fn timecode_from(t: Tick, rate: Option<FrameRate>, start: Tick) -> String {
     let (rate, _) = file_rate(rate);
-    let (_, h, m, s, f) = frames_to_fields(rate.frame_at(rate.snap_nearest(t)), rate, false);
+    let (_, h, m, s, f) = frames_to_fields(frame_of(t, rate).saturating_add(origin(start, rate)), rate, false);
     format!("{h:02}:{m:02}:{s:02}:{f:02}")
 }
 
+/// The frame of a file at `rate` whose time code reads as `start`. A time code's hours end at 23,
+/// and TCP holds two digits of them, so whole days are left out.
+fn origin(start: Tick, rate: FrameRate) -> i64 {
+    crate::label_frame(start, rate, false) % day(rate)
+}
+
+/// The frames a file at `rate` counts from 00:00:00:00 to the end of hour 23.
+fn day(rate: FrameRate) -> i64 {
+    rate.timecode_base() * 86_400
+}
+
+/// The in and out frames [`fn@write`] gives a caption, from the start of the programme: at least a
+/// frame apart.
+fn in_out(c: &Cue, rate: FrameRate) -> (i64, i64) {
+    let tin = frame_of(c.start, rate);
+    (tin, frame_of(c.end, rate).max(tin.saturating_add(1)))
+}
+
+/// The captions [`fn@write`] gives an in or out code past hour 23, where EBU STL time codes end: how
+/// many, and the start of the first.
+pub(crate) fn past_midnight(doc: &Document, rate: Option<FrameRate>) -> Option<(usize, Tick)> {
+    let (rate, _) = file_rate(rate);
+    let left = day(rate) - origin(doc.start_timecode, rate);
+    let late = || doc.cues.iter().filter(|c| c.end > c.start && in_out(c, rate).1 >= left);
+    late().map(|c| c.start).min().map(|first| (late().count(), first))
+}
+
 /// Write `doc` at `rate` (25 fps → `STL25.01`; 29.97 / 30 → `STL30.01`; others are written at 25).
-/// `program` goes in the GSI block's originator field (32 characters).
+/// `program` goes in the GSI block's originator field (32 characters). The start-of-programme time
+/// code (TCP) is [`Document::start_timecode`], and the in and out codes count from it.
 pub fn write(doc: &Document, rate: Option<FrameRate>, program: &str) -> Vec<u8> {
     let (rate, dfc) = file_rate(rate);
+    let origin = origin(doc.start_timecode, rate);
+    let hhmmssff = |frame: i64| {
+        let (_, h, m, s, f) = frames_to_fields(frame, rate, false);
+        format!("{:02}{m:02}{s:02}{f:02}", h.min(99)) // the field holds two digits
+    };
     // TTI blocks first (the GSI counts them)
     let mut ttis: Vec<[u8; TTI]> = Vec::new();
     let mut n_subs = 0u16;
@@ -420,8 +461,8 @@ pub fn write(doc: &Document, rate: Option<FrameRate>, program: &str) -> Vec<u8> 
     for c in doc.cues.iter().filter(|c| c.end > c.start) {
         let sn = n_subs;
         n_subs = n_subs.wrapping_add(1);
-        let tin = rate.frame_at(rate.snap_nearest(c.start));
-        let tout = rate.frame_at(rate.snap_nearest(c.end)).max(tin + 1);
+        let (tin, tout) = in_out(c, rate);
+        let (tin, tout) = (tin.saturating_add(origin), tout.saturating_add(origin));
         first_in.get_or_insert(tin);
         let text = encode_text(&c.text);
         let chunks: Vec<&[u8]> = if text.is_empty() { vec![&[][..]] } else { split_tf(&text) };
@@ -461,9 +502,8 @@ pub fn write(doc: &Document, rate: Option<FrameRate>, program: &str) -> Vec<u8> 
     put(&mut gsi, 251, 2, "40");
     put(&mut gsi, 253, 2, "23");
     put(&mut gsi, 255, 1, "1");
-    put(&mut gsi, 256, 8, "00000000");
-    let (_, h, m, s, f) = frames_to_fields(first_in.unwrap_or(0), rate, false);
-    put(&mut gsi, 264, 8, &format!("{h:02}{m:02}{s:02}{f:02}"));
+    put(&mut gsi, 256, 8, &hhmmssff(origin));
+    put(&mut gsi, 264, 8, &hhmmssff(first_in.unwrap_or(origin)));
     put(&mut gsi, 272, 1, "1");
     put(&mut gsi, 273, 1, "1");
     let mut out = gsi.to_vec();
@@ -627,5 +667,65 @@ mod tests {
         b[GSI + 9] = 10;
         let back = parse(&b).unwrap();
         assert_eq!(back.cues[0].start, FrameRate::FPS_25.tick_of(250));
+    }
+
+    /// The start-of-programme code is the document's start time code, the in and out codes count
+    /// from it, and the reader takes it off again.
+    #[test]
+    fn time_codes_count_from_the_start_timecode() {
+        let secs = |s: i64| Tick(crate::time::TICKS_PER_SECOND * s);
+        // (rate asked for, start time code, TCP, the in code of a cue 5 s in at 25 or 29.97 fps)
+        let cases = [
+            (FrameRate::FPS_25, secs(36_000), "10000000", [10, 0, 5, 0]),
+            (FrameRate::FPS_25, crate::label_time(90_012, FrameRate::FPS_25, false), "01000012", [1, 0, 5, 12]),
+            // a 24 fps programme is written at 25, a drop-frame one with non-drop codes: the label stays
+            (FrameRate::FPS_24, secs(3600), "01000000", [1, 0, 5, 0]),
+            (FrameRate::FPS_29_97, crate::label_time(107_892, FrameRate::FPS_29_97, true), "01000000", [1, 0, 5, 0]),
+            // no such time code: before zero, or past a day
+            (FrameRate::FPS_25, Tick(-1), "00000000", [0, 0, 5, 0]),
+            (FrameRate::FPS_25, secs(34 * 3600), "10000000", [10, 0, 5, 0]),
+        ];
+        for (rate, start_timecode, tcp, tci) in cases {
+            let grid = file_rate(Some(rate)).0;
+            let at = |s: i64| grid.tick_of(s * grid.timecode_base());
+            let cue = |a: i64, b: i64| Cue { start: at(a), end: at(b), text: "A".into(), ..Default::default() };
+            let doc = Document { cues: vec![cue(5, 7), cue(65, 68)], start_timecode, ..Default::default() };
+            let b = write(&doc, Some(rate), "test");
+            assert_eq!(std::str::from_utf8(&b[256..264]), Ok(tcp), "{rate:?}");
+            assert_eq!(b[GSI + 5..GSI + 9], tci, "{rate:?} {tcp}");
+            let first_in: String = tci.iter().map(|n| format!("{n:02}")).collect();
+            assert_eq!(std::str::from_utf8(&b[264..272]), Ok(first_in.as_str()), "{rate:?} {tcp}");
+            assert_eq!(parse(&b).unwrap().cues, doc.cues, "{rate:?} {tcp}: the cues come back where they were");
+        }
+        let hostile =
+            Document { cues: vec![Cue { end: Tick(i64::MAX), ..Default::default() }], start_timecode: Tick(i64::MAX), ..Default::default() };
+        let b = write(&hostile, None, "test");
+        assert_eq!(b.len(), GSI + TTI);
+        assert_eq!(b[256..264], b[264..272], "a cue at zero starts with the programme");
+        // past hour 23 each field keeps to its size, and the export warns:
+        // (start hour, cue in, cue out, TCF, first in code, first out code)
+        let at = |s: i64| Tick(crate::time::TICKS_PER_SECOND * s);
+        let hours = |h: i64| at(h * 3600);
+        let cases = [
+            (23, hours(77) + at(62), hours(77) + at(65), "99010200", [100, 1, 2, 0], [100, 1, 5, 0]),
+            (23, hours(240), hours(240) + at(2), "99000000", [255, 0, 0, 0], [255, 0, 2, 0]),
+            // shorter than half a frame: written as the last frame of the day, to 24:00:00:00
+            (
+                0,
+                hours(24) - FrameRate::FPS_25.tick_of(1),
+                hours(24) - FrameRate::FPS_25.tick_of(1) + Tick(1),
+                "23595924",
+                [23, 59, 59, 24],
+                [24, 0, 0, 0],
+            ),
+        ];
+        for (start, tin, tout, tcf, tci, tco) in cases {
+            let cues = vec![Cue { start: tin, end: tout, text: "A".into(), ..Default::default() }];
+            let doc = Document { cues, start_timecode: hours(start), ..Default::default() };
+            let b = write(&doc, None, "test");
+            assert_eq!(std::str::from_utf8(&b[264..272]), Ok(tcf));
+            assert_eq!((&b[GSI + 5..GSI + 9], &b[GSI + 9..GSI + 13]), (&tci[..], &tco[..]), "{tcf}");
+            assert_eq!(past_midnight(&doc, None), Some((1, tin)), "{tcf}: the export warns");
+        }
     }
 }
