@@ -192,6 +192,19 @@ fn a_press_beside_a_hover_flyout_reaches_what_it_lands_on() {
 }
 
 #[trial]
+fn a_slot_whose_tools_are_all_disabled_opens_no_flyout_under_the_pointer() {
+    use craft_ui::runtime::commands::{CommandState, EditCommands};
+    let mut rig = rig(true);
+    let [group, single] = [0, 1].map(|at| rig.button(at).center());
+    for command in [EditCommands::Undo, EditCommands::Redo] {
+        rig.fixture.command_state(command, CommandState::new().enabled(false));
+    }
+    rig.fixture.settle();
+    assert!(rig.to(group).wait(1.0).rows().is_empty(), "no tool of the slot can run: no flyout");
+    assert_eq!(rig.to(single).rows(), ["Cut"], "a slot with an enabled tool still opens");
+}
+
+#[trial]
 fn without_the_option_the_pointer_opens_nothing() {
     let mut rig = rig(false);
     for at in 0..3 {

@@ -194,7 +194,8 @@ struct Laid {
 ///
 /// With `hover_opens` the flyout opens as soon as the pointer is over the button and closes once the pointer has left
 /// both. A press on the button closes such a flyout, and so does Escape; it then stays closed until the pointer has left
-/// the button. A flyout opened any other way ignores the pointer leaving.
+/// the button. A disabled button opens no flyout under the pointer. A flyout opened any other way ignores the pointer
+/// leaving.
 ///
 /// With `tear_off` a bar runs down the flyout's end edge, named by `RailWords::tear_off`: a press on it dragged past
 /// the press slop, a click on it, or the release over it of the press that opened the flyout closes the flyout and
@@ -526,7 +527,9 @@ impl<T: Value + 'static> Component for FlyoutButton<'_, T> {
             }
             if self.hover_opens {
                 let pressed = cx.press().phase.is_press() || self.has_flyout() && cx.part(MARK).press.phase.is_press();
-                let seen = HoverOpener::new(cx.id, Some(menu.id())).pointer(cx.response.hovered(), pressed).open(menu.is_open(cx));
+                // A disabled button still senses hover, but it opens nothing: the press triggers need an enabled one too.
+                let over = cx.response.hovered() && cx.response.enabled();
+                let seen = HoverOpener::new(cx.id, Some(menu.id())).pointer(over, pressed).open(menu.is_open(cx));
                 let ctx = cx.ctx.clone();
                 match cx.memory::<HoverOpen>().follow(&ctx, &seen) {
                     Some(HoverStep::Open) => menu.open(cx),
