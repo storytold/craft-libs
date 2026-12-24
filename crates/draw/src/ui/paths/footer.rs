@@ -31,7 +31,8 @@ pub enum PathsFooterButton {
 }
 
 /// What a row drag carries for the footer's Delete button: the list it started in, the dragged rows whose kind drags
-/// (the selected ones when the grabbed row is among them) and the grabbed row's kind.
+/// and the grabbed row's kind. The dragged rows are the grabbed row alone, or, with multi-select and the grabbed row
+/// selected, the selected ones.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct PathDrag<K> {
     pub(super) list: Id,

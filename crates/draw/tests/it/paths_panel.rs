@@ -5,6 +5,7 @@
 use craft_behavior::geometry::selection_op::SelectionOperation;
 use craft_draw::ui::paths::{PathKind, PathRow, PathsCommands, PathsEvent, PathsPanel};
 use craft_ui::contract::Entry;
+use craft_ui::runtime::keys::{Intent, with_window_intents};
 use craft_ui::testing::{Fixture, pointer, trial};
 use egui::{Key, Modifiers, Pos2, Vec2};
 use std::cell::{Cell, RefCell};
@@ -247,6 +248,11 @@ fn the_active_symmetry_row_is_described_and_a_plain_row_is_not() {
 /// A panel over three saved rows (1 to 3) and a work row (4) that selects several rows; the app keeps what the events
 /// select. Returns the fixture, the events reported since the last take and the selected keys.
 fn several_panel() -> (Fixture, Seen, Asked) {
+    several_panel_counting(Rc::default())
+}
+
+/// [`several_panel`], with the app reading the window's intents last and counting each Escape in `cancels`.
+fn several_panel_counting(cancels: Rc<Cell<usize>>) -> (Fixture, Seen, Asked) {
     let events: Seen = Rc::default();
     let selected: Asked = Rc::default();
     let (sink, picked) = (Rc::clone(&events), Rc::clone(&selected));
@@ -265,6 +271,9 @@ fn several_panel() -> (Fixture, Seen, Asked) {
             }
         }
         sink.borrow_mut().extend(out.events);
+        if with_window_intents(ui.ctx(), false, |intents| intents.take(Intent::Cancel)) {
+            cancels.set(cancels.get() + 1);
+        }
     });
     fixture.room(ROOM).settle();
     (fixture, events, selected)
@@ -310,11 +319,14 @@ fn only_a_command_click_that_adds_a_row_names_it() {
 /// Escape stays with the app, which may have an operation on the selected paths open.
 #[trial]
 fn escape_leaves_the_selected_rows_to_the_app() {
-    let (mut fixture, events, selected) = several_panel();
+    let cancels: Rc<Cell<usize>> = Rc::default();
+    let (mut fixture, events, selected) = several_panel_counting(Rc::clone(&cancels));
     click_row(&mut fixture, "One", Modifiers::NONE);
     click_row(&mut fixture, "Two", Modifiers::COMMAND);
     events.borrow_mut().clear();
+    cancels.set(0);
     fixture.key(egui::Key::Escape, Modifiers::NONE).settle();
+    assert_eq!(cancels.get(), 1, "the app gets the Escape");
     assert_eq!(*selected.borrow(), [1, 2]);
     assert!(events.borrow().is_empty(), "the list reports nothing: {:?}", events.borrow());
 }
