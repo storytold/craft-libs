@@ -11,7 +11,7 @@ use crate::runtime::env::{Env, Units};
 use crate::style::{ComponentStyle, DataColor, RuleLook, RuleWidth, StyleColor, StyleCx, TypeRole};
 use craft_behavior::geometry::{EqualGap, SnapLine};
 use craft_behavior::kurbo::{Point, Rect as DocRect};
-use craft_behavior::{Axis, CanvasView, Metrics, Sense};
+use craft_behavior::{Axis, Metrics, Sense};
 use craft_theme::{Rgba, contrast_ratio};
 use egui::emath::GuiRounding as _;
 use egui::{Color32, Pos2, Rect, Response, Vec2};
@@ -217,7 +217,7 @@ impl<'a> SmartGuides<'a> {
                 draw.stroke(&PaintShape::Polygon(view.quad(bounds).to_vec()), StrokeWidth::Thin, style.bounds);
             }
         });
-        paint_lines(painter, view, self.lines, &style, self.color);
+        paint_lines(painter, space, self.lines, &style, self.color);
         paint_measures(painter, space, self.measures, &style, self.color, &env.units());
     }
 
@@ -251,7 +251,7 @@ fn label_rect(middle: Pos2, size: Vec2, style: &SmartGuidesStyle, ppp: f32) -> e
 /// lines through it outside a canvas body, where `SmartGuides` paints nothing.
 pub(crate) fn paint_lines(
     painter: &ContentPainterCx<'_>,
-    view: &CanvasView,
+    space: &CanvasSpace,
     lines: &[SmartLine],
     style: &SmartGuidesStyle,
     color: Option<DataColor>,
@@ -260,11 +260,13 @@ pub(crate) fn paint_lines(
     let ppp = painter.pixels_per_point();
     let line = RuleLook { color: fill, width: RuleWidth::Points(style.width) };
     for smart in lines {
-        let (a, b) = (view.to_screen(smart.a), view.to_screen(smart.b));
+        let (a, b) = (space.view.to_screen(smart.a), space.view.to_screen(smart.b));
         if smart.dotted {
             painter.painter.extend(Rule::dotted(&line, a, b, style.width, ppp));
         } else if smart.extension {
             painter.dashed(&[a, b], Dashes::new(style.dash, style.gap), StrokeWidth::Thin, fill);
+        } else if space.whole_pixel_smart_lines() {
+            painter.painter.extend(Rule::shapes(&line, a, b, ppp));
         } else {
             painter.painter.extend(line_on_edge(&line, a, b, ppp));
         }

@@ -21,7 +21,7 @@ use crate::primitives::{IconSpec, PaintShape};
 use crate::runtime::env::Label;
 use crate::style::{ComponentStyle, Flags, FocusLook, Hue, IconLook, StyleCx, SurfaceKind, SurfaceLook, TextLook, TypeRole, UiTokens};
 use craft_behavior::{Flow, IconId, Metrics, NavShape, PartKey, PartRef, Proposal, Roving, Sense, Value};
-use craft_theme::{Rgba, Stateful, States, Variant};
+use craft_theme::{Contrast, Rgba, Stateful, States, Variant};
 use egui::{Rect, Vec2, pos2, vec2};
 
 const SEGMENT: PartKey = PartKey::new("segment");
@@ -459,7 +459,8 @@ impl<T: Value + 'static> Component for Segmented<'_, T> {
     }
 }
 
-/// The style of one segment: no fill or edge until hovered or picked, then the theme's selection fill and edge. In a
+/// The style of one segment: no fill or edge until hovered or picked, then the theme's selection fill and the control
+/// edge. Under [`ActiveLook::Accent`] at high contrast the picked segment's edge is `accent.border`. In a
 /// row of buttons ([`SegmentedLook::Buttons`]) the button face at rest and the toggle button's on look while picked.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
@@ -552,7 +553,8 @@ impl Component for Segment {
         // The picked segment wears the look of an icon button that is on (`face::filled_parts` under `Pressed` and
         // `Control`); a segment that shows its label wears a labelled toggle's where the app names one (`TextToggleLook`).
         let own = (!key.icon_only).then(|| cx.env::<crate::buttons::TextToggleLook>().look).flatten();
-        let (selected, selected_hover, on_ink) = match own.unwrap_or_else(|| cx.env::<ActiveLook>()) {
+        let look = own.unwrap_or_else(|| cx.env::<ActiveLook>());
+        let (selected, selected_hover, on_ink) = match look {
             ActiveLook::Accent => (c(colors.state.selected), c(colors.state.selected_hover), c(colors.text.on_selected)),
             ActiveLook::Pressed | ActiveLook::Ink | ActiveLook::Indicator | ActiveLook::Bare => {
                 (c(colors.state.pressed), c(colors.state.pressed), c(colors.text.normal))
@@ -563,13 +565,16 @@ impl Component for Segment {
         };
         let (clear, disabled) = (c(Rgba::TRANSPARENT), c(colors.state.disabled_fill));
         let fill = cx.state_layer().on(States::new(selected, selected_hover, selected_hover, disabled));
-        let line = Stateful::new(c(colors.line.control_edge)).off(States::new(clear, clear, clear, clear)).on(States::new(
-            c(colors.line.control_edge),
-            c(colors.line.control_edge),
-            c(colors.line.control_edge),
-            c(colors.line.divider),
-        ));
-        let edge = cx.kind_edge(SurfaceKind::Raised, line);
+        // At high contrast the selection fill and the control edge are both faint on a panel, so the picked segment takes
+        // the accent edge an icon button that is on has, over the bevel of a bevelled theme too. Disabled, it keeps the
+        // kind's own edge.
+        let line = c(colors.line.control_edge);
+        let picked = States::new(line, line, line, c(colors.line.divider));
+        let mut edge = cx.kind_edge(SurfaceKind::Raised, Stateful::new(line).off(States::new(clear, clear, clear, clear)).on(picked));
+        if look == ActiveLook::Accent && cx.contrast() == Contrast::High {
+            let accent = c(colors.accent.border);
+            edge.on = edge.on.map(|on| States::new(accent, accent, accent, on.disabled));
+        }
         let (muted, off) = (c(colors.text.muted), c(colors.text.disabled));
         let ink = Stateful::new(muted).off(States::new(muted, muted, muted, off)).on(States::new(on_ink, on_ink, on_ink, off));
         let mut control = cx.segment_control();
@@ -579,7 +584,8 @@ impl Component for Segment {
             control.pad_x = control.pad_x.min(cx.tokens.space.gap.tight);
         }
         let mut style = SegmentStyle {
-            // The selected segment rises: a bevelled theme draws the raised bevel, a flat one the edge alone.
+            // The selected segment rises: a bevelled theme draws the raised bevel, with the accent edge over it where
+            // the segment has one, and a flat one the edge alone.
             surface: SurfaceLook::new(fill)
                 .kind_on(SurfaceKind::Raised)
                 .radius(UiTokens::corner(cx.tokens.shape.radius.control))

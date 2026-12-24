@@ -9,17 +9,21 @@
 use std::path::{Path, PathBuf};
 
 use craft_design_lint::{
-    COMMITTED_TEXT, CONTROL_CLICK, NO_ASSERTION, SLEEP, TEMP_PATH_TEXT, TEST_LINT_BASELINE, TEST_MARKER, THREAD_JOBS, analyze_tests, check_tests,
+    COMMITTED_TEXT, CONTROL_CLICK, NAME_COUNT, NO_ASSERTION, SAVE_KEY, SLEEP, TEMP_PATH_TEXT, TEST_LINT_BASELINE, TEST_MARKER, THREAD_JOBS,
+    VISIBLE_CENTER, analyze_tests, check_tests,
 };
 
 /// Each rule, its fixture's name, and the lines it reports in the reject fixture.
-const RULES: [(&str, &str, &[usize]); 6] = [
+const RULES: [(&str, &str, &[usize]); 9] = [
     (TEMP_PATH_TEXT, "temp-path-text.rs", &[15, 16, 26, 35]),
     (COMMITTED_TEXT, "committed-text.rs", &[14, 19, 25, 31, 37, 38, 43]),
     (THREAD_JOBS, "thread-jobs.rs", &[4, 42, 50, 64, 72]),
     (CONTROL_CLICK, "control-click.rs", &[14, 25, 33, 41, 51, 58, 69]),
     (NO_ASSERTION, "no-assertion.rs", &[8, 13, 22, 25, 30, 38, 43, 48, 57, 63]),
     (SLEEP, "sleep.rs", &[7, 13, 17, 22, 32, 33, 43, 52]),
+    (SAVE_KEY, "save-key.rs", &[8, 17, 18, 19, 26, 28, 33]),
+    (NAME_COUNT, "name-count.rs", &[8, 19, 20, 26, 28, 37, 39, 40, 42]),
+    (VISIBLE_CENTER, "visible-center.rs", &[11, 20, 25, 27, 28, 29, 30, 31, 33, 35]),
 ];
 
 fn fixture(dir: &str, name: &str) -> String {
@@ -80,6 +84,14 @@ fn code_outside_tests_is_not_checked() {
     let src = "pub fn pause() {\n    std::thread::sleep(WAIT);\n}\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn t() {\n        std::thread::sleep(WAIT);\n        assert!(done());\n    }\n}\n";
     let found: Vec<_> = analyze_tests(src, Path::new("crates/x/src/lib.rs"), false, &|_| true).into_iter().map(|f| (f.rule, f.line)).collect();
     assert_eq!(found, [(SLEEP, 9)]);
+}
+
+/// A malformed key panics wherever it runs, and a component's own key runs in every test that shows it.
+#[test]
+fn a_save_key_outside_tests_is_checked() {
+    let src = "pub fn place() -> SaveKey {\n    SaveKey::new(\"place\")\n}\n\npub fn kept() -> SaveKey {\n    // test/save-key: allow(the caller expects the panic)\n    SaveKey::new(\"kept\")\n}\n";
+    let found: Vec<_> = analyze_tests(src, Path::new("crates/x/src/lib.rs"), false, &|_| true).into_iter().map(|f| (f.rule, f.line)).collect();
+    assert_eq!(found, [(SAVE_KEY, 2)]);
 }
 
 #[test]

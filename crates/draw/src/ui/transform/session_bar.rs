@@ -86,7 +86,8 @@ impl<W> Outcome for TransformBarOutput<W> {
 /// - Box phase, in Tab order: the [`TransformFields`] strip (the unlabelled Show Reference Point check, the reference
 ///   point, disabled while the check is off, X, Y, W, link, H, angle, H and V skew, interpolation), the optional
 ///   [`after_fields`](Self::after_fields) slot, the app's [`extra`](Self::extra) group, a rule and the Free Transform /
-///   Warp switch (an icon button, pressed in the Warp phase); then, pinned at the reading end, cancel and commit.
+///   Warp switch (an icon button, pressed in the Warp phase); then cancel and commit, right after the switch while the
+///   bar has room and in view at the reading end while a shorter bar's fields scroll.
 /// - Warp phase: the app's [`warp_fields`](Self::warp_fields) group in place of the fields, a rule, the switch and
 ///   Reset warp; then cancel and commit.
 /// - [`groups`](Self::groups) narrows the strip. The switch is hidden for content that cannot warp (Content-Aware
@@ -111,6 +112,7 @@ pub struct TransformBar<'a, W> {
     size_units: Option<&'a [Entry<UnitKind>]>,
     unavailable: &'a [Interpolation],
     warp_greyed: bool,
+    position_decimals: Option<fn(UnitKind) -> usize>,
 }
 
 impl<'a, W: TransformWarp> TransformBar<'a, W> {
@@ -130,6 +132,7 @@ impl<'a, W: TransformWarp> TransformBar<'a, W> {
             size_units: None,
             unavailable: &[],
             warp_greyed: false,
+            position_decimals: None,
         }
     }
 
@@ -171,6 +174,12 @@ impl<'a, W: TransformWarp> TransformBar<'a, W> {
         self
     }
 
+    /// The most decimals X and Y show for their unit ([`TransformFields::position_decimals`]).
+    pub fn position_decimals(mut self, rule: fn(UnitKind) -> usize) -> Self {
+        self.position_decimals = Some(rule);
+        self
+    }
+
     /// The units of the W and H menu; without them W and H show their unit but have no menu.
     pub fn size_units(mut self, units: &'a [Entry<UnitKind>]) -> Self {
         self.size_units = Some(units);
@@ -209,6 +218,7 @@ impl<'a, W: TransformWarp> TransformBar<'a, W> {
             size_units,
             unavailable,
             warp_greyed,
+            position_decimals,
         } = self;
         let env = Env::of(ui);
         let words = env.words::<TransformBarWords>();
@@ -221,7 +231,8 @@ impl<'a, W: TransformWarp> TransformBar<'a, W> {
         let mut unit_picked = None;
         let mut switched = false;
         let warp_allowed = session.allows().warp;
-        let shown = Bar::new(label.clone(), BarKind::Options).commit_cancel(commit.clone(), cancel.clone()).show(ui, |ui, cx| {
+        let bar = Bar::new(label.clone(), BarKind::Options).commit_cancel(commit.clone(), cancel.clone()).end_after_members();
+        let shown = bar.show(ui, |ui, cx| {
             let current = match settings.reborrow().read(cx) {
                 Some(Mixed::Same(held)) => held,
                 _ => TransformSettings::default(),
@@ -248,6 +259,9 @@ impl<'a, W: TransformWarp> TransformBar<'a, W> {
                     .reference_toggle(Bind::given(session.reference_point()));
                 if let Some(entries) = &entries {
                     fields = fields.size_units(entries);
+                }
+                if let Some(rule) = position_decimals {
+                    fields = fields.position_decimals(rule);
                 }
                 Self::fields(ui, fields, &mut edits, &mut next, &mut unit_picked);
                 if let Some(slot) = after_fields.as_mut() {
