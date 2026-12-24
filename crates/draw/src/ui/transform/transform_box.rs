@@ -1572,7 +1572,13 @@ impl TransformBox<'_> {
                 BoxPart::Edge(k) => control_edge_handle(&quad, usize::from(k), handle_inside, outside, style.handle_reach),
                 _ => continue,
             };
-            let priority = if part == BoxPart::Inside { HitPriority::new(HitLevel::Body, 0) } else { handle };
+            let priority = match part {
+                BoxPart::Inside => HitPriority::new(HitLevel::Body, 0),
+                // With a reach of their own the middle handles take the inside by `control_middle_inside`; this disc
+                // is their focus shape, and outside the box it takes nothing from a corner.
+                BoxPart::Edge(_) if self.control_handles.is_some() => HitPriority::new(HitLevel::Handle, EDGE_SUB),
+                _ => handle,
+            };
             declare(BOX.at(part.index()), Some(part), shape, priority);
         }
         for k in (0..4u8).filter(|&k| self.rules.allows(BoxPart::Edge(k))) {
@@ -2267,6 +2273,23 @@ pub(crate) mod hit_trials {
                     }
                 });
             }
+            // On a narrow box a corner keeps its zone outside, however far the middle handle beside it reaches.
+            let narrow = DocRect::new(100.0, 100.0, 120.0, 220.0);
+            let state = BoxState::from_rect(narrow);
+            let bands = || {
+                TransformBox::new("Narrow", Bind::given(state), narrow, 0.0)
+                    .rotate_zone(RotateZone::Band)
+                    .reference_point(false)
+                    .inside_moves(false)
+                    .control_bands(-0.5, 10.5, 7.5, 23.5)
+            };
+            let env = Env::of(ui);
+            style::with_cx(ui.ctx(), &env.tokens, craft_theme::Variant::SECONDARY, env.size, |style| {
+                for control in [bands(), bands().control_handles(11.0)] {
+                    let at = view.to_screen(Point::new(107.0, 94.0));
+                    assert_eq!(control.hit_part(&state, &view, within, at, style), Some(BoxPart::Corner(0)));
+                }
+            });
             // On a flat box the handles keep their reach along the side.
             let flat = DocRect::new(100.0, 100.0, 300.0, 106.0);
             let state = BoxState::from_rect(flat);
