@@ -333,6 +333,11 @@ fn embedded_dictionary(table: &[crate::packs::EmbeddedPack], names: &[String], k
     None
 }
 
+/// `locale`'s dictionary for grammar rules that read words; empty when there is none.
+pub(crate) fn dictionary(locale: PackLocale) -> Arc<AffixDict> {
+    get(locale).0
+}
+
 /// Is a dictionary for `locale` available (its spelling is checked)?
 pub(crate) fn has_dictionary(locale: PackLocale) -> bool {
     !get(locale).0.is_empty()

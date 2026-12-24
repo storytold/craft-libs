@@ -21,8 +21,8 @@
 //!   known to have a mute `h`, so aspirated ones (`le hibou`, `la hache`, `le héros`) stay quiet;
 //!   never before a proper noun, `onze`, `oui`, `y…` words (`le yaourt`) or `la une`.
 //!
-//! No agreement or conjugation rule, and no English rule (such as `a`/`an`), applies to French
-//! text.
+//! Homophones, agreement and verb endings are in [`super::context`]. No English rule (such as
+//! `a`/`an`) applies to French text.
 
 use crate::{Issue, IssueKind, ProofLang, words};
 
@@ -201,7 +201,7 @@ const MUTE_H: &[&str] = &[
     "hospitalité",
 ];
 
-fn issue(start: usize, end: usize, message: String, suggestions: Vec<String>) -> Issue {
+pub(super) fn issue(start: usize, end: usize, message: String, suggestions: Vec<String>) -> Issue {
     Issue { start, end, kind: IssueKind::Grammar, message, suggestions, lang: ProofLang::from_tag(Some("fr-FR")) }
 }
 
@@ -229,7 +229,7 @@ fn is_address(token: &str) -> bool {
 }
 
 /// `«` + text + `»` in a message, with French spacing.
-fn quoted(s: &str) -> String {
+pub(super) fn quoted(s: &str) -> String {
     format!("«{NBSP}{s}{NBSP}»")
 }
 
@@ -404,7 +404,7 @@ fn sentence_capitals(text: &str, ws: &[(usize, usize)], v: &mut Vec<Issue>) {
 }
 
 /// Does `w` (lower case) start with a sound that makes `le`, `de`, `que`… elide?
-fn takes_elision(w: &str) -> bool {
+pub(super) fn takes_elision(w: &str) -> bool {
     let Some(first) = w.chars().next() else { return false };
     if NO_ELISION.contains(&w) {
         return false;
@@ -474,6 +474,7 @@ pub fn check_in(text: &str, lang: ProofLang) -> Vec<Issue> {
     repeated_words(text, &ws, &mut v);
     sentence_capitals(text, &ws, &mut v);
     elisions(text, &ws, &mut v);
+    v.extend(super::context::check(text, Some(&crate::pack_lang::dictionary(locale))));
     for i in &mut v {
         i.lang = lang;
     }

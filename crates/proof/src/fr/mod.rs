@@ -5,11 +5,14 @@
 //! elisions, accent-oriented suggestions and conservative typography, including Quebec spacing.
 //! No dictionary or hyphenation data is bundled here.
 
+mod context;
+mod gender;
 pub mod grammar;
 mod suggest;
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 pub(crate) mod test_dict;
+mod verbs;
 
 use crate::affix::AffixDict;
 use crate::{Options, ProofLang};
