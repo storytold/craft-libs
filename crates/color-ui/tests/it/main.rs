@@ -1,5 +1,6 @@
 //! The screen tests of craft-color-ui, folded into the lib's test target.
 
+pub(crate) mod adjust;
 pub(crate) mod area_gamut;
 pub(crate) mod balance_wheel;
 pub(crate) mod choice;

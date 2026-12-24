@@ -4,7 +4,7 @@ use super::channels::{QUANTIZE_CELLS, channel_range, channel_step, quantized, se
 use super::picker::value::hue_wrapped;
 use crate::AreaMode;
 use craft_behavior::nav::{LARGE_STEPS, StepResult, ValueAxes, ValueSteps, step_until_changed, step_value};
-use craft_behavior::{Axis, Insets, Metrics, NavMove, PartKey, Sense, ValueDrag};
+use craft_behavior::{Axis, Metrics, NavMove, PartKey, Sense, ValueDrag};
 use craft_theme::ModelValues;
 use craft_ui::contract::{
     Access, Bind, BindMut, Common, Component, Cx, DisabledLook, Edit as _, EditResponse, Focus as _, Input, MeasureCx, Numeric, PaintUi, PartsCx,
@@ -13,7 +13,7 @@ use craft_ui::contract::{
 use craft_ui::primitives::{PaintShape, StrokeWidth};
 use craft_ui::runtime::env::Label;
 use craft_ui::runtime::focus::{ActivateKeys, KeepKeys, KeyUse};
-use craft_ui::style::{ComponentStyle, DataColor, FocusLook, StyleColor, StyleCx};
+use craft_ui::style::{ComponentStyle, DataColor, FocusLook, StyleColor, StyleCx, UiTokens};
 use egui::{CornerRadius, Mesh, Pos2, Rect, Vec2, pos2};
 
 #[cfg(feature = "suite")]
@@ -41,6 +41,13 @@ pub struct ColorStripStyle {
     pub pointer: StyleColor,
     /// A pointer triangle's depth across the strip, which is the room each side of the colours, and its height along it.
     pub pointer_size: Vec2,
+}
+
+impl ColorStripStyle {
+    /// The strip's width: its colours', `size.icon.lg`, and the pointers' room on each side.
+    pub(super) fn width(&self, tokens: &UiTokens) -> f32 {
+        tokens.size.icon.lg + 2.0 * self.pointer_size.x
+    }
 }
 
 /// The component strip beside a colour picker's [`ColorArea`](super::ColorArea): the [`AreaMode`]'s strip component
@@ -132,13 +139,12 @@ impl Component for ColorStrip<'_> {
 
     fn style(cx: &StyleCx<'_>, _: ColorStripStyleKey) -> ColorStripStyle {
         let tokens = cx.tokens;
-        let pointer_size = Vec2::new(tokens.size.handle.sm, tokens.size.handle.md);
         ColorStripStyle {
-            metrics: Metrics::new().padding(Insets::horizontal(pointer_size.x)),
+            metrics: Metrics::new(),
             focus: cx.focus_look(),
             edge: cx.color(tokens.color.line.control_edge),
             pointer: cx.color(tokens.color.text.normal),
-            pointer_size,
+            pointer_size: Vec2::new(tokens.size.handle.sm, tokens.size.handle.md),
         }
     }
 
@@ -148,7 +154,7 @@ impl Component for ColorStrip<'_> {
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
-        Vec2::new(cx.tokens.size.icon.lg, cx.tokens.size.hit.target)
+        Vec2::new(cx.style.width(cx.tokens), cx.tokens.size.hit.target)
     }
 
     fn sense(&self) -> Sense {

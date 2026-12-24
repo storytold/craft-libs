@@ -6,7 +6,7 @@ use super::disc::nearest_within;
 use super::ramp::Gamut;
 use crate::AreaMode;
 use craft_behavior::nav::{NavShape, Roving};
-use craft_behavior::{HitLevel, HitPriority, HitShape, Metrics, Mixed, NavMove, PartKey, PressPhase, Sense};
+use craft_behavior::{HitLevel, HitPriority, HitShape, Insets, Metrics, Mixed, NavMove, PartKey, PressPhase, Sense};
 use craft_theme::{ColorModel, HsbModel, ModelValues, Srgba};
 use craft_ui::contract::{
     Access, Bind, BindMut, Common, Component, Cx, DisabledLook, Edit as _, EditResponse, Focus as _, Input, MeasureCx, Name, Numeric, Outcome,
@@ -295,6 +295,9 @@ pub struct ColorWheelStyle {
     pub least: f32,
     /// The largest height the picture asks for: `size.plot.width`.
     pub most: f32,
+    /// The padding round the field of the square inside the ring.
+    #[style(closed = "it is the padding of the square's picker; an `Adjust` of `PointPickerStyle` changes both")]
+    field_padding: Insets,
 }
 
 /// A hue ring round a saturation and brightness triangle, editing a colour's HSB values.
@@ -396,8 +399,8 @@ fn snapped(hue: f32) -> f32 {
 
 /// `base` with what a press at `pos` in `part` picks: the hue for the ring (to a multiple of 45 degrees when `snap`),
 /// saturation and brightness for the triangle (turned to `base`'s hue) or the square's closest point; `base` when
-/// `pos` picks nothing.
-fn value_at(geometry: &WheelGeometry, base: &ModelValues, part: WheelPart, inner: WheelInner, pos: Pos2, snap: bool) -> ModelValues {
+/// `pos` picks nothing. `field` is the square's field.
+fn value_at(geometry: &WheelGeometry, field: Rect, base: &ModelValues, part: WheelPart, inner: WheelInner, pos: Pos2, snap: bool) -> ModelValues {
     let mut out = *base;
     match (part, inner) {
         (WheelPart::Ring, _) => {
@@ -411,7 +414,7 @@ fn value_at(geometry: &WheelGeometry, base: &ModelValues, part: WheelPart, inner
                 out.values[2] = (b * 100.0).round();
             }
         }
-        (WheelPart::Triangle, WheelInner::Square) => out = square_area("", *base).value_at(geometry.square(), base, pos),
+        (WheelPart::Triangle, WheelInner::Square) => out = square_area("", *base).value_at(field, base, pos),
     }
     out
 }
@@ -472,6 +475,10 @@ impl Component for ColorWheel<'_> {
             metrics: Metrics::new(),
             least: tokens.size.plot.height,
             most: tokens.size.plot.width,
+            field_padding: match key.inner {
+                WheelInner::Triangle => Insets::uniform(0.0),
+                WheelInner::Square => square_area("", blank()).field_padding(cx),
+            },
             focus: cx.focus_look(),
             ring_min: tokens.size.icon.sm,
             ring_max: tokens.size.control.md,
@@ -540,6 +547,7 @@ impl Component for ColorWheel<'_> {
 
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
         let geometry = ColorWheel::geometry(cx.style, cx.rect);
+        let field = ColorArea::field_in(geometry.square(), cx.style.field_padding);
         let inner = self.inner;
         let marker_reach = Marker::reach(&cx.style.knob, MarkerSize::Regular);
         let places = self.places(&geometry);
@@ -560,7 +568,7 @@ impl Component for ColorWheel<'_> {
             }
             let now = current(&*cx);
             let snap = press.mods.shift;
-            cx.follow_press(key, |pos| Some(value_at(&geometry, &now, part, inner, pos, snap)));
+            cx.follow_press(key, |pos| Some(value_at(&geometry, field, &now, part, inner, pos, snap)));
         }
         let held = cx.memory::<Held>().marker;
         self.held = held;
