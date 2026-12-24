@@ -21,7 +21,7 @@ use crate::runtime::env::{Label, UnitKind};
 use crate::runtime::focus::KeyUse;
 use crate::runtime::memory::Remember as _;
 use crate::style::{ComponentStyle, RuleKind, StyleColor, StyleCx, TextLook, TypeRole};
-use craft_behavior::geometry::{across_axis, coordinate_across, motion_across};
+use craft_behavior::geometry::{SnapKinds, across_axis, coordinate_across, motion_across};
 use craft_behavior::kurbo::Point;
 use craft_behavior::{
     Axis, CanvasView, CursorIcon, GesturePhase, HitLevel, HitPriority, Intent, Metrics, PartKey, PointerButton, PressPhase, RulerUnits, Sense,
@@ -526,7 +526,8 @@ impl<'a> Rulers<'a> {
                 rulers.y.units.snap_to_tick(doc.y, zero.y, space.view.zoom, LABEL_STEP_MIN),
             )
         } else if let Some(snap) = snap {
-            (snap.apply(Axis::Y, doc.x, mods), snap.apply(Axis::X, doc.y, mods))
+            let at = snap.apply_point(doc, mods, SnapKinds::ALL);
+            (at.x, at.y)
         } else {
             (doc.x, doc.y)
         };

@@ -385,6 +385,16 @@ impl<'a> Bar<'a> {
         self
     }
 
+    /// Puts the end group (the [`commit_cancel`](Self::commit_cancel) buttons, the [`trailing`](Self::trailing) group)
+    /// right after the last member while the bar has room for both, instead of at the bar's end edge. In a shorter bar
+    /// the group stays in view at the end edge while the members scroll. Call it after the calls that add the group; a
+    /// bar without one is unchanged.
+    #[must_use]
+    pub fn end_after_members(mut self) -> Self {
+        self.props.end = self.props.end.map(|end| end.after_body(true));
+        self
+    }
+
     /// Starts the bar with a group of controls that stays at the reading start, outside the scroll, as
     /// [`trailing`](Self::trailing) does at the end; the group gets the bar's body context and runs before the body in
     /// a measuring run.
