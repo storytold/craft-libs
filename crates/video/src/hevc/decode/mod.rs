@@ -7,7 +7,8 @@
 //! dependent slice segments, short- and long-term reference picture sets. With the `threads`
 //! feature, pictures decode concurrently and, by default with 4 or more threads, are also split
 //! inside: wavefront rows and tiles on several threads, in-loop filters next to the parsing
-//! thread otherwise (a tiled picture that is not split gets no filter thread).
+//! thread otherwise (a tiled picture that is not split, or an untiled one of a single CTB row,
+//! gets no filter thread).
 //!
 //! ```no_run
 //! let mut dec = craft_video::hevc::decode::Decoder::new();

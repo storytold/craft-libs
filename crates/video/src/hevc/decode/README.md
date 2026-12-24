@@ -89,7 +89,8 @@ threads; `Decoder::with_threads` bounds everything):
   thread parses and reconstructs serially, but into one window per CTB row that it hands to
   another thread at the row end; deblocking, SAO and publication run there meanwhile. A picture
   with tiles never takes this path: if its tile entry points don't match, or it has tiles and WPP,
-  it takes the whole-picture loop with the filters inline on the job thread.
+  it takes the whole-picture loop with the filters inline on the job thread. So does a picture of
+  one CTB row without tiles: it has no row to hand off.
 
 Units deblock their own edges in their windows (vertical edges and horizontal edges inside the
 unit); the finished windows are copied into the picture state, where whichever thread holds it
@@ -261,9 +262,11 @@ context-coded bins are branch-free. Single-threaded 4K now splits into CABAC res
   streams that use none of those tools (what cameras and libx265 write) decode.
 - 12-bit 4:2:2 is implemented but no fixture or ffmpeg comparison covers `yuv422p12le` yet.
 - Pictures with both tiles and WPP are not split over threads (decoded serially, with the
-  filters inline on the job thread). Tiles without WPP are split by tile; without WPP or tiles
-  the parsing of a picture stays serial (only its in-loop filters move to other threads). All of
-  this applies only with at least 4 threads by default (`MIN_INTRA_HELPERS`).
+  filters inline on the job thread). Tiles without WPP are split by tile if their entry points
+  match the picture, and are otherwise decoded like that too. Without WPP or tiles the parsing of
+  a picture stays serial; its in-loop filters move to other threads if it has at least two CTB
+  rows. The tile split and this filter offload apply by default only with at least 4 threads
+  (`MIN_INTRA_HELPERS`).
 - Error concealment is minimal: missing references are replaced by grey pictures, undecodable
   slices leave grey / partial content.
 - No fixture covers the `pic_output_flag = 0` path or decoding-order-only CRA handling after EOS
