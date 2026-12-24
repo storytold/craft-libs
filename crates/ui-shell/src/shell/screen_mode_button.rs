@@ -3,7 +3,7 @@
 use super::screen_mode::{ScreenMode, ScreenModeCommands, ScreenModeSet};
 use super::words::ShellWords;
 use crate::contract::{NoValue, Outcome, Props as _, Show as _};
-use crate::rails::{FlyoutButton, RailTool};
+use crate::rails::{FlyoutButton, FlyoutMarks, RailTool};
 use crate::runtime::env::Env;
 use egui::{Response, Ui};
 
@@ -18,6 +18,7 @@ pub(crate) mod stories;
 pub struct ScreenModeButton {
     mode: ScreenMode,
     hover_opens: bool,
+    marks: FlyoutMarks,
 }
 
 /// What a [`ScreenModeButton`] reports.
@@ -39,12 +40,18 @@ impl Outcome for ScreenModeButtonOutput {
 impl ScreenModeButton {
     /// A button showing `mode` as the current one.
     pub fn new(mode: ScreenMode) -> Self {
-        ScreenModeButton { mode, hover_opens: false }
+        ScreenModeButton { mode, hover_opens: false, marks: FlyoutMarks::Groups }
     }
 
     /// The modes list as soon as the pointer is over the button (`FlyoutButton::hover_opens`).
     pub fn hover_opens(mut self, on: bool) -> Self {
         self.hover_opens = on;
+        self
+    }
+
+    /// Whether the button draws the corner triangle (`FlyoutButton::marks`).
+    pub fn marks(mut self, marks: FlyoutMarks) -> Self {
+        self.marks = marks;
         self
     }
 
@@ -61,6 +68,7 @@ impl ScreenModeButton {
             .label(name)
             .hold_selects(false)
             .hover_opens(self.hover_opens)
+            .marks(self.marks)
             .click(ScreenModeCommands::Cycle)
             .shift_click(ScreenModeCommands::CycleBack)
             .show(ui);
