@@ -172,15 +172,43 @@ END:VTIMEZONE
     let zone = only(text);
     assert_eq!(zone.offset_at(utc(at(2100, 6, 1, 12, 0))), 7200);
     assert_eq!(zone.offset_for_wall(at(2100, 6, 1, 12, 0)), 7200);
-    // The same for a yearly rule whose first year is missed: COUNT=2 begins in 2021 and
-    // 2022, not 2020 and 2021.
+    // DTSTART counts toward COUNT even when it is not a rule onset: COUNT=2 begins at
+    // DTSTART in June 2020 and on 1 March 2021, so the standard part beginning in June
+    // 2021 is the last beginning.
     let missed = only(
         &text
             .replace("DTSTART:20200229T020000", "DTSTART:20200601T020000")
             .replace("BYMONTH=2;BYMONTHDAY=29", "BYMONTH=3;BYMONTHDAY=1")
             .replace("DTSTART:20230101T020000", "DTSTART:20210601T020000"),
     );
-    assert_eq!(missed.offset_at(utc(at(2100, 6, 1, 12, 0))), 7200);
+    assert_eq!(missed.offset_at(utc(at(2100, 6, 1, 12, 0))), 3600);
+    // One look walks at most 64 years twice for a yearly part, and a counted part scans
+    // at most 40 years per counted beginning (the longest gap a sparse rule has).
+    assert_eq!(zone.cost(), (8 + 128 + 40 * 2) + 8);
+}
+
+#[test]
+fn an_onset_in_the_year_after_until_is_not_forgotten() {
+    // The 1 January 2022 onset, by the +0200 offset before it, is the instant
+    // 31 December 2021 23:00 UTC, within UNTIL that evening. Asked in 2100, long after
+    // the standard part began in June 2021, that onset is still the last beginning.
+    let text = "BEGIN:VTIMEZONE
+TZID:X
+BEGIN:DAYLIGHT
+DTSTART:20200101T010000
+RRULE:FREQ=YEARLY;BYMONTH=1;BYMONTHDAY=1;UNTIL=20211231T233000Z
+TZOFFSETFROM:+0200
+TZOFFSETTO:+0300
+END:DAYLIGHT
+BEGIN:STANDARD
+DTSTART:20210601T020000
+TZOFFSETFROM:+0300
+TZOFFSETTO:+0100
+END:STANDARD
+END:VTIMEZONE
+";
+    let zone = only(text);
+    assert_eq!(zone.offset_at(utc(at(2100, 6, 1, 12, 0))), 10800);
 }
 
 #[test]
