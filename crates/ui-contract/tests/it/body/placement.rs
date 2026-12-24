@@ -1207,6 +1207,127 @@ fn a_centered_float_keeps_its_top_as_rows_appear_and_go() {
     }
 }
 
+/// Escape during a drag of a centered float whose content has grown puts it back at the top it had when the drag began,
+/// not centered afresh by its taller height.
+#[trial]
+fn escape_during_a_drag_returns_a_grown_centered_float_to_its_top() {
+    let (shown, log, seen) = (Cell::new(Rect::NOTHING), RefCell::new(Vec::new()), RefCell::new(Seen::default()));
+    let row = Cell::new(0.0_f32);
+    let overlay = Overlay::floating().movable(true);
+    let mut show = |ui: &mut Ui| {
+        let props =
+            ContainerProps::new().mount(Mount::Layer(overlay.clone())).sizing(Sizing::Content).header(HeaderRegion::new().band(DragBand::Move));
+        let out = Pane { common: Common::new(), props, log: &log }.id_salt("grown-drag").show(ui, |ui, _| {
+            Probe::new(&seen).size(BODY).id_salt("control").show(ui);
+            if row.get() > 0.0 {
+                Probe::new(&seen).size(Vec2::new(BODY.x, row.get())).id_salt("row").show(ui);
+            }
+        });
+        shown.set(out.output.rect);
+    };
+    let mut frames = Frames::new();
+    frames.window(WINDOW);
+    frames.idle(4, &mut show);
+    row.set(80.0);
+    frames.idle(4, &mut show);
+    let grown = shown.get();
+    let press = header_of(grown);
+    frames.frame(vec![pointer::moved(press)], &mut show);
+    frames.frame(vec![pointer::press(press)], &mut show);
+    for step in 1..=3 {
+        frames.frame(vec![pointer::moved(press + Vec2::new(10.0, 10.0) * step as f32)], &mut show);
+    }
+    assert!(shown.get().top() > grown.top() + SLACK, "the drag moves the float: {grown:?} -> {:?}", shown.get());
+    frames.frame(vec![key_press(Key::Escape, Modifiers::NONE)], &mut show);
+    frames.idle(3, &mut show);
+    let back = shown.get();
+    assert!((back.top() - grown.top()).abs() < SLACK, "Escape returns it to the top it had: {grown:?} -> {back:?}");
+}
+
+/// Escape in the keyboard Move mode of a centered float whose content has grown puts it back at the top it had when the
+/// mode began, as Escape during a drag does.
+#[trial]
+fn escape_in_keyboard_move_returns_a_grown_centered_float_to_its_top() {
+    let (shown, log, seen) = (Cell::new(Rect::NOTHING), RefCell::new(Vec::new()), RefCell::new(Seen::default()));
+    let control = RefCell::new(Seen::default());
+    let row = Cell::new(0.0_f32);
+    let overlay = Overlay::floating().movable(true);
+    let mut show = |ui: &mut Ui| {
+        let props =
+            ContainerProps::new().mount(Mount::Layer(overlay.clone())).sizing(Sizing::Content).command_scope(<WindowCommand as CommandSet>::SCOPE);
+        let out = Pane { common: Common::new(), props, log: &log }.id_salt("grown-keys").show(ui, |ui, _| {
+            Probe::new(&control).size(BODY).sense(Sense::CLICK | Sense::FOCUS).id_salt("control").show(ui);
+            if row.get() > 0.0 {
+                Probe::new(&seen).size(Vec2::new(BODY.x, row.get())).id_salt("row").show(ui);
+            }
+        });
+        shown.set(out.output.rect);
+    };
+    let mut frames = Frames::new();
+    frames.window(WINDOW);
+    frames.idle(4, &mut show);
+    row.set(80.0);
+    frames.idle(4, &mut show);
+    let grown = shown.get();
+    // The focus goes into the layer (a click, then Tab), where the mode needs it.
+    let target = control.borrow().rect.center();
+    pointer::click(&mut frames, target, &mut show);
+    frames.frame(vec![key_press(Key::Tab, Modifiers::NONE)], &mut show);
+    frames.idle(1, &mut show);
+    assert!(commands::fire(&frames.ctx, WindowCommand::Move, FireSource::Menu), "the float is a window instance");
+    frames.idle(2, &mut show);
+    for _ in 0..3 {
+        frames.frame(vec![key_press(Key::ArrowDown, Modifiers::NONE)], &mut show);
+        frames.idle(1, &mut show);
+    }
+    assert!(shown.get().top() > grown.top() + SLACK, "the arrows move the float: {grown:?} -> {:?}", shown.get());
+    frames.frame(vec![key_press(Key::Escape, Modifiers::NONE)], &mut show);
+    frames.idle(3, &mut show);
+    let back = shown.get();
+    assert!((back.top() - grown.top()).abs() < SLACK, "Escape returns it to the top it had: {grown:?} -> {back:?}");
+}
+
+/// A position the caller gives while the keyboard Move mode runs is not the gesture's: once the caller takes it back, the
+/// grown float is centered afresh.
+#[trial]
+fn a_position_the_caller_takes_back_during_keyboard_move_centers_the_float_afresh() {
+    let (shown, log, seen) = (Cell::new(Rect::NOTHING), RefCell::new(Vec::new()), RefCell::new(Seen::default()));
+    let control = RefCell::new(Seen::default());
+    let (row, placed) = (Cell::new(0.0_f32), Cell::new(false));
+    let mut show = |ui: &mut Ui| {
+        let mut overlay = Overlay::floating().movable(true);
+        if placed.get() {
+            overlay = overlay.placed_at(Pos2::new(100.0, 100.0));
+        }
+        let props = ContainerProps::new().mount(Mount::Layer(overlay)).sizing(Sizing::Content).command_scope(<WindowCommand as CommandSet>::SCOPE);
+        let out = Pane { common: Common::new(), props, log: &log }.id_salt("grown-placed").show(ui, |ui, _| {
+            Probe::new(&control).size(BODY).sense(Sense::CLICK | Sense::FOCUS).id_salt("control").show(ui);
+            if row.get() > 0.0 {
+                Probe::new(&seen).size(Vec2::new(BODY.x, row.get())).id_salt("row").show(ui);
+            }
+        });
+        shown.set(out.output.rect);
+    };
+    let mut frames = Frames::new();
+    frames.window(WINDOW);
+    frames.idle(4, &mut show);
+    row.set(80.0);
+    frames.idle(4, &mut show);
+    let grown = shown.get();
+    let target = control.borrow().rect.center();
+    pointer::click(&mut frames, target, &mut show);
+    frames.frame(vec![key_press(Key::Tab, Modifiers::NONE)], &mut show);
+    frames.idle(1, &mut show);
+    assert!(commands::fire(&frames.ctx, WindowCommand::Move, FireSource::Menu), "the float is a window instance");
+    frames.idle(2, &mut show);
+    placed.set(true);
+    frames.idle(2, &mut show);
+    placed.set(false);
+    frames.idle(3, &mut show);
+    let back = shown.get();
+    assert!(back.top() < grown.top() - SLACK, "it is centered by its height now: {grown:?} -> {back:?}");
+}
+
 /// An explicitly positioned float keeps the title-only rule when content grows below the window.
 #[trial]
 fn an_explicit_float_keeps_its_title_only_bounds_as_content_grows() {

@@ -357,7 +357,9 @@ pub(super) fn placement(
             let kept = within_bounds(layer.overlay, bounds);
             let mut min = float.top_left_in(kept, size.unwrap_or_default());
             if !float.is_centered() {
-                memory.forget_top();
+                if !layer.gesture {
+                    memory.forget_top();
+                }
             } else if size.is_some() {
                 min.y = memory.kept_top(ctx, kept, min.y);
             }

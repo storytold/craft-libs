@@ -166,6 +166,12 @@ impl WindowMode {
         self.held
     }
 
+    /// A drag of the move band or a grip, or the keyboard Move or Size mode, runs: the placement holds the gesture's
+    /// rect until it ends, and a cancel puts back the placement from before.
+    pub(super) fn running(&self) -> bool {
+        self.began.is_some()
+    }
+
     /// The rect a drag of the move band of the layer `id` puts the layer at in this pass, before the bounds keep it:
     /// the rect the layer had when the press went down, moved by the pointer's travel since. `window_drag` reports the
     /// same rect for the step. `None` while no move by the band runs. The layer host shows the layer there

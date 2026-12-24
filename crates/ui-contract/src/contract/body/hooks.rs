@@ -317,10 +317,11 @@ impl BodyHooks<'_> {
 
     fn host_in(&mut self, props: &ContainerProps, at: crate::contract::run::HostCx<'_>) -> Box<dyn crate::contract::run::Host> {
         let moving = overlay_of(props).filter(|overlay| overlay.movable).and_then(|_| self.mode.running_move(at.ui.ctx(), at.id));
+        let gesture = moving.is_some() || self.mode.running();
         let resolved = panel_anchored(props, at.env.panel_rect);
         let props = resolved.as_ref().unwrap_or(props);
         let sized = self.body_sized(props, at.size);
-        let mounted = crate::contract::mount::host(sized.as_ref().unwrap_or(props), &at, self.open, at.label, moving);
+        let mounted = crate::contract::mount::host(sized.as_ref().unwrap_or(props), &at, self.open, at.label, moving, gesture);
         if let Some(why) = self.ended {
             return crate::contract::mount::ended(why);
         }

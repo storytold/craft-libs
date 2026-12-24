@@ -26,8 +26,9 @@ pub(super) struct Mounted {
 }
 
 /// The host for `props.mount`. A layer-like mount of a closed container shows nothing once its exit fade ended.
-/// `moving` is the rect a running drag of the container's move band puts its layer at in this pass.
-pub(super) fn host(props: &ContainerProps, at: &HostCx<'_>, open: bool, title: &Label, moving: Option<Rect>) -> Mounted {
+/// `moving` is the rect a running drag of the container's move band puts its layer at in this pass; `gesture` is set
+/// while any window gesture of the container runs (`Layer::gesture`).
+pub(super) fn host(props: &ContainerProps, at: &HostCx<'_>, open: bool, title: &Label, moving: Option<Rect>, gesture: bool) -> Mounted {
     let ctx = at.ui.ctx();
     let layer = |overlay: &Overlay| {
         let presence = if at.ui.is_sizing_pass() {
@@ -48,7 +49,9 @@ pub(super) fn host(props: &ContainerProps, at: &HostCx<'_>, open: bool, title: &
         Mount::Pane(pane) => Mounted { host: Box::new(PaneHost(*pane)), exiting: false },
         Mount::Window { .. } => Mounted { host: Box::new(WindowContentHost), exiting: false },
         Mount::Layer(overlay) => match layer(overlay) {
-            (Some(fade), exiting) => Mounted { host: Box::new(LayerHost::new(overlay.clone(), props, exiting, fade, at.size, moving)), exiting },
+            (Some(fade), exiting) => {
+                Mounted { host: Box::new(LayerHost::new(overlay.clone(), props, exiting, fade, at.size, moving, gesture)), exiting }
+            }
             (None, _) => closed(),
         },
         Mount::FullWindow => full_window(props.focus),
@@ -60,7 +63,7 @@ pub(super) fn host(props: &ContainerProps, at: &HostCx<'_>, open: bool, title: &
             } else if !viewports {
                 match layer(fallback) {
                     (Some(fade), exiting) => {
-                        Mounted { host: Box::new(LayerHost::new(fallback.clone(), props, exiting, fade, at.size, moving)), exiting }
+                        Mounted { host: Box::new(LayerHost::new(fallback.clone(), props, exiting, fade, at.size, moving, gesture)), exiting }
                     }
                     (None, _) => closed(),
                 }
@@ -231,12 +234,14 @@ struct LayerHost {
     size: Vec2,
     /// The rect a running drag of the move band puts the layer at in this pass, in screen space.
     moving: Option<Rect>,
+    /// A window gesture of the container runs, so the layer's placement is temporary.
+    gesture: bool,
     dismissed: Option<CloseReason>,
 }
 
 impl LayerHost {
-    fn new(overlay: Overlay, props: &ContainerProps, exiting: bool, fade: f32, size: Vec2, moving: Option<Rect>) -> Self {
-        LayerHost { overlay, save: props.save.clone(), owner: props.owner, exiting, fade, size, moving, dismissed: None }
+    fn new(overlay: Overlay, props: &ContainerProps, exiting: bool, fade: f32, size: Vec2, moving: Option<Rect>, gesture: bool) -> Self {
+        LayerHost { overlay, save: props.save.clone(), owner: props.owner, exiting, fade, size, moving, gesture, dismissed: None }
     }
 }
 
@@ -312,6 +317,10 @@ impl Host for LayerHost {
             ShowAt::Rect(rect) => rect.size(),
             ShowAt::Flow => self.size,
         });
+        // A position the caller gives is not the gesture's: the float centres afresh once the caller takes it back.
+        let caller_placed = self.overlay.placed.is_some()
+            || self.overlay.placed_at.is_some()
+            || matches!(&self.overlay.place, Place::Float(float) if !float.is_centered());
         let layer = Layer {
             id,
             owner: self.owner.unwrap_or(id),
@@ -322,6 +331,7 @@ impl Host for LayerHost {
             fade: self.fade,
             size: Some(size),
             region,
+            gesture: self.gesture && !caller_placed,
         };
         let out = overlay::host(&ctx, &layer, &mut |ui| {
             // A layer the user sized with no position of its own shows at that size where the host placed it from its
@@ -363,7 +373,18 @@ impl Host for FullWindowHost {
         let region = overlay::region_for(env, &overlay);
         let window = region.unwrap_or_else(|| ctx.content_rect());
         let overlay = overlay.place(Place::Float(FloatPlace::at(window.min)));
-        let layer = Layer { id, owner: id, overlay: &overlay, anchor: Rect::ZERO, env, exiting: self.exiting, fade: self.fade, size: None, region };
+        let layer = Layer {
+            id,
+            owner: id,
+            overlay: &overlay,
+            anchor: Rect::ZERO,
+            env,
+            exiting: self.exiting,
+            fade: self.fade,
+            size: None,
+            region,
+            gesture: false,
+        };
         // The body is shown at the window's rect, which takes no room in the layer; the layer claims the window, so its
         // recorded rect is the window's.
         let out = overlay::host(&ctx, &layer, &mut |ui| {
@@ -517,6 +538,7 @@ impl Host for ViewportHost {
                     fade: 1.0,
                     size: None,
                     region: None,
+                    gesture: false,
                 };
                 *dismissed = overlay::host_window(&ctx, &layer, window).dismissed;
             }
