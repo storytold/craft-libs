@@ -5,6 +5,7 @@
 
 use crate::Error;
 use crate::bytes::Reader;
+use crate::visits::Counted;
 use serde::Serialize;
 use std::collections::HashMap;
 
@@ -634,12 +635,15 @@ fn esc(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
 }
 
+/// The prefixes an element binds, each with the URI it was bound to before.
+type Rebound = Vec<(String, Option<String>)>;
+
 /// The prefix bindings in scope while rendering, indexed both by prefix and by
 /// URI so an attribute's prefix is found without scanning every binding.
 #[derive(Default)]
 struct Scope {
-    by_prefix: HashMap<String, String>,
-    by_uri: HashMap<String, std::collections::BTreeSet<String>>,
+    by_prefix: Counted<HashMap<String, String>>,
+    by_uri: Counted<HashMap<String, std::collections::BTreeSet<String>>>,
 }
 
 impl Scope {
@@ -653,7 +657,7 @@ impl Scope {
         if let Some(o) = &old {
             self.forget(o, &prefix);
         }
-        self.by_uri.entry(uri).or_default().insert(prefix);
+        self.by_uri.or_default(uri).insert(prefix);
         old
     }
 
@@ -688,8 +692,8 @@ impl Document {
         // what to restore when it closes. Each element therefore costs only
         // the namespace events that belong to it.
         let mut in_scope = Scope::default();
-        let mut pending: Vec<(String, String)> = Vec::new();
-        let mut undo: Vec<Vec<(String, Option<String>)>> = Vec::new();
+        let mut pending: Counted<Vec<(String, String)>> = Counted::default();
+        let mut undo: Counted<Vec<Rebound>> = Counted::default();
         for n in &self.nodes {
             if out.len() > max_bytes {
                 out.push_str("<!-- truncated -->\n");
@@ -702,11 +706,11 @@ impl Document {
                 Node::Start { depth, name, attributes, .. } => {
                     // Keep the last binding for each prefix opened here, so a
                     // re-bound prefix resolves to its innermost URI.
-                    let mut index: HashMap<String, usize> = HashMap::new();
-                    let mut opened: Vec<(String, String)> = Vec::new();
-                    for (p, u) in pending.drain(..) {
-                        match index.get(&p) {
-                            Some(&i) => opened[i].1 = u,
+                    let mut index: Counted<HashMap<String, usize>> = Counted::default();
+                    let mut opened: Counted<Vec<(String, String)>> = Counted::default();
+                    for (p, u) in pending.drain() {
+                        match index.get(&p).and_then(|&i| opened.at_mut(i)) {
+                            Some(binding) => binding.1 = u,
                             None => {
                                 index.insert(p.clone(), opened.len());
                                 opened.push((p, u));
@@ -715,8 +719,8 @@ impl Document {
                     }
                     // Declare only bindings that differ from what is in scope.
                     let mut to_declare: Vec<(String, String)> = Vec::new();
-                    let mut restore: Vec<(String, Option<String>)> = Vec::new();
-                    for (p, u) in opened {
+                    let mut restore = Rebound::new();
+                    for (p, u) in opened.drain() {
                         if in_scope.get(&p) != Some(&u) {
                             let old = in_scope.bind(p.clone(), u.clone());
                             restore.push((p.clone(), old));
@@ -1246,45 +1250,51 @@ mod tests {
         assert!(xml.contains("<child xmlns:foo=\"urn:2\" xmlns:bar=\"urn:1\" bar:k=\"v\" foo:k=\"v\">"), "{xml}");
     }
 
+    /// `big` is the visits for 8x the input of `small`'s: about 8x when each element and attribute
+    /// looks only at its own bindings, about 64x when it scans all the others.
+    fn assert_linear_visits(small: usize, big: usize) {
+        assert!(small > 0, "no binding visits counted");
+        assert!(big <= small * 12, "8x the input: {small} -> {big} binding visits");
+    }
+
     #[test]
     fn to_xml_attribute_lookup_does_not_scan_every_binding() {
-        let mut nodes = Vec::new();
-        for i in 0..20_000 {
-            nodes.push(Node::Namespace { prefix: format!("p{i}"), uri: format!("urn:{i}") });
-        }
-        let attributes = (0..20_000)
-            .map(|i| {
-                let mut a = ns_attr(&format!("urn:{}", 19_999 - i));
-                a.name = format!("k{i}");
-                a
-            })
-            .collect();
-        nodes.push(Node::Start { depth: 0, name: "root".into(), namespace: None, line: 0, attributes });
-        nodes.push(Node::End { depth: 0, name: "root".into() });
-        let doc = Document { nodes, ..Default::default() };
-        let started = std::time::Instant::now();
-        let xml = doc.to_xml(usize::MAX);
-        assert!(xml.contains(" p19999:k0=\"v\" p19998:k1=\"v\""));
-        assert!(started.elapsed() < std::time::Duration::from_secs(5)); // time-bound: allow(regression guard for quadratic to_xml cost; the 5 s cap is orders of magnitude above the linear run)
+        let visits = |n: usize| {
+            let mut nodes: Vec<Node> = (0..n).map(|i| Node::Namespace { prefix: format!("p{i}"), uri: format!("urn:{i}") }).collect();
+            let attributes = (0..n)
+                .map(|i| {
+                    let mut a = ns_attr(&format!("urn:{}", n - 1 - i));
+                    a.name = format!("k{i}");
+                    a
+                })
+                .collect();
+            nodes.push(Node::Start { depth: 0, name: "root".into(), namespace: None, line: 0, attributes });
+            nodes.push(Node::End { depth: 0, name: "root".into() });
+            let doc = Document { nodes, ..Default::default() };
+            let (xml, visits) = crate::visits::count(|| doc.to_xml(usize::MAX));
+            assert!(xml.contains(&format!(" p{}:k0=\"v\" p{}:k1=\"v\"", n - 1, n - 2)));
+            visits
+        };
+        assert_linear_visits(visits(250), visits(2_000));
     }
 
     #[test]
     fn to_xml_cost_per_element_does_not_grow_with_earlier_namespace_events() {
-        let mut nodes = Vec::new();
-        for _ in 0..50_000 {
-            nodes.push(Node::Namespace { prefix: "android".into(), uri: ANDROID_NS.into() });
-        }
-        nodes.push(Node::Start { depth: 0, name: "root".into(), namespace: None, line: 0, attributes: vec![] });
-        for _ in 0..50_000 {
-            nodes.push(Node::Start { depth: 1, name: "child".into(), namespace: None, line: 0, attributes: vec![] });
-            nodes.push(Node::End { depth: 1, name: "child".into() });
-        }
-        nodes.push(Node::End { depth: 0, name: "root".into() });
-        let doc = Document { nodes, namespaces: vec![("android".into(), ANDROID_NS.into())], ..Default::default() };
-        let started = std::time::Instant::now();
-        let xml = doc.to_xml(usize::MAX);
-        assert_eq!(xml.matches("xmlns:android=").count(), 1);
-        assert!(started.elapsed() < std::time::Duration::from_secs(5)); // time-bound: allow(regression guard for quadratic to_xml cost; the 5 s cap is orders of magnitude above the linear run)
+        let visits = |n: usize| {
+            let mut nodes: Vec<Node> = (0..n).map(|_| Node::Namespace { prefix: "android".into(), uri: ANDROID_NS.into() }).collect();
+            nodes.push(Node::Start { depth: 0, name: "root".into(), namespace: None, line: 0, attributes: vec![] });
+            for _ in 0..n {
+                nodes.push(Node::Start { depth: 1, name: "child".into(), namespace: None, line: 0, attributes: vec![ns_attr(ANDROID_NS)] });
+                nodes.push(Node::End { depth: 1, name: "child".into() });
+            }
+            nodes.push(Node::End { depth: 0, name: "root".into() });
+            let doc = Document { nodes, namespaces: vec![("android".into(), ANDROID_NS.into())], ..Default::default() };
+            let (xml, visits) = crate::visits::count(|| doc.to_xml(usize::MAX));
+            assert_eq!(xml.matches("xmlns:android=").count(), 1);
+            assert_eq!(xml.matches("<child android:k=\"v\">").count(), n);
+            visits
+        };
+        assert_linear_visits(visits(250), visits(2_000));
     }
 
     #[test]
