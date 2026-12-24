@@ -19,6 +19,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - Forgetting a save closes its Replace question on the app's dialog host, and no question or second panel opens for a
   save forgotten while its answer is settled.
 
+### craft-imaging: a Vanishing Point corner drag no longer leaves a concave plane
+
+- While a dragged corner would make the plane one the scene calls invalid, the corner is shown where the drag began. It
+  follows the pointer again at a valid place. A plane that was already invalid at the press follows the pointer as
+  before.
+
 ### craft-atomic: a new file on a volume without hard links is never partly written
 
 - `write_new` and its variants rename the finished file into place on a volume without hard links (exFAT, FAT, some

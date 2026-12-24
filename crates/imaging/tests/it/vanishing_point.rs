@@ -38,7 +38,8 @@ const NEAR: f64 = 1e-6;
 const DEGREES: f64 = 1.5;
 
 /// A scene whose perspective is flat: torn planes are rectangles on the parent's edge, turned by the angle. It has the
-/// contract of the app's scene, not its maths. `verdicts` gives each plane's check; planes past them are valid.
+/// contract of the app's scene, not its maths. `verdicts` gives each plane's check; a plane past them is valid unless
+/// it is concave.
 struct Flat {
     verdicts: Vec<PlaneCheck>,
 }
@@ -84,8 +85,14 @@ impl VanishingScene for Flat {
         out
     }
 
-    fn check(&self, _: &[VanishingPlane], index: usize) -> PlaneCheck {
-        self.verdicts.get(index).copied().unwrap_or(PlaneCheck::Valid)
+    fn check(&self, planes: &[VanishingPlane], index: usize) -> PlaneCheck {
+        let concave = |q: &[[f64; 2]; 4]| {
+            let e = |i: usize| [q[(i + 1) % 4][0] - q[i][0], q[(i + 1) % 4][1] - q[i][1]];
+            let turn = |i: usize| e(i)[0] * e((i + 1) % 4)[1] - e(i)[1] * e((i + 1) % 4)[0];
+            (0..4).any(|i| turn(i) > 0.0) && (0..4).any(|i| turn(i) < 0.0)
+        };
+        let shape = if planes.get(index).is_some_and(|p| concave(&p.corners)) { PlaneCheck::Invalid } else { PlaneCheck::Valid };
+        self.verdicts.get(index).copied().unwrap_or(shape)
     }
 
     fn plane_at(&self, planes: &[VanishingPlane], at: [f64; 2]) -> Option<usize> {
@@ -306,6 +313,36 @@ fn an_edge_node_slides_along_the_planes_perspective() {
     let node = before.edge_nodes()[0];
     let same = slide_edge(&Flat { verdicts: Vec::new() }, &at_press, 0, node).expect("the node's own place");
     assert!(same.corners.iter().zip(before.corners).all(|(a, b)| near(*a, b)), "{same:?}");
+}
+
+#[trial]
+fn a_corner_drag_goes_back_to_its_start_while_the_plane_would_be_concave() {
+    let (mut fixture, app) = open(VanishingTool::CreatePlane);
+    draw_plane(&mut fixture);
+    let start = session(&app).planes[0].corners;
+    let node = at(&fixture, -HALF);
+    let valid = node - Vec2::new(20.0, 20.0);
+    let concave = at(&fixture, HALF * 0.5);
+    fixture.frame(vec![pointer::moved(node)]);
+    fixture.frame(vec![pointer::press(node)]);
+    fixture.frame(vec![pointer::moved(valid)]);
+    let moved = session(&app).planes[0].corners[0];
+    assert!(!near(moved, start[0]), "the corner follows the pointer: {moved:?}");
+    fixture.frame(vec![pointer::moved(concave)]);
+    let held = session(&app).planes[0].corners[0];
+    assert!(near(held, start[0]), "the corner waits where the drag began: {held:?}");
+    fixture.frame(vec![pointer::moved(valid)]);
+    let again = session(&app).planes[0].corners[0];
+    assert!(near(again, moved), "the corner follows again: {again:?}");
+    fixture.frame(vec![pointer::moved(concave)]);
+    fixture.frame(vec![pointer::release(concave)]);
+    fixture.frame(Vec::new());
+    let end = session(&app).planes[0].corners[0];
+    assert!(near(end, start[0]), "the release keeps the start: {end:?}");
+    let ok = fixture.by_label("OK").expect("the OK button");
+    assert!(!fixture.tree().is_disabled_key(ok.node), "OK stays enabled");
+    fixture.key(Key::Z, Modifiers::COMMAND).settle();
+    assert!(session(&app).planes.is_empty(), "the drag added no undo step: one undo takes back the drawn plane");
 }
 
 #[trial]
