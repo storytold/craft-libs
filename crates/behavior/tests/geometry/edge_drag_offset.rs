@@ -35,7 +35,8 @@ fn a_press_beside_the_right_edge_gives_the_measured_box() {
 
 #[test]
 fn every_edge_moves_by_the_drag_wherever_the_press_landed() {
-    let turned = BoxState { quad: upright().quad.map(|c| Affine::rotate_about(0.5, Point::new(300.0, 275.0)) * c), ..upright() };
+    let upright_box = upright();
+    let turned = BoxState::new(upright_box.quad.map(|c| Affine::rotate_about(0.5, Point::new(300.0, 275.0)) * c), upright_box.pivot);
     for start in [upright(), turned] {
         for i in 0..4u8 {
             let (middle, out) = edge(&start, i);
@@ -72,7 +73,7 @@ fn a_tiny_drag_beside_an_edge_does_not_jump() {
 #[test]
 fn a_press_on_a_perspective_edge_keeps_the_edge_under_the_pointer() {
     let quad = [Point::new(0.0, 0.0), Point::new(100.0, 10.0), Point::new(100.0, 60.0), Point::new(0.0, 80.0)];
-    let start = BoxState { quad, pivot: Point::new(50.0, 40.0) };
+    let start = BoxState::new(quad, Point::new(50.0, 40.0));
     let press = quad[1].lerp(quad[2], 0.2);
     let to = press + Vec2::new(15.0, 3.0);
     let state = dragged(&start, 1, press, to - press, Mods::SHIFT);

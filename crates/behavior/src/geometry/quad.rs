@@ -658,7 +658,7 @@ fn scale_drag(g: &Gesture, p: Point, mods: Mods, about_pivot: bool, min_side: f6
         _ => ((true, false), (false, false)),
     };
     // Each axis scales by `k` about the opposite side or the reference point.
-    // The dragged side follows the pointer.
+    // The dragged side moves by the drag from the point it was grabbed at.
     let axis = |moving: (bool, bool), at: f64, pivot: f64| -> (f64, f64) {
         if !moving.0 && !moving.1 {
             return (0.5, 1.0);
