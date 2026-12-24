@@ -511,14 +511,12 @@ pub struct MeterBridgeStyle {
     /// The width the readout keeps for a value with its unit ("−88.8 dBTP"); a narrower bridge leaves the units out.
     #[style(closed = "the text's own width, which the bridge keeps for it; a `TokenAdjust` of its type role changes both")]
     units_width: f32,
-    readout_height: f32,
     /// The least height for the bars and their names together at which the names show: five lines.
     pub feet_height: f32,
     /// The least height left above the readout at which the readout shows: eight lines.
     pub least_height: f32,
     /// The least height of the bars at which the scale shows: two lines.
     pub scale_height: f32,
-    readout_padding: f32,
     /// The app's meter look ([`MeterLook`]).
     #[style(closed = "other fields follow the look too; the app sets `MeterLook` at its root, which changes all of them")]
     look: MeterLook,
@@ -531,10 +529,28 @@ pub struct MeterBridgeStyle {
     pub scale_text: f32,
     /// The size of the video look's readout captions, against the caption's, up to its own size.
     pub readout_text: f32,
-    /// The least distance between two of the video look's scale numbers: the height of their figures.
-    scale_glyph: f32,
+    /// The caption role's size, which the video look's scale numbers are `scale_text` of.
+    #[style(closed = "the numbers are set in the caption role; a `TokenAdjust` changes both")]
+    caption_size: f32,
     /// The corners of the video look's readout box: the control radius.
     pub corner: CornerRadius,
+}
+
+impl MeterBridgeStyle {
+    /// The height of the loudness readout: four lines, and a gap above and below them.
+    fn readout_height(&self) -> f32 {
+        self.line * 4.0 + self.gap * 2.0
+    }
+
+    /// The room across the readout besides its captions and values: a gap at its ends and between them.
+    fn readout_padding(&self) -> f32 {
+        self.gap * 3.0
+    }
+
+    /// The least distance between two of the video look's scale numbers: the height of their figures.
+    fn scale_glyph(&self) -> f32 {
+        self.caption_size * self.scale_text * FIGURE_HEIGHT
+    }
 }
 
 struct Arrangement {
@@ -600,9 +616,9 @@ impl MeterBridge<'_> {
         // to a hairline, before the scale goes: a surround strip's six bars stand beside their scale.
         let least_bars = n as f32 * style.thinnest.min(style.track.thickness);
         let min_bars = least_bars + n.saturating_sub(1) as f32 * style.hairline;
-        let plain = style.label_width + style.value_width + style.readout_padding;
-        let with_units = style.label_width + style.units_width + style.readout_padding;
-        let read_height = style.readout_height;
+        let plain = style.label_width + style.value_width + style.readout_padding();
+        let with_units = style.label_width + style.units_width + style.readout_padding();
+        let read_height = style.readout_height();
         let readout = if self.readout.is_some() && height >= read_height + style.least_height && width >= plain {
             // The video look's readout runs across the bridge, its values against its end.
             let box_width = if video {
@@ -637,7 +653,7 @@ impl MeterBridge<'_> {
                     && if video {
                         // The video look's numbers stand centred on their levels, apart while their figures do not
                         // touch, as production's small scale thinned out.
-                        available_height * *step / (hi - lo) >= style.scale_glyph
+                        available_height * *step / (hi - lo) >= style.scale_glyph()
                     } else {
                         (available_height - scale_line).max(0.0) * *step / (hi - lo) >= scale_line
                     }
@@ -742,17 +758,15 @@ impl Component for MeterBridge<'_> {
             label_width: cx.text_width(TypeRole::Caption, "TP"),
             value_width: cx.text_width(value_role, "−88.8"),
             units_width: cx.text_width(value_role, "−88.8 dBTP"),
-            readout_height: cx.tokens.typography.caption.line_height * 4.0 + control.gap * 2.0,
             feet_height: cx.tokens.typography.caption.line_height * 5.0,
             least_height: cx.tokens.typography.caption.line_height * 8.0,
             scale_height: cx.tokens.typography.caption.line_height * 2.0,
-            readout_padding: control.gap * 3.0,
             look: cx.env::<MeterLook>(),
             faint: Stateful::new(cx.color(cx.tokens.color.text.faint)),
             inset: control.gap,
             scale_text: SCALE_TEXT,
             readout_text: READOUT_TEXT,
-            scale_glyph: cx.tokens.typography.caption.size * SCALE_TEXT * FIGURE_HEIGHT,
+            caption_size: cx.tokens.typography.caption.size,
             corner: UiTokens::corner(cx.tokens.shape.radius.control),
         }
     }
@@ -781,7 +795,7 @@ impl Component for MeterBridge<'_> {
         };
         Vec2::new(
             bars + scale + inset,
-            ends + if self.readout.is_some() { style.readout_height + style.gap } else { 0.0 }
+            ends + if self.readout.is_some() { style.readout_height() + style.gap } else { 0.0 }
                 + if self.names.is_empty() || !labelled { 0.0 } else { style.line },
         )
     }

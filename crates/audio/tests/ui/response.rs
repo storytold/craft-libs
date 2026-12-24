@@ -4,9 +4,10 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::rc::Rc;
 
-use craft_audio::ui::response::{PlotAxis, PlotCurve, PlotInk, PlotNode, ResponsePlot};
+use craft_audio::ui::response::{PlotAxis, PlotCurve, PlotInk, PlotNode, ResponsePlot, ResponsePlotStyle};
 use craft_behavior::{EditEvent, Mixed};
 use craft_ui::contract::{Bind, Props as _, Show as _};
+use craft_ui::style::Adjust;
 use craft_ui::testing::{Fixture, Target, pointer, trial};
 use egui::{Key, Modifiers, Shape, vec2};
 
@@ -576,4 +577,26 @@ fn a_nodes_reported_step_is_what_an_arrow_moves_its_frequency() {
     let after = rig.value(0);
     assert!(after.0 > before.0, "the arrow raises the frequency: {before:?} then {after:?}");
     assert!(near(step, after.0 - before.0, 1e-3), "the reported step {step} is the arrow's move {}", after.0 - before.0);
+}
+
+/// Each gives a node a square 60 points on a side: its hit square, or a ring as large.
+static HIT: Adjust<ResponsePlotStyle> = Adjust::new("test.hit", |style, _| style.hit = 60.0);
+
+/// A node whose hit square an app made larger stays inside the plot at the corner of the axes.
+#[trial]
+fn a_larger_node_stays_inside_the_plot() {
+    let plot = Rc::new(Cell::new(egui::Rect::NOTHING));
+    let seen = plot.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let mut at = Mixed::each([0.0, 1.0]);
+        let shown = ResponsePlot::new("Curve", PlotAxis::Linear(0.0..=1.0), 0.0..=1.0)
+            .nodes(vec![PlotNode::new("node", "N", Bind::bound(&mut at))])
+            .adjust(&HIT)
+            .show(ui);
+        seen.set(shown.response.rect);
+    });
+    fixture.room(vec2(700.0, 400.0)).settle();
+    let node = fixture.by_label("N").expect("the node").rect;
+    assert!((node.size() - vec2(60.0, 60.0)).length() < 0.5, "{node:?}");
+    assert!(plot.get().expand(0.5).contains_rect(node), "{node:?} in {:?}", plot.get());
 }

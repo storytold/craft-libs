@@ -69,9 +69,7 @@ pub struct ResponsePlotStyle {
     /// it larger, and `gap` spaces its labels.
     #[style(metrics)]
     pub metrics: Metrics,
-    #[style(focus)]
-    focus: FocusLook,
-    /// The grid labels and corner captions.
+    /// The grid labels and corner captions, and the role of the nodes' names.
     #[style(text)]
     pub caption: TextLook,
     /// The colours a curve paints with: `data.series`.
@@ -450,19 +448,17 @@ impl Component for ResponsePlot<'_> {
 
     fn style(cx: &StyleCx<'_>, key: ResponsePlotStyleKey) -> ResponsePlotStyle {
         let colors = &cx.tokens.color;
-        let hit = cx.tokens.size.control.sm;
         // A trace is a control high and has no nodes: it keeps only a tight gap round its curve.
         let trace = key.kind == PlotKind::Trace;
         let least_width = if trace { cx.tokens.size.length.short } else { cx.tokens.size.plot.width };
         let least_height = if trace { cx.tokens.size.control.md } else { cx.tokens.size.plot.height };
         ResponsePlotStyle {
             metrics: Metrics::new().min_size(Vec2::new(least_width, least_height)),
-            focus: cx.focus_look(),
             caption: TextLook::new(TypeRole::Caption, Stateful::new(cx.color(colors.text.faint))),
             series: colors.data.series.map(|color| DataColor::new(cx.color(color).egui())),
             accent: DataColor::new(cx.color(colors.accent.indicator).egui()),
-            inset: if trace { cx.tokens.space.gap.tight } else { hit / 2.0 },
-            hit,
+            inset: cx.tokens.space.gap.tight,
+            hit: cx.tokens.size.control.sm,
             gap: cx.tokens.space.gap.inline,
             marker: cx.marker(),
             node_on: cx.color(colors.text.normal),
@@ -474,9 +470,8 @@ impl Component for ResponsePlot<'_> {
         let least = cx.style.metrics.min_size.x;
         let square = self.square();
         let height = match self.kind {
-            PlotKind::Standard => cx.tokens.size.plot.height,
+            PlotKind::Standard | PlotKind::Trace => cx.style.metrics.min_size.y,
             PlotKind::Editor => cx.tokens.size.plot.editor,
-            PlotKind::Trace => cx.tokens.size.control.md,
         };
         let most = if square { least } else { f32::INFINITY };
         cx.picture_size(least, most, |width| if square { width } else { height })
@@ -489,7 +484,8 @@ impl Component for ResponsePlot<'_> {
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         debug_assert!(self.series < 8, "a plot's series is 0 to 7, not {}", self.series);
         let style = cx.style;
-        let map = Mapper { x: self.x.clone(), y: self.y.clone(), area: cx.rect.shrink(style.inset) };
+        let inset = if self.kind == PlotKind::Trace { style.inset } else { style.hit / 2.0 };
+        let map = Mapper { x: self.x.clone(), y: self.y.clone(), area: cx.rect.shrink(inset) };
         {
             let draw = ui.draw();
             draw.surface(cx.rect, SurfaceKind::Sunken, Corners::All);

@@ -10,7 +10,7 @@ use std::ops::{Range, RangeInclusive};
 use craft_behavior::kurbo::{Point, Rect};
 use craft_behavior::{CancelReason, Cursor, CursorIcon, Metrics, Sense};
 use craft_ui::canvas::{CanvasTool, ToolAction, ToolContext, ToolKey, ToolPath, ToolPointer};
-use craft_ui::contract::{Common, Component, Cx, MeasureCx, PaintUi, Role};
+use craft_ui::contract::{Common, Component, Cx, MeasureCx, PaintUi, Role, style_of};
 use craft_ui::primitives::{Draw, PaintShape, StrokeWidth};
 use craft_ui::style::{ComponentStyle, StyleColor, StyleCx};
 use egui::{CornerRadius, Pos2, Response, Vec2, pos2};
@@ -624,7 +624,8 @@ impl CanvasTool for TextSelectTool<'_> {
 
     fn paint(&self, draw: &Draw<'_>, cx: &ToolContext<'_>) {
         let Some(style) = cx.style() else { return };
-        let look = MarkLook::of(style);
+        // The marks' own look, so a selection is the same under the tool and under `TextMarks`.
+        let look = style_of(style, &TextMarks::over(&[])).look.clone();
         for placed in self.pages {
             let Some(text) = self.texts.page(placed.page) else { continue };
             paint_marks(draw, &look, placed, Some(text), self.state.selection.as_ref(), &[], &[]);

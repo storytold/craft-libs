@@ -23,7 +23,7 @@ use craft_ui::contract::{
 };
 use craft_ui::primitives::RulerFace;
 use craft_ui::runtime::focus::{ActivateKeys, FocusShape, KeyUse};
-use craft_ui::style::{ComponentStyle, Flags, FocusLook, Stateful, States, StyleColor, StyleCx, TextLook, TypeRole, UiTokens};
+use craft_ui::style::{ComponentStyle, Flags, FocusLook, Stateful, States, StyleColor, StyleCx, TextLook, TypeRole, UiTokens, held};
 use egui::{CornerRadius, Rect, Response, Vec2};
 
 mod geometry;
@@ -361,8 +361,6 @@ pub struct TextRulerStyle {
     pub fill: StyleColor,
     /// The margins beside the column, the column gaps and the fill of the table column markers.
     pub margin: StyleColor,
-    /// The ticks.
-    tick: StyleColor,
     /// The markers' fill.
     pub marker_fill: StyleColor,
     /// A stop dragged off the strip.
@@ -374,7 +372,8 @@ pub struct TextRulerStyle {
     pub label: TextLook,
     /// The tab selector's box: the column's colour, the state layer over it under the pointer and pressed.
     pub selector: Stateful<StyleColor>,
-    /// The side of the tab selector's box.
+    /// The outline of the tab selector's box.
+    pub selector_edge: StyleColor,
     /// The side of the tab selector's box, held inside the corner it stands in.
     pub selector_side: f32,
     /// The rounding of the tab selector's box.
@@ -405,6 +404,23 @@ pub struct TextRulerStyle {
     pub grab: f32,
     /// The length the ruler takes in a flow that offers none; elsewhere it spans the width it is given.
     pub length: f32,
+}
+
+impl TextRulerStyle {
+    /// What `stem` and `grip_reach` start from.
+    fn own_reach(&self) -> f32 {
+        self.marker_height * MARKER_SCALE
+    }
+
+    /// The height of a stop's stem in `strip`, which a bar stop's, the highest, fits in too.
+    fn stem_in(&self, strip: Rect) -> f32 {
+        held(self.stem, self.own_reach(), strip.height() / geometry::BAR_STEM)
+    }
+
+    /// How far a grip line reaches from a column marker's middle in `strip`.
+    fn grip_in(&self, strip: Rect) -> f32 {
+        held(self.grip_reach, self.own_reach(), strip.height() / 2.0)
+    }
 }
 
 /// The ruler for one paragraph, shown in the strip the app lays out (a canvas ruler, or the Tabs panel's own
@@ -569,9 +585,10 @@ impl<'a> TextRuler<'a> {
             let (a, b) = (from_start(extent.min), from_start(extent.max));
             egui::Rangef::new(a.min(b), a.max(b))
         });
+        let stem = style.stem_in(strip);
         Layout {
             g: Geometry { strip, scale, right_to_left, width: self.width, origin, extent },
-            shapes: Shapes { width: style.marker_width, column: style.column_width, tip: style.marker_height, stem: style.stem, foot: style.foot },
+            shapes: Shapes { width: style.marker_width, column: style.column_width, tip: style.marker_height, stem, foot: style.foot },
             corner,
             selector: corner.filter(|_| self.kind.is_some()).and_then(|corner| selector_box(corner, style)),
         }
@@ -639,7 +656,6 @@ impl Component for TextRuler<'_> {
             // column reads lighter than the margins in both modes.
             fill: cx.color(colors.surface.sunken),
             margin: cx.color(colors.surface.canvas),
-            tick: cx.color(colors.text.muted),
             marker_fill: cx.color(colors.surface.raised),
             marker_off: cx.color(colors.text.faint),
             marker: Stateful::new(cx.color(colors.text.normal)).when(Flags::SELECTED, cx.color(colors.accent.indicator)),
@@ -649,6 +665,7 @@ impl Component for TextRuler<'_> {
                 let (hover, pressed) = (cx.color(over(colors.state.hover, column)), cx.color(over(colors.state.pressed, column)));
                 Stateful::new(rest).off(States::new(rest, hover, pressed, rest))
             },
+            selector_edge: cx.color(colors.text.muted),
             selector_side: tokens.size.icon.md,
             selector_radius: UiTokens::corner(tokens.shape.radius.sm),
             thickness: tokens.typography.get(TypeRole::Body).line_height,

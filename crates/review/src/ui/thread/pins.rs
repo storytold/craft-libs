@@ -8,7 +8,7 @@ use craft_ui::layout_components::Stack;
 use craft_ui::menu::{Menu, MenuItem};
 use craft_ui::primitives::{HAlign, IconSpec, PaintShape, StrokeWidth, TextRun};
 use craft_ui::runtime::env::{Env, Label};
-use craft_ui::style::{ComponentStyle, DataColor, StyleColor, StyleCx, TypeRole};
+use craft_ui::style::{ComponentStyle, DataColor, StyleColor, StyleCx, TypeRole, grown};
 use egui::{Color32, CornerRadius, Pos2, Rect, Response, Ui, Vec2};
 
 use crate::comments::ThreadId;
@@ -153,6 +153,9 @@ pub struct PinStyle {
     /// The side of the unread dot and the resolved check: `size.icon.sm`. The mark overhangs the bubble's corner a little;
     /// one an app enlarged grows into the bubble from there.
     pub mark_side: f32,
+    /// `mark_side` by the tokens.
+    #[style(closed = "it is what `mark_side` starts from, which tells a mark an adjustment enlarged")]
+    own_mark: f32,
 }
 
 /// A speech-bubble pin or a cluster of them: round on three corners, square at the spot (bottom-left).
@@ -205,6 +208,7 @@ impl Component for PinBubble {
             side: cx.control().height,
             inset: cx.tokens.space.gap.inline,
             mark_side: cx.tokens.size.icon.sm,
+            own_mark: cx.tokens.size.icon.sm,
         }
     }
 
@@ -244,6 +248,7 @@ impl Component for PinBubble {
         draw.fill(&shape, if hot { st.fill_hot } else { st.fill });
         draw.stroke(&shape, StrokeWidth::Thin, st.edge);
         let inner = rect.shrink(st.inset);
+        let mark_inset = st.inset + (grown(st.mark_side, st.own_mark) - st.own_mark).max(0.0) / 2.0;
         match &self.face {
             Face::Pin { author, color, unread, resolved, .. } => {
                 if *resolved {
@@ -253,11 +258,11 @@ impl Component for PinBubble {
                     paint_avatar(ui, inner, author, DataColor::new(Color32::from_rgb(r, g, b)));
                 }
                 if *unread {
-                    let centre = Pos2::new(rect.right() - st.inset, rect.top() + st.inset);
+                    let centre = Pos2::new(rect.right() - mark_inset, rect.top() + mark_inset);
                     draw.icon(Rect::from_center_size(centre, Vec2::splat(st.mark_side)), &IconSpec::disc().color(st.dot));
                 }
                 if *resolved {
-                    let check = Rect::from_center_size(Pos2::new(rect.right() - st.inset, rect.bottom() - st.inset), Vec2::splat(st.mark_side));
+                    let check = Rect::from_center_size(Pos2::new(rect.right() - mark_inset, rect.bottom() - mark_inset), Vec2::splat(st.mark_side));
                     draw.icon(check, &IconSpec::svg(IconId::new("check")).color(st.dot));
                 }
             }

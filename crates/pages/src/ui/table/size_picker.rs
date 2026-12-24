@@ -177,7 +177,8 @@ impl Component for TableSizePicker {
         Sense::HOVER
     }
 
-    fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
+    fn parts(&mut self, _: Rect, cx: &mut PartsCx<'_, Self>) {
+        let rect = cx.content_rect;
         for index in 0..ROWS * COLUMNS {
             let part =
                 cx.part(Self::part(index), Self::cell_rect(rect, index, cx.style, cx.flow.is_rtl())).sense(Sense::CLICK | Sense::FOCUS).focusable();
@@ -210,15 +211,15 @@ impl Component for TableSizePicker {
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         let words = cx.words::<TableSizePickerWords>();
-        let draw = ui.draw();
+        let (draw, rect) = (ui.draw(), cx.content_rect);
         let lit = self.lead.map(|index| (index / COLUMNS, index % COLUMNS));
         for index in 0..ROWS * COLUMNS {
             let (row, column) = (index / COLUMNS, index % COLUMNS);
             let chosen = lit.is_some_and(|(r, c)| row <= r && column <= c);
             let look = if chosen { &cx.style.on } else { &cx.style.off };
-            draw.surface_styled(Self::cell_rect(cx.rect, index, cx.style, cx.flow.is_rtl()), look);
+            draw.surface_styled(Self::cell_rect(rect, index, cx.style, cx.flow.is_rtl()), look);
         }
-        let label = Rect::from_min_max(cx.rect.min, pos2(cx.rect.max.x, Self::grid_rect(cx.rect, cx.style).min.y));
+        let label = Rect::from_min_max(rect.min, pos2(rect.max.x, Self::grid_rect(rect, cx.style).min.y));
         draw.text(label, &TextRun::new(self.text(&words, cx)).role(cx.style.label.role).color(cx.resolve(&cx.style.label.color)));
     }
 

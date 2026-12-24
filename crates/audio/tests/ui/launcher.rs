@@ -4,16 +4,24 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use craft_audio::ui::launcher::{ClipLauncher, LauncherEvent, LauncherScene, LauncherSlot, LauncherTrack, SlotState};
+use craft_audio::ui::launcher::{ClipLauncher, ClipLauncherStyle, LauncherEvent, LauncherScene, LauncherSlot, LauncherTrack, SlotState};
 use craft_behavior::{PartKey, PartRef};
 use craft_theme::Srgba;
 use craft_ui::contract::{Props as _, Role, Show as _};
+use craft_ui::runtime::env::{Overrides, with_env};
+use craft_ui::style::Adjust;
 use craft_ui::testing::focus::AccessActionKind;
+use craft_ui::testing::relations::{above, left_of};
 use craft_ui::testing::{Fixture, trial};
 use egui::{Id, Key, Modifiers, vec2};
 
+/// A change of a scope's settings.
+type Change = fn(&mut Overrides);
+
 /// The launcher's slot parts: `SLOT.at(position × scenes + column)`.
 const SLOT: PartKey = PartKey::new("slot");
+/// A track's stop button: `STOP.at(position)`.
+const STOP: PartKey = PartKey::new("stop");
 
 fn clip(key: u8, name: &'static str) -> Option<LauncherSlot<u8>> {
     Some(LauncherSlot {
@@ -113,4 +121,73 @@ fn an_agent_finds_and_clicks_a_track_stop_button_by_its_key() {
     assert_eq!(fixture.tree().role_of(node), Some(Role::BUTTON), "the stop button is a button");
     fixture.access(AccessActionKind::Click, &target).settle();
     assert_eq!(*stopped.borrow(), vec![0], "the click stops track 0 alone");
+}
+
+static INSET: Adjust<ClipLauncherStyle> = Adjust::new("test.launcher-inset", |style, _| style.inset += 10.0);
+static RING: Adjust<ClipLauncherStyle> = Adjust::new("test.launcher-ring", |style, _| style.ring += 5.0);
+static NAME: Adjust<ClipLauncherStyle> = Adjust::new("test.launcher-name", |style, _| style.name_width += 30.0);
+
+static CONTROL: Adjust<ClipLauncherStyle> = Adjust::new("test.launcher-control", |style, _| style.control *= 3.0);
+static GLYPH: Adjust<ClipLauncherStyle> = Adjust::new("test.launcher-glyph", |style, _| style.glyph *= 6.0);
+
+/// A header holds a stop button or a glyph an app enlarged: the stop buttons stand clear of each other inside the
+/// launcher, and a track's name keeps its room before the slots.
+#[trial]
+fn a_header_holds_the_parts_an_app_enlarged() {
+    let shown = |change: Change| {
+        let place = Rc::new(Cell::new((Id::NULL, egui::Rect::NOTHING)));
+        let owner = place.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let scenes = [LauncherScene { name: "Bar 1".into(), hint: "Scene 1".into() }];
+            let (first, second) = ([clip(0, "A")], [clip(1, "B")]);
+            let tracks = [
+                LauncherTrack { id: 0, name: "Track 1".into(), playing: false, stop_hint: "Stop Track 1".into(), slots: &first },
+                LauncherTrack { id: 1, name: "Track 2".into(), playing: false, stop_hint: "Stop Track 2".into(), slots: &second },
+            ];
+            let response = with_env(ui, change, |ui| ClipLauncher::new("Clips", &scenes, &tracks).show(ui)).response;
+            owner.set((response.id, response.rect));
+        });
+        fixture.room(vec2(900.0, 600.0)).settle();
+        let (id, launcher) = place.get();
+        let part = |part: PartRef| fixture.part_rect(id, part).expect("the part is shown");
+        let name = fixture.texts().iter().find(|text| text.text == "Track 1").expect("the track's name").rect;
+        let slot = part(SLOT.at(0));
+        (launcher, [part(STOP.at(0)), part(STOP.at(1))], slot.left() - name.left(), slot)
+    };
+    let (_, [stop, _], name_room, _) = shown(|_| {});
+    let rows: [(&str, Change); 2] = [("control", |scope| _ = scope.adjust(&CONTROL)), ("glyph", |scope| _ = scope.adjust(&GLYPH))];
+    for (name, change) in rows {
+        let (launcher, [first, second], room, slot) = shown(change);
+        assert!(first.height() > 2.0 * stop.height(), "{name}: the stop button grew: {first:?} from {stop:?}");
+        assert!(above(first, second), "{name}: the stop buttons overlap: {first:?} {second:?}");
+        assert!(launcher.expand(0.5).contains_rect(second), "{name}: {second:?} stands out of {launcher:?}");
+        assert!(left_of(first, slot) && room > name_room - 0.5, "{name}: the name has {room}, not {name_room}");
+    }
+}
+
+/// A slot grows with the insets, the ring and the room for its name, so the name and the mode keep their lines.
+#[trial]
+fn a_slot_holds_the_parts_an_app_enlarged() {
+    let slot = |change: Change| {
+        let id = Rc::new(Cell::new(Id::NULL));
+        let owner = id.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let scenes = [LauncherScene { name: "Bar 1".into(), hint: "Scene 1".into() }];
+            let slots = [clip(0, "A")];
+            let tracks = [LauncherTrack { id: 0, name: "Track 1".into(), playing: false, stop_hint: "Stop Track 1".into(), slots: &slots }];
+            owner.set(with_env(ui, change, |ui| ClipLauncher::new("Clips", &scenes, &tracks).show(ui)).response.id);
+        });
+        fixture.room(vec2(640.0, 320.0)).settle();
+        fixture.part_rect(id.get(), SLOT.at(0)).expect("the slot").size()
+    };
+    let shared = slot(|_| {});
+    let rows: [(&str, Change, egui::Vec2); 3] = [
+        ("inset", |scope| _ = scope.adjust(&INSET), vec2(20.0, 20.0)),
+        ("ring", |scope| _ = scope.adjust(&RING), vec2(10.0, 0.0)),
+        ("name", |scope| _ = scope.adjust(&NAME), vec2(30.0, 0.0)),
+    ];
+    for (name, change, by) in rows {
+        let grown = slot(change) - shared;
+        assert!((grown - by).abs().max_elem() < 0.6, "{name}: {grown:?}, not {by:?}");
+    }
 }

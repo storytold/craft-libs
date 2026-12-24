@@ -20,7 +20,7 @@ use craft_ui::contract::{
 use craft_ui::primitives::{PaintShape, RulerFace, StrokeWidth, TextRun, Tick, TickEdge, TickRank};
 use craft_ui::runtime::env::{Env, Label};
 use craft_ui::runtime::focus::{ActivateKeys, FocusShape, KeyUse};
-use craft_ui::style::{ComponentStyle, FocusLook, StyleColor, StyleCx, TextLook, TypeRole};
+use craft_ui::style::{ComponentStyle, FocusLook, StyleColor, StyleCx, TextLook, TypeRole, held};
 use egui::{AsIdSalt, CornerRadius, IdSalt, Pos2, Rangef, Rect, Response, Ui, Vec2, pos2, vec2};
 
 use super::margins::{MarginHandles, MarginHandlesOutput, MarginRules, PageEdges};
@@ -90,9 +90,7 @@ pub struct VerticalRulerStyle {
     pub fill: StyleColor,
     /// The margins above and below it, and the fill of the grips.
     pub margin: StyleColor,
-    /// The ticks.
-    tick: StyleColor,
-    /// The grips' lines.
+    /// The grips' outlines and lines.
     pub marker: StyleColor,
     /// The tick numbers. A number wider than the strip is left out.
     #[style(text)]
@@ -110,7 +108,9 @@ pub struct VerticalRulerStyle {
     pub grip_gap: f32,
     /// How far a grip line reaches to each side of the grip's middle, at most to the strip's edges.
     pub grip_reach: f32,
-    /// The least length of the ruler.
+    /// `grip_reach` by the tokens.
+    #[style(closed = "it is what `grip_reach` starts from, which tells a reach an adjustment enlarged")]
+    own_reach: f32,
     /// The length the ruler takes in a flow that offers none.
     pub length: f32,
 }
@@ -198,7 +198,6 @@ impl Component for VerticalRuler<'_> {
             // As `TextRuler`'s: the text range is the light well, the margins are shaded as the desk round the page.
             fill: cx.color(colors.surface.sunken),
             margin: cx.color(colors.surface.canvas),
-            tick: cx.color(colors.text.muted),
             marker: cx.color(colors.text.normal),
             label: TextLook::new(TypeRole::Caption, craft_ui::style::Stateful::new(cx.color(colors.text.muted))),
             thickness: tokens.typography.get(TypeRole::Body).line_height,
@@ -207,6 +206,7 @@ impl Component for VerticalRuler<'_> {
             grab: tokens.size.hit.grab,
             grip_gap: tokens.space.gap.tight,
             grip_reach: tokens.size.handle.sm * MARKER_SCALE,
+            own_reach: tokens.size.handle.sm * MARKER_SCALE,
             length: tokens.size.length.track,
         }
     }
@@ -382,17 +382,14 @@ impl Component for VerticalRuler<'_> {
         for (boxed, run) in &runs {
             draw.text(*boxed, run);
         }
+        let reach = vec2(held(style.grip_reach, style.own_reach, rect.width() / 2.0), 0.0);
         for grip in &grips {
             draw.fill(&shape(*grip), style.margin);
             draw.stroke(&shape(*grip), StrokeWidth::Thin, style.marker);
             let middle = grip.center();
             for step in GRIP_LINES {
                 let at: Pos2 = pos2(middle.x, middle.y + step * style.grip_gap);
-                draw.stroke(
-                    &PaintShape::Path(vec![at - vec2(style.grip_reach, 0.0), at + vec2(style.grip_reach, 0.0)]),
-                    StrokeWidth::Thin,
-                    style.marker,
-                );
+                draw.stroke(&PaintShape::Path(vec![at - reach, at + reach]), StrokeWidth::Thin, style.marker);
             }
         }
     }

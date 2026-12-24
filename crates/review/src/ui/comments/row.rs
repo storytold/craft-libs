@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use craft_behavior::{IconId, Metrics, PartKey, Proposal, Sense};
 use craft_theme::variant::{Emphasis, Tone as BadgeTone, Variant};
-use craft_ui::buttons::{Button, IconButton};
+use craft_ui::buttons::{Button, IconButton, IconButtonStyle};
 use craft_ui::contract::{Bind, Common, Component, Cx, MeasureCx, PaintUi, PartsCx, Props as _, Remember as _, Role, WordSetCx as _, clicked};
 use craft_ui::controls::disclosure::DisclosureGlyph;
 use craft_ui::display::Badge;
@@ -69,6 +69,9 @@ pub struct CommentRowStyle {
     /// The side of the kind disc and the avatars, and a heading's height without `pad`: a control's height.
     #[style(closed = "the texts beside them are placed for a control's height; a `TokenAdjust` changes both")]
     height: f32,
+    /// The side of the icon buttons: a control's height.
+    #[style(closed = "it is the buttons' own side; an `Adjust` of `IconButtonStyle` changes both")]
+    button: f32,
     /// Between the card's edge and its content: `space.pad.control`.
     pub pad: f32,
     /// Between the parts of a card, and under an inline card before the next one: `space.gap.row`.
@@ -413,22 +416,23 @@ impl CommentRow<'_> {
             return self.lay_inline(thread, st, width, age, &words, sink);
         }
         let y = pad;
+        let button = st.button;
         let first = thread.messages.first();
         sink.kind(square(Pos2::new(pad, y), h), kind_icon(thread.kind), thread.color);
         let mut end = width - pad;
         let menu = self.actions == CardActions::Menu;
         if self.lead && self.editable && menu {
-            end -= h;
-            sink.button(Slot::More(0), square(Pos2::new(end, y), h), "more", &words.more, false);
+            end -= button;
+            sink.button(Slot::More(0), square(Pos2::new(end, y), button), "more", &words.more, false);
         }
         if thread.locked {
             end -= h;
             sink.icon(square(Pos2::new(end, y), h), "lock", Tone::Muted);
         }
         if self.checkmark && self.lead && self.editable {
-            end -= h;
+            end -= button;
             let name = if thread.marked { &words.unmark } else { &words.mark };
-            sink.button(Slot::Mark, square(Pos2::new(end, y), h), "check", name, thread.marked);
+            sink.button(Slot::Mark, square(Pos2::new(end, y), button), "check", name, thread.marked);
         } else if self.checkmark && thread.marked {
             end -= h;
             sink.icon(square(Pos2::new(end, y), h), "check", Tone::Muted);
@@ -438,7 +442,8 @@ impl CommentRow<'_> {
         let author = first.map_or(words.unknown_author.as_str(), |message| message.author.as_str());
         let author_spec = Spec::new(TypeRole::BodyStrong, Tone::Normal, Wrap::Elide);
         let author_size = sink.text(strip(Pos2::new(name_at, y), name_room), author_spec, author);
-        let mut head = author_size.y.max(h);
+        // The buttons beside the author show on the lead card alone.
+        let mut head = author_size.y.max(h).max(if self.lead && self.editable { button } else { 0.0 });
         // An undated message has no age line, so its author takes the head alone.
         if let Some(message) = first {
             let when = age(message.modified.unwrap_or(message.created));
@@ -463,7 +468,7 @@ impl CommentRow<'_> {
             joined = top + h;
             sink.avatar(square(Pos2::new(pad, y), h), &message.author);
             let x = pad + h + gap;
-            let name_room = width - pad - h - gap - x;
+            let name_room = width - pad - button - gap - x;
             // A reply's author and age share one line, each centred on it, where both fit whole; else the age goes
             // under the author, as on a card's first message. An undated reply shows its author alone.
             let when = age(message.modified.unwrap_or(message.created));
@@ -481,9 +486,9 @@ impl CommentRow<'_> {
                 author_size.y + sink.text(strip(Pos2::new(x, y + author_size.y), name_room), caption, &when).y
             };
             if menu {
-                sink.button(Slot::More(index), square(Pos2::new(width - pad - h, y), h), "more", &words.more, false);
+                sink.button(Slot::More(index), square(Pos2::new(width - pad - button, y), button), "more", &words.more, false);
             }
-            y += h.max(head) + gap;
+            y += h.max(head).max(if menu { button } else { 0.0 }) + gap;
             let bottom = self.message(index, thread, st, Line { at: Pos2::new(x, y), room: width - pad - x }, &words, sink);
             sink.reply(index, Rect::from_min_max(Pos2::new(pad, top), Pos2::new(width - pad, bottom)));
             y = bottom + gap;
@@ -557,14 +562,15 @@ impl CommentRow<'_> {
         }
         if self.editable {
             let resolve = if thread.resolved { &words.reopen } else { &words.resolve };
-            let delete = width - pad - h;
+            let button = st.button;
+            let delete = width - pad - button;
             let size = sink.push_size(Slot::Resolve, resolve);
             let resolve_at = delete - gap - size.x;
             let field_at = strip(Pos2::new(pad, y), resolve_at - gap - pad);
             let field = sink.field(Slot::ReplyField, field_at, &words.reply, self.reply, REPLY_LINES);
-            let tallest = field.max(size.y).max(h);
+            let tallest = field.max(size.y).max(button);
             sink.push(Slot::Resolve, Rect::from_min_size(Pos2::new(resolve_at, y + (tallest - size.y) / 2.0), size), resolve, true);
-            sink.button(Slot::Delete, square(Pos2::new(delete, y + (tallest - h) / 2.0), h), "trash", &words.delete, false);
+            sink.button(Slot::Delete, square(Pos2::new(delete, y + (tallest - button) / 2.0), button), "trash", &words.delete, false);
             y += tallest + gap;
         }
         y + pad
@@ -966,6 +972,7 @@ impl Component for CommentRow<'_> {
             bar_width: cx.tokens.stroke.thick,
             column: cx.tokens.size.dock.column,
             height: cx.control().height,
+            button: cx.control().height.max(IconButtonStyle::grown_side(cx)),
             pad: cx.tokens.space.pad.control,
             gap: cx.tokens.space.gap.row,
         }

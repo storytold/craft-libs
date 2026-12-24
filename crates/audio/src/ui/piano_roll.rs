@@ -26,7 +26,7 @@ use craft_ui::runtime::commands::FireSource;
 use craft_ui::runtime::edit::next_gesture_id;
 use craft_ui::runtime::env::Label;
 use craft_ui::runtime::focus::{ActivateKeys, KeyUse, NudgeMods};
-use craft_ui::style::{ComponentStyle, DataColor, RuleKind, StyleColor, StyleCx, TypeRole};
+use craft_ui::style::{ComponentStyle, DataColor, RuleKind, StyleColor, StyleCx, TypeRole, within};
 use egui::{CornerRadius, Pos2, Rangef, Rect, Response, Vec2, pos2};
 
 use super::piano_keys::{KeyEdge, PianoKeys, PitchRows, is_black, note_name, row_edge};
@@ -72,6 +72,8 @@ pub struct PianoRollStyle {
     pub row_least: f32,
     /// The greatest row height, for the host's and the zoom wheel; `row_least` stands where the two cross.
     pub row_most: f32,
+    #[style(closed = "the limits by the tokens, which tell whether an app changed them: set `row_least` and `row_most`")]
+    own_limits: (f32, f32),
     /// The level lane's height.
     pub lane: f32,
     /// The least room of the grid, beside the keys and between the ruler and the lane.
@@ -717,9 +719,16 @@ impl<'a> PianoRoll<'a> {
     }
 
     /// A row's height: the prop held to the key row's zoom range (`size.plot.key_row_least` to `key_row_most`), or with
-    /// none given `size.plot.key_row`.
+    /// none given `size.plot.key_row`, which the range holds only once an app changed it.
     fn row_height(&self, style: &PianoRollStyle) -> f32 {
-        if self.key_height.is_nan() { style.row_height } else { self.key_height.clamp(style.row_least, style.row_most.max(style.row_least)) }
+        if !self.key_height.is_nan() {
+            return within(self.key_height, style.row_least, style.row_most);
+        }
+        if (style.row_least, style.row_most) == style.own_limits {
+            style.row_height
+        } else {
+            within(style.row_height, style.row_least, style.row_most)
+        }
     }
 
     /// The ordinary rows, also used when leaving a temporarily fitted range.
@@ -1154,7 +1163,7 @@ impl<'a> PianoRoll<'a> {
         let zooming = wheel.zoom.is_finite() && wheel.zoom > 0.0 && wheel.zoom != 1.0;
         self.out.release_keyboard = self.fit_keyboard && (zooming || wheel.scroll.y != 0.0);
         if zooming {
-            let next = (rows.height * wheel.zoom).clamp(style.row_least, style.row_most);
+            let next = within(rows.height * wheel.zoom, style.row_least, style.row_most);
             if next != rows.height {
                 self.out.key_height = Some(next);
             }
@@ -1687,6 +1696,7 @@ impl Component for PianoRoll<'_> {
             row_height: plot.key_row,
             row_least: plot.key_row_least,
             row_most: plot.key_row_most,
+            own_limits: (plot.key_row_least, plot.key_row_most),
             // The lane has no content of its own to take a height from.
             lane: plot.lane,
             room: Vec2::new(tokens.size.plot.width, tokens.size.plot.editor),

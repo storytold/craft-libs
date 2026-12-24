@@ -6,15 +6,15 @@ use craft_behavior::nav::NavShape;
 use craft_behavior::{Flow, IconId, Metrics, PartKey, PartRef, PressPhase, PressState, Roving, Sense};
 use craft_theme::{Opacity, Srgba};
 use craft_ui::contract::{
-    Access, Animate as _, Common, Component, ContextMenuRequest, Cx, Focus as _, Input, MeasureCx, Name, NoValue, Outcome, PaintUi, PartsCx,
-    Pointer as _, Props, Remember as _, Role,
+    Access, Animate as _, Common, Component, ContextMenuRequest, Cx, Focus as _, Input, MeasureCx, Meta as _, Name, NoValue, Outcome, PaintUi,
+    PartsCx, Pointer as _, Props, Remember as _, Role,
 };
 use craft_ui::display::Lamp;
 use craft_ui::primitives::{IconSpec, PaintShape, StrokeWidth, TextRun, Wrap};
 use craft_ui::runtime::commands::FireSource;
 use craft_ui::runtime::env::Label;
 use craft_ui::runtime::focus::KeyUse;
-use craft_ui::style::{ComponentStyle, DataColor, FocusLook, StyleColor, StyleCx, SurfaceKind, TypeRole};
+use craft_ui::style::{ComponentStyle, DataColor, FocusLook, StyleColor, StyleCx, SurfaceKind, TypeRole, grown};
 use egui::{Color32, CornerRadius, Pos2, Rect, Response, Vec2, pos2, vec2};
 
 use super::pads::momentary::{Momentary, MomentaryEvent};
@@ -59,7 +59,8 @@ pub struct ClipLauncherStyle {
     /// The least height of a slot: the name's line and the mode's line between the insets, which it always holds. A stop
     /// button or a glyph an app enlarged makes the slots as high, and an enlarged ring as high as it with the insets.
     pub pad_height: f32,
-    /// The header's width before the first column: a field's width.
+    /// The least room for a slot's name: a number field's.
+    pub name_width: f32,
     /// The header's width before the first column: a field's width. What an app adds to the stop button, the lamp and the
     /// gaps between them widens it, so the track's name keeps its room.
     pub head: f32,
@@ -68,6 +69,12 @@ pub struct ClipLauncherStyle {
     /// The scene key's and stop button's glyph, and the lamp's place: a lamp an app enlarged or padded has as much as it
     /// measures.
     pub glyph: f32,
+    /// The size of a lamp an app enlarged or padded, 0 on an axis where it did not.
+    #[style(closed = "it is the size of the `Lamp` shown in the header; an `Adjust` of `LampStyle` changes both")]
+    lamp: Vec2,
+    /// The control's height, the glyph, the gap and the ring by the tokens.
+    #[style(closed = "they are what `control`, `glyph`, `gap` and `ring` start from, which tells a part an adjustment enlarged")]
+    own: [f32; 4],
     /// How far a slot's text and ring stand in from its edges.
     pub inset: f32,
     /// The progress ring's radius: half a control's icon. The slot's text keeps clear of it.
@@ -92,6 +99,36 @@ pub struct ClipLauncherStyle {
     pub playing: StyleColor,
     /// A queued slot's edge.
     pub queued: StyleColor,
+}
+
+impl ClipLauncherStyle {
+    /// The size of the lamp's place.
+    fn lamp(&self) -> Vec2 {
+        Vec2::splat(self.glyph).max(self.lamp)
+    }
+
+    /// A slot's size: the least one, and at least its parts' and those of the scene key and the header beside it.
+    fn pad(&self) -> Vec2 {
+        let [control, glyph, gap, ring] = self.own;
+        let across = self.inset + self.name_width + 2.0 * self.ring + self.inset;
+        let key = if self.glyph + self.gap > glyph + gap { self.inset + self.glyph + self.gap + self.name_width + self.inset } else { 0.0 };
+        let down = self.inset + self.name_line + self.caption_line + self.inset;
+        let head = grown(self.control, control).max(grown(self.glyph, glyph)).max(self.lamp.y);
+        let circle = if self.ring > ring { self.inset + 2.0 * self.ring + self.inset } else { 0.0 };
+        vec2(self.pad_width.max(across).max(key), self.pad_height.max(down).max(head).max(circle))
+    }
+
+    /// The scene row's height and the stop button's side.
+    fn button(&self) -> f32 {
+        self.control.max(grown(self.glyph, self.own[1]))
+    }
+
+    /// The header's width: the name keeps its room beside parts an app enlarged.
+    fn head_width(&self) -> f32 {
+        let [control, glyph, gap, _] = self.own;
+        let (parts, own) = (self.button() + self.gap + self.lamp().x + self.gap, control + gap + glyph + gap);
+        if parts > own { (self.head + (parts - own)).max(parts) } else { self.head }
+    }
 }
 
 /// A composite of parts: a scene row of launch keys, a header per track (a stop button, a playing lamp, the name) and a
@@ -127,27 +164,28 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> ClipLauncher<'a, K> {
     /// The launcher laid out in `rect`, its start edge at the right under right-to-left.
     fn laid(&self, rect: Rect, rtl: bool, style: &ClipLauncherStyle) -> Laid<'_, K> {
         let flow = Flow::new(rect, rtl);
-        let columns = self.columns();
-        let column_start = |column: usize| style.head + style.gap + column as f32 * (style.pad_width + style.gap);
+        let (columns, pad, button, head) = (self.columns(), style.pad(), style.button(), style.head_width());
+        let lamp_size = style.lamp();
+        let column_start = |column: usize| head + style.gap + column as f32 * (pad.x + style.gap);
         let across = |start: f32, width: f32, top: f32, height: f32| {
             let span = flow.span(start, width);
             Rect::from_min_max(pos2(span.left(), top), pos2(span.right(), top + height))
         };
         let scene_top = rect.top();
-        let scenes = (0..columns).map(|column| across(column_start(column), style.pad_width, scene_top, style.control)).collect();
+        let scenes = (0..columns).map(|column| across(column_start(column), pad.x, scene_top, button)).collect();
         let mut heads = Vec::with_capacity(self.tracks.len());
         let mut slots = Vec::new();
         for (position, track) in self.tracks.iter().enumerate() {
-            let top = scene_top + style.control + style.gap + position as f32 * (style.pad_height + style.gap);
-            let middle = top + style.pad_height / 2.0;
-            let stop = across(0.0, style.control, middle - style.control / 2.0, style.control);
-            let lamp_start = style.control + style.gap;
-            let lamp = across(lamp_start, style.glyph, middle - style.glyph / 2.0, style.glyph);
-            let name_start = lamp_start + style.glyph + style.gap;
-            let name = across(name_start, (style.head - name_start).max(0.0), top, style.pad_height);
+            let top = scene_top + button + style.gap + position as f32 * (pad.y + style.gap);
+            let middle = top + pad.y / 2.0;
+            let stop = across(0.0, button, middle - button / 2.0, button);
+            let lamp_start = button + style.gap;
+            let lamp = across(lamp_start, lamp_size.x, middle - lamp_size.y / 2.0, lamp_size.y);
+            let name_start = lamp_start + lamp_size.x + style.gap;
+            let name = across(name_start, (head - name_start).max(0.0), top, pad.y);
             heads.push(Head { stop, lamp, name });
             for (column, slot) in track.slots.iter().take(columns).enumerate() {
-                let face = across(column_start(column), style.pad_width, top, style.pad_height);
+                let face = across(column_start(column), pad.x, top, pad.y);
                 slots.push(LaidSlot { part: slot_part(position, column, columns), position, column, rect: face, slot: slot.as_ref() });
             }
         }
@@ -318,15 +356,22 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Component for ClipLauncher<'_
         let name_line = typography.get(TypeRole::Body).line_height;
         let caption_line = typography.get(TypeRole::Caption).line_height;
         let ring = control.icon / 2.0;
+        let lamp = cx.adjusted_style(Lamp::style(cx, Lamp::new(Label::default(), 0.0).style_key()));
+        let (padding, least) = (lamp.metrics.padding, lamp.metrics.min_size);
+        let lamp = vec2((lamp.side + (padding.start + padding.end)).max(least.x), (lamp.side + (padding.top + padding.bottom)).max(least.y));
+        let own_lamp = cx.tokens.size.icon.sm;
         ClipLauncherStyle {
             metrics: Metrics::new(),
             focus: cx.focus_look(),
             gap: cx.tokens.space.gap.tight,
             pad_width: inset + control.number + 2.0 * ring + inset,
+            name_width: control.number,
             pad_height: inset + name_line + caption_line + inset,
             head: control.field,
             control: control.height,
             glyph: cx.tokens.size.icon.glyph_sm,
+            own: [control.height, cx.tokens.size.icon.glyph_sm, cx.tokens.space.gap.tight, ring],
+            lamp: vec2(grown(lamp.x, own_lamp), grown(lamp.y, own_lamp)),
             inset,
             ring,
             name_line,
@@ -345,7 +390,8 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Component for ClipLauncher<'_
         let style = cx.style;
         let columns = self.columns() as f32;
         let rows = self.tracks.len() as f32;
-        vec2(style.head + columns * (style.gap + style.pad_width), style.control + rows * (style.gap + style.pad_height))
+        let pad = style.pad();
+        vec2(style.head_width() + columns * (style.gap + pad.x), style.button() + rows * (style.gap + pad.y))
     }
 
     fn sense(&self) -> Sense {

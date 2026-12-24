@@ -15,7 +15,7 @@ use craft_ui::layout_components::{Row, Stack};
 use craft_ui::primitives::{PaintShape, StrokeWidth, TextRun};
 use craft_ui::runtime::access::part_key;
 use craft_ui::runtime::env::{Env, Label, with_env};
-use craft_ui::style::{ComponentStyle, FocusLook, StyleColor, StyleCx, SurfaceKind};
+use craft_ui::style::{ComponentStyle, FocusLook, StyleColor, StyleCx, SurfaceKind, grown};
 use egui::{Rect, Response, Ui, Vec2, pos2};
 
 use super::built_apart;
@@ -1060,7 +1060,10 @@ impl Component for RouteCables {
 
     /// The band is as high as its rails need and asks for no width of its own.
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
-        Vec2::new(0.0, cx.style.band)
+        let style = cx.style;
+        let rails = style.send_rail.max(style.sidechain_rail) + cx.tokens.space.gap.tight;
+        let dot = style.source.max(style.dot) + style.dot;
+        Vec2::new(0.0, style.band.max(rails).max(grown(dot, cx.tokens.stroke.thick + cx.tokens.stroke.thick)))
     }
 
     fn sense(&self) -> Sense {
@@ -1070,7 +1073,7 @@ impl Component for RouteCables {
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         let style = cx.style;
         let draw = ui.draw();
-        let top = cx.rect.top() + style.source;
+        let top = cx.rect.top() + style.source.max(style.dot);
         for cable in &self.cables {
             let (color, rail) = match cable.kind {
                 RouteKind::Sidechain => (style.sidechain, cx.rect.top() + style.sidechain_rail),
