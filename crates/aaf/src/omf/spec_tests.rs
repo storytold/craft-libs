@@ -73,10 +73,13 @@ impl File {
         o
     }
     fn timecode(&mut self, start: i32) -> u32 {
+        self.timecode_of(start, 24, true)
+    }
+    fn timecode_of(&mut self, start: i32, fps: u16, drop: bool) -> u32 {
         let o = self.component(b"TCCP", self.timecode);
         self.number(o, "OMFI:TCCP:Start", start);
-        self.w.set(o, "OMFI:TCCP:FPS", "omfi:UInt16", &24u16.to_be_bytes());
-        self.w.set(o, "OMFI:TCCP:Drop", "omfi:Boolean", &[1]);
+        self.w.set(o, "OMFI:TCCP:FPS", "omfi:UInt16", &fps.to_be_bytes());
+        self.w.set(o, "OMFI:TCCP:Drop", "omfi:Boolean", &[drop.into()]);
         o
     }
 
@@ -273,8 +276,12 @@ fn a_gap_before_the_timecode_moves_the_start_back() {
 
 /// `LEN` samples of nothing, then a timecode from `start` at 24 fps, in a slot at the sample rate.
 fn start_in_a_slot_of_samples(start: i32) -> (FrameRate, i64) {
+    start_in_a_slot_of_samples_at(start, 24, false)
+}
+
+fn start_in_a_slot_of_samples_at(start: i32, fps: u16, drop: bool) -> (FrameRate, i64) {
     let mut f = File::new();
-    let (clip, gap, timecode) = (f.clip(), f.component(b"FILL", f.timecode), f.timecode(start));
+    let (clip, gap, timecode) = (f.clip(), f.component(b"FILL", f.timecode), f.timecode_of(start, fps, drop));
     let segment = f.sequence(f.timecode, &[gap, timecode]);
     let slots = [f.slot((48_000, 1), clip), f.slot((48_000, 1), segment)];
     let (composition, _) = f.read_slots(&slots, 0);
@@ -291,6 +298,20 @@ fn a_gap_in_samples_moves_the_start_back_by_its_frames() {
 #[test]
 fn a_gap_longer_than_the_start_starts_at_zero() {
     assert_eq!(start_in_a_slot_of_samples(0), (FrameRate::new(24, 1), 0));
+}
+
+#[test]
+fn drop_frame_timecode_in_a_slot_of_samples_has_the_ntsc_rate() {
+    for (fps, drop, rate) in [
+        (30, true, FrameRate::FPS_29_97),
+        (60, true, FrameRate::FPS_59_94),
+        (30, false, FrameRate::FPS_30),
+        (60, false, FrameRate::FPS_60),
+        (25, true, FrameRate::FPS_25),
+    ] {
+        let gap = rate.frame_at(FrameRate::new(48_000, 1).tick_of(LEN.into()));
+        assert_eq!(start_in_a_slot_of_samples_at(100_000, fps, drop), (rate, 100_000 - gap), "{fps} fps, drop {drop}");
+    }
 }
 
 /// A segment whose search spends all the work allowed.

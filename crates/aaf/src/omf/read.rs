@@ -297,15 +297,15 @@ impl R<'_, '_> {
 
     /// Starts `comp` as the timecode `tc` says, `offset` edit units into a slot of `rate`.
     fn set_timecode(&self, comp: &mut Composition, tc: u32, mut offset: i64, rate: (i64, i64)) {
+        comp.drop = self.is_set(tc, "OMFI:TCCP:Drop");
         // A slot at the audio rate counts samples, but a start is in frames.
         if rate.0 / rate.1 >= 8000
             && let Some(fps) = self.u16(tc, "OMFI:TCCP:FPS").filter(|&fps| fps > 0)
         {
-            comp.rate = FrameRate::new(fps.into(), 1);
+            comp.rate = timecode_rate(fps, comp.drop);
             offset = comp.rate.frame_at(units_to_ticks(offset, rate.0, rate.1));
         }
         comp.start_tc = self.i32(tc, "OMFI:TCCP:Start").unwrap_or(0).saturating_sub(offset).max(0);
-        comp.drop = self.is_set(tc, "OMFI:TCCP:Drop");
     }
 
     /// The first timecode at or under `seg`, which is one or a sequence of them, and its offset there
@@ -670,6 +670,11 @@ impl R<'_, '_> {
             }
         }
     }
+}
+
+/// The frame rate of a timecode that counts `fps` frames a second: drop-frame counts 30 for 29.97.
+fn timecode_rate(fps: u16, drop: bool) -> FrameRate {
+    if drop && fps.is_multiple_of(30) { FrameRate::new(i64::from(fps) * 1000, 1001) } else { FrameRate::new(fps.into(), 1) }
 }
 
 #[cfg(test)]
