@@ -19,6 +19,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - Forgetting a save closes its Replace question on the app's dialog host, and no question or second panel opens for a
   save forgotten while its answer is settled.
 
+### craft-behavior: closing the front dock tab shows the tab before it
+
+- `Action::Close` on the front tab of a panel group brings the tab before it to the front, not the one after it.
+  Closing the first tab still shows the next one. Frame tabs and moved panels behave as before.
+
 ### craft-atomic: a new file on a volume without hard links is never partly written
 
 - `write_new` and its variants rename the finished file into place on a volume without hard links (exFAT, FAT, some
