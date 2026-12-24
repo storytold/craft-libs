@@ -1216,7 +1216,7 @@ impl<'a, 'b> Ctx<'a, 'b> {
     }
 
     /// Builds a paragraph using `equal` to compare each newly resolved look with earlier looks.
-    /// Nonzero indents from the paragraph's style, and its tab, bullet, hyphenation or drop cap
+    /// Nonzero indents from the paragraph's style, and its spacing, tab, bullet, hyphenation or drop cap
     /// entries (R84), are left out with a warning.
     fn paragraph_with(
         &mut self,
@@ -1315,14 +1315,14 @@ impl<'a, 'b> Ctx<'a, 'b> {
     /// The appearance of characters and their character set: the font entry `base`
     /// that the paragraph's style gives, with what `own` sets over it. Fills and outlines that
     /// `own` names come from their records, others are the object's. Underline, overline,
-    /// strikethrough and script position in the chosen flags, and a turn or shift of the
-    /// character (R82, R84, R85), are not read and give the unsupported-objects warning; the case
-    /// bits above them are not read either, and give none. A size that is not above 0 is damage:
+    /// strikethrough, script position and case in the chosen flags, and a turn or shift of the
+    /// character (R82, R84, R85), are not read and give the unsupported-objects warning.
+    /// A size that is not above 0 is damage:
     /// a character style's is taken as not set, and a paragraph style's gives no size.
     fn look(&mut self, own: Option<&text::CharStyle>, base: Option<FontEntry>, fill: Option<&Color>, outline: Option<&Rc<Outline>>) -> (Look, u16) {
         let own = own.copied().unwrap_or_default();
-        // A character style that turns or shifts the character is not read (R82).
-        if own.moved {
+        // Only report unsupported attributes of styles used by characters (R82).
+        if own.unsupported {
             push(self.warn, Warning::UnsupportedObjects);
         }
         let (font, charset) = match own.font {
@@ -1330,10 +1330,9 @@ impl<'a, 'b> Ctx<'a, 'b> {
             None => (base.map(|b| b.font), base.map_or(0, |b| b.charset)),
         };
         let flags = own.style.or(base.map(|b| b.style)).unwrap_or(0);
-        // After the 18 style bits come underline, overline and strikethrough (3 bits each), then
-        // script position (2 bits); the 3 bits above them, which hold the case, do not count
-        // here (R85).
-        if flags & 0x1ffc_0000 != 0 {
+        // Report any formatting outside the bits we preserve, including the final three-bit
+        // field (R85). Its exact case encoding is uncertain, so keep the stored characters.
+        if flags & !text::WEIGHT_AND_ITALIC != 0 {
             push(self.warn, Warning::UnsupportedObjects);
         }
         let (weight, italic) = text::weight(flags);

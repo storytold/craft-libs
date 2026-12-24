@@ -342,9 +342,10 @@ pub enum Warning {
     /// read, splines and other objects not read yet; text set along a path, which is read as
     /// straight text; and characters turned or shifted by their style, which are read in place.
     /// Underlines, overlines, strikethrough, superscript, subscript, nonzero paragraph indents and
-    /// the tab, bullet, hyphenation and drop cap entries of paragraph styles in text are not read,
-    /// nor are bytes of a multibyte character set, which read as Windows-1252. The case (all
-    /// capitals, small capitals) and paragraph spacing are not read either, and give no warning.
+    /// the spacing, tab, bullet, hyphenation and drop cap entries of paragraph styles in text are not read,
+    /// nor are bytes of a multibyte character set, which read as Windows-1252. A nonzero case
+    /// field also warns, as the text keeps its stored case. Used character styles with nonempty
+    /// links or locales warn too.
     /// [`Drawing::left_out`] counts the objects left out by kind; text set along a path, turned or
     /// shifted characters and the text formatting not read belong to objects that are read, and
     /// it does not count them.
