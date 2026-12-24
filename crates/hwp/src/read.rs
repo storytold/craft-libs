@@ -795,7 +795,8 @@ fn char_shapes(r: &Records, ref_list: &mut Element, recs: &[usize]) {
         if center {
             push(&mut cp, el!("hh:strikeout", "shape" => pick(LINE_TYPES, ((attr >> 4) & 0xF) + 1, "SOLID"), "color" => color(under)));
         }
-        if ut != 0 && !center {
+        // with a strikeout of its own, kind 2 is that strikeout: no underline either way
+        if ut != 0 && ut != 2 {
             // Underline/strikeout shapes use the specification's table as is (0 = solid); their
             // presence is a separate field.
             push(
