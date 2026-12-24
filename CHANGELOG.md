@@ -11,7 +11,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
   a copy, which another program could read half written. Where the rename is not available the hard link and then the
   copy are used, as before.
 - On Windows a virus scanner that holds the staging file for a moment no longer leaves it beside the new file: the
-  rename is tried again, and so is a removal of the staging file.
+  rename is tried again, and so is a removal of the staging file. A file another program puts at the staging file's
+  name in the meantime is kept.
 - `AtomicFs::rename_new` is a new method with a default, so existing implementations compile and work as before.
 
 ### craft-ui-widgets: a picked segment has the accent edge at high contrast

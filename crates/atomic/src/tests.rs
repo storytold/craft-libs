@@ -54,6 +54,8 @@ struct Faulty {
     refuse_hard_links: bool,
     /// Offer the system's rename that refuses to replace a file; `locked_renames` applies to it.
     exclusive_renames: bool,
+    /// Refuse that rename with this kind, as a volume that does not support it.
+    exclusive_rename_refusal: Option<io::ErrorKind>,
     /// Refuse this many removals, as while another program holds the file.
     locked_removes: Cell<u32>,
     /// Simulate a server that marks the stage hidden for its leading dot.
@@ -150,6 +152,9 @@ impl AtomicFs for Faulty {
         if self.locked_renames.get() > 0 {
             self.locked_renames.set(self.locked_renames.get() - 1);
             return Err(io::Error::from_raw_os_error(SHARING_VIOLATION));
+        }
+        if let Some(refusal) = self.exclusive_rename_refusal {
+            return Err(io::Error::new(refusal, "injected: the volume does not support this rename"));
         }
         RealFs.rename_new(from, to)
     }
@@ -311,6 +316,28 @@ fn a_stage_held_for_a_moment_is_not_left_beside_a_new_file() {
         assert_eq!(fs.events.borrow().contains(&"hard_link"), !exclusive_renames, "{:?}", fs.events.borrow());
         assert_no_temp(&d.0);
     }
+}
+
+/// A file another program puts at the stage's name between two attempts to remove the stage stays.
+#[cfg(windows)]
+#[test]
+fn a_file_put_at_the_stage_name_while_its_removal_is_retried_is_kept() {
+    let d = TempDir::new("new-held-swapped");
+    let p = d.0.join("doc.craft");
+    let swapped = std::cell::RefCell::new(None);
+    let mut fs = Hooked::new(Faulty { locked_removes: Cell::new(1), ..Default::default() });
+    fs.removing = Box::new(|stage| {
+        if swapped.borrow().is_none() {
+            // The stage keeps its file index under another name, so the new file cannot get it.
+            std::fs::rename(stage, d.0.join("moved")).unwrap();
+            std::fs::write(stage, b"another program's file").unwrap();
+            swapped.replace(Some(stage.to_path_buf()));
+        }
+    });
+    write_new_custom(&fs, &p, b"created").unwrap();
+    assert_eq!(std::fs::read(&p).unwrap(), b"created");
+    let stage = swapped.borrow().clone().unwrap();
+    assert_eq!(std::fs::read(stage).ok(), Some(b"another program's file".to_vec()));
 }
 
 /// A path past the 260-character limit gets the rename too, not the copy.
@@ -2356,9 +2383,32 @@ fn a_new_file_canceled_before_its_copy_is_not_created() {
     };
     let e = create_with_options(&fs, &p, NewFilePermissions::default(), |f| f.write_all(b"new"), Some(&check));
     assert!(e.err().and_then(|e| e.into_inner()).is_some_and(|e| e.is::<Canceled>()), "the check's error is returned as it is");
-    assert_eq!(calls.get(), 3);
+    // Before the stage, the rename, the hard link and the copy.
+    assert_eq!(calls.get(), 4);
     assert!(!p.exists());
     assert_no_temp(&d.0);
+}
+
+/// A new file canceled while the volume refuses the rename is not created by a hard link instead,
+/// whatever error the rename gives.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_new_file_canceled_during_a_refused_rename_is_not_linked() {
+    for refusal in [io::ErrorKind::Unsupported, io::ErrorKind::InvalidInput] {
+        let d = TempDir::new("checked_new_refused");
+        let p = d.0.join("doc.craft");
+        let fs = Faulty { exclusive_renames: true, exclusive_rename_refusal: Some(refusal), ..Default::default() };
+        let (cancel, calls) = (Cell::new(false), Cell::new(0));
+        let check = |target: &Path| {
+            cancel.set(fs.events.borrow().contains(&"rename_new"));
+            cancel_check(&cancel, &calls)(target)
+        };
+        let e = create_with_options(&fs, &p, NewFilePermissions::default(), |f| f.write_all(b"new"), Some(&check));
+        assert!(e.err().and_then(|e| e.into_inner()).is_some_and(|e| e.is::<Canceled>()), "{refusal:?}: the check's error is returned as it is");
+        assert!(!fs.events.borrow().contains(&"hard_link"), "{refusal:?}: {:?}", fs.events.borrow());
+        assert!(!p.exists());
+        assert_no_temp(&d.0);
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -2369,7 +2419,7 @@ fn a_checked_new_file_is_copied_where_hard_links_fail() {
     let fs = Faulty { refuse_hard_links: true, ..Default::default() };
     let (cancel, calls) = (Cell::new(false), Cell::new(0));
     assert!(create_with_options(&fs, &p, NewFilePermissions::default(), |f| f.write_all(b"new"), Some(&cancel_check(&cancel, &calls))).is_ok());
-    assert_eq!(calls.get(), 3);
+    assert_eq!(calls.get(), 4);
     assert_eq!(std::fs::read(&p).ok(), Some(b"new".to_vec()));
     assert_no_temp(&d.0);
 }

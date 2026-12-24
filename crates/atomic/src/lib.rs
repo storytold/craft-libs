@@ -824,7 +824,7 @@ fn stage(
                 None => return Err(write_error(e, path, dir, existed)),
             },
         };
-        let staged = file_identity(file.metadata().ok().as_ref());
+        let staged = created_identity(&file, &tmp);
         // A stage in the system's folder is never renamed into place: it keeps its owner-only mode,
         // and when it replaces a file, one the callback widened is made owner-only again.
         let private_again = refused.is_some() && existed;
@@ -867,6 +867,7 @@ fn stage(
             .and_then(|()| if private_again { owner_only(fs, &file).map_err(|e| permissions_error(e, path)) } else { Ok(()) })
             .and_then(|()| keep_attributes(&file, replaced.filter(|(_, m)| m.is_file())).map_err(|e| attributes_error(e, path)))
             .and_then(|()| fs.sync(&file).map_err(|e| write_error(e, path, dir, existed)));
+        let staged = lasting_identity(staged, &file);
         #[allow(
             clippy::drop_non_drop,
             reason = "File has no drop glue on wasm32-unknown-unknown; on other targets the drop closes it before the next step"
@@ -882,41 +883,98 @@ fn stage(
     Err(io::Error::new(io::ErrorKind::AlreadyExists, format!("{}: could not create a temporary file", dir.display())))
 }
 
-/// A flushed temporary file: its path, on Unix its device and inode, and how often its removal is
-/// tried again while another program holds it.
+/// A flushed temporary file: its path, its [`created_identity`], and how often its removal is tried
+/// again while another program holds it.
 struct Stage {
     path: PathBuf,
-    identity: Option<FolderIdentity>,
+    identity: Option<FileIdentity>,
     cleanup: RenameRetry,
 }
 
-/// The device and inode in `metadata` on Unix; elsewhere the placeholder, when there is metadata.
-fn file_identity(metadata: Option<&std::fs::Metadata>) -> Option<FolderIdentity> {
+/// A [`Stage::cleanup`] that does not try again.
+const ONE_ATTEMPT: RenameRetry = RenameRetry { attempts: 0, first_delay_ms: 0 };
+
+/// Which file a name or handle stands for: its device and inode on Unix, its volume serial number
+/// and file index on Windows; elsewhere a placeholder that always compares equal.
+#[cfg(any(unix, windows))]
+type FileIdentity = (u64, u64);
+#[cfg(not(any(unix, windows)))]
+type FileIdentity = FolderIdentity;
+
+/// The identity of the open `file`.
+fn opened_identity(file: &File) -> io::Result<FileIdentity> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
-        metadata.map(|m| (m.dev(), m.ino()))
+        file.metadata().map(|m| (m.dev(), m.ino()))
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
     {
-        metadata.map(|_| FolderIdentity)
+        winapi_util::file::information(winapi_util::HandleRef::from_file(file)).map(|i| (i.volume_serial_number(), i.file_index()))
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        file.metadata().map(|_| FolderIdentity)
     }
 }
 
-/// Removes `stage` only while its path still names the file [`stage`] created: on Unix the same
-/// device and inode, and for a checked write (`folder` set) only while `dir` still resolves to
+/// The identity of `file`, just created at `path`, for [`remove_stage`]. `None` when it cannot be
+/// read, and on a Windows volume whose file indexes do not tell files apart: 0, all ones, or
+/// another one when the file is opened again.
+fn created_identity(file: &File, path: &Path) -> Option<FileIdentity> {
+    let identity = opened_identity(file).ok()?;
+    #[cfg(windows)]
+    if matches!(identity.1, 0 | u64::MAX) || identity_at(path).ok() != Some(identity) {
+        return None;
+    }
+    #[cfg(not(windows))]
+    let _ = path;
+    Some(identity)
+}
+
+/// `identity` from [`created_identity`] while the open `file` still has it. `None` on a volume that
+/// gave the file another one when it was written.
+fn lasting_identity(identity: Option<FileIdentity>, file: &File) -> Option<FileIdentity> {
+    identity.filter(|identity| opened_identity(file).is_ok_and(|now| now == *identity))
+}
+
+/// The identity of what `path` names now. A link is not followed.
+fn identity_at(path: &Path) -> io::Result<FileIdentity> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        std::fs::symlink_metadata(path).map(|m| (m.dev(), m.ino()))
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        // FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS: a link put at the name is
+        // opened itself, not the file it points to. No access right is needed to read the identity.
+        opened_identity(&OpenOptions::new().access_mode(0).custom_flags(0x0020_0000 | 0x0200_0000).open(path)?)
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        std::fs::symlink_metadata(path).map(|_| FolderIdentity)
+    }
+}
+
+/// Removes `stage` only while its path still names the file [`stage`] created, by its
+/// [`FileIdentity`], and for a checked write (`folder` set) only while `dir` still resolves to
 /// itself with the same identity. A stage in a folder that was moved or replaced stays where it
-/// is, so a file of the same name in the replacement folder is never removed. Windows has no
-/// identity here; there a checked write holds the folder with [`pin_folder`], so it cannot be
-/// replaced. A removal refused because another program holds the file ([`is_held`]) is tried again
-/// as `stage.cleanup` says, with the same check before each attempt.
+/// is, so a file of the same name in the replacement folder is never removed. On Windows a checked
+/// write holds the folder with [`pin_folder`], so it cannot be replaced. A removal refused because
+/// another program holds the file ([`is_held`]) is tried again as `stage.cleanup` says, with the
+/// same checks before each attempt. On a Windows volume without a usable identity
+/// ([`created_identity`]) the name alone is checked, in a single attempt, since by a second one it
+/// could stand for another program's file.
 fn remove_stage(fs: &dyn AtomicFs, dir: &Path, stage: &Stage, folder: Option<FolderIdentity>) {
-    let _ = retry_while(is_held, stage.cleanup, || {
-        if file_identity(std::fs::symlink_metadata(&stage.path).ok().as_ref()) == stage.identity && folder_still_here(dir, folder) {
-            fs.remove(&stage.path)
-        } else {
-            Ok(())
-        }
+    let retry = if stage.identity.is_some() { stage.cleanup } else { ONE_ATTEMPT };
+    let _ = retry_while(is_held, retry, || {
+        let ours = match stage.identity {
+            Some(identity) => identity_at(&stage.path)? == identity,
+            None => !cfg!(unix),
+        };
+        if ours && folder_still_here(dir, folder) { fs.remove(&stage.path) } else { Ok(()) }
     });
 }
 
@@ -1240,14 +1298,8 @@ fn still_at_name(target: &Path, to: &File) -> io::Result<()> {
     };
     #[cfg(windows)]
     let (same, links) = {
-        use std::os::windows::fs::OpenOptionsExt;
-        // FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS: a link put at the name is
-        // opened itself, not the file it points to. No access right is needed to read the identity.
-        let name = OpenOptions::new().access_mode(0).custom_flags(0x0020_0000 | 0x0200_0000).open(target)?;
-        let name = winapi_util::file::information(winapi_util::HandleRef::from_file(&name))?;
-        let file = winapi_util::file::information(winapi_util::HandleRef::from_file(to))?;
-        let id = |i: &winapi_util::file::Information| (i.volume_serial_number(), i.file_index());
-        (same_file_id(id(&name), id(&file)), file.number_of_links())
+        let links = winapi_util::file::information(winapi_util::HandleRef::from_file(to))?.number_of_links();
+        (same_file_id(identity_at(target)?, opened_identity(to)?), links)
     };
     #[cfg(not(any(unix, windows)))]
     let same = true;
@@ -1771,8 +1823,7 @@ fn place_new(
     match renamed {
         Ok(()) => return Ok(Placed::Renamed),
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => return Err(e),
-        // The system has no such rename: nothing was tried since the check above.
-        Err(e) if e.kind() == io::ErrorKind::Unsupported => {}
+        // `Unsupported` too: a volume can take a while to refuse the rename with it.
         Err(_) => {
             if let Err(e) = run_check(check, dir, target, folder) {
                 return Ok(Placed::Refused(e));
@@ -1843,10 +1894,9 @@ fn fill_new(
 ) -> io::Result<()> {
     #[cfg(not(unix))]
     let _ = permissions;
-    // Removed in one attempt: on Windows another program's file at the name looks the same by the
-    // time of a second one.
-    let once = RenameRetry { attempts: 0, first_delay_ms: 0 };
-    let created = Stage { path: target.to_path_buf(), identity: file_identity(to.metadata().ok().as_ref()), cleanup: once };
+    // Removed in one attempt: on a FAT volume another program's file can get the name and the index
+    // of the removed one by the time of a second attempt.
+    let mut created = Stage { path: target.to_path_buf(), identity: created_identity(&to, target), cleanup: ONE_ATTEMPT };
     let copied = File::open(tmp).and_then(|mut from| {
         #[cfg(unix)]
         let final_permissions = {
@@ -1882,6 +1932,7 @@ fn fill_new(
     // other writers take before they copy, so none of them can fill the file before it is removed.
     // Without it there is no lock, and `to` is closed first.
     let left_partly_written = copied.is_err() && shared && ours && fs.remove(target).is_err();
+    created.identity = lasting_identity(created.identity, &to);
     #[allow(
         clippy::drop_non_drop,
         reason = "File has no drop glue on wasm32-unknown-unknown; on other targets the drop closes it before the next step"
