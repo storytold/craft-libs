@@ -60,8 +60,8 @@ fn click_plus(effects: Vec<EffectInstance>, page: LayerStylePage, plus: &str) ->
 }
 
 /// The effects of `draft` without their ids, top to bottom.
-fn values(effects: &[EffectInstance]) -> Vec<(EffectKind, StyleParams)> {
-    effects.iter().map(|effect| (effect.kind, effect.params.clone())).collect()
+fn values(effects: &[EffectInstance]) -> Vec<(EffectKind, bool, StyleParams)> {
+    effects.iter().map(|effect| (effect.kind, effect.on, effect.params.clone())).collect()
 }
 
 #[trial]
@@ -75,7 +75,10 @@ fn the_plus_of_a_row_copies_it_while_blending_options_are_shown() {
         };
         let draft = click_plus(vec![source.clone()], LayerStylePage::Blending, label);
         assert_eq!(values(&draft.style.effects), values(&[source.clone(), source.clone()]), "{kind:?}");
-        let copy = draft.style.effects.iter().find(|effect| effect.id != source.id).map(|effect| effect.id);
+        let at = draft.style.effects.iter().position(|effect| effect.id != source.id);
+        // A Stroke or Inner Shadow copy goes above its source, a Drop Shadow copy after it.
+        assert_eq!(at, Some(usize::from(kind == EffectKind::DropShadow)), "the place of the {kind:?} copy");
+        let copy = at.map(|at| draft.style.effects[at].id);
         assert_eq!(Some(draft.page), copy.map(LayerStylePage::Effect), "the copy of {kind:?} is selected");
     }
 }
