@@ -22,6 +22,7 @@ pub(crate) mod graph;
 pub(crate) mod graph_annotations;
 pub(crate) mod icon_ink;
 pub(crate) mod inverted_look;
+pub(crate) mod kept_axis;
 pub(crate) mod keys;
 pub(crate) mod label;
 pub(crate) mod layer;
@@ -56,6 +57,7 @@ pub(crate) mod tabs;
 pub(crate) mod text;
 pub(crate) mod text_tab_look;
 pub(crate) mod tile_grid;
+pub(crate) mod toggle_enabled;
 pub(crate) mod value_drag;
 pub(crate) mod values;
 
