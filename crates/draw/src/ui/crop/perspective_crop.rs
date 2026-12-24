@@ -227,8 +227,8 @@ pub struct PerspectiveCropOutput {
     pub picked: Option<usize>,
     /// A corner, an edge or the whole quad is being dragged or turned.
     pub dragging: bool,
-    /// What the running drag does, or, with none, what one from the pointer's place would do; `None` while the pointer
-    /// is not over the canvas.
+    /// What the running drag does, or, with none, what one from the pointer's place would do; `None` with no quad
+    /// shown, and with no drag while the pointer is not over the canvas.
     pub zone: Option<PerspectiveCropZone>,
 }
 
@@ -649,7 +649,11 @@ impl Component for PerspectiveCropQuad<'_> {
 
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
         let space = space_of(&cx.env, cx.rect);
-        let Some(quad) = shown(cx.value()) else { return };
+        let Some(quad) = shown(cx.value()) else {
+            // A press can end unseen from here, so a quad shown later starts with no drag.
+            cx.memory::<Live>().drag = None;
+            return;
+        };
         let view = space.view;
         let bounds = self.bounds;
         let mut live = cx.memory::<Live>().clone();
@@ -703,12 +707,14 @@ impl Component for PerspectiveCropQuad<'_> {
             }
         }
         self.report.dragging = live.drag.is_some();
-        let on_handle = || (0..CORNERS).any(|at| cx.hover_pos(CORNER.at(at)).is_some() || cx.hover_pos(EDGE.at(at)).is_some());
+        // Only whether a part is hovered: `hover_pos` would run a pass on every move over it.
+        let over = |part: PartRef| cx.part_if_declared(part).is_some_and(|result| result.hovered);
+        let on_handle = || (0..CORNERS).any(|at| over(CORNER.at(at)) || over(EDGE.at(at)));
         self.report.zone = if let Some(drag) = &live.drag {
             Some(drag.grab.into())
         } else if on_handle() {
             Some(PerspectiveCropZone::Handle)
-        } else if cx.hover_pos(INSIDE).is_some() {
+        } else if over(INSIDE.into()) {
             Some(PerspectiveCropZone::Inside)
         } else {
             hovered.map(|_| PerspectiveCropZone::Outside)
