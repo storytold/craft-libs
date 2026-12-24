@@ -112,6 +112,24 @@ fn reach_past_spans_lets_a_box_beside_a_layer_snap_to_its_edge() {
     assert_eq!(offset.y, 3.0, "Snap To with a kind off keeps the reach");
 }
 
+/// storytold/photocraft#27081: a guide drawn across one board only (y 0..100) pulls there and not beside it, also with
+/// `reach_past_spans`, for a point, a box and a coordinate whose extent is known. A dragged guide, which gives no extent,
+/// still meets it.
+#[test]
+fn a_target_with_a_pull_extent_leaves_alone_what_lies_outside_it() {
+    let mut targets = SnapTargets::new().reach_past_spans();
+    targets.add(guide(Axis::Y, 100.0).pulls_within((0.0, 100.0)));
+
+    let boxed = |y: f64| targets.snap_rect(Rect::new(102.0, y, 140.0, y + 40.0), 4.0);
+    assert_eq!(boxed(80.0).0.x, -2.0, "partly on the board");
+    assert_eq!(boxed(110.0), (Vec2::ZERO, Vec::new()), "below the board");
+    assert_eq!(targets.snap_point(Point::new(102.0, 50.0), 4.0).0.x, 100.0);
+    assert_eq!(targets.snap_point(Point::new(102.0, 150.0), 4.0).0.x, 102.0);
+    let at = |across: (f64, f64)| targets.nearest_at(Axis::Y, 102.0, across, 4.0, SnapKinds::ALL).is_some();
+    assert!(at((80.0, 120.0)) && !at((110.0, 150.0)));
+    assert!(targets.nearest(Axis::Y, 102.0, 4.0).is_some(), "no extent given");
+}
+
 /// storytold/photocraft#15155: a rect snapped by its edges does not move its centre onto a target, and snaps only on
 /// the axes asked for.
 #[test]
@@ -195,6 +213,34 @@ fn the_moved_object_first_marks_both_gaps() {
     let ends: Vec<_> = gaps.iter().map(|g| g.ends()).collect();
     assert_eq!(ends, [(Point::new(20.0, 10.0), Point::new(40.0, 10.0)), (Point::new(60.0, 10.0), Point::new(80.0, 10.0))]);
     assert!(targets.equal_gaps(Rect::new(1.0, 0.0, 21.0, 20.0)).is_empty(), "gaps of 19 and 20");
+}
+
+#[test]
+fn every_gap_of_a_longer_equal_run_is_marked() {
+    // 20 wide objects with gaps of 20, then one 30 further on: along x, and turned along y.
+    let at = |start: f64| Rect::new(start, 0.0, start + 20.0, 20.0);
+    let turned = |r: Rect| Rect::new(r.y0, r.x0, r.y1, r.x1);
+    let row = [0.0, 40.0, 80.0, 120.0, 170.0].map(at);
+    for (along, objects) in [(Axis::X, row), (Axis::Y, row.map(turned))] {
+        // Each object of the run in turn is the moved one: first, in between and last.
+        for moved in 0..4 {
+            let others: Vec<Rect> = objects.iter().enumerate().filter(|&(i, _)| i != moved).map(|(_, r)| *r).collect();
+            let gaps = layers(&others).equal_gaps(objects[moved]);
+            let spans: Vec<_> = gaps.iter().map(|g| (g.along, g.span)).collect();
+            let run = [(along, (20.0, 40.0)), (along, (60.0, 80.0)), (along, (100.0, 120.0))];
+            assert_eq!(spans, run, "object {moved} moved: the equal run whole, not the gap of 30");
+        }
+    }
+}
+
+#[test]
+fn a_run_through_the_moved_object_does_not_drift() {
+    // Gaps of 19.6 and 20, the moved box, then 20.4 and 20.8: each neighbouring pair is equal, the two ends are not.
+    let at = |start: f64| Rect::new(start, 0.0, start + 20.0, 20.0);
+    let gaps = layers(&[at(0.0), at(39.6), at(120.0), at(160.8)]).equal_gaps(at(79.6));
+    assert!(gaps.len() >= 2, "the gaps beside the moved box: {gaps:?}");
+    let mean = (20.0 + 20.4) / 2.0;
+    assert!(gaps.iter().all(|g| (g.len() - mean).abs() < 0.5), "each gap equals the mean of those two: {gaps:?}");
 }
 
 #[test]
