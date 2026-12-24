@@ -3,7 +3,7 @@
 use craft_behavior::SelectionChange;
 use craft_layers::ui::mock::FakeLayers;
 use craft_layers::ui::panel::{LayersEvent, LayersPanel};
-use craft_layers::ui::tree::{LayerInfo, LayerKind, LayerPart, LayerRowKey, LayerSelection};
+use craft_layers::ui::tree::{LayerInfo, LayerKind, LayerPart, LayerRowKey, LayerSelection, SubRow, SubRows};
 use craft_ui::contract::Tracked;
 use craft_ui::runtime::access::Role;
 use craft_ui::testing::{Fixture, trial};
@@ -14,6 +14,8 @@ use std::rc::Rc;
 struct App {
     tree: Tracked<FakeLayers>,
     rename: Option<u32>,
+    /// The layer the app hides as it applies a rename.
+    hides: Option<u32>,
 }
 
 struct Rig {
@@ -23,6 +25,7 @@ struct Rig {
 
 const GROUP: u32 = 1;
 const INNER: u32 = 2;
+const HIDDEN: u32 = 3;
 const TITLE: u32 = 4;
 const LOW: u32 = 5;
 const BACKGROUND: u32 = 7;
@@ -53,10 +56,10 @@ fn tree(background: bool) -> FakeLayers {
 /// The panel over `tree` with `from` selected and its name field open; `selects` is `rename_tab_selects`.
 fn renaming(mut tree: FakeLayers, from: u32, selects: bool) -> Rig {
     tree.selection = LayerSelection::new(vec![from], Some(from), LayerPart::Pixels);
-    let app = Rc::new(RefCell::new(App { tree: Tracked::new(tree), rename: Some(from) }));
+    let app = Rc::new(RefCell::new(App { tree: Tracked::new(tree), rename: Some(from), hides: None }));
     let shared = Rc::clone(&app);
     let mut fixture = Fixture::new(move |ui| {
-        let App { tree, rename } = &mut *shared.borrow_mut();
+        let App { tree, rename, hides } = &mut *shared.borrow_mut();
         let mut panel = LayersPanel::new(tree).rename_tab_selects(selects);
         if let Some(id) = *rename {
             panel = panel.start_rename(LayerRowKey::Layer(id));
@@ -72,7 +75,12 @@ fn renaming(mut tree: FakeLayers, from: u32, selects: bool) -> Rig {
                         tree.selection = LayerSelection::new(ids.clone(), ids.last().copied(), LayerPart::Pixels);
                     }
                 }
-                LayersEvent::Rename { row: LayerRowKey::Layer(id), text, .. } => tree.layer_mut(id).info.name = text,
+                LayersEvent::Rename { row: LayerRowKey::Layer(id), text, .. } => {
+                    tree.layer_mut(id).info.name = text;
+                    if let Some(id) = *hides {
+                        tree.layer_mut(id).info.visible = false;
+                    }
+                }
                 _ => {}
             }
         }
@@ -131,6 +139,32 @@ fn without_a_background_tab_past_either_end_keeps_the_layer() {
     assert_eq!(rig.tab(Modifiers::NONE), at(LOW, None));
     let mut rig = renaming(tree(false), GROUP, true);
     assert_eq!(rig.tab(Modifiers::SHIFT), at(GROUP, None));
+}
+
+#[trial]
+fn the_rows_of_a_hidden_layer_are_passed_with_it() {
+    let mut tree = tree(true);
+    let mut filter = SubRow::new("Filter");
+    filter.renamable = true;
+    let layer = tree.layer_mut(HIDDEN);
+    layer.info.kind = LayerKind::SmartObject;
+    layer.info.has_smart_filters = true;
+    layer.effects_open = true;
+    layer.smart_filters = Some(SubRows::new(SubRow::new("Filters"), vec![filter]));
+    let mut rig = renaming(tree, INNER, true);
+    assert!(rig.fixture.by_label("Filter").is_some(), "the hidden layer shows its row");
+    assert_eq!(rig.tab(Modifiers::NONE), at(TITLE, Some("Title")));
+}
+
+/// The app hides the next layer as it applies the name, before the panel moves on to it.
+#[trial]
+fn a_layer_hidden_as_the_name_is_applied_is_not_selected() {
+    let mut rig = renaming(tree(true), TITLE, true);
+    rig.app.borrow_mut().hides = Some(LOW);
+    rig.fixture.type_text("Headline").settle();
+    assert_eq!(rig.tab(Modifiers::NONE), at(TITLE, None));
+    rig.fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
+    assert_ne!(rig.state().0, [TITLE], "the rows have the keyboard focus again");
 }
 
 /// A panel that does not opt in keeps the selection and gives hidden layers the field.

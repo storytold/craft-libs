@@ -1556,19 +1556,14 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         let Some((at, forward)) = self.tab_rename.take() else { return };
         // Asked at the row left, which the collection answers as it does every other one.
         if comp.rename_tab(&self.source.key(at)).is_some() {
-            let stop = |row: usize| layout.shown(row).then(|| comp.rename_tab(&self.source.key(row))).flatten();
-            let stops = |row: &usize| match stop(*row) {
-                Some(RenameTab::Rename) => self.can_rename_at(comp, *row),
-                Some(RenameTab::Select) => self.pickable(*row),
-                _ => false,
-            };
+            let stop = |row: &usize| self.rename_tab_at(comp, layout, *row);
             let next = if forward {
-                (at + 1..self.source.len()).find(stops)
+                (at + 1..self.source.len()).find(|row| stop(row).is_some())
             } else {
-                let ends = |row: &usize| stop(*row) == Some(RenameTab::Select) && stops(row);
-                (0..at).rev().find(stops).or_else(|| (at + 1..self.source.len()).rev().find(ends))
+                let ends = || (at + 1..self.source.len()).rev().find(|row| stop(row) == Some(RenameTab::Select));
+                (0..at).rev().find(|row| stop(row).is_some()).or_else(ends)
             };
-            self.refocus = next.is_none_or(|row| stop(row) == Some(RenameTab::Select));
+            self.refocus = next.is_none_or(|row| stop(&row) == Some(RenameTab::Select));
             if let Some(next) = next {
                 request::request_pick(ctx, id, &self.source.key(next));
             }

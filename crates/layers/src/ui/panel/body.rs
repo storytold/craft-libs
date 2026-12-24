@@ -115,7 +115,7 @@ pub(super) fn show_body<T: LayerTree>(
                 info if info.renamable => RenameTab::Rename,
                 _ => RenameTab::Skip,
             },
-            sub if sub_row_of(tree, sub).is_some_and(|row| row.renamable) => RenameTab::Rename,
+            sub if tree.info(sub.layer()).visible && sub_row_of(tree, sub).is_some_and(|row| row.renamable) => RenameTab::Rename,
             _ => RenameTab::Skip,
         });
     }

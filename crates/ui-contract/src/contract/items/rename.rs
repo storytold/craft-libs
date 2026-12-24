@@ -16,6 +16,18 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             && if self.source.is_section(at) { comp.can_rename_section(&key) } else { comp.items().rename && comp.can_rename(&key) }
     }
 
+    /// What Tab in an open rename does at the item at `at` when it stops there: `None` where the collection does not say, for
+    /// an item it passes, and for one that is not shown or does not take what the collection says.
+    pub(super) fn rename_tab_at(&self, comp: &C, layout: &C::ItemLayout, at: usize) -> Option<RenameTab> {
+        let tab = comp.rename_tab(&self.source.key(at))?;
+        let stops = match tab {
+            RenameTab::Skip => false,
+            RenameTab::Rename => self.can_rename_at(comp, at),
+            RenameTab::Select => self.pickable(at),
+        };
+        (stops && layout.shown(at)).then_some(tab)
+    }
+
     /// Section titles come from the rename hook so they stay outside text-based collection navigation.
     pub(super) fn rename_name(&self, comp: &C, at: usize) -> Option<String> {
         match self.source.text(at) {
@@ -118,19 +130,25 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             again(&cx.core.ctx, cx.core.id, &key);
             return;
         }
-        // An item in a closed group has no editor, so the request opens no rename and leaves the lead where it is.
-        if let Some(at) = self.index_of(&key)
-            && layout.shown(at)
-            && (self.can_rename_at(comp, at) || (picks && self.pickable(at)))
-        {
-            self.move_lead(at, LeadSource::Keys);
-            self.reveal_with(layout, at);
+        // An item in a closed group has no editor, so the request opens no rename and leaves the lead where it is. The host
+        // may have changed the item since Tab asked for it, so what Tab does there is asked again.
+        let shown = self.index_of(&key).filter(|&at| layout.shown(at));
+        let tab = shown.filter(|_| picks).and_then(|at| self.rename_tab_at(comp, layout, at));
+        let Some(at) = shown.filter(|&at| if picks { tab.is_some() } else { self.can_rename_at(comp, at) }) else {
             if picks {
-                self.pick_by(comp, at, false, false, PickBy::Keys);
+                // The field Tab left is gone, so the focus comes back to the collection, as past the last item.
+                self.ended_rename = true;
+                self.refocus = true;
             }
-            if self.can_rename_at(comp, at) && !(picks && comp.rename_tab(&key) == Some(RenameTab::Select)) {
-                self.begin_rename(comp, cx, at);
-            }
+            return;
+        };
+        self.move_lead(at, LeadSource::Keys);
+        self.reveal_with(layout, at);
+        if picks {
+            self.pick_by(comp, at, false, false, PickBy::Keys);
+        }
+        if tab != Some(RenameTab::Select) {
+            self.begin_rename(comp, cx, at);
         }
     }
 }
