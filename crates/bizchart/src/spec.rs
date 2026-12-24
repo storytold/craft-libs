@@ -7,6 +7,7 @@ use serde_json::{Map, Value};
 
 use crate::axes::Axes;
 use crate::format::{NumberFormat, NumberFormatWire, de_pct};
+use crate::line::LineStyle;
 use crate::points::Markers;
 use crate::waterfall::{StepRole, Waterfall, WaterfallColors};
 use crate::{Backdrop, ColorSpec, SPEC_VERSION};
@@ -15,7 +16,7 @@ use crate::{Backdrop, ColorSpec, SPEC_VERSION};
 ///
 /// Deserialising checks `v`: any version other than [`SPEC_VERSION`] is rejected with an error
 /// that names both versions. Missing optional fields take their defaults; a missing
-/// `labels.percent` defaults from `kind` (see [`LabelOptions`]).
+/// `labels.segments` or `labels.percent` defaults from `kind` (see [`LabelOptions`]).
 ///
 /// JSON keys this build does not know are kept in `extra` (here and in [`DataTable`],
 /// [`Series`], [`LabelOptions`] and [`StyleRef`]) and written back on save, so re-saving a spec
@@ -40,10 +41,11 @@ pub struct ChartSpec {
     pub labels: LabelOptions,
     /// Theme colour slots by series index. Default: accent1..accent6 cycling.
     pub style: StyleRef,
-    /// Which way the bars run, for the waterfalls, which have no bar kinds of their own. `None`
-    /// (the default) is the kind's own way: columns, except for the `*Bar` kinds. The other
-    /// kinds take their way from their name and ignore this. JSON `orientation`, `"columns"` or
-    /// `"bars"`, left out when `None`.
+    /// Which way the bars run, for the waterfalls and the line chart, which have no bar kinds of
+    /// their own; a line chart's lines run down the page as bars. `None` (the default) is the
+    /// kind's own way: columns, except for the `*Bar` kinds. The other kinds take their way from
+    /// their name and ignore this. JSON `orientation`, `"columns"` or `"bars"`, left out when
+    /// `None`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub orientation: Option<Orientation>,
     /// Flipped: the value axis runs the other way, so columns hang from the top and bars grow
@@ -63,8 +65,8 @@ pub struct ChartSpec {
     /// left out when it is the default.
     #[serde(default, skip_serializing_if = "Axes::is_default")]
     pub axes: Axes,
-    /// How a scatter or bubble chart's points are drawn; the other kinds ignore it. JSON `markers`,
-    /// left out when it is the default.
+    /// How a scatter or bubble chart's points are drawn, and how large a line chart's markers are;
+    /// the other kinds ignore it. JSON `markers`, left out when it is the default.
     #[serde(default, skip_serializing_if = "Markers::is_default")]
     pub markers: Markers,
     /// Where the data came from, when it is linked. Default: `None`.
@@ -99,18 +101,18 @@ impl ChartSpec {
         }
     }
 
-    /// The way the chart's bars run: [`ChartSpec::orientation`] for the waterfall kinds, else
-    /// (and when it is `None`) the kind's own.
+    /// The way the chart's bars run: [`ChartSpec::orientation`] for the waterfall kinds and the
+    /// line chart, else (and when it is `None`) the kind's own.
     pub fn effective_orientation(&self) -> Orientation {
         let own = if self.kind.is_bar() { Orientation::Bars } else { Orientation::Columns };
-        if self.kind.is_waterfall() { self.orientation.unwrap_or(own) } else { own }
+        if self.kind.is_waterfall() || self.kind.is_line() { self.orientation.unwrap_or(own) } else { own }
     }
 
     /// The JSON keys this build did not recognise, as paths: `"totals"`, `"labels.style"`,
-    /// `"labels.formatAbs.x"`, `"style.font"`, `"style.cells[0].outline"`,
-    /// `"style.waterfall.x"`, `"waterfall.x"`, `"waterfall.totals[0].x"`,
-    /// `"waterfall.ground[1].x"`, `"axes.y"`, `"axes.x.minor"`, `"markers.x"`, `"data.note"`,
-    /// `"data.series[1].unit"`. Empty for a spec this build fully understands: `data.widths`
+    /// `"labels.formatAbs.x"`, `"style.font"`, `"style.cells[0].outline"`, `"style.waterfall.x"`,
+    /// `"waterfall.x"`, `"waterfall.totals[0].x"`, `"waterfall.ground[1].x"`, `"axes.y"`,
+    /// `"axes.x.minor"`, `"markers.x"`, `"data.note"`, `"data.series[1].unit"`,
+    /// `"data.series[1].line.x"`. Empty for a spec this build fully understands: `data.widths`
     /// ([`DataTable::widths`]) and `data.groups` ([`DataTable::groups`]) are not among them.
     ///
     /// The keys are kept and written back on save, but this build cannot honour them, so an app
@@ -142,6 +144,7 @@ impl ChartSpec {
         keys.extend(self.data.extra.keys().filter(|k| !row(k)).map(|k| format!("data.{k}")));
         for (j, s) in self.data.series.iter().enumerate() {
             keys.extend(s.extra.keys().map(|k| format!("data.series[{j}].{k}")));
+            keys.extend(s.line.extra.keys().map(|k| format!("data.series[{j}].line.{k}")));
         }
         keys
     }
@@ -169,7 +172,8 @@ impl ChartSpec {
     /// the same name, or to the new name all its points were given.
     ///
     /// Unknown keys are kept too: where the new table, or a new series, has none, it takes the
-    /// old table's, or the old series' that it was matched with.
+    /// old table's, or the old series' that it was matched with. So is the look of a series' line
+    /// ([`Series::line`]) where the new series has the default.
     pub fn replace_data(&mut self, mut data: DataTable) {
         let names = |t: &DataTable| -> Vec<String> { t.series.iter().map(|s| s.name.clone()).collect() };
         let (old_s, new_s) = (names(&self.data), names(&data));
@@ -238,10 +242,14 @@ impl ChartSpec {
             data.set_groups(groups);
         }
         for (j, old) in self.data.series.iter_mut().enumerate() {
-            if let Some(new) = moved(&old_s, &new_s, j).and_then(|k| data.series.get_mut(k))
-                && new.extra.is_empty()
-            {
+            let Some(new) = moved(&old_s, &new_s, j).and_then(|k| data.series.get_mut(k)) else {
+                continue;
+            };
+            if new.extra.is_empty() {
                 new.extra = std::mem::take(&mut old.extra);
+            }
+            if new.line.is_default() {
+                new.line = std::mem::take(&mut old.line);
             }
         }
         self.data = data;
@@ -293,7 +301,7 @@ fn moved(old: &[String], new: &[String], i: usize) -> Option<usize> {
     renamed.then_some(i)
 }
 
-/// Chart kinds. This build lays out those up to [`Kind::Bubble`]; the rest are names it can read and
+/// Chart kinds. This build lays out those up to [`Kind::Line`]; the rest are names it can read and
 /// write, and [`crate::layout`] returns [`crate::LayoutError::UnsupportedKind`] for
 /// them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -333,7 +341,9 @@ pub enum Kind {
     Scatter,
     /// Bubble: a scatter chart whose markers are circles as large as the third series says.
     Bubble,
-    /// Line (not laid out yet).
+    /// Line: each series a line through its values, with a point in the middle of each category's
+    /// slot. With [`ChartSpec::orientation`] at [`Orientation::Bars`] the lines run down the page.
+    /// [`Series::line`] says how each one is drawn.
     Line,
     /// Stacked area (not laid out yet).
     StackedArea,
@@ -389,7 +399,13 @@ impl Kind {
                 | Kind::MekkoUnit
                 | Kind::Scatter
                 | Kind::Bubble
+                | Kind::Line
         )
+    }
+
+    /// True for the line chart, whose series are lines through their values rather than columns.
+    pub const fn is_line(self) -> bool {
+        matches!(self, Kind::Line)
     }
 
     /// True for the two kinds that draw a point for each category, at the values of the first series
@@ -419,7 +435,7 @@ impl Kind {
     }
 
     /// True for the kinds named as bars (`StackedBar`, `PercentBar`, `ClusteredBar`). A
-    /// waterfall runs as bars when [`ChartSpec::orientation`] says so; see
+    /// waterfall or a line chart runs as bars when [`ChartSpec::orientation`] says so; see
     /// [`ChartSpec::effective_orientation`].
     pub const fn is_bar(self) -> bool {
         matches!(self, Kind::StackedBar | Kind::PercentBar | Kind::ClusteredBar)
@@ -501,17 +517,22 @@ pub struct Series {
     /// Series name; no two series in a table may share one. It may hold line breaks, like a
     /// category name.
     pub name: String,
-    /// One value per category; `None` (JSON `null`) is an empty cell, drawn as 0 with no label.
+    /// One value per category; `None` (JSON `null`) is an empty cell, drawn as 0 with no label. A
+    /// line chart draws its line past it, unless [`LineStyle::missing`] says otherwise.
     pub values: Vec<Option<f64>>,
+    /// How the series is drawn in a line chart; the other kinds ignore it. JSON `line`, left out
+    /// when it is the default.
+    #[serde(default, skip_serializing_if = "LineStyle::is_default")]
+    pub line: LineStyle,
     /// Unknown JSON keys, kept for the next save. Must not repeat a field name above.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
 
 impl Series {
-    /// A series called `name`, with no unknown keys.
+    /// A series called `name`, with the usual line and no unknown keys.
     pub fn new(name: impl Into<String>, values: Vec<Option<f64>>) -> Self {
-        Self { name: name.into(), values, extra: Map::new() }
+        Self { name: name.into(), values, line: LineStyle::default(), extra: Map::new() }
     }
 }
 
@@ -582,7 +603,8 @@ pub enum Decoration {
     ///
     /// On a waterfall each column gets one beyond its end: a step column its net step (beyond
     /// its top when it rises, its bottom when it falls), a total column its total (beyond its
-    /// far end from 0), signed. A total alone in its column has that label anyway.
+    /// far end from 0), signed. A total alone in its column has that label anyway. A line chart
+    /// draws none.
     TotalLabels,
     /// Connectors between waterfall columns at the running level; see [`crate::Waterfall`]. The
     /// other kinds ignore it.
@@ -605,15 +627,17 @@ pub enum Decoration {
 
 /// How values are labelled.
 ///
-/// Defaults: `segments = true`, `decimals = 0`, `hide_zero = true`, `percent = true` for the
-/// 100% kinds, else `false`, `sum_to_total = false`, and the default number formats.
-/// [`Default`] cannot see the kind, so it gives `percent = false`; [`LabelOptions::for_kind`]
-/// and [`ChartSpec`]'s deserialiser apply the kind's default.
+/// Defaults: `segments = true` (`false` for a line chart), `decimals = 0`, `hide_zero = true`,
+/// `percent = true` for the 100% kinds, else `false`, `sum_to_total = false`, and the default
+/// number formats. [`Default`] cannot see the kind, so it gives `segments = true` and
+/// `percent = false`; [`LabelOptions::for_kind`] and [`ChartSpec`]'s deserialiser apply the kind's
+/// defaults.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct LabelOptions {
-    /// Label each segment with its value. When false and there is more than one series, the
-    /// series names are drawn instead. In a scatter or bubble chart, label each point with its name.
+    /// Label each segment with its value. When false and there is more than one series, the series
+    /// names are drawn instead. In a scatter or bubble chart, label each point with its name; in a
+    /// line chart, each point with its value, and the series names are drawn either way.
     pub segments: bool,
     /// Decimal places in labels, `0..=6`: a shorthand for both number formats, used where a
     /// format leaves its own `decimals` unset.
@@ -639,7 +663,8 @@ pub struct LabelOptions {
     /// Omit labels for values that are exactly zero.
     pub hide_zero: bool,
     /// Where series labels go when they are drawn (segment labels off, more than one series).
-    /// Default: [`SeriesLabelPlacement::Legend`].
+    /// Default: [`SeriesLabelPlacement::Legend`]. A line chart ignores it: each name is beside its
+    /// line's last point.
     pub series_labels: SeriesLabelPlacement,
     /// The number format of values: segment values and total labels. Default:
     /// [`NumberFormat::default`], which groups thousands and takes `decimals` from above. JSON
@@ -681,9 +706,10 @@ impl Default for LabelOptions {
 }
 
 impl LabelOptions {
-    /// The defaults for `kind`: as [`Default`], with `percent` true for the 100% kinds.
+    /// The defaults for `kind`: as [`Default`], with `percent` true for the 100% kinds, and the
+    /// points of a line chart not labelled.
     pub fn for_kind(kind: Kind) -> Self {
-        Self { percent: kind.is_percent(), ..Self::default() }
+        Self { segments: !kind.is_line(), percent: kind.is_percent(), ..Self::default() }
     }
 
     /// The format [`crate::layout`] passes to the [`crate::NumberFormatter`]: `format_pct` for
@@ -695,7 +721,8 @@ impl LabelOptions {
     }
 }
 
-/// Where series labels go. They sit in a band left of the plot for columns, above it for bars.
+/// Where series labels go, in every kind but the line chart. They sit in a band left of the plot
+/// for columns, above it for bars.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]

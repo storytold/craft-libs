@@ -1,10 +1,11 @@
-//! The layout: stacked, 100% and clustered charts and waterfalls, as columns and as bars, Mekkos, and
-//! scatter and bubble charts.
+//! The layout: stacked, 100% and clustered charts and waterfalls, as columns and as bars, Mekkos,
+//! scatter and bubble charts, and line charts.
 
 mod around;
 mod axis;
 mod draw;
 mod frame;
+mod lines;
 mod mirror;
 mod model;
 mod scatter;
@@ -18,7 +19,7 @@ use crate::spec::{ChartSpec, Decoration, Kind, Orientation, SegmentOrder};
 use crate::waterfall::StepRole;
 use crate::{
     Area, DisplayList, FormatProblem, LayoutError, MAX_CATEGORIES, MAX_DECIMALS, MAX_LABEL_SIZE, MAX_LABELS, MAX_SERIES, MIN_LABEL_SIZE,
-    NumberFormatter, SPEC_VERSION, TextMeasurer,
+    NumberFormatter, SPEC_VERSION, TextMeasurer, Warning,
 };
 
 /// The other order.
@@ -48,6 +49,8 @@ enum Mode {
     Clustered,
     /// The waterfall kinds: stacked steps floating at the running level, and totals.
     Waterfall,
+    /// A line for each series, through its values.
+    Line,
 }
 
 fn classify(spec: &ChartSpec) -> Option<(Orientation, Mode)> {
@@ -56,6 +59,7 @@ fn classify(spec: &ChartSpec) -> Option<(Orientation, Mode)> {
         Kind::PercentColumn | Kind::PercentBar | Kind::MekkoPercent => Mode::Percent,
         Kind::ClusteredColumn | Kind::ClusteredBar => Mode::Clustered,
         Kind::WaterfallBuildUp | Kind::WaterfallBuildDown => Mode::Waterfall,
+        Kind::Line => Mode::Line,
         _ => return None,
     };
     Some((spec.effective_orientation(), mode))
@@ -71,9 +75,9 @@ fn classify(spec: &ChartSpec) -> Option<(Orientation, Mode)> {
 /// duplicate names (categories, then series; a scatter or bubble chart's points may share a name), `labels.decimals`, the number formats
 /// (`format_abs`, then `format_pct`), `style.label_size`, the colours in `style.cells` and then
 /// `style.waterfall`'s up, down and total, label count, non-finite values, negative values in
-/// 100% charts and Mekkos, a unit Mekko's widths, and for a scatter or bubble chart its axes, its
-/// marker sizes, its groups and the series it needs. Then 0 categories or 0 series give an empty
-/// list.
+/// 100% charts and Mekkos, a unit Mekko's widths, for a scatter or bubble chart its axes, its
+/// marker sizes, its groups and the series it needs, and for a line chart its lines' widths and its
+/// marker size. Then 0 categories or 0 series give an empty list.
 ///
 /// Each segment's rectangle is filled as [`crate::StyleRef::segment_fill`] says: a colour set
 /// by hand ([`crate::Paint::Custom`]) or its series' accent ([`crate::Paint::Series`]).
@@ -81,8 +85,8 @@ fn classify(spec: &ChartSpec) -> Option<(Orientation, Mode)> {
 /// Values and totals are formatted with [`crate::LabelOptions::format_abs`], shares with
 /// [`crate::LabelOptions::format_pct`]; see [`crate::LabelOptions::number_format`].
 ///
-/// Of the decorations, this build draws [`Decoration::TotalLabels`], and for the waterfall kinds
-/// [`Decoration::Connectors`], and ignores the rest.
+/// Of the decorations, this build draws [`Decoration::TotalLabels`] (but not on a line chart), and
+/// for the waterfall kinds [`Decoration::Connectors`], and ignores the rest.
 ///
 /// **Waterfalls** ([`Kind::WaterfallBuildUp`], [`Kind::WaterfallBuildDown`]; see
 /// [`crate::Waterfall`] for the rules) run as columns or bars ([`ChartSpec::orientation`]),
@@ -113,6 +117,18 @@ fn classify(spec: &ChartSpec) -> Option<(Orientation, Mode)> {
 /// order, for one clear of the other labels, the other markers and the lines, and a name with no
 /// clear place takes the least bad one and is listed in [`DisplayList::crowded`]. Decorations are
 /// ignored.
+///
+/// **Line charts** ([`Kind::Line`]) draw each series as a line through its values, with a point in
+/// the middle of each category's slot; run as bars ([`ChartSpec::orientation`]) the lines run down
+/// the page. A line is a [`crate::Prim::Path`] in its series' colour, listed in
+/// [`DisplayList::lines`]; its markers ([`crate::Prim::Marker`]) follow it. [`crate::Series::line`]
+/// says how wide it is, whether it is dashed or smooth, what its markers are, and whether an empty
+/// cell is passed over or counts as 0. The lines share the scale the columns of a cluster would
+/// have, 0 included. Each series' name is level with its line's last point, beside the last
+/// category, whether or not the points are labelled. Points are labelled only when
+/// [`crate::LabelOptions::segments`] is on: each one's label goes close beside it, above or below
+/// where it can (right or left when the lines run down), on the side where it covers the least.
+/// With more than [`crate::MAX_POINT_LABELS`] labels there are none.
 ///
 /// Every label the chart calls for is drawn, whatever the room; fonts are never shrunk (the app
 /// measures every label at `style.label_size`). Where room runs out:
@@ -158,6 +174,7 @@ pub fn layout(
         order,
         division: slots::Division::of(spec)?,
         series_labels: wants_series_labels(spec),
+        margin: if mode == Mode::Line { lines::reach(spec) } else { 0.0 },
         format_abs: spec.labels.number_format(false),
         format_pct: spec.labels.number_format(true),
     };
@@ -174,6 +191,9 @@ pub fn layout(
         }
     }
     let mut labels = frame::measure_labels(spec, &model, &opts, fmt, measure);
+    if labels.points.too_many {
+        model.warnings.push(Warning::TooManyPointLabels);
+    }
     let plot = frame::fit(frame_w, frame_h, &mut labels, &opts, measure);
     let drawn = draw::draw(spec, &model, &opts, &labels, &plot, fmt, measure)?;
     let mut area = Area { x: plot.x, y: plot.y, w: plot.w, h: plot.h };
@@ -183,18 +203,21 @@ pub fn layout(
         along.prims(&mut prims, measure);
         area = along.area(area);
     }
-    Ok(DisplayList { prims, plot: Some(area), scale: None, x_scale: None, crowded: drawn.crowded, warnings: model.warnings })
+    Ok(DisplayList { prims, plot: Some(area), scale: None, x_scale: None, crowded: drawn.crowded, warnings: model.warnings, lines: drawn.lines })
 }
 
+/// Lines have no ends of columns for total labels to sit beyond.
 fn wants_totals(spec: &ChartSpec) -> bool {
-    spec.decorations.iter().any(|d| matches!(d, Decoration::TotalLabels))
+    !spec.kind.is_line() && spec.decorations.iter().any(|d| matches!(d, Decoration::TotalLabels))
 }
 
+/// Segment labels leave no room for the names beside a column, but a line's points do.
 fn wants_series_labels(spec: &ChartSpec) -> bool {
-    !spec.labels.segments && spec.data.series.len() > 1
+    (!spec.labels.segments || spec.kind.is_line()) && spec.data.series.len() > 1
 }
 
-/// Checks every limit; returns how to draw a kind that has columns, `None` for one that has points.
+/// Checks every limit; returns how to draw a kind that has a category axis, `None` for one whose
+/// points have two values.
 fn validate(spec: &ChartSpec, w: f64, h: f64) -> Result<Option<(Orientation, Mode)>, LayoutError> {
     if spec.v != SPEC_VERSION {
         return Err(LayoutError::UnsupportedVersion(spec.v));
@@ -271,6 +294,9 @@ fn validate(spec: &ChartSpec, w: f64, h: f64) -> Result<Option<(Orientation, Mod
     if spec.kind == Kind::MekkoUnit {
         data.widths()?;
     }
+    if spec.kind.is_line() {
+        check_lines(spec)?;
+    }
     Ok(columns)
 }
 
@@ -292,6 +318,14 @@ fn check_points(spec: &ChartSpec) -> Result<(), LayoutError> {
         return Err(LayoutError::MissingSeries { needs });
     }
     Ok(())
+}
+
+/// Checks what only a line chart has: its lines' widths, and its marker size.
+fn check_lines(spec: &ChartSpec) -> Result<(), LayoutError> {
+    if let Some(series) = spec.data.series.iter().position(|s| !s.line.is_valid()) {
+        return Err(LayoutError::BadLineWidth { series });
+    }
+    if spec.markers.is_valid() { Ok(()) } else { Err(LayoutError::BadMarkers) }
 }
 
 /// Checks that a 100% chart or a Mekko has no negative value: neither can show one.

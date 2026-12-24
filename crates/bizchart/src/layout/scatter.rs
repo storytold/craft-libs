@@ -5,7 +5,7 @@
 //! three series, the category is the point. Everywhere a series counts in the result it is the
 //! point's group.
 
-use super::around::{Ask, Field, Mark, Place, around, fits};
+use super::around::{Ask, Field, First, Mark, Place, around, fits};
 use super::axis::{Ticker, Ticks};
 use super::draw::{Bx, LABEL_GAP, finite, into_frame_at, overlapping};
 use super::frame::{MIN_PLOT_SHARE, lines, size_of, squeeze};
@@ -311,8 +311,8 @@ pub(super) fn chart(spec: &ChartSpec, frame: (f64, f64), fmt: &dyn NumberFormatt
     let Sheet { mut prims, lines, .. } = sheet;
 
     let (axes, taken): (Vec<Text>, Vec<Bx>) = axis_texts(&plot, &x, &y).into_iter().map(|t| t.settled(frame)).unzip();
-    let marks: Vec<Mark> = dots.iter().map(|d| Mark { x: plot.px(d.x), y: plot.py(d.y), r: d.reach() }).collect();
-    let field = Field { marks: &marks, labels: &taken, lines: &lines, frame };
+    let marks: Vec<Mark> = dots.iter().map(|d| Mark { x: plot.px(d.x), y: plot.py(d.y), r: d.reach(), solid: d.r > 0.0 }).collect();
+    let field = Field { marks: &marks, labels: &taken, lines: &lines, strokes: &[], frame, first: First::Right };
     let (mut texts, mut boxes): (Vec<Text>, Vec<Bx>) = names(spec, &dots, &field).into_iter().map(|t| t.settled(frame)).unzip();
     texts.extend(axes);
     boxes.extend(taken);
@@ -328,7 +328,7 @@ pub(super) fn chart(spec: &ChartSpec, frame: (f64, f64), fmt: &dyn NumberFormatt
     if prims.iter().any(|p| !finite(p)) {
         return Err(LayoutError::ValueTooLarge);
     }
-    Ok(DisplayList { prims, plot: Some(plot.area), scale: Some(plot.y.scale), x_scale: Some(plot.x.scale), crowded, warnings })
+    Ok(DisplayList { prims, plot: Some(plot.area), scale: Some(plot.y.scale), x_scale: Some(plot.x.scale), crowded, warnings, lines: Vec::new() })
 }
 
 /// A text to draw.
@@ -487,7 +487,7 @@ fn names(spec: &ChartSpec, dots: &[Dot], field: &Field<'_>) -> Vec<Text> {
     placed
         .filter_map(|(place, (mark, d, (text, size)))| {
             let (place, m) = (place?, field.marks.get(mark)?);
-            let (x, y) = anchored(&place);
+            let (x, y) = place.anchored();
             let paint = paint(&place, m, spec.style.segment_fill(d.group, d.category));
             Some(Text { text: text.clone(), size: *size, role: TextRole::SegmentLabel, paint, x, y, anchor: place.anchor, overhang: place.clash })
         })
@@ -499,18 +499,4 @@ fn paint(place: &Place, m: &Mark, fill: Backdrop) -> Paint {
     let b = place.at;
     let corners = [(b.x0, b.y0), (b.x1, b.y0), (b.x0, b.y1), (b.x1, b.y1)];
     if m.r > 0.0 && corners.iter().all(|&(x, y)| (x - m.x).hypot(y - m.y) <= m.r) { Paint::TextOn(fill) } else { Paint::Text }
-}
-
-/// The anchor point of a label in its place.
-fn anchored(place: &Place) -> (f64, f64) {
-    let b = place.at;
-    let (mid_x, mid_y) = ((b.x0 + b.x1) / 2.0, (b.y0 + b.y1) / 2.0);
-    match place.anchor {
-        Anchor::LeftCenter => (b.x0, mid_y),
-        Anchor::RightCenter => (b.x1, mid_y),
-        Anchor::TopCenter => (mid_x, b.y0),
-        Anchor::BottomCenter => (mid_x, b.y1),
-        Anchor::TopLeft => (b.x0, b.y0),
-        Anchor::Center => (mid_x, mid_y),
-    }
 }

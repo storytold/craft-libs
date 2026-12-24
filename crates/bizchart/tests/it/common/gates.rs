@@ -4,8 +4,8 @@
 
 use super::{CH_H, CH_W, Rng, fixture_3x3, fixture_9x4, table};
 use craft_bizchart::{
-    Anchor, ChartSpec, DataTable, Decoration, Edge, Ground, Kind, Orientation, Prim, Series, SeriesLabelPlacement, StepRounding, TextMeasurer,
-    TextRole, TotalCell, Waterfall,
+    Anchor, ChartSpec, DataTable, Decoration, Edge, Ground, Kind, MarkerShape, Missing, Orientation, Prim, Series, SeriesLabelPlacement,
+    StepRounding, TextMeasurer, TextRole, TotalCell, Waterfall,
 };
 
 /// The gates' frame sizes in points, from 60 × 300 to 960 × 540: tall and narrow, short and
@@ -233,7 +233,34 @@ pub fn catalogue_spec(kind: Kind, t: &Table, variant: Variant, font: f64) -> Opt
             s.labels.series_labels = SeriesLabelPlacement::Beside;
         }
     }
+    if kind.is_line() {
+        line_options(&mut s, variant);
+    }
     Some(s)
+}
+
+/// The looks of a line chart's series in `variant`: a plain line, a smooth one with markers and a
+/// dashed one that counts empty cells as 0, over and over; with thick lines and large markers beside
+/// shares, and markers alone without point labels.
+fn line_options(s: &mut ChartSpec, variant: Variant) {
+    let shapes = MarkerShape::ALL;
+    if variant == Variant::Shares {
+        s.markers.size = 14.0;
+    }
+    for (j, series) in s.data.series.iter_mut().enumerate() {
+        let line = &mut series.line;
+        line.smooth = j % 3 == 1;
+        line.marker = (j % 3 == 1).then(|| shapes[j % shapes.len()]);
+        line.dash = j % 3 == 2;
+        if j % 3 == 2 {
+            line.missing = Missing::Zero;
+        }
+        match variant {
+            Variant::Shares => (line.marker, line.width) = (Some(MarkerShape::Diamond), 4.0),
+            Variant::Beside => line.width = 0.0,
+            Variant::Values | Variant::Legend => {}
+        }
+    }
 }
 
 /// A unit Mekko's widths for `n` columns: 1 to 13 in an order that puts narrow columns beside wide

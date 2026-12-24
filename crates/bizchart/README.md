@@ -1,7 +1,7 @@
 # craft-bizchart
 
 Layout for business charts: stacked, 100% and clustered charts and waterfalls, as columns and as
-bars, Mekkos, and scatter and bubble charts, with segment labels, totals and series names.
+bars, Mekkos, scatter and bubble charts, and line charts, with segment labels, totals and series names.
 
 A `ChartSpec` (kind, categories × series data, label options, decorations) goes in. A display list
 of rectangles, lines, markers, paths and text anchors comes out, in points, with the origin at the
@@ -18,9 +18,9 @@ reference formatter an app can call so every app writes a chart's numbers alike.
 
 ## What it draws
 
-- Twelve kinds: `stackedColumn`, `stackedBar`, `percentColumn`, `percentBar`, `clusteredColumn`,
-  `clusteredBar`, `waterfallBuildUp`, `waterfallBuildDown`, `mekkoPercent`, `mekkoUnit`, `scatter` and
-  `bubble`. The other kinds can be read and written, and `layout` returns
+- Thirteen kinds: `stackedColumn`, `stackedBar`, `percentColumn`, `percentBar`, `clusteredColumn`,
+  `clusteredBar`, `waterfallBuildUp`, `waterfallBuildDown`, `mekkoPercent`, `mekkoUnit`, `scatter`,
+  `bubble` and `line`. The other kinds can be read and written, and `layout` returns
   `LayoutError::UnsupportedKind` for them.
 - Of the decorations, `totalLabels`, and `connectors` on waterfalls. The others are kept in the spec
   and not drawn yet.
@@ -56,6 +56,12 @@ reference formatter an app can call so every app writes a chart's numbers alike.
   was used. An axis is named after its series until it gets a title.
 - **Point names** go on their bubble when they fit on it, and otherwise beside their marker, where they
   cover no other marker or name. More than `MAX_POINT_LABELS` points show no names, with a warning.
+- **Line charts.** Each series is a line with a point in the middle of each category's slot; with
+  `orientation: "bars"` the lines run down the page. `series[].line` sets a line's width, whether it is
+  dashed or smooth (a smooth line never leaves the values it runs between), its markers, and whether an
+  empty cell is passed over or counts as 0. Each name is level with its line's last point. Points show
+  their values when `labels.segments` is on, clear of the lines and markers where there is room, and
+  up to `MAX_POINT_LABELS` of them. `DisplayList::lines` says which path is which series'.
 - **Labels are never dropped or shrunk.** A segment label too big for its segment stays centred on
   it, on a box in the segment's colour. A category name wider than its slot wraps at spaces down to
   its longest word. The plot keeps at least a third of the frame. Every label stays inside the

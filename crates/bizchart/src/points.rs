@@ -13,7 +13,7 @@ use serde_json::{Map, Value};
 use crate::spec::{ChartSpec, DataTable, ExtraRow, Kind};
 use crate::{LayoutError, Seg};
 
-/// The most point labels a scatter or bubble chart draws: with more points than this none is
+/// The most point labels a scatter, bubble or line chart draws: with more than this none is
 /// labelled ([`crate::Warning::TooManyPointLabels`]).
 pub const MAX_POINT_LABELS: usize = 300;
 /// The largest marker ([`Markers::size`]), in points.
@@ -26,13 +26,14 @@ pub const MAX_BUBBLE_SHARE: f64 = 0.5;
 /// within 0.03 %.
 const ARC: f64 = 0.552_284_749_830_793_6;
 
-/// How the points of a scatter or bubble chart are drawn. The other kinds ignore it.
+/// How the points of a scatter or bubble chart are drawn, and how large the markers of a line
+/// chart's points are. The other kinds ignore it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Markers {
-    /// A scatter chart's marker size, in points: a circle's diameter; the other shapes are scaled
-    /// to cover the same area ([`MarkerShape::side`]). 0 draws no markers, and centres each label
-    /// on its point. In `0..=`[`MAX_MARKER_PT`]. Default: 7.
+    /// A scatter or line chart's marker size, in points: a circle's diameter; the other shapes are
+    /// scaled to cover the same area ([`MarkerShape::side`]). 0 draws no markers, and centres each
+    /// label of a scatter chart on its point. In `0..=`[`MAX_MARKER_PT`]. Default: 7.
     pub size: f64,
     /// The largest bubble's diameter, as a share of the frame's shorter side. Above 0 and at
     /// most [`MAX_BUBBLE_SHARE`]. Default: 0.2.
@@ -95,8 +96,10 @@ impl SizeBy {
 }
 
 /// The shape of a point's marker. A scatter chart's groups take them in this order, over and
-/// over; a bubble is always a circle.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+/// over; a bubble is always a circle; a line chart's series have the one they are given
+/// ([`crate::LineStyle::marker`], JSON `"circle"`, `"square"`, `"diamond"` or `"triangle"`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub enum MarkerShape {
     /// A circle.
     Circle,

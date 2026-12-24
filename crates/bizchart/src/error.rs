@@ -89,6 +89,12 @@ pub enum LayoutError {
     },
     /// The marker or bubble size (`markers`) is out of range: see [`crate::Markers`].
     BadMarkers,
+    /// The width of `series`' line in a line chart ([`crate::LineStyle::width`]) is not finite, or
+    /// is outside `0..=`[`crate::MAX_LINE_PT`].
+    BadLineWidth {
+        /// Series index.
+        series: usize,
+    },
     /// The range or the step of a scatter or bubble chart's axis is not finite, its `min` is not
     /// below its `max`, or its step is not above 0.
     BadAxisRange,
@@ -169,6 +175,7 @@ impl fmt::Display for LayoutError {
                 crate::MAX_MARKER_PT,
                 crate::MAX_BUBBLE_SHARE
             ),
+            Self::BadLineWidth { series } => write!(f, "the line of series {series} needs a width in 0..={} pt", crate::MAX_LINE_PT),
             Self::BadAxisRange => write!(f, "an axis needs a finite min below a finite max and a step above 0"),
             Self::UnsupportedKind(kind) => {
                 write!(f, "chart kind {kind:?} is not supported by this build")

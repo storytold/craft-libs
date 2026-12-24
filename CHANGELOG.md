@@ -4,6 +4,17 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-bizchart: line charts
+
+- `layout` draws `Kind::Line`: a line for each series through its values (`Prim::Path`), named level with its last point.
+  With `ChartSpec::orientation` at `Orientation::Bars` the lines run down the page.
+- `Series::line` (`LineStyle`) sets a line's width, dashes, smoothing and markers, and what an empty cell is (`Missing`).
+  A width a line can't have is `LayoutError::BadLineWidth`.
+- `DisplayList::lines` and `DisplayList::line_at` say which path is which series', and the category of each of its points.
+- A new line chart labels no points; with `LabelOptions::segments` on, each point's value goes close beside it, up to
+  `MAX_POINT_LABELS` of them.
+- `MarkerShape` can be read from and written to JSON.
+
 ### craft-bizchart: scatter and bubble charts
 
 - `layout` draws `Kind::Scatter` and `Kind::Bubble`: a marker for each point (`Prim::Marker`, `ChartSpec::markers`), with

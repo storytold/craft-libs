@@ -2,7 +2,8 @@
 //!
 //! Every kind laid out as stacks or clusters goes over every spec of the catalogue in
 //! `common/gates.rs` at each of 8 frame sizes from 60 × 300 to 960 × 540 pt and each of 7 label
-//! font sizes from 6 to 32 pt, and so do both Mekko kinds; both waterfall kinds do the same with the waterfall catalogue in
+//! font sizes from 6 to 32 pt, and so do both Mekko kinds and line charts, whose lines run across and
+//! down; both waterfall kinds do the same with the waterfall catalogue in
 //! each of their four orientations (column, flipped column, bar, flipped bar). Text is measured
 //! with [`Sized`], the shared test measurer scaled to the font size.
 //!
@@ -30,7 +31,9 @@ use crate::common::gates::{
 };
 use crate::common::waterfall::bars;
 use crate::common::{self, LAID_OUT, MEKKOS};
-use craft_bizchart::{ChartSpec, Decoration, DisplayList, Kind, Orientation, Prim, Separators, SeriesLabelPlacement, TextRole, layout};
+use craft_bizchart::{
+    ChartSpec, Decoration, DisplayList, Kind, Missing, Orientation, Prim, Separators, Series, SeriesLabelPlacement, TextRole, layout,
+};
 
 /// G1's tolerance in points.
 const G1_TOLERANCE: f64 = 0.5;
@@ -43,7 +46,8 @@ const FIT_EPS: f64 = 1e-9;
 #[derive(Clone, Debug)]
 struct Case {
     kind: Kind,
-    /// A waterfall's `orientation` and `flip`; `(None, false)` for the other kinds.
+    /// A waterfall's `orientation` and `flip`, and a line chart's `orientation`; `(None, false)` for
+    /// the other kinds.
     orientation: Option<Orientation>,
     flip: bool,
     table: &'static str,
@@ -54,9 +58,9 @@ struct Case {
 }
 
 impl Case {
-    /// The kind, and a waterfall's orientation: "WaterfallBuildUp flipped bars".
+    /// The kind, and a waterfall's or a line chart's orientation: "WaterfallBuildUp flipped bars".
     fn shape(&self) -> String {
-        if !self.kind.is_waterfall() {
+        if !(self.kind.is_waterfall() || self.kind.is_line()) {
             return format!("{:?}", self.kind);
         }
         let flip = if self.flip { " flipped" } else { "" };
@@ -226,9 +230,17 @@ fn items(dl: &DisplayList, measure: &Sized) -> Vec<Item> {
                 Prim::Marker { .. } => What::Marker,
                 Prim::Text { role, text, .. } => What::Text(*role, text.clone()),
             },
-            b: prim_box(p, measure),
+            b: match p {
+                // A line's stroke lies half outside its path.
+                Prim::Path { stroke: Some(s), .. } => grown(prim_box(p, measure), s.width / 2.0),
+                _ => prim_box(p, measure),
+            },
         })
         .collect()
+}
+
+fn grown(b: Bx, by: f64) -> Bx {
+    Bx { x0: b.x0 - by, y0: b.y0 - by, x1: b.x1 + by, y1: b.y1 + by }
 }
 
 fn inside(case: &Case, b: &Bx) -> bool {
@@ -270,7 +282,7 @@ fn has_cause(ctx: &Ctx, i: &Item, labels: &[&Item]) -> bool {
                 let share = slot_shares(ctx.spec)[nth];
                 if bars { h > p.h * share + FIT_EPS } else { w > p.w * share + FIT_EPS }
             }
-            Some(TextRole::SeriesLabel) if ctx.spec.labels.series_labels == SeriesLabelPlacement::Legend => {
+            Some(TextRole::SeriesLabel) if ctx.spec.labels.series_labels == SeriesLabelPlacement::Legend && !ctx.spec.kind.is_line() => {
                 if bars {
                     w > p.w / n_ser + FIT_EPS
                 } else {
@@ -280,7 +292,9 @@ fn has_cause(ctx: &Ctx, i: &Item, labels: &[&Item]) -> bool {
             _ => false,
         }
     });
-    boxed(ctx, i) || overlaps || flush || long
+    // A line chart's point label with no place clear of the markers.
+    let covers = i.what.role() == Some(TextRole::SegmentLabel) && ctx.items.iter().any(|m| m.what == What::Marker && meets(&m.b, &b, FIT_EPS));
+    boxed(ctx, i) || overlaps || flush || long || covers
 }
 
 fn g2(ctx: &Ctx) -> Vec<Breach> {
@@ -324,7 +338,12 @@ fn wanted(spec: &ChartSpec) -> Vec<(TextRole, usize)> {
         // Shares need a category total that is not 0.
         let n = (0..n_cat).filter(|&i| !spec.labels.percent || cells(i).sum::<f64>() != 0.0).map(segments).sum();
         out.push((TextRole::SegmentLabel, n));
-    } else if d.series.len() > 1 {
+    }
+    if spec.kind.is_line() {
+        // Beside the end of each line that has a point, whatever the points' labels.
+        let drawn = |s: &&Series| s.line.missing == Missing::Zero || s.values.iter().any(Option::is_some);
+        out.push((TextRole::SeriesLabel, if d.series.len() > 1 { d.series.iter().filter(drawn).count() } else { 0 }));
+    } else if !spec.labels.segments && d.series.len() > 1 {
         let n = match spec.labels.series_labels {
             SeriesLabelPlacement::Legend => d.series.len(),
             _ => segments(0),
@@ -332,7 +351,7 @@ fn wanted(spec: &ChartSpec) -> Vec<(TextRole, usize)> {
         out.push((TextRole::SeriesLabel, n));
     }
     if spec.decorations.contains(&Decoration::TotalLabels) {
-        out.push((TextRole::TotalLabel, n_cat));
+        out.push((TextRole::TotalLabel, if spec.kind.is_line() { 0 } else { n_cat }));
     }
     out
 }
@@ -381,9 +400,10 @@ fn lay(case: &Case, spec: &ChartSpec) -> (DisplayList, Sized) {
 fn run_gate(gate: &str, exceptions: &[Exception], find: fn(&Ctx) -> Vec<Breach>) {
     let tables = tables();
     let wf_tables = waterfall_tables();
-    // Each kind, with a waterfall in each of its orientations.
+    // Each kind, with a waterfall in each of its orientations, and lines across and down.
     let upright = LAID_OUT.iter().chain(&MEKKOS);
-    let shapes = upright.map(|&k| (k, (None, false))).chain(WATERFALLS.iter().flat_map(|&k| ORIENTATIONS.iter().map(move |&o| (k, o))));
+    let lines = [None, Some(Orientation::Bars)].map(|o| (Kind::Line, (o, false)));
+    let shapes = upright.map(|&k| (k, (None, false))).chain(lines).chain(WATERFALLS.iter().flat_map(|&k| ORIENTATIONS.iter().map(move |&o| (k, o))));
     let mut tally: BTreeMap<String, Tally> = BTreeMap::new();
     let mut unexcused: Vec<(Case, Breach)> = Vec::new();
     for (kind, (orientation, flip)) in shapes {
@@ -397,7 +417,8 @@ fn run_gate(gate: &str, exceptions: &[Exception], find: fn(&Ctx) -> Vec<Breach>)
                             let spec = waterfall_spec(kind, wt, variant, (orientation, flip), font);
                             (wt.table.name, spec)
                         } else {
-                            (tables[t].name, catalogue_spec(kind, &tables[t], variant, font))
+                            let spec = catalogue_spec(kind, &tables[t], variant, font);
+                            (tables[t].name, spec.map(|s| ChartSpec { orientation, ..s }))
                         };
                         let Some(spec) = spec else {
                             continue;

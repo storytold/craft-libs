@@ -1,12 +1,14 @@
 //! Property test: random specs within the limits never panic, and a successful layout stays
 //! within `3 × categories × series + 2 × categories + series + 8` primitives, every coordinate
 //! finite, with its plot area inside the frame and every segment inside the plot area. Random
-//! scatter and bubble charts keep their markers' centres in the plot. Fixed seed 8812.
+//! scatter and bubble charts keep their markers' centres in the plot, and random line charts their
+//! lines. Fixed seed 8812.
 
 use crate::common::{Fmt, LAID_OUT, MEKKOS, POINTS, prim_bound};
 use craft_bizchart::{
-    AxisSide, CellStyle, ChartSpec, ColorSpec, DataTable, Decoration, LabelOptions, LayoutError, NegativeStyle, NumberFormat, NumberFormatter, Paint,
-    Prim, Rgb, Separators, Series, SeriesLabelPlacement, SignStyle, TextMeasurer, TextRole, ThemeColor, ValueAxis, layout,
+    AxisSide, CellStyle, ChartSpec, ColorSpec, DataTable, Decoration, Kind, LabelOptions, LayoutError, LineStyle, MarkerShape, Missing,
+    NegativeStyle, NumberFormat, NumberFormatter, Orientation, Paint, Prim, Rgb, Seg, Separators, Series, SeriesLabelPlacement, SignStyle,
+    TextMeasurer, TextRole, ThemeColor, ValueAxis, layout,
 };
 use proptest::prelude::*;
 use proptest::test_runner::RngSeed;
@@ -160,6 +162,22 @@ fn spec() -> impl Strategy<Value = ChartSpec> {
         })
 }
 
+/// A line chart of a random spec's data and options, with a random look for each line.
+fn lines() -> impl Strategy<Value = ChartSpec> {
+    let shapes = prop::sample::select(MarkerShape::ALL.to_vec());
+    let look = (0.0_f64..=6.0, any::<bool>(), any::<bool>(), prop::option::of(shapes), any::<bool>());
+    (spec(), prop::collection::vec(look, 10), any::<bool>(), 0.0_f64..=72.0).prop_map(|(mut s, looks, bars, size)| {
+        s.kind = Kind::Line;
+        for (series, (width, dash, smooth, marker, zero)) in s.data.series.iter_mut().zip(looks) {
+            let missing = if zero { Missing::Zero } else { Missing::Bridge };
+            series.line = LineStyle { width, dash, smooth, marker, missing, ..LineStyle::default() };
+        }
+        s.orientation = bars.then_some(Orientation::Bars);
+        s.markers.size = size;
+        s
+    })
+}
+
 fn frame_side() -> impl Strategy<Value = f64> {
     prop_oneof![4 => 1.0_f64..2000.0, 1 => 1e-6_f64..1.0, 1 => 1e3_f64..1e9]
 }
@@ -251,6 +269,58 @@ proptest! {
                         | LayoutError::BadNumberFormat { .. }
                         | LayoutError::BadColor { .. }
                 ),
+                "unexpected {:?}", e
+            ),
+        }
+    }
+
+    /// Random line charts never panic; every number that comes out is finite; every line and marker is
+    /// in the plot, which is in the frame; and a line has a place for each of its categories.
+    #[test]
+    fn lines_never_panic_and_stay_in_the_plot(s in lines(), w in frame_side(), h in frame_side(), seed in any::<u8>()) {
+        let (n_cat, n_ser) = (s.data.categories.len(), s.data.series.len());
+        match layout(&s, w, h, &Fmt, &Wild(seed)) {
+            Ok(dl) => {
+                let Some(p) = dl.plot else {
+                    prop_assert!(n_cat == 0 || n_ser == 0);
+                    return Ok(());
+                };
+                let tol = |v: f64| 1e-9 * (1.0 + v.abs());
+                prop_assert!(p.w > 0.0 && p.h > 0.0);
+                prop_assert!(p.x >= -tol(w) && p.y >= -tol(h), "{:?}", p);
+                prop_assert!(p.right() <= w + tol(w) && p.bottom() <= h + tol(h), "{:?}", p);
+                let (tw, th) = (tol(p.w) + tol(p.x), tol(p.h) + tol(p.y));
+                let inside = |x: f64, y: f64| x >= p.x - tw && x <= p.right() + tw && y >= p.y - th && y <= p.bottom() + th;
+                let mut paths = 0;
+                for (k, prim) in dl.prims.iter().enumerate() {
+                    match prim {
+                        Prim::Path { d, .. } => {
+                            paths += 1;
+                            let line = dl.line_at(k);
+                            prop_assert!(line.is_some_and(|l| l.series < n_ser && l.categories.len() == d.len()));
+                            for seg in d {
+                                let on = match *seg {
+                                    Seg::MoveTo(x, y) | Seg::LineTo(x, y) => inside(x, y),
+                                    Seg::CubicTo(a, b, c, e, x, y) => inside(a, b) && inside(c, e) && inside(x, y),
+                                    _ => false,
+                                };
+                                prop_assert!(on, "{:?} of {:?} in {:?}", seg, d, p);
+                            }
+                        }
+                        Prim::Marker { x, y, size, series, category, .. } => {
+                            prop_assert!(size.is_finite() && *size >= 0.0 && *series < n_ser);
+                            prop_assert!(category.is_some_and(|i| i < n_cat) && inside(*x, *y), "{:?} {:?}", prim, p);
+                        }
+                        Prim::Line { x1, y1, x2, y2, .. } => prop_assert!([x1, y1, x2, y2].iter().all(|v| v.is_finite())),
+                        Prim::Text { x, y, text, .. } => prop_assert!(x.is_finite() && y.is_finite() && !text.contains('\r')),
+                        Prim::Rect { .. } => prop_assert!(false, "a rectangle in a chart of lines"),
+                    }
+                }
+                prop_assert_eq!(paths, dl.lines.len());
+                prop_assert!(dl.crowded.is_sorted());
+            }
+            Err(e) => prop_assert!(
+                matches!(e, LayoutError::ValueTooLarge | LayoutError::BadNumberFormat { .. } | LayoutError::BadColor { .. }),
                 "unexpected {:?}", e
             ),
         }

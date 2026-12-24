@@ -1,6 +1,7 @@
 //! Turns the value-space model into display-list primitives.
 
 use super::frame::{Labels, Options, Plot, SeriesLabel, lines, size_of};
+use super::lines::{Lines, Sheet};
 use super::model::Model;
 use super::spread::spread;
 use super::{Mode, Orientation};
@@ -8,7 +9,7 @@ use crate::spec::{ChartSpec, SegmentOrder, SeriesLabelPlacement};
 use std::collections::HashMap;
 
 use crate::waterfall::StepRole;
-use crate::{Anchor, Backdrop, LayoutError, NumberFormatter, Paint, Prim, Stroke, TextMeasurer, TextRole};
+use crate::{Anchor, Backdrop, LayoutError, LineRef, NumberFormatter, Paint, Prim, Seg, Stroke, TextMeasurer, TextRole};
 
 /// Gap between a bar and its total label, and between the plot and the category labels.
 pub(super) const LABEL_GAP: f64 = 4.0;
@@ -26,10 +27,11 @@ pub(super) const FIT_EPS: f64 = 1e-9;
 /// The grid that finds overlapping labels has at most this many cells a side.
 const MAX_GRID: usize = 128;
 
-/// The primitives, and the indices of the crowded labels among them.
+/// The primitives, the indices of the crowded labels among them, and a line chart's lines.
 pub(super) struct Drawn {
     pub prims: Vec<Prim>,
     pub crowded: Vec<usize>,
+    pub lines: Vec<LineRef>,
 }
 
 /// An axis-aligned box: left, top, right, bottom.
@@ -57,10 +59,11 @@ struct Placed {
     overhang: bool,
 }
 
-/// Emits, in order: segment rectangles, a waterfall's connectors, the zero line, segment labels
-/// (one too big for its segment right after its box), total labels, category labels, series
-/// labels. Segment labels are painted [`Paint::TextOn`] their segment's fill; every other label
-/// [`Paint::Text`]; lines [`Paint::Gridline`].
+/// Emits, in order: segment rectangles, a waterfall's connectors, the zero line, a line chart's
+/// lines (each followed by its markers), segment labels (one too big for its segment right after
+/// its box), total labels, category labels, series labels, a line chart's points' labels. Segment
+/// labels are painted [`Paint::TextOn`] their segment's fill; every other label [`Paint::Text`];
+/// lines [`Paint::Gridline`], but a series' line in its colour.
 ///
 /// Every label is drawn whatever the room: a segment label that does not fit inside its segment
 /// stays centred on it, on a box in the segment's fill; band labels keep their places even when
@@ -101,6 +104,7 @@ pub(super) fn draw(
     // A waterfall segment's role colour comes after its own cell's colour and before its
     // series' (see `StyleRef::step_fill`).
     let n_cells = spec.style.cells.len();
+    let series_fill = |series: usize| fills.get(&(series, None)).map_or(Backdrop::Series(series), |&k| Backdrop::Custom(k));
     let fill_of = |series: usize, category: usize, role: Option<StepRole>| {
         if let Some(&k) = fills.get(&(series, Some(category))) {
             return Backdrop::Custom(k);
@@ -108,21 +112,23 @@ pub(super) fn draw(
         if let Some(r) = role.filter(|r| spec.style.waterfall.get(*r).is_some()) {
             return Backdrop::Custom(n_cells.saturating_add(r.offset()));
         }
-        fills.get(&(series, None)).map_or(Backdrop::Series(series), |&k| Backdrop::Custom(k))
+        series_fill(series)
     };
 
     let mut prims = Vec::new();
     let mut placed: Vec<Placed> = Vec::new();
     // Segment labels wait for the zero line: (its box, the label, the label's box, overhangs).
     let mut segment_labels: Vec<(Option<Prim>, Prim, Bx, bool)> = Vec::new();
-    for (i, (col, slot)) in model.columns.iter().zip(&slots).enumerate() {
+    // A line chart has no bars.
+    let bars = if opts.mode == Mode::Line { &[][..] } else { &model.columns[..] };
+    for (i, (col, slot)) in bars.iter().zip(&slots).enumerate() {
         for seg in &col.segments {
             let (c0, cl) = match opts.mode {
                 Mode::Clustered => {
                     let sub = slot.bar_len / n_ser as f64;
                     (slot.bar + sub * seg.series as f64, sub)
                 }
-                Mode::Stacked | Mode::Percent | Mode::Waterfall => (slot.bar, slot.bar_len),
+                Mode::Stacked | Mode::Percent | Mode::Waterfall | Mode::Line => (slot.bar, slot.bar_len),
             };
             let (pa, pb) = (val_pos(seg.from), val_pos(seg.to));
             let (v0, vl) = (pa.min(pb), (pa - pb).abs());
@@ -180,6 +186,11 @@ pub(super) fn draw(
         });
     }
 
+    let point_fill = |series: usize, category: Option<usize>| category.map_or_else(|| series_fill(series), |i| fill_of(series, i, None));
+    let sheet = Sheet { spec, model, orientation: opts.orientation, slots: &slots, val_pos: &val_pos, fill: &point_fill };
+    let lines = if opts.mode == Mode::Line { Some(Lines::of(sheet)?) } else { None };
+    let line_refs = lines.as_ref().map_or_else(Vec::new, |l| l.draw(&mut prims));
+
     for (boxed, label, b, overhang) in segment_labels {
         prims.extend(boxed);
         placed.push(Placed { index: prims.len(), b, overhang });
@@ -230,7 +241,7 @@ pub(super) fn draw(
                 // a bar; reversed, at the bottom and the right. Clusters list series 0 first: at
                 // the top for columns, at the left for bars.
                 let first_at_start = match opts.mode {
-                    Mode::Clustered => true,
+                    Mode::Clustered | Mode::Line => true,
                     Mode::Stacked | Mode::Percent | Mode::Waterfall => opts.order == SegmentOrder::Sheet,
                 };
                 for label in &labels.series {
@@ -252,18 +263,19 @@ pub(super) fn draw(
                 }
             }
             SeriesLabelPlacement::Beside => {
-                // Centred on each series' segment in the first category, along the band's axis
-                // (y for columns, x for bars), then pushed apart where they would overlap.
+                // Centred on each series' segment in the first category, or on the last point of
+                // its line, along the band's axis (y for columns, x for bars), then pushed apart
+                // where they would overlap.
                 let first = model.columns.first();
-                let mut items: Vec<(f64, f64, &SeriesLabel)> = labels
-                    .series
-                    .iter()
-                    .filter_map(|l| {
-                        let seg = first?.segments.iter().find(|s| s.series == l.series)?;
-                        let mid = val_pos((seg.from + seg.to) / 2.0);
-                        Some((mid, if columns { l.h } else { l.w }, l))
-                    })
-                    .collect();
+                let beside = |series: usize| {
+                    if let Some(lines) = &lines {
+                        return lines.end(series);
+                    }
+                    let seg = first?.segments.iter().find(|s| s.series == series)?;
+                    Some(val_pos((seg.from + seg.to) / 2.0))
+                };
+                let mut items: Vec<(f64, f64, &SeriesLabel)> =
+                    labels.series.iter().filter_map(|l| Some((beside(l.series)?, if columns { l.h } else { l.w }, l))).collect();
                 // Axis order. Segments in a stack never share a centre; equal centres (equal
                 // clustered values) keep series order, as the sort is stable.
                 items.sort_by(|a, b| a.0.total_cmp(&b.0));
@@ -274,12 +286,15 @@ pub(super) fn draw(
                 let mut out: Vec<(usize, f64, &SeriesLabel)> = items.iter().zip(centres).map(|(&(_, _, l), p)| (l.series, p, l)).collect();
                 out.sort_by_key(|o| o.0);
                 for (_, p, l) in out {
-                    let (x, y, anchor) =
-                        if columns { (plot.x - SERIES_GAP, p, Anchor::RightCenter) } else { (p, plot.y - SERIES_GAP, Anchor::BottomCenter) };
+                    let (x, y, anchor) = name_at(plot, columns, lines.is_some(), p);
                     band_label(x, y, anchor, (l.w, l.h), &l.text, TextRole::SeriesLabel, false, &mut prims);
                 }
             }
         }
+    }
+
+    if let Some(lines) = &lines {
+        point_labels(lines, labels, plot, &mut prims, &mut placed);
     }
 
     // Every input was checked, so this cannot trigger; it keeps a non-finite coordinate from
@@ -289,7 +304,29 @@ pub(super) fn draw(
     }
     let boxes: Vec<Bx> = placed.iter().map(|p| p.b).collect();
     let crowded = placed.iter().zip(overlapping(&boxes)).filter(|(p, overlaps)| p.overhang || *overlaps).map(|(p, _)| p.index).collect();
-    Ok(Drawn { prims, crowded })
+    Ok(Drawn { prims, crowded, lines: line_refs })
+}
+
+/// Where a series' name goes beside the plot, `p` along its band: next to the first category, or the
+/// last one for the name of a line (`last`).
+fn name_at(plot: &Plot, columns: bool, last: bool, p: f64) -> (f64, f64, Anchor) {
+    match (columns, last) {
+        (true, false) => (plot.x - SERIES_GAP, p, Anchor::RightCenter),
+        (true, true) => (plot.x + plot.w + SERIES_GAP, p, Anchor::LeftCenter),
+        (false, false) => (p, plot.y - SERIES_GAP, Anchor::BottomCenter),
+        (false, true) => (p, plot.y + plot.h + SERIES_GAP, Anchor::TopCenter),
+    }
+}
+
+/// Draws the labels of a line chart's points, among those already `placed`.
+fn point_labels(lines: &Lines<'_>, labels: &Labels, plot: &Plot, prims: &mut Vec<Prim>, placed: &mut Vec<Placed>) {
+    let frame = (plot.frame_w, plot.frame_h);
+    let taken: Vec<Bx> = placed.iter().map(|p| p.b).collect();
+    for t in lines.labels(&labels.points.all, &taken, frame) {
+        let (x, y, b, moved) = into_frame_at(t.x, t.y, t.anchor, t.size, frame);
+        placed.push(Placed { index: prims.len(), b, overhang: t.clash || moved });
+        prims.push(Prim::Text { x, y, anchor: t.anchor, text: t.text.to_owned(), role: TextRole::SegmentLabel, paint: Paint::Text });
+    }
 }
 
 /// Centres for labels of `sizes`, in order along a band `len` long that cannot hold them all:
@@ -416,6 +453,11 @@ pub(super) fn finite(p: &Prim) -> bool {
         Prim::Line { x1, y1, x2, y2, .. } => [x1, y1, x2, y2].iter().all(|v| v.is_finite()),
         Prim::Text { x, y, .. } => x.is_finite() && y.is_finite(),
         Prim::Marker { x, y, size, .. } => [x, y, size].iter().all(|v| v.is_finite()),
-        Prim::Path { .. } => true,
+        Prim::Path { d, .. } => d.iter().all(|s| match *s {
+            Seg::MoveTo(x, y) | Seg::LineTo(x, y) => x.is_finite() && y.is_finite(),
+            Seg::QuadTo(a, b, x, y) => [a, b, x, y].iter().all(|v| v.is_finite()),
+            Seg::CubicTo(a, b, c, e, x, y) => [a, b, c, e, x, y].iter().all(|v| v.is_finite()),
+            Seg::Close => true,
+        }),
     }
 }

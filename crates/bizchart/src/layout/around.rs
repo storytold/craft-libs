@@ -1,11 +1,11 @@
-//! Finds each point's label a place around its marker.
+//! Finds each point's label a place around its marker, or beside its line.
 //!
 //! A label is tried in the same places in the same order: on its marker, when it fits there; then
-//! close beside it, right, left, above and below, and at the four corners. Each place costs a
-//! little more than the one before, and much more where it covers another label, another marker or
-//! a line. The labels take their cheapest places in turn, then each may move while that makes the
-//! chart cheaper, for a few rounds. Nothing here is random or timed, so the same chart is always
-//! laid out the same.
+//! close beside it, right, left, above and below, and at the four corners (or above and below
+//! first, and right and left last: [`First`]). Each place costs a little more than the one before,
+//! and much more where it covers another label, another marker or a line. The labels take their
+//! cheapest places in turn, then each may move while that makes the chart cheaper, for a few
+//! rounds. Nothing here is random or timed, so the same chart is always laid out the same.
 
 use super::draw::{Bx, FIT_EPS};
 use crate::Anchor;
@@ -25,6 +25,9 @@ const MARKER_COST: f64 = 2.0;
 const LEAVE_COST: f64 = 30.0;
 /// What lying across a line costs, and a square point of the (1 pt) line.
 const LINE_COST: (f64, f64) = (3.0, 1.0);
+/// What lying across a square of a data line costs, and a square point of it: enough to take the
+/// other side of the point rather than be struck through.
+const STROKE_COST: (f64, f64) = (8.0, 2.0);
 /// What reaching out of the frame costs, and a point of it: more than anything inside.
 const OUT_COST: (f64, f64) = (1e6, 1e3);
 /// The most rounds in which labels may move to a cheaper place.
@@ -36,6 +39,17 @@ pub(super) struct Mark {
     pub x: f64,
     pub y: f64,
     pub r: f64,
+    /// There is something to cover: a marker, and not just a point of a line.
+    pub solid: bool,
+}
+
+/// Where a label is tried first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum First {
+    /// Beside its point: right, then left.
+    Right,
+    /// Above it, then below: a line that runs across leaves these free.
+    Above,
 }
 
 /// A label to place.
@@ -54,7 +68,10 @@ pub(super) struct Field<'a> {
     pub labels: &'a [Bx],
     /// Lines across the plot, as boxes 1 pt thick.
     pub lines: &'a [Bx],
+    /// The data's lines, as squares along them.
+    pub strokes: &'a [Bx],
     pub frame: (f64, f64),
+    pub first: First,
 }
 
 /// A place for a label.
@@ -68,6 +85,22 @@ pub(super) struct Place {
     pub clash: bool,
     /// What it costs whatever the other labels do.
     cost: f64,
+}
+
+impl Place {
+    /// The anchor point of a label in this place.
+    pub fn anchored(&self) -> (f64, f64) {
+        let b = self.at;
+        let (mid_x, mid_y) = ((b.x0 + b.x1) / 2.0, (b.y0 + b.y1) / 2.0);
+        match self.anchor {
+            Anchor::LeftCenter => (b.x0, mid_y),
+            Anchor::RightCenter => (b.x1, mid_y),
+            Anchor::TopCenter => (mid_x, b.y0),
+            Anchor::BottomCenter => (mid_x, b.y1),
+            Anchor::TopLeft => (b.x0, b.y0),
+            Anchor::Center => (mid_x, mid_y),
+        }
+    }
 }
 
 /// The area two boxes share; 0 when they only touch.
@@ -96,7 +129,7 @@ pub(super) fn fits(size: (f64, f64), r: f64) -> bool {
 }
 
 /// The places `ask`'s label may take around `m`, in the order they are tried.
-fn places(ask: &Ask, m: Mark) -> Vec<Place> {
+fn places(ask: &Ask, m: Mark, first: First) -> Vec<Place> {
     let (w, h) = ask.size;
     let place = |x0: f64, y0: f64, anchor, cost| Place { at: Bx::of_rect(x0, y0, w, h), anchor, clash: false, cost };
     let mut out = Vec::with_capacity(9);
@@ -112,7 +145,7 @@ fn places(ask: &Ask, m: Mark) -> Vec<Place> {
     let (above, below) = (m.y - off - h, m.y + off);
     let (east, west) = (m.x + slant, m.x - slant - w);
     let (north, south) = (m.y - slant - h, m.y + slant);
-    let ways = [
+    let mut ways = [
         (right, mid_y, Anchor::LeftCenter),
         (left, mid_y, Anchor::RightCenter),
         (mid_x, above, Anchor::BottomCenter),
@@ -122,37 +155,65 @@ fn places(ask: &Ask, m: Mark) -> Vec<Place> {
         (west, north, Anchor::RightCenter),
         (west, south, Anchor::RightCenter),
     ];
+    if first == First::Above {
+        // The two beside it go last.
+        ways.rotate_left(2);
+    }
     out.extend(ways.into_iter().enumerate().map(|(k, (x0, y0, anchor))| place(x0, y0, anchor, leave + k as f64 * TURN_COST)));
     out
 }
 
+/// The things that don't move which a label of one point may meet.
+struct Near {
+    labels: Vec<Bx>,
+    marks: Vec<Mark>,
+    lines: Vec<Bx>,
+    strokes: Vec<Bx>,
+    frame: (f64, f64),
+}
+
+impl Near {
+    /// Those of `field` that any of `places` around the marker `own` meets.
+    fn of(places: &[Place], own: usize, field: &Field<'_>) -> Self {
+        let reach = places.iter().map(|p| p.at).reduce(|a, b| Bx { x0: a.x0.min(b.x0), y0: a.y0.min(b.y0), x1: a.x1.max(b.x1), y1: a.y1.max(b.y1) });
+        let within = |list: &[Bx]| -> Vec<Bx> { list.iter().filter(|b| reach.is_some_and(|r| shared(&r, b) > 0.0)).copied().collect() };
+        let others = field.marks.iter().enumerate().filter(|(k, m)| *k != own && m.solid).map(|(_, m)| *m);
+        Self {
+            labels: within(field.labels),
+            marks: others.filter(|m| reach.is_some_and(|r| distance(&r, m.x, m.y) < m.r)).collect(),
+            lines: within(field.lines),
+            strokes: within(field.strokes),
+            frame: field.frame,
+        }
+    }
+}
+
 /// Adds to `p` what it costs among the things that don't move.
-fn weigh(p: &mut Place, own: usize, field: &Field<'_>) {
+fn weigh(p: &mut Place, near: &Near) {
     let b = p.at;
-    let (w, h) = field.frame;
+    let (w, h) = near.frame;
     let out = (-b.x0).max(0.0) + (-b.y0).max(0.0) + (b.x1 - w).max(0.0) + (b.y1 - h).max(0.0);
     if out > FIT_EPS {
         p.cost += OUT_COST.0 + OUT_COST.1 * out;
         p.clash = true;
     }
-    for other in field.labels {
+    for other in &near.labels {
         let cost = covering(&b, other);
         if cost > 0.0 {
             p.cost += cost;
             p.clash = true;
         }
     }
-    for (k, m) in field.marks.iter().enumerate() {
-        if k != own && m.r > 0.0 && distance(&b, m.x, m.y) < m.r {
+    for m in &near.marks {
+        if distance(&b, m.x, m.y) < m.r {
             let square = Bx::of_rect(m.x - m.r, m.y - m.r, 2.0 * m.r, 2.0 * m.r);
             p.cost += CLASH_COST + MARKER_COST * shared(&b, &square);
             p.clash = true;
         }
     }
-    for line in field.lines {
-        let area = shared(&b, line);
-        if area > 0.0 {
-            p.cost += LINE_COST.0 + LINE_COST.1 * area;
+    for (list, cost) in [(&near.lines, LINE_COST), (&near.strokes, STROKE_COST)] {
+        for area in list.iter().map(|line| shared(&b, line)).filter(|area| *area > 0.0) {
+            p.cost += cost.0 + cost.1 * area;
         }
     }
 }
@@ -165,9 +226,10 @@ pub(super) fn around(asks: &[Ask], field: &Field<'_>) -> Vec<Option<Place>> {
             let Some(m) = field.marks.get(a.mark) else {
                 return Vec::new();
             };
-            let mut all = places(a, *m);
+            let mut all = places(a, *m, field.first);
+            let near = Near::of(&all, a.mark, field);
             for p in &mut all {
-                weigh(p, a.mark, field);
+                weigh(p, &near);
             }
             // Cheapest first; equal ones in the order they are tried.
             all.sort_by(|a, b| a.cost.total_cmp(&b.cost));

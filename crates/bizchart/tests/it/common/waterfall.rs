@@ -53,7 +53,7 @@ pub struct Wf {
 
 /// Whether the chart runs as bars.
 pub fn bars(spec: &ChartSpec) -> bool {
-    if spec.kind.is_waterfall() {
+    if spec.kind.is_waterfall() || spec.kind.is_line() {
         spec.orientation == Some(Orientation::Bars)
     } else {
         matches!(spec.kind, Kind::StackedBar | Kind::PercentBar | Kind::ClusteredBar)

@@ -48,6 +48,7 @@ mod display;
 mod error;
 mod format;
 mod layout;
+mod line;
 mod points;
 mod round;
 mod spec;
@@ -55,10 +56,11 @@ mod waterfall;
 
 pub use axes::{Axes, AxisSide, MAX_TICKS, Scale, ValueAxis};
 pub use color::{BadRgb, ColorSpec, Rgb, ThemeColor, contrasting_text};
-pub use display::{Anchor, Area, Backdrop, DisplayList, Paint, Prim, Seg, Stroke, TextRole, Warning};
+pub use display::{Anchor, Area, Backdrop, DisplayList, LineRef, Paint, Prim, Seg, Stroke, TextRole, Warning};
 pub use error::LayoutError;
 pub use format::{FormatProblem, MAX_AFFIX_CHARS, MAX_MAGNITUDE, NegativeStyle, NumberFormat, Separators, SignStyle};
 pub use layout::layout;
+pub use line::{LINE_PT, LineStyle, MAX_LINE_PT, Missing};
 pub use points::{MAX_BUBBLE_SHARE, MAX_MARKER_PT, MAX_POINT_LABELS, MarkerShape, Markers, PointGroups, SizeBy};
 pub use round::round_preserving_total;
 pub use spec::{

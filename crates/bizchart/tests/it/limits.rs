@@ -197,7 +197,8 @@ fn unsupported_kinds() {
     for kind in Kind::ALL {
         let s = spec(kind, fixture_3x3());
         let r = layout(&s, 400.0, 300.0, &Fmt, &Measure);
-        if LAID_OUT.contains(&kind) || kind.is_waterfall() || kind.is_mekko() || kind.is_points() {
+        let columns = LAID_OUT.contains(&kind) || kind.is_waterfall() || kind.is_mekko();
+        if columns || kind.is_points() || kind.is_line() {
             assert!(kind.is_supported());
             assert!(r.is_ok(), "{kind:?}");
         } else {
@@ -248,6 +249,7 @@ fn errors_display_clearly() {
         (LayoutError::BadGroup { category: 3 }, "point 3"),
         (LayoutError::TooManyGroups, "100"),
         (LayoutError::BadMarkers, "72 pt"),
+        (LayoutError::BadLineWidth { series: 4 }, "line of series 4"),
         (LayoutError::BadAxisRange, "step above 0"),
         (LayoutError::UnsupportedKind(Kind::Gantt), "Gantt"),
         (LayoutError::UnsupportedVersion(2), "version 2"),

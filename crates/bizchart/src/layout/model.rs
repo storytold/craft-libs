@@ -4,7 +4,7 @@ use super::Mode;
 use crate::format::round_as_cells;
 use crate::spec::{ChartSpec, SegmentOrder};
 use crate::waterfall::StepRole;
-use crate::{LayoutError, Warning, round_preserving_total};
+use crate::{LayoutError, Missing, Warning, round_preserving_total};
 
 /// One drawn segment, in value units.
 pub(super) struct Segment {
@@ -33,7 +33,8 @@ pub(super) struct EndLabel {
 
 /// One category's column (or bar, or cluster).
 pub(super) struct Column {
-    /// Segments with a non-zero extent, in series order (whatever order they are stacked in).
+    /// Segments with a non-zero extent, in series order (whatever order they are stacked in); in a
+    /// line chart, every point of a line, 0 or not, ending at its value, those of empty cells last.
     pub segments: Vec<Segment>,
     /// The label beyond the column's end, if it has one: the total label (the signed sum of the
     /// category's values, `None` as 0), or a waterfall's total.
@@ -157,17 +158,22 @@ pub(super) fn build(spec: &ChartSpec, mode: Mode, order: SegmentOrder, share_dec
                 hi = if mode == Mode::Percent { 100.0 } else { hi.max(pos) };
                 ends = (neg, pos);
             }
-            Mode::Clustered => {
+            // A line's points are where a cluster's bars end.
+            Mode::Clustered | Mode::Line => {
+                let line = mode == Mode::Line;
                 let (mut bottom, mut top) = (0.0_f64, 0.0_f64);
                 for (k, &(series, v)) in cells.iter().enumerate() {
                     lo = lo.min(v);
                     hi = hi.max(v);
                     bottom = bottom.min(v);
                     top = top.max(v);
-                    if v != 0.0 {
+                    if v != 0.0 || line {
                         let label = label_for(k, v);
                         segments.push(Segment { series, from: 0.0, to: v, label, role: None });
                     }
+                }
+                if line {
+                    segments.extend(empty_points(spec, i));
                 }
                 ends = (bottom, top);
             }
@@ -184,6 +190,13 @@ pub(super) fn build(spec: &ChartSpec, mode: Mode, order: SegmentOrder, share_dec
         return Err(LayoutError::ValueTooLarge);
     }
     Ok(Model { columns, connectors: Vec::new(), warnings: Vec::new(), lo, hi })
+}
+
+/// The points at 0 of the lines that count an empty cell in category `i` as 0; they have no label.
+fn empty_points(spec: &ChartSpec, i: usize) -> impl Iterator<Item = Segment> + '_ {
+    let empty = move |s: &crate::Series| s.line.missing == Missing::Zero && s.values.get(i).copied().flatten().is_none();
+    let series = spec.data.series.iter().enumerate().filter(move |(_, s)| empty(s));
+    series.map(|(series, _)| Segment { series, from: 0.0, to: 0.0, label: None, role: None })
 }
 
 /// Stacks one column's `extents` (one per present cell, in series order) in `order`: for each,

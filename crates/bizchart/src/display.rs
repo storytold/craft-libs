@@ -5,9 +5,9 @@ use crate::{MarkerShape, Scale};
 /// What [`crate::layout`] produces: primitives in points, origin at the top left of the frame.
 ///
 /// Primitives come in drawing order: segment rectangles first, then a waterfall's connectors, the
-/// zero line and text; in a scatter or bubble chart the gridlines, the axes, the markers and then
-/// text. A segment label too big for its segment comes right after its box: a
-/// [`Prim::Rect`] with no series, in the segment's fill.
+/// zero line, a line chart's lines (each followed by its markers) and text; in a scatter or bubble
+/// chart the gridlines, the axes, the markers and then text. A segment label too big for its
+/// segment comes right after its box: a [`Prim::Rect`] with no series, in the segment's fill.
 ///
 /// Every label the chart calls for is drawn; none is hidden for want of room. A label that
 /// cannot have its own place is drawn anyway and listed in [`DisplayList::crowded`], so the app
@@ -39,6 +39,23 @@ pub struct DisplayList {
     /// What the layout could not do as the spec asks, though it drew the chart: an app shows
     /// these so the user can fix the spec. Empty when there is nothing to report.
     pub warnings: Vec<Warning>,
+    /// A line chart's lines, in series order: which [`Prim::Path`] is which series', and the
+    /// category of each of its points. Its markers are [`Prim::Marker`]s, which name their series
+    /// and category themselves. A series with no line isn't listed: one with a single point, or a
+    /// line 0 wide. Empty for the other kinds.
+    pub lines: Vec<LineRef>,
+}
+
+/// A line of a line chart.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LineRef {
+    /// Its series: with no category, what an app records its colour against.
+    pub series: usize,
+    /// Its path: an index into [`DisplayList::prims`].
+    pub prim: usize,
+    /// The categories of its points, in the order the line runs. The path has a segment for each:
+    /// it starts at the first point, and its `k`-th segment ends at the `k`-th.
+    pub categories: Vec<usize>,
 }
 
 /// Something the layout could not do as the spec asks, though it drew the chart.
@@ -89,8 +106,8 @@ pub enum Warning {
         /// The point.
         category: usize,
     },
-    /// A scatter or bubble chart has more than [`crate::MAX_POINT_LABELS`] points, so none is
-    /// labelled.
+    /// A scatter or bubble chart has more than [`crate::MAX_POINT_LABELS`] points, or a line chart
+    /// more labels of points, so none is labelled.
     TooManyPointLabels,
 }
 
@@ -98,6 +115,12 @@ impl DisplayList {
     /// Whether `prims[index]` is a crowded label (see [`DisplayList::crowded`]).
     pub fn is_crowded(&self, index: usize) -> bool {
         self.crowded.binary_search(&index).is_ok()
+    }
+
+    /// The line of a line chart that `prims[index]` is, if any (see [`DisplayList::lines`]).
+    pub fn line_at(&self, index: usize) -> Option<&LineRef> {
+        let k = self.lines.binary_search_by_key(&index, |l| l.prim).ok()?;
+        self.lines.get(k)
     }
 }
 
@@ -161,7 +184,7 @@ pub enum Prim {
         /// Stroke.
         stroke: Stroke,
     },
-    /// The marker of a point in a scatter or bubble chart.
+    /// The marker of a point in a scatter, bubble or line chart.
     Marker {
         /// Centre x.
         x: f64,
@@ -176,14 +199,14 @@ pub enum Prim {
         /// Outline, centred on the shape's edge: a bubble's, which keeps two that overlap apart.
         stroke: Option<Stroke>,
         /// The group its point is in ([`crate::PointGroups`]), which colours count as they count the
-        /// series of the other kinds.
+        /// series of the other kinds; in a line chart, its series.
         series: usize,
-        /// The point: with `series`, the cell an app records a hand recolour against (see
-        /// [`crate::StyleRef::set_fill`]). `None` for a marker that is no point's; this build draws
-        /// none.
+        /// The point (a line chart's category): with `series`, the cell an app records a hand
+        /// recolour against (see [`crate::StyleRef::set_fill`]). `None` for a marker that is no
+        /// point's; this build draws none.
         category: Option<usize>,
     },
-    /// A path of line and curve segments (used by later chart kinds).
+    /// A path of line and curve segments: a line chart's line ([`DisplayList::lines`]).
     Path {
         /// The segments.
         d: Vec<Seg>,
@@ -303,7 +326,7 @@ pub enum Anchor {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum TextRole {
-    /// A value inside a segment, or a point's name.
+    /// A value inside a segment or beside a line's point, or the name of a scatter chart's point.
     SegmentLabel,
     /// A column or bar total.
     TotalLabel,
