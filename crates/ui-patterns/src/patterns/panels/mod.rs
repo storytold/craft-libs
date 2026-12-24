@@ -1,5 +1,5 @@
 //! Panel and overlay patterns: `Panel`, `Inspector`, `HistoryPanel`, `EventsPanel`, `ModifierKeysPanel`, `CommandPalette` (a centred
-//! box, or in place under a search box through `PaletteFace::InPlace`) and `Tour`.
+//! box, in place under a search box through `PaletteFace::InPlace`, or docked in a panel through `PaletteFace::Docked`) and `Tour`.
 
 mod words;
 

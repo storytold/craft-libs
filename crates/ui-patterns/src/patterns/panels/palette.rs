@@ -1,5 +1,5 @@
-//! `CommandPalette` (24.4): a search over the app's commands, in one modal box near the window's top or in place under a
-//! search box.
+//! `CommandPalette` (24.4): a search over the app's commands, in one modal box near the window's top, in place under a
+//! search box, or docked in a panel.
 
 use super::words::PanelWords;
 
@@ -101,6 +101,9 @@ pub enum PaletteFace {
     Dialog,
     /// A search box where it is laid out (the title bar) that opens to the field and its results in place.
     InPlace,
+    /// The field over its results in the room the host gives it (a docked side panel): no layer, so the window beside
+    /// it stays in use.
+    Docked,
 }
 
 /// What a palette reports: its response, the command picked in this pass and how it closed.
@@ -128,7 +131,7 @@ impl crate::contract::Outcome for PaletteOutput {
     }
 }
 
-/// A search over the app's commands: a search field over the matching commands, in a centred modal box or in place.
+/// A search over the app's commands: a search field over the matching commands, in a centred modal box, in place or docked in a panel.
 ///
 /// - Entries: [`HelpEntry`]s, found by label, English label, menu path, command id or words and ranked by [`rank`]
 ///   over the app's [`SearchIndex`], at most [`RESULTS`] of them; the active result keeps the last row when a better
@@ -140,16 +143,21 @@ impl crate::contract::Outcome for PaletteOutput {
 ///   out, showing the `placeholder`; it opens to the field with the key focus in the pass that opens it and lists the
 ///   results in a popup under the field. The in-place field is the palette's face, so it is named by the palette's
 ///   `label`, closed and open; the dialog face's field, inside a box named `label`, keeps the generic search name.
+///   [`PaletteFace::Docked`] fills the room it is shown in with the field and, under it, the results, and shows nothing
+///   while `open` is false. It opens no layer and does not take the key focus: the window's keys stay the app's until
+///   the user goes to the field. The host's panel names it, so its field keeps the generic search name as well.
 /// - Width (dialog face): at least `least_width` ([`LeastWidth::Palette`] by default), so the box keeps its width as
 ///   the query changes its rows; at most 60% of the window's width, where a row wider than the box shortens its label.
 /// - Place (dialog face): centered across the window, with its top 15% of the window's height down, so the field stays
 ///   put while the query changes the rows; the box grows and shrinks downward, at most 70% of the window's height.
 /// - Empty query: with `suggested`, its heading and those commands; else the commands last run, newest first (the
 ///   `recents` binding), else the first entries.
+///   The docked face lists only `suggested` there, and without it no list.
 /// - Fallback: with `fallback`, a last row follows the matches of a query, or stands alone when nothing matches. Picking
 ///   it closes the palette and reports the query in the output's `fallback`; no command runs.
 /// - Keys: the field keeps the focus; Up, Down, Page Up, Page Down move the active row (Up and Down wrap at the ends),
-///   Enter picks it, Escape clears the query and, on an empty query, closes the box; a press outside closes it. The
+///   Enter picks it, Escape clears the query and, on an empty query, closes the box; a press outside closes it (the docked
+///   face stays open for both: its host closes it). The
 ///   number of results is announced politely.
 /// - Callout (dialog face): the control that shows the active row's command gets a ring and a box beside it; when the
 ///   control is out of view or under the palette, the footer names the entry's home instead. The footer also says why
@@ -157,7 +165,9 @@ impl crate::contract::Outcome for PaletteOutput {
 /// - Picking: the box closes, the command fires as `FireSource::Palette` (the app receives it as it receives a menu's)
 ///   and goes first in `recents`; [`CommandPalette::remember`] is the rule. The output's `picked` names it. Without a
 ///   binding the palette keeps `recents` for the session. The dialog face returns the focus to where it was before the
-///   palette opened; the in-place face leaves it where the host puts it after the popup closes.
+///   palette opened; the in-place face leaves it where the host puts it after the popup closes; the docked face
+///   gives it up before the command runs, so an edit command does not reach the search field. Its query stays for the
+///   next opening, bound or not.
 #[derive(Pattern, Props)]
 pub struct CommandPalette<'a> {
     label: Label,
@@ -174,7 +184,7 @@ pub struct CommandPalette<'a> {
     /// The commands last run, newest first.
     #[prop]
     recents: Bind<'a, Vec<CommandRef>>,
-    /// Where the search shows: a centred box or in place.
+    /// Where the search shows: a centred box, in place or docked.
     #[prop]
     face: PaletteFace,
     /// The in-place face's field look: [`FieldLook::Quiet`] is a bar's own field, with the window background
@@ -235,6 +245,7 @@ impl<'a> CommandPalette<'a> {
         match self.face {
             PaletteFace::Dialog => self.show_dialog(ui),
             PaletteFace::InPlace => self.show_in_place(ui),
+            PaletteFace::Docked => self.show_docked(ui),
         }
     }
 
@@ -460,6 +471,72 @@ impl<'a> CommandPalette<'a> {
         });
         PaletteOutput { response: shown.output, picked: chosen.picked, closed, fallback: chosen.fallback, refused: chosen.refused }
     }
+
+    fn show_docked(self, ui: &mut Ui) -> PaletteOutput {
+        let CommandPalette { label, entries, index, mut open, state: mut bound, uses, mut recents, look, placeholder, suggested, fallback, .. } =
+            self;
+        let ctx = ui.ctx().clone();
+        let words = Env::of(ui).words::<PanelWords>();
+        let list_id = ui.scope_id().with("palette-rows");
+        let never_used = |_: &CommandRef| 0;
+        let uses: &dyn Fn(&CommandRef) -> u32 = uses.unwrap_or(&never_used);
+        let hint: Label = placeholder.unwrap_or_else(|| words.palette_placeholder.clone());
+        let name: Arc<str> = Arc::from(label.as_str());
+        let mut chosen = Chosen::default();
+        let mut closed = None;
+        let response = Stack::new().fill().show(ui, |ui, cx| {
+            if !open.reborrow().read(cx).and_then(|held| held.same().copied()).unwrap_or(false) {
+                return;
+            }
+            let mut shared = match bound.as_mut() {
+                Some(bind) => bind.reborrow().read(cx).and_then(|value| value.same().cloned()).unwrap_or_default(),
+                None => cx.memory::<PaletteState>().clone(),
+            };
+            let before = shared.clone();
+            TextField::search(words.palette_search.clone(), Bind::bound(&mut shared.query))
+                .look(look)
+                .placeholder(hint.clone())
+                .drives(list_id)
+                .sizing(Sizing::FillWidth)
+                .show(ui);
+            if shared.query != before.query {
+                shared.selected = None;
+            }
+            if !shared.query.trim().is_empty() || suggested.is_some() {
+                let recent = recent_of(&mut recents, cx);
+                let input = RowsInput {
+                    ctx: &ctx,
+                    entries,
+                    index,
+                    uses,
+                    words: &words,
+                    list_id,
+                    suggested: suggested.as_ref(),
+                    fallback: fallback.as_ref(),
+                    recent: &recent,
+                    fill: true,
+                    callout: None,
+                };
+                let mut session = cx.memory::<Session>().clone();
+                chosen = show_rows(ui, &input, &mut session, &cx.env, &mut shared, bound.is_some()).0;
+                *cx.memory::<Session>() = session;
+                if chosen.picked.is_some() || chosen.fallback.is_some() {
+                    let _ = open.reborrow().write(cx, &EditEvent::set(Mixed::Same(true), false, Arc::clone(&name), None));
+                    closed = Some(CloseReason::Requested);
+                }
+                if chosen.picked.is_some() {
+                    // The field may hold the focus: an edit command must reach the window, not the search text.
+                    focus::release_keyboard(&ctx);
+                    run_pick(cx, &ctx, &chosen, &label, recent, &mut recents);
+                }
+            }
+            match bound.as_mut() {
+                Some(bind) => write_state(bind, cx, &label, before, shared),
+                None => *cx.memory::<PaletteState>() = shared,
+            }
+        });
+        PaletteOutput { response: response.output, picked: chosen.picked, closed, fallback: chosen.fallback, refused: chosen.refused }
+    }
 }
 
 /// Whether the in-place face was open in the pass before, so the pass that opens it is known.
@@ -474,7 +551,7 @@ struct Chosen {
     refused: Option<CommandRef>,
 }
 
-/// What the list body reads, the same for both faces.
+/// What the list body reads, the same for every face.
 struct RowsInput<'a> {
     ctx: &'a egui::Context,
     entries: &'a [HelpEntry],
@@ -628,11 +705,22 @@ fn conclude(
     recent: Vec<CommandRef>,
     recents: &mut Bind<'_, Vec<CommandRef>>,
 ) {
-    if chosen.fallback.is_some() {
+    if chosen.fallback.is_some() || chosen.picked.is_some() {
         cx.request_close();
     }
+    run_pick(cx, ctx, chosen, label, recent, recents);
+}
+
+/// Fires the picked command, if there is one, and puts it first in `recents`.
+fn run_pick(
+    cx: &mut BodyCx<'_>,
+    ctx: &egui::Context,
+    chosen: &Chosen,
+    label: &Label,
+    recent: Vec<CommandRef>,
+    recents: &mut Bind<'_, Vec<CommandRef>>,
+) {
     let Some(command) = &chosen.picked else { return };
-    cx.request_close();
     commands::fire_beneath(ctx, command.clone(), FireSource::Palette);
     let before = recent.clone();
     let mut after = recent;

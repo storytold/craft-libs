@@ -11,6 +11,7 @@ use craft_ui::popover::Popover;
 use craft_ui::runtime::commands::{self, CommandRef, CommandState, EditCommands, FireSource};
 use craft_ui::runtime::env::{Label, WordTemplate};
 use craft_ui::runtime::frame::take_output;
+use craft_ui::testing::focus::egui_focused;
 use craft_ui::testing::{Fixture, Registry, trial};
 use egui::{Key, Modifiers, Pos2, Ui, Vec2};
 use std::cell::{Cell, RefCell};
@@ -896,4 +897,31 @@ fn the_palette_width_follows_its_own_size_not_the_paragraph_line() {
     let wider = width(&[("size.palette.width", 640.0)]);
     assert!((short_paragraphs - standard).abs() <= 0.5, "a shorter paragraph line leaves the palette's width: {standard} then {short_paragraphs}");
     assert!(wider > standard + 100.0, "a wider palette size widens the box: {standard} then {wider}");
+}
+
+/// The docked face leaves the focus with the window and lists nothing until the user types; a pick closes it, takes the
+/// focus off the field and runs the command, and the query is there again at the next opening.
+#[trial]
+fn the_docked_face_takes_no_focus_lists_only_matches_and_keeps_its_query() {
+    let (mut fixture, open, picked, _) = faced(PaletteFace::Docked, trial_entries(), None, None, true);
+    fixture.settle();
+    assert!(fixture.by_role(Role::DIALOG).is_empty(), "no layer opens");
+    assert_eq!(egui_focused(fixture.ctx()), None, "opening leaves the focus where it was");
+    assert!(rows(&fixture).is_empty(), "an empty query lists nothing");
+
+    let field = fixture.by_role(Role::TEXT_INPUT)[0].rect.center();
+    fixture.click_at(field).settle();
+    fixture.type_text("Flip").settle();
+    assert!(rows(&fixture)[0].0.starts_with("Flip"));
+    let _ = take_output(fixture.ctx());
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(*picked.borrow(), Some(CommandRef::from(TrialCommand::Flip)));
+    assert!(!open.get(), "the pick closed the panel");
+    assert_eq!(egui_focused(fixture.ctx()), None, "the field gave the focus up");
+    let fired = take_output(fixture.ctx()).fired;
+    assert_eq!(fired.iter().filter(|fired| fired.command == CommandRef::from(TrialCommand::Flip)).count(), 1, "it ran once: {fired:?}");
+
+    open.set(true);
+    fixture.settle();
+    assert!(rows(&fixture)[0].0.starts_with("Flip"), "the query came back with its match");
 }
