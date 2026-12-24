@@ -25,6 +25,17 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `LinkRecord::validate` checks the day in `created` with jiff, because chrono is unmaintained (RUSTSEC-2026-0543). It
   accepts and rejects the same texts as before, a record is written as the same bytes, and the public API is the same.
 
+### craft-artcraft-account: ArtCraft sign-in and credits (new crate)
+
+- `ArtCraftAccount` signs a person in through the browser, checks a saved session, reads the credit balance and signs
+  out. It draws nothing and opens nothing. A sign-in is saved only after the person confirms whose account it is.
+- `SuiteStore` keeps the sign-in in the suite's shared account store, so one sign-in serves every Craft app. The account
+  cloud storage uses stays as it is. An app can keep the sign-in elsewhere with its own `SignInStore`.
+- A sign-in that is refused, canceled or not saved is ended on the server. When that fails, the app gets the session back
+  as a `StillOpen` and can try again.
+- `credit_notice` compares a balance with the price of a picture.
+- `craft::artcraft_account` behind the feature `artcraft-account`, which is off by default.
+
 ### craft-suite-account: each service keeps its own account in use
 
 - `Store::shared_for_service`, `Store::sign_in_for_service` and `Store::set_active_for_service` work with the account of
