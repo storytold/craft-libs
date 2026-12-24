@@ -1002,15 +1002,26 @@ mod hairline_viewport_tests {
     }
 
     fn page_hairline_pdf(page_width: &str, line_x: &str) -> Vec<u8> {
-        let body = format!("0 w 0 0 0 RG {line_x} 5 m {line_x} 35 l S");
-        let body = body.as_bytes();
-        let objs: Vec<Vec<u8>> = vec![
+        page_pdf(page_width, &format!("0 w 0 0 0 RG {line_x} 5 m {line_x} 35 l S"), "", &[])
+    }
+
+    /// A one-page PDF, 40 pt high, that draws `body` with `resources`. The `streams`, each the
+    /// entries of its dictionary and its content, are objects 5 and up.
+    fn page_pdf(page_width: &str, body: &str, resources: &str, streams: &[(&str, &str)]) -> Vec<u8> {
+        let stream = |entries: &str, content: &str| {
+            format!("<< {entries} /Length {} >>\nstream\n{content}\nendstream", content.len()).into_bytes()
+        };
+        let mut objs: Vec<Vec<u8>> = vec![
             b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
             b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
-            format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {page_width} 40] /Contents 4 0 R >>")
-                .into_bytes(),
-            [format!("<< /Length {} >>\nstream\n", body.len()).as_bytes(), body, b"\nendstream"].concat(),
+            format!(
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {page_width} 40] /Contents 4 0 R \
+                 /Resources << {resources} >> >>"
+            )
+            .into_bytes(),
+            stream("", body),
         ];
+        objs.extend(streams.iter().map(|(entries, content)| stream(entries, content)));
         let mut out = b"%PDF-1.4\n".to_vec();
         let mut offsets = Vec::with_capacity(objs.len());
         for (i, obj) in objs.iter().enumerate() {
@@ -1087,5 +1098,98 @@ mod hairline_viewport_tests {
         assert_eq!(full.width(), 130);
         let px = full.sample(129, 20);
         assert_ne!([px.r, px.g, px.b, px.a], [255, 255, 255, 255]);
+    }
+
+    /// The grey level of the pixels of row 20 of the page `pdf` draws on white.
+    fn middle_row(pdf: Vec<u8>) -> Vec<u8> {
+        let pdf = Pdf::new(pdf).unwrap();
+        let page = pdf.pages().get(0).expect("the fixture has one page");
+        let settings = RenderSettings { bg_color: WHITE, ..RenderSettings::default() };
+        let pixmap = render(page, &RenderCache::new(), &InterpreterSettings::default(), &settings);
+        (0..pixmap.width()).map(|x| pixmap.sample(x, 20).r).collect()
+    }
+
+    /// A hairline on the edge of a clip snaps onto the clip's own edge pixel: the pixel past it is
+    /// clipped away, and the line vanished. Once the clip is gone, the same line snaps as usual.
+    #[test]
+    fn a_hairline_on_a_clip_edge_stays_visible() {
+        let line = "0.1 w 10 0 m 10 40 l S";
+        let row = middle_row(page_pdf("40", &format!("q 0 0 10 40 re W n {line} Q"), "", &[]));
+        assert_eq!((row[8], row[9], row[10]), (255, 0, 255), "{row:?}");
+        let row = middle_row(page_pdf("40", &format!("q 10 0 20 40 re W n {line} Q"), "", &[]));
+        assert_eq!((row[9], row[10], row[11]), (255, 0, 255), "{row:?}");
+        let row = middle_row(page_pdf("40", &format!("q 0 0 10 40 re W n Q {line}"), "", &[]));
+        assert_eq!((row[9], row[10], row[11]), (255, 0, 255), "{row:?}");
+        // The inner of two clips that overlap ends at x = 10 as well.
+        let nested = format!("q 0 0 10 40 re W n 5 0 20 40 re W n {line} Q");
+        let row = middle_row(page_pdf("40", &nested, "", &[]));
+        assert_eq!((row[8], row[9], row[10]), (255, 0, 255), "{row:?}");
+    }
+
+    /// Snapping never costs a hairline much of the ink that a clip leaves it, wherever the clip's
+    /// edges and the line fall within their pixels.
+    #[test]
+    fn a_hairline_near_a_fractional_clip_edge_keeps_its_ink() {
+        for (x0, x1) in [(0.0, 10.05), (0.0, 9.7), (9.95, 30.0), (10.3, 30.0), (9.6, 10.0), (9.6, 10.02), (9.9, 10.4)] {
+            for step in 0..=20 {
+                let x = 9.0 + f64::from(step) * 0.1;
+                // The ink of the one-pixel line as given: a pixel's share of the line times its
+                // share of the clip, which is how the rasterizer applies an anti-aliased clip.
+                let share = |pixel: f64, from: f64, to: f64| ((pixel + 1.0).min(to) - pixel.max(from)).max(0.0);
+                let given: f64 =
+                    (0..40).map(f64::from).map(|p| share(p, x - 0.5, x + 0.5) * share(p, x0, x1)).sum();
+                // That smears a clip over its edge pixel; no more than this is truly inside it.
+                let given = given.min(((x + 0.5).min(x1) - (x - 0.5).max(x0)).max(0.0));
+                let body = format!("{x0} 0 {} 40 re W n 0.1 w {x} 0 m {x} 40 l S", x1 - x0);
+                let row = middle_row(page_pdf("40", &body, "", &[]));
+                let ink: f64 = row.iter().map(|v| f64::from(255 - v) / 255.0).sum();
+                assert!(ink > given - 0.05, "clip {x0}..{x1}, line at {x}: ink {ink} of {given}: {row:?}");
+            }
+        }
+    }
+
+    /// An isolated group that blends in `DeviceCMYK` is drawn on a canvas of its own, which ends
+    /// at the clip the group is painted through.
+    #[test]
+    fn a_hairline_in_a_cmyk_group_on_the_clip_edge_around_it_stays_visible() {
+        let row = middle_row(page_pdf(
+            "40",
+            "0 0 10 40 re W n /F0 Do",
+            "/XObject << /F0 5 0 R >>",
+            &[(
+                "/Type /XObject /Subtype /Form /BBox [0 0 40 40] \
+                 /Group << /S /Transparency /I true /CS /DeviceCMYK >>",
+                "0 0 0 1 K 0.1 w 10 0 m 10 40 l S",
+            )],
+        ));
+        assert!(row[9] < 128, "{row:?}");
+    }
+
+    /// A soft mask set inside a tiling-pattern cell is drawn on the cell's canvas, so its hairlines
+    /// keep to the cell's edges: a mask line on the cell's right edge snaps onto the cell's last
+    /// column instead of the next one, off the cell, where it vanished.
+    #[test]
+    fn a_soft_mask_hairline_on_a_pattern_cells_edge_stays_visible() {
+        // 10 pt cells filled black through a luminosity mask that is black (hides) except for a
+        // white 0.1 pt line down the cell's right edge.
+        let row = middle_row(page_pdf(
+            "40",
+            "/Pattern cs /P0 scn 0 0 40 40 re f",
+            "/Pattern << /P0 5 0 R >>",
+            &[
+                (
+                    "/Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 10 10] \
+                     /XStep 10 /YStep 10 \
+                     /Resources << /ExtGState << /G0 << /SMask << /S /Luminosity /G 6 0 R >> >> >> >>",
+                    "/G0 gs 0 0 0 rg 0 0 10 10 re f",
+                ),
+                (
+                    "/Type /XObject /Subtype /Form /BBox [0 0 10 10] \
+                     /Group << /S /Transparency /CS /DeviceGray >>",
+                    "1 G 0.1 w 10 0 m 10 10 l S",
+                ),
+            ],
+        ));
+        assert!(row.iter().any(|v| *v < 128), "the mask's edge hairline is drawn: {row:?}");
     }
 }

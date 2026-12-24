@@ -747,16 +747,21 @@ fn may_paint_canvas(
 /// so where its centre line runs along a pixel edge it covered the two pixels beside it by half
 /// each: thin lines of a drawing turned grey and blurred, and lines two pixels apart merged into
 /// one grey band, while a zoom step that put them on pixel centres showed them sharp. Snapped,
-/// every horizontal and vertical hairline covers one whole row or column at any zoom (what the
-/// PDF specification calls automatic stroke adjustment). Points on or within 0.01 px of the
+/// every horizontal and vertical hairline is one whole row or column wide at any zoom (what the
+/// PDF specification calls automatic stroke adjustment). Only the width is whole: the end points
+/// move to pixel centres too, so with butt caps a line's first and last pixels are half covered.
+/// Diagonal and curved hairlines stay anti-aliased. Points on or within 0.01 px of the
 /// visible device `bounds` edges snap onto the boundary pixel instead of being pushed outside it
 /// (e.g. a stroke along the right or bottom page edge), while genuine half-pixel overhangs stay
-/// unmoved so their partial coverage is kept. A curve's control points move with the end beside
-/// them, so its tangents keep their direction. Each point moves less than a pixel. A subpath
-/// that snapping would shrink to a single point keeps its own points: a stroke of no length with
-/// butt caps draws nothing, and a short stroke or small mark must still draw. `None` when the
-/// transform can't be inverted or a point isn't finite (the path is drawn as given).
-fn snap_hairline(path: &BezPath, transform: Affine, bounds: Rect) -> Option<BezPath> {
+/// unmoved so their partial coverage is kept. The edges of `clip`, the device box of the active
+/// clip, count the same way, at the whole pixels inside it; a coordinate that snapping would still
+/// leave with less of its pixel inside the clip than it had stays unmoved. A curve's control
+/// points move with the end beside them, so its tangents keep their direction. Each point moves
+/// less than a pixel. A subpath that snapping would shrink to a single point keeps its own points:
+/// a stroke of no length with butt caps draws nothing, and a short stroke or small mark must still
+/// draw. `None` when the transform can't be inverted or a point isn't finite (the path is drawn as
+/// given).
+fn snap_hairline(path: &BezPath, transform: Affine, bounds: Rect, clip: Rect) -> Option<BezPath> {
     let det = transform.determinant();
     if !det.is_finite() || det.abs() < 1e-12 {
         return None;
@@ -780,6 +785,18 @@ fn snap_hairline(path: &BezPath, transform: Affine, bounds: Rect) -> Option<BezP
         }
         c
     };
+    let whole = bounds.intersect(Rect::new(
+        (clip.x0 - BOUNDARY_EPS).ceil(),
+        (clip.y0 - BOUNDARY_EPS).ceil(),
+        (clip.x1 + BOUNDARY_EPS).floor(),
+        (clip.y1 + BOUNDARY_EPS).floor(),
+    ));
+    // `snap_axis`, unless the clip `from..to` then shows less of the one-pixel line than before.
+    let snap_in_clip = |v: f64, lo: f64, hi: f64, from: f64, to: f64| {
+        let shown = |v: f64| ((v + 0.5).min(to) - (v - 0.5).max(from)).max(0.0);
+        let c = snap_axis(v, lo, hi);
+        if shown(c) + BOUNDARY_EPS < shown(v) { v } else { c }
+    };
     // The current subpath, as given and snapped, and its on-curve points' pixel centres.
     let mut given: Vec<kurbo::PathEl> = Vec::new();
     let mut snapped: Vec<kurbo::PathEl> = Vec::new();
@@ -788,8 +805,8 @@ fn snap_hairline(path: &BezPath, transform: Affine, bounds: Rect) -> Option<BezP
     let offset = |p: Point, ends: &mut Vec<Point>| {
         let d = transform * p;
         let centre = Point::new(
-            snap_axis(d.x, bounds.x0, bounds.x1),
-            snap_axis(d.y, bounds.y0, bounds.y1),
+            snap_in_clip(d.x, whole.x0, whole.x1, clip.x0, clip.x1),
+            snap_in_clip(d.y, whole.y0, whole.y1, clip.y0, clip.y1),
         );
         ends.push(centre);
         centre - d
@@ -848,17 +865,16 @@ fn snap_hairline(path: &BezPath, transform: Affine, bounds: Rect) -> Option<BezP
 /// sides of a pixel edge move to centres a whole pixel apart, so a stroke of many tiny straddling
 /// segments grows by a pixel each. A pattern that fits `given` (checked in
 /// [`set_stroke_properties`]) could then cut `snapped` into more than [`MAX_DASHES_PER_STROKE`]
-/// pieces, so the pattern is checked again and `given`, which passed, is stroked instead.
+/// pieces, so the pattern is checked again and `given`, which passed, is stroked instead. A
+/// pattern that `given` did not pass either was dropped: the solid stroke is snapped.
 fn stroked_path<'a>(
     given: &'a BezPath,
     snapped: Option<&'a BezPath>,
     dashes: &[f32],
 ) -> &'a BezPath {
     let Some(snapped) = snapped else { return given };
-    if dashes.is_empty() || !usable_dash_pattern(snapped, dashes).is_empty() {
-        return snapped;
-    }
-    given
+    let usable = |path| !usable_dash_pattern(path, dashes).is_empty();
+    if usable(given) && !usable(snapped) { given } else { snapped }
 }
 
 /// PdfCraft patch: whether a `rect` drawn with `transform` can paint a pixel of a `width` ×
@@ -997,6 +1013,9 @@ pub(crate) struct Renderer {
     /// PdfCraft patch (#7097): the full scaled page's visible device box in this renderer's
     /// coordinates, so [`snap_hairline`] keeps strokes on page edges visible across tiles.
     snap_bounds: Rect,
+    /// PdfCraft patch (#7097): the device box of the clip in force after each clip path pushed,
+    /// innermost last, so [`snap_hairline`] keeps strokes on a clip's edges inside it.
+    clip_boxes: Vec<Rect>,
 }
 
 /// PdfCraft patch (30): the cell pixmaps of coloured tiling patterns, keyed by the setting of the
@@ -1141,7 +1160,14 @@ impl Renderer {
             image_transparency_stack: Vec::new(),
             ink: InkState::default(),
             snap_bounds,
+            clip_boxes: Vec::new(),
         }
+    }
+
+    /// PdfCraft patch (#7097): the device box of the clip in force; unbounded without one.
+    fn clip_box(&self) -> Rect {
+        let unbounded = Rect::new(f64::NEG_INFINITY, f64::NEG_INFINITY, f64::INFINITY, f64::INFINITY);
+        self.clip_boxes.last().copied().unwrap_or(unbounded)
     }
 
     /// PdfCraft patch: returns the stroke's reach for [`may_paint_canvas`], and whether the
@@ -1251,6 +1277,7 @@ impl Renderer {
                 image_transparency_stack: Vec::new(),
                 ink: InkState::default(),
                 snap_bounds: self.snap_bounds,
+                clip_boxes: Vec::new(),
             };
             let mut mask_pix = offscreen_pixmap(self.ctx.width(), self.ctx.height(), false);
             let rgb_data = ImageData::Rgb(RgbData {
@@ -1805,7 +1832,11 @@ impl Renderer {
             preview: self.preview,
             image_transparency_stack: Vec::new(),
             ink: InkState::default(),
-            snap_bounds: Rect::ZERO,
+            // A cell's own strokes are never snapped, but a soft mask set inside it is drawn by
+            // a renderer that does snap: its hairlines must keep to the cell's canvas, or one on
+            // the cell's far edge snaps onto the pixel past it and vanishes.
+            snap_bounds: Rect::new(0.0, 0.0, f64::from(size.0), f64::from(size.1)),
+            clip_boxes: Vec::new(),
         };
         t.interpret(&mut renderer, initial_transform, is_stroke);
         let mut pix = offscreen_pixmap(size.0, size.1, true);
@@ -1879,12 +1910,9 @@ impl Renderer {
             erasing: false,
             erase_groups: 0,
             knockout_passes: Vec::new(),
-            snap_bounds: Rect::new(
-                self.snap_bounds.x0 - offset.0,
-                self.snap_bounds.y0 - offset.1,
-                self.snap_bounds.x1 - offset.0,
-                self.snap_bounds.y1 - offset.1,
-            ),
+            snap_bounds: self.snap_bounds - Vec2::from(offset),
+            // The group's result is composited through the clip in force here.
+            clip_boxes: vec![self.clip_box() - Vec2::from(offset)],
         };
         // The pass draws inside a layer of its own. On the bare canvas, vello_cpu fills a tile
         // that a paint covers completely without the blend mode, so the middle of a group wider
@@ -2288,7 +2316,7 @@ impl Renderer {
         }
         // PdfCraft patch: see `snap_hairline` and `stroked_path`.
         let snapped = hairline
-            .then(|| snap_hairline(path, transform, self.snap_bounds))
+            .then(|| snap_hairline(path, transform, self.snap_bounds, self.clip_box()))
             .flatten();
         let path = stroked_path(path, snapped.as_ref(), &stroke_props.dash_array);
         // PdfCraft patch: see `may_paint_canvas`.
@@ -2626,6 +2654,7 @@ impl<'a> Device<'a> for Renderer {
     }
 
     fn push_clip_path(&mut self, clip_path: &ClipPath) {
+        self.clip_boxes.push(self.clip_box().intersect(clip_path.path.bounding_box()));
         self.push_clip_path_inner(&clip_path.path, clip_path.fill);
     }
 
@@ -2746,6 +2775,7 @@ impl<'a> Device<'a> for Renderer {
     }
 
     fn pop_clip_path(&mut self) {
+        self.clip_boxes.pop();
         self.ctx.pop_clip_path();
     }
 
@@ -3079,6 +3109,7 @@ fn soft_mask_renderer(
         image_transparency_stack: Vec::new(),
         ink: InkState::default(),
         snap_bounds,
+        clip_boxes: Vec::new(),
     }
 }
 
@@ -3604,6 +3635,8 @@ mod area_shrink_tests {
 mod hairline_dash_tests {
     use super::{Affine, BezPath, Point, Rect, may_paint_canvas, snap_hairline, stroked_path};
 
+    const NO_CLIP: Rect = Rect::new(f64::NEG_INFINITY, f64::NEG_INFINITY, f64::INFINITY, f64::INFINITY);
+
     /// A hairline zigzag along y = 20 whose points straddle the pixel edge at x = 11: snapping
     /// moves each one to the centre of its own pixel, a whole pixel from its neighbours, so each
     /// `0.0002` pt segment becomes one device pixel long.
@@ -3625,12 +3658,17 @@ mod hairline_dash_tests {
     fn a_dash_pattern_that_fits_a_hairline_is_not_applied_to_the_snapped_one() {
         let given = straddling_zigzag(1_000);
         let snapped =
-            snap_hairline(&given, Affine::IDENTITY, Rect::new(0.0, 0.0, 40.0, 40.0))
+            snap_hairline(&given, Affine::IDENTITY, Rect::new(0.0, 0.0, 40.0, 40.0), NO_CLIP)
                 .expect("a hairline snaps");
         assert_eq!(stroked_path(&given, Some(&snapped), &[0.000001]), &given);
         assert_eq!(stroked_path(&given, Some(&snapped), &[]), &snapped);
         assert_eq!(stroked_path(&given, Some(&snapped), &[10.0]), &snapped);
         assert_eq!(stroked_path(&given, None, &[0.000001]), &given);
+        // A pattern that is no use on the given path either was dropped before snapping: the
+        // stroke is solid, so it is snapped like any other.
+        for dropped in [&[0.0, 0.0][..], &[-1.0, 2.0], &[f32::NAN], &[1e-12]] {
+            assert_eq!(stroked_path(&given, Some(&snapped), dropped), &snapped, "{dropped:?}");
+        }
     }
 
     /// The precheck that rejects a hairline before snapping it is conservative: a path that
@@ -3659,7 +3697,7 @@ mod hairline_dash_tests {
             let mut path = BezPath::new();
             path.move_to(Point::new(x, 10.0));
             path.line_to(Point::new(x, 30.0));
-            let snapped = snap_hairline(&path, Affine::IDENTITY, bounds).expect("vertical hairline snaps");
+            let snapped = snap_hairline(&path, Affine::IDENTITY, bounds, NO_CLIP).expect("vertical hairline snaps");
             let kurbo::PathEl::MoveTo(p) = snapped.elements()[0] else {
                 panic!("expected MoveTo");
             };
@@ -3669,7 +3707,7 @@ mod hairline_dash_tests {
             let mut path = BezPath::new();
             path.move_to(Point::new(10.0, y));
             path.line_to(Point::new(30.0, y));
-            let snapped = snap_hairline(&path, Affine::IDENTITY, bounds).expect("horizontal hairline snaps");
+            let snapped = snap_hairline(&path, Affine::IDENTITY, bounds, NO_CLIP).expect("horizontal hairline snaps");
             let kurbo::PathEl::MoveTo(p) = snapped.elements()[0] else {
                 panic!("expected MoveTo");
             };

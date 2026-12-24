@@ -91,7 +91,11 @@ widened to the one-pixel hairline is snapped to pixel centres (`snap_hairline` i
 `renderer.rs`), so it inks one whole row or column instead of two half-grey ones. Points on the
 page's outer edges snap onto the last pixel instead of off the canvas; `render_into` computes
 that box once per page and scale (`snap_bounds`), so tiles share it; its far edge is the
-scaled size floored exactly as `render_size` floors it, so it never lies past the canvas. A dash pattern that fits
+scaled size floored exactly as `render_size` floors it, so it never lies past the canvas. The edges
+of the active clip's box (`clip_boxes`) count the same way, so a line on a clip's edge is not snapped
+out of the clip, and a line that snapping would still leave with less ink inside the clip is not
+moved. An ink pass of a CMYK group starts from the clip around the group, and a pattern cell passes
+its own box to the soft masks set inside it (PdfCraft 18d36203). A dash pattern that fits
 the given path but not the snapped one strokes the given path, a hairline is rejected before
 snapping when even the snapped path could not reach the canvas, and a Type 3 glyph saves and
 restores the glyph flag instead of clearing it. In this tree `snap_bounds` also reaches the
