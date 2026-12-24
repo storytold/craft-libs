@@ -153,7 +153,10 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         {
             self.pick_by(comp, row, false, true, PickBy::Keys);
         }
-        self.column_keys(cx, lead_at.filter(|_| !header_held));
+        // An open rename that ignores Shift+Enter and Ctrl/Cmd+Enter holds them (`rename_plain_enter`): a toggle column
+        // bound to one of them reads the press and flips nothing.
+        let ignoring = props.rename_plain_enter && self.renaming.key.is_some();
+        self.column_keys(cx, lead_at.filter(|_| !header_held && !ignoring));
         // The pass's `update_inputs` turned an `Activate` intent into the keyed activation.
         let activated = cx.core.intents.take(Intent::Activate) || cx.core.activation.is_some_and(|activation| activation.by_key);
         // The Enter of a rename field that a dropdown's list takes from it commits or ends the rename, which runs until

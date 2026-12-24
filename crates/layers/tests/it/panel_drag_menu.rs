@@ -957,20 +957,34 @@ fn a_plain_enter_rename_gives_ctrl_enter_back_as_it_ends() {
         }
         seen.set(seen.get() || out.events.iter().any(|event| matches!(event, LayersEvent::Rename { .. })));
     });
+    const RUN_SHIFT: &str = "app.run_shift";
     let chord = Binding::parse("Cmd+Enter").expect("the trial's chord parses");
-    let catalog = AppCatalog::new(vec![CommandDef::new(RUN, "Run", Scope::app()).with_default(chord)], 1).expect("the trial's catalog");
+    let shift = Binding::parse("Shift+Enter").expect("the trial's chord parses");
+    let catalog = AppCatalog::new(
+        vec![
+            CommandDef::new(RUN, "Run", Scope::app()).with_default(chord),
+            CommandDef::new(RUN_SHIFT, "Run Shifted", Scope::app()).with_default(shift),
+        ],
+        1,
+    )
+    .expect("the trial's catalog");
     fixture.room(PANEL).commands(CommandInput::new().catalog(catalog)).settle();
     fixture.type_text("New").settle();
-    let runs = |fixture: &Fixture| take_output(fixture.ctx()).fired.iter().filter(|fired| fired.command.id == RUN).count();
-    let key = |pressed| egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed, repeat: false, modifiers: Modifiers::COMMAND };
-    fixture.frame(vec![key(true), key(false)]);
-    assert_eq!(runs(&fixture), 0, "the open field holds Ctrl+Enter");
+    let runs = |fixture: &Fixture, id: &str| take_output(fixture.ctx()).fired.iter().filter(|fired| fired.command.id == id).count();
+    let key = |pressed, modifiers| egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed, repeat: false, modifiers };
+    let press = |modifiers| vec![key(true, modifiers), key(false, modifiers)];
+    fixture.frame(press(Modifiers::COMMAND));
+    assert_eq!(runs(&fixture, RUN), 0, "the open field holds Ctrl+Enter");
+    fixture.frame(press(Modifiers::SHIFT));
+    assert_eq!(runs(&fixture, RUN_SHIFT), 0, "the open field holds Shift+Enter");
     let field = fixture.focused().expect("the name field has the focus");
     fixture.ctx().memory_mut(|memory| memory.surrender_focus(field));
     fixture.frame(Vec::new());
     assert!(renamed.get(), "the field without the focus renames the layer");
-    fixture.frame(vec![key(true), key(false)]);
-    assert_eq!(runs(&fixture), 1, "Ctrl+Enter runs the command in the frame after the rename");
+    fixture.frame(press(Modifiers::COMMAND));
+    assert_eq!(runs(&fixture, RUN), 1, "Ctrl+Enter runs the command in the frame after the rename");
+    fixture.frame(press(Modifiers::SHIFT));
+    assert_eq!(runs(&fixture, RUN_SHIFT), 1, "Shift+Enter runs the command in the frame after the rename");
 }
 
 /// A host that closes the effect stack holding a row being renamed commits the typed name first (`commit_rename`): the

@@ -937,9 +937,10 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
             self.events.push(CollectionEvent::Rename(EditEvent::cancel(self.renaming.gesture, CancelReason::Removed, Some(Mixed::Same(before)))));
             self.ended_rename = true;
         }
-        if self.renaming.key.is_some() && !self.ended_rename && comp.items().rename_plain_enter {
+        if self.renaming.key.is_some() && self.renaming.held && !self.ended_rename && comp.items().rename_plain_enter {
             // Held, the chords reach neither the field nor a command of the app, whose run would commit the open name. A
-            // hold lasts through the next frame's input, so a rename that ended in this pass takes none.
+            // hold lasts through the next frame's input, so a rename that ended in this pass takes none, and a rename
+            // whose editor never held the focus (`Collection::rename_editor` gives none) holds none.
             // Off macOS `CMD` is the Ctrl key; the Control key of macOS still commits.
             for mods in [craft_keymap::Mods::SHIFT, craft_keymap::Mods::CMD] {
                 keys::capture(&ctx, id, Chord::new(mods, craft_keymap::Key::Enter));
