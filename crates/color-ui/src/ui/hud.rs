@@ -9,6 +9,7 @@ use craft_behavior::geometry::geom::clip_segment;
 use craft_behavior::kurbo::{Point, Rect as PlaneRect};
 use craft_behavior::{CancelReason, EditEvent, EditEvents, GesturePhase, Metrics, PartKey, PointerButton, PointerEvent, Sense};
 use craft_theme::{ModelValues, Srgba};
+use craft_ui::contract::overlay::layer_room;
 use craft_ui::contract::{
     Bind, BindMut, Common, Component, Cx, DisabledLook, Edit as _, EditResponse, EscapeEdit, MeasureCx, Outcome, POPOVER_PAD, PaintUi, PartsCx,
     Pattern, Props as _, Role, Show as _, ShowContainer as _, pad_of,
@@ -145,6 +146,15 @@ fn start_point(geometry: Geometry, start: Option<Srgba>) -> Pos2 {
     }
 }
 
+/// The part of the content that lies in `room`, relative to the content's top left, which stands at `min`; the whole
+/// content when none of it does. An unframed HUD opens on this part alone, so the layer has no reason to move it into
+/// the window: the window's edge cuts the HUD off, and the start colour's point stays where the host's press is.
+fn part_in(room: Rect, min: Pos2, size: Vec2) -> Rect {
+    let content = Rect::from_min_size(min, size);
+    let part = content.intersect(room);
+    if part.is_positive() { part.translate(-min.to_vec2()) } else { Rect::from_min_size(Pos2::ZERO, size) }
+}
+
 /// The popover's top left, so that the start colour's point in the area sits at `at`; `pad` is the popover's padding.
 fn origin(geometry: Geometry, pad: f32, at: Pos2, start: Option<Srgba>) -> Pos2 {
     let point = start_point(geometry, start);
@@ -230,16 +240,18 @@ impl<'a> ColorHud<'a> {
         let geometry = Geometry::chosen(host, tokens);
         let pad = if unframed { 0.0 } else { pad_of(tokens, POPOVER_PAD) };
         let origin = origin(geometry, pad, at, start);
+        let part = unframed.then(|| part_in(layer_room(ui.ctx()), origin, geometry.size()));
+        let origin = origin + part.map_or(Vec2::ZERO, |part| part.min.to_vec2());
         let popover = Popover::new(label.clone(), Bind::given(true)).at_point(origin).initial_focus(Initial::First);
         // The popover without a surface keeps its layer, focus, close rules, role and name, and pads nothing.
-        let popover = if unframed { popover.content_surface() } else { popover };
+        let popover = if unframed { popover.content_surface().overlay(|overlay| overlay.body_scroll(false)) } else { popover };
         let popover = popover.show(ui, |ui, body| {
             // A released press closes the HUD; the pick below commits in this same pass.
             if !held {
                 body.request_close();
             }
             let live = held && body.is_open();
-            let edit = HudPick::new(label.clone(), color.reborrowed(), at, live, hue, &mut shown, edge_crossing).sized(host).show(ui);
+            let edit = HudPick::new(label.clone(), color.reborrowed(), at, live, hue, &mut shown, edge_crossing).sized(host).cut_to(part).show(ui);
             // A commit while the press is held is Escape's: the picked colour stays and the popover closes.
             if held && (&edit.events).into_iter().any(|event| matches!(event, EditEvent::Commit { .. })) {
                 body.request_close_as(CloseReason::Escape);
@@ -416,17 +428,30 @@ struct HudPick<'a> {
     edge_crossing: bool,
     /// The host's sizes, in place of the style's.
     host: Option<HudGeometry>,
+    /// The part of the content that shows ([`part_in`]); `None` for all of it.
+    part: Option<Rect>,
 }
 
 impl<'a> HudPick<'a> {
     fn new(label: impl Into<Label>, color: Bind<'a, Srgba>, at: Pos2, live: bool, hue: Option<f32>, shown: &'a mut f32, edge_crossing: bool) -> Self {
-        HudPick { common: Common::new(), color, at, live, hue, shown, edge_crossing, host: None }.label(label)
+        HudPick { common: Common::new(), color, at, live, hue, shown, edge_crossing, host: None, part: None }.label(label)
     }
 
     /// Takes the host's sizes, if it gave any, in place of the style's.
     fn sized(mut self, host: Option<HudGeometry>) -> Self {
         self.host = host;
         self
+    }
+
+    /// Shows only `part` of the content.
+    fn cut_to(mut self, part: Option<Rect>) -> Self {
+        self.part = part;
+        self
+    }
+
+    /// The content's top left when the component stands in `rect`: outside it where the content is cut off.
+    fn content_min(&self, rect: Rect) -> Pos2 {
+        rect.min - self.part.map_or(Vec2::ZERO, |part| part.min.to_vec2())
     }
 
     /// The host's sizes, else the style's.
@@ -459,12 +484,13 @@ impl Component for HudPick<'_> {
 
     fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
         let geometry = self.geometry(cx.style);
-        cx.part(AREA, geometry.area(rect.min));
-        cx.part(HUE, geometry.hue(rect.min));
+        let min = self.content_min(rect);
+        cx.part(AREA, geometry.area(min));
+        cx.part(HUE, geometry.hue(min));
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
-        Geometry::chosen(self.host, cx.tokens).size()
+        self.part.map_or_else(|| Geometry::chosen(self.host, cx.tokens).size(), |part| part.size())
     }
 
     fn bind(&mut self) -> Option<BindMut<'_, Srgba>> {
@@ -530,8 +556,9 @@ impl HudPick<'_> {
     /// Samples the pass's pointer and proposes the pick.
     fn pick(&mut self, cx: &mut Cx<'_, Self>, current: Srgba, phase: Option<GesturePhase>, running: bool) {
         let geometry = self.geometry(cx.style);
-        let area = geometry.area(cx.rect.min);
-        let hue_rect = geometry.hue(cx.rect.min);
+        let min = self.content_min(cx.rect);
+        let area = geometry.area(min);
+        let hue_rect = geometry.hue(min);
         // A cancelled pass still samples its moves, as the default picker does.
         if self.edge_crossing && phase == Some(GesturePhase::Commit) {
             return;

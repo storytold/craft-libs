@@ -28,6 +28,10 @@ struct Rig {
 
 impl Rig {
     fn new(edge_crossing: bool) -> Self {
+        Self::sized(edge_crossing, SQUARE, DIAMETER)
+    }
+
+    fn sized(edge_crossing: bool, square: Vec2, diameter: f32) -> Self {
         let (color, frozen) = (Rc::new(Cell::new(START)), Rc::new(Cell::new(false)));
         let (c, f) = (color.clone(), frozen.clone());
         let mut fixture = Fixture::new(move |ui| {
@@ -36,7 +40,7 @@ impl Rig {
                 |set| set.read_only = Some(f.get()),
                 |ui| {
                     let hud = ColorHud::new("Color HUD", AT, Bind::given(c.get()));
-                    let hud = hud.start(START).geometry(HudGeometry::ring(SQUARE, DIAMETER, BAND)).unframed();
+                    let hud = hud.start(START).geometry(HudGeometry::ring(square, diameter, BAND)).unframed();
                     if edge_crossing { hud.with_edge_crossing() } else { hud }.show(ui)
                 },
             );
@@ -145,6 +149,24 @@ fn the_hole_and_the_outside_of_the_ring_pick_no_hue() {
     rig.move_to(center);
     let [hue, saturation, brightness] = rig.hsb();
     assert!(close(hue, 90.0) && close(saturation, 50.0) && close(brightness, 50.0), "back in the square: {hue} {saturation}/{brightness}");
+}
+
+/// A ring larger than the window is cut off at the window's edges: it keeps its place under the pointer, and no scroll
+/// bar stands beside it.
+#[trial]
+fn a_ring_larger_than_the_window_stays_under_the_pointer_and_does_not_scroll() {
+    let mut rig = Rig::sized(true, Vec2::splat(200.0), 560.0);
+    let (area, ring) = (rig.area(), rig.ring());
+    assert!(ring.top() < 0.0 && ring.bottom() > 400.0, "the ring is taller than the window: {ring:?}");
+    let spot = pos2(area.left() + 0.5 * area.width(), area.top() + 0.2 * area.height());
+    assert!(spot.distance(AT) <= 2.0, "the start colour's spot {spot:?} is under {AT:?}");
+    let bar = rig
+        .fixture
+        .frame_shapes()
+        .into_iter()
+        .map(|shape| shape.visual_bounding_rect())
+        .find(|bounds| bounds.is_positive() && bounds.left() > ring.right());
+    assert_eq!(bar, None, "nothing is painted beside the ring");
 }
 
 /// A read-only HUD follows no move, and picks at the pointer once it takes edits again, without a move of its own.
