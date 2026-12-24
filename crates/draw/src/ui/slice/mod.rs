@@ -355,10 +355,26 @@ impl<'a> EdgeSnap<'a> {
 /// where the pointer is; a side handle moves a whole edge, so it snaps over that edge's extent wherever along it the
 /// pointer is. A corner settles on both axes as in `Snap::apply_point` ([`snap_both`]).
 pub(crate) fn snapped_handle(rect: Rect, handle: [i8; 2], point: Point, snap: &EdgeSnap<'_>) -> Point {
+    // The resize moves the handle by whole pixels, so that is where a guide's extent is judged.
+    let from = handle_point(rect, handle);
+    let land_x = |x: f64| from.x + (x - from.x).round();
+    let land_y = |y: f64| from.y + (y - from.y).round();
     let rect = rect.abs();
-    // The resize lands on whole pixels, so that is where a guide's extent is judged.
-    let ys = |y: f64| if handle[1] == 0 { (rect.y0, rect.y1) } else { (y.round(), y.round()) };
-    let xs = |x: f64| if handle[0] == 0 { (rect.x0, rect.x1) } else { (x.round(), x.round()) };
+    let ys = |y: f64| if handle[1] == 0 { (rect.y0, rect.y1) } else { (land_y(y), land_y(y)) };
+    let xs = |x: f64| if handle[0] == 0 { (rect.x0, rect.x1) } else { (land_x(x), land_x(x)) };
+    // A corner keeps the crossing the pointer itself finds, where both guides still reach where the resize lands: looked
+    // up from the landed y, a guide whose extent ends a fraction of a pixel short of it is missed.
+    if handle[0] != 0 && handle[1] != 0 {
+        let x = (snap.at)(Axis::Y, point.x, (point.y, point.y));
+        let y = (snap.at)(Axis::X, point.y, (x, x));
+        if land_x(x) != land_x(point.x)
+            && land_y(y) != land_y(point.y)
+            && (snap.holds)(Axis::Y, point.x, (point.y, point.y), ys(y))
+            && (snap.holds)(Axis::X, point.y, (x, x), xs(x))
+        {
+            return Point::new(x, y);
+        }
+    }
     snap_both(
         point.y,
         |y| (snap.at)(Axis::Y, point.x, ys(y)),
@@ -382,6 +398,18 @@ pub(crate) fn snapped_move(rect: Rect, by: Vec2, snap: &EdgeSnap<'_>) -> Vec2 {
     let ys = |dy: f64| (rect.y0 + dy.round(), rect.y1 + dy.round());
     let (left, right) = (rect.x0 + by.x, rect.x1 + by.x);
     let (top, bottom) = (rect.y0 + by.y, rect.y1 + by.y);
+    // As for a corner: the crossing the unrounded move finds holds where both guides still reach where it lands.
+    let (x_edge, dx) = nearer(Axis::Y, (left, right), (top, bottom));
+    let columns = (left + dx, right + dx);
+    let (y_edge, dy) = nearer(Axis::X, (top, bottom), columns);
+    let crossing = Vec2::new(by.x + dx, by.y + dy);
+    if crossing.x.round() != by.x.round()
+        && crossing.y.round() != by.y.round()
+        && (snap.holds)(Axis::Y, x_edge, (top, bottom), ys(crossing.y))
+        && (snap.holds)(Axis::X, y_edge, columns, xs(crossing.x))
+    {
+        return crossing;
+    }
     let x_at = |dy: f64| by.x + nearer(Axis::Y, (left, right), ys(dy)).1;
     let y_at = |dx: f64| by.y + nearer(Axis::X, (top, bottom), xs(dx)).1;
     let x_holds = |dy: f64| {

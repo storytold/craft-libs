@@ -227,4 +227,20 @@ fn a_point_rounded_to_whole_pixels_stays_in_the_extents_of_the_guides_that_hold_
     let (at, lines) = snap.point(Point::new(10.4, 5.2), Mods::NONE, GestureSnap::default());
     assert_eq!(at, Point::new(12.0, 5.0));
     assert!(lines.iter().all(|line| line.along == Axis::Y) && !lines.is_empty(), "{lines:?}");
+
+    // The guide at x 12 starts short of the pointer's y and ends short of the pixel it rounds to, yet reaches the
+    // crossing.
+    let snap = pixel_snap([guide(Axis::Y, 12.0).pulls_within((5.15, 7.1)), guide(Axis::X, 7.0).pulls_within((11.0, 13.0))]);
+    assert_eq!(apply(&snap, Point::new(10.4, 5.2)), Point::new(12.0, 7.0));
+    assert_eq!(snap.point(Point::new(10.4, 5.2), Mods::NONE, GestureSnap::default()).0, Point::new(12.0, 7.0));
+
+    // The guide at y 100.6 rounds to a pixel past the end of the guide at x 100: y alone where it reaches the pointer's
+    // x, else x alone.
+    for (reach, landed, held) in [((0.0, 200.0), Point::new(102.0, 101.0), Axis::X), ((0.0, 100.0), Point::new(100.0, 100.0), Axis::Y)] {
+        let snap = pixel_snap([guide(Axis::Y, 100.0).pulls_within((0.0, 100.7)), guide(Axis::X, 100.6).pulls_within(reach)]);
+        let (at, lines) = snap.point(Point::new(102.0, 99.6), Mods::NONE, GestureSnap::default());
+        assert_eq!(at, landed, "the guide at y 100.6 over {reach:?}");
+        assert!(lines.iter().all(|line| line.along == held) && !lines.is_empty(), "{lines:?}");
+        assert_eq!(apply(&snap, Point::new(102.0, 99.6)), landed, "a point without lines lands the same");
+    }
 }

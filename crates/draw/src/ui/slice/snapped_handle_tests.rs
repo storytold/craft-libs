@@ -57,3 +57,33 @@ fn a_limited_guide_lets_go_of_what_the_other_axis_moves_past_its_end() {
     assert_eq!(moved(99.0).x, 100.0, "its top lands on the board");
     assert_eq!(moved(100.0), Vec2::new(99.0, 102.0), "its top lands below the board");
 }
+
+/// A resize moves its handle by whole pixels, so a guide is judged there and not at the pointer's rounded position.
+#[trial]
+fn a_corner_leaves_a_guide_the_whole_pixel_resize_stops_short_of() {
+    let mut targets = SnapTargets::new();
+    targets.add(SnapTarget::new(Axis::Y, 100.0, SnapKind::Guide).pulls_within((51.0, 100.0)));
+    let snap = over(&targets);
+    // The bottom edge moves up by 49.5, which rounds to 50 and lands above the guide.
+    let corner = snapped_handle(Rect::new(0.0, 0.0, 50.0, 100.0), [1, 1], Point::new(102.0, 50.5), &snap);
+    assert_eq!(corner.x, 102.0);
+}
+
+/// A guide that ends within a pixel of the rounded position still makes the crossing the pointer finds, for a corner and
+/// a moved rectangle.
+#[trial]
+fn a_crossing_the_unrounded_drag_finds_holds_where_both_guides_reach_where_it_lands() {
+    let crossing = |extent: (f64, f64)| {
+        let mut targets = SnapTargets::new();
+        targets.add(SnapTarget::new(Axis::Y, 12.0, SnapKind::Guide).pulls_within(extent));
+        targets.add(SnapTarget::new(Axis::X, 7.0, SnapKind::Guide).pulls_within((11.0, 13.0)));
+        targets
+    };
+    let targets = crossing((5.15, 7.1));
+    let corner = snapped_handle(Rect::new(0.0, 0.0, 50.0, 50.0), [1, 1], Point::new(10.4, 5.2), &over(&targets));
+    assert_eq!(corner, Point::new(12.0, 7.0));
+    // The rectangle's bottom, at 9.2, reaches the guide that starts at 9.1; at 9 it would not.
+    let targets = crossing((9.1, 9.3));
+    let moved = snapped_move(Rect::new(0.0, 0.0, 4.0, 4.0), Vec2::new(10.4, 5.2), &over(&targets));
+    assert_eq!(moved, Vec2::new(12.0, 7.0));
+}
