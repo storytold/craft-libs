@@ -110,6 +110,9 @@ pub struct BlendRows<'a> {
     /// Keeps disabled percent fields out of the keyboard path for a lone Background layer.
     #[prop(vis = "pub(super)")]
     background_percent_hover_only: bool,
+    /// The active layer is the Background, whose own reason comes before Lock all's, also with other layers selected.
+    #[prop(vis = "pub(super)")]
+    background: bool,
     /// Whether the controls can be edited while their values remain visible. Defaults to true.
     #[prop]
     enabled: bool,
@@ -149,6 +152,7 @@ impl<'a> BlendRows<'a> {
             blend_modes,
             locks: true,
             background_percent_hover_only: false,
+            background: false,
             enabled: true,
             lock_buttons_enabled: true,
             fill_enabled: true,
@@ -157,14 +161,14 @@ impl<'a> BlendRows<'a> {
 
     /// Draws the rows over the available width.
     pub fn show(self, ui: &mut Ui) -> BlendRowsOutput {
-        let Self { properties, blend_modes, locks, background_percent_hover_only, enabled, lock_buttons_enabled, fill_enabled } = self;
+        let Self { properties, blend_modes, locks, background_percent_hover_only, background, enabled, lock_buttons_enabled, fill_enabled } = self;
         let words = Env::of(ui).words::<BlendRowsWords>();
         let fallback = LayerProperties::new("normal");
         let live = properties.is_some();
         let props = properties.unwrap_or(&fallback);
         let editable = live && props.editable;
-        // The host greyed the controls of a layer with Lock all on; a lone Background keeps its own reason.
-        let locked = live && !editable && props.locks.all && !background_percent_hover_only;
+        // The host greyed the controls of a layer with Lock all on; the Background keeps its own reason.
+        let locked = live && !editable && props.locks.all && !background;
         let no_layer = words.no_layer.clone();
         let unavailable = if !live {
             no_layer.clone()

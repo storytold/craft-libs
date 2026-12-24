@@ -825,18 +825,17 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
             if blend_rows {
                 let properties = tree.properties();
                 let modes = tree.blend_modes(properties.as_ref().is_some_and(|p| p.group), properties.as_ref().map_or("normal", |p| &p.blend_key));
+                let active = cx.selection.active.as_ref();
+                let background = properties.as_ref().is_some_and(|p| !p.editable) && active.is_some_and(|active| tree.info(active).background);
                 // A lone Background layer's percents explain themselves on hover and stay out of the keyboard path.
-                let background_percent_hover_only = properties.as_ref().is_some_and(|p| !p.editable)
-                    && cx
-                        .selection
-                        .active
-                        .as_ref()
-                        .is_some_and(|active| cx.selection.layers.as_slice() == std::slice::from_ref(active) && tree.info(active).background);
+                let background_percent_hover_only =
+                    background && active.is_some_and(|active| cx.selection.layers.as_slice() == std::slice::from_ref(active));
                 let mut edits = Vec::new();
                 let props = BlendProps {
                     properties: properties.as_ref(),
                     modes: &modes,
                     background_percent_hover_only,
+                    background,
                     enabled: blend_controls_enabled,
                     fill_enabled,
                     lock_buttons_enabled,
@@ -971,6 +970,7 @@ struct BlendProps<'a> {
     properties: Option<&'a LayerProperties>,
     modes: &'a [Entry<String>],
     background_percent_hover_only: bool,
+    background: bool,
     enabled: bool,
     fill_enabled: bool,
     lock_buttons_enabled: bool,
@@ -980,6 +980,7 @@ struct BlendProps<'a> {
 fn show_blend_rows(props: &mut BlendProps<'_>, ui: &mut Ui) {
     let rows = BlendRows::new(props.properties, props.modes)
         .background_percent_hover_only(props.background_percent_hover_only)
+        .background(props.background)
         .enabled(props.enabled)
         .fill_enabled(props.fill_enabled)
         .lock_buttons_enabled(props.lock_buttons_enabled);
