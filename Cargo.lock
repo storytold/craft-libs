@@ -3523,6 +3523,7 @@ dependencies = [
  "craft-color",
  "craft-color-ui",
  "craft-develop-model",
+ "craft-docpath",
  "craft-host",
  "craft-i18n",
  "craft-keymap",

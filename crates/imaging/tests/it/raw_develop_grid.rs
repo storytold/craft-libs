@@ -174,7 +174,7 @@ fn in_the_grid_a_photo_the_filter_hides_takes_no_marks() {
 fn order_and_filter_rules() {
     let items = three();
     let mut browse = RawBrowse { sort: RawSortBy::Rating, reverse: true, ..RawBrowse::default() };
-    assert_eq!(browse.order(&items), vec![1, 2, 0], "ties keep the order opened in, reversed with the rest");
+    assert_eq!(browse.order(&items), vec![1, 0, 2], "Reverse Order keeps ties in the order opened in");
     browse.sort = RawSortBy::Aperture;
     browse.reverse = false;
     assert_eq!(browse.order(&items), vec![0, 1, 2], "a sort without data falls back to added order");
@@ -190,4 +190,35 @@ fn order_and_filter_rules() {
     assert!(!filter.shows(&items[0]) && filter.shows(&items[1]));
     let dated = RawFilter { date: Some("2026-05-01".into()), ..RawFilter::default() };
     assert!(dated.shows(&items[2]) && !dated.shows(&items[0]), "the Date filter matches the day");
+}
+
+#[trial]
+fn names_sort_by_number_value_and_rejected_photos_rank_below_unrated() {
+    let mut items: Vec<RawFilmItem> = ["IMG_10.NEF", "IMG_2.NEF", "img_1.NEF"].into_iter().map(RawFilmItem::new).collect();
+    let mut browse = RawBrowse { sort: RawSortBy::FileName, ..RawBrowse::default() };
+    assert_eq!(browse.order(&items), vec![2, 1, 0], "2 comes before 10, whatever the case");
+    items[2].rejected = true;
+    items[0].rating = 1;
+    browse.sort = RawSortBy::Rating;
+    assert_eq!(browse.order(&items), vec![2, 1, 0], "rejected, then unrated, then one star");
+
+    let files: Vec<RawFilmItem> = ["IMG_10.NEF", "IMG_2.NEF", "IMG_9.DNG", "img_1.nef"].into_iter().map(RawFilmItem::new).collect();
+    browse.sort = RawSortBy::FileType;
+    assert_eq!(browse.order(&files), vec![2, 3, 1, 0], "by extension, then 1, 2, 10 among the files of one type");
+}
+
+#[trial]
+fn reverse_order_keeps_ties_as_opened_and_photos_without_the_data_last() {
+    let mut items = three();
+    let mut browse = RawBrowse { sort: RawSortBy::CaptureDate, reverse: true, ..RawBrowse::default() };
+    assert_eq!(browse.order(&items), vec![2, 0, 1], "the dated photo stays first; the undated ones stay as opened");
+    browse.sort = RawSortBy::Label;
+    assert_eq!(browse.order(&items), vec![1, 0, 2], "the labelled photo stays ahead of the unlabelled ones");
+
+    items[0].meta.captured = Some("2026-04-01T10:00:00".into());
+    browse.sort = RawSortBy::CaptureDate;
+    assert_eq!(browse.order(&items), vec![2, 0, 1], "the dated photos run backwards, the undated one stays last");
+
+    browse.sort = RawSortBy::Added;
+    assert_eq!(browse.order(&items), vec![2, 1, 0], "with no sort, the order opened in is reversed");
 }
