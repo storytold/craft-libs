@@ -111,6 +111,79 @@ fn a_definition_gives_each_time_its_offset() {
 }
 
 #[test]
+fn a_sparse_yearly_onset_is_not_forgotten() {
+    // Daylight begins on 29 February: in 2020 and 2024, not in between. Asked in 2027, the
+    // last beginning is 2024, after the standard part began in 2023.
+    let text = "BEGIN:VTIMEZONE
+TZID:X
+BEGIN:DAYLIGHT
+DTSTART:20200229T020000
+RRULE:FREQ=YEARLY;BYMONTH=2;BYMONTHDAY=29
+TZOFFSETFROM:+0100
+TZOFFSETTO:+0200
+END:DAYLIGHT
+BEGIN:STANDARD
+DTSTART:20230101T020000
+TZOFFSETFROM:+0200
+TZOFFSETTO:+0100
+END:STANDARD
+END:VTIMEZONE
+";
+    let zone = only(text);
+    assert_eq!(zone.offset_at(utc(at(2027, 6, 1, 12, 0))), 7200);
+    assert_eq!(zone.offset_for_wall(at(2027, 6, 1, 12, 0)), 7200);
+    // COUNT counts beginnings, not years: two 29 Februaries are 2020 and 2024, and 2028 is
+    // not a third.
+    let counted = only(&text.replace("BYMONTHDAY=29", "BYMONTHDAY=29;COUNT=2"));
+    assert_eq!(counted.offset_at(utc(at(2024, 6, 1, 12, 0))), 7200);
+    // And no third beginning in 2028: with the standard part beginning in 2027, it is the
+    // last beginning by 2028.
+    let counted = only(&text.replace("BYMONTHDAY=29", "BYMONTHDAY=29;COUNT=2").replace("DTSTART:20230101T020000", "DTSTART:20270101T020000"));
+    assert_eq!(counted.offset_at(utc(at(2028, 6, 1, 12, 0))), 3600);
+    // A fifth Monday of January: 2024, 2028 and 2029 have one, the years around 2032 do not.
+    let fifth = only(
+        &text
+            .replace("DTSTART:20200229T020000", "DTSTART:20240129T020000")
+            .replace("RRULE:FREQ=YEARLY;BYMONTH=2;BYMONTHDAY=29", "RRULE:FREQ=YEARLY;BYMONTH=1;BYDAY=5MO")
+            .replace("DTSTART:20230101T020000", "DTSTART:20260101T020000"),
+    );
+    assert_eq!(fifth.offset_at(utc(at(2032, 6, 1, 12, 0))), 7200);
+}
+
+#[test]
+fn a_counted_onset_is_not_forgotten_far_in_the_future() {
+    // COUNT=2 on 29 February begins in 2020 and 2024; asked in 2100, that 2024 beginning
+    // is still the last one, after the standard part began in 2023.
+    let text = "BEGIN:VTIMEZONE
+TZID:X
+BEGIN:DAYLIGHT
+DTSTART:20200229T020000
+RRULE:FREQ=YEARLY;BYMONTH=2;BYMONTHDAY=29;COUNT=2
+TZOFFSETFROM:+0100
+TZOFFSETTO:+0200
+END:DAYLIGHT
+BEGIN:STANDARD
+DTSTART:20230101T020000
+TZOFFSETFROM:+0200
+TZOFFSETTO:+0100
+END:STANDARD
+END:VTIMEZONE
+";
+    let zone = only(text);
+    assert_eq!(zone.offset_at(utc(at(2100, 6, 1, 12, 0))), 7200);
+    assert_eq!(zone.offset_for_wall(at(2100, 6, 1, 12, 0)), 7200);
+    // The same for a yearly rule whose first year is missed: COUNT=2 begins in 2021 and
+    // 2022, not 2020 and 2021.
+    let missed = only(
+        &text
+            .replace("DTSTART:20200229T020000", "DTSTART:20200601T020000")
+            .replace("BYMONTH=2;BYMONTHDAY=29", "BYMONTH=3;BYMONTHDAY=1")
+            .replace("DTSTART:20230101T020000", "DTSTART:20210601T020000"),
+    );
+    assert_eq!(missed.offset_at(utc(at(2100, 6, 1, 12, 0))), 7200);
+}
+
+#[test]
 fn definitions_of_every_shape_are_read() {
     // Listed dates, a rule that ends, a rule by the day of the month, a part with no rule.
     let text = "BEGIN:VTIMEZONE\nTZID:Example/Odd\nX-LIC-LOCATION:Europe/Berlin\n\

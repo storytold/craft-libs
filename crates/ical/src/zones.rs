@@ -94,11 +94,42 @@ impl Part {
     fn in_year(&self, year: i32) -> Option<NaiveDateTime> {
         let rule = self.yearly?;
         let first = self.start.year();
-        if year < first || self.count.is_some_and(|count| i64::from(year) - i64::from(first) >= i64::from(count)) {
+        if year < first {
             return None;
         }
         let begins = rule.date(year)?.and_time(self.start.time());
-        (begins >= self.start && self.until.is_none_or(|until| self.instant_of(begins) <= until)).then_some(begins)
+        if begins < self.start {
+            return None;
+        }
+        // COUNT counts beginnings, not years: a rule for 29 February with COUNT=2 begins in
+        // two leap years, however many years apart they are. A rule that begins every year
+        // is counted by subtraction; a sparse one (a day some years lack, a fifth weekday)
+        // by looking, stopping as soon as the count is reached.
+        if let Some(count) = self.count {
+            let sparse = match rule {
+                Yearly::Day { day, .. } => day > 28,
+                Yearly::Nth { nth, .. } => nth.abs() > 4,
+            };
+            let before = if sparse {
+                let mut seen = 0u32;
+                for earlier in first..year {
+                    if rule.date(earlier).is_some_and(|date| date.and_time(self.start.time()) >= self.start) {
+                        seen += 1;
+                        if seen >= count {
+                            break;
+                        }
+                    }
+                }
+                seen
+            } else {
+                let missed_first = rule.date(first).is_none_or(|date| date.and_time(self.start.time()) < self.start);
+                u32::try_from(year - first - i32::from(missed_first)).unwrap_or(u32::MAX)
+            };
+            if before >= count {
+                return None;
+            }
+        }
+        self.until.is_none_or(|until| self.instant_of(begins) <= until).then_some(begins)
     }
 
     /// The last beginning at or before `limit`, as `key` measures beginnings.
@@ -112,15 +143,43 @@ impl Part {
         };
         take(self.start);
         self.dates.iter().copied().for_each(&mut take);
-        // The year of the time asked about and the years beside it; and where the rule ends.
+        // A counted rule ends at its count-th beginning, which a sparse rule (or one whose
+        // first year is missed) reaches years after start plus count: find that beginning
+        // by counting, stopping at the year after the time asked about, which the walk
+        // below covers. Asked far past the end, it is still the last beginning.
+        if let (Some(rule), Some(count)) = (self.yearly, self.count.filter(|count| *count > 0)) {
+            let mut seen = 0u32;
+            for onset_year in self.start.year()..=year.saturating_add(1) {
+                let Some(begins) = rule.date(onset_year).map(|date| date.and_time(self.start.time())).filter(|begins| *begins >= self.start) else {
+                    continue;
+                };
+                if self.until.is_some_and(|until| self.instant_of(begins) > until) {
+                    break;
+                }
+                seen += 1;
+                if seen >= count {
+                    take(begins);
+                    break;
+                }
+            }
+        }
+        // Walk back year by year from the year after the time asked about, and from where
+        // the rule ends, to the first beginning at or before the limit. A sparse rule (29
+        // February, a fifth weekday) may not have begun for years: the longest gap such a
+        // rule has is the 40 years between fifth weekdays of a February, so 64 years back
+        // always reaches a beginning when one is there to reach.
         let last = self.until.map(|until| from_timestamp(until, 0).year());
-        let counted = self.count.map(|count| self.start.year().saturating_add(i32::try_from(count).unwrap_or(i32::MAX)).saturating_sub(1));
-        for year in [Some(year.saturating_add(1)), Some(year), Some(year.saturating_sub(1)), last, last.map(|y| y.saturating_sub(1)), counted]
-            .into_iter()
-            .flatten()
-        {
-            if let Some(begins) = self.in_year(year) {
-                take(begins);
+        for from in [Some(year.saturating_add(1)), last].into_iter().flatten() {
+            for year in (from.saturating_sub(63)..=from).rev() {
+                if year < self.start.year() {
+                    break;
+                }
+                if let Some(begins) = self.in_year(year)
+                    && key(self, begins) <= limit
+                {
+                    take(begins);
+                    break;
+                }
             }
         }
         best
