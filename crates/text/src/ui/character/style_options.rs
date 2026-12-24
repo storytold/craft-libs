@@ -351,7 +351,7 @@ impl<'a> TextStyleOptions<'a> {
                 Divider::horizontal().show(ui);
             }
 
-            let mut show_row = |ui: &mut Ui, attribute: StyleAttribute, columns: &[ColumnWidth]| {
+            let mut show_row = |ui: &mut Ui, attribute: StyleAttribute, columns: &'static [ColumnWidth]| {
                 let on = values.includes(attribute);
                 match attribute {
                     StyleAttribute::Font => include_row(ui, &words, columns, attribute, on, |ui| {
@@ -596,7 +596,7 @@ fn attribute_name(attribute: StyleAttribute, words: &TextStyleOptionsWords, cw: 
 fn include_row(
     ui: &mut Ui,
     words: &TextStyleOptionsWords,
-    columns: &[ColumnWidth],
+    columns: &'static [ColumnWidth],
     attribute: StyleAttribute,
     on: bool,
     mut field: impl FnMut(&mut Ui) -> Vec<EditEvent<StyleOptionsChange>>,
