@@ -50,7 +50,7 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - An item can be renamed again after `cancel_rename` or `commit_rename` ended its rename with a typed name in the field.
   The next field on that item used to close as it opened.
 
-### craft-layers, craft-ui-widgets: Tab in the layer name field can select the layer it moves to
+### craft-layers, craft-ui-contract, craft-ui-widgets: Tab in the layer name field can select the layer it moves to
 
 - `LayersPanel::rename_tab_selects(true)`: Tab and Shift+Tab in a layer's name field commit, select the next layer below
   or above and open its field. They pass hidden layers. The Background is selected without a field, and Shift+Tab on the

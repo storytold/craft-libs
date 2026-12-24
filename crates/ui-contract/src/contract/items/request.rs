@@ -52,7 +52,8 @@ pub fn request_rename<K: Clone + Send + Sync + 'static>(ctx: &Context, collectio
 }
 
 /// Asks `collection` to select the item `key` at its next item step and to open its rename field where it can be renamed.
-/// It replaces and is replaced as [`request_rename`] is.
+/// It replaces and is replaced as [`request_rename`] is. A pick the user makes earlier in that step's pass stands instead,
+/// and this one is dropped.
 pub(super) fn request_pick<K: Clone + Send + Sync + 'static>(ctx: &Context, collection: Id, key: &K) {
     post::<K>(ctx, "request_rename", |requests| {
         requests.retain(|(id, ask)| *id != collection || matches!(ask, Ask::Commit));

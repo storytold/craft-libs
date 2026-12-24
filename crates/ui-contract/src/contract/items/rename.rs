@@ -17,15 +17,19 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
     }
 
     /// What Tab in an open rename does at the item at `at` when it stops there: `None` where the collection does not say, for
-    /// an item it passes, and for one that is not shown or does not take what the collection says.
+    /// an item it passes, and for one that is not shown or does not take what the collection says. The collection is not
+    /// asked about an item that is not shown.
     pub(super) fn rename_tab_at(&self, comp: &C, layout: &C::ItemLayout, at: usize) -> Option<RenameTab> {
+        if !layout.shown(at) {
+            return None;
+        }
         let tab = comp.rename_tab(&self.source.key(at))?;
         let stops = match tab {
             RenameTab::Skip => false,
             RenameTab::Rename => self.can_rename_at(comp, at),
             RenameTab::Select => self.pickable(at),
         };
-        (stops && layout.shown(at)).then_some(tab)
+        stops.then_some(tab)
     }
 
     /// Section titles come from the rename hook so they stay outside text-based collection navigation.
@@ -130,12 +134,15 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             again(&cx.core.ctx, cx.core.id, &key);
             return;
         }
+        // A selection the user made or a row they picked earlier in this pass is newer than the Tab, which gives way to it.
+        let overtaken = picks && self.events.iter().any(|event| matches!(event, CollectionEvent::Selection { .. } | CollectionEvent::Picked { .. }));
         // An item in a closed group has no editor, so the request opens no rename and leaves the lead where it is. The host
         // may have changed the item since Tab asked for it, so what Tab does there is asked again.
-        let shown = self.index_of(&key).filter(|&at| layout.shown(at));
+        let shown = self.index_of(&key).filter(|&at| !overtaken && layout.shown(at));
         let tab = shown.filter(|_| picks).and_then(|at| self.rename_tab_at(comp, layout, at));
         let Some(at) = shown.filter(|&at| if picks { tab.is_some() } else { self.can_rename_at(comp, at) }) else {
-            if picks {
+            // A rename the newer input opened in this pass stays.
+            if picks && self.renaming.key.is_none() {
                 // The field Tab left is gone, so the focus comes back to the collection, as past the last item.
                 self.ended_rename = true;
                 self.refocus = true;
