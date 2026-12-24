@@ -10,7 +10,8 @@
 //!
 //! Encoded JPEG and Flate payloads are copied, not decoded or verified against declared
 //! dimensions. Callers own their encoding validity and ICC/profile-channel compatibility.
-//! An output intent describes a printing condition; this API does not certify PDF/X.
+//! An output intent describes a printing condition; this API does not certify PDF/X (see
+//! [`super::pdfx`] for that).
 //! Byte limits bound accounted input and emitted output, not peak process memory or
 //! caller-owned image construction. This is not the streaming slideshow writer.
 //!
@@ -94,7 +95,15 @@ impl PdfImage {
     }
 
     fn check(&self) -> Result<(), String> {
-        if self.width == 0 || self.height == 0 || self.width > MAX_IMAGE_SIDE || self.height > MAX_IMAGE_SIDE {
+        if self.width > MAX_IMAGE_SIDE || self.height > MAX_IMAGE_SIDE {
+            return Err(format!("an image of {} × {} pixels can't be written", self.width, self.height));
+        }
+        self.check_samples()
+    }
+
+    /// Whether the samples are what the size, components and depth say.
+    pub(super) fn check_samples(&self) -> Result<(), String> {
+        if self.width == 0 || self.height == 0 {
             return Err(format!("an image of {} × {} pixels can't be written", self.width, self.height));
         }
         if !matches!(self.channels, 1 | 3 | 4) {
@@ -105,8 +114,8 @@ impl PdfImage {
                 if !matches!(bits, 8 | 16) {
                     return Err(format!("images have 8 or 16 bits per component, not {bits}"));
                 }
-                let want = u64::from(self.width) * u64::from(self.height) * u64::from(self.channels) * u64::from(bits / 8);
-                if samples.len() as u64 != want {
+                let want = u128::from(self.width) * u128::from(self.height) * u128::from(self.channels) * u128::from(bits / 8);
+                if samples.len() as u128 != want {
                     return Err(format!("the image needs {want} bytes of samples, not {}", samples.len()));
                 }
             }
@@ -201,7 +210,7 @@ fn num(v: f64) -> String {
 }
 
 /// A text string: plain ASCII as a literal string, anything else as UTF-16BE with a byte order mark.
-fn text(s: &str) -> String {
+pub(super) fn text(s: &str) -> String {
     if s.bytes().all(|b| (0x20..0x7f).contains(&b)) {
         let mut out = String::with_capacity(s.len() + 2);
         out.push('(');
@@ -218,12 +227,19 @@ fn text(s: &str) -> String {
     }
 }
 
-struct Writer {
+pub(super) struct Writer {
     out: Vec<u8>,
     offsets: Vec<usize>,
     limit: usize,
 }
 impl Writer {
+    /// A file of PDF version `version` of at most `limit` bytes.
+    pub(super) fn new(version: &str, limit: usize) -> Result<Self, String> {
+        let mut w = Writer { out: Vec::new(), offsets: Vec::new(), limit };
+        w.put(format!("%PDF-{version}\n").as_bytes())?;
+        w.put(b"%\xE2\xE3\xCF\xD3\n")?;
+        Ok(w)
+    }
     fn put(&mut self, bytes: &[u8]) -> Result<(), String> {
         let end = self.out.len().checked_add(bytes.len()).ok_or("PDF output size overflow")?;
         if end > self.limit {
@@ -233,7 +249,7 @@ impl Writer {
         self.out.extend_from_slice(bytes);
         Ok(())
     }
-    fn reserve(&mut self) -> Result<usize, String> {
+    pub(super) fn reserve(&mut self) -> Result<usize, String> {
         if self.offsets.len() >= MAX_OBJECT_NUMBER {
             return Err("PDF object number limit exceeded".into());
         }
@@ -241,7 +257,7 @@ impl Writer {
         self.offsets.push(0);
         Ok(self.offsets.len())
     }
-    fn object(&mut self, id: usize, dict: &str, stream: Option<&[u8]>) -> Result<(), String> {
+    pub(super) fn object(&mut self, id: usize, dict: &str, stream: Option<&[u8]>) -> Result<(), String> {
         let pos = self.out.len();
         if pos as u64 > MAX_CLASSIC_XREF_OFFSET {
             return Err("PDF cross-reference offset limit exceeded".into());
@@ -255,9 +271,30 @@ impl Writer {
         }
         self.put(b"\nendobj\n")
     }
+    /// The cross-reference table and the trailer, with `extra` entries after its `/Info`.
+    pub(super) fn finish(mut self, catalog: usize, info: usize, extra: &str) -> Result<Vec<u8>, String> {
+        let xref = self.out.len();
+        let size = self.offsets.len().checked_add(1).ok_or("PDF cross-reference count overflow")?;
+        let rows = size.checked_mul(20).ok_or("PDF cross-reference size overflow")?;
+        if rows > self.limit.saturating_sub(xref) {
+            return Err("PDF output byte limit exceeded".into());
+        }
+        let mut table = format!("xref\n0 {size}\n0000000000 65535 f \n");
+        for offset in &self.offsets {
+            table.push_str(&format!("{offset:010} 00000 n \n"));
+        }
+        table.push_str(&format!("trailer\n<< /Size {size} /Root {catalog} 0 R /Info {info} 0 R{extra} >>\nstartxref\n{xref}\n%%EOF\n"));
+        self.put(table.as_bytes())?;
+        Ok(self.out)
+    }
 }
 
 fn deflate(data: &[u8], max: usize) -> Result<Vec<u8>, String> {
+    deflate_at(data, max, 6)
+}
+
+/// `data` compressed at `level` into at most `max` bytes.
+pub(super) fn deflate_at(data: &[u8], max: usize, level: u32) -> Result<Vec<u8>, String> {
     struct Sink {
         bytes: Vec<u8>,
         max: usize,
@@ -275,7 +312,7 @@ fn deflate(data: &[u8], max: usize) -> Result<Vec<u8>, String> {
             Ok(())
         }
     }
-    let mut encoder = flate2::write::ZlibEncoder::new(Sink { bytes: Vec::new(), max }, flate2::Compression::new(6));
+    let mut encoder = flate2::write::ZlibEncoder::new(Sink { bytes: Vec::new(), max }, flate2::Compression::new(level));
     encoder.write_all(data).map_err(|e| e.to_string())?;
     Ok(encoder.finish().map_err(|e| e.to_string())?.bytes)
 }
@@ -285,7 +322,7 @@ pub fn write(pages: &[PdfPage], info: &PdfInfo) -> Result<Vec<u8>, String> {
     write_with_limits(pages, info, Limits::default())
 }
 
-fn account(input: &mut usize, bytes: usize, limit: usize) -> Result<(), String> {
+pub(super) fn account(input: &mut usize, bytes: usize, limit: usize) -> Result<(), String> {
     *input = input.checked_add(bytes).ok_or("PDF input size overflow")?;
     if *input > limit {
         return Err("PDF input byte limit exceeded".into());
@@ -416,8 +453,7 @@ fn serialize<P: Borrow<PdfPage>>(pages: impl Iterator<Item = Result<(P, f64), St
         return Err("the output intent's profile has 1, 3 or 4 components".into());
     }
 
-    let mut w = Writer { out: Vec::new(), offsets: Vec::new(), limit: limits.output_bytes };
-    w.put(b"%PDF-1.6\n%\xE2\xE3\xCF\xD3\n")?;
+    let mut w = Writer::new("1.6", limits.output_bytes)?;
     let catalog = w.reserve()?;
     let pages_id = w.reserve()?;
     let info_id = w.reserve()?;
@@ -509,20 +545,7 @@ fn serialize<P: Borrow<PdfPage>>(pages: impl Iterator<Item = Result<(P, f64), St
     w.object(catalog, &format!("<< /Type /Catalog /Pages {pages_id} 0 R{intents} >>"), None)?;
     let title = info.title.as_deref().map(|t| format!(" /Title {}", text(t))).unwrap_or_default();
     w.object(info_id, &format!("<< /Producer {}{title} >>", text(&info.producer)), None)?;
-
-    let xref = w.out.len();
-    let size = w.offsets.len().checked_add(1).ok_or("PDF cross-reference count overflow")?;
-    let rows = size.checked_mul(20).ok_or("PDF cross-reference size overflow")?;
-    if rows > limits.output_bytes.saturating_sub(xref) {
-        return Err("PDF output byte limit exceeded".into());
-    }
-    let mut table = format!("xref\n0 {size}\n0000000000 65535 f \n");
-    for offset in &w.offsets {
-        table.push_str(&format!("{offset:010} 00000 n \n"));
-    }
-    table.push_str(&format!("trailer\n<< /Size {size} /Root {catalog} 0 R /Info {info_id} 0 R >>\nstartxref\n{xref}\n%%EOF\n"));
-    w.put(table.as_bytes())?;
-    Ok(w.out)
+    w.finish(catalog, info_id, "")
 }
 
 #[cfg(test)]
