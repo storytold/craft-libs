@@ -2,7 +2,7 @@
 //! the key's wait.
 
 use craft_behavior::{PartKey, PlainText, Sense};
-use craft_ui::contract::{Common, Component, Cx, Input, PartsCx, Props as _, Role, Show as _};
+use craft_ui::contract::{Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, Input, PartsCx, Props as _, Role, Show as _};
 use craft_ui::primitives::{EditorPurpose, TextKey, TextOptions};
 use craft_ui::runtime::commands::{
     AppCatalog, Binding, CommandDef, CommandInput, CommandKind, CommandRef, CommandState, EditCommands, FirePhase, Platform, Scope,
@@ -87,17 +87,18 @@ const PART: PartKey = PartKey::new("part");
 
 /// A text part without an undo step that leaves command keys to the app while it types.
 #[derive(craft_ui::contract::Component)]
-struct TextPart {
+struct TextPart<'a> {
     #[common]
     common: Common,
+    value: Bind<'a, String>,
 }
 
-impl Component for TextPart {
+impl Component for TextPart<'_> {
     const ROLE: Role = Role::TEXT_INPUT;
     const INPUT: Input = Input::Text;
     const KEYS: KeyUse = KeyUse::of(Input::Text).with_command_keys();
     type Style = PlainStyle;
-    type Output = Response;
+    type Output = EditResponse<String>;
 
     fn style(_: &StyleCx<'_>, _: TextPartStyleKey) -> PlainStyle {
         PlainStyle::default()
@@ -108,11 +109,16 @@ impl Component for TextPart {
     }
 
     fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
-        cx.text(TextKey::<String>::new(PART), rect, &PlainText, &String::from("abc"), &TextOptions::default());
+        let shown = cx.value().cloned().unwrap_or_default();
+        cx.text(TextKey::<String>::new(PART), rect, &PlainText, &shown, &TextOptions::default());
     }
 
-    fn finish(self, cx: Cx<'_, Self>) -> Response {
-        cx.response.clone()
+    fn bind(&mut self) -> Option<BindMut<'_, String>> {
+        Some(self.value.reborrow())
+    }
+
+    fn finish(self, cx: Cx<'_, Self>) -> EditResponse<String> {
+        cx.edit_response()
     }
 }
 
@@ -151,11 +157,12 @@ impl Component for EditorPart {
 /// the text part or, with `editor`, the editor part has the focus. The hold delay is zero, so the release ends a hold.
 fn undone(editor: bool, binding: &str) -> Vec<bool> {
     let mut fixture = Fixture::new(move |ui| {
-        let _ = if editor {
-            EditorPart { common: Common::new() }.id_salt("part").show_at(ui, AT)
+        if editor {
+            EditorPart { common: Common::new() }.id_salt("part").show_at(ui, AT);
         } else {
-            TextPart { common: Common::new() }.id_salt("part").show_at(ui, AT)
-        };
+            let mut text = String::from("abc");
+            TextPart { common: Common::new(), value: Bind::bound(&mut text) }.id_salt("part").show_at(ui, AT);
+        }
     });
     fixture.os(Platform::Linux);
     let undo = CommandRef::from(EditCommands::Undo).id;
