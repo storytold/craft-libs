@@ -286,7 +286,8 @@ impl<K: Clone + Eq> ItemSource<Slot<K>> for Rows<'_, K> {
 ///   toggles only the flag; the lock toggles only the lock; a click on a switch row toggles it (`Switch`). A press on the row (not its lock)
 ///   shows the box pressed. A secondary click on a pane row's label does what a click on it does (`Select`, and
 ///   `Enable { on: true }` if its box is clear); on a box, a lock, a switch row or an unavailable row, and from the
-///   context-menu key, it reports nothing.
+///   context-menu key, it reports nothing. A secondary press and release on different rows or columns is no click: it
+///   turns no section on.
 /// - **Keys.** One Tab stop. The list's own keys (Up, Down, Home, End, Page Up and Page Down) move the lead; onto a
 ///   pane row it also reports `Select`. Space toggles the lead's box or switch, Shift+Space its lock; Enter selects a
 ///   pane row and turns it on.
@@ -462,10 +463,10 @@ impl<'a, K: Value + Eq + Hash> BrushSectionList<'a, K> {
                     }
                 },
                 // A secondary click on a pane row's label acts as a click on it: the press selected the row, which opens
-                // its page, and the release turns a section that is off on. On its box or lock, on a switch row and from
-                // the context-menu key it does nothing.
+                // its page, and the release turns a section that is off on. On its box or lock, on a switch row, from the
+                // context-menu key and after a drift onto another row or column it does nothing.
                 CollectionEvent::ContextMenu(request)
-                    if request.pointer.is_some() && request.column.as_ref().is_none_or(|column| *column != CHECK && *column != LOCK) =>
+                    if request.click && request.column.as_ref().is_none_or(|column| *column != CHECK && *column != LOCK) =>
                 {
                     if let Some(section) = rows.available(&request.key).filter(|section| section.kind == BrushSectionKind::Pane && section.is_off()) {
                         events.push(BrushSectionEvent::Enable { key: section.key.clone(), on: true });

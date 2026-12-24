@@ -152,13 +152,17 @@ pub struct ContextMenuRequest<K> {
     /// Where the pointer was when its click asked for the menu, on the screen; `None` from the keyboard and from
     /// assistive technology. A menu its caller hangs itself opens here, as a context menu opens at the pointer.
     pub pointer: Option<Pos2>,
+    /// A secondary click asked for the menu, pressed and released on the same item and column, so a host that acts on a
+    /// secondary click as on a click may act on `key`. `false` when the press and the release, within click slop, lie on
+    /// different items or columns, and for a request that no secondary click made.
+    pub click: bool,
 }
 
 impl<K> ContextMenuRequest<K> {
     /// A request for the menu of `key` that opens at `at`, from the item itself: no column and no part. A component
     /// that hosts its own parts builds its requests here, since the struct is `non_exhaustive`.
     pub fn new(key: K, at: Pos2) -> Self {
-        ContextMenuRequest { key, at, column: None, part: None, pointer: None }
+        ContextMenuRequest { key, at, column: None, part: None, pointer: None, click: false }
     }
 }
 

@@ -508,7 +508,7 @@ pub struct PresetBrowser<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 's
     /// A secondary click on a preset picks it: its release reports `PresetEvent::Select`, as a plain click does (under
     /// `SelectMode::Multi` it first narrows a multiple selection to the preset, with `PresetEvent::Selection`). Off by
     /// default. For a picker without a row menu (`PresetRowMenu::Off`); the context-menu key and a click on a row's
-    /// mark never pick.
+    /// mark never pick, and neither does a press and release on different presets or columns.
     #[prop]
     secondary_picks: bool,
     /// The host's rows of the row menu for a target, after the standard ones (or alone with `PresetRowMenu::Host`),
@@ -937,8 +937,8 @@ enum Seen<K> {
     Dropped(DropAt<K>, DropOperation, DropPayload),
     Activate(K),
     Open(OpenChange<K>),
-    /// A row's menu was asked for: `clicked` by a secondary click on the row itself, else on its mark, by a key or by
-    /// the row's button.
+    /// A row's menu was asked for: `clicked` by a secondary click on the row itself, else on its mark, by a key, by the
+    /// row's button or by a press and release on different rows or columns.
     Menu {
         key: K,
         clicked: bool,
@@ -967,7 +967,7 @@ fn seen<K: Clone, E>(events: Vec<CollectionEvent<K, E>>) -> Vec<Seen<K>> {
             CollectionEvent::Activate(key) => out.push(Seen::Activate(key)),
             CollectionEvent::Open(change) => out.push(Seen::Open(change)),
             CollectionEvent::ContextMenu(request) => {
-                let clicked = request.pointer.is_some() && request.column != Some(MARK);
+                let clicked = request.click && request.column != Some(MARK);
                 out.push(Seen::Menu { key: request.key, clicked });
             }
             CollectionEvent::Reorder(edit) => out.push(Seen::Reorder(edit)),

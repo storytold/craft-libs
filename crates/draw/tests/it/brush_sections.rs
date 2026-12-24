@@ -102,10 +102,16 @@ fn the_lead_steps_over_unavailable_sections() {
 }
 
 fn secondary_click(f: &mut Fixture, at: Pos2) {
-    let button = |pressed| Event::PointerButton { pos: at, button: PointerButton::Secondary, pressed, modifiers: Modifiers::NONE };
-    f.frame(vec![Event::PointerMoved(at)]);
-    f.frame(vec![button(true)]);
-    f.frame(vec![button(false)]);
+    secondary_drift(f, at, at);
+}
+
+/// A secondary press at `from` whose release is at `to`.
+fn secondary_drift(f: &mut Fixture, from: Pos2, to: Pos2) {
+    let button = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Secondary, pressed, modifiers: Modifiers::NONE };
+    f.frame(vec![Event::PointerMoved(from)]);
+    f.frame(vec![button(from, true)]);
+    f.frame(vec![Event::PointerMoved(to)]);
+    f.frame(vec![button(to, false)]);
     f.settle();
 }
 
@@ -143,6 +149,35 @@ fn a_secondary_click_on_a_box_a_lock_a_switch_or_a_greyed_row_reports_nothing() 
             secondary_click(&mut f, at);
             assert!(events.borrow().is_empty(), "a secondary click on {name} reported {:?}", events.borrow());
         }
+    }
+}
+
+/// A secondary click is a press and release on one row and column: a drift across an edge, within click slop, turns no
+/// section on.
+#[trial]
+fn a_secondary_press_and_release_on_different_rows_or_columns_turns_nothing_on() {
+    let Host { greyed, events, fixture: mut f } = host();
+    greyed.set(false);
+    f.settle();
+    let centre = |f: &Fixture, name: &str| f.by_label(name).unwrap_or_else(|| panic!("{name} shows")).rect.center();
+    let turned_on = || events.borrow_mut().drain(..).any(|event| matches!(event, BrushSectionEvent::Enable { .. }));
+    // From a box to its label, and from a section that is on to the one below it that is off.
+    for (silent, turns_on) in [("Enable Texture", "Texture"), ("Color Dynamics", "Transfer")] {
+        let from = centre(&f, silent);
+        let to = centre(&f, turns_on);
+        let step = if silent == "Color Dynamics" { Vec2::new(0.0, (to.y - from.y).signum()) } else { Vec2::new((to.x - from.x).signum(), 0.0) };
+        // The last point before the edge: a click one point further turns the section on.
+        let mut edge = from;
+        loop {
+            secondary_click(&mut f, edge + step);
+            if turned_on() {
+                break;
+            }
+            edge += step;
+            assert!((edge - from).length() < (to - from).length(), "no edge between {silent} and {turns_on}");
+        }
+        secondary_drift(&mut f, edge, edge + step);
+        assert!(!turned_on(), "a drift from {silent} onto {turns_on}");
     }
 }
 

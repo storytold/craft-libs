@@ -213,7 +213,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         let rect = self.screen(layout, place.rect, at, place.offset, place.rtl);
         crate::runtime::keys::request_context(&cx.core.ctx, cx.core.id, rect, None, crate::runtime::keys::ContextSource::KeyOrAccess);
         let spot = self.on_screen(rect.left_bottom());
-        self.ask_menu(ContextMenuRequest { key, at: spot, column, part, pointer: None });
+        self.ask_menu(ContextMenuRequest { key, at: spot, column, part, pointer: None, click: false });
     }
 
     /// An AccessKit click on a toggle cell's sub-node flips that cell, as a click on it does; its context-menu action

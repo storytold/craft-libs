@@ -1622,3 +1622,54 @@ fn a_secondary_click_on_a_mark_or_without_selection_picks_nothing() {
         assert_eq!(picked, select == SelectMode::Single && !on_mark, "{select:?}, on the mark: {on_mark}");
     }
 }
+
+/// With `secondary_picks`, a secondary press and release on different columns or presets, within click slop, is no pick.
+#[trial]
+fn a_secondary_click_picks_nothing_after_a_drift_onto_another_column_or_row() {
+    use craft_behavior::IconId;
+    use craft_ui::patterns::presets::{PresetMark, PresetRowMenu};
+    const BETA: u32 = 77;
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let seen = events.clone();
+    let rows = PresetSource::new(
+        (),
+        PresetFns::new(|_, _| vec![PresetRow::item(ALPHA, "Alpha", 0).mark(false).automation_key("k"), PresetRow::item(BETA, "Beta", 0)]),
+    );
+    let mut state = PresetState::<u32>::new();
+    let mut fixture = Fixture::new(move |ui| {
+        let out = PresetBrowser::new("Tips", Bind::bound(&mut state), &rows)
+            .view_lock(PresetView::List)
+            .mark(PresetMark::new(IconId::new("star_filled"), IconId::new("star"), "Favourite {row}"))
+            .row_menu(PresetRowMenu::Off)
+            .secondary_picks(true)
+            .show(ui);
+        seen.borrow_mut().extend(out.events);
+    });
+    fixture.room(vec2(480.0, 320.0)).settle();
+    let drift = |fixture: &mut Fixture, from: Pos2, to: Pos2| -> Vec<u32> {
+        let button = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Secondary, pressed, modifiers: Modifiers::NONE };
+        events.borrow_mut().clear();
+        fixture.frame(vec![Event::PointerMoved(from)]);
+        fixture.frame(vec![button(from, true)]);
+        fixture.frame(vec![Event::PointerMoved(to)]);
+        fixture.frame(vec![button(to, false)]);
+        fixture.idle(2);
+        events.borrow_mut().drain(..).filter_map(|event| if let PresetEvent::Select { key, .. } = event { Some(key) } else { None }).collect()
+    };
+    let tree = fixture.tree();
+    let mark = tree.bounds_of(tree.find_key("k.mark")[0]).expect("the mark has bounds").center();
+    let alpha = fixture.by_label("Alpha").expect("the preset").rect.center();
+    let beta = fixture.by_label("Beta").expect("the preset").rect.center();
+    // From the mark to its row's name, and from one preset to the next.
+    for (from, to, step, reached) in
+        [(mark, alpha, vec2((alpha.x - mark.x).signum(), 0.0), ALPHA), (alpha, beta, vec2(0.0, (beta.y - alpha.y).signum()), BETA)]
+    {
+        // The last point before the edge: a click one point further picks `reached`.
+        let mut edge = from;
+        while drift(&mut fixture, edge + step, edge + step) != [reached] {
+            edge += step;
+            assert!((edge - from).length() < (to - from).length(), "no edge before {reached}");
+        }
+        assert!(drift(&mut fixture, edge, edge + step).is_empty(), "a drift onto {reached}");
+    }
+}
