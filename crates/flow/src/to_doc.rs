@@ -1129,6 +1129,7 @@ mod tests {
                 float: Some(Box::new(float)),
                 object: None,
                 crop: [0.0; 4],
+                link: None,
             })
         };
         let hostile = Float { wrap: Wrap::Square, dist_left: -5.0, dist_right: f32::NAN, dist_top: 2000.0, dist_bottom: 5.0, ..Float::default() };
