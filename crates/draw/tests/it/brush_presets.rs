@@ -353,8 +353,8 @@ fn a_selection_told_of_new_keys_stays_on_its_brushes() {
 
     // Two edits before the next pass: Wash goes to the front, then Rake is deleted and Ink and Chalk swap.
     let ctx = fixture.ctx().clone();
-    PresetBrowser::rekey_selection(&ctx, browser, vec![(0, Some(1)), (1, Some(2)), (2, Some(0))]);
-    PresetBrowser::rekey_selection(&ctx, browser, vec![(1, Some(2)), (2, Some(1)), (3, None)]);
+    PresetBrowser::<u32>::rekey_selection(&ctx, browser, vec![(0, Some(1)), (1, Some(2)), (2, Some(0))]);
+    PresetBrowser::<u32>::rekey_selection(&ctx, browser, vec![(1, Some(2)), (2, Some(1)), (3, None)]);
     *order.borrow_mut() = vec!["Wash", "Chalk", "Ink"];
     fixture.settle();
     assert_eq!(outlined(&fixture), [true, true, false, false], "the selection follows both edits");
