@@ -21,12 +21,20 @@ pub(super) fn cursor_tool(tool: BezierTool, source: Option<PathTool>, hit: Optio
 /// The cursor off the parts while the overlay is Direct Selection, which covers the canvas there and so owns the cursor
 /// the host tool shows without a path: Delete Anchor's, and with the pens ⌘'s hollow arrow
 /// ([`PenTool`](crate::ui::pen::PenTool) shows the same). `None` keeps the default arrow, as ⌘⌥ and ⌘ on an open draft
-/// (a path that takes no copies) do with the pens.
-pub(super) fn marquee_cursor(tool: BezierTool, source: Option<PathTool>, mods: Mods, precise: bool, paths: &[EditPath]) -> Option<PaintedCursor> {
+/// do with the pens. `drawing` is whether a draft is open; unset, a path that takes no copies is one.
+pub(super) fn marquee_cursor(
+    tool: BezierTool,
+    source: Option<PathTool>,
+    drawing: Option<bool>,
+    mods: Mods,
+    precise: bool,
+    paths: &[EditPath],
+) -> Option<PaintedCursor> {
     if cursor_tool(tool, source, None, mods) == BezierTool::DeleteAnchor {
         return Some(cursor_of(PathTool::DeleteAnchor, mods, precise, !paths.is_empty()));
     }
-    let directs = matches!(source, Some(PathTool::Pen | PathTool::Curvature)) && mods.cmd && !mods.alt && paths.iter().all(|path| path.copies);
+    let pens = matches!(source, Some(PathTool::Pen | PathTool::Curvature));
+    let directs = pens && mods.cmd && !mods.alt && !drawing.unwrap_or_else(|| paths.iter().any(|path| !path.copies));
     directs.then(|| if precise { PaintedCursor::Crosshair } else { PaintedCursor::arrow(true) })
 }
 

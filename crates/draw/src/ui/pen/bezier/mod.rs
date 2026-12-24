@@ -595,11 +595,17 @@ pub struct BezierOverlay<'a> {
     /// and command held, `PathMode::resolve` selects Direct for editing, or DirectConvert with ⌥ too; this retains
     /// Delete Anchor's black arrow (or the precise crosshair) over Direct's parts, and over those DirectConvert does not
     /// convert. With the Pen or the Curvature Pen selected and command held alone, off the paths it is Direct
-    /// Selection's hollow arrow (or the crosshair), unless one of the paths is an open draft ([`EditPath::copies`] off).
+    /// Selection's hollow arrow (or the crosshair) while no pen draft is open ([`drawing`](Self::drawing)).
     /// It changes no presses, selection or edits. Unset by default; all other source/effective-tool combinations keep
     /// their existing cursors.
     #[prop]
     cursor_tool: Option<PathTool>,
+    /// Whether a pen draft is open: the `drawing` the host gives [`PathMode::resolve`](super::PathMode::resolve). Only
+    /// the hollow arrow of [`cursor_tool`](Self::cursor_tool) reads it. Unset by default, when any path that takes no
+    /// copies ([`EditPath::copies`] off) counts as an open draft; a host that shows other such paths (PhotoCraft's Type
+    /// Paths) sets it to get the hollow arrow while they show.
+    #[prop]
+    drawing: Option<bool>,
     /// Whose direction handles show.
     #[prop]
     handles: HandlesShown,
@@ -673,6 +679,7 @@ impl<'a> BezierOverlay<'a> {
             selection,
             tool,
             cursor_tool: None,
+            drawing: None,
             handles: HandlesShown::default(),
             anchors: AnchorsShown::default(),
             segment_mark: SegmentMark::default(),
@@ -1358,7 +1365,7 @@ impl<'a> BezierOverlay<'a> {
         {
             let press = result.press;
             if cx.hover_pos(MARQUEE).is_some()
-                && let Some(cursor) = tools::marquee_cursor(self.tool, self.cursor_tool, press.mods, space.precise(), paths)
+                && let Some(cursor) = tools::marquee_cursor(self.tool, self.cursor_tool, self.drawing, press.mods, space.precise(), paths)
             {
                 cx.cursor(Cursor::Painted(cursor), CursorPriority::Part);
             }
