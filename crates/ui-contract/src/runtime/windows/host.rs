@@ -487,6 +487,14 @@ impl WindowHost {
         super::native::native_of(&self.ctx, viewport)?.raw_handle()
     }
 
+    /// Whether `viewport`'s window is maximized, read from the platform at the call. An action that maximizes or restores
+    /// the window by its state reads this, and not [`shell`](Self::shell) or [`facts`](Self::facts): on macOS those hold
+    /// the state the window was created with, or the last one the app set, whatever the user did to the window since.
+    /// Where the platform does not tell, it is the state the window last reported. False in full screen.
+    pub fn maximized_now(&self, viewport: ViewportId) -> bool {
+        super::shell::maximized_now(&self.ctx, viewport)
+    }
+
     /// `viewport`'s window facts, once it has reported its inner rect. A platform that tells no window positions
     /// (Wayland, the web) reports none, so this stays `None` there; [`focused`](Self::focused) reads the focus on
     /// every platform.

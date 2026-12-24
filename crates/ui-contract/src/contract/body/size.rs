@@ -596,7 +596,9 @@ impl<'b> BodyHooks<'b> {
                     rtl,
                 ) {
                     Some(side) => side.min(room),
-                    None => room,
+                    // A float that names its most width measures its body in it, or in its least width where that is
+                    // larger, as the host shows it (`overlay::placement::cap`).
+                    None => Vec2::new(overlay.most_points.map_or(room.x, |most| room.x.min(most.max(overlay.least_width(0.0)))), room.y),
                 }
             }
             // A pane as large as its content runs in the rect its caller laid out.

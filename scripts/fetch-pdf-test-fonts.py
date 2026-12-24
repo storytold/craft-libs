@@ -15,6 +15,9 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+# The waits between attempts add up to at least 195 s (5, 10, 20, 40, 60 and 60).
+ATTEMPTS = 7
+
 
 class _HttpsOnlyRedirectHandler(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
@@ -57,21 +60,25 @@ def _retry_delay(attempt, error=None):
 def fetch(url):
     if urllib.parse.urlsplit(url).scheme != "https":
         raise ValueError("refusing to fetch a non-HTTPS URL")
-    for attempt in range(5):
+    for attempt in range(ATTEMPTS):
+        failed = f"Attempt {attempt + 1} of {ATTEMPTS} for {url} failed"
         try:
             with urllib.request.urlopen(url, timeout=60) as response:
                 return response.read(16 * 1024 * 1024 + 1)
         except urllib.error.HTTPError as error:
+            print(f"{failed}: {error}", flush=True)
             if error.code not in (408, 429) and not 500 <= error.code <= 599:
                 raise
-            if attempt == 4:
+            if attempt == ATTEMPTS - 1:
                 raise
             delay = _retry_delay(attempt, error)
             error.close()
-        except (urllib.error.URLError, TimeoutError, ConnectionError):
-            if attempt == 4:
+        except (urllib.error.URLError, TimeoutError, ConnectionError) as error:
+            print(f"{failed}: {error}", flush=True)
+            if attempt == ATTEMPTS - 1:
                 raise
             delay = _retry_delay(attempt)
+        print(f"Trying again in {delay:.0f} s", flush=True)
         time.sleep(delay)
     raise RuntimeError("fixture download retries exhausted")
 
@@ -94,7 +101,7 @@ def main():
         if path.parent != destination:
             raise ValueError(f"fixture path escapes destination: {name}")
         if path.is_file() and hashlib.sha256(path.read_bytes()).hexdigest() == digest:
-            print(f"Verified {name}")
+            print(f"Verified {name}", flush=True)
             continue
         data = fetch(url)
         if len(data) > 16 * 1024 * 1024 or hashlib.sha256(data).hexdigest() != digest:
@@ -110,7 +117,7 @@ def main():
             except OSError:
                 pass
             raise
-        print(f"Fetched and verified {name}")
+        print(f"Fetched and verified {name}", flush=True)
 
 
 if __name__ == "__main__":

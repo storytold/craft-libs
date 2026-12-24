@@ -252,11 +252,19 @@ pub use crate::service::PreviewStore;
 pub trait Fetch: Send + Sync {
     /// GETs `url`, built from the preview-service setting, at most `max` bytes, stopping soon after `cancel` is set.
     fn get(&self, url: &str, max: u64, cancel: &Cancel) -> Result<Vec<u8>, FetchError>;
+
+    /// Ends a pause of the requests to the preview service at `service` after a network failure. Nothing by default, for
+    /// a stand-in without a pause.
+    fn retry_service(&self, _service: &str) {}
 }
 
 impl Fetch for Client {
     fn get(&self, url: &str, max: u64, cancel: &Cancel) -> Result<Vec<u8>, FetchError> {
         Client::get_from_service(self, url, max, cancel, &mut |_| {})
+    }
+
+    fn retry_service(&self, service: &str) {
+        self.clear_service_down(service);
     }
 }
 
@@ -523,6 +531,25 @@ impl Previews {
     /// panel opens or its settings change, not every frame.
     pub fn available(&self) -> bool {
         self.installer.preview_service().is_some() && self.installer.previews_enabled()
+    }
+
+    /// Starts afresh for a user who asks again: cancels every request, drops the failures not polled yet and ends the
+    /// pause of the service's requests after a network failure. The next request reaches the service. Previews already
+    /// fetched stay for [`poll`](Self::poll).
+    pub fn retry_service(&self) {
+        self.retain(|_| false);
+        // Nothing is sent for a cancelled request, so what is here is all there is from before.
+        let fetched: Vec<Preview> = self.poll().into_iter().filter(|preview| preview.font.is_ok()).collect();
+        let waiting = !fetched.is_empty();
+        for preview in fetched {
+            let _ = self.tx.send(preview);
+        }
+        if let Some(wake) = self.wake.as_ref().filter(|_| waiting) {
+            wake();
+        }
+        if let Some(service) = self.installer.preview_service() {
+            self.fetcher.retry_service(&service);
+        }
     }
 
     /// The disk cache, if there is one.

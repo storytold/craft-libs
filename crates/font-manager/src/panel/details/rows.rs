@@ -1,22 +1,22 @@
-//! The style rows of the details sheet: a collection of rows that hold their own controls. Each row names its
-//! style, offers Apply, Install or Remove (or shows the job's progress, with Cancel) at its end, and shows the sample
-//! in the style's face under them.
+//! The style rows of a family's details: a collection of rows that hold their own controls. Each row shows the sample in
+//! the style's face at its start, then the style's name, then what the row can do (Apply, install or remove, or the
+//! job's progress with Cancel).
 
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 
-use craft_behavior::{DisplayOrder, Flow, Insets, ItemSource, Proposal, Selection, SpanLayout};
-use craft_ui::buttons::{Button, ButtonOutput};
+use craft_behavior::{DisplayOrder, Flow, IconId, ItemSource, Proposal, Selection, SpanLayout};
+use craft_ui::buttons::{Button, ButtonOutput, IconButton};
 use craft_ui::contract::{
     Collection, CollectionProps, CollectionResponse, Common, Component, ContainerProps, Cx, ItemOutput, MeasureCx, NoValue, Outcome, PaintUi,
-    Props as _, Role, SelectMode, Sizing, Styled as _, clicked,
+    Props as _, Role, RowState, SelectMode, Sizing, Styled as _, clicked,
 };
 use craft_ui::display::Progress;
-use craft_ui::primitives::TextRun;
+use craft_ui::primitives::{RectSide, TextRun};
 use craft_ui::runtime::env::Label;
-use craft_ui::style::{ComponentStyle, Metrics, Stateful, StyleCx, TextLook, TypeRole, Variant};
-use egui::{Pos2, Rect, Response, Vec2};
+use craft_ui::style::{ComponentStyle, Metrics, RuleKind, Stateful, StyleCx, TextLook, TypeRole, Variant};
+use egui::{Rect, Response, Vec2};
 
 use super::{CancelFocus, DetailsWords};
 use crate::FaceInfo;
@@ -24,6 +24,12 @@ use crate::axes::AxisValues;
 use crate::panel::jobs::Kind;
 use crate::panel::lines;
 use crate::panel::specimen::{FontSample, HeldFace};
+
+/// The size of a style row's sample, in points.
+const STYLE_POINTS: f32 = 20.0;
+/// The most of a row its style's name takes, and the most a progress bar takes, so that the sample keeps some room.
+const NAME_SHARE: f32 = 0.45;
+const PROGRESS_SHARE: f32 = 0.3;
 
 /// What a style row offers at its end.
 #[derive(Clone, Debug)]
@@ -221,6 +227,10 @@ impl Collection for StyleList {
     fn item_layout(&self, source: &dyn ItemSource<LineKey>, width: f32, cx: &StyleCx<'_>) -> SpanLayout {
         SpanLayout::sized(source, width, cx.control().height)
     }
+
+    fn dress<'r>(&self, row: Self::Item<'r>, state: &RowState) -> Self::Item<'r> {
+        row.in_use(state.selected || state.lead || state.hovered || state.pointer_over)
+    }
 }
 
 /// The style of a row.
@@ -232,11 +242,12 @@ pub(super) struct StyleRowStyle {
     /// The style's name.
     #[style(text)]
     name: TextLook,
-    /// The name line and the buttons' height.
+    /// The least height of the sample, the name and the controls.
     height: f32,
-    pad: f32,
-    /// Space between the pieces at the end.
+    /// Space between the pieces of a row.
     gap: f32,
+    /// Space over and under them.
+    pad: f32,
 }
 
 /// What a row returns.
@@ -260,36 +271,38 @@ impl ItemOutput<Pressed> for RowOut {
     }
 }
 
-/// One style: its name, its action and its sample.
-#[derive(craft_ui::contract::Component)]
+/// One style: its sample, its name and its action on one line, over a rule. A sample longer than its room fades out.
+#[derive(craft_ui::contract::Component, craft_ui::contract::Props)]
 pub(super) struct StyleRow<'r> {
     #[common]
     common: Common,
     line: &'r StyleLine,
     family: &'r str,
     sample: &'r str,
-    points: f32,
     words: &'r DetailsWords,
     cancel_focus: &'r CancelFocus,
+    /// Whether Apply shows only while the row is in use: selected, holding the keyboard's place or under the pointer. In
+    /// a narrow list the sample has its room otherwise.
+    #[prop]
+    apply_in_use: bool,
+    /// Whether the row is in use.
+    #[prop]
+    in_use: bool,
+    /// Whether Install is disabled, while the question about downloads waits for its answer.
+    #[prop]
+    held: bool,
     pressed: Option<Pressed>,
-    /// The pieces at the end with their widths, in reading order, measured in the pass's measure step and read by its
-    /// paint.
+    /// The pieces at the end with their widths, in reading order, and the name's width, measured in the pass's measure
+    /// step and read by its paint.
     pieces: Vec<(Piece, f32)>,
-    /// How many of `pieces` sit on each line under the name; empty while all of them fit beside it.
-    under: Vec<usize>,
+    name: f32,
 }
 
 impl<'r> StyleRow<'r> {
-    /// The row of `line`, a style of `family`, with the sample `sample` at `points`.
-    pub(super) fn new(
-        line: &'r StyleLine,
-        family: &'r str,
-        sample: &'r str,
-        points: f32,
-        words: &'r DetailsWords,
-        cancel_focus: &'r CancelFocus,
-    ) -> Self {
-        StyleRow { common: Common::new(), line, family, sample, points, words, cancel_focus, pressed: None, pieces: Vec::new(), under: Vec::new() }
+    /// The row of `line`, a style of `family`, with the sample `sample`.
+    pub(super) fn new(line: &'r StyleLine, family: &'r str, sample: &'r str, words: &'r DetailsWords, cancel_focus: &'r CancelFocus) -> Self {
+        let (apply_in_use, in_use, held, pressed, pieces, name) = (false, false, false, None, Vec::new(), 0.0);
+        StyleRow { common: Common::new(), line, family, sample, words, cancel_focus, apply_in_use, in_use, held, pressed, pieces, name }
             .label(line.label.clone())
     }
 
@@ -302,55 +315,27 @@ impl<'r> StyleRow<'r> {
             Action::Running(..) => &[Piece::Progress],
             Action::Downloading(..) => &[Piece::Progress, Piece::Cancel],
         };
-        self.line.apply.iter().map(|_| Piece::Apply).chain(action.iter().copied()).collect()
-    }
-
-    /// The height of the name and the lines of pieces under it.
-    fn top(&self, style: &StyleRowStyle) -> f32 {
-        style.height + self.under.len() as f32 * (style.gap + style.height)
-    }
-
-    /// The room of the name, and where the pieces sit in `rect`, in reading order: the order Tab goes through them.
-    fn place(&self, rect: Rect, style: &StyleRowStyle, rtl: bool) -> (Flow, Vec<(Piece, Rect)>) {
-        let line = |at: usize| {
-            let top = rect.top() + at as f32 * (style.gap + style.height);
-            Flow::new(Rect::from_min_size(Pos2::new(rect.left(), top), Vec2::new(rect.width(), style.height)), rtl)
-        };
-        let mut name = line(0);
-        let mut slots = Vec::with_capacity(self.pieces.len());
-        for (at, pieces) in lines::split(&self.pieces, &self.under).into_iter().enumerate() {
-            let mut rest = line(at + 1);
-            for (piece, width) in pieces {
-                let (slot, after) = rest.take_start(*width);
-                slots.push((*piece, slot));
-                rest = after.take_start(style.gap).1;
-            }
-        }
-        if self.under.is_empty() {
-            for (piece, width) in self.pieces.iter().rev() {
-                let (slot, before) = name.take_end(*width);
-                slots.push((*piece, slot));
-                name = before.take_end(style.gap).1;
-            }
-            slots.reverse();
-        }
-        (name, slots)
+        self.line.apply.iter().filter(|_| self.in_use || !self.apply_in_use).map(|_| Piece::Apply).chain(action.iter().copied()).collect()
     }
 
     fn style_name(&self) -> [(&'static str, &str); 1] {
         [("style", self.line.label.as_str())]
     }
 
-    fn install_button(&self) -> Button<'_> {
-        Button::new(self.words.install.clone()).description(self.words.install_style.fill(&self.style_name())).variant(Variant::SECONDARY)
+    fn icon_button(icon: &'static str, label: String) -> IconButton<'static> {
+        IconButton::new(IconId::new(icon)).label(label.clone()).tooltip(label)
     }
 
-    fn remove_button(&self) -> Button<'_> {
-        Button::new(self.words.remove.clone()).description(self.words.remove_style.fill(&self.style_name())).variant(Variant::DANGER)
+    fn install_button(&self) -> IconButton<'static> {
+        Self::icon_button("import", self.words.install_style.fill(&self.style_name())).enabled(!self.held)
     }
 
-    fn cancel_button(&self) -> Button<'_> {
-        Button::new(self.words.cancel.clone()).description(self.words.cancel_style.fill(&self.style_name())).variant(Variant::SECONDARY)
+    fn remove_button(&self) -> IconButton<'static> {
+        Self::icon_button("trash", self.words.remove_style.fill(&self.style_name()))
+    }
+
+    fn cancel_button(&self) -> IconButton<'static> {
+        Self::icon_button("close", self.words.cancel_style.fill(&self.style_name()))
     }
 
     fn apply_button(&self) -> Button<'_> {
@@ -372,7 +357,9 @@ impl<'r> StyleRow<'r> {
 
     fn sample_leaf(&self) -> FontSample<'r> {
         let face = HeldFace::sample(self.line.face.as_ref());
-        FontSample::new(format!("{} {}: {}", self.family, self.line.label, self.sample), self.sample, face, self.points).coords(&self.line.coords)
+        FontSample::new(format!("{} {}: {}", self.family, self.line.label, self.sample), self.sample, face, STYLE_POINTS)
+            .coords(&self.line.coords)
+            .fades(true)
     }
 }
 
@@ -382,20 +369,19 @@ impl Component for StyleRow<'_> {
     type Output = RowOut;
 
     fn style(cx: &StyleCx<'_>, _: StyleRowStyleKey) -> StyleRowStyle {
-        let control = cx.control();
         StyleRowStyle {
             metrics: Metrics::new(),
-            name: TextLook::new(TypeRole::Label, Stateful::new(cx.color(cx.tokens.color.text.muted))),
-            height: control.height,
-            pad: control.pad_x,
+            name: TextLook::new(TypeRole::Caption, Stateful::new(cx.color(cx.tokens.color.text.muted))),
+            height: cx.control().height,
             gap: cx.tokens.space.gap.inline,
+            pad: cx.tokens.space.pad.control,
         }
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
         let style = cx.style;
-        let name = cx.layout(&TextRun::new(self.line.label.as_str())).size().x + 2.0 * style.pad;
-        let pieces: Vec<(Piece, f32)> = (self.ends().into_iter())
+        let name = cx.layout(&TextRun::new(self.line.label.as_str()).role(style.name.role)).size().x;
+        let mut pieces: Vec<(Piece, f32)> = (self.ends().into_iter())
             .map(|piece| {
                 let id = ("end", piece as u8);
                 let size = match piece {
@@ -408,20 +394,32 @@ impl Component for StyleRow<'_> {
                 (piece, size.x)
             })
             .collect();
-        let line = name + pieces.iter().map(|(_, width)| width + style.gap).sum::<f32>();
-        let room = lines::given_width(cx.proposal, cx.room).unwrap_or(line);
-        // Half a point of slack: a row shown at its own ideal width keeps the one line it was measured with.
-        let beside = line <= room + 0.5;
-        self.under = if beside { Vec::new() } else { lines::wrapped(pieces.iter().map(|(_, width)| *width), room, style.gap) };
+        let sample = cx.child("sample", &mut self.sample_leaf(), Proposal::Ideal);
+        let ideal = sample.x + style.gap + name + pieces.iter().map(|(_, width)| width + style.gap).sum::<f32>();
+        let room = lines::given_width(cx.proposal, cx.room).unwrap_or(ideal);
+        for (piece, width) in &mut pieces {
+            if *piece == Piece::Progress {
+                *width = width.min(room * PROGRESS_SHARE);
+            }
+        }
+        self.name = name.min(room * NAME_SHARE);
         self.pieces = pieces;
-        let sample = cx.child("sample", &mut self.sample_leaf(), Proposal::Width(room));
-        Vec2::new(room, self.top(style) + sample.y)
+        Vec2::new(room, sample.y.max(style.height) + 2.0 * style.pad)
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         let style = cx.style;
-        let rtl = cx.env.direction().is_rtl();
-        let (name_slot, slots) = self.place(cx.rect, style, rtl);
+        let mut flow = Flow::new(cx.rect.shrink2(Vec2::new(0.0, style.pad)), cx.env.direction().is_rtl());
+        let mut slots: Vec<(Piece, Rect)> = Vec::with_capacity(self.pieces.len());
+        for (piece, width) in self.pieces.iter().rev() {
+            let (slot, before) = flow.take_end(*width);
+            slots.push((*piece, Rect::from_center_size(slot.center(), Vec2::new(slot.width(), style.height.min(slot.height())))));
+            flow = before.take_end(style.gap).1;
+        }
+        // In reading order: the order Tab goes through them.
+        slots.reverse();
+        let (name, before) = flow.take_end(self.name);
+        let sample = before.take_end(style.gap).1.rect();
         let mut pressed = None;
         for (piece, slot) in &slots {
             let slot = *slot;
@@ -440,17 +438,14 @@ impl Component for StyleRow<'_> {
                     None
                 }
             };
-            if *piece == Piece::Remove {
-                pressed = answer.or(pressed);
-            } else {
-                pressed = pressed.or(answer);
-            }
+            // A file that is removed in this pass is not applied, too.
+            pressed = if *piece == Piece::Remove { answer.or(pressed) } else { pressed.or(answer) };
         }
         self.pressed = pressed;
-        let name = TextRun::new(self.line.label.as_str()).role(style.name.role).color(cx.resolve(&style.name.color)).elide();
-        ui.draw().text(name_slot.inset(Insets::horizontal(style.pad)), &name);
-        let band = Rect::from_min_max(Pos2::new(cx.rect.left(), cx.rect.top() + self.top(style)), cx.rect.max);
-        ui.child("sample", band, self.sample_leaf());
+        let label = TextRun::new(self.line.label.as_str()).role(style.name.role).color(cx.resolve(&style.name.color)).elide();
+        ui.draw().text(name, &label);
+        ui.draw().edge_rule(RuleKind::Divider, cx.rect, RectSide::Bottom);
+        ui.child("sample", sample, self.sample_leaf());
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> RowOut {

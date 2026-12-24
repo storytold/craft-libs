@@ -271,6 +271,12 @@ pub(crate) fn reported(ctx: &Context) -> Vec<(ViewportId, Facts)> {
     ctx.input(|input| input.raw.viewports.iter().map(|(id, info)| (*id, facts_of(info))).collect())
 }
 
+/// The title the platform last reported for `viewport`'s window; `None` for a window with no title, and on X11 and
+/// Wayland, which report an empty one.
+pub(crate) fn title_of(ctx: &Context, viewport: ViewportId) -> Option<String> {
+    ctx.input(|input| input.raw.viewports.get(&viewport).and_then(|info| info.title.clone())).filter(|title| !title.is_empty())
+}
+
 /// The window that has the keys: the one the running pass's input reports focused, else the root. Where it reports
 /// more than one focused, the root wins.
 pub(crate) fn key_window(ctx: &Context) -> ViewportId {
