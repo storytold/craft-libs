@@ -195,7 +195,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 - A left press on a `FlyoutButton` or a `ToolRail` slot whose flyout is open closes the flyout, and the release is the
   slot's normal click. Before, the flyout stayed open, and a button with a `click` command ignored that click. A press
-  held on opens the flyout again, and a double-click still ends with it open (photocraft#28432).
+  held on opens the flyout again, except on a one-tool button, and a double-click still ends with it open, unless it
+  follows a right click at once (photocraft#28432).
 
 ### craft-ui-contract: `EguiStyle::Theme` gives egui's text and outlines the theme's colors, and holds in every OS mode
 

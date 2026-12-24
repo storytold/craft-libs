@@ -192,8 +192,10 @@ struct Laid {
 /// a one-row flyout on a one-tool button, and still activates as a click on release. A modified press is never a double
 /// click.
 ///
-/// A press on the button while its flyout is open closes the flyout, and its release is the click it is with the flyout
-/// closed; held past the hold deadline, the press opens the flyout again.
+/// A primary press on the button while its flyout is open closes the flyout, and its release is the click it is with
+/// the flyout closed. Held past the hold deadline, the press opens the flyout again, except on a one-tool button, whose
+/// flyout only a double-click opens. A right click counts toward the double-click: a double-click that follows one at
+/// once ends with the flyout closed.
 ///
 /// With `tear_off` a bar runs down the flyout's end edge, named by `RailWords::tear_off`: a press on it dragged past
 /// the press slop, a click on it, or the release over it of the press that opened the flyout closes the flyout and
