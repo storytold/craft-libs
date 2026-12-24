@@ -73,6 +73,10 @@ fn a_save_past_a_readers_limit_is_refused_and_publishes_nothing() {
     assert!(save(&[OBJECT, OBJECT, 1], b"{}"), "all objects together");
     assert!(save(&[], &[b' '; 17]), "the manifest");
     assert!(!root.join("manifest.json").exists());
+    // Only a ZIP reader limits the number of entries.
+    let two_entries = Limits { max_entries: 2, ..limits() };
+    assert!(bundle(two_entries, &[1]).0.finish().is_ok());
+    assert!(matches!(bundle(two_entries, &[1, 2]).0.finish(), Err(Error::Zip(_))), "the number of entries");
     std::fs::remove_dir_all(root).unwrap();
 }
 
@@ -86,6 +90,37 @@ fn reused_objects_count_towards_the_total() {
     assert_eq!(writer.save_directory(&root, bundle(limits(), &[OBJECT, OBJECT]).0).unwrap().reused, 2);
     assert!(refused(writer.save_directory(&root, bundle(limits(), &[OBJECT, OBJECT, 1]).0)));
     std::fs::remove_dir_all(root).unwrap();
+}
+
+/// The same content can be on disk in a frame that opens only under looser limits: stored larger,
+/// or asking for a larger window. A save under tighter limits writes its own frame instead.
+#[test]
+fn a_stored_object_that_no_longer_fits_is_replaced() {
+    let root = temp("replaced");
+    // One uncompressed block, with a window of 2^(10 + exponent) bytes.
+    let raw = |content: &[u8], exponent: u8| {
+        let block = u32::try_from(content.len()).unwrap() << 3 | 1;
+        [&[0x28, 0xB5, 0x2F, 0xFD, 0x00, exponent << 3], &block.to_le_bytes()[..3], content].concat()
+    };
+    for (len, exponent) in [(OBJECT, 7), (16, 14)] {
+        for same_writer in [true, false] {
+            let object = encode_object(ObjectKind::Blob, &vec![1; len]);
+            let mut loose = ZipBundleWriter::default();
+            loose.set_manifest(b"{}".to_vec()).unwrap();
+            loose.stage_compressed_object(&object.path, raw(&vec![1; len], exponent)).unwrap();
+            let mut writer = DirectoryBundleWriter::default();
+            writer.set_reverify_budget(0);
+            writer.save_directory(&root, loose).unwrap();
+            assert!(refused(DirectoryBundle::open(&root, limits()).unwrap().object(&object.path)));
+
+            if !same_writer {
+                writer = DirectoryBundleWriter::default();
+            }
+            writer.save_directory(&root, bundle(limits(), &[len]).0).unwrap();
+            assert_eq!(DirectoryBundle::open(&root, limits()).unwrap().object(&object.path).unwrap().len(), len);
+            std::fs::remove_dir_all(&root).unwrap();
+        }
+    }
 }
 
 /// A few bytes can declare a window of gigabytes. The size an object may have does not raise what

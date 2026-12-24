@@ -328,6 +328,10 @@ impl ZipBundleWriter {
         if !self.entries.contains_key(craft_pcraft_format::MANIFEST) {
             return Err(Error::InvalidBundle("manifest not set".into()));
         }
+        let declared = self.entries.len() as u64;
+        if declared > self.limits.max_entries {
+            return Err(craft_zip::Error::TooManyEntries { declared, limit: self.limits.max_entries }.into());
+        }
         let mut budget = SaveBudget::new(&self.entries, self.limits)?;
         let mut writer = Writer::new();
         let mut entries = self.entries;
@@ -372,6 +376,7 @@ pub struct DirectoryStats {
 /// Incremental directory-bundle persistence with bounded rolling object verification.
 pub struct DirectoryBundleWriter {
     root: Option<PathBuf>,
+    limits: Limits,
     generation: u64,
     reverify_budget: u64,
     lock_wait: Duration,
@@ -380,7 +385,14 @@ pub struct DirectoryBundleWriter {
 
 impl Default for DirectoryBundleWriter {
     fn default() -> Self {
-        Self { root: None, generation: 0, reverify_budget: 16 << 20, lock_wait: Duration::from_secs(10), verified: HashMap::new() }
+        Self {
+            root: None,
+            limits: Limits::default(),
+            generation: 0,
+            reverify_budget: 16 << 20,
+            lock_wait: Duration::from_secs(10),
+            verified: HashMap::new(),
+        }
     }
 }
 
@@ -429,8 +441,10 @@ impl DirectoryBundleWriter {
         let mut budget = SaveBudget::new(&bundle.entries, limits)?;
         fs::create_dir_all(root).map_err(io_error)?;
         let root = fs::canonicalize(root).map_err(io_error)?;
-        if self.root.as_ref() != Some(&root) {
+        // Objects verified under other limits may not open under these.
+        if self.root.as_ref() != Some(&root) || self.limits != limits {
             self.root = Some(root.clone());
+            self.limits = limits;
             self.verified.clear();
             self.generation = 0;
         }
@@ -463,7 +477,10 @@ impl DirectoryBundleWriter {
                 ensure_directory(parent)?;
             }
             refuse_symlink(&target)?;
-            if let Some(signature) = file_signature(&target)? {
+            // A file too large for the reader is replaced: the same content may be stored smaller.
+            if let Some(signature) = file_signature(&target)?
+                && signature.len <= limits.max_object_bytes
+            {
                 let cached = self.verified.get(path).filter(|entry| entry.signature == signature && !recheck.contains(path));
                 if let Some(cached) = cached {
                     budget.object(path, cached.decoded)?;
