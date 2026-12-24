@@ -889,7 +889,8 @@ fn a_rename_draft_for_a_row_that_is_no_longer_listed_ends_without_committing() {
 /// its arrows back once the rename ends. Without it Down commits the name and selects the next layer.
 #[trial]
 fn a_rename_can_ignore_the_down_arrow() {
-    let run = |ignores: bool| {
+    let down = craft_keymap::Chord::plain(craft_keymap::Key::Down);
+    let run = |ignores: bool, eye: Option<craft_keymap::Chord>| {
         let mut tree = FakeLayers::default();
         let top = tree.add(None, LayerInfo::new("Top", LayerKind::Pixel), false);
         tree.add(None, LayerInfo::new("Low", LayerKind::Pixel), false);
@@ -899,6 +900,9 @@ fn a_rename_can_ignore_the_down_arrow() {
         let mut request = Some(LayerRowKey::Layer(top));
         let mut fixture = Fixture::new(move |ui| {
             let mut panel = LayersPanel::new(&tree).rename_ignores_down(ignores);
+            if let Some(key) = eye {
+                panel = panel.visibility_key(key);
+            }
             if let Some(row) = request.clone() {
                 panel = panel.start_rename(row);
             }
@@ -915,14 +919,16 @@ fn a_rename_can_ignore_the_down_arrow() {
         (fixture, seen)
     };
     let renames = |seen: &Seen| seen.borrow().iter().filter(|event| matches!(event, LayersEvent::Rename { text, .. } if text == "New")).count();
-    let (mut fixture, seen) = run(true);
+    let (mut fixture, seen) = run(true, None);
     assert!(seen.borrow().is_empty(), "Down does nothing in the field: {:?}", seen.borrow());
     fixture.key(egui::Key::Enter, Modifiers::NONE).settle();
     assert_eq!(renames(&seen), 1, "the field is still open with the typed name");
     seen.borrow_mut().clear();
     fixture.key(egui::Key::ArrowDown, Modifiers::NONE).settle();
     assert!(!seen.borrow().is_empty(), "Down on the list moves the selection");
-    let (_fixture, seen) = run(false);
+    let (_fixture, seen) = run(true, Some(down));
+    assert!(seen.borrow().is_empty(), "Down bound to the eyes does nothing in the field: {:?}", seen.borrow());
+    let (_fixture, seen) = run(false, None);
     assert_eq!(renames(&seen), 1, "without the option Down commits the name");
 }
 

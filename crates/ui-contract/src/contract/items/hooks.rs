@@ -1664,9 +1664,10 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                 _ => {}
             }
             if comp.items().rename_ignores_down && has_focus && real && !self.ended_rename {
-                // Held, the key reaches neither the collection nor a command of the app. A hold takes the key wherever the
-                // focus is, so it stands only while the field has the focus.
-                keys::capture(ctx, id, Chord::new(craft_keymap::Mods::NONE, craft_keymap::Key::Down));
+                // Held for an owner nothing reads, the key reaches neither the collection (a toggle column's key would flip
+                // its cell) nor a command of the app. A hold takes the key wherever the focus is, so it stands only while
+                // the field has the focus.
+                keys::capture(ctx, sub(id, "rename-hold"), Chord::new(craft_keymap::Mods::NONE, craft_keymap::Key::Down));
             }
             if let Some(forward) = editor.left_by_tab.filter(|_| self.ended_rename) {
                 // The next row is chosen once the rows are drawn (`tab_rename`), where the layout tells which are shown.
