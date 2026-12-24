@@ -52,7 +52,9 @@ removed.
   replace a file that another computer creates at the same moment. So is a share that marks the
   temporary file hidden for the dot its name starts with, because the document could stay hidden.
 - On a volume with neither, the file is written under its own name. Another program can then read it
-  before it is whole.
+  before it is whole. When a volume has the rename and it fails, for example because another program
+  still holds the file or the user may not rename files there, the save fails and nothing is written
+  under that name.
 
 ## Concurrent saves
 

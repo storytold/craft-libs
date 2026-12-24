@@ -32,7 +32,7 @@ All crates share the workspace version. See [the versioning policy](docs/version
   finished temporary file to the document's name with the system call that fails when a file has that name. The document
   used to be written under its own name, where another program could read it half written. That still happens where the
   rename is not available, on an SMB share without hard links that is mounted on Linux, and on a share that marks the
-  temporary file hidden.
+  temporary file hidden. When a volume has the rename and it fails, the save fails with that error.
 - On Windows a virus scanner that holds the temporary file for a moment no longer leaves it in the folder: its removal
   is tried again.
 - A new file cannot be named `COM0`, `LPT0`, `COM¹` to `COM³` or `LPT¹` to `LPT³`, or have a Windows device name with a

@@ -201,7 +201,9 @@ const WINDOWS_RESERVED_NAMES: &[&str] = &[
 ];
 
 /// Whether the part of `name` before its first dot is a device name. Windows
-/// ignores spaces at the end of that part, so `NUL .txt` is one too.
+/// ignores spaces at the end of that part, so `NUL .txt` is one too. On Windows
+/// `cap_std` ignores all Unicode whitespace there and refuses to open the file,
+/// so this does the same: a new file under such a name could not be read again.
 fn is_windows_reserved_name(name: &str) -> bool {
     let stem = name.split('.').next().unwrap_or(name).trim_end();
     WINDOWS_RESERVED_NAMES.iter().any(|reserved| stem.eq_ignore_ascii_case(reserved))
@@ -538,7 +540,9 @@ fn create(root: &Path, folder: &str, name: &str, bytes: &[u8]) -> Result<Entry, 
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => return Err(Fault::Refused(format!("{name} already exists"))),
         // A filesystem with neither step `place_new` tries: the temporary
         // copy is gone by now, and the file is created in place.
-        Err(_) => create_in_place(&dir, &rel, name, bytes)?,
+        Err(error) if error.kind() == io::ErrorKind::Unsupported => create_in_place(&dir, &rel, name, bytes)?,
+        // The filesystem has the rename and it failed, so the save fails too.
+        Err(error) => return Err(io_fault(&error)),
     }
     let meta = dir.metadata(&rel).map_err(|error| io_fault(&error))?;
     let id = child_path(folder, name);
@@ -560,7 +564,8 @@ fn create(root: &Path, folder: &str, name: &str, bytes: &[u8]) -> Result<Entry, 
 /// Gives the finished temporary file `temp_rel` the name `rel` in one step, so
 /// a reader finds no file there or the whole one. When something has that name
 /// already, a dangling link included, it stays as it is and the error is of
-/// kind `AlreadyExists`.
+/// kind `AlreadyExists`. An error of kind `Unsupported` means that neither step
+/// below is available here.
 ///
 /// This is a hard link, or on a filesystem without them (FAT, some network
 /// shares) a rename that never replaces a file. On Windows a rename that is
@@ -588,13 +593,14 @@ fn place_new(dir: &Dir, temp_rel: &Path, rel: &Path) -> io::Result<()> {
 
 /// Renames `temp_rel` to `rel`, a name in the same folder, without ever
 /// replacing a file. The folder is opened through `dir`, so it is confined to
-/// the root like every other path here. `Unsupported` where the system has no
-/// such rename, and for a temporary file that a network share marked hidden
-/// for the dot its name starts with, because the document could stay hidden.
+/// the root like every other path here. `Unsupported` where the system or the
+/// filesystem has no such rename, and for a temporary file that a network share
+/// marked hidden for the dot its name starts with, because the document could
+/// stay hidden. A rename that fails for another reason keeps its own error.
 fn rename_new(dir: &Dir, temp_rel: &Path, rel: &Path) -> io::Result<()> {
     #[cfg(test)]
-    if tests::NO_EXCLUSIVE_RENAMES.with(std::cell::Cell::get) {
-        return Err(io::Error::from(io::ErrorKind::Unsupported));
+    if let Some(kind) = tests::REFUSED_RENAME.with(std::cell::Cell::get) {
+        return Err(io::Error::from(kind));
     }
     let (Some(from), Some(to)) = (temp_rel.file_name(), rel.file_name()) else {
         return Err(io::Error::from(io::ErrorKind::InvalidInput));
@@ -644,7 +650,20 @@ fn rename_new_in(folder: Dir, from: &OsStr, to: &OsStr) -> io::Result<()> {
             return Err(io::Error::from(io::ErrorKind::Unsupported));
         }
     }
-    Ok(renameat_with(&folder, from, &folder, to, RenameFlags::NOREPLACE)?)
+    renameat_with(&folder, from, &folder, to, RenameFlags::NOREPLACE).map_err(rename_error)
+}
+
+/// The error of a refused `RENAME_NOREPLACE`: `Unsupported` when the kernel or
+/// the filesystem does not have it. Linux answers `EINVAL` for a filesystem
+/// that does not know the flag, and Apple platforms answer `ENOTSUP`.
+#[cfg(any(target_os = "linux", target_vendor = "apple"))]
+fn rename_error(errno: rustix::io::Errno) -> io::Error {
+    use rustix::io::Errno;
+    let error = io::Error::from(errno);
+    if [Errno::INVAL, Errno::NOSYS, Errno::NOTSUP, Errno::OPNOTSUPP].contains(&errno) {
+        return io::Error::new(io::ErrorKind::Unsupported, error);
+    }
+    error
 }
 
 /// [`rename_new`] with `MoveFileExW` and no replace flag. That call takes
@@ -664,8 +683,23 @@ fn rename_new_in(folder: Dir, from: &OsStr, to: &OsStr) -> io::Result<()> {
         return Err(io::Error::from(io::ErrorKind::Unsupported));
     }
     let folder = folder.into_std_file();
-    let path = winx::file::get_file_path(&folder)?;
-    craft_win32::security::rename_new(&path.join(from), &path.join(to))
+    // Some RAM disks and virtual drives have no path for an open folder. The
+    // rename cannot be tried there, and `create_in_place` needs no path.
+    let path = winx::file::get_file_path(&folder).map_err(|error| io::Error::new(io::ErrorKind::Unsupported, error))?;
+    craft_win32::security::rename_new(&path.join(from), &path.join(to)).map_err(rename_error)
+}
+
+/// The error of a refused `MoveFileExW`: `Unsupported` when the filesystem
+/// does not have the operation.
+#[cfg(windows)]
+fn rename_error(error: io::Error) -> io::Error {
+    const ERROR_INVALID_FUNCTION: i32 = 1;
+    const ERROR_NOT_SUPPORTED: i32 = 50;
+    const ERROR_CALL_NOT_IMPLEMENTED: i32 = 120;
+    if matches!(error.raw_os_error(), Some(ERROR_INVALID_FUNCTION | ERROR_NOT_SUPPORTED | ERROR_CALL_NOT_IMPLEMENTED)) {
+        return io::Error::new(io::ErrorKind::Unsupported, error);
+    }
+    error
 }
 
 /// This system has no rename that refuses to replace a file. Android is one of
@@ -843,9 +877,10 @@ mod tests {
         /// Makes [`link_new`] on this thread fail as on a filesystem without
         /// hard links.
         pub(super) static NO_HARD_LINKS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-        /// Makes [`rename_new`] on this thread fail as on a filesystem without
-        /// a rename that refuses to replace a file.
-        pub(super) static NO_EXCLUSIVE_RENAMES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        /// Makes [`rename_new`] on this thread fail with this kind of error.
+        /// `Unsupported` is a filesystem without a rename that refuses to
+        /// replace a file.
+        pub(super) static REFUSED_RENAME: std::cell::Cell<Option<io::ErrorKind>> = const { std::cell::Cell::new(None) };
         /// Run once by [`create`] on this thread when its temporary file is
         /// finished, before the file gets its name.
         static BEFORE_PLACE: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
@@ -913,10 +948,10 @@ mod tests {
     /// without a rename that refuses to replace a file, and with or without
     /// hard links.
     fn on_a_filesystem<T>(exclusive_renames: bool, hard_links: bool, body: impl FnOnce() -> T) -> T {
-        NO_EXCLUSIVE_RENAMES.with(|off| off.set(!exclusive_renames));
+        REFUSED_RENAME.with(|refused| refused.set((!exclusive_renames).then_some(io::ErrorKind::Unsupported)));
         NO_HARD_LINKS.with(|off| off.set(!hard_links));
         let result = body();
-        NO_EXCLUSIVE_RENAMES.with(|off| off.set(false));
+        REFUSED_RENAME.with(|refused| refused.set(None));
         NO_HARD_LINKS.with(|off| off.set(false));
         result
     }
@@ -946,6 +981,54 @@ mod tests {
             assert_eq!(std::fs::read(folder.join("Minutes.txt")).unwrap(), b"the whole document");
             assert!(names_in(&folder).iter().all(|name| !is_temp_name(&name.to_string_lossy())), "no temporary file is left in {}", folder.display());
         }
+    }
+
+    /// A rename that the filesystem has and that fails is a failed save. Writing
+    /// the file in place instead could show another program half of it.
+    #[test]
+    fn a_rename_that_fails_does_not_write_the_file_in_place() {
+        let _serial = TEMP_TESTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let root = tempfile::tempdir().unwrap();
+        NO_HARD_LINKS.with(|off| off.set(true));
+        REFUSED_RENAME.with(|refused| refused.set(Some(io::ErrorKind::StorageFull)));
+        let failed = create(root.path(), "", "Minutes.txt", b"the whole document");
+        REFUSED_RENAME.with(|refused| refused.set(None));
+        NO_HARD_LINKS.with(|off| off.set(false));
+
+        assert!(matches!(failed, Err(Fault::Unreachable(_))), "the save reports the failed rename: {failed:?}");
+        assert!(names_in(root.path()).is_empty(), "neither the document nor its temporary file is there");
+    }
+
+    /// Only the errors of a filesystem without the rename let `create` write
+    /// the file in place.
+    #[cfg(any(target_os = "linux", target_vendor = "apple"))]
+    #[test]
+    fn only_a_missing_rename_counts_as_unsupported() {
+        use rustix::io::Errno;
+        for missing in [Errno::INVAL, Errno::NOSYS, Errno::NOTSUP, Errno::OPNOTSUPP] {
+            assert_eq!(rename_error(missing).kind(), io::ErrorKind::Unsupported, "{missing:?}");
+        }
+        for failed in [Errno::IO, Errno::ACCESS, Errno::PERM, Errno::NOSPC, Errno::ROFS, Errno::NOENT] {
+            assert_ne!(rename_error(failed).kind(), io::ErrorKind::Unsupported, "{failed:?}");
+        }
+        assert_eq!(rename_error(Errno::EXIST).kind(), io::ErrorKind::AlreadyExists);
+    }
+
+    /// Only the errors of a filesystem without the rename let `create` write
+    /// the file in place. A sharing violation keeps its code, which is how
+    /// `retry_rename` finds it.
+    #[cfg(windows)]
+    #[test]
+    fn only_a_missing_rename_counts_as_unsupported() {
+        for missing in [1, 50, 120] {
+            assert_eq!(rename_error(io::Error::from_raw_os_error(missing)).kind(), io::ErrorKind::Unsupported, "error {missing}");
+        }
+        for failed in [2, 5, 32, 33, 112, 1117] {
+            let error = rename_error(io::Error::from_raw_os_error(failed));
+            assert_eq!(error.raw_os_error(), Some(failed));
+            assert_ne!(error.kind(), io::ErrorKind::Unsupported, "error {failed}");
+        }
+        assert_eq!(rename_error(io::Error::from_raw_os_error(183)).kind(), io::ErrorKind::AlreadyExists);
     }
 
     /// The other program's file appears after `create` found the name free, so
@@ -1225,6 +1308,10 @@ mod tests {
     fn confine_name_refuses_windows_reserved_device_names() {
         for bad in ["CON", "con", "con.txt", "NUL", "COM1", "lpt9.log", "CONIN$", "NUL .txt", "nul ", "COM0", "com¹.txt", "LPT³"] {
             assert!(confine_name(bad).is_err(), "{bad:?} names a Windows device, not a file");
+        }
+        // `cap_std` on Windows opens no file with one of these names.
+        for unreadable in ["NUL\u{a0}.txt", "con\u{3000}"] {
+            assert!(confine_name(unreadable).is_err(), "{unreadable:?} could not be read again on Windows");
         }
         for ordinary in ["console.txt", "NULLABLE.md", "COM10"] {
             assert!(confine_name(ordinary).is_ok(), "{ordinary} only resembles a reserved name");
