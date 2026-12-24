@@ -410,6 +410,7 @@ pub enum ViewZoom {
     /// A scrub, reported in every pass from its start to its release: the view is the press's view scaled so far.
     Scrub,
     /// The release of a zoom rectangle, which framed a part of the document.
+    #[non_exhaustive]
     Rectangle {
         /// The rectangle's middle, in document units.
         center: kurbo::Point,

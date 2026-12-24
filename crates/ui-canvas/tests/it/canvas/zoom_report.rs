@@ -104,7 +104,7 @@ fn a_zoom_rectangle_reports_the_part_of_the_document_it_frames() {
     for (fills, mods) in [(false, Modifiers::NONE), (true, Modifiers::NONE), (false, Modifiers::SHIFT)] {
         let rectangle = still(|o| (o.scrubby_zoom, o.zoom_rectangle_fills) = (false, fills));
         let seen = press(Selected::Zoom, rectangle, mods, false, by);
-        let [ViewZoom::Rectangle { center, size, fill }] = seen.reports[..] else { panic!("one rectangle: {:?}", seen.reports) };
+        let [ViewZoom::Rectangle { center, size, fill, .. }] = seen.reports[..] else { panic!("one rectangle: {:?}", seen.reports) };
         assert!((size.width - 100.0).abs() < 1e-3 && (size.height - 50.0).abs() < 1e-3, "at 1 point per unit: {size:?}");
         let middle = seen.before.to_doc(seen.before.rect.center() - Vec2::new(60.0, 40.0) + by * 0.5);
         assert!((center - middle).hypot() < 1e-3, "the middle of the drag: {center:?}, {middle:?}");
