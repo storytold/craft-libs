@@ -111,7 +111,8 @@ impl<S: ByteSource> WavRange<S> {
                 b"iXML" => {
                     let b = read_range(&source, body, clen.min(IXML_MAX) as usize)?;
                     ixml_tr = ixml_time_reference(&b);
-                    ixml_tracks = ixml_track_list(&b);
+                    // A longer document was cut short above: its names would come from part of it.
+                    ixml_tracks = if clen <= IXML_MAX { ixml_track_list(&b) } else { Vec::new() };
                 }
                 _ => {}
             }
@@ -134,9 +135,12 @@ impl<S: ByteSource> WavRange<S> {
     }
     /// The name the recorder gave the microphone on channel `ch` (from 0), from the iXML track
     /// list: the entry whose `INTERLEAVE_INDEX` is `ch + 1`, or, in a list that gives no
-    /// interleave indices, the entry at position `ch`. `None` when that entry is missing or its
-    /// name is empty.
+    /// interleave indices, the entry at position `ch`. `None` for a channel the file does not
+    /// have, and when that entry is missing or its name is empty.
     pub fn channel_name(&self, ch: usize) -> Option<&str> {
+        if ch >= usize::from(self.channels) {
+            return None;
+        }
         let by_index = self.ixml_tracks.iter().any(|t| t.interleave_index.is_some());
         let track = if by_index {
             self.ixml_tracks.iter().find(|t| t.interleave_index.is_some_and(|i| usize::from(i) == ch + 1))
@@ -364,6 +368,10 @@ fn ixml_track_list(x: &[u8]) -> Vec<IxmlTrack> {
     let Some(list) = root.child("TRACK_LIST") else { return Vec::new() };
     let text = |t: &craft_xml::El, name: &str| t.child_text(name).map(|s| s.trim().to_owned()).unwrap_or_default();
     let index = |t: &craft_xml::El, name: &str| {
+        // An index holding an element is not a plain number, whatever text its parts join to.
+        if t.child(name).is_some_and(|e| e.children.iter().any(|n| matches!(n, craft_xml::Node::El(_)))) {
+            return None;
+        }
         let s = text(t, name);
         if s.is_empty() || !s.bytes().all(|b| b.is_ascii_digit()) {
             return None;
@@ -518,6 +526,10 @@ mod probe_tests {
         let names: Vec<_> = (0..5).map(|ch| wav.channel_name(ch)).collect();
         assert_eq!(names, [Some("Boom"), Some("Lav & Ana"), None, None, None]);
         assert_eq!(wav.ixml_tracks[1].function, "MID");
+        assert_eq!(wav.channel_name(usize::MAX), None, "a channel past the file's has no name");
+        // A mono file names only its one channel, whatever the list holds beyond it.
+        let mono = open(&[fmt(1, 1, 16, &[]), ixml(doc), data(2, 2)]);
+        assert_eq!((mono.channel_name(0), mono.channel_name(1)), (Some("Boom"), None));
     }
 
     /// Without interleave indices the list goes by position. A document the reader won't parse (a
@@ -536,6 +548,11 @@ mod probe_tests {
         let wav = open(&[fmt(1, 1, 16, &[]), ixml(signed), data(2, 2)]);
         assert_eq!(wav.ixml_tracks[0].interleave_index, None);
         assert_eq!(wav.channel_name(0), Some("Boom"), "with no usable index, by position");
+        let nested = "<BWFXML><TRACK_LIST><TRACK><INTERLEAVE_INDEX>1<X/>2</INTERLEAVE_INDEX><NAME>Boom</NAME></TRACK></TRACK_LIST></BWFXML>";
+        assert_eq!(open(&[fmt(1, 1, 16, &[]), ixml(nested), data(2, 2)]).ixml_tracks[0].interleave_index, None, "an index with markup in it");
+        // A document longer than the reader reads names nothing, though its first MiB is a whole list.
+        let long = format!("{positional}{}", " ".repeat(IXML_MAX as usize));
+        assert!(open(&[fmt(1, 2, 16, &[]), ixml(&long), data(4, 4)]).ixml_tracks.is_empty());
     }
 
     // Ported from SoundCraft's `wav_info` test, plus the data placement it did not report.
