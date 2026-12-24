@@ -820,7 +820,7 @@ impl<'r> Builder<'r> {
         // Referenced white space is kept in a cell or a caption, but adds no paragraph between a table's parts.
         let between_parts = || {
             let block = self.stack.iter().rev().find(|e| e.kind != ElKind::Inline && !(e.kind == ElKind::Block && is_row_group(&e.name)));
-            self.para.is_none() && block.is_some_and(|e| matches!(e.kind, ElKind::Table | ElKind::Tr))
+            self.para.as_ref().is_none_or(|p| p.inlines.is_empty()) && block.is_some_and(|e| matches!(e.kind, ElKind::Table | ElKind::Tr))
         };
         if inside_table_only && (t.trim().is_empty() || (unmark(t).trim().is_empty() && between_parts())) {
             return;

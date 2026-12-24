@@ -2796,6 +2796,7 @@ fn space_and_tab_references_are_kept_and_literal_white_space_is_not() {
         ("<table>a&#9;b<tr><td>x</td></tr></table>", &["a\tb", "table1x1"]),
         ("<table><caption>&#9;</caption><tr><td>x</td></tr></table>", &["\t", "table1x1"]),
         ("<table>&#9;<caption>&#32;a&#32;</caption>&#9;<tbody>&#32;<tr>&#32;<td>x</td></tr></tbody></table>", &[" a ", "table1x1"]),
+        ("<table><ruby></ruby>&#9;<tr><td>x</td></tr></table>", &["table1x1"]),
         ("<ul style=\"white-space:pre-wrap\">\n  <li>a</li>\n  <li>b</li>\n</ul>", &["a", "b"]),
         ("<div style=\"white-space:pre-wrap\">\n  <p>a</p>\n  <p>b</p>\n</div>", &["a", "b"]),
         ("<div style=\"white-space:pre-wrap\">\n  <p>&#9;</p>\n</div>", &["\t"]),
