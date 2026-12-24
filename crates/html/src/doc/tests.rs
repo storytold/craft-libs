@@ -2808,6 +2808,16 @@ fn shown(blocks: &[FBlock]) -> Vec<String> {
     out
 }
 
+/// Many empty blocks with an anchor are read in time that grows with their number, not with its square.
+#[test]
+fn many_empty_display_blocks_are_read_once() {
+    let html = "<a id=\"x\" style=\"display:block\"></a>".repeat(40_000) + "end";
+    let start = std::time::Instant::now();
+    let flow = parse(&html);
+    assert_eq!(flow.blocks.len(), 1);
+    assert!(start.elapsed().as_secs() < 20, "{:?}", start.elapsed());
+}
+
 /// `display: block` on an inline element (storytold/wordcraft#6193); `|` separates paragraphs.
 #[test]
 fn display_block_makes_inline_elements_paragraphs() {
@@ -2862,6 +2872,12 @@ fn display_block_makes_inline_elements_paragraphs() {
         (format!("<h2>{}Title</h2>", b("<a id=\"x\"></a>")), "h2 #x Title"),
         ("<ul><li>Prev</li><li><a id=\"y\" style=\"display:block\"></a>Item</li></ul>".into(), "Prev|#y Item"),
         ("<table><tr><td><a id=\"z\" style=\"display:block\"></a></td></tr></table>".into(), "#z "),
+        // One that waits takes the margins and the alignment of the block it goes into.
+        (
+            "Text<div><a id=\"w\"></a><span style=\"display:block;margin-left:36pt;text-align:right\">Title</span>rest</div>".into(),
+            "Text|left=36 right #w Title|rest",
+        ),
+        ("<ul><li>Prev</li><li><a id=\"y\"></a><span style=\"display:block\">Item</span></li></ul>".into(), "Prev|#y Item"),
     ];
     for (html, want) in cases {
         assert_eq!(shown(&parse(&html).blocks).join("|"), want, "{html}");

@@ -184,6 +184,9 @@ pub(super) struct Builder<'r> {
     para: Option<Para>,
     /// The current paragraph continues a list item (joins the previous paragraph).
     para_cont: bool,
+    /// How many of the paragraph's first inlines `break_for_display` found to be anchors and blanks, up to the last
+    /// anchor: it goes on from there, so a page of empty blocks isn't read again for each of them.
+    waiting: usize,
     /// Pending page break from preceding elements with page-break-after or unconsumed break.
     pending_page_break: bool,
     /// Whether the current paragraph's first / last text was read with preserved white space
@@ -606,6 +609,7 @@ impl<'r> Builder<'r> {
             stack: Vec::new(),
             para: None,
             para_cont: false,
+            waiting: 0,
             pending_page_break: false,
             pre_lead: None,
             pre_tail: false,
@@ -752,20 +756,27 @@ impl<'r> Builder<'r> {
     /// Ends the paragraph where CSS `display` starts or ends a block. Anchors alone don't make
     /// one: they stay for the text that follows.
     fn break_for_display(&mut self) {
+        let mut checked = std::mem::take(&mut self.waiting);
         let anchors_only = self.para.as_ref().is_some_and(|p| {
-            p.inlines.iter().any(|i| matches!(i, Inline::Anchor(_)))
-                && p.inlines.iter().all(|i| match i {
-                    Inline::Anchor(_) => true,
-                    Inline::Text(t, _) => t.trim_matches([' ', '\t', '\r', '\n']).is_empty(),
-                    _ => false,
-                })
+            let blank = p.inlines.iter().enumerate().skip(checked).all(|(i, inline)| match inline {
+                Inline::Anchor(_) => {
+                    checked = i + 1;
+                    true
+                }
+                Inline::Text(t, _) => t.trim_matches([' ', '\t', '\r', '\n']).is_empty(),
+                _ => false,
+            });
+            blank && checked > 0
         });
-        if !anchors_only {
+        if anchors_only {
+            self.waiting = checked;
+        } else {
             self.flush();
         }
     }
 
     fn flush(&mut self) {
+        self.waiting = 0;
         let Some(mut p) = self.para.take() else { return };
         let (pre_lead, pre_tail) = (self.pre_lead.take().unwrap_or(false), std::mem::take(&mut self.pre_tail));
         if p.kind != Kind::Code {
@@ -1490,6 +1501,15 @@ impl<'r> Builder<'r> {
             css_block,
             inline_box,
         });
+        // Anchors that waited for this block go into its paragraph, which starts anew to take the block's own
+        // margins and alignment.
+        if css_block && let Some(waiting) = self.para.take() {
+            let cont = self.para_cont;
+            let p = self.start_para();
+            p.page_break |= waiting.page_break;
+            p.inlines = waiting.inlines;
+            self.para_cont = cont;
+        }
         // A block's anchor goes into the paragraph the block starts.
         if let Some(a) = anchor {
             self.start_para().inlines.push(a);
