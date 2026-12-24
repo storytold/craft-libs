@@ -1,3 +1,5 @@
+// Portions adapted from pdfcer (https://github.com/KenM76/pdfcer).
+// Copyright (c) 2026 Ken Mantle. MIT License; the permission notice is in LICENSE-MIT.
 //! One PDF page as an Enhanced Metafile of vector drawing calls (feature `emf`), for printing
 //! through GDI: paths and glyph outlines become filled and stroked paths, images keep their
 //! pixels, and clips become path clips. GDI has no transparency model, so a page that needs one
