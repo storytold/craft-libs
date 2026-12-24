@@ -122,6 +122,52 @@ pub fn shape_builder_with_gap_report(shapes: &[Shape], edges: bool, gap: f64) ->
     (arrangement, report)
 }
 
+/// Like [`shape_builder_with_gap_report`], but exposes line pieces from mixed paths as well.
+///
+/// Open contours cut faces independently of the closed contours in the same input. The returned
+/// face sources and piece keys still index the original input slice. Callers can process both
+/// the faces and the line pieces for a mixed input.
+pub fn shape_builder_with_mixed_lines(shapes: &[Shape], edges: bool, gap: f64) -> (BuilderArrangement, GapSearchReport) {
+    mixed_line_arrangement(shapes, edges, gap_report(shapes, gap))
+}
+
+/// The mixed-line arrangement, failing when the gap search exceeds its work budget.
+pub fn try_shape_builder_with_mixed_lines(shapes: &[Shape], edges: bool, gap: f64) -> Result<(BuilderArrangement, GapSearchReport), TooManyPieces> {
+    let report = match gap_distance(shapes, gap) {
+        Some(gap) => GapSearchReport { searched: true, gaps: try_find_gaps(shapes, gap)?, ..Default::default() },
+        None => GapSearchReport::default(),
+    };
+    Ok(mixed_line_arrangement(shapes, edges, report))
+}
+
+fn mixed_line_arrangement(shapes: &[Shape], edges: bool, report: GapSearchReport) -> (BuilderArrangement, GapSearchReport) {
+    let mut owners = Vec::new();
+    let mut contours = Vec::new();
+    for (i, shape) in shapes.iter().enumerate() {
+        let (closed, open): (Vec<_>, Vec<_>) = shape.path.subpaths.iter().cloned().partition(|sp| sp.closed);
+        for subpaths in [closed, open] {
+            if !subpaths.is_empty() {
+                owners.push(i);
+                contours.push(Shape::new(PathData::new(subpaths), shape.rule, i as u64));
+            }
+        }
+    }
+    let (mut result, _, used_fallback) = builder_from_gaps_impl(&contours, edges, &report.gaps, DEFAULT_PRECISION, Some(shapes));
+    if used_fallback {
+        return (result, report);
+    }
+    for face in &mut result.regions {
+        for source in &mut face.sources {
+            *source = owners[*source];
+        }
+        face.sources.dedup();
+    }
+    for piece in result.lines.iter_mut().chain(&mut result.lines_under).chain(&mut result.edges) {
+        piece.key = owners[piece.key as usize] as u64;
+    }
+    (result, report)
+}
+
 /// [`shape_builder_with_gap_report`], failing before building the map if either gap search
 /// exceeds its work budget. The planar map retains its normal fallback and segment cap.
 pub fn try_shape_builder_with_gap_report(shapes: &[Shape], edges: bool, gap: f64) -> Result<(BuilderArrangement, GapSearchReport), TooManyPieces> {
@@ -148,6 +194,17 @@ pub(crate) fn builder_capped(shapes: &[Shape], edges: bool, gap: f64, precision:
 }
 
 fn builder_from_gaps(shapes: &[Shape], edges: bool, gaps: &[[Point; 2]], precision: f64, fallback: bool) -> (BuilderArrangement, bool) {
+    let (arrangement, capped, _) = builder_from_gaps_impl(shapes, edges, gaps, precision, fallback.then_some(shapes));
+    (arrangement, capped)
+}
+
+fn builder_from_gaps_impl(
+    shapes: &[Shape],
+    edges: bool,
+    gaps: &[[Point; 2]],
+    precision: f64,
+    fallback: Option<&[Shape]>,
+) -> (BuilderArrangement, bool, bool) {
     let has_open = has_open_path(shapes);
     let segments: usize = shapes.iter().flat_map(|s| &s.path.subpaths).map(|sp| sp.segment_count()).sum();
     let mut capped = segments > SHAPE_BUILDER_MAX_SEGMENTS;
@@ -171,10 +228,11 @@ fn builder_from_gaps(shapes: &[Shape], edges: bool, gaps: &[[Point; 2]], precisi
         })
         .filter(|(faces, pieces, _)| !faces.is_empty() || !pieces.is_empty());
     let Some((faces, pieces, under)) = planar else {
-        if capped && !fallback {
-            return (BuilderArrangement::default(), true);
+        if capped && fallback.is_none() {
+            return (BuilderArrangement::default(), true, true);
         }
-        return (BuilderArrangement { regions: filled_regions(shapes, precision), ..Default::default() }, capped);
+        let regions = filled_regions(fallback.unwrap_or(shapes), precision);
+        return (BuilderArrangement { regions, ..Default::default() }, capped, true);
     };
     let is_line = |i: u64| shapes.get(i as usize).is_some_and(|s| !s.path.subpaths.iter().any(|sp| sp.closed));
     let (lines, outline): (Vec<Shape>, Vec<Shape>) = pieces.into_iter().partition(|e| is_line(e.key));
@@ -189,7 +247,8 @@ fn builder_from_gaps(shapes: &[Shape], edges: bool, gaps: &[[Point; 2]], precisi
     let regions = match filled {
         // The filled areas, then the gaps.
         Some(mut regions) => {
-            regions.extend(faces.into_iter().filter(|f| f.sources.is_empty()));
+            // A face with no interior sample also has no sources. It is not a confirmed gap.
+            regions.extend(faces.into_iter().filter(|f| f.sources.is_empty() && interior_point(&f.path).is_some()));
             regions
         }
         // Open paths and bridges cut the filled areas.
@@ -201,28 +260,50 @@ fn builder_from_gaps(shapes: &[Shape], edges: bool, gaps: &[[Point; 2]], precisi
         edges: if edges { outline } else { Vec::new() },
         lines_under: if has_open { under } else { Vec::new() },
     };
-    (arrangement, false)
+    (arrangement, false, false)
 }
 
-/// The regions of the shapes' filled areas. A shape that fills nothing (open paths that enclose no
-/// area, such as cutting lines) is left out, so a flood of them cannot push the arrangement past its
-/// size budget and take the filled shapes down with it; the regions keep the original indices.
+/// The regions of the shapes' filled areas. Open cutting edges are left out, including those
+/// belonging to an input with closed contours, and the regions keep the original indices.
 /// There are none when the sweep cuts the filled shapes into more than [`SHAPE_BUILDER_MAX_MAP_EDGES`] pieces.
 fn filled_regions(shapes: &[Shape], precision: f64) -> Vec<crate::Region> {
-    let fills = |s: &Shape| s.path.subpaths.iter().any(|sp| sp.closed || encloses_area(sp));
-    let keep: Vec<usize> = (0..shapes.len()).filter(|&i| shapes.get(i).is_some_and(fills)).collect();
-    if keep.len() == shapes.len() {
+    if shapes.iter().all(|s| s.path.subpaths.iter().all(|sp| sp.closed)) {
         return crate::pathfinder::regions_capped(shapes, precision, SHAPE_BUILDER_MAX_MAP_EDGES).unwrap_or_default();
     }
-    let kept: Vec<Shape> = keep.iter().filter_map(|&i| shapes.get(i).cloned()).collect();
+    let mut keep = Vec::new();
+    let mut kept = Vec::new();
+    for (i, shape) in shapes.iter().enumerate() {
+        let closed: Vec<_> = shape.path.subpaths.iter().filter(|sp| sp.closed).cloned().collect();
+        if !closed.is_empty() {
+            keep.push(i);
+            kept.push(Shape::new(PathData::new(closed), shape.rule, shape.key));
+        }
+    }
     crate::pathfinder::regions_capped(&kept, precision, SHAPE_BUILDER_MAX_MAP_EDGES)
         .unwrap_or_default()
         .into_iter()
         .map(|mut r| {
-            r.sources = r.sources.iter().filter_map(|&s| keep.get(s).copied()).collect();
+            r.sources.retain_mut(|s| {
+                let Some(&original) = keep.get(*s) else { return false };
+                *s = original;
+                true
+            });
             r
         })
         .collect()
+}
+
+#[cfg(test)]
+#[test]
+fn filled_regions_omit_open_contours_and_keep_source_indices() {
+    let open = SubPath::polyline(&[Point::new(20.0, 0.0), Point::new(30.0, 0.0), Point::new(25.0, 10.0)], false);
+    let closed = SubPath::polyline(&[Point::new(0.0, 0.0), Point::new(10.0, 0.0), Point::new(10.0, 10.0), Point::new(0.0, 10.0)], true);
+    let shapes =
+        [Shape::new(PathData::single(open.clone()), FillRule::NonZero, 0), Shape::new(PathData::new(vec![closed, open]), FillRule::NonZero, 1)];
+    let regions = filled_regions(&shapes, DEFAULT_PRECISION);
+    assert_eq!(regions.len(), 1);
+    assert_eq!(regions[0].sources, vec![1]);
+    assert_eq!(regions[0].path.bounds(), Some(kurbo::Rect::new(0.0, 0.0, 10.0, 10.0)));
 }
 
 /// Does `sp`, closed, enclose an area (rather than retrace itself)? The Shape Builder closes the
@@ -465,19 +546,16 @@ pub fn run_around(piece: &SubPath, stops: &[Point], at: Point, tol: f64) -> Opti
     // A folded piece can pass the same stop on many segments. Its distance to the whole piece
     // stays the same throughout this walk, so measure each reached stop only once.
     let mut nearest_distances = vec![None; by_x.len()];
-    // The parameters of the stops within `tol` of segment `j` whose nearest point on the whole
-    // piece lies on it (a ring's segments repeat past either end, `len` apart).
-    let mut on = |j: isize| -> Vec<f64> {
+    // The nearest stop in the search direction within `tol` of segment `j` whose nearest
+    // point on the whole piece lies on it (a ring's segments repeat past either end, `len` apart).
+    let mut on = |j: isize, bound: f64, before: bool| -> Option<f64> {
         use kurbo::ParamCurveNearest;
         let seg = piece.segment(j.rem_euclid(n as isize) as usize);
         let b = kurbo::Shape::bounding_box(&seg).inflate(tol, tol);
         let first = by_x.partition_point(|s| s.x < b.x0);
         let near = by_x.get(first..).unwrap_or_default();
-        near.iter()
-            .enumerate()
-            .take_while(|(_, s)| s.x <= b.x1)
-            .filter(|(_, s)| s.y >= b.y0 && s.y <= b.y1)
-            .filter_map(|(offset, s)| {
+        let positions =
+            near.iter().enumerate().take_while(|(_, s)| s.x <= b.x1).filter(|(_, s)| s.y >= b.y0 && s.y <= b.y1).filter_map(|(offset, s)| {
                 let m = seg.nearest(*s, 1e-9);
                 let d = m.distance_sq.sqrt();
                 (d <= tol
@@ -485,21 +563,21 @@ pub fn run_around(piece: &SubPath, stops: &[Point], at: Point, tol: f64) -> Opti
                         .get_or_insert_with(|| nearest_u(piece, *s).map(|(_, distance)| distance))
                         .is_some_and(|distance| d <= distance + 1e-9))
                 .then_some(j as f64 + m.t)
-            })
-            .collect()
+            });
+        if before { positions.filter(|&x| x <= bound).max_by(f64::total_cmp) } else { positions.filter(|&x| x > bound).min_by(f64::total_cmp) }
     };
     // From the segment under `at`, the walk goes back to the nearest stop at or before it and on
     // to the nearest stop after it; an open piece's ends bound it.
     let k0 = (u.floor().max(0.0) as isize).min(n as isize - 1);
     let (first, last) = if piece.closed { (k0 - n as isize, k0 + n as isize) } else { (0, n as isize - 1) };
-    let lo = (first..=k0).rev().find_map(|j| on(j).into_iter().filter(|&x| x <= u).max_by(f64::total_cmp));
+    let lo = (first..=k0).rev().find_map(|j| on(j, u, true));
     let lo = match lo {
         Some(lo) => lo,
         None if !piece.closed => 0.0,
         None => return None,
     };
     let after = u.max(lo + 1e-9);
-    let hi = (k0..=last).find_map(|j| on(j).into_iter().filter(|&x| x > after).min_by(f64::total_cmp));
+    let hi = (k0..=last).find_map(|j| on(j, after, false));
     let hi = match hi {
         Some(hi) => hi,
         None if !piece.closed => len,

@@ -1,11 +1,44 @@
 # Attribution
 
+## In-app agent window
+
+`crates/agent` (`craft-agent`) is copied from FigCraft's in-app agent, storytold/figcraft
+`crates/agent/src/{bridge,cli,lib,mcp_http,neutral,readonly,session,skills}.rs` and
+`crates/ui-egui/src/chat.rs` at commit `f533b99c4247a59361053dc99c989ff48f6e2281`, by BFlat
+(@bflatastic), Mochamad Aufa (@mad-af) and NetterSilver (@Silvertree2010), licensed MIT OR
+Apache-2.0 like this repository. It was made generic over the app (the `AgentTools` and
+`AgentContext` traits) and its panel rebuilt on craft-ui components.
+
+## Font library data
+
+`crates/font-marks` (`craft-font-marks`) takes the stored types, face identity and marks index from
+FontCraft's library crate, storytold/fontcraft `crates/library/src/id.rs` and
+`crates/library/src/marks/{data,ids,index}.rs` at commit
+`edb80a5e25f00508b16aca0c1eed45003dd118c2`, by @aiongg and @bornmedia, licensed MIT OR Apache-2.0
+like this repository. The reader and the matching to installed fonts are new.
+
 ## UFO filename comparison
 
 `craft-font-source` uses the unmodified [`caseless` 0.2.2](https://crates.io/crates/caseless/0.2.2)
 dependency by Simon Sapin, licensed MIT, including its Unicode 16.0 case-folding tables
 (Unicode, Inc., Unicode-3.0). The [source and licence](https://github.com/unicode-rs/rust-caseless/tree/f77d542c5439252f75d8da2f0cb4a13d3a13c5ea)
 and Unicode [terms of use](https://www.unicode.org/terms_of_use.html) accompany it.
+
+## Open font file paths
+
+`craft-font-catalog` uses the unmodified [`rustix` 1.1.6](https://crates.io/crates/rustix/1.1.6)
+(Unix; Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT) and
+[`winx` 0.36.4](https://crates.io/crates/winx/0.36.4) (Windows; Apache-2.0 WITH LLVM-exception)
+dependencies by Dan Gohman and Jakub Konka.
+
+## PPTX aspect-lock regression input
+
+`crates/pptx/tests/fixtures/aspect-locks.pptx` is an original synthetic
+fixture prepared for [DeckCraft #2385](https://github.com/storytold/deckcraft/issues/2385)
+using DeckCraft Web 0.20.0, with two rectangles, two pictures sharing one
+generated JPEG, and test-authored lock attributes. It is licensed MIT OR
+Apache-2.0 with this repository. The fixture SHA-256 is
+`eb76b6c2c6edb741e34e5709998d1d14f7d1efadf67ca741b1124ab1d606d165`.
 
 ## Vendored bzip2 decoder
 

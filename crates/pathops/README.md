@@ -128,3 +128,22 @@ Results are refitted within the precision (`DEFAULT_PRECISION`, unless `try_bool
 - linesweeper is still in beta. When two identical curves overlap, the sweep can leave a tiny lens between them; the sliver filter removes it.
 - The Outline op finds split points by snapping to arrangement junctions with a small tolerance.
 - The quality of offsets depends on kurbo's parallel-curve stroker. Its output is refitted, so offset results have more anchors than boolean results.
+
+## Add-on geometry
+
+The public `addons` module exposes geometry used by VectorCraft's built-in add-ons.
+
+- `addons::cleanup` removes collinear anchors, merges duplicate anchors, groups nearby points, retracts tiny handles, closes nearly closed paths, and rejoins path pieces.
+- `addons::keep_shape` removes anchors and refits neighboring handles to preserve the outline within a tolerance.
+- `addons::pathtools` provides anchor smoothing and spacing, path measurements, extension and trimming, crossing and insertion points, sliding anchors, shared-edge merging, dashes, smooth bridges, common tangents, and tangent and inscribed circles. Its `shapes` module generates re-editable parametric shapes.
+- `addons::segment_reshape` bends a path segment by moving a point on it.
+- `addons::pen` provides the Smart Pen's straight and curved segment geometry and point edits.
+- `addons::stencil` forms stencil bridges that keep islands attached.
+
+## Other exported utilities
+
+- `simplify_part` and `smooth_part` refit selected runs of path segments while retaining their end anchors. They return the edited path and the remapped selection in `SimplifiedPart`.
+- `fit_cubics` and `fit_cubics_through` fit Bézier curves to polyline and smooth-curve samples respectively.
+- `stroke_region` combines filled stroke outlines into one path, removing overlaps and refitting the curves.
+- `thinner_than` and `thinner_than_within` test whether the filled outline is everywhere thinner than the specified circle diameter. They support identifying hairline slivers.
+- `trap_band` constructs the strip by which one filled area spreads into an adjoining one for print trapping.

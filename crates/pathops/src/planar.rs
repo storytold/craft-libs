@@ -46,7 +46,8 @@ pub use map::interior_point;
 pub(crate) use map::{Map, Rest, filled_map, map};
 pub use shape_builder::{
     BuilderArrangement, SHAPE_BUILDER_MAX_GAP, SHAPE_BUILDER_MAX_MAP_EDGES, SHAPE_BUILDER_MAX_SEGMENTS, TooManyPieces, cut_out, encloses_area,
-    has_open_path, run_around, shape_builder, shape_builder_with_gap, shape_builder_with_gap_report, try_shape_builder_with_gap_report,
+    has_open_path, run_around, shape_builder, shape_builder_with_gap, shape_builder_with_gap_report, shape_builder_with_mixed_lines,
+    try_shape_builder_with_gap_report, try_shape_builder_with_mixed_lines,
 };
 pub(crate) use shape_builder::{builder_capped, gap_inputs, inputs_with_gaps};
 

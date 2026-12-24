@@ -1,5 +1,7 @@
 //! Deleting one process row uses its own key, from the context menu, keyboard and trash button.
 
+use craft_ui::runtime::commands::{CommandState, EditCommands};
+use craft_ui::runtime::frame::take_output;
 use craft_ui::testing::{Fixture, pointer, trial};
 use egui::{Event, Key, Modifiers, PointerButton, Vec2};
 use std::cell::{Cell, RefCell};
@@ -73,6 +75,43 @@ fn process_channel_delete_uses_the_clicked_or_dragged_row() {
     let trash = drag.by_label("Delete current channel").expect("the trash button");
     drag.drag(&row, trash.center() - row.center()).idle(3);
     assert_eq!(deleted(&events), [GREEN], "the drop deletes the grabbed row, even with the composite targeted");
+}
+
+/// A right-click that moves before its release asks for no row's menu; it must not bring back the menu of the row
+/// right-clicked before, whose Delete Channel would delete that channel (photocraft#23505).
+#[trial]
+fn a_moved_right_click_never_opens_the_previous_rows_menu() {
+    let (mut fixture, events) = panel(&[RGB, GREEN, BLUE], true);
+    context(&mut fixture, "Green");
+    assert!(fixture.by_label("Delete Channel").is_some(), "the Green row's menu opened");
+    fixture.key(Key::Escape, Modifiers::NONE).settle();
+    assert!(fixture.by_label("Delete Channel").is_none(), "Escape closed it");
+
+    let blue = fixture.by_label("Blue").expect("the Blue row").center();
+    let moved = blue + Vec2::new(12.0, 0.0);
+    fixture.frame(vec![pointer::moved(blue)]);
+    fixture.frame(vec![pointer::secondary(blue, true)]);
+    fixture.frame(vec![pointer::moved(moved)]);
+    fixture.frame(vec![pointer::secondary(moved, false)]);
+    fixture.idle(3);
+    // Whatever menu the release opened, its Delete Channel must not reach the Green row.
+    if let Some(delete) = fixture.by_label("Delete Channel") {
+        fixture.click(&delete).idle(2);
+    }
+    assert!(!deleted(&events).contains(&GREEN), "the row right-clicked before is not deleted");
+}
+
+/// A right-click on another row while a row's menu is open opens that row's menu: the close of the menu it replaces
+/// doesn't drop the new row's target.
+#[trial]
+fn a_right_click_on_another_row_with_a_menu_open_opens_that_rows_menu() {
+    let (mut fixture, events) = panel(&[RGB, GREEN, BLUE], true);
+    // The lower row first: the menu hangs down from the pointer and leaves the upper row free.
+    context(&mut fixture, "Blue");
+    context(&mut fixture, "Green");
+    let delete = fixture.by_label("Delete Channel").expect("the second row's menu opened");
+    fixture.click(&delete).idle(2);
+    assert_eq!(deleted(&events), [GREEN], "the pick acts on the row right-clicked last");
 }
 
 #[trial]
@@ -159,6 +198,43 @@ fn quick_mask_footer_only_switches_save_and_delete_when_the_host_allows_it() {
         assert_eq!(buttons, [ChannelsFooterButton::LoadSelection, tail[0], tail[1]]);
         if opted_in && in_mask {
             assert_eq!(deleted(&events), [MASK]);
+        }
+    }
+}
+
+/// With Quick Mask targeted the focused list leaves Delete and Backspace to the app's Delete command; an alpha row takes
+/// them and is deleted, and the composite takes them without a deletion (photocraft#28364).
+#[trial]
+fn the_focused_quick_mask_row_leaves_the_delete_keys_to_the_app() {
+    const ALPHA: u8 = 3;
+    const MASK: u8 = 4;
+    for (target, app_runs, deletes) in [(MASK, 1, &[][..]), (ALPHA, 0, &[ALPHA][..]), (RGB, 0, &[][..])] {
+        for key in [Key::Delete, Key::Backspace] {
+            let rows = [
+                (RGB, ChannelKind::Composite, "RGB"),
+                (ALPHA, ChannelKind::Alpha(Default::default()), "Alpha 1"),
+                (MASK, ChannelKind::QuickMask(Default::default()), "Quick Mask"),
+            ]
+            .map(|(key, kind, name)| {
+                let mut row = ChannelRow::new(key, kind, name);
+                row.targeted = key == target;
+                row
+            });
+            let name = rows.iter().find(|row| row.targeted).map(|row| row.name.clone()).expect("a targeted row");
+            let events = Events::default();
+            let reported = Rc::clone(&events);
+            let mut fixture = Fixture::new(move |ui| reported.borrow_mut().extend(ChannelsPanel::new(&rows).show(ui).events));
+            fixture.command_state(EditCommands::Delete, CommandState::new());
+            fixture.room(Vec2::new(900.0, 700.0)).idle(6);
+            let row = fixture.by_label(&name).expect("the targeted row");
+            fixture.click(&row).idle(2);
+            assert!(fixture.focused_role().is_some(), "the click gives the list the keys");
+            take_output(fixture.ctx());
+            fixture.key(key, Modifiers::NONE).idle(2);
+            let fired = take_output(fixture.ctx()).fired;
+            let runs = fired.iter().filter(|fired| fired.command == EditCommands::Delete.into()).count();
+            assert_eq!(runs, app_runs, "{key:?} on {name}: runs of the app's Delete");
+            assert_eq!(deleted(&events), deletes, "{key:?} on {name}: channels the panel deletes");
         }
     }
 }

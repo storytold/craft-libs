@@ -117,11 +117,13 @@ fn tool_rail_captions(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
 }
 
 /// The rail at each density in one or two columns: a dense rail's buttons are a control high, and its columns narrow
-/// with them.
+/// with them; a scaled rail's grow with its percentage.
 #[story(ToolRail<'static, u8>, covers = [], drive = Drive::Never)]
 fn tool_rail_density(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let columns = *data.ranged("columns", 1_u8, 1.0..=2.0);
-    let density = *data.choice("density", RailDensity::Dense, &[("Regular", RailDensity::Regular), ("Dense", RailDensity::Dense)]);
+    let large = RailDensity::Regular.scaled(150);
+    let density =
+        *data.choice("density", RailDensity::Dense, &[("Regular", RailDensity::Regular), ("Dense", RailDensity::Dense), ("Scaled to 150%", large)]);
     let slots = Tracked::new(slots());
     let last = Tracked::new(LastUsed::default());
     in_columns(ui, columns, slots.len(), None, ToolRail::new("Tools", &slots, &BRUSH, &last).density(density)).into()

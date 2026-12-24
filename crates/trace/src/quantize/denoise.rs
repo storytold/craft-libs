@@ -118,11 +118,14 @@ pub(crate) fn denoise_nearest(labels: &mut [u16], w: usize, h: usize, min_area: 
         colour.push(label);
         parent.push(id);
     }
-    // Only when it can be read: the labels' colors and the source pixels must cover every label and every pixel.
-    let source = source.filter(|s| colour.iter().all(|&c| (c as usize) < s.labs.len()) && labels.len().checked_mul(4) == Some(s.rgba.len()));
     // Only regions below `min_area` are ever taken from the queue; a larger one ends the loop.
     let mut pending: BinaryHeap<_> =
         (0..size.len() as u32).filter(|&id| (size[id as usize] as usize) < min_area).map(|id| Reverse((size[id as usize], id))).collect();
+    if pending.is_empty() {
+        return;
+    }
+    // Only when it can be read: the labels' colors and the source pixels must cover every label and every pixel.
+    let source = source.filter(|s| colour.iter().all(|&c| (c as usize) < s.labs.len()) && labels.len().checked_mul(4) == Some(s.rgba.len()));
     // Scratch for one merge: `(other region, shared pixel edges)` and `(colour, shared pixel edges)`.
     let mut borders: Vec<(u32, usize)> = Vec::new();
     let mut by_colour: Vec<(u16, usize)> = Vec::new();
@@ -159,17 +162,19 @@ pub(crate) fn denoise_nearest(labels: &mut [u16], w: usize, h: usize, min_area: 
         let Some(&(mut chosen, longest)) = by_colour.iter().max_by_key(|(label, border)| (*border, Reverse(*label))) else {
             continue; // an opaque island surrounded only by transparency stays intact
         };
-        if let Some(source) = source
+        if by_colour.len() > 1
+            && let Some(source) = source
             && (area >= NEAREST_PIXELS || by_colour.iter().filter(|&&(_, border)| border == longest).count() == 1)
             && let Some(own) = source.labs.get(colour[id as usize] as usize)
             && distance(own, source.labs.get(chosen as usize)) >= NEAREST_APART
             && let Some(mean) = mean_lab(head[id as usize], &next, source)
         {
             let to = |c: u16| distance(&mean, source.labs.get(c as usize));
-            if let Some(&(nearest, _)) = by_colour
+            if let Some((nearest, _, _)) = by_colour
                 .iter()
                 .filter(|&&(_, border)| border as f64 >= NEAREST_BORDER * longest as f64)
-                .min_by(|a, b| to(a.0).total_cmp(&to(b.0)).then(b.1.cmp(&a.1)))
+                .map(|&(label, border)| (label, border, to(label)))
+                .min_by(|a, b| a.2.total_cmp(&b.2).then(b.1.cmp(&a.1)))
             {
                 chosen = nearest;
             }

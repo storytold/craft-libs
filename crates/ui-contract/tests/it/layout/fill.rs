@@ -912,6 +912,28 @@ fn a_reveal_of_a_rect_in_a_scroll_bodys_view_runs_no_second_pass() {
     }
 }
 
+#[trial]
+fn a_native_widget_can_reveal_itself_in_a_scroll_body() {
+    let owner = egui::Id::unique("native widget scroll owner");
+    let reveal = Cell::new(false);
+    let mut frames = Frames::new();
+    let mut show = |ui: &mut egui::Ui| {
+        let props = ContainerProps::new().sizing(Sizing::Fill).scroll(Scroll::vertical());
+        Slab::new(props).id(owner).show(ui, |ui, body| {
+            Block::new(Vec2::new(40.0, 900.0)).show(ui);
+            let response = ui.button("Native button");
+            if reveal.get() {
+                body.reveal_widget(&response);
+            }
+        });
+    };
+    frames.idle(4, &mut show);
+    let before = craft_ui::contract::scroll_position(&frames.ctx, owner).y;
+    reveal.set(true);
+    frames.idle(4, &mut show);
+    assert!(craft_ui::contract::scroll_position(&frames.ctx, owner).y > before);
+}
+
 thread_local! {
     /// The rects of the two lists of `two_lists`, of its last block and of row 5 of each list, as their last run showed
     /// them.

@@ -6,6 +6,7 @@ mod parse;
 
 use super::fields::{DialogFields, FieldValue};
 use crate::contract::Tooltip;
+use crate::dialog::DrawnColors;
 use crate::list::ThumbAspect;
 use crate::patterns::blend_keys::BlendKeyEntry;
 use crate::primitives::{ContentPainterCx, IconSpec};
@@ -445,11 +446,11 @@ impl PartialEq for CustomRow {
 
 /// What a [`Param::custom`] row can ask of the host besides editing the values.
 /// Unparsed text holds OK and Enter until the row can accept it.
-#[derive(Debug)]
 #[non_exhaustive]
 pub struct CustomContext {
     title: Label,
     prefix: Option<Arc<str>>,
+    drawn: Option<DrawnColors>,
     request: Option<ColorRequest>,
     canvas: Option<egui::Id>,
     eyedropper: Option<EyedropperRequest>,
@@ -464,6 +465,25 @@ pub struct CustomContext {
     unparsed: bool,
 }
 
+impl fmt::Debug for CustomContext {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CustomContext")
+            .field("title", &self.title)
+            .field("prefix", &self.prefix)
+            .field("drawn", &self.drawn.is_some())
+            .field("request", &self.request)
+            .field("canvas", &self.canvas)
+            .field("eyedropper", &self.eyedropper)
+            .field("sampling", &self.sampling)
+            .field("sampling_ended", &self.sampling_ended)
+            .field("gestures", &self.gestures)
+            .field("actions", &self.actions)
+            .field("action", &self.action)
+            .field("unparsed", &self.unparsed)
+            .finish_non_exhaustive()
+    }
+}
+
 /// One edit event of a custom row's control with its value erased.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Lifted {
@@ -476,16 +496,32 @@ pub(crate) struct Lifted {
 }
 
 impl CustomContext {
+    /// The color to draw in place of `color`, keeping its opacity. Draws `color` itself when the rows
+    /// have no drawn color. Display only. Values and color requests keep their own colors. A custom
+    /// row that paints a color of its own, a previewed one included, passes that color through here;
+    /// a color it paints without this method is drawn as it is.
+    pub fn drawn_color(&self, color: Srgba) -> Srgba {
+        self.drawn_colors().map_or(color, |drawn| drawn(color).with_alpha(color.a))
+    }
+
+    /// The rows' display-only color mapping to pass to nested [`ParamRows::drawn_colors`](super::ParamRows::drawn_colors);
+    /// `None` when the rows have none. The mapping may return another opacity than it is given:
+    /// [`drawn_color`](Self::drawn_color) and nested color rows keep the color's own.
+    pub fn drawn_colors(&self) -> Option<&DrawnColors> {
+        self.drawn.as_ref()
+    }
+
     /// The automation key `<prefix>.<field>` for a custom row's own control `field`; `None` when the dialog has no prefix.
     pub fn part_key(&self, field: &str) -> Option<Arc<str>> {
         self.prefix.as_deref().map(|prefix| crate::runtime::access::part_key(prefix, field))
     }
 
     /// The context of a row labelled `title`; `sampling_ended` says an Escape ended sampling in the previous pass.
-    pub(crate) fn new(title: Label, canvas: Option<egui::Id>, sampling_ended: bool, prefix: Option<Arc<str>>) -> Self {
+    pub(crate) fn new(title: Label, canvas: Option<egui::Id>, sampling_ended: bool, prefix: Option<Arc<str>>, drawn: Option<DrawnColors>) -> Self {
         CustomContext {
             title,
             prefix,
+            drawn,
             request: None,
             canvas,
             eyedropper: None,
@@ -624,6 +660,8 @@ pub(crate) struct RowOptions {
     /// The button after a read-only row's text, as its action id and label ([`Param::action`]).
     action: Option<(String, Label)>,
     range_decimals: Option<u32>,
+    /// Independent precision for typed range values, without adding a track step.
+    pub(crate) range_typed_decimals: Option<usize>,
     /// Optional number-field bounds independent of a range row's physical slider track.
     pub(crate) numeric_range: Option<RangeInclusive<f64>>,
     pub(crate) truncated_range_display: Option<usize>,
@@ -711,6 +749,8 @@ pub(crate) struct RowOptions {
     /// The keys a change of the row's value removes ([`Param::resets`]).
     resets: Vec<String>,
     on_change: Option<ChangeHook>,
+    /// A Range row's semantic edit target ([`Param::range_edit_target`]).
+    range_edit_target: Option<egui::Id>,
     /// All text controls in a hosted row share its draft owner, including custom controls.
     draft_owner: Option<egui::Id>,
     /// The row takes input only while the number under the key is above the bound ([`Param::enabled_above`]).
@@ -742,6 +782,8 @@ pub(crate) struct RowOptions {
     refuse_letters: bool,
     clamp_display: bool,
     alert_decimals: Option<usize>,
+    /// A plain number row's range alert names its bounds without the unit ([`Param::alert_without_unit`]).
+    alert_without_unit: bool,
     /// A number row writes every decimal of its step, zeros included ([`Param::keep_decimals`]).
     keep_decimals: bool,
     /// An uncaptioned read-only row is the dialog's content, not a note ([`Param::content_line`]).
@@ -961,6 +1003,15 @@ impl PartialEq for OptionPictures {
 }
 
 impl Param {
+    /// Identifies the semantic target of a Range row's edits. A changed key retires pending text and held
+    /// slider input even when the bound number stays equal; the row keeps its control identity and focus.
+    /// Combines with the dialog's Undo/Redo revision. Other row kinds ignore this Range-only option.
+    #[must_use]
+    pub fn range_edit_target(mut self, key: impl egui::AsIdSalt) -> Self {
+        self.options.get_or_insert_default().range_edit_target = Some(crate::runtime::memory::unique(key));
+        self
+    }
+
     /// The stable draft owner of a hosted parameter row.
     pub(crate) fn draft_owner(dialog: egui::Id, key: &str) -> egui::Id {
         dialog.with(("param", key))
@@ -1181,7 +1232,7 @@ impl Param {
         self
     }
 
-    /// Leaves Enter on a closed `Choice` row to the enclosing form's default action. Off by
+    /// Leaves Enter on a closed `Choice` or `Blend` row to the enclosing form's default action. Off by
     /// default: Enter opens the list. Space and Alt+Down still open it; Enter in the open popup
     /// chooses its highlighted entry without submitting the form. Other row kinds are unchanged.
     #[must_use]
@@ -1461,6 +1512,14 @@ impl Param {
         self
     }
 
+    /// Writes a plain number row's range-alert bounds as bare numbers ("between 1 and 100"), without the row's unit,
+    /// which stays beside the field.
+    #[must_use]
+    pub fn alert_without_unit(mut self) -> Self {
+        self.options.get_or_insert_default().alert_without_unit = true;
+        self
+    }
+
     /// The row takes whole numbers only (`NumberField::whole_only`): a typed number with a fraction commits rounded to
     /// the nearest whole number with the range alert
     /// ([`HostedParamDialog::take_range_alert`](super::HostedParamDialog::take_range_alert)), and the Enter that
@@ -1730,6 +1789,19 @@ impl Param {
             ParamKind::OptionalNumber { decimals, .. } => *decimals = places,
             ParamKind::Range { .. } => self.options.get_or_insert_default().range_decimals = Some(places),
             _ => {}
+        }
+        self
+    }
+
+    /// Keeps a range row's typed values at `places` decimal places without changing its slider's stops or its
+    /// arrow, wheel and scrub steps. The field commits the value when editing ends. Other row kinds are unchanged.
+    /// Displayed precision is capped at twelve places, as on the native number field. A row's [`decimals`](Self::decimals)
+    /// still sets the precision it stores; use this option alone to keep fractional values independently of the step.
+    /// A length row applies these places in its shown unit, keeping its unit parser and step.
+    #[must_use]
+    pub fn typed_decimals(mut self, places: usize) -> Self {
+        if matches!(self.kind, ParamKind::Range { .. }) {
+            self.options.get_or_insert_default().range_typed_decimals = Some(places);
         }
         self
     }
@@ -2280,6 +2352,11 @@ impl Param {
 }
 
 impl RowOptions {
+    /// The explicit semantic target of a Range row's text and slider edits.
+    pub(crate) fn range_edit_target(&self) -> Option<egui::Id> {
+        self.range_edit_target
+    }
+
     /// The decimals a range row stores, or `None` for as typed.
     pub(crate) fn range_places(&self) -> Option<u32> {
         self.range_decimals
@@ -2312,6 +2389,10 @@ impl RowOptions {
 
     pub(crate) fn alert_decimals(&self) -> Option<usize> {
         self.alert_decimals
+    }
+
+    pub(crate) fn alert_without_unit(&self) -> bool {
+        self.alert_without_unit
     }
 
     /// Whether an int row has a Random button.
