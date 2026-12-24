@@ -869,3 +869,44 @@ fn a_window_card_spaces_its_title_and_actions_and_frames_its_buttons_as_fields()
     assert!(surface.border.is_some(), "the field's edge frames the action");
     assert_ne!(Some(surface.fill.off.rest), standard_fill, "the field's well, not the push face, fills the action");
 }
+
+/// The shadows a notice of `layout` and `tone` casts under `look`, and the strokes round the rect it takes.
+fn shadows_and_edges(look: craft_ui::notices::NoticeCardLook, layout: NoticeLayout, tone: Tone) -> (usize, Vec<(Rect, egui::Color32)>) {
+    let rect = Rc::new(Cell::new(Rect::NOTHING));
+    let seen = Rc::clone(&rect);
+    let mut fixture = Fixture::new(move |ui| {
+        craft_ui::runtime::env::with_env(
+            ui,
+            |overrides| {
+                overrides.values.set(look);
+            },
+            |ui| seen.set(Notice::new(tone, "You have 3 credits.").layout(layout).show(ui).response.rect),
+        );
+    });
+    fixture.room(Vec2::new(600.0, 400.0)).settle();
+    let rects: Vec<_> =
+        fixture.frame_shapes().into_iter().filter_map(|shape| if let egui::Shape::Rect(rect) = shape { Some(rect) } else { None }).collect();
+    let card = rect.get();
+    let edge = |shape: &&egui::epaint::RectShape| {
+        shape.stroke.width > 0.0
+            && shape.stroke.color.a() > 0
+            && shape.rect.expand(1.0).contains_rect(card)
+            && card.expand(1.0).contains_rect(shape.rect)
+    };
+    let edges = rects.iter().filter(edge).map(|shape| (shape.rect, shape.stroke.color)).collect();
+    (rects.iter().filter(|shape| shape.blur_width > 0.0).count(), edges)
+}
+
+/// A flat card (`NoticeCardLook::Flat`) casts no shadow and keeps the standard card's place and edge, in a tone and
+/// without one. A toast keeps its shadow under the same setting.
+#[trial]
+fn a_flat_card_keeps_the_standard_edge_and_casts_no_shadow() {
+    use craft_ui::notices::NoticeCardLook::{Flat, Standard};
+    for tone in [Tone::Neutral, Tone::Bad] {
+        let (standard, flat) = (shadows_and_edges(Standard, NoticeLayout::Card, tone), shadows_and_edges(Flat, NoticeLayout::Card, tone));
+        assert!(standard.0 > 0, "{tone:?}: the standard card casts a shadow");
+        assert_eq!(flat.0, 0, "{tone:?}: the flat card casts none");
+        assert_eq!((flat.1.len(), &flat.1), (1, &standard.1), "{tone:?}: one edge, the standard card's");
+    }
+    assert!(shadows_and_edges(Flat, NoticeLayout::Toast, Tone::Neutral).0 > 0, "a toast keeps its shadow");
+}
