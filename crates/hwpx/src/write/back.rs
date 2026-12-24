@@ -1287,7 +1287,15 @@ impl Job<'_> {
             vec![(node.start, node.end, String::new())]
         } else if plain.segments.len() > 1 {
             // text split around objects: each group of text runs cleared, the objects between kept
-            plain.segments.iter().enumerate().map(|(k, &((s, e), _))| (s, e, if k == 0 { plain.tail.clone() } else { String::new() })).collect()
+            // the first group may start inside a run whose settings stay (`open_key`): that run
+            // is still closed
+            let close = plain.open_key.as_ref().map(|o| sec.runs_xml(&[], &plain.key, None, Some(o))).unwrap_or_default();
+            plain
+                .segments
+                .iter()
+                .enumerate()
+                .map(|(k, &((s, e), _))| (s, e, if k == 0 { close.clone() + &plain.tail } else { String::new() }))
+                .collect()
         } else {
             vec![cleared]
         };
@@ -1563,8 +1571,8 @@ fn resize_edits(sec: &Section, q: usize, w: f32, h: f32) -> Vec<Edit> {
                     if let Some((cw, ch)) = cur.filter(|_| flip_h || flip_v) {
                         for t in sec.kids(k, Some("transMatrix")).into_iter().take(1) {
                             let n = |a: &str| sec.attr(t, a, "0").parse::<f64>().unwrap_or(0.0);
-                            let e3 = n("e3") + if flip_h { (wd - cw) as f64 } else { 0.0 };
-                            let e6 = n("e6") + if flip_v { (ht - ch) as f64 } else { 0.0 };
+                            let e3 = n("e3") + if flip_h { wd as f64 - cw as f64 } else { 0.0 };
+                            let e6 = n("e6") + if flip_v { ht as f64 - ch as f64 } else { 0.0 };
                             set(t, &[("e3", format!("{e3}")), ("e6", format!("{e6}"))]);
                         }
                     }
