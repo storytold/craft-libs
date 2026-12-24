@@ -1,8 +1,12 @@
 //! Shortcut presentation uses display ranks without changing the keymap.
 
 use craft_keymap::{CommandDef, Keymap, Platform, Scope, Scopes};
-use craft_menu::shortcuts::Area;
-use craft_ui::testing::trial;
+use craft_menu::shortcuts::{Area, CommandRowStyle, DialogState, HostedShortcuts};
+use craft_ui::contract::Role;
+use craft_ui::dialog::DialogHost;
+use craft_ui::runtime::env::with_env;
+use craft_ui::style::Adjust;
+use craft_ui::testing::{Fixture, trial};
 
 use super::fixture::{Rig, options};
 
@@ -194,4 +198,30 @@ fn dropping_the_group_headers_starts_the_keyboard_from_the_selected_command() {
     .expect("the dialog has shown")
     .selected;
     assert_eq!(selected, Some(craft_keymap::CommandRef::from("tool.second")), "Down goes to the next command");
+}
+
+static ICON: Adjust<CommandRowStyle> = Adjust::new("test.command-icon", |style, _| style.icon *= 2.0);
+
+/// The icon an app doubled is drawn inside its command's row.
+#[trial]
+fn a_commands_icon_stays_in_its_row() {
+    let mut opts = options();
+    opts.own_areas = true;
+    opts.areas = vec![Area::new("tools", "Tools", |_| true).with_icons()];
+    let mut host = DialogHost::new();
+    host.open(HostedShortcuts::new(catalog()).options(opts).state(DialogState::new()));
+    let mut fixture = Fixture::new(move |ui| with_env(ui, |scope| _ = scope.adjust(&ICON), |ui| host.run(ui)));
+    fixture.room(egui::vec2(1000.0, 700.0)).settle();
+    let label = fixture.texts().iter().find(|text| text.text == "Second Tool").expect("the command is painted").rect;
+    let rows = fixture.by_role(Role::ROW);
+    let row = rows.iter().map(|row| row.rect).find(|row| row.contains(label.center())).expect("the command's row");
+    let shapes = fixture.frame_shapes();
+    let icon = shapes.iter().filter(|shape| shape.texture_id() != egui::TextureId::default()).filter_map(|shape| match shape {
+        egui::Shape::Text(_) => None,
+        _ => Some(shape.visual_bounding_rect()),
+    });
+    let icon = icon.filter(|at| row.contains(at.center()) && at.center().x < label.left()).max_by(|a, b| a.height().total_cmp(&b.height()));
+    let icon = icon.expect("the command's icon is drawn");
+    let room = row.expand(0.5);
+    assert!(room.contains_rect(icon), "the icon {icon:?} leaves the row {row:?}");
 }

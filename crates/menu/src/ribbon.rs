@@ -550,13 +550,16 @@ impl RibbonMenuRequest {
     }
 }
 
-/// The style of the row's regions: the slide distance and the edge chevrons' width.
 /// How opaque the raised surface lies over the chrome in a looks body fill: 60 %, the old ribbons band (249 over the
 /// 240 bars of the light theme).
 const BODY_LIFT: u8 = 153;
 
+/// The style of the ribbon's group row: its sizes, the fill behind the groups and the distance a tab change slides them.
+/// The row shows in two regions with this style, the outer one around the inner one that slides.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
-struct RegionStyle {
+#[non_exhaustive]
+pub struct RibbonRowStyle {
+    /// `inset` as the padding.
     #[style(metrics)]
     #[style(closed = "it is the padding of two regions, one inside the other; a `TokenAdjust` changes the spaces they take")]
     metrics: Metrics,
@@ -643,10 +646,10 @@ impl Region {
 impl Component for Region {
     const ROLE: Role = Role::GROUP;
     const ALT_ROLES: &'static [Role] = &[Role::None];
-    type Style = RegionStyle;
+    type Style = RibbonRowStyle;
     type Output = RegionOutput;
 
-    fn style(cx: &StyleCx<'_>, key: RegionStyleKey) -> RegionStyle {
+    fn style(cx: &StyleCx<'_>, key: RegionStyleKey) -> RibbonRowStyle {
         let look = cx.env::<RibbonLook>();
         let body = 3.0 * cx.control().height + 2.0 * cx.tokens.space.gap.row;
         let title = if look.title == 0 { cx.tokens.typography.caption.line_height } else { f32::from(look.title) };
@@ -658,7 +661,7 @@ impl Component for Region {
             (RibbonBody::Card, false) => craft_behavior::Insets::vertical(space.pad.chip),
             _ => craft_behavior::Insets::default(),
         };
-        let mut style = RegionStyle {
+        let mut style = RibbonRowStyle {
             metrics: Metrics::new(),
             slide: cx.tokens.motion.slide as f32,
             chevron: cx.tokens.size.hit.target,

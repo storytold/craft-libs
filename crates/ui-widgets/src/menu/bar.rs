@@ -638,10 +638,11 @@ impl Component for MenuBar<'_> {
         Sense::HOVER
     }
 
-    fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
+    fn parts(&mut self, _: Rect, cx: &mut PartsCx<'_, Self>) {
         if !self.in_window(&cx.env) {
             return;
         }
+        let rect = cx.content_rect;
         let (widths, _, more) = self.widths(cx);
         self.natural = widths.iter().sum();
         let fit = fit_titles(&widths, more, rect.width());

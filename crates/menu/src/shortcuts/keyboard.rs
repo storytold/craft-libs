@@ -19,7 +19,7 @@ use craft_ui::display::{Badge, Text};
 use craft_ui::layout_components::{Grid, Row, Stack};
 use craft_ui::primitives::{PaintShape, StrokeWidth, TextRun, Wrap};
 use craft_ui::style::{ComponentStyle, FocusLook, StyleColor, StyleCx, SurfaceKind, SurfaceStyle, TextLook, TypeRole};
-use egui::{CornerRadius, Rect, Response, Ui, Vec2, vec2};
+use egui::{Rect, Response, Ui, Vec2, vec2};
 
 use super::state::{DialogState, Env};
 use super::words::Say;
@@ -332,10 +332,11 @@ impl Outcome for PaneOutput {
     }
 }
 
-/// The style of the pane.
+/// The style of the shortcuts dialog's keyboard pane: its keycaps and the text on them.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
-pub(crate) struct PaneStyle {
+pub struct KeyboardPaneStyle {
+    /// Padding and the least size.
     #[style(metrics)]
     pub metrics: Metrics,
     /// The focus ring.
@@ -350,7 +351,6 @@ pub(crate) struct PaneStyle {
     line: f32,
     /// The width of a key one unit wide at the pane's least size: a control's height. A wider pane draws bigger keys.
     pub step: f32,
-    radius: CornerRadius,
     /// Cap fills by class, and the ink that reads on each: free, application, panel or context, both.
     pub fills: [StyleColor; 4],
     /// The ink of the text and the outline on each of `fills`, in the same order.
@@ -409,23 +409,22 @@ impl Component for KeyCaps {
     const ROLE: Role = Role::GROUP;
     const OVERLAYS: bool = false;
     const KEYS: craft_ui::runtime::focus::KeyUse = craft_ui::runtime::focus::KeyUse::of(Input::Pointer).with_moves();
-    type Style = PaneStyle;
+    type Style = KeyboardPaneStyle;
     type Output = PaneOutput;
 
-    fn style(cx: &StyleCx<'_>, _: Self::StyleKey) -> PaneStyle {
+    fn style(cx: &StyleCx<'_>, _: Self::StyleKey) -> KeyboardPaneStyle {
         let classes = [Class::Free, Class::App, Class::Scoped, Class::Both];
         // The solid look of a tone: its fill and the ink that reads on it.
         let solid = |tone: Tone| {
             let look = cx.with_variant(Variant::look(Emphasis::Solid, tone)).variant_look();
             (look.fill.off.rest, look.text.off.rest)
         };
-        PaneStyle {
+        KeyboardPaneStyle {
             metrics: Metrics::new(),
             focus: cx.focus_look(),
             text: TextLook::new(TypeRole::Caption, craft_theme::Stateful::new(cx.ink(craft_ui::style::Ink::OnPanel))),
             line: cx.tokens.typography.get(TypeRole::Caption).line_height,
             step: cx.control().height,
-            radius: cx.surface(craft_ui::style::SurfaceKind::Raised).radius,
             // A free key is a raised cap (the neutral tone's soft fill is the sunken surface, which a dialog may share); a
             // held key is the solid fill of its tone, so the classes read at a glance.
             fills: classes.map(|c| if c == Class::Free { StyleColor(cx.surface(SurfaceKind::Raised).fill) } else { solid(c.tone()).0 }),
@@ -451,7 +450,8 @@ impl Component for KeyCaps {
         Sense::HOVER
     }
 
-    fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
+    fn parts(&mut self, _: Rect, cx: &mut PartsCx<'_, Self>) {
+        let rect = cx.content_rect;
         let unit = Self::unit(rect);
         for (at, view) in self.caps.iter().enumerate().filter(|(_, view)| Self::interactive(view)) {
             let part = cx.part(Self::part(at, view), Self::cell(rect, unit, view)).sense(Sense::CLICK | Sense::FOCUS).focusable();
@@ -497,20 +497,20 @@ impl Component for KeyCaps {
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
-        let unit = Self::unit(cx.rect);
+        let unit = Self::unit(cx.content_rect);
         let style = cx.style;
         let draw = ui.draw();
         for (at, view) in self.caps.iter().enumerate() {
             if matches!(view.cap, Cap::Gap) {
                 continue;
             }
-            let cell = Self::cell(cx.rect, unit, view);
+            let cell = Self::cell(cx.content_rect, unit, view);
             let (fill, ink) = if view.marked && matches!(view.cap, Cap::Mod(_)) {
                 (style.on_fill, style.on_ink)
             } else {
                 (style.fills[view.class as usize], style.inks[view.class as usize])
             };
-            let shape = PaintShape::Rect(cell, style.radius);
+            let shape = PaintShape::Rect(cell, style.plate.radius);
             draw.surface_styled(cell, &SurfaceStyle { fill: fill.egui(), ..style.plate });
             if Self::interactive(view) && cx.part(Self::part(at, view)).hovered {
                 draw.stroke(&shape, StrokeWidth::Medium, ink);
