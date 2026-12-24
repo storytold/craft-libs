@@ -11,7 +11,7 @@ use super::readout::angle_row;
 use super::rotate::ViewTurn;
 use super::scrollbars::CanvasScrollbars;
 use super::zoom_motion::{EaseToken, HoldZoom, ZoomDrag};
-use super::{CanvasTool, CanvasWords, ToolAction, ToolContext, ToolKey, ToolPath, ToolPointer};
+use super::{CanvasTool, CanvasWords, ToolAction, ToolContext, ToolKey, ToolPath, ToolPointer, ViewZoom};
 use crate::primitives::{Draw, PaintShape, StrokeWidth};
 use crate::runtime::env::Label;
 use craft_behavior::canvas::zoom;
@@ -986,6 +986,9 @@ impl ZoomTool {
         }
         if !held {
             drag.drag(&mut view, at, size, ppp, &scheme);
+            if drag.scrubbing() {
+                cx.zoomed(ViewZoom::Scrub);
+            }
         }
         if waiting {
             cx.request_repaint();
@@ -1255,8 +1258,11 @@ impl CanvasTool for ZoomTool {
                 Some(ZoomClick::AtLimit) | None if eased => {}
                 Some(ZoomClick::AtLimit) | None => cx.set_view(start),
             }
-            if report && !self.lent {
-                cx.zoom_step(out);
+            if report {
+                cx.zoomed(ViewZoom::Step);
+                if !self.lent {
+                    cx.zoom_step(out);
+                }
             }
             return;
         }
@@ -1266,18 +1272,23 @@ impl CanvasTool for ZoomTool {
             let next = scheme.step(zoom::device(&view, ppp), -1, size);
             zoom::anchor(&mut view, anchor, start.to_doc(anchor), next, ppp);
             cx.set_view(view);
+            cx.zoomed(ViewZoom::Step);
             return;
         }
         let mut drag = drag;
-        // Shift held at the release fills the view with the rectangle.
-        drag.fill(pointer.mods.shift);
+        // Shift held at the release fills the view with the rectangle, and so does the option.
+        drag.fill(pointer.mods.shift || self.options.zoom_rectangle_fills);
         drag.drag(&mut view, pointer.pos, size, ppp, &scheme);
         // Shift at the release puts a scrub on the nearest rung.
         if pointer.mods.shift {
             drag.snap(&mut view, size, ppp, &scheme);
         }
+        let zoomed = if drag.scrubbing() { Some(ViewZoom::Scrub) } else { drag.released(&view, out, document, cx.slop) };
         drag.release_in(&mut view, out, document, ppp, cx.slop, &scheme);
         cx.set_view(view);
+        if let Some(zoomed) = zoomed {
+            cx.zoomed(zoomed);
+        }
     }
 
     fn cancel(&mut self, _reason: CancelReason, cx: &mut ToolContext<'_>) {

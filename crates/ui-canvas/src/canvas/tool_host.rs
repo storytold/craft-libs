@@ -317,6 +317,12 @@ pub struct ToolHostResponse {
     /// Its direction includes Alt. Not a wheel, command, drag, continuous hold, momentary/stand-in
     /// tool, or a tool the app marked temporary at the press.
     pub zoom_step: Option<ViewZoomStep>,
+    /// What a press of the Zoom tool did to [`view`](Self::view) this pass, for an app whose other views follow it
+    /// (Zoom All Windows). It comes from the selected Zoom tool and from the Zoom that Cmd or Alt lends the selected
+    /// Hand ([`Momentary::hand_selected`](super::Momentary::hand_selected)). Not a wheel, command, continuous hold, a
+    /// Zoom held by its own keys, a stand-in, or a tool the app marked temporary at the press. A cancelled drag
+    /// reports none: [`GesturePhase::Cancel`] (or [`Self::cancelled`] from [`ToolHost::cancel`]) says so.
+    pub zoom: Option<ViewZoom>,
     /// The text of the tip the tool asked for at the pointer ([`ToolContext::tip`]) while it stands: the host shows it
     /// after the tooltip delay; this is the data for automation.
     pub tip: Option<Label>,
@@ -392,6 +398,26 @@ impl ViewPan {
 pub struct ViewZoomStep {
     /// The direction requested by the click and modifiers: true is out, false is in.
     pub out: bool,
+}
+
+/// What a press of the Zoom tool did to the view, from [`ToolHostResponse::zoom`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+pub enum ViewZoom {
+    /// One step in or out: a click, or the release of a rectangle drag that zooms out. The view stays when the click
+    /// found it at its limit.
+    Step,
+    /// A scrub, reported in every pass from its start to its release: the view is the press's view scaled so far.
+    Scrub,
+    /// The release of a zoom rectangle, which framed a part of the document.
+    Rectangle {
+        /// The rectangle's middle, in document units.
+        center: kurbo::Point,
+        /// The rectangle's width and height along the screen, in document units.
+        size: kurbo::Size,
+        /// Whether the rectangle fills the view, its shorter side meeting the view's edges, instead of fitting in it.
+        fill: bool,
+    },
 }
 
 /// A key whose hold at a press makes the host run a stand-in tool, from [`ToolHost::stand_in`].
@@ -1612,6 +1638,12 @@ impl<'a, 't: 'a> Run<'a, 't> {
         }
     }
 
+    /// Whether the tool of the running (or just ended) press is the momentary set's, lent by a modifier of the selected
+    /// Hand.
+    fn lent_by_hand(&self) -> bool {
+        self.momentary.is_some() && self.set.as_deref().is_some_and(super::Momentary::pressed_by_hand)
+    }
+
     /// Takes what a call asked for. A view it set is the view the calls after it in the pass start from.
     fn absorb(&mut self, mut cx: ToolContext<'_>, selected: bool) {
         self.state.eases = self.state.eases.max(cx.eases_asked());
@@ -1619,6 +1651,10 @@ impl<'a, 't: 'a> Run<'a, 't> {
         let temporary = self.state.gesture.map_or(self.temporary_tool, |active| active.temporary_tool);
         if selected && !temporary {
             self.response.zoom_step = asked.zoom_step.or(self.response.zoom_step);
+        }
+        // A view set later in the pass without a zoom (a cancel) takes back what an earlier call reported.
+        if asked.view.is_some() || asked.zoom.is_some() {
+            self.response.zoom = asked.zoom.filter(|_| (selected || self.lent_by_hand()) && !temporary);
         }
         self.requests.readout = asked.readout.or(self.requests.readout.take());
         self.requests.repaint |= asked.repaint;

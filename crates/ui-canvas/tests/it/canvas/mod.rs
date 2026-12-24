@@ -99,6 +99,8 @@ pub(crate) mod wheel_turn;
 
 pub(crate) mod zoom_lent_out_drag;
 
+pub(crate) mod zoom_report;
+
 pub(crate) mod zoom_shift_fill;
 
 pub(crate) mod zoom_scheme;
