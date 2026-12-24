@@ -360,7 +360,7 @@ impl Component for IconButton<'_> {
     /// The spinner of a loading button paints as the face of its part, in the glyph's place.
     fn parts(&mut self, rect: egui::Rect, cx: &mut PartsCx<'_, Self>) {
         if self.loading {
-            let (glyph, _) = self.places(rect, &cx.style, cx.flow.is_rtl());
+            let (glyph, _) = self.places(rect, cx.style, cx.flow.is_rtl());
             cx.part(SPINNER, glyph);
         }
     }
@@ -368,7 +368,7 @@ impl Component for IconButton<'_> {
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         let mark = self.popup.map(|_| self.popup_mark);
         let rtl = cx.flow.is_rtl();
-        let (glyph, beside) = self.places(cx.rect, &cx.style, rtl);
+        let (glyph, beside) = self.places(cx.rect, cx.style, rtl);
         let draw = ui.draw();
         if let Some(overlay) = &cx.style.overlay {
             draw.fill(&PaintShape::Rect(cx.rect, cx.style.surface.radius), cx.resolve(overlay));
