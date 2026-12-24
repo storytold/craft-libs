@@ -186,7 +186,7 @@ pub struct Tiles {
     /// white. `None` for other color models.
     pub mono: Option<Mono>,
     /// The size the file gives each tile, and whether the tiles change with the shape: what places
-    /// the tiles again when a linked group moves the shape (R95).
+    /// the tiles of a shape in linked groups once those have placed it (R95).
     pub(crate) size: TileSize,
     pub(crate) transforms: bool,
 }

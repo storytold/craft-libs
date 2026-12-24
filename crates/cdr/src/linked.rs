@@ -1,10 +1,10 @@
 //! Placing the objects of linked groups: contours, brush strokes and the like (R95).
 
 use crate::Warning;
+use crate::geometry::turns;
 use crate::limits::Budget;
 use crate::model::{Geometry, Guideline, Matrix, Object, Pt, Segment};
 use crate::riff::push;
-use crate::tiles;
 
 /// A linked group.
 pub(crate) struct Linked {
@@ -70,29 +70,20 @@ impl Linked {
         }
         let mut stack: Vec<&mut Object> = objects.iter_mut().collect();
         while let Some(o) = stack.pop() {
-            let shape = match o {
-                Object::Shape(s) => s,
-                Object::Clip { container, objects } => {
-                    stack.extend(objects);
-                    container
-                }
-                Object::Image(i) => {
-                    i.matrix = self.matrix.after(&i.matrix);
-                    continue;
-                }
-                Object::Text(t) => {
-                    t.matrix = self.matrix.after(&t.matrix);
-                    continue;
-                }
+            let matrix = match o {
+                Object::Shape(s) => &mut s.matrix,
+                Object::Image(i) => &mut i.matrix,
+                Object::Text(t) => &mut t.matrix,
                 Object::Group { objects, .. } => {
                     stack.extend(objects);
                     continue;
                 }
+                Object::Clip { container, objects } => {
+                    stack.extend(objects);
+                    &mut container.matrix
+                }
             };
-            shape.matrix = self.matrix.after(&shape.matrix);
-            // Tiles start at the corner of the shape's box and keep their own size and direction
-            // (R89), so the matrix does not apply to them.
-            tiles::follow(shape, budget, warn);
+            *matrix = self.matrix.after(matrix);
         }
         let [a, b, c, d, ..] = self.matrix.0;
         for g in guides {
@@ -271,12 +262,8 @@ impl Bounds {
 
     /// The points of a cubic curve where it turns back in x or in y.
     fn add_cubic(&mut self, [p0, p1, p2, p3]: [Pt; 4]) {
-        for [v0, v1, v2, v3] in [[p0.x, p1.x, p2.x, p3.x], [p0.y, p1.y, p2.y, p3.y]] {
-            // The curve's derivative over 3 is `a t² + b t + c`. Roots that don't exist come out as
-            // no number or as one outside the curve.
-            let (a, b, c) = (3.0 * (v1 - v2) + v3 - v0, 2.0 * (v0 - 2.0 * v1 + v2), v1 - v0);
-            let q = -0.5 * (b + (b * b - 4.0 * a * c).sqrt().copysign(b));
-            for t in [q / a, c / q] {
+        for along in [[p0.x, p1.x, p2.x, p3.x], [p0.y, p1.y, p2.y, p3.y]] {
+            for t in turns(along) {
                 if t > 0.0 && t < 1.0 {
                     let u = 1.0 - t;
                     let at = |v: [f64; 4]| {
@@ -334,6 +321,10 @@ mod tests {
         assert!(around_arch.left < 0.0 && around_arch.left > -10.0, "{around_arch:?}");
         assert!((around_arch.left + around_arch.right - 100.0).abs() < 1e-9, "{around_arch:?}");
         let (l, r) = (around_arch.left, around_arch.right);
+        // Scaled until the squares of its lengths are past what an f64 holds, it reaches as far.
+        let mut wide = Bounds::NOTHING;
+        wide.add_geometry(&Matrix([1e155, 0.0, 0.0, 1.0, 0.0, 0.0]), &arch());
+        assert!((wide.left / 1e155 - l).abs() < 1e-9 && (wide.right / 1e155 - r).abs() < 1e-9, "{wide:?}");
         let own = by(20.0);
         assert_eq!(placed(vec![shape(arch(), own)], own, (l + 20.0, 0.0), (r + 20.0, 60.0), Limits::default()), (own, vec![]));
         assert_eq!(placed(vec![shape(arch(), own)], own, (l + 40.0, 0.0), (r + 40.0, 60.0), Limits::default()), (by(40.0), vec![]));

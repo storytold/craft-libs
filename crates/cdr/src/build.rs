@@ -586,6 +586,8 @@ fn page_layers<'i>(ix: &'i Index, page: &'i Chunk) -> Vec<&'i Chunk> {
 /// The matrices of the linked groups around an object (R95).
 #[derive(Clone, Copy)]
 struct Around {
+    /// Whether there are any.
+    linked: bool,
     matrix: Matrix,
     /// Whether the matrix of each of those groups was read.
     read: bool,
@@ -652,7 +654,7 @@ impl<'a, 'b> Ctx<'a, 'b> {
         };
         let name = loda.and_then(|l| l.arg(ARG_NAME).map(|b| records::name(b, &self.p, self.warn))).unwrap_or_default();
         let mut guides = Vec::new();
-        let objects = self.objects(ix.children(list), &mut guides, Around { matrix: Matrix::IDENTITY, read: true });
+        let objects = self.objects(ix.children(list), &mut guides, Around { linked: false, matrix: Matrix::IDENTITY, read: true });
         let flags = state(ix, list);
         hide_guides(&mut guides, 0, flags);
         Layer { name, kind, flags, objects, guides }
@@ -693,6 +695,10 @@ impl<'a, 'b> Ctx<'a, 'b> {
                     } else {
                         let guides = guides.get_mut(done.guides_from..).unwrap_or_default();
                         linked.place(&mut done.objects, guides, !done.partial, self.budget, self.warn);
+                    }
+                    // The outermost linked group has given its shapes their last place.
+                    if stack.last().is_some_and(|parent| !parent.around.linked) {
+                        tiles::settle(&mut done.objects, self.warn);
                     }
                 }
                 if let Some(parent) = stack.last_mut() {
@@ -773,7 +779,7 @@ impl<'a, 'b> Ctx<'a, 'b> {
                 let astray = self.misplaced > misplaced;
                 let partial = ix.is_lossy(c) || astray || !around.read;
                 let read = around.read && (linked.matrix != Matrix::IDENTITY || !(ix.lost_own(c) || astray));
-                let around = Around { matrix: around.matrix.after(&linked.matrix), read };
+                let around = Around { linked: true, matrix: around.matrix.after(&linked.matrix), read };
                 let own = self.group_placement(c);
                 let flags = state(ix, c);
                 let guides_from = guides.len();
@@ -901,7 +907,8 @@ impl<'a, 'b> Ctx<'a, 'b> {
     }
 
     /// One `LIST obj `: a shape placed by its own transform and then by `outer`, or `None` (a
-    /// guideline goes to `guides`). `around` is passed on to the objects it clips.
+    /// guideline goes to `guides`). `around` says whether linked groups place it later, and is passed
+    /// on to the objects it clips.
     fn object(&mut self, list: &'b Chunk, guides: &mut Vec<Guideline>, outer: &Matrix, around: Around) -> Option<Object> {
         let ix = self.ix;
         let Some(loda) = self.own(list, Own::Loda)?.and_then(|c| records::loda(ix.data(c), &self.p, &self.budget.limits, self.warn)) else {
@@ -958,7 +965,7 @@ impl<'a, 'b> Ctx<'a, 'b> {
         let (fill_id, outline_id) = self.paint_ids(&loda);
         let (fill, tiles) = match fill_id.map(|id| self.fill_record(id)) {
             Some(Fill::Uniform(c)) => (Some(c), None),
-            Some(Fill::Tiles(t)) => (None, self.tiles(t, &geometry, &matrix)),
+            Some(Fill::Tiles(t)) => (None, self.tiles(t, &geometry, &matrix, around.linked)),
             Some(Fill::None) | None => (None, None),
         };
         let outline = outline_id.and_then(|id| self.outline(id));
@@ -981,17 +988,20 @@ impl<'a, 'b> Ctx<'a, 'b> {
     /// The tiles of fill `t` on the shape that `matrix` places `geometry` as (R89). `None` for a
     /// fill whose picture the file does not hold or that can't be read, or whose tiles lie past
     /// what an f64 holds, with a warning, and for a shape without the extent its tiles are sized
-    /// by.
-    fn tiles(&mut self, t: TileFill, geometry: &Geometry, matrix: &Matrix) -> Option<Tiles> {
+    /// by. In a linked group (`linked`) the tiles have no place yet: [`tiles::settle`] gives them
+    /// one.
+    fn tiles(&mut self, t: TileFill, geometry: &Geometry, matrix: &Matrix, linked: bool) -> Option<Tiles> {
         // Sized before its picture is decoded, which takes from the read's bitmap limits.
-        let Ok(first) = tiles::first(t.size, geometry, matrix) else {
-            push(self.warn, Warning::UnsupportedFills);
-            return None;
+        let first = if linked {
+            // A shape without an extent shows no tiles wherever linked groups place it. One past
+            // what an f64 holds may be brought back.
+            if tiles::without_extent(t.size, geometry, matrix) {
+                return None;
+            }
+            None
+        } else {
+            Some(tiles::start(t.size, t.transforms, geometry, matrix, self.warn)?)
         };
-        let first = first?;
-        if t.transforms && tiles::turns_or_scales(matrix) {
-            push(self.warn, Warning::UnsupportedFills);
-        }
         let (raster, mono) = match t.source {
             TileSource::Pattern { id, foreground, background } => {
                 (self.pattern(id).ok()?, Some(Mono { foreground: Some(foreground), background: Some(background) }))
@@ -1007,7 +1017,8 @@ impl<'a, 'b> Ctx<'a, 'b> {
                 (raster, mono)
             }
         };
-        Some(Tiles { matrix: tiles::place(first, &raster), raster, mono, size: t.size, transforms: t.transforms })
+        let matrix = first.map_or(Matrix::IDENTITY, |tile| tiles::place(tile, &raster));
+        Some(Tiles { matrix, raster, mono, size: t.size, transforms: t.transforms })
     }
 
     /// The picture of the two-color pattern `id`, decoded once however many shapes it fills; the

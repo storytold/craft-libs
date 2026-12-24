@@ -22,9 +22,7 @@ pub struct Limits {
     pub objects: usize,
     /// Points of all curves together. The objects and curve segments the reader measures to place
     /// linked groups are counted apart, up to the same number; past it a linked group's matrix is
-    /// not applied, with a warning. The curve segments measured again to place the tiles of a
-    /// shape a linked group moves are counted apart too; past the same number the tiles are left
-    /// out, with a warning.
+    /// not applied, with a warning.
     pub coordinates: usize,
     /// Arguments of one `loda` record.
     pub arguments: usize,
@@ -116,7 +114,6 @@ pub(crate) struct Budget {
     bitmap_bytes: usize,
     text: usize,
     measured: usize,
-    tiled: usize,
     /// A request for coordinates was refused since [`Budget::coordinates_refused`] last asked.
     refused: bool,
 }
@@ -134,7 +131,6 @@ impl Budget {
             bitmap_bytes: 0,
             text: 0,
             measured: 0,
-            tiled: 0,
             refused: false,
         }
     }
@@ -209,14 +205,6 @@ impl Budget {
     pub(crate) fn take_measured(&mut self, n: usize) -> bool {
         self.measured = self.measured.saturating_add(n);
         self.measured <= self.limits.coordinates
-    }
-
-    /// `n` more curve segments measured to place the tiles of a shape that a linked group moved,
-    /// or `false` past the read's limit of curve points. They are counted apart from
-    /// [`Budget::take_measured`], so that tiles don't keep a later linked group from being placed.
-    pub(crate) fn take_tiled(&mut self, n: usize) -> bool {
-        self.tiled = self.tiled.saturating_add(n);
-        self.tiled <= self.limits.coordinates
     }
 
     /// Dashes the read may still take.

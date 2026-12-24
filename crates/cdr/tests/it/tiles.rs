@@ -253,10 +253,15 @@ fn no_picture_is_read_past_the_one_a_fill_names() {
 fn a_shape_without_an_extent_reads_no_picture_for_its_tiles() {
     let v = V(700);
     let fill = v.tiles(1, Tile { picture: 9, size: [100, 100], flags: 4, ..Tile::default() }, Some(inks()));
-    let file = drawing(700, fill, vec![pattern()], vec![shape(v, 72.0, 0.0, AT)]);
-    // No picture fits the limit, so reading one would warn.
-    let d = read(&file, Limits { bitmap_bytes: 0, ..Limits::default() }).unwrap();
-    assert!(d.warnings.is_empty() && shapes(&d)[0].tiles.is_none(), "{:?}", d.warnings);
+    // Flat itself, and flattened by its own matrix.
+    let flat = [shape(v, 72.0, 0.0, AT), shape(v, 72.0, 36.0, [1.0, 0.0, 0.0, 0.0, 100.0, 50.0])];
+    let linked = flat.clone().map(|s| synth::linked_group(v, 15, Some([2.0, 0.0, 0.0, 2.0, 0.0, 0.0]), None, vec![s]));
+    for object in flat.into_iter().chain(linked) {
+        let file = drawing(700, fill.clone(), vec![pattern()], vec![object]);
+        // No picture fits the limit, so reading one would warn.
+        let d = read(&file, Limits { bitmap_bytes: 0, ..Limits::default() }).unwrap();
+        assert!(d.warnings.is_empty() && innermost(&d).tiles.is_none(), "{:?}", d.warnings);
+    }
 }
 
 /// The shape of the one group on the page.
@@ -297,10 +302,20 @@ fn tiles_start_at_the_corner_a_linked_groups_matrix_gives_the_shape() {
     near(corners(grouped(&d).tiles.as_ref().unwrap()), [100.0, 50.0, 136.0, 68.0]);
 }
 
-/// The curves of a shape with tiles count each time a linked group moves it. Past the limit its
-/// tiles are left out, with a warning, and the linked groups after that still move it.
+/// The shape in the groups on the page, each in the one before it.
+fn innermost(d: &Drawing) -> &Shape {
+    let mut objects = &d.pages[0].layers[0].objects;
+    while let [Object::Group { objects: inner, .. }] = objects.as_slice() {
+        objects = inner;
+    }
+    let [Object::Shape(s)] = objects.as_slice() else { panic!("{objects:?}") };
+    s
+}
+
+/// Three linked groups move the shape, and its tiles are placed once, after the last. The groups
+/// count one, two and three objects toward the limit; the tiles count nothing.
 #[test]
-fn tiles_past_the_limit_do_not_keep_a_linked_group_from_moving_the_shape() {
+fn tiles_take_nothing_from_the_limit_of_nested_linked_groups() {
     let v = V(1200);
     let fill = v.tiles(1, Tile { picture: 9, size: SIZE, ..Tile::default() }, Some(inks()));
     let mut node = shape(v, 72.0, 36.0, AT);
@@ -308,18 +323,33 @@ fn tiles_past_the_limit_do_not_keep_a_linked_group_from_moving_the_shape() {
         node = synth::linked_group(v, 15, Some([1.0, 0.0, 0.0, 1.0, 10.0, 0.0]), None, vec![node]);
     }
     let file = drawing(1200, fill, vec![pattern()], vec![node]);
-    // Each of the three groups measures a subpath of four lines.
-    for (coordinates, warnings) in [(15, vec![]), (14, vec![Warning::TooDeep]), (9, vec![Warning::TooDeep])] {
-        let d = read(&file, Limits { coordinates, ..Limits::default() }).unwrap();
-        let mut objects = &d.pages[0].layers[0].objects;
-        while let [Object::Group { objects: inner, .. }] = objects.as_slice() {
-            objects = inner;
+    let d = read(&file, Limits { coordinates: 6, ..Limits::default() }).unwrap();
+    assert!(d.warnings.is_empty(), "{:?}", d.warnings);
+    let s = innermost(&d);
+    let [sx, _, _, sy, x, y] = s.matrix.0;
+    near([sx, sy, x, y], [1.0, 1.0, 130.0, 50.0]);
+    near(corners(s.tiles.as_ref().unwrap()), [130.0, 50.0, 166.0, 68.0]);
+}
+
+/// Only where the outermost linked group leaves the shape decides over its tiles: not a place on
+/// the way there that is past what an f64 holds, nor a scale that a later group takes back.
+#[test]
+fn tiles_are_judged_where_the_last_linked_group_leaves_the_shape() {
+    let v = V(1200);
+    let scale = |x: f64| [x, 0.0, 0.0, 1.0, 0.0, 0.0];
+    let at_origin = scale(1.0);
+    // The shape's own matrix, then the ones of the linked groups around it, from the inside out.
+    for (own, groups, flags) in
+        [(at_origin, vec![1e308, 1e-308], 0), (scale(1e308), vec![1e-308], 0), (at_origin, vec![2.0, 0.5], 1), (scale(2.0), vec![0.5], 1)]
+    {
+        let fill = v.tiles(1, Tile { picture: 9, size: SIZE, flags, ..Tile::default() }, Some(inks()));
+        let mut node = shape(v, 72.0, 36.0, own);
+        for &x in &groups {
+            node = synth::linked_group(v, 15, Some(scale(x)), None, vec![node]);
         }
-        let [Object::Shape(s)] = objects.as_slice() else { panic!("{objects:?}") };
-        let [sx, _, _, sy, x, y] = s.matrix.0;
-        near([sx, sy, x, y], [1.0, 1.0, 130.0, 50.0]);
-        assert_eq!(s.tiles.is_some(), warnings.is_empty(), "{coordinates}");
-        assert_eq!(d.warnings, warnings, "{coordinates}");
+        let d = read(&drawing(1200, fill, vec![pattern()], vec![node]), Limits::default()).unwrap();
+        assert!(d.warnings.is_empty(), "{own:?} {groups:?}: {:?}", d.warnings);
+        near(corners(innermost(&d).tiles.as_ref().unwrap()), [0.0, 0.0, 36.0, 18.0]);
     }
 }
 

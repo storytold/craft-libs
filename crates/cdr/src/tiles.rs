@@ -3,19 +3,18 @@
 //! turned.
 
 use crate::Warning;
-use crate::geometry::corner_radii;
-use crate::limits::Budget;
-use crate::model::{Geometry, Matrix, Path, Pt, Raster, Segment, Shape};
+use crate::geometry::{corner_radii, turns};
+use crate::model::{Geometry, Matrix, Object, Path, Pt, Raster, Segment};
 use crate::records::TileSize;
 use crate::riff::push;
 
 /// The box of a shape or its first tile is past what an f64 holds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct TooFar;
+struct TooFar;
 
 /// The first tile, `size` big, on the shape `m` places `g` as: its left and top edges, its width
 /// and its height. `None` for a shape or a tile without an extent.
-pub(crate) fn first(size: TileSize, g: &Geometry, m: &Matrix) -> Result<Option<[f64; 4]>, TooFar> {
+fn first(size: TileSize, g: &Geometry, m: &Matrix) -> Result<Option<[f64; 4]>, TooFar> {
     let Some([x0, y0, x1, y1]) = bounds(g, m)? else { return Ok(None) };
     let (w, h) = match size {
         TileSize::Points(w, h) => (w, h),
@@ -30,39 +29,58 @@ pub(crate) fn first(size: TileSize, g: &Geometry, m: &Matrix) -> Result<Option<[
 
 /// Whether `m` turns or scales what it places. Nothing public shows how tiles that change with
 /// their shape look on such a shape.
-pub(crate) fn turns_or_scales(m: &Matrix) -> bool {
+fn turns_or_scales(m: &Matrix) -> bool {
     let [a, b, c, d, _, _] = m.0;
     [a, b, c, d] != [1.0, 0.0, 0.0, 1.0]
 }
 
-/// Places the tiles of `s` again after its matrix changed. Tiles that no longer have a place are
-/// left out, with the unsupported-fills warning when that is past what an f64 holds. The curves
-/// of the shape count each time; past the read's limit its tiles are left out too, with a warning.
-pub(crate) fn follow(s: &mut Shape, budget: &mut Budget, warn: &mut Vec<Warning>) {
-    let Some(t) = &mut s.tiles else { return };
-    if let Geometry::Path(p) = &s.geometry
-        && !p.subpaths.iter().all(|sub| budget.take_tiled(sub.segments.len().saturating_add(1)))
-    {
-        push(warn, Warning::TooDeep);
-        s.tiles = None;
-        return;
+/// Whether the shape `m` places `g` as, or a tile on it, has no extent.
+pub(crate) fn without_extent(size: TileSize, g: &Geometry, m: &Matrix) -> bool {
+    first(size, g, m) == Ok(None)
+}
+
+/// The first tile as [`first`] gives it, or `None` for tiles without a place. The unsupported-fills
+/// warning names a place past what an f64 holds, and tiles that change with their shape
+/// (`transforms`) on one that `m` turns or scales.
+pub(crate) fn start(size: TileSize, transforms: bool, g: &Geometry, m: &Matrix, warn: &mut Vec<Warning>) -> Option<[f64; 4]> {
+    let tile = first(size, g, m).unwrap_or_else(|TooFar| {
+        push(warn, Warning::UnsupportedFills);
+        None
+    })?;
+    if transforms && turns_or_scales(m) {
+        push(warn, Warning::UnsupportedFills);
     }
-    match first(t.size, &s.geometry, &s.matrix) {
-        Ok(Some(tile)) => {
-            t.matrix = place(tile, &t.raster);
-            if t.transforms && turns_or_scales(&s.matrix) {
-                push(warn, Warning::UnsupportedFills);
+    Some(tile)
+}
+
+/// Places the tiles of the shapes in a linked group that lies in no other one, once the matrices
+/// of it and of the linked groups in it have placed the shapes (R95). Tiles start at the corner of
+/// the shape's box and keep their own size and direction (R89), so those matrices do not apply to
+/// them. Tiles without a place are left out.
+pub(crate) fn settle(objects: &mut [Object], warn: &mut Vec<Warning>) {
+    let mut stack: Vec<&mut Object> = objects.iter_mut().collect();
+    while let Some(o) = stack.pop() {
+        let s = match o {
+            Object::Shape(s) => s,
+            Object::Clip { container, objects } => {
+                stack.extend(objects);
+                container
             }
-        }
-        Ok(None) => s.tiles = None,
-        Err(TooFar) => {
-            push(warn, Warning::UnsupportedFills);
-            s.tiles = None;
+            Object::Group { objects, .. } => {
+                stack.extend(objects);
+                continue;
+            }
+            Object::Image(_) | Object::Text(_) => continue,
+        };
+        let Some(t) = &mut s.tiles else { continue };
+        match start(t.size, t.transforms, &s.geometry, &s.matrix, warn) {
+            Some(tile) => t.matrix = place(tile, &t.raster),
+            None => s.tiles = None,
         }
     }
 }
 
-/// The matrix that shows `raster` on the tile `first` gave.
+/// The matrix that shows `raster` on the tile [`start`] gave.
 pub(crate) fn place([left, top, w, h]: [f64; 4], raster: &Raster) -> Matrix {
     Matrix([w / f64::from(raster.width), 0.0, 0.0, -h / f64::from(raster.height), left, top])
 }
@@ -106,8 +124,11 @@ fn corner_bounds(corner: Pt, out_x: f64, out_y: f64, r: f64, m: &Matrix, b: &mut
     // or both inward.
     for (u, v) in [(ma * out_x, mc * out_y), (mb * out_x, md * out_y)] {
         if (u > 0.0 && v > 0.0) || (u < 0.0 && v < 0.0) {
+            // As shares of the larger, whose hypotenuse an f64 holds.
+            let most = u.abs().max(v.abs());
+            let (u, v) = (u.abs() / most, v.abs() / most);
             let length = u.hypot(v);
-            add(u.abs() / length, v.abs() / length);
+            add(u / length, v / length);
         }
     }
 }
@@ -145,7 +166,7 @@ fn path_bounds(p: &Path, m: &Matrix, b: &mut Bounds) {
                 Segment::Line(to) => m.apply(to),
                 Segment::Cubic(c1, c2, to) => {
                     let (c1, c2, to) = (m.apply(c1), m.apply(c2), m.apply(to));
-                    for t in turns(at.x, c1.x, c2.x, to.x).into_iter().chain(turns(at.y, c1.y, c2.y, to.y)) {
+                    for t in turns([at.x, c1.x, c2.x, to.x]).into_iter().chain(turns([at.y, c1.y, c2.y, to.y])) {
                         if t > 0.0 && t < 1.0 {
                             b.add(Pt { x: cubic(at.x, c1.x, c2.x, to.x, t), y: cubic(at.y, c1.y, c2.y, to.y, t) });
                         }
@@ -156,15 +177,6 @@ fn path_bounds(p: &Path, m: &Matrix, b: &mut Bounds) {
             b.add(at);
         }
     }
-}
-
-/// Where the cubic Bezier through `p0` to `p3` turns back: the roots of its derivative, which may
-/// lie outside the curve or not be numbers.
-fn turns(p0: f64, p1: f64, p2: f64, p3: f64) -> [f64; 2] {
-    // The derivative is 3 (a t² + 2 b t + c).
-    let (a, b, c) = (p3 - p0 + 3.0 * (p1 - p2), p0 - 2.0 * p1 + p2, p1 - p0);
-    let q = -(b + (b * b - a * c).sqrt().copysign(b));
-    [q / a, c / q]
 }
 
 fn cubic(p0: f64, p1: f64, p2: f64, p3: f64, t: f64) -> f64 {
@@ -211,6 +223,25 @@ mod tests {
         let bow = vec![Segment::Cubic(pt(10.0, 0.0), pt(10.0, 10.0), pt(0.0, 10.0))];
         let path = Geometry::Path(Path { subpaths: vec![SubPath { start: pt(0.0, 0.0), segments: bow, closed: false }] });
         near(sides(&path, &Matrix::IDENTITY), [0.0, 0.0, 7.5, 10.0]);
+    }
+
+    /// Where a curve or an arc turns back does not depend on its size, down to where the squares of
+    /// its lengths are 0 and up to where two of its matrix's parts add up past what an f64 holds.
+    #[test]
+    fn a_box_holds_its_turns_at_every_size() {
+        let bow = vec![Segment::Cubic(pt(-0.1, 0.0), pt(-0.1, 0.1), pt(0.0, 0.1))];
+        let bow = Geometry::Path(Path { subpaths: vec![SubPath { start: pt(0.0, 0.0), segments: bow, closed: false }] });
+        let round = Geometry::Rect { w: 0.1, h: 0.1, radii: [0.05; 4] };
+        for g in [bow, round, Geometry::Ellipse { w: 0.1, h: 0.1 }] {
+            // Slanted, so that x turns back away from the ends of the arcs.
+            let at = |scale: f64| {
+                let [x0, y0, x1, y1] = sides(&g, &Matrix([scale, 0.0, scale, 1.0, 0.0, 0.0]));
+                [x0 / scale, y0, x1 / scale, y1]
+            };
+            for scale in [1e-200, 1e155, 1.5e308] {
+                near(at(scale), at(1.0));
+            }
+        }
     }
 
     #[test]

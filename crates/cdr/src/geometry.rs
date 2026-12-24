@@ -190,6 +190,18 @@ pub(crate) fn corner_radii(w: f64, h: f64, radii: [f64; 4]) -> [f64; 4] {
     })
 }
 
+/// Where a cubic Bezier turns back along one axis, from its points' coordinates on that axis: the
+/// roots of its derivative, which may lie outside the curve or not be numbers.
+pub(crate) fn turns(points: [f64; 4]) -> [f64; 2] {
+    // As shares of the largest, whose squares an f64 holds.
+    let most = points.iter().fold(0f64, |m, v| m.max(v.abs()));
+    let [p0, p1, p2, p3] = points.map(|v| v / most);
+    // The derivative is 3 (a t² + 2 b t + c).
+    let (a, b, c) = (p3 - p0 + 3.0 * (p1 - p2), p0 - 2.0 * p1 + p2, p1 - p0);
+    let q = -(b + (b * b - a * c).sqrt().copysign(b));
+    [q / a, c / q]
+}
+
 /// An ellipse record (R17): the box's width and height, the start and end angles and whether
 /// the arc closes through the centre. Equal angles make a whole ellipse.
 pub(crate) fn ellipse(b: &[u8], p: &Profile) -> Option<Geometry> {
