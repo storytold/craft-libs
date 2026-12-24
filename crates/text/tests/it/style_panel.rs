@@ -6,8 +6,9 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use craft_behavior::Selection;
-use craft_text::ui::style_panel::{TextStyleAction, TextStyleKind, TextStyleRow, TextStylesPanel};
+use craft_text::ui::style_panel::{TextStyleAction, TextStyleCommand, TextStyleKind, TextStyleRow, TextStylesPanel};
 use craft_ui::contract::{Bind, Role};
+use craft_ui::runtime::commands::{self, FireSource};
 use craft_ui::testing::{Fixture, pointer, trial};
 use egui::{Key, Modifiers};
 
@@ -261,4 +262,113 @@ fn a_moved_right_click_never_opens_the_previous_rows_menu() {
         fixture.click(&item).idle(4);
     }
     assert!(!state.borrow().1.contains(&TextStyleAction::Options(1)), "the style right-clicked before gets no action");
+}
+
+/// What the renamable panel holds: the styles, the selection, and the actions and names it reported.
+#[derive(Default)]
+struct Renaming {
+    rows: Vec<TextStyleRow>,
+    selection: Selection<u64>,
+    actions: Vec<TextStyleAction>,
+    names: Vec<(u64, String)>,
+}
+
+/// A panel over None, Emphasis (current and overridden) and Strong whose app applies the names it reports.
+fn renaming_panel(renamable: bool) -> (Fixture, Rc<RefCell<Renaming>>) {
+    let rows = vec![TextStyleRow::new(0, "None"), TextStyleRow::new(1, "Emphasis"), TextStyleRow::new(2, "Strong")];
+    let state = Rc::new(RefCell::new(Renaming { rows, ..Renaming::default() }));
+    let shared = state.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let state = &mut *shared.borrow_mut();
+        let out = TextStylesPanel::new("Character Styles", TextStyleKind::Character, &state.rows, Bind::bound(&mut state.selection))
+            .current(Some(1), true)
+            .target(true)
+            .highlighting(true)
+            .renamable(renamable)
+            .show(ui);
+        state.actions.extend(out.action);
+        if let Some(renamed) = out.renamed {
+            for row in state.rows.iter_mut().filter(|row| row.id == renamed.id) {
+                row.name.clone_from(&renamed.name);
+            }
+            state.names.push((renamed.id, renamed.name));
+        }
+    });
+    fixture.idle(10);
+    (fixture, state)
+}
+
+/// Selects `ids` and fires Rename as the panel menu does; whether the command was on offer.
+fn rename(fixture: &mut Fixture, state: &Rc<RefCell<Renaming>>, ids: &[u64]) -> bool {
+    state.borrow_mut().selection = Selection::new(ids.to_vec(), ids.last().copied(), ids.first().copied());
+    fixture.idle(2);
+    let queued = commands::fire(fixture.ctx(), TextStyleCommand::Rename, FireSource::Menu);
+    fixture.idle(6);
+    queued
+}
+
+/// Whether a name field is open in the list.
+fn renaming(fixture: &Fixture) -> bool {
+    !fixture.by_role(Role::TEXT_INPUT).is_empty()
+}
+
+/// Rename is on offer for one listed style, and only in a panel that is renamable.
+#[trial]
+fn rename_is_offered_for_one_style_that_is_not_none() {
+    for (renamable, ids, offered) in [
+        (true, &[2_u64][..], true),
+        (true, &[][..], true),
+        (true, &[0][..], false),
+        (true, &[1, 2][..], false),
+        (true, &[9][..], false),
+        (false, &[2][..], false),
+    ] {
+        let (mut fixture, state) = renaming_panel(renamable);
+        assert_eq!(rename(&mut fixture, &state, ids), offered, "renamable {renamable}, selected {ids:?}");
+        assert_eq!(renaming(&fixture), offered, "the field: renamable {renamable}, selected {ids:?}");
+    }
+}
+
+/// The field replaces the whole plain name; Enter reports it once and neither applies the style nor opens its options.
+#[trial]
+fn enter_in_the_row_reports_the_typed_name_of_an_overridden_style() {
+    let (mut fixture, state) = renaming_panel(true);
+    assert!(rename(&mut fixture, &state, &[1]));
+    fixture.type_text("  Loud ").idle(2);
+    fixture.key(Key::Enter, Modifiers::NONE).idle(4);
+    assert_eq!(state.borrow().names, vec![(1, "Loud".to_owned())], "typing replaced all of the name, and its spaces are cut");
+    assert_eq!(state.borrow().actions, vec![], "Enter in the field is no Enter on the row");
+    assert!(!renaming(&fixture), "Enter closed the field");
+}
+
+/// Enter over an empty field or the name as it was, and Escape after typing, report nothing.
+#[trial]
+fn an_empty_or_unchanged_name_and_escape_report_nothing() {
+    for (typed, erase, end) in
+        [("", true, Key::Enter), ("   ", false, Key::Enter), ("", false, Key::Enter), ("Emphasis", false, Key::Enter), ("Loud", false, Key::Escape)]
+    {
+        let (mut fixture, state) = renaming_panel(true);
+        assert!(rename(&mut fixture, &state, &[1]));
+        if erase {
+            fixture.key(Key::Backspace, Modifiers::NONE).idle(2);
+        }
+        if !typed.is_empty() {
+            fixture.type_text(typed).idle(2);
+        }
+        fixture.key(end, Modifiers::NONE).idle(4);
+        assert_eq!(state.borrow().names, vec![], "{typed:?}, erased {erase}, {end:?}");
+        assert!(!renaming(&fixture), "the field closed: {typed:?}, erased {erase}, {end:?}");
+    }
+}
+
+/// A double click on a row of a renamable panel opens the options, and F2 starts nothing.
+#[trial]
+fn neither_a_double_click_nor_f2_starts_a_rename() {
+    let (mut fixture, state) = renaming_panel(true);
+    let strong = fixture.by_label("Strong").expect("the Strong row is shown");
+    fixture.click(&strong).click(&strong).idle(4);
+    assert!(state.borrow().actions.contains(&TextStyleAction::Options(2)));
+    assert!(!renaming(&fixture), "a double click");
+    fixture.key(Key::F2, Modifiers::NONE).idle(4);
+    assert!(!renaming(&fixture), "F2");
 }
