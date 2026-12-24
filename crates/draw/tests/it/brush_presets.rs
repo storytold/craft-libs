@@ -1173,3 +1173,31 @@ fn escape_after_a_keyboard_pick_in_the_recent_row_keeps_the_pick() {
     assert_eq!(host.borrow().reverted_preset, None, "Escape sets no preset back after a recent-row pick");
     assert_eq!(host.borrow().current, Some(HARD), "and the pick stays");
 }
+
+/// A secondary click below the Brushes panel's last row opens no menu while a preset is selected, in both views.
+#[trial]
+fn a_secondary_click_below_the_brushes_panels_rows_opens_no_menu() {
+    for view in [PresetView::List, PresetView::Grid] {
+        let mut state = PresetState::new();
+        state.view = view;
+        let mut diameter = 12.0;
+        let mut fixture = Fixture::new(move |ui| {
+            let source = PresetSource::new(true, PresetFns::new(panel_rows));
+            let _ = BrushesPanel::new("Brushes", &source, Bind::bound(&mut state), Bind::bound(&mut diameter), 5000.0).selected(HARD).show(ui);
+        });
+        fixture.room(Vec2::new(480.0, 480.0)).settle();
+        assert!(brush_is_outlined(&fixture, "Hard Round"), "{view:?}: a preset is selected");
+        let secondary_click = |fixture: &mut Fixture, at: Pos2| {
+            fixture.frame(vec![Event::PointerMoved(at)]);
+            for pressed in [true, false] {
+                fixture.frame(vec![Event::PointerButton { pos: at, button: PointerButton::Secondary, pressed, modifiers: Modifiers::NONE }]);
+            }
+            fixture.settle();
+        };
+        let hard = fixture.by_label("Hard Round").expect("the preset shows").rect;
+        secondary_click(&mut fixture, Pos2::new(hard.center().x, hard.bottom() + 60.0));
+        assert!(fixture.by_role(Role::MENU).is_empty(), "{view:?}: the empty area opens no menu");
+        secondary_click(&mut fixture, hard.center());
+        assert!(!fixture.by_role(Role::MENU).is_empty(), "{view:?}: the preset opens its menu");
+    }
+}

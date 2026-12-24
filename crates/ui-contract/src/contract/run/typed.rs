@@ -16,8 +16,9 @@ use crate::runtime::env::{AppValues, Env, Message, ThemeScope};
 use crate::runtime::focus;
 use crate::runtime::layout_memory::Inputs;
 use crate::runtime::memory::{MemoryStage, sub};
-use crate::runtime::overlay::CloseReason;
+use crate::runtime::overlay::{self, CloseReason, Rank};
 use crate::runtime::reads::{self, BindKey};
+use crate::runtime::windows;
 use crate::style::{Flags, StateSet, StyleCx, StyleView, UiTokens};
 use craft_behavior::{EditEvent, Flow, ItemSource, KeyRole, PartRef, Proposal, Roving, Sense};
 use craft_theme::Variant;
@@ -661,13 +662,32 @@ pub(crate) fn show_container<C: Container, R>(
         inner = Some(body(ui, cx));
     };
     held(slot).adapt(&place);
+    let popup_run = begin_popup_run(held(slot), ui, None);
     let mut hooks = crate::contract::body::BodyHooks::of(held(slot), &mut call);
     let mut typed = Typed::owned(slot, &mut *hooks);
     super::run(&mut typed, ui, at, tip, place);
     let output = typed.output();
+    if let Some(outer) = popup_run {
+        overlay::end_popup_run(ui.ctx(), outer);
+    }
     let id = crate::contract::Outcome::response(&output).id;
     let settle = ran.then(|| crate::contract::settle::SettleAt { ctx: ui.ctx().clone(), body: sub(id, "body"), owner: id });
     Inner { output, inner, settle }
+}
+
+/// Notes that `comp` runs under `id`, or the id its next `show` takes, when it is a popup layer, the fallback layer of a
+/// viewport mount included and its OS window not: what `overlay::end_popup_run` takes after it.
+fn begin_popup_run<C: Container>(comp: &C, ui: &Ui, id: Option<Id>) -> Option<usize> {
+    use crate::contract::Mount;
+    let mount = &comp.props(Internal::new()).mount;
+    if !matches!(mount, Mount::Layer(overlay) | Mount::Viewport { fallback: overlay, .. } if overlay.rank == Rank::Popup) {
+        return None;
+    }
+    let id = id.unwrap_or_else(|| next_id(comp, ui));
+    if matches!(mount, Mount::Viewport { spec, .. } if windows::mount_window(ui.ctx(), id, spec.as_ref())) {
+        return None;
+    }
+    Some(overlay::begin_popup_run(ui.ctx(), id))
 }
 
 /// The id the next `show` of `comp` in `ui` takes, read as `measure_in` reads it: nothing is registered and the
@@ -759,13 +779,18 @@ pub(crate) fn measure_container<C: Container, R>(
     id: Option<Id>,
     under: Option<&crate::contract::cx::Under>,
 ) -> Vec2 {
+    let popup_run = begin_popup_run(comp, ui, id);
     let mut call = |ui: &mut Ui, cx: &mut BodyCx<'_>| {
         body(ui, cx);
     };
     let place = Env::of(ui);
     comp.adapt(&under.map_or_else(|| place.clone(), |under| crate::contract::cx::child_env(&place, under)));
     let mut hooks = crate::contract::body::BodyHooks::of(comp, &mut call);
-    measure_shape(comp, ui, id, proposal, under, &mut *hooks, super::MeasureFor::Component)
+    let size = measure_shape(comp, ui, id, proposal, under, &mut *hooks, super::MeasureFor::Component);
+    if let Some(outer) = popup_run {
+        overlay::end_popup_run(ui.ctx(), outer);
+    }
+    size
 }
 
 /// A measuring run's extent: the shape's `measured_extent` under a `Cx` that senses nothing and writes only to the
@@ -892,6 +917,11 @@ pub(crate) fn paint_face<C: Show>(
         };
         face.paint(&mut pui, &cx);
     });
+    // The faces of a disabled composite lie inside its own outline; one disabled alone draws its own.
+    if source.enabled && face.sense().takes_press() {
+        let ink = source.ink.filter(|_| source.on_fill).map(|ink| state.resolve(ink));
+        steps::paint_disabled_outline(ui, env, cx.core, &*style, None, ink);
+    }
     let (baseline, elided) = {
         let paint = cx.core.paint.borrow();
         (paint.baseline, paint.elided.clone())
@@ -1087,6 +1117,11 @@ pub(crate) fn member_show<C: Show>(
     });
     steps::unfade(ui, cx.core, fade);
     ui.set_clip_rect(outer_clip);
+    // A separator, a spacer or a caption is no control, so it has no outline.
+    let part_pressed = || cx.core.faded && decls.parts().iter().any(|part| part.sense.takes_press());
+    if !enabled && (node.item_sense.takes_press() || part_pressed()) {
+        steps::paint_disabled_outline(ui, env, cx.core, &*style, steps::own_shape(cx.core, decls.parts()), None);
+    }
     if node.reported {
         let mut access = Access::default();
         #[cfg(feature = "testing")]

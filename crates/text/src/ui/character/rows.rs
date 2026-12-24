@@ -87,7 +87,8 @@ pub(crate) fn disabled_for<P: Props>(component: P, name: &Label, reason: Option<
 pub(crate) struct RowAlerts {
     /// A typed value committed outside the range and was clamped (the field's `out_of_range`).
     pub(crate) out_of_range: Option<RangeAlert>,
-    /// Text with the other decimal mark committed the number in front of it (the field's `invalid_entry`).
+    /// Text with the other decimal mark committed the number in front of it, or Enter refused text that is no number
+    /// (the field's `invalid_entry`).
     pub(crate) invalid_entry: Option<RangeAlert>,
 }
 
@@ -114,7 +115,8 @@ pub(crate) enum RowMode {
     /// apply as they move. The host decides what the entry changes.
     StrictPanel,
     /// An options bar's field: only its side label scrubs, the value changes when the text commits, and it reads the
-    /// locale's decimal mark only.
+    /// locale's decimal mark only. Enter over text that is no number puts the value back
+    /// ([`NumberField::cancel_rejected_submit`]) and is reported in [`RowAlerts::invalid_entry`].
     Bar,
 }
 
@@ -148,7 +150,8 @@ impl Lengths<'_> {
     /// field: only its side label scrubs, and a drag on the field selects its text (photocraft#16814); typing and the
     /// step keys change only its text until the text commits ([`NumberField::applies_on_commit`], photocraft#19757).
     /// It reads the locale's decimal mark only ([`NumberField::strict_decimal`]): text with the other mark commits the
-    /// number in front of it and is reported in the [`RowAlerts::invalid_entry`].
+    /// number in front of it and is reported in the [`RowAlerts::invalid_entry`]. So is Enter over text that is no
+    /// number ([`NumberField::cancel_rejected_submit`]), which keeps the value (photocraft#28396).
     pub(crate) fn row_with_alert(
         &self,
         ui: &mut Ui,
@@ -211,6 +214,9 @@ impl Lengths<'_> {
             out_of_range: at_decimals(out.out_of_range, decimals.report),
             invalid_entry: at_decimals(out.invalid_entry, decimals.report),
         };
+        if mode == RowMode::Bar && self.unit.kind == UnitKind::Points {
+            return (bar_points(out.edit.events), out.preset, RowAlerts { out_of_range: alerts.out_of_range.filter(outside_rounded), ..alerts });
+        }
         (out.edit.events, out.preset, alerts)
     }
 
@@ -242,7 +248,7 @@ impl Lengths<'_> {
             let field = match mode {
                 RowMode::Panel => field,
                 RowMode::StrictPanel => field.strict_decimal().cancel_rejected_submit().commit_typed(true),
-                RowMode::Bar => field.label_scrub_only().applies_on_commit().strict_decimal(),
+                RowMode::Bar => field.label_scrub_only().applies_on_commit().strict_decimal().cancel_rejected_submit(),
             };
             let field = match key {
                 Some(key) => field.doc_key(key),
@@ -327,6 +333,37 @@ impl Lengths<'_> {
         });
         shown.inner.unwrap_or_default()
     }
+}
+
+/// The points an options bar's size field stores: the two decimals it shows (12.345 is 12.35, photocraft#28398).
+fn stored_points(points: f64) -> f64 {
+    (points * 100.0).round() / 100.0
+}
+
+/// `events` with their new values as [`stored_points`]; the value from before an edit stays as it is, so a cancel or an
+/// undo restores it. An edit that rounds to the value it started from, which a host may hold as an f32, changes nothing
+/// and is dropped.
+fn bar_points(events: EditEvents<Option<f64>>) -> EditEvents<Option<f64>> {
+    let stored = |value: Option<f64>| value.map(stored_points);
+    events
+        .into_iter()
+        .filter_map(|event| match event {
+            EditEvent::Update { id, value, .. } => Some(EditEvent::update(id, stored(value))),
+            EditEvent::Commit { id, before, after, .. } => Some(EditEvent::commit(id, before, stored(after))),
+            EditEvent::Set { before, after, label, doc_key, .. } => {
+                let after = stored(after);
+                let same = matches!((&before, after), (Mixed::Same(Some(held)), Some(after)) if *held as f32 == after as f32);
+                (!same).then(|| EditEvent::set(before, after, label, doc_key))
+            }
+            event => Some(event),
+        })
+        .collect()
+}
+
+/// Whether the typed value is outside the range once it is rounded as [`stored_points`]: 0.006 pt is 0.01 pt, the
+/// range's end, and no clamp to report.
+fn outside_rounded(alert: &RangeAlert) -> bool {
+    !alert.range.contains(&stored_points(alert.typed))
 }
 
 /// `alert`, the clamp report of a field that writes up to `decimals` decimals ([`NumberField::max_decimals`]), naming

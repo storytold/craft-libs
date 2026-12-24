@@ -22,8 +22,12 @@
 //! actually built means a concurrent test's hook can never be the one `update_token` reaches,
 //! because every store keeps its own, so there is nothing left to cross.
 //!
-//! Outside a test that calls `arm`, [`Hook::pause`] does nothing: every other `update_token`
-//! call, including every one outside this crate's own test suite, runs straight through.
+//! [`crate::Store::sign_in`] and [`crate::Store::sign_in_for_service`] pause on the same hook, right
+//! before they take the lock. A test can then change the list, or run another call to completion,
+//! after the sign-in has started and before it reads the list.
+//!
+//! Outside a test that calls `arm`, [`Hook::pause`] does nothing: every other call, including every
+//! one outside this crate's own test suite, runs straight through.
 
 use std::sync::Mutex;
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
@@ -37,8 +41,8 @@ struct Gate {
 /// so [`Hook::pause`] stays a no-op for them.
 pub(crate) struct Hook(Mutex<Option<Gate>>);
 
-/// The test's half of the gate. `arrived.recv()` blocks until the refresh reaches the pause
-/// point on this same store; sending on `go` releases it to continue past it.
+/// The test's half of the gate. `arrived.recv()` blocks until the call reaches the pause point on
+/// this same store; sending on `go` releases it to continue past it.
 pub(crate) struct Handle {
     pub(crate) arrived: Receiver<()>,
     pub(crate) go: SyncSender<()>,
@@ -50,7 +54,7 @@ impl Hook {
         Hook(Mutex::new(None))
     }
 
-    /// Arms this store's own pause point for the next call into its [`crate::Store::update_token`].
+    /// Arms this store's own pause point for its next [`crate::Store::update_token`] or sign-in.
     /// A store this test never built, and so never raced on, keeps its own hook disarmed the
     /// whole time, whatever else is running in parallel.
     pub(crate) fn arm(&self) -> Handle {
@@ -61,9 +65,9 @@ impl Hook {
         Handle { arrived: arrived_rx, go: go_tx }
     }
 
-    /// `update_token`'s half. A no-op when this store's hook was never armed, which is every
-    /// call outside a test that called `arm` on this exact store. When armed, tells the test it
-    /// has just finished its first, unlocked check, then blocks until the test releases it.
+    /// The store's half. A no-op when this store's hook was never armed, which is every call
+    /// outside a test that called `arm` on this exact store. When armed, tells the test that the
+    /// call is about to take the lock, then blocks until the test releases it.
     pub(crate) fn pause(&self) {
         let gate = self.0.lock().unwrap_or_else(|e| e.into_inner()).take();
         if let Some(gate) = gate {

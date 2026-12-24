@@ -122,7 +122,8 @@ pub struct ChannelRow<K> {
     /// number outside 1 to 9 shows none. The panel numbers the composite, colour, alpha and spot rows itself and
     /// ignores this on them.
     pub shortcut_number: Option<u8>,
-    /// On a Quick Mask row, disable Save Selection and let the footer's Delete report this row to the host.
+    /// On a Quick Mask row, disable Save Selection and let the footer's Delete and the panel menu's Delete Channel
+    /// report this row to the host.
     pub quick_mask_footer: bool,
 }
 
@@ -143,6 +144,10 @@ impl<K> ChannelRow<K> {
 
     pub(super) fn can_delete_color(&self) -> bool {
         self.kind == ChannelKind::Color && self.allow_color_deletion
+    }
+
+    pub(super) fn can_delete_quick_mask(&self) -> bool {
+        matches!(self.kind, ChannelKind::QuickMask(_)) && self.quick_mask_footer
     }
 }
 

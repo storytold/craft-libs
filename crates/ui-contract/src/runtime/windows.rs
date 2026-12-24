@@ -43,8 +43,11 @@ pub(crate) use hit::band_double_at;
 pub use hit::{CaptionRegions, HitSink, ResizeEdge, WindowHit};
 pub(crate) use hit::{hit_sink_installed, note_exclusive};
 use hit::{publish_regions, replay_caption_events};
+pub(crate) use host::{
+    DesktopPoint, WindowPlace, clear_source_pointer, end_tracked_move, note_moved_pointer, note_source_pointer, system_point, system_pointer,
+    system_primary_held,
+};
 pub use host::{KeyEquivalent, WindowFacts, WindowHost};
-pub(crate) use host::{clear_source_pointer, end_tracked_move, note_moved_pointer, note_source_pointer, system_pointer, system_primary_held};
 #[cfg(feature = "testing")]
 pub(crate) use lift::has_lift_state;
 pub(crate) use lift::{LiftOpen, LiftedButtons, begin_liftable, finish_lifted_input, keep_lifted_paint, lift_layer, lifted_input};
@@ -87,6 +90,9 @@ const MODAL_FOCUS_WAIT: f64 = 0.2;
 /// only once it ran the request, a frame or more later.
 const FOCUS_HANDOFF_WAIT: f64 = 0.5;
 
+/// How long, in seconds, a window the app hid can still report the focus it had: X11 sends the focus loss later.
+const HIDDEN_FOCUS_WAIT: f64 = 1.0;
+
 /// Seconds between activity polls while a palette or lifted layer is topmost, or while the system reports an app
 /// inactive with a shown palette and a window that still reports focus ([`follow_activity`]).
 const ACTIVE_POLL_SECONDS: f64 = 2.0;
@@ -128,8 +134,8 @@ pub(crate) struct Shared {
     /// The window the OS moves for a drag it was handed where the platform tracks such moves
     /// ([`Caps::OS_MOVES_TRACKED`]), until the move ends.
     tracked_move: Option<ViewportId>,
-    /// The pointer of the viewport a drag started in, in desktop points, for platforms that tell no system pointer.
-    source_pointer: Option<Pos2>,
+    /// The pointer of the viewport a drag started in, on the desktop, for platforms that tell no system pointer.
+    source_pointer: Option<host::DesktopPoint>,
     /// Containers whose viewport the OS asked to close in this root frame.
     close_requests: Vec<Id>,
     /// Where a root close that found a text field in focus stands.
@@ -142,6 +148,11 @@ pub(crate) struct Shared {
     saving: Option<std::thread::JoinHandle<std::io::Result<u64>>>,
     /// The root window's frame and its caption layout watch, from `InstallSpec::frame`.
     root_frame: Option<Frame>,
+    /// Whether the root window lies over the desktop as a see-through layer ([`WindowHost::set_root_over_desktop`]).
+    over_desktop: bool,
+    /// Where the root window last lay over the desktop, in desktop points at interface zoom 1, until the OS reports it
+    /// somewhere else as a window again.
+    over_desktop_at: Option<Rect>,
     layouts: Option<LayoutWatch>,
     /// The desktop the installed frame decision was made for (`Decision::desktop`); `None` without a decision.
     desktop: Option<Desktop>,
@@ -187,9 +198,15 @@ pub(crate) struct Shared {
     modal_places: Vec<(ViewportId, Vec<Rect>)>,
     /// The layers shown in windows above the palettes ([`lift_layer`]).
     lifts: lift::Lifts,
-    /// The app's windows from the one focused longest ago to the one focused last: the stacking order of
-    /// overlapping windows.
+    /// The app's windows from the one that came to the front longest ago to the one that came last ([`restacked`]): the
+    /// stacking order of overlapping windows.
     stacking: Vec<ViewportId>,
+    /// The windows [`WindowAction::Raise`] brought in front of the others at their level since a window last took the
+    /// focus, the last one raised at the end ([`note_raised`]). While there are any, `stacking` places the focused
+    /// window too.
+    raised: Vec<Raised>,
+    /// The windows that had the focus in the last root pass, each with its place.
+    had_focus: Vec<(ViewportId, Option<FocusedAt>)>,
     /// The windows that receive a press, with its button, root frame and root pass, in this root frame and the last.
     presses: Vec<(ViewportId, egui::PointerButton, (u64, u64))>,
     /// The pass time until which a closed popup window's focus is on its way to the window it was opened from
@@ -209,13 +226,73 @@ pub(crate) struct Shared {
     focus_return_pending: Vec<(ViewportId, ViewportId, f64)>,
 }
 
+/// A window raised without the focus.
+#[derive(Clone, Copy)]
+struct Raised {
+    window: ViewportId,
+    /// The level it was raised at: once it takes another, the raise no longer tells its place.
+    level: egui::WindowLevel,
+    /// Raised in the root frame that runs, so after the focus that the frame's input reports.
+    fresh: bool,
+}
+
+/// Where a window with the focus lies, in its own points.
+#[derive(Clone, Copy)]
+struct FocusedAt {
+    /// Its content.
+    inner: Rect,
+    /// The top-left corner of its frame, where the platform tells it.
+    corner: Option<Pos2>,
+    /// Units of the desktop the app's windows share per point ([`host::desktop_scale_of`]), with the interface zoom.
+    scale: f32,
+    /// The interface zoom alone.
+    zoom: f32,
+}
+
+impl FocusedAt {
+    /// The width, in points, of the border Windows has around a window: a maximized window's frame starts that far outside
+    /// its display, and so does the frame of one snapped to the display's edge, which reports itself as an ordinary window.
+    const BORDER: f32 = 8.0;
+
+    /// Where `viewport`'s window last reported itself.
+    fn of(ctx: &Context, viewport: ViewportId) -> Option<Self> {
+        let facts = PerViewport::<Record>::with_existing(ctx, viewport, |record| record.facts).flatten()?;
+        let inner = facts.inner?;
+        let zoom = facts.zoom.unwrap_or_else(|| ctx.zoom_factor());
+        Some(Self { inner, corner: facts.outer.map(|outer| outer.min), scale: host::desktop_scale_of(ctx, &facts) * zoom, zoom })
+    }
+
+    /// Whether the window was moved or resized since `before`. A change of its scale alone changes its rects in points
+    /// and the size of its content and title bar on the desktop, but leaves the corner of its frame where it was, a
+    /// maximized window's but for its border: across such a change only that corner tells a move. Across a change of the
+    /// interface zoom nothing does: the rects can still be the ones measured at the zoom before it.
+    fn moved(self, before: Self) -> bool {
+        if (self.zoom - before.zoom).abs() > f32::EPSILON {
+            return false;
+        }
+        let rescaled = (self.scale - before.scale).abs();
+        if rescaled > f32::EPSILON {
+            let slack = Self::BORDER * rescaled + 1.0;
+            let corners = self.corner.zip(before.corner);
+            return corners.is_some_and(|(now, then)| (now * self.scale - then * before.scale).abs().max_elem() > slack);
+        }
+        let by = (self.inner.min - before.inner.min).length().max((self.inner.max - before.inner.max).length());
+        by * self.scale > 0.5
+    }
+
+    /// Whether a window that lies at `now` was moved or resized since it lay at `before`; not where either is unknown.
+    fn changed(before: Option<Self>, now: Option<Self>) -> bool {
+        before.zip(now).is_some_and(|(before, now)| now.moved(before))
+    }
+}
+
 /// One viewport's window record.
 #[derive(Default)]
 pub(crate) struct Record {
     facts: Option<viewports::Facts>,
     /// The measured traffic-lights inset, kept until the scale changes or full screen ends.
     lights: craft_window::mac::Cache,
-    /// What the OS reserves at the window's edges, once measured.
+    /// What the OS reserves at the window's edges, once measured, in points at interface zoom 1.
     insets: Option<EdgeInsets>,
     kind: Option<WindowKind>,
     /// The builder egui's backend keeps for the window, apart from its visibility and window state: the first builder,
@@ -253,6 +330,15 @@ pub(crate) struct Record {
     lowered: bool,
     /// The level the window was last built at.
     stood_at: Option<egui::WindowLevel>,
+    /// The level a command last gave a window no mount opened (the root), unless its builder changed the level since.
+    sent_level: Option<egui::WindowLevel>,
+    /// The visibility and the pointer passthrough a command last gave a window no mount opened, unless its builder
+    /// changed them since ([`note_commands`]). With the visibility goes the pass time until which a hidden window can
+    /// still report the focus it had.
+    sent_visible: Option<(bool, f64)>,
+    sent_passthrough: Option<bool>,
+    /// How the app built a window it opened with egui itself, not through a mount, as of the window's last pass.
+    built: Option<viewports::Built>,
     /// Whether the window last stood as one of an app without the focus, and the root frame in which that last changed.
     /// A popup window follows a frame after its opener's (`viewport::away_after_opener`).
     stood_away: Option<(bool, Option<u64>)>,
@@ -326,7 +412,7 @@ pub(crate) struct Record {
     moved_by_app: bool,
     /// While the app moves the window: the desktop pointer, at the pressed point of the window where the move last put
     /// it. The window's reported place lags the move.
-    moved_pointer: Option<Pos2>,
+    moved_pointer: Option<host::DesktopPoint>,
     /// The `movable` flag last set on the OS window.
     movable_applied: Option<bool>,
     /// The window's normal inner size and corner, from reports and geometry commands. Without an outer rect,
@@ -418,6 +504,37 @@ impl Record {
     /// A window that shows no pixels is out of desktop hit testing and the tool-window keyboard cycle.
     fn is_hidden(&self) -> bool {
         self.hidden || self.opacity_yields_to_popup
+    }
+
+    /// Takes over what `builder` says of a window no mount opened. What a command gave the window before holds until its
+    /// builder changes that value or the backend replaces the window.
+    fn follow_builder(&mut self, builder: &egui::ViewportBuilder, os: Os) {
+        let before = self.built;
+        let built = before.unwrap_or_default().patched(viewports::Built::of(builder));
+        // A window the backend replaces opens as its builder says, though as visible as the one before it.
+        let recreated = viewport::builder_recreated(&mut self.builder, builder, os);
+        if recreated || before.is_some_and(|before| before.level != built.level) {
+            (self.level, self.sent_level) = (None, None);
+        }
+        if recreated || before.is_some_and(|before| before.passes_pointer != built.passes_pointer) {
+            self.sent_passthrough = None;
+        }
+        if before.is_some_and(|before| before.visible != built.visible) {
+            self.sent_visible = None;
+        }
+        self.built = Some(built);
+    }
+
+    /// Whether the app keeps a window it opened with egui itself hidden: the last command, else the builder, says so. A
+    /// window its builder hides is shown once it reports the focus.
+    fn hidden_by_app(&self) -> bool {
+        let focused = self.facts.is_some_and(|facts| facts.focus_reported);
+        self.sent_visible.map_or_else(|| self.built.is_some_and(|built| built.visible == Some(false)) && !focused, |(on, _)| !on)
+    }
+
+    /// Whether the window passes the pointer to the windows behind it.
+    fn lets_pointer_through(&self) -> bool {
+        self.passes_pointer || self.sent_passthrough.or_else(|| self.built.and_then(|built| built.passes_pointer)) == Some(true)
     }
 }
 
@@ -931,6 +1048,7 @@ pub(crate) fn begin(ctx: &Context) {
             }
             record.queued_place = (None, None);
         });
+        shared(ctx, |shared| shared.raised.iter_mut().for_each(|raised| raised.fresh = false));
     }
     root::flush(ctx);
     // A viewport's first pass has no previous facts and is not a focus gain.
@@ -940,7 +1058,24 @@ pub(crate) fn begin(ctx: &Context) {
         facts.zoom = shared(ctx, |shared| shared.input_zoom);
     }
     refresh(ctx, viewport, facts);
-    PerViewport::<Record>::with(ctx, viewport, |record| record.facts_frame = Some(frame));
+    let (builder, os, now) = (viewports::builder_of_running(ctx), os_of(ctx), pass::now(ctx));
+    PerViewport::<Record>::with(ctx, viewport, |record| {
+        record.facts_frame = Some(frame);
+        if record.kind.is_some() {
+            record.built = None;
+            return;
+        }
+        record.follow_builder(&builder, os);
+        // A hidden window has no focus: the app showed this one by a command no pass put out (eframe runs only the app's
+        // logic while its main window is hidden).
+        record.sent_visible = record.sent_visible.map(|(on, due)| match facts.focus_reported {
+            true => (on || now >= due, due),
+            false => (on, now),
+        });
+    });
+    if facts.focused {
+        end_raises_under(ctx, viewport);
+    }
     viewport::take_pending_focus_return(ctx, viewport, &facts);
     let title = PerViewport::<Record>::with(ctx, viewport, |record| {
         (facts.focus_reported && std::mem::take(&mut record.announce_focus)).then(|| record.title.clone()).flatten()
@@ -980,6 +1115,92 @@ pub(crate) fn begin(ctx: &Context) {
 fn note_came_forward(ctx: &Context, viewport: ViewportId) {
     let frame = pass::root_frame_nr(ctx);
     PerViewport::<Record>::with(ctx, viewport, |record| record.came_forward = Some(frame));
+}
+
+/// Records that `viewport`'s window was raised at `level` without the focus: it comes to the front of the stacking order
+/// ([`Shared::stacking`]), over the window that has the focus, until a window takes the focus, the focused one is
+/// pressed, moved or resized, or its level changes. A window raised at the bottom level goes behind the others there
+/// instead.
+fn note_raised(ctx: &Context, viewport: ViewportId, level: egui::WindowLevel) {
+    if level == egui::WindowLevel::AlwaysOnBottom {
+        return shared(ctx, |shared| {
+            shared.stacking.retain(|window| *window != viewport);
+            shared.raised.retain(|raised| raised.window != viewport);
+        });
+    }
+    stack_in_front(ctx, &[viewport]);
+    let raised = Raised { window: viewport, level, fresh: true };
+    shared(ctx, |shared| {
+        shared.raised.retain(|raised| raised.window != viewport);
+        shared.raised.push(raised);
+    });
+}
+
+/// Brings `fronts` to the front of the stacking order ([`Shared::stacking`]), the last one in front.
+fn stack_in_front(ctx: &Context, fronts: &[ViewportId]) {
+    let mut windows = shared(ctx, |shared| shared.stacking.clone());
+    let open = viewports::reported(ctx).into_iter().map(|(window, _)| window);
+    for window in open.chain(fronts.iter().copied()) {
+        if !windows.contains(&window) {
+            windows.push(window);
+        }
+    }
+    let stacking = restacked(ctx, &windows, fronts, true);
+    shared(ctx, |shared| shared.stacking = stacking);
+}
+
+/// Puts the running `viewport`, which has the focus, back in front of the windows raised over it when its input presses,
+/// moves or resizes it, so its own pass already reads that order; [`follow_activity`] decides the same for every window
+/// at the end of the root pass. A window raised in this root frame stays in front: its command runs after the input. A
+/// window that just took the focus is left to [`WindowHost::viewports_at`].
+fn end_raises_under(ctx: &Context, viewport: ViewportId) {
+    if shared(ctx, |shared| shared.raised.iter().all(|raised| raised.fresh)) {
+        return;
+    }
+    let (frame, at) = (pass::root_frame_nr(ctx), FocusedAt::of(ctx, viewport));
+    let still_raised = shared(ctx, |shared| {
+        let (_, before) = shared.had_focus.iter().find(|(held, _)| *held == viewport)?;
+        let pressed = shared.presses.iter().any(|(window, _, (pressed_in, _))| *window == viewport && *pressed_in == frame);
+        if !pressed && !FocusedAt::changed(*before, at) {
+            return None;
+        }
+        shared.raised.retain(|raised| raised.fresh);
+        Some(shared.raised.iter().map(|raised| raised.window).collect::<Vec<_>>())
+    });
+    if let Some(still_raised) = still_raised {
+        let fronts: Vec<ViewportId> = std::iter::once(viewport).chain(still_raised).collect();
+        stack_in_front(ctx, &fronts);
+    }
+}
+
+/// The output hook: records the level, the visibility and the pointer passthrough that a pass's commands give the
+/// windows no mount opened, the app's own egui commands included. egui does not carry a command into the window's
+/// builder.
+pub(crate) fn note_commands<'a>(ctx: &Context, commanded: impl Iterator<Item = viewports::Commanded<'a>>) {
+    for viewports::Commanded { viewport, builder, levels, passes_pointer, visible } in commanded {
+        let (mounted, os, due) = (mounted(ctx, viewport), os_of(ctx), pass::now(ctx) + HIDDEN_FOCUS_WAIT);
+        if !mounted {
+            // The builder reaches the window before the commands do. A window that opens in this frame may not have run a
+            // pass yet, nor may a deferred one whose builder changed in it.
+            PerViewport::<Record>::with(ctx, viewport, |record| record.follow_builder(builder, os));
+        }
+        let before = viewport::applied_level(ctx, viewport);
+        if !mounted {
+            PerViewport::<Record>::with(ctx, viewport, |record| {
+                record.sent_visible = visible.map(|on| (on, due)).or(record.sent_visible);
+                record.sent_passthrough = passes_pointer.or(record.sent_passthrough);
+                record.sent_level = levels.last().copied().or(record.sent_level);
+            });
+        }
+        // The backend runs the commands of the windows in the order the output lists them, so of several windows raised in
+        // one frame the last one here stands in front.
+        let through_top = before == egui::WindowLevel::AlwaysOnTop || levels.contains(&egui::WindowLevel::AlwaysOnTop);
+        let returns = levels.last() == Some(&before) && levels.iter().any(|level| *level != before);
+        let lifted = PerViewport::<Record>::with_existing(ctx, viewport, |record| record.lifted) == Some(true);
+        if returns && through_top && !lifted {
+            note_raised(ctx, viewport, before);
+        }
+    }
 }
 
 /// The window whose app-modal layer blocks the running viewport ([`overlay::modal_viewport`]).
@@ -1330,8 +1551,12 @@ pub(crate) fn end(ctx: &Context) {
     }
     follow_layout(ctx, viewports::current(ctx).focused);
     follow_system_reader(ctx, app_focused);
-    // The root window's placement is the app's `main` entry; a windowless root has no window to place.
-    if !root::windowless(ctx) {
+    // The root window's placement is the app's `main` entry; a windowless root has no window to place, and one that lies
+    // over the desktop keeps the placement it had as a window.
+    follow_desktop_place(ctx);
+    if stands_over_desktop(ctx) {
+        placement::left_full_screen_for_desktop(ctx);
+    } else if !root::windowless(ctx) {
         placement::observe_root_standard(ctx);
         if shared(ctx, |shared| shared.store.is_some()) {
             record_placement(ctx, ViewportId::ROOT, craft_window::restore::MAIN, &viewports::current(ctx));
@@ -1502,6 +1727,45 @@ pub fn logic(ctx: &Context) {
     }
 }
 
+/// Whether `viewport` is the root window and lies over the desktop ([`WindowHost::set_root_over_desktop`]).
+fn lies_over_desktop(ctx: &Context, viewport: ViewportId) -> bool {
+    viewport == ViewportId::ROOT && shared(ctx, |shared| shared.over_desktop)
+}
+
+/// Where the OS reports the root window, in desktop points at interface zoom 1, and whether it reports full screen. A
+/// minimized window reports no place. Any viewport's pass can ask.
+fn root_place(ctx: &Context) -> (Option<Rect>, bool) {
+    let Some(facts) = ctx.input(|input| input.raw.viewports.get(&ViewportId::ROOT).map(viewports::facts_of)) else { return (None, false) };
+    // The rect was measured at the input's zoom, not at one the frame has set since.
+    let zoom = shared(ctx, |shared| shared.input_zoom).unwrap_or_else(|| ctx.zoom_factor());
+    (facts.inner.map(|inner| inner * zoom), facts.fullscreen)
+}
+
+/// Whether `a` and `b` are one place, up to the rounding of a rect measured at two interface zooms.
+fn same_place(a: Rect, b: Rect) -> bool {
+    (a.min - b.min).abs().max_elem() < 0.1 && (a.max - b.max).abs().max_elem() < 0.1
+}
+
+/// Whether the root window is where it lay over the desktop: while it does, and after it stopped until the OS reports
+/// it somewhere else. A window in full screen is not there, also when both cover the whole screen.
+fn stands_over_desktop(ctx: &Context) -> bool {
+    let (at, fullscreen) = root_place(ctx);
+    shared(ctx, |shared| shared.over_desktop || !fullscreen && shared.over_desktop_at.is_some_and(|held| at.is_none_or(|at| same_place(at, held))))
+}
+
+/// Keeps where the root window lies over the desktop, and forgets it once the OS reports the window somewhere else.
+/// Full screen is not a place of the window: it can return from there to where it lay over the desktop.
+fn follow_desktop_place(ctx: &Context) {
+    let (Some(at), false) = root_place(ctx) else { return };
+    shared(ctx, |shared| {
+        if shared.over_desktop {
+            shared.over_desktop_at = Some(at);
+        } else if shared.over_desktop_at.is_some_and(|held| !same_place(at, held)) {
+            shared.over_desktop_at = None;
+        }
+    });
+}
+
 /// Sets the `movable` flag of the running viewport's OS window from this pass's [`viewports::movable`]: the one place
 /// AppKit's flag is set, after the window's UI has run. A window is told apart by its viewport: the key window is the one
 /// whose viewport has focus, so an unfocused viewport is left as it is. AppKit is only called when the flag changes.
@@ -1512,8 +1776,8 @@ fn sync_movable(ctx: &Context) {
     if !viewports::current(ctx).focus_reported {
         return;
     }
-    let movable = viewports::movable(ctx);
     let viewport = pass::current_viewport(ctx);
+    let movable = viewports::movable(ctx) && !lies_over_desktop(ctx, viewport);
     PerViewport::<Record>::with(ctx, viewport, |record| {
         if !record.moved_by_app && record.movable_applied != Some(movable) {
             craft_window::mac::set_movable(movable, &mut record.movable_applied);
@@ -1609,6 +1873,56 @@ pub fn finish_placement_writes(_ctx: &Context) {}
 /// On the web there is no file to write.
 #[cfg(target_arch = "wasm32")]
 fn flush_store(_ctx: &Context) {}
+
+/// The stacking order ([`Shared::stacking`]) of `windows`, back to front, once the `focused` ones came to the front. A
+/// window that comes to the front brings the owners it is kept above ([`viewport::owners_below`]) and every window kept
+/// above them with it. Each stays above its owner, also one that got its owner while neither came to the front. `came`
+/// tells whether one of the `focused` ones may have come to the front since the last order: marking the window in front
+/// as belonging to another on X11 moves neither.
+fn restacked(ctx: &Context, windows: &[ViewportId], focused: &[ViewportId], came: bool) -> Vec<ViewportId> {
+    let mut stacking = shared(ctx, |shared| shared.stacking.clone());
+    stacking.retain(|viewport| windows.contains(viewport));
+    let owners = |viewport: ViewportId| viewport::owners_below(ctx, viewport);
+    for front in focused {
+        if !came && os_of(ctx) != Os::Windows && stacking.last() == Some(front) {
+            continue;
+        }
+        let top = owners(*front).last().copied().unwrap_or(*front);
+        // The windows that never had the focus stand behind the ones that had it.
+        let known = windows.iter().filter(|viewport| !stacking.contains(viewport)).chain(&stacking);
+        let mut group: Vec<(usize, ViewportId)> = known
+            .filter_map(|viewport| {
+                let owners = owners(*viewport);
+                (*viewport == *front || *viewport == top || owners.contains(&top)).then_some((owners.len(), *viewport))
+            })
+            .collect();
+        group.sort_by_key(|(depth, viewport)| (*depth, viewport == front));
+        stacking.retain(|viewport| group.iter().all(|(_, raised)| raised != viewport));
+        stacking.extend(group.into_iter().map(|(_, viewport)| viewport));
+    }
+    // Owners go before the windows they own, and of those the front ones first, as each comes right over its owner.
+    let mut owned: Vec<(usize, ViewportId, ViewportId)> = windows
+        .iter()
+        .filter(|viewport| !stacking.contains(viewport))
+        .chain(&stacking)
+        .rev()
+        .filter_map(|viewport| {
+            let owners = owners(*viewport);
+            Some((owners.len(), *viewport, *owners.first()?))
+        })
+        .collect();
+    owned.sort_by_key(|(depth, ..)| *depth);
+    for (_, viewport, owner) in owned {
+        let place = |of: ViewportId| stacking.iter().position(|stacked| *stacked == of);
+        let (own, Some(under)) = (place(viewport), place(owner)) else { continue };
+        if own.is_none_or(|own| own < under) {
+            stacking.retain(|stacked| *stacked != viewport);
+            let over = stacking.iter().position(|stacked| *stacked == owner).map_or(stacking.len(), |at| at + 1);
+            stacking.insert(over, viewport);
+        }
+    }
+    stacking
+}
 
 /// Keeps the app's state and the stacking order of its windows current from the windows' facts. A palette's window
 /// level and visibility follow the state: the mounts build their viewports with the state of the moment, and a change
@@ -1711,10 +2025,36 @@ fn follow_activity(ctx: &Context) -> bool {
         repaint::request_after(ctx, ViewportId::ROOT, ACTIVE_POLL_SECONDS);
     }
     let frame = pass::root_frame_nr(ctx);
+    // The windows the app opened with egui itself stand among the others, though the app's state does not follow them.
+    let own = live.iter().copied().filter(|viewport| *viewport != ViewportId::ROOT && !mounted(ctx, *viewport));
+    let stacked: Vec<ViewportId> = windows.iter().copied().chain(own.clone()).collect();
+    let has_focus = |viewport: &ViewportId| {
+        PerViewport::<Record>::with_existing(ctx, *viewport, |record| record.facts.is_some_and(|facts| facts.focus_reported)).unwrap_or(false)
+    };
+    let in_front: Vec<ViewportId> = focused.iter().copied().chain(own.filter(has_focus)).collect();
+    // A window that takes the focus comes in front of the ones raised before it, and so does the focused one when it is
+    // pressed, moved or resized: the app sees no press on a frame the system draws.
+    let has_focus_at: Vec<_> = in_front.iter().map(|viewport| (*viewport, FocusedAt::of(ctx, *viewport))).collect();
+    let (raised, came) = shared(ctx, |shared| {
+        let came = |(window, at): &(ViewportId, Option<FocusedAt>)| {
+            let before = shared.had_focus.iter().find(|(held, _)| held == window);
+            before.is_none_or(|(_, before)| FocusedAt::changed(*before, *at))
+        };
+        let took_or_moved = has_focus_at.iter().any(came);
+        let pressed = shared.presses.iter().any(|(window, _, (at, _))| *at == frame && in_front.contains(window));
+        shared.had_focus = has_focus_at;
+        let stands = |raised: &Raised| !took_or_moved && !pressed && stacked.contains(&raised.window);
+        shared.raised.retain(|raised| raised.fresh || stands(raised));
+        (std::mem::take(&mut shared.raised), took_or_moved || pressed)
+    });
+    let raised: Vec<Raised> =
+        raised.into_iter().filter(|raised| raised.fresh || viewport::applied_level(ctx, raised.window) == raised.level).collect();
+    let fronts: Vec<ViewportId> = in_front.into_iter().chain(raised.iter().map(|raised| raised.window)).collect();
+    shared(ctx, |shared| shared.raised = raised);
+    let stacking = restacked(ctx, &stacked, &fronts, came);
     let documents_yield = modal.is_some_and(|modal| !lift::lifts_modal_of(ctx, modal));
     let (repaint, raise) = shared(ctx, |shared| {
-        shared.stacking.retain(|viewport| windows.contains(viewport) && !focused.contains(viewport));
-        shared.stacking.extend(&focused);
+        shared.stacking = stacking;
         let app = AppState { away, modal, minimized, documents_yield };
         let lowered = std::mem::take(&mut shared.lowered);
         let anew = std::mem::take(&mut shared.lowered_anew) || lowered.iter().any(|viewport| !shared.stood_lowered.contains(viewport));
