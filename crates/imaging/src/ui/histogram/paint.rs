@@ -5,22 +5,22 @@
 use super::data::{Blend, ChannelColor, HistogramAxis, HistogramData, HistogramLook, HistogramScale, LevelRange, Plot, color32};
 use craft_theme::Stroke as StrokeStep;
 use craft_ui::primitives::{ContentPainterCx, Draw};
-use craft_ui::style::{DataChannel, RuleKind, StyleCx, SurfaceKind, SurfaceStyle};
+use craft_ui::style::{DataChannel, RuleLook, StyleCx, SurfaceKind, SurfaceStyle};
 use egui::{Color32, CornerRadius, Mesh, Pos2, Rect, Shape, Stroke, pos2};
 
 /// The alpha (0..=255) of a curve graph's tone backdrop, on `text.muted`: half strength.
 const BACKDROP_ALPHA: u8 = 0x80;
 
-/// The quarter grid of a plot: vertical divider rules at ¼, ½ and ¾ of `area`'s width, and with `across` horizontal
-/// ones at the same fractions of its height. The one quarter grid of the histogram guides and the curve graph.
-pub(crate) fn quarter_rules(draw: &Draw<'_>, area: Rect, across: bool) {
+/// The quarter grid of a plot: vertical rules at ¼, ½ and ¾ of `area`'s width, and with `across` horizontal
+/// ones at the same fractions of its height, in `rule`. The one quarter grid of the histogram guides and the curve graph.
+pub(crate) fn quarter_rules(draw: &Draw<'_>, area: Rect, across: bool, rule: &RuleLook) {
     for i in 1..4 {
         let f = i as f32 / 4.0;
         let x = area.left() + f * area.width();
-        draw.rule(RuleKind::Divider, pos2(x, area.top()), pos2(x, area.bottom()));
+        draw.rule_with(rule, pos2(x, area.top()), pos2(x, area.bottom()));
         if across {
             let y = area.top() + f * area.height();
-            draw.rule(RuleKind::Divider, pos2(area.left(), y), pos2(area.right(), y));
+            draw.rule_with(rule, pos2(area.left(), y), pos2(area.right(), y));
         }
     }
 }

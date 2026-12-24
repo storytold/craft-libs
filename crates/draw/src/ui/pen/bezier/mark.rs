@@ -2,7 +2,7 @@
 //! ([`AnchorsShown`]), and the hover look of the part a press would take ([`HitMark`]).
 
 use craft_theme::Srgba;
-use craft_ui::primitives::{DataStrokeWidth, DataWidth, Draw, MeshShapes, PaintShape, StrokeColor, StrokeWidth};
+use craft_ui::primitives::{DataStrokeWidth, DataWidth, Draw, HandleShape, MeshShapes, PaintShape, StrokeColor, StrokeWidth};
 use craft_ui::style::{DataColor, HandleLook, StyleColor};
 use egui::{CornerRadius, Pos2, Rect, Vec2};
 use kurbo::{BezPath, ParamCurve as _};
@@ -122,9 +122,10 @@ impl Halo {
 /// path's colour or the look's stroke. The halo keeps a white fill readable on a light canvas and the rim on a dark one.
 pub(super) fn paint_handle(mut draw: impl Paint, look: &HandleLook, halo: Halo, circle: bool, at: Pos2, fill: Fill, color: Option<Srgba>) {
     let outer = look.side + look.stroke_width + 2.0 * halo.width;
-    let ring = if circle { PaintShape::Circle(at, outer / 2.0) } else { square(at, outer) };
+    let own = if circle { HandleShape::Circle } else { HandleShape::Square };
+    let ring = look.outline(own, at, outer);
     draw.fill(&ring, halo.color);
-    let shape = if circle { PaintShape::Circle(at, look.side / 2.0) } else { square(at, look.side) };
+    let shape = look.outline(own, at, look.side);
     match fill {
         Fill::Style(fill) => draw.fill(&shape, fill),
         Fill::Path(fallback) => match color {
@@ -141,8 +142,8 @@ pub(super) fn paint_handle(mut draw: impl Paint, look: &HandleLook, halo: Halo, 
 
 /// A solid handle end centred on `at`: a dot of the look's side over its `halo`, filled with `fill`, with no outline.
 pub(super) fn paint_dot(mut draw: impl Paint, look: &HandleLook, halo: Halo, at: Pos2, fill: Fill, color: Option<Srgba>) {
-    draw.fill(&PaintShape::Circle(at, (look.side + 2.0 * halo.width) / 2.0), halo.color);
-    let shape = PaintShape::Circle(at, look.side / 2.0);
+    draw.fill(&look.outline(HandleShape::Circle, at, look.side + 2.0 * halo.width), halo.color);
+    let shape = look.outline(HandleShape::Circle, at, look.side);
     match fill {
         Fill::Style(fill) => draw.fill(&shape, fill),
         Fill::Path(fallback) => match color {

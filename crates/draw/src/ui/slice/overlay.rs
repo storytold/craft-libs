@@ -17,7 +17,7 @@ use craft_ui::contract::{
     Access, Common, Component, Cx, Focus as _, MeasureCx, Name, NoValue, Outcome, PaintUi, PartsCx, Pointer as _, Props as _, Remember as _, Role,
     Styled as _, WordSetCx as _,
 };
-use craft_ui::primitives::{Dashes, DataWidth, Draw, PaintShape, StrokeWidth, TextRun, dashed};
+use craft_ui::primitives::{Dashes, Draw, HandleShape, PaintShape, StrokeWidth, TextRun, dashed};
 use craft_ui::runtime::env::Label;
 use craft_ui::runtime::focus::KeyUse;
 use craft_ui::style::{ComponentStyle, DataColor, Flags, HandleLook, StyleColor, StyleCx};
@@ -566,12 +566,9 @@ impl Component for SliceOverlay<'_> {
         if let Some(user) = self.selected_user().filter(|_| self.pick && !self.locked) {
             let look = &style.handle;
             for (index, handle) in HANDLES.into_iter().enumerate() {
-                let square = PaintShape::Rect(
-                    Rect::from_center_size(view.to_screen(handle_point(user.rect, handle)), Vec2::splat(look.side)),
-                    CornerRadius::ZERO,
-                );
+                let square = look.outline(HandleShape::Square, view.to_screen(handle_point(user.rect, handle)), look.side);
                 draw.fill(&square, cx.resolve_part(HANDLE.at(index as u64), &look.fill));
-                draw.stroke(&square, DataWidth::points(look.stroke_width), look.stroke);
+                draw.stroke(&square, look.rim(), look.stroke);
             }
         }
     }

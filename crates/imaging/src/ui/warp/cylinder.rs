@@ -13,11 +13,11 @@ use craft_ui::contract::{
     Access, Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, Focus as _, MeasureCx, Name, Outcome, PaintUi, PartsCx, Pointer as _,
     Props as _, Remember as _, Role, Styled as _, WordSetCx as _,
 };
-use craft_ui::primitives::{DataWidth, PaintShape, StrokeWidth};
+use craft_ui::primitives::{HandleShape, PaintShape, StrokeWidth};
 use craft_ui::runtime::env::Label;
 use craft_ui::runtime::focus::KeyUse;
 use craft_ui::style::{ComponentStyle, HandleLook, StyleColor, StyleCx};
-use egui::{CornerRadius, Pos2, Rect, Response, Vec2};
+use egui::{Pos2, Rect, Response, Vec2};
 
 use super::WarpMesh;
 
@@ -459,9 +459,9 @@ impl Component for CylinderWarp<'_> {
             let part = HANDLE.at(index as u64);
             // An edit of this pass can have changed the values since `parts` declared the handles; those draw at rest.
             let fill = if cx.part_if_declared(part).is_some() { cx.resolve_part(part, &look.fill) } else { cx.resolve(&look.fill) };
-            let square = PaintShape::Rect(Rect::from_center_size(center, Vec2::splat(look.side)), CornerRadius::ZERO);
+            let square = look.outline(HandleShape::Square, center, look.side);
             draw.fill(&square, fill);
-            draw.stroke(&square, DataWidth::points(look.stroke_width), look.stroke);
+            draw.stroke(&square, look.rim(), look.stroke);
         }
     }
 

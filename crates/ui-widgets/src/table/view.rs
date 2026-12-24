@@ -13,7 +13,7 @@ use crate::display::Divider;
 use crate::list::{DropTest, ListRow, RowEvent, RowTest, RowText};
 use crate::menu::{Menu, MenuItem};
 use crate::runtime::env::Label;
-use crate::style::{ComponentStyle, FocusLook, StyleCx};
+use crate::style::{ComponentStyle, FocusLook, StyleCx, SurfaceLook};
 use craft_behavior::{ColumnKey, ItemSource, Metrics, Selection, SpanLayout};
 use egui::{Rect, Ui};
 use std::hash::Hash;
@@ -36,7 +36,7 @@ pub enum LabelChips {
     Strip,
 }
 
-/// The style of the table: the focus ring of its header cells, and no other look beyond its container's surface.
+/// The style of the table: the focus ring of its header cells, the surface an app gives it and its label column.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct TableStyle {
@@ -46,6 +46,9 @@ pub struct TableStyle {
     /// The focus ring.
     #[style(focus)]
     pub focus: FocusLook,
+    /// A surface under the whole table: a frame round it, a fill. The `metrics` padding keeps the header and the rows off a frame.
+    #[style(surface)]
+    pub surface: Option<SurfaceLook>,
     /// The width of the leading label column (`label_chip_column`): a row's chip slot and the gap after it.
     #[style(closed = "it is the rows' `sizes.icon` and `sizes.gap` of `ListRowStyle`, which are open")]
     chip_column: f32,
@@ -180,7 +183,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Component for Table<'_, K> {
     type Output = CollectionResponse<K, RowEvent>;
 
     fn style(cx: &StyleCx<'_>, _: TableStyleKey<K>) -> TableStyle {
-        TableStyle { metrics: Metrics::default(), focus: cx.focus_look(), chip_column: crate::list::chip_column_width(cx) }
+        TableStyle { metrics: Metrics::default(), focus: cx.focus_look(), surface: None, chip_column: crate::list::chip_column_width(cx) }
     }
 
     fn update(&mut self, cx: &mut Cx<'_, Self>) {

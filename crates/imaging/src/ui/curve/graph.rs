@@ -11,12 +11,12 @@ use craft_ui::contract::{
     Access, Bind, BindMut, Common, Component, Cx, DisabledLook, Edit as _, EditResponse, Focus as _, MeasureCx, Outcome, PaintUi, PartsCx,
     Pointer as _, Props as _, Remember as _, Role, WordSetCx as _,
 };
-use craft_ui::primitives::{ContentPainterCx, Draw, PaintShape, StrokeWidth};
+use craft_ui::primitives::{ContentPainterCx, Draw, HandleShape, PaintShape, StrokeWidth};
 use craft_ui::runtime::access::Name;
 use craft_ui::runtime::env::Label;
 use craft_ui::runtime::focus::{ActivateKeys, KeyUse};
-use craft_ui::style::{ComponentStyle, DataChannel, DataColor, FocusLook, Mix as _, RuleKind, StyleColor, StyleCx};
-use egui::{Color32, CornerRadius, Pos2, Rect, Response, Vec2, pos2, vec2};
+use craft_ui::style::{ComponentStyle, DataChannel, DataColor, FocusLook, Mix as _, RuleKind, RuleLook, StyleColor, StyleCx};
+use egui::{Color32, Pos2, Rect, Response, Vec2, pos2, vec2};
 use std::ops::Deref;
 use std::rc::Rc;
 
@@ -144,8 +144,7 @@ impl Map {
     }
 }
 
-/// The look of a plot: the frame, the histogram inks, the diagonal and the curves per channel; the quarter grid is
-/// divider rules. The graph, the preview and the contour thumbnails have one.
+/// The look of a plot: the frame, the histogram inks, the grid, the diagonal and the curves per channel. The graph, the preview and the contour thumbnails have one.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct PlotLook {
@@ -155,6 +154,8 @@ pub struct PlotLook {
     pub inks: HistogramInks,
     /// The diagonal or the middle guide of a framed plot, and the guides through a dragged point: `line.control_edge`.
     pub baseline: StyleColor,
+    /// The quarter grid, or a fine grid of tenths: divider rules. `None` draws no grid.
+    pub grid: Option<RuleLook>,
     /// The curve in each channel's colour, in `ChannelColor::ALL` order. While another channel is edited, it draws
     /// faded towards the plot.
     pub curves: [StyleColor; ChannelColor::ALL.len()],
@@ -180,6 +181,7 @@ impl PlotLook {
             frame: PlotFrame::new(cx),
             inks: HistogramInks::new(cx),
             baseline: cx.color(colors.line.control_edge),
+            grid: Some(cx.rule(RuleKind::Divider)),
             curves: ChannelColor::ALL.map(|c| c.curve(cx)),
             luma: cx.color(colors.data.luma),
             pad: cx.tokens.space.gap.inline,
@@ -243,16 +245,16 @@ impl PlotLook {
             paint_bins(painter, area, data, HistogramLook::Backdrop, &self.inks, Default::default());
         }
         painter.with_draw(|draw| {
-            if options.fine_grid {
+            if let (true, Some(rule)) = (options.fine_grid, &self.grid) {
                 for i in 1..10 {
                     let f = i as f32 / 10.0;
                     let x = area.left() + f * area.width();
                     let y = area.top() + f * area.height();
-                    draw.rule(RuleKind::Divider, pos2(x, area.top()), pos2(x, area.bottom()));
-                    draw.rule(RuleKind::Divider, pos2(area.left(), y), pos2(area.right(), y));
+                    draw.rule_with(rule, pos2(x, area.top()), pos2(x, area.bottom()));
+                    draw.rule_with(rule, pos2(area.left(), y), pos2(area.right(), y));
                 }
-            } else {
-                quarter_rules(draw, area, true);
+            } else if let Some(rule) = &self.grid {
+                quarter_rules(draw, area, true, rule);
             }
             let ends = match domain {
                 CurveDomain::Tone => [area.left_bottom(), area.right_top()],
@@ -288,7 +290,7 @@ pub struct CurveGraphStyle {
     /// The focus ring.
     #[style(focus)]
     pub focus: FocusLook,
-    /// The plot: its frame, the histogram behind it, the diagonal and the curves in their channels' colours.
+    /// The plot: its frame, the grid, the histogram behind it, the diagonal and the curves in their channels' colours.
     pub look: PlotLook,
     /// The least side of the graph, tone bars included; between it and `most` the graph takes the room it is given.
     pub least: f32,
@@ -313,6 +315,9 @@ pub struct CurveGraphStyle {
     pub drag_off: f32,
     /// The side of a point's handle.
     pub handle: f32,
+    /// The outline of every point's handle. `None` keeps each point's own: a square corner, a round smooth point as
+    /// [`PointHandles`] says, a dot on a bare plot.
+    pub point_shape: Option<HandleShape>,
     /// The fill of a framed plot's point that is not selected: `surface.sunken`. A bare plot's points are in their
     /// curve's colour.
     pub point_fill: StyleColor,
@@ -687,6 +692,7 @@ impl Component for CurveGraph<'_> {
             hit: tokens.size.hit.target * GRAB_TARGETS,
             drag_off: tokens.size.icon.sm + tokens.space.gap.inline,
             handle: tokens.size.handle.md,
+            point_shape: None,
             point_fill: cx.color(colors.surface.sunken),
             point_edge: cx.color(colors.text.normal),
             chosen_fill: cx.color(colors.text.normal),
@@ -974,23 +980,20 @@ pub enum PointHandles {
 /// A point's handle: round for a smooth point when corners are on or the handles are round, square otherwise; the
 /// selected one filled.
 fn point(draw: &Draw<'_>, style: &CurveGraphStyle, center: Pos2, smooth: bool, selected: bool) {
-    let side = Vec2::splat(style.handle);
-    let shape = |grow: f32| match smooth {
-        true => PaintShape::Circle(center, style.handle / 2.0 + grow),
-        false => PaintShape::Rect(Rect::from_center_size(center, side + Vec2::splat(2.0 * grow)), CornerRadius::ZERO),
-    };
+    let own = if smooth { HandleShape::Circle } else { HandleShape::Square };
+    let shape = style.point_shape.unwrap_or(own).outline(center, style.handle);
     if selected {
-        draw.stroke(&shape(0.0), StrokeWidth::Thin, style.halo);
-        draw.fill(&shape(0.0), style.chosen_fill);
+        draw.stroke(&shape, StrokeWidth::Thin, style.halo);
+        draw.fill(&shape, style.chosen_fill);
     } else {
-        draw.fill(&shape(0.0), style.point_fill);
-        draw.stroke(&shape(0.0), StrokeWidth::Thin, style.point_edge);
+        draw.fill(&shape, style.point_fill);
+        draw.stroke(&shape, StrokeWidth::Thin, style.point_edge);
     }
 }
 
 /// A point of a bare plot: a dot in the curve's colour, ringed by the halo when selected.
 fn dot(draw: &Draw<'_>, style: &CurveGraphStyle, center: Pos2, color: StyleColor, selected: bool) {
-    let shape = PaintShape::Circle(center, style.handle / 2.0);
+    let shape = style.point_shape.unwrap_or(HandleShape::Circle).outline(center, style.handle);
     draw.fill(&shape, color);
     if selected {
         draw.stroke(&shape, StrokeWidth::Thin, style.halo);

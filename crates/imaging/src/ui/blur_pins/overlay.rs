@@ -11,7 +11,7 @@ use craft_ui::contract::{
     Access, Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, Focus as _, MeasureCx, Name, Numeric, Outcome, PaintUi, PartsCx,
     Pointer as _, Props as _, Remember as _, Role, WordSetCx as _,
 };
-use craft_ui::primitives::{ContentPainterCx, Draw, FocusKind, FocusRing, Marker, PaintShape, StrokeWidth, outline_with, steps};
+use craft_ui::primitives::{ContentPainterCx, Draw, FocusKind, FocusRing, HandleShape, Marker, PaintShape, StrokeWidth, outline_with, steps};
 use craft_ui::runtime::env::Label;
 use craft_ui::runtime::focus::KeyUse;
 use craft_ui::style::StyleCx;
@@ -503,6 +503,11 @@ impl Scene<'_> {
         self.draw.stroke(shape, StrokeWidth::Thin, self.style.marker.halo);
     }
 
+    /// A handle reaching `radius` from `at`: round, or of the shape the look sets.
+    fn round_handle(&self, at: Pos2, radius: f32) {
+        self.handle(&self.style.handle.outline(HandleShape::Circle, at, 2.0 * radius));
+    }
+
     /// A line or outline along `shape`: the marker's ring colour over its halo.
     fn line(&self, shape: PaintShape) {
         let marker = &self.style.marker;
@@ -560,14 +565,20 @@ fn selected(scene: &Scene<'_>, pin: &BlurPin, centre: Pos2) {
             .collect();
         scene.line(PaintShape::Path(outline));
         for (u, v) in AXIS_HANDLES {
-            scene.handle(&PaintShape::Circle(screen(iris_point(pins, pin, shape, u, v)), dot));
+            scene.round_handle(screen(iris_point(pins, pin, shape, u, v)), dot);
         }
         if pins.kind == BlurKind::Iris {
             let (u, v) = round_handle(shape);
-            let square = Rect::from_center_size(screen(iris_point(pins, pin, shape, u, v)), Vec2::splat(2.0 * dot));
-            scene.handle(&PaintShape::Rect(square, CornerRadius::from(style.round_corner)));
+            let at = screen(iris_point(pins, pin, shape, u, v));
+            let outline = match style.handle.shape {
+                None | Some(HandleShape::Square) => {
+                    PaintShape::Rect(Rect::from_center_size(at, Vec2::splat(2.0 * dot)), CornerRadius::from(style.round_corner))
+                }
+                Some(own) => own.outline(at, 2.0 * dot),
+            };
+            scene.handle(&outline);
             for (u, v) in feather_handles(shape) {
-                scene.handle(&PaintShape::Circle(screen(iris_point(pins, pin, shape, u, v)), dot + style.feather_extra));
+                scene.round_handle(screen(iris_point(pins, pin, shape, u, v)), dot + style.feather_extra);
             }
         }
     }
@@ -589,7 +600,7 @@ fn selected(scene: &Scene<'_>, pin: &BlurPin, centre: Pos2) {
             }
         }
         for sign in [1.0, -1.0] {
-            scene.handle(&PaintShape::Circle(screen(turn_handle(pins, pin, band, view, &style.reach, sign)), dot + style.turn_extra));
+            scene.round_handle(screen(turn_handle(pins, pin, band, view, &style.reach, sign)), dot + style.turn_extra);
         }
     }
     let ring = style.reach.ring;

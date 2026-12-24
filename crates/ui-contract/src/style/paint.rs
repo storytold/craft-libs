@@ -141,6 +141,10 @@ pub struct HandleLook {
     pub stroke: StyleColor,
     /// The stroke width.
     pub stroke_width: f32,
+    /// The outline of every handle drawn in this look. `None` keeps the one the component gives each point: a square
+    /// corner, a round direction end. Two marks keep their own: the round ports of a graph node, whose look is no public
+    /// field, and the cross at the start of a text on a path.
+    pub shape: Option<HandleShape>,
 }
 
 pub(crate) fn handle_look(tokens: &UiTokens, hover: super::HandleHover) -> HandleLook {
@@ -153,7 +157,7 @@ pub(crate) fn handle_look(tokens: &UiTokens, hover: super::HandleHover) -> Handl
     let fill = Stateful::new(rest)
         .off(craft_theme::States::new(rest, hovered, pressed, style_color(c.state.disabled_fill)))
         .when(craft_theme::Flags::SELECTED, style_color(c.accent.indicator));
-    HandleLook { side: tokens.size.handle.md, fill, stroke: style_color(c.overlay.handle_stroke), stroke_width: tokens.stroke.thin }
+    HandleLook { side: tokens.size.handle.md, fill, stroke: style_color(c.overlay.handle_stroke), stroke_width: tokens.stroke.thin, shape: None }
 }
 
 /// A colour marker: the mark on a colour field, wheel, disc or gradient line that shows where a colour sits. Its ring

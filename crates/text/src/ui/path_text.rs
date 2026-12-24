@@ -13,7 +13,7 @@ use craft_ui::contract::{
     Access, Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, Focus as _, MeasureCx, Name, Outcome, PaintUi, PartsCx, Pointer as _,
     Props as _, Remember as _, Role, Styled as _, WordSetCx as _,
 };
-use craft_ui::primitives::{DataWidth, Handle, PaintShape, StrokeWidth};
+use craft_ui::primitives::{Handle, HandleShape, PaintShape, StrokeWidth};
 use craft_ui::runtime::env::Label;
 use craft_ui::runtime::focus::{FocusShape, KeyUse};
 use craft_ui::style::{ComponentStyle, HandleLook, StyleColor, StyleCx};
@@ -517,9 +517,9 @@ impl Component for PathTextMarkers<'_> {
             }
         }
         if let Some((at, _)) = self.screen_at(&space.view, range.end, range.flip) {
-            let circle = PaintShape::Circle(at, radius);
+            let circle = look.outline(HandleShape::Circle, at, look.side);
             draw.fill(&circle, cx.resolve_part(MARK.at(1), &look.fill));
-            draw.stroke(&circle, DataWidth::points(look.stroke_width), look.stroke);
+            draw.stroke(&circle, look.rim(), look.stroke);
             if self.overflow {
                 Handle::plus(&draw, look, at, look.side);
             }

@@ -14,9 +14,9 @@ use craft_keymap::{Key, Mods};
 use craft_theme::Rgba;
 use craft_ui::canvas::{CanvasTool, NUDGE, NUDGE_FAR, ToolAccess, ToolAction, ToolAnchor, ToolClaims, ToolContext, ToolKey, ToolPath, ToolPointer};
 use craft_ui::canvas_controls::path_runs;
-use craft_ui::primitives::{Dashes, Draw, PaintShape, StrokeWidth, ToolIcon};
+use craft_ui::primitives::{Dashes, Draw, HandleShape, PaintShape, StrokeWidth, ToolIcon};
 use craft_ui::style::{HandleLook, StyleColor, StyleCx};
-use egui::{CornerRadius, Pos2, Rect, Vec2};
+use egui::{Pos2, Vec2};
 
 /// The side of the box a tool icon is drawn on; an icon's hotspot is in these units.
 pub(super) const ICON_BOX: f32 = 24.0;
@@ -1099,19 +1099,19 @@ impl PenTool {
         for side in [HandleSide::In, HandleSide::Out] {
             if !last.retracted(side) {
                 let at = view.to_screen(last.handle(side));
-                draw.fill(&PaintShape::Circle(at, halo_side(look) / 2.0), look.halo);
-                let end = PaintShape::Circle(at, look.handle.side / 2.0);
+                draw.fill(&look.handle.outline(HandleShape::Circle, at, halo_side(look)), look.halo);
+                let end = look.handle.outline(HandleShape::Circle, at, look.handle.side);
                 draw.fill(&end, look.handle.fill.off.rest);
-                draw.stroke(&end, StrokeWidth::Thin, look.handle.stroke);
+                draw.stroke(&end, look.handle.rim(), look.handle.stroke);
             }
         }
 
         if let Some(knot) = before {
             let at = view.to_screen(knot.out_ctrl);
-            draw.fill(&PaintShape::Circle(at, halo_side(look) / 2.0), look.halo);
-            let end = PaintShape::Circle(at, look.handle.side / 2.0);
+            draw.fill(&look.handle.outline(HandleShape::Circle, at, halo_side(look)), look.halo);
+            let end = look.handle.outline(HandleShape::Circle, at, look.handle.side);
             draw.fill(&end, look.handle.fill.off.rest);
-            draw.stroke(&end, StrokeWidth::Thin, look.handle.stroke);
+            draw.stroke(&end, look.handle.rim(), look.handle.stroke);
         }
         if let Some(pointer) = pointer
             && self.closes_at(draft, pointer, view, reach(cx))
@@ -1159,10 +1159,10 @@ fn halo_side(look: &PenStyle) -> f32 {
 }
 
 fn square(draw: &Draw<'_>, look: &PenStyle, at: Pos2, fill: StyleColor) {
-    draw.fill(&PaintShape::Rect(Rect::from_center_size(at, Vec2::splat(halo_side(look))), CornerRadius::ZERO), look.halo);
-    let shape = PaintShape::Rect(Rect::from_center_size(at, Vec2::splat(look.handle.side)), CornerRadius::ZERO);
+    draw.fill(&look.handle.outline(HandleShape::Square, at, halo_side(look)), look.halo);
+    let shape = look.handle.outline(HandleShape::Square, at, look.handle.side);
     draw.fill(&shape, fill);
-    draw.stroke(&shape, StrokeWidth::Thin, look.handle.stroke);
+    draw.stroke(&shape, look.handle.rim(), look.handle.stroke);
 }
 
 /// The first anchor filled: a press here closes the path (the pointer carries the close badge).

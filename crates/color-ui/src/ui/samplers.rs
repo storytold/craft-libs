@@ -187,8 +187,13 @@ pub struct ColorSamplerMarksStyle {
     pub halo: StyleColor,
     /// The reticle's radius, and the number's offset from its centre.
     pub radius: f32,
-    /// How far the ticks reach past the circle.
+    /// How long the ticks are.
     pub tick: f32,
+    /// The room between the circle and its ticks. The marks painted in the displayed colour have pixels of their own,
+    /// which none of these sizes change.
+    pub tick_gap: f32,
+    /// The radius of a dot at the reticle's centre; none by default.
+    pub dot: f32,
     /// The shadow's offset from the number.
     pub shadow: f32,
 }
@@ -298,6 +303,8 @@ impl Component for ColorSamplerMarks<'_> {
             halo: cx.color(tokens.color.overlay.halo),
             radius: tokens.size.handle.md,
             tick: tokens.space.gap.tight,
+            tick_gap: 0.0,
+            dot: 0.0,
             shadow: tokens.stroke.thin,
         }
     }
@@ -331,12 +338,17 @@ impl Component for ColorSamplerMarks<'_> {
                     let reticle = |width: StrokeWidth, color: StyleColor| {
                         draw.stroke(&PaintShape::Circle(at, style.radius), width, color);
                         for direction in [Vec2::X, -Vec2::X, Vec2::Y, -Vec2::Y] {
-                            let line = vec![at + direction * style.radius, at + direction * (style.radius + style.tick)];
+                            let from = style.radius + style.tick_gap.max(0.0);
+                            let line = vec![at + direction * from, at + direction * (from + style.tick)];
                             draw.stroke(&PaintShape::Path(line), width, color);
                         }
                     };
                     reticle(StrokeWidth::Medium, style.halo);
                     reticle(StrokeWidth::Hairline, style.ink);
+                    if style.dot > 0.0 {
+                        draw.fill(&PaintShape::Circle(at, style.dot + style.shadow), style.halo);
+                        draw.fill(&PaintShape::Circle(at, style.dot), style.ink);
+                    }
                     let number = (index + 1).to_string();
                     let anchor = at + vec2(style.radius, -style.radius);
                     for (offset, color) in [(Vec2::splat(style.shadow), style.halo), (Vec2::ZERO, style.ink)] {

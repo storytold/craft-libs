@@ -19,11 +19,11 @@ use craft_ui::contract::{
     Access, Common, Component, Cx, Focus as _, MeasureCx, Meta as _, Name, NoValue, Outcome, PaintUi, PartsCx, Pointer as _, Props as _,
     Remember as _, Role, Styled as _, WordSetCx as _,
 };
-use craft_ui::primitives::{DataWidth, PaintShape, Span, StrokeColor, StrokeWidth, TextRun};
+use craft_ui::primitives::{HandleShape, PaintShape, Span, StrokeColor, StrokeWidth, TextRun};
 use craft_ui::runtime::env::Label;
 use craft_ui::runtime::focus::KeyUse;
 use craft_ui::style::{ComponentStyle, DataColor, Flags, HandleLook, StyleColor, StyleCx, TypeRole};
-use egui::{CornerRadius, Pos2, Rect, Response, Vec2};
+use egui::{Pos2, Rect, Response, Vec2};
 
 /// Insert on a focused board adds one beside it, on the right.
 const INSERT: Chord = Chord::plain(Key::Insert);
@@ -711,9 +711,9 @@ impl Component for ArtboardOverlay<'_> {
         let look = &cx.style.handle;
         for (h, handle) in HANDLES.into_iter().enumerate() {
             let at = space.view.to_screen(handle_point(self.items[active].rect.abs(), handle));
-            let square = PaintShape::Rect(Rect::from_center_size(at, Vec2::splat(look.side)), CornerRadius::ZERO);
+            let square = look.outline(HandleShape::Square, at, look.side);
             draw.fill(&square, cx.resolve_part(HANDLE.at(h as u64), &look.fill));
-            draw.stroke(&square, DataWidth::points(look.stroke_width), look.stroke);
+            draw.stroke(&square, look.rim(), look.stroke);
         }
     }
 

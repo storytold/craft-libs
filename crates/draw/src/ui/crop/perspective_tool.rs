@@ -11,9 +11,9 @@ use craft_behavior::{CancelReason, CanvasView, Cursor, CursorIcon, EditEvent, Ge
 use craft_ui::canvas::{CanvasTool, CropShield, ToolAction, ToolContext, ToolKey, ToolPath, ToolPointer};
 use craft_ui::contract::{Bind, Show as _};
 use craft_ui::patterns::form_dialogs::{Param, ParamDialog, ParamKind};
-use craft_ui::primitives::{DataWidth, Draw, PaintShape, StrokeWidth};
+use craft_ui::primitives::{Draw, HandleShape, PaintShape, StrokeWidth};
 use craft_ui::runtime::env::Env;
-use egui::{CornerRadius, Pos2, Rect, Vec2};
+use egui::Pos2;
 
 use super::perspective_crop::{
     PerspectiveCropOutput, PerspectiveCropQuad, PerspectiveCropStyle, PerspectiveQuad, grid_lines, grid_steps, is_valid, ordered,
@@ -328,9 +328,9 @@ impl CanvasTool for PerspectiveCropPass<'_> {
         }
         // The preview's final corner is the pointer, even when the two-click preview repeats it.
         for corner in clicks.iter().copied().chain(preview.map(|quad| quad[3])) {
-            let shape = PaintShape::Rect(Rect::from_center_size(view.to_screen(corner), Vec2::splat(handle.side)), CornerRadius::ZERO);
+            let shape = handle.outline(HandleShape::Square, view.to_screen(corner), handle.side);
             draw.fill(&shape, handle.fill.off.rest);
-            draw.stroke(&shape, DataWidth::points(handle.stroke_width), handle.stroke);
+            draw.stroke(&shape, handle.rim(), handle.stroke);
         }
     }
 

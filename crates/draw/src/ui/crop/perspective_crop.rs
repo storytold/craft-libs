@@ -14,11 +14,11 @@ use craft_ui::contract::{
     Access, Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, Focus as _, MeasureCx, Name, Outcome, PaintUi, PartsCx, Pointer as _,
     Props as _, Remember as _, Role, Styled as _, WordSetCx as _,
 };
-use craft_ui::primitives::{DataWidth, PaintShape, StrokeWidth};
+use craft_ui::primitives::{HandleShape, PaintShape, StrokeWidth};
 use craft_ui::runtime::env::{EnvView, Label};
 use craft_ui::runtime::focus::KeyUse;
 use craft_ui::style::{ComponentStyle, DataColor, HandleLook, StyleColor, StyleCx};
-use egui::{CornerRadius, Pos2, Rect, Response, Vec2};
+use egui::{Pos2, Rect, Response, Vec2};
 
 use super::words::CropWords;
 
@@ -704,15 +704,15 @@ impl Component for PerspectiveCropQuad<'_> {
         draw.stroke(&outline, StrokeWidth::Medium, if valid { style.line } else { style.invalid });
         let look = &style.handle;
         for (at, corner) in screen.into_iter().enumerate() {
-            let square = PaintShape::Rect(Rect::from_center_size(corner, Vec2::splat(look.side)), CornerRadius::ZERO);
+            let square = look.outline(HandleShape::Square, corner, look.side);
             draw.fill(&square, cx.resolve_part(CORNER.at(at as u64), &look.fill));
-            draw.stroke(&square, DataWidth::points(look.stroke_width), look.stroke);
+            draw.stroke(&square, look.rim(), look.stroke);
         }
         for at in 0..CORNERS {
             let mid = view.to_screen(edge_mid(&quad, at as usize));
-            let square = PaintShape::Rect(Rect::from_center_size(mid, Vec2::splat(look.side)), CornerRadius::ZERO);
+            let square = look.outline(HandleShape::Square, mid, look.side);
             draw.fill(&square, cx.resolve_part(EDGE.at(at), &look.fill));
-            draw.stroke(&square, DataWidth::points(look.stroke_width), look.stroke);
+            draw.stroke(&square, look.rim(), look.stroke);
         }
     }
 

@@ -8,7 +8,7 @@ use crate::contract::{
     Props as _, Role, RowState, SelectMode, Sizing,
 };
 use crate::runtime::env::Label;
-use crate::style::{ComponentStyle, FocusLook, StyleCx};
+use crate::style::{ComponentStyle, FocusLook, StyleCx, SurfaceLook};
 use craft_behavior::{DisplayOrder, ItemSource, Metrics, RowAt, SelectionChange, SelectionModel, SpanLayout};
 use craft_i18n::Format;
 use std::borrow::Cow;
@@ -112,7 +112,7 @@ pub fn undo_count(events: &[CollectionEvent<usize, RowEvent>]) -> Option<usize> 
     })
 }
 
-/// The style of the undo list: the focus ring around the whole list, and no other look of its own.
+/// The style of the undo list: the focus ring around the whole list, and the surface an app gives it.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct UndoListStyle {
@@ -122,6 +122,9 @@ pub struct UndoListStyle {
     /// The focus ring.
     #[style(focus)]
     pub focus: FocusLook,
+    /// A surface under the whole list: a frame round it, a fill. The `metrics` padding keeps the rows off a frame.
+    #[style(surface)]
+    pub surface: Option<SurfaceLook>,
 }
 
 /// The undo list: one Tab stop, arrows mark rows through the row, Enter or a click picks it. Every row is as high as one
@@ -160,7 +163,7 @@ impl Component for UndoList<'_> {
     type Output = CollectionResponse<usize, RowEvent>;
 
     fn style(cx: &StyleCx<'_>, _: UndoListStyleKey) -> UndoListStyle {
-        UndoListStyle { metrics: Metrics::default(), focus: cx.focus_look() }
+        UndoListStyle { metrics: Metrics::default(), focus: cx.focus_look(), surface: None }
     }
 
     fn finish(self, mut cx: Cx<'_, Self>) -> Self::Output {

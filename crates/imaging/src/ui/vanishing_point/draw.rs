@@ -1,11 +1,11 @@
 //! Vanishing Point's drawing: planes, grids, nodes, the pending corners and the stamp.
 
-use egui::{CornerRadius, Pos2, Rect, Vec2};
+use egui::{Pos2, Vec2};
 
 use craft_behavior::CanvasView;
 use craft_behavior::geometry::quad::Homography;
 use craft_behavior::kurbo::Point;
-use craft_ui::primitives::{Draw, PaintShape, StrokeWidth};
+use craft_ui::primitives::{Draw, HandleShape, PaintShape, StrokeWidth};
 use craft_ui::style::StyleColor;
 
 use super::VanishingTool;
@@ -121,10 +121,10 @@ pub(super) fn paint(
         let (color, _) = color_of(snap.checks[i]);
         let nodes = plane.corners.iter().copied().map(|c| (c, true)).chain(plane.edge_nodes().into_iter().map(|c| (c, false)));
         for (at, (centre, corner)) in nodes.enumerate() {
-            let square = PaintShape::Rect(Rect::from_center_size(screen(centre), Vec2::splat(style.handle.side)), CornerRadius::ZERO);
+            let square = style.handle.outline(HandleShape::Square, screen(centre), style.handle.side);
             let index = if corner { at } else { at - 4 };
             draw.fill(&square, node(i, index, corner));
-            draw.stroke(&square, StrokeWidth::Thin, color);
+            draw.stroke(&square, style.handle.rim(), color);
         }
     }
 
@@ -136,7 +136,7 @@ pub(super) fn paint(
         }
         draw.stroke(&PaintShape::Path(points.clone()), StrokeWidth::Thin, style.valid);
         for c in points.iter().take(corners) {
-            let square = PaintShape::Rect(Rect::from_center_size(*c, Vec2::splat(style.handle.side)), CornerRadius::ZERO);
+            let square = style.handle.outline(HandleShape::Square, *c, style.handle.side);
             draw.fill(&square, style.valid);
         }
     }

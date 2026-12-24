@@ -271,6 +271,8 @@ pub struct OutlineStyle {
     pub gap: f32,
     /// The line colour of a selection outline given a tone: the tone's ink.
     pub tone: Option<StyleColor>,
+    /// Where the hover line of a rectangle lies. `None` keeps the outline's own ([`HoverOutline::rect_line`]).
+    pub rect_line: Option<HoverRectLine>,
 }
 
 fn outline_style(cx: &StyleCx<'_>, tone: Option<Tone>) -> OutlineStyle {
@@ -286,6 +288,7 @@ fn outline_style(cx: &StyleCx<'_>, tone: Option<Tone>) -> OutlineStyle {
         dash: stroke.dash,
         gap: stroke.dash_gap,
         tone: tone.map(|t| cx.tone(t)),
+        rect_line: None,
     }
 }
 
@@ -530,7 +533,7 @@ impl Component for HoverOutline {
         let painter = ui.content_painter(cx);
         let style = &cx.style;
         match (shape, self.color, cx.resolved.enabled) {
-            (HoverShape::Rect(rect), _, _) if self.rect_line == HoverRectLine::EdgePixels => {
+            (HoverShape::Rect(rect), _, _) if style.rect_line.unwrap_or(self.rect_line) == HoverRectLine::EdgePixels => {
                 let (line, width) = edge_pixel_line(&view, *rect, cx.ctx.pixels_per_point());
                 let color = self.color.map_or(style.line.egui(), |color| color.0);
                 painter.painter.add(Shape::closed_line(view.quad(line).to_vec(), Stroke::new(width, color)));

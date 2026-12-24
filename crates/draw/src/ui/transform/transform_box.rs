@@ -18,11 +18,11 @@ use craft_ui::contract::{
     Access, Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, Focus as _, MeasureCx, Name, Outcome, PaintUi, PartsCx, Pointer as _,
     Props as _, Remember as _, Role, Styled as _, WordSetCx as _, style_of,
 };
-use craft_ui::primitives::{DataWidth, Draw, Handle, PaintShape, StrokeColor, StrokeWidth};
+use craft_ui::primitives::{Draw, Handle, HandleShape, PaintShape, StrokeColor, StrokeWidth};
 use craft_ui::runtime::env::{Label, UnitKind};
 use craft_ui::runtime::focus::{FocusShape, KeyUse};
 use craft_ui::style::{ComponentStyle, DataColor, HandleLook, StyleColor, StyleCx};
-use egui::{CornerRadius, Pos2, Rect, Response, Vec2};
+use egui::{Pos2, Rect, Response, Vec2};
 use std::any::Any;
 use std::sync::Arc;
 
@@ -1652,13 +1652,11 @@ impl TransformBox<'_> {
         }
     }
 
-    /// The shape of a handle of `side` at `at`: a square, or a circle of that diameter in the document look.
-    fn handle_shape(&self, at: Pos2, side: f32) -> PaintShape {
-        if self.look != BoxLook::Standard {
-            PaintShape::Circle(at, side / 2.0)
-        } else {
-            PaintShape::Rect(Rect::from_center_size(at, Vec2::splat(side)), CornerRadius::ZERO)
-        }
+    /// The outline of a handle of `side` at `at`: the handle look's shape, else a square, or a circle of that diameter
+    /// in the document look.
+    fn handle_shape(&self, style: &TransformBoxStyle, at: Pos2, side: f32) -> PaintShape {
+        let own = if self.look == BoxLook::Standard { HandleShape::Square } else { HandleShape::Circle };
+        self.handle_look(style).outline(own, at, side)
     }
 
     /// The square of handle `part` at `at` on the screen, filled as the part's state shows when the rules let it take a
@@ -1670,7 +1668,7 @@ impl TransformBox<'_> {
             _ => self.side_of_handles(cx.style),
         };
         let side = if enlarged { side * OVERFLOW_IN_HANDLES } else { side };
-        let shape = self.handle_shape(at, side);
+        let shape = self.handle_shape(cx.style, at, side);
         self.paint_handle_shape(draw, cx, shape.clone(), self.rules.allows(part).then(|| BOX.at(part.index())));
         if !enlarged {
             return;
@@ -1696,7 +1694,7 @@ impl TransformBox<'_> {
             paint_frame(draw, style, self.ink(style.line), corners);
             for k in 0..4 {
                 let middle = corners[k].lerp(corners[(k + 1) % 4], 0.5);
-                self.paint_handle_shape(draw, cx, self.handle_shape(middle, self.side_of_handles(style)), None);
+                self.paint_handle_shape(draw, cx, self.handle_shape(style, middle, self.side_of_handles(style)), None);
             }
         }
         for (part, end) in line.end_parts() {
@@ -1706,7 +1704,7 @@ impl TransformBox<'_> {
             self.paint_handle_shape(
                 draw,
                 cx,
-                self.handle_shape(self.handle_on_screen(view, style, at), self.side_of_handles(style)),
+                self.handle_shape(style, self.handle_on_screen(view, style, at), self.side_of_handles(style)),
                 Some(LINE_END.at(end.index())),
             );
         }
@@ -1724,7 +1722,7 @@ impl TransformBox<'_> {
         let style = cx.style;
         let shared = |color: StyleColor| if self.look != BoxLook::Standard && color == style.own_neutral { style.neutral } else { color };
         draw.fill(&square, shared(fill));
-        draw.stroke(&square, DataWidth::points(look.stroke_width), self.ink(shared(look.stroke)));
+        draw.stroke(&square, look.rim(), self.ink(shared(look.stroke)));
     }
 
     /// The handle of this look.
@@ -1750,28 +1748,30 @@ impl TransformBox<'_> {
     }
 
     /// The rotate handle of [`RotateZone::Handle`] on the box whose corners are `quad` on the screen: its stem from the
-    /// middle of side 0 and the round knob at its end, filled as the handle's state shows. The standard look draws the
-    /// stem over its halo; the document look draws a thin stem and a circular arrow in the knob.
+    /// middle of side 0 and the knob at its end, round unless the look sets a shape and filled as the handle's state
+    /// shows. The standard look draws the stem over its halo; the document look draws a thin stem and a circular arrow in
+    /// the knob.
     fn paint_rotate_handle(&self, draw: &Draw<'_>, cx: &Cx<'_, Self>, quad: &[Pos2; 4]) {
         let style = cx.style;
         let (base, knob) = rotate_handle(quad, style.rotate_stem);
         let stem = PaintShape::Path(vec![base, knob]);
         let look = &style.handle;
         let radius = self.radius_of_rotate_handle(style);
+        let shape = self.handle_look(style).outline(HandleShape::Circle, knob, 2.0 * radius);
         let fill = cx.resolve_part(ROTATE_HANDLE.at(0), &look.fill);
         if self.look == BoxLook::Standard {
             draw.stroke(&stem, StrokeWidth::Thick, style.halo);
             draw.stroke(&stem, StrokeWidth::Medium, self.ink(style.line));
-            let circle = PaintShape::Circle(knob, radius);
-            draw.fill(&circle, fill);
-            draw.stroke(&circle, DataWidth::points(look.stroke_width), self.ink(look.stroke));
+            draw.fill(&shape, fill);
+            draw.stroke(&shape, look.rim(), self.ink(look.stroke));
             return;
         }
-        // The stem stops at the knob's edge.
+        // The stem stops at the knob's edge, or inside it: the fill covers its end.
+        let edge = if matches!(shape, PaintShape::Polygon(_)) { radius * std::f32::consts::FRAC_1_SQRT_2 } else { radius };
         let reach = (knob - base).length();
-        let foot = if reach > radius { base + (knob - base) * ((reach - radius) / reach) } else { base };
+        let foot = if reach > edge { base + (knob - base) * ((reach - edge) / reach) } else { base };
         draw.stroke(&PaintShape::Path(vec![base, foot]), StrokeWidth::Thin, self.ink(style.neutral));
-        draw.fill(&PaintShape::Circle(knob, radius), fill);
+        draw.fill(&shape, fill);
         let arc = radius * ROTATE_ARC_IN_KNOB;
         let points = (0..=ROTATE_ARC_STEPS)
             .map(|step| {

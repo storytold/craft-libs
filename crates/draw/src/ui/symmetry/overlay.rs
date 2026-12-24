@@ -6,10 +6,10 @@ use craft_behavior::kurbo::Size;
 use craft_behavior::{Input, Metrics};
 use craft_ui::canvas::canvas_space;
 use craft_ui::contract::{Access, Common, Component, Cx, MeasureCx, PaintUi, Props as _, Role, Styled as _};
-use craft_ui::primitives::{DataWidth, PaintShape, StrokeWidth};
+use craft_ui::primitives::{HandleShape, PaintShape, StrokeWidth};
 use craft_ui::runtime::env::Label;
 use craft_ui::style::{ComponentStyle, HandleLook, StyleColor, StyleCx};
-use egui::{CornerRadius, Pos2, Rect, Response, Vec2};
+use egui::{Pos2, Response, Vec2};
 
 /// The style of the symmetry guides: the line colour of the overlay tokens and the look of the centre and rotation
 /// handle marks.
@@ -91,11 +91,11 @@ impl Component for SymmetryOverlay<'_> {
             let handle = space.view.to_screen(self.symmetry.rotation_handle(self.page, HANDLE_SHARE));
             draw.stroke(&PaintShape::Path(vec![centre, handle]), StrokeWidth::Thin, style.line);
             let look = &style.handle;
-            let square = PaintShape::Rect(Rect::from_center_size(centre, Vec2::splat(look.side)), CornerRadius::ZERO);
-            let round = PaintShape::Circle(handle, look.side / 2.0);
+            let square = look.outline(HandleShape::Square, centre, look.side);
+            let round = look.outline(HandleShape::Circle, handle, look.side);
             for mark in [square, round] {
                 draw.fill(&mark, cx.resolve(&look.fill));
-                draw.stroke(&mark, DataWidth::points(look.stroke_width), look.stroke);
+                draw.stroke(&mark, look.rim(), look.stroke);
             }
         });
     }

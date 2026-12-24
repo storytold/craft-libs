@@ -16,7 +16,7 @@ use craft_ui::contract::{
 use craft_ui::primitives::{IconSpec, TextRun};
 use craft_ui::runtime::env::Label;
 use craft_ui::runtime::focus::{ActivateKeys, KeepKeys, KeyUse};
-use craft_ui::style::{ComponentStyle, FocusLook, IconLook, StyleColor, StyleCx, TextLook};
+use craft_ui::style::{ComponentStyle, FocusLook, IconLook, RuleKind, RuleLook, StyleColor, StyleCx, TextLook};
 use egui::{Color32, Pos2, Rect, Response, Vec2};
 
 /// The alpha (0..=255) of the band over a histogram's selected range, on `accent.indicator`: 35 %.
@@ -101,6 +101,9 @@ pub struct HistogramStyle {
     pub selection: Color32,
     /// The transfer line: `accent.indicator`.
     pub transfer: Color32,
+    /// The rules at a quarter, a half and three quarters of the width, under the bars: divider rules with
+    /// [`QuarterGuides::Lines`] and [`QuarterGuides::Labelled`], else none.
+    pub quarter_rule: Option<RuleLook>,
     /// The colour of the quarter guides' labels: `text.muted`.
     pub guide_label: StyleColor,
     /// The height of the label row under the plot: a control's with [`QuarterGuides::Labelled`], which a higher line of the
@@ -403,6 +406,7 @@ impl Component for Histogram<'_> {
             inks,
             selection: accent,
             transfer: super::data::color32(colors.accent.indicator),
+            quarter_rule: (key.guides != QuarterGuides::None).then(|| cx.rule(RuleKind::Divider)),
             guide_label: cx.color(colors.text.muted),
             label_row,
             scrim: super::data::color32(colors.surface.scrim),
@@ -620,8 +624,8 @@ impl Component for Histogram<'_> {
         let painter = ui.content_painter(cx);
         let frame = if self.ribbons { style.frame.on(style.inks.scope()) } else { style.frame };
         paint_frame(&painter, rect, &frame, false);
-        if self.guides != QuarterGuides::None {
-            painter.with_draw(|draw| quarter_rules(draw, rect, false));
+        if let Some(rule) = &style.quarter_rule {
+            painter.with_draw(|draw| quarter_rules(draw, rect, false, rule));
         }
         if bins > 0 {
             // The unused levels lie under the series, the clipped ones over it.
