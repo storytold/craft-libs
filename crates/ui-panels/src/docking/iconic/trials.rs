@@ -759,14 +759,15 @@ fn a_panel_can_ask_for_the_width_its_flyout_opens_with() {
     let wide = column + 80.0;
     assert!(near(width_of("Swatches", Some(wide), None), wide), "the flyout opens as wide as its panel asks");
     assert!(near(width_of("Brushes", Some(wide), None), column), "the other panel of the group keeps the column's width");
-    let over = column + 30.0;
+    // Asks and gifts on either side of the column's width, and a width under every least.
+    let (over, narrower, narrowest, tiny) = (column + 30.0, column - 20.0, column - 60.0, LEAST / 2.0);
     assert!(near(width_at("Brushes", Some(wide), None, over), column), "nor does the asking panel's least width widen it");
-    assert!(near(width_at("Swatches", Some(over - 10.0), None, over), over), "a panel's least width holds in its own flyout");
-    let capped = SizeLimits::at_most(Vec2::new(column - 20.0, SCREEN.y));
-    assert!(near(width_in("Brushes", Some(column - 60.0), None, capped), column - 20.0), "a panel's most width still caps the column's");
-    assert!(near(width_of("Swatches", Some(column - 40.0), None), column), "a narrower ask leaves the column's width");
-    assert!(near(width_of("Swatches", Some(wide), Some(column + 30.0)), column + 30.0), "the width the user gave wins");
-    assert!(near(width_of("Swatches", Some(wide), Some(1.0)), LEAST), "a width given stays at least the panel's least");
+    assert!(near(width_at("Swatches", Some(column), None, over), over), "a panel's least width holds in its own flyout");
+    let capped = SizeLimits::at_most(Vec2::new(narrower, SCREEN.y));
+    assert!(near(width_in("Brushes", Some(narrowest), None, capped), narrower), "a panel's most width still caps the column's");
+    assert!(near(width_of("Swatches", Some(narrower), None), column), "a narrower ask leaves the column's width");
+    assert!(near(width_of("Swatches", Some(wide), Some(over)), over), "the width the user gave wins");
+    assert!(near(width_of("Swatches", Some(wide), Some(tiny)), LEAST), "a width given stays at least the panel's least");
     assert!(near(width_of("Swatches", Some(f32::NAN), None), column), "no width asks for nothing");
 }
 
