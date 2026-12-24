@@ -5,6 +5,7 @@
 //! its bounding box. Samples are spaced by distance so pointer speed does not bias the fit.
 //! A zig-zag stroke with several reversals is a scribble (the Shaper deletes what it covers).
 
+use crate::edge::segment_distance as dist_to_segment;
 use crate::{Affine, Point, Rect, Vec2};
 
 /// What the Shaper recognised.
@@ -42,16 +43,6 @@ fn bbox(pts: impl Iterator<Item = Point>) -> Rect {
 
 fn path_len(pts: &[Point]) -> f64 {
     pts.windows(2).map(|w| w[0].distance(w[1])).sum()
-}
-
-fn dist_to_segment(p: Point, a: Point, b: Point) -> f64 {
-    let ab = b - a;
-    let l2 = ab.hypot2();
-    if l2 < 1e-12 {
-        return p.distance(a);
-    }
-    let t = ((p - a).dot(ab) / l2).clamp(0.0, 1.0);
-    p.distance(a + ab * t)
 }
 
 /// Douglas–Peucker simplification with bounded stack use, even for noisy strokes.
