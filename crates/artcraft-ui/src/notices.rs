@@ -5,7 +5,7 @@ use craft_ui::contract::{Props as _, Show as _};
 use craft_ui::notices::NoticeAction;
 use craft_ui::runtime::access::{Politeness, announce};
 use craft_ui::runtime::env::{Env, Overrides, Word, WordRows, WordsOverride, with_env};
-use craft_ui::runtime::focus::{FocusRequest, focus_in_run, has_any};
+use craft_ui::runtime::focus::{FocusRequest, focus_in_run, has, has_any};
 use craft_ui::runtime::frame::{clock, request_repaint, request_repaint_after};
 use craft_ui::runtime::measure;
 use craft_ui::runtime::overlay::covered_by_modal;
@@ -103,6 +103,8 @@ struct Pass {
     covered: bool,
     /// Something in the window has the focus.
     focused: bool,
+    /// The notice that last had the focus still has it.
+    in_notice: bool,
 }
 
 /// The notice that had the focus.
@@ -111,6 +113,8 @@ struct Focused {
     /// The page or row that showed it.
     owner: Id,
     kind: Kind,
+    /// The notice's id.
+    id: Id,
     pass: u64,
 }
 
@@ -181,6 +185,7 @@ impl AccountNotices {
             dragging: ui.input(|input| input.pointer.any_down()),
             covered: covered_by_modal(ctx),
             focused: has_any(ctx),
+            in_notice: self.focused.is_some_and(|focused| has(ctx, focused.id)),
         };
         if measure::active(ctx) {
             return self.clone().advance(pass, account);
@@ -219,7 +224,9 @@ impl AccountNotices {
         // A new notice waits until the person lets go of what they drag.
         let kind = due.filter(|_| !pass.dragging || due == self.shown);
         let left = |focused: &mut Focused| focused.owner == owner && Some(focused.kind) != kind;
-        let notice_left = self.focused.take_if(left).is_some_and(|focused| pass.number.saturating_sub(focused.pass) <= 1);
+        // A Tab in the pass the notice leaves has already moved the focus on.
+        let stayed = !pass.focused || pass.in_notice;
+        let notice_left = self.focused.take_if(left).is_some_and(|focused| pass.number.saturating_sub(focused.pass) <= 1) && stayed;
         let credits = account.signed_in().is_some() && kind != Some(Kind::BalanceUnknown);
         let focus_lost = self.control_left(pass, account, credits) || notice_left;
         self.shown = kind;
@@ -344,7 +351,7 @@ impl AccountNotices {
             return None;
         }
         if focused.is_some() {
-            self.focused = Some(Focused { owner: step.owner, kind, pass: ctx.cumulative_pass_nr() });
+            self.focused = Some(Focused { owner: step.owner, kind, id: out.response.id, pass: ctx.cumulative_pass_nr() });
         }
         if out.dismissed || (close && out.action == Some(actions.len())) {
             self.marks[kind as usize].dismissed = true;

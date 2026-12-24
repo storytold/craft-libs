@@ -200,6 +200,16 @@ fn a_try_that_ends_the_same_way_is_announced_again() {
     assert!(said(&rig.fixture).is_empty(), "nothing has ended yet");
     rig.with(|dialog: &mut SignInDialog| dialog.set_stage(stopped));
     assert_eq!(said(&rig.fixture).iter().filter(|text| text.contains("could not reach ArtCraft")).count(), 1);
+
+    rig.wait();
+    click(&mut rig.fixture, "Try Again");
+    let stopped = SignInStage::Stopped(SignInProblem::Unreachable);
+    for stage in [SignInStage::Opening, stopped.clone()] {
+        rig.with(|dialog: &mut SignInDialog| dialog.set_stage(stage.clone()));
+    }
+    assert_eq!(said(&rig.fixture).iter().filter(|text| text.contains("could not reach ArtCraft")).count(), 1);
+    rig.with(|dialog: &mut SignInDialog| dialog.set_stage(stopped));
+    assert!(said(&rig.fixture).is_empty(), "one press makes one end news");
 }
 
 #[trial]

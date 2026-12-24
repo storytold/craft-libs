@@ -13,8 +13,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
   the computer did not remove it.
 - The notices for a balance that is not known, a sign-in that ended, a locked password storage and a sign-in from
   another Craft app show one at a time under the account and are announced once.
-- The screens take plain data and report the button pressed. A press that an automation client injected is not
-  reported.
+- The screens take plain data and report the button pressed. A press that an automation client injected asks the app for
+  nothing. It can still cancel a dialog, choose Not Me or dismiss a notice.
 
 ### craft-ui-widgets: `DetailText::spoken` and `DetailText::wraps`
 

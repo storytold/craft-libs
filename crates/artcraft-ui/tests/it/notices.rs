@@ -160,6 +160,18 @@ fn the_focus_stays_in_the_panel_of_the_notice_that_had_it() {
     assert_eq!(focused_key(rig.fixture.tree()), row.node, "the lower panel's Refresh has the focus");
 }
 
+/// The balance arrives in the frame in which the person tabs on from the notice.
+#[trial]
+fn a_tab_in_the_frame_the_notice_leaves_keeps_where_it_went() {
+    let mut rig = AccountRig::new(PAGE, unknown());
+    let refresh = find(&rig.fixture, "Refresh");
+    rig.fixture.access(AccessActionKind::Focus, &refresh).settle();
+    *rig.account.borrow_mut() = known(512);
+    key(&mut rig.fixture, Key::Tab);
+    rig.fixture.idle(2).settle();
+    assert_eq!(focused(&rig.fixture), "Buy Credits on Website");
+}
+
 /// The credits line gives way to the notice when a reading fails, with the Refresh that started it.
 #[trial]
 fn a_reading_that_fails_leaves_the_focus_of_refresh_to_the_notice() {

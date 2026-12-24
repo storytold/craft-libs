@@ -263,8 +263,9 @@ impl SignInDialog {
         if news {
             self.refocus = REFOCUS_PASSES;
         }
-        // What the person tried again is news even when it ends the same way.
-        if news || std::mem::take(&mut self.trying) {
+        // What the person tried again is news even when it ends the same way, once.
+        let tried = std::mem::take(&mut self.trying);
+        if news || tried {
             self.said_stage = false;
         }
         // The time `current` gave runs on, also while the window was not drawn.
