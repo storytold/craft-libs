@@ -19,6 +19,9 @@ const LINK: PartKey = PartKey::new("link");
 /// The access node of one row of a link's sentence.
 const LINE: PartKey = PartKey::new("line");
 
+/// The space no line breaks at.
+const NO_BREAK_SPACE: &str = "\u{a0}";
+
 /// The style of a link.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
@@ -97,6 +100,13 @@ pub struct Link {
     /// Whether the popup the link opens is open, as the host knows it.
     #[prop(into)]
     expanded: Option<bool>,
+    /// The sentence around the link reads in the muted ink, as a muted `Text` beside it does.
+    #[prop(flag)]
+    muted_sentence: bool,
+    /// The link's words stay together on one line of its sentence, for the name of a page or window. A link longer than
+    /// a line still breaks.
+    #[prop(flag)]
+    keep_together: bool,
     /// The text before and after the link when it sits in a sentence.
     sentence: Option<(Label, Label)>,
     laid: Laid,
@@ -116,14 +126,17 @@ impl Link {
             on_inverse: false,
             popup: None,
             expanded: None,
+            muted_sentence: false,
+            keep_together: false,
             sentence: None,
             laid: Laid::default(),
         }
         .label(label)
     }
 
-    /// Sets the link in a wrapped paragraph `before` + the label + `after`, in the body ink. Only the link's characters
-    /// take the pointer. It is one Tab stop, and click, Enter and Space activate it.
+    /// Sets the link in a wrapped paragraph `before` + the label + `after`, in the body ink or, with
+    /// [`muted_sentence`](Self::muted_sentence), the muted one. Only the link's characters take the pointer. It is one
+    /// Tab stop, and click, Enter and Space activate it.
     #[must_use]
     pub fn in_sentence(mut self, before: impl Into<Label>, after: impl Into<Label>) -> Self {
         self.sentence = Some((before.into(), after.into()));
@@ -140,11 +153,17 @@ impl Link {
     /// (empty stretches left out), the link always underlined. One that is not `enabled` at high contrast is not
     /// underlined.
     fn run<'a>(&self, style: &LinkStyle, enabled: bool, label: &'a str, (before, after): (&'a str, &'a str)) -> TextRun<'a> {
-        let link = Span::new(label).link();
+        let link = if self.keeps_together() { Span::new(label.replace(' ', NO_BREAK_SPACE)) } else { Span::new(label) }.link();
         let bare = !enabled && style.drops_underline;
         let link = if !bare && (style.underline || self.sentence.is_some()) { link.underline() } else { link };
-        let spans = [Span::new(before), link, Span::new(after)];
+        let around = |text: &'a str| if self.muted_sentence { Span::new(text).muted() } else { Span::new(text) };
+        let spans = [around(before), link, around(after)];
         TextRun::spans(spans.into_iter().filter(|span| span.link || !span.text.is_empty()).collect()).role(self.role).wrap(self.wrap)
+    }
+
+    /// Whether the link's spaces are drawn as no-break spaces, one character for one.
+    fn keeps_together(&self) -> bool {
+        self.keep_together && self.sentence.is_some()
     }
 
     /// Whether the link was activated this pass: on the node, or on one of its parts in a sentence.
@@ -244,6 +263,12 @@ impl Component for Link {
             });
             lines.push(LaidLine { text, positions, widths, bounds: row.translate(origin), link });
             first += count;
+        }
+        if self.keeps_together() {
+            // The names a screen reader and a test read have the words' own spaces.
+            for line in &mut lines {
+                line.text = line.text.replace(NO_BREAK_SPACE, " ");
+            }
         }
         self.laid.rtl = cx.flow.is_rtl();
         self.laid.lines = lines;

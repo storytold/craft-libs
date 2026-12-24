@@ -5,24 +5,22 @@ use super::{
     PhotometricInterpretation, Plan, Rational, ResolutionUnit, SampleFormat, SampleType, Tag, TiffColorType, TiffCompression, TiffEncoder, TiffKind,
     TiffKindBig, TiffKindStandard, TiffValue, Type, colortype, io, tiff_exif,
 };
-use std::io::Cursor;
+use crate::options::{alloc_empty, may_allocate};
+use std::io::{Cursor, Seek, SeekFrom, Write};
+use tiff::encoder::DirectoryEncoder;
 
 // ---------------------------------------------------------------------------
 // Encoding
 // ---------------------------------------------------------------------------
 
-/// Bytes written with TIFF type UNDEFINED (7), as required for ICC.
-struct Undefined<'a>(&'a [u8]);
-
-impl TiffValue for Undefined<'_> {
-    const BYTE_LEN: u8 = 1;
-    const FIELD_TYPE: Type = Type::UNDEFINED;
-    fn count(&self) -> usize {
-        self.0.len()
-    }
-    fn data(&self) -> Cow<'_, [u8]> {
-        Cow::Borrowed(self.0)
-    }
+/// Writes tag `tag` of type `ty` (one byte a value) straight from `bytes`. The encoder's own
+/// `write_tag` copies the value first, unchecked, and a layered file's layers can be larger than
+/// its picture.
+fn write_bytes_tag<W: Write + Seek, K: TiffKind>(d: &mut DirectoryEncoder<'_, W, K>, tag: Tag, ty: Type, bytes: &[u8]) -> tiff::TiffResult<()> {
+    let mut dir = tiff::Directory::empty();
+    dir.extend([(tag, d.write_entry_bytes(ty, bytes)?)]);
+    d.extend_from(&dir);
+    Ok(())
 }
 
 // Colour types with 1..=MAX_EXTRA_SAMPLES trailing extra samples (spot channels, extra alpha).
@@ -107,13 +105,54 @@ macro_rules! write_extras {
     };
 }
 
+/// `e` as the I/O error the `tiff` writer passes on; [`encode_error`] turns it back.
+fn io_error(e: CodecError) -> io::Error {
+    match e {
+        CodecError::LimitExceeded(m) => io::Error::new(io::ErrorKind::OutOfMemory, m),
+        e => io::Error::new(io::ErrorKind::InvalidInput, e.to_string()),
+    }
+}
+
+/// The error of a failed write: [`CodecError::LimitExceeded`] for a refused allocation, as every
+/// other checked allocation of this crate gives, and [`CodecError::Encode`] for the rest.
+fn encode_error(e: tiff::TiffError) -> CodecError {
+    match e {
+        tiff::TiffError::IoError(e) if e.kind() == io::ErrorKind::OutOfMemory => CodecError::LimitExceeded(e.to_string()),
+        e => CodecError::encode(F, e),
+    }
+}
+
 /// An empty buffer with room for `len` elements, allocated fallibly: a save too large for memory
 /// is an error, not an abort.
 pub(super) fn try_with_capacity<T>(len: usize) -> io::Result<Vec<T>> {
-    let mut v = Vec::new();
-    v.try_reserve_exact(len)
-        .map_err(|_| io::Error::new(io::ErrorKind::OutOfMemory, format!("cannot allocate {len} samples for the extra samples")))?;
-    Ok(v)
+    alloc_empty(len).map_err(io_error)
+}
+
+/// The TIFF being written. Its buffer grows fallibly, where a plain `Cursor<Vec<u8>>` ends the
+/// process when the system refuses the memory.
+struct Output(Cursor<Vec<u8>>);
+
+impl Write for Output {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        let end = usize::try_from(self.0.position()).ok().and_then(|at| at.checked_add(bytes.len()));
+        let buffer = self.0.get_mut();
+        let refused = || io::Error::new(io::ErrorKind::OutOfMemory, "cannot allocate the TIFF file");
+        let end = end.ok_or_else(refused)?;
+        if end > buffer.capacity() && (!may_allocate() || buffer.try_reserve(end - buffer.len()).is_err()) {
+            return Err(refused());
+        }
+        self.0.write(bytes)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Seek for Output {
+    fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
+        self.0.seek(pos)
+    }
 }
 
 /// Interleave wide samples directly, avoiding a full interleaved byte buffer.
@@ -150,16 +189,17 @@ fn interleave_wide<T, const N: usize>(img: &Image, read: impl Fn([u8; N]) -> T) 
 }
 
 /// Interleaves colour (and alpha) samples with [`Metadata::extra_samples`].
-fn interleave_extras(img: &Image) -> Result<Vec<u8>, String> {
+fn interleave_extras(img: &Image) -> io::Result<Vec<u8>> {
+    let invalid = |message| io::Error::new(io::ErrorKind::InvalidInput, message);
     let (w, h) = img.dimensions();
-    let n = (w as usize).checked_mul(h as usize).ok_or_else(|| "image size overflows".to_string())?;
+    let n = (w as usize).checked_mul(h as usize).ok_or_else(|| invalid("image size overflows"))?;
     let sb = img.sample_type().bytes();
     let ch = img.layout().channels();
     let extras = &img.meta.extra_samples;
-    let total = ch.checked_add(extras.len()).ok_or_else(|| "too many samples".to_string())?;
-    let px = total.checked_mul(sb).ok_or_else(|| "sample size overflows".to_string())?;
-    let len = n.checked_mul(px).ok_or_else(|| "image size overflows".to_string())?;
-    let mut out = try_with_capacity::<u8>(len).map_err(|e| e.to_string())?;
+    let total = ch.checked_add(extras.len()).ok_or_else(|| invalid("too many samples"))?;
+    let px = total.checked_mul(sb).ok_or_else(|| invalid("sample size overflows"))?;
+    let len = n.checked_mul(px).ok_or_else(|| invalid("image size overflows"))?;
+    let mut out = try_with_capacity::<u8>(len)?;
     out.resize(len, 0);
     let base = img.data();
     let base_px = ch.saturating_mul(sb);
@@ -167,20 +207,20 @@ fn interleave_extras(img: &Image) -> Result<Vec<u8>, String> {
         let src = i.saturating_mul(base_px);
         let dst = i.saturating_mul(px);
         let Some(s) = base.get(src..src.saturating_add(base_px)) else {
-            return Err("image buffer is shorter than its dimensions".into());
+            return Err(invalid("image buffer is shorter than its dimensions"));
         };
         let Some(d) = out.get_mut(dst..dst.saturating_add(base_px)) else {
-            return Err("extra-sample buffer is short".into());
+            return Err(invalid("extra-sample buffer is short"));
         };
         d.copy_from_slice(s);
         for (k, e) in extras.iter().enumerate() {
             let es = i.saturating_mul(sb);
             let ed = dst.saturating_add(base_px).saturating_add(k.saturating_mul(sb));
             let Some(s) = e.data.get(es..es.saturating_add(sb)) else {
-                return Err(format!("extra sample {k} is shorter than the image"));
+                return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("extra sample {k} is shorter than the image")));
             };
             let Some(d) = out.get_mut(ed..ed.saturating_add(sb)) else {
-                return Err("extra-sample buffer is short".into());
+                return Err(invalid("extra-sample buffer is short"));
             };
             d.copy_from_slice(s);
         }
@@ -189,15 +229,14 @@ fn interleave_extras(img: &Image) -> Result<Vec<u8>, String> {
 }
 
 /// Write colour, alpha, and extra samples in the TIFF's sample type.
-fn write_with_extras<K: TiffKind>(enc: &mut TiffEncoder<&mut Cursor<Vec<u8>>, K>, img: &Image, tags: &TagSet<'_>) -> tiff::TiffResult<()> {
+fn write_with_extras<K: TiffKind>(enc: &mut TiffEncoder<&mut Output, K>, img: &Image, tags: &TagSet<'_>) -> tiff::TiffResult<()> {
     use ChannelLayout as L;
     use SampleType as S;
-    let invalid_input = |e| io::Error::new(io::ErrorKind::InvalidInput, e);
     let (w, h) = img.dimensions();
     let n = img.meta.extra_samples.len();
     if img.layout().is_lab() {
-        let file = lab_file(img);
-        let bytes = || interleave_extras(&file).map_err(invalid_input);
+        let file = lab_file(img)?;
+        let bytes = || interleave_extras(&file);
         return match (file.layout(), file.sample_type()) {
             (L::Lab, S::U8) => write_extras!(n, enc, w, h, &bytes()?, tags, u8, 8, 8, 3),
             (L::Lab, _) => {
@@ -211,7 +250,7 @@ fn write_with_extras<K: TiffKind>(enc: &mut TiffEncoder<&mut Cursor<Vec<u8>>, K>
             }
         };
     }
-    let bytes = || interleave_extras(img).map_err(invalid_input);
+    let bytes = || interleave_extras(img);
     match (img.layout(), img.sample_type()) {
         (L::Gray, S::U8) => write_extras!(n, enc, w, h, &bytes()?, tags, u8, 1, 8, 1),
         (L::Gray, S::U16) => {
@@ -291,7 +330,7 @@ const TAG_NEW_SUBFILE_TYPE: u16 = 254;
 
 /// Writes one image directory. (The `tiff` encoder only compresses through `write_data`, which
 /// takes every sample at once.)
-fn write_one<C, K>(enc: &mut TiffEncoder<&mut Cursor<Vec<u8>>, K>, w: u32, h: u32, data: &[C::Inner], tags: &TagSet<'_>) -> tiff::TiffResult<()>
+fn write_one<C, K>(enc: &mut TiffEncoder<&mut Output, K>, w: u32, h: u32, data: &[C::Inner], tags: &TagSet<'_>) -> tiff::TiffResult<()>
 where
     C: TiffColorType,
     [C::Inner]: TiffValue,
@@ -308,12 +347,13 @@ where
         None => None,
     };
     let mut im = enc.new_image::<C>(w, h)?;
-    if let Some((x, y)) = tags.dpi {
-        im.resolution_unit(ResolutionUnit::Inch);
-        im.x_resolution(Rational { n: (x * 1000.0).round() as u32, d: 1000 });
-        im.y_resolution(Rational { n: (y * 1000.0).round() as u32, d: 1000 });
-    }
     let d = im.encoder();
+    if let Some((x, y)) = tags.dpi {
+        // Written as plain tags: the image encoder's own resolution setters panic on a write error.
+        d.write_tag(Tag::ResolutionUnit, ResolutionUnit::Inch.to_u16())?;
+        d.write_tag(Tag::XResolution, Rational { n: (x * 1000.0).round() as u32, d: 1000 })?;
+        d.write_tag(Tag::YResolution, Rational { n: (y * 1000.0).round() as u32, d: 1000 })?;
+    }
     if tags.reduced {
         d.write_tag(Tag::Unknown(TAG_NEW_SUBFILE_TYPE), 1u32)?;
     }
@@ -321,10 +361,10 @@ where
         d.write_tag(Tag::ExtraSamples, tags.extra_samples)?;
     }
     if let Some(icc) = tags.icc {
-        d.write_tag(Tag::IccProfile, Undefined(icc))?;
+        write_bytes_tag(d, Tag::IccProfile, Type::UNDEFINED, icc)?;
     }
     if let Some(xmp) = tags.xmp {
-        d.write_tag(Tag::Unknown(TAG_XMP), xmp)?;
+        write_bytes_tag(d, Tag::Unknown(TAG_XMP), Type::BYTE, xmp)?;
     }
     for (tag, s) in &tags.text {
         d.write_tag(*tag, *s)?;
@@ -341,86 +381,77 @@ where
         d.write_tag(Tag::Unknown(tiff_exif::TAG_GPS_IFD), at)?;
     }
     if let Some(r) = tags.photoshop_resources {
-        d.write_tag(Tag::Unknown(TAG_PHOTOSHOP), r)?;
+        write_bytes_tag(d, Tag::Unknown(TAG_PHOTOSHOP), Type::BYTE, r)?;
     }
     if let Some(l) = tags.photoshop_layers {
-        d.write_tag(Tag::Unknown(TAG_IMAGE_SOURCE_DATA), Undefined(l))?;
+        write_bytes_tag(d, Tag::Unknown(TAG_IMAGE_SOURCE_DATA), Type::UNDEFINED, l)?;
     }
     im.write_data(data)
 }
 
 /// A Lab image as CIELab stores it: a* and b* signed, 8 or 16 bits (CIELab has no float form:
 /// 32-bit Lab is written with 16 bits). Extra samples follow the new sample type.
-fn lab_file(img: &Image) -> Image {
+fn lab_file(img: &Image) -> io::Result<Image> {
     let sample = if img.sample_type() == SampleType::U8 { SampleType::U8 } else { SampleType::U16 };
-    // `convert` brings the extra samples to the new sample type with the image.
-    let mut file = img.convert(img.layout(), sample);
+    // `try_convert` brings the extra samples to the new sample type with the image.
+    let mut file = img.try_convert(img.layout(), sample).map_err(io_error)?;
     let channels = file.layout().channels();
     convert_ab(file.data_mut(), channels, sample, true, true);
-    file
+    Ok(file)
 }
 
 /// `bytes` as native-endian samples of `T`, borrowed when the buffer is aligned for `T` and copied
-/// through `copy` when it is not. The `tiff` writer writes samples in the native byte order and
-/// declares it in the file header, so the borrowed samples give the same bytes as the copy and no
-/// whole-frame copy is needed on the aligned path.
-fn cast_or_copy<T: bytemuck::Pod>(bytes: &[u8], copy: impl FnOnce() -> Vec<T>) -> Cow<'_, [T]> {
-    match bytemuck::try_cast_slice(bytes) {
-        Ok(samples) => Cow::Borrowed(samples),
-        Err(_) => Cow::Owned(copy()),
+/// through `read`, into a buffer allocated fallibly, when it is not. The `tiff` writer writes
+/// samples in the native byte order and declares it in the file header, so the borrowed samples
+/// give the same bytes as the copy and no whole-frame copy is needed on the aligned path.
+fn cast_or_copy<T: bytemuck::Pod, const N: usize>(bytes: &[u8], read: impl Fn([u8; N]) -> T) -> io::Result<Cow<'_, [T]>> {
+    if let Ok(samples) = bytemuck::try_cast_slice(bytes) {
+        return Ok(Cow::Borrowed(samples));
     }
-}
-
-/// The `u16` samples of `img`: borrowed when its buffer is aligned, copied otherwise.
-fn u16_samples(img: &Image) -> Cow<'_, [u16]> {
-    let copy = || img.to_u16_samples().unwrap_or_default();
-    if img.sample_type() == SampleType::U16 { cast_or_copy(img.data(), copy) } else { Cow::Owned(copy()) }
-}
-
-/// The `f32` samples of `img`: borrowed when its buffer is aligned, copied otherwise.
-fn f32_samples(img: &Image) -> Cow<'_, [f32]> {
-    let copy = || img.to_f32_samples().unwrap_or_default();
-    if img.sample_type() == SampleType::F32 { cast_or_copy(img.data(), copy) } else { Cow::Owned(copy()) }
+    let samples = bytes.as_chunks::<N>().0;
+    let mut copy = try_with_capacity(samples.len())?;
+    copy.extend(samples.iter().copied().map(read));
+    Ok(Cow::Owned(copy))
 }
 
 /// Writes the image with the colour type matching its layout and sample type.
-fn write_image<K: TiffKind>(enc: &mut TiffEncoder<&mut Cursor<Vec<u8>>, K>, img: &Image, tags: &TagSet<'_>) -> tiff::TiffResult<()> {
+fn write_image<K: TiffKind>(enc: &mut TiffEncoder<&mut Output, K>, img: &Image, tags: &TagSet<'_>) -> tiff::TiffResult<()> {
     use ChannelLayout as L;
     use SampleType as S;
     if !img.meta.extra_samples.is_empty() {
         return write_with_extras::<K>(enc, img, tags);
     }
     let (w, h) = img.dimensions();
-    let u16s = || u16_samples(img);
-    let f32s = || f32_samples(img);
     let d8 = img.data();
+    let u16s = || cast_or_copy(d8, u16::from_ne_bytes);
+    let f32s = || cast_or_copy(d8, f32::from_ne_bytes);
     match (img.layout(), img.sample_type()) {
         (L::Gray, S::U8) => write_one::<colortype::Gray8, K>(enc, w, h, d8, tags),
-        (L::Gray, S::U16) => write_one::<colortype::Gray16, K>(enc, w, h, &u16s(), tags),
-        (L::Gray, S::F32) => write_one::<colortype::Gray32Float, K>(enc, w, h, &f32s(), tags),
+        (L::Gray, S::U16) => write_one::<colortype::Gray16, K>(enc, w, h, &u16s()?, tags),
+        (L::Gray, S::F32) => write_one::<colortype::Gray32Float, K>(enc, w, h, &f32s()?, tags),
         (L::GrayA, S::U8) => write_one::<GrayA8, K>(enc, w, h, d8, tags),
-        (L::GrayA, S::U16) => write_one::<GrayA16, K>(enc, w, h, &u16s(), tags),
-        (L::GrayA, S::F32) => write_one::<GrayA32F, K>(enc, w, h, &f32s(), tags),
+        (L::GrayA, S::U16) => write_one::<GrayA16, K>(enc, w, h, &u16s()?, tags),
+        (L::GrayA, S::F32) => write_one::<GrayA32F, K>(enc, w, h, &f32s()?, tags),
         (L::Rgb, S::U8) => write_one::<colortype::RGB8, K>(enc, w, h, d8, tags),
-        (L::Rgb, S::U16) => write_one::<colortype::RGB16, K>(enc, w, h, &u16s(), tags),
-        (L::Rgb, S::F32) => write_one::<colortype::RGB32Float, K>(enc, w, h, &f32s(), tags),
+        (L::Rgb, S::U16) => write_one::<colortype::RGB16, K>(enc, w, h, &u16s()?, tags),
+        (L::Rgb, S::F32) => write_one::<colortype::RGB32Float, K>(enc, w, h, &f32s()?, tags),
         (L::Rgba, S::U8) => write_one::<colortype::RGBA8, K>(enc, w, h, d8, tags),
-        (L::Rgba, S::U16) => write_one::<colortype::RGBA16, K>(enc, w, h, &u16s(), tags),
-        (L::Rgba, S::F32) => write_one::<colortype::RGBA32Float, K>(enc, w, h, &f32s(), tags),
+        (L::Rgba, S::U16) => write_one::<colortype::RGBA16, K>(enc, w, h, &u16s()?, tags),
+        (L::Rgba, S::F32) => write_one::<colortype::RGBA32Float, K>(enc, w, h, &f32s()?, tags),
         (L::Cmyk, S::U8) => write_one::<colortype::CMYK8, K>(enc, w, h, d8, tags),
-        (L::Cmyk, S::U16) => write_one::<colortype::CMYK16, K>(enc, w, h, &u16s(), tags),
-        (L::Cmyk, S::F32) => write_one::<colortype::CMYK32Float, K>(enc, w, h, &f32s(), tags),
+        (L::Cmyk, S::U16) => write_one::<colortype::CMYK16, K>(enc, w, h, &u16s()?, tags),
+        (L::Cmyk, S::F32) => write_one::<colortype::CMYK32Float, K>(enc, w, h, &f32s()?, tags),
         (L::CmykA, S::U8) => write_one::<colortype::CMYKA8, K>(enc, w, h, d8, tags),
-        (L::CmykA, S::U16) => write_one::<CmykA16, K>(enc, w, h, &u16s(), tags),
-        (L::CmykA, S::F32) => write_one::<CmykA32F, K>(enc, w, h, &f32s(), tags),
+        (L::CmykA, S::U16) => write_one::<CmykA16, K>(enc, w, h, &u16s()?, tags),
+        (L::CmykA, S::F32) => write_one::<CmykA32F, K>(enc, w, h, &f32s()?, tags),
         (L::Lab | L::LabA, _) => {
-            let file = lab_file(img);
-            let u16s = || u16_samples(&file);
+            let file = lab_file(img)?;
+            let u16s = || cast_or_copy(file.data(), u16::from_ne_bytes);
             match (file.layout(), file.sample_type()) {
                 (L::Lab, S::U8) => write_one::<Lab8, K>(enc, w, h, file.data(), tags),
-                (L::Lab, _) => write_one::<Lab16, K>(enc, w, h, &u16s(), tags),
+                (L::Lab, _) => write_one::<Lab16, K>(enc, w, h, &u16s()?, tags),
                 (_, S::U8) => write_one::<LabA8, K>(enc, w, h, file.data(), tags),
-                _ => write_one::<LabA16, K>(enc, w, h, &u16s(), tags),
+                _ => write_one::<LabA16, K>(enc, w, h, &u16s()?, tags),
             }
         }
         (l, s) => Err(io::Error::new(io::ErrorKind::InvalidInput, format!("unsupported {l:?} {s:?}")).into()),
@@ -430,7 +461,7 @@ fn write_image<K: TiffKind>(enc: &mut TiffEncoder<&mut Cursor<Vec<u8>>, K>, img:
 /// Writes the image pyramid after the full image: each level half the size of the one before
 /// (rounded up), colour and alpha only, until the longer side is at most
 /// [`crate::TIFF_PYRAMID_MIN`]. An image already that small gets no levels.
-fn write_pyramid<K: TiffKind>(enc: &mut TiffEncoder<&mut Cursor<Vec<u8>>, K>, img: &Image, tags: &TagSet<'_>) -> tiff::TiffResult<()> {
+fn write_pyramid<K: TiffKind>(enc: &mut TiffEncoder<&mut Output, K>, img: &Image, tags: &TagSet<'_>) -> tiff::TiffResult<()> {
     let mut level: Option<Image> = None;
     loop {
         let prev = level.as_ref().unwrap_or(img);
@@ -438,7 +469,7 @@ fn write_pyramid<K: TiffKind>(enc: &mut TiffEncoder<&mut Cursor<Vec<u8>>, K>, im
         if w.max(h) <= crate::TIFF_PYRAMID_MIN {
             return Ok(());
         }
-        let next = half_size(prev).map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e.to_string()))?;
+        let next = half_size(prev).map_err(io_error)?;
         write_image::<K>(enc, &next, tags)?;
         level = Some(next);
     }
@@ -586,12 +617,13 @@ pub(crate) fn encode(src: &Image, plan: Plan, opts: &EncodeOptions) -> Result<Ve
     if !cfg!(feature = "tiff") {
         return Err(CodecError::feature_missing(F, "tiff"));
     }
-    // Check the source planes before `converted`, which brings them to the plan's sample type
+    // Check the source planes before `try_converted`, which brings them to the plan's sample type
     // with the image but deliberately leaves a wrong-sized plane alone: past that point a bad
     // plane would be reinterpreted in the new width rather than rejected.
     check_extra_planes(src)?;
-    // `converted` brings the extra samples to the plan's sample type with the image.
-    encode_ready(&src.converted(plan.layout, plan.sample), opts)
+    // `try_converted` brings the extra samples to the plan's sample type with the image.
+    let img = src.try_converted(plan.layout, plan.sample)?;
+    encode_ready(&img, opts)
 }
 
 fn encode_ready(img: &Image, opts: &EncodeOptions) -> Result<Vec<u8>, CodecError> {
@@ -678,15 +710,15 @@ fn encode_ready(img: &Image, opts: &EncodeOptions) -> Result<Vec<u8>, CodecError
             // Best effort: without the room the buffer grows as before.
             let _ = out.try_reserve(usize::try_from(estimate).unwrap_or(usize::MAX));
         }
-        let mut cursor = Cursor::new(out);
+        let mut output = Output(Cursor::new(out));
         if big {
-            let mut enc = TiffEncoder::new_big(&mut cursor)?.with_compression(compression).with_predictor(predictor);
+            let mut enc = TiffEncoder::new_big(&mut output)?.with_compression(compression).with_predictor(predictor);
             write_image::<TiffKindBig>(&mut enc, img, &tags)?;
             if opts.tiff_pyramid {
                 write_pyramid::<TiffKindBig>(&mut enc, img, &level_tags)?;
             }
         } else {
-            let mut enc = TiffEncoder::new(&mut cursor)?.with_compression(compression).with_predictor(predictor);
+            let mut enc = TiffEncoder::new(&mut output)?.with_compression(compression).with_predictor(predictor);
             write_image::<TiffKindStandard>(&mut enc, img, &tags)?;
             if opts.tiff_pyramid {
                 write_pyramid::<TiffKindStandard>(&mut enc, img, &level_tags)?;
@@ -694,7 +726,7 @@ fn encode_ready(img: &Image, opts: &EncodeOptions) -> Result<Vec<u8>, CodecError
         }
         // Growth (or an estimate that was too high) can leave spare capacity: give it back
         // instead of holding it while the file is saved.
-        let mut out = cursor.into_inner();
+        let mut out = output.0.into_inner();
         if out.capacity() - out.len() > out.len() / 8 {
             out.shrink_to_fit();
         }
@@ -703,14 +735,15 @@ fn encode_ready(img: &Image, opts: &EncodeOptions) -> Result<Vec<u8>, CodecError
     let big = opts.tiff_bigtiff || estimate > CLASSIC_LIMIT;
     match write(big) {
         Ok(v) => Ok(v),
-        Err(tiff::TiffError::IntSizeError) if !big => write(true).map_err(|e| CodecError::encode(F, e)),
-        Err(e) => Err(CodecError::encode(F, e)),
+        Err(tiff::TiffError::IntSizeError) if !big => write(true).map_err(encode_error),
+        Err(e) => Err(encode_error(e)),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::options::refusal;
     #[cfg(feature = "tiff")]
     use crate::{DecodeOptions, Format, TiffCompression};
 
@@ -803,22 +836,103 @@ mod tests {
     fn a_misaligned_buffer_is_copied_and_an_aligned_one_is_borrowed() {
         let words: Vec<u16> = (0..64).map(|i| i * 997 + 3).collect();
         let aligned: &[u8] = bytemuck::cast_slice(&words);
-        let borrowed = cast_or_copy(aligned, || -> Vec<u16> { panic!("an aligned buffer is borrowed") });
+        let borrowed = cast_or_copy(aligned, |_: [u8; 2]| -> u16 { panic!("an aligned buffer is borrowed") }).unwrap();
         assert!(matches!(borrowed, Cow::Borrowed(s) if s == words));
         let shifted = &aligned[1..aligned.len() - 1];
         let read = |b: &[u8]| b.as_chunks::<2>().0.iter().map(|c| u16::from_ne_bytes(*c)).collect::<Vec<u16>>();
-        let got = cast_or_copy(shifted, || read(shifted));
+        let got = cast_or_copy(shifted, u16::from_ne_bytes).unwrap();
         assert!(matches!(got, Cow::Owned(_)), "a misaligned buffer must not be borrowed");
         assert_eq!(&*got, read(shifted).as_slice());
+        // The copy is as large as the picture: refused, it is an error.
+        let refused = refusal::after(0, || cast_or_copy(shifted, u16::from_ne_bytes).map(drop)).unwrap_err();
+        assert_eq!(refused.kind(), io::ErrorKind::OutOfMemory);
 
         let floats: Vec<f32> = (0..64).map(|i| i as f32 * 0.37 - 5.0).collect();
         let aligned: &[u8] = bytemuck::cast_slice(&floats);
-        let borrowed = cast_or_copy(aligned, || -> Vec<f32> { panic!("an aligned buffer is borrowed") });
+        let borrowed = cast_or_copy(aligned, |_: [u8; 4]| -> f32 { panic!("an aligned buffer is borrowed") }).unwrap();
         assert!(matches!(borrowed, Cow::Borrowed(s) if s == floats));
         let shifted = &aligned[1..aligned.len() - 3];
         let read = |b: &[u8]| b.as_chunks::<4>().0.iter().map(|c| f32::from_ne_bytes(*c)).collect::<Vec<f32>>();
-        let got = cast_or_copy(shifted, || read(shifted));
+        let got = cast_or_copy(shifted, f32::from_ne_bytes).unwrap();
         assert!(matches!(got, Cow::Owned(_)), "a misaligned buffer must not be borrowed");
         assert_eq!(&*got, read(shifted).as_slice());
+    }
+
+    /// The file being written grows fallibly, also when a write starts past its end, and a
+    /// write into the room it has asks for none.
+    #[test]
+    fn the_output_grows_only_when_it_must_and_reports_a_refusal() {
+        let mut output = Output(Cursor::new(Vec::with_capacity(8)));
+        refusal::after(0, || output.write_all(&[1; 8])).unwrap();
+        let refused = refusal::after(0, || output.write_all(&[2])).unwrap_err();
+        assert_eq!(refused.kind(), io::ErrorKind::OutOfMemory);
+        assert_eq!(output.0.get_ref(), &[1; 8], "a refused write leaves the file as it was");
+        output.seek(SeekFrom::Start(100)).unwrap();
+        assert!(refusal::after(0, || output.write_all(&[3])).is_err());
+        output.write_all(&[3]).unwrap();
+        assert_eq!((output.0.get_ref().len(), output.0.get_ref().last()), (101, Some(&3)));
+    }
+
+    /// The layers go to the file from the image's own buffer: a copy of them would be one more
+    /// allocation of their size, unchecked.
+    #[test]
+    fn the_photoshop_layers_are_written_without_a_copy() {
+        struct Watched<'a>(Cursor<Vec<u8>>, &'a [u8], bool);
+        impl Write for Watched<'_> {
+            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+                self.2 |= std::ptr::eq(bytes, self.1);
+                self.0.write(bytes)
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        impl Seek for Watched<'_> {
+            fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
+                self.0.seek(pos)
+            }
+        }
+        let layers = vec![7; 64];
+        let mut watched = Watched(Cursor::new(Vec::new()), &layers, false);
+        let mut enc = TiffEncoder::new(&mut watched).unwrap();
+        let mut dir = enc.extra_directory().unwrap();
+        write_bytes_tag(&mut dir, Tag::Unknown(TAG_IMAGE_SOURCE_DATA), Type::UNDEFINED, &layers).unwrap();
+        dir.finish_with_offsets().unwrap();
+        assert!(watched.2, "written from another buffer");
+    }
+
+    /// Every allocation of a TIFF export that grows with the picture can be refused, and each
+    /// refusal is `LimitExceeded`: the conversion to the file's sample type with its extra
+    /// samples and Photoshop blocks, the interleaving, the Lab copy, the pyramid levels and the
+    /// file itself.
+    #[cfg(feature = "tiff")]
+    #[test]
+    fn a_refused_allocation_is_an_error_wherever_it_happens() {
+        use ChannelLayout as L;
+        let allocations = |img: &Image, opts: &EncodeOptions| refusal::count(|| crate::encode(img, Format::Tiff, opts));
+        let opts = EncodeOptions { tiff_compression: TiffCompression::Lzw, ..EncodeOptions::default() };
+        let pyramid = EncodeOptions { tiff_pyramid: true, ..opts.clone() };
+        let sized = |layout, sample| {
+            let mut img = Image::new(300, 200, layout, sample).unwrap();
+            img.meta.dpi = Some((300.0, 300.0));
+            img
+        };
+        let plain = sized(L::Rgb, SampleType::U8);
+        let file = allocations(&plain, &opts);
+        assert!(file > 0, "the file's own buffer");
+        assert!(allocations(&plain, &pyramid) > file, "the pyramid levels");
+        assert!(allocations(&sized(L::Lab, SampleType::U8), &opts) > file, "the Lab copy");
+
+        let mut extra = plain.clone();
+        extra.meta.extra_samples = vec![crate::ExtraSample { kind: 0, data: vec![0; 300 * 200] }];
+        assert!(allocations(&extra, &opts) > file, "the interleaving");
+
+        // A half-float image is written as 32-bit float, so everything it carries is converted.
+        let half = sized(L::Rgb, SampleType::F16);
+        let converted = allocations(&half, &opts);
+        assert!(converted > file, "the conversion");
+        let mut layered = half.clone();
+        layered.meta.photoshop_layers = Some(vec![0; 64]);
+        assert!(allocations(&layered, &opts) > converted, "the Photoshop layers");
     }
 }

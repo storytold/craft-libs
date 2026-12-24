@@ -710,6 +710,33 @@ fn avi1_default_huffman_tables_restore_a_missing_dht() {
     assert!(matches!(with_avi1_default_huffman(fixture), std::borrow::Cow::Borrowed(_)));
 }
 
+/// Every buffer of the picture the system refuses, one after another, is an error with its own
+/// message: the coefficients, the samples and the output of each decode.
+#[test]
+fn a_refused_allocation_is_an_error() {
+    use super::alloc::ALLOWED;
+    let gray = |precision| arith_stream(precision, 2, 2, &coefficients(4, 1, 100), &[(0, 63, 0, 0)], 0);
+    let mut sequential = Vec::new();
+    jpeg_encoder::Encoder::new(&mut sequential, 90).encode(&[90; 16 * 16 * 3], 16, 16, jpeg_encoder::ColorType::Rgb).unwrap();
+    // The last goes band by band, with the output alone, and through the whole image when that is
+    // refused: it succeeds with one allocation.
+    for (what, stream, needed) in [("8-bit", gray(8), 3), ("12-bit", gray(12), 3), ("in bands", sequential, 1)] {
+        for shrink in 0..=1 {
+            for allowed in 0..=needed {
+                ALLOWED.set(Some(allowed));
+                let decoded =
+                    if shrink == 0 { decode(&stream, &Limits::default(), None) } else { decode_reduced(&stream, &Limits::default(), None, shrink) };
+                ALLOWED.set(None);
+                match decoded {
+                    Err(Error::LimitExceeded(m)) if allowed < needed && m.starts_with("cannot allocate ") => {}
+                    Ok(_) if allowed == needed => {}
+                    other => panic!("{what}, 1/{}, {allowed} allowed: {other:?}", 1 << shrink),
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn limits_are_checked_before_allocating() {
     let mut s = vec![0xFF, 0xD8];

@@ -344,6 +344,31 @@ fn a_card_is_as_wide_as_its_text_up_to_the_card_width() {
     assert!(long < 400.0, "a long card wraps at the card width: {long}");
 }
 
+/// A card that fills the width takes its room's width and wraps its message there, so it is no taller than its lines.
+#[trial]
+fn a_card_that_fills_the_width_wraps_at_the_room() {
+    use craft_ui::contract::Sizing;
+    let size = |message: &str, room: f32, fills: bool| {
+        let message = message.to_owned();
+        let seen = Rc::new(Cell::new(Vec2::ZERO));
+        let out = seen.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let card = Notice::new(Tone::Neutral, message.clone()).layout(NoticeLayout::Card);
+            let card = if fills { card.sizing(Sizing::FillWidth) } else { card };
+            out.set(card.show(ui).response.rect.size());
+        });
+        fixture.room(Vec2::new(room, 600.0)).settle();
+        seen.get()
+    };
+    let long = "Couldn't read the file. ".repeat(20);
+    for room in [240.0, 700.0] {
+        assert_eq!(size("No recent files", room, true).x, room, "a short message");
+        assert_eq!(size(&long, room, true).x, room, "a long message");
+    }
+    let (filled, plain) = (size(&long, 700.0, true), size(&long, 700.0, false));
+    assert!(filled.y < plain.y, "the wider card holds the message in fewer lines: {filled:?} and {plain:?}");
+}
+
 fn luminance(color: egui::Color32) -> f32 {
     f32::from(color.r()) * 0.2126 + f32::from(color.g()) * 0.7152 + f32::from(color.b()) * 0.0722
 }
@@ -751,6 +776,84 @@ fn a_card_notices_actions_are_links_unless_it_asks_for_buttons() {
     assert!(links > 0 && buttons == 0, "by default the action is a link: {links} links, {buttons} buttons");
     let (links, buttons) = card_action_faces(true);
     assert!(links == 0 && buttons > 0, "with button actions the action is a button: {links} links, {buttons} buttons");
+}
+
+/// A dismiss button makes a one-line card no higher, and stands inside it. The one-line message keeps its place.
+#[trial]
+fn a_dismiss_button_leaves_a_one_line_card_its_height() {
+    const MESSAGE: &str = "poster.png was saved.";
+    let card = |dismiss: bool| {
+        let rect = Rc::new(Cell::new(Rect::NOTHING));
+        let seen = Rc::clone(&rect);
+        let mut fixture = Fixture::new(move |ui| {
+            let notice = Notice::new(Tone::Good, MESSAGE).layout(NoticeLayout::Card);
+            seen.set(if dismiss { notice.dismiss() } else { notice }.show(ui).response.rect);
+        });
+        fixture.room(Vec2::new(600.0, 400.0)).settle();
+        let message = fixture.texts().iter().find(|painted| painted.text == MESSAGE).expect("the message").rect;
+        (rect.get(), message, fixture.by_label("Dismiss").map(|button| button.rect))
+    };
+    let ((plain, message, none), (with, message_beside, button)) = (card(false), card(true));
+    let button = button.expect("the dismiss button");
+    assert!(none.is_none());
+    assert_eq!(with.height(), plain.height(), "{with:?} and {plain:?}");
+    assert_eq!(message_beside.min.y, message.min.y);
+    assert!(with.contains_rect(button), "{button:?} inside {with:?}");
+    assert!((button.center().y - message.center().y).abs() < 1.0, "{button:?} on the line of {message:?}");
+}
+
+/// An action whose work runs keeps its words and the focus, shows a spinner, is busy to a screen reader and takes no
+/// press.
+#[trial]
+fn a_loading_action_shows_its_words_and_a_spinner_and_takes_no_press() {
+    let loading = Rc::new(Cell::new(false));
+    let taken = Rc::new(Cell::new(0_usize));
+    let (on, count) = (Rc::clone(&loading), Rc::clone(&taken));
+    let mut fixture = Fixture::new(move |ui| {
+        let action = NoticeAction::new("Refresh").loading(on.get());
+        let out = Notice::new(Tone::Warn, "The balance is not available.").layout(NoticeLayout::Card).button_actions().action(action).show(ui);
+        count.set(count.get() + usize::from(out.action.is_some()));
+    });
+    fixture.room(Vec2::new(600.0, 400.0)).settle();
+    let paths = |fixture: &mut Fixture| fixture.frame_shapes().iter().filter(|shape| matches!(shape, egui::Shape::Path(_))).count();
+    let busy = |fixture: &Fixture| fixture.tree().update().nodes.iter().any(|(_, node)| node.label() == Some("Refresh") && node.is_busy());
+    let still = paths(&mut fixture);
+    assert!(!busy(&fixture));
+    let refresh = fixture.by_label("Refresh").expect("the action");
+    fixture.click(&refresh).settle();
+    assert_eq!(taken.get(), 1);
+    let focused = fixture.key(egui::Key::Tab, egui::Modifiers::NONE).settle().focused();
+    assert!(focused.is_some(), "Tab stops on the action");
+
+    loading.set(true);
+    fixture.settle();
+    assert_eq!(fixture.focused(), focused, "the focus stays while the work starts");
+    assert_eq!(paths(&mut fixture), still + 1, "the spinner's arc");
+    assert!(busy(&fixture) && fixture.texts().iter().any(|painted| painted.text == "Refresh"), "{:?}", fixture.texts());
+    fixture.key(egui::Key::Enter, egui::Modifiers::NONE).settle();
+    assert_eq!(fixture.focused(), focused);
+    let refresh = fixture.by_label("Refresh").expect("the action at work");
+    fixture.click(&refresh).settle();
+    assert_eq!(taken.get(), 1, "neither a click nor Enter starts it again");
+}
+
+/// A card's buttons are alike, but for the one that asks to be the primary button.
+#[trial]
+fn a_cards_primary_action_is_filled_and_the_one_beside_it_is_not() {
+    let fills = |primary: bool| {
+        let mut fixture = Fixture::new(move |ui| {
+            let retry = NoticeAction::new("Try Again");
+            let retry = if primary { retry.primary() } else { retry };
+            let card = Notice::new(Tone::Warn, "The file is locked.").layout(NoticeLayout::Card).button_actions();
+            card.action(retry).action(NoticeAction::new("Skip")).show(ui);
+        });
+        fixture.room(Vec2::new(600.0, 400.0)).settle();
+        let styles = fixture.styles_of(std::any::type_name::<Button<'static>>());
+        let fills: std::collections::HashSet<_> =
+            styles.iter().filter_map(|style| style.looks.surface.as_ref()).map(|surface| format!("{:?}", surface.fill.off.rest)).collect();
+        fills.len()
+    };
+    assert_eq!((fills(false), fills(true)), (1, 2));
 }
 
 /// The rect a centred notice takes in a 600 by 400 room, with `Sizing::Fill` set or not.

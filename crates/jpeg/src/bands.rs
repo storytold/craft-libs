@@ -1,5 +1,6 @@
 //! Band-at-a-time decoding of sequential Huffman-coded 8-bit JPEG: see [`Bands`].
 
+use crate::alloc::zeroed;
 use crate::huffman::{Bits, Huffman, HuffmanScan};
 use crate::idct::{Across, Idct, blend, idct_basis, idct_basis_n, idct_block, idct_block_scaled, is_ycc, to_color, to_u8, upsample_map, ycc_to_rgb};
 use crate::parse::{Header, Tables, be16, check_frame, parse_dac, parse_dht, parse_dqt, parse_header};
@@ -592,7 +593,8 @@ impl<'b> Reader<'b> {
 /// whole-image buffers of coefficients and reconstructed samples, which cost more to fill than
 /// the decoding itself. `None` wherever the whole-image decode could give something else, which
 /// then decodes the file itself: when it would refuse the frame against `limits`, when the
-/// output and a reader's buffers together would pass `limits.max_alloc`, when the data fails at
+/// output and a reader's buffers together would pass `limits.max_alloc`, when the system refuses the
+/// output's memory (the whole-image decode asks for more, and reports it), when the data fails at
 /// its first MCU (which it refuses), or when anything after the scan would change its result
 /// (another scan or frame, a segment it cannot parse or that runs past the end). Damaged data past
 /// the first MCU is decoded here as there: the rest of the scan at zero coefficients (no resuming
@@ -618,7 +620,7 @@ pub(crate) fn decode_whole(bytes: &[u8], limits: &Limits, adobe_transform: Optio
     if total > limits.max_alloc.min(isize::MAX as u64) {
         return None;
     }
-    let mut out = vec![0u8; w * h * nc];
+    let mut out = zeroed(w * h * nc).ok()?;
     let mut reader = bands.reader();
     reader.resume = false;
     reader.decode_into(&mut out).ok()?;

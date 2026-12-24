@@ -59,7 +59,8 @@ pub enum Error {
     /// A valid JPEG process or feature this decoder does not implement.
     #[error("{0}")]
     Unsupported(String),
-    /// Decoding would exceed the caller's [`Limits`].
+    /// Decoding would exceed the caller's [`Limits`], or the system has no memory for the
+    /// picture's buffers: the message of the second starts with "cannot allocate".
     #[error("limit exceeded: {0}")]
     LimitExceeded(String),
 }
@@ -282,6 +283,7 @@ pub struct Decoded {
     pub damaged: bool,
 }
 
+mod alloc;
 mod arith;
 mod bands;
 mod huffman;
