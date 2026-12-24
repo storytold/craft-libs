@@ -82,6 +82,9 @@ All crates share the workspace version. See [the versioning policy](docs/version
   `CollectionProps::thumb_modified_picks` turns this on for other lists whose thumbnails have no command of their own;
   the default leaves a modified click to the thumbnail.
 - `PresetBrowser::select_all(false)` leaves Select All to the commands around a browser that selects several presets.
+- `PresetBrowser::rekey_selection` tells a browser with `view_selection` that rows have a new key, so the selection stays
+  on the presets the user selected when a move or a delete changes which preset of a shared name comes first.
+  `BrushesPanel::browser_id` gives the id to name.
 
 ### craft-ui-contract: measuring keeps the focus of an app's own widget
 

@@ -14,7 +14,7 @@ use craft_draw::ui::brush_presets::{
 use craft_draw::ui::brush_settings::TipAngle;
 use craft_ui::contract::{Bind, Role, SaveKey};
 use craft_ui::dialog::{Alert, DialogHost, HostedAlert};
-use craft_ui::patterns::presets::{PresetEvent, PresetFns, PresetRow, PresetSource, PresetState, PresetView};
+use craft_ui::patterns::presets::{PresetBrowser, PresetEvent, PresetFns, PresetRow, PresetSource, PresetState, PresetView};
 use craft_ui::primitives::FacePaint;
 use craft_ui::runtime::{env::Env, focus, frame};
 use craft_ui::testing::access::{NodeKey, name};
@@ -23,7 +23,7 @@ use craft_ui::testing::pointer::{moved, press, release};
 use craft_ui::testing::{Fixture, MemoRun, last_frame_memo_runs, trial};
 use craft_ui::text::RangeAlert;
 use craft_ui::value_drag::SliderScale;
-use egui::{Event, Key, Modifiers, PointerButton, Pos2, Rect, Vec2};
+use egui::{Event, Id, Key, Modifiers, PointerButton, Pos2, Rect, Vec2};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
@@ -321,6 +321,43 @@ fn delete_in_the_brushes_panel_leaves_a_brush_that_was_taken_out_of_the_selectio
         click_with(&mut fixture, "Hard Round", Modifiers::COMMAND);
         assert!(deleted(&mut fixture).is_empty(), "{view:?}: nothing is selected");
     }
+}
+
+/// The app's keys can count positions. A selection told of the new keys stays on its brushes, the loaded one's outline
+/// too, and does not start again at the loaded brush.
+#[trial]
+fn a_selection_told_of_new_keys_stays_on_its_brushes() {
+    // The brushes in list order; a brush's key is its place.
+    let order = Rc::new(RefCell::new(vec!["Ink", "Chalk", "Wash", "Rake"]));
+    let shown = Rc::clone(&order);
+    let browser = Id::new("the brushes");
+    let mut state = PresetState::new();
+    state.view = PresetView::List;
+    let mut diameter = 12.0;
+    let mut fixture = Fixture::new(move |ui| {
+        let names = shown.borrow().clone();
+        let loaded = names.iter().position(|name| *name == "Ink").and_then(|at| u32::try_from(at).ok());
+        let rows =
+            |names: &Vec<&'static str>, _: &Env| (0..).zip(names).map(|(key, name)| PresetRow::item(key, *name, 0)).collect::<Vec<PresetRow<u32>>>();
+        let source = PresetSource::new(names, PresetFns::new(rows));
+        let mut panel = BrushesPanel::new("Brushes", &source, Bind::bound(&mut state), Bind::bound(&mut diameter), 5000.0).browser_id(browser);
+        if let Some(loaded) = loaded {
+            panel = panel.selected(loaded);
+        }
+        let _ = panel.show(ui);
+    });
+    fixture.room(Vec2::new(480.0, 480.0)).settle();
+    click_with(&mut fixture, "Chalk", Modifiers::COMMAND);
+    let outlined = |fixture: &Fixture| ["Ink", "Chalk", "Wash", "Rake"].map(|name| brush_is_outlined(fixture, name));
+    assert_eq!(outlined(&fixture), [true, true, false, false]);
+
+    // Two edits before the next pass: Wash goes to the front, then Rake is deleted and Ink and Chalk swap.
+    let ctx = fixture.ctx().clone();
+    PresetBrowser::rekey_selection(&ctx, browser, vec![(0, Some(1)), (1, Some(2)), (2, Some(0))]);
+    PresetBrowser::rekey_selection(&ctx, browser, vec![(1, Some(2)), (2, Some(1)), (3, None)]);
+    *order.borrow_mut() = vec!["Wash", "Chalk", "Ink"];
+    fixture.settle();
+    assert_eq!(outlined(&fixture), [true, true, false, false], "the selection follows both edits");
 }
 
 struct Host {

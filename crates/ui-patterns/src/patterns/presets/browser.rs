@@ -1008,6 +1008,42 @@ impl<K> Default for BrowserMemory<K> {
     }
 }
 
+/// The rows [`PresetBrowser::rekey_selection`] says have a new key, per browser, until the browser's next pass takes
+/// them.
+struct Rekeyed<K>(Vec<(Id, Moves<K>)>);
+
+/// Old keys with the row's new one, `None` for a row that is gone.
+type Moves<K> = Vec<(K, Option<K>)>;
+
+impl<K> Default for Rekeyed<K> {
+    fn default() -> Self {
+        Rekeyed(Vec::new())
+    }
+}
+
+/// Where `moves` takes `key`.
+fn rekeyed<K: Clone + Eq>(moves: &[(K, Option<K>)], key: K) -> Option<K> {
+    match moves.iter().find(|(from, _)| *from == key) {
+        Some((_, to)) => to.clone(),
+        None => Some(key),
+    }
+}
+
+/// Adds the moves `next`, which name the keys `moves` leaves, to `moves`, so one lookup makes both.
+fn chain_moves<K: Clone + Eq>(moves: &mut Moves<K>, next: Moves<K>) {
+    for (_, to) in moves.iter_mut() {
+        *to = to.take().and_then(|key| rekeyed(&next, key));
+    }
+    let new: Vec<_> = next.into_iter().filter(|(from, _)| moves.iter().all(|(known, _)| known != from)).collect();
+    moves.extend(new);
+}
+
+fn rekey_selection<K: Clone + Eq>(selection: &mut Selection<K>, moves: &[(K, Option<K>)]) {
+    selection.items = std::mem::take(&mut selection.items).into_iter().filter_map(|key| rekeyed(moves, key)).collect();
+    selection.lead = selection.lead.take().and_then(|key| rekeyed(moves, key));
+    selection.anchor = selection.anchor.take().and_then(|key| rekeyed(moves, key));
+}
+
 type StateBind<'a, K> = RefCell<Bind<'a, PresetState<K>>>;
 
 /// Writes the state the pass changed through the binding.
@@ -1029,6 +1065,22 @@ impl<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser<'_,
     /// browser lacks or may not rename is ignored; the request is taken once.
     pub fn request_rename(ctx: &egui::Context, browser: Id, key: &K) {
         request_rename(ctx, rows_id(browser), &BrowserKey::of(key.clone()));
+    }
+
+    /// Tells the browser with the id `browser` (as in [`request_rename`](Self::request_rename)) that rows have a new
+    /// key, so that the selection the view keeps (`view_selection`) stays on the rows the user selected. A host whose
+    /// keys count positions, such as the second preset of a shared name, calls it before the browser shows the changed
+    /// rows. `moves` pairs each old key with the row's new one, `None` for a row that is gone; all pairs apply at once,
+    /// so two rows can swap keys. Calls before the browser's next pass add up in order.
+    pub fn rekey_selection(ctx: &egui::Context, browser: Id, moves: Vec<(K, Option<K>)>) {
+        if moves.is_empty() || !crate::runtime::measure::effect(ctx, "rekey_selection") {
+            return;
+        }
+        crate::runtime::egui::memory::with::<Rekeyed<K>, _>(ctx, |all| match all.0.iter_mut().find(|(id, _)| *id == rows_id(browser)) {
+            Some((_, pending)) => chain_moves(pending, moves),
+            None => all.0.push((rows_id(browser), moves)),
+        });
+        ctx.request_repaint();
     }
 
     /// Shows the browser across the available width and reports what the user did, in order.
@@ -1112,8 +1164,19 @@ impl<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser<'_,
             };
             let mut local = before.clone();
             local.zoom = local.zoom_in(&thumb_range);
+            // A measuring run writes no memory back, so it leaves the moves to the pass that shows the browser.
+            let measuring = ui.is_sizing_pass() || crate::runtime::measure::active(ui.ctx());
+            let moves = crate::runtime::egui::memory::with::<Rekeyed<K>, _>(ui.ctx(), |all| {
+                let at = all.0.iter().position(|(id, _)| *id == list_id)?;
+                Some(if measuring { all.0[at].1.clone() } else { all.0.swap_remove(at).1 })
+            });
             let menu_target = {
                 let memory = cx.keep::<BrowserMemory<K>>();
+                if let Some(moves) = moves {
+                    rekey_selection(&mut memory.host_selection, &moves);
+                    rekey_selection(&mut memory.view_selection, &moves);
+                    memory.menu_target = memory.menu_target.take().and_then(|key| rekeyed(&moves, key));
+                }
                 memory.before = before;
                 memory.local = local.clone();
                 memory.menu_target.clone()

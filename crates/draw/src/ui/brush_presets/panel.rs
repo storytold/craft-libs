@@ -14,7 +14,7 @@ use craft_ui::sections::FooterAction;
 use craft_ui::text::RangeAlert;
 use craft_ui::tile_grid::TileZoom;
 use craft_ui::value_drag::SliderScale;
-use egui::{Response, Ui};
+use egui::{Id, Response, Ui};
 
 use super::picker::BrushPick;
 use super::settings::BrushPickerSettings;
@@ -38,6 +38,10 @@ pub(super) const BRUSH_THUMBS: TileZoom =
 #[pattern(probe(BrushesPanel<'static, u32>))]
 pub struct BrushesPanel<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> {
     label: Label,
+    /// The id of the panel's preset browser, which `PresetBrowser::rekey_selection` names; one of its own when none is
+    /// given.
+    #[prop]
+    browser_id: Option<Id>,
     source: &'a PresetSource<'a, K>,
     state: Bind<'a, PresetState<K>>,
     diameter: Bind<'a, f64>,
@@ -107,6 +111,7 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> BrushesPanel<
     ) -> Self {
         BrushesPanel {
             label: label.into(),
+            browser_id: None,
             source,
             state,
             diameter,
@@ -126,6 +131,7 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> BrushesPanel<
     pub fn show(self, ui: &mut Ui) -> BrushesPanelOutput<K> {
         let BrushesPanel {
             label,
+            browser_id,
             source,
             mut state,
             mut diameter,
@@ -181,6 +187,9 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> BrushesPanel<
                 .delete_keys(delete_keys)
                 .label_double_click_rename(label_double_click_rename)
                 .footer(footer);
+            if let Some(id) = browser_id {
+                browser = browser.browser_id(id);
+            }
             if let Some(key) = selected.clone() {
                 browser = browser.selection(Bind::given(Selection::single(key)));
             }
