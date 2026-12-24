@@ -2,6 +2,7 @@
 
 use craft_behavior::{Metrics, MotionMode, PartKey, Sense};
 use craft_host::target::{Os, WindowChrome};
+use craft_ui::buttons::Button;
 use craft_ui::contract::overlay::{Dismiss, OpenFilter, Outside, UnfocusedEscape, any_open};
 use craft_ui::contract::{Bind, Common, Component, Cx, MeasureCx, PartsCx, Props as _, Role, Show as _, ShowContainer as _};
 use craft_ui::dialog::stories::hosted;
@@ -12,8 +13,8 @@ use craft_ui::dialog::{
 };
 use craft_ui::display::Text;
 use craft_ui::popover::Popover;
-use craft_ui::runtime::commands::{CommandSet as _, EditCommands};
-use craft_ui::runtime::env::Label;
+use craft_ui::runtime::commands::{CommandSet as _, CommandState, Commands as _, EditCommands};
+use craft_ui::runtime::env::{Direction, Label};
 use craft_ui::runtime::frame::take_output;
 use craft_ui::runtime::windows::{WindowHit, WindowHost};
 use craft_ui::sections::{DialogRole, FooterButton};
@@ -1253,6 +1254,31 @@ fn undo_with_nothing_to_undo(modal: bool) -> Vec<String> {
 fn an_undo_a_dialogs_field_leaves_runs_no_command_under_the_dialog() {
     assert_eq!(undo_with_nothing_to_undo(false), [EditCommands::Undo.id()], "in the window, the field's leftover Undo is the app's");
     assert!(undo_with_nothing_to_undo(true).is_empty(), "under the dialog it reaches no command");
+}
+
+/// A Select All with the focus in a modeless tool window reaches the instance inside the window that declares it (an
+/// editor window's own Select All), not the document behind the window.
+#[trial]
+fn a_modeless_windows_own_instance_takes_select_all_from_its_focus() {
+    let taken = Rc::new(Cell::new(0));
+    let seen = Rc::clone(&taken);
+    let mut fixture = Fixture::new(move |ui| {
+        Dialog::new("Editor").modeless().show(ui, |ui, body| {
+            body.publish(EditCommands::SelectAll, CommandState::new());
+            while let Some((command, _)) = body.take_command::<EditCommands>() {
+                if matches!(command, EditCommands::SelectAll) {
+                    seen.set(seen.get() + 1);
+                }
+            }
+            Button::new("Play").show(ui);
+        });
+    });
+    fixture.settle();
+    let play = fixture.by_label("Play").expect("the button shows");
+    fixture.click(&play).settle();
+    take_output(fixture.ctx());
+    fixture.key(egui::Key::A, Modifiers::COMMAND).settle();
+    assert_eq!(taken.get(), 1, "the window's own instance takes the Select All");
 }
 
 /// A prompt can carry an icon beside its message and a muted note under it: the message starts after the icon, the
@@ -2712,6 +2738,46 @@ fn a_held_save_keeps_the_question_open_with_its_answers_off_until_the_app_answer
     assert_eq!(unsaved_answer(&host), Some(CloseAnswer::DontSave), "Don't Save answers at once on a held question");
 }
 
+/// An app's own egui text field in a modeless resizable dialog keeps the focus and takes the typing in a frame that
+/// measures the body again, here because the least size the dialog may be resized to changes for that frame.
+#[trial]
+fn an_app_field_keeps_its_focus_while_the_dialog_measures_its_body() {
+    const LEAST: f32 = 384.0;
+    let least = Rc::new(Cell::new(LEAST));
+    let text = Rc::new(RefCell::new(String::new()));
+    let field = Rc::new(Cell::new(None));
+    let measures = Rc::new(Cell::new(0_usize));
+    let (width, typed, shown, runs) = (Rc::clone(&least), Rc::clone(&text), Rc::clone(&field), Rc::clone(&measures));
+    let mut fixture = Fixture::new(move |ui| {
+        let mut open = true;
+        let min = vec2(width.get(), 0.0);
+        Dialog::new("Tool options").opened(Bind::bound(&mut open)).modeless().resizable(true).overlay(|overlay| overlay.min_size(min)).show(
+            ui,
+            |ui, _| {
+                let response = ui.add(egui::TextEdit::singleline(&mut *typed.borrow_mut()));
+                if ui.is_sizing_pass() {
+                    runs.set(runs.get() + 1);
+                } else {
+                    shown.set(Some((response.id, response.rect)));
+                }
+            },
+        );
+    });
+    fixture.settle();
+    let Some((id, rect)) = field.get() else { panic!("the body shows the app's field") };
+    fixture.click_at(rect.center()).settle();
+    assert_eq!(fixture.focused(), Some(id), "the click focuses the field");
+    for (now, key) in [(LEAST + 1.0, "a"), (LEAST, "b")] {
+        measures.set(0);
+        least.set(now);
+        fixture.frame(vec![egui::Event::Text(key.into())]);
+        assert!(measures.get() > 0, "the frame measures the body again");
+        assert_eq!(fixture.focused(), Some(id), "the measuring run leaves the field its focus");
+    }
+    fixture.settle();
+    assert_eq!(*text.borrow(), "ab", "the field takes each key once, in the run that shows it");
+}
+
 /// Escape closes a modeless dialog with a footer while the focus is in it; with the focus on a control outside, the
 /// dialog stays open and leaves the Escape to the window.
 #[trial]
@@ -3312,8 +3378,8 @@ fn a_start_footer_asks_cancel_dont_save_save() {
 }
 
 /// The rects of a dialog's footer content ("Import…") and its Cancel and OK, and the dialog's, with the app's
-/// `DialogFooterLook` when `look` names one.
-fn leading_footer(look: Option<craft_ui::sections::DialogFooterLook>) -> (Rect, Rect, Rect, Rect) {
+/// `DialogFooterLook` when `look` names one, under an interface that reads in `direction`.
+fn leading_footer(look: Option<craft_ui::sections::DialogFooterLook>, direction: Direction) -> (Rect, Rect, Rect, Rect) {
     let mut fixture = Fixture::new(|ui| {
         let mut open = true;
         Dialog::new("Preset Manager")
@@ -3329,7 +3395,7 @@ fn leading_footer(look: Option<craft_ui::sections::DialogFooterLook>) -> (Rect, 
     if let Some(look) = look {
         fixture.root_value(look);
     }
-    fixture.os(Os::Linux);
+    fixture.os(Os::Linux).direction(direction);
     fixture.settle();
     let rect = |name: &str| fixture.by_label(name).unwrap_or_else(|| panic!("{name} button")).rect;
     let dialog = fixture.by_role(craft_ui::contract::Role::DIALOG).first().map(|d| d.rect).expect("the dialog is shown");
@@ -3340,11 +3406,99 @@ fn leading_footer(look: Option<craft_ui::sections::DialogFooterLook>) -> (Rect, 
 #[trial]
 fn a_dialogs_footer_content_holds_the_start_edge_apart_from_its_buttons() {
     for look in [None, Some(craft_ui::sections::DialogFooterLook::Start)] {
-        let (dialog, import, cancel, ok) = leading_footer(look);
+        let (dialog, import, cancel, ok) = leading_footer(look, Direction::Ltr);
         assert!(import.left() - dialog.left() < 20.0, "{look:?}: the content at the start edge: {import:?} in {dialog:?}");
         assert!(dialog.right() - ok.right() < 20.0, "{look:?}: the buttons at the end edge: {ok:?} in {dialog:?}");
         assert!(cancel.left() - import.right() > 40.0, "{look:?}: room between the groups: {import:?} {cancel:?}");
         assert!(dialog.width() < 700.0, "{look:?}: the dialog keeps the width its body asks for: {dialog:?}");
+    }
+}
+
+/// A push button in a dialog's footer content is as high as the dialog's own buttons and stands on their line, also
+/// under a scope's own button height; its width stays its label's. A button of a popover opened there keeps a control's
+/// height.
+#[trial]
+fn a_button_in_a_dialogs_footer_content_is_as_high_as_the_buttons_beside_it() {
+    for size in [None, Some(craft_ui::buttons::DialogButtonSize::new(120.0, 40.0))] {
+        let mut fixture = Fixture::new(|ui| {
+            let (mut open, mut presets) = (true, true);
+            Dialog::new("Presets")
+                .opened(Bind::bound(&mut open))
+                .buttons([FooterButton::new("OK", DialogRole::Accept)])
+                .footer(|ui, _| {
+                    let opener = craft_ui::buttons::Button::new("In").show(ui);
+                    Popover::new("Presets", Bind::bound(&mut presets)).opened_by(&opener.response).show(ui, |ui, _| {
+                        craft_ui::buttons::Button::new("Popover").show(ui);
+                    });
+                })
+                .show(ui, |ui, _| {
+                    craft_ui::buttons::Button::new("Body").show(ui);
+                });
+        });
+        if let Some(size) = size {
+            fixture.root_value(size);
+        }
+        fixture.settle();
+        let rect = |name: &str| fixture.by_label(name).unwrap_or_else(|| panic!("{name} button")).rect;
+        let (content, ok, body, popover) = (rect("In"), rect("OK"), rect("Body"), rect("Popover"));
+        assert!((content.top() - ok.top()).abs() < 0.5 && (content.bottom() - ok.bottom()).abs() < 0.5, "{size:?}: {content:?} beside {ok:?}");
+        assert!(content.width() < ok.width(), "{size:?}: {content:?} beside {ok:?}");
+        if size.is_some() {
+            assert!(body.height() < ok.height(), "a button of the body keeps a control's height: {body:?}");
+            assert!(popover.height() < ok.height(), "and so does one of the popover: {popover:?}");
+        }
+    }
+}
+
+/// Under a right-to-left interface the footer content stands at the right, its start edge, and the buttons at the left.
+#[trial]
+fn a_dialogs_footer_content_and_buttons_change_edges_under_a_right_to_left_interface() {
+    for look in [None, Some(craft_ui::sections::DialogFooterLook::Start)] {
+        let (dialog, import, cancel, ok) = leading_footer(look, Direction::Rtl);
+        assert!(dialog.right() - import.right() < 20.0, "{look:?}: the content at the start edge: {import:?} in {dialog:?}");
+        assert!(cancel.left().min(ok.left()) - dialog.left() < 20.0, "{look:?}: the buttons at the end edge: {cancel:?} {ok:?} in {dialog:?}");
+        assert!(import.left() - cancel.right().max(ok.right()) > 40.0, "{look:?}: room between the groups: {import:?} {cancel:?} {ok:?}");
+    }
+}
+
+/// A dialog that gains and loses a footer button beside its footer content keeps every button inside it, and comes to
+/// rest: the room held between the two groups follows what the buttons need now, not the width they had before.
+#[trial]
+fn a_dialog_that_gains_a_footer_button_beside_its_footer_content_keeps_its_buttons_inside() {
+    for os in [Os::Linux, Os::Mac, Os::Windows] {
+        let more = Rc::new(Cell::new(false));
+        let shown = Rc::clone(&more);
+        let mut fixture = Fixture::new(move |ui| {
+            let mut open = true;
+            let buttons = [
+                FooterButton::new("OK", DialogRole::Accept),
+                FooterButton::new("Cancel", DialogRole::Cancel),
+                FooterButton::new("Refresh Items", DialogRole::Other),
+            ];
+            let toggle = shown.get().then(|| FooterButton::new("Show Shared Options", DialogRole::Other));
+            Dialog::new("Preset Manager")
+                .opened(Bind::bound(&mut open))
+                .buttons(buttons.into_iter().chain(toggle))
+                .footer(|ui, _| {
+                    craft_ui::buttons::Button::new("Import…").show(ui);
+                })
+                .show(ui, |ui, _| {
+                    Text::new("Presets").show(ui);
+                });
+        });
+        fixture.os(os).room(vec2(900.0, 700.0)).settle();
+        for step in [false, true, false, true] {
+            more.set(step);
+            fixture.settle();
+            let dialog = fixture.by_role(craft_ui::contract::Role::DIALOG).first().map(|d| d.rect).expect("the dialog is shown");
+            let labels = ["OK", "Cancel", "Refresh Items"].into_iter().chain(step.then_some("Show Shared Options"));
+            for label in labels {
+                let button = fixture.by_label(label).unwrap_or_else(|| panic!("{label} button")).rect;
+                assert!(dialog.contains_rect(button), "{os:?}, a button more {step}: {label} at {button:?} lies outside the dialog {dialog:?}");
+            }
+            assert_eq!(fixture.passes(), 1, "{os:?}, a button more {step}: the footer comes to rest");
+            assert!(!fixture.repaint_requested(), "{os:?}, a button more {step}: the footer at rest asks for no repaint");
+        }
     }
 }
 

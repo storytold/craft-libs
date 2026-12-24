@@ -3,7 +3,7 @@
 use craft_behavior::{EditEvent, Selection, keyed};
 use craft_ui::contract::{Bind, CollectionEvent, ShowCollection as _};
 use craft_ui::testing::{Fixture, pointer, trial};
-use craft_ui::tile_grid::{GridEvent, GridZoom, RatingKeys, Tile, TileGrid, TileGroup, TileZoom};
+use craft_ui::tile_grid::{CaptionPlace, GridEvent, GridZoom, RatingKeys, Tile, TileGrid, TileGroup, TileZoom};
 use egui::{Key, Modifiers, Vec2};
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -150,6 +150,31 @@ fn a_slow_click_on_the_caption_renames_and_a_double_click_activates() {
     fixture.advance(1.0).idle(2);
     let activated = seen.borrow().collection.iter().any(|event| matches!(event, CollectionEvent::Activate(1)));
     assert!(activated && renames(&seen) == 0, "a double click activates and opens no rename");
+}
+
+/// A tile without a caption has no label to click: a slow second click on it opens no rename, a double click activates
+/// it, and F2 renames it.
+#[trial]
+fn a_slow_click_on_a_tile_without_a_caption_opens_no_rename() {
+    let (mut fixture, seen) = rig(|_| TileGrid::new("Library").caption(CaptionPlace::None).rename(true));
+    let tile = fixture.by_label("Tile 2").expect("the tile has a node").rect.center();
+    let renames = |seen: &Rc<RefCell<Seen>>| {
+        seen.borrow().collection.iter().filter(|event| matches!(event, CollectionEvent::Rename(EditEvent::Begin { .. }))).count()
+    };
+    let activated = |seen: &Rc<RefCell<Seen>>| seen.borrow().collection.iter().any(|event| matches!(event, CollectionEvent::Activate(1)));
+    fixture.click_at(tile);
+    fixture.advance(1.0).idle(1);
+    fixture.click_at(tile);
+    fixture.advance(1.0).idle(2);
+    assert_eq!(renames(&seen), 0, "a slow second click on the picture opens no rename");
+    assert!(!activated(&seen), "two slow clicks are no double click");
+
+    fixture.click_at(tile).click_at(tile);
+    fixture.advance(1.0).idle(2);
+    assert!(activated(&seen) && renames(&seen) == 0, "a double click activates and opens no rename");
+
+    fixture.key(Key::F2, Modifiers::NONE).idle(2);
+    assert_eq!(renames(&seen), 1, "F2 renames the selected tile");
 }
 
 /// A tile's rename ends when the app closes the group the tile is in, so Enter on a tile still shown activates it.

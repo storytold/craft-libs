@@ -837,6 +837,38 @@ fn brush_opacity_and_flow_keep_a_clicked_caret_and_select_on_double_click_or_tab
     assert!(anchor.1.abs_diff(focus.1) >= 3, "Tab still selects the number");
 }
 
+/// The Eraser's bar has the brush tip's Angle between the smoothing gear and Erase to History (photocraft#25423), read
+/// as the Brush's: a value past the range keeps the closest end, a fraction its whole part. The Pencil eraser keeps the
+/// field open; the Block eraser, which has no brush tip, closes and empties it and keeps the stored angle.
+#[trial]
+fn the_eraser_has_an_angle_field_before_erase_to_history() {
+    let (fixture, _) = harness(PaintTool::Eraser, EraserMode::Brush, |_| {});
+    let left = |label: &str| fixture.by_label(label).unwrap_or_else(|| panic!("the Eraser's bar shows {label}")).rect.left();
+    let order = ["Smoothing options", "Angle", "Erase to History", "Pressure controls size"].map(left);
+    assert!(order.is_sorted(), "the gear, the Angle, Erase to History, then Pressure for Size: {order:?}");
+
+    for mode in [EraserMode::Brush, EraserMode::Pencil] {
+        for (typed, kept, alerts, invalid) in [("400".to_owned(), 180.0, 1, 0), ("-45".to_owned(), -45.0, 0, 0), (local("45.5"), 45.0, 0, 1)] {
+            let (mut fixture, host) = harness(PaintTool::Eraser, mode, |v| v.angle = 30.0);
+            page_to_end(&mut fixture);
+            type_into(&mut fixture, "Angle", &typed);
+            let host = host.borrow();
+            assert_eq!(host.values.angle, kept, "{mode:?}: {typed} keeps {kept}");
+            assert_eq!((host.alerts.len(), host.invalid.len()), (alerts, invalid), "{mode:?}: {typed}");
+        }
+    }
+
+    let (mut fixture, host) = harness(PaintTool::Eraser, EraserMode::Block, |v| v.angle = 30.0);
+    page_to_end(&mut fixture);
+    assert!(disabled(&fixture, "Angle"), "the Block eraser closes the Angle");
+    // Painted text outside the clip is dropped, so the field has to be in view for the empty check to mean anything.
+    let angle = control(&fixture, "Angle");
+    assert_eq!(fixture.visible(&angle).map(|seen| seen.rect), Some(angle.rect), "the Angle is wholly in view");
+    assert!(!shows_digits(&fixture, "Angle"), "and shows no number");
+    let host = host.borrow();
+    assert!(host.values.angle == 30.0 && host.edits.is_empty(), "the stored angle stays");
+}
+
 /// The Angle's glyph occupies the leading scrub handle for the Brush and Pencil (photocraft#21520).
 #[trial]
 fn the_brush_and_pencil_scrub_the_angle_from_its_inside_glyph() {
@@ -1382,5 +1414,32 @@ fn the_mixer_bars_smoothing_and_angle_keep_their_measured_ranges() {
         for alert in host.alerts.iter().chain(&host.invalid) {
             assert_eq!(alert.range, -180.0..=180.0, "Angle: {typed:?}: the alert names -180 to 180");
         }
+    }
+}
+
+/// photocraft#27463: while the host's smoothing is off, the Smoothing field is greyed on every bar and neither typing
+/// nor a drag on its handle edits it; switched on again it holds the same amount. The options gear stays usable.
+#[trial]
+fn smoothing_switched_off_greys_only_its_field() {
+    for tool in [PaintTool::Brush, PaintTool::Pencil, PaintTool::Eraser, PaintTool::MixerBrush] {
+        let (mut fixture, host) = harness(tool, EraserMode::Brush, |v| {
+            v.smoothing.enabled = false;
+            v.smoothing.amount = 0.4;
+        });
+        if tool == PaintTool::MixerBrush {
+            page_to_end(&mut fixture);
+        }
+        assert!(disabled(&fixture, "Smoothing"), "{tool:?}: greyed while off");
+        assert!(!disabled(&fixture, "Smoothing options"), "{tool:?}: the gear stays usable");
+        type_into(&mut fixture, "Smoothing", "80");
+        fixture.drag_at(handle_of(&fixture, "Smoothing"), egui::Vec2::new(60.0, 0.0)).settle();
+        assert!(host.borrow().edits.is_empty(), "{tool:?}: a greyed field takes no input");
+
+        host.borrow_mut().values.smoothing.enabled = true;
+        fixture.idle(3);
+        assert!(!disabled(&fixture, "Smoothing"), "{tool:?}: usable again once on");
+        assert_eq!(host.borrow().values.smoothing.amount, 0.4, "{tool:?}: with the same amount");
+        type_into(&mut fixture, "Smoothing", "80");
+        assert!(host.borrow().values.smoothing.amount > 0.4, "{tool:?}: and it takes input");
     }
 }

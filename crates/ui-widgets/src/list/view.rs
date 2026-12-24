@@ -78,6 +78,9 @@ pub struct List<'a, K: Clone + Eq + Hash + Send + Sync + 'static> {
     /// Scrolls the row of `key` into view once.
     #[prop]
     reveal: Option<K>,
+    /// Centre an explicitly revealed row in this list's viewport, showing its neighbours.
+    #[prop]
+    center_reveal: bool,
     /// A tree: rows are indented by depth and groups open and close.
     #[prop]
     tree: bool,
@@ -182,6 +185,7 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> List<'a, K> {
             keyboard_lead: None,
             column_layout: None,
             reveal: None,
+            center_reveal: false,
             tree: false,
             tree_leaves: TreeLeaves::Compact,
             can_rename: None,
@@ -401,6 +405,10 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Collection for List<'_, K> {
 
     fn reveal(&self) -> Option<&K> {
         self.reveal.as_ref()
+    }
+
+    fn center_reveal(&self) -> bool {
+        self.center_reveal
     }
 
     fn item_layout(&self, source: &dyn ItemSource<K>, width: f32, cx: &StyleCx<'_>) -> SpanLayout {
@@ -636,5 +644,9 @@ impl<K> ItemSource<K> for Filtered<'_, K> {
 
     fn sub_row(&self, at: usize) -> Option<usize> {
         self.source.sub_row(self.at[at])
+    }
+
+    fn menu_on_click(&self, at: usize) -> bool {
+        self.source.menu_on_click(self.at[at])
     }
 }

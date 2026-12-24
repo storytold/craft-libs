@@ -649,6 +649,47 @@ fn a_click_during_composition_keeps_the_marked_text_and_interrupts_the_compositi
     assert_eq!(editor.commits.get(), 0, "a press in the text keeps the session open");
 }
 
+/// The window losing the focus ends the composition with its marked text kept as typed, also when the platform clears the
+/// preedit behind the focus event (Wayland), and leaves the session open.
+#[trial]
+fn the_window_losing_the_focus_keeps_the_marked_text() {
+    for behind in [None, Some(preedit(""))] {
+        let mut editor = session("abc", None);
+        editor.focus();
+        editor.fixture.frame(vec![preedit("kzk")]).settle();
+        editor.fixture.frame(std::iter::once(Event::WindowFocused(false)).chain(behind.clone()).collect());
+        assert!(editor.fixture.ime().is_some_and(|ime| ime.interrupt), "the composition is interrupted, behind the focus: {behind:?}");
+        editor.fixture.settle();
+        assert_eq!(editor.text(), "abckzk", "behind the focus: {behind:?}");
+        assert_eq!(editor.commits.get() + editor.cancels.get(), 0, "the session stays open");
+    }
+}
+
+/// Another input of the frame in which the window loses the focus ends the composition too. Whichever comes first, the
+/// marked text is in the text once.
+#[trial]
+fn the_window_losing_the_focus_beside_another_input_adds_no_second_copy_of_the_marked_text() {
+    let others = [
+        ("paste", Event::Paste("5".into()), "abckzk5"),
+        ("typing", Event::Text("5".into()), "abckzk5"),
+        ("select all", key_press(Key::A, Modifiers::COMMAND), "abckzk"),
+        ("arrow", key_press(Key::ArrowLeft, Modifiers::NONE), "abckzk"),
+    ];
+    for (name, other, expected) in others {
+        for window_first in [false, true] {
+            let mut editor = session("abc", None);
+            editor.focus();
+            editor.fixture.frame(vec![preedit("kzk")]).settle();
+            let mut events = vec![other.clone(), Event::WindowFocused(false)];
+            if window_first {
+                events.reverse();
+            }
+            editor.fixture.frame(events).settle();
+            assert_eq!(editor.text(), expected, "{name}, the window first: {window_first}");
+        }
+    }
+}
+
 /// An input method that counts the text around the caret in bytes (winit on macOS and Wayland) deletes the characters
 /// those bytes cover: "é" is two bytes, "€" three, and a character the range only partly covers stays. Each accepted
 /// replacement keeps the host's complete selection, including its direction and affinity.

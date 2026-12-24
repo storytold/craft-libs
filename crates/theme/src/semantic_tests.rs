@@ -318,6 +318,24 @@ fn the_grip_ink_lies_a_little_apart_from_the_panel_and_a_theme_can_pin_it() {
     assert_eq!(r.tokens.color.line.grip, hex("#5a6b7c"), "a theme's pinned line.grip is used");
 }
 
+/// LoopCraft's K18: a piano's white keys are light and its black keys dark in every built-in theme and mode, and in a
+/// theme that pins dark knob faces, so a keyboard never reads inverted.
+#[test]
+fn piano_keys_are_light_and_dark_in_every_mode_whatever_the_knobs() {
+    use crate::contrast::relative_luminance as lum;
+    let mut dark_knobs = grey_blue();
+    dark_knobs.pins.dark = Pins::from_iter([(T::SurfaceKnob, hex("#3c4351"))]);
+    for def in crate::builtins().iter().cloned().chain([grey_blue(), violet(), dark_knobs]) {
+        for a in appearances() {
+            let r = resolve(&def, a, None);
+            let c = &r.tokens.color;
+            let what = format!("{} {:?}", def.name, r.variant_used);
+            assert!(lum(c.data.key_white) > 0.5, "{what}: the white key {:?} is light", c.data.key_white);
+            assert!(lum(c.data.key_black) < 0.2, "{what}: the black key {:?} is dark", c.data.key_black);
+        }
+    }
+}
+
 /// A painted pointer's colour is `overlay.stroke` in a theme that does not pin `overlay.cursor`, in every appearance;
 /// a theme that pins it gets its pin with `overlay.stroke` unchanged, and a pin that misses the halo minimum is
 /// reported.
