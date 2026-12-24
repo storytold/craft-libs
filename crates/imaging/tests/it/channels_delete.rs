@@ -1,5 +1,7 @@
 //! Deleting one process row uses its own key, from the context menu, keyboard and trash button.
 
+use craft_ui::runtime::commands::{CommandState, EditCommands};
+use craft_ui::runtime::frame::take_output;
 use craft_ui::testing::{Fixture, pointer, trial};
 use egui::{Event, Key, Modifiers, PointerButton, Vec2};
 use std::cell::{Cell, RefCell};
@@ -196,6 +198,43 @@ fn quick_mask_footer_only_switches_save_and_delete_when_the_host_allows_it() {
         assert_eq!(buttons, [ChannelsFooterButton::LoadSelection, tail[0], tail[1]]);
         if opted_in && in_mask {
             assert_eq!(deleted(&events), [MASK]);
+        }
+    }
+}
+
+/// With Quick Mask targeted the focused list leaves Delete and Backspace to the app's Delete command; an alpha row takes
+/// them and is deleted, and the composite takes them without a deletion (photocraft#28364).
+#[trial]
+fn the_focused_quick_mask_row_leaves_the_delete_keys_to_the_app() {
+    const ALPHA: u8 = 3;
+    const MASK: u8 = 4;
+    for (target, app_runs, deletes) in [(MASK, 1, &[][..]), (ALPHA, 0, &[ALPHA][..]), (RGB, 0, &[][..])] {
+        for key in [Key::Delete, Key::Backspace] {
+            let rows = [
+                (RGB, ChannelKind::Composite, "RGB"),
+                (ALPHA, ChannelKind::Alpha(Default::default()), "Alpha 1"),
+                (MASK, ChannelKind::QuickMask(Default::default()), "Quick Mask"),
+            ]
+            .map(|(key, kind, name)| {
+                let mut row = ChannelRow::new(key, kind, name);
+                row.targeted = key == target;
+                row
+            });
+            let name = rows.iter().find(|row| row.targeted).map(|row| row.name.clone()).expect("a targeted row");
+            let events = Events::default();
+            let reported = Rc::clone(&events);
+            let mut fixture = Fixture::new(move |ui| reported.borrow_mut().extend(ChannelsPanel::new(&rows).show(ui).events));
+            fixture.command_state(EditCommands::Delete, CommandState::new());
+            fixture.room(Vec2::new(900.0, 700.0)).idle(6);
+            let row = fixture.by_label(&name).expect("the targeted row");
+            fixture.click(&row).idle(2);
+            assert!(fixture.focused_role().is_some(), "the click gives the list the keys");
+            take_output(fixture.ctx());
+            fixture.key(key, Modifiers::NONE).idle(2);
+            let fired = take_output(fixture.ctx()).fired;
+            let runs = fired.iter().filter(|fired| fired.command == EditCommands::Delete.into()).count();
+            assert_eq!(runs, app_runs, "{key:?} on {name}: runs of the app's Delete");
+            assert_eq!(deleted(&events), deletes, "{key:?} on {name}: channels the panel deletes");
         }
     }
 }

@@ -2,8 +2,9 @@
 //! [`pick`](SliceOverlay::pick) each pickable slice is a focusable part in the canvas's arena and the selected user
 //! slice has eight handle parts, so a press on a slice stays with the overlay and one elsewhere reaches the tool.
 
-use super::{Run, SliceEvent, SliceItem, SliceOrigin, SliceRules, SliceToolWords, handle_point, snapped_move, whole};
+use super::{EdgeSnap, Run, SliceEvent, SliceItem, SliceOrigin, SliceRules, SliceToolWords, handle_point, snapped_handle, snapped_move, whole};
 use crate::geometry::slice::{HANDLES, resized_rect};
+use craft_behavior::geometry::SnapKinds;
 use craft_behavior::geometry::geom::clip_segment;
 use craft_behavior::kurbo::{Point, Rect as DocRect, Vec2 as DocVec};
 use craft_behavior::{
@@ -257,7 +258,16 @@ impl<'a> SliceOverlay<'a> {
     fn run_pointer(&mut self, cx: &mut Cx<'_, Self>, space: &CanvasSpace, snap: Option<&Snap>) {
         let words = cx.words::<SliceToolWords>();
         let mut held: Option<Held> = cx.press_slot::<Held>().clone();
-        let snapping = |mods: Mods| move |along: Axis, position: f64| snap.map_or(position, |snap| snap.apply(along, position, mods));
+        let snapping = |mods: Mods| {
+            EdgeSnap::new(
+                move |along: Axis, position: f64, across: (f64, f64)| {
+                    snap.map_or(position, |snap| snap.apply_at(along, position, across, mods, SnapKinds::ALL))
+                },
+                move |along: Axis, position: f64, across: (f64, f64), moved: (f64, f64)| {
+                    snap.is_none_or(|snap| snap.holds_over(along, position, across, moved, mods, SnapKinds::ALL))
+                },
+            )
+        };
         let numbers: Vec<usize> = self.shown().map(|item| item.number).collect();
         for number in numbers {
             let Some(result) = cx.part_if_declared(SLICE.at(number as u64)) else { continue };
@@ -396,9 +406,9 @@ fn next_id<C: Component>(cx: &Cx<'_, C>) -> GestureId {
 
 /// `rect` with `handle` dragged to the pointer at screen position `pos`: the travel is measured from the handle's own
 /// point, so a snapped pointer is where the edge ends up.
-fn resized_to(view: &craft_behavior::CanvasView, rect: DocRect, handle: [i8; 2], pos: Pos2, snap: &dyn Fn(Axis, f64) -> f64) -> DocRect {
+fn resized_to(view: &craft_behavior::CanvasView, rect: DocRect, handle: [i8; 2], pos: Pos2, snap: &EdgeSnap<'_>) -> DocRect {
     let doc = view.to_doc(pos);
-    let to = Point::new(snap(Axis::Y, doc.x), snap(Axis::X, doc.y));
+    let to = snapped_handle(rect, handle, doc, snap);
     resized_rect(rect, handle, to - handle_point(rect, handle))
 }
 
