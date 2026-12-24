@@ -778,10 +778,12 @@ fn rounding(quad: &[Point; 4]) -> f64 {
     quad.iter().flat_map(|p| [p.x, p.y]).fold(0.0f64, |m, v| m.max(v.abs())) * 16.0 * f64::EPSILON
 }
 
-/// Whether `p` is the box's [`centre`], within rounding.
+/// Whether `p` is the box's [`centre`], within rounding. The reach is measured by the corner or edge middle nearest to
+/// the centre, so that on a thin box the middle of a long edge is not taken for it.
 fn is_centre(quad: &[Point; 4], p: Point) -> bool {
-    let size = quad.iter().map(|q| (*q - quad[0]).hypot()).fold(1.0f64, f64::max);
-    p.distance(centre(quad)) <= size * 1e-9 + rounding(quad)
+    let c = centre(quad);
+    let nearest = (0..4).flat_map(|k| [quad[k], quad[k].midpoint(quad[(k + 1) % 4])]).map(|q| q.distance(c)).fold(f64::INFINITY, f64::min);
+    p.distance(c) <= nearest * 1e-9 + rounding(quad)
 }
 
 /// Where the reference point lands when the box goes from `quad0` to `quad`: a centred one stays at the [`centre`],
@@ -864,8 +866,9 @@ fn unturn(c: Vec2, angle: f64) -> Vec2 {
 impl BoxState {
     /// The reference point's place within the box, carried to `rect`: the pivot through the
     /// inverse homography onto the unit square, then onto `rect` (the relative X and Y fields'
-    /// origin). A centred one is at `rect`'s centre, also on a distorted box. A flattened box with no inverse is read through the affine map that fits its
-    /// four corners best; an empty `rect` gives its origin.
+    /// origin). A centred one is at `rect`'s centre, also on a distorted box. A flattened box with no
+    /// inverse is read through the affine map that fits its four corners best; an empty `rect` gives
+    /// its origin.
     pub fn origin_of_pivot(&self, rect: Rect) -> Point {
         if rect.is_zero_area() {
             return rect.origin();

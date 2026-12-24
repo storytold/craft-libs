@@ -292,8 +292,7 @@ fn a_scale_about_the_reference_point_keeps_it_still() {
 
 /// Drags `part` of `start` by `by` in `mode`.
 fn dragged_in(start: &BoxState, part: BoxPart, by: Vec2, mode: TransformMode) -> BoxState {
-    let mut rules = BoxRules::default();
-    rules.mode = mode;
+    let rules = BoxRules::in_mode(mode);
     let press = match part {
         BoxPart::Corner(i) => start.quad[usize::from(i)],
         BoxPart::Edge(i) => start.quad[usize::from(i)].midpoint(start.quad[(usize::from(i) + 1) % 4]),
@@ -329,4 +328,17 @@ fn a_distorted_boxs_centre_is_one_point_for_the_picker_and_the_relative_fields()
     held.pivot = held.quad[0];
     let held = dragged_in(&held, BoxPart::Corner(2), Vec2::new(-60.0, -40.0), TransformMode::Distort);
     assert!(near(held.pivot, held.quad[0]));
+}
+
+#[test]
+fn an_edge_reference_point_of_a_thin_box_is_not_its_centre() {
+    let rect = Rect::new(0.0, 0.0, 1024.0, 2f64.powi(-24));
+    let mut thin = BoxState::from_rect(rect);
+    let centred = dragged_in(&thin, BoxPart::Corner(2), Vec2::new(0.0, 128.0), TransformMode::Distort);
+    assert!(centred.pivot.y > 1.0, "the centre follows the corners: {:?}", centred.pivot);
+
+    thin.pivot = thin.point_at(Anchor9::Top);
+    assert!(thin.origin_of_pivot(rect).y < rect.center().y / 2.0);
+    let held = dragged_in(&thin, BoxPart::Corner(2), Vec2::new(0.0, 128.0), TransformMode::Distort);
+    assert!(near(held.pivot, p(held.pivot.x, 0.0)), "on the top edge, which did not move: {:?}", held.pivot);
 }
