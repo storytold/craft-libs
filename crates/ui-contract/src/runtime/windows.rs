@@ -287,7 +287,7 @@ pub(crate) struct Record {
     facts: Option<viewports::Facts>,
     /// The measured traffic-lights inset, kept until the scale changes or full screen ends.
     lights: craft_window::mac::Cache,
-    /// What the OS reserves at the window's edges, once measured.
+    /// What the OS reserves at the window's edges, once measured, in points at interface zoom 1.
     insets: Option<EdgeInsets>,
     kind: Option<WindowKind>,
     /// The builder egui's backend keeps for the window, apart from its visibility and window state: the first builder,

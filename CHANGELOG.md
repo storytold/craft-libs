@@ -34,6 +34,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `overlay::Placement` also holds the `size` the overlay was given and the `anchor` it hangs from, which reaches out to
   the avoided rect when the overlay stands off it.
 
+### craft-ui-contract, craft-window: a bar clears the macOS window buttons at every interface zoom
+
+- `WindowHost::frame`, `WindowHost::lights_room` and `WindowInfo::insets` give the place of the macOS window buttons in
+  the interface's points at its current zoom. The zoom does not scale the buttons, so below a zoom of 1 the first
+  control or document tab of a title bar lay under them, and above it the bar left too much room. An app that divided
+  the inset of `WindowHost::frame` by the zoom itself no longer does.
+- `MacInset::at_zoom` converts an inset.
+
 ### craft-ui-widgets: a picked segment has the accent edge at high contrast
 
 - Under `ActiveLook::Accent`, the default, the picked segment of a `Segmented` row has the edge `accent.border` at high
