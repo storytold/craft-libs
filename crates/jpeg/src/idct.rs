@@ -1,5 +1,6 @@
 //! Reconstruction: inverse DCT, upsampling and colour conversion to pixels.
 
+use super::alloc::zeroed;
 use super::bands::convert_row;
 use super::parse::{Component, Frame, Tables};
 use super::{Error, Samples, ZIGZAG, err};
@@ -91,16 +92,16 @@ pub(super) fn idct_block(blk: &[i32; 64], last: usize, q: &[u16; 64], idct: &Idc
 
 /// The component's samples (padded to whole blocks, row stride `bw * 8`), level-shifted and
 /// clamped to `0..=max`.
-pub(super) fn reconstruct(comp: &Component, q: &[u16; 64], idct: &Idct, max: f32) -> Vec<f32> {
+pub(super) fn reconstruct(comp: &Component, q: &[u16; 64], idct: &Idct, max: f32) -> Result<Vec<f32>, Error> {
     let stride = comp.bw * 8;
-    let mut plane = vec![0f32; stride * comp.bh * 8];
+    let mut plane = zeroed(stride * comp.bh * 8)?;
     for (n, blk) in comp.coefs.iter().enumerate() {
         let (bx, by) = (n % comp.bw, n / comp.bw);
         if let Some(out) = plane.get_mut(by * 8 * stride + bx * 8..) {
             idct_block(blk, 63, q, idct, max, out, stride);
         }
     }
-    plane
+    Ok(plane)
 }
 
 pub(super) fn idct_basis_n(n: usize) -> Vec<Vec<f32>> {
@@ -161,16 +162,16 @@ pub(super) fn idct_block_scaled(blk: &[i32; 64], q: &[u16; 64], basis: &[Vec<f32
     }
 }
 
-pub(super) fn reconstruct_scaled(comp: &Component, q: &[u16; 64], basis: &[Vec<f32>], max: f32, n: usize) -> Vec<f32> {
+pub(super) fn reconstruct_scaled(comp: &Component, q: &[u16; 64], basis: &[Vec<f32>], max: f32, n: usize) -> Result<Vec<f32>, Error> {
     let stride = comp.bw * n;
-    let mut plane = vec![0f32; stride * comp.bh * n];
+    let mut plane = zeroed(stride * comp.bh * n)?;
     for (idx, blk) in comp.coefs.iter().enumerate() {
         let (bx, by) = (idx % comp.bw, idx / comp.bw);
         if let Some(out) = plane.get_mut(by * n * stride + bx * n..) {
             idct_block_scaled(blk, q, basis, max, out, stride, n);
         }
     }
-    plane
+    Ok(plane)
 }
 
 /// An output coordinate's two neighboring component samples and the weight of the second.
@@ -435,12 +436,12 @@ fn output_rows<'a>(sources: &'a mut [RowSource<'_>], y: usize, w: usize) -> [&'a
 /// Interleaved output samples of `w` × `h` pixels from the component planes: upsampled, colour
 /// converted ([`to_color`]) and rounded, a row at a time. 8-bit samples (`max` 255) go through
 /// [`convert_row`], which gives the bytes of [`to_color`] and [`to_u8`].
-fn emit(planes: &[Plane], (w, h): (usize, usize), ycc: bool, max: f32) -> Samples {
+fn emit(planes: &[Plane], (w, h): (usize, usize), ycc: bool, max: f32) -> Result<Samples, Error> {
     let nc = planes.len();
     let row_len = (w * nc).max(1);
     let mut sources: Vec<RowSource<'_>> = planes.iter().map(|p| RowSource::new(p, w)).collect();
     if max > 255.0 {
-        let mut wide = vec![0u16; w * h * nc];
+        let mut wide = zeroed(w * h * nc)?;
         let mut px = [0f32; 4];
         for (y, out) in wide.chunks_exact_mut(row_len).enumerate() {
             let src = output_rows(&mut sources, y, w);
@@ -454,14 +455,14 @@ fn emit(planes: &[Plane], (w, h): (usize, usize), ycc: bool, max: f32) -> Sample
                 }
             }
         }
-        Samples::U16(wide)
+        Ok(Samples::U16(wide))
     } else {
-        let mut narrow = vec![0u8; w * h * nc];
+        let mut narrow = zeroed(w * h * nc)?;
         for (y, out) in narrow.chunks_exact_mut(row_len).enumerate() {
             let src = output_rows(&mut sources, y, w);
             convert_row(&src, nc, ycc, out);
         }
-        Samples::U8(narrow)
+        Ok(Samples::U8(narrow))
     }
 }
 
@@ -475,11 +476,11 @@ pub(super) fn render(frame: Frame, tables: &Tables, adobe_transform: Option<u8>)
         // A component no scan reached has only zero coefficients; any defined table will do.
         let q = comp.quant.or_else(|| tables.quant.get(comp.tq).copied().flatten());
         let q = q.ok_or_else(|| err("component uses an undefined quantization table"))?;
-        let plane = reconstruct(comp, &q, &idct, max);
+        let plane = reconstruct(comp, &q, &idct, max)?;
         planes.push(Plane::new(plane, comp.bw * 8, (w, h), (comp.cw, comp.ch), (comp.h, comp.v), (frame.hmax, frame.vmax)));
     }
     let ycc = is_ycc(frame.comps.iter().map(|c| c.id), adobe_transform);
-    Ok((planes.len() as u8, emit(&planes, (w, h), ycc, max)))
+    Ok((planes.len() as u8, emit(&planes, (w, h), ycc, max)?))
 }
 
 pub(super) fn render_scaled(frame: Frame, tables: &Tables, adobe_transform: Option<u8>, shrink: u8) -> Result<(u32, u32, u8, Samples), Error> {
@@ -492,11 +493,11 @@ pub(super) fn render_scaled(frame: Frame, tables: &Tables, adobe_transform: Opti
     for comp in &frame.comps {
         let q = comp.quant.or_else(|| tables.quant.get(comp.tq).copied().flatten());
         let q = q.ok_or_else(|| err("component uses an undefined quantization table"))?;
-        let plane = reconstruct_scaled(comp, &q, &basis, max, n);
+        let plane = reconstruct_scaled(comp, &q, &basis, max, n)?;
         let (cw, ch) = (comp.cw.div_ceil(1 << shrink), comp.ch.div_ceil(1 << shrink));
         planes.push(Plane::new(plane, comp.bw * n, (w, h), (cw, ch), (comp.h, comp.v), (frame.hmax, frame.vmax)));
     }
     let ycc = is_ycc(frame.comps.iter().map(|c| c.id), adobe_transform);
-    let samples = emit(&planes, (w, h), ycc, max);
+    let samples = emit(&planes, (w, h), ycc, max)?;
     Ok((w as u32, h as u32, planes.len() as u8, samples))
 }

@@ -107,13 +107,14 @@ fn a_face_shown_with_face_in_reads_the_ink_it_is_given() {
 }
 
 /// A face declares no parts, so the button draws its spinner itself, in the middle of the part that shows the button.
+/// The spinner stands still, at its widest: a turning one is a sliver at some times.
 #[trial]
 fn a_loading_icon_button_shown_as_a_face_draws_its_spinner() {
     let mut fixture = Fixture::new(|ui| {
         let region = Rect::from_min_size(pos2(0.0, 0.0), vec2(200.0, 40.0));
         in_region(ui, region, |ui| TwoFaces { common: Common::new(), given: &Cell::default(), busy: true }.id_salt("busy").show(ui));
     });
-    fixture.settle();
+    fixture.motion(craft_behavior::MotionMode::Off).settle();
     let shapes = fixture.frame_shapes();
     let drawn = shapes.iter().filter(|shape| !matches!(shape, Shape::Rect(_) | Shape::Noop)).map(Shape::visual_bounding_rect);
     let spinner = drawn.filter(|bounds| bounds.is_positive()).max_by(|a, b| a.width().total_cmp(&b.width())).expect("the spinner");

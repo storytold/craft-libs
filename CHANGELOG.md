@@ -298,6 +298,18 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - On Windows a tooltip, menu, popover or toast opened from a floating palette shows and goes without a fade. Its window
   does not blend with the desktop there, so the fade showed it as a black box.
 
+### craft-ui-contract, craft-ui-shell: a root window can lie over the desktop
+
+- On macOS, `WindowHost::set_root_over_desktop(true)` is for an app whose documents show in windows of their own while
+  its bars and docks stay at the edges of the screen. The root's `AppShell` then paints no window background and no
+  surround, no room is kept for the frame buttons, `WindowHost::act` refuses to move or resize the root or to set its
+  smallest size, a full-screen mode waits until it is off, and the placement store keeps the placement the root had as a
+  window. A modal of the root does not dim the desktop, and one in an embedded shell still dims that shell.
+  `WindowHost::over_desktop` tells whether it is on. It is off by default and has no effect on other platforms
+  or in a browser.
+- The app makes the OS window transparent, clears its frames to a transparent color, places it over the screen and lets
+  clicks through where nothing shows. `craft_ui::shell::app::run` clears the frames itself.
+
 ### craft-ui-contract: a scrolling body's bars are pressed where they are painted, and its content clears them
 
 - The bars and the scroll strips of a body with a side label (`ContainerProps::label`) are pressed where they are
@@ -446,6 +458,18 @@ All crates share the workspace version. See [the versioning policy](docs/version
   footer content whose buttons grew, by a button that appeared or a change from two lines to one, used to keep the
   buttons at their old width: the last ones stood outside the dialog, where a click did not reach them. On Windows this
   was a footer toggle of a properties form with extra buttons; on Linux and macOS it was OK and Cancel.
+
+### craft-ui-panels, craft-ui-canvas: a flyout or a page rename that the app closes stays closed
+
+- The flyout of an `IconicColumn` that `overlay::end_popups` closes stays closed, and the column clears the bound value.
+  The flyout used to open again two frames later from the value that still named it, and content that panics did so
+  again. An app that clears the value itself after `end_popups` no longer has to. A read-only or disabled
+  column cannot clear the value: while it shows, the flyout stays closed until the value names another panel or none, or
+  the user clicks its icon, and the column clears the value once it takes edits.
+- A rename of a page's name on a `Pasteboard` reports a cancel when `overlay::end_popups` or `overlay::close_popups`
+  closes its field. It used to stay open without a field: the name was not shown and could not be renamed again.
+- `PopupHandle::ended` tells a component that keeps the open state of its popups in a value of its own that
+  `end_popups` closed one of them.
 
 ### craft-ui-contract: an app that catches a panic of its UI can close the popups at once
 
@@ -1970,6 +1994,17 @@ Breaking (migrate as shown):
   keeps the worker threads, so one decoder can read many stills. `Decoder::set_frame_budget` caps the luma samples of the
   frames it decodes, hidden ones included. `Decoder::frame_budget` returns what is left, and `Decoder::frame_samples`
   what a frame counts for.
+
+### craft-image-codecs, craft-jpeg: JPEG decoding and TIFF encoding report memory they cannot get
+
+- `decode` of a JPEG, `decode_jpeg_inks`, `validate_jpeg_rgba8`, `convert_samples`, `Image::from_u16`, `from_f16`,
+  `from_f32` and `from_normalized`, and `encode` to TIFF return `CodecError::LimitExceeded`, with a message that starts
+  with "cannot allocate", when the system refuses the memory for the picture. Such a refusal used to end the process.
+  For a JPEG whose coefficients the decoder holds for the whole picture, as for a progressive one, there must be room
+  for those as well.
+- `craft_jpeg::decode` and `decode_reduced` return `Error::LimitExceeded` the same way.
+- Converting an `Image` through floating point no longer makes two `f32` copies of the whole picture. The bytes it
+  returns are the same.
 
 ### craft-image-codecs, craft-heif: grid tiles are decoded once
 

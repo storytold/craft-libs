@@ -97,7 +97,9 @@ pub(super) fn window_info(ctx: &Context, viewport: ViewportId, base: &ShellInfo)
     let (facts, kind, mut chrome, insets) =
         PerViewport::<Record>::with(ctx, viewport, |record| (record.facts, record.kind, record.chrome, record.insets));
     if viewport == ViewportId::ROOT {
-        chrome = shared(ctx, |shared| shared.root_frame.as_ref().map(chrome_of)).or(chrome);
+        // A root window over the desktop shows no frame buttons and no resize edges of its own.
+        chrome =
+            shared(ctx, |shared| if shared.over_desktop { Some(WindowChrome::Native) } else { shared.root_frame.as_ref().map(chrome_of) }).or(chrome);
     }
     let mut info = if viewport == ViewportId::ROOT { (*base.window).clone() } else { WindowInfo::new(WindowKind::Tool) };
     if let Some(kind) = kind {
