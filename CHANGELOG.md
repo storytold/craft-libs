@@ -4,6 +4,15 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-dav: a long listing reads, within limits the caller raises or one response at a time
+
+- `parse_multistatus_with_limits` reads a multistatus with a larger byte and node limit (`Limits`), for listings past
+  the defaults: a Nextcloud folder of more than about 4,500 files. Depth and attribute limits stay fixed.
+  `parse_multistatus` keeps the `MAX_*` limits.
+- `for_each_response` reads a multistatus one `d:response` at a time, so a listing of any length needs about one
+  response in memory beyond the document's bytes, instead of a whole tree. `max_nodes` then bounds what is inside each
+  response, not how many responses there are. Responses handed out before an error are to be discarded.
+
 ### craft-dialogs: a file dialog that can't be used no longer asks for Linux packages on macOS and Windows
 
 - `UnavailableWords::sentence` names the packages to install (xdg-desktop-portal, libdbus, zenity) only on Linux and the
