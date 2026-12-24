@@ -2,7 +2,7 @@
 //! the reference application on a 500 by 300 box at 200, 200.
 
 use craft_behavior::geometry::quad::{BoxState, Parts};
-use craft_behavior::kurbo::{Point, Rect, Vec2};
+use craft_behavior::kurbo::{Rect, Vec2};
 use craft_behavior::{EditEvent, GestureId, Mixed};
 use craft_draw::ui::transform::{TransformEdit, TransformPreset, TransformRow, TransformSession};
 use craft_ui::testing::trial;

@@ -667,7 +667,8 @@ pub struct TransformBox<'a> {
     state: Bind<'a, BoxState>,
     start: DocRect,
     skew_v: f64,
-    /// Whether the session reads the box as its half turn, for the readout of a turn.
+    /// Whether the session reads the box as its half turn, whose fields then show it so: for the readout of a turn.
+    #[prop(vis = "pub(super)")]
     half_turn_scales: bool,
     press_data: Option<PressData>,
     /// The mode, scaling rule, aspect link, what the content allows and the rotate step.
@@ -803,12 +804,6 @@ impl<'a> TransformBox<'a> {
             report: Report::default(),
         }
         .label(label)
-    }
-
-    /// Reads the turn as the session does, whose fields may show the box as its half turn.
-    pub(super) fn half_turn_scales(mut self, half_turn: bool) -> Self {
-        self.half_turn_scales = half_turn;
-        self
     }
 
     /// The box of a tool's session, whose tool hands the snapped lines to the tool host (`ToolContext::add_snapped`).
