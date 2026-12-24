@@ -1089,6 +1089,23 @@ fn without_the_flag_only_the_earlier_settings_show() {
     assert!(!shows(&legacy.fixture, "Off: turn on AI agents in ArtCraft Launcher › Settings › AI agents."));
 }
 
+/// The settings the Preferences search lists for the page are the ones it draws, under the same labels.
+#[trial]
+fn every_setting_the_search_lists_is_on_the_page() {
+    use craft_ui::patterns::preferences::{PageInfo, PreferencesModel, SettingsDocument};
+    for mcp_flag in [false, true] {
+        let shown = page(mcp_flag, AgentLinkStatus::default());
+        let listed = PageInfo::new("integrations", "Integrations").settings(AgentsPage::settings("integrations", "Studio", mcp_flag));
+        let doc = SettingsDocument::new(AgentSettings::default()).expect("serializes").pages(vec![listed]).custom_page("integrations");
+        let pages = PreferencesModel::pages(&doc);
+        let settings = &pages.iter().find(|page| page.id == "integrations").expect("the page").settings;
+        assert!(!settings.is_empty());
+        for setting in settings {
+            assert!(shows(&shown.fixture, setting.label), "{} with the flag {mcp_flag}", setting.label);
+        }
+    }
+}
+
 /// Browse on the open-from folder asks the host for a folder; the answer lands in that key of the draft only.
 #[trial]
 fn browse_puts_the_chosen_folder_in_the_draft() {
