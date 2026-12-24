@@ -252,10 +252,14 @@ impl Writer {
                 self.release();
                 self.record(SAVEDC, |_| {});
                 self.fill_mode(*even_odd);
-                if self.path(path).is_some() {
-                    // RGN_AND: inside the clip already set.
-                    self.record(SELECTCLIPPATH, |o| o.u32(1));
+                if self.path(path).is_none() {
+                    // An empty clip clips everything away: select an empty path, or what
+                    // follows would show whole.
+                    self.record(BEGINPATH, |_| {});
+                    self.record(ENDPATH, |_| {});
                 }
+                // RGN_AND: inside the clip already set.
+                self.record(SELECTCLIPPATH, |o| o.u32(1));
             }
             Op::Unclip => {
                 self.release();
