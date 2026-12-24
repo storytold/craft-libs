@@ -116,7 +116,20 @@ pub fn resize_line_look(tokens: &UiTokens) -> ResizeLineLook {
     }
 }
 
-/// A canvas handle's fills and stroke.
+/// The outline of a handle.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub enum HandleShape {
+    /// A square.
+    #[default]
+    Square,
+    /// A circle.
+    Circle,
+    /// A square turned 45 degrees.
+    Diamond,
+}
+
+/// A canvas handle's shape, fills and stroke.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct HandleLook {

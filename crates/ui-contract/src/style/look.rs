@@ -465,6 +465,18 @@ pub(crate) fn usable_factor(scale: f32) -> f32 {
     if scale.is_finite() && scale > 0.0 { scale } else { 1.0 }
 }
 
+/// Where the lines of a multi-line run sit within the run's width.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum HAlign {
+    /// At the start edge: left, right in a right-to-left interface.
+    #[default]
+    Start,
+    /// Centred.
+    Center,
+    /// At the end edge: right, left in a right-to-left interface.
+    End,
+}
+
 /// A component's text. The component lays it out and draws it with `TextRun::look`, which applies all of it but the
 /// colour.
 #[derive(Clone, Debug, PartialEq)]

@@ -19,18 +19,7 @@ use std::sync::{Arc, OnceLock};
 use unicode_bidi::{BidiClass, bidi_class};
 
 pub use super::wrap::Wrap;
-
-/// Where the lines of a multi-line run sit within the run's width.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
-pub enum HAlign {
-    /// At the start edge: left, right in a right-to-left interface.
-    #[default]
-    Start,
-    /// Centred.
-    Center,
-    /// At the end edge: right, left in a right-to-left interface.
-    End,
-}
+pub use crate::style::HAlign;
 
 /// The one description of UI text.
 #[derive(Clone, Debug, PartialEq)]
