@@ -97,14 +97,18 @@ const MAX_FRACTION_DECIMALS: usize = 12;
 /// alone, so the field paints no more decimals than its own numbers need (a repeating end such as 0.0833 px at 600 ppi
 /// stays at two); a clamp report that names both ends at one count uses [`report_decimals`] instead. Points of another
 /// size than the stored ones stay at two decimals: their range ends are a fraction off round numbers (0.01004 pt), and
-/// more decimals would only show the rounding of every size ("24.09 pt").
-pub(crate) fn fraction_decimals(units: &Units, unit: DocUnit, range: RangeInclusive<f64>) -> Option<usize> {
+/// more decimals would only show the rounding of every size ("24.09 pt"). Only a `held` value (points) that two decimals
+/// would write outside the range, such as the minimum itself, gets the count its range's ends need.
+pub(crate) fn fraction_decimals(units: &Units, unit: DocUnit, range: RangeInclusive<f64>, held: Option<f64>) -> Option<usize> {
     let ends = [shown(units, unit, *range.start()), shown(units, unit, *range.end())];
     if ends.iter().all(|end| end.fract() == 0.0) {
         return None;
     }
     if unit.kind == UnitKind::Points && shown(units, unit, 1.0) != 1.0 {
-        return Some(MIN_FRACTION_DECIMALS);
+        let reads = held.map(|held| written(shown(units, unit, held), MIN_FRACTION_DECIMALS));
+        if reads.is_none_or(|reads| (ends[0]..=ends[1]).contains(&reads)) {
+            return Some(MIN_FRACTION_DECIMALS);
+        }
     }
     let visible = [(ends[0], true), (ends[1], false)]
         .into_iter()
@@ -134,11 +138,16 @@ pub(crate) fn report_decimals(units: &Units, unit: DocUnit, range: RangeInclusiv
     Some(fits.unwrap_or(MAX_FRACTION_DECIMALS))
 }
 
+/// The number `value` reads as when written at `decimals`.
+fn written(value: f64, decimals: usize) -> f64 {
+    let scale = 10f64.powi(decimals as i32);
+    (value * scale).round() / scale
+}
+
 /// Whether the range end `end` (a low end when `low`), written at `decimals`, is a nonzero number that stays inside
 /// the range: a low end does not round below itself, a high end not above.
 fn writes_inside(end: f64, low: bool, decimals: usize) -> bool {
-    let scale = 10f64.powi(decimals as i32);
-    let written = (end * scale).round() / scale;
+    let written = written(end, decimals);
     let slack = end.abs() * 1e-9;
     written != 0.0 && if low { written >= end - slack } else { written <= end + slack }
 }

@@ -1295,12 +1295,17 @@ impl<'a> CharacterControls<'a> {
         // With fine sizes, a field shown in points goes down to 0.01 pt and writes the decimals its range ends in, so
         // what it paints stays inside its range; every other field keeps 0.1 pt and its unit's display.
         let (size_range, size_decimals) = if self.fine_point_sizes && unit.kind == UnitKind::Points {
-            (FINE_SIZE_RANGE, fraction_decimals(&units, unit, FINE_SIZE_RANGE))
+            (FINE_SIZE_RANGE, fraction_decimals(&units, unit, FINE_SIZE_RANGE, values.size.map(f64::from)))
         } else {
             (SIZE_RANGE, None)
         };
         let (leading_range, leading_decimals) = if self.fine_point_sizes && leading_unit.kind == UnitKind::Points {
-            (FINE_LEADING_RANGE, fraction_decimals(&units, leading_unit, FINE_LEADING_RANGE))
+            let held = match values.leading {
+                Some(Leading::Fixed(points)) => Some(points),
+                Some(Leading::Auto) => values.size.map(|size| size * AUTO_LEADING),
+                None => None,
+            };
+            (FINE_LEADING_RANGE, fraction_decimals(&units, leading_unit, FINE_LEADING_RANGE, held.map(f64::from)))
         } else {
             (LEADING_RANGE, None)
         };

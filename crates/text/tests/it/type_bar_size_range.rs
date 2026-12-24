@@ -329,10 +329,10 @@ fn a_size_with_the_other_decimal_mark_keeps_its_leading_number_and_reports_an_in
     }
 }
 
-/// What the bar's size field reads for a stored 24 pt in `unit` at `point_size`, as a number.
-fn shown_size(unit: DocUnit, point_size: PointSize) -> f64 {
+/// What the bar's size field reads for a stored `size` in `unit` at `point_size`, as a number.
+fn shown_size(size: f32, unit: DocUnit, point_size: PointSize) -> f64 {
     let (edits, reports) = (Rc::new(RefCell::new(vec![])), Rc::new(RefCell::new(vec![])));
-    let mut fixture = bar(24.0, unit, &edits, &reports);
+    let mut fixture = bar(size, unit, &edits, &reports);
     fixture.root_value(point_size).idle(10);
     let field = fixture.by_label("Set font size").expect("the bar's size field");
     let texts = fixture.texts().iter().filter(|text| field.rect.contains(text.rect.center()));
@@ -345,11 +345,14 @@ fn shown_size(unit: DocUnit, point_size: PointSize) -> f64 {
 fn stored_postscript_points_show_and_take_traditional_points() {
     let stored = |unit: DocUnit| unit.stored_points(UnitKind::POINTS_PER_INCH);
     let points = stored(DocUnit::points());
-    assert_eq!(shown_size(points, PointSize::PostScript), 24.0);
-    assert_eq!(shown_size(points, PointSize::Traditional), 24.09);
+    assert_eq!(shown_size(24.0, points, PointSize::PostScript), 24.0);
+    assert_eq!(shown_size(24.0, points, PointSize::Traditional), 24.09);
+    let minimum = 0.01 * 72.27 / 72.0;
+    let shown = shown_size(0.01, points, PointSize::Traditional);
+    assert!(shown >= minimum, "the smallest size does not show below the field's own minimum {minimum}: {shown}");
     for kind in [UnitKind::Pixels, UnitKind::Millimetres] {
         let unit = stored(DocUnit::new(kind, 300.0));
-        assert_eq!(shown_size(unit, PointSize::Traditional), shown_size(unit, PointSize::PostScript), "{kind:?}");
+        assert_eq!(shown_size(24.0, unit, PointSize::Traditional), shown_size(24.0, unit, PointSize::PostScript), "{kind:?}");
     }
 
     let (edits, reports) = (Rc::new(RefCell::new(vec![])), Rc::new(RefCell::new(vec![])));
