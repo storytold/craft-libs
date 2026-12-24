@@ -2387,6 +2387,47 @@ fn a_left_to_right_view_with_a_cover_past_the_view_opens_on_the_cover() {
     );
 }
 
+/// Demo pages that are not there until `0` is raised, as a document still loading.
+struct LaterPages(Rc<Cell<usize>>, DemoPages);
+
+impl ThumbSource<usize> for LaterPages {
+    fn revision(&self, key: &usize, request: &ThumbRequest) -> Revision {
+        self.1.revision(key, request)
+    }
+
+    fn render(&self, key: &usize, request: &ThumbRequest) -> ThumbRender {
+        self.1.render(key, request)
+    }
+}
+
+impl PageSource for LaterPages {
+    fn page_count(&self) -> usize {
+        self.0.get()
+    }
+
+    fn page_size(&self, page: usize) -> kurbo::Size {
+        self.1.page_size(page)
+    }
+}
+
+#[trial]
+fn right_to_left_pages_that_arrive_after_an_empty_pass_open_at_the_right_edge() {
+    let count = Rc::new(Cell::new(0));
+    let start = state_with(|s| {
+        s.display = PageDisplay::TwoUp;
+        s.rtl = true;
+        s.fit = Fit::None;
+        s.zoom = 2.0;
+    });
+    let Rig { mut fixture, out, .. } = rig_over(LaterPages(Rc::clone(&count), DemoPages::new(6)), start, NavigationOptions::default(), true);
+    count.set(6);
+    fixture.settle();
+    let shown = out.borrow();
+    let (first, view) = (shown.rects[0], f64::from(shown.view.width()));
+    assert!(first.x1 > view, "precondition: the first page {first:?} is past a view {view} wide at x = 0");
+    assert!(first.x1 > shown.offset.0 && first.x1 <= shown.offset.0 + view, "its right edge shows: {first:?} at {:?}", shown.offset);
+}
+
 /// In a continuous view the current page is the one that shows the most of itself, the topmost of a tie; the page
 /// gone to stays current while it shows wholly or as much as any other, as the reader scrolls (production's rule,
 /// not the page under the view's middle).

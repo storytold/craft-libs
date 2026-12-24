@@ -126,6 +126,9 @@ pub struct PageViewState {
     /// A page or spread the next pass turns to: forward when `true`; that pass clears it.
     #[serde(skip)]
     pub turn: Option<bool>,
+    /// A view with pages placed `offset`, or a follower copied it from one, so a new view keeps it even at 0.
+    #[serde(skip)]
+    pub(crate) placed: bool,
 }
 
 /// Where the creative set's page view ([`ComponentSet::Creative`](craft_theme::ComponentSet::Creative)) takes its
@@ -227,6 +230,7 @@ impl PageViewState {
             rotation: 0,
             go_to: None,
             turn: None,
+            placed: false,
         }
     }
 
@@ -1141,7 +1145,7 @@ fn run_pass(
     // the earlier one unseen. The row's edge, not the content's: a cover sits left of the centre line, and a wider
     // spread after it would put the content's right edge past it. Both apply to a view with no offset placed and no
     // go-to.
-    if mem.offset.is_none() && state.go_to.is_none() && state.display == PageDisplay::TwoUp && state.offset.0 == 0.0 {
+    if mem.offset.is_none() && !state.placed && state.go_to.is_none() && state.display == PageDisplay::TwoUp && state.offset.0 == 0.0 {
         let (lo, hi) = offset_range(geo.doc.x0, geo.doc.x1, vw);
         let side = build.spacing.side;
         let row = row_rect(&geo, state.current, &build.layout_options(&state));
@@ -1580,7 +1584,9 @@ impl Pending {
         if state.continuous && count > 0 && !went && mem.offset.is_some_and(|last| last != offset) {
             state.current = shown_most(&geo.layout, state.current, offset.1, vh);
         }
-        mem.offset = Some(offset);
+        // A pass with no pages places nothing: the pages that arrive later still open where reading begins.
+        state.placed = count > 0;
+        mem.offset = state.placed.then_some(offset);
         mem.layout = build.cache.borrow().clone();
         seen.current_changed = state.current != started_on;
         seen.next = Some(Next { started, state, mem, edit });

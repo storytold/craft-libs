@@ -203,6 +203,7 @@ fn follow(leader: &PageViewState, follower: &mut PageViewState, last_offset: &mu
     follower.rotation = leader.rotation;
     if *last_offset != Some(leader.offset) {
         follower.offset = leader.offset;
+        follower.placed = leader.placed;
         *last_offset = Some(leader.offset);
     }
     if *last_current != Some(leader.current) {
