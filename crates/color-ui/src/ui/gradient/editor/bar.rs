@@ -226,6 +226,12 @@ impl<'a, P: Clone + Send + Sync + 'static> GradientBar<'a, P> {
     fn rows(&self) -> StopRows {
         self.rules.rows
     }
+
+    /// Whether the bar itself is a focus stop: the colour row is empty, or one removal away from it, so the focus can
+    /// move to the bar in the pass that removes the last stop.
+    fn bar_takes_focus(&self, stops: &GradientStops) -> bool {
+        stops.color.is_empty() || (self.rules.min == 0 && stops.color.len() == 1)
+    }
 }
 
 /// Where the bar's parts are this pass.
@@ -530,13 +536,18 @@ impl<P: Clone + Send + Sync + 'static> GradientBar<'_, P> {
             }
         };
         self.choose(selected);
+        // Tearing the last colour stop off leaves the focus on the bar.
+        if stops.color.is_empty() && matches!(drag.marker, StopRef::Color(_)) {
+            cx.focus_part(RAMP);
+        }
         cx.propose(stops);
     }
 
     /// The press, drag and release of the marker `marker`.
     fn pointer(&mut self, cx: &mut Cx<'_, Self>, geo: &Geometry, stops: &GradientStops, marker: StopRef) {
         let part = part_of(marker);
-        let press = cx.part(part).press;
+        // In the pass that cancels a tear-off the stops are back, but `parts` has not declared all of their markers yet.
+        let Some(press) = cx.part_if_declared(part).map(|result| result.press) else { return };
         match press.phase {
             PressPhase::Down { .. } => {
                 cx.memory::<Held>().before = self.selected_marker;
@@ -619,7 +630,7 @@ impl<P: Clone + Send + Sync + 'static> GradientBar<'_, P> {
         cx.focus_part(part_of(order[k]));
     }
 
-    /// Selects the stop of `row` nearest the selected marker's location.
+    /// Selects the stop of `row` nearest the selected marker's location; an empty row gives the focus to the bar.
     fn switch(&mut self, cx: &mut Cx<'_, Self>, geo: &Geometry, stops: &GradientStops, row: StopRow) {
         if self.selected_marker.is_some_and(|s| s.row() == row) {
             return;
@@ -629,6 +640,9 @@ impl<P: Clone + Send + Sync + 'static> GradientBar<'_, P> {
         if let Some(i) = nearest {
             self.choose(Some(StopRef::stop(row, i)));
             cx.focus_part(part_of(StopRef::stop(row, i)));
+        } else {
+            self.choose(None);
+            cx.focus_part(RAMP);
         }
     }
 
@@ -669,8 +683,13 @@ impl<P: Clone + Send + Sync + 'static> GradientBar<'_, P> {
                 && let Some((out, j)) = stops::remove(&stops, m.row(), m.index(), &self.rules)
             {
                 stops = out;
-                self.choose(Some(StopRef::stop(m.row(), j)));
-                cx.focus_part(part_of(StopRef::stop(m.row(), j)));
+                if stops.len(m.row()) == 0 {
+                    self.choose(None);
+                    cx.focus_part(RAMP);
+                } else {
+                    self.choose(Some(StopRef::stop(m.row(), j)));
+                    cx.focus_part(part_of(StopRef::stop(m.row(), j)));
+                }
             }
         }
         while let Some((dir, mods)) = cx.intents().take_nudge() {
@@ -751,8 +770,17 @@ impl<P: Clone + Send + Sync + 'static> Component for GradientBar<'_, P> {
     fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
         let Some(stops) = cx.value().cloned() else { return };
         let geo = self.geometry(rect, cx.style);
-        cx.part(RAMP, rect).sense(Sense::CLICK | Sense::TAKE_FOCUS).pointer_only("Insert adds a stop after the selected marker");
+        let bar_focus = self.bar_takes_focus(&stops);
+        let ramp = cx.part(RAMP, rect).sense(Sense::CLICK | Sense::TAKE_FOCUS);
+        if bar_focus {
+            ramp.focusable().nudges().focus_shape(FocusShape::Rect);
+        } else {
+            ramp.pointer_only("Insert adds a stop after the selected marker");
+        }
         let markers = geo.markers(&stops);
+        // Tab arrives at the selected marker, else at the first one; at the bar only while the colour row is empty.
+        let first = markers.first().copied().filter(|_| !stops.color.is_empty());
+        let arrival = self.selected_marker.filter(|m| markers.contains(m)).or(first);
         for marker in &markers {
             let priority = HitPriority::new(HitLevel::Handle, u8::from(marker.is_stop()));
             let part = cx
@@ -764,11 +792,12 @@ impl<P: Clone + Send + Sync + 'static> Component for GradientBar<'_, P> {
                 .deletes()
                 .nudges()
                 .focus_shape(FocusShape::Rect);
+            let part = if arrival == Some(*marker) { part.selected() } else { part };
             if self.selected_marker == Some(*marker) {
-                part.selected().flags(Flags::SELECTED);
+                part.flags(Flags::SELECTED);
             }
         }
-        if !markers.is_empty() {
+        if bar_focus || !markers.is_empty() {
             cx.roving(Roving::new(NavShape::Flat));
         }
     }
@@ -787,7 +816,16 @@ impl<P: Clone + Send + Sync + 'static> Component for GradientBar<'_, P> {
             {
                 self.choose(Some(m));
             }
-            for marker in geo.markers(&stops) {
+            let mut markers = geo.markers(&stops);
+            // A torn-off stop may be gone from its row, but its open drag still has to see the release.
+            let held = cx.memory::<Held>().drag.as_ref().map(|drag| drag.marker);
+            if let Some(held) = held
+                && !markers.contains(&held)
+                && cx.part_if_declared(part_of(held)).is_some()
+            {
+                markers.push(held);
+            }
+            for marker in markers {
                 self.pointer(cx, &geo, &stops, marker);
             }
             let ramp = cx.part(RAMP).press;
@@ -797,8 +835,16 @@ impl<P: Clone + Send + Sync + 'static> Component for GradientBar<'_, P> {
             {
                 self.add_at(cx, &geo, &stops, pos);
             }
-            if focused.is_some() && cx.memory::<Held>().drag.is_none() && cx.gesture().is_none() {
+            let on_bar = cx.active_part().is_some_and(|part| part.key == RAMP);
+            if (focused.is_some() || on_bar) && cx.memory::<Held>().drag.is_none() && cx.gesture().is_none() {
                 self.keys(cx, &geo, &stops);
+            }
+            // The bar hands the focus to the selected marker once there is one: a stop just added, or torn off and back.
+            if on_bar
+                && let Some(part) = self.selected_marker.map(part_of)
+                && cx.part_if_declared(part).is_some()
+            {
+                cx.focus_part(part);
             }
             if let Some(accepts) = self.drop_filter {
                 let target = OnBar::<P> { geo, stops: &stops, accepts };
@@ -830,6 +876,11 @@ impl<P: Clone + Send + Sync + 'static> Component for GradientBar<'_, P> {
             }
         };
         access.value(value);
+        if self.bar_takes_focus(stops) {
+            let n = count(stops.color.len());
+            let node = access.node(RAMP, Role::GRAPHICS_OBJECT);
+            node.name = Name::Text(words.color_stops.text(n.0 as u64, &n.1));
+        }
         for marker in geo.markers(stops) {
             let (name, value) = marker_texts(&words, &units, self.rows(), stops, marker, self.location_decimals);
             let node = access.node(part_of(marker), Role::GRAPHICS_OBJECT);

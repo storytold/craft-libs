@@ -19,6 +19,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - Forgetting a save closes its Replace question on the app's dialog host, and no question or second panel opens for a
   save forgotten while its answer is settled.
 
+### craft-color-ui: a gradient's emptied colour row can be filled again by keyboard
+
+- With `StopRules::min` of 0, removing the last colour stop by key, by tear-off or with the Delete button of the fields
+  moves the focus to the stop bar, and Insert adds a stop. Before, only a click on the bar added one.
+- `stops::remove` no longer underflows when it removes a row's only stop.
+- Escape while a row's last stop is held off the bar no longer panics in a debug build.
+
 ### craft-atomic: a new file on a volume without hard links is never partly written
 
 - `write_new` and its variants rename the finished file into place on a volume without hard links (exFAT, FAT, some

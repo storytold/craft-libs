@@ -396,6 +396,23 @@ fn a_stop_dragged_off_the_bar_comes_off_unless_it_returns_or_is_one_of_the_last_
     assert_eq!(*rig.stops.borrow(), before, "the last two stops of a row cannot be torn off");
 }
 
+/// Escape while a row's last stop is held off the bar puts the stop back, with the midpoint before it.
+#[trial]
+fn escape_puts_back_a_last_stop_held_off_the_bar() {
+    const ABOVE: f32 = 500.0;
+    let mut rig = rig_below(three(), StopRules::new(StopRows::Combined), false, ABOVE);
+    let from = rig.marker("Color stop 3 of 3").center();
+    let by = vec2(0.0, rig.marker("Gradient").rect.height() * 4.0);
+    rig.fixture.drag_hold_at(from, by);
+    assert_eq!(rig.tags(), [1, 2], "the held stop is off");
+    rig.fixture.key(Key::Escape, Modifiers::NONE);
+    rig.fixture.release_at(from + by);
+    rig.fixture.idle(2);
+    assert_eq!(rig.tags(), [1, 2, 3], "Escape puts the stop back");
+    assert!(rig.seen.borrow().events.contains(&"cancel"), "{:?}", rig.seen.borrow().events);
+    assert!(rig.fixture.by_label("Midpoint 2").is_some(), "its midpoint is back");
+}
+
 /// Four colour stops, the middle two at the same location: tags 1 at 0, 2 and 3 at 0.5, 4 at 1.
 fn tied_in_the_middle() -> GradientStops {
     GradientStops::new(vec![
@@ -503,4 +520,46 @@ fn a_disabled_editor_dims_its_ramp_and_keeps_its_hues() {
     assert!(strongest(&dim_red) < strongest(&red), "the disabled ramp's red {dim_red:?} is dimmer than the enabled {red:?}");
     assert!(strongest(&dim_blue) < strongest(&blue), "the disabled ramp's blue {dim_blue:?} is dimmer than the enabled {blue:?}");
     assert!(!dim_red.is_empty() && !dim_blue.is_empty(), "the disabled ramp keeps a red and a blue end");
+}
+
+/// With no minimum, emptying the colour row by key, by tear-off or with the Delete button leaves a bar that takes the
+/// focus, and Insert adds a stop.
+#[trial]
+fn insert_adds_a_stop_to_an_emptied_colour_row() {
+    const ABOVE: f32 = 500.0;
+    let one = || GradientStops::new(vec![ColorStop::new(0.5, RED)]);
+    let rules = || StopRules::new(StopRows::Combined).stops(0, 8);
+    let refill = |rig: &mut Rig, way: &str| {
+        rig.fixture.idle(2);
+        assert!(rig.stops.borrow().color.is_empty(), "{way} empties the row");
+        rig.fixture.key(Key::Insert, Modifiers::NONE).idle(2);
+        assert_eq!(rig.stops.borrow().color.len(), 1, "Insert adds a stop after {way}");
+        rig.fixture.key(Key::Delete, Modifiers::NONE).idle(2);
+        assert!(rig.stops.borrow().color.is_empty(), "the added stop has the focus after {way}");
+    };
+
+    let mut by_key = rig(one(), rules(), false);
+    let marker = by_key.marker("Color stop 1 of 1");
+    by_key.fixture.click(&marker).key(Key::Delete, Modifiers::NONE);
+    refill(&mut by_key, "the Delete key");
+
+    let mut torn = rig_below(one(), rules(), false, ABOVE);
+    let from = torn.marker("Color stop 1 of 1").center();
+    let by = vec2(0.0, torn.marker("Gradient").rect.height() * 4.0);
+    torn.fixture.drag_at(from, by);
+    refill(&mut torn, "a tear-off");
+
+    let mut by_button = rig(one(), rules(), true);
+    let delete = by_button.marker("Delete stop");
+    by_button.fixture.click(&delete);
+    refill(&mut by_button, "the Delete button");
+
+    // In a split bar the arrows leave the empty colour row for the opacity stops and come back to it.
+    let mut split = rig(one(), StopRules::new(StopRows::Split).stops(0, 8), false);
+    let marker = split.marker("Color stop 1 of 1");
+    split.fixture.click(&marker).key(Key::Delete, Modifiers::NONE).idle(2);
+    split.fixture.key(Key::ArrowUp, Modifiers::NONE).idle(2);
+    assert_eq!(split.seen.borrow().selected, Some(StopRef::Opacity(0)), "Up selects an opacity stop");
+    split.fixture.key(Key::ArrowDown, Modifiers::NONE);
+    refill(&mut split, "Down from the opacity row");
 }
