@@ -4,6 +4,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-raw: write a DNG with the photo's Exif data
+
+- `dngwrite::write_dng_with_exif` takes an Exif block, such as `craft_metadata::write_exif` makes, and copies its Exif and
+  GPS IFDs and its description, date, artist and copyright into the DNG. The maker note and the tags about the pixels of
+  the file the block came from are left out.
+
 ### craft-dialogs: a file dialog that can't be used no longer asks for Linux packages on macOS and Windows
 
 - `UnavailableWords::sentence` names the packages to install (xdg-desktop-portal, libdbus, zenity) only on Linux and the
