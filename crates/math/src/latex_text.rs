@@ -995,6 +995,18 @@ mod tests {
         check_saves(&[(r"\frac{a}{b}x", "(a)/(b)x", r"\frac{a}{b}x"), (r"\frac{a}{b}^2", "〖(a)/(b)〗^2", r"{\frac{a}{b}}^2")]);
     }
 
+    /// What stands after a fraction is no part of its denominator.
+    #[test]
+    fn a_fraction_ends_before_what_follows_it() {
+        let fraction = crate::math::parse_linear("(a)/(b)");
+        for after in ["|x|", "‖x‖", ".5", ",5", "x"] {
+            for source in [format!(r"\frac{{a}}{{b}}{after}"), format!(r"{{a \over b}}{after}")] {
+                let read = crate::math::parse_linear(&latex_to_linear(&source));
+                assert!(read.len() > 1 && read[0] == fraction[0], "{source}: {read:?}");
+            }
+        }
+    }
+
     /// `a/(b)^2` is a over b², and a factor before a fraction is not in it: a save keeps both.
     #[test]
     fn a_saved_fraction_keeps_its_denominator_and_the_factor_before_it() {
