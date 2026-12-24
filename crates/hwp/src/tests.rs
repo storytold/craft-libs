@@ -632,3 +632,53 @@ fn a_cell_past_the_paragraph_count_keeps_its_text() {
     let kept = back.body.iter().find_map(|b| b.as_table()).and_then(|t| t.rows.first()?.cells.first().map(|c| c.blocks.len())).unwrap_or(0);
     assert!(kept >= 60_000, "{kept} paragraphs in the cell");
 }
+
+/// A row added to a table whose cell holds a picture is saved back with the picture kept: the
+/// unchanged cell is known by its picture's bytes. Picture items naming one stream share it, its
+/// bytes held by the first item, so the picture is looked up by its stream; before, an item of
+/// no bytes made the cell look changed, and what it held was reported as not kept.
+#[test]
+fn a_row_added_beside_a_cell_picture_keeps_the_picture() {
+    let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR".to_vec();
+    png.extend(1u32.to_be_bytes());
+    png.extend(1u32.to_be_bytes());
+    png.extend([8, 6, 0, 0, 0]);
+    let mut doc = craft_wordmodel::Document::from_text("");
+    doc.media.insert("cell.png".into(), std::sync::Arc::new(png));
+    let picture = craft_wordmodel::InlineObject::Image {
+        media: "cell.png".into(),
+        w: 20.0,
+        h: 20.0,
+        alt: String::new(),
+        float: Default::default(),
+        crop: [0.0; 4],
+        fx: Default::default(),
+        ole: None,
+    };
+    let mut t = craft_wordmodel::table::Table::new(1, 2, 200.0);
+    if let Some(cell) = t.rows.first_mut().and_then(|r| r.cells.first_mut()) {
+        let mut p = craft_wordmodel::Paragraph::with_text("칸 ", craft_wordmodel::CharProps::default());
+        p.push_object(picture, &craft_wordmodel::CharProps::default());
+        cell.blocks = vec![craft_wordmodel::para_block(p)];
+    }
+    doc.body = vec![std::sync::Arc::new(craft_wordmodel::Block::Table(t))];
+    let file = crate::write(&doc).unwrap();
+    let mut opened = crate::read(&file).unwrap();
+    let table = opened.body.iter_mut().find(|b| b.as_table().is_some()).expect("the table");
+    if let craft_wordmodel::Block::Table(t) = std::sync::Arc::make_mut(table) {
+        t.insert_row(1, 0);
+    }
+    let (out, report) = crate::write_reported(&opened, &crate::WriteOptions::default()).unwrap();
+    assert!(report.skipped.is_empty(), "{report:?}");
+    let back = crate::read(&out).unwrap();
+    let pictures = back
+        .body
+        .iter()
+        .filter_map(|b| b.as_table())
+        .flat_map(|t| t.rows.iter().flat_map(|r| r.cells.iter().flat_map(|c| c.blocks.iter())))
+        .filter_map(|b| b.as_para())
+        .flat_map(|p| p.objects.iter())
+        .filter(|o| matches!(o, craft_wordmodel::InlineObject::Image { .. }))
+        .count();
+    assert!(pictures >= 1, "the cell's picture is kept");
+}

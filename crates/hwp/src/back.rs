@@ -1235,9 +1235,16 @@ pub(crate) fn write_back(original: &[u8], doc: &Document, opts: &WriteOptions) -
         d.hash(&mut h);
         h.finish()
     };
+    // items naming one stream share its bytes, held by the first of them (see `read::open`)
+    let mut by_name: HashMap<&str, u64> = HashMap::new();
+    for b in &rebuilt.binaries {
+        by_name.entry(b.name.as_str()).or_insert_with(|| image(&b.data));
+    }
     let mut picture_keys: HashMap<String, u64> = HashMap::new();
     for b in rebuilt.binaries.iter().filter(|b| b.id.parse::<u16>().is_ok()) {
-        picture_keys.entry(b.id.clone()).or_insert_with(|| image(&b.data));
+        if let Some(&key) = by_name.get(b.name.as_str()) {
+            picture_keys.entry(b.id.clone()).or_insert(key);
+        }
     }
     for pic in &plan.pictures {
         picture_keys.insert(pic.id.clone(), image(&pic.data));
