@@ -350,5 +350,20 @@ class CollectorTests(unittest.TestCase):
         self.assertIn("Second", text)
 
 
+    def test_indented_details_are_not_absorbed_into_a_bullet(self):
+        self.write("1-a", note().replace("- Detail.", "    ## Not a release"))
+        result = self.run_cli()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("- Category:", result.stdout)
+        self.assertIn("    ## Not a release", result.stdout)
+
+    def test_setext_heading_in_changelog_is_refused(self):
+        self.log.write_text(ORIGINAL.replace("## v0.1.0 — 2026-10-12", "v0.1.0 — 2026-10-12\n---"), encoding="utf-8")
+        self.write("1-a", note())
+        result = self.run_cli(True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("setext", result.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()

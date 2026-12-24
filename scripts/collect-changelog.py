@@ -52,6 +52,8 @@ def release_layout(text):
             # Do not guess whether an apparent heading is inside a comment.
             raise ValueError("changelog contains unsupported HTML comments; review release boundaries")
         else:
+            if re.fullmatch(r" {0,3}(?:=+|-+)\s*", line):
+                raise ValueError("changelog contains a setext heading; use level-two ATX release headings")
             match = HEADING.fullmatch(line)
             if match:
                 title = re.sub(r"[ \t]+#+$", "", (match[1] or "")).strip(" \t")
@@ -126,7 +128,7 @@ def fragment(path):
     block = (
         f"<!-- fragment: {ident} {digest} -->\n"
         f"### {fields['Area']}: {fields['Summary']}\n\n"
-        f"- Category: {fields['Category']}. [Source]({fields['Link']}). "
+        f"Category: {fields['Category']}. [Source]({fields['Link']}). "
         f"Credit: {fields['Credit']}.\n"
     )
     # Generated metadata must still validate when fields are assembled.
@@ -239,11 +241,18 @@ def collect(root, release, apply):
             with tempfile.NamedTemporaryFile(dir=root, delete=False) as temp:
                 temp_name = Path(temp.name)
                 temp.write(expected_log)
+                temp.flush()
+                os.fsync(temp.fileno())
             temp_name.chmod(changelog.stat().st_mode)
             unchanged(changelog, original_bytes)
             for *_, path, raw in notes:
                 unchanged(path, raw)
             os.replace(temp_name, changelog)
+            dir_fd = os.open(root, os.O_RDONLY)
+            try:
+                os.fsync(dir_fd)
+            finally:
+                os.close(dir_fd)
         finally:
             if temp_name is not None:
                 temp_name.unlink(missing_ok=True)
