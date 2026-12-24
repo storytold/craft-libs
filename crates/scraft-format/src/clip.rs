@@ -140,6 +140,16 @@ pub struct Clip {
     /// `clip.unloop` still recognises the loop after the source's content is edited.
     #[serde(default)]
     pub loop_id: Option<u64>,
+    /// MIDI that a start trim hid, with ticks relative to the clip start like the clip's own
+    /// sequence, so all of them negative. Nothing plays, draws or exports it; moving the start back
+    /// brings it into the sequence again. Readers that don't know the field open the same audible
+    /// session and lose the hidden events on their next save.
+    #[serde(default, skip_serializing_if = "no_events")]
+    pub before_start: Sequence,
+}
+
+fn no_events(s: &Sequence) -> bool {
+    s.notes.is_empty() && s.ctrls.is_empty() && s.sysex.is_empty()
 }
 
 fn one() -> f64 {
@@ -168,6 +178,7 @@ impl Clip {
             stretch: 1.0,
             group: None,
             loop_id: None,
+            before_start: Sequence::default(),
         }
     }
 
@@ -272,7 +283,7 @@ impl Clip {
             }
             ClipContent::Midi { .. } => {}
         }
-        // MIDI note ticks are re-anchored by the engine, which knows the tempo map.
+        // MIDI ticks are re-anchored by the engine, which knows the tempo map (`rebase_midi`).
         self.length = self.length.saturating_sub(delta).clamp(1, MAX_POSITION);
         self.start = new_start;
         if self.sync_point != 0 {
@@ -286,6 +297,30 @@ impl Clip {
         }
         self.gain_env.retain(|&(t, _)| t >= delta);
         self.gain_env.iter_mut().for_each(|(t, _)| *t = t.saturating_sub(delta));
+    }
+
+    /// Re-anchor a MIDI clip's events after its start moved by `delta` ticks (negative: earlier).
+    /// Events left before the start go to [`Clip::before_start`]; the ones a start moved back
+    /// reaches again return to the sequence. Other clips are left alone.
+    pub fn rebase_midi(&mut self, delta: i64) {
+        let ClipContent::Midi { sequence } = &mut self.content else { return };
+        if delta == 0 {
+            return;
+        }
+        let hidden = &mut self.before_start;
+        let mut all = Sequence {
+            notes: hidden.notes.drain(..).chain(sequence.notes.drain(..)).collect(),
+            ctrls: hidden.ctrls.drain(..).chain(sequence.ctrls.drain(..)).collect(),
+            sysex: hidden.sysex.drain(..).chain(sequence.sysex.drain(..)).collect(),
+        };
+        all.notes.iter_mut().for_each(|n| n.start = n.start.saturating_sub(delta));
+        all.ctrls.iter_mut().for_each(|c| c.tick = c.tick.saturating_sub(delta));
+        all.sysex.iter_mut().for_each(|e| e.tick = e.tick.saturating_sub(delta));
+        (hidden.notes, sequence.notes) = all.notes.into_iter().partition(|n| n.start < 0);
+        (hidden.ctrls, sequence.ctrls) = all.ctrls.into_iter().partition(|c| c.tick < 0);
+        (hidden.sysex, sequence.sysex) = all.sysex.into_iter().partition(|e| e.tick < 0);
+        hidden.sort();
+        sequence.sort();
     }
 
     /// Move the end edge to `new_end`.
@@ -321,6 +356,7 @@ impl Clip {
             ClipContent::Audio { offset, .. } | ClipContent::Video { offset, .. } => bound(offset),
             ClipContent::Midi { sequence } => bound_sequence(sequence),
         }
+        self.sanitize_before_start();
         self.clamp_fades();
         self.fade_in.sanitize();
         self.fade_out.sanitize();
@@ -331,6 +367,22 @@ impl Clip {
         if !self.stretch.is_finite() || self.stretch <= 0.0 {
             self.stretch = 1.0;
         }
+    }
+}
+
+impl Clip {
+    /// Hidden events belong to MIDI clips and lie before the clip start: anything else in a file
+    /// would be neither heard nor reachable, or would come back at a wrong place.
+    fn sanitize_before_start(&mut self) {
+        if !matches!(self.content, ClipContent::Midi { .. }) {
+            self.before_start = Sequence::default();
+            return;
+        }
+        let hidden = &mut self.before_start;
+        bound_sequence(hidden);
+        hidden.notes.retain(|n| n.start < 0);
+        hidden.ctrls.retain(|c| c.tick < 0);
+        hidden.sysex.retain(|e| e.tick < 0);
     }
 }
 
@@ -371,6 +423,60 @@ pub(crate) fn db_to_gain(db: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::soundcraft_midi::{CtrlEvent, CtrlKind, Note, SysExEvent};
+
+    fn midi_clip(notes: &[(i64, u8)]) -> Clip {
+        let notes = notes.iter().map(|&(start, pitch)| Note { pitch, velocity: 100, release_velocity: 64, channel: 0, start, length: 100 }).collect();
+        let ctrls = vec![CtrlEvent { tick: 50, channel: 0, kind: CtrlKind::Cc(64), value: 127 }];
+        let sysex = vec![SysExEvent { tick: 60, status: 0xF0, data: vec![1, 0xF7] }];
+        Clip::midi(ClipId(1), "m", 0, 1_000, Sequence { notes, ctrls, sysex })
+    }
+
+    fn played(c: &Clip) -> &Sequence {
+        let ClipContent::Midi { sequence } = &c.content else { panic!("not a MIDI clip") };
+        sequence
+    }
+
+    #[test]
+    fn midi_hidden_by_a_start_trim_comes_back() {
+        let whole = midi_clip(&[(0, 60), (90, 62), (100, 64), (300, 65)]);
+        let mut c = whole.clone();
+        c.rebase_midi(100);
+        assert_eq!(played(&c).notes.iter().map(|n| (n.start, n.pitch)).collect::<Vec<_>>(), [(0, 64), (200, 65)]);
+        assert!(played(&c).ctrls.is_empty() && played(&c).sysex.is_empty());
+        // Trimmed further, then back in two steps: only what the start reaches is heard again.
+        c.rebase_midi(250);
+        assert!(played(&c).notes.is_empty());
+        c.rebase_midi(-260);
+        assert_eq!(played(&c).notes.iter().map(|n| (n.start, n.pitch)).collect::<Vec<_>>(), [(0, 62), (10, 64), (210, 65)]);
+        c.rebase_midi(-90);
+        assert_eq!(c, whole);
+    }
+
+    #[test]
+    fn hidden_midi_survives_a_file_and_is_left_out_when_there_is_none() {
+        let mut c = midi_clip(&[(0, 60), (200, 62)]);
+        assert!(!serde_json::to_string(&c).unwrap().contains("before_start"));
+        c.rebase_midi(100);
+        let back: Clip = serde_json::from_str(&serde_json::to_string(&c).unwrap()).unwrap();
+        assert_eq!(back, c);
+    }
+
+    #[test]
+    fn hidden_midi_from_a_hostile_file_stays_before_the_start_of_a_midi_clip() {
+        let mut c = midi_clip(&[(200, 62)]);
+        c.before_start = played(&midi_clip(&[(i64::MIN, 60), (-5, 61), (0, 62), (i64::MAX, 63)])).clone();
+        c.sanitize();
+        assert_eq!(c.before_start.notes.iter().map(|n| n.pitch).collect::<Vec<_>>(), [60, 61]);
+        assert!(c.before_start.ctrls.is_empty() && c.before_start.sysex.is_empty());
+        c.rebase_midi(i64::MIN);
+        c.rebase_midi(i64::MAX);
+
+        let mut audio = Clip::audio(ClipId(2), "a", SourceId(3), 0, 0, 100);
+        audio.before_start = played(&midi_clip(&[(-5, 61)])).clone();
+        audio.sanitize();
+        assert!(audio.before_start.notes.is_empty());
+    }
 
     #[test]
     fn fade_shapes_hit_endpoints() {
