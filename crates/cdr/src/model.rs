@@ -420,9 +420,10 @@ pub enum Warning {
     UnknownColors,
     /// Library spot colors whose look the file doesn't store; shown black.
     SpotLooks,
-    /// Outline arrowheads of version 3 drawings and `.cmx` files, and ones a shape's outline names
-    /// that the file does not hold. Those of versions 1, 2, 4 and 5 give no warning. Arrowheads
-    /// from version 6 are read as [`Shape::arrowheads`].
+    /// Outline arrowheads of version 3 drawings and `.cmx` files. From version 6 arrowheads are read
+    /// as [`Shape::arrowheads`], and give this warning when the outline of a shape with an open
+    /// subpath names one that the file does not hold. Those of versions 1, 2, 4 and 5 give no
+    /// warning.
     Arrowheads,
     /// Envelopes, which are not applied: the shapes under them keep their outlines.
     Envelopes,

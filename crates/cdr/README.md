@@ -55,9 +55,9 @@ a bitmap, and tiles whose place is past what a 64-bit float holds are left out w
 The `.cdr` writer refuses a drawing with tiles, and the `.cmx` writer leaves them out and reports
 it.
 
-An arrowhead that an outline names and the file does not hold is left out with the arrowheads
-warning. The `.cdr` writer refuses a drawing with arrowheads, and the `.cmx` writer leaves them
-out and reports it.
+The reader looks up an arrowhead only for a shape with an outline and an open subpath. When the file
+does not hold it, the shape is read without it, with the arrowheads warning. The `.cdr` writer
+refuses a drawing with arrowheads, and the `.cmx` writer leaves them out and reports it.
 
 Text before version 7 and from version 16, bitmaps before version 6 and in other color models,
 linked groups that hold no objects (blends, drop shadows, extrusions), B-spline curves, fountain,

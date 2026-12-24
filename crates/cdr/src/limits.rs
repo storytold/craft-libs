@@ -20,10 +20,14 @@ pub struct Limits {
     pub chunks: usize,
     /// Objects mapped (shapes, images, text, groups and guidelines).
     pub objects: usize,
-    /// Points of all curves together, with those of each arrowhead that a line shows counted once.
-    /// The objects and curve segments the reader measures to place linked groups are counted
-    /// apart, up to the same number; past it a linked group's matrix is not applied, with a
+    /// Points of all curves together, with those of each arrowhead that a line names counted once.
+    /// They count in the order the shapes are read, so an arrowhead leaves less for the curves
+    /// after it. Past them a curve or an arrowhead is left out, with the [`Warning::TooDeep`]
+    /// warning. The objects and curve segments the reader measures to place linked groups are
+    /// counted apart, up to the same number; past it a linked group's matrix is not applied, with a
     /// warning.
+    ///
+    /// [`Warning::TooDeep`]: crate::Warning::TooDeep
     pub coordinates: usize,
     /// Arguments of one `loda` record.
     pub arguments: usize,
