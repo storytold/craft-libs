@@ -841,6 +841,45 @@ fn a_region_fill_shows_past_the_document_under_the_picture() {
 }
 
 #[trial]
+fn an_outline_colour_replaces_the_divider_rule_and_nothing_else() {
+    use craft_theme::Mode;
+    use craft_ui::runtime::env::RootEnv;
+    use craft_ui::testing::Frames;
+
+    let green = Color32::from_rgb(10, 200, 30);
+    // The straight lines a frame draws: their ends and their stroke.
+    let lines = |mode: Mode, color: Option<Color32>| {
+        let document = Document::new(40, 30);
+        let mut frames = Frames::new();
+        frames.root(RootEnv::default().mode(mode));
+        let shapes = frames.frame_shapes(|ui| {
+            let room = ui.available_rect_before_wrap();
+            Canvas::new("Document").view(CanvasView::new(room, Point::new(20.0, 15.0), 2.0)).show(ui, |ui, body| {
+                let display = RasterDisplay::new("Picture", &*document).outlined();
+                let display = match color {
+                    Some(color) => display.outline_color(color),
+                    None => display,
+                };
+                display.show_at(ui, body.rect);
+            });
+        });
+        let segments = |shape: &Shape| match shape {
+            Shape::LineSegment { points, stroke } => Some((*points, stroke.width, stroke.color)),
+            _ => None,
+        };
+        shapes.iter().filter_map(segments).collect::<Vec<_>>()
+    };
+    for mode in [Mode::Light, Mode::Dark] {
+        let (plain, colored) = (lines(mode, None), lines(mode, Some(green)));
+        assert_eq!(colored.len(), 4, "{mode:?}: one line a side");
+        assert!(colored.iter().all(|(_, _, color)| *color == green), "{mode:?}: every side has the colour: {colored:?}");
+        assert!(plain.iter().all(|(_, _, color)| *color != green), "{mode:?}: the divider rule stays the default");
+        let place = |lines: &[([Pos2; 2], f32, Color32)]| lines.iter().map(|(points, width, _)| (*points, *width)).collect::<Vec<_>>();
+        assert_eq!(place(&plain), place(&colored), "{mode:?}: the colour moves no line");
+    }
+}
+
+#[trial]
 fn a_picture_whose_area_is_off_the_document_has_its_checkerboard_and_edge_there() {
     // A 100 x 70 document; its picture turned a quarter about the document's centre (70 x 100), then moved past the
     // document's bottom right corner.

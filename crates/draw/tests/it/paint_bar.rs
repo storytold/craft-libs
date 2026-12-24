@@ -1416,3 +1416,30 @@ fn the_mixer_bars_smoothing_and_angle_keep_their_measured_ranges() {
         }
     }
 }
+
+/// photocraft#27463: while the host's smoothing is off, the Smoothing field is greyed on every bar and neither typing
+/// nor a drag on its handle edits it; switched on again it holds the same amount. The options gear stays usable.
+#[trial]
+fn smoothing_switched_off_greys_only_its_field() {
+    for tool in [PaintTool::Brush, PaintTool::Pencil, PaintTool::Eraser, PaintTool::MixerBrush] {
+        let (mut fixture, host) = harness(tool, EraserMode::Brush, |v| {
+            v.smoothing.enabled = false;
+            v.smoothing.amount = 0.4;
+        });
+        if tool == PaintTool::MixerBrush {
+            page_to_end(&mut fixture);
+        }
+        assert!(disabled(&fixture, "Smoothing"), "{tool:?}: greyed while off");
+        assert!(!disabled(&fixture, "Smoothing options"), "{tool:?}: the gear stays usable");
+        type_into(&mut fixture, "Smoothing", "80");
+        fixture.drag_at(handle_of(&fixture, "Smoothing"), egui::Vec2::new(60.0, 0.0)).settle();
+        assert!(host.borrow().edits.is_empty(), "{tool:?}: a greyed field takes no input");
+
+        host.borrow_mut().values.smoothing.enabled = true;
+        fixture.idle(3);
+        assert!(!disabled(&fixture, "Smoothing"), "{tool:?}: usable again once on");
+        assert_eq!(host.borrow().values.smoothing.amount, 0.4, "{tool:?}: with the same amount");
+        type_into(&mut fixture, "Smoothing", "80");
+        assert!(host.borrow().values.smoothing.amount > 0.4, "{tool:?}: and it takes input");
+    }
+}
