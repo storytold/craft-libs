@@ -504,7 +504,8 @@ impl<'a> TextStylesPanel<'a> {
                 shown_facts.replace(facts.clone());
                 *cx.memory::<Facts>() = facts;
 
-                let source = keyed(rows, |row: &TextStyleRow| row.id).with_text(|row| row.name.as_str().into());
+                let source = keyed(rows, |row: &TextStyleRow| row.id);
+                let source = if renamable { source.with_text(|row| row.name.as_str().into()) } else { source };
                 let mode = if highlighting { SelectMode::Multi } else { SelectMode::Single };
                 let list = List::new(label.clone())
                     .id(list_id)
