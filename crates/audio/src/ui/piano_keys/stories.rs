@@ -3,7 +3,8 @@
 use super::{PianoKeys, PianoKeysAxis};
 use crate::ui::pads::{Pad, PadGrid, PadSlide};
 use craft_behavior::keyed;
-use craft_ui::contract::{Show as _, ShowCollection as _};
+use craft_ui::contract::{Show as _, ShowCollection as _, ShowContainer as _};
+use craft_ui::layout_components::Stack;
 use craft_ui::testing::{Drive, StoryData, StoryOutput, story};
 use egui::Ui;
 
@@ -40,10 +41,15 @@ fn piano_keys_horizontal(ui: &mut Ui, _data: &mut StoryData) -> StoryOutput {
 /// A bank and a keyboard sharing one pointer press in either direction.
 #[story(PianoKeys<'static>, covers = [], drive = Drive::Never, title = "Slide from pads to keys")]
 fn piano_keys_with_pads(ui: &mut Ui, _data: &mut StoryData) -> StoryOutput {
-    let mut slide = PadSlide::default();
-    let notes = [60u8, 62, 64, 65];
-    let pads = PadGrid::new("Pads")
-        .slide_with_keys(&mut slide)
-        .show_items(ui, &keyed(&notes, |note| *note), &mut |note, _| Pad::new(super::note_name(*note)));
-    PianoKeys::new("Keyboard", 60..=71).axis(PianoKeysAxis::Horizontal).with_pads(slide, &pads).show(ui).into()
+    // The pads are wider than the keyboard: the stack around both is the story's own node, and it mirrors them together.
+    let shown = Stack::new().show(ui, |ui, _| {
+        let mut slide = PadSlide::default();
+        let notes = [60u8, 62, 64, 65];
+        let pads = PadGrid::new("Pads")
+            .slide_with_keys(&mut slide)
+            .show_items(ui, &keyed(&notes, |note| *note), &mut |note, _| Pad::new(super::note_name(*note)));
+        StoryOutput::from(PianoKeys::new("Keyboard", 60..=71).axis(PianoKeysAxis::Horizontal).with_pads(slide, &pads).show(ui))
+    });
+    let keys = shown.inner.unwrap_or_default();
+    StoryOutput { id: StoryOutput::from(shown.output).id, ..keys }
 }

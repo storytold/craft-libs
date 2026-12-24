@@ -8,10 +8,26 @@ use super::types::ClipboardLimits;
 
 /// The bitmap in an [`RGBA8`](super::types::RGBA8) flavor's bytes; `None` without the two-word header.
 pub(crate) fn rgba8_image(data: &[u8]) -> Option<ClipboardImage> {
+    let (width, height, rgba) = rgba8_parts(data)?;
+    Some(ClipboardImage { width, height, rgba: rgba.to_vec() })
+}
+
+fn rgba8_parts(data: &[u8]) -> Option<(u32, u32, &[u8])> {
     let (header, rgba) = data.split_first_chunk::<8>()?;
     let width = u32::from_le_bytes(header[..4].try_into().ok()?);
     let height = u32::from_le_bytes(header[4..].try_into().ok()?);
-    Some(ClipboardImage { width, height, rgba: rgba.to_vec() })
+    Some((width, height, rgba))
+}
+
+/// Whether the header describes the entire payload.
+#[cfg(feature = "drag-out")]
+pub(crate) fn rgba8_is_whole(data: &[u8]) -> bool {
+    rgba8_parts(data).is_some_and(|(width, height, rgba)| whole_pixels(width, height, rgba.len()))
+}
+
+pub(super) fn whole_pixels(width: u32, height: u32, len: usize) -> bool {
+    let pixels = u64::from(width) * u64::from(height);
+    pixels.checked_mul(4).is_some_and(|bytes| bytes != 0 && len as u64 == bytes)
 }
 
 /// The most bytes read of one list of copied files: for each of the default limit's files, a
@@ -124,7 +140,7 @@ pub(super) fn file_uri_bytes(uri: &str, network_hosts: bool) -> Option<Vec<u8>> 
 /// `file://server/share/f` (RFC 8089, appendix E.3.1). A network path on a server named `localhost` becomes
 /// `file:////localhost/share/f` (appendix E.3.2), since `file://localhost/…` names this machine. A verbatim path
 /// goes in its plain form ([`plain_windows_path`]).
-#[cfg(all(feature = "clipboard-system", not(target_arch = "wasm32")))]
+#[cfg(all(any(feature = "clipboard-system", feature = "drag-out-system"), not(target_arch = "wasm32")))]
 pub(crate) fn uri_list(files: &[PathBuf], windows: bool) -> String {
     let mut list = String::new();
     for file in files {
@@ -156,7 +172,7 @@ pub(crate) fn uri_list(files: &[PathBuf], windows: bool) -> String {
 /// The plain form of a Windows verbatim path, which `CF_HDROP` readers don't take: `\\?\C:\…` is `C:\…` and
 /// `\\?\UNC\server\share\…` is `\\server\share\…` (either separator in the prefix). `None` for any other path,
 /// a verbatim path with neither a drive nor a server (`\\?\Volume{…}\…`) among them.
-#[cfg(all(feature = "clipboard-system", not(target_arch = "wasm32")))]
+#[cfg(all(any(feature = "clipboard-system", feature = "drag-out-system"), not(target_arch = "wasm32")))]
 fn plain_windows_path(path: &str) -> Option<String> {
     let is_separator = |byte: u8| byte == b'\\' || byte == b'/';
     let (prefix, rest) = path.split_at_checked(4)?;
