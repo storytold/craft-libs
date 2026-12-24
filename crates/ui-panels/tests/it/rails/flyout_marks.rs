@@ -1,7 +1,7 @@
 //! Which rail buttons draw the corner triangle (photocraft#28431), and that a rail without it keeps its flyouts.
 
 use super::{CUT, REDO, UNDO, tools};
-use craft_ui::contract::{PopupKind, Props as _, Role, Tracked};
+use craft_ui::contract::{PopupKind, Role, Tracked};
 use craft_ui::rails::{FlyoutMarks, LastUsed, ToolRail, ToolSlot};
 use craft_ui::testing::focus::AccessActionKind;
 use craft_ui::testing::pointer::{moved, press, release};
