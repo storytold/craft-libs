@@ -287,9 +287,9 @@ All crates share the workspace version. See [the versioning policy](docs/version
 ### craft-cdr: two-color pattern, color bitmap and texture fills read as tiles
 
 - `Shape::tiles` (`Tiles`) holds such a fill of a `.cdr` drawing from version 6: the picture, the matrix of the first tile
-  and, for a two-color pattern, its two colors. `Shape::fill` stays `None` for it. These shapes read unfilled with
-  `Warning::UnsupportedFills`; the warning is now given only for what of a tile fill is not read, so a caller that does
-  not draw tiles checks the field.
+  and, for a two-color pattern, its two colors. `Shape::fill` stays `None` for it. Before, these shapes read
+  unfilled with `Warning::UnsupportedFills`; the warning is now given only for what of a tile fill is not read, so a
+  caller that does not draw tiles checks the field.
 - Breaking: `Shape` gains a public field, so a struct literal adds `tiles: None` or starts from `Shape::new`.
 - `write` refuses a drawing with tiles, and `write_cmx` leaves them out and sets `Written::left_out`.
 

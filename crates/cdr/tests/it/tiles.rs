@@ -99,6 +99,24 @@ fn a_texture_reads_as_tiles_of_its_bitmap() {
 }
 
 #[test]
+fn a_color_bitmap_reads_as_tiles_of_its_picture() {
+    for version in VERSIONS {
+        let v = V(version);
+        let mut fill = v.tiles(1, Tile { picture: 9, size: SIZE, ..Tile::default() }, None);
+        // Laid out as a texture's record (R89), with its own fill type after the id and, from
+        // version 13, the tag and length of the record.
+        let kind = if version >= 1300 { 12..14 } else { 4..6 };
+        assert_eq!(fill[kind.clone()], 11u16.to_le_bytes(), "{version}");
+        fill[kind].copy_from_slice(&9u16.to_le_bytes());
+        let d = read(&drawing(version, fill, vec![texture(v)], vec![shape(v, 72.0, 36.0, AT)]), Limits::default()).unwrap();
+        assert!(d.warnings.is_empty(), "{version}: {:?}", d.warnings);
+        let t = tiles(&d);
+        near(corners(t), [100.0, 50.0, 136.0, 68.0]);
+        assert_eq!((&t.raster.pixels, &t.mono), (&Pixels::Rgb(vec![3, 2, 1, 6, 5, 4]), &None), "{version}");
+    }
+}
+
+#[test]
 fn tiles_keep_their_size_and_stay_upright_on_a_turned_and_scaled_shape() {
     let v = V(1200);
     // 72 by 36 points, turned a quarter and doubled: a box of 72 by 144 from (28, 50).
