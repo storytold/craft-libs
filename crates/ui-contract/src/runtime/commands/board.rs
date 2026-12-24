@@ -120,6 +120,8 @@ struct Held {
     down: HeldDown,
     command: CommandRef,
     target: Option<Id>,
+    /// Whether a hold binding of the key fired the press (`Fired::from_hold`).
+    from_hold: bool,
     /// What the key runs since the modifiers changed ([`note_held_runs`]), `None` for `command`.
     runs: HeldRuns,
     /// Whether the hold still follows the modifiers ([`follow_held`]): a later press of another command of its set takes
@@ -1453,6 +1455,7 @@ fn decline(ctx: &Context, hit: Hit, app: bool, resolved: &ResolvedCommand, time:
         phase: FirePhase::Press,
         cycle: hit.cycle.len() > 1,
         alt_variant: hit.alt_variant,
+        from_hold: hit.trigger.is_hold(),
         mods: hit.trigger.mods(),
         time,
         place: None,
@@ -2202,7 +2205,7 @@ fn queue(ctx: &Context, fired: Fired) {
     }
     if fired.phase != FirePhase::Release
         && let Some(edit) = with(ctx, |board| board.registry.edit_of(&fired.command.id))
-        && keys::queue_edit(ctx, edit)
+        && keys::queue_edit(ctx, edit, fired.from_hold)
     {
         return;
     }
@@ -2238,8 +2241,9 @@ fn queue(ctx: &Context, fired: Fired) {
 /// An undo or redo a text part or editor had nothing to do for goes to the instance that declares the command or,
 /// with none, to the app command of the same id (11.3), when it is enabled there as its key would be: the gate and the
 /// modal rule hold, so an undo in a dialog's field never undoes the document under the dialog. When `place` is `Some`,
-/// the fired entry keeps the originating key event's place so focused editors interleave it in event order.
-pub(crate) fn fall_through(ctx: &Context, command: craft_behavior::EditCommand, place: Option<usize>) {
+/// the fired entry keeps the originating key event's place so focused editors interleave it in event order. The entry
+/// also keeps `from_hold`: whether a hold binding fired the command at the focused component.
+pub(crate) fn fall_through(ctx: &Context, command: craft_behavior::EditCommand, place: Option<usize>, from_hold: bool) {
     let Some(command) = EditCommands::of(command) else { return };
     let command = CommandRef::from(command);
     // The focused component already declined the command: it answers for it no more.
@@ -2254,7 +2258,7 @@ pub(crate) fn fall_through(ctx: &Context, command: craft_behavior::EditCommand, 
     }
     // A command a modal layer's instance declares is delivered to that instance, whichever scope it is of.
     let target = resolved.instance;
-    let fired = Fired { target, place, ..Fired::new(command, FireSource::Key, FirePhase::Press, pass::now(ctx)) };
+    let fired = Fired { target, place, from_hold, ..Fired::new(command, FireSource::Key, FirePhase::Press, pass::now(ctx)) };
     let viewport = pass::current_viewport(ctx);
     let pass_nr = pass::pass_nr(ctx, viewport);
     with(ctx, |board| push_routed(board, viewport, pass_nr, fired));
@@ -2727,6 +2731,7 @@ fn release_fired(held: Held, mods: craft_keymap::Mods, time: f64, place: Option<
         phase: FirePhase::Release,
         cycle: false,
         alt_variant: false,
+        from_hold: held.from_hold,
         mods,
         time,
         place,
@@ -2859,6 +2864,7 @@ pub(crate) fn begin(ctx: &Context) {
         phase: FirePhase::Press,
         cycle: hit.cycle.len() > 1,
         alt_variant: hit.alt_variant,
+        from_hold: hit.trigger.is_hold(),
         mods: hit.trigger.mods(),
         time,
         place,
@@ -2918,7 +2924,8 @@ pub(crate) fn begin(ctx: &Context) {
                         held.followed = false;
                     }
                 }
-                board.held.push(Held { down, command: hit.command.clone(), target, runs: None, followed: true });
+                let from_hold = hit.trigger.is_hold();
+                board.held.push(Held { down, command: hit.command.clone(), target, from_hold, runs: None, followed: true });
             }
             board.registry.edit_of(&hit.command.id) == Some(EditCommand::Paste)
         });
