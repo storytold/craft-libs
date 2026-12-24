@@ -284,13 +284,48 @@ fn ring_stands_off(edge: PictureEdge, action_place: TileActionPlace) -> bool {
     edge == PictureEdge::Framed && action_place != TileActionPlace::Band
 }
 
-/// The edge of a tile's empty face: a selected band or filled tile has the selection's fill behind its picture, so the
-/// edge there is in the selection's ink, except round the well a waiting face has on a filled tile.
-fn face_edge(cx: &StyleCx<'_>, face: EmptyFace, action_place: TileActionPlace, edge: PictureEdge) -> Stateful<StyleColor> {
+/// The edge of a tile's empty face: a selected band tile, filled tile or card with a flat thumbnail has the selection's
+/// fill behind its picture, so the edge there is in the selection's ink, except round the well a waiting face has on a
+/// filled tile or a card.
+fn face_edge(cx: &StyleCx<'_>, key: &TileStyleKey) -> Stateful<StyleColor> {
     let rest = empty_edge(cx);
-    let on_fill = action_place == TileActionPlace::Band || (edge == PictureEdge::Fill && face == EmptyFace::Unmade);
+    let (band, filled) = (key.action_place == TileActionPlace::Band, key.picture_edge == PictureEdge::Fill);
+    let card = key.card && key.flat_thumbnail && !key.card_text.flat();
+    let on_fill = band || ((filled || card) && key.empty_face == EmptyFace::Unmade);
     let on = if on_fill { cx.color(cx.tokens.color.text.on_selected) } else { rest };
-    Stateful::new(rest).on(States::new(on, on, on, on))
+    // A pressed card shows the pressed fill in place of the selection's.
+    let pressed = if band || filled { on } else { rest };
+    Stateful::new(rest).on(States::new(on, on, pressed, on))
+}
+
+/// The looks of what stands in a tile's picture area, in `normal` ink while the tile is selected.
+struct FaceLooks {
+    glyph: TextLook,
+    icon: IconLook,
+}
+
+impl FaceLooks {
+    /// The looks of what is there: a drawn letter, a file's icon.
+    fn made(cx: &StyleCx<'_>, key: &TileStyleKey, sizes: &Sizes, normal: StyleColor) -> FaceLooks {
+        let colors = &cx.tokens.color;
+        // A source card's glyph stands in the accent on the card itself, with no plate.
+        let icon = if key.card && key.card_text == CardText::Source {
+            IconLook::new(sizes.face_large, Stateful::new(cx.tone(Tone::Accent)))
+        } else {
+            IconLook::new(sizes.face, Stateful::new(cx.color(colors.text.muted))).on(Stateful::new(cx.color(colors.surface.sunken)))
+        };
+        let ink = Stateful::new(cx.color(colors.text.normal)).on(States::new(normal, normal, normal, normal));
+        FaceLooks { glyph: TextLook::new(TypeRole::Title, ink), icon }
+    }
+
+    /// The looks under the tile's empty face: something not made yet is quieter than what is there.
+    fn of(cx: &StyleCx<'_>, key: &TileStyleKey, sizes: &Sizes, normal: StyleColor) -> FaceLooks {
+        if key.empty_face != EmptyFace::Unmade {
+            return FaceLooks::made(cx, key, sizes, normal);
+        }
+        let ink = Stateful::new(cx.color(cx.tokens.color.text.faint)).on(States::new(normal, normal, normal, normal));
+        FaceLooks { glyph: TextLook::new(TypeRole::Body, ink.clone()), icon: IconLook::new(sizes.face, ink) }
+    }
 }
 
 impl Sizes {
@@ -397,6 +432,10 @@ pub struct TileStyle {
     /// The text face in the picture area.
     #[style(text)]
     glyph: TextLook,
+    /// The text face of a summary card. The empty face does not change it.
+    summary_glyph: TextLook,
+    /// The icon face of a summary card. The empty face does not change it.
+    summary_face: IconLook,
     /// The name of an offline tile.
     #[style(text)]
     name_failed: TextLook,
@@ -1222,9 +1261,9 @@ impl Component for Tile<'_> {
         let pill = cx.with_variant(pill_variant(Tone::Neutral)).variant_look();
         let plate = c(colors.surface.scrim);
         let on_bar = |ink: StyleColor, side: f32| IconLook::new(side, Stateful::new(ink)).on(Stateful::new(plate));
-        // Something not made yet is quieter than what is there.
-        let unmade = key.empty_face == EmptyFace::Unmade;
-        let (glyph_role, glyph_ink) = [(TypeRole::Title, c(text.normal)), (TypeRole::Body, c(text.faint))][usize::from(unmade)];
+        let faces = FaceLooks::of(cx, &key, &sizes, normal);
+        // A summary card draws no empty face, so its looks are always those of something made.
+        let summary = FaceLooks::made(cx, &key, &sizes, normal);
         TileStyle {
             surface,
             metrics: Metrics::new()
@@ -1247,7 +1286,7 @@ impl Component for Tile<'_> {
                 if key.card { key.card_text.name_role() } else { key.caption_type.role() },
                 if filled { ink(c(colors.status.bad.on_neutral)) } else { Stateful::new(c(colors.status.bad.on_neutral)) },
             ),
-            glyph: TextLook::new(glyph_role, ink(glyph_ink)),
+            glyph: faces.glyph,
             detail: TextLook::new(TypeRole::Caption, ink(c(if key.card { text.muted } else { text.faint }))),
             band_text: TextLook::new(TypeRole::Caption, fixed(text.on_status)).on(fixed(colors.status.bad.solid)),
             band_icon: IconLook::new(sizes.glyph, fixed(text.on_status)).on(fixed(colors.status.bad.solid)),
@@ -1255,20 +1294,15 @@ impl Component for Tile<'_> {
             stars: on_bar(c(text.on_picture), tokens.size.icon.glyph_sm),
             picked: on_bar(cx.tone(Tone::Good), sizes.glyph),
             rejected: on_bar(cx.tone(Tone::Bad), sizes.glyph),
-            // A source card's glyph stands in the accent on the card itself, with no plate.
-            face: if unmade {
-                IconLook::new(sizes.face, ink(c(text.faint)))
-            } else if key.card && key.card_text == CardText::Source {
-                IconLook::new(sizes.face_large, Stateful::new(cx.tone(Tone::Accent)))
-            } else {
-                IconLook::new(sizes.face, fixed(text.muted)).on(fixed(colors.surface.sunken))
-            },
+            face: faces.icon,
+            summary_glyph: summary.glyph,
+            summary_face: summary.icon,
             pill_icon: IconLook::new(sizes.glyph, pill.text.clone()).on(pill.fill.clone()),
             plate_icon: on_bar(c(text.on_picture), tokens.size.icon.glyph_sm),
             tone_glyphs: Tone::ALL.map(|tone| cx.tone(tone)),
             placeholder: c(colors.surface.sunken),
             placeholder_on_sunken: c(colors.surface.raised),
-            empty_edge: face_edge(cx, key.empty_face, key.action_place, key.picture_edge),
+            empty_edge: face_edge(cx, &key),
             dim: c(if framed { colors.surface.panel } else { colors.surface.scrim }.faded(DIM_VEIL)),
             dim_on_sunken: c(if framed { colors.surface.sunken } else { colors.surface.scrim }.faded(DIM_VEIL)),
             ring,
@@ -1575,7 +1609,7 @@ impl Component for Tile<'_> {
                     }
                     _ => picture,
                 };
-                Self::paint_glyph(&draw, cx, area, glyph, self.glyph_layout);
+                Self::paint_glyph(&draw, cx, &style.glyph, area, (glyph, self.glyph_layout));
             } else if let Some(face) = self.icon.take().or_else(|| self.folder.then(|| IconSpec::svg(IconId::new("folder")))) {
                 let paper = if !self.flat_thumbnail && self.action_place != TileActionPlace::Band { self.paper } else { None };
                 let zoom = clean_zoom(self.icon_zoom, if paper.is_some() && style.sizes.card { 2.0 } else { 1.0 });
@@ -1676,7 +1710,7 @@ impl Tile<'_> {
     fn name_run<'a>(&self, style: &TileStyle, label: &'a str, rtl: bool, placed: &Placed) -> Option<(Rect, TextRun<'a>)> {
         if let Some(action) = &self.summary_action {
             let picture = placed.picture;
-            let icon_side = style.face.side.min(picture.width()).min(picture.height());
+            let icon_side = style.summary_face.side.min(picture.width()).min(picture.height());
             let area = if action.as_str().is_empty() {
                 Rect::from_min_max(egui::pos2(picture.left(), picture.center().y + style.sizes.tight), picture.max)
             } else {
@@ -1751,8 +1785,7 @@ impl Tile<'_> {
         self.empty_face.paint(draw, page, surface, cx.resolve(&cx.style.empty_edge));
     }
 
-    fn paint_glyph(draw: &crate::primitives::Draw<'_>, cx: &Cx<'_, Self>, area: Rect, glyph: &str, layout: GlyphLayout) {
-        let look = &cx.style.glyph;
+    fn paint_glyph(draw: &crate::primitives::Draw<'_>, cx: &Cx<'_, Self>, look: &TextLook, area: Rect, (glyph, layout): (&str, GlyphLayout)) {
         let run = Self::glyph_run(glyph, layout).role(look.role).color(cx.resolve(&look.color)).elide();
         let layout = draw.layout(&run, area.width());
         draw.galley(area.center() - layout.size() / 2.0, &layout);
@@ -1763,10 +1796,10 @@ impl Tile<'_> {
         let picture = placed.picture;
         let flow = Flow::new(picture, cx.flow.is_rtl());
         let draw = ui.draw();
-        let icon_side = style.face.side.min(picture.width()).min(picture.height());
+        let icon_side = style.summary_face.side.min(picture.width()).min(picture.height());
         let ink = match self.hue {
             Some(hue) => ui.with_style(cx.resolved.variant, |scx| scx.ink_of(hue, Rgba::from(style.placeholder.egui()))),
-            None => cx.resolve(&style.face.color),
+            None => cx.resolve(&style.summary_face.color),
         };
         let centered = action.is_empty();
         let icon = if centered {
@@ -1776,7 +1809,7 @@ impl Tile<'_> {
             Rect::from_min_size(cell.min, Vec2::splat(icon_side))
         };
         if let Some(glyph) = &self.glyph {
-            Self::paint_glyph(&draw, cx, icon, glyph, self.glyph_layout);
+            Self::paint_glyph(&draw, cx, &style.summary_glyph, icon, (glyph, self.glyph_layout));
         } else if let Some(face) = self.icon.take() {
             draw.icon(icon, &face.color(ink));
         }

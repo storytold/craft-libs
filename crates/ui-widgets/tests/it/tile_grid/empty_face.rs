@@ -1,10 +1,12 @@
 //! The faces of a tile with nothing in its picture area (`Tile::empty_face`): a dashed edge with no fill for something
 //! not made yet, and a well with a thin edge for a picture that is waited for.
 
+use craft_behavior::IconId;
 use craft_theme::{Contrast, Mode, Rgba, ThemeId, contrast_ratio, non_text_contrast_min};
 use craft_ui::contract::{Props as _, Show as _};
 use craft_ui::display::{EmptyFace, Picture};
 use craft_ui::list::ThumbAspect;
+use craft_ui::primitives::IconSpec;
 use craft_ui::runtime::env::Env;
 use craft_ui::testing::layout::in_region;
 use craft_ui::testing::{Fixture, trial};
@@ -136,16 +138,18 @@ fn a_waiting_band_tile_keeps_its_selection_behind_the_picture_area() {
     assert_eq!(waiting.wells(), Vec::<Color32>::new(), "no fill over the selection");
 }
 
-/// The edge of a face on a selected band tile stands out from the selection behind it, in a theme with a dark
-/// selection on light panels.
+/// The edge of a face on a selected band tile, and on a selected card with a flat thumbnail, stands out from the
+/// selection behind it, in a theme with a dark selection on light panels.
 #[trial]
-fn a_faces_edge_stands_out_from_a_band_tiles_selection() {
-    for contrast in [Contrast::Standard, Contrast::High] {
+fn a_faces_edge_stands_out_from_the_selection_behind_it() {
+    let tiles: [fn() -> Tile<'static>; 2] =
+        [|| Tile::new("Page 1").action_place(TileActionPlace::Band), || Tile::new("Page 1").card().flat_thumbnail()];
+    for (contrast, tile) in [Contrast::Standard, Contrast::High].into_iter().flat_map(|contrast| tiles.map(|tile| (contrast, tile))) {
         let selection = Rc::new(Cell::new(Rgba::TRANSPARENT));
         let seen = Rc::clone(&selection);
         let mut fixture = Fixture::new(move |ui| {
             seen.set(Env::of(ui).tokens.color.state.selected);
-            Tile::new("Page 1").action_place(TileActionPlace::Band).selected(true).empty_face(EmptyFace::Unmade).show(ui);
+            tile().selected(true).empty_face(EmptyFace::Unmade).show(ui);
         });
         fixture.theme_id(ThemeId::parse("craft.classic").expect("a theme id")).theme(Mode::Light, contrast).settle();
         let shapes = fixture.frame_shapes();
@@ -156,6 +160,32 @@ fn a_faces_edge_stands_out_from_a_band_tiles_selection() {
         let ratio = contrast_ratio(Rgba(color.expect("the face has a dashed edge")), selection.get());
         assert!(ratio >= non_text_contrast_min(contrast), "{contrast:?}: {color:?} on {:?} is {ratio}", selection.get());
     }
+}
+
+/// While a selected card with a flat thumbnail is held down it shows the pressed fill in place of the selection's, and
+/// the face's edge stands out from that one.
+#[trial]
+fn a_faces_edge_stands_out_from_the_fill_of_a_pressed_card() {
+    let pressed = Rc::new(Cell::new(Rgba::TRANSPARENT));
+    let seen = Rc::clone(&pressed);
+    let mut fixture = Fixture::new(move |ui| {
+        seen.set(Env::of(ui).tokens.color.state.pressed);
+        Tile::new("Page 1").card().flat_thumbnail().selected(true).empty_face(EmptyFace::Unmade).show(ui);
+    });
+    fixture.theme_id(ThemeId::parse("craft.classic").expect("a theme id")).theme(Mode::Light, Contrast::High);
+    fixture.motion(craft_behavior::MotionMode::Off).settle();
+    let card = fixture.by_label("Page 1").expect("the card shows");
+    fixture.press(&card);
+    let shapes = fixture.frame_shapes();
+    let [r, g, b, a] = pressed.get().0;
+    let fill = Color32::from_rgba_unmultiplied(r, g, b, a);
+    assert!(shapes.iter().any(|shape| matches!(shape, Shape::Rect(rect) if rect.fill == fill)), "the card shows the pressed fill {fill:?}");
+    let color = shapes.iter().find_map(|shape| match shape {
+        Shape::LineSegment { stroke, .. } => Some(stroke.color.to_array()),
+        _ => None,
+    });
+    let ratio = contrast_ratio(Rgba(color.expect("the face has a dashed edge")), pressed.get());
+    assert!(ratio >= non_text_contrast_min(Contrast::High), "{color:?} on {:?} is {ratio}", pressed.get());
 }
 
 /// On a selected filled tile the edge of a waiting face stands out from the face's own well, which covers the
@@ -218,6 +248,25 @@ fn a_face_stands_in_for_the_tiles_painter() {
         });
         fixture.settle();
         assert_eq!(called.get(), drawn, "{face:?}");
+    }
+}
+
+/// A summary card draws no empty face, so its letter and its icon look the same with one set as without.
+#[trial]
+fn a_summary_card_keeps_its_letter_and_icon_whatever_the_empty_face() {
+    let shown = |tile: fn() -> Tile<'static>, face: EmptyFace| {
+        let mut fixture = Fixture::new(move |ui| {
+            tile().card().summary_action("Use now").empty_face(face).show(ui);
+        });
+        fixture.settle();
+        let shapes = fixture.frame_shapes();
+        assert!(!shapes.iter().any(|shape| matches!(shape, Shape::LineSegment { .. })), "{face:?}: no dashed edge");
+        shapes
+    };
+    let letter: fn() -> Tile<'static> = || Tile::new("Letter").glyph("Q");
+    let icon: fn() -> Tile<'static> = || Tile::new("Letter").icon(IconSpec::svg(IconId::new("folder")));
+    for (name, tile) in [("letter", letter), ("icon", icon)] {
+        assert_eq!(shown(tile, EmptyFace::Unmade), shown(tile, EmptyFace::None), "{name}");
     }
 }
 
