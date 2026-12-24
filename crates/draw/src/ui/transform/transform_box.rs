@@ -2410,18 +2410,21 @@ pub(crate) mod hit_trials {
             let within = Rect::from_min_max(Pos2::ZERO, egui::pos2(600.0, 400.0));
             let view = CanvasView::new(within, Point::new(300.0, 200.0), 1.0);
             let state = BoxState::from_rect(start);
-            let control = TransformBox::new("Session", Bind::given(state), start, 0.0).reference_point(false).control_bands(-0.0005, 12.5, 7.5, 24.5);
             let env = Env::of(ui);
             style::with_cx(ui.ctx(), &env.tokens, craft_theme::Variant::SECONDARY, env.size, |style| {
-                for (line, outside) in [
-                    (Point::new(150.0, 100.0), Point::new(150.0, 99.0)),
-                    (Point::new(300.0, 190.0), Point::new(301.0, 190.0)),
-                    (Point::new(250.0, 220.0), Point::new(250.0, 221.0)),
-                    (Point::new(100.0, 130.0), Point::new(99.0, 130.0)),
-                ] {
+                for (inside, line, outside) in [-0.0005, -0.00001].into_iter().flat_map(|inside| {
+                    [
+                        (inside, Point::new(150.0, 100.0), Point::new(150.0, 99.0)),
+                        (inside, Point::new(300.0, 190.0), Point::new(301.0, 190.0)),
+                        (inside, Point::new(250.0, 220.0), Point::new(250.0, 221.0)),
+                        (inside, Point::new(100.0, 130.0), Point::new(99.0, 130.0)),
+                    ]
+                }) {
+                    let control =
+                        TransformBox::new("Session", Bind::given(state), start, 0.0).reference_point(false).control_bands(inside, 12.5, 7.5, 24.5);
                     let hit = |at: Point| control.hit_part(&state, &view, within, view.to_screen(at), style);
-                    assert_eq!(hit(line), Some(BoxPart::Inside), "{line:?}");
-                    assert!(matches!(hit(outside), Some(BoxPart::Edge(_))), "{outside:?}");
+                    assert_eq!(hit(line), Some(BoxPart::Inside), "{line:?}, {inside}");
+                    assert!(matches!(hit(outside), Some(BoxPart::Edge(_))), "{outside:?}, {inside}");
                 }
             });
             seen.set(true);
@@ -2456,6 +2459,19 @@ pub(crate) mod hit_trials {
                         assert_eq!(hit, Some(part), "corner {k}, {distance} inside");
                     }
                 }
+            });
+            // A corner of 2 degrees: a press 20 from it, almost along its sides, is not the corner's.
+            let quad = [Point::new(100.0, 100.0), Point::new(300.0, 100.0), Point::new(3736.0, 220.0), Point::new(3536.0, 220.0)];
+            let state = BoxState::new(quad, Point::new(1918.0, 160.0));
+            let control = TransformBox::new("Sharp", Bind::given(state), start, 0.0)
+                .reference_point(false)
+                .control_bands(-0.5, 12.5, 7.5, 24.5)
+                .control_handles(11.0);
+            style::with_cx(ui.ctx(), &env.tokens, craft_theme::Variant::SECONDARY, env.size, |style| {
+                let hit = |x: f64, y: f64| control.hit_part(&state, &view, within, view.to_screen(Point::new(x, y)), style);
+                let (past_the_tip, at_the_tip) = (hit(80.0, 99.7), hit(97.0, 99.7));
+                assert_eq!(past_the_tip, Some(BoxPart::Outside));
+                assert_eq!(at_the_tip, Some(BoxPart::Corner(0)));
             });
             seen.set(true);
         });
@@ -2869,8 +2885,8 @@ fn control_edge_band(quad: &[Pos2; 4], side: usize, inside: f32, outside: f32) -
     let along = (b - a).normalized() * outside;
     // A short box must not let this side's inward band escape past its opposite side.
     let inside = inside.min(control_interior(quad, side, out));
-    // A band that starts outside its line stays outside it, however close to the line it starts.
-    let inside = if inside < 0.0 { (inside + BAND_LINE).min(inside / 2.0) } else { inside + BAND_LINE };
+    // A band that starts outside its line stays outside it, by enough to outlast the rounding of screen coordinates.
+    let inside = if inside < 0.0 { (inside + BAND_LINE).min(-BAND_LINE) } else { inside + BAND_LINE };
     HitShape::Polygon(vec![a - along - out * inside, b + along - out * inside, b + along + out * outside, a - along + out * outside])
 }
 
@@ -2913,11 +2929,15 @@ fn control_corner_inside(quad: &[Pos2; 4], corner: usize, reach: f32, line: f32)
     if sin < 1e-3 {
         return None;
     }
-    // The points are measured along the two sides, which a skewed box does not have at right angles.
-    let (points, radius) = arc(reach, sin.atan2(cos));
-    let mut points: Vec<Pos2> = points.into_iter().map(|point| Pos2::new(point.x - point.y * cos / sin, point.y / sin)).collect();
+    // With `x` along the x axis: the arc from one side to the other, then the strips `line` outside them. Where they
+    // meet at a sharp corner their tip is cut off, no further out than at a right angle.
+    let (mut points, radius) = arc(reach, sin.atan2(cos));
+    let (along, off) = (Vec2::new(cos, sin), Vec2::new(-sin, cos) * line);
+    let tip = (Vec2::X + along).normalized() * -line * (2.0 / (1.0 - cos)).sqrt().min(std::f32::consts::SQRT_2);
+    points.extend([along * radius + off, off, tip, Vec2::new(0.0, -line), Vec2::new(radius, -line)].map(Vec2::to_pos2));
+    // From here on measured along the two sides, which a skewed box does not have at right angles.
+    let points: Vec<Pos2> = points.into_iter().map(|point| Pos2::new(point.x - point.y * cos / sin, point.y / sin)).collect();
     let line = line / sin;
-    points.extend([Pos2::new(-line, radius), Pos2::new(-line, -line), Pos2::new(radius, -line)]);
     let half = Pos2::new(next.length() / 2.0 + BAND_LINE, prev.length() / 2.0 + BAND_LINE);
     let room = Rect::from_min_max(Pos2::new(-line, -line), half);
     Some(placed(&clipped_to(&points, room), at, x, y))
