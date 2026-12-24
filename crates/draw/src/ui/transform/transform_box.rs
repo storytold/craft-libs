@@ -845,9 +845,10 @@ impl<'a> TransformBox<'a> {
     /// these measured bands apply; omitted or invalid bands keep the normal box geometry.
     /// A negative `inside` starts the edges that far outside their lines, so a press on a line is not the edge's;
     /// [`TransformBox::control_handles`] then keeps the handles' reach inside the box.
-    /// On a skewed box each corner's square lies along the side that starts there.
-    /// This opt-in is for a box without a line or move-only reach, using [`RotateZone::Band`], or
+    /// The bands of a negative `inside` start at least 0.001 points outside the lines, which outlasts rounding.
+    /// This opt-in is for a rectangular box without a line or move-only reach, using [`RotateZone::Band`], or
     /// [`RotateZone::Outside`], where everything past `outside` rotates and `rotate` is not read.
+    /// The zones stay in place while a drag skews or distorts the box; for a box that starts out so, leave them out.
     // design: allow[props/point-size](the bands are measured screen distances the host supplies, not a size the box chooses)
     pub fn control_bands(mut self, inside: f32, outside: f32, corner: f32, rotate: f32) -> Self {
         self.control_bands = ([outside, corner, rotate].into_iter().all(|x| x.is_finite() && x >= 0.0)
@@ -869,9 +870,9 @@ impl<'a> TransformBox<'a> {
         self
     }
 
-    /// With [`TransformBox::control_bands`], lets each corner take a press within `reach` screen points of it, a disc
-    /// over the edges' bands. The host sees to it that the box is large enough for the discs. An invalid reach is
-    /// ignored.
+    /// With [`TransformBox::control_bands`], lets each corner take a press within `reach` screen points of it: a disc over
+    /// the edges' bands, in place of the bands' square. The host sees to it that the box is large enough for the discs.
+    /// An invalid reach is ignored.
     // design: allow[props/point-size](the reach is a measured screen distance the host supplies, not a size the box chooses)
     pub fn control_corners(mut self, reach: f32) -> Self {
         self.control_corners = (reach.is_finite() && reach > 0.0).then_some(reach);
@@ -1654,6 +1655,8 @@ impl TransformBox<'_> {
                 // With a reach of their own the middle handles take their presses by `control_middle_inside` and the
                 // edges' bands. This disc is only their focus shape, so it ranks under every other zone.
                 BoxPart::Edge(_) if self.control_handles.is_some() => HitPriority::new(HitLevel::Background, 0),
+                // So is a corner's square where the corner has a disc of its own.
+                BoxPart::Corner(_) if self.control_corners.is_some() => HitPriority::new(HitLevel::Background, 0),
                 _ => handle,
             };
             declare(BOX.at(part.index()), Some(part), shape, priority);
@@ -2489,44 +2492,24 @@ pub(crate) mod hit_trials {
     }
 
     #[trial]
-    fn a_skewed_box_keeps_the_corners_reach() {
+    fn a_corners_own_reach_replaces_its_square() {
         let checked = Rc::new(Cell::new(false));
         let seen = Rc::clone(&checked);
         let mut fixture = Fixture::new(move |ui| {
             let start = DocRect::new(100.0, 100.0, 300.0, 220.0);
             let within = Rect::from_min_max(Pos2::ZERO, egui::pos2(600.0, 400.0));
             let view = CanvasView::new(within, Point::new(300.0, 200.0), 1.0);
-            // Two corners of 45 degrees and two of 135.
-            let quad = [Point::new(220.0, 100.0), Point::new(420.0, 100.0), Point::new(300.0, 220.0), Point::new(100.0, 220.0)];
-            let state = BoxState::new(quad, Point::new(260.0, 160.0));
-            let control = TransformBox::new("Skewed", Bind::given(state), start, 0.0)
+            let state = BoxState::from_rect(start);
+            let control = TransformBox::new("Session", Bind::given(state), start, 0.0)
                 .reference_point(false)
                 .control_bands(-0.5, 12.5, 7.5, 24.5)
-                .control_handles(11.0);
+                .control_corners(5.0);
             let env = Env::of(ui);
             style::with_cx(ui.ctx(), &env.tokens, craft_theme::Variant::SECONDARY, env.size, |style| {
-                for k in 0..4_u8 {
-                    let at = |k: usize| view.to_screen(quad[k % 4]);
-                    let corner = at(usize::from(k));
-                    let inward = ((at(usize::from(k) + 1) - corner).normalized() + (at(usize::from(k) + 3) - corner).normalized()).normalized();
-                    for (distance, part) in [(3.0, BoxPart::Corner(k)), (10.5, BoxPart::Corner(k)), (12.0, BoxPart::Inside)] {
-                        let hit = control.hit_part(&state, &view, within, corner + inward * distance, style);
-                        assert_eq!(hit, Some(part), "corner {k}, {distance} inside");
-                    }
-                }
-            });
-            // A corner of 2 degrees: a press 20 from it, almost along its sides, is not the corner's.
-            let quad = [Point::new(100.0, 100.0), Point::new(300.0, 100.0), Point::new(3736.0, 220.0), Point::new(3536.0, 220.0)];
-            let state = BoxState::new(quad, Point::new(1918.0, 160.0));
-            let control = TransformBox::new("Sharp", Bind::given(state), start, 0.0)
-                .reference_point(false)
-                .control_bands(-0.5, 12.5, 7.5, 24.5)
-                .control_handles(11.0);
-            style::with_cx(ui.ctx(), &env.tokens, craft_theme::Variant::SECONDARY, env.size, |style| {
                 let hit = |x: f64, y: f64| control.hit_part(&state, &view, within, view.to_screen(Point::new(x, y)), style);
-                let (past_the_tip, at_the_tip) = (hit(80.0, 99.7), hit(97.0, 99.7));
-                assert_eq!(past_the_tip, Some(BoxPart::Outside));
-                assert_eq!(at_the_tip, Some(BoxPart::Corner(0)));
+                let (in_the_disc, in_the_square) = (hit(97.0, 97.0), hit(94.0, 94.0));
+                assert_eq!(in_the_disc, Some(BoxPart::Corner(0)));
+                assert!(matches!(in_the_square, Some(BoxPart::Edge(_))), "{in_the_square:?}");
             });
             seen.set(true);
         });
@@ -2962,8 +2945,7 @@ fn corner_square(quad: &[Pos2; 4], corner: usize, reach: f32) -> HitShape {
     let reach = reach + BAND_LINE;
     let at = quad[corner];
     let a = (quad[(corner + 1) % 4] - at).normalized() * reach;
-    // At right angles to the one side, not along the other: a skewed box would stretch the square.
-    let b = a.rot90();
+    let b = (quad[(corner + 3) % 4] - at).normalized() * reach;
     HitShape::Polygon(vec![at + a + b, at - a + b, at - a - b, at + a - b])
 }
 
@@ -3005,31 +2987,19 @@ fn control_middle_inside(quad: &[Pos2; 4], side: usize, reach: f32, line: f32) -
     Some(placed(&clipped_to(&points, room), a.lerp(b, 0.5), (b - a).normalized(), -out))
 }
 
-/// The zone of corner `corner` inside the box: the part of a disc of radius `reach` between its two sides, from `line`
-/// outside them, cut off half way along either side; `None` where a side has no length or the two lie on one line.
+/// The zone of corner `corner` inside the box: a quarter disc of radius `reach`, from `line` outside its two sides, cut
+/// off half way along either side; `None` where one of them has no length.
 fn control_corner_inside(quad: &[Pos2; 4], corner: usize, reach: f32, line: f32) -> Option<HitShape> {
     let at = quad[corner];
     let (next, prev) = (quad[(corner + 1) % 4] - at, quad[(corner + 3) % 4] - at);
     if next.length().min(prev.length()) < 1e-3 {
         return None;
     }
-    let (x, y) = (next.normalized(), prev.normalized());
-    let (cos, sin) = (x.dot(y), (x.x * y.y - x.y * y.x).abs());
-    if sin < 1e-3 {
-        return None;
-    }
-    // With `x` along the x axis: the arc from one side to the other, then the strips `line` outside them. Where they
-    // meet at a sharp corner their tip is cut off, no further out than at a right angle.
-    let (mut points, radius) = arc(reach, sin.atan2(cos));
-    let (along, off) = (Vec2::new(cos, sin), Vec2::new(-sin, cos) * line);
-    let tip = (Vec2::X + along).normalized() * -line * (2.0 / (1.0 - cos)).sqrt().min(std::f32::consts::SQRT_2);
-    points.extend([along * radius + off, off, tip, Vec2::new(0.0, -line), Vec2::new(radius, -line)].map(Vec2::to_pos2));
-    // From here on measured along the two sides, which a skewed box does not have at right angles.
-    let points: Vec<Pos2> = points.into_iter().map(|point| Pos2::new(point.x - point.y * cos / sin, point.y / sin)).collect();
-    let line = line / sin;
+    let (mut points, radius) = arc(reach, std::f32::consts::FRAC_PI_2);
+    points.extend([Pos2::new(-line, radius), Pos2::new(-line, -line), Pos2::new(radius, -line)]);
     let half = Pos2::new(next.length() / 2.0 + BAND_LINE, prev.length() / 2.0 + BAND_LINE);
     let room = Rect::from_min_max(Pos2::new(-line, -line), half);
-    Some(placed(&clipped_to(&points, room), at, x, y))
+    Some(placed(&clipped_to(&points, room), at, next.normalized(), prev.normalized()))
 }
 
 /// Points round the origin from the x axis through `sweep` radians, and their radius: enough over `reach` for the
