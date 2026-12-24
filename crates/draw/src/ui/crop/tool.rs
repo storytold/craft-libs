@@ -80,7 +80,7 @@ pub enum CropEvent {
     /// Esc with no drag, the cancel button, or a frame of another document: the frame is gone. Names
     /// the document the frame was made for.
     Discard(CropDocKey),
-    /// O, Shift+O, H, P, X or I changed the options, or a crop of the selection's frame cleared the ratio or size: the app stores the new settings.
+    /// O, Shift+O, H, P, X or I changed the options, or a crop of the selection's frame cleared the ratio or size (or a cancelled one put them back): the app stores the new settings.
     Settings(CropSettings),
     /// A Straighten line set the frame's angle (degrees, clockwise on screen), as one box step:
     /// fitted to the canvas when armed, else turned in place. Straighten is disarmed.
@@ -190,9 +190,10 @@ impl<'a> CropInput<'a> {
 ///   picked only fits the default frame: the first Enter starts that crop and the next one applies it.
 /// - Selection: with one, the default frame is its bounds, whatever ratio or size is stored; in image mode the bar then
 ///   shows Selection with empty fields. Starting that crop clears the stored ratio or size
-///   ([`CropEvent::Settings`]). Escape on the untouched frame gives the selection up for the canvas, fitted to the
-///   stored ratio; on an edited one it goes back to the selection's frame. Classic Mode fits the frame to the stored
-///   ratio and hides it on Escape.
+///   ([`CropEvent::Settings`]); a drag that ends with the selection's frame untouched (Escape, a slip under the
+///   minimum, a drag back to where it began) and a crop the app refuses put them back. Escape on the untouched frame
+///   gives the selection up for the canvas, fitted to the stored ratio; on an edited one it goes back to the
+///   selection's frame. Classic Mode fits the frame to the stored ratio and hides it on Escape.
 /// - Straighten: [`toggle_straighten`](Self::toggle_straighten) (the bar's button) arms one line;
 ///   Cmd (Ctrl) held is a temporary Straighten.
 /// - Box Undo and Redo: the app routes Edit > Undo and Redo to [`undo`](Self::undo) and
@@ -225,6 +226,13 @@ pub struct CropTool {
     /// The document of the selection's untouched frame and the options stored when it was made, which do not count for
     /// it; empty ones once a ratio or size was entered. A ratio or size field typed since then does show, also while the other field is still empty.
     ignored: Option<(CropDocKey, CropSettings)>,
+    /// W x H x Resolution was picked over the selection's untouched frame since it was framed. The mode with empty fields
+    /// counts as chosen then, though it equals the emptied form of the stored options.
+    size_entered: bool,
+    /// The options an edit of the selection's untouched frame cleared, with their document, until the edit is settled: put
+    /// back when the frame is the selection's untouched one again (the drag was cancelled or ended where it began, or the
+    /// app refused the crop), dropped once an edit is committed or a crop is accepted.
+    cleared: Option<(CropDocKey, CropSettings)>,
     /// The name of a box step made by a key, from the words of the last pass.
     step: Arc<str>,
 }
@@ -269,7 +277,7 @@ impl CropTool {
     /// pass's output, and the host takes its snap lines and scroll request.
     pub fn pass<'a>(&'a mut self, input: CropInput<'a>, shown: Option<CropShown>) -> CropToolPass<'a> {
         let CropShown { events, snapped, scrolls_at, .. } = shown.unwrap_or_default();
-        CropToolPass { tool: self, input, output: CropOutput { events, snapped }, scrolls_at }
+        CropToolPass { tool: self, input, output: CropOutput { events, snapped }, scrolls_at, changed: None }
     }
 
     /// Shows the session's frame as one [`CropOverlay`] at `canvas_rect`, in the canvas body, with the pass's
@@ -478,11 +486,15 @@ impl CropTool {
         if self.dragging {
             return None;
         }
-        if self.selects(settings) && settings.ratio_value(document, units).is_none() {
-            // Half a ratio or size fits nothing yet, but it was entered: it shows, also when it is the stored one again.
-            let mut empty = settings.clone();
-            empty.clear();
-            self.ignored = Some((document.key, empty));
+        if self.selects(settings) {
+            // W x H x Resolution picked over the selection's frame is chosen, though its fields are still empty.
+            self.size_entered = settings.ratio == CropRatio::Size;
+            if settings.ratio_value(document, units).is_none() {
+                // Half a ratio or size fits nothing yet, but it was entered: it shows, also when it is the stored one again.
+                let mut empty = settings.clone();
+                empty.clear();
+                self.ignored = Some((document.key, empty));
+            }
         }
         let (current, base) = (self.session.frame()?, base?);
         let rect = fitted_ratio(base.rect, settings.ratio_value(document, units)?)?;
@@ -526,16 +538,24 @@ impl CropTool {
     }
 
     /// The preset list's Selection entry is the chosen one: the untouched default frame is the
-    /// selection's bounds. In Classic Mode, and while the frame is hidden, only with a free ratio.
+    /// selection's bounds. In Classic Mode, and while the frame is hidden, only with a free ratio whose fields are both
+    /// empty: a half-typed pair shows, so the other field completes it.
     pub fn shows_selection_entry(&self, settings: &CropSettings) -> bool {
         if self.selects(settings) {
             return !self.typed(settings);
         }
-        self.session.is_default() && self.session.from_selection() && settings.ratio == CropRatio::Free
+        self.session.is_default()
+            && self.session.from_selection()
+            && settings.ratio == CropRatio::Free
+            && settings.ratio_fields.iter().all(|field| *field <= 0.0)
     }
 
-    /// The ratio or size fields hold something other than what was stored when the selection was framed.
+    /// The ratio or size fields hold something other than what was stored when the selection was framed, or W x H x
+    /// Resolution was picked since.
     fn typed(&self, settings: &CropSettings) -> bool {
+        if settings.ratio == CropRatio::Size && self.size_entered {
+            return true;
+        }
         let same = |other: &CropSettings| settings.ratio == other.ratio && settings.ratio_fields == other.ratio_fields && settings.size == other.size;
         let mut empty = settings.clone();
         empty.clear();
@@ -568,6 +588,11 @@ impl CropTool {
             return None;
         }
         self.end_nudges();
+        // As an edit on the canvas, this starts the crop of the selection's untouched frame in image mode: the stored
+        // ratio or size does not count for it.
+        if self.classic_seen == Some(false) && self.session.is_default() && self.session.from_selection() && !self.session.dismissed() {
+            self.clears_options = true;
+        }
         let event = self.session.set(frame, false, &self.step);
         self.synced = None;
         Some(CropEvent::Frame(event))
@@ -637,6 +662,8 @@ impl CropTool {
         self.end_nudges();
         self.clears_options = false;
         self.ignored = None;
+        self.size_entered = false;
+        self.cleared = None;
         if self.dragging {
             self.session.finish_drag();
             self.dragging = false;
@@ -709,12 +736,45 @@ pub struct CropToolPass<'a> {
     /// The pointer the body's overlay asked to scroll at ([`CropShown`]), for [`CanvasTool::each_pass`] to hand to
     /// the host.
     scrolls_at: Option<Pos2>,
+    /// The settings as this pass's own events left them (the selection's options cleared or put back), which a later
+    /// event of the pass builds on, not on the input's.
+    changed: Option<CropSettings>,
 }
 
 impl CropToolPass<'_> {
     /// What the pass reported: its events in order.
     pub fn finish(self) -> CropOutput {
         self.output
+    }
+
+    /// The settings the rest of the pass works with: the input's, or what this pass's [`CropEvent::Settings`] made of them.
+    fn settings(&self) -> &CropSettings {
+        self.changed.as_ref().unwrap_or(self.input.settings)
+    }
+
+    /// Reports `settings` for the app to store, and builds on them for the rest of the pass.
+    fn push_settings(&mut self, settings: CropSettings) {
+        self.changed = Some(settings.clone());
+        self.push(CropEvent::Settings(settings));
+    }
+
+    /// Puts back the options an edit of the selection's frame cleared once that frame is untouched again (a cancelled or
+    /// undone drag, a refused crop); drops them once the edit is settled. Nothing while a drag runs or a crop waits for
+    /// the app's answer.
+    fn restore_cleared(&mut self, document: &CropDocument, dragging: bool) {
+        if dragging || self.tool.kept.is_some() {
+            return;
+        }
+        let Some((key, stored)) = self.tool.cleared.take() else { return };
+        let settings = self.settings();
+        if key != document.key || !self.tool.selects(settings) {
+            return;
+        }
+        let mut next = settings.clone();
+        (next.ratio, next.ratio_fields, next.size) = (stored.ratio, stored.ratio_fields, stored.size);
+        if next != *settings {
+            self.push_settings(next);
+        }
     }
 
     /// Image mode: the gestures move and turn the view; the frame stays upright.
@@ -742,7 +802,7 @@ impl CropToolPass<'_> {
 
     /// `next` kept inside the canvas while Delete Cropped Pixels is on, else `frame` as it was.
     fn within(&self, next: CropBox, frame: CropBox, resizing: bool, units: &Units) -> CropBox {
-        let settings = self.input.settings;
+        let settings = self.settings();
         if !next.is_finite() {
             return frame;
         }
@@ -755,15 +815,16 @@ impl CropToolPass<'_> {
 
     /// X: swaps portrait and landscape, and W with H in W x H x Resolution.
     fn swap(&mut self, frame: CropBox, cx: &mut ToolContext<'_>) {
-        let (settings, document) = (self.input.settings, self.input.document);
+        // The settings of this pass: an edit of the selection's frame in the same pass has cleared the stored ratio or size.
+        let (settings, document) = (self.settings().clone(), self.input.document);
         let units = cx.units();
         let mut next = frame.swapped();
         let mut swapped = settings.clone();
-        if swapped.swap(document) && swapped != *settings {
+        if swapped.swap(document) && swapped != settings {
             if let Some(rect) = swapped.ratio_value(document, &units).and_then(|k| fitted_ratio(next.rect, k)) {
                 next = CropBox::new(rect, next.angle);
             }
-            self.push(CropEvent::Settings(swapped));
+            self.push_settings(swapped);
         }
         let next = self.within(next, frame, true, &units);
         if next == frame {
@@ -801,23 +862,39 @@ impl CanvasTool for CropToolPass<'_> {
         if std::mem::take(&mut self.tool.clears_options) {
             settings.clear();
             if settings != *self.input.settings {
-                self.push(CropEvent::Settings(settings.clone()));
+                // What was cleared comes back if the edit ends with the selection's frame untouched.
+                self.tool.cleared = Some((document.key, self.input.settings.clone()));
+                self.push_settings(settings.clone());
             }
         }
         let classic = !self.image_mode();
+        let units = cx.units();
         if !dragging && self.tool.session.from_selection() && self.tool.classic_seen.is_some_and(|seen| seen != classic) {
-            // Only Classic Mode fits the selection's frame to the stored ratio.
-            self.tool.session.drop_default();
+            // Only Classic Mode fits the selection's frame to the stored ratio: the default frame is made anew when the
+            // new mode makes another one, so the box history of one that stays survives the switch.
+            let session = &self.tool.session;
+            let selects = !classic && session.frames_selection(document);
+            let ratio = if selects { None } else { settings.ratio_value(document, &units) };
+            let next = default_box(&session.framed(document), ratio).map(|(frame, _)| frame);
+            if next != session.frame() {
+                self.tool.session.drop_default();
+            }
         }
         let selects = !classic && self.tool.session.frames_selection(document);
-        let ratio = if selects { None } else { settings.ratio_value(document, &cx.units()) };
+        let ratio = if selects { None } else { settings.ratio_value(document, &units) };
         if self.tool.session.ensure_frame(document, dragging, ratio) {
             self.tool.synced = None;
         }
+        self.restore_cleared(document, dragging);
+        if let Some(restored) = &self.changed {
+            settings = restored.clone();
+        }
         if !self.tool.selects(&settings) {
             self.tool.ignored = None;
+            self.tool.size_entered = false;
         } else if self.tool.ignored.as_ref().is_none_or(|(key, _)| *key != document.key) {
             self.tool.ignored = Some((document.key, settings.clone()));
+            self.tool.size_entered = false;
         }
         // A document that turns upright under a pending turned frame (its mode changed on the same document) levels the
         // frame about its rect, as one box step, so the overlay shows and a commit crops the upright frame.
@@ -888,7 +965,8 @@ impl CanvasTool for CropToolPass<'_> {
             return false;
         }
         let Some(frame) = self.tool.session.frame().filter(CropBox::is_finite) else { return false };
-        let (settings, document) = (self.input.settings, self.input.document);
+        // The settings of this pass: an edit of the selection's frame in the same pass has cleared the stored ratio or size.
+        let (settings, document) = (self.settings().clone(), self.input.document);
         let mut next = settings.clone();
         match key {
             ToolKey::Kept(chord) => {
@@ -909,8 +987,8 @@ impl CanvasTool for CropToolPass<'_> {
             }
             _ => return false,
         }
-        if next != *settings {
-            self.push(CropEvent::Settings(next));
+        if next != settings {
+            self.push_settings(next);
         }
         true
     }

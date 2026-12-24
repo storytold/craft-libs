@@ -124,7 +124,8 @@ pub struct CropBar<'a> {
     #[prop]
     selection_entry: bool,
     /// Shows Selection as the chosen preset (`CropTool::shows_selection_entry`). The ratio or size fields are then empty;
-    /// the stored ratio or size stays in the settings until one is chosen, typed or cleared.
+    /// the stored ratio or size stays in the settings until one is chosen, typed or cleared (the swap button between
+    /// the empty fields changes nothing).
     #[prop]
     selection_chosen: bool,
     /// The document always deletes cropped pixels: Delete Cropped Pixels shows greyed and checked.
@@ -180,6 +181,10 @@ impl<'a> CropBar<'a> {
         if selection_chosen {
             settings.clear();
         }
+        // The fields as the bar shows them while Selection is chosen: what a pass that only moved the empty fields leaves.
+        let emptied = settings.clone();
+        let mut picked = false;
+        let mut clear_pressed = false;
         let mut report = Report::default();
         let (mut help_pressed, mut reset_pressed) = (false, false);
         let mut out_of_range = None;
@@ -192,6 +197,7 @@ impl<'a> CropBar<'a> {
                 .selection_chosen(selection_chosen)
                 .show(ui);
             report.ratio = list.ratio;
+            picked = list.ratio.is_some();
             report.new_preset = list.new_preset;
             report.delete_preset = list.delete_preset;
             report.selection = list.selection;
@@ -220,6 +226,7 @@ impl<'a> CropBar<'a> {
             Divider::vertical().show(ui);
             if clicked(&Button::new(words.clear.clone()).show(ui)) {
                 settings.clear();
+                clear_pressed = true;
                 report.ratio = Some(CropRatioChange { editing: false });
             }
             let toggle = ToggleButton::new(words.straighten_name.clone(), Bind::given(straighten))
@@ -252,10 +259,14 @@ impl<'a> CropBar<'a> {
             }
             reset_pressed = clicked(&IconButton::new(IconId::new("undo_2")).label(words.reset_tip.clone()).enabled(can_reset).show(ui));
         });
-        if selection_chosen && report.ratio.is_none() && !report.selection {
+        // The stored ratio, ratio fields and size stay until one is picked, typed or cleared. A swap of the two empty
+        // fields changes none of them, though it reports a change.
+        let untouched = settings.ratio == emptied.ratio && settings.ratio_fields == emptied.ratio_fields && settings.size == emptied.size;
+        if selection_chosen && !picked && !clear_pressed && !report.selection && untouched {
             settings.ratio = before.ratio;
             settings.ratio_fields = before.ratio_fields;
             settings.size = before.size.clone();
+            report.ratio = None;
         }
         let changed = *settings != before;
         CropBarOutput {
