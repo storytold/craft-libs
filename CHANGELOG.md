@@ -4,6 +4,10 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-imaging: Vanishing Point says why the app refused OK
+
+- When an app that holds the OK of Vanishing Point refuses it (`HostedWorkspace::answer_ok(Err(reason))`), the workspace shows the reason in its side column and announces it, until the next OK. Before, OK only became available again with no word on why nothing was applied.
+
 ### craft-dialogs: a file dialog that can't be used no longer asks for Linux packages on macOS and Windows
 
 - `UnavailableWords::sentence` names the packages to install (xdg-desktop-portal, libdbus, zenity) only on Linux and the

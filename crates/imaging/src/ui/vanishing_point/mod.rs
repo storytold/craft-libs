@@ -5,7 +5,7 @@
 //! "Vanishing Point (layer, 66%)", the full-width options bar ([`VanishingPointBar`]), the tool strip (Edit Plane V,
 //! Create Plane C, Stamp S, then Hand H and Zoom Z), the canvas, and a narrow side column with only OK and Cancel at
 //! its bottom (Photoshop has no side panel and PhotoCraft's bar ends in check and ban buttons; the owner's answer
-//! keeps the column, which also holds the preview's status).
+//! keeps the column, which also holds the preview's status and why the app refused a held OK).
 //!
 //! [`VanishingPointEditor`] is the plane editor without a frame: the workspace runs it in its canvas, and an app may
 //! run it on any canvas through one [`VanishingPointPass`] per pass (its [`planes`](VanishingPointPass::planes)
@@ -51,18 +51,20 @@ use serde_json::Value;
 use craft_behavior::edit_history::Step;
 use craft_behavior::{CancelReason, EditEvent, EditHistory, Mixed};
 use craft_host::target::WindowChrome;
+use craft_theme::variant::Tone;
 use craft_ui::bars::StatusMessage;
 use craft_ui::canvas::{HandTool, NavigationOptions, PickStep, RasterSource, ToolHost, ViewCommands, ZoomTool, tool_pick};
-use craft_ui::contract::{Bind, Job, Pending, Remember as _, Show as _, ShowContainer as _, Tracked};
+use craft_ui::contract::{Bind, Job, Pending, Politeness, Props as _, Remember as _, Show as _, ShowContainer as _, Tracked};
 use craft_ui::dialog::{
     DialogResult, FieldRefusal, FullWindowCanvas, FullWindowDialog, FullWindowSide, FullWindowStatus, FullWindowTitle, FullWindowView,
     FullWindowWorkspace, RasterOverlay, WorkspaceCx, WorkspacePass, serde_fields, set_serde_field,
 };
 use craft_ui::layout_components::Row;
+use craft_ui::notices::{Notice, NoticeLayout};
 use craft_ui::primitives::Checker;
 use craft_ui::rails::{LastUsed, RailTool, ToolRail, ToolSlot};
 use craft_ui::runtime::commands::{CommandSet as _, Commands as _, FirePhase};
-use craft_ui::runtime::env::Env;
+use craft_ui::runtime::env::{Env, Label};
 use craft_ui::runtime::windows::WindowSpec;
 use craft_ui::runtime::words::CommonWords;
 use craft_ui::sections::{DialogRole, FooterButton};
@@ -246,6 +248,10 @@ pub struct VanishingPointWorkspace {
     new_plane: NewPlaneState,
     /// The zoom on screen at the end of the last pass, for the title.
     zoom_percent: f64,
+    /// Why the app refused the last held OK, and which refusal it is, shown in the side column until the next OK.
+    failed: Option<(u64, Label)>,
+    /// Counts refusals in this workspace so a repeated refusal with the same reason still announces.
+    refusals: u64,
 }
 
 impl VanishingPointWorkspace {
@@ -269,6 +275,8 @@ impl VanishingPointWorkspace {
             zoom: ZoomTool::new(open.navigation),
             new_plane: NewPlaneState::default(),
             zoom_percent: 100.0,
+            failed: None,
+            refusals: 0,
         }
     }
 
@@ -404,6 +412,13 @@ impl FullWindowWorkspace for VanishingPointWorkspace {
             })
             .sides(|ui, _| {
                 FullWindowSide::new(words.planes.clone()).headerless().show(ui, |ui, _| {
+                    if let Some((refusal, reason)) = &this.borrow().failed {
+                        Notice::new(Tone::Bad, reason.clone())
+                            .id_salt(("vanishing-point.failed", *refusal))
+                            .layout(NoticeLayout::Inline)
+                            .announce(Politeness::Assertive)
+                            .show(ui);
+                    }
                     if let Some(status) = status.borrow().as_ref() {
                         FullWindowStatus::of(status).show(ui);
                     }
@@ -531,6 +546,9 @@ impl FullWindowWorkspace for VanishingPointWorkspace {
         // A held OK files the command and keeps the workspace open until the app answers; Esc and Cancel close it
         // either way.
         let (result, held) = if hold_ok {
+            if shown.output.picked == Some(PICK_OK) {
+                this.failed = None;
+            }
             (
                 shown.output.closed.map(|_| DialogResult::Cancel),
                 (shown.output.picked == Some(PICK_OK)).then(|| this.command(source.paste().is_some())),
@@ -628,7 +646,15 @@ impl FullWindowWorkspace for VanishingPointWorkspace {
         if self.blocked(source.scene()) {
             return None;
         }
+        // A confirm from automation is a new OK: the last refusal no longer applies.
+        self.failed = None;
         Some(self.command(source.paste().is_some()))
+    }
+
+    /// The app refused the held OK: the workspace stays open and shows why.
+    fn ok_failed(&mut self, reason: Label) {
+        self.refusals = self.refusals.wrapping_add(1);
+        self.failed = Some((self.refusals, reason));
     }
 }
 
