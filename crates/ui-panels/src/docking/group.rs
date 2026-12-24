@@ -283,6 +283,27 @@ struct ShowHidden(bool);
 #[derive(Clone, Copy, Default)]
 struct MenuAsked(Option<Pos2>);
 
+/// The last primary press that landed on a tab, of any group in the app. The pointer counts a second click after a press
+/// of another button or beside the tab too, so a tab's double click is one only when the press right before it was on the
+/// same tab: `number` tells ([`TakenPress::number`](crate::runtime::pointer::TakenPress::number)). It belongs to no
+/// group, as a flyout shows the tab a click picked under another id.
+#[derive(Clone, Copy, Default)]
+struct TabPress(Option<PressedTab>);
+
+#[derive(Clone, Copy)]
+struct PressedTab {
+    tab: PanelKey,
+    /// Whether the group was minimized at the press. The host restores a minimized group to show a tab from behind, so
+    /// the double press aims for the other state from the one the first press found, not from the one it left.
+    minimized: bool,
+    number: u64,
+    /// Its release picked the tab. A press that ended another way (cancelled by Escape, dragged) is no first click.
+    picked: bool,
+    /// It minimized or restored the group. The pick of its own release is dropped: the first click picked the tab, and
+    /// in a flyout that does not show the tab yet a second pick would restore the group.
+    toggled: bool,
+}
+
 /// Asks the group `group` (its component id, from the dock's group registry) to open its panel menu at `at`: the group
 /// reads it in this pass if it has not run yet, else in the next (`open_panel_menu`).
 pub(super) fn ask_menu(ctx: &egui::Context, group: Id, at: Pos2) {
@@ -354,8 +375,10 @@ pub struct DockGroupOutput {
     pub item: Option<GroupItem>,
     /// The panel commands that reached the group's scope this pass, from a menu row, a key or the palette.
     pub commands: Vec<DockCommands>,
-    /// The collapse arrow, or a double click on the band or the strip's empty room, asked to minimize or expand the
-    /// group.
+    /// The collapse arrow, or a double click on the band, the strip's empty room or, with
+    /// [`tab_double_click_minimizes`](DockGroup::tab_double_click_minimizes), a panel's tab, asked to minimize or
+    /// expand the group. A tab's double click whose first click already restored the group (by showing a tab from
+    /// behind, which follows the group's `minimized` prop) asks nothing more.
     pub toggle_minimized: bool,
     /// The shown panel's title in a titled header received a double click.
     pub title_double_pressed: bool,
@@ -452,6 +475,10 @@ pub struct DockGroup<'a, P: Clone + Hash + Send + Sync + 'static> {
     /// The wheel over the tabs shows the next or previous panel, one per wheel notch.
     #[prop(flag)]
     wheel_selects_tabs: bool,
+    /// A double click on a panel's tab minimizes or restores the group, as one on the strip's empty room does, unless
+    /// the panel turns it off ([`PanelTitle::tab_double_click_minimizes`]). A document's tab and Enter never do.
+    #[prop(flag)]
+    tab_double_click_minimizes: bool,
     /// The look of the tabs: [`tab_look`](DockGroup::tab_look).
     tab_look: PanelTabLook,
     /// The header shows the shown panel's title (with its count) and a close button in place of the tab strip, as a
@@ -561,6 +588,7 @@ impl<'a, P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> DockGroup<
             movable: true,
             closable: false,
             wheel_selects_tabs: false,
+            tab_double_click_minimizes: false,
             tab_look: PanelTabLook::Plain,
             titled: false,
             centered_title: false,
@@ -1190,7 +1218,7 @@ impl<P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> Container for 
             let out = heading_tab(panel).show(ui);
             title_double_pressed.set(title_double_pressed.get() || out.double_pressed);
             if crate::contract::clicked(&out.response) {
-                sent.push(TabEvent::Picked(panel.key));
+                sent.push(TabEvent::Picked { key: panel.key, press: None });
             }
             for text in heading_document().into_iter().chain(heading_count()) {
                 text.show(ui);
@@ -1266,7 +1294,7 @@ impl<P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> Container for 
                         };
                         let mut titles = |ui: &mut Ui| {
                             if show(ui, panel, 0) {
-                                sent.push(TabEvent::Picked(panel.key));
+                                sent.push(TabEvent::Picked { key: panel.key, press: None });
                             }
                             if let Some(document) = document {
                                 let text = Text::new(document.label.clone()).role(TypeRole::Title).shade(Shade::Faint);
@@ -1278,7 +1306,7 @@ impl<P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> Container for 
                             }
                             for (at, other) in others() {
                                 if show(ui, other, at + 1) {
-                                    sent.push(TabEvent::Picked(other.key));
+                                    sent.push(TabEvent::Picked { key: other.key, press: None });
                                 }
                             }
                         };
@@ -1442,6 +1470,7 @@ impl<P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> Container for 
                     active: self.active,
                     closable: self.closable,
                     wheel_selects: self.wheel_selects_tabs,
+                    double_minimizes: self.tab_double_click_minimizes,
                     look: self.tab_look,
                     take_focus: self.take_focus,
                     dock: self.dock,
@@ -1493,6 +1522,12 @@ impl<P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> Container for 
         // the group does not show (the Menu key or Shift+F10 on a tab the arrows moved to) shows that tab first, as a
         // right click on it does.
         let shown = (!self.tab_menu.is_empty()).then(|| shown_tab(self.panels.as_slice(), self.active));
+        let minimized = self.minimized;
+        let last_press = |change: &mut dyn FnMut(&mut TabPress)| {
+            let slot = crate::runtime::memory::global("craft_ui_panels.dock.tab_press", ());
+            crate::runtime::memory::with_session(ui.ctx(), slot, |last: &mut TabPress| change(last));
+        };
+        let mut press_before = None;
         let (titles, reported) = (&self.panels, &mut self.reported);
         let pick = |reported: &mut Reported, key: PanelKey| match titles.document_of(key) {
             Some(document) => reported.picked_document = Some(document),
@@ -1500,7 +1535,20 @@ impl<P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> Container for 
         };
         for event in sent {
             match event {
-                TabEvent::Picked(key) => pick(reported, key),
+                TabEvent::Picked { key, press } => {
+                    let mut toggled = false;
+                    if press.is_some() {
+                        last_press(&mut |last| {
+                            if let Some(own) = last.0.as_mut().filter(|own| own.tab == key && Some(own.number) == press) {
+                                own.picked = true;
+                                toggled = own.toggled;
+                            }
+                        });
+                    }
+                    if !toggled {
+                        pick(reported, key);
+                    }
+                }
                 TabEvent::Closed(key) => match titles.document_of(key) {
                     Some(document) => reported.closed_documents.push(document),
                     None => reported.closed.push(key),
@@ -1520,6 +1568,21 @@ impl<P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> Container for 
                 // The strip's empty room is a handle the group is dragged by; a double click on it minimizes the group.
                 TabEvent::EmptyDrag => reported.empty_drag = true,
                 TabEvent::EmptyDouble => reported.toggle_minimized = true,
+                TabEvent::Pressed(tab, number) => last_press(&mut |last| {
+                    press_before =
+                        last.0.replace(PressedTab { tab, minimized, number, picked: false, toggled: false }).filter(|last| last.number + 1 == number);
+                }),
+                // The first click already restored the group when it showed a tab from behind: the double click is done.
+                TabEvent::TabDouble(key) => {
+                    if press_before.is_some_and(|before| before.tab == key && before.picked && before.minimized == minimized) {
+                        reported.toggle_minimized = true;
+                        last_press(&mut |last| {
+                            if let Some(press) = &mut last.0 {
+                                press.toggled = true;
+                            }
+                        });
+                    }
+                }
                 // The tab's drag records the arrangement it started on and the group's size, which only the group reads:
                 // the tab row's measuring runs see no size.
                 TabEvent::DragStarted => {
@@ -1546,8 +1609,9 @@ impl<P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> Container for 
 
 /// What the user did on a group's tab row, in the order the row reported it.
 enum TabEvent {
-    /// A tab was picked (a click, the wheel, the overflow menu); the last pick wins.
-    Picked(PanelKey),
+    /// A tab was picked (a click, the wheel, the overflow menu); the last pick wins. `press` is the number of the press
+    /// whose release picked it, only with [`DockGroup::tab_double_click_minimizes`].
+    Picked { key: PanelKey, press: Option<u64> },
     /// A tab's close button or a middle click closed it.
     Closed(PanelKey),
     /// A context request on a tab: the group menu opens at its point.
@@ -1558,6 +1622,11 @@ enum TabEvent {
     EmptyDrag,
     /// A double click on the strip's empty room.
     EmptyDouble,
+    /// A primary press went down on a tab, outside its close button, with the press's number
+    /// ([`TakenPress::number`](crate::runtime::pointer::TakenPress::number)); only with [`DockGroup::tab_double_click_minimizes`].
+    Pressed(PanelKey, u64),
+    /// A double click on a panel's tab that minimizes the group ([`DockGroup::tab_double_click_minimizes`]).
+    TabDouble(PanelKey),
     /// A tab's drag started.
     DragStarted,
     /// A document's tab was dragged to `index` among its panel's documents.
@@ -1593,6 +1662,8 @@ struct TabRow<'a, P> {
     active: PanelKey,
     closable: bool,
     wheel_selects: bool,
+    /// A double click on a panel's tab asks to minimize or restore the group ([`DockGroup::tab_double_click_minimizes`]).
+    double_minimizes: bool,
     look: PanelTabLook,
     /// The strip takes key focus in this pass (`DockGroup::take_focus`): in the key, so the row runs and the strip
     /// takes it while it runs.
@@ -1864,16 +1935,37 @@ fn tab_row<P: Clone + PartialEq + Debug + Hash + Send + Sync + 'static>(row: &mu
     let marks = &row.marks;
     let keys = &row.keys;
     let strip = strip.show_items(ui, &source, &mut |key, _| strip_tab(key, tabs.iter().find(|tab| &tab.key == key), marks, keys, &env));
+    // The press's own modifiers, latched ones included, as the click count compared them.
+    let mut plain = false;
+    if row.double_minimizes
+        && let Some((key, press)) = &strip.response.pressed
+        && let Some(taken) = crate::runtime::pointer::taken_press(ui.ctx(), press)
+    {
+        plain = !(taken.mods.shift || taken.mods.cmd || taken.mods.ctrl || taken.mods.alt);
+        row.sent.send(TabEvent::Pressed(*key, taken.number));
+    }
+    let picked_by = strip.response.picked_by.filter(|_| row.double_minimizes);
+    let press = picked_by.and_then(|press| crate::runtime::pointer::taken_press(ui.ctx(), &press)).map(|taken| taken.number);
     // A click on the shown tab picks it too: the strip keeps key focus where it was, so the pick is the host's only
     // word that the user chose the panel.
     for event in strip.response.events {
         match event {
             crate::contract::CollectionEvent::Selection { change: craft_behavior::SelectionChange::Set(keys), .. } => {
                 if let Some(key) = keys.last() {
-                    row.sent.send(TabEvent::Picked(*key));
+                    row.sent.send(TabEvent::Picked { key: *key, press });
                 }
             }
-            crate::contract::CollectionEvent::Picked { key, .. } => row.sent.send(TabEvent::Picked(key)),
+            crate::contract::CollectionEvent::Picked { key, .. } => row.sent.send(TabEvent::Picked { key, press }),
+            // The strip activates a tab on Enter as well as on the second press of a double click; only the pointer's
+            // double click minimizes, so a key on a tab keeps its meaning. A document's tab is no panel's.
+            crate::contract::CollectionEvent::Activate(key)
+                if row.double_minimizes
+                    && strip.response.activation_clicks == 2
+                    && plain
+                    && panels.iter().any(|panel| panel.key == key && panel.tab_double_click_minimizes) =>
+            {
+                row.sent.send(TabEvent::TabDouble(key));
+            }
             crate::contract::CollectionEvent::Reorder(edit) => {
                 let done = matches!(edit, craft_behavior::EditEvent::Set { .. } | craft_behavior::EditEvent::Commit { .. });
                 if let (Some(moved), true) = (edit.value(), done) {
@@ -1894,7 +1986,7 @@ fn tab_row<P: Clone + PartialEq + Debug + Hash + Send + Sync + 'static>(row: &mu
         row.sent.send(TabEvent::DragStarted);
     }
     if let Some(key) = strip.picked {
-        row.sent.send(TabEvent::Picked(key));
+        row.sent.send(TabEvent::Picked { key, press: None });
     }
     for key in strip.closed {
         row.sent.send(TabEvent::Closed(key));
