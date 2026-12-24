@@ -761,6 +761,12 @@ even when the embedding binary disables defaults.
   flyout is as tall as its group: it was up to two item gaps taller, and each drag of its top or bottom edge saved the
   extra height.
 
+### craft-text: letters in the type bar's size field are reported
+
+- Enter over text that is no number ("abc", "a7b") in `TypeBar`'s size field puts the size back in the field and is
+  reported once in `TypeBarOutput::size_invalid_entry`. Before, the text stayed in the field, marked invalid, with no
+  report (storytold/photocraft#28396).
+
 ### Minimized and covered floating windows are no longer painted
 
 - Repinned egui at `dab3e05b3ee4636814834c5d846e12ebcf133dc6`, the head of egui's `next` branch and
