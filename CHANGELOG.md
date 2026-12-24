@@ -319,6 +319,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
   above that window, minimizes with it and has no taskbar or Alt-Tab entry of its own, and an app-modal
   dialog disables the window while it is shown. Other platforms are unchanged.
 
+### craft-draw: the Shape bar's Weight keeps a typed unit
+
+- `ShapeBar::weight_unit` shows the Line's Weight in a unit, and `ShapeBarOutput::weight_unit` reports the unit a typed
+  length named, for the host to keep: `1 cm` stays 1 cm and the next bare number is in centimetres
+  (storytold/photocraft#28400). The value stays in pixels. Without it the Weight shows pixels as before.
+
 ### craft-draw: Pulled String Mode disables the catch-up options
 
 - In `PaintBar`'s smoothing options, Stroke Catch-up and Catch-up on Stroke End are disabled while Pulled String Mode is

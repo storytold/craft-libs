@@ -1,11 +1,11 @@
 //! [`ShapeBar`]: the Shape tools' options bar cells.
 
-use super::panel::{Cells, ChipSetup, NumberCell, SIDES_RANGE, length_menu, sides_change, star_points_change};
+use super::panel::{Cells, ChipSetup, LENGTH_MENU_UNITS, NumberCell, SIDES_RANGE, length_menu, sides_change, star_points_change};
 use super::{
     LINE_WEIGHT_RANGE, RADIUS_RANGE, STAR_POINTS_RANGE, ShapeAppearance, ShapeChange, ShapePaint, ShapeToolSettings, ShapeWords, StrokeCells,
 };
 use crate::ui::shape_drag::ShapeKind;
-use craft_behavior::EditEvent;
+use craft_behavior::{EditEvent, EditEvents};
 use craft_color_ui::ui::{PaintChip, PaintChipOutput, ScreenPickGesture};
 use craft_theme::Srgba;
 use craft_ui::choice::Checkbox;
@@ -39,6 +39,8 @@ pub struct ShapeBarOutput {
     /// With [`length_units`](ShapeBar::length_units): the unit picked from the Radius field's units menu, or named
     /// by the length typed into it.
     pub radius_unit: Option<UnitKind>,
+    /// With [`weight_unit`](ShapeBar::weight_unit): the unit named by the length typed into the Weight.
+    pub weight_unit: Option<UnitKind>,
 }
 
 /// The cells a Shape tool adds to the options bar, in PhotoCraft's order: the "Fill" check box and chip, the
@@ -57,6 +59,8 @@ pub struct ShapeBarOutput {
 /// - [`length_units`](Self::length_units) shows the stroke width and the Radius each in its own unit, with a units
 ///   menu on a right click (Pixels, Inches, Centimeters, Millimeters, Points, Picas, the field's unit checked). A
 ///   pick, or a length typed in another of those units, is reported for the host to keep; the values stay in pixels.
+/// - [`weight_unit`](Self::weight_unit) shows the Weight in its own unit and reports a typed one the same way, without
+///   a units menu.
 /// - The stroke width changes when its typed or stepped text commits (Enter, Tab, a click elsewhere), not on each key;
 ///   Escape puts the text back. The kind's cell applies as it is typed.
 #[must_use = "show the cells with `show`"]
@@ -72,6 +76,7 @@ pub struct ShapeBar<'a> {
     pixels_per_inch: f64,
     paint: bool,
     units: Option<(UnitKind, UnitKind)>,
+    weight_unit: Option<UnitKind>,
 }
 
 impl<'a> ShapeBar<'a> {
@@ -89,6 +94,7 @@ impl<'a> ShapeBar<'a> {
             pixels_per_inch,
             paint: true,
             units: None,
+            weight_unit: None,
         }
     }
 
@@ -97,6 +103,14 @@ impl<'a> ShapeBar<'a> {
     /// a right click opens the edit menu.
     pub fn length_units(mut self, stroke_width: UnitKind, radius: UnitKind) -> Self {
         self.units = Some((stroke_width, radius));
+        self
+    }
+
+    /// Shows the Line's Weight in `unit`: a bare number reads in it, and a length typed in another unit of the units
+    /// menu comes back in [`ShapeBarOutput::weight_unit`]. A right click still opens the edit menu. Without it the
+    /// Weight shows pixels.
+    pub fn weight_unit(mut self, unit: UnitKind) -> Self {
+        self.weight_unit = Some(unit);
         self
     }
 
@@ -134,17 +148,19 @@ impl<'a> ShapeBar<'a> {
 
     /// Adds the cells to the bar's row `ui`.
     pub fn show(self, ui: &mut Ui) -> ShapeBarOutput {
-        let ShapeBar { kind, settings, appearance, stroke_open, chips, fallbacks, sampled, pixels_per_inch, paint, units: shown_units } = self;
+        let ShapeBar { kind, settings, appearance, stroke_open, chips, fallbacks, sampled, pixels_per_inch, paint, units: shown_units, weight_unit } =
+            self;
+        let shown_weight = weight_unit.filter(|_| kind == ShapeKind::Line);
         let env = Env::of(ui);
         let (words, units) = (env.words::<ShapeWords>(), env.units());
         let mut pass = Cells::new(&words, &units, pixels_per_inch, appearance, fallbacks, sampled, chips);
         let mut stroke_open = stroke_open;
         let menu = shown_units.map(|_| length_menu(&units));
-        let (mut stroke_width_unit, mut radius_unit) = (None, None);
+        let (mut stroke_width_unit, mut radius_unit, mut weight_unit) = (None, None, None);
         Row::new().enabled(!appearance.locked).show(ui, |ui, _| {
             // The body may run more than once in a pass; each run starts clean.
             pass.begin();
-            (stroke_width_unit, radius_unit) = (None, None);
+            (stroke_width_unit, radius_unit, weight_unit) = (None, None, None);
             if paint {
                 let fill_on = !matches!(appearance.fill, craft_color_ui::ui::Paint::None);
                 let check = Checkbox::new(Bind::given(fill_on)).label(words.fill.clone()).show(ui).events;
@@ -203,11 +219,11 @@ impl<'a> ShapeBar<'a> {
             if let Some((cell, change)) = cell {
                 Divider::vertical().show(ui);
                 let cell = cell.bar_field();
-                // Only the Radius takes a unit from the menu; Sides is a count and the Weight keeps pixels.
+                // Only the Radius takes a unit from the menu; Sides is a count and the Weight takes a typed unit alone.
                 let radius = matches!(kind, ShapeKind::Rectangle | ShapeKind::RoundedRectangle | ShapeKind::Triangle);
                 let menu = menu.as_deref().zip(shown_units).filter(|_| radius);
-                let cell = match menu {
-                    Some((_, (_, unit))) => cell.shown_in(&units, unit),
+                let cell = match menu.map(|(_, (_, unit))| unit).or(shown_weight) {
+                    Some(unit) => cell.shown_in(&units, unit),
                     None => cell,
                 };
                 let side = SideLabel::new().scrub(true);
@@ -216,6 +232,7 @@ impl<'a> ShapeBar<'a> {
                     .side(side)
                     .show(ui, |ui, _| match menu {
                         Some((menu, _)) => cell.show_with_units(ui, menu),
+                        None if shown_weight.is_some() => show_typed_unit(&cell, ui),
                         None => {
                             let (events, alert) = cell.show(ui);
                             (events, alert, None)
@@ -225,7 +242,11 @@ impl<'a> ShapeBar<'a> {
                     .unwrap_or_default();
                 pass.events.extend(events.map(change));
                 pass.alert(alert);
-                radius_unit = unit;
+                if shown_weight.is_some() {
+                    weight_unit = unit;
+                } else {
+                    radius_unit = unit;
+                }
             }
         });
         ShapeBarOutput {
@@ -235,6 +256,16 @@ impl<'a> ShapeBar<'a> {
             out_of_range: pass.out_of_range,
             stroke_width_unit,
             radius_unit,
+            weight_unit,
         }
     }
+}
+
+/// [`NumberCell::show`] with the unit the typed text named, when the units menu lists it and it is not the shown one.
+fn show_typed_unit(cell: &NumberCell, ui: &mut Ui) -> (EditEvents<f64>, Option<RangeAlert>, Option<UnitKind>) {
+    let kept = cell.value.unwrap_or(*cell.range.start());
+    let shown = cell.shown_unit();
+    let out = cell.field().scrub_by_label().show(ui);
+    let typed = out.typed_unit.filter(|unit| *unit != shown && LENGTH_MENU_UNITS.contains(unit));
+    (out.edit.events.map(|value| value.unwrap_or(kept)), out.out_of_range, typed)
 }
