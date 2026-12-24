@@ -1,8 +1,9 @@
 //! The input hook's key steps (H3): what it strips from each raw key event and records.
 
-use super::route::layout_of;
+use super::route::{layout_of, undeclared_arrow};
 use super::{AltTrack, Batch, EscapePress, LastPress, LeftClip, MenuKey, NavKeys, Press, Released, Shortcut, Stage, TabPress, Typed, current, with};
 use crate::runtime::commands::{self, EditCommands, FirePhase, NavCommand, WindowShortcut};
+use crate::runtime::egui::alt_code::DigitOwner;
 use crate::runtime::egui::input::{self as raw_input, Arrived, KeyEvent, RawInput};
 use crate::runtime::env::Env;
 use crate::runtime::focus::{self, EditSet, EndKey, KeyUse};
@@ -25,6 +26,10 @@ struct Strip<'a> {
     pages: bool,
     /// The focused component reads every press as a chord (`OwnerClass::Recorder`).
     records: bool,
+    /// The focused stop reads what is typed (`FocusedRecord::typed`).
+    typed: bool,
+    /// The focused stop's key use, if a stop has the focus.
+    stop_keys: Option<KeyUse>,
     /// A press or a drag session is open: an Escape cancels it whatever the modifiers.
     press_captured: bool,
     claims: &'a Claims,
@@ -45,6 +50,8 @@ struct Strip<'a> {
     bar_focused: bool,
     /// The focused stop holds drafts (`KeyUse::holds_drafts`): a lone Alt alerts instead of focusing the menu bar.
     holds_drafts: bool,
+    /// The focused stop that holds drafts lets a lone Alt do nothing instead of alerting (`KeyUse::quiet_alt`).
+    quiet_alt: bool,
     /// A dialog keeps a canvas open and Space belongs to it: the press is the canvas's momentary command chord.
     canvas_space: bool,
     /// An app's own egui widget or popup has the focus (`FocusedRecord::foreign`): Escape, the plain Enter and the
@@ -72,6 +79,10 @@ struct Strip<'a> {
     alt_code_ended: bool,
     /// Whether the window's keymap binds a chord to a command that is enabled now (`commands::runs_now`).
     bound: &'a dyn Fn(&Chord) -> bool,
+    /// Whether the window's keymap binds a chord to a command at all, enabled or not (`commands::binds_now`).
+    bound_any: &'a dyn Fn(&Chord) -> bool,
+    /// Whether the press can start an enabled Hold in the viewport's recorded scope.
+    hold_bound: &'a dyn Fn(&Layout, &KeyInput) -> bool,
     /// Whether an enabled command the app runs itself binds a chord (`commands::app_runs_now`).
     app_bound: &'a dyn Fn(&Chord) -> bool,
 }
@@ -83,7 +94,7 @@ struct Arrival {
     at: Option<f64>,
     /// An input method's commit follows the event: a press it follows typed through the input method.
     ime_next: bool,
-    /// A key press follows the event: a text before it is that press's (the web sends a press's text first).
+    /// A press that can type text follows the event: text before it is that press's (the web sends a press's text first).
     press_next: bool,
     /// The window loses the focus later in the frame.
     focus_lost_next: bool,
@@ -103,26 +114,26 @@ fn text_key(text: &str) -> Option<Key> {
 }
 
 /// The chord a clipboard event of `command` stands for with `mods` held: Cmd and the command's key, with the modifiers
-/// held beside Cmd (Cmd+Shift+V pastes in place). With Shift and neither Cmd nor Ctrl held, the platform sent the event
-/// for the Windows clipboard keys: a Cut is Shift+Delete and a Paste is Shift+Insert, so their own bindings run.
-fn clip_chord(command: EditCommand, mods: Mods) -> (Key, KeyInput) {
-    if mods.shift && !mods.cmd && !mods.ctrl {
-        let key = match command {
-            EditCommand::Cut => Some(Key::Delete),
-            EditCommand::Paste => Some(Key::Insert),
-            _ => None,
-        };
-        if let Some(key) = key {
-            return (key, KeyInput::new(mods).with_typed(key));
-        }
+/// held beside Cmd (Cmd+Shift+V pastes in place). With Shift alone held the event came from Shift+Insert (a Paste) or
+/// Shift+Delete (a Cut): it is that chord when `bound` says the keymap binds it to a command at all (a disabled one
+/// too, which then runs nothing and the event does nothing else), and only when it is unbound the plain clipboard
+/// chord without Shift (Cmd+V, Cmd+X), never the app's Cmd+Shift one (TextureCraft's paste as instance).
+fn clip_chord(command: EditCommand, mods: Mods, bound: &dyn Fn(&Chord) -> bool) -> (Key, KeyInput) {
+    let shift_only = mods.shift && !mods.cmd && !mods.ctrl && !mods.alt;
+    let shift_key = match command {
+        EditCommand::Cut => Some(Key::Delete),
+        EditCommand::Paste => Some(Key::Insert),
+        _ => None,
+    };
+    if let Some(key) = shift_key.filter(|key| shift_only && bound(&Chord::new(mods, *key))) {
+        return (key, KeyInput::new(mods).with_typed(key));
     }
     let key = match command {
         EditCommand::Cut => Key::X,
         EditCommand::Paste => Key::V,
         _ => Key::C,
     };
-    let mut chord_mods = mods;
-    chord_mods.cmd = true;
+    let chord_mods = if shift_only { Mods::CMD } else { Mods { cmd: true, ..mods } };
     (key, KeyInput::new(chord_mods).with_typed(key))
 }
 
@@ -134,14 +145,10 @@ fn clip_is_edit(mods: Mods) -> bool {
 }
 
 impl Strip<'_> {
-    /// Whether the text the platform sends with the press `input` stands for is a shortcut's own and belongs to no
-    /// field: Alt is held and the keymap binds the press to a command that is enabled, so it fires (S-L177). A platform
-    /// sends its key's text with an Alt shortcut (Alt+Q on Linux). A bound Alt chord whose command is disabled does
-    /// nothing, so its text is typed, as Word types Option+Shift+-'s em dash where Collapse does not apply. A plain key's
-    /// text is typing, which a focused field or list takes before any shortcut (`route::holds_press`), and Cmd and Ctrl
-    /// chords type nothing.
-    fn shortcut_text(&self, input: &KeyInput) -> bool {
-        input.mods.alt && self.layout.candidates(input).iter().any(|chord| (self.bound)(chord))
+    /// Whether an Alt press matches an enabled shortcut, including a hold. The menu bar yields to it.
+    /// Text ownership is recorded separately, with top-row Alt-only digits limited to their matching digit off macOS.
+    fn alt_shortcut(&self, input: &KeyInput) -> bool {
+        input.mods.alt && (self.layout.candidates(input).iter().any(|chord| (self.bound)(chord)) || (self.hold_bound)(self.layout, input))
     }
 
     /// Whether the press `input` is the chord of an enabled command the app runs itself (`Dispatch::App`): the bar's access
@@ -162,15 +169,19 @@ impl Strip<'_> {
             batch.last_press = None;
         }
         match event {
-            KeyEvent::Press { key, input, repeat } => {
+            KeyEvent::Press { key, input, repeat, keypad_enter } => {
                 alt.other_key = true;
                 let repeat = repeat || input.physical.or(input.typed).is_some_and(|held| down.contains(&held));
                 let pushed = batch.presses.len();
                 let claims = batch.claimed.len();
                 let menu_keys = batch.menu.len();
                 // Text an input method commits for the press is typing, whatever the press's chord binds.
-                let shortcut_text = self.shortcut_text(&input) && !arrival.ime_next;
+                let shortcut_text = self.alt_shortcut(&input) && !arrival.ime_next;
+                let shortcuts = batch.shortcuts.len();
                 let kept = self.press(batch, key, &input, repeat, at);
+                for shortcut in batch.shortcuts.iter_mut().skip(shortcuts) {
+                    shortcut.alt_command = shortcut_text;
+                }
                 // The canvas's Space keeps its text from every field, as a claim does.
                 let canvas = batch.presses.get(pushed).is_some_and(|press| press.canvas);
                 // Cmd and Ctrl chords (except Windows AltGr, Ctrl+Alt, and IME-committed presses) never type text, so a
@@ -178,16 +189,27 @@ impl Strip<'_> {
                 // Off macOS, Ctrl folds into `cmd`, so Windows AltGr and Ctrl+Alt carry `cmd` with `alt`.
                 let ctrl_alt = input.mods.alt && (input.mods.ctrl || (self.os != Os::Mac && input.mods.cmd));
                 let non_typing_cmd = (input.mods.cmd || input.mods.ctrl) && !ctrl_alt && !arrival.ime_next;
+                let claimed = batch.claimed.len() > claims || canvas || batch.menu.len() > menu_keys;
+                // The raw fold already takes a digit hold's own digit. Other text it leaves beside the press
+                // remains typing, including after a hold becomes disabled and a paired single binding stays enabled.
+                let digit_only = !claimed
+                    && shortcut_text
+                    && self.os != Os::Mac
+                    && input.mods == Mods::ALT
+                    && input.physical.is_some_and(Key::is_digit)
+                    && input.typed.is_some_and(Key::is_digit);
                 batch.last_press = (!non_typing_cmd).then_some(LastPress {
                     input,
                     pressed: (batch.presses.len() > pushed).then_some(pushed),
                     // A mnemonic's text (a plain letter on the focused bar) is no field's typing.
-                    claimed: batch.claimed.len() > claims || canvas || shortcut_text || batch.menu.len() > menu_keys,
+                    claimed: claimed || shortcut_text,
+                    digit_only,
                 });
                 // The release key is kept for withheld presses too: the held-over rule matches repeats by it.
                 if let Some(press) = batch.presses.get_mut(pushed) {
                     press.release = input.physical.or(input.typed);
                     press.ime = arrival.ime_next;
+                    press.keypad_enter = keypad_enter;
                     press.held = down.iter().copied().filter(|key| Some(*key) != press.release).collect();
                     if kept {
                         press.in_egui = Some(batch.egui_presses);
@@ -221,7 +243,15 @@ impl Strip<'_> {
                     consumed.swap_remove(at);
                     return false;
                 }
-                batch.shortcuts.push(Shortcut { input, phase: FirePhase::Release, press: None, canvas: false, at, place: batch.place });
+                batch.shortcuts.push(Shortcut {
+                    input,
+                    phase: FirePhase::Release,
+                    press: None,
+                    canvas: false,
+                    alt_command: false,
+                    at,
+                    place: batch.place,
+                });
                 true
             }
             KeyEvent::Text(text) => {
@@ -232,7 +262,7 @@ impl Strip<'_> {
                     if let Some(physical) = last.input.physical.filter(|_| !alt.right) {
                         batch.learned.push((physical, last.input.mods, text.clone()));
                     }
-                    claimed = last.claimed;
+                    claimed = last.claims_text(&text);
                     if let Some(press) = last.pressed.and_then(|at| batch.presses.get_mut(at)) {
                         press.text = Some(batch.texts.len());
                     }
@@ -269,7 +299,7 @@ impl Strip<'_> {
                     content.text = pasted.text.or(content.text.take());
                     content.image = pasted.image.or(content.image.take());
                 }
-                let (key, input) = clip_chord(command, mods);
+                let (key, input) = clip_chord(command, mods, self.bound_any);
                 let sent = batch
                     .shortcuts
                     .iter()
@@ -280,7 +310,15 @@ impl Strip<'_> {
                 }
                 if !self.records {
                     if !sent {
-                        batch.shortcuts.push(Shortcut { input, phase: FirePhase::Press, press: None, canvas: false, at, place: batch.place });
+                        batch.shortcuts.push(Shortcut {
+                            input,
+                            phase: FirePhase::Press,
+                            press: None,
+                            canvas: false,
+                            alt_command: false,
+                            at,
+                            place: batch.place,
+                        });
                     }
                     // No component took it, so a host that reads what is left over (`leftover_events`) gets the event back,
                     // in its place among the events egui keeps. Every such event stays, whatever shortcut it shares with
@@ -338,7 +376,7 @@ impl Strip<'_> {
         let lone = last.is_none() && !arrival.press_next;
         let mods = match last {
             None if lone => alt.last.unwrap_or(Mods::NONE),
-            Some(last) if !last.claimed && last.input.mods.alt => last.input.mods,
+            Some(last) if !last.claims_text(text) && last.input.mods.alt => last.input.mods,
             _ => return false,
         };
         if mods.cmd || mods.ctrl {
@@ -357,23 +395,33 @@ impl Strip<'_> {
             press.text = Some(batch.texts.len());
             // The tap has no release event: it ends where it began.
             if !press.canvas {
-                batch.shortcuts.push(Shortcut { input, phase: FirePhase::Release, press: None, canvas: false, at: arrival.at, place: batch.place });
+                batch.shortcuts.push(Shortcut {
+                    input,
+                    phase: FirePhase::Release,
+                    press: None,
+                    canvas: false,
+                    alt_command: false,
+                    at: arrival.at,
+                    place: batch.place,
+                });
             }
         }
         batch.claimed.len() > claims || batch.menu.len() > menu_keys
     }
 
-    /// A lone Alt press, pressed and released with no other key, pointer press, wheel turn, touch or Shift, Ctrl or Cmd
-    /// between, goes to the tool that claims it on every OS, else focuses the menu bar off a Mac (9.7). In a field that
-    /// holds drafts it only alerts, so the draft keeps its focus (L-52). A release that ended an Alt+numpad code is no
-    /// lone Alt: the code's digits were the keys between. Nor is one the window loses the focus with, before or after it
-    /// in the frame: Alt+Tab switched windows, and its Tab never came. A bar registered without Alt
+    /// A lone Alt press, pressed with no pointer button held and released with no other key, pointer press, wheel turn,
+    /// touch or Shift, Ctrl or Cmd between, goes to the tool that claims it on every OS, else focuses the menu bar off a
+    /// Mac (9.7). In a field that holds drafts it only alerts, so the draft keeps its focus (L-52); in one that asks for
+    /// a quiet Alt (`KeyUse::quiet_alt`, the canvas text editor) it does nothing. A release that ended an Alt+numpad code
+    /// is no lone Alt: the code's digits were the keys between. Nor is one the window loses the focus with, before or
+    /// after it in the frame: Alt+Tab switched windows, and its Tab never came. A bar registered without Alt
     /// (`menu_bar_without_alt`) is not focused, and a field that holds drafts does not alert.
     fn alt_change(&self, batch: &mut Batch, alt: &mut AltTrack, held: Mods, arrival: Arrival) {
         // An Alt reported held while the window is away, or in the frame the focus comes back, is a hold that began in
         // another window (Alt+Tab and back with Alt still down), not a press here: its release is no lone Alt.
+        // An Alt pressed during a drag modifies the drag.
         if held.alt && !alt.down {
-            alt.other_key = alt.right || alt.away || arrival.focus_gained;
+            alt.other_key = alt.right || alt.away || arrival.focus_gained || !alt.buttons.is_empty();
         }
         // Alt with Shift, Ctrl or Cmd is a chord (Windows reads Alt+Shift as the input-language switch).
         if held.alt && (held.shift || held.ctrl || held.cmd) {
@@ -382,7 +430,7 @@ impl Strip<'_> {
         let lone = !alt.other_key && !self.alt_code_ended && !arrival.focus_lost_next;
         if !held.alt && alt.down && lone && (self.alt_claimed || self.os != Os::Mac) {
             if self.holds_drafts {
-                batch.refused = !self.menu_bar_without_alt;
+                batch.refused = !self.menu_bar_without_alt && !self.quiet_alt;
             } else if self.alt_claimed {
                 batch.alt_tap = true;
             } else if self.menu_bar && !self.menu_bar_without_alt {
@@ -418,7 +466,7 @@ impl Strip<'_> {
             && (!self.menu_bar_without_alt || on_bar)
             && self.os != Os::Mac
             && key.is_letter()
-            && ((mods == Mods::ALT && !self.shortcut_text(input) && !self.app_shortcut(input)) || on_bar);
+            && ((mods == Mods::ALT && !self.alt_shortcut(input) && !self.app_shortcut(input)) || on_bar);
         let edit = self.edit_chords.iter().find(|(command, chord)| (self.edits)(*command) && self.layout.matches(chord, input, self.os));
         let egui_edit =
             self.edit_chords.iter().any(|(command, chord)| self.egui_edits.contains(*command) && self.layout.matches(chord, input, self.os));
@@ -460,6 +508,28 @@ impl Strip<'_> {
         }
     }
 
+    /// Whether a press of `key` with `input` shows the focus ring of the stop that has the focus. The app's commands and
+    /// Escape act elsewhere and leave it as it is: a Cmd or Ctrl chord, and a key an enabled command is bound to
+    /// when the stop reads no typing. The keys that move within a stop or activate it show it whatever is bound to them,
+    /// except an arrow with modifiers the stop leaves to the shortcuts (`route::undeclared_arrow`), which counts as any
+    /// other key. A chord read by a shortcut recorder shows the ring.
+    fn shows_ring(&self, key: Key, input: &KeyInput) -> bool {
+        let undeclared = self.stop_keys.is_some_and(|keys| undeclared_arrow(&keys, key, input.mods));
+        let stop_key = !undeclared
+            && matches!(
+                key,
+                Key::Up | Key::Down | Key::Left | Key::Right | Key::Home | Key::End | Key::PageUp | Key::PageDown | Key::Enter | Key::Space
+            );
+        match self.use_of(key, input) {
+            PressUse::Escape => false,
+            PressUse::Press if !stop_key && !self.records => {
+                let bound = || self.layout.candidates(input).iter().any(|chord| (self.bound)(chord) || (self.app_bound)(chord));
+                !(input.mods.cmd || input.mods.ctrl || (!self.typed && bound()))
+            }
+            _ => true,
+        }
+    }
+
     fn press(&self, batch: &mut Batch, key: Key, input: &KeyInput, repeat: bool, at: Option<f64>) -> bool {
         let mods = input.mods;
         match self.use_of(key, input) {
@@ -477,6 +547,7 @@ impl Strip<'_> {
                 // it, so the dialog's focused control does not activate, and a focused field neither types its space nor
                 // keeps its momentary command from firing (production pans under a dialog whatever has focus).
                 batch.presses.push(Press {
+                    keypad_enter: false,
                     key,
                     mods,
                     repeat,
@@ -494,6 +565,7 @@ impl Strip<'_> {
                         phase: FirePhase::Press,
                         press: Some(batch.presses.len() - 1),
                         canvas: true,
+                        alt_command: false,
                         at,
                         place: batch.place,
                     });
@@ -510,6 +582,7 @@ impl Strip<'_> {
             }
             PressUse::CtrlTab => {
                 batch.presses.push(Press {
+                    keypad_enter: false,
                     key,
                     mods,
                     repeat,
@@ -541,6 +614,7 @@ impl Strip<'_> {
             }
             PressUse::Press => {
                 batch.presses.push(Press {
+                    keypad_enter: false,
                     key,
                     mods,
                     repeat,
@@ -558,6 +632,7 @@ impl Strip<'_> {
                     phase: if repeat { FirePhase::Repeat } else { FirePhase::Press },
                     press: Some(batch.presses.len() - 1),
                     canvas: false,
+                    alt_command: false,
                     at,
                     place: batch.place,
                 });
@@ -566,10 +641,19 @@ impl Strip<'_> {
         }
     }
 
+    fn access_owner(ctx: &Context, request: &raw_input::Action) -> u64 {
+        request.1.as_ref().map_or_else(|| crate::runtime::access::text::owner_node(ctx, request.node()), |report| report.owner)
+    }
+
+    fn access_may_move_focus(ctx: &Context, viewport: ViewportId, request: &raw_input::Action) -> bool {
+        (request.edits_text() || request.selects_text())
+            && focus::record(ctx, viewport).focused.map(crate::runtime::egui::access::node_key) != Some(Self::access_owner(ctx, request))
+    }
+
     /// Whether `event` and later events wait in `HeldInput`: a text-editing AccessKit request or an AccessKit Focus
     /// request after key input, or a Tab or pane key after key input or a text-editing request. AccessKit requests to
-    /// another node after a text edit wait unless they only scroll. Key input after a text-editing or text-selection
-    /// request to a node other than the focused one waits too, so that it goes where that request moved the focus.
+    /// another node after a text edit wait unless they only scroll. Key input waits for a request that may move focus
+    /// or a text field replacement that must commit before the next draft. Editors apply replacements in input order.
     fn ends_pass(&self, ctx: &Context, viewport: ViewportId, batch: &Batch, event: &KeyEvent) -> bool {
         let typed = !batch.texts.is_empty()
             || !batch.presses.is_empty()
@@ -579,19 +663,18 @@ impl Strip<'_> {
             || !batch.releases.is_empty();
         let edited = batch.access.iter().any(|(request, _)| request.edits_text());
         let selected = batch.access.iter().any(|(request, _)| request.selects_text());
-        let owner = |request: &raw_input::Action| {
-            request.1.as_ref().map_or_else(|| crate::runtime::access::text::owner_node(ctx, request.node()), |report| report.owner)
-        };
-        let moves_focus = || {
-            let focused = focus::record(ctx, viewport).focused.map(crate::runtime::egui::access::node_key);
-            batch.access.iter().any(|(request, _)| (request.edits_text() || request.selects_text()) && focused != Some(owner(request)))
+        let owner = |request: &raw_input::Action| Self::access_owner(ctx, request);
+        let waits_for_access = || {
+            batch.access.iter().any(|(request, _)| {
+                (request.edits_text() && request.1.as_ref().is_none_or(|report| !report.editor))
+                    || Self::access_may_move_focus(ctx, viewport, request)
+            })
         };
         match event {
             KeyEvent::Press { key, input, .. } => {
-                ((typed || edited || selected) && matches!(self.use_of(*key, input), PressUse::Tab | PressUse::Pane(_)))
-                    || ((edited || selected) && moves_focus())
+                ((typed || edited || selected) && matches!(self.use_of(*key, input), PressUse::Tab | PressUse::Pane(_))) || waits_for_access()
             }
-            KeyEvent::Text(_) | KeyEvent::Clip { .. } => (edited || selected) && moves_focus(),
+            KeyEvent::Text(_) | KeyEvent::Clip { .. } => waits_for_access(),
             KeyEvent::Access(request) => {
                 (typed && (request.edits_text() || request.selects_text() || matches!(request.kind(), raw_input::ActionKind::Focus)))
                     || (request.edits_text()
@@ -610,6 +693,35 @@ impl Strip<'_> {
             }
             _ => false,
         }
+    }
+
+    /// Holds a raw event or the extracted IME edits after an accessibility request that may move focus.
+    fn hold_later(
+        &self,
+        ctx: &Context,
+        viewport: ViewportId,
+        batch: &Batch,
+        event: &KeyEvent,
+        escape_after_release: bool,
+        split: &mut Option<crate::runtime::ime::InputSplit>,
+    ) -> bool {
+        use crate::runtime::ime::{self, InputSplit};
+
+        if split.is_some() {
+            return true;
+        }
+        if escape_after_release || self.ends_pass(ctx, viewport, batch, event) {
+            *split = Some(InputSplit::BeforeEvent(batch.place));
+            return true;
+        }
+        // The IME events have already been extracted from the raw stream. Let the request move focus before the
+        // old owner reads any IME text that arrived after it.
+        if matches!(event, KeyEvent::Access(request) if Self::access_may_move_focus(ctx, viewport, request))
+            && ime::queued_edits_after(ctx, viewport, batch.place)
+        {
+            *split = Some(InputSplit::AfterEvent(batch.place));
+        }
+        false
     }
 }
 
@@ -685,16 +797,16 @@ fn state_claims(record: &focus::FocusedRecord, stage: &Stage) -> Vec<Chord> {
 /// nothing is focused, the canvas is, or a press focused a component other than a text field, as clicking a panel's row
 /// and pressing Tab hides the panels in Photoshop; read-only text a press focused to select from (a stop only a press
 /// reaches, a label's selection part) is no text field. Tab moves focus from a text field however it got the focus (Tab
-/// commits a typed value and goes to the next field) and from a component the keyboard or a request focused. Elsewhere
-/// it is on only when the canvas is focused. A component that keeps Tab never reaches this function: the press is its
-/// own.
+/// commits a typed value and goes to the next field), from a component that declares it (`KeyUse::tab_moves_on`) and from
+/// one the keyboard or a request focused. Elsewhere it is on only when the canvas is focused. A component that keeps Tab
+/// never reaches this function: the press is its own.
 fn tab_toggles_chrome(enabled: bool, canvas: bool, layer: overlay::LayerKeys, focused: Option<&focus::Stop>, pressed: bool) -> bool {
     let closed = matches!(layer, overlay::LayerKeys::Blocked | overlay::LayerKeys::Class(OwnerClass::Dialog));
     if !enabled || closed {
         return false;
     }
     let on_canvas = focused.is_some_and(|stop| stop.keys.chrome_key);
-    let pressed_control = pressed && focused.is_some_and(|stop| stop.keys.owner != OwnerClass::Text || stop.press_only);
+    let pressed_control = pressed && focused.is_some_and(|stop| !stop.keys.tab_moves_on && (stop.keys.owner != OwnerClass::Text || stop.press_only));
     if canvas { focused.is_none() || on_canvas || pressed_control } else { on_canvas }
 }
 
@@ -726,16 +838,62 @@ pub(super) fn chrome_toggle_of(ctx: &Context, input: &KeyInput) -> Option<Chrome
     commands::resolve(ctx, command).enabled.then_some(command.toggle())
 }
 
+/// Starts a pass's buttons for the Alt rules from `held`, the buttons egui holds, less the stale ones from a lost
+/// focus or an ended touch contact. A button egui no longer holds is no longer marked.
+fn seed_alt_buttons(alt: &mut AltTrack, held: &[egui::PointerButton]) {
+    alt.stale.retain(|button| held.contains(button));
+    alt.buttons = held.iter().copied().filter(|button| !alt.stale.contains(button)).collect();
+}
+
+/// Follows `event` into the buttons held for the Alt rules. A press or release of a button ends its stale mark, and a
+/// lost focus marks every button held, since its release can go to another window. When `ends_touch`, the event ends
+/// the pointer contact, and a primary press still counted is marked stale: egui may still hold it.
+fn follow_alt_buttons(alt: &mut AltTrack, event: &egui::Event, ends_touch: bool) {
+    match *event {
+        egui::Event::PointerButton { button, pressed, .. } => {
+            alt.stale.retain(|held| *held != button);
+            alt.buttons.retain(|held| *held != button);
+            if pressed {
+                alt.buttons.push(button);
+            }
+        }
+        egui::Event::WindowFocused(false) => alt.stale.append(&mut alt.buttons),
+        _ => {}
+    }
+    if ends_touch && alt.buttons.contains(&egui::PointerButton::Primary) {
+        alt.buttons.retain(|button| *button != egui::PointerButton::Primary);
+        alt.stale.push(egui::PointerButton::Primary);
+    }
+}
+
 /// The input hook's key steps (H3) on `events`, the input's events with their arrival times. Reads only `RawInput`
-/// and records keyed by `input.viewport_id`. Returns whether it removed an event, so the hook asks for a repaint, and
+/// and records keyed by `input.viewport_id`. Returns whether the pass held or removed input, so the hook asks for a repaint, and
 /// the events that wait for the next frame (`Strip::ends_pass`), in order.
-pub(crate) fn input_hook(ctx: &Context, input: &RawInput, events: &mut Vec<Arrived>) -> (bool, Vec<Arrived>, Option<usize>) {
+pub(crate) fn input_hook(
+    ctx: &Context,
+    input: &RawInput,
+    events: &mut Vec<Arrived>,
+) -> (bool, Vec<Arrived>, Option<crate::runtime::ime::InputSplit>) {
     let viewport = input.viewport_id;
     // Taken first, before any early return: the raw-input step set it in this hook call, and it must not reach a later
     // one.
     let alt_code_ended = raw_input::take_alt_code_ended(ctx, viewport);
     // The canvas a modal layer keeps open takes the events its reach admits and nothing else (`runtime::sampler`).
     let (hole, trimmed) = sampler::hook(ctx, input, events);
+    // The buttons egui holds from the passes before, so a release the window hook added after this stage (a button the
+    // platform let go, or the end of a move or resize the OS ran) counts as one. A button the system already reports up
+    // is let go before this input's events, though the window hook adds its release after them, unless the input has a
+    // button event of its own, whose place among the events says when the button went up. A touch contact keeps its
+    // primary press until the event that ends the contact, whether or not the input has button events or the system
+    // reports its buttons, unless the system or an injected hold keeps the primary button down. A press egui still
+    // holds after the contact ends is marked stale, so later passes do not seed it again.
+    let mut buttons_held: Vec<egui::PointerButton> =
+        ctx.input_for(viewport, |state| raw_input::ALL_BUTTONS.into_iter().filter(|button| state.pointer.button_down(*button)).collect());
+    if !events.iter().any(|arrived| matches!(arrived.event, egui::Event::PointerButton { .. })) {
+        let let_go = crate::runtime::windows::let_go_before_input(ctx, viewport, &buttons_held);
+        buttons_held.retain(|button| !let_go.contains(button));
+    }
+    let touch_end = crate::runtime::windows::let_go_at_touch_end(ctx, viewport, events);
     // A modal layer in another viewport blocks this one (app-modal, 15.5): nothing below reaches the key stage.
     if overlay::modal_elsewhere(ctx, viewport) {
         let pointer = ctx.input_for(viewport, |state| state.pointer.latest_pos());
@@ -743,13 +901,16 @@ pub(crate) fn input_hook(ctx: &Context, input: &RawInput, events: &mut Vec<Arriv
         // still move the pointer and let keys go.
         let os = crate::runtime::windows::os_of(ctx);
         with(ctx, viewport, |stage| {
-            for arrived in events.iter() {
+            seed_alt_buttons(&mut stage.alt, &buttons_held);
+            for (place, arrived) in events.iter().enumerate() {
+                follow_alt_buttons(&mut stage.alt, &arrived.event, touch_end == Some(place));
                 if let egui::Event::PointerMoved(at) | egui::Event::PointerButton { pos: at, .. } = arrived.event {
                     stage.pointer = Some(at);
                 }
                 let read = raw_input::key_event(&arrived.event, os, &input.latin_layout_chars, stage.alt.last.unwrap_or(Mods::NONE));
                 if matches!(read, KeyEvent::Release { .. }) || matches!(arrived.event, egui::Event::WindowFocused(false)) {
                     note_pressed(&mut stage.pressed, &arrived.event, &read);
+                    note_down(&mut stage.down, &read);
                 }
                 // An Alt hold the modal cut into is no lone Alt. Alt goes up and down here as the platform says, and up
                 // with the focus, so the first modifier change after the modal closes reads no stale hold. The last
@@ -765,6 +926,7 @@ pub(crate) fn input_hook(ctx: &Context, input: &RawInput, events: &mut Vec<Arriv
                 }
             }
         });
+        sampler::note_window_pick(ctx, viewport, events, hole.as_ref());
         let (removed, press, wheel) = raw_input::drop_under_modal(events, hole.as_ref(), pointer);
         // The wheel turn the modal holds here stays marked once it closes.
         if wheel {
@@ -803,11 +965,13 @@ pub(crate) fn input_hook(ctx: &Context, input: &RawInput, events: &mut Vec<Arriv
     // S-L177: an Alt chord's text is withheld only when the press can run its command; a bound command that is
     // disabled (Word's Alt+Shift+- Collapse outside Outline) leaves the text typed (Option+Shift+- is an em dash).
     let bound = |chord: &Chord| commands::runs_now(ctx, viewport, chord);
+    let bound_any = |chord: &Chord| commands::binds_now(ctx, viewport, chord);
+    let hold_bound = |layout: &Layout, input: &KeyInput| commands::hold_runs_now(ctx, viewport, layout, input);
     let app_bound = |chord: &Chord| commands::app_runs_now(ctx, viewport, chord);
     let press_captured = crate::runtime::pointer::press_captured_in(ctx, viewport) || crate::runtime::drag::running(ctx);
     let tab_in_egui = record.tab_in_egui || focus::tab_has_no_stop(ctx, viewport);
     let latest_pointer = ctx.input_for(viewport, |state| state.pointer.latest_pos());
-    let (batch, visible, later, split) = with(ctx, viewport, |stage| {
+    let (batch, (keyed, visible), later, split) = with(ctx, viewport, |stage| {
         let primary_drag_escape = stage
             .primary_drag_escape
             .take()
@@ -818,10 +982,12 @@ pub(crate) fn input_hook(ctx: &Context, input: &RawInput, events: &mut Vec<Arriv
         let strip = Strip {
             os,
             layout: &stage.layout,
-            keeps_tab: keys.is_some_and(|keys| keys.keep == focus::KeepKeys::Tab),
+            keeps_tab: keys.is_some_and(|keys| keys.keep.keeps_tab()),
             shift_tab_leaves: keys.is_some_and(|keys| keys.shift_tab_leaves),
             pages: record.pages,
             records: keys.is_some_and(|keys| matches!(keys.owner, OwnerClass::Recorder)),
+            typed: record.typed,
+            stop_keys: keys,
             press_captured,
             claims: &claims,
             edits: &edits,
@@ -832,6 +998,7 @@ pub(crate) fn input_hook(ctx: &Context, input: &RawInput, events: &mut Vec<Arriv
             menu_bar_without_alt: record.menu_bar_without_alt,
             bar_focused: record.menu_bar.is_some() && record.focused == record.menu_bar,
             holds_drafts: keys.is_some_and(|keys| keys.holds_drafts),
+            quiet_alt: keys.is_some_and(|keys| keys.quiet_alt),
             canvas_space: hole.as_ref().is_some_and(|hole| hole.space || hole.space_pressed),
             foreign: record.foreign,
             tab_in_egui,
@@ -842,10 +1009,17 @@ pub(crate) fn input_hook(ctx: &Context, input: &RawInput, events: &mut Vec<Arriv
             in_menu: record.menu.is_some(),
             alt_code_ended,
             bound: &bound,
+            bound_any: &bound_any,
+            hold_bound: &hold_bound,
             app_bound: &app_bound,
         };
         let mut batch = Batch::default();
+        let mut keyed = None;
         let mut visible = None;
+        // The last press ran a command's single key, so the text that key typed shows no ring. Text after a Cmd or Ctrl
+        // chord is AltGr's, which is typing.
+        let mut quiet_text = false;
+        let mut deferred_text = false;
         let mut later = Vec::new();
         let mut split = None;
         let mut released = false;
@@ -855,13 +1029,19 @@ pub(crate) fn input_hook(ctx: &Context, input: &RawInput, events: &mut Vec<Arriv
         stage.textless_paste = false;
         stage.fired_before.clone_from(&stage.fired_down);
         stage.hold_ends.clear();
+        seed_alt_buttons(&mut stage.alt, &buttons_held);
         let mut place = 0;
         // Where the pointer last was, kept past the pointer leaving the window; each move or button event among the
         // pass's events updates it for a release after it.
         let mut pointer = stage.pointer.or(latest_pointer);
         let ime_presses = std::mem::take(&mut stage.ime_presses);
         let press_next: Vec<bool> = (0..events.len())
-            .map(|at| matches!(events.get(at + 1).map(|arrived| &arrived.event), Some(egui::Event::Key { pressed: true, .. })))
+            .map(|at| {
+                events.get(at + 1).is_some_and(|arrived| {
+                    matches!(raw_input::key_event(&arrived.event, os, latin, Mods::NONE), KeyEvent::Press { key, .. }
+                        if key.is_letter() || key.is_digit() || key.is_symbol() || key == Key::Space)
+                })
+            })
             .collect();
         let focus_loss = events.iter().rposition(|arrived| matches!(arrived.event, egui::Event::WindowFocused(false)));
         let focus_gained = events.iter().any(|arrived| matches!(arrived.event, egui::Event::WindowFocused(true)));
@@ -878,8 +1058,7 @@ pub(crate) fn input_hook(ctx: &Context, input: &RawInput, events: &mut Vec<Arriv
             let escape_after_release = released
                 && matches!(&read, KeyEvent::Press { key, input, .. } if matches!(strip.use_of(*key, input), PressUse::Escape)
                     || (primary_released && primary_drag_escape && *key == Key::Escape && input.mods.is_none()));
-            if !later.is_empty() || escape_after_release || strip.ends_pass(ctx, viewport, &batch, &read) {
-                split.get_or_insert(batch.place);
+            if strip.hold_later(ctx, viewport, &batch, &read, escape_after_release, &mut split) {
                 later.push(arrived.clone());
                 return false;
             }
@@ -903,16 +1082,44 @@ pub(crate) fn input_hook(ctx: &Context, input: &RawInput, events: &mut Vec<Arriv
             stage.stirred |= matches!(arrived.event, egui::Event::Key { repeat: false, .. });
             stage.textless_paste |=
                 matches!(&read, KeyEvent::Clip { command: EditCommand::Paste, pasted, .. } if pasted.as_ref().is_none_or(|c| c.text.is_none()));
-            visible = match &read {
+            let ime_next = ime_presses.contains(&arrived.event);
+            let press_next = press_next.get(batch.place).copied().unwrap_or(false);
+            let quiet = match &read {
+                KeyEvent::Press { key, input, .. } => {
+                    let command_mod = input.mods.cmd || input.mods.ctrl;
+                    let quiet = !(ime_next && strip.typed || deferred_text && command_mod || strip.shows_ring(*key, input));
+                    quiet_text = quiet && !command_mod;
+                    quiet
+                }
+                KeyEvent::Text(text) => {
+                    let lone = batch.last_press.is_none() && !press_next;
+                    let mods = stage.alt.last.unwrap_or(Mods::NONE);
+                    let synthesized = lone && !mods.cmd && !mods.ctrl;
+                    quiet_text
+                        || press_next
+                        || (synthesized
+                            && text_key(text).is_some_and(|key| !strip.shows_ring(key, &KeyInput::new(Mods { alt: false, ..mods }).with_typed(key))))
+                }
+                _ => false,
+            };
+            // Text before a press leaves the ring decision to that press. A following Cmd or Ctrl chord signals AltGr typing.
+            deferred_text = press_next && matches!(&read, KeyEvent::Text(_));
+            let by_keys = match &read {
                 KeyEvent::PointerPress => Some(false),
                 // An accessibility activation is not the preceding key: a menu it opens must wait for its own navigation.
                 KeyEvent::Access(action) if matches!(action.kind(), raw_input::ActionKind::Click | raw_input::ActionKind::ShowContextMenu) => {
                     Some(false)
                 }
                 KeyEvent::Press { .. } | KeyEvent::Text(_) => Some(true),
-                _ => visible,
+                _ => None,
             };
-            let down = stage.down.clone();
+            if by_keys.is_some() {
+                keyed = by_keys;
+                if !quiet {
+                    visible = by_keys;
+                }
+            }
+            let down: Vec<Key> = stage.down.iter().map(|(key, _)| *key).collect();
             if let egui::Event::PointerMoved(at) | egui::Event::PointerButton { pos: at, .. } = arrived.event {
                 pointer = Some(at);
             }
@@ -939,14 +1146,11 @@ pub(crate) fn input_hook(ctx: &Context, input: &RawInput, events: &mut Vec<Arriv
                     stage.alt.down = false;
                 }
             }
-            let arrival = Arrival {
-                at: arrived.at,
-                ime_next: ime_presses.contains(&arrived.event),
-                press_next: press_next.get(batch.place).copied().unwrap_or(false),
-                focus_lost_next: focus_loss.is_some_and(|loss| loss > batch.place),
-                focus_gained,
-            };
+            let arrival =
+                Arrival { at: arrived.at, ime_next, press_next, focus_lost_next: focus_loss.is_some_and(|loss| loss > batch.place), focus_gained };
+            follow_alt_buttons(&mut stage.alt, &arrived.event, touch_end == Some(batch.place));
             let kept = strip.event(&mut batch, &mut stage.alt, &mut stage.consumed, &down, read, arrival);
+            quiet_text &= batch.last_press.is_some();
             batch.egui_events += usize::from(kept);
             kept
         });
@@ -959,13 +1163,13 @@ pub(crate) fn input_hook(ctx: &Context, input: &RawInput, events: &mut Vec<Arriv
         for (physical, mods, text) in std::mem::take(&mut batch.learned) {
             stage.layout.observe(physical, mods, &text);
         }
-        (batch, visible, later, split)
+        (batch, (keyed, visible), later, split)
     });
     if let Some(content) = requested_content {
         commands::board::deliver_requested_paste(ctx, viewport, content);
     }
-    if let Some(visible) = visible {
-        focus::set_visible(ctx, viewport, visible);
+    if let Some(keyed) = keyed {
+        focus::set_modality(ctx, viewport, keyed, visible);
     }
     if batch.refused {
         crate::runtime::frame::refuse(ctx);
@@ -987,7 +1191,7 @@ pub(crate) fn input_hook(ctx: &Context, input: &RawInput, events: &mut Vec<Arriv
             .collect();
         stage.batch = batch;
     });
-    (trimmed || events.len() != before, later, split)
+    (trimmed || events.len() != before || split.is_some(), later, split)
 }
 
 /// The chords the key stage takes as claimed (`PressUse::Claimed`).
@@ -1019,10 +1223,9 @@ fn stage_claims(record: &focus::FocusedRecord, canvas: Option<&focus::Stop>, sta
     Claims { framework, host }
 }
 
-/// Whether the key stage of `input`'s viewport will take a press as a claimed chord (`PressUse::Claimed`), read before
-/// the stage runs in the same hook call: the raw-input step leaves such an Alt+digit to its owner instead of folding it
-/// into an Alt code (`alt_code::fold`), except a keypad digit under `AltCodeKeys::Keypad`.
-pub(crate) fn claims_press(ctx: &Context, input: &RawInput) -> impl Fn(&egui::Event) -> bool + use<> {
+/// Whether an Alt-code candidate belongs to a claimed chord (`PressUse::Claimed`) or, for the top row, can start
+/// a configured hold. The raw-input step leaves that press to the key stage instead of folding it into an Alt code.
+pub(crate) fn claims_press<'a>(ctx: &'a Context, input: &RawInput) -> impl Fn(&egui::Event) -> DigitOwner + use<'a> {
     let viewport = input.viewport_id;
     let os = crate::runtime::windows::os_of(ctx);
     let record = focus::record(ctx, viewport);
@@ -1032,8 +1235,18 @@ pub(crate) fn claims_press(ctx: &Context, input: &RawInput) -> impl Fn(&egui::Ev
     let latin = input.latin_layout_chars.clone();
     // Only a press is read, and it carries its own modifiers.
     move |event: &egui::Event| match raw_input::key_event(event, os, &latin, Mods::NONE) {
-        KeyEvent::Press { input: pressed, .. } => claims.framework.iter().chain(&claims.host).any(|chord| layout.matches(chord, &pressed, os)),
-        _ => false,
+        KeyEvent::Press { input: pressed, .. } => {
+            let claimed = claims.framework.iter().chain(&claims.host).any(|chord| layout.matches(chord, &pressed, os));
+            let top_row = matches!(event, Event::Key { physical_key: Some(key), .. } if Key::from_egui(*key).is_some_and(Key::is_digit));
+            if claimed {
+                DigitOwner::Chord
+            } else if top_row && commands::hold_runs_now(ctx, viewport, &layout, &pressed) {
+                DigitOwner::Hold
+            } else {
+                DigitOwner::Entry
+            }
+        }
+        _ => DigitOwner::Entry,
     }
 }
 
@@ -1090,14 +1303,14 @@ pub(super) fn press_repeat_at(events: &[(usize, egui::Event)], place: usize) -> 
 
 /// Updates the keys held after `event`: a press adds its key, a release removes it, and the window losing focus
 /// (which also reads as the right Alt coming up) forgets them all, since their releases go to another window.
-fn note_down(down: &mut Vec<Key>, event: &KeyEvent) {
+fn note_down(down: &mut Vec<(Key, KeyInput)>, event: &KeyEvent) {
     match event {
         KeyEvent::Press { input, .. } => {
-            if let Some(key) = input.physical.or(input.typed).filter(|key| !down.contains(key)) {
-                down.push(key);
+            if let Some(key) = input.physical.or(input.typed).filter(|key| !down.iter().any(|(held, _)| held == key)) {
+                down.push((key, *input));
             }
         }
-        KeyEvent::Release { input } => down.retain(|key| Some(*key) != input.physical.or(input.typed)),
+        KeyEvent::Release { input } => down.retain(|(key, _)| Some(*key) != input.physical.or(input.typed)),
         KeyEvent::RightAlt(false) => down.clear(),
         _ => {}
     }
@@ -1126,28 +1339,111 @@ fn note_fired_up(fired_down: &mut Vec<Key>, hold_ends: &mut Vec<(Key, usize)>, a
 /// The keys down in the running viewport this pass: the key stage's `down` (withheld presses included), plus each key
 /// automation holds there that is not already listed. It gives the same answer on every pass of a frame, and is a
 /// guard, never an event.
-// PLAN: the contract says `Vec<egui::Key>`, but the stage and `injected_holds` use `craft_keymap::Key`.
 pub fn held(ctx: &Context) -> Vec<Key> {
-    crate::runtime::replay::note_input(ctx, crate::runtime::inputs::Input::Keys);
-    let viewport = crate::runtime::egui::pass::current_viewport(ctx);
-    let mut down = current(ctx, |stage| stage.down.clone());
-    for key in crate::runtime::windows::WindowHost::of(ctx).injected_holds(viewport) {
-        if !down.contains(&key) {
-            down.push(key);
-        }
-    }
-    down
+    held_keys(ctx).keys().collect()
 }
 
-/// The key state, as the tracked input `Keys` compares it: the keys down, whether a key arrived, whether a paste with no
-/// text arrived and Caps Lock.
-pub(crate) fn keys_state(ctx: &Context) -> (Vec<Key>, bool, bool, bool) {
-    let (down, keyed, textless_paste) = current(ctx, |stage| (stage.down.clone(), stage.keyed, stage.textless_paste));
-    (down, keyed, textless_paste, crate::runtime::lock_keys::caps_on(ctx))
+/// The keys down in `viewport`, as [`held`] lists those of the running one; none once the viewport is no longer open. A
+/// canvas asks it for a momentary hold that began in another window.
+#[doc(hidden)]
+pub fn held_in(ctx: &Context, viewport: ViewportId) -> Vec<Key> {
+    crate::runtime::replay::note_input(ctx, crate::runtime::inputs::Input::Keys);
+    if !crate::runtime::egui::pass::live_viewports(ctx).contains(&viewport) {
+        return Vec::new();
+    }
+    let mut keys: Vec<Key> = with(ctx, viewport, |stage| stage.down.iter().map(|(key, _)| *key).collect());
+    for key in crate::runtime::windows::WindowHost::of(ctx).injected_holds(viewport) {
+        if !keys.contains(&key) {
+            keys.push(key);
+        }
+    }
+    keys
+}
+
+/// The keys down in the running viewport this pass, as [`held`] lists them, with what a held chord is matched against:
+/// each key's press, the modifiers held now, the viewport's keyboard layout and the platform. A guard, never an event.
+pub fn held_keys(ctx: &Context) -> HeldKeys {
+    crate::runtime::replay::note_input(ctx, crate::runtime::inputs::Input::Keys);
+    let viewport = crate::runtime::egui::pass::current_viewport(ctx);
+    let (mut keys, layout) = current(ctx, |stage| (stage.down.clone(), stage.layout.clone()));
+    for key in crate::runtime::windows::WindowHost::of(ctx).injected_holds(viewport) {
+        if !keys.iter().any(|(held, _)| *held == key) {
+            // A key automation holds has no press: it stands for itself at its own position.
+            keys.push((key, KeyInput::new(Mods::NONE).with_typed(key).with_physical(key)));
+        }
+    }
+    let mods = crate::runtime::pointer::frame(ctx).mods;
+    HeldKeys { keys, mods, layout, platform: crate::runtime::windows::os_of(ctx) }
+}
+
+/// The keys down in one pass and what a held chord is matched against ([`held_keys`]). An app's rebindable hold (a key
+/// held to pick a layer, a shifted symbol, a chord with modifiers) asks [`holds`](Self::holds) instead of comparing
+/// keys, so the keyboard layout and the platform's modifiers count as they do for a shortcut's press.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct HeldKeys {
+    keys: Vec<(Key, KeyInput)>,
+    mods: Mods,
+    layout: Layout,
+    platform: Os,
+}
+
+impl HeldKeys {
+    /// The keys down, each by its physical key, or its typed key when the platform reports no physical key.
+    pub fn keys(&self) -> impl Iterator<Item = Key> + '_ {
+        self.keys.iter().map(|(key, _)| *key)
+    }
+
+    /// Whether `key` is down.
+    pub fn contains(&self, key: Key) -> bool {
+        self.keys.iter().any(|(held, _)| *held == key)
+    }
+
+    /// The modifiers held now.
+    pub fn mods(&self) -> Mods {
+        self.mods
+    }
+
+    /// Whether `chord` is held: a key down, read with the modifiers held now, runs `chord` as the key stage matches a
+    /// press (the layout's shifted symbols and positions, Ctrl folded into Command off macOS). The modifiers of `also`
+    /// that `chord` lacks may be held too without ending the hold: a hold whose gesture Shift changes (a stroke Shift
+    /// snaps) passes `Mods::SHIFT`.
+    pub fn holds(&self, chord: &Chord, also: Mods) -> bool {
+        let wanted = chord.mods.effective(self.platform);
+        let now = self.mods.effective(self.platform);
+        let kept = |held: bool, want: bool, tolerated: bool| held && (want || !tolerated);
+        let mods = Mods {
+            cmd: kept(now.cmd, wanted.cmd, also.cmd),
+            ctrl: kept(now.ctrl, wanted.ctrl, also.ctrl),
+            alt: kept(now.alt, wanted.alt, also.alt),
+            shift: kept(now.shift, wanted.shift, also.shift),
+        };
+        self.keys.iter().any(|(_, press)| {
+            let mut input = *press;
+            input.mods = mods;
+            self.layout.matches(chord, &input, self.platform)
+        })
+    }
+}
+
+/// The keys of `viewport` whose first press the input hook read and whose release it has not (`Stage::pressed`), each as
+/// its physical key (or typed key without one) and its typed key.
+pub(crate) fn pressed_in(ctx: &Context, viewport: ViewportId) -> Vec<(Key, Option<Key>)> {
+    with(ctx, viewport, |stage| stage.pressed.clone())
+}
+
+/// Whether a key ([`pressed_in`]) or a modifier is held in the running pass's viewport.
+pub(crate) fn any_held(ctx: &Context) -> bool {
+    ctx.input(|input| input.modifiers.any()) || current(ctx, |stage| !stage.pressed.is_empty())
+}
+
+/// The key state the tracked input `Keys` compares: keys down, a key arrival and a textless paste.
+pub(crate) fn keys_state(ctx: &Context) -> (Vec<Key>, bool, bool) {
+    current(ctx, |stage| (stage.down.iter().map(|(key, _)| *key).collect(), stage.keyed, stage.textless_paste))
 }
 
 /// Counts an input of `viewport` whose `events` hold one sent to the focus: a key, text, IME, clipboard or AccessKit
-/// action event (`Input::Sent`). Read before any stage takes events, so the IME's and the ones a shortcut takes count.
+/// action event, or the window losing the focus, which ends a composition (`Input::Sent`). Read before any stage takes
+/// events, so the IME's and the ones a shortcut takes count.
 pub(crate) fn count_sent(ctx: &Context, viewport: ViewportId, events: &[Arrived]) {
     let sent = events.iter().any(|arrived| {
         matches!(
@@ -1161,6 +1457,7 @@ pub(crate) fn count_sent(ctx: &Context, viewport: ViewportId, events: &[Arrived]
                 | egui::Event::PasteImage(_)
                 | egui::Event::MiddleClickPaste { .. }
                 | egui::Event::AccessKitActionRequest(_)
+                | egui::Event::WindowFocused(false)
         )
     });
     if sent {
@@ -1204,6 +1501,7 @@ pub(crate) fn take_nav(ctx: &Context) -> NavKeys {
     let (mut nav, tabs) = current(ctx, |stage| {
         let mut nav = std::mem::take(&mut stage.batch.nav);
         nav.panes.append(&mut stage.fired_panes);
+        nav.windows.append(&mut stage.fired_windows);
         (nav, std::mem::take(&mut stage.batch.tabs))
     });
     if tabs.is_empty() {
@@ -1220,7 +1518,7 @@ pub(crate) fn take_nav(ctx: &Context) -> NavKeys {
             None if gate && fires(&press.input) => {
                 if !press.repeat {
                     let TabPress { input, at, place, .. } = press;
-                    let shortcut = Shortcut { input, phase: FirePhase::Press, press: None, canvas: false, at, place };
+                    let shortcut = Shortcut { input, phase: FirePhase::Press, press: None, canvas: false, alt_command: false, at, place };
                     current(ctx, |stage| stage.batch.shortcuts.push(shortcut));
                 }
             }
@@ -1238,6 +1536,13 @@ pub(crate) fn queue_nav(ctx: &Context, viewport: ViewportId, command: NavCommand
         NavCommand::PreviousPane => stage.fired_panes.push(false),
         NavCommand::FocusMenuBar => stage.fired_menu = true,
     });
+    crate::runtime::egui::repaint::request_of(ctx, viewport);
+}
+
+/// Queues a move of the window cycle in `viewport`'s next pass: to the next (or, not `forward`, the previous) window or
+/// pane, a window a pane holds behind its shown one included (`focus::pane_windows`).
+pub(crate) fn queue_window_cycle(ctx: &Context, viewport: ViewportId, forward: bool) {
+    with(ctx, viewport, |stage| stage.fired_windows.push(forward));
     crate::runtime::egui::repaint::request_of(ctx, viewport);
 }
 

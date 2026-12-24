@@ -4,6 +4,1519 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-contract, craft-behavior: the mouse pointer no longer covers a tooltip
+
+- A tooltip opened by a hover stands clear of the mouse pointer: under the pointer's picture, or over the control when
+  there is no room below. It used to hang at the control's lower edge, or start at the pointer with
+  `TooltipAt::Pointer`, so the arrow lay over its text. It stays where it opened while the pointer moves on the control.
+  A tooltip opened by keyboard focus keeps its place at the control. A card painted with `TipStyle::paint` clears the
+  pointer too. One that fits whole on neither side of the pointer's picture stays where it was before, and the pointer
+  can cover part of it.
+- `runtime::cursor::PointerExtent` is the room kept for the pointer. The default fits the standard arrow and hand. A
+  host that knows the size of the system's pointer sets it in `RootEnv::values` with `PointerExtent::new`.
+- `PlaceRequest::avoid` and `Place::avoiding` name a rect at the anchor an overlay stands off where it would cover it.
+  Its body is offered the room past that rect.
+- `overlay::Placement` also holds the `size` the overlay was given and the `anchor` it hangs from, which reaches out to
+  the avoided rect when the overlay stands off it.
+
+### craft-ui-widgets: a picked segment has the accent edge at high contrast
+
+- Under `ActiveLook::Accent`, the default, the picked segment of a `Segmented` row has the edge `accent.border` at high
+  contrast, as an icon button that is on does. Its edge used to be `line.control_edge`, which is faint on a panel, or in
+  a theme with bevels the bevel alone. Standard contrast and the other looks are unchanged.
+
+### craft-ui-contract, craft-ui-widgets: the buttons at the end of a selected row blend with its fill
+
+- The icon buttons and toggles at the end of a selected `ListRow`, its "More" button included, show the pointer and the
+  press as a translucent tint over the row's fill, and their glyphs take the ink of that fill. Before, they painted the
+  panel's own hover fill, which showed as a gray box on a colored selection. The row's disclosures, a group
+  row's own and a trailing one, take the ink too, and so do the parts of the highlighted row of a command list. A
+  toggle there that is on, and that would show it in the accent, shows a plate in the ink with a black or white glyph,
+  because the accent can be the selection's own color.
+- `PaintUi::face_on_fill` paints a part's face that way in any composite, and `StyleCx::on_fill` tells a style that its
+  component is such a face.
+
+### craft-ui-patterns: Save for Web lists its formats as GIF, JPEG, PNG-8, PNG-24, WBMP, WebP
+
+- `WebFormat::ALL`, the order of Save for Web's format list, is GIF, JPEG, PNG-8, PNG-24, WBMP, then WebP. It was GIF,
+  PNG-8, PNG-24, JPEG, WebP, WBMP. Saved settings and presets name the format, so they pick the same one as before.
+
+### craft-print: a page that fails to print on Windows is named in the error
+
+- On the XPS route, the error for a page that Windows could not draw or add to the print job has the page's number and
+  the call that failed, for example "Page 2 could not be drawn (EndDraw) at (300, 300) dpi". It used to say only that
+  the page could not be rendered. The resolution, the size in pixels and the Windows error are still there. The number
+  counts the pages of the file sent to Windows: when `craft-print` arranges the copies itself, the pages of every copy
+  and the blank backs between them count too.
+
+### craft-ipc: the date check of a link record uses jiff instead of chrono
+
+- `LinkRecord::validate` checks the day in `created` with jiff, because chrono is unmaintained (RUSTSEC-2026-0543). It
+  accepts and rejects the same texts as before, a record is written as the same bytes, and the public API is the same.
+
+### craft-ui-contract: Shift+Enter in a rename selects the committed name
+
+- In a list, a table or a tile grid that renames in place, Shift+Enter commits the name and leaves the field open with
+  the name selected, as when the rename opened, so typing replaces it. The caret used to stay at the end of the name,
+  and the next name was added to it.
+
+### craft-ui-contract: a menu or list of a palette stays open while the focus settles after it opens
+
+- A menu or a list of choices that opens in its own window from a palette no longer closes when, in the first half
+  second, a frame passes in which no window of the app has the focus. Before, it closed in the first such frame after
+  its window had taken the focus.
+- Where the system does not say whether the app is active, switching to another app within that half second closes the
+  layer when the half second is over. After it, the layer closes at once, as before.
+
+### craft-ui-contract: a rename started with the pointer leaves no focus ring around its list
+
+- In a list, a table or a tile grid that renames in place, typing the new name used to count as keyboard use of the
+  whole collection: Enter or Escape left a focus ring around it. A rename started with the pointer now ends without
+  the ring, and the next arrow key shows it. A rename started from the keyboard still ends with the ring. Shift+Enter,
+  Tab to the next item, `commit_rename` and `cancel_rename` follow the same rule.
+- `commit_rename` with `request_rename` in one pass opens the field of the second rename. The field used to close in the
+  pass that opened it. When both name the same item, the field opens in the next pass, over the name the app then gives.
+- An item can be renamed again after `cancel_rename` or `commit_rename` ended its rename with a typed name in the field.
+  The next field on that item used to close as it opened.
+
+### craft-ui-contract: a right-click opens a component's menu only where the component shows
+
+- Openers with `Trigger::Context` or `Trigger::Press`, and `Opener::context_release_at`, take a right-click on the part
+  of the opener its clip shows, at the position of the release. An area taller than its scroll view no longer opens its
+  menu over the panel below, beside that panel's own menu.
+- A context menu the app opens through its binding hangs at the pointer only over the visible part of its opener, else
+  from the opener.
+
+### craft-ui-contract: a set interface scale can keep the text size an X11 window carries
+
+- `RootEnv::scale_over_window` (`ScaleChoice::OverWindow`) sets the interface scale over the window's own scale, with
+  the desktop's text size where an X11 window under GNOME or Cinnamon carries it. An app that was drawn at the window's
+  scale can install a `SystemReader`, for reduced motion and the caret's blink, and keep its size.
+- `RootEnv::scale` is unchanged: it takes that text size out, so a set 100% is 100% of the display.
+
+### craft-ui-contract: a tooltip no longer flashes as the pointer goes from one part of a control to the next
+
+- The pointer that goes from a part whose tooltip shows to another part, such as the next segment of a `Segmented`, gets
+  that part's tooltip at once. The first tooltip used to fade out with the text of the second and at its place, and the
+  second then waited for the whole delay. A part that a scroll brings under a resting pointer still waits for the delay.
+- A tooltip inside its window is painted at its own size and place in the frame it opens in. Its first frame used to be
+  empty.
+- A tooltip that shows at once after a neighbor's stays while the pointer rests. It used to hide after 0.3 seconds and
+  come back when its own delay ended.
+- On Windows a tooltip, menu, popover or toast opened from a floating palette shows and goes without a fade. Its window
+  does not blend with the desktop there, so the fade showed it as a black box.
+
+### craft-ui-contract: a scrolling body's bars are pressed where they are painted, and its content clears them
+
+- The bars and the scroll strips of a body with a side label (`ContainerProps::label`) are pressed where they are
+  painted: along the control, clear of a label above or beside it. The end of a body under its label now scrolls into
+  view.
+- A body that scrolls along both axes scrolls until the end of its content is beside the bars. The last bar's width and
+  height of the content used to stay under them. The wheel, the thumbs, the scroll actions of assistive technology,
+  `BodyCx::reveal_widget` and `Scroll::anchored_end` all end there. Its content no longer paints under bars with their
+  own lanes or takes their presses. A drag held near an edge scrolls by its distance from the edge of the content that
+  shows, and one held over a bar scrolls on toward it.
+- A body with scroll strips that also scrolls along x (`Scroll::both().strips()`) shows its horizontal bar below them
+  when the body is tall enough for whole strips and the bar.
+- A bar takes its lane and takes presses only along an axis whose content overflows. The horizontal bar of a body
+  whose content fits along y runs to the body's end edge, and a press at that edge reaches the content. Content that
+  fits along an axis until the other bar takes its lane gets a bar there too.
+
+### craft-dialogs, craft-ui-contract, craft-ui-shell, craft-window: a floating document window stays in front of the main window
+
+- A `DocumentWindow` at `WindowLevel::Palette` belongs to the window it was opened from: owned on Windows, marked with
+  `WM_TRANSIENT_FOR` on X11 where that is the main window. It stays in front of the main window while a dialog is open
+  and while another app is active, and does not cover that app. Before, it went behind the main window in both cases.
+- An app-modal layer that such a window overlaps also shows in a window above it, as menus do. Where that window cannot
+  open, or the dialog fills the main window, a document over the dialog makes way for it as before, or hides where its
+  owner keeps it in front. A document beside the dialog keeps its place.
+- `WindowSpec::owned` applies to a document window at the palette level too.
+- A native dialog (`craft-dialogs`) blocks the other windows of its parent on Windows while it is open. Before, a click on
+  a window beside it brought that window in front of the dialog.
+
+### craft-ui-contract: floating palettes stay shown on Windows while their window shows a dialog
+
+- On Windows a palette window stays shown while the window that owns it shows a dialog in a layer. The palette takes no
+  input. A dialog over a palette shows in front of it, in a window that the dialog's own window owns, so a system dialog
+  opened from the dialog comes in front of both.
+- On Windows the system does not move or resize a palette that a dialog in another window blocks, where the window's hit
+  test uses the app's drag areas (`WindowHost::install_hit_sink`).
+- The palette still hides while such a dialog fades in over it or the app is inactive, for a dialog that fills its
+  window, for the app's own egui modal, and while a newer modal shows in another window. It also hides for a floating
+  layer or a toast over the dialog that reaches past the dialog and over the palette. Palettes without an owner and
+  palettes on other platforms hide as before.
+
+### craft-ui-contract, craft-ui-widgets, craft-ui-patterns: a drag sets the check boxes of a group of rows
+
+- In a preferences page, a drag that starts on a check box sets every enabled check box of the same group it passes to
+  that box's new value, in both columns of a two-column group and in the rows the host draws. Before, the drag set no
+  box in the rows the page draws, since each stood in a row of its own.
+- Check boxes in `Field`s of one layout take one drag in every form, as check boxes shown directly in that layout
+  already did.
+- `Stack`, `Row` and `Grid` have `toggle_sweep` (`ContainerProps::toggle_sweep`): one drag sets the check boxes under
+  the container it crosses, in nested stacks and columns too. A nested container with its own `toggle_sweep`, a titled
+  section, a list's rows and a popup inside keep their own check boxes apart.
+
+### craft-ui-contract: a solid scroll bar's thumb can be seen without the pointer on it
+
+- Under `ScrollBarRest::Solid` the thumb of a scroll area's bar and of a docked bar reaches the non-text contrast
+  minimum at rest (3:1, and 4.5:1 in high contrast) on the bar's own track over a panel. In the built-in themes it shows
+  more under the pointer. At rest it used to be nearly the track's colour in most themes. A canvas bar with document
+  chrome has another track, where Tokyo Night light stays a little under the minimum. Apps that leave `ScrollBarRest` at
+  `Thin` see no change.
+
+### craft-font-instructions: older Chinese and Japanese fonts are drawn with their strokes in place
+
+- A new crate draws glyph outlines in font units and runs the TrueType instructions of the fonts that skrifa lists as
+  needing them, such as DFKai-SB and MingLiU. These fonts store a character as strokes that the instructions move into
+  place, and without them the strokes are scattered. The outlines of other fonts and all advance widths are unchanged.
+- `craft-font-catalog`'s `FontOutline`, the Type 42 fonts of `craft-ps` and the outline measurements of
+  `craft-font-manager`'s Appearance filter use it. No call changes.
+- The time these instructions can take is limited, for one glyph and for one EPS file. A glyph over a limit is drawn
+  without them, as before.
+- The instructions run in `vendor/craft-skrifa`, a copy of skrifa 0.47.0 that also limits the work of a single
+  instruction. Apps get it with `craft-font-instructions` and need no `[patch]` entry for it.
+
+### craft-ui-contract: a slow second click on a tile without a caption opens no rename field
+
+- In a tile grid that renames in place, two slow clicks on a tile without a caption (a swatch, a brush) used to open a
+  rename field over the tile. A slow second click now renames only on a caption. F2 and `request_rename` still open the
+  field over a tile without a caption.
+
+### craft-tablet: a tablet's own mouse or puck is not read as a pen
+
+- The WinTab reader (`wintab`) asks the driver what each cursor is (`CSR_TYPE`). A tablet mouse or a puck reports
+  `None`, as a pen that left does, or nothing while the pen is pressing the tablet. Before, its packets were reported
+  as a pen's samples.
+- It asks again after a tool leaves the tablet, so an airbrush that takes a pen's place reads its wheel.
+- A cursor whose type the driver does not report is still read as a pen.
+
+### craft-table: a delete in an open cell no longer leaves a selection behind
+
+- In an open `CellGrid` cell, Shift+arrows that ended where they began, then Backspace, used to leave the deleted stretch
+  marked as selected. The next delete or typed character stopped the app, or in the middle of a text took the wrong
+  character.
+
+### craft-font-catalog: a link put in a confined folder after the scan gives no font from outside it
+
+- A font file found in a folder set with `Catalog::set_confined_dirs` is checked again once it is open, by the scan and
+  by `load`, `load_within`, `load_single`, `load_family` and `face_data`. A file or folder that was replaced by a link
+  after the scan listed it used to give the font the link led to, from any folder the app can read. Loads now give an
+  error, or the bytes read from inside the folder while a caller still holds them, and the scan leaves the file out.
+- `FaceInfo::open_file` opens a face's file through the same check, without waiting on a named pipe. An app that reads
+  font files itself calls it in place of opening `FaceInfo::path`.
+- A confined folder is the one its path leads to when `set_confined_dirs` is called. Replacing the folder by a link
+  later no longer takes the link's target in; call `set_confined_dirs` again for a folder that moved.
+
+### craft-ui-panels: a button after a dock group's tabs stays whole in a narrow group
+
+- Items placed with `HeaderPlace::End` keep at least the room of one control (`size.control.md`) beside a tab strip. In a
+  group a little wider than its shrunk tabs, a header button used to get a few points and stood over the drag band,
+  which took its clicks. Tabs that no longer fit beside it go to the overflow menu. `HeaderPlace::end(0.0)` keeps
+  exactly one control in a crowded header. Headers whose items already had more room see no change.
+- A group whose `group_header` shows nothing keeps the same room, so its tabs stay in place when only some of its panels
+  have items. Return `HeaderPlace::Start` from `header_place` for a group none of whose panels has any.
+- With `HeaderPlace::end_capped(0.0)` the items take one control at every width. The tab strip has the rest of the line,
+  where a drag moves the group, and the drag band narrows before any title is cut.
+- Tab and assistive technology reach end-placed items after the tabs.
+
+### craft-ui-contract: `EguiStyle::Theme` gives egui's text and outlines the theme's colors, and holds in every OS mode
+
+- Under `EguiStyle::Theme`, labels, weak text, links, warnings, errors, widget text and outlines drawn with egui take the
+  theme's colors. Only egui's panel, window and field fills followed the theme before, so an app's own egui text could be
+  too faint on the theme's panel. Pressed and strong text, widget fills and the selection stay egui's.
+- Where a theme's text color is too faint on the theme's panel or window, in a text edit, or on egui's fill for a widget
+  at rest, hovered or open, egui's text is lighter or darker than the theme's, by as much as the contrast minimum asks
+  for.
+- In a theme whose text is white or black, a label is a step quieter than the theme's text, so strong text stands out.
+- With a fixed mode, egui keeps the theme's mode when the OS changes between light and dark. An app that started in the
+  OS's mode used to switch egui's style with it.
+- With `ModeChoice::System`, egui shows the mode the theme does. The window's own theme follows the OS on macOS, and on
+  Windows under a theme with both modes. Otherwise it is the mode the theme shows.
+- On Windows, under a theme with one mode or a fixed mode, a window that reports a change of the OS's mode gets the
+  theme's mode for its title bar again, shortly after the report and after any press, drag, held key or input method's
+  composition. A window whose title bar the app draws is left alone. Another change of the Windows settings can still
+  leave the title bar in the OS's mode, because the window does not report it.
+- Apps that leave `EguiStyle` at `App` see no change in egui's style or the window's theme.
+- In every app, an input method's composition that ends while a system dialog is open (`FrameInput::external_modal`) ends
+  in the text field too, and the field gets the committed text. The field used to stay in the composition after the
+  dialog closed. Text composed after that, while the dialog is open, still does not reach the field.
+
+### craft-ui-panels: a dialog that gains a footer button keeps every button inside it
+
+- `FooterBar::show_footer_leading` places its dialog buttons by the width they need in the current pass. A dialog with
+  footer content whose buttons grew, by a button that appeared or a change from two lines to one, used to keep the
+  buttons at their old width: the last ones stood outside the dialog, where a click did not reach them. On Windows this
+  was a footer toggle of a properties form with extra buttons; on Linux and macOS it was OK and Cancel.
+
+### craft-ui-contract: an app that catches a panic of its UI can close the popups at once
+
+- `overlay::end_popups` closes every popup of the running viewport, and any popup whose content a panic left unfinished,
+  without a fade and without running the content again. An app calls it when it catches a panic around its UI and goes
+  on. `overlay::close_popups` lets a popup fade, and content that panics did so again in each pass of the fade.
+- A panic in a window of its own (`show_viewport_immediate`) reaches the caller after egui has ended that window's pass,
+  so the main window's pass goes on. It used to leave the window on egui's stack of running viewports.
+
+### craft-platform: a panic that repeats is in the crash log once a minute
+
+- The panic hook of `logs::crash` reports a panic with the message, place and thread of the last reported one once a
+  minute, and once in each day's crash log. Work an app catches and runs again in each frame used to add a log line and
+  a backtrace per frame. `crash::take_last` has every panic as before. When the crash log could not take the report, a
+  repeat tries again once a second.
+
+### craft-develop: Shadows and Highlights take about half the time
+
+- `camera_raw`'s Shadows and Highlights give the same bits in about half the time on 2 and 4 cores, and faster still on
+  more. They hold up to eight blurred copies at once, up to 110 MB for a large photo while they run; on wasm32,
+  which builds the copies one after another, they hold one.
+
+### craft-ui-panels, craft-ui-patterns: a panel floated from an open flyout stays open
+
+- Dragging the open flyout of a column collapsed to icons into empty room, by its tab or by the band beside the tabs,
+  floats the panel or group expanded and closes the flyout. When the flyout showed all of the column, the window used to
+  stay collapsed: its strip of icons moved to the pointer with the open flyout beside it. The flyout's Float button and
+  the Float rows of its menu do the same. A group floats with the tab the flyout showed selected. A column dragged by
+  its icons or its grip still floats collapsed.
+- `DockArea` closes the open flyout (`DockEvent::FlyoutChanged` with no panel) in the pass that finds its panel out of a
+  collapsed column: the panel floated or closed, or the column expanded. The flyout used to open again by itself when
+  that column collapsed. The Float button's close now comes in that pass too, once the workspace holds the float.
+- `DockDropped::then` lists the actions that expand the column and select the shown tab as needed. A host that applies
+  `DockDropped::action` itself applies them in order after its workspace accepts that action.
+
+### craft-ui: five layouts that kept another size than they drew
+
+- An icon-only `ToggleButton` with a trailing icon has room for both icons and the gap between them, in a row and stacked. It
+  was measured without the gap, and the icons reached past its edges.
+- The number field of a stacked `SliderField` is as high as the other fields of a ribbon whose rows (`RibbonLook::row`) are
+  higher than a control. It was squeezed to a control's height, and the room kept for it stayed empty.
+- A `ToolRail` with a `ThemeScope` of its own, a dock's columns collapsed to icons and the shortcut dialog's category list
+  take their sizes from the area they are shown in. They took the window's, so inside an area with another density a rail
+  counted the wrong number of columns and a collapsed window had the wrong height. `StyleCx::with_scoped` gives the style
+  context of a scope inside the one a `Ui` is in, and `IconicSizes::of_scope` a collapsed column's sizes there.
+
+### craft-ui-panels, craft-ui-patterns: the Float button in icon-column flyouts is a dock setting
+
+- `DockConfig::flyout_float_button` (builder `flyout_float_button(on)`) shows the Float button in the header of an iconic
+  column's flyout, for a panel that may move and float. It is off by default, so a flyout's header has no Float button,
+  as before craft-libs#7965. An app that wants the button turns the setting on.
+
+### craft-timeline, craft-ui-widgets, craft-layers, craft-font-manager: widgets follow their own axis under a right-to-left interface
+
+- Right Arrow on a focused `TimelineRuler` steps the playhead to a later frame under a right-to-left interface too, and
+  Left Arrow to an earlier one. They were swapped, while the ruler itself runs left to right in both.
+- A `NumberField`, `Select` or `FontPicker` that declares `ltr_axis` reads a sideways wheel in that order.
+- The marks a `SplitButton`, `Disclosure`, `TextField`, `ListRow`, `FindingsSummary` or `FontPicker` draws, and the
+  controls inside a `SliderField`, `LinkedFields` or `BlendPair`, follow the widget's `ltr_axis` as its parts do. They
+  used to mirror with the interface, so a `FontPicker`'s warning icon stood away from the part its tooltip hangs on.
+- Under a right-to-left interface a long title of a `ListRow` with `heading` no longer runs under the row's detail.
+
+### craft-ui-canvas: a canvas can keep its smart lines on whole pixels
+
+- `Canvas::whole_pixel_smart_lines` draws the smart lines over that canvas as one opaque pixel instead of centred on the
+  edge they mark, for an app that wants that look where it draws the picture without the GPU. The default is centred.
+
+### craft-ui-contract: a container with a left-to-right axis scrolls in that order under a right-to-left interface
+
+- The body of a container that declares `ltr_axis` shows the left of its content at offset zero under a right-to-left
+  interface, and the wheel, the scroll bars, a drag held at an edge, a reveal of a child and the AccessKit scroll
+  actions all move it in that order. Before, the content started at the right while the bars and the wheel's room were
+  registered for the left, so a horizontal wheel did not scroll into the content. The container's header, end region
+  and vertical bar keep the left-to-right order too. A labeled container still lines up with the rows around it: its
+  label, the places of its header and end region and the side of its vertical bar mirror, and the order inside each
+  region does not.
+- A horizontally scrolling layer opened from inside such a container takes the wheel in the direction it lays its
+  content out in: the interface's, unless the layer declares `ltr_axis` itself.
+- In every body that flows right to left, a drag held at the left edge scrolls on and one held at the right edge
+  scrolls back; they were swapped. When the bars take lanes of their own, the horizontal bar leaves the corner under
+  the vertical bar, at the left. With overlay bars, the horizontal track spans the full width.
+
+### craft-ui-contract: what a component with a left-to-right axis shows from its paint keeps that order
+
+- The children, labeled children, containers and faces that a component with `ltr_axis` shows from `paint` and
+  `paint_over`, or measures through `MeasureCx`, run left to right under a right-to-left interface, as its own parts
+  do. They used to mirror. Directional icons it draws with `PaintUi::draw` keep that order too. A layer opened from inside still follows the
+  interface.
+- A face or a member of a collection's run (`Collection::MEMBERS`) that declares `ltr_axis` itself keeps its order, and
+  the member's accessibility node, or the face's part's, reports it. The declaration used to have no effect there.
+- A horizontal scrub drag (`Component::scrub`) on a component with `ltr_axis` raises the value to the right under either
+  interface direction.
+
+### craft-ui-contract: a collection or an edge pane with a left-to-right axis uses one direction
+
+- A collection that declares `ltr_axis` lays out its cells, header labels, empty state, body below the rows and
+  painted scroll bars left to right under a right-to-left interface, as its header presses and scroll bar presses
+  already worked. Before, a press on a header cell could sort the column on the other side, and the scroll bar was
+  painted at the left while it took presses at the right. `ItemCx::env`, and the components shown in the collection,
+  have that direction too.
+- Components that a collection with a body `transform` shows from `paint_body_under` and `paint_body_over` take their
+  context, such as the direction, from the collection. Before, they took the window's.
+- An edge pane that declares `ltr_axis` has its resize grip on the edge toward the centre under a right-to-left
+  interface. The grip was on the window's edge, so the pane could not be resized from the edge beside the centre.
+
+### craft-ui, craft-platform: a text caret follows the system's blink setting
+
+- Text fields, the notes view and the canvas text editor blink their caret for the times the system gives, and keep it
+  shown where the user turned blinking off. They blinked every 0.53 s whatever the setting; that rate stays where the
+  system gives none.
+- With reduced motion the caret doesn't blink. `MotionMode::Reduced` plays `MotionKind::Blink` as `Playback::Solid`; it
+  was `Playback::Run`.
+- `Watcher::caret_blink()` and `SystemReader::caret_blink()` read the setting on Windows, macOS, GNOME, and other Linux
+  and BSD desktops with GTK settings files, off the UI thread. `CaretBlink` holds the two times;
+  `Animate::blink` applies them.
+- The main window rereads the desktop's title bar button layout each time it gains focus. The system reader is told
+  the app is active each time a window gains focus while no app window had it. Both used to happen only on the main
+  window's first focus gain.
+- For tests, `craft_ui::testing::style::report_os_caret_blink` and `SystemReader::report_caret_blink` report a setting,
+  and `os_activation_count` and `SystemReader::activation_count` count the activations.
+
+### craft-automation: the agent link reads and writes its files off the UI thread
+
+- `AgentLink::sync` no longer reads or writes the token and connection files on the calling thread. A slow settings
+  folder used to stop the window for as long as each start, stop and check of the connection file took. The work runs
+  in order on one thread. The link asks the root window for a frame when a result changes something, and that frame's
+  sync returns `LinkUpdate::requests` or shows the problem. A stop still frees the port before `sync` returns.
+- Dropping the link finishes the file work that waits, so the connection file is gone when the app has closed. It waits
+  5 seconds at most for a folder that doesn't answer.
+- `AgentLinkStatus::starting` is new, and the Agents page shows that the connection is starting (`agents.starting`).
+  A status line that changes while the page is open is announced to screen readers.
+- `AgentLink::jobs` takes the app's `Jobs`. An app test that reads the link right after one `sync` passes `InlineJobs`.
+
+### craft-ui-contract: measuring keeps the focus of an app's own widget
+
+- An app's own egui widget that holds the keyboard focus keeps it while a container measures its body and while
+  `measure_slot`, `LiveRoom` and `Pages` measure hidden content. A text field keeps its selection too. Before, the
+  hidden run drew the widget disabled and egui dropped its focus, for example in a resizable dialog whose least size
+  changed. While a widget holds the focus, the hidden run sees none of the frame's input events, so a key acts once, in
+  the run that shows the widget. A widget that is drawn disabled, or only in a hidden run, still loses the focus.
+
+### craft-behavior, craft-imaging: a Fixed Ratio marquee keeps its ratio at the canvas edge
+
+- `MarqueeTool` holds a Fixed Ratio rectangle inside the document at its ratio, also for a press outside it. Its box used
+  to run past the edge, where the app's selection cut it to another ratio. The outline of the drag is the committed box.
+  A drag that the document's edge leaves with no area, as one beside the document, deselects with New or Intersect and
+  reports nothing with Add or Subtract; a drag inside the document that its ratio leaves with no area (along one axis)
+  selects the pixel under the press, as before.
+- `MarqueeGesture::size_to_inside` is `size_to` for a document that covers a given rectangle.
+
+### craft-font-marks: the user's font library data, read only
+
+- New crate, `craft`'s `font-marks` feature. `LibraryReader` reads the collections, tags, favorites, library folders and
+  smart filters of the user's font library. It does not watch the file: call `LibraryReader::refresh` to read a changed
+  file again. It never writes, locks or moves the file. A missing, damaged, oversized or newer file gives empty data
+  with the reason in `Library::state`.
+- `FaceIndex` finds the faces those name among a `craft-font-catalog` catalog's fonts. `ResolvedMembers::missing` lists
+  the ones it doesn't find: the font isn't installed, or its file couldn't be read or has changed since the catalog's
+  scan.
+
+### craft-ui-canvas, craft-ui-contract: a held Hand or Zoom lasts while another window shows a canvas
+
+- When canvases in several windows share one `Momentary` set, a key hold ends only when its key goes up in the window it
+  began in, or that window loses the focus or closes. A canvas in another window used to end it in the same frame, as it
+  never saw the key, and the drag went to the selected tool. That window's modifiers no longer change the held tool.
+- A drag keeps the momentary tool it began with when another canvas of the set runs after the key goes up.
+- The shared momentary Hand, Zoom and Rotate View move, glide and paint only the canvas they were last pressed on; the
+  other canvases of the set are left alone.
+- Breaking, `craft-ui-contract`: `runtime::commands::HeldDown` gains the public field `viewport` (the window its key
+  went down in), so a struct literal or an exhaustive pattern of it outside the crate no longer compiles.
+
+### craft-font-manager: host sets grouped in a dropdown
+
+- `FamilySet::menu` lists a font picker's host set in a dropdown with the other sets of the same menu name, in both
+  filter layouts, instead of giving it a toggle. One set of a dropdown is on at a time, and Any turns it off. The list
+  has a search field when it is long. `FamilySet::section` groups the entries under headings, and `FamilySet::series`
+  gives an entry a swatch of a theme data color. Sets without a menu keep their toggles.
+- Narrowing the list to a set looks each family up once, so a large set no longer costs a scan of its names per row.
+
+### craft-ui-canvas, craft-draw: the active artboard's name is semibold
+
+- `Pasteboard` draws the name of the active artboard in the semibold face and the other names in the regular one; the
+  colours stay. The name's click area and its cut follow the wider text, and so does the label area of
+  `ArtboardOverlay`, for every board of its selection.
+
+### craft-font-catalog: reading parts of a cataloged font file
+
+- `FaceInfo::is_file_current` says whether a face's file is still the one the catalog read.
+- `open_font_file` opens a font file, and only a regular file. On systems with a known nonblocking flag it does not wait
+  on a named pipe.
+- `read_suitcase_fonts` gives up to 256 fonts of a Mac suitcase font from one read of at most 256 MiB of its resource
+  fork. A damaged fork can give only some of its fonts. Off macOS it gives none. It returns an error when the file or
+  its fork can't be read at the moment.
+- `Catalog::load` returns `FontFileError::Io` when a suitcase font's resource fork can't be read. It returned
+  `FontFileError::NotAFont`.
+- `Catalog::faces_with_versions` gives the listed faces first, then their other versions, from one catalog snapshot.
+
+### craft-ui-panels, craft-ui-patterns: a dock host greys panel commands and shows the menu button per panel
+
+- `DockPanels::dock_command_enabled` greys a dock command of one panel while the host's state holds it, in the panel
+  menu, the tab menu and a docked icon's menu, without changing the panel's permissions. A held command also stops the
+  double clicks that run it, and a held Float hides a flyout's Float button. The default enables all.
+- `DockPanels::panel_menu_button` shows the panel menu button on the group of one panel that has no rows of its own.
+  The default is off, as before.
+
+### craft-mcp-server: a JSON-RPC batch stops once its replies pass 64 MiB
+
+- A legacy JSON-RPC batch (an array of messages) writes a reply line of at most 64 MiB, counting the errors still owed
+  to later messages. A result that does not fit beside them is replaced by a -32603 error for its id (the request still
+  ran), and the messages after it do not run: each request among them gets the same kind of error, and a malformed one
+  gets the error it would get anyway, so every request is still answered. A batch whose errors alone would not fit is
+  refused with -32600. A batch is unchanged when its replies and the errors that later messages would get all fit
+  together in the 64 MiB; a large result followed by more requests can be cut even when the replies it would have got
+  fit, so send large-result calls in their own batch.
+
+### craft-behavior, craft-draw: a distorted transform box reads its longer sides
+
+- `BoxState::parts` reads W and the angle of a box that is no longer a parallelogram from the longer of its top and
+  bottom, and H and H skew from the longer of its left and right. Before, it always read the top and the left, so a
+  bottom-right corner pulled out left the fields at 100 % and 0 degrees (storytold/photocraft#25396). A parallelogram
+  reads as before.
+- `TransformFields::position_decimals` and `TransformBar::position_decimals` set how many decimals X and Y show, apart
+  from W and H (storytold/photocraft#28332).
+
+### craft-window: macOS displays have a work area
+
+- On macOS, with the `appkit` feature and a main-thread listing, `ListingWindows` (and `embed::listed_monitors`) gives
+  each display the part of the screen that the menu bar and a visible Dock leave free as `Monitor::work_px`. Placement
+  used to take 48 points off the display's height instead, so a window as tall as the screen allows reopened with a
+  strip of the desktop under it. Displays of different scales are still not listed.
+- `craft_window::restore::place_framed` places a window whose frame is drawn around the saved size. `app::run` uses it
+  on macOS when it restores a saved window, so one with a native title bar that is fitted to a display is no taller
+  than the work area, its title bar included. A window laid across displays keeps its size as before.
+
+### craft-pdf: a decode pays for the encoded bytes it reads
+
+- `DecodeBudget`'s `decode`, `decode_within`, `decode_with_damage`, `decode_strict` and `decode_contents` methods
+  charge each decode of a filtered stream at least the length of its encoded data, on success and on failure, a
+  decode stopped by its own limit included. A long stream that decodes to little or nothing (whitespace under
+  `/ASCIIHexDecode`, say) referenced thousands of times from one page's `/Contents` used to be scanned each time for
+  free. Unfiltered streams, and decodes that make at least their encoded size (as Flate and LZW usually do), are
+  charged as before. A stream whose `/Filter` can't be read, or whose chain can't be decoded here, still pays
+  nothing. `decode_stages_within` is unchanged.
+- What those methods return has a capacity of at most twice its length.
+
+### craft-metafile: QuickDraw pictures play their transfer modes and more QuickTime images
+
+- `parse_pict_blended` reads a PICT with the blend each item needs (`Blended`, `Blend`), so inverted shapes and the
+  pen, text and image modes that read what is below them can be drawn.
+- `parse_pict` plays the or, bic, reversed, `blend`, `transparent` and `grayishTextOr` modes, which need no blend. It
+  leaves the invert verbs out and draws the other modes opaque, and counts both.
+- `CompressedQuickTime` images in PNG, GIF, TIFF, `raw `, `rle `, `rpza` and `smc ` are read as well as JPEG, with
+  their transfer mode and mask region, and `UncompressedQuickTime` pixel maps are drawn. A picture's images are held
+  to its 40,000,000 pixels before they are decoded.
+- An image file pays for the pixels its decoder goes through: the image, a GIF's first frame when it is wider or taller
+  than the image, the full width of a TIFF's tiles, the bytes and the strips or tiles of an LZW or deflated TIFF, and
+  the scans of a JPEG. A TIFF with JPEG or fax compression, 64-bit offsets, more than 8 samples a pixel, tiles with
+  samples that are neither color nor alpha, or strips or tiles that name more bytes than the file has or share them to
+  read it many times over is left out (`dropped_images`), in EMF+ too. A PNG's color profile is not inflated, and a
+  format other than PNG, JPEG, GIF, TIFF and BMP is not read, whatever the app's `image` crate can read.
+
+### craft-layers: the Visible attribute filter counts a layer in a hidden group as not visible
+
+- `LayerFilter::lists` with the Attribute type on Visible or Not Visible looks at the eyes of the groups around a
+  layer too, however deep: a layer in a hidden group is listed under Not Visible with its group, not under Visible.
+  `LayerAttribute::shows` and `LayerFilter::shows` see one row and still go by the layer's own eye.
+
+### craft-layers: the Name filter keeps the spaces around its text
+
+- `LayerFilter::shows` with the Name type matches the text as typed, ignoring case: `ink ` no longer lists a layer named
+  Ink. A text of only spaces still filters nothing, and the Objects type still trims its text.
+
+### craft-pathops: a point inside a thin curved wall
+
+- `interior_point` finds a point in a curved wall much thinner than the shape is large, such as a ring 2,000 across with
+  a wall of 1. It returned `None`, so Live Paint gave the wall no sources and `FaceMerger` fell back to uniting the
+  faces.
+- `interior_point` closes an open subpath with a straight line. It returned `None` when that line was the left side of
+  the shape.
+
+### craft-layers: the filter bar's switch keeps its place for every type
+
+- `LayerFilterBar` with a `switch` gives a type's controls the room of Kind's five buttons, so the switch stands at the
+  same place whatever the type: the Name field and the Effect, Mode, Attribute and Color dropdowns are that wide, and
+  Selected, Artboard and Group leave the room empty. The Objects type and a bar without a switch are laid out as before.
+
+### craft-layers: Tab in the filter bar's dropdowns moves the focus
+
+- `LayerFilterBar`'s type and criterion dropdowns keep Tab for moving the focus after a click on them, also in an app
+  whose Tab hides the panels from a clicked control (`RootEnv::tab_toggles_chrome`). `Select::tab_moves_on` and
+  `KeyUse::tab_moves_on` are the opt-ins; other controls are unchanged.
+
+### craft-pathops: gap bridges between closed contours that touch elsewhere
+
+- `find_gaps`, `try_find_gaps` and the gap-aware Live Paint and Shape Builder maps bridge a near approach of two closed
+  contours that touch somewhere else, when the space between them widens past the gap on both sides of the approach
+  before they touch. Two contours that touched anywhere got no bridge at all, so after a Shape Builder merge left an
+  outline touching its neighbors at one point, the pockets it closed off ran together into one region.
+- A narrow channel that runs from a near approach to a place where the contours touch is already closed and gets no
+  bridge, nor does a channel that an open path already runs across.
+
+### craft-behavior: a corner that shears a box which refuses distorting
+
+- `BoxAllow::with_corner_shear`: in Free Transform, ⌘ on a corner of a box that refuses distorting moves the whole
+  side the drag mostly follows with the corner, so the box stays a parallelogram. Off by default, where that drag
+  scales as before (storytold/photocraft#25351).
+
+### craft-font-catalog, craft-font-os-fontconfig: fontconfig's fonts in one pass
+
+- On Linux and FreeBSD the scan reads the installed fonts' files from fontconfig's font set in one pass. It looked each
+  family up by name, and fontconfig sorted every installed font for each lookup, so a first scan took minutes with tens
+  of thousands of fonts.
+- New crate `craft-font-os-fontconfig` with `font_files()`, which loads the fontconfig configuration and gives the files
+  of its TrueType and OpenType fonts. It returns `None` without fontconfig and on other systems.
+
+### craft-menu: a mixed item shows its dash in the macOS menu bar
+
+- An `ItemKind::Mixed` item shows AppKit's mixed mark, the dash, in the native macOS menu bar. It showed a plain check
+  mark. `craft_window::native_menu::Item::mixed` is the new state behind it.
+
+### craft-ui-canvas: Fit on Screen shows an area outside the document
+
+- `ViewTarget::fit_area(rect)` names an area Fit on Screen shows along with the document, such as a transform box whose
+  handles lie outside it. The document stays centred. The scroll limits and the other view commands ignore it.
+- `ViewTarget::fitted_bounds()` gives the bounds Fit on Screen shows, for a window that sizes itself to the result.
+
+### craft-layers: a panel without the effects badge and disclosure
+
+- `LayersPanel::effects_parts(false)` leaves out the `fx` badge and the effects disclosure of a layer with effects, and
+  the Shift+Right and Shift+Left effects keys report nothing for it. An app that lists no effects rows under its layers
+  turns the parts off and keeps `LayerInfo::has_effects`, which the Effects filter and the row's description read. The
+  default is on. A layer with Smart Filters keeps their badge, the disclosure and the keys.
+- The default words `layersPanel.hasEffects` and `layersPanel.linked`, which name the `fx` and link badges in their
+  tooltips and join the row's description, are now "Effects" and "Linked".
+
+### craft-layers: the Locked attribute filter counts a layer in a locked group
+
+- The Attribute filter's Locked lists a layer whose `LayerInfo::inherited_lock` is set, as its row's dimmed lock shows,
+  and Not Locked leaves it out. Both went by the layer's own locks alone.
+
+### craft-ui-patterns: a range alert that names its bounds without the unit
+
+- `Param::alert_without_unit` writes a plain number row's range-alert bounds as bare numbers ("between 1 and 100"). The
+  unit stays beside the field. Rows that do not opt in keep their wording.
+
+### craft-ui-canvas: edge autoscroll moves at a deep zoom
+
+- `Autoscroll::scroll` and `Autoscroll::scroll_in` compare the step they apply with their 0.001 threshold in screen
+  points instead of document units. A view zoomed in past about 2,000x scrolls during a slow edge drag, where it stood
+  still.
+- Both return the move the center made. Far from the origin, where the center rounds to numbers that are points apart on
+  screen, that differs from the step asked for, and the rounding no longer carries the view past the image's edge.
+
+### craft-ui-contract, craft-color-ui: the Color Sampler's pointer points at its target's centre
+
+- The Color Sampler's pointer puts its hotspot on the centre of the sampler icon's target in every icon set, where
+  the colour is read, not at the eyedropper's lower-left corner.
+
+### craft-ui-contract: a live room in a memoized view
+
+- `contract::LiveRoom` lets a memoized view leave a room in its flow for content that changes in nearly every pass,
+  such as a status bar's frame-time readout. The view calls `LiveRoom::reserve(ui, content)` where the content would
+  stand, and the code around the view calls `LiveRoom::show(ui, content)` after it. The view then replays while only the
+  content changes, and the content runs on its own in every pass.
+- The content shows at the room's place in the env the view had there. Its AccessKit nodes go under the node of the
+  `Ui` that reserved the room, and its focus stops go where the room stands among the view's stops.
+- The room takes the size the content took in its last run. Before the content ran, `reserve` measures it, so the first
+  frame that shows the room runs no extra pass. When a run of the content takes another size, the frame
+  gets a discard pass and the view runs in it at the new size.
+
+### craft-automation: actions and sets in the Actions panel can have a dialog cell
+
+- `StepCells::IncludeAndGroupDialog` gives action and set rows a dialog cell beside the one of their steps: on when every
+  step below that has a dialog shows it, off when none does, and mixed otherwise. The other two choices are unchanged.
+- `ActionsHost::has_dialog(action, step)` tells the panel which steps have a dialog. A step without one has no dialog cell
+  and does not count in the cell of its action or set. It answers `true` unless the app overrides it.
+- Escape during a press on the include or dialog cells puts the cells back also when the app began to play after the
+  press. The panel used to drop the cancel, and the cells kept the state of the press.
+
+### craft-stencilcraft-format, craft-stencilcraft-document: the newest format version is written only when the content needs it
+
+- New `NEWEST_FORMAT_VERSION` (3). The readers (`File::read`, `read_from`, `read_typed`, `read_typed_from`) now
+  accept `FORMAT_VERSION` (2) up to `NEWEST_FORMAT_VERSION`; anything else is still refused with `Error::Version`,
+  whose `supported` is now the newest version and whose message names the range. `File::to_json_pretty` still
+  writes version 2, and the new `File::to_json_pretty_at(version)` writes any version in the range.
+- `Document::required_format_version` names the lowest version that holds a document, and `Document::save_json`
+  writes it. A document that uses only what version 2 has saves exactly as before, byte for byte. One that holds a
+  turned image, a strategy override, Fill or Raster settings, or an image as a member of an operation saves as
+  version 3, so a build that reads only version 2 refuses the file by its header instead of ignoring those fields
+  and saving the shorter document over it. Saving a document whose newer content was removed goes back to version 2.
+- The features of the newer versions are a table (`FEATURES` in `craft-stencilcraft-document`) with a `*_SINCE`
+  constant per feature (`TURNED_IMAGE_SINCE`, `STRATEGY_SINCE`, `IMAGE_MEMBER_SINCE`); `Document::newer_format_features`
+  lists the ones a document uses. `Document::save_json_at(version)` writes a chosen version and refuses one below what
+  the content needs, naming it; it never drops content to fit. A field added to the document types without a row does
+  not compile.
+- Observable: `DocError::FormatVersion`'s `expected` is now the newest version (3) and its message reads "this build
+  reads versions 2 to 3". Builds that still pin an older craft-libs refuse a version 3 file with their own message.
+
+### craft-objects: the Craft-to-Craft clipboard payload, version 1.0
+
+- A crate for the `application/x-craft-objects-v1` payload: groups (with clip, isolate and knockout), paths with
+  ordered fills and strokes, images with their bytes embedded, RGB, CMYK, gray, Lab and spot colours with profiles,
+  solid and gradient paints, swatches and fonts by value, and a fallback of simpler nodes or a rendered PNG per node.
+- Tables: a `table` node with column widths, rows (height, `at_least` or `exact` height rule, header flag), a reading
+  direction, and cells row by row with row and column spans, covered positions and a frameless story each, drawn with
+  shared cell formats (fills, a stroke per edge, insets, vertical alignment). `Payload::explode_tables` and
+  `Table::explode` turn tables into filled rectangles, border paths and area text frames for apps without tables; a
+  table in a clip shape becomes a filled rectangle of its bounds, its clip region. A cell's line fits when its baseline
+  is inside the cell less its insets, with its descenders allowed into the bottom inset, and the exploded text frames
+  have a bottom inset of 0 so that apps whose area frames keep the whole descent inside show the same lines.
+- Tables in the text flow: a paragraph whose text is U+FFFC names a table with `table`, and the story's layout places
+  it there, with the paragraph's alignment, indents and space before and after. The table node is in `nodes` but not in
+  `roots` (`Payload::inline_tables` in Rust) and has no transform. `encode` and `decode` refuse an inline table that is
+  missing, not a table, named twice, placed elsewhere too, has a transform, sits in a cell's story, or whose
+  paragraph's text is not U+FFFC. An inline table's unknown values count as its story's, and one that would be replaced
+  by its fallback or left out goes with its paragraph. `Payload::lift_inline_tables` takes inline tables out of their
+  stories for apps that keep tables only as objects, with the paragraph each came after, for the app to place.
+- Editable text: stories of UTF-8 text with runs and paragraphs that carry every character and paragraph attribute
+  resolved, text nodes as point, area (with columns, gutter, insets, vertical alignment and first baseline) and on-path
+  frames, stories threaded through several frames, and character and paragraph styles by value; a paragraph style may
+  give character attributes, so the destination can link it and tell a run's overrides.
+- Every name in the JSON is snake_case, and a field at its default (most character and paragraph attributes, stroke
+  miter, font weight and width, insets, open subpaths) is left out and reads back as the default stated on it.
+- `bundle::encode` writes a deterministic ZIP bundle through craft-document-bundle with each distinct asset once;
+  `bundle::decode` reads one within `Limits` (nodes, nesting depth, anchors, assets, text bytes, text runs and
+  paragraphs, table cells, decoded bytes, and the bundle's size limits; `#[non_exhaustive]`, built from
+  `Limits::DEFAULT`) and refuses
+  unresolved references, duplicate node ids, colours with the wrong component count, stories whose runs, paragraphs or
+  frames do not match their text and nodes, and tables whose cells do not fill their grid once each or whose cells'
+  stories have frames or are shared. `decode`
+  reads `objects.json` straight into typed structs, never as a JSON tree of the whole document, and counts the memory
+  every list and map takes (its capacity as it grows) against `Limits::decoded_bytes` (1 GiB) as it reads them, so a
+  payload over it is refused before that list is built and its peak memory stays within about twice the JSON's size
+  and twice that limit; a buffer read to find an object's `type` counts until it is converted. craft-document-bundle's
+  `read_raw_with_limits` returns the document entry's bytes for this.
+- `bundle::encode(payload, limits)` refuses a payload that `decode` would refuse within the same `Limits`, so an app
+  never writes a bundle its readers refuse and paste their fallback flavour instead: `Error::Limit` for a count (taken
+  from the payload before it is serialised, through the counting `decode` uses) or for `Limits::decoded_bytes` (the
+  serialised `objects.json` read back through `decode`'s counting reader), and `Error::Bundle` for the bundle limits.
+  A copying app passes `Limits::DEFAULT` and leaves the flavour out when encoding fails. craft-document-bundle's
+  `write_within` writes a bundle and refuses one that `read_with_limits` would refuse within the given `ReadLimits`:
+  metadata or a document over the JSON limit, a compressed asset over its limit or too many members, before anything
+  is compressed, and members that expand past the archive's size plus the expansion limit, once it is written.
+- A later minor version decodes: unknown fields are skipped, and `decode` applies the fallback rule, so apps never see an
+  unknown value. A node with a requirement the crate doesn't know (`requires` on the node), an unknown value in its own
+  fields or its story, or an image that is neither PNG nor JPEG is replaced by its fallback (a group of its nodes, or an
+  image of the rendered PNG); without one, unknown values take their documented defaults and unknown kinds are left out.
+  A story's frames go together: when one is replaced by its fallback or left out, those with a usable fallback become
+  their fallbacks and the rest are left out, so the text never starts over in a later frame.
+  An unknown requirement in the header refuses the payload. `decode` returns `Decoded { payload, report }`, and the
+  `Report` lists each replaced or defaulted feature, with at most 64 unknown names; apps add what their conversion
+  drops.
+- The enums that later minor versions grow are `#[non_exhaustive]`; structs are built with their constructors or
+  `..Default::default()`.
+- `encode` and `decode` refuse a rendered fallback whose transform times its node's transform is not finite.
+  craft-document-bundle's reading refuses a bundle with more than one member for the same asset id.
+- `encode` refuses a node with requirements and no fallback, a fallback node with requirements, a fallback or text, and
+  a gradient whose stops mix colour spaces. `KNOWN_REQUIREMENTS` lists the requirement names the crate understands
+  (none in 1.0).
+- Paths use the crate's own subpath, anchor and fill-rule types, with the shape of craft-geom's `PathData` and `From`
+  conversions to and from craft-geom's types. Group `clip` is a mode (`none`, `outline`), arrowheads have a `scale`,
+  gradients an optional `transform`, and on-path text a `flip`. The meanings fixed for every 1.x version are documented
+  on the types they concern.
+- `fixtures` has sample payloads, and `fixtures/v1.0-sample.craftobjects` is the version 1.0 sample a test decodes.
+
+### craft-ui-contract, craft-pages: Select All in a list keeps the lead, and a page list can leave it to the app
+
+- Select All on a focused multi-select collection keeps the lead on its row when that row is in the new selection:
+  the `SelectionChange::Set` it reports lists the shown rows in display order with the lead's key moved last, since
+  `Set` makes its last key the lead. A click on a row followed by Cmd/Ctrl+A leaves that row current, as in Finder and
+  the Adobe panels; before, the last row became the lead. Select All came to collections in craft-libs#7965.
+- `PageList::select_all(false)` leaves Select All to the app's commands, as `CollectionProps::select_all` does for any
+  collection: an app whose Select All selects the art outside the artboard tool sets it from its tool.
+
+### craft-audio: check a WAV file from its header alone
+
+- `wav_range::probe_header(source)` reads a RIFF/WAVE header without loading sample data: the file header, chunk headers
+  up to the first `data` chunk, and at most 40 bytes of each `fmt ` chunk. The `WavHeader` it returns gives the format
+  tag, the extensible sub-format GUID, channels, rate, container bits, the data offset, the declared data length and
+  the data the file actually holds, and whether the file is integer PCM: tag 1, or `WAVE_FORMAT_EXTENSIBLE` with the
+  whole PCM sub-format GUID (`wav_range::SUBTYPE_PCM`), not only its first two bytes.
+- Chunks are padded to even sizes. Malformed input is an `AudioError::Malformed`: a `fmt ` chunk shorter than 16 bytes
+  or running past the end of the file (reported as truncated), `data` before any `fmt `, a zero channel count or rate,
+  a zero sample size in an uncompressed format (compressed formats such as MPEG audio may write zero), and no `data`
+  within `wav_range::MAX_HEADER_CHUNKS` (4096) chunks. RF64 and RIFX are refused; `WavRange` still reads RF64.
+- `WavHeader::frames()` and `frame_bytes()` are `None` for block-compressed formats such as ADPCM, whose frame count
+  the header alone does not give; integer PCM and float (tag 3, or extensible with `SUBTYPE_IEEE_FLOAT`) have them.
+  When `fmt ` repeats, these follow the last one, while `integer_pcm` holds only if every one was integer PCM.
+- `probe_header_with(source, ProbeOptions::integer_pcm_only())` refuses at the first `fmt ` chunk that is not integer
+  PCM, instead of walking on to `data`.
+
+### craft-scraft-format: a basic folder track kind
+
+- `TrackKind::BasicFolder`: a folder that groups tracks with no audio path (no bus, fader, inserts, sends or meter).
+  New `TrackKind::is_folder()` is true for both folder kinds; `Track::is_folder()` uses it (craft-libs#7265).
+- A session holding a basic folder declares `format_version` 4, so readers up to v3 refuse it with
+  `SessionError::Version`. Existing v1 through v3 requirements are unchanged for sessions without a basic folder.
+- Breaking: `TrackKind` gains a variant, so exhaustive matches on it need an arm, and `TrackKind::ALL` changes type
+  from `[TrackKind; 8]` to `[TrackKind; 9]`. `Track::is_folder()` is now also true for a basic folder, so a caller
+  that took it to mean a routing folder (one with a bus) must check `kind == TrackKind::Folder`. Affected app:
+  SoundCraft (one exhaustive match in `crates/ui-egui/src/mix_window.rs`; `TrackKind::ALL` feeds its New Tracks
+  dialog).
+
+### craft-ui-contract: a dialog's OS window is owned by the window it was opened from
+
+- A dialog shown in its own OS window names the viewport it was opened from as its owner (egui
+  `ViewportBuilder::with_owner`), and an app-modal one asks for `with_modal`. On Windows the dialog stays
+  above that window, minimizes with it and has no taskbar or Alt-Tab entry of its own, and an app-modal
+  dialog disables the window while it is shown. Other platforms are unchanged.
+
+### craft-draw: a drag with a path tool keeps the cursor of its press
+
+- `BezierOverlay` shows the cursor chosen at a press on an anchor, a handle or a segment until the press ends. Pressing
+  or releasing Alt or Ctrl/Cmd during such a drag no longer changes it, as the drag itself does not change; after the
+  release it follows the keys again. The cursor of a press on the empty canvas or a marquee still follows the keys.
+
+### craft-draw: Pulled String Mode disables the catch-up options
+
+- In `PaintBar`'s smoothing options, Stroke Catch-up and Catch-up on Stroke End are disabled while Pulled String Mode is
+  on, since neither has an effect there. They keep their values and check marks (photocraft#13163).
+
+### craft-draw: a units menu for each length field of the transform fields
+
+- `TransformFields::length_units` gives X, Y, W and H each a units menu on a right click, the Menu key or Shift+F10; the
+  pick and its field come back in `TransformFieldsOutput::length_unit_picked`. An empty list opens no menu, not even the
+  edit menu, for fields that only read for now. Without it `size_units` and `unit_picked` work as before, except that an
+  empty `size_units` list now opens no menu either; with both set it replaces the W and H menu of `size_units`, and
+  `unit_picked` reports no W or H pick.
+- `TransformFields::pixels_per_inch` sets the resolution a length typed in another unit converts through. Without it the
+  X ruler's unit still implies it, which is 72 for a ruler in pixels.
+
+### craft-draw: a placement menu for Free Transform, and a menu that opens upward
+
+- New `TransformSession::placement_menu` and `has_placement_menu`, off by default, so existing sessions keep the mode
+  menu. With it on, the box's right-click menu lists Place, Cancel, the modes without Free Transform, Rotate Object,
+  the rotations, Warp with its split rows, Convert Warp Anchor Point, Toggle Guides and the flips, greyed by phase, and
+  opens upward from the pointer. Place reports the new `ApplyBy::Menu` and Cancel a discard, so the app commits or
+  discards as for Enter and Escape. New `TransformChoice` variants and `TransformMenuWords` rows for the new entries
+  (storytold/photocraft#16732).
+- `craft-ui-widgets`: new `Menu::side`, so a menu can prefer to hang above its anchor; a right-click menu with
+  `Side::Above` has its bottom edge flush at the pointer, and opens below only when that side alone holds it. Menus
+  keep opening below by default.
+
+### craft-gcode
+
+- `Writer::scan_line` writes one scan line of a sweep or raster pass: a rapid start followed by
+  feed moves (`ScanMove`), repeated once per pass. Rapids are always dark, every feed move carries
+  its own `S` and `F` words, and a feed move at power 0 keeps the head at speed with the laser off
+  for overscan. A line that is refused leaves the program unchanged.
+- `Writer::new`, `Writer::bare`, `Writer::set_feed` and `Settings::validate` now refuse a feed rate too
+  large to write to three decimals (about 1.8e305 mm/min and up). It used to be accepted and written
+  as `Finf`, which is not a valid program.
+
+### craft-font-manager: the font list takes the room of the hidden class column
+
+- In `FontPicker`'s `Toolbar` layout, hiding the class column with its toolbar toggle widens the list's name column by
+  the room the class column took, so the list fills the menu instead of leaving an empty area beside it. The menu keeps
+  its edges, and showing the classes again puts the list back (storytold/photocraft#10086).
+
+### craft-font-manager: the font list can show the interface language's fonts first
+
+- New `FontPickerSettings::language_fonts_first`, off by default, so existing pickers list as before. With it on, the
+  browse list (nothing typed, no filter on) shows the families that cover the interface language's script as a group
+  under the recents, then every family as before; the arrows and the wheel on the closed field step through the
+  families as before. New `FontScript::of_language` names that script for a language code (Chinese, Japanese, Korean,
+  Thai and the Indic scripts the picker reads); a language written in Latin has none, so its list is unchanged. New
+  `FamilyRow::language_group` marks the group's rows for apps that draw their own list (storytold/photocraft#15305).
+
+### craft-font-manager and craft-font-catalog: samples of very large font files
+
+- The font picker and the panel draw a sample in a face whose file is larger than 8 MiB from a cut of the face that
+  holds only the sample's characters, so a CJK collection of hundreds of megabytes costs the registry a few kilobytes
+  per sample. A cut reads only the face's own tables into memory, on the registry's background loader, and drops them
+  once it is made. A new sample whose characters the face's last ready cut holds is drawn from that cut at once, and
+  while the cut for a sample with other characters loads the face keeps drawing the text it drew before, so typing a
+  sample never blanks it (the face remembers its last cut in the context's new `FacesCx::faces_state`). The cuts are
+  made with `craft-font-subset` (HarfBuzz, compiled from C++), which craft-font-manager builds only with its new
+  `subset` feature (facade: `font-manager-subset`); `ui` does not turn it on. On the web and in builds without
+  `subset`, faces of files up to 48 MiB are drawn whole and larger ones are not drawn (storytold/craft-libs#9484).
+  A sample whose face can't be drawn, in the panel's cards and style rows and in the picker's rows and preview, shows
+  "Unavailable" in its band and carries it as its accessible description; the picker's preview also announces "Preview
+  of {family} unavailable" once while its list is open. A sample's band is at least a caption line high.
+  On the picker's selected row the sample and its "Unavailable" note are drawn in the selected row's text color
+  (`text.on_selected`, or `text.on_accent` under `ChosenOption::Accent`) instead of `text.normal`. With
+  `samples_on_white` on, they stay black on the white paper, which a host face row's sample now also gets.
+  A picker row with a sample is at least the caption line high (`typography.caption.line_height`), so the
+  "Unavailable" note is not clipped in sizes whose caption line is taller than the row. Rows that already hold the
+  caption line keep their height.
+- A face's registry key carries its file's revision, so a font file saved again is drawn from its new contents once
+  the catalog has read it again.
+- New `Catalog::load_single`: a face as a single font in bytes of its own. For a face of a file it reads only the
+  face's table directory and tables, at most 512 MiB, without waiting on a FIFO, and refuses a file that
+  changes meanwhile; a suitcase font's face and a face added as bytes load as `Catalog::load` loads them. New
+  `read_single_face` does the same for a font file and face index the catalog doesn't list. New
+  `FaceInfo::file_revision`: a number that changes when the face's file is saved again.
+
+### craft-scraft-format: default group attributes
+
+- `Session::group_attribute_defaults: Option<Vec<String>>`: the attributes a new mix group links. `None` is the app's
+  built-in set. `Group::use_defaults: bool`: the group links those defaults and follows them when they change
+  (storytold/soundcraft#2230). In memory a following group's `attributes` is left as it was and may be out of date.
+  When the session defaults are set, every writer saves a following group with them as its `attributes`, whatever
+  its own list held, so the file lists what each group links; with `None` the group's own list is written. Defaults
+  read from a file are cut to at most 64 distinct names of at most 256 characters each.
+- Both are skipped when unset (`None`, `false`), so a session that uses neither saves exactly as before and keeps
+  declaring 1, 2 with an instrument route, or 3 with MXF or external media. A session using either new field declares `format_version` 5
+  (`Session::FORMAT_VERSION` is now 5; v4 is the basic folder track kind), so readers up to v4 refuse it with `SessionError::Version` instead of opening
+  it and dropping the fields on their next save.
+- Breaking: `Group` and `Session` gain public fields, so struct literals and exhaustive destructuring patterns of
+  them need the new field. Affected app: SoundCraft (a `Group` literal in `crates/engine/src/cmd/track.rs`, and an
+  exhaustive `Session` pattern in `crates/engine/src/dirty.rs`). There is no additive form: the file is these
+  structs' serde form, so new saved data needs a new field, and marking them `#[non_exhaustive]` instead would break
+  every struct literal outside this crate too.
+
+### craft-ui-canvas: a raster display that samples without filtering
+
+- New `RasterDisplay::unfiltered`, off by default, so existing displays are unchanged. With it on, a source picture's
+  textures are sampled nearest when shrunk as well as when magnified, at any zoom, with no mip levels: zoomed out,
+  each screen pixel shows one document pixel instead of an average, so a black-and-white threshold preview stays black
+  and white. This holds for a document no larger than the texture side; for a larger one the base texture is reduced,
+  a screen pixel shows one texel, and the source chooses what that texel holds for its block of document pixels, so
+  the preview stays black and white there only if the source does not average when it reads at the reduced factor.
+  Turning it on or off reads the textures again once (storytold/photocraft#9831).
+
+### craft-psd: stricter 1-bit plane and layer RGBA conversion
+
+- `unpack_bits` and `plane_to_u8` at depth 1 now return `PsdError::Invalid` when the packed data is
+  shorter than the plane's rectangle (it used to be padded with black), and `PsdError::LimitExceeded`
+  when the expanded plane is over `MAX_DECODED_BYTES`, before allocating.
+- `Layer::user_mask` checks the packed source and the 8-bit output against `MAX_DECODED_BYTES`
+  before decoding.
+- Observable stricter rejection in the same change: `Layer::rgba8` returns `PsdError::Invalid` for
+  a record with a non-empty rectangle and no colour or transparency channel, which used to
+  convert to an opaque image (black for RGB, white for CMYK). An empty record still converts to
+  an empty image.
+
+### craft-flow and craft-html
+
+- A text highlight is now a highlight rather than a background colour. `craft_flow::Fmt` gains a
+  `highlight` field, and `craft_flow::FlowOpts` a `highlights` flag for the formats that have a
+  highlight of their own. The HTML importer reads `<mark>` as a highlight, and the HTML exporter
+  writes a highlight as the `<mark>` that means one, so it survives an HTML round trip. A `<mark>`
+  whose own background is a highlighter colour imports as that highlight, so colours other than
+  yellow survive the round trip too. The other formats keep writing the colour as a background, as
+  before.
+- Breaking: `craft_flow::Fmt` and `craft_flow::FlowOpts` gain public fields, so a consumer that
+  names every field of either no longer compiles. This needs a minor release (0.1.x to 0.2.0); see
+  [the versioning policy](docs/versioning.md).
+
+### craft-develop: a Highlights/Shadows detail radius that follows a wide source's pixel scale
+
+- New `local::base_detail_radius_capped(px_per_long, short_over_long)` and `local::BASE_DETAIL_ASPECT_MAX` (1.5):
+  the median radius of the Highlights/Shadows base with the long edge counted at most 1.5 short edges. A 14400 × 3600
+  panorama gets 8 px at full size instead of 22, as a 4:3 frame at the same pixel scale gets 7, so sky in dips of a
+  dark ridge narrower than about 45 px no longer takes the rock's base, which Highlights turned into light notches with
+  straight edges. 3:2, 4:3 and square sources get `base_detail_radius` unchanged. It is opt-in: `plane_sigmas` and
+  `tone_base_detail` are unchanged, so existing edits render as before until a consumer takes it under a new rendering
+  process.
+
+### craft-ui-contract, craft-behavior, craft-table, craft-text: text composed through an input method replaces the selection
+
+- Text composed over a selection is shown in the selection's place from its first character on, in every text and number
+  field and in an open `CellGrid` cell. The selected text used to stay beside it until the commit, and leaving the field
+  while composing kept both: 7 composed over a selected 10 gave 710.
+- A cancelled composition leaves the selected text deleted, as in egui's `TextEdit`. The app's value changes once, when
+  the composition ends, unless the input method deletes text around it before that.
+- The composed text is kept as typed when a composition ends without a commit: by a press in the field or elsewhere, by
+  Select All, Cut, Paste or Delete, and by the window losing the focus. A press on another cell commits the text composed
+  in the open one, which used to be lost, and a commit the input method still sends no longer opens that other cell. A
+  selection an assistive technology set in the shown text meanwhile stays on its characters, unless the app has put
+  another value in since.
+- A caret move or a selection in an open `CellGrid` cell ends the composition, its text kept as typed, as in the text
+  editor of craft-text. So does an arrow or page key that leaves the cell; a commit the input method still sends no
+  longer goes into the next cell. In a formula an arrow while composing counts the composing text as typed: after `=7`
+  it points at no cell, after `=1+` it does.
+- `EditorInput::EndComposition` is new: the window lost the focus, so an editor keeps the marked text it shows as typed
+  text, and does nothing when it shows none. The text editor of craft-text and the open cell do so; Wayland used to
+  delete the composed text there. An editor of your own that draws composing text handles it too, or the text is lost:
+  no commit follows. An editor that has reported none (neither `EditorState::marked` nor `composing`), as `NotesEditor`
+  and a canvas's editor part that shows no composing text, gets the text as a commit and has nothing to change. A
+  platform that clears the composing text before it reports the lost focus still cancels the composition.
+- A number field with a text of its own for rest (`NumberField::format`) puts text composed as the focus leaves into its
+  number. It used to go into the text for rest, which is no number, and was lost.
+- A `MemoView` with the focus in it runs in the pass in which the window loses the focus.
+- Composing text is no undo step; a composition that rested for a second used to leave one. The text typed just before
+  it is a step of its own. Undo while text is composed in a text or number field takes back that composition alone, and
+  Redo does nothing; neither runs the app's own command.
+- A field that turns read-only while text is composed in it shows its value again, without the composing text, also when
+  the focus has just left it.
+
+### craft-ui-widgets
+
+- `Select::mixed_label` sets the word a select shows while its value is mixed; without it the select keeps the
+  pickers' "Mixed". A mixed select now reads that word as its accessible value instead of an empty one.
+
+### craft-text
+
+- `CharacterControls::language_mixed_label` sets the word the Language select shows, and reads as its value, while
+  the selected text mixes languages; the other selects keep theirs.
+
+### craft-platform: an app that goes back to the system's mode shows the mode the system has now
+
+- On macOS and Windows `Watcher` reads the system's light or dark mode once a second, and `Watcher::current()` and
+  `SystemReader::read()` answer it. The mode used to come from the window alone, which reports no change while the app
+  fixes it to light or dark: an app that went back to System could show the mode from before.
+- A change that `SystemReader::report_theme` tells still counts at once, and stands until the next read.
+
+### craft-platform: `owner_only::runs_at_high_integrity` reads the process token
+
+- On Windows it reads the integrity level from the process's access token. Before, it started `whoami` and waited for
+  it for up to 10 seconds, and answered `false` when that did not finish. An app can now call it on its UI thread.
+- `owner_only::TOOL_LIMIT`, the time limit of the tools the module ran, is removed: it runs none.
+
+### craft-platform: a text paste on macOS and Linux no longer waits for the clipboard's owner on the calling thread
+
+- `SystemClipboard`'s `read_later`, `try_read_later` and `try_read_later_with_text` leave text and HTML to their
+  closure on macOS, Linux and the BSDs, as they do the other types. Before, the call itself read them, and an X11
+  owner that did not answer held it for 2 seconds. On X11 the call now only asks the owner for its formats, which
+  takes at most 250 ms, plus the connection.
+- The closure reads what the clipboard holds when it runs. It gives `Ok(None)` when the text is gone by then, or when
+  an X11 owner that gave no list of its formats turns out to hold none. A clipboard nobody owns still gives no closure.
+- On X11, and on Wayland with a data-control protocol, a deferred text or HTML read keeps the 2-second limit of a read
+  now, and one that passes it is `ClipboardError::TimedOut`, as is every deferred text or HTML read after it until the
+  owner answers or the read ends. Two reads that are both inside the limit do not fail each other. Through
+  `wl_data_device` a deferred read has the 30 seconds of the other deferred types, and reads as nothing when the
+  source stops sending.
+
+### craft-platform: app-owned clipboard types and a copy with the app's snapshot
+
+- `clipboard::ClipFormat` names a format an app or the suite owns, with its MIME type, a macOS pasteboard type and a
+  Windows registered format name; `CRAFT_OBJECTS` is the suite's shared format for copied objects. `register` adds
+  one to a process-wide registry and `flavor` makes a flavour in it; reads and writes then go by MIME type through the
+  usual calls. `register` answers whether the format is registered: one with an empty, over-long or control-character
+  name, a name the crate or a platform uses for its own types, or a name another registered format has, in any letter
+  case, is refused and logged.
+- A registered format is an app type. `SystemClipboard` writes it as given, on macOS, Windows, Wayland and X11, beside
+  the copy's other flavours or alone, under the format's macOS and Windows names and its MIME type on Wayland and X11,
+  and reads it back by MIME type through `read`, `read_later`, `try_read_later`, `has` and `formats`. A flavour of a
+  MIME type that is neither registered nor one the crate names is left out of a system clipboard write. A deferred
+  read leaves an app type to the closure, as it does SVG and PDF. `formats` lists a registered format's native name as
+  its MIME type too. On Windows a read may give a few zero bytes past the bytes written.
+- `ClipboardLimits::app_bytes` (128 MiB) limits one app flavour: a write or copy leaves a larger one out and writes the
+  rest, as it leaves out a part that renders `None`; a write or copy whose flavours are all left out writes nothing
+  and is `TooLarge` when one of them was over the limit, else `NoFormat`. A read of a larger one fails with
+  `TooLarge`. A read of several types runs under the largest of their limits, and the flavour it gives is checked
+  against its own.
+- `ClipboardLimits` and `ClipboardError` are `#[non_exhaustive]` (breaking): outside craft-platform, start from
+  `ClipboardLimits::DEFAULT` and set the fields to change, and give a `match` on `ClipboardError` a wildcard arm.
+  `ClipboardError::TimedOut` is a read that waited past its deadline: an arboard read on Linux and the BSDs runs on a
+  worker thread with a time limit, so an X11 owner that never answers no longer stalls the caller.
+- `Clipboard::copy` writes a `ClipCopy`: the app's own snapshot of what was copied (`ClipCopy::local`, any
+  `Arc<dyn Any + Send + Sync>`) and its flavours, best first. A `CopyPart` is a `Flavor` now or a `Render` function
+  for a MIME type (`CopyPart::later`); `copy` renders each one when it writes the copy, in order, and leaves out one
+  that renders `None`. A copy whose parts all render `None` is `ClipboardError::NoFormat` and leaves the clipboard and
+  the earlier snapshot as they were; a copy with no parts empties the clipboard, as an empty `write` does. A fenced copy
+  renders and writes nothing; `Clipboard::is_synthetic` tells a caller that renders flavours itself to skip them. `write` and `write_image` are copies without a snapshot, so they drop an earlier one. A render
+  function must not use the same `Clipboard`.
+- `Clipboard::own_copy::<T>()` gives the snapshot back while the clipboard still holds that copy. On X11 the check
+  reads the first flavour written, and its text and HTML, and compares them with the copy; a read that times out
+  answers "not ours" for that paste and keeps the snapshot. On the OS clipboard, whose backend answers
+  `ClipboardBackend::process_wide` with its `ProcessWide` numbered writes, every `Clipboard` of the process shares the
+  snapshot of the latest copy, so paste in another window of the app takes it back; on any other backend it is the
+  `Clipboard`'s own. A backend wrapper forwards `process_wide` to share the snapshot.
+- `SystemClipboard` writes one owner token per process, and its record of the last write (the macOS change count,
+  whether the Windows owner marker was added, the Wayland and X11 marks) is the process's, so `owns` on any
+  `SystemClipboard` of the process answers for the last copy any of them wrote. Its writes are numbered in the order
+  they reach the clipboard (`ProcessWide::written_serial`), and `ProcessWide::holds_write` tells whether the
+  clipboard still holds a given write, so a later write of any window, or one made on the backend directly, retires
+  the shared snapshot, and `Clipboard::holds_ours` answers for the `Clipboard`'s own last write.
+
+### craft-ui-contract: a clipboard copy with the app's snapshot
+
+- `ClipboardHandle::copy(local, items)` copies `items` with the app's snapshot, and `ClipboardHandle::own_copy::<T>()`
+  gives it back while the clipboard holds that copy (`craft_platform::clipboard::Clipboard::own_copy`). `offer` is a
+  copy without a snapshot. A measuring run records the effect as `clipboard::copy`.
+- `ClipItem::Later` (`ClipItem::later(mime, render)`) is an item whose bytes `render` makes when `copy` runs, before
+  it takes the installed clipboard, so `render` may use the clipboard handle. A copy whose items all render `None` is
+  `ClipboardError::NoFormat`, as in `Clipboard::copy`.
+
+### craft-platform: a system clipboard copy carries every flavour
+
+- `SystemClipboard::write` puts every flavour it has a format for on the clipboard as one offer, in the caller's
+  order, so a copy of text and a bitmap keeps both. macOS gets one pasteboard item with text, HTML, RTF, MathML, SVG,
+  PDF, the PNG and a TIFF of the pixels; Windows one opening of the clipboard with `CF_UNICODETEXT`, CF_HTML, RTF,
+  MathML, SVG, `PNG`, `CF_DIBV5`, the opaque `CF_DIB`, `CF_HDROP` and the owner marker; Wayland and X11 one offer of
+  every part, the text under every plain-text name on Wayland and its UTF-8 names on X11. Copied files go in the same
+  offer as the rest: as file URL items beside the macOS item, as `CF_HDROP` on Windows, and on Wayland with GNOME
+  Files' list and the owner marker.
+- The index a write reports is the first of the caller's flavours written, and a PNG with no decoder to read it is
+  offered as its bytes. A flavour with no bytes is not offered (empty text is).
+- On Wayland and X11 a copy with HTML, RTF or MathML and no text offers that markup under the plain-text names too;
+  RTF and MathML go under them only when the copy has no bitmap and no HTML. Text, HTML and MathML that aren't UTF-8
+  are offered with replacement characters, as on macOS and Windows.
+- Windows writes and reads PDF (`Portable Document Format` and `application/pdf`) and enhanced metafiles
+  (`CF_ENHMETAFILE`, as `image/emf`); every format is prepared before the clipboard is emptied, so a write with nothing
+  that can be set leaves the clipboard as it was. `ClipboardSession` keeps the clipboard open across several reads on
+  one thread. macOS reads a PDF from Apple's own PDF type too, and declares UTF-8 in the HTML it writes.
+- Copied file paths go on the clipboard as given, made absolute, so a copied symbolic link pastes as the link; X11
+  serves them resolved. A Windows network path goes in a URI list as `file://server/share/f` and reads back as the
+  same path. GNOME Files' list ends its lines with a line feed alone.
+
+### craft-wayland: a clipboard read ends at the caller's deadline (breaking)
+
+- `WaylandClipboard::read(mime, limit, end)` gives up at `end`: a transfer not finished by then is
+  `ReadError::Failed`. A caller that reads several types gives each the same `end`, so an owner that stalls costs the
+  whole read once rather than 5 seconds per type.
+- `clipboard::read_pipe(pipe, limit, end, stall)` reads an offer's pipe until its writer closes it, at most `limit`
+  bytes, and gives `Ok(None)` when the writer sends nothing for `stall` or hasn't closed the pipe by `end`.
+  `clipboard::READ_STALL_TIMEOUT` (2 s) is the stall time the crate's own reads use. craft-platform reads
+  `data-control` offers through it.
+- Breaking: `read` takes the third argument. A caller that wants the earlier limit passes
+  `Instant::now() + Duration::from_secs(5)`.
+
+### craft-shx: the box AutoCAD lays a shape out by (breaking)
+
+- `Glyph::extent` is the box AutoCAD measures an SHX shape by when it wraps and justifies MTEXT, `None` for a shape that
+  draws nothing, and `Glyph::extent_points` the points it is the box of, so slanted text can be measured by those points
+  slanted. Line runs count as drawn and pen-up moves do not; an arc counts as the box of its chord and the chord moved by
+  the arc's sagitta, and an arc longer than a half turn is measured in equal pieces of at most a half turn
+  (storytold/cadcraft#3010). Strokes and advances do not change. A glyph whose extent points would pass the per-glyph
+  point budget is not drawn, as for its strokes.
+- Breaking: `Glyph` has the two new fields and is `#[non_exhaustive]`, so later fields do not break callers again.
+  Outside craft-shx, build one with `Glyph::default()` and set its fields, and destructure it with `..`. CADCraft only
+  reads the fields; no other crate here uses craft-shx.
+
+### craft-imaging, craft-ui-widgets: the Blend If black and white handles pass each other
+
+- `BlendIfBar` moves its black and white handles over 0 to 255 each, whatever the level of the other one
+  (storytold/photocraft#23998). Only the two halves of one handle stay ordered. `BlendIfRange::ordered` orders each
+  pair on its own, so a range may have its black handle above its white one.
+- A `ThumbRow` with several `Order::Free` split thumbs presses the one nearest the pointer. Where two share a place
+  they draw on one side of the tip each, and a press takes the one on its side.
+
+### Breaking change for Wasm embedders — browser clocks and locale
+
+On `wasm32-unknown-unknown`, clock and locale services previously pulled in JavaScript
+even for standalone engines. Browser embedders using these services now need the `js`
+feature on `craft` or the relevant direct dependency (`craft-platform`, `craft-host`,
+`craft-i18n`). `craft/platform-browser`, `craft-platform/browser` and the Wasm UI contract
+already enable it. Cargo combines features from every dependency path. Making `js` a
+default on the shared crates would let an indirect dependency re-enable browser imports
+even when the embedding binary disables defaults.
+
+- Without `js`, elapsed time stays zero and logs read the Unix epoch. A scheduled autosave
+  never comes due from that clock. Use `Autosave::autosave_now` to request a save explicitly.
+  `Autosave::due` and `Autosave::deadline` now take or return `craft_host::time::Instant`,
+  and `logs::timestamp` takes `craft_host::time::SystemTime`. With `js`, these remain the
+  original `web_time` types. Standalone callers should use the Craft types.
+- VectorCraft's web editor and CadCraft's web UI reach the browser feature through
+  `craft-ui-contract`. AniCraft's web autosave uses its own timer. Check non-UI binaries
+  separately when updating the pin, especially workers built without the editor.
+- Standalone Wasm defaults to English and UTC. WASI keeps its system clocks, but no longer
+  selects the JavaScript locale provider by default. Enabling `js` also selects that provider
+  on WASI and requires a JavaScript host for locale lookup. Native behavior is unchanged.
+
+### craft-layers: the app chooses which layers take a Smart Filter drop
+
+- New `LayerTree::accepts_filter_drop(transfer)`, given the `RowTransfer` a drop of Smart Filter rows onto another
+  layer would report. Its default keeps the rule the panel had, that only a smart object takes them, so existing apps
+  are unchanged. An app whose drop converts the target to a smart object first answers `true` for the layers it can
+  convert, and the panel then shows the drop marker there and reports the `LayerDrop::Transfer`
+  (storytold/photocraft#12810). `takes_smart_filters(to)` stays, and the default of `accepts_filter_drop` asks it.
+- Smart Filter rows released on the top half of their own layer's row now stay on that layer. That half means the gap
+  above the row, which handed them to the layer above when it took them.
+
+### craft-layers: the app rules on where a layer move lands
+
+- New `LayerTree::accepts_layer_move(movement)`, given the `LayerMove` a drop of layers would report: the target layer
+  and the side of it. Its default takes every move, so existing apps are unchanged. `accepts_drop` gets a position among
+  the displayed rows, which counts open groups' layers and effects rows; an app that keeps a layer in place, such as a
+  Background at the bottom, asks here instead. A refused move shows no marker and no canvas preview and reports no drop;
+  the stacking commands (`LayersPanelCommands::event`) make none either (storytold/photocraft#27083).
+- The stacking commands name a place as a drag does (`LayerMove`): `Into` a group at its first slot, `After` a
+  layer whose effects or Smart Filter rows show above the place, else `Before` the next sibling, else `After` the last
+  one. They used to report `After` the layer passed on the way down.
+- `LayerPosition` is `PlainData`.
+
+### craft-layers: an app's hint on a layer row's lock
+
+- New `LayerInfo::lock_hint`, `None` by default, so existing rows are unchanged. With a text, the row's lock indicator
+  is named "Unlock {row}: {hint}" (new word `layersPanel.unlockHint`) for screen readers and its tooltip, so an app can
+  say what a partial lock means: PhotoCraft's Background, whose pixels can still be painted and whose lock converts it
+  to a normal layer (storytold/photocraft#6740). An empty hint keeps the plain "Unlock {row}".
+
+### craft-i18n: upper case that keeps Georgian as written
+
+- New `to_display_upper`, `str::to_uppercase` with Georgian left as written, and `Folder::to_upper` uses it. Unicode maps
+  Georgian Mkhedruli to Mtavruli, a display style that many Georgian fonts lack and draw as boxes. Section captions
+  (`TypeRole::SectionCaption`), overline and band section headings (`craft-ui-panels`, `craft-ui-contract`) and the
+  dock switcher's capitals use it, so a Georgian heading stays as written while other scripts become capitals.
+
+### craft-imaging: the Layer Style host names and picks the Blend If entries
+
+- New `LayerStyleDialog::blend_if_entries` and `HostedLayerStyle::blend_if_entries`, beside `blend_if_names` (one
+  name per entry, unchanged), which they take the place of when both are given: the Blend If entries the select
+  lists, as `Entry<usize>`s whose value is the entry's `BlendIf::channel`, shown as given ("Gray", "Red", "Green",
+  "Blue"). An entry of the style that none of them names is left out of the list and keeps its ranges, so a Lab host
+  can list Lightness, a and b without Gray; when the draft's `blend_if_channel` is not listed, the page shows the first
+  listed entry. The Channels check boxes keep the channel names. Without it nothing changes
+  (storytold/photocraft#14858).
+
+### craft-behavior, craft-ui-widgets, craft-text: an invalid Character size entry is reported
+
+- `NumberCodec::strict_decimal` and `NumberField::strict_decimal`, off by default, read the locale's decimal mark
+  strictly: where it is `.` or `,`, the other one is never a digit-group mark, so "12.345" under a decimal comma is read
+  as the number in front of the mark and flagged as an entry with the other mark, instead of 12345, and with
+  `share_of_start` "12.345%" is no share but that flagged entry too. Other fields read as before.
+- `NumberOutput::invalid_entry` carries the range alert for such an entry, and for text that is no number in a strict
+  field that cancels a rejected Enter (`cancel_rejected_submit`), with the value the field keeps.
+- The Character panel's size field reads strictly under a decimal-comma locale, and
+  `CharacterControlsOutput::invalid_size` reports an invalid entry ("abc", "0.004", "12.345") on Enter, with no size
+  edit, so the host can show its invalid-entry alert (storytold/photocraft#17865). Under a decimal point the field
+  reads as before and reports nothing. There the field keeps typed sizes until they commit, so the valid start of an
+  invalid entry is not applied while it is typed; a scrub applies a valid typed size before it starts, and a preset
+  pick ends it. A host that reuses `CharacterControls` across selections must set `CharacterControls::edit_target`:
+  without it a size typed under a decimal comma and not yet committed can apply to the next selected text of the same
+  size. While the selection mixes sizes and the entry is no number, the report's `typed` and `kept` are NaN.
+- The scrub and preset behaviour above is in shared code, so it also holds for every other `NumberField` with
+  `commit_typed(true)` (the Layers Opacity and Fill fields, the color picker's channel fields, `SliderField` with
+  `commit_typed`): a drag that starts on a scrub source, such as the side label of a field with `scrub_by_label()`,
+  first applies a valid typed but uncommitted value as its own edit, so the scrub steps from it and not from the
+  applied value, and a preset pick ends a typed but uncommitted entry. Fields without `commit_typed` are unchanged.
+
+### craft-ui-contract: a layer that resizes by its corners only
+
+- New `Resize::corners_only` field and `Overlay::resize_corners_only`, off by default, so existing layers are
+  unchanged. With it on, only the corner grips of the resize edges stand: a popover with `RIGHT` and `BOTTOM` resizes
+  by its bottom right corner and not by either edge. Keyboard Size mode still moves the edges
+  (storytold/photocraft#19786).
+
+### craft-behavior: the page-switch keys belong to collections of pages
+
+- Cmd+Shift+] and Cmd+Shift+[ on macOS, and Ctrl+Page Down and Ctrl+Page Up elsewhere, switch pages only while a
+  collection of pages (`KeyRole::pages`, such as a tab strip) has the focus. Before, any focused control took them and
+  nothing happened; now they reach the app's shortcuts (storytold/vectorcraft#12844).
+- The keys a control does use are unchanged: Ctrl+Page Up and Ctrl+Page Down still scroll a document canvas sideways,
+  and a collection reordered by the stacking keys still moves its items on Cmd+Shift+] and Cmd+Shift+[.
+
+### craft-behavior, craft-ui-widgets, craft-ui-patterns, craft-layers: number fields that refuse a typed letter
+
+- `NumberCodec::refuse_letters_but_units()` refuses a typed or pasted letter as `refuse_letters()` does, but keeps the
+  characters of the reader's unit spellings and spaces, so "12 cm" still types while `q` never reaches the text.
+  `Reader::spells_unit_with(c)` tells whether a registered unit spelling has the character.
+- A `NumberField` whose codec refuses letters takes a refused key out before it reaches the text, so it neither
+  replaces the selection nor moves the caret (`TextOptions::refuse_keys`).
+- `UnitSelect::refuse_letters(true)` turns this on for the number field. Image Size's Width, Height and Resolution use
+  it; Canvas Size does not.
+- The Layers panel's Opacity and Fill fields refuse a typed letter (photocraft#19862). Typed arithmetic still reads.
+
+### craft-ui-widgets: semibold document tab titles can use the regular-width face
+
+- `TabTitleWidth`, an env value an app sets at its root, picks the face of a standard-size document tab's title under
+  `DocumentTabLook::Semibold`. The default, `Condensed`, keeps the tab-title family's condensed face where the font
+  stack has it. `Regular` draws the title and its `*` in the label's semibold face at the label's size, and the strip
+  widens the tabs to fit. An app can offer it as a preference. Large tabs and the other document tab looks are
+  unaffected.
+
+### egui pin on egui's next branch; right-to-left menus align their items to the right
+
+- Repinned egui at `58dd45e6ca9dad66a23207499769e4b8c76fbee0`, the merge of storytold/egui#127 into egui's `next`
+  branch, matching `craft::egui_fork::REV`. The previous pin, `2d57eb58`, was the head of #127's branch and is in this
+  one. The new pin also brings storytold/egui#82: with `Style::right_to_left`, menus (`Popup::menu`, submenus, context
+  menus and combo box lists) align their items to the right and stay as wide as their contents, and a button's
+  `shortcut_text` goes to the left while `left_text` and `right_text` keep their sides. Left-to-right menus are
+  unchanged. storytold/egui#128 changes only documentation comments. The winit pin does not change.
+
+### Font tags that break the OpenType tag rules no longer panic
+
+- Repinned egui at `2d57eb587d2aca5d58b965ff48a5a59e435f08cf` (storytold/egui#127), matching
+  `craft::egui_fork::REV`. A document face or a run whose variation coordinates carry an axis tag that breaks the
+  OpenType tag rules, such as an `fvar` tag that starts with a space, is laid out instead of panicking with "Invalid
+  variation axis tag" (`FaceBytes::coords`, `DocRun::coords`). The tag keeps its bytes, so it still sets the face's
+  axis with the same tag. The same holds for OpenType feature tags given as bytes. The winit pin does not change.
+
+### A floating window answers a screenshot request
+
+- Repinned egui at `2bb73d8a200c75634e547460124e6ed1b280547f`, matching
+  `craft::egui_fork::REV`. With the wgpu renderer, a `ViewportCommand::Screenshot` sent to an immediate viewport is
+  answered, also when its window is minimized or covered, and a request that no paint could answer stays queued for the
+  next one (storytold/egui#121). Before, such a request could go unanswered, and a screenshot of a floating panel
+  waited until it timed out. The glow renderer is unchanged, and `ui.screenshot` in craft-automation still reports a
+  minimized window as an error. The winit pin does not change.
+
+### craft-color, craft-media-source: one reading of the H.273 matrix and primaries codes
+
+- `Matrix::nearest_from_code` and `Primaries::nearest_from_code` give the value to decode a picture's ITU-T H.273
+  code with, and whether it only approximates the code, so that every reader decodes a file alike. Matrix code 10
+  (BT.2020 constant luminance) reads as `Matrix::Bt2020Ncl` and primaries code 11 (DCI-P3) as `Primaries::P3D65`,
+  both marked approximated. Every other code reads as `from_code` reads it, exactly. `Matrix::from_code` and
+  `Primaries::from_code` are unchanged (storytold/craft-libs#8488).
+- `compositor_frame` reads a picture's matrix and primaries codes with them. A picture tagged matrix 10 decodes with
+  the BT.2020 matrix, and one tagged primaries 11 is P3 D65; both took the defaults for the picture's size.
+
+### craft-ui-widgets, craft-color-ui: a stroke ring's color stays outside its open middle
+
+- A ring well (a `Swatch` with `stroke()`, a `PaintChip` or a `SwatchPair` well with `ring(true)`) is drawn on whole
+  physical pixels. No line of the ring's color shows inside the outline round the open middle, the band is as thick on
+  each side as on the others, and the color reaches the well's rounded corners. Each outline is the whole pixels
+  `stroke.thin` covers, so at scale 1.5 it is one pixel wide. Moving a well does not change the thickness of its band.
+- `RingWell::new(draw, well)` gives the well, the band and the open middle a ring is drawn with, and
+  `RingWell::hole_corners` the corners of the open middle. `ring_band(well)`, the band before it is rounded to whole
+  pixels, is deprecated: read `RingWell::new(draw, well).band`.
+
+### craft-ui-widgets, craft-color-ui: a mixed stroke well stays a ring
+
+- A ring well whose values differ (a `Swatch` with `stroke()`, a `PaintChip` or a `SwatchPair` well with `ring(true)`)
+  is drawn as a neutral ring with its mixed mark in the open middle. It used to be drawn as a filled well, so a mixed
+  Stroke looked the same as a mixed Fill.
+- `paint_mixed_ring` paints that ring for a host that paints its own wells.
+- The channel bar and the caption of a `Swatch` with `stroke()` are drawn over its ring, which used to cover the bar. The
+  caption takes the ink that reads on the surface behind the open middle, the ring widens to hold it there, and a mixed
+  ring shows it in place of its mark. The parts of a caption that cross the band, as in a ring of a fixed size, take the
+  ink that stands out from the band where the surface's ink does not read on it. The open middle ends at its rounded
+  corners.
+- The caption and corner marks of a `Swatch` with `stroke()` take the ink that reads on a translucent color over the
+  surface behind the well, and on the white of `MixedMark::QuestionOnWhite`.
+- On a `Swatch` with `CellMarks::transparent`, the caption, the mark of a mixed ring and the global, spot and inverted
+  marks take the ink that reads on the checker in its half, and in the other half the ink that reads there. They used to
+  take one ink for the whole well.
+- A toggle chip with a caption, which is a ring when off, takes a ring's width on and off.
+- A lone square `Swatch` is measured with its caption in capitals, as it is drawn, so a long caption is no longer cut.
+
+### craft-color-ui, craft-ui-panels: the Color panel keeps its size in a flyout
+
+- The Recent Colors of a `FillStroke` `ColorPanel` in a dock flyout take the panel's width. They took the width of one
+  chip, so each picked color added a row and made the flyout taller.
+- `ColorPanel::recent_room(chips)` keeps height for a full list of recent colors, so a panel sized by its content stays
+  as tall while colors are picked. `SwatchTable::room_for` and `SwatchPalette::room_for` do the same for a table of
+  swatches, and `SwatchRoom` takes the same room while the list is empty. Without them nothing is kept.
+- The Spectrum ramp of the `FillStroke` layout grows with its panel up to eight sides of its end boxes (160 points
+  compact), and the rows under it stay next to it. It took all the height its panel had. `Component::fill_most` sets
+  such a limit for any leaf that fills its body's height.
+- `PanelSpec::flyout_growth` limits how much taller than its body measures a panel's flyout may be made. A taller height
+  the user gave the group, or one saved, shows at the limit. A host gives the Color panel `ColorPanel::growth`.
+- A drag of a flyout's side edge no longer saves the height the flyout had. With block tabs (`PanelTabLook::Block`) a
+  flyout is as tall as its group: it was up to two item gaps taller, and each drag of its top or bottom edge saved the
+  extra height.
+
+### Minimized and covered floating windows are no longer painted
+
+- Repinned egui at `dab3e05b3ee4636814834c5d846e12ebcf133dc6`, the head of egui's `next` branch and
+  `craft::egui_fork::REV`. An immediate viewport whose window is minimized or fully covered still runs its pass, but is
+  not painted or presented until it is shown again (storytold/egui#118). Presenting to a minimized window is the likely
+  cause of WordCraft closing on 4th generation Intel graphics under Windows (storytold/wordcraft#10587). The winit pin
+  does not change.
+
+### craft-font-manager: the font menu keeps its size while it is open
+
+- `FontPicker`'s menu keeps its width and its height whatever the filters and the typed text leave in the list, so its
+  edges and the rows of the class column stay where they are. The name column has one width, and a longer name is cut
+  and shows whole in its row's tooltip. The list keeps room for as many rows as it holds with no filter on, up to what
+  fits in the window, also when few families or the empty list's text show. A window too narrow for the least name and
+  sample columns shows the names without their samples.
+- The line of the toolbar's filter summary, and in the `Chips` layout the line of the Show Similar chip, keep their
+  room while no filter is on, and the menu may be one line taller for it. A summary or a family name longer than the
+  menu is cut at its end.
+- The preview banner takes the menu's width instead of widening the menu to its sample.
+
+### craft-color-ui, craft-ui-widgets: CMYK and Grayscale percents with two decimals
+
+- `InkDecimals` sets how many decimals the C, M, Y, K and Gray channels show and take, app-wide.
+  `InkDecimals::Hundredths` shows up to two, without trailing zeros ("75", "74.6", "74.61"), and keeps a typed 12.34 in
+  the Color panel, the Color Picker dialog and the picker's two layouts. The default, `InkDecimals::Whole`, keeps whole
+  percents. An app opts in with `root.values.set(InkDecimals::Hundredths)`. The keys, the wheel and slider drags keep
+  their whole steps, and the RGB, HSB, Lab, OKLCH and opacity channels keep their own decimals.
+- `ChannelRule::in_scope(ui, model, channel)` gives a channel row an app builds itself the scope's choice, and
+  `ChannelRule::typed_decimals` sets the decimals of one row.
+- `SliderField::commit_typed` keeps typed numbers in the field until it commits. With `typed_decimals`, the slider's
+  accessible value text has the decimals the field shows ("36.1231"), where it was rounded to the step ("36"). A field
+  with a `number_codec`, `field_decimals`, `lengths` or `round_trip_f32` keeps the slider text it had.
+- `NumberField::whole_steps` and `SliderField::whole_steps` keep the number field's keys, step buttons and wheel on whole
+  steps where its decimals are finer than the step: Alt takes the plain step instead of a tenth, and a wheel notch lands
+  where the same arrow key does.
+
+### craft-ui-patterns: pictures before a choice row's options
+
+- `Param::option_pictures(aspect, paint)` draws a picture before the label of every option of a choice row, in the open
+  list and on the closed field, through `Select::picture`. `paint` gets the option's id. The pictures take the place
+  of the row's option icons. The options keep their labels as their accessible names, and the row stores the same ids.
+
+### craft-ui-canvas, craft-ui-contract: slim ruler strips, and a left ruler that keeps its numbers
+
+- `RulerStrip` sets how thick the canvas rulers' strips are, app-wide. `RulerStrip::Slim` makes them as thin as the
+  numbers and the short ticks allow (14 points compact, 15 comfortable), for a drawing canvas that shows no text or
+  page ruler along them. The default, `RulerStrip::Tall`, keeps the thickness the strips have (18 and 20 points). An app
+  opts in with `root.values.set(RulerStrip::Slim)`.
+- The left ruler keeps its stacked numbers where a shorter tick would run into one, as at many zooms with numbers of two
+  digits or more. The tick is shortened, or left out when a short one would run into the number too; before, the number
+  was left out. A number too long for its step stacks its characters closer, down to 0.8 of their size, and is left out
+  only where it still does not fit. The top ruler shortens the tick that a long number reaches in the same way.
+- `TickRank::length` gives the length of a tick of a rank in a strip of a given depth.
+
+### craft-ui-contract, craft-window: a menu over a floating panel shows above it
+
+- A menu, list, flyout or other popup of the main window or a document window that a palette-level window (a floating
+  panel) would cover is also shown in an OS window above the palettes, at the same place. The palettes under it stay
+  shown: they no longer hide while the popup is open. The popup's input, focus and keys stay in its own window, which
+  gets the pointer events of the one above the palettes. A tooltip of such a popup shows above it too. Where the app
+  cannot place a window (Wayland), or the window does not open, the palettes under a popup of the main window hide
+  as before. They still hide under a modal layer of the main window. While the app does not have the focus, the popup
+  shows in its own window alone. On Windows it also does while it fades.
+- A dialog in a window of its own opens hidden while a palette stands above the ordinary windows, and shows once the
+  palettes are lowered. Its window also comes in front of a palette that opens or is lowered after it.
+- `craft_window::native::Hits::activates` says whether a press activates the window (`WM_MOUSEACTIVATE`). It answers
+  `true` unless an implementation overrides it.
+
+### craft-ui-contract: redrawn Zoom, rotate and Hand pointers
+
+- `PaintedCursor::Zoom`, `Turn`, `Hand`, `Grabbing` and `RotateView` have new drawings: smooth outlines, a wider shaft
+  on the bent arrows, fanned fingers, and a fist with knuckles. Each shape has a halo of the same width and
+  opacity all round. In the `Turn`, `RotateView`, `Move`, `Resize` and `Skew` pointers the halo no longer crosses an
+  arrow between its shaft and its head, and it closes the tails of the Rotate View and skew arrows. The skew pointer is
+  no longer cut off at the edge of its cursor image. Under a theme with a thick `stroke.thin`, the arrows keep their heads
+  and the magnifier its plus or minus. Names, fields, hotspots and colors are unchanged, so every app
+  shows the new drawings with its next craft-libs update.
+
+### craft-ui-contract, craft-ui-panels: a dialog on a short screen keeps its buttons in reach
+
+- A ruled header with `HeaderRoom::Full`, as every dialog's title row has, keeps `HeaderRoom::Half`'s room when the
+  container's room cannot hold the header, the footer, the end region and a control row of the body (`size.control.md`),
+  or the body's own height when shorter, as shown, with the whole room. A body that scrolls, or a collection body that
+  scrolls itself, takes the room the header gave up, up to its content and any horizontal scrollbar lane. A capped
+  scroll view, including its horizontal bar, stays above the footer. On a short screen a dialog's buttons and a row of its
+  body come into view 1 `space.pad.dialog` sooner, as they did before dialogs took the whole room.
+- `BodyCx::header_room` gives the header hook the room the header keeps above and under its row this pass. The title
+  band of `DialogHeaderLook::Band` reads it, so the band still ends at the rule when the header gives up room.
+
+### craft-ui-panels: a panel's least width can follow its content
+
+- `PanelSpec::least_width_from_content` keeps the panel's group at least as wide as the group measures at its least
+  with the panel shown, padding included. `DockArea` measures it in each pass that runs the panel's group and applies
+  it to the splits, dock columns and floating windows that hold the panel from the next pass, on top of
+  `PanelSpec::limits`. A minimized group, a group the host's `group_view` shows and a `host_body` panel are not
+  measured, and a stepped column (one with steps and a valid `PanelSpec::grid`) keeps the widths of its steps.
+
+### craft-layers: a Selected filter type
+
+- `FilterBy::Selected`, after Smart Object in `FilterBy::ALL` and the filter bar's type select ("Selected", no
+  controls), lists the selected layers without the artboards and groups that hold them, also inside closed groups. It
+  is always active, so with nothing selected it lists no row. `LayerFilter::lists` reads the current selection; an app
+  that keeps the set selected when the type was picked answers from it in `LayerTree::listed`. `FilterBy::ALL` is now
+  an array of 11, and a bar or panel that offers the default types now offers Selected too.
+
+### craft-color-ui, craft-ui-panels: a swatch pair can fill its width
+
+- `SwatchPair::fill_width(true)` grows the two wells, in proportion, to take the width of a room wider than their full
+  size, such as under a two-column tool rail. The Default and Swap buttons and the widths of the outlines, the gap and
+  the frame stay. It is off by default.
+- Round wells drawn smaller or larger than their full size keep corners of half their drawn side.
+- A `ToolRail` with `footer_scrolls` measures a footer item whose height follows its width, as this pair's does, at the
+  width the rail gives it.
+
+### X11 tool windows stay off the taskbar
+
+- Repinned egui at `131f0f905fe8836407e92f2d7a3628133e2bcb6e`, the head of egui's `next` branch and
+  `craft::egui_fork::REV`, and winit at `60d49bec0ab21a0f085dd0f89587771d42fdeda4`, the head of winit's
+  `craft/0.30.13` branch and `craft::egui_fork::WINIT_REV`. On X11, egui-winit now passes
+  `ViewportBuilder::with_taskbar(false)` to winit's new `WindowAttributesExtX11::with_skip_taskbar`, which sets
+  `_NET_WM_STATE_SKIP_TASKBAR` (storytold/egui#117, storytold/winit#72). A window from `WindowSpec::tool()`, or one
+  with `WindowSpec::taskbar(false)`, no longer shows on taskbars that read that state, such as the Xfce and MATE
+  panels. The winit pin also brings storytold/winit#73 (CI only).
+
+### craft-ui-widgets, craft-ui-patterns: refuse a typed decimal separator
+
+- `NumberField::refuse_typed_decimal` and `Param::refuse_typed_decimal` make a number field ignore a typed ".", "," or
+  Arabic decimal separator, whatever the locale writes. Pasted text keeps its separator, so with `whole_only` a pasted
+  "33,6" under a German locale still rounds to 34 with the range alert. It is opt-in and not implied by `whole_only`,
+  which still takes a typed fraction and rounds it on commit.
+- `UnitSelect::refuse_typed_decimal` passes the option to the number field beside the unit menu, and a
+  `Param::number_with_units` row, whose menu is its own, now takes `Param::refuse_typed_decimal`. Such a row still
+  ignores `whole_only`, so a pasted fraction there is not rounded.
+
+### craft-tablet: the egui adapter reads a browser pen's pressure
+
+- `egui::Tablet::start_web(ctx, canvas, options)` (wasm32) installs the browser pen reader on the page's egui canvas.
+  With `Options::frame_force` on, each frame gets the pen's pressure through `egui::pen_force` while the pen touches
+  the canvas, and the frame of its release gets it once more; a real 0 stays 0. The sink hears nothing in a browser.
+- The `egui` feature now turns on `web`. Its dependencies build on wasm32 only, so desktop builds are unchanged.
+- The reader's listeners (`web::install` and `start_web`) run in the capture phase, and read moves, releases and cancels
+  on the canvas's document, so a pen dragged off the canvas keeps reporting; only a press that starts on the canvas
+  counts. A pen's release the page never saw ends its press at the next move with no button down, and another pointer's
+  event on the canvas no longer makes a held pen's next 0 or 0.5 read as no pressure.
+- `web::install` keeps one reader per canvas: installing on a second canvas no longer silences the first, and `web::take`
+  gives the pressure of all of them (the last installed that has one wins). Installing again on the same canvas replaces
+  its reader.
+- Breaking, on wasm32 only: `egui::Tablet` is no longer `Send` or `Sync` there, as it holds the page's listeners. On macOS
+  and Windows it already stays on its thread.
+
+### craft-tablet: the Wayland pen shows the UI's cursor image (breaking)
+
+- On native Wayland at display scale 1, the pen shows the cursor image the UI sets
+  (`egui::Context::set_cursor_image`) in place of its cursor icon, as the window's own cursor does. At other scales
+  the pen shows the icon. craft-wayland's `Cursor` gains `Image(CursorImage)`, shown on a cursor surface of the tool's
+  own where the compositor offers `wl_compositor` and `wl_shm`. Where it does not, the pen shows what
+  `Cursor::Shape(Shape::Crosshair)` shows. Without cursor shapes, the crosshair bitmap comes back after an image.
+- `Tablet::wayland_reader_started` tells whether `Tablet::start` started the native Wayland reader, so a host can embed
+  its viewports only when the reader started. It stays true after the reader stops.
+- Breaking: `Cursor` (craft-tablet's `WaylandCursor`) is no longer `Copy`. `compositor_offers_tablet` returns
+  `Option<bool>`: `None` when `WAYLAND_SOCKET` is set and not empty, since the app's own connection takes that socket
+  and the probe cannot ask that compositor. Before, it returned `false` for such a session, and with `WAYLAND_DISPLAY`
+  also set it asked that compositor, which may not be the one the window connects to.
+
+### macOS fullscreen changes that never start are undone
+
+- On macOS, a fullscreen change whose transition never starts is undone
+  ([winit#68](https://github.com/storytold/winit/pull/68)).
+- Closing a macOS window in exclusive fullscreen releases its display
+  ([winit#69](https://github.com/storytold/winit/pull/69)).
+- A maximize asked for while a macOS window enters fullscreen is kept when it leaves fullscreen
+  ([winit#70](https://github.com/storytold/winit/pull/70)).
+
+### craft-ipc: large replies arrive whole on macOS
+
+- On macOS and the BSDs the server puts each accepted local socket in blocking mode, so a reply or a bulk frame larger
+  than the socket's buffer (8,192 bytes on macOS) arrives whole. Before, it was cut off there and the connection closed.
+  The optional loopback TCP port has the same fix, also on Windows.
+- A connection that waits for input no longer keeps its thread busy on those systems.
+
+### craft-ipc: shutdown does not wait for a peer that reads a large reply slowly
+
+- On a local socket or the loopback TCP port, the server writes a reply, an event or a bulk frame in chunks of at most
+  64 KiB and stops between chunks once `Server::shutdown` or drop has set its stop flag. Before, a peer that kept
+  reading a little of a large reply (a frame can be 256 MiB) held its connection thread, and shutdown joined that
+  thread, until the last byte was sent. Windows pipe writes already end within their own write limit.
+
+### craft-pathops adds checked Boolean operations
+
+- `try_boolean_checked` returns an error when winding checks cannot verify the result or precision cleanup removes a contour.
+
+### Opening Windows menus releases held keys
+
+- Opening a Windows menu sends release events for held keys ([winit#67](https://github.com/storytold/winit/pull/67)).
+
+### canvas: modifier-qualified tool regions
+
+- `ToolRegion::primary_modifiers` and `PartBuilder::primary_modifiers` opt a predeclared area into primary presses
+  with exactly the captured button-down modifiers. Hover follows the held modifiers, and an existing drag keeps
+  its original owner when modifiers change. Existing regions and parts keep their default routing.
+- The non-exhaustive `craft_behavior::Shape` carries the optional qualification in its recorded hit metadata;
+  its existing constructor defaults it to none. No input is rewritten or replayed to another owner.
+
+### craft-scraft-format: recording identity on session sources (breaking)
+
+- `Source` gains three optional fields, absent in existing sessions and not written when empty: `media_identity`
+  (the new `MediaIdentity`: a managed WAV's Broadcast Wave UMID, or an MXF file package with its AAF slot, MXF track
+  and material package), `original_media_identity` (provenance kept when a new file is written: bundle export keeps
+  one that is already there, and otherwise copies `media_identity` to it), and `reference` (the new `SourceReference`:
+  linked in place, the content digest of the last verified file, and a resolved location that is never saved). Bundle
+  export clears `reference`, since the bundle's WAV is a new managed file.
+- `FileFormat` gains `Mxf`, set by hosts for audio read from an MXF file. A session holding one declares format
+  version 3 (`Session::FORMAT_VERSION` is now 3), so older readers refuse it by version. So does a session with a
+  source linked in place (`reference.external`), which an older build would otherwise save as managed media.
+- Breaking: code that builds a `Source` with a struct literal must add the three fields (SoundCraft, about eight places,
+  at its next pin). No exhaustive `match` on `FileFormat` breaks there. Part of storytold/soundcraft#1946.
+
+### craft-behavior: raw wheel resolution
+
+- Add `Wheel::scroll_fine` and its builder to retain raw-scroll fineness before events are summed. It defaults to
+  `false`, follows scroll shares and is cleared from zoom-only shares. `Wheel` remains non-exhaustive and existing
+  constructors retain their behavior. Ctrl+Shift page navigation keeps fine raw wheel input at its classified distance.
+
+### craft-avid-media-composer: import a bin's clips
+
+- New `import` and `import_with_checkpoint` map a bin's listed master clips and subclips onto craft-timeline's shared
+  `interchange::Project`, ported from FilmCraft's Avid bin import (storytold/filmcraft#1056). Masters are offline media
+  found by identity, never by a guessed path. Their mob and source identities, and each subclip's track routing, are
+  kept under the `"avid"` key of the item's `ext`. A master only a subclip uses goes in a "Referenced Sources" sub-bin.
+  Sequences, effect templates, group clips and motion effects are reported, not imported. See the crate README.
+
 ### craft-audio: waveform overviews saved to disk
 
 - `peak_file` (feature `peaks`): a versioned file of a source's waveform overview at several zoom levels (min, max
@@ -12,6 +1525,88 @@ All crates share the workspace version. See [the versioning policy](docs/version
   truncated, damaged or oversized file; `PeakFile::read` reads any run of buckets of a level and
   checks the bucket data of only the chunks it touches, returning `Corrupt` for a damaged one
   (storytold/soundcraft#2229).
+
+### craft-timeline: one reading of In and Out
+
+- In and Out each name a frame and both frames are in the marked span, which ends one frame after the Out mark at the
+  axis's frame rate. `TimelineModel::in_out` and the `in_out` props of `TimelineRuler` and `WaveformStrip` say so,
+  and every widget reads the marks this way, as the ruler's band always did: the Timeline panel's lanes wash the same
+  frames the ruler's band shades, In on Out washes one frame instead of none, and `WaveformStrip` shades through the
+  Out frame (storytold/craft-libs#7326).
+- Snapping lands on In and on the span's end, where the band ends: with the panel's snap targets, and with the Shift
+  snap of a `TimelineRuler` given no snap targets. That Shift snap used to land on the Out mark itself, so a Shift
+  scrub to Out on a monitor ruler, or on the panel's ruler with snapping off, now lands one frame later, at the band's
+  end.
+- Hosts must pass the Out mark itself, not the span's end. A host that passes the span's end gets the lanes' wash and
+  a waveform strip's shade one frame too long, as the ruler's band already was, and Out's snap one frame late.
+
+### craft-media: the sample description an MP4 track decodes
+
+- `isobmff::Track::decoded_entry` is the sample description `Track::codec_params` describes: the first sample's,
+  or the first entry for a track without samples or when that index names no entry. A track's samples can use
+  another description than its first, so a stream's size, colour or Dolby Vision configuration is described from
+  this entry; `Track::video` and `Track::codec` still read the first entry. A track whose samples use more than
+  one description (`Track::has_mixed_descriptions`) needs the entry per sample: `decoded_entry` describes only the
+  samples that name it, and another sample's is the entry its `Sample::description_index` names in
+  `Track::entries` (storytold/craft-libs#7216).
+
+### craft-media: Matroska block addition mappings
+
+- `matroska::MkvWriter` writes a track's block addition mappings: `TrackSpec::block_addition_mappings`, a list of
+  the new `matroska::BlockAdditionMapping` (RFC 9559 `BlockAdditionMapping`: `BlockAddIDType`, and the optional
+  `BlockAddIDValue`, `BlockAddIDName` and `BlockAddIDExtraData`), goes in the track's `TrackEntry` in order.
+  `TrackSpec::new` sets none, and a track without mappings is written byte for byte as before. `MkvWriter::new`
+  refuses a mapping value under 2, a value with type 0 (whose `BlockAddID` is 1, under the value's range) or a
+  name that isn't printable ASCII, which RFC 9559 doesn't allow, and a track with more than one Dolby Vision
+  mapping, which would read back as no configuration.
+- `BlockAdditionMapping::dolby_vision` (with the `isobmff` feature) is the mapping for an
+  `isobmff::DolbyVisionConfig`: its box type as a big-endian integer and its record. A Matroska file keeps a Dolby
+  Vision source's configuration when the writer adds this mapping to the track's `block_addition_mappings`, which
+  `TrackSpec::new` leaves empty, and `Track::dolby_vision` reads back its summary (storytold/craft-libs#7155).
+- **Breaking:** a `matroska::TrackSpec` written as a struct literal adds `block_addition_mappings: Vec::new()`. No
+  app builds one: the main branches of craft-launcher, designcraft, effectcraft, figcraft, filmcraft, lightcraft,
+  pdfcraft, photocraft and vectorcraft use `TrackSpec::new`.
+
+### craft-media: Matroska integer elements over 8 bytes
+
+- The demuxer reads an integer element over 8 bytes, which EBML does not allow, as absent: the field keeps its default,
+  or what an earlier copy of the element set. It read the element's first 8 bytes before, so a damaged header limit,
+  version, timestamp, track number or other integer could take a value the file does not state.
+- Breaking: `matroska::ebml::uint` returns `Option<u64>` and `matroska::ebml::int` returns `Option<i64>`, `None` for
+  data over the new `matroska::ebml::MAX_INT_LEN` (8) bytes; 0 to 8 bytes read as before. No app used them at the time
+  of writing. Migrate by treating `None` as an absent element, for example `uint(data).unwrap_or(default)`.
+
+### craft-media-source: a video stream's Dolby Vision configuration
+
+- `VideoStreamInfo::dolby_vision`, an `Option<craft_media::dolby_vision::DolbyVisionSummary>`, is the Dolby Vision
+  configuration a source read from the video track it decodes. `None` says only that none was read, not that the
+  track has none (the field's documentation lists why), so a caller that must know reads the track again.
+  `DolbyVisionSummary::base_layer` says what its base layer shows as without the Dolby Vision metadata, and
+  `base_layer_compatible` is true only for a base layer known to display without it. False means unknown only for
+  a base layer whose compatibility ID is reserved or unlisted; for ID 0 (as in profile 5) or a stream with no base
+  layer, it means none displays without the metadata. Saved stream information leaves the key out when it is
+  `None` and reads a missing key as `None`, so information saved earlier loads unchanged, its configuration unknown.
+  craft-media-source turns on craft-media's `serde` feature (storytold/craft-libs#7109).
+- **Breaking:** a `VideoStreamInfo` written as a struct literal adds `dolby_vision`: the configuration the source
+  reads from the track it decodes, or `None` when it reads none, as craft-libs' Y4M and offline test sources do
+  (their formats can't carry one). Of the apps, only EffectCraft builds one, in `crates/media/src/craft_source.rs`
+  and `crates/media/src/craft_source/raw_avi.rs`. FilmCraft and craft-libs' `timeline` crate have
+  `VideoStreamInfo` types of their own.
+
+### craft-material-source: the ambientCG material catalog (new crate)
+
+- A read-only client for ambientCG's CC0 materials: `Client::search`, `lookup`, `preview` and `download`,
+  with bounded pages, previews, archives and redirects. The app supplies a `Transport`, or uses the `Https`
+  one behind the `net` feature. A request that fails after its cancel flag is set returns
+  `Error::Cancelled` (storytold/vectorcraft#2561).
+
+### craft-publish: YouTube uploads and Google sign-in (new crate)
+
+- FilmCraft's publishing crate, moved here: `youtube` (`videos.insert` over the resumable upload
+  protocol, with YouTube's metadata limits, retries and mapped errors), `oauth` (sign-in for
+  installed apps with PKCE and a loopback redirect, token exchange and refresh) and `http` (the
+  `Transport` trait, with an HTTPS client behind the `net` feature). The app passes its name for the
+  sign-in page and its `User-Agent` (storytold/filmcraft#3819).
 
 ### craft-naming: file-name templates (new crate)
 
@@ -43,6 +1638,12 @@ an app root value (`RootEnv::values`) it sets:
 - The Data Recovery question is listed with no key again (control channel `key: null`). New
   `StackDialog::look_key`, the key `DialogHost::key_env` reads, which is the dialog's `key` unless it names another;
   `RecoveryDialog` names `recovery` there, so `key_env("recovery")` still reaches it.
+
+### craft-develop: Light controls for rendered pixels
+
+- New module `image_tone`: Exposure, Contrast, Highlights, Shadows, Whites and Blacks on display-referred sRGB pixels,
+  as an adjustment layer needs them. `ImageCopy` measures the whole image once on a small copy, `ImageTone` resolves the
+  controls against it and changes any part of the image, with the same result however it is cut into tiles.
 
 ### API changes from the FilmCraft UI port (storytold/craft-libs#5715)
 
@@ -102,6 +1703,37 @@ Breaking (migrate as shown):
   frame's content cell is a plain white placeholder, and a filled one carries `LayerInfo::thumb_badge`. A frame
   targeted as a whole is marked on its shape cell (storytold/photocraft#20356).
 
+### craft-video
+
+- Decode ProRes alpha coded only for the visible lines of a partial bottom row, preserving full-buffer terminal-difference compatibility.
+- AV1: `Decoder::decode_first` decodes a chunk up to its first picture, for stills. `Decoder::reset` forgets the stream and
+  keeps the worker threads, so one decoder can read many stills. `Decoder::set_frame_budget` caps the luma samples of the
+  frames it decodes, hidden ones included. `Decoder::frame_budget` returns what is left, and `Decoder::frame_samples`
+  what a frame counts for.
+
+### craft-image-codecs, craft-heif: grid tiles are decoded once
+
+- A picture that several cells of an AVIF or HEIF grid show is decoded once, so a small file that lists one tile
+  thousands of times no longer takes thousands of decodes.
+- AVIF decodes only the first picture of each item, and the AV1 frames of an image, hidden ones included, may hold
+  eight times the pixels of its pictures together (or of 16 megapixels, in a smaller image). An alpha plane has a limit
+  of its own. The coded data of an AVIF grid's distinct tiles may add up to four times the file.
+- The coded data of the distinct tiles of a HEIF alpha image or thumbnail may add up to the size of the file, as the main
+  image's already could. So may the `hvcC` parameter sets of the distinct tiles of any HEIF grid, not counting 4096
+  bytes of each tile's, and what is read of the other properties of an image's items: the strings of `auxC`, `hvcC`
+  properties that a later one replaces, and all of them again for each reference from an auxiliary image. Items that
+  aren't read don't count. A file whose references would take over 268 million steps to look up is refused.
+  `decode_thumbnail` returns the smallest thumbnail whose data can be read, of the eight smallest that are large enough.
+
+### craft-ui-contract: UTF-16 text insertion budgets
+
+- `TextOptions::max_utf16_units` adds an optional UTF-16 insertion budget; the default is unbounded and the existing
+  character limit keeps its meaning. Supplementary characters remain whole when an insertion is cut to the budget.
+- Source compatibility: `TextOptions` is a public exhaustive struct, so consumers constructing every field explicitly
+  must add `max_utf16_units: None` or use `..TextOptions::default()`. Default-based construction is unchanged.
+- Ordinary IME commits record their actual displayed-text splice before deferred accessibility selections replay,
+  including commits whose preedit suffix is removed by the budget.
+
 ### craft-win32: displays and their colour profiles
 
 - `display::displays()` lists the displays attached to the desktop, the primary one first, with their device name,
@@ -143,6 +1775,21 @@ Breaking (migrate as shown):
   generation (a rescan reads it again). Both are documented on `Typing::steps` and `read_shape`; the panic wrapper around
   a read now says why it stays.
 
+### craft-prproj: panel colour labels and the media path order (part of storytold/craft-libs#6756)
+
+- `ProjectEntry::color_label` holds a project panel item's colour label index (0 to 15) and `import` sets the
+  matching `Label` on panel items (media, generated media, adjustment layers, subclips and sequences), so each
+  keeps the label Premiere shows instead of the importer's default. `Item::color_label` does the same for a
+  timeline clip, which keeps the label it had when placed. When the stored label is absent or not one of the
+  sixteen labels, the item or clip keeps the importer's default, so do not expect every imported item and clip
+  to carry a stored label. `ProjectEntry` and `Item` gain a field: code that builds one by hand adds
+  `color_label: None`. When two non-subclip panel entries resolve to one item only the first entry's label
+  applies: file media match by resolved path, generated media by generated code and Media object UID, and
+  adjustment layers by master clip UID. A subclip always keeps its own label.
+- A media path is `FilePath`, else `ActualMediaFilePath` (it was the other way round). Premiere opens the
+  `FilePath` copy when that file exists; when it is missing its choice follows its own media cache, so the
+  reader keeps a static `FilePath`-first order.
+
 ### craft-prproj (new)
 
 - `read` turns a Premiere project (`.prproj`, gzip or plain XML) into an app-free `Document`: bins and project items,
@@ -155,6 +1802,22 @@ Breaking (migrate as shown):
   `interchange::Project`, as its FCP7 XML, FCPXML and OTIO readers do: bins, media, generated media, subclips,
   adjustment layers, every sequence with nested clips, links, markers, Motion, levels in dB, Lumetri through the
   app's catalog and joined transitions. What the model has no place for is reported or kept in `ext` under `"prproj"`.
+
+### craft-host, craft-platform, craft-web-host: Save a Copy tells the host
+
+- `WriteIntent::Copy`: write a copy elsewhere, the document keeps its own place.
+- `BrowserFiles::page_saves_for` hands the page hook the `WriteIntent`. Copies bypass the older boolean `page_saves` hook and download in the browser.
+- `<app>:save` carries `saveAs` and `export` (`SaveKind`): a copy posts `saveAs: false, export: true`, Save As `saveAs: true, export: false`. `Host::post_save_kind` and `files::page_save_for` post it; `post_save` stays.
+- A host advertises `export: true` in its `<app>:host` reply to receive copies separately. For a host without that capability, direct calls to `Host::post_save_kind(..., SaveKind::Export)` return an error for the caller to handle. `BrowserFiles` falls back to a browser download when configured with `files::page_save_for`.
+
+### craft-ui-widgets: compact text field
+
+- `TextField::compact()` sets the text in the caption role with hairline (`space.gap.tight`) side padding, so a short
+  word fits a narrow slot such as a rail's page box. The height is unchanged. A monospace field is set in the caption
+  size too, `width_chars` counts its characters at that size with the tight padding, and a text `prefix` follows the
+  field's role (and, in monospace, its size) whichever of the two calls came first. A compact field is not held at
+  `size.length.short`, so `width_chars` can make it narrower. A compact `width_chars` field leaves room for its
+  prefix and buttons on top of its characters.
 
 ### craft-ui-panels: one unsaved-changes dialog
 
@@ -178,6 +1841,10 @@ Breaking (migrate as shown):
 
 ### craft-cdr
 
+- Uniform transparency of versions 7 to 12 sets `opacity` and `blend`, as it does from version 13. A transparency made
+  of a fill that is not uniform (a fountain, pattern or texture) was read as uniform from version 13; it now leaves the
+  object opaque with `Warning::Lenses`, and so does a record that does not start with 5, the number of a transparency.
+  `synth::transparency_of` lays the argument out for a version and a fill.
 - Text of versions 7 to 15 reads as `Object::Text`, with its paragraphs, runs, fonts, sizes and colors. A match on
   `Object` that lists every variant needs a `Object::Text` arm.
 - `Limits::text` caps the paragraphs, characters and character styles of all text in a read. A text in a clipped group
@@ -186,17 +1853,37 @@ Breaking (migrate as shown):
 - `Drawing::left_out` (`LeftOut`) counts the objects left out by kind (text, bitmaps, linked groups, other) and the clipping containers
   that lost what they clip. A `Drawing` written as a struct literal adds `left_out: LeftOut::default()`.
 
+### Lists that flow into columns
+
+- `List::flow_columns(aspect)` and `PresetBrowser::list_columns(aspect)`: once a list is as wide as two cells,
+  `aspect` times as wide as a row is high and `space.gap.tight` apart, its rows keep the cell width and fill a column as tall as the list shows before the next one to the right; Left and
+  Right go across a column (`NavShape::ColumnFlow`, `SpanLayout::flow`). Narrower lists, unbounded heights and trees
+  with groups keep one column across the width.
+
 ### craft-dwg
 
 - Updated the DWG bridge to `acadrust` 0.6.9 from the storytold/acadrust fork, pinned to the
   unmodified upstream 0.6.9 revision. Adapted bridge conversions to preserve DWG compatibility,
   including table styles, proxy objects and text across DXF round trips.
+- A hatch's elliptic boundary edge angles (DXF groups 50 and 51) are circular angles in degrees
+  in the DXF, and acadrust converts them to and from the ellipse parameter the DWG keeps (0.6.7
+  and 0.6.8). Callers that converted these angles themselves for 0.6.6 must remove that
+  conversion, or the angles are converted twice.
+- DWG 2004, 2010, 2013 and 2018 output includes acadrust's AC18 section map fix
+  (hakanaktt/acadrust#280, commit `9338f744`: the named sections are numbered from 1 after an
+  empty descriptor), which 0.6.6 to 0.6.8 lack. It is relevant to storytold/cadcraft#3688.
 
 ### Windowless root
 
 - Repinned egui at storytold/egui#91 (`399fc6e0`) and winit at `3fd7ae64`. `AppSpec::windowless_root` and
   `InstallSpec::windowless_root` run eframe's windowless root: it is never shown, every document window is a child,
   and the app ends with its last document window. See `docs/craft-framework.md` 2.2.
+
+### UI API compatibility (next minor release only)
+
+- **Breaking:** `craft_ui::tabs::UnderlineFrame` is now non-exhaustive. Obtain frames from
+  `SlidingUnderline::update` instead of constructing struct literals; for destructuring, include
+  `..` or read the fields directly. This change is for the next minor release, not a `0.1.x` patch.
 
 ### Transparent popup windows
 
@@ -206,6 +1893,22 @@ Breaking (migrate as shown):
 - `WindowSpec::transparent` and its builder set whether a window is transparent where its content draws nothing.
   `WindowSpec::popup` sets it, so a popup's rounded corners show the windows behind it. On X11 without a compositing
   window manager the corners stay opaque.
+
+### macOS live resize of immediate viewports
+
+- Repinned egui at `c81dc5608eb54a4c3ab3894ac1bc4401a1c1befe`, the head of egui's `next` branch and
+  `craft::egui_fork::REV`, and winit at `af79913e39d1d2dba01352646c7b4780cc7e7f31`, the head of winit's
+  `craft/0.30.13` branch and `craft::egui_fork::WINIT_REV`. On macOS, winit now delivers queued events while the
+  user drags a window edge (storytold/winit#65), and eframe paints an immediate viewport at its new size during the
+  drag (storytold/egui#111), so a floating panel no longer stays at its old size until the mouse button is released
+  (storytold/vectorcraft#11571).
+- eframe's wgpu renderer skips redundant paints of unchanged immediate viewports (storytold/egui#112). Viewports containing
+  paint callbacks or user textures repaint on every pass, including nested shapes (storytold/egui#115).
+- The egui pin also brings storytold/egui#104 (serde_json 1.0.157 for RUSTSEC-2026-0649 and RUSTSEC-2026-0650), #105
+  (a mesh whose GPU upload fails is skipped instead of panicking), #109 (opt-in native key tokens and a Windows
+  clipboard publisher), and #110 (a failed Cut keeps the selected text). Apps that patch egui and winit set `rev`
+  to the full revisions in `craft::egui_fork::REV` and `craft::egui_fork::WINIT_REV`, which later moved again (see
+  "X11 tool windows stay off the taskbar"), and update their lockfiles to select `serde_json` `1.0.157` or later.
 
 ### egui paste with copied files
 
@@ -306,6 +2009,14 @@ Breaking (migrate as shown):
 - `Mesh::validate` adds a submesh's start and count as `u64`, so on 32-bit targets such as
   `wasm32` a range whose sum overflows `usize` is reported as out of range instead of
   overflowing. The remaps rely on this check.
+
+### craft-behavior, craft-ui-canvas, craft-draw: a guide drawn across one board pulls only there
+
+- `SnapTarget::pulls_within` limits where along its line a target pulls, also with `SnapTargets::reach_past_spans`. A
+  guide drawn across one artboard sets it and leaves alone what lies outside that board.
+- `Snap::apply_point` and `Snap::apply_at` snap a point, or a coordinate whose extent on the other axis is known, with
+  that limit. The tools' `ToolContext::snap` and `snap_to`, the ruler's zero point, the gradient, connector and object
+  handles, and the slice and artboard drags use them. Targets without the limit pull as before.
 
 ## v0.1.0 — 2026-10-12
 

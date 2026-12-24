@@ -6,12 +6,16 @@
 //! rfd can't show this panel: its async dialogs always begin a sheet, on the main or first window
 //! when no parent is given (rfd 0.17.2 `backend/macos/modal_future.rs:71-102`).
 //!
-//! Save and message boxes are sheets on the parent window, as native apps show them. A Save that
-//! offers two or more file types is a sheet made here ([`show_save_sheet`]), with a Format menu:
-//! rfd's Save panel lists the extensions of every type and has no menu to choose one
-//! (rfd 0.17.2 `backend/macos/file_dialog/panel_ffi.rs:107-120`). Other Saves and message boxes
-//! are rfd's sheets. rfd falls back to the blocking `runModal` when the app isn't running or has no
-//! window (`modal_future.rs:79-118`), so [`sheet_parent`] lets a sheet start only with a parent in a
+//! Save and message boxes are sheets on the parent window, as native apps show them. A Save with a
+//! parent window on screen is a sheet made here ([`show_save_sheet`]); one that offers two or more
+//! file types gets a Format menu, which rfd's Save panel lacks (rfd 0.17.2
+//! `backend/macos/file_dialog/panel_ffi.rs:107-120`). Such a Save doesn't use rfd's panel: rfd keeps
+//! the window that was key when its panel opened and orders that window front again when it closes
+//! (`utils/focus_manager.rs`), which brings back a dialog window the app closed as it asked to save
+//! (DesignCraft's Export PDF). Only a Save whose parent window can't be found, or that runs off the
+//! main thread, still falls back to rfd's sheet. Message boxes are rfd's sheets.
+//! rfd falls back to the blocking `runModal` when the app isn't running or has no window
+//! (`modal_future.rs:79-118`), so [`sheet_parent`] lets a sheet start only with a parent in a
 //! running app.
 
 use std::cell::{Cell, RefCell};
@@ -28,7 +32,7 @@ use objc2_app_kit::{
 use objc2_foundation::{NSArray, NSPoint, NSRect, NSSize, NSString, NSURL};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
-use crate::{Answer, FORMAT_LABEL, FileDialog, Filter, Kind, Reply, format_menu};
+use crate::{Answer, DialogAnswer, FORMAT_LABEL, FileDialog, Filter, Kind, Reply, format_menu};
 
 const NOT_MAIN: &str = "dialogs show from the main thread only";
 const NOT_RUNNING: &str = "the app isn't running yet, so the dialog can't be shown";
@@ -85,24 +89,21 @@ const GAP: f64 = 8.0;
 /// The Format menu's size, in points.
 const MENU: NSSize = NSSize::new(260.0, 26.0);
 
-/// Shows a Save sheet with a Format menu on `parent` (a [`sheet_parent`]) when `d` offers two or more file types
-/// ([`format_menu::entries`]), and answers through `reply` with the type chosen in the menu. Choosing a type puts the
+/// Shows `d` as a Save sheet on `parent` (a [`sheet_parent`]). With two or more file types
+/// ([`format_menu::entries`]) the sheet has a Format menu and answers through `reply` with the type chosen in it;
+/// with fewer it has no menu ([`show_plain_save_sheet`]). Choosing a type puts the
 /// type's extensions first in the allowed types, which AppKit adds to a name typed without one, and sets the name
-/// field to [`format_menu::renamed`]. The SDK's `NSSavePanel.h` says the name field can only be set while the panel is
-/// configured; macOS 27.2 shows the new name. Where a system keeps the suggested name, the answer's `filter` still names the chosen
+/// field to [`format_menu::renamed`] ([`format_menu::choose`]). The SDK's `NSSavePanel.h` says the name field can only be
+/// set while the panel is configured; macOS 27.2 shows the new name. Where a system keeps the suggested name, the answer's `filter` still names the chosen
 /// type, so the save flow settles the extension (`ExtensionPolicy::picked_type`, or the app's own rule) and asks
 /// before replacing a file the panel did not ask about; a kept name with another extension reports that extension's
-/// type ([`format_menu::answered_type`]). Gives `reply` back when `d` offers fewer types, for rfd's panel.
+/// type ([`format_menu::Passed::answered_type`]). Gives `reply` back, for rfd's panel, only off the main thread or when `parent`'s window isn't found.
 ///
 /// The menu is the panel's accessory view, set before `beginSheetModalForWindow:completionHandler:` shows the sheet:
 /// an accessory set after the sheet began made macOS dismiss the sheet at once (storytold/vectorcraft#1800). The
 /// completion handler holds the panel, the menu and the menu's target until the sheet closes; the target holds the
 /// panel weakly.
 pub(crate) fn show_save_sheet<W: HasWindowHandle>(d: &FileDialog, parent: &W, reply: Reply) -> Result<(), Reply> {
-    let entries = format_menu::entries(&d.filters);
-    if entries.is_empty() {
-        return Err(reply);
-    }
     let Some(mtm) = MainThreadMarker::new() else { return Err(reply) };
     let Some(window) = window_of(mtm, parent) else { return Err(reply) };
     let Some(panel) = craft_appkit::save_panel::new_save_panel(mtm) else {
@@ -110,33 +111,59 @@ pub(crate) fn show_save_sheet<W: HasWindowHandle>(d: &FileDialog, parent: &W, re
         return Ok(());
     };
     let name = d.file_name.clone().unwrap_or_default();
-    let selected = format_menu::initial(&name, &d.filters, &entries);
-    set_allowed_types(&panel, &d.filters, &entries, selected);
+    let entries = format_menu::entries(&d.filters);
+    // The allowed types go first, before the name, as rfd and the earlier sheet set them: AppKit fits the name field
+    // to them.
+    let selected = (!entries.is_empty()).then(|| format_menu::initial(&name, &d.filters, &entries, composed));
+    match selected {
+        Some(selected) => set_types(&panel, &format_menu::allowed(&d.filters, &entries, selected)),
+        None => {
+            // None (any file) leaves them unset.
+            if let Some(allowed) = format_menu::plain_allowed(&d.filters) {
+                set_types(&panel, &allowed);
+            }
+        }
+    }
     if let Some(title) = &d.title {
         panel.setMessage(Some(&NSString::from_str(title)));
     }
     if let Some(directory) = d.directory.as_deref().and_then(NSURL::from_directory_path) {
         panel.setDirectoryURL(Some(&directory));
     }
-    panel.setExtensionHidden(false);
+    // The menu's sheet shows the extension, which a choice changes; a plain Save keeps AppKit's default, as rfd's did.
+    if selected.is_some() {
+        panel.setExtensionHidden(false);
+    }
     if !name.is_empty() {
         panel.setNameFieldStringValue(&NSString::from_str(&name));
     }
+    let Some(selected) = selected else {
+        show_plain_save_sheet(&panel, &window, reply);
+        return Ok(());
+    };
     let label = d.format_label.as_deref().unwrap_or(FORMAT_LABEL);
     let (accessory, popup) = accessory(mtm, label, &d.filters, &entries, selected);
     panel.setAccessoryView(Some(&accessory));
 
     // The name the field kept when the last choice could not rename it.
     let kept: Rc<RefCell<Option<String>>> = Rc::default();
-    let (filters, listed, weak, kept_by_choice) = (d.filters.clone(), entries.clone(), Weak::new(&*panel), kept.clone());
+    // The passing names every choice so far gave the panel.
+    let extensions = format_menu::allowed(&d.filters, &entries, selected);
+    let passed = Rc::new(RefCell::new(format_menu::Passed::new(extensions, composed, craft_appkit::save_panel::share_a_file_type)));
+    let (filters, listed, weak) = (d.filters.clone(), entries.clone(), Weak::new(&*panel));
+    let (kept_by_choice, passed_by_choice) = (kept.clone(), passed.clone());
     let choice = craft_appkit::save_panel::on_choose(mtm, &popup, move |at| {
-        let (Some(panel), Some(chosen)) = (weak.load(), listed.get(at).and_then(|&i| filters.get(i))) else { return };
-        set_allowed_types(&panel, &filters, &listed, at);
+        let Some(panel) = weak.load() else { return };
         let name = panel.nameFieldStringValue().to_string();
-        let new_name = format_menu::renamed(&name, chosen, &filters);
-        panel.setNameFieldStringValue(&NSString::from_str(&new_name));
+        let set = |types: &[String], name: &str| {
+            set_types(&panel, types);
+            panel.setNameFieldStringValue(&NSString::from_str(name));
+        };
+        let given = format_menu::choose(&name, &filters, &listed, at, &passed_by_choice.borrow(), set);
+        let Some(given) = given else { return };
+        passed_by_choice.borrow_mut().add(&given);
         let shown = panel.nameFieldStringValue().to_string();
-        *kept_by_choice.borrow_mut() = (shown != new_name).then_some(shown);
+        *kept_by_choice.borrow_mut() = (shown != given.name).then_some(shown);
     });
     let reply = Cell::new(Some(reply));
     let answered = panel.clone();
@@ -150,18 +177,50 @@ pub(crate) fn show_save_sheet<W: HasWindowHandle>(d: &FileDialog, parent: &W, re
         }
         let Some(path) = answered.URL().and_then(|url| url.to_file_path()) else { return reply.send(Answer::Cancelled) };
         let returned = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        let filter = usize::try_from(popup.indexOfSelectedItem())
-            .ok()
-            .and_then(|at| format_menu::answered_type(&returned, kept.borrow().as_deref(), opened_with.as_deref(), &filters, &entries, at));
-        reply.send(Answer::Saved { path, filter });
+        let field = answered.nameFieldStringValue().to_string();
+        if passed.borrow().stopped_half_way(&returned, &field) {
+            return reply.send(Answer::Unavailable("the Save panel did not take the name of the chosen format".into()));
+        }
+        let chosen = usize::try_from(popup.indexOfSelectedItem()).ok();
+        let whole = chosen.and_then(|at| passed.borrow().completed(&returned, &field, path.exists(), &filters, &entries, at));
+        let name = whole.as_deref().unwrap_or(&returned);
+        let (passed, kept) = (passed.borrow(), kept.borrow());
+        let filter = chosen.and_then(|at| passed.answered_type(name, kept.as_deref(), opened_with.as_deref(), &filters, &entries, at));
+        let respelled = filter.and_then(|at| filters.get(at)).is_some_and(|filter| passed.has_extension_respelled(name, filter));
+        // The panel asked about replacing `path`; the save flow asks about the completed name.
+        let settled_portal_path = whole.as_deref().map(|name| path.with_file_name(name)).or_else(|| respelled.then(|| path.clone()));
+        reply.send(DialogAnswer { answer: Answer::Saved { path, filter }, settled_portal_path });
     });
     panel.beginSheetModalForWindow_completionHandler(&window, &handler);
     Ok(())
 }
 
-/// Sets `panel`'s allowed file types to [`format_menu::allowed`].
-fn set_allowed_types(panel: &NSSavePanel, filters: &[Filter], entries: &[usize], selected: usize) {
-    let types: Vec<Retained<NSString>> = format_menu::allowed(filters, entries, selected).iter().map(|e| NSString::from_str(e)).collect();
+/// Begins `panel`, already set up, as a sheet on `window` for a Save with no Format menu (zero or one listed type),
+/// and answers the path with no file type, or `Cancelled`.
+fn show_plain_save_sheet(panel: &Retained<NSSavePanel>, window: &NSWindow, reply: Reply) {
+    let reply = Cell::new(Some(reply));
+    let answered = panel.clone();
+    let handler = RcBlock::new(move |response: NSModalResponse| {
+        let Some(reply) = reply.take() else { return };
+        if response != NSModalResponseOK {
+            return reply.send(Answer::Cancelled);
+        }
+        match answered.URL().and_then(|url| url.to_file_path()) {
+            Some(path) => reply.send(Answer::Saved { path, filter: None }),
+            None => reply.send(Answer::Cancelled),
+        }
+    });
+    panel.beginSheetModalForWindow_completionHandler(window, &handler);
+}
+
+/// `name` with each accented letter as one character, however the panel spelled it, and `/` for the `:` it is on disk.
+fn composed(name: &str) -> String {
+    NSString::from_str(name).precomposedStringWithCanonicalMapping().to_string().replace(':', "/")
+}
+
+/// Sets `panel`'s allowed file types to `extensions`.
+fn set_types(panel: &NSSavePanel, extensions: &[String]) {
+    let types: Vec<Retained<NSString>> = extensions.iter().map(|e| NSString::from_str(e)).collect();
     // As rfd does, and as `show_panel` does for Open.
     #[allow(deprecated)]
     panel.setAllowedFileTypes(Some(&NSArray::from_retained_slice(&types)));
@@ -243,4 +302,17 @@ pub(crate) fn show_panel(d: &FileDialog, reply: Reply) -> Option<Panel> {
     });
     panel.beginWithCompletionHandler(&handler);
     Some(panel)
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use craft_ui::testing::trial;
+
+    use super::composed;
+
+    #[trial]
+    fn the_spellings_of_one_name_are_equal() {
+        assert_eq!(composed("cafe\u{301} 1:2.svg"), composed("café 1/2.svg"));
+        assert_ne!(composed("cafe.svg"), composed("café.svg"));
+    }
 }

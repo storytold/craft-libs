@@ -1,18 +1,23 @@
 //! `Pasteboard`: the Menu key or Shift+F10 on the focused canvas asks for the pasteboard menu at the view's centre, as
 //! a secondary click on the pasteboard does where it lands; the pasteboard is the canvas minus the pages and the
-//! uncovered rects in any view; and a press on it keeps a typed zoom unapplied, as a press on the image does not.
+//! uncovered rects in any view; a press on it keeps a typed zoom unapplied, as a press on the image does not; and a
+//! page name's rename field opens over the name, clear of the page.
 
 use craft_behavior::kurbo::{Point, Rect, Size};
 use craft_behavior::{CanvasView, EditEvent, PixelSize};
+use craft_theme::{Contrast, Mode, ModeChoice, Rgba, contrast_ratio, format, text_contrast_min};
 use craft_ui::buttons::Button;
 use craft_ui::canvas::{AppPaint, Canvas, NavigatorZoomRow, PageBorder, PageFrame, Pasteboard, PasteboardColor, RasterDisplay};
 use craft_ui::contract::{Bind, Rename, Show as _, ShowContainer as _};
 use craft_ui::primitives::Checker;
+use craft_ui::runtime::access::Role;
+use craft_ui::runtime::env::RootEnv;
 use craft_ui::style::DataColor;
 use craft_ui::testing::{Fixture, trial};
 use egui::{Color32, Key, Mesh, Modifiers, Pos2, Shape, TextureId, pos2, vec2};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::sync::Arc;
 
 #[trial]
 fn the_menu_key_on_the_focused_canvas_asks_for_the_pasteboard_menu_at_the_views_centre() {
@@ -44,6 +49,63 @@ fn holds(quad: &[Pos2; 4], p: Pos2, margin: f32) -> bool {
         })
         .collect();
     sides.iter().all(|side| *side > margin) || sides.iter().all(|side| *side < -margin)
+}
+
+/// The direct complement of the clipped rectangles, one vertical strip at a time.
+fn reference_quads(view: &CanvasView, pages: &[PageFrame], uncovered: &[Rect]) -> Vec<[Pos2; 4]> {
+    let canvas = view.visible();
+    let boards: Vec<_> = pages
+        .iter()
+        .map(|page| page.rect)
+        .chain(uncovered.iter().copied())
+        .map(|rect| {
+            let rect = rect.abs();
+            Rect::new(rect.x0.max(canvas.x0), rect.y0.max(canvas.y0), rect.x1.min(canvas.x1), rect.y1.min(canvas.y1))
+        })
+        .filter(|rect| rect.x1 > rect.x0 && rect.y1 > rect.y0)
+        .collect();
+    let mut xs = vec![canvas.x0, canvas.x1];
+    for board in &boards {
+        xs.extend([board.x0, board.x1]);
+    }
+    xs.sort_by(f64::total_cmp);
+    xs.dedup();
+    let mut quads = Vec::new();
+    for pair in xs.windows(2) {
+        let (left, right) = (pair[0], pair[1]);
+        let mut spans: Vec<_> = boards.iter().filter(|board| board.x0 <= left && board.x1 >= right).map(|board| (board.y0, board.y1)).collect();
+        spans.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut y = canvas.y0;
+        for (top, bottom) in spans {
+            if top > y {
+                quads.push(view.quad(Rect::new(left, y, right, top)));
+            }
+            y = y.max(bottom);
+        }
+        if y < canvas.y1 {
+            quads.push(view.quad(Rect::new(left, y, right, canvas.y1)));
+        }
+    }
+    quads
+}
+
+#[trial]
+fn pasteboard_complement_preserves_order_for_many_distinct_page_edges() {
+    let screen = egui::Rect::from_min_size(pos2(0.0, 0.0), vec2(2200.0, 300.0));
+    let pages: Vec<_> = (0..1000)
+        .map(|i| {
+            let x = f64::from(i) * 2.0;
+            let y = f64::from(i % 11) * 9.0;
+            PageFrame::new(Rect::new(x, y, x + 1.5, y + 8.0))
+        })
+        .collect();
+    let uncovered = [Rect::new(300.0, 20.0, 400.0, 70.0), Rect::new(1100.0, 70.0, 1000.0, -20.0), Rect::new(-500.0, 20.0, -300.0, 50.0)];
+    for rotation in [0.0, 30.0, -45.0] {
+        let view = CanvasView::new(screen, Point::new(1000.0, 80.0), 1.0).rotation(rotation);
+        for boards in [&pages[..0], &pages[..1], &pages[..20], &pages[..62], &pages[..63], &pages[..64], &pages[..65], &pages[..]] {
+            assert_eq!(Pasteboard::quads(&view, boards, &uncovered), reference_quads(&view, boards, &uncovered));
+        }
+    }
 }
 
 #[trial]
@@ -252,6 +314,30 @@ fn a_double_press_on_a_renaming_name_begins_a_rename_that_commits_once_or_cancel
     assert!(locked.is_empty(), "a frame that does not rename begins nothing: {locked:?}");
 }
 
+#[trial]
+fn the_rename_field_opens_over_the_name_and_clear_of_its_page() {
+    for zoom in [1.0, 2.0] {
+        let pages = rename_pages();
+        let page = pages[0].rect;
+        let shown: Rc<Cell<Option<egui::Rect>>> = Rc::new(Cell::new(None));
+        let seen = Rc::clone(&shown);
+        let mut fixture = Fixture::new(move |ui| {
+            let view = CanvasView::new(ui.available_rect_before_wrap(), Point::new(300.0, 150.0), zoom);
+            seen.set(Some(egui::Rect::from_two_pos(view.to_screen(Point::new(page.x0, page.y0)), view.to_screen(Point::new(page.x1, page.y1)))));
+            let _ = Canvas::new("Document").view(view).show(ui, |ui, body| Pasteboard::new("Pasteboard", &pages).show_at(ui, body.rect));
+        });
+        fixture.room(vec2(1200.0, 700.0)).settle();
+        let name = fixture.by_label("Artboard 1").expect("the page's name");
+        fixture.click(&name).click(&name).settle();
+        let fields = fixture.by_role(Role::TEXT_INPUT);
+        assert_eq!(fields.len(), 1, "{zoom}x: one rename field opens: {fields:?}");
+        let (field, page) = (fields[0].rect, shown.get().expect("the canvas showed"));
+        assert!(field.bottom() <= page.top(), "{zoom}x: the field {field:?} ends at or above the page's top edge at {}", page.top());
+        let name = name.rect;
+        assert!(field.contains_rect(name), "{zoom}x: the field {field:?} covers the name {name:?}");
+    }
+}
+
 /// The colour the pasteboard surround takes in the order trial.
 const SURROUND: Color32 = Color32::from_gray(40);
 /// The picture's own colour in the order trial.
@@ -353,6 +439,104 @@ fn touching_pages_paint_no_shadow_or_page_over_their_neighbor() {
                 .collect();
             assert!(!shadows.is_empty(), "the pages cast shadows");
             assert!(shadows.iter().all(|&at| at < first), "every shadow lies under both pages");
+        }
+    }
+}
+
+/// The ink `name` is painted in.
+fn ink_of(shapes: &[Shape], name: &str) -> Color32 {
+    let found = shapes.iter().find_map(|shape| match shape {
+        Shape::Text(text) if text.galley.text() == name => Some(text.override_text_color.unwrap_or_else(|| {
+            text.galley.job.sections.first().map(|section| section.format.color).filter(|c| *c != Color32::PLACEHOLDER).unwrap_or(text.fallback_color)
+        })),
+        _ => None,
+    });
+    found.unwrap_or_else(|| panic!("{name} is painted"))
+}
+
+/// The inks of the active and the other page name on a canvas with the pasteboard `color`, in `mode`.
+fn name_inks(color: PasteboardColor, mode: Mode) -> [Color32; 2] {
+    name_inks_in(color, |fixture| {
+        fixture.theme(mode, Contrast::Standard);
+    })
+}
+
+/// The same inks in the theme `look` sets.
+fn name_inks_in(color: PasteboardColor, look: impl FnOnce(&mut Fixture)) -> [Color32; 2] {
+    let room = vec2(400.0, 300.0);
+    let view = CanvasView::new(egui::Rect::from_min_size(Pos2::ZERO, room), Point::new(200.0, 150.0), 1.0);
+    let mut fixture = Fixture::new(move |ui| {
+        let pages = [
+            PageFrame::new(Rect::new(20.0, 40.0, 180.0, 280.0)).name("One").active(true),
+            PageFrame::new(Rect::new(220.0, 40.0, 380.0, 280.0)).name("Two").active(false),
+        ];
+        Canvas::new("Document").view(view).pasteboard(color).show(ui, |ui, body| {
+            let _ = Pasteboard::new("Pasteboard", &pages).show_at(ui, body.rect);
+        });
+    });
+    look(&mut fixture);
+    fixture.room(room).settle();
+    let shapes = fixture.frame_shapes();
+    ["One", "Two"].map(|name| ink_of(&shapes, name))
+}
+
+/// Page names are small text drawn straight on the pasteboard, so both of their inks keep the text minimum on whatever
+/// colour it has, the middle greys that neither of the theme's text inks reads on included.
+#[trial]
+fn page_names_read_on_every_pasteboard_colour() {
+    let greys = [0x40, 0x6c, 0x80, 0x93, 0xd6].map(|grey| PasteboardColor::Custom(DataColor::new(Color32::from_gray(grey))));
+    let presets = [PasteboardColor::Black, PasteboardColor::DarkGray, PasteboardColor::MediumGray, PasteboardColor::LightGray];
+    for color in greys.into_iter().chain(presets) {
+        let ground = color.fill().expect("a set colour").0;
+        for mode in [Mode::Light, Mode::Dark] {
+            let inks = name_inks(color, mode);
+            let ratios = inks.map(|ink| contrast_ratio(Rgba(ink.to_array()), Rgba(ground.to_array())));
+            for ((name, ink), ratio) in ["One", "Two"].into_iter().zip(inks).zip(ratios) {
+                assert!(ratio >= text_contrast_min(Contrast::Standard), "{mode:?}: {name} in {ink:?} on {ground:?} is {ratio:.2}:1");
+            }
+            assert!(
+                ratios[1] <= ratios[0] + 1e-9,
+                "{mode:?}: the other name ({:.2}:1) is no stronger than the active one ({:.2}:1) on {ground:?}",
+                ratios[1],
+                ratios[0]
+            );
+        }
+    }
+}
+
+/// A pasteboard colour that lets everything through is judged by what shows through it, not as black.
+#[trial]
+fn page_names_on_a_clear_pasteboard_colour_keep_the_inks_of_the_surround() {
+    let clear = PasteboardColor::Custom(DataColor::new(Color32::TRANSPARENT));
+    for mode in [Mode::Light, Mode::Dark] {
+        assert_eq!(name_inks(clear, mode), name_inks(PasteboardColor::Default, mode), "{mode:?}");
+    }
+}
+
+/// A theme whose text inks let most of a white pasteboard through: black, painted as a light grey.
+const FAINT_INKS: &str = r##"{
+    "schema": "craft-design-theme", "schema_version": 1,
+    "id": "trial.faint-inks", "name": "Faint inks",
+    "seeds": {
+        "neutral": "#808080", "accent": "#3366CC",
+        "status": { "good": "#00AA00", "warn": "#DDAA00", "bad": "#CC0000", "info": "#0066CC" }
+    },
+    "light": { "surface.canvas": "#FFFFFF", "text.normal": "#00000060", "text.muted": "#00000040" }
+}"##;
+
+/// A translucent text ink is judged as it is painted, not by its own channels.
+#[trial]
+fn page_names_in_translucent_theme_inks_read_as_painted() {
+    let theme = Arc::new(format::parse(FAINT_INKS.as_bytes()).expect("the trial's theme parses").theme);
+    let ground = Color32::WHITE;
+    for color in [PasteboardColor::Default, PasteboardColor::Custom(DataColor::new(ground))] {
+        let inks = name_inks_in(color, |fixture| {
+            fixture.root(RootEnv::new().library_theme(theme.clone()).mode(ModeChoice::Light));
+        });
+        for (name, ink) in ["One", "Two"].into_iter().zip(inks) {
+            let painted = ground.blend(ink);
+            let ratio = contrast_ratio(Rgba(painted.to_array()), Rgba(ground.to_array()));
+            assert!(ratio >= text_contrast_min(Contrast::Standard), "{name} in {ink:?} is painted {painted:?}, {ratio:.2}:1");
         }
     }
 }

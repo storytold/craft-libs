@@ -19,6 +19,7 @@
 //! ```
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard};
 
 /// The app name, version and crash log directory the hook reads.
@@ -32,6 +33,30 @@ struct State {
 static STATE: Mutex<Option<State>> = Mutex::new(None);
 /// The most recent panic summary.
 static LAST: Mutex<Option<String>> = Mutex::new(None);
+/// What the hook reported last.
+static REPORTED: Mutex<Option<Report>> = Mutex::new(None);
+/// The number of the next report.
+static NEXT_REPORT: AtomicU64 = AtomicU64::new(0);
+/// The seconds after a report in which the hook does not report the same panic again.
+const REPEAT_SECS: f64 = 60.0;
+/// The seconds after a failed write of a report in which no repeat tries the crash log again.
+#[cfg(not(target_arch = "wasm32"))]
+const RETRY_SECS: f64 = 1.0;
+
+/// The panic the hook reported last and when.
+struct Report {
+    /// Its number in the process: a write that fails after a later report of the same panic leaves that one alone.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code, reason = "the file side is native only"))]
+    number: u64,
+    summary: String,
+    /// The Unix day of the crash log the report is in.
+    day: u64,
+    /// The monotonic time of the report in seconds: a change of the system clock moves no repeat's minute.
+    at: f64,
+    /// The crash log could not take the report: the monotonic time in seconds from which a repeat writes it.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code, reason = "the file side is native only"))]
+    retry_at: Option<f64>,
+}
 
 /// A poisoned lock is taken over: the hook runs while panicking and must not panic itself.
 fn lock<T>(m: &'static Mutex<T>) -> MutexGuard<'static, T> {
@@ -42,27 +67,69 @@ fn payload_message(payload: &(dyn std::any::Any + Send)) -> String {
     payload.downcast_ref::<&str>().map(|s| (*s).to_owned()).or_else(|| payload.downcast_ref::<String>().cloned()).unwrap_or_else(|| "panic".into())
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn unix_secs() -> u64 {
     (crate::clock::unix_ms() / 1000.0) as u64
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-fn write_log(summary: &str) {
-    use std::io::Write;
-    let Some(path) = log_path() else { return };
-    if let Some(parent) = path.parent() {
-        let _ = std::fs::create_dir_all(parent);
+fn monotonic_secs() -> f64 {
+    crate::clock::monotonic_ms() / 1000.0
+}
+
+/// The number of the report the hook makes of the panic `summary` at the Unix time `unix` and the monotonic time `now`,
+/// in seconds: none while it repeats the panic of the last report, except once in [`REPEAT_SECS`] and on another day,
+/// whose crash log has no report of it.
+fn report_now(summary: &str, unix: u64, now: f64) -> Option<u64> {
+    let day = unix / 86_400;
+    let mut reported = lock(&REPORTED);
+    if reported.as_ref().is_some_and(|last| last.summary == summary && last.day == day && now - last.at < REPEAT_SECS) {
+        return None;
     }
-    let (app, version) = lock(&STATE).as_ref().map_or(("app", ""), |s| (s.app, s.version));
-    let backtrace = std::backtrace::Backtrace::force_capture();
-    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
-        let _ = writeln!(f, "=== {app} {version} (unix {})\n{summary}\n{backtrace}\n", unix_secs());
+    let number = NEXT_REPORT.fetch_add(1, Ordering::Relaxed);
+    *reported = Some(Report { number, summary: summary.to_owned(), day, at: now, retry_at: None });
+    Some(number)
+}
+
+/// The number of the report the crash log could not take, when a repeat of the panic `summary` at the monotonic time
+/// `now` in seconds writes it; one repeat gets the answer.
+#[cfg(not(target_arch = "wasm32"))]
+fn take_retry(summary: &str, now: f64) -> Option<u64> {
+    let mut reported = lock(&REPORTED);
+    let last = reported.as_mut().filter(|last| last.summary == summary)?;
+    last.retry_at.take_if(|at| *at <= now).map(|_| last.number)
+}
+
+/// Lets a repeat write the report `number` again, [`RETRY_SECS`] after the write that failed at the monotonic time `now`
+/// in seconds. A report the hook made since then has its own write.
+#[cfg(not(target_arch = "wasm32"))]
+fn retry_later(number: u64, now: f64) {
+    if let Some(last) = lock(&REPORTED).as_mut().filter(|last| last.number == number) {
+        last.retry_at = Some(now + RETRY_SECS);
     }
 }
 
-#[cfg(target_arch = "wasm32")]
-fn write_log(_summary: &str) {}
+/// Writes the report `number` of the panic `summary` to the crash log. When the log cannot take it, a repeat tries again
+/// after [`RETRY_SECS`].
+#[cfg(not(target_arch = "wasm32"))]
+fn write_report(summary: &str, number: u64) {
+    if write_log(summary).is_err() {
+        retry_later(number, monotonic_secs());
+    }
+}
+
+/// Appends `summary` with a backtrace to today's crash log; without a directory there is nothing to write.
+#[cfg(not(target_arch = "wasm32"))]
+fn write_log(summary: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    let Some(path) = log_path() else { return Ok(()) };
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let mut f = std::fs::OpenOptions::new().create(true).append(true).open(&path)?;
+    let (app, version) = lock(&STATE).as_ref().map_or(("app", ""), |s| (s.app, s.version));
+    let backtrace = std::backtrace::Backtrace::force_capture();
+    // One write: a log that takes no more bytes gets no start of an entry for each try.
+    f.write_all(format!("=== {app} {version} (unix {})\n{summary}\n{backtrace}\n\n", unix_secs()).as_bytes())
+}
 
 /// A panic caught by [`catch`].
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -98,9 +165,15 @@ impl Panicked {
 /// `log::error!` when a logger takes errors (the app's logger also prints it to standard error),
 /// otherwise straight to standard error. On the web it logs and then calls the previous hook, so
 /// the panic still reaches the browser console.
+///
+/// A panic that repeats the last reported one within a minute is only kept for [`take_last`]: work an app catches and
+/// runs again in each frame can panic in each frame, and one report and backtrace say all of it. When the crash log could
+/// not take that report, a repeat tries the log again once a second until it does. [`install`] called again reports the
+/// next panic whatever it is, so the new directory's log has it.
 pub fn install(app: &'static str, version: &'static str, dir: Option<PathBuf>) {
     // filmcraft: crates/ui-egui/src/crash.rs:15 with pc: apps/photocraft/src/crash_guard.rs:11 (log::error!)
     *lock(&STATE) = Some(State { app, version, dir });
+    *lock(&REPORTED) = None;
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
         #[cfg(target_arch = "wasm32")]
@@ -111,6 +184,14 @@ pub fn install(app: &'static str, version: &'static str, dir: Option<PathBuf>) {
             let thread = std::thread::current().name().unwrap_or("unnamed").to_owned();
             let summary = format!("{message} (at {at}, thread {thread})");
             *lock(&LAST) = Some(summary.clone());
+            #[cfg_attr(target_arch = "wasm32", allow(unused_variables, reason = "the file side is native only"))]
+            let Some(number) = report_now(&summary, unix_secs(), monotonic_secs()) else {
+                #[cfg(not(target_arch = "wasm32"))]
+                if let Some(number) = take_retry(&summary, monotonic_secs()) {
+                    write_report(&summary, number);
+                }
+                return;
+            };
             let app = lock(&STATE).as_ref().map_or("app", |s| s.app);
             #[cfg(not(target_arch = "wasm32"))]
             {
@@ -121,7 +202,7 @@ pub fn install(app: &'static str, version: &'static str, dir: Option<PathBuf>) {
                     // `eprintln!` panics on a closed standard error, and a panic inside the hook aborts.
                     let _ = writeln!(std::io::stderr(), "{app} internal error: {summary}");
                 }
-                write_log(&summary);
+                write_report(&summary, number);
             }
             #[cfg(target_arch = "wasm32")]
             {
@@ -154,7 +235,10 @@ fn redact_quoted(message: &str) -> String {
 /// Write a fatal error that isn't a panic (the window could not be created) to the crash log.
 pub fn record(message: &str) {
     // filmcraft: crates/ui-egui/src/crash.rs:45
-    write_log(message);
+    #[cfg(not(target_arch = "wasm32"))]
+    let _ = write_log(message);
+    #[cfg(target_arch = "wasm32")]
+    let _ = message;
 }
 
 /// Take the last panic summary that [`catch`] did not turn into an error; the app's error window

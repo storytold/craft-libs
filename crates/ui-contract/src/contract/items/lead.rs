@@ -15,12 +15,22 @@ use std::collections::HashSet;
 /// searches the selected keys.
 const RANGE_SET_ABOVE: usize = 8;
 
-/// What made a selection change, reported with it (`CollectionEvent::Selection`): a key, or a pointer pick with the
-/// modifiers it was made with.
+/// What made a pick, reported with it (`CollectionEvent::Selection`, `CollectionEvent::Picked`): a key or an access
+/// action, or a pointer pick with the modifiers it was made with.
 #[derive(Clone, Copy, Debug)]
 pub(super) enum PickBy {
     Keys,
     Pointer(Mods),
+}
+
+impl PickBy {
+    /// The source and the modifiers an event reports.
+    fn reported(self) -> (LeadSource, Mods) {
+        match self {
+            PickBy::Keys => (LeadSource::Keys, Mods::NONE),
+            PickBy::Pointer(mods) => (LeadSource::Pointer, mods),
+        }
+    }
 }
 
 /// What the rest timer of `drag_select` last saw: the drag's pointer and the row it is timing.
@@ -36,7 +46,7 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
     }
 
     /// [`change_by`](Self::change_by) for a pointer change with no modifiers.
-    // PLAN: plan error: marquee.rs and access.rs still report selection changes without their source.
+    // PLAN: plan error: marquee.rs still reports selection changes without their source.
     pub(super) fn change(&mut self, change: SelectionChange<C::Key>) {
         self.change_by(change, PickBy::Pointer(Mods::NONE));
     }
@@ -47,18 +57,18 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
         let before = self.selection.clone();
         self.selection.apply(change.clone());
         if self.selection != before {
-            let (by, mods) = match by {
-                PickBy::Keys => (LeadSource::Keys, Mods::NONE),
-                PickBy::Pointer(mods) => (LeadSource::Pointer, mods),
-            };
+            let (by, mods) = by.reported();
             self.events.push(CollectionEvent::Selection { change, by, mods });
         }
     }
 
+    /// Whether row `at` can be part of a selection: enabled, and a section only where sections are selectable.
+    pub(super) fn pickable(&self, at: usize) -> bool {
+        self.source.enabled(at) && (!self.source.is_section(at) || self.source.selectable_section(at))
+    }
+
     pub(super) fn range(&self, from: usize, to: usize) -> Vec<C::Key> {
-        let keys = (from.min(to)..=from.max(to))
-            .filter(|&at| self.source.enabled(at) && (!self.source.is_section(at) || self.source.selectable_section(at)))
-            .map(|at| self.source.key(at));
+        let keys = (from.min(to)..=from.max(to)).filter(|&at| self.pickable(at)).map(|at| self.source.key(at));
         if from <= to { keys.collect() } else { keys.rev().collect() }
     }
 
@@ -107,10 +117,11 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
         clicks > 1 && self.holds(at)
     }
 
-    /// The position of the collection's current item (`CollectionProps::current`) when nothing is picked.
+    /// The position of the collection's current item (`CollectionProps::current`) when nothing is picked: the first
+    /// listed key the source holds, in the host's list order.
     fn current_when_unpicked(&self, comp: &C) -> Option<usize> {
-        let current = comp.items().current.as_deref().and_then(|key| key.downcast_ref::<C::Key>())?;
-        let at = self.index_of(current)?;
+        let current = comp.items().current.as_deref().and_then(|keys| keys.downcast_ref::<Vec<C::Key>>())?;
+        let at = current.iter().find_map(|key| self.index_of(key))?;
         self.placed().rows().is_empty().then_some(at)
     }
 
@@ -122,10 +133,21 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
     /// A primary click with `mods` held that selects row `at` as `pick_by` does. A plain pick that leaves the selection
     /// as it was reports `CollectionEvent::Picked`.
     pub(super) fn click_pick(&mut self, comp: &C, at: usize, extend: bool, toggle: bool, mods: Mods) {
+        if extend || toggle {
+            self.pick_by(comp, at, extend, toggle, PickBy::Pointer(mods));
+        } else {
+            self.plain_pick(comp, at, PickBy::Pointer(mods));
+        }
+    }
+
+    /// Selects row `at` alone as `pick_by` does; a pick that leaves the selection as it was reports
+    /// `CollectionEvent::Picked` with what made it.
+    pub(super) fn plain_pick(&mut self, comp: &C, at: usize, by: PickBy) {
         let before = self.selection.clone();
-        self.pick_by(comp, at, extend, toggle, PickBy::Pointer(mods));
-        if !(extend || toggle) && self.selection == before && self.holds(at) {
-            self.events.push(CollectionEvent::Picked { key: self.source.key(at), mods });
+        self.pick_by(comp, at, false, false, by);
+        if self.selection == before && self.holds(at) {
+            let (by, mods) = by.reported();
+            self.events.push(CollectionEvent::Picked { key: self.source.key(at), by, mods });
         }
     }
 
@@ -278,6 +300,13 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         let over = self.hovered_row(cx, layout);
         let held = lead.is_some() && self.lead.rested != lead && over.is_some_and(|row| lead.as_ref() == Some(&self.source.key(row)));
         let (ctx, id) = (cx.core.ctx.clone(), cx.core.id);
+        // Another lead restarts the wait: a rest that fired for the last lead does not hold off the next one, even when
+        // the pointer is on it in the first pass after.
+        let timed = cx.core.memory.shown::<Option<C::Key>>(sub(id, "rest key"));
+        if *timed != lead {
+            *timed = lead.clone();
+            crate::contract::overlay::dwell(&ctx, &mut *cx.core.memory, id, "rest", false, crate::contract::tooltip::DELAY);
+        }
         if crate::contract::overlay::dwell(&ctx, &mut *cx.core.memory, id, "rest", held, crate::contract::tooltip::DELAY)
             && let Some(key) = lead
         {
@@ -343,8 +372,9 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             && self.index_of(&key).is_none()
         {
             self.lead.key = None;
-            let current = comp.items().current.as_deref().and_then(|key| key.downcast_ref::<C::Key>());
-            if let Some((at, key)) = current.and_then(|key| self.index_of(key).map(|at| (at, key.clone()))) {
+            // The first listed current key the source holds, in the host's list order, not display order.
+            let current = comp.items().current.as_deref().and_then(|keys| keys.downcast_ref::<Vec<C::Key>>());
+            if let Some((at, key)) = current.and_then(|keys| keys.iter().find_map(|key| self.index_of(key).map(|at| (at, key.clone())))) {
                 self.lead.key = Some(key);
                 self.lead.at = at;
             } else if len > 0 {

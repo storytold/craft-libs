@@ -37,6 +37,18 @@ fn tile(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     Tile::new("IMG_0001.jpg").detail("00:12").show(ui).into()
 }
 
+/// A tile that is not a card, with no sunken plate behind its picture: a painter with a transparent ground.
+#[story(Tile<'static>, covers = [], drive = Drive::Never)]
+fn tile_plateless(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    Tile::new("Painter").thumb(ThumbAspect::SQUARE, |_, _| {}).plateless().show(ui).into()
+}
+
+/// The same, selected: the ring goes around the picture and leaves it clear.
+#[story(Tile<'static>, covers = [], drive = Drive::Never)]
+fn tile_plateless_selected(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    Tile::new("Painter").thumb(ThumbAspect::SQUARE, |_, _| {}).plateless().selected(true).show(ui).into()
+}
+
 /// A text face shares the tile's selected and disabled text treatment.
 #[story(Tile<'static>, covers = [], drive = Drive::Never)]
 fn tile_glyphs(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {

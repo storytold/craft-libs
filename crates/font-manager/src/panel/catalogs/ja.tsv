@@ -22,8 +22,6 @@
 @id	fontsBrowse.allCategories	すべてのカテゴリ
 @id	fontsBrowse.language	言語
 @id	fontsBrowse.anyLanguage	すべての言語
-@id	fontsBrowse.languagePlaceholder	英語名またはその言語での名前
-@id	fontsBrowse.findLanguage	言語を検索
 @id	fontsBrowse.script	文字体系
 @id	fontsBrowse.anyScript	すべての文字体系
 @id	fontsBrowse.source	入手元

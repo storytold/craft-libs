@@ -9,6 +9,7 @@ craft_ui::words! {
         bar_search: "menu.barSearch" = "Search menus";
         bar_no_matches: "menu.barNoMatches" = "No matching commands";
         edit: "menu.edit" = "Edit";
+        panel_tab_group: "menu.panelTabGroup" = "Tab Group";
         panel_move_to: "menu.panelMoveTo" = "Move Panel To";
         panel_auto_collapse: "menu.panelAutoCollapse" = "Auto-Collapse Iconic Panels";
         panel_minimize: "menu.panelMinimize" = "Minimize";
@@ -19,6 +20,7 @@ craft_ui::words! {
         panel_close_group: "menu.panelCloseGroup" = "Close Tab Group";
         panel_maximize_frame: "menu.panelMaximizeFrame" = "Maximize Frame";
         panel_restore_frame: "menu.panelRestoreFrame" = "Restore Frame";
+        panel_show_all: "menu.panelShowAll" = "Show All Menu Items";
         radial_menu: "menu.radialMenu" = "Commands";
         radial_close: "menu.radialClose" = "Close";
     }

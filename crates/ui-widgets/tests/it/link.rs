@@ -2,13 +2,14 @@
 //! middle click does.
 
 use craft_ui::buttons::Link;
-use craft_ui::contract::{Role, Show as _};
+use craft_ui::contract::{PopupKind, Role, Show as _};
 use craft_ui::display::{Shade, Text};
-use craft_ui::testing::focus::{egui_focused, key_release};
+use craft_ui::testing::focus::{AccessActionKind, egui_focused, key_release};
 use craft_ui::testing::layout::in_region;
-use craft_ui::testing::{Frames, input, pointer, trial};
+use craft_ui::testing::{Fixture, Frames, Target, input, pointer, trial};
 use egui::{Key, Modifiers, Rect, pos2, vec2};
 use std::cell::Cell;
+use std::rc::Rc;
 
 #[trial]
 fn a_modified_click_opens_the_link_in_a_new_tab() {
@@ -128,4 +129,74 @@ fn a_link_in_a_sentence_is_one_link_node_that_takes_the_focus() {
     let bounds = tree.bounds_of(link).expect("the link's bounds");
     assert!(paragraph.contains_rect(bounds) && bounds.width() < paragraph.width() / 2.0, "the link's words, not the paragraph: {bounds:?}");
     assert_eq!(tree.focused_key(), link, "Tab focuses the link's node");
+}
+
+/// A link that opens a popup reports the popup's kind and whether it is open, as a button that opens one does; a plain
+/// link reports neither.
+#[trial]
+fn a_link_reports_the_popup_it_opens_and_whether_it_is_open() {
+    for open in [false, true] {
+        let mut fixture = Fixture::new(move |ui| {
+            Link::new("Style:").popup(PopupKind::Dialog).expanded(open).show(ui);
+            Link::new("Shortcuts").url("https://example.com").show(ui);
+        });
+        fixture.settle();
+        let opener = fixture.by_label("Style:").expect("the link that opens a popup");
+        let plain = fixture.by_label("Shortcuts").expect("the plain link");
+        let tree = fixture.tree();
+        assert_eq!(tree.has_popup_of(opener.node), Some(PopupKind::Dialog), "the link reports the popup it opens");
+        assert_eq!(tree.expanded_of(opener.node), Some(open), "the link reports whether its popup is open");
+        assert_eq!(tree.has_popup_of(plain.node), None, "a plain link reports no popup");
+        assert_eq!(tree.expanded_of(plain.node), None, "a plain link reports no open state");
+    }
+}
+
+/// In a sentence each row of the link's own `Link` node, not the paragraph, reports the popup it opens. The first row,
+/// which holds the Tab stop, also reports whether it is open, and AccessKit's Expand and Collapse there open and close
+/// it; a click on a later row opens it too.
+#[trial]
+fn a_link_in_a_sentence_reports_its_popup_on_every_row_and_its_state_on_the_first() {
+    let open = Rc::new(Cell::new(false));
+    let state = open.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let region = Rect::from_min_size(pos2(0.0, 0.0), vec2(100.0, 300.0));
+        let link = in_region(ui, region, |ui| Link::new(LABEL).in_sentence(BEFORE, AFTER).popup(PopupKind::Menu).expanded(state.get()).show(ui));
+        if link.clicked() {
+            state.set(!state.get());
+        }
+    });
+    fixture.settle();
+    let rows = |fixture: &Fixture| {
+        let tree = fixture.tree();
+        let mut links = tree.with_role(Role::LINK);
+        links.sort_by(|a, b| {
+            let top = |node| tree.bounds_of(node).map_or(f32::INFINITY, |bounds| bounds.top());
+            top(*a).total_cmp(&top(*b))
+        });
+        links
+    };
+    let links = rows(&fixture);
+    assert!(links.len() > 1, "the link wraps onto more than one row: {}", links.len());
+    let tree = fixture.tree();
+    for &row in &links {
+        assert_eq!(tree.has_popup_of(row), Some(PopupKind::Menu), "each row of the link reports the popup it opens");
+    }
+    assert_eq!(tree.expanded_of(links[0]), Some(false), "the first row reports that the popup is closed");
+    for &row in &links[1..] {
+        assert_eq!(tree.expanded_of(row), None, "a later row, with no Expand or Collapse of its own, reports no open state");
+    }
+    let row = |fixture: &Fixture, at: usize| {
+        let node = rows(fixture)[at];
+        Target { node, rect: fixture.tree().bounds_of(node).expect("the row's bounds") }
+    };
+    let first = row(&fixture, 0);
+    fixture.access(AccessActionKind::Expand, &first).settle();
+    assert!(open.get(), "Expand on the first row opens the popup");
+    assert_eq!(fixture.tree().expanded_of(row(&fixture, 0).node), Some(true), "the first row reports the popup open");
+    let first = row(&fixture, 0);
+    fixture.access(AccessActionKind::Collapse, &first).settle();
+    assert!(!open.get(), "Collapse on the first row closes the popup");
+    let last = row(&fixture, links.len() - 1);
+    fixture.access(AccessActionKind::Click, &last).settle();
+    assert!(open.get(), "a click on a later row opens the popup");
 }

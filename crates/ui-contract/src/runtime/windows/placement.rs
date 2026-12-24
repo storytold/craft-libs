@@ -4,8 +4,121 @@ use super::host::{monitors, scale_of};
 use super::{Geometry, Record, shared};
 use crate::runtime::egui::viewports;
 use crate::runtime::frame::PerViewport;
+use craft_behavior::Monitor;
 use craft_behavior::placement::{Placement, monitor_of};
-use egui::{Context, Rect, ViewportId};
+use egui::{Context, Rect, ViewportId, ViewportInfo};
+
+/// The root window's state just before it entered full screen, available at graceful shutdown.
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct StandardRestart {
+    /// Its most recent known unmaximized geometry. An app that launched maximized may have none.
+    pub placement: Option<Placement>,
+    /// Whether it reported maximized in Standard before entering full screen.
+    pub maximized: bool,
+}
+
+/// The root's most recent normal geometry and its active full-screen entry, held only for this run.
+#[derive(Default)]
+pub(super) struct RootStandardRestart {
+    normal: Option<Placement>,
+    fullscreen: Option<FullscreenEntry>,
+    pub(super) graceful: bool,
+}
+
+struct FullscreenEntry {
+    standard: Option<StandardRestart>,
+    observed: bool,
+    leaving: bool,
+}
+
+impl RootStandardRestart {
+    fn observe(&mut self, fullscreen: bool, normal: Option<Placement>) {
+        if fullscreen {
+            if let Some(entry) = &mut self.fullscreen {
+                entry.observed = true;
+            }
+            return;
+        }
+        // An old Standard frame can arrive after the entry command. Once full screen was seen,
+        // or an exit was requested, a Standard frame ends this entry.
+        if self.fullscreen.as_ref().is_some_and(|entry| entry.observed || entry.leaving) {
+            self.fullscreen = None;
+        }
+        if self.fullscreen.is_none()
+            && let Some(normal) = normal
+        {
+            self.normal = Some(normal);
+        }
+    }
+
+    pub(super) fn for_graceful_restart(&self) -> Option<StandardRestart> {
+        if !self.graceful {
+            return None;
+        }
+        self.fullscreen.as_ref()?.standard.clone()
+    }
+}
+
+/// The root's input for the running pass, including changes since its last rendered frame.
+fn root_standard_facts(ctx: &Context) -> Option<(bool, Option<bool>, Option<Placement>)> {
+    let zoom = ctx.zoom_factor();
+    // Read before `ctx.input`, which holds the context while the closure runs.
+    let monitors = monitors(ctx);
+    ctx.input(|input| {
+        // A really minimized window has no rects. macOS keeps `minimized` set after a restore from the Dock, so the
+        // flag alone does not drop a report that carries its inner rect.
+        let info = input.raw.viewports.get(&ViewportId::ROOT).filter(|info| info.minimized != Some(true) || info.inner_rect.is_some())?;
+        Some((info.fullscreen?, info.maximized, normal_placement(info, zoom, &monitors)))
+    })
+}
+
+fn normal_placement(info: &ViewportInfo, zoom: f32, monitors: &[Monitor]) -> Option<Placement> {
+    if info.fullscreen != Some(false) || info.maximized != Some(false) {
+        return None;
+    }
+    let scale = info.native_pixels_per_point.filter(|scale| scale.is_finite() && *scale > 0.0)?;
+    // Winit reports the rects in egui points, after dividing by both native scale and UI zoom.
+    let mut normal = Placement::new((info.inner_rect?.size() * zoom).into(), scale);
+    normal.zoom = zoom;
+    if let Some(outer) = info.outer_rect.filter(|outer| outer.min.x.is_finite() && outer.min.y.is_finite()) {
+        let pos = outer.min * zoom;
+        normal.normal.pos = [pos.x, pos.y];
+        normal.position_px = Some([(pos.x * scale).round() as i32, (pos.y * scale).round() as i32]);
+        // The monitor showing most of the window, as `placement_of` records it.
+        let outer_px = Rect::from_min_max(outer.min * zoom * scale, outer.max * zoom * scale);
+        if let Some(monitor) = monitor_of(monitors, outer_px) {
+            normal.monitor = Some(monitor.key.clone());
+        }
+    }
+    normal.repaired()
+}
+
+pub(super) fn observe_root_standard(ctx: &Context) {
+    let Some((fullscreen, _, normal)) = root_standard_facts(ctx) else { return };
+    shared(ctx, |shared| shared.standard_restart.observe(fullscreen, normal));
+}
+
+/// Keeps the pre-transition geometry before the accepted root OS action is processed.
+pub(super) fn note_root_fullscreen_action(ctx: &Context, enter: bool) {
+    // The exit hook is in place before there is a capture for it to make available.
+    crate::runtime::egui::graceful_exit::ensure_plugin(ctx);
+    let Some((fullscreen, maximized, normal)) = root_standard_facts(ctx) else { return };
+    shared(ctx, |shared| {
+        let restart = &mut shared.standard_restart;
+        restart.observe(fullscreen, normal);
+        if !enter {
+            if let Some(entry) = &mut restart.fullscreen {
+                entry.leaving = true;
+            }
+        } else if let Some(entry) = &mut restart.fullscreen {
+            entry.leaving = false;
+        } else if !fullscreen {
+            let standard = maximized.map(|maximized| StandardRestart { placement: restart.normal.clone(), maximized });
+            restart.fullscreen = Some(FullscreenEntry { standard, observed: false, leaving: false });
+        }
+    });
+}
 
 /// The placement saved under `key`.
 pub(crate) fn saved_placement(ctx: &Context, key: &str) -> Option<Placement> {

@@ -776,6 +776,66 @@ fn long_take(take_id: u64, view: ScriptView) -> Doc {
     doc
 }
 
+/// A selected take's outline runs around its whole candle: no edge of it crosses the candle where two rows meet.
+#[trial]
+fn a_selected_candles_outline_crosses_no_row() {
+    let mut doc = Doc::of(&["One.", "Two.", "Three.", "Four."]).setup(1, 0, vec![take(1, 0, 3, &[])]);
+    doc.take = Some(1);
+    let (mut fixture, _, _) = script(doc, vec2(900.0, 500.0));
+    let candle = |row: usize| must(&fixture, &format!("script.take.1.line.{}", row_id(row)));
+    let (first, last) = (candle(0), candle(3));
+    let outlines: Vec<Rect> = fixture
+        .frame_shapes()
+        .iter()
+        .filter_map(|shape| match shape {
+            egui::Shape::Rect(shape) if shape.stroke.width > 0.0 => Some(shape.rect),
+            _ => None,
+        })
+        .filter(|rect| near(rect.center().x, first.center().x) && rect.bottom() > first.center().y)
+        .collect();
+    assert!(outlines.iter().any(|rect| near(rect.top(), first.top()) && near(rect.bottom(), last.bottom())), "an outline spans it: {outlines:?}");
+    let inside = first.top() + 1.0..last.bottom() - 1.0;
+    assert!(outlines.iter().all(|rect| !inside.contains(&rect.top()) && !inside.contains(&rect.bottom())), "no edge crosses it: {outlines:?}");
+}
+
+/// A grouped drag of a thumbnail takes its selected candle along, filled wherever its outline shows: the rows it brings
+/// into view from past either edge of the body are filled too.
+#[trial]
+fn a_dragged_candle_is_filled_where_it_comes_into_view() {
+    const ROWS: f32 = 4.0;
+    for rows in [ROWS, -ROWS] {
+        let (mut fixture, doc, _) = script(long_take(1, ScriptView::default().pin_setups(true)), vec2(900.0, 400.0));
+        doc.borrow_mut().take = Some(1);
+        fixture.settle();
+        let first = must(&fixture, &format!("script.line.{}", row_id(2)));
+        let step = first.height();
+        let body = Rect::everything_below(must(&fixture, "script.margin.right").bottom()).intersect(fixture.shown());
+        // The take begins two rows above the body and ends past its bottom.
+        doc.borrow_mut().rows_scroll = Some(first.top() - body.top() + 2.0 * step);
+        fixture.settle();
+        let x = must(&fixture, &format!("script.take.1.line.{}", row_id(12))).center().x;
+        let from = must(&fixture, "script.slate.1.thumbnail").center();
+        fixture.hold(Modifiers::COMMAND).drag_hold_at(from, vec2(0.0, rows * step));
+        let (mut outline, mut fills) = (Vec::new(), Vec::new());
+        for shape in fixture.frame_shapes() {
+            let egui::Shape::Rect(shape) = shape else { continue };
+            if !near(shape.rect.center().x, x) {
+                continue;
+            }
+            if shape.stroke.width > 0.0 && shape.rect.height() > 10.0 * step {
+                outline.push(shape.rect.intersect(body));
+            } else if shape.fill != egui::Color32::TRANSPARENT {
+                fills.push(shape.rect);
+            }
+        }
+        let [outline] = outline.as_slice() else { panic!("{rows} rows: one outline of the dragged candle: {outline:?}") };
+        fills.sort_by(|a, b| a.top().total_cmp(&b.top()));
+        let filled = fills.iter().fold(outline.top(), |to, rect| if rect.top() <= to + 0.5 { to.max(rect.bottom()) } else { to });
+        assert!(filled >= outline.bottom() - 0.5, "{rows} rows: filled to {filled} of {outline:?}: {fills:?}");
+        fixture.release_at(from).hold(Modifiers::NONE);
+    }
+}
+
 /// A take number hangs under its thumbnail, so it stays in the body a little after the thumbnail has scrolled out of
 /// it: it is still painted then, as its node says.
 #[trial]

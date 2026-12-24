@@ -300,12 +300,23 @@ pub(crate) fn missing_feature(format: Format) -> Option<&'static str> {
     (!enabled).then_some(feature)
 }
 
-/// Capability table. `read`/`write` reflect the current build's features.
+/// Capability table. `read`/`write` reflect the current build's features: a `web-lean` browser
+/// build reads and writes only PNG, JPEG, WebP, GIF and BMP ([`crate::WEB_LEAN`]).
 pub fn caps(format: Format) -> FormatCaps {
     let caps = format_caps(format);
-    if missing_feature(format).is_some() { FormatCaps { read: false, write: false, ..caps } } else { caps }
+    let caps = if missing_feature(format).is_some() { FormatCaps { read: false, write: false, ..caps } } else { caps };
+    web_lean_caps(caps, format, crate::WEB_LEAN)
 }
 
+/// `caps` as a `web-lean` build (`lean`) has it: only PNG, JPEG, WebP, GIF and BMP stay readable and writable.
+fn web_lean_caps(caps: FormatCaps, format: Format, lean: bool) -> FormatCaps {
+    if lean && !matches!(format, Format::Png | Format::Jpeg | Format::WebP | Format::Gif | Format::Bmp) {
+        return FormatCaps { read: false, write: false, ..caps };
+    }
+    caps
+}
+
+/// [`caps`] before `web-lean`.
 fn format_caps(format: Format) -> FormatCaps {
     let base = FormatCaps {
         read: true,
@@ -411,7 +422,9 @@ pub enum Detection {
 /// Identify a format from the first bytes of a file, which may be all of it or only its start.
 /// A JPEG and a JPEG-LS file both start with an SOI, and only the frame header after their marker
 /// segments tells them apart. When `bytes` ends before that header, the answer is
-/// [`Detection::NeedBytes`]; every other answer is the one [`detect`] gives.
+/// [`Detection::NeedBytes`]; every other answer is the one [`detect`] gives for the same `bytes`.
+/// It does not ask for more of an `ftyp` file, whose brands [`detect`] reads from up to the first
+/// 4096 bytes: pass that many, or the whole file, for the answer the whole file gets.
 ///
 /// Each call walks the marker segments from the SOI. To read more of a file after each
 /// [`Detection::NeedBytes`], use a [`PrefixDetector`], which starts each walk where the previous
@@ -454,6 +467,11 @@ impl PrefixDetector {
 /// must reach that header; a buffer that ends before it is reported as [`Format::Jpeg`] when it
 /// starts with `FF D8 FF`, and a buffer of only `FF D8` matches no format. Use [`detect_prefix`] on
 /// a buffer that may hold only the start of a file: for `FF D8` it asks for a 4-byte prefix.
+///
+/// HEIF is told from AVIF by the brands of the `ftyp` box, read up to the end of the box or the
+/// first 4096 bytes, whichever comes first. A shorter prefix can give another answer than the
+/// whole file (HEIF when an `avif` brand comes after it), and [`detect_prefix`] does not ask for
+/// more: pass at least 4096 bytes, or the whole file.
 pub fn detect(bytes: &[u8]) -> Option<Format> {
     let b = bytes;
     if b.starts_with(b"\x89PNG\r\n\x1a\n") {
@@ -495,7 +513,10 @@ pub fn detect(bytes: &[u8]) -> Option<Format> {
         return Some(Format::Hdr);
     }
     if b.len() >= 12 && &b[4..8] == b"ftyp" {
-        let prefix = &b[..b.len().min(64)];
+        // Allow more compatible brands than fit in a short magic prefix, but keep
+        // sniffing bounded independently of the declared box size and input length.
+        // ftyp_brands also excludes brands in any box after ftyp.
+        let prefix = &b[..b.len().min(4096)];
         if is_avif_ftyp(prefix) {
             return Some(Format::Avif);
         }
@@ -688,4 +709,27 @@ fn looks_like_tga(b: &[u8]) -> bool {
 pub fn from_extension(ext: &str) -> Option<Format> {
     let ext = ext.rsplit(['.', '/', '\\']).next().unwrap_or(ext).to_ascii_lowercase();
     Format::ALL.into_iter().find(|f| f.extensions().contains(&ext.as_str()))
+}
+
+#[cfg(test)]
+mod web_lean_tests {
+    use super::*;
+
+    /// A `web-lean` build reads and writes the common web formats and nothing else, and says so in
+    /// `caps` so a caller can tell before it decodes.
+    #[test]
+    fn web_lean_keeps_only_the_common_web_formats() {
+        let kept = [Format::Png, Format::Jpeg, Format::WebP, Format::Gif, Format::Bmp];
+        for format in [Format::Tiff, Format::OpenExr, Format::Jxl, Format::Jp2, Format::Dds, Format::Fits, Format::Pnm].into_iter().chain(kept) {
+            let full = format_caps(format);
+            let lean = web_lean_caps(full, format, true);
+            if kept.contains(&format) {
+                assert_eq!((lean.read, lean.write), (full.read, full.write), "{format:?} stays as it is");
+            } else {
+                assert!(!lean.read && !lean.write, "{format:?} is left out");
+            }
+            let normal = web_lean_caps(full, format, false);
+            assert_eq!((normal.read, normal.write), (full.read, full.write), "{format:?} without web-lean");
+        }
+    }
 }

@@ -138,6 +138,28 @@ fn automation_writes_reach_the_memory_the_details_rows_read() {
     assert!(shows(&fixture, "Noted count card"), "{:?}", fixture.texts().iter().map(|painted| painted.text.clone()).collect::<Vec<_>>());
 }
 
+/// Host-provided memory reaches automation before the first frame and the actual details rows.
+/// Omitting the seed keeps the default memory.
+#[trial]
+fn initial_host_memory_survives_automation_before_the_first_frame() {
+    for seeded in [false, true] {
+        let host = Rc::new(RefCell::new(DialogHost::new()));
+        let shown = Rc::clone(&host);
+        let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+        fixture.room(Vec2::new(1400.0, 1000.0));
+        let ctx = fixture.ctx().clone();
+        let mut dialog = HostedNewDocument::new(&ctx, Counted::default(), |options| NewDocumentDialog::over(Bind::bound(options)));
+        if seeded {
+            dialog = dialog.memory(vec!["initial".into()]);
+        }
+        let id = host.borrow_mut().open(dialog);
+        assert_eq!(host.borrow_mut().set_json_field(&ctx, id, "count", json!(1)), Ok(()));
+        fixture.settle();
+        let caption = if seeded { "Noted initial count" } else { "Noted count" };
+        assert!(shows(&fixture, caption), "initial host memory survives the first automation edit (seeded={seeded}): {:?}", fixture.texts());
+    }
+}
+
 /// A host's settings type edits its own details row through the dialog; its `fitted` runs after the edit, the action it
 /// asked for comes out once per click, and Create answers the edited settings.
 #[trial]
@@ -1033,6 +1055,45 @@ fn the_pixel_grids_keep_their_pixels_at_the_print_resolution() {
     assert_eq!((postcard.size.width, postcard.size.height, postcard.pixels_per_inch, postcard.unit), (800, 1200, 200.0, UnitKind::Inches));
     let video = standard_preset("art", "720p").options(200.0, 96.0);
     assert_eq!((video.size.width, video.size.height, video.pixels_per_inch, video.unit), (1280, 720, 96.0, UnitKind::Pixels));
+}
+
+/// An ISO preset shows its paper exactly in millimetres, though its pixels are rounded: A3 reads 297 x 420 mm, not
+/// 297.01 x 420.03, also turned to landscape and at another print resolution.
+#[trial]
+fn iso_presets_show_their_paper_exactly_in_millimetres() {
+    use craft_ui::patterns::form_dialogs::{LinkedSize, Orientation};
+    use craft_ui::runtime::env::UnitKind;
+    let a3 = standard_preset("print", "A3");
+    for (preset, print, (width, height)) in
+        [(a3.clone(), 300.0, (297.0, 420.0)), (a3.turned(Orientation::Landscape), 300.0, (420.0, 297.0)), (a3.clone(), 200.0, (297.0, 420.0))]
+    {
+        let options = preset.options(print, 72.0);
+        let mut size = LinkedSize::new(options.size).opening_resolution(options.pixels_per_inch).paper(options.paper);
+        size.set_unit(UnitKind::Millimetres);
+        let near = |actual: f64, expected: f64| (actual - expected).abs() < 1e-6;
+        assert!(near(size.width(), width) && near(size.height(), height), "{print} ppi: {} x {} mm", size.width(), size.height());
+    }
+
+    let mut options = a3.options(300.0, 72.0);
+    options.unit = UnitKind::Millimetres;
+    let mut tab = "print".to_owned();
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = NewDocumentDialog::new(Bind::bound(&mut options)).tab(Bind::bound(&mut tab)).show(ui);
+    });
+    fixture.room(Vec2::new(1400.0, 1000.0)).idle(30);
+    assert!(shows(&fixture, "297 × 420 mm @ 300 ppi"), "the A3 card reads its paper in millimetres");
+    assert!(shows(&fixture, "210 × 297 mm @ 300 ppi"), "so does A4");
+
+    let mut options = DocumentOptions::default();
+    options.unit = UnitKind::Millimetres;
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = NewDocumentDialog::new(Bind::bound(&mut options)).show(ui);
+    });
+    fixture.room(Vec2::new(1400.0, 1000.0)).idle(30);
+    pick(&mut fixture, "Print", "A3");
+    fixture.idle(10);
+    assert!(shows(&fixture, "297") && shows(&fixture, "420"), "picking the A3 card fills the fields with its paper");
+    assert!(!shows(&fixture, "297.01"), "not its pixels converted");
 }
 
 #[trial]

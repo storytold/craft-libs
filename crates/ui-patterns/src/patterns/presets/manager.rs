@@ -18,7 +18,7 @@ use crate::pickers::Select;
 use crate::runtime::env::{Env, Label};
 use crate::runtime::overlay::CloseReason;
 use crate::sections::{DialogRole, FooterButton};
-use craft_behavior::{Mixed, Value};
+use craft_behavior::{Mixed, Selection, Value};
 use egui::{Response, Ui};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -81,6 +81,7 @@ impl<G, K> Outcome for PresetManagerOutput<G, K> {
 /// on each row and buttons for the host's own `actions` (Load, Save, Reset).
 ///
 /// Each kind keeps its own view state in the dialog's memory. The host replaces `rows` when `taken.kind` changes.
+/// Without a `selection`, a picked row is reported in `taken.events` but is not kept selected.
 #[must_use = "show the manager with `show`"]
 #[derive(Pattern, Props)]
 #[pattern(probe(PresetManager<'static, u32, u32>))]
@@ -98,18 +99,25 @@ pub struct PresetManager<'a, G: Value, K: Clone + Eq + Hash + Send + Sync + Memo
     /// Binds the open state to `open`.
     #[prop(name = "opened")]
     open: Option<Bind<'a, bool>>,
+    /// The list's selection, which the list shows. With `Bind::bound`, the manager writes each change through the
+    /// binding, and the host clears it when `taken.kind` changes, since the keys belong to the picked kind's presets;
+    /// with `Bind::given`, every change comes out in `taken.events` as `PresetEvent::Selection`; with `Bind::kept`,
+    /// the selection is kept in the dialog's memory per position in `kinds`, as the list's search and scroll are, so a
+    /// host that reorders or replaces `kinds` binds it with `Bind::bound` and clears it instead.
+    #[prop]
+    selection: Option<Bind<'a, Selection<K>>>,
 }
 
 impl<'a, G: Value, K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetManager<'a, G, K> {
     /// A manager titled `title` over the preset `kinds`, with `kind` the picked one and `source` its presets (whose
     /// tests say which presets Rename and Delete apply to).
     pub fn new(title: impl Into<Label>, kinds: &'a [Entry<G>], kind: Bind<'a, G>, source: &'a PresetSource<'a, K>) -> Self {
-        PresetManager { title: title.into(), kinds, kind, source, actions: Vec::new(), empty: None, open: None }
+        PresetManager { title: title.into(), kinds, kind, source, actions: Vec::new(), empty: None, open: None, selection: None }
     }
 
     /// Shows the manager.
     pub fn show(self, ui: &mut Ui) -> PresetManagerOutput<G, K> {
-        let PresetManager { title, kinds, mut kind, source, actions, empty, open } = self;
+        let PresetManager { title, kinds, mut kind, source, actions, empty, open, mut selection } = self;
         let env = Env::of(ui);
         let words = env.words::<PresetWords>();
         let empty = empty.unwrap_or_else(|| words.manager_empty.clone());
@@ -144,14 +152,18 @@ impl<'a, G: Value, K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> Pre
                 .id_salt(("preset-kind", index))
                 .fill_width()
                 .show(ui, |ui, _| {
-                    PresetBrowser::new(title.clone(), Bind::<PresetState<K>>::kept(), source)
+                    let browser = PresetBrowser::new(title.clone(), Bind::<PresetState<K>>::kept(), source)
                         .view_lock(PresetView::List)
                         .toolbar(false)
                         .empty(empty.clone())
                         .max_rows(LIST_ROWS)
-                        .footer(PresetFooterOptions::new().can_delete(true))
-                        .show(ui)
-                        .events
+                        .footer(PresetFooterOptions::new().can_delete(true));
+                    match selection.as_mut() {
+                        Some(selection) => browser.selection(selection.reborrowed()),
+                        None => browser,
+                    }
+                    .show(ui)
+                    .events
                 })
                 .inner
                 .unwrap_or_default();

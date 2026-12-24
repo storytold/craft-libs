@@ -20,7 +20,9 @@
 //! | `vp9` | `vp9` | VP9: decoder (`vp9-decode`) and encoder (`vp9-encode`) |
 //! | `av1` | `av1` | AV1 (AOMedia Video 1): decoder (`av1-decode`) and encoder (`av1-encode`) |
 //! | `vmd` | `vmd` | Sierra VMD video (8-bit paletted): decoder (`vmd-decode`) |
+//! | `cinepak` | `cinepak` | Cinepak (Compact Video / CVID): decoder (`cinepak-decode`) |
 //! | `bink` | `bink` | Bink video (Bink 1, revisions `f` and `i`): decoder (`bink-decode`) |
+//! | `dv` | `dv` | DV (IEC 61834-2, SMPTE ST 314): 25 Mb/s (4:1:1, 4:2:0) and DVCPRO50 (4:2:2) decoder (`dv-decode`) |
 //!
 //! No codec is on by default. Feature `threads` spreads the work of the codecs that support it
 //! over rayon worker threads.
@@ -31,7 +33,7 @@
 //! they all convert into (`VideoFrame::try_from`).
 //!
 //! `TrackDecoder` picks the decoder for a track from its `craft_media::CodecParams` and returns
-//! `VideoFrame`s, for H.264, HEVC, VP9, AV1, MPEG-2, ProRes, DNx, APV, FFV1 and VP8
+//! `VideoFrame`s, for H.264, HEVC, VP9, AV1, MPEG-2, ProRes, DNx, APV, FFV1, VP8 and Cinepak
 //! (built with any of their decoder features).
 //!
 //! Containers and bit-level I/O are in `craft-media`; the codecs here share its `bitstream`
@@ -54,7 +56,8 @@ pub use error::VideoError;
     feature = "apv-decode",
     feature = "ffv1",
     feature = "vp8-decode",
-    feature = "mjpeg"
+    feature = "mjpeg",
+    feature = "cinepak-decode"
 ))]
 mod track;
 #[cfg(any(
@@ -68,7 +71,8 @@ mod track;
     feature = "apv-decode",
     feature = "ffv1",
     feature = "vp8-decode",
-    feature = "mjpeg"
+    feature = "mjpeg",
+    feature = "cinepak-decode"
 ))]
 pub use track::{TrackDecoder, TrackDecoderOptions};
 
@@ -80,6 +84,9 @@ pub mod bink;
 
 #[cfg(feature = "dnx")]
 pub mod dnx;
+
+#[cfg(feature = "dv-decode")]
+pub mod dv;
 
 #[cfg(any(feature = "vp8-decode", feature = "vp8-encode"))]
 pub mod vp8;
@@ -129,3 +136,6 @@ pub mod theora;
 
 #[cfg(feature = "vmd-decode")]
 pub mod vmd;
+
+#[cfg(feature = "cinepak-decode")]
+pub mod cinepak;

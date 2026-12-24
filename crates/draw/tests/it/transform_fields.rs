@@ -6,9 +6,9 @@ use craft_behavior::kurbo::{Point, Rect, Size};
 use craft_behavior::{CancelReason, EditEvent, Mixed, RulerUnits, Ticks};
 use craft_draw::ui::transform::{FieldArrangement, SizeUnit, TransformField, TransformFields, TransformGroups, TransformRow, TransformSource};
 use craft_ui::canvas::{CanvasRulers, RulerText};
-use craft_ui::contract::Bind;
+use craft_ui::contract::{Bind, Entry, Role};
 use craft_ui::runtime::env::UnitKind;
-use craft_ui::testing::{Fixture, Target, trial};
+use craft_ui::testing::{Fixture, Target, pointer, trial};
 use egui::{Key, Modifiers};
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -337,6 +337,91 @@ fn the_position_first_link_stands_between_the_width_and_height_rows() {
         assert!(h.top() >= w.bottom(), "H is under W: {dump}");
         let middle = (w.top() + h.bottom()) / 2.0;
         assert!((link.center().y - middle).abs() <= 1.0, "the link is centred across the two rows: {dump}");
+    }
+}
+
+#[trial]
+fn column_order_tabs_through_position_then_size_without_moving_rows() {
+    use craft_ui::testing::{access::focused_key, focus::AccessActionKind};
+    let labels = ["X position", "Y position", "Width", "Height", "Maintain aspect ratio", "Reference point"];
+    let mut baseline_row = TransformRow::new(BoxState::from_rect(START), 0.0);
+    let mut baseline_linked = true;
+    let mut baseline = Fixture::new(move |ui| {
+        TransformFields::new("Transform", Bind::bound(&mut baseline_row), START, Bind::bound(&mut baseline_linked))
+            .arrangement(FieldArrangement::PositionFirst)
+            .show(ui);
+    });
+    baseline.room(egui::vec2(400.0, 400.0)).settle();
+    let baseline_rects = labels.map(|name| baseline.by_label(name).unwrap_or_else(|| panic!("missing baseline {name}")).rect);
+    let mut row = TransformRow::new(BoxState::from_rect(START), 0.0);
+    let mut linked = true;
+    let mut fixture = Fixture::new(move |ui| {
+        TransformFields::new("Transform", Bind::bound(&mut row), START, Bind::bound(&mut linked))
+            .arrangement(FieldArrangement::PositionFirstColumnOrder)
+            .show(ui);
+    });
+    fixture.room(egui::vec2(400.0, 400.0)).settle();
+    let fields = ["X position", "Y position", "Width", "Height"].map(|name| fixture.by_label(name).unwrap_or_else(|| panic!("missing {name}")));
+    let [x, y, w, h] = fields;
+    for (name, expected) in labels.into_iter().zip(baseline_rects) {
+        let actual = fixture.by_label(name).unwrap_or_else(|| panic!("missing {name}")).rect;
+        assert!(
+            (actual.min - expected.min).length() <= 0.5 && (actual.max - expected.max).length() <= 0.5,
+            "{name} moved: baseline {expected:?}, column order {actual:?}"
+        );
+    }
+    fixture.access(AccessActionKind::Focus, &x).settle();
+    assert_eq!(focused_key(fixture.tree()), x.node);
+    for field in [y, w, h] {
+        fixture.key(Key::Tab, Modifiers::NONE).settle();
+        assert_eq!(focused_key(fixture.tree()), field.node);
+    }
+    for field in [w, y, x] {
+        fixture.key(Key::Tab, Modifiers::SHIFT).settle();
+        assert_eq!(focused_key(fixture.tree()), field.node);
+    }
+}
+
+#[trial]
+fn column_order_reference_only_keeps_the_existing_layout() {
+    let bounds = |arrangement| {
+        let mut row = TransformRow::new(BoxState::from_rect(START), 0.0);
+        let mut linked = true;
+        let mut groups = TransformGroups::NONE;
+        groups.reference = true;
+        let mut fixture = Fixture::new(move |ui| {
+            TransformFields::new("Transform", Bind::bound(&mut row), START, Bind::bound(&mut linked))
+                .arrangement(arrangement)
+                .groups(groups)
+                .show(ui);
+        });
+        fixture.room(egui::vec2(400.0, 400.0)).settle();
+        fixture.by_label("Reference point").expect("reference shows").rect
+    };
+    assert_eq!(bounds(FieldArrangement::PositionFirstColumnOrder), bounds(FieldArrangement::PositionFirst));
+}
+
+#[trial]
+fn column_order_skips_hidden_groups() {
+    use craft_ui::testing::{access::focused_key, focus::AccessActionKind};
+    for (position, first, second) in [(true, "X position", "Y position"), (false, "Width", "Height")] {
+        let mut row = TransformRow::new(BoxState::from_rect(START), 0.0);
+        let mut linked = true;
+        let mut groups = TransformGroups::NONE;
+        groups.position = position;
+        groups.size = !position;
+        let mut fixture = Fixture::new(move |ui| {
+            TransformFields::new("Transform", Bind::bound(&mut row), START, Bind::bound(&mut linked))
+                .arrangement(FieldArrangement::PositionFirstColumnOrder)
+                .groups(groups)
+                .show(ui);
+        });
+        fixture.settle();
+        let first = fixture.by_label(first).expect("first field shows");
+        let second = fixture.by_label(second).expect("second field shows");
+        fixture.access(AccessActionKind::Focus, &first).settle();
+        fixture.key(Key::Tab, Modifiers::NONE).settle();
+        assert_eq!(focused_key(fixture.tree()), second.node);
     }
 }
 
@@ -707,4 +792,310 @@ fn a_hosts_length_decimals_show_finer_millimetres() {
 
     let shown = texts(&millimetres(None));
     assert!(shown.iter().any(|text| text.contains("35.28")) && !shown.iter().any(|text| text.contains("35.2778")), "{shown:?}");
+}
+
+/// An interpolation the host makes unavailable lists greyed: its row reads as disabled and a click on it keeps the held
+/// choice, while the available rows still pick.
+#[trial]
+fn an_unavailable_interpolation_lists_disabled_and_cannot_be_picked() {
+    use craft_draw::ui::transform::Interpolation;
+    use craft_ui::contract::Role;
+    use craft_ui::testing::access::name;
+    let picked = Rc::new(RefCell::new(Vec::new()));
+    let seen = Rc::clone(&picked);
+    let mut row = TransformRow::new(BoxState::from_rect(START), 0.0);
+    let mut linked = true;
+    let mut held = Interpolation::Bilinear;
+    let mut fixture = Fixture::new(move |ui| {
+        let out = TransformFields::new("Transform", Bind::bound(&mut row), START, Bind::bound(&mut linked))
+            .bar()
+            .interpolation(Bind::bound(&mut held))
+            .unavailable_interpolations(&[Interpolation::Bicubic])
+            .show(ui);
+        seen.borrow_mut().extend(out.interpolation);
+    });
+    fixture.room(egui::vec2(1600.0, 80.0)).settle();
+    let open = |fixture: &mut Fixture| {
+        let select = fixture
+            .by_role(Role::COMBO_BOX)
+            .into_iter()
+            .find(|target| name(fixture.tree(), target.node) == Some("Interpolation"))
+            .expect("the bar shows the Interpolation select");
+        fixture.click(&select).settle();
+    };
+    let option = |fixture: &Fixture, label: &str| {
+        fixture
+            .by_role(Role::LIST_BOX_OPTION)
+            .into_iter()
+            .find(|target| name(fixture.tree(), target.node) == Some(label))
+            .unwrap_or_else(|| panic!("the list shows {label}"))
+    };
+    open(&mut fixture);
+    let bicubic = option(&fixture, "Bicubic");
+    assert!(fixture.tree().is_disabled_key(bicubic.node), "Bicubic reads as disabled");
+    let nearest = option(&fixture, "Nearest Neighbor");
+    assert!(!fixture.tree().is_disabled_key(nearest.node), "Nearest Neighbor stays available");
+    fixture.click(&bicubic).settle();
+    assert!(picked.borrow().is_empty(), "a click on the greyed row picks nothing");
+    if fixture.by_role(Role::LIST_BOX).is_empty() {
+        open(&mut fixture);
+    }
+    let nearest = option(&fixture, "Nearest Neighbor");
+    fixture.click(&nearest).settle();
+    assert_eq!(picked.borrow().last(), Some(&Interpolation::NearestNeighbor), "an available row still picks");
+}
+
+/// A held interpolation the host makes unavailable still reads as the select's value while closed, so assistive
+/// technology hears the choice the face shows; only picking it is blocked.
+#[trial]
+fn an_unavailable_held_interpolation_still_reads_as_the_value() {
+    use craft_draw::ui::transform::Interpolation;
+    use craft_ui::contract::Role;
+    use craft_ui::testing::access::name;
+    let mut row = TransformRow::new(BoxState::from_rect(START), 0.0);
+    let mut linked = true;
+    let mut held = Interpolation::Bicubic;
+    let mut fixture = Fixture::new(move |ui| {
+        TransformFields::new("Transform", Bind::bound(&mut row), START, Bind::bound(&mut linked))
+            .bar()
+            .interpolation(Bind::bound(&mut held))
+            .unavailable_interpolations(&[Interpolation::Bicubic])
+            .show(ui);
+    });
+    fixture.room(egui::vec2(1600.0, 80.0)).settle();
+    let select = fixture
+        .by_role(Role::COMBO_BOX)
+        .into_iter()
+        .find(|target| name(fixture.tree(), target.node) == Some("Interpolation"))
+        .expect("the bar shows the Interpolation select");
+    assert_eq!(fixture.tree().value_of(select.node), Some("Bicubic"), "the closed select reads the held choice");
+}
+
+/// A Free Transform bar over its own session: the session takes the bar's edits, as an app does, and the settings
+/// keep what the bar writes.
+struct BarHarness {
+    fixture: Fixture,
+    session: Rc<RefCell<craft_draw::ui::transform::TransformSession<()>>>,
+    settings: Rc<RefCell<craft_draw::ui::transform::TransformSettings>>,
+}
+
+fn bar_harness() -> BarHarness {
+    use craft_draw::ui::transform::{TransformBar, TransformSession, TransformSettings};
+    let session = Rc::new(RefCell::new(TransformSession::<()>::new(START)));
+    let settings = Rc::new(RefCell::new(TransformSettings::default()));
+    let (shown, kept) = (Rc::clone(&session), Rc::clone(&settings));
+    let mut fixture = Fixture::new(move |ui| {
+        let edits = {
+            let session = shown.borrow();
+            let mut settings = kept.borrow_mut();
+            TransformBar::new("Transform", &session, Bind::bound(&mut *settings)).show(ui).edits
+        };
+        for edit in edits {
+            let _ = shown.borrow_mut().apply(edit, 0.0);
+        }
+    });
+    // Wide enough that the whole strip is in view.
+    fixture.window(egui::vec2(2400.0, 900.0)).settle();
+    BarHarness { fixture, session, settings }
+}
+
+impl BarHarness {
+    fn target(&self, label: &str) -> Target {
+        self.fixture.by_label(label).unwrap_or_else(|| panic!("the bar shows {label}"))
+    }
+
+    fn grid_disabled(&self) -> bool {
+        self.fixture.tree().is_disabled_key(self.target("Reference point").node)
+    }
+}
+
+/// The Show Reference Point check stands immediately before the reference point grid, with X after the grid, and
+/// shows no text of its own: nothing else sits between the check and the grid.
+#[trial]
+fn the_show_reference_point_check_stands_unlabelled_right_before_the_grid() {
+    let h = bar_harness();
+    let check = h.target("Show Reference Point");
+    let grid = h.target("Reference point");
+    let x = h.target("X position");
+    assert!(check.rect.right() <= grid.rect.left(), "check {:?} before grid {:?}", check.rect, grid.rect);
+    assert!(grid.rect.right() <= x.rect.left(), "grid {:?} before X {:?}", grid.rect, x.rect);
+    // No label text between the box and the grid: the gap is narrower than the box itself.
+    assert!(grid.rect.left() - check.rect.right() < check.rect.width(), "check {:?} grid {:?}", check.rect, grid.rect);
+    for other in ["Interpolation", "Angle", "Width"] {
+        let rect = h.target(other).rect;
+        assert!(rect.right() <= check.rect.left() || rect.left() >= grid.rect.right(), "{other} sits between the check and the grid");
+    }
+}
+
+/// The grid is disabled, also to accessibility, while the check is off; turning it on enables the grid, shows the
+/// reference point and keeps the choice in the settings; turning it off disables the grid again.
+#[trial]
+fn the_reference_point_grid_takes_input_only_while_the_check_is_on() {
+    let mut h = bar_harness();
+    assert!(!h.session.borrow().reference_point(), "off by default");
+    assert!(h.grid_disabled(), "the grid is disabled while the check is off");
+    let check = h.target("Show Reference Point");
+    h.fixture.click(&check).settle();
+    assert!(h.session.borrow().reference_point() && h.settings.borrow().show_reference_point, "the check turns the point on");
+    assert!(!h.grid_disabled(), "the grid is enabled while the check is on");
+    let check = h.target("Show Reference Point");
+    h.fixture.click(&check).settle();
+    assert!(!h.session.borrow().reference_point() && !h.settings.borrow().show_reference_point, "the check turns the point off");
+    assert!(h.grid_disabled(), "the grid is disabled again");
+}
+
+/// The bar's Interpolation select shows each of the six methods by its name.
+#[trial]
+fn the_interpolation_select_names_each_of_the_six_methods() {
+    use craft_draw::ui::transform::Interpolation;
+    let names = ["Nearest Neighbor", "Bilinear", "Bicubic", "Bicubic Smoother", "Bicubic Sharper", "Bicubic Automatic"];
+    for (choice, name) in Interpolation::ALL.into_iter().zip(names) {
+        let mut row = TransformRow::new(BoxState::from_rect(START), 0.0);
+        let (mut linked, mut held) = (true, choice);
+        let mut fixture = Fixture::new(move |ui| {
+            TransformFields::new("Transform", Bind::bound(&mut row), START, Bind::bound(&mut linked))
+                .bar()
+                .interpolation(Bind::bound(&mut held))
+                .show(ui);
+        });
+        fixture.settle();
+        let texts: Vec<String> = fixture.texts().iter().map(|run| run.text.clone()).collect();
+        assert_eq!(texts.last().map(String::as_str), Some(name), "{choice:?}: {texts:?}");
+    }
+}
+
+#[trial]
+fn the_menu_lists_the_six_methods_in_order_and_each_id_reads_back() {
+    use craft_draw::ui::transform::Interpolation;
+    let ids: Vec<&str> = Interpolation::ALL.iter().map(|choice| choice.id()).collect();
+    assert_eq!(ids, ["nearest", "bilinear", "bicubic", "bicubicSmoother", "bicubicSharper", "bicubicAutomatic"]);
+    for choice in Interpolation::ALL {
+        assert_eq!(Interpolation::from_id(choice.id()), Some(choice));
+    }
+    for unknown in ["", "Bicubic", "lanczos", "preserveDetails"] {
+        assert_eq!(Interpolation::from_id(unknown), None, "{unknown:?}");
+    }
+    assert_eq!(Interpolation::default(), Interpolation::Bicubic);
+}
+
+#[trial]
+fn saved_choices_keep_their_names() {
+    use craft_draw::ui::transform::Interpolation;
+    // The persisted settings store the serde name: the three earlier ones are unchanged.
+    for (choice, name) in [
+        (Interpolation::Bicubic, "\"bicubic\""),
+        (Interpolation::Bilinear, "\"bilinear\""),
+        (Interpolation::NearestNeighbor, "\"nearestNeighbor\""),
+        (Interpolation::BicubicSmoother, "\"bicubicSmoother\""),
+        (Interpolation::BicubicSharper, "\"bicubicSharper\""),
+        (Interpolation::BicubicAutomatic, "\"bicubicAutomatic\""),
+    ] {
+        assert_eq!(serde_json::to_string(&choice).ok().as_deref(), Some(name));
+        assert_eq!(serde_json::from_str::<Interpolation>(name).ok(), Some(choice));
+    }
+}
+
+/// What a host of the length fields' own units menus keeps: each field's unit in the order X, Y, W, H, the box, and
+/// whether the menus are offered.
+struct UnitHost {
+    row: TransformRow,
+    linked: bool,
+    units: [UnitKind; 4],
+    offered: bool,
+    picks: Vec<(TransformField, UnitKind)>,
+}
+
+const LENGTH_FIELDS: [(TransformField, &str); 4] =
+    [(TransformField::X, "X position"), (TransformField::Y, "Y position"), (TransformField::W, "Width"), (TransformField::H, "Height")];
+
+/// The panel form in a document of 300 px/in whose four length fields start in pixels and each keep the unit picked.
+fn unit_fields() -> (Fixture, Rc<RefCell<UnitHost>>) {
+    let row = TransformRow::new(BoxState::from_rect(START), 0.0);
+    let host = Rc::new(RefCell::new(UnitHost { row, linked: false, units: [UnitKind::Pixels; 4], offered: true, picks: Vec::new() }));
+    let seen = Rc::clone(&host);
+    let mut fixture = Fixture::new(move |ui| {
+        let UnitHost { row, linked, units, offered, picks } = &mut *seen.borrow_mut();
+        let entries = [Entry::new(UnitKind::Pixels, "Pixels"), Entry::new(UnitKind::Inches, "Inches")];
+        let text = |kind: UnitKind| {
+            let per_doc = if kind == UnitKind::Inches { 1.0 / 300.0 } else { 1.0 };
+            RulerText::new(RulerUnits::new(per_doc, Ticks::decimal(false)), kind)
+        };
+        let [x, y, w, h] = units.map(text);
+        let out = TransformFields::new("Transform", Bind::bound(row), START, Bind::bound(linked))
+            .rulers(CanvasRulers::new(x, y, Point::ZERO))
+            .size_unit(SizeUnit::length(w, h))
+            .length_units(if *offered { &entries } else { &[] })
+            .pixels_per_inch(300.0)
+            .show(ui);
+        if let Some((field, unit)) = out.length_unit_picked {
+            picks.push((field, unit));
+            if let Some(at) = LENGTH_FIELDS.iter().position(|(length, _)| *length == field) {
+                units[at] = unit;
+            }
+        }
+    });
+    fixture.settle();
+    (fixture, host)
+}
+
+fn right_click(fixture: &mut Fixture, label: &str) {
+    let at = fixture.by_label(label).unwrap_or_else(|| panic!("the fields show {label}")).center();
+    fixture.frame(vec![pointer::moved(at)]);
+    fixture.frame(vec![pointer::secondary(at, true)]);
+    fixture.frame(vec![pointer::secondary(at, false)]);
+    fixture.settle();
+}
+
+/// The rows of any open menu.
+fn open_rows(fixture: &Fixture) -> usize {
+    [Role::MENU_ITEM, Role::MENU_ITEM_CHECK_BOX, Role::MENU_ITEM_RADIO].into_iter().map(|role| fixture.by_role(role).len()).sum()
+}
+
+/// Each of X, Y, W and H opens its own units menu and reports the pick for itself alone; the box stays as it is.
+#[trial]
+fn each_length_field_picks_its_own_unit() {
+    let (mut fixture, host) = unit_fields();
+    let start = host.borrow().row;
+    for (at, (field, label)) in LENGTH_FIELDS.into_iter().enumerate() {
+        right_click(&mut fixture, label);
+        assert_eq!(open_rows(&fixture), 2, "{label} opens the units menu and no edit menu");
+        let inches = fixture.by_label("Inches").unwrap_or_else(|| panic!("{label}'s menu lists Inches"));
+        fixture.click(&inches);
+        fixture.settle();
+        let host = host.borrow();
+        assert_eq!(host.picks.last(), Some(&(field, UnitKind::Inches)), "{label}");
+        assert_eq!(host.picks.len(), at + 1, "one pick for {label}");
+        assert_eq!(host.row, start, "a pick changes no geometry");
+    }
+}
+
+/// With an empty list a right click opens nothing, the edit menu included.
+#[trial]
+fn an_empty_units_list_opens_no_menu() {
+    let (mut fixture, host) = unit_fields();
+    host.borrow_mut().offered = false;
+    fixture.settle();
+    for (_, label) in LENGTH_FIELDS {
+        right_click(&mut fixture, label);
+        assert_eq!(open_rows(&fixture), 0, "{label} opens no menu");
+    }
+}
+
+/// A length typed in another unit converts through the document's resolution, whichever units the fields show.
+#[trial]
+fn typed_lengths_convert_at_the_documents_resolution_in_mixed_units() {
+    let (mut fixture, host) = unit_fields();
+    host.borrow_mut().units[2] = UnitKind::Inches;
+    fixture.settle();
+    for (label, text, side) in [("Width", "150 px", 1), ("Height", "1 in", 3)] {
+        let field = fixture.by_label(label).unwrap_or_else(|| panic!("the fields show {label}"));
+        fixture.click(&field);
+        fixture.key(Key::A, Modifiers::COMMAND);
+        fixture.type_text(text);
+        fixture.key(Key::Enter, Modifiers::NONE);
+        fixture.settle();
+        let quad = host.borrow().row.state.quad;
+        let expected = if side == 1 { 150.0 } else { 300.0 };
+        assert!((quad[0].distance(quad[side]) - expected).abs() < 1e-6, "{label} {text}: {quad:?}");
+    }
 }

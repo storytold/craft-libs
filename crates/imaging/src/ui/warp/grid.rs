@@ -17,12 +17,12 @@ use craft_ui::contract::{
 use craft_ui::primitives::{PaintShape, StrokeWidth};
 use craft_ui::runtime::env::Label;
 use craft_ui::runtime::focus::KeyUse;
-use craft_ui::style::{ComponentStyle, HandleLook, StyleColor, StyleCx};
+use craft_ui::style::{ComponentStyle, DataColor, HandleLook, StyleColor, StyleCx};
 use egui::{CornerRadius, Pos2, Rect, Response, Vec2};
 
 use super::model::{SplitAt, WarpEdit, WarpMesh, WarpSide, WarpSplit};
 
-/// How far from the pointer the mesh's handles show, in hit targets (`size.hit.target`; 56 at an 8 target).
+/// How far from the pointer the handles show that are not always drawn, in hit targets (`size.hit.target`; 56 at an 8 target).
 const REVEAL_IN_TARGETS: f32 = 7.0;
 
 /// An anchor or a handle end: `POINT.at(index)` with the index into [`WarpMesh::points`].
@@ -83,8 +83,54 @@ pub struct WarpGridStyle {
     end: HandleLook,
     /// How far from an anchor or a handle end a press takes it.
     reach: f32,
-    /// How far from the pointer a handle and its arm show; measured to the handle or to its anchor.
+    /// How far from the pointer a handle and its arm show where they are not always drawn; measured to
+    /// the handle or to its anchor.
     reveal: f32,
+}
+
+/// The most thin guide lines a host can ask for inside one cell, each way. It only bounds the work
+/// of one paint; a host's own maximum is its business.
+pub const GUIDE_LINES_MAX: usize = 32;
+
+/// When the thin guide lines inside the cells draw: as the grid always did, never, or only while a
+/// press drags the mesh (the Auto row a host's popup gives).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum WarpGuidesShow {
+    /// The lines draw at rest, under a hovering pointer and during a drag.
+    #[default]
+    Always,
+    /// The lines draw only while the grid has a press running that drags the mesh: none at rest or
+    /// under a hover, and none again once the press releases.
+    WhileDragging,
+    /// The lines never draw. The patch boundaries and the anchors do, as ever.
+    Never,
+}
+
+/// The thin guide lines inside the cells of a [`WarpGrid`], as the host wants them: their colour, how
+/// much of their alpha shows, how many there are in a cell and when they show at all. Set through
+/// [`WarpGrid::guides`]; no `guides` at all paints the grid's own rule, and so does every field left
+/// at its default here.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct WarpGuides {
+    /// The colour of the thin lines. `None` paints them in the style's `line`, as the grid always did.
+    pub line: Option<DataColor>,
+    /// The share of that colour's alpha, 0 to 1: 1 shows the colour whole, 0.5 half as strong. A share
+    /// that is not a number shows the colour whole.
+    pub share: f32,
+    /// How many thin lines to draw inside every cell, each way. `None` keeps the grid's own rule:
+    /// the two rule-of-thirds curves of a one-patch mesh, none once it is cut. A number is taken
+    /// as 1 to [`GUIDE_LINES_MAX`].
+    pub density: Option<usize>,
+    /// When the thin lines draw. The patch boundaries and the anchors always do.
+    pub show: WarpGuidesShow,
+}
+
+impl Default for WarpGuides {
+    fn default() -> Self {
+        WarpGuides { line: None, share: 1.0, density: None, show: WarpGuidesShow::Always }
+    }
 }
 
 /// What a press drags.
@@ -124,10 +170,17 @@ impl Default for Press {
 #[derive(Clone, Default)]
 struct Slot {
     picked: Option<usize>,
+    /// The point the primary button pressed last, until the keys move to another point, and whether it has become the
+    /// active part (that follows a pass after the press). Its Enter is the canvas tool's, which applies the warp. It
+    /// outlives a loss of focus: a context menu that closes gives the focus back to the point.
+    pressed: Option<(usize, bool)>,
     selected_anchors: Vec<usize>,
     knots: (Vec<f64>, Vec<f64>),
     /// The anchor or handle being dragged.
     dragging: Option<usize>,
+    /// A press that drags the mesh - an anchor or the surface - is down: between its down and its
+    /// release or cancel. What `WarpGuidesShow::WhileDragging` asks for.
+    press_open: bool,
     hover: Option<Pos2>,
     preview: Option<SplitAt>,
     marquee: Option<Rect>,
@@ -164,9 +217,13 @@ struct Report {
 /// pointer and moved from the keyboard as PhotoCraft's Warp has them. The mesh is the binding; the
 /// host's [`rule`](Self::rule) moves it (an anchor carrying its handles, a pull of the surface).
 ///
-/// - Look: patch boundaries `overlay.line` at `stroke.thin`; a one-patch mesh also its rule-of-thirds
-///   lines. Anchors always show; a handle and its arm only near the pointer, while its anchor or one of
-///   its handles is dragged, or while one of its anchor's parts is picked and the grid has the keyboard.
+/// - Look: patch boundaries `overlay.line` at `stroke.thin`, and the thin guide lines inside each cell
+///   under them: the one-patch mesh's rule-of-thirds lines, or the colour, share, density and
+///   show-mode of [`guides`](Self::guides). Anchors always show, and so do the handles and arms of an
+///   uncut mesh, unless [`handles_near_pointer`](Self::handles_near_pointer) is set. Any other handle
+///   and its arm show only near the
+///   pointer, while its anchor or one of its handles is dragged, or while one of its anchor's parts is
+///   picked and the grid has the keyboard.
 /// - Pointer: the nearest anchor or handle within the hit reach drags that point; elsewhere on the
 ///   surface the press pulls it. Shift-click toggles anchors, and Shift-drag from the surface adds
 ///   anchors inside the rectangle to the selection. Dragging a selected
@@ -175,7 +232,8 @@ struct Report {
 ///   click inserts them. With no tool, Alt or Ctrl at the press is a quick split chosen by the pointer.
 /// - Keyboard: one Tab stop. Page Down and Page Up pick the next and previous point (anchors row by row,
 ///   each followed by its handles), Home and End the first and last; the arrows move the selected anchors
-///   or the picked point. With no split tool, Enter toggles the focused anchor in the selection.
+///   or the picked point. With no split tool, Enter toggles an anchor picked by these keys in the selection; after a
+///   pick by the pointer Enter is left to the canvas's tool, which applies the warp.
 ///   With a split tool set, Enter splits the picked anchor's patch in the middle.
 /// - Nothing mirrors in a right-to-left interface: the mesh is the document's.
 #[derive(craft_ui::contract::Component, craft_ui::contract::Props)]
@@ -193,9 +251,17 @@ pub struct WarpGrid<'a> {
     /// rule-of-thirds lines real first.
     #[prop(flag)]
     preset: bool,
+    /// The handles of an uncut mesh, too, show only near the pointer: a warp style shapes the mesh, and
+    /// its points are not what the user came to drag.
+    #[prop(flag)]
+    handles_near_pointer: bool,
     /// The split tool, when one is armed.
     #[prop]
     split: Option<WarpSplit>,
+    /// The thin guide lines inside the cells, as the host wants them: `None` draws the grid's own rule
+    /// in the style's line, which is how the grid painted before a host had a say.
+    #[prop]
+    guides: Option<WarpGuides>,
     /// The mesh parameters `(s, t)` under a document point, `None` off the surface; by default
     /// [`WarpMesh::surface_at`].
     #[prop(func = "Fn(Point) -> Option<(f64, f64)>")]
@@ -216,7 +282,9 @@ impl<'a> WarpGrid<'a> {
             bounds,
             lines_only: false,
             preset: false,
+            handles_near_pointer: false,
             split: None,
+            guides: None,
             surface: None,
             rule: None,
             report: Report::default(),
@@ -262,6 +330,11 @@ impl<'a> WarpGrid<'a> {
     /// One press phase of a point part (`point`) or of the surface (`None`).
     fn run_press(&mut self, cx: &mut Cx<'_, Self>, space: &CanvasSpace, mesh: &WarpMesh, point: Option<usize>, press: PressState) {
         let view = &space.view;
+        if matches!(press.phase, PressPhase::Down { start, .. } if start.button == PointerButton::Primary)
+            && let Some(index) = point
+        {
+            cx.memory::<Slot>().pressed = Some((index, false));
+        }
         match press.phase {
             PressPhase::Down { start, .. } if start.button == PointerButton::Primary => {
                 let splitting = self.split.is_some() || press.mods.alt || press.mods.cmd;
@@ -282,6 +355,7 @@ impl<'a> WarpGrid<'a> {
                 } else if !matches!(target, Some(Target::Marquee)) {
                     cx.memory::<Slot>().selected_anchors.clear();
                 }
+                cx.memory::<Slot>().press_open = matches!(target, Some(Target::Point(_)) | Some(Target::Surface(..)));
                 *cx.press_slot::<Press>() =
                     target.map(|target| Press { mesh: mesh.clone(), target, began: false, toggle_on_click, quick: self.split.is_none() });
             }
@@ -292,6 +366,7 @@ impl<'a> WarpGrid<'a> {
                 if mesh.us != held.mesh.us || mesh.vs != held.mesh.vs {
                     let slot = cx.memory::<Slot>();
                     slot.dragging = None;
+                    slot.press_open = false;
                     slot.marquee = None;
                     *cx.press_slot::<Press>() = None;
                     return;
@@ -326,6 +401,7 @@ impl<'a> WarpGrid<'a> {
             PressPhase::Release { start, pos, click, .. } if start.button == PointerButton::Primary => {
                 let slot = cx.memory::<Slot>();
                 slot.dragging = None;
+                slot.press_open = false;
                 let marquee = slot.marquee.take();
                 let Some(held) = cx.press_slot::<Press>().take() else { return };
                 match held.target {
@@ -343,7 +419,9 @@ impl<'a> WarpGrid<'a> {
                             }
                         }
                         if let Some(&index) = selected.first() {
-                            cx.memory::<Slot>().picked = Some(index);
+                            let slot = cx.memory::<Slot>();
+                            slot.picked = Some(index);
+                            slot.pressed = Some((index, false));
                             cx.focus_part(POINT.at(index as u64));
                         }
                     }
@@ -367,6 +445,7 @@ impl<'a> WarpGrid<'a> {
     fn end_press(cx: &mut Cx<'_, Self>) {
         let slot = cx.memory::<Slot>();
         slot.dragging = None;
+        slot.press_open = false;
         slot.marquee = None;
         if cx.press_slot::<Press>().take().is_some_and(|held| held.began) {
             cx.cancel(CancelReason::Escape);
@@ -421,15 +500,22 @@ impl<'a> WarpGrid<'a> {
         slot.preview = preview;
     }
 
-    /// The keys of the picked point: the arrows move it, Enter splits its patch under a split tool.
+    /// The keys of the picked point: the arrows move it, Enter splits its patch under a split tool. With no split tool,
+    /// Enter toggles an anchor reached by keyboard; one picked by the pointer leaves it to the canvas's tool.
     fn run_keys(&mut self, cx: &mut Cx<'_, Self>, space: &CanvasSpace, mesh: &WarpMesh) {
         let focused = cx.active_part().filter(|part| part.key == POINT).and_then(|part| part.index).map(|index| index as usize);
         let Some(index) = focused else { return };
-        cx.memory::<Slot>().picked = Some(index);
-        if self.split.is_none()
-            && mesh.anchor_of(index) == Some(index)
-            && cx.intents().take(Intent::Submit)
-            && !cx.press_slot::<Press>().as_ref().is_some_and(|press| press.began)
+        let slot = cx.memory::<Slot>();
+        slot.picked = Some(index);
+        let by_pointer = slot.pressed.is_some_and(|(pressed, _)| pressed == index);
+        slot.pressed = match slot.pressed {
+            Some((pressed, _)) if pressed == index => Some((pressed, true)),
+            Some((_, true)) => None,
+            other => other,
+        };
+        // A running drag keeps an Enter pressed during it, and does nothing with it.
+        let dragging = cx.press_slot::<Press>().as_ref().is_some_and(|press| press.began);
+        if self.split.is_none() && mesh.anchor_of(index) == Some(index) && (dragging || !by_pointer) && cx.intents().take(Intent::Submit) && !dragging
         {
             cx.memory::<Slot>().toggle_anchor(index);
         }
@@ -578,9 +664,39 @@ impl Component for WarpGrid<'_> {
                 draw.stroke(&PaintShape::Path(run), width, color);
             }
         };
-        if mesh.columns() == 1 && mesh.rows() == 1 {
-            for path in mesh.thirds() {
-                stroke(&path, StrokeWidth::Hairline, style.line);
+        let stroke_data = |path: &craft_behavior::kurbo::BezPath, width: StrokeWidth, color: DataColor| {
+            for (run, _) in path_runs(view, path) {
+                draw.stroke(&PaintShape::Path(run), width, color);
+            }
+        };
+        // The thin guide lines inside the cells, under the patch boundaries: the grid's own rule when no
+        // host rule is set, and the host's colour, share, density and show-mode when it sets them. A
+        // `WhileDragging` host gets its lines only while a press of the grid's own runs.
+        let slot = cx.recall::<Slot>();
+        let drawn = match self.guides {
+            None => true,
+            Some(guides) => match guides.show {
+                WarpGuidesShow::Always => true,
+                WarpGuidesShow::WhileDragging => slot.press_open,
+                WarpGuidesShow::Never => false,
+            },
+        };
+        if drawn {
+            let paths = match self.guides.and_then(|guides| guides.density) {
+                None => mesh.own_guides(),
+                Some(lines) => mesh.guide_paths(lines.clamp(1, GUIDE_LINES_MAX)),
+            };
+            // A host colour or share paints the lines as data; the grid's own look keeps the style colour.
+            let data = self.guides.filter(|guides| guides.line.is_some() || guides.share != 1.0).map(|guides| {
+                let share = if guides.share.is_finite() { guides.share.clamp(0.0, 1.0) } else { 1.0 };
+                let DataColor(base) = guides.line.unwrap_or_else(|| DataColor::new(style.line.egui()));
+                DataColor::new(if share == 1.0 { base } else { base.linear_multiply(share) })
+            });
+            for path in &paths {
+                match data {
+                    None => stroke(path, StrokeWidth::Hairline, style.line),
+                    Some(line) => stroke_data(path, StrokeWidth::Hairline, line),
+                }
             }
         }
         for path in mesh.boundaries() {
@@ -589,14 +705,15 @@ impl Component for WarpGrid<'_> {
         if self.lines_only {
             return;
         }
-        let slot = cx.recall::<Slot>();
         let screen = |index: usize| view.to_screen(mesh.points[index]);
         let near = |p: Pos2| slot.hover.is_some_and(|hover| hover.distance(p) <= cx.style.reveal);
         let kept = [slot.dragging, slot.picked.filter(|_| cx.focus_visible())].map(|index| index.and_then(|index| mesh.anchor_of(index)));
+        // An uncut mesh has no other points to drag than its corners and their handles: they all show.
+        let all = !self.handles_near_pointer && mesh.columns() == 1 && mesh.rows() == 1;
         let mut ends = Vec::new();
         for anchor in mesh.anchors() {
             for (index, _) in mesh.handles(anchor) {
-                if near(screen(index)) || near(screen(anchor)) || kept.contains(&Some(anchor)) {
+                if all || near(screen(index)) || near(screen(anchor)) || kept.contains(&Some(anchor)) {
                     draw.stroke(&PaintShape::Path(vec![screen(anchor), screen(index)]), StrokeWidth::Hairline, style.arm);
                     ends.push(index);
                 }

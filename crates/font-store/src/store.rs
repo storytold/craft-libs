@@ -6,15 +6,20 @@
 //! settings.json        the consent setting, the sources the user added and the other settings
 //! manifest.json        what is installed
 //! os-fonts.json        the ledger of copies in the OS user font folder
-//! indexes/             the last indexes fetched: sources.json, one file per source
+//! indexes/             the last indexes fetched: sources.json, one file per source; the accepted
+//!                      signed record and key list, each with its signature (index-pin.json.saved,
+//!                      index-keys.json.saved)
 //! previews/            preview subsets from the preview service (WOFF2), a cache of at most 50 MB
-//! <family dir>/        google/fonts' folder name, or <source>/<family>: the fonts and the licence
+//! <family dir>/        google/fonts' folder name, or <source>/<family>: the fonts and the licence;
+//!                      own-<app>-<family>-<hash> for a family an app made (`own`)
 //! language-packs/      installed Language packs, one folder per locale (`crate::language_packs`)
 //! language-packs.json  which Language packs are installed, from which index entry
 //! .staging/            downloads being installed; nothing a font scan picks up
+//! .removing/           staged font removals, and what a failed one couldn't put back; never swept
 //! .lock                held while the store changes
 //! ```
 
+use std::ffi::OsStr;
 use std::fs::File;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -25,9 +30,10 @@ use std::time::{Duration, SystemTime};
 use craft_font_catalog::{Catalog, FontEnv, font_store_dir};
 use serde::{Deserialize, Serialize};
 
-use crate::http::{Cancel, Client, FetchError};
+use crate::cancel::Cancel;
+use crate::http::{Client, FetchError};
 use crate::index::{
-    Face, Family, FontFile, GOOGLE_FONTS, Index, IndexError, LicenseFile, MAX_INDEX_BYTES, MAX_LICENSE_BYTES, SourceProblem, Unavailable,
+    Face, Family, FontFile, GOOGLE_FONTS, Index, IndexError, LicenseFile, MAX_INDEX_BYTES, MAX_LICENSE_BYTES, ProblemKind, SourceProblem, Unavailable,
 };
 use crate::pin::IndexPin;
 use crate::service::{LegalText, PREVIEW_SERVICE_ENV, PreviewServiceSource};
@@ -36,13 +42,22 @@ use crate::sources::{MAX_SOURCES_BYTES, SourceEntry, SourcesFile};
 use crate::verify::{VerifyError, is_font, sha256_hex, verify_font};
 use crate::{Conflict, UserSource};
 
+pub(crate) mod archive;
+use archive::{Archives, Wanted};
+mod folder;
+use folder::{BeforeMove, Folder, go_on, put_back};
+mod follow;
 mod os_fonts;
+mod own;
+mod signed;
 mod sources;
 mod transaction;
 
+pub use follow::CHECK_INTERVAL;
 pub use os_fonts::{OsFontFolder, OsFontLayout};
+pub use own::{MAX_OWN_FAMILY_BYTES, MAX_OWN_FILES, OwnFontError, OwnInstallError, own_source};
 pub(crate) use transaction::Stage;
-use transaction::{Commit, merge_entry};
+use transaction::{Commit, LEDGER_BACKUP, Removal, TakenOut, merge_entry};
 
 const SETTINGS: &str = "settings.json";
 const MANIFEST: &str = "manifest.json";
@@ -50,6 +65,9 @@ pub(crate) const INDEX_CACHE: &str = "indexes";
 const PREVIEWS: &str = "previews";
 const SOURCES_CACHE: &str = "sources.json";
 const STAGING: &str = ".staging";
+/// Where a removal moves files, or a link in the place of an app family's folder. Unlike
+/// [`STAGING`], nothing sweeps it.
+const REMOVING: &str = ".removing";
 const LOCK: &str = ".lock";
 const MAX_MANIFEST_BYTES: u64 = 16 << 20;
 const MAX_SETTINGS_BYTES: u64 = 1 << 20;
@@ -140,6 +158,9 @@ pub enum Error {
     /// change it runs.
     #[error("the record of fonts copied into your fonts folder (os-fonts.json in the font store) can't be used: {0}")]
     Ledger(String),
+    /// A signed index record or key list was refused.
+    #[error(transparent)]
+    Signed(#[from] crate::signed::SignedError),
     /// Reading or writing the store failed.
     #[error("{what}: {source}")]
     Io {
@@ -173,13 +194,13 @@ pub struct Progress {
 pub struct InstalledFile {
     /// The file's name in the family folder.
     pub name: String,
-    /// Its path in its source's repository.
+    /// Its path in its source's repository; its name for a font an app made.
     pub path: String,
     /// Bytes.
     pub size: u64,
     /// sha256, lowercase hex.
     pub sha256: String,
-    /// The commit of the index it was installed from.
+    /// The commit of the index it was installed from; empty for a font an app made.
     pub commit: String,
     /// Its PostScript names.
     #[serde(default)]
@@ -191,20 +212,20 @@ pub struct InstalledFile {
 pub struct InstalledFamily {
     /// The family name.
     pub family: String,
-    /// The ID of the source it was installed from.
+    /// The ID of the source it was installed from; [`own_source`] for a family an app made.
     #[serde(default = "google_fonts")]
     pub source: String,
     /// The folder in the store holding its files.
     pub dir: String,
-    /// `OFL`, `APACHE2` or `UFL`.
+    /// `OFL`, `APACHE2` or `UFL`; empty for a family an app made.
     pub license: String,
     /// The licence file's name in the folder.
     pub license_file: Option<String>,
     /// The installed files: all of the family's, or some faces.
     pub files: Vec<InstalledFile>,
-    /// The user's choice for this family: copied into the OS user font folder for all apps
-    /// (`true`) or kept in Craft apps only (`false`). `None` when none is recorded (installed
-    /// before the choice existed, or by an agent): [`FontStore::craft_apps_only`] decides.
+    /// Whether to copy this family into the OS user font folder (`true`) or keep it in Craft
+    /// apps only (`false`). New families installed by an agent start with `false`.
+    /// With no recorded value, [`FontStore::craft_apps_only`] decides.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub available_to_all: Option<bool>,
 }
@@ -271,6 +292,16 @@ pub struct Problem {
 
 /// A licence or NOTICE file's size and sha256, when the index has them. A format 1.0 index has
 /// neither for the licence: the size cap is then the only check.
+/// Appends the URLs `urls` doesn't have yet: an index's `{sha256}` template can name the preview
+/// service already asked.
+fn add_new(urls: &mut Vec<String>, more: Vec<String>) {
+    for u in more {
+        if !urls.contains(&u) {
+            urls.push(u);
+        }
+    }
+}
+
 fn check_license(file: Option<&LicenseFile>, bytes: &[u8]) -> Result<(), VerifyError> {
     match file {
         Some(f) if bytes.len() as u64 != f.size => Err(VerifyError::Size { expected: f.size, actual: bytes.len() as u64 }),
@@ -278,6 +309,10 @@ fn check_license(file: Option<&LicenseFile>, bytes: &[u8]) -> Result<(), VerifyE
         _ => Ok(()),
     }
 }
+
+/// Called with the path of a file about to be written.
+#[cfg(test)]
+pub(crate) type WriteHook = Box<dyn Fn(&Path) + Send + Sync>;
 
 /// The suite's font store.
 ///
@@ -301,6 +336,15 @@ pub struct FontStore {
     /// Tests: stands in for the environment variable.
     #[cfg(test)]
     preview_env: Option<Option<String>>,
+    /// Signals that an install tried the lock while it was held.
+    #[cfg(test)]
+    pub(crate) lock_contended: Option<std::sync::mpsc::Sender<()>>,
+    /// Runs after sharing finishes copying the files.
+    #[cfg(test)]
+    pub(crate) after_share: Option<fn(&Cancel)>,
+    /// Runs immediately before the store attempts an atomic write.
+    #[cfg(test)]
+    pub(crate) before_write: Option<WriteHook>,
 }
 
 impl std::fmt::Debug for FontStore {
@@ -340,6 +384,12 @@ impl FontStore {
             ledger_cache: os_fonts::LedgerCache::default(),
             #[cfg(test)]
             preview_env: None,
+            #[cfg(test)]
+            lock_contended: None,
+            #[cfg(test)]
+            after_share: None,
+            #[cfg(test)]
+            before_write: None,
         }
     }
 
@@ -446,7 +496,10 @@ impl FontStore {
         let wanted: Vec<&FontFile> = files.iter().copied().filter(|f| !have(f) || !folder.join(f.file_name()).is_file()).collect();
         let license_missing = family.license_file_name().is_some_and(|name| !folder.join(name).is_file());
         if wanted.is_empty() && !license_missing {
-            self.reshare(&family.source, &family.family);
+            // Copies that can't be brought up to date show in `pending_files`.
+            if let Err(Error::Cancelled) = self.reshare(&family.source, &family.family, Some(cancel)) {
+                return Err(Error::Cancelled);
+            }
             return installed.ok_or_else(|| Error::NotInstalled(family.family.clone()));
         }
         self.require_network()?;
@@ -457,13 +510,11 @@ impl FontStore {
         let total: u64 = wanted.iter().map(|f| f.size).sum();
         let mut done_before = 0u64;
         let mut staged: Vec<(String, PathBuf)> = Vec::new();
+        let mut archives = Archives::new();
         for (i, file) in wanted.iter().enumerate() {
             let mut on_bytes = |n: u64| progress(Progress { file: i, files: wanted.len(), done: done_before + n, total });
-            let check = |bytes: &[u8]| verify_font(file, bytes);
-            let mut urls = self.mirror_urls(family, "files", &file.sha256);
-            let mirrors = urls.len();
-            urls.extend(index.file_urls(family, file));
-            let bytes = self.fetch(&urls, mirrors, file.size, file.file_name(), cancel, &mut on_bytes, &check)?;
+            let bytes =
+                self.fetch_or_unpack(&self.font_wanted(index, family, file), &mut archives, cancel, &mut on_bytes, &|b| verify_font(file, b))?;
             done_before += file.size;
             staged.push((file.file_name().to_string(), stage.write(file.file_name(), &bytes)?));
         }
@@ -475,19 +526,20 @@ impl FontStore {
             // Without a sha256 there is no mirror address.
             let mut urls = family.license_file.as_ref().map(|f| self.mirror_urls(family, "licences", &f.sha256)).unwrap_or_default();
             let mirrors = urls.len();
-            urls.extend(index.license_urls(family));
-            let bytes = self.fetch(&urls, mirrors, max, name, cancel, &mut |_| {}, &check)?;
+            add_new(&mut urls, index.license_urls(family));
+            let archive = family.license_file.as_ref().and_then(|f| f.archive.as_ref());
+            let want = Wanted { urls, mirrors, max, what: name, archive };
+            let bytes = self.fetch_or_unpack(&want, &mut archives, cancel, &mut |_| {}, &check)?;
             staged.push((name.to_string(), stage.write(name, &bytes)?));
         }
-        if cancel.is_cancelled() {
-            return Err(Error::Cancelled);
-        }
-
         let result = {
-            let _lock = self.lock()?;
+            let _lock = self.lock_with_cancel(Some(cancel))?;
+            if !cancel.begin_commit() {
+                return Err(Error::Cancelled);
+            }
             let mut manifest = self.read_manifest();
-            let commit = Commit::apply(&folder, &stage.dir, &staged)?;
-            let entry = merge_entry(&mut manifest, index, family, &wanted);
+            let commit = Commit::apply(Folder::ByPath(folder), &stage.dir, &staged, &go_on)?;
+            let entry = merge_entry(&mut manifest, index, family, &wanted, self.initial_choice());
             match self.write_manifest(&manifest) {
                 Ok(()) => {
                     commit.keep();
@@ -502,9 +554,47 @@ impl FontStore {
         drop(stage);
         self.rescan();
         if result.is_ok() {
-            self.reshare(&family.source, &family.family);
+            // Copies that can't be brought up to date show in `pending_files`.
+            let _ = self.reshare(&family.source, &family.family, None);
         }
         result
+    }
+
+    /// The [`InstalledFamily::available_to_all`] of a new family: an agent's stays in Craft apps.
+    fn initial_choice(&self) -> Option<bool> {
+        (self.caller == Caller::Agent).then_some(false)
+    }
+
+    /// The bytes of `files` of `family`, in order, each checked as an install checks it (size,
+    /// sha256, faces), without installing them: from the preview service, the index's URLs, or the
+    /// archive a file is in. `progress` gets the bytes done of all the files. Every file comes, or
+    /// the call fails.
+    pub fn download_files(
+        &self,
+        index: &Index,
+        family: &Family,
+        files: &[&FontFile],
+        cancel: &Cancel,
+        progress: &mut dyn FnMut(u64),
+    ) -> Result<Vec<Vec<u8>>, Error> {
+        self.require_network()?;
+        let mut archives = Archives::new();
+        let mut done = 0u64;
+        let mut out = Vec::with_capacity(files.len());
+        for file in files {
+            let mut on_bytes = |n: u64| progress(done.saturating_add(n));
+            out.push(self.fetch_or_unpack(&self.font_wanted(index, family, file), &mut archives, cancel, &mut on_bytes, &|b| verify_font(file, b))?);
+            done = done.saturating_add(file.size);
+        }
+        Ok(out)
+    }
+
+    /// Where a font file comes from: the preview service, then the index's URLs, then its archive.
+    fn font_wanted<'a>(&self, index: &Index, family: &Family, file: &'a FontFile) -> Wanted<'a> {
+        let mut urls = self.mirror_urls(family, "files", &file.sha256);
+        let mirrors = urls.len();
+        add_new(&mut urls, index.file_urls(family, file));
+        Wanted { urls, mirrors, max: file.size, what: file.file_name(), archive: file.archive.as_ref() }
     }
 
     /// The text of `family`'s licence or NOTICE file: the copy installed beside its fonts, else
@@ -528,8 +618,9 @@ impl FontStore {
         self.require_network()?;
         let mut all = file.map(|f| self.mirror_urls(family, "licences", &f.sha256)).unwrap_or_default();
         let mirrors = all.len();
-        all.extend(urls);
-        let bytes = self.fetch(&all, mirrors, max, name, cancel, &mut |_| {}, &|b| check_license(file, b))?;
+        add_new(&mut all, urls);
+        let want = Wanted { urls: all, mirrors, max, what: name, archive: file.and_then(|f| f.archive.as_ref()) };
+        let bytes = self.fetch_or_unpack(&want, &mut Archives::new(), cancel, &mut |_| {}, &|b| check_license(file, b))?;
         Ok(Some(text(&bytes)))
     }
 
@@ -605,89 +696,172 @@ impl FontStore {
     /// folder (as [`FontStore::withdraw`]), its files, its licence and its manifest entry. Its
     /// folder disappears at once and is deleted after. A family with copies in the OS folder is
     /// the user's to remove: an agent gets [`Error::NotAllowed`] and nothing changes. Copies this
-    /// build can't reach ([`FontStore::copies_out_of_reach`]) stay, listed in the ledger.
+    /// build can't reach ([`FontStore::copies_out_of_reach`]) stay, listed in the ledger. A family
+    /// an app made ([`FontStore::install_own_family`]) goes file by file, as
+    /// [`FontStore::remove_files`] takes them, and other files in its folder stay. Where a link is
+    /// in the place of that folder, only the link goes.
     pub fn remove_family(&self, source: &str, name: &str) -> Result<(), Error> {
-        let result = {
-            let _lock = self.lock()?;
-            let mut manifest = self.read_manifest();
-            let pos = manifest.families.iter().position(|f| f.is(source, name)).ok_or_else(|| Error::NotInstalled(name.to_string()))?;
-            self.withdraw_for_removal(source, name, None)?;
-            let entry = manifest.families.remove(pos);
-            let folder = self.dir.join(&entry.dir);
-            let stage = Stage::new(&self.dir)?;
-            let moved = stage.dir.join("removed");
-            let had_folder = folder.exists();
-            if had_folder {
-                std::fs::rename(&folder, &moved).map_err(io(format!("removing {}", entry.family)))?;
-            }
-            match self.write_manifest(&manifest) {
-                Ok(()) => Ok(()),
-                Err(e) => {
-                    if had_folder {
-                        let _ = std::fs::rename(&moved, &folder);
-                    }
-                    Err(e)
-                }
-            }
-        };
+        if own::is_own_source(source) {
+            // Windows moves a file an app has mapped, but not the folder it is in.
+            return self.remove_files_with(source, name, None, &go_on);
+        }
+        let result = self.take_folder_out(source, name);
         self.rescan();
         result
     }
 
+    fn take_folder_out(&self, source: &str, name: &str) -> Result<(), Error> {
+        let _lock = self.lock()?;
+        let mut manifest = self.read_manifest();
+        let Some(pos) = manifest.families.iter().position(|f| f.is(source, name)) else { return self.finish_removal(source, name, None) };
+        self.check_withdrawal(source, name, None)?;
+        let entry = manifest.families.remove(pos);
+        let folder = self.dir.join(&entry.dir);
+        let stage = Stage::in_dir(&self.dir.join(REMOVING))?;
+        let store = Folder::ByPath(self.dir.clone());
+        let moving = [(folder, stage.dir.join("removed"))];
+        self.commit_removal(stage, &store, &moving, &Removal { manifest: &manifest, source, name, copies: None }, &go_on)
+    }
+
+    /// Withdraws copies left by an interrupted removal of a family missing from the manifest.
+    fn finish_removal(&self, source: &str, name: &str, files: Option<&[String]>) -> Result<(), Error> {
+        let copies = files.map(|f| self.copies_to_withdraw(source, name, f, &[])).transpose()?;
+        if self.available_to_all_supported() && self.check_withdrawal(source, name, copies.as_deref())? {
+            return self.withdraw_for_removal(source, name, copies.as_deref());
+        }
+        Err(Error::NotInstalled(name.to_string()))
+    }
+
+    /// `files` and, for a family an app made, the files of earlier builds of the same faces whose
+    /// copies are still in the OS user font folder, unless `staying` has the face.
+    fn copies_to_withdraw(&self, source: &str, name: &str, files: &[String], staying: &[InstalledFile]) -> Result<Vec<String>, Error> {
+        let mut copies = files.to_vec();
+        if own::is_own_source(source) {
+            let earlier = |n: &String| files.iter().any(|f| own::same_face(f, n)) && !staying.iter().any(|f| own::same_face(&f.name, n));
+            copies.extend(self.shared_store_files(source, name)?.into_iter().filter(earlier));
+        }
+        Ok(copies)
+    }
+
     /// Removes some files of an installed family (one style, say), by their names in its folder,
     /// with their copies in the OS user font folder. Taking out the last one removes the family.
-    /// Names the family's manifest entry doesn't list are left alone. Files with copies in the OS
+    /// Names missing from the manifest can still have copies to withdraw. Files with copies in the OS
     /// folder are the user's to remove: an agent gets [`Error::NotAllowed`] and nothing changes.
-    /// Copies this build can't reach stay, as for [`FontStore::remove_family`].
+    /// Copies this build can't reach stay, as for [`FontStore::remove_family`]. When a file can't
+    /// be moved out or a copy can't be withdrawn, the files moved so far go back and the family
+    /// keeps them all. The error names the folder of a file that can't go back.
     pub fn remove_files(&self, source: &str, name: &str, files: &[String]) -> Result<(), Error> {
-        let result = {
-            let _lock = self.lock()?;
-            let mut manifest = self.read_manifest();
-            let pos = manifest.families.iter().position(|f| f.is(source, name)).ok_or_else(|| Error::NotInstalled(name.to_string()))?;
-            let Some(entry) = manifest.families.get_mut(pos) else { return Err(Error::NotInstalled(name.to_string())) };
-            // Only listed, safe names become paths, so a request can't reach outside the folder.
-            let removing: Vec<String> = entry.files.iter().map(|f| f.name.clone()).filter(|n| safe_file_name(n) && files.contains(n)).collect();
-            if removing.is_empty() {
-                return Ok(());
-            }
-            self.withdraw_for_removal(source, name, Some(removing.as_slice()))?;
-            entry.files.retain(|f| !removing.contains(&f.name));
-            let folder = self.dir.join(&entry.dir);
-            let stage = Stage::new(&self.dir)?;
-            let mut moving: Vec<(PathBuf, PathBuf)> = removing.iter().map(|f| (folder.join(f), stage.dir.join(f))).collect();
-            let last = entry.files.is_empty();
-            if last {
-                // The licence goes with the last style. Files the store didn't install stay, and
-                // keep the folder.
-                if let Some(licence) = entry.license_file.clone().filter(|n| safe_file_name(n) && !removing.contains(n)) {
-                    moving.push((folder.join(&licence), stage.dir.join(&licence)));
-                }
-                manifest.families.remove(pos);
-            }
-            let mut moved = Vec::new();
-            for (from, to) in &moving {
-                if from.exists() {
-                    std::fs::rename(from, to).map_err(io(format!("removing {}", from.display())))?;
-                    moved.push((from, to));
-                }
-            }
-            match self.write_manifest(&manifest) {
-                Ok(()) => {
-                    if last {
-                        let _ = std::fs::remove_dir(&folder);
-                    }
-                    Ok(())
-                }
-                Err(e) => {
-                    for (from, to) in moved {
-                        let _ = std::fs::rename(to, from);
-                    }
-                    Err(e)
-                }
-            }
-        };
+        self.remove_files_with(source, name, Some(files), &go_on)
+    }
+
+    /// [`FontStore::remove_files`], running `before` before each file moves out; every file
+    /// without `files`.
+    fn remove_files_with(&self, source: &str, name: &str, files: Option<&[String]>, before: BeforeMove<'_>) -> Result<(), Error> {
+        let result = self.take_files_out(source, name, files, before);
         self.rescan();
         result
+    }
+
+    /// Removes a family an app made when a link is in the place of its folder: the link goes, and
+    /// the manifest no longer lists the family. The link is moved aside and looked at there before it
+    /// is deleted. Anything else goes back, or stays in [`REMOVING`] when it can't.
+    fn take_link_out(&self, removal: &Removal<'_>, link: PathBuf, before: BeforeMove<'_>) -> Result<(), Error> {
+        let name = removal.name;
+        let aside = self.dir.join(REMOVING);
+        // Never deleted with what is in it, which may not be the store's.
+        let stage = Stage::in_dir(&aside)?.keep_for_recovery();
+        let dir = stage.dir.clone();
+        let moved = dir.join("removed");
+        let store = Folder::ByPath(self.dir.clone());
+        let mut taken = TakenOut::new(&store);
+        let result = taken.take(&[(link.clone(), moved.clone())], before).and_then(|()| {
+            let gone = store.find(&moved).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
+            if gone || own::is_link(&moved) {
+                return self.record_removal(&stage, &mut taken, removal);
+            }
+            taken.kept = true;
+            Err(match before(&moved, &link).and_then(|()| put_back(&moved, &link)) {
+                Ok(()) => io(format!("removing {name}"))(std::io::Error::other("its folder changed meanwhile")),
+                Err(e) => io(format!("removing {name}: its folder changed meanwhile, and what took its place is now at {}", moved.display()))(e),
+            })
+        });
+        let result = if taken.kept {
+            if result.is_ok() && own::is_link(&moved) {
+                // On Windows a link to a folder is deleted as a folder is.
+                let _ = std::fs::remove_file(&moved).or_else(|_| std::fs::remove_dir(&moved));
+            }
+            let _ = std::fs::remove_file(dir.join(LEDGER_BACKUP));
+            result
+        } else {
+            result.map_err(|error| self.put_removal_back(stage, taken, error))
+        };
+        // Neither goes while it holds anything.
+        let _ = std::fs::remove_dir(&dir).and_then(|()| std::fs::remove_dir(&aside));
+        result
+    }
+
+    fn take_files_out(&self, source: &str, name: &str, files: Option<&[String]>, before: BeforeMove<'_>) -> Result<(), Error> {
+        let _lock = self.lock()?;
+        let mut manifest = self.read_manifest();
+        let pos = manifest.families.iter().position(|f| f.is(source, name));
+        let Some((pos, entry)) = pos.and_then(|pos| Some((pos, manifest.families.get_mut(pos)?))) else {
+            return self.finish_removal(source, name, files);
+        };
+        // Only listed, safe names become paths, so a request can't reach outside the folder.
+        let asked = |n: &String| safe_file_name(n) && files.is_none_or(|f| f.contains(n));
+        let removing: Vec<String> = entry.files.iter().map(|f| f.name.clone()).filter(asked).collect();
+        let listed = entry.files.clone();
+        entry.files.retain(|f| !removing.contains(&f.name));
+        // Names the manifest no longer lists can still have copies.
+        let copies = files.map(|f| self.copies_to_withdraw(source, name, f, &entry.files)).transpose()?;
+        if removing.is_empty() && files.is_some() {
+            return self.withdraw_for_removal(source, name, copies.as_deref());
+        }
+        let last = entry.files.is_empty();
+        let copies = copies.as_deref().filter(|_| !last);
+        self.check_withdrawal(source, name, copies)?;
+        let folder = self.dir.join(&entry.dir);
+        // The files a link leads to aren't the store's.
+        let linked = own::is_own_source(source) && own::is_link(&folder);
+        if linked && !last {
+            return Err(io(format!("removing {name}"))(std::io::Error::other("a link is in the place of its folder")));
+        }
+        if linked {
+            manifest.families.remove(pos);
+            return self.take_link_out(&Removal { manifest: &manifest, source, name, copies: None }, folder, before);
+        }
+        // Files move through the folder held here, also when a link takes its place later.
+        let own = own::is_own_source(source);
+        let held = if own { Folder::hold(&folder).map_err(io(format!("removing {name}")))? } else { Folder::ByPath(folder.clone()) };
+        let stage = Stage::in_dir(&self.dir.join(REMOVING))?;
+        let taking = |n: &OsStr| (folder.join(n), stage.dir.join(n));
+        let mut moving: Vec<(PathBuf, PathBuf)> = removing.iter().map(|f| taking(f.as_ref())).collect();
+        if own {
+            // Earlier builds of an app's styles go too, whose files have other names.
+            let earlier = |n: &str| last || removing.iter().any(|r| own::same_face(r, n));
+            for old in own::old_files(&folder, &listed, &[]).map_err(io(format!("removing {name}")))? {
+                if old.name.to_str().is_some_and(earlier) {
+                    // One that can't be read, and so not checked, would stay behind.
+                    old.checked.map_err(io(format!("removing {}", folder.join(&old.name).display())))?;
+                    moving.push(taking(&old.name));
+                }
+            }
+        }
+        if last {
+            // The licence goes with the last style. Files the store didn't install stay, and
+            // keep the folder.
+            if let Some(licence) = entry.license_file.clone().filter(|n| safe_file_name(n) && !removing.contains(n)) {
+                moving.push(taking(licence.as_ref()));
+            }
+            manifest.families.remove(pos);
+        }
+        // A folder with a file's name isn't the store's.
+        moving.retain(|(from, _)| !held.has_folder(from));
+        self.commit_removal(stage, &held, &moving, &Removal { manifest: &manifest, source, name, copies }, before)?;
+        if last {
+            held.remove_if_empty();
+        }
+        Ok(())
     }
 
     /// Checks every installed file against the manifest: present, the right size and sha256,

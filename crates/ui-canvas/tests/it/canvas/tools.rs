@@ -24,6 +24,9 @@ pub(crate) mod zoom_min_toggle_tests;
 #[path = "../../../src/canvas/zoom_motion_scrub_shift_snap_tests.rs"]
 pub(crate) mod zoom_motion_scrub_shift_snap_tests;
 
+#[path = "../../../src/canvas/zoom_motion_scrub_slow_pass_tests.rs"]
+pub(crate) mod zoom_motion_scrub_slow_pass_tests;
+
 #[path = "../../../src/canvas/zoom_motion_scrub_start_tests.rs"]
 pub(crate) mod zoom_motion_scrub_start_tests;
 
@@ -257,6 +260,38 @@ fn fit_on_screen_with_no_margin_fills_the_view_edge_to_edge() {
     assert!(margined.height() < edge.height(), "the default margin leaves room around the image: {margined:?} against {edge:?}");
 }
 
+/// Fit on Screen with a fit area shows the area and the document with the document centred, and an area inside the
+/// document changes nothing.
+#[trial]
+fn fit_on_screen_shows_the_fit_area_around_the_centred_document() {
+    let size = Size::new(800.0, 500.0);
+    let start = CanvasView::new(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 700.0)), Point::ZERO, 0.5);
+    let scheme = craft_behavior::ZoomScheme::PHOTOSHOP;
+    let fitted = |target: ViewTarget| {
+        let mut view = start;
+        ViewCommands::FitOnScreen.apply(&mut view, &target, None, 1.0, &scheme);
+        view
+    };
+    let plain = fitted(ViewTarget::new(size));
+    for area in [Rect::new(0.0, 0.0, 2400.0, 1500.0), Rect::new(-1500.0, 100.0, -1200.0, 300.0), Rect::new(300.0, -4000.0, 400.0, 100.0)] {
+        let view = fitted(ViewTarget::new(size).fit_area(area));
+        assert_eq!(view.center, plain.center, "{area:?}: the document stays centred");
+        for corner in [Point::new(area.x0, area.y0), Point::new(area.x1, area.y1), Point::ZERO, Point::new(size.width, size.height)] {
+            assert!(start.rect.contains(view.to_screen(corner)), "{area:?}: {corner:?} shows");
+        }
+    }
+    for ignored in [Rect::new(100.0, 100.0, 400.0, 300.0), Rect::new(f64::NAN, 0.0, 2400.0, 1500.0), Rect::new(0.0, 0.0, f64::INFINITY, 1500.0)] {
+        assert_eq!(fitted(ViewTarget::new(size).fit_area(ignored)), plain, "{ignored:?}: inside the document, or not finite");
+    }
+    for edge in [-f64::MAX, -1e300] {
+        let far = ViewTarget::new(size).fit_area(Rect::new(edge, 0.0, 0.0, 1.0));
+        assert_eq!(far.fitted_bounds(), far.bounds(), "{edge}: an area too far away to grow to is ignored");
+        assert_eq!(fitted(far), plain, "{edge}: the document alone is fitted");
+    }
+    let extent = Rect::new(0.0, 0.0, 4000.0, 3000.0);
+    assert_eq!(ViewTarget::unbounded(extent).fitted_bounds(), extent, "a document with no edges fits its extent");
+}
+
 #[trial]
 fn edge_to_edge_fitting_fills_within_the_scoped_zoom_room_and_preserves_editor_fitting() {
     let document = Size::new(120.0, 80.0);
@@ -444,7 +479,8 @@ fn a_hand_pan_reports_its_document_distance_and_its_scroll_all_choice() {
             rig.fixture.hold(Modifiers::SHIFT);
         }
         rig.press(c);
-        // Shift comes up during the drag; the choice made at the press holds through the drag and the glide.
+        // Shift comes up during the drag; the choice made at the press holds through the drag and the glide (with the
+        // option; a Shift press does not glide).
         rig.fixture.hold(Modifiers::NONE);
         let to = c + egui::vec2(120.0, 0.0);
         rig.drag_to(c, to, 8, FRAME);
@@ -455,7 +491,12 @@ fn a_hand_pan_reports_its_document_distance_and_its_scroll_all_choice() {
             rig.tick(FRAME, Vec::new());
         }
         let pans = rig.pans.borrow().clone();
-        assert!(pans.len() > dragged, "the flick glide reports pans too (shift {shift}, option {option})");
+        if shift {
+            // A Shift flick does not glide, as in the reference application (photocraft#16007).
+            assert_eq!(pans.len(), dragged, "a Shift flick does not glide (option {option})");
+        } else {
+            assert!(pans.len() > dragged, "the flick glide reports pans too (shift {shift}, option {option})");
+        }
         assert!(pans.iter().all(|(_, all)| *all == expected), "scroll all is {expected}: {pans:?}");
         // The pans are document distances: together they are how far the view centre moved, against the pointer.
         let sum = pans.iter().fold(DocVec::ZERO, |sum, (delta, _)| sum + *delta);
@@ -537,6 +578,50 @@ fn a_rotate_view_drag_follows_the_pointer_in_a_flipped_view_and_shift_steps_fift
     let rotation = rig.view().rotation;
     assert!(rotation != 0.0, "the drag turned the view");
     assert!((rotation - (rotation / 15.0).round() * 15.0).abs() < 1e-6, "Shift lands the angle on 15 degree steps, got {rotation}");
+}
+
+/// The button and the key often change between two frames: the release is judged by the modifiers its own event carried,
+/// not by the ones held when the pass runs.
+#[trial]
+fn a_rotate_view_release_steps_by_the_shift_its_button_event_carried() {
+    let steps = |rotation: f64| (rotation - (rotation / 15.0).round() * 15.0).abs() < 1e-6;
+    let up = |at: Pos2, modifiers: Modifiers| Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: false, modifiers };
+    let start = || {
+        let rig = Rig::new(RotateViewTool::default(), |room| CanvasView::new(room, Point::new(600.0, 450.0), 0.5));
+        let c = rig.centre();
+        let turn = 37f32.to_radians();
+        (rig, c + egui::vec2(100.0, 0.0), c + egui::vec2(100.0 * turn.cos(), 100.0 * turn.sin()))
+    };
+
+    // Shift goes up after the button, in the same frame.
+    let (mut rig, from, to) = start();
+    rig.fixture.hold(Modifiers::SHIFT);
+    rig.press(from);
+    rig.drag_to(from, to, 6, FRAME);
+    rig.fixture.hold(Modifiers::NONE).frame(vec![up(to, Modifiers::SHIFT), Event::ModifiersChanged(Modifiers::NONE)]).idle(2);
+    let rotation = rig.view().rotation;
+    assert!(rotation != 0.0 && steps(rotation), "the release keeps the step of the Shift it carried, got {rotation}");
+
+    // The whole drag, the release and Shift going up arrive in one frame: the drag starts in that pass, and the press
+    // reports its release in the next one.
+    let (mut rig, from, to) = start();
+    rig.fixture.hold(Modifiers::SHIFT);
+    rig.press(from);
+    rig.fixture.hold(Modifiers::NONE).frame(vec![pointer::moved(to), up(to, Modifiers::SHIFT), Event::ModifiersChanged(Modifiers::NONE)]);
+    let rotation = rig.view().rotation;
+    assert!(rotation != 0.0 && steps(rotation), "the drag's start is stepped, got {rotation}");
+    rig.fixture.idle(2);
+    let rotation = rig.view().rotation;
+    assert!(rotation != 0.0 && steps(rotation), "the late release is stepped, got {rotation}");
+
+    // Shift goes down after the button came up: it is not the release's. The release names Alt, which does nothing to
+    // the drag, since the fixture gives a button event without modifiers the held ones.
+    let (mut rig, from, to) = start();
+    rig.press(from);
+    rig.drag_to(from, to, 6, FRAME);
+    rig.fixture.hold(Modifiers::SHIFT).frame(vec![up(to, Modifiers::ALT)]).idle(2);
+    let rotation = rig.view().rotation;
+    assert!(!steps(rotation), "a later Shift does not step the release, got {rotation}");
 }
 
 #[trial]

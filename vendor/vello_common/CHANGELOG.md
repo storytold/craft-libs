@@ -101,7 +101,7 @@ This release has an [MSRV][] of 1.88.
 
 - Alpha blending for fully opaque image fills. ([#1329][] by [@grebmeg][])
 
-See also the [vello_hybrid 0.0.6](../vello_hybrid/CHANGELOG.md#006---2026-01-15) and [vello_cpu 0.0.6](../vello_cpu/CHANGELOG.md#006---2026-01-15) releases.
+See also the [vello_hybrid 0.0.6](https://github.com/linebender/vello/blob/875f324f21da93019cae9e8e61d4abfd69893206/sparse_strips/vello_hybrid/CHANGELOG.md#006---2026-01-15) and [vello_cpu 0.0.6](../vello_cpu/CHANGELOG.md#006---2026-01-15) releases.
 
 ## [0.0.5][] - 2026-01-08
 
@@ -133,7 +133,7 @@ This release has an [MSRV][] of 1.88.
 - Gradient rendering. ([#1301][] by [@valadaptive])
 - Numerous performance and memory-efficiency improvements. ([#1325][] by [@LaurenzV], [#1327][] by [@grebmeg], [#1336][] by [@tomcur], [#1338][] by [@taj-p])
 
-See also the [vello_hybrid 0.0.5](../vello_hybrid/CHANGELOG.md#005---2026-01-08) and [vello_cpu 0.0.5](../vello_cpu/CHANGELOG.md#005---2026-01-08) releases.
+See also the [vello_hybrid 0.0.5](https://github.com/linebender/vello/blob/875f324f21da93019cae9e8e61d4abfd69893206/sparse_strips/vello_hybrid/CHANGELOG.md#005---2026-01-08) and [vello_cpu 0.0.5](../vello_cpu/CHANGELOG.md#005---2026-01-08) releases.
 
 ## [0.0.4][] - 2025-10-17
 
@@ -141,7 +141,7 @@ This release has an [MSRV][] of 1.86.
 
 No changelog was kept for this release.
 
-See also the [vello_hybrid 0.0.4](../vello_hybrid/CHANGELOG.md#004---2025-10-17) and [vello_cpu 0.0.4](../vello_cpu/CHANGELOG.md#004---2025-10-17) releases.
+See also the [vello_hybrid 0.0.4](https://github.com/linebender/vello/blob/875f324f21da93019cae9e8e61d4abfd69893206/sparse_strips/vello_hybrid/CHANGELOG.md#004---2025-10-17) and [vello_cpu 0.0.4](../vello_cpu/CHANGELOG.md#004---2025-10-17) releases.
 
 ## [0.0.3][] - 2025-10-04
 

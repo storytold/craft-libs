@@ -49,8 +49,8 @@ impl SamplingPlane {
 /// elsewhere, so the overlay's tint colour (with the user's opacity) gives the colour.
 ///
 /// - **Sampling Area** (`excluded` off): the tint marks the cells of `sampling` the fill area does not cover.
-/// - **Excluded Area** (`excluded` on): it marks the cells of `sampling`'s extent that are not sampled and not in
-///   the fill area.
+/// - **Excluded Area** (`excluded` on): it marks the cells of `sampling`'s extent that are outside the effective
+///   sampling area, including the fill area.
 ///
 /// Nothing outside `sampling`'s extent is tinted.
 pub struct FillOverlay<'a> {
@@ -77,7 +77,7 @@ impl<'a> FillOverlay<'a> {
     fn tinted(&self, x: f64, y: f64) -> bool {
         let Some(sampled) = self.sampling.cell_at(x, y) else { return false };
         let filled = self.fill_area.and_then(|plane| plane.cell_at(x, y)).unwrap_or(false);
-        !filled && sampled != self.excluded
+        (sampled && !filled) != self.excluded
     }
 }
 

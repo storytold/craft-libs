@@ -229,7 +229,13 @@ impl ControlClient {
             return if reply.get("ok") == Some(&Value::Bool(true)) {
                 Ok(reply.get_mut("result").map(Value::take).unwrap_or(Value::Null))
             } else {
-                Err(Failure::Reply(reply.get("error").and_then(Value::as_str).unwrap_or("request failed").to_string()))
+                // An app may answer a refusal as an object (`{error, detail, next}`); it is kept as its JSON text.
+                let text = match reply.get("error") {
+                    Some(Value::String(text)) => text.clone(),
+                    Some(Value::Null) | None => "request failed".to_string(),
+                    Some(other) => other.to_string(),
+                };
+                Err(Failure::Reply(text))
             };
         }
     }
