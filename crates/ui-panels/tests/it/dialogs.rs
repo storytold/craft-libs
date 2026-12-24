@@ -2280,6 +2280,56 @@ fn a_new_question_in_place_of_another_waits_again_for_its_armed_answer() {
     assert!(host.borrow().is_empty(), "after its delay the OK answers it");
 }
 
+/// An idle window draws no frames, so its next pass comes after a gap of any length. The gap does not count toward an
+/// armed answer's delay when the question opens after it, the window gets the focus back after it, or a pointer button
+/// was held through it.
+#[trial]
+fn a_gap_without_frames_does_not_arm_an_answer() {
+    const GAP: f64 = 10.0;
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let mut fixture = running(&host);
+    let waits = |fixture: &Fixture| fixture.tree().is_disabled_key(fixture.by_label("OK").expect("the OK button is shown").node);
+    fixture.frame(vec![egui::Event::WindowFocused(true)]).idle(2);
+
+    host.borrow_mut().open(Approval { key: "a" });
+    fixture.advance(GAP).idle(2);
+    assert!(waits(&fixture), "the question opened after the gap");
+    fixture.idle(60);
+    assert!(!waits(&fixture), "it arms once its delay has passed on the screen");
+
+    fixture.frame(vec![egui::Event::WindowFocused(false)]);
+    fixture.advance(GAP).frame(vec![egui::Event::WindowFocused(true)]).idle(2);
+    assert!(waits(&fixture), "the window was without the focus through the gap");
+
+    let corner = Pos2::new(1.0, 1.0);
+    fixture.frame(vec![pointer::press(corner)]);
+    fixture.advance(GAP).frame(vec![pointer::release(corner)]).idle(2);
+    assert!(waits(&fixture), "the button was held through the gap");
+}
+
+/// An armed answer waits for the focus of its window and then its delay where the window system tells no window
+/// position, as on Wayland: the button stayed disabled there for as long as the question was open.
+#[trial]
+fn an_armed_answer_arms_in_a_window_that_reports_no_position() {
+    let windows = craft_ui_test_kit::windows::Windows::new();
+    let mut host = DialogHost::new();
+    host.open(Approval { key: "a" });
+    let mut armed_after = |focused: bool, frames: usize| {
+        windows.root_info(egui::ViewportInfo { focused: Some(focused), ..Default::default() });
+        let mut armed = None;
+        for _ in 0..frames {
+            let out = windows.frame(vec![], vec![], |ui| host.run(ui));
+            let (_, tree) = out.trees.iter().rfind(|(window, _)| *window == ViewportId::ROOT).expect("the root's tree");
+            let ok = tree.keys().into_iter().find(|key| tree.role_of(*key) == Some(Role::BUTTON) && tree.name_of(*key) == Some("OK"));
+            armed = ok.map(|key| !tree.is_disabled_key(key));
+        }
+        armed
+    };
+    assert_eq!(armed_after(false, 60), Some(false), "the delay does not count in a window without the focus");
+    assert_eq!(armed_after(true, 10), Some(false), "the focused window waits the delay");
+    assert_eq!(armed_after(true, 60), Some(true), "after its delay the answer takes input");
+}
+
 /// A dialog is padded `space.pad.dialog` and its footer buttons stand `size.dialog.button_height` high (VectorCraft's
 /// 22-point margin and 28-point buttons); an app that sets neither keeps a panel's padding and a push button's height.
 #[trial]

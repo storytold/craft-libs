@@ -4,6 +4,17 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-contract: a window's focus is known on Wayland
+
+- A footer button with `FooterButton::armed_after` can be clicked on Wayland, and wherever else the platform tells no
+  window position. Its delay never counted there, so the button stayed disabled.
+- The delay of `FooterButton::armed_after` no longer counts time in which the window drew no frames before the footer
+  was shown, before the window got the focus back, or while a pointer button, Enter or Space was held. An idle window
+  could open a question with the button already enabled.
+- `DocumentWindow` reports `focused` and `focus_gained` there, and `DocumentWindow::in_list` makes the focused window the
+  list's active one.
+- `WindowHost::focused` is new: whether a window has OS focus, without the position that `WindowHost::facts` needs.
+
 ### craft-menu: an open Keyboard Shortcuts dialog follows the app's rules and options
 
 - When `Options::visible`, or an `Area`'s `rows`, `order` or `tree_rank`, answers differently than on the last pass, the
