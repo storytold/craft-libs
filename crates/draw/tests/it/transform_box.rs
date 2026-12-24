@@ -400,12 +400,12 @@ fn a_pixel_grid_box_fed_back_as_state_does_not_drift_over_a_drag() {
 #[trial]
 fn a_box_rounded_to_the_pixel_grid_keeps_its_reference_point_on_its_place() {
     use craft_behavior::Anchor9;
-    for anchor in Anchor9::ALL {
+    // Not the dragged corner itself: a press there takes the reference point.
+    for anchor in Anchor9::ALL.into_iter().filter(|&anchor| anchor != Anchor9::BottomRight) {
         let start = BoxState::from_rect(RECT);
         let start = BoxState::new(start.quad, start.point_at(anchor));
         let mut h = harness(start, |config| config.pixel_grid = true);
-        // Shift frees the proportions, so width and height round on their own.
-        h.config.borrow_mut().mods = Some(Mods::SHIFT);
+        // The scale keeps the proportions, so the box takes fractions of a unit that the grid rounds away.
         let from = h.screen(start.quad[2]);
         frame(&mut h, vec![pointer::moved(from)]);
         frame(&mut h, vec![pointer::press(from)]);
