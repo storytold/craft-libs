@@ -388,7 +388,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
   It used to go where the diagonals cross. `BoxState::point_at` gives the same centre, and `BoxState::origin_of_pivot`
   reads a point there as the centre of the starting rect (storytold/photocraft#27205). A box that is only moved, scaled,
   turned or skewed keeps the centre it had.
-- A distorted box scaled about its centre keeps the reference point there, and a flip about it only swaps the corners.
+- A distorted box scaled about its centre keeps the reference point there. It scales in the document, no longer through its
+  perspective, so an even scale keeps its shape (storytold/photocraft#28334). A flip about the centre only swaps the corners.
 
 ### craft-window: macOS displays have a work area
 

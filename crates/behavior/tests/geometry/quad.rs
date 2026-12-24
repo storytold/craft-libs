@@ -385,14 +385,46 @@ fn a_drag_about_the_centre_of_a_distorted_box_keeps_the_handle_under_the_pointer
         let next = (k + 1) % 4;
         let middle = corner.midpoint(start.quad[next]);
         for (by, mods) in [(1.4, Mods::NONE), (0.6, Mods::NONE), (-0.5, Mods::NONE), (1.4, Mods::SHIFT), (0.6, Mods::SHIFT)] {
-            let to = start.pivot + (middle - start.pivot) * by + Vec2::new(1.0, -2.0);
-            let scaled = drag(&start, &start, BoxPart::Edge(i), middle, to, mods, &rules);
-            let side = scaled.quad[next] - scaled.quad[k];
-            let off = side.cross(to - scaled.quad[k]) / side.hypot();
-            assert!(off.abs() < 1e-6, "edge {i} to {by} is {off} from the pointer: {scaled:?}");
+            let to = start.pivot + (middle - start.pivot) * by;
+            // Pressed beside the middle, the side moves by as much.
+            let beside = (start.quad[next] - corner) * 0.2;
+            let scaled = drag(&start, &start, BoxPart::Edge(i), middle + beside, to + beside, mods, &rules);
+            assert!(near(scaled.quad[k].midpoint(scaled.quad[next]), to), "edge {i} to {by}: {scaled:?}");
             let mean = scaled.quad.iter().fold(Vec2::ZERO, |sum, q| sum + q.to_vec2()) / 4.0;
             assert!(near(mean.to_point(), start.pivot), "edge {i} to {by}: {scaled:?}");
         }
+    }
+}
+
+#[test]
+fn a_free_corner_of_a_distorted_box_leaves_every_side_its_minimum() {
+    let rules = BoxRules::default().with_scale_origin(ScaleOrigin::Reference).with_min_side(4.0);
+    let start = BoxState::new([p(0.0, 0.0), p(100.0, 0.0), p(40.0, 70.0), p(0.0, 100.0)], p(35.0, 42.5));
+    let small = drag(&start, &start, BoxPart::Corner(2), start.quad[2], p(35.4, 43.875), Mods::SHIFT, &rules);
+    let shortest = (0..4).map(|k| small.quad[k].distance(small.quad[(k + 1) % 4])).fold(f64::INFINITY, f64::min);
+    assert!(shortest > 4.0 - 1e-6 && shortest < 10.0, "{shortest}: {small:?}");
+}
+
+#[test]
+fn a_size_typed_on_a_distorted_box_keeps_its_shape() {
+    let rect = Rect::new(100.0, 100.0, 800.0, 500.0);
+    for start in distorted_boxes() {
+        let now = start.parts(rect, 0.0);
+        let mut half = now;
+        (half.w, half.h) = (now.w / 2.0, now.h / 2.0);
+        let even = start.with_parts(rect, 0.0, half);
+        assert!(even.quad.iter().zip(start.quad).all(|(a, b)| near(*a, start.pivot.midpoint(b))), "{even:?}");
+    }
+
+    // Twice as wide, a box in perspective is as high as before and as far out on both sides.
+    let [_, start] = distorted_boxes();
+    let mut wide = start.parts(rect, 0.0);
+    wide.w *= 2.0;
+    let scaled = start.with_parts(rect, 0.0, wide);
+    let got = scaled.parts(rect, 0.0);
+    assert!((got.w - wide.w).abs() < 1e-6 && (got.h - wide.h).abs() < 1e-6 && got.angle.abs() < 1e-6, "{got:?}, typed {wide:?}");
+    for (left, right) in [(0, 1), (3, 2)] {
+        assert!(near(scaled.quad[left].midpoint(scaled.quad[right]), p(start.pivot.x, start.quad[left].y)), "{scaled:?}");
     }
 }
 
