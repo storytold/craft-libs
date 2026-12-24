@@ -67,7 +67,7 @@ pub struct FloatingGroupStyle {
     metrics: Metrics,
     /// The ring around the chevron while it has keyboard focus.
     #[style(focus)]
-    focus: FocusLook,
+    pub focus: FocusLook,
 }
 
 /// The column a dock's floating window holds. The window's title row is the column's bar: it shows the column's

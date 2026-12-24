@@ -33,37 +33,42 @@ pub(crate) const TRACK: PartKey = PartKey::new("track");
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct SliderStyle {
+    /// The padding around the slider, and the least size: a control high.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
+    /// The focus ring.
     #[style(focus)]
-    focus: FocusLook,
+    pub focus: FocusLook,
     /// The labels under labelled marks.
     #[style(text)]
-    mark_text: TextLook,
+    pub mark_text: TextLook,
     /// The track and the part of it from the start edge to the thumb.
-    track: TrackLook,
-    /// The hairline around a recessed fader groove, outside the groove's measured span.
-    rail_edge: Option<(StyleColor, f32)>,
+    pub track: TrackLook,
+    /// The hairline around a recessed fader groove, outside the groove's measured span: its colour and width.
+    pub rail_edge: Option<(StyleColor, f32)>,
     /// The room marks keep.
-    space: MarkSpace,
-    /// The thumb: the theme's knob.
-    knob: Stateful<SurfaceStyle>,
-    /// The shape of the drawn thumb: the theme's knob, a tab for a cap, round for a dot over a picture.
-    shape: KnobShape,
+    pub space: MarkSpace,
+    /// The thumb: the theme's knob. A cap or a tab takes `cap`.
+    pub knob: Stateful<SurfaceStyle>,
+    /// Whether a line crosses the middle of the thumb, as on a tab: the theme's knob, round for a dot over a picture.
+    /// The size is `thumb`, and the corners and the edge are `knob`'s. A cap or a tab always has the line.
+    pub shape: KnobShape,
     /// The ring round the thumb while a press at the pointer would move it.
-    ring: ThumbRing,
+    pub ring: ThumbRing,
     /// The size of the drawn thumb.
-    thumb: Vec2,
+    pub thumb: Vec2,
     /// Extra room on either end of a short cap for grabbing it.
-    grab: Vec2,
+    pub grab: Vec2,
     /// The thickness of a colour channel's band, the track face over a triangle pointer: `size.ramp.bar`.
     band: f32,
-    /// The length a slider asks for along its axis.
-    length: f32,
+    /// The length a slider asks for along its axis. A horizontal one is shorter where a row shrinks it.
+    pub length: f32,
     /// The lines at the ends of a trimmed span.
-    trim: StyleColor,
-    cap: Stateful<SurfaceStyle>,
-    grip: Option<track::CapGrip>,
+    pub trim: StyleColor,
+    /// The knob of a `SliderThumb::Cap` or `SliderThumb::Tab`, filled in the accent while pressed.
+    pub cap: Stateful<SurfaceStyle>,
+    /// The three grip lines of a ridged cap ([`SliderCapLook`]); `None` draws a tab's centre line.
+    pub grip: Option<track::CapGrip>,
 }
 
 /// The running drag: where the thumb was along the track when it began, and what the press moves.

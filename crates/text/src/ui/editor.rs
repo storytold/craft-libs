@@ -466,10 +466,14 @@ pub enum EditorSelectionFill {
 pub struct TextEditorStyle {
     #[style(metrics)]
     metrics: Metrics,
-    selection: StyleColor,
-    caret: StyleColor,
-    halo: StyleColor,
-    underline: StyleColor,
+    /// The fill over selected text: `state.text_selection`, faded under `EditorSelectionFill::ReadThrough`.
+    pub selection: StyleColor,
+    /// The caret: `overlay.caret`.
+    pub caret: StyleColor,
+    /// The thicker stroke under the caret: `overlay.halo`.
+    pub halo: StyleColor,
+    /// The underline of text an input method is composing: `accent.indicator`.
+    pub underline: StyleColor,
 }
 
 /// How an editing session ended ([`TextEditorOutput::ended`]).

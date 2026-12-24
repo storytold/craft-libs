@@ -75,17 +75,23 @@ impl<'a> WarpRule<'a> {
 pub struct WarpGridStyle {
     #[style(metrics)]
     metrics: Metrics,
-    line: StyleColor,
-    arm: StyleColor,
-    split: StyleColor,
-    halo: StyleColor,
-    anchor: HandleLook,
-    end: HandleLook,
-    /// How far from an anchor or a handle end a press takes it.
-    reach: f32,
-    /// How far from the pointer a handle and its arm show where they are not always drawn; measured to
-    /// the handle or to its anchor.
-    reveal: f32,
+    /// The cells' edges, the guide lines inside them and the selection rectangle: `overlay.line`.
+    pub line: StyleColor,
+    /// The line from an anchor to its handle, and the fill of a selected anchor: `overlay.handle_stroke`.
+    pub arm: StyleColor,
+    /// The preview of the lines a split adds: `overlay.stroke`.
+    pub split: StyleColor,
+    /// The wider line under the split preview: `overlay.halo`.
+    pub halo: StyleColor,
+    /// The squares on the mesh's anchors; a selected one is filled with `arm`.
+    pub anchor: HandleLook,
+    /// The circles at the ends of the handles, `size.handle.sm` across.
+    pub end: HandleLook,
+    /// How far from an anchor or a handle end a press takes it: change it with `anchor` and `end`.
+    pub reach: f32,
+    /// How far from the pointer a handle and its arm show where they are not always drawn; measured to the handle or to
+    /// its anchor.
+    pub reveal: f32,
 }
 
 /// The most thin guide lines a host can ask for inside one cell, each way. It only bounds the work

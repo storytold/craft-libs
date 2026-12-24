@@ -49,42 +49,46 @@ const BAR_GAP: f32 = 0.25;
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct ReferencePointStyle {
+    /// The padding around the grid, and the least size. The cells grow with it; the grid of the `Squares` look keeps its own
+    /// size, in the middle of a larger one.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
+    /// The surface: fill, border and corners.
     #[style(surface)]
-    surface: SurfaceLook,
+    pub surface: SurfaceLook,
+    /// The focus ring.
     #[style(focus)]
-    focus: FocusLook,
+    pub focus: FocusLook,
     /// The side of one point's cell; in the `Squares` look, the step from one square's centre to the next.
-    cell: f32,
-    /// The side of an unpicked point's dot.
-    dot: f32,
-    /// The side of the picked point's dot.
-    picked_dot: f32,
+    pub cell: f32,
+    /// The side of an unpicked point's dot: change it with `cell`, or neighbouring dots meet.
+    pub dot: f32,
+    /// The side of the picked point's dot: change it with `cell`, as `dot`.
+    pub picked_dot: f32,
     /// The dots' corner radius.
-    dot_radius: egui::CornerRadius,
+    pub dot_radius: egui::CornerRadius,
     /// The picked point's dot or square: `accent.text`, `text.normal` in the `Squares` look.
-    ink: Stateful<StyleColor>,
-    /// The side of the square one growth arrow fits in.
-    arrow: f32,
+    pub ink: Stateful<StyleColor>,
+    /// The side of the square one growth arrow fits in. The cells of a picker with arrows grow with it.
+    pub arrow: f32,
     /// The unpicked dots and squares, the line joining the squares and the growth arrows.
-    arrow_ink: Stateful<StyleColor>,
+    pub arrow_ink: Stateful<StyleColor>,
     /// The side of a square of the `Squares` look, which is two cells and a square wide.
-    square: f32,
+    pub square: f32,
     /// The width of the `Squares` line and of the unpicked squares' outline.
-    line: StrokeWidth,
+    pub line: StrokeWidth,
     /// The length of a long text bar of an alignment cell.
-    bar: f32,
+    pub bar: f32,
     /// The length of an alignment cell's short text bar.
-    bar_short: f32,
+    pub bar_short: f32,
     /// The distance between an alignment cell's text bars.
-    bar_gap: f32,
+    pub bar_gap: f32,
     /// The fill of the picked alignment cell.
-    picked_fill: Stateful<StyleColor>,
+    pub picked_fill: Stateful<StyleColor>,
     /// The corner radius of the picked alignment cell's fill.
-    fill_radius: egui::CornerRadius,
+    pub fill_radius: egui::CornerRadius,
     /// The ink of an alignment cell's text bars.
-    bar_ink: Stateful<StyleColor>,
+    pub bar_ink: Stateful<StyleColor>,
 }
 
 /// What a [`ReferencePoint`]'s pick means.

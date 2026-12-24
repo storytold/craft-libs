@@ -47,21 +47,23 @@ const FACE: PartKey = PartKey::new("face");
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct SelectStyle {
+    /// The surface: fill, border and corners.
     #[style(surface)]
-    surface: SurfaceLook,
-    /// No padding of its own: the face carries the field's. A quiet or caption select that is not a number cell is at least
-    /// `size.length.short` wide where it takes its own width, and narrows to its least face only where a row shrinks it.
+    pub surface: SurfaceLook,
+    /// No padding of its own: the face, which fills the box, carries the field's (`SelectFaceStyle::metrics`). A quiet
+    /// or caption select that is not a number cell is at least `size.length.short` wide where it takes its own width, and
+    /// narrows to its least face only where a row shrinks it.
     #[style(metrics)]
-    metrics: Metrics,
-    /// The face's text.
+    pub metrics: Metrics,
+    /// The ink of the face's text; its type role is `SelectFaceStyle::text`'s.
     #[style(text)]
-    text: TextLook,
-    /// The face's placeholder text.
+    pub text: TextLook,
+    /// The ink of the face's placeholder text; its type role is `SelectFaceStyle::placeholder`'s.
     #[style(text)]
-    muted: TextLook,
+    pub muted: TextLook,
     /// The width of one number cell at the control's size (`size.length.number`), which a
     /// [`number_cell`](Select::number_cell) box takes.
-    cell: f32,
+    pub cell: f32,
 }
 
 /// How a select's closed box looks and how wide it is.

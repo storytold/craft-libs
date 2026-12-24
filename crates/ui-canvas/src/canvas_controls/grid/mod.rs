@@ -66,9 +66,9 @@ pub struct GridStyle {
     #[style(metrics)]
     metrics: Metrics,
     /// The line colour when the host gives none.
-    color: StyleColor,
-    /// The side of a crossing square.
-    crossing: f32,
+    pub color: StyleColor,
+    /// The side of a crossing square ([`GridLine::Crossings`]).
+    pub crossing: f32,
     /// What the lines read from the tokens.
     look: GridLook,
 }

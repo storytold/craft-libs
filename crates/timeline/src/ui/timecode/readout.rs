@@ -14,33 +14,37 @@ use egui::{Pos2, Response, Vec2};
 /// The look of a readout: the time in the timecode type, the caption under it.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
-pub(crate) struct TimecodeReadoutStyle {
+pub struct TimecodeReadoutStyle {
+    /// Padding and the least size.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
+    /// The focus ring.
     #[style(focus)]
-    focus: FocusLook,
-    /// The time: mono with tabular figures, in the accent ink on the panel's first row.
+    pub focus: FocusLook,
+    /// The time: mono with tabular figures, in the accent ink on the panel's first row. A row with a `fill` and
+    /// a toolbar clock take its ink only, and a [`TimecodeScale::Grown`] first row grows from its role.
     #[style(text)]
-    value: TextLook,
-    /// The caption: muted caption type.
+    pub value: TextLook,
+    /// The caption: muted caption type. A toolbar clock takes its ink only.
     #[style(text)]
-    caption: TextLook,
+    pub caption: TextLook,
     /// Between the time and the caption.
-    gap: f32,
+    pub gap: f32,
     /// A filling first row's time: at least the type scale's largest role, grown to the panel's width less this
     /// margin on each side ([`TimecodeScale::FillWidth`]); `None` for a row that keeps to the type roles.
-    fill: Option<FillTime>,
-    /// The quiet well of a toolbar clock, absent in a timecode panel.
-    well: Option<Box<SurfaceLook>>,
+    pub fill: Option<FillTime>,
+    /// The quiet well of a toolbar clock; `None` in a timecode panel. Change the well's look here, not whether there is one.
+    pub well: Option<Box<SurfaceLook>>,
 }
 
 /// How a [`TimecodeScale::FillWidth`] first row sizes its time.
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct FillTime {
+#[non_exhaustive]
+pub struct FillTime {
     /// The size the time never goes under: the type scale's largest role's.
-    floor: f32,
+    pub floor: f32,
     /// The room kept clear at each side of the time.
-    margin: f32,
+    pub margin: f32,
 }
 
 /// How a Timecode panel sizes its times: a choice of the panel ([`TimecodePanel::scale`](super::TimecodePanel::scale)).

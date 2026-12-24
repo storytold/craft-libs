@@ -111,16 +111,20 @@ impl ChannelInks {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct ClipWarningStyle {
+    /// The padding around the triangle's square and the least size.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
+    /// The focus ring.
     #[style(focus)]
-    focus: FocusLook,
+    pub focus: FocusLook,
+    /// The triangle's fill by the channels that clip: the data colours, `data.scope` when none clips.
     inks: ChannelInks,
     /// The triangle's outline while the warning is on.
-    on: StyleColor,
+    pub on: StyleColor,
     /// The triangle's outline while it is off.
-    off: StyleColor,
-    side: f32,
+    pub off: StyleColor,
+    /// The side of the button's square, in points: the triangle stands a sixth of it in from each edge.
+    pub side: f32,
 }
 
 /// One clipping warning button: a triangle filled with the data colour of the clipped channels (`data.scope` when none
@@ -205,6 +209,7 @@ impl Component for ClipWarning<'_> {
 pub struct ClippingOverlayStyle {
     #[style(metrics)]
     metrics: Metrics,
+    /// The colour drawn over a pixel by its channels: `data.red`, `data.green` and `data.blue` added, `data.scope` for none.
     inks: ChannelInks,
 }
 

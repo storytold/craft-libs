@@ -64,11 +64,15 @@ pub enum ColorWarningArrangement {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct ColorWarningChipStyle {
+    /// The least size. `gap` spaces the icon and the swatch, and padding only makes the chip larger.
     #[style(metrics)]
-    metrics: Metrics,
-    icon: f32,
-    chip: f32,
-    gap: f32,
+    pub metrics: Metrics,
+    /// The side of the icon: `size.icon.sm` over the swatch, `size.icon.md` beside it.
+    pub icon: f32,
+    /// The side of the swatch of the nearest passing colour: `size.icon.sm`.
+    pub chip: f32,
+    /// The gap between the icon and the swatch.
+    pub gap: f32,
 }
 
 /// What a [`ColorWarningChip`] reports.

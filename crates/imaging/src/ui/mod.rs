@@ -54,15 +54,15 @@ pub mod wide_angle;
 pub use adjust::{
     AdjustContext, AdjustDialogCx, AdjustField, AdjustSession, AdjustSliders, AdjustTrack, AdjustWords, AdjustmentKind, AdjustmentsPanel,
     AdjustmentsPanelOutput, BlackWhite, BlackWhiteEditor, BrightnessContrast, BrightnessContrastEditor, ChannelMixer, ChannelMixerEditor,
-    ColorBalance, ColorBalanceEditor, CurvesMode, CurvesPanel, CurvesPanelOutput, HostedAdjustDialog, HueSaturation, HueSaturationEditor, Levels,
-    LevelsClip, LevelsEditor, LevelsEditorOutput, LevelsFields, LevelsOutputs, LevelsPanel, LevelsPanelOutput, LevelsPart, LevelsWords, PhotoFilter,
-    PhotoFilterEditor, SelectiveColor, SelectiveColorEditor, ThresholdEditor, ToneAutoCommands, ToneChannelCommands, ToneCurves, TonePick,
-    TonePickTool, TonePicker, TonePickerRow, TonePickerRowOutput,
+    ColorBalance, ColorBalanceEditor, CurvesMode, CurvesPanel, CurvesPanelOutput, EditedMarkStyle, HostedAdjustDialog, HueSaturation,
+    HueSaturationEditor, Levels, LevelsClip, LevelsEditor, LevelsEditorOutput, LevelsEditorStyle, LevelsFields, LevelsOutputs, LevelsPanel,
+    LevelsPanelOutput, LevelsPart, LevelsWords, PhotoFilter, PhotoFilterEditor, SelectiveColor, SelectiveColorEditor, ThresholdEditor,
+    ToneAutoCommands, ToneChannelCommands, ToneCurves, TonePick, TonePickTool, TonePicker, TonePickerRow, TonePickerRowOutput,
 };
 
 pub use blur_pins::{
-    BlurKind, BlurPin, BlurPins, BlurPinsCommand, BlurPinsOutput, BlurPinsOverlay, BlurPinsPanel, BlurPinsPanelOutput, BlurPinsWords, IrisShape,
-    TiltBand,
+    BlurKind, BlurPin, BlurPins, BlurPinsCommand, BlurPinsOutput, BlurPinsOverlay, BlurPinsPanel, BlurPinsPanelOutput, BlurPinsStyle, BlurPinsWords,
+    IrisShape, TiltBand,
 };
 pub use channels::{
     ChannelKind, ChannelRow, ChannelsCommands, ChannelsEvent, ChannelsFooterButton, ChannelsOutput, ChannelsPanel, ChannelsWords, ColorIndicates,
@@ -73,8 +73,8 @@ pub use color_range::{
     SampleSign, SampleTool,
 };
 pub use curve::{
-    Curve, CurveChannel, CurveDomain, CurveEditor, CurveEditorOutput, CurvePreview, CurveRows, CurveRules, CurveSampler, CurveWords, PointHandles,
-    ToneRamp,
+    Curve, CurveChannel, CurveDomain, CurveEditor, CurveEditorOutput, CurvePreview, CurvePreviewStyle, CurveRows, CurveRules, CurveSampler,
+    CurveWords, PlotLook, PointHandles, ToneRamp, ToneRampStyle,
 };
 pub use fill::{
     ContentAwareFillWorkspace, FillBar, FillBarOutput, FillEvent, FillLimit, FillLimits, FillOp, FillOpen, FillOverlay, FillPanel, FillPanelOutput,
@@ -85,13 +85,13 @@ pub use filter_gallery::{
     FilterGalleryWorkspace, FilterTree, FilterTreeLayout, GalleryFilter, LayerId, SessionField,
 };
 pub use histogram::{
-    BinCount, ChannelColor, Histogram, HistogramAxis, HistogramData, HistogramInks, HistogramLook, HistogramOutput, HistogramScale, LevelRange,
-    PlotFrame, PlotHeight, QuarterGuides, StaleMark,
+    BinCount, ChannelColor, Histogram, HistogramAxis, HistogramData, HistogramInks, HistogramLook, HistogramOutput, HistogramScale, HistogramStyle,
+    LevelRange, PlotFrame, PlotHeight, QuarterGuides, StaleMark,
 };
 pub use layer_style::{
     BlendIfBar, BlendIfWords, ContourField, ContourFieldOutput, ContourWords, GradientAction, GradientField, GradientFieldOutput, GradientFieldWords,
     GradientKey, GradientPresetGroup, GradientRequest, GradientView, HostedLayerStyle, LayerStyleAnswer, LayerStyleAsk, LayerStyleDialog,
-    LayerStyleOutput, LayerStyleWords, PatternPickerFn,
+    LayerStyleOutput, LayerStyleWords, PatternPickerFn, PreviewSwatchStyle,
 };
 pub use liquify::{
     LiquifyCommands, LiquifyDone, LiquifyEvent, LiquifyOpen, LiquifyPanel, LiquifyPanelOutput, LiquifySession, LiquifySettings, LiquifySource,
@@ -109,8 +109,8 @@ pub use scopes::{
     ScopeView, ScopeWords, ToneZone, ToneZones, VectorscopeFrame, VectorscopeGraticule, VectorscopePlot, ZoneScale, ZoneValues, scope_point,
 };
 pub use scopes::{
-    ChannelLayout, LevelCodes, LevelFrame, LevelPlot, LevelPlotStyle, LevelScale, ScopeCells, ScopeTarget, VideoScope, VideoScopeFrame, VideoScopes,
-    video_scope_cells,
+    ChannelLayout, LevelCodes, LevelFrame, LevelPlot, LevelPlotStyle, LevelScale, ScopeCells, ScopeNameStyle, ScopeTarget, ScopeWellStyle,
+    ScopesOutlineStyle, VideoScope, VideoScopeFrame, VideoScopes, video_scope_cells,
 };
 pub use select::{
     LassoTool, MagneticLassoTool, MagneticOutlineView, MagneticSettings, MarqueeKind, MarqueeTool, PolygonLassoTool, SelectEvent, SelectWords,
@@ -123,7 +123,7 @@ pub use select_mask::{
     SelectMaskWorkspace,
 };
 pub use selection::{OutlineSource, SelectionOverlay, SelectionOverlayOutput, SelectionWords};
-pub use transform_preview::{PreviewMap, PreviewQuality, StyledPreview, TransformPreview};
+pub use transform_preview::{PreviewMap, PreviewQuality, PreviewStyle, StyledPreview, TransformPreview};
 pub use vanishing_point::{
     StampLimits, StampSettings, VanishingPlane, VanishingPointBar, VanishingPointBarOutput, VanishingPointCommand, VanishingPointEditor,
     VanishingPointEvent, VanishingPointOpen, VanishingPointSession, VanishingPointSettings, VanishingPointSource, VanishingPointWords,
@@ -131,15 +131,16 @@ pub use vanishing_point::{
 };
 pub use warp::perspective::{
     PerspectiveBar, PerspectiveBarOutput, PerspectiveBarWords, PerspectiveCommands, PerspectiveEdit, PerspectiveSession, PerspectiveWarp,
-    PerspectiveWarpOutput, PerspectiveWarpWords,
+    PerspectiveWarpOutput, PerspectiveWarpStyle, PerspectiveWarpWords,
 };
 pub use warp::pin::{
-    Pin, PinWarp, PinWarpBar, PinWarpBarOutput, PinWarpBarWords, PinWarpCommands, PinWarpOutput, PinWarpSession, PinWarpSettings, PinWarpWords,
+    Pin, PinWarp, PinWarpBar, PinWarpBarOutput, PinWarpBarWords, PinWarpCommands, PinWarpOutput, PinWarpSession, PinWarpSettings, PinWarpStyle,
+    PinWarpWords,
 };
 pub use warp::{
-    CylinderHandle, CylinderValues, CylinderWarp, CylinderWarpOutput, WarpBend, WarpBendOutput, WarpBendWords, WarpEdit, WarpFieldValues, WarpFields,
-    WarpFieldsEdit, WarpFieldsOutput, WarpFieldsWords, WarpGrid, WarpGridChoice, WarpGridOutput, WarpGridStyle, WarpMesh, WarpSide, WarpSplit,
-    WarpStyleEntry, WarpWords,
+    CylinderHandle, CylinderValues, CylinderWarp, CylinderWarpOutput, CylinderWarpStyle, WarpBend, WarpBendOutput, WarpBendStyle, WarpBendWords,
+    WarpEdit, WarpFieldValues, WarpFields, WarpFieldsEdit, WarpFieldsOutput, WarpFieldsWords, WarpGrid, WarpGridChoice, WarpGridOutput,
+    WarpGridStyle, WarpMesh, WarpSide, WarpSplit, WarpStyleEntry, WarpWords,
 };
 pub use wide_angle::{
     PreviewDone, WideAngleConstraint, WideAngleEvent, WideAngleModel, WideAngleOpen, WideAnglePanel, WideAnglePanelOutput, WideAngleSession,

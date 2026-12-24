@@ -21,27 +21,31 @@ const DOT: PartKey = PartKey::new("reset");
 /// The part key of the info mark.
 const INFO: PartKey = PartKey::new("info");
 
-/// The style of the label leaf: no padding, and the look of the reset dot.
+/// The style of a control's side label ([`SideLabel`]): no padding, and the look of the reset dot.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
-pub(super) struct LabelStyle {
+#[non_exhaustive]
+pub struct LabelStyle {
+    /// Padding, the least size and the gap between parts.
     #[style(metrics)]
-    metrics: Metrics,
-    reset: ResetMarkLook,
+    pub metrics: Metrics,
+    /// The dot at the label's end that resets the value: filled while the value differs from its default, else a ring. Its
+    /// place is `size.handle.sm` wide, which a larger `diameter` leaves.
+    pub reset: ResetMarkLook,
     /// The side of the icon before the text.
-    icon: f32,
+    pub icon: f32,
     /// The gap between the icon, the text and the detail.
     gap: f32,
     /// The detail: `text.muted`, `text.disabled` with a disabled control.
-    detail: Stateful<StyleColor>,
+    pub detail: Stateful<StyleColor>,
     /// The name: `TypeRole::Label` in the [`CaptionInk`]; after a check box, a radio or a switch, `TypeRole::Body` in
     /// `text.normal` (`text.muted` under [`AfterInk::Muted`] where it passes text contrast). `text.disabled` with a disabled control.
     #[style(text)]
-    name: TextLook,
+    pub name: TextLook,
     /// The glyph and icon: their own ink (`None`), `text.disabled` with a disabled control.
-    glyph: Stateful<Option<StyleColor>>,
+    pub glyph: Stateful<Option<StyleColor>>,
     /// The width (`stroke.thin`) of a one-line link's underline where the label draws it inside its rect
     /// ([`LinkLabelUnderline::Inside`]); `None` where egui draws it with the text.
-    underline: Option<f32>,
+    pub underline: Option<f32>,
 }
 
 /// What the label leaf reports.

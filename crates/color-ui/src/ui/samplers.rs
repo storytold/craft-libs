@@ -179,16 +179,17 @@ fn pixel(pos: [f64; 2], size: [u32; 2]) -> Option<[f64; 2]> {
 pub struct ColorSamplerMarksStyle {
     #[style(metrics)]
     metrics: Metrics,
-    /// The reticle and its number.
-    ink: StyleColor,
+    /// The reticle and its number. With [`displayed`](ColorSamplerMarks::displayed) the marks take their colours and
+    /// their sizes from the canvas's pixels, and none of these fields.
+    pub ink: StyleColor,
     /// The outline under the reticle and the number's shadow, so the marks read on any image.
-    halo: StyleColor,
-    /// The reticle's radius.
-    radius: f32,
+    pub halo: StyleColor,
+    /// The reticle's radius, and the number's offset from its centre.
+    pub radius: f32,
     /// How far the ticks reach past the circle.
-    tick: f32,
-    /// The number's offset from the reticle's centre, and its shadow's offset from the number.
-    shadow: f32,
+    pub tick: f32,
+    /// The shadow's offset from the number.
+    pub shadow: f32,
 }
 
 /// The marker's reach, by this crate's design: the circle's pixels span this many device pixels off the centre pixel

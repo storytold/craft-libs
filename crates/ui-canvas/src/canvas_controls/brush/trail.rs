@@ -215,11 +215,11 @@ pub struct StrokeTrailStyle {
     #[style(metrics)]
     metrics: Metrics,
     /// The colour of a [`TrailTone::Light`] footprint.
-    light: StyleColor,
+    pub light: StyleColor,
     /// The colour of a [`TrailTone::Shade`] footprint.
-    shade: StyleColor,
+    pub shade: StyleColor,
     /// The colour of a [`TrailTone::Danger`] footprint.
-    danger: StyleColor,
+    pub danger: StyleColor,
 }
 
 /// The footprint of the stroke being painted, drawn from a [`CoverageMask`] as one textured quad over the mask's

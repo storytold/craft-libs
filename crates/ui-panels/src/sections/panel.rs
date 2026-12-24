@@ -25,12 +25,14 @@ pub(crate) mod stories;
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct PanelStyle {
+    /// Padding, on top of the container's own, and the least size.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
     /// The ring a selected panel shows inside its edge.
-    ring: StyleColor,
-    /// A framed panel's outline: the frame surface's edge.
-    edge: SurfaceLook,
+    pub ring: StyleColor,
+    /// A framed panel's outline: the frame surface's edge. Its corner radius, `shape.radius.panel`, is also the
+    /// ring's.
+    pub edge: SurfaceLook,
     corners: CornerRadius,
 }
 

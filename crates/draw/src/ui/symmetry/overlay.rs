@@ -18,8 +18,10 @@ use egui::{CornerRadius, Pos2, Rect, Response, Vec2};
 pub struct SymmetryOverlayStyle {
     #[style(metrics)]
     metrics: Metrics,
-    line: StyleColor,
-    handle: HandleLook,
+    /// The symmetry axes and the line to the rotation handle: `overlay.line`.
+    pub line: StyleColor,
+    /// The square centre mark and the round rotation handle, shown while the symmetry is edited.
+    pub handle: HandleLook,
 }
 
 /// The guides of a painting symmetry: each axis clipped to the page, a bare line in the overlay line colour, drawn

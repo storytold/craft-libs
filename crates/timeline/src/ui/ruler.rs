@@ -334,62 +334,78 @@ enum Moving {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct TimelineRulerStyle {
+    /// The least size. The rows are laid out from the rect's top: padding only makes it larger, and it has no gap.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
+    /// The focus ring.
     #[style(focus)]
-    focus: FocusLook,
-    fill: StyleColor,
-    shade: StyleColor,
-    bar: StyleColor,
-    cap: StyleColor,
-    /// Under [`RulerLook::Music`], the loop region's fill across the row.
-    loop_fill: StyleColor,
-    bracket: StyleColor,
-    head: StyleColor,
-    rendered: StyleColor,
-    real_time: StyleColor,
-    needs_render: StyleColor,
-    on_disk: StyleColor,
-    label: TextLook,
+    pub focus: FocusLook,
+    /// The ruler's background: `surface.chrome`.
+    pub fill: StyleColor,
+    /// The shade from the In point to the Out point: `state.selected`.
+    pub shade: StyleColor,
+    /// The work-area bar: `text.muted`, or `text.faint` under [`TimelineLook::Video`].
+    pub bar: StyleColor,
+    /// The caps at the work-area bar's ends, and at the loop region's under [`RulerLook::Music`]: `accent.indicator`, or
+    /// `text.normal` under [`TimelineLook::Video`].
+    pub cap: StyleColor,
+    /// Under [`RulerLook::Music`], the loop region's fill across the row: `accent.soft`.
+    pub loop_fill: StyleColor,
+    /// The split-edit brackets: `text.muted`.
+    pub bracket: StyleColor,
+    /// The playhead, and a monitor's In and Out braces: `data.playhead`, or `line.focus` under [`TimelineLook::Video`].
+    pub head: StyleColor,
+    /// The render bar over a rendered span: `data.green`.
+    pub rendered: StyleColor,
+    /// The render bar over a span that plays in real time: `data.yellow`.
+    pub real_time: StyleColor,
+    /// The render bar over a span that needs rendering: `data.red`.
+    pub needs_render: StyleColor,
+    /// The render bar over a span cached on disk: `data.blue`.
+    pub on_disk: StyleColor,
+    /// The tick labels and the split-edit tags. Their ink only: the rows and the spacing of the labels are made
+    /// for the caption role.
+    pub label: TextLook,
     /// The label of a major tick that starts a phrase, under the view's [`DivisionLook::Phrases`]: larger and in the
-    /// full ink, so a phrase's first bar reads apart.
-    phrase_label: TextLook,
-    /// The tick row: the label line over the split-mark row.
-    body: f32,
-    /// The work-area band above the body.
-    band: f32,
+    /// full ink, so a phrase's first bar reads apart. Its ink only: the row is made for the label role.
+    pub phrase_label: TextLook,
+    /// The tick row of a timeline's ruler: the label line over the split-mark row, or over the ticks under
+    /// [`TimelineLook::Video`].
+    pub body: f32,
+    /// The work-area band above the body, a monitor's row over its In and Out band, and a lane header's room for ticks
+    /// under its labels.
+    pub band: f32,
     /// The render bar under the body.
-    render: f32,
+    pub render: f32,
     /// The playhead head's width.
     head_width: f32,
-    /// The playhead head's height, from its top edge to its point.
-    head_height: f32,
-    /// The side of the standard look's triangular head.
-    head_side: f32,
-    /// The width of a work-area cap.
-    cap_width: f32,
-    /// The width of an end's grab zone.
-    grab: f32,
-    /// Between a tick and its label.
-    pad: f32,
+    /// The height of the pentagon head (a monitor's, and [`TimelineLook::Video`]'s), from its top edge to its point.
+    pub head_height: f32,
+    /// The side of the standard look's triangular head. A ruler lower than a head an app enlarged grows to hold it.
+    pub head_side: f32,
+    /// The width of a cap at the work-area bar's ends.
+    pub cap_width: f32,
+    /// The width of the zone that grabs an end of the work area, or a monitor's In or Out.
+    pub grab: f32,
+    /// Between a tick and its label beside it; the labels stand over their ticks under [`TimelineLook::Video`].
+    pub pad: f32,
     /// How far from a snap target a scrub still snaps to it.
-    reach: f32,
+    pub reach: f32,
     /// The label row's height.
     line: f32,
     /// The [`RulerLook::Music`] row's height: the label line, no thinner than a small icon.
-    music: f32,
-    /// The height of a split-edit bracket.
-    bracket_height: f32,
+    pub music: f32,
+    /// The height of a split-edit bracket: that of an audio edit rises from the marks into the labels when it is higher.
+    pub bracket_height: f32,
     /// The marker row along the top under [`MarkerPlacement::InRuler`], as high as the marker strip; none beside.
     markers: f32,
     /// How far the markers' hit areas reach below their row, over the work-area bar's top edge.
     marker_reach: f32,
     /// How many label heights apart labelled ticks stand at least.
-    label_gap: f32,
+    pub label_gap: f32,
     /// Under [`TimelineLook::Video`]: the room over the marker row's flags (an empty row a marker strip high and a
-    /// small inset, as production's ruler stood under the timecode's room), and the major ticks' length and the gap
-    /// under them, over the render bar. The other looks use none of them.
-    marker_inset: f32,
+    /// small inset, as production's ruler stood under the timecode's room). The other looks don't use it.
+    pub marker_inset: f32,
     tick_depth: f32,
     tick_gap: f32,
     /// The app's timeline look is [`TimelineLook::Video`]: the pentagon head on the tick row, In and Out shading the

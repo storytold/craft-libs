@@ -65,30 +65,33 @@ impl<'a> PlotCurve<'a> {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct ResponsePlotStyle {
+    /// The least size, and the size a plot asks for where it is offered none. The plot fills its rect: padding only makes
+    /// it larger, and `gap` spaces its labels.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
     #[style(focus)]
     focus: FocusLook,
     /// The grid labels and corner captions.
     #[style(text)]
-    caption: TextLook,
+    pub caption: TextLook,
     /// The colours a curve paints with: `data.series`.
-    series: [DataColor; 8],
+    pub series: [DataColor; 8],
     /// The colour a curve paints with under [`PlotInk::Accent`]: `accent.indicator`.
-    accent: DataColor,
-    /// The room between the plot's edge and the area the axes span: half a node's hit square, so a node on an edge shows
-    /// whole; a trace's tight gap.
-    inset: f32,
-    /// The side of a node's hit square.
-    hit: f32,
+    pub accent: DataColor,
+    /// The room between a trace's edge ([`PlotKind::Trace`]) and the area its curve spans: `space.gap.tight`. The other
+    /// kinds keep half of `hit`.
+    pub inset: f32,
+    /// The side of a node's hit square; change it with `marker` for a larger ring. Half of it is the room between the
+    /// plot's edge and the area the axes span, so a node on an edge shows whole.
+    pub hit: f32,
     /// The room between a label and what it names.
-    gap: f32,
-    /// A node's ring: the shared marker's size and width.
-    marker: MarkerLook,
+    pub gap: f32,
+    /// A node's ring: the shared marker's `radius`, `ring_width` and halo. Its colour is `node_on` or `node_off`.
+    pub marker: MarkerLook,
     /// The ink of a node's ring and name while its band is on: `text.normal`.
-    node_on: StyleColor,
+    pub node_on: StyleColor,
     /// The ink of a node's ring and name while its band is off: `text.faint`, as a bypassed item reads.
-    node_off: StyleColor,
+    pub node_off: StyleColor,
 }
 
 /// A plot on the sunken surface with a log-frequency or linear grid, its curve sampled per device column into
@@ -707,14 +710,15 @@ impl Outcome for NodeOutput {
 /// The value of a node whose point is not shown: both axes mixed.
 const ALL_MIXED: [Mixed<f64>; 2] = [Mixed::Mixed, Mixed::Mixed];
 
-/// The style of a node's hit square.
+/// The style of a response plot node's hit square; the plot's own style holds the square's side and the node's ring and name.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
-struct PlotHandleStyle {
+pub struct PlotHandleStyle {
     #[style(metrics)]
     metrics: Metrics,
+    /// The focus ring.
     #[style(focus)]
-    focus: FocusLook,
+    pub focus: FocusLook,
 }
 
 /// The hit square of one [`PlotNode`], shown by its plot: it holds the node's binding, so each node keeps its own value

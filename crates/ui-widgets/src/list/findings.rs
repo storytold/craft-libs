@@ -143,12 +143,15 @@ impl ItemSource<u64> for Findings<'_> {}
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct FindingsListStyle {
+    /// Padding around the rows and the least size. The gap has no effect.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
+    /// The surface: fill, border and corners.
     #[style(surface)]
-    surface: Option<SurfaceLook>,
+    pub surface: Option<SurfaceLook>,
+    /// The focus ring.
     #[style(focus)]
-    focus: FocusLook,
+    pub focus: FocusLook,
 }
 
 /// The list of findings: one selected finding, a click or Enter activates it (the app goes to what it is about), and an
@@ -229,16 +232,18 @@ const NO_FINDINGS: &str = "findingsList.noFindings";
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct FindingsSummaryStyle {
+    /// Padding, the least size and the gap between parts.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
+    /// The text.
     #[style(text)]
-    text: TextLook,
-    /// The status dot when there are no errors.
+    pub text: TextLook,
+    /// The status dot when there are no errors: its ink, and the side of the square the dot is centred in.
     #[style(icon)]
-    good: IconLook,
-    /// The status dot when there are errors.
+    pub good: IconLook,
+    /// The status dot when there are errors, as `good`.
     #[style(icon)]
-    bad: IconLook,
+    pub bad: IconLook,
 }
 
 /// The line over a list of findings: a status dot that says whether there are errors, then the counts.

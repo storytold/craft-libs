@@ -16,12 +16,15 @@ use egui::{Response, Vec2};
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct DetailTextStyle {
+    /// Padding and the least size.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
+    /// The focus ring.
     #[style(focus)]
-    focus: FocusLook,
+    pub focus: FocusLook,
+    /// The text.
     #[style(text)]
-    text: TextLook,
+    pub text: TextLook,
 }
 
 /// A short readout on one line (a status bar's cache use, a version) whose details show in its tooltip. Unlike

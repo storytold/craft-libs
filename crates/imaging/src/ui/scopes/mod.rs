@@ -44,7 +44,7 @@ pub use panel::{
     COLORS_CHANNEL, ChannelOverlay, HistogramSet, ScopeChannel, ScopeFrame, ScopePanel, ScopePanelOutput, ScopePanelState, ScopeReadout,
     ScopeSettings, ScopeSource, ScopeView,
 };
-pub use vectorscope::{ScopeTarget, VectorscopeFrame, VectorscopeGraticule, VectorscopePlot, scope_point};
-pub use video::{ScopeCells, VideoScope, VideoScopeFrame, VideoScopes, video_scope_cells};
+pub use vectorscope::{ScopeTarget, VectorscopeFrame, VectorscopeGraticule, VectorscopePlot, VectorscopeStyle, scope_point};
+pub use video::{ScopeCells, ScopeNameStyle, ScopeWellStyle, ScopesOutlineStyle, VideoScope, VideoScopeFrame, VideoScopes, video_scope_cells};
 pub use words::ScopeWords;
-pub use zones::{ToneZone, ToneZones, ZoneScale, ZoneValues};
+pub use zones::{ToneZone, ToneZones, ToneZonesStyle, ZoneScale, ZoneValues};

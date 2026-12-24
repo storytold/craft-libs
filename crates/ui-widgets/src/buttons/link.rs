@@ -23,15 +23,18 @@ const LINE: PartKey = PartKey::new("line");
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct LinkStyle {
+    /// Padding and the least size.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
+    /// The focus ring.
     #[style(focus)]
-    focus: FocusLook,
-    /// The link look (`StyleCx::link_look`), or the tone's colour in its place.
+    pub focus: FocusLook,
+    /// The link look (`StyleCx::link_look`), or the tone's colour in its place. In a sentence the role is the whole
+    /// paragraph's.
     #[style(text)]
-    text: TextLook,
-    /// A link standing alone is underlined (`LinkLook::Underlined`).
-    underline: bool,
+    pub text: TextLook,
+    /// A link standing alone is underlined (`LinkLook::Underlined`); one in a sentence always is.
+    pub underline: bool,
 }
 
 /// What `parts` found of a link in a sentence, for `update` and `access`.

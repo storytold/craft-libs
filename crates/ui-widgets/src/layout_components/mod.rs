@@ -16,9 +16,12 @@ pub(crate) mod stories;
 /// The style of the layout components: no minimum size, and padding only at the start edge, one
 /// `space.pad.regular` per level of indent.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
+#[non_exhaustive]
 pub struct LayoutStyle {
+    /// Padding around the content and the least size. The gap has no effect: the children stand as far apart as the
+    /// component's `gap` says. The rows inside a `ToolRail` keep none: the dock sizes the rail's column.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
 }
 
 impl LayoutStyle {

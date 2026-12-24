@@ -218,10 +218,12 @@ pub enum LevelsOutputs {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct LevelsEditorStyle {
+    /// The gap between the rows and between two values printed side by side, and the least size. The plot takes the height
+    /// that a larger least size or a padding adds.
     #[style(metrics)]
-    metrics: Metrics,
-    /// The height of a caption.
-    caption: f32,
+    pub metrics: Metrics,
+    /// The height of a caption's row.
+    pub caption: f32,
     /// The height of the input thumb row: its thumbs, so the gap under them is the one gap of the editor.
     row: f32,
     /// The height of the output row: its thumbs and the bar they hang from.
@@ -231,9 +233,9 @@ pub struct LevelsEditorStyle {
     /// The height of the row that prints each thumb's value beside it ([`LevelsFields::OnDemand`]).
     value_row: f32,
     /// The width the editor asks for when the parent offers none.
-    width: f32,
+    pub width: f32,
     /// The light end of the output bar: the channel's bar colour.
-    bar: Color32,
+    pub bar: Color32,
 }
 
 /// What a levels editor reports.

@@ -196,35 +196,43 @@ const MARKER_RANGE: PartKey = PartKey::new("markerRange");
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct MarkerStripStyle {
+    /// The least size. The flags stand across the strip's whole rect: padding only makes it larger, and it has no gap.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
     /// The marker's name.
-    name: StyleColor,
+    pub name: StyleColor,
     /// The box behind a name.
-    name_fill: StyleColor,
+    pub name_fill: StyleColor,
     /// The outline of that box.
-    name_edge: StyleColor,
+    pub name_edge: StyleColor,
     /// The name in a flag's tag over a lane, on the marker's colour.
-    tag_text: StyleColor,
-    /// The bin's glyph, idle and while a marker is dragged out of it.
-    bin_idle: StyleColor,
-    bin_hot: StyleColor,
+    pub tag_text: StyleColor,
+    /// The bin's glyph at rest.
+    pub bin_idle: StyleColor,
+    /// The bin's glyph while it is hovered or a marker is being dragged: `accent.indicator`.
+    pub bin_hot: StyleColor,
     /// Where the names show.
     names: MarkerNames,
-    /// The flag's width and the strip's height.
-    flag_width: f32,
-    height: f32,
+    /// The width of a marker's flag: `size.handle.md`.
+    pub flag_width: f32,
+    /// The strip's height, and, changed app-wide or in a scope, the ruler's marker row under
+    /// [`MarkerPlacement::InRuler`]: a control's under `MarkerNames::Beside`, `size.icon.sm` under `MarkerNames::Tooltip`.
+    pub height: f32,
     /// How far from a marker's time a press still takes it, and how near a snap target a dragged time snaps.
-    reach: f32,
-    /// The room around a name, and the gap before a range marker's end cap.
-    pad: f32,
-    cap_gap: f32,
+    /// The width of the hit area at a marker's time and at its end, and how near a snap target a dragged time snaps:
+    /// change it with `flag_width`.
+    pub reach: f32,
+    /// The room at each side of a name in its box, and between a marker's time and its name box: `space.gap.inline`.
+    pub pad: f32,
+    /// Between a range marker's end and a name box moved past it: `space.gap.tight`.
+    pub cap_gap: f32,
     /// The width of a range marker's end cap.
-    cap: f32,
-    radius: CornerRadius,
+    pub cap: f32,
+    /// The corners of a name's box.
+    pub radius: CornerRadius,
     /// The flag's point: its sides at 45 degrees under [`TimelineLook::Video`](super::TimelineLook::Video), as
-    /// production's flags, else at [`MARKER_POINT`] of the height.
-    square_tip: bool,
+    /// production's flags, else at [`MARKER_POINT`] of the height; a flag an app made higher keeps the point it had.
+    pub square_tip: bool,
 }
 
 /// A marker drag under way: which marker, whether it sets the duration, and the marker's start and duration when it

@@ -763,24 +763,26 @@ impl StackDialog for TextColumnsDialog {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct ColumnsPreviewStyle {
+    /// The least size. The preview draws over its whole rect: a padding only makes it larger.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
     /// The page.
-    page: StyleColor,
+    pub page: StyleColor,
     /// The page's edge.
-    edge: StyleColor,
+    pub edge: StyleColor,
     /// A text line.
-    line: StyleColor,
+    pub line: StyleColor,
     /// The line between columns.
-    separator: StyleColor,
-    /// The side of the pane.
-    pane: f32,
-    /// The distance between text lines.
-    pitch: f32,
+    pub separator: StyleColor,
+    /// The side of the pane: smaller in a preset tile, so a change that multiplies it keeps the two apart.
+    pub pane: f32,
+    /// The distance between text lines: half as much in a preset tile.
+    pub pitch: f32,
     /// The heavy edge round a preset tile that matches the settings.
-    ring: StyleColor,
+    pub ring: StyleColor,
+    /// The focus ring of a preset tile.
     #[style(focus)]
-    focus: FocusLook,
+    pub focus: FocusLook,
 }
 
 impl ColumnsPreviewStyle {

@@ -42,6 +42,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::missing::MissingFontsWords;
 use crate::panel::browse::SCAN_POLL_SECONDS;
+pub use banner::FontPreviewBannerStyle;
 pub use rank::FamilyInfos;
 use rank::{Info, shown_name};
 #[doc(hidden)]
@@ -1639,23 +1640,26 @@ impl<'a> FontPicker<'a> {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct FontPickerStyle {
+    /// The field's surface: fill, border and corners.
     #[style(surface)]
-    surface: SurfaceLook,
+    pub surface: SurfaceLook,
+    /// The padding, the least size, the width the field takes where the room allows, and the gap between the name and the
+    /// glyphs beside it.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
     /// The field look the adornments are placed by; `surface` and `metrics` are its own.
     field: FieldStyle,
     /// The ink of the missing-font warning icon (`status.warn.solid`, darkened or lightened to 3:1 on the field where it is paler), dimmed to `text.disabled` while disabled.
-    warning: Stateful<StyleColor>,
+    pub warning: Stateful<StyleColor>,
     /// The list's sample height and family row height at each preview size, in the order of [`FontPreviewSize`], none
     /// first: the thumbnail sides (`size.thumb.*`, Extra Large and Huge in steps of the large one) and the height of a
     /// list row holding one, at least the caption line that a sample's "Unavailable" note takes.
     pub(crate) samples: [Sample; 6],
-    /// The width of the list's name column: [`NAME_SAMPLE`] in a row's text, the names the field holds, with the
+    /// The width of the list's name column: the widest family names in common use, in a row's text, with the
     /// disclosure, the check and the format badge around it.
-    pub(crate) name_column: f32,
+    pub name_column: f32,
     /// The least the name column narrows to in a small window: `size.length.short` in place of the name.
-    pub(crate) least_name_column: f32,
+    pub least_name_column: f32,
     /// The width of the list's star column: a toggle cell, a control and the inline gap.
     pub(crate) star_column: f32,
     /// The line the filter area keeps for what only an active filter shows, the toolbar's summary or the chip of Show
@@ -1666,13 +1670,15 @@ pub struct FontPickerStyle {
     /// Padding surrounding a remembered dropdown's content.
     pub(crate) popup_pad: f32,
     /// The categorical colors (`data.series.*`) a [`FamilySet::series`] swatch shows.
-    pub(crate) series: [Srgba; 8],
+    pub series: [Srgba; 8],
 }
 
 /// The sample of a family row at one preview size: how high its band is, and how high the row holding it is.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Sample {
+    /// The height of the sample's band, in points: the thumbnail side, 0 where no sample shows.
     pub(crate) side: f32,
+    /// The height of the row that holds the sample, in points.
     pub(crate) row: f32,
 }
 

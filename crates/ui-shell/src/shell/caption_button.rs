@@ -220,10 +220,10 @@ pub struct CaptionButtonStyle {
     #[style(metrics)]
     metrics: Metrics,
     /// The face: the whole slot for Windows, a disc for the round families.
-    fill: Stateful<StyleColor>,
+    pub fill: Stateful<StyleColor>,
     /// The glyph: its box and its colour per state.
     #[style(icon)]
-    glyph: IconLook,
+    pub glyph: IconLook,
     /// Whether the face is a disc of `side` points; otherwise it fills the slot.
     round: bool,
     /// The disc's diameter.

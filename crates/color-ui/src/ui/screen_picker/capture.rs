@@ -31,19 +31,20 @@ pub(super) fn area(snapshot: &Snapshot) -> MonitorArea {
     MonitorArea::new(snapshot.image.origin, snapshot.image.size, snapshot.image.scale)
 }
 
-/// The style of a capture window and its view: no padding, and the loupe's inner margin.
+/// The style of a screen pick's capture window and its view: no padding, and the loupe's inner margin.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
-pub(super) struct CaptureStyle {
+pub struct CaptureStyle {
     #[style(metrics)]
     metrics: Metrics,
-    /// The loupe's inner margin.
-    pad: f32,
+    /// The loupe's inner margin, and the space between its pixels and its text.
+    pub pad: f32,
     /// How far the loupe sits down and across from the pointer.
-    offset: f32,
+    pub offset: f32,
     /// The centre pixel's outline: the mark over its halo, so it reads on any image.
-    mark: StyleColor,
-    halo: StyleColor,
+    pub mark: StyleColor,
+    /// The line just outside the centre pixel's outline: `overlay.halo`.
+    pub halo: StyleColor,
 }
 
 impl CaptureStyle {

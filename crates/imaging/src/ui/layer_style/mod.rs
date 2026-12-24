@@ -45,7 +45,7 @@ pub use dialog::{LayerStyleDialog, LayerStyleOutput};
 pub use gradient::{
     GradientAction, GradientField, GradientFieldOutput, GradientFieldWords, GradientKey, GradientPresetGroup, GradientRequest, GradientView,
 };
-pub use hosted::{HostedLayerStyle, LayerStyleAnswer, LayerStyleAsk};
+pub use hosted::{HostedLayerStyle, LayerStyleAnswer, LayerStyleAsk, PreviewSwatchStyle};
 pub use labels::LayerStyleWords;
 pub use list::LayerStyleCommand;
 pub use page::PatternPickerFn;

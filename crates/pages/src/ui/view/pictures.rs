@@ -40,15 +40,15 @@ pub struct PageMetricsStyle {
     #[style(metrics)]
     metrics: Metrics,
     /// Between pages, and between rows.
-    gap: f32,
+    pub gap: f32,
     /// Above the first and below the last row.
-    margin: f32,
+    pub margin: f32,
     /// Kept clear at each side.
-    side: f32,
+    pub side: f32,
     /// What Hide White Space leaves above and below a page's text area, at 100 % zoom.
-    white_space_pad: f32,
-    /// The seam Hide White Space draws between pages.
-    seam: f32,
+    pub white_space_pad: f32,
+    /// The seam Hide White Space leaves between pages.
+    pub seam: f32,
 }
 
 /// What the metrics report: the spacing the layout uses.

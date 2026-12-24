@@ -91,26 +91,27 @@ pub struct RunWord<K> {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct WordRunStyle {
-    /// The run's metrics; words on a line sit the font's own space apart.
+    /// The padding around the run, and the least size; words on a line sit the font's own space apart.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
+    /// The focus ring.
     #[style(focus)]
-    focus: FocusLook,
-    /// A word's text.
+    pub focus: FocusLook,
+    /// A word's text; its role is every word's.
     #[style(text)]
-    text: TextLook,
-    /// A struck word's text and its line.
+    pub text: TextLook,
+    /// The ink of a struck word and its line.
     #[style(text)]
-    faint: TextLook,
-    /// The current word's text.
+    pub faint: TextLook,
+    /// The ink of the current word.
     #[style(text)]
-    accent: TextLook,
+    pub accent: TextLook,
     /// The fill under a word.
-    fill: Stateful<StyleColor>,
+    pub fill: Stateful<StyleColor>,
     /// The fill beneath a search match.
-    match_fill: StyleColor,
+    pub match_fill: StyleColor,
     /// The corners of a word's fill.
-    radius: CornerRadius,
+    pub radius: CornerRadius,
 }
 
 /// A wrapping run of pickable words in one Tab stop: the arrows move focus over the words in reading order, Home and

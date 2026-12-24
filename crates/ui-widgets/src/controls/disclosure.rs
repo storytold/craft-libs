@@ -235,13 +235,15 @@ impl Glyph for DisclosureGlyph {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct DisclosureStyle {
+    /// The least size, a square of the control's icon side, and the padding around the triangle.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
+    /// The focus ring.
     #[style(focus)]
-    focus: FocusLook,
-    /// The triangle.
+    pub focus: FocusLook,
+    /// The triangle, and the side of the square it turns in ([`Disclosure::side`]).
     #[style(icon)]
-    glyph: IconLook,
+    pub glyph: IconLook,
     /// The side of the square the disclosure measures ([`Disclosure::side`]).
     side: f32,
 }

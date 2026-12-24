@@ -206,22 +206,25 @@ fn equal_pitch(pitch: Pitch, natural: &[f32], room: f32) -> Option<f32> {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct TabStripStyle {
+    /// Padding around the row of tabs and the least size. The gap has no effect.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
+    /// The focus ring.
     #[style(focus)]
-    focus: FocusLook,
+    pub focus: FocusLook,
     /// The text line a wheel notch given in lines counts.
-    line: f32,
+    pub line: f32,
     /// The colour of the one underline a ribbon strip slides under its shown tab.
-    underline: StyleColor,
-    /// The underline's distance from the row's bottom edge: half its stroke, so the stroke lies inside the row.
-    underline_inset: f32,
+    pub underline: StyleColor,
+    /// The underline's distance from the row's bottom edge without an `underline_height`: half its stroke, so the stroke
+    /// lies inside the row.
+    pub underline_inset: f32,
     /// How far in from each side of the shown tab the underline starts: the tab's padding less half the stroke, so
     /// it runs just past the label at both ends, as the old ribbon drew it.
-    underline_side: f32,
+    pub underline_side: f32,
     /// The underline's height where a ribbon look sets one (`RibbonLook::tabs`), a bar at the row's bottom; the thick
     /// stroke otherwise.
-    underline_height: Option<f32>,
+    pub underline_height: Option<f32>,
 }
 
 /// What wheel browsing keeps for a viewport: the tab shown when it last ran, the first tab it displays, and the scroll

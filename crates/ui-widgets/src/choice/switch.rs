@@ -21,30 +21,34 @@ const LENGTH_IN_HEIGHTS: f32 = 2.0;
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct SwitchStyle {
+    /// The least size, and the padding around the track.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
+    /// The focus ring.
     #[style(focus)]
-    focus: FocusLook,
-    /// The track.
-    track: SurfaceLook,
+    pub focus: FocusLook,
+    /// The track. Full corners are round, whatever the height.
+    pub track: SurfaceLook,
     /// The thumb: a round knob surface, with its outline and shadow.
-    thumb: Stateful<SurfaceStyle>,
-    width: f32,
-    height: f32,
+    pub thumb: Stateful<SurfaceStyle>,
+    /// The track's length, at least its height: twice the control's icon side.
+    pub width: f32,
+    /// The track's height: the control's icon side.
+    pub height: f32,
     /// Between the track's edge and the thumb.
-    inset: f32,
-    /// The side of the square the lamp look measures, its hit area.
-    lamp_square: f32,
-    /// The side of the lamp face inside that square.
-    lamp_face: f32,
-    /// The side of the square the field lamp measures and fills.
-    field_lamp: f32,
-    /// The colour the lamp look lights in.
-    lamp_tone: Stateful<StyleColor>,
+    pub inset: f32,
+    /// The side of the square the lamp look measures, its hit area: `size.control.sm`.
+    pub lamp_square: f32,
+    /// The side of the lamp face inside that square: `size.icon.sm`. The square grows with a larger one.
+    pub lamp_face: f32,
+    /// The side of the square the field lamp measures and fills, at most as high as its rect: a control's height.
+    pub field_lamp: f32,
+    /// The colour the lamp look lights in: `accent.indicator`.
+    pub lamp_tone: Stateful<StyleColor>,
     /// The lamp's face while off: the accent's soft tint, so an unlit lamp still reads as the accent's lamp.
-    lamp_unlit: StyleColor,
-    /// The dash inside an enabled lamp when off.
-    lamp_mark: StyleColor,
+    pub lamp_unlit: StyleColor,
+    /// The dash inside an enabled lamp when off, made to stand out on `lamp_unlit`: change the two together.
+    pub lamp_mark: StyleColor,
 }
 
 /// How a switch is drawn.

@@ -29,13 +29,14 @@ fn over_picture_look(tokens: &craft_theme::Tokens) -> craft_theme::VariantLook {
 
 /// The marker dot's look: the one reading of the tokens that `IconButton` and `Tab` paint it from.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct MarkerStyle {
+#[non_exhaustive]
+pub struct MarkerStyle {
     /// The dot's diameter.
-    pub(crate) side: f32,
+    pub side: f32,
     /// The dot's fill.
-    pub(crate) color: StyleColor,
+    pub color: StyleColor,
     /// The dot's edge.
-    pub(crate) edge: StyleColor,
+    pub edge: StyleColor,
 }
 
 impl MarkerStyle {
@@ -74,34 +75,38 @@ pub(crate) fn paint_marker_on(draw: &Draw<'_>, glyph: egui::Rect, rtl: bool, sty
 ])]
 #[non_exhaustive]
 pub struct IconButtonStyle {
+    /// The surface: fill, border and corners.
     #[style(surface)]
-    surface: SurfaceLook,
+    pub surface: SurfaceLook,
+    /// The least size, which is the button's square, and the padding around the glyph. A menu arrow on the glyph's corner
+    /// keeps inside a padding too, so with one any padding gives the arrow a room of its own beside the glyph.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
+    /// The focus ring.
     #[style(focus)]
-    focus: FocusLook,
+    pub focus: FocusLook,
     /// The glyph: its side, and its colour per state (the on look takes the accent text).
     #[style(icon)]
-    glyph: IconLook,
+    pub glyph: IconLook,
     /// The marker dot's diameter.
-    marker: f32,
+    pub marker: f32,
     /// The marker dot of a marked command.
-    marker_color: StyleColor,
+    pub marker_color: StyleColor,
     /// The ring around the marker dot.
-    marker_edge: StyleColor,
-    /// The side of the tool group's triangle at the end-bottom corner.
-    mark: f32,
-    /// The triangle's inset from the corner.
-    mark_inset: f32,
+    pub marker_edge: StyleColor,
+    /// The side of the tool group's triangle at the end-bottom corner, at most a third of the button's.
+    pub mark: f32,
+    /// The triangle's inset from the corner, and the gap between the glyph and an arrow beside it.
+    pub mark_inset: f32,
     /// The side of the square the menu arrow is drawn in.
-    arrow: f32,
-    /// The color of the menu arrow.
-    mark_color: StyleColor,
+    pub arrow: f32,
+    /// The color of the menu arrow under the glyph; one beside it takes the glyph's.
+    pub mark_color: StyleColor,
     /// The tool group's triangle uses the selected face's ink while selected and tool rail ink otherwise.
     /// Its ink stays enabled when the shown tool is disabled.
-    group_mark_color: Stateful<StyleColor>,
+    pub group_mark_color: Stateful<StyleColor>,
     /// The state layer over the scrim, below the glyph.
-    overlay: Option<Stateful<StyleColor>>,
+    pub overlay: Option<Stateful<StyleColor>>,
 }
 
 /// The mark an icon button shows for the popup it opens.

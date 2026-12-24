@@ -167,7 +167,7 @@ pub(super) enum Pressed {
 #[non_exhaustive]
 pub(super) struct StyleListStyle {
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
 }
 
 /// The style rows of one family.
@@ -228,15 +228,17 @@ impl Collection for StyleList {
 #[non_exhaustive]
 pub(super) struct StyleRowStyle {
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
     /// The style's name.
     #[style(text)]
-    name: TextLook,
-    /// The name line and the buttons' height.
-    height: f32,
-    pad: f32,
-    /// Space between the pieces at the end.
-    gap: f32,
+    pub name: TextLook,
+    /// The height of each line of the style's name and its buttons. A button an app made higher, or a name in a higher type,
+    /// makes the lines as high.
+    pub height: f32,
+    /// The room at each side of the style's name: the control's side padding.
+    pub pad: f32,
+    /// The room before each piece at the end of the line, and between the lines where the pieces stand under the name.
+    pub gap: f32,
 }
 
 /// What a row returns.

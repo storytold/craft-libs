@@ -18,18 +18,19 @@ use egui::{CornerRadius, Rect, Response, Vec2, pos2};
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct LoadHistoryStyle {
+    /// Padding around the history and the least size.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
     /// The fill of a column at or under the warning threshold.
-    accent: Stateful<StyleColor>,
+    pub accent: Stateful<StyleColor>,
     /// The fill of a column above the warning threshold.
-    bad: Stateful<StyleColor>,
+    pub bad: Stateful<StyleColor>,
     /// The rule under the columns, where an idle engine reads.
-    rule: Stateful<StyleColor>,
+    pub rule: Stateful<StyleColor>,
     /// The rule's thickness and the least height of a non-zero column: `stroke.thin`.
-    hairline: f32,
-    /// The history's natural size.
-    size: Vec2,
+    pub hairline: f32,
+    /// The history's natural size: two controls' height wide and an icon high.
+    pub size: Vec2,
 }
 
 /// Time-ordered columns, oldest at the start and newest at the end, one per reading, the room's width shared evenly. A

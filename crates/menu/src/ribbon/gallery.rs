@@ -392,23 +392,25 @@ fn grid<K>(ui: &mut Ui, label: &Label, items: &[GalleryItem<'_, K>], current: Op
 /// The style of a gallery tile: the accent fill and edge while it is the current one.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
-struct GalleryTileStyle {
+pub struct GalleryTileStyle {
+    /// Padding between the tile's edge and its picture (`space.pad.chip`), and the least size.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
+    /// The focus ring.
     #[style(focus)]
-    focus: FocusLook,
+    pub focus: FocusLook,
     /// Between the tile's edge and its picture.
     pad: f32,
     /// The current tile's fill: `accent.soft`, so the tile still reads as current under the focus ring.
-    fill: StyleColor,
+    pub fill: StyleColor,
     /// The current tile's edge: `accent.indicator`, not the translucent `accent.border`.
-    edge: StyleColor,
+    pub edge: StyleColor,
     /// The ink of the item's name under the picture, in a captioned gallery.
-    caption: StyleColor,
+    pub caption: StyleColor,
     /// The caption's ink on the current tile's `accent.soft` fill: `accent.on_soft`.
-    caption_current: StyleColor,
+    pub caption_current: StyleColor,
     /// Between the picture and the caption.
-    gap: f32,
+    pub gap: f32,
     /// The picture's height at each thumbnail size, small, medium and large (`size.thumb.sm`, `md`, `lg`), as `thumb`
     /// sizes it.
     thumbs: [f32; 3],
@@ -546,17 +548,19 @@ impl Component for GalleryTile<'_> {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct GalleryStyle {
+    /// Padding, the least size and the gap between the tiles and before the column of buttons.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
     /// A framed gallery's fill, edge and corner radius.
-    frame: SurfaceStyle,
+    pub frame: SurfaceStyle,
     /// The room inside a frame.
-    inset: f32,
+    pub inset: f32,
     /// The stepper buttons column's track fill and divider.
-    track: StyleColor,
-    divider: StyleColor,
+    pub track: StyleColor,
+    /// The outline of the stepper buttons' column in a framed gallery: `line.divider`.
+    pub divider: StyleColor,
     /// The least height of a button in a strip shorter than three rows: a small control's.
-    least_button: f32,
+    pub least_button: f32,
     /// Between the rows of a ribbon's body.
     row_gap: f32,
 }

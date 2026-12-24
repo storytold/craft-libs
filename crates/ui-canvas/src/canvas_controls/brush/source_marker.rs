@@ -16,11 +16,11 @@ pub struct SourceMarkerStyle {
     #[style(metrics)]
     metrics: Metrics,
     /// The arms.
-    line: StyleColor,
+    pub line: StyleColor,
     /// The halo under the arms, so they read on any image.
-    halo: StyleColor,
+    pub halo: StyleColor,
     /// The length of one arm from the crosshair's centre.
-    arm: f32,
+    pub arm: f32,
 }
 
 /// The clone source's crosshair at document point `at`: two arms through the view, a thin line over a thick halo.

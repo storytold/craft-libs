@@ -240,54 +240,57 @@ const DISMISS_ICON: &str = "close";
 pub struct NoticeStyle {
     /// A floating surface in the card layout, none otherwise.
     #[style(surface)]
-    surface: SurfaceLook,
+    pub surface: SurfaceLook,
+    /// Padding, the least size and the gap between parts.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
+    /// The focus ring.
     #[style(focus)]
-    focus: FocusLook,
+    pub focus: FocusLook,
     /// The title's role and colour.
     #[style(text)]
-    title: TextLook,
+    pub title: TextLook,
     /// A brand title's role and colour.
     #[style(text)]
-    brand: TextLook,
+    pub brand: TextLook,
     /// The byline beside a brand title.
     #[style(text)]
-    byline: TextLook,
+    pub byline: TextLook,
     /// How far a byline beside a brand title sits above the title's bottom edge.
-    byline_lift: f32,
+    pub byline_lift: f32,
     /// Between the rows of an inline or card notice: its head, each bullet line, the "…and n more" line and the
-    /// actions (at least the gap before the actions); between a centered notice's icon, title, message and hosted leaves.
-    stack: f32,
-    /// Above a centered notice's actions, below its message.
-    lead: f32,
+    /// actions (at least the gap before the actions); between a centered notice's icon, title, message and hosted leaves,
+    /// where it is at least the gap of `metrics`.
+    pub stack: f32,
+    /// Above a centered notice's actions, below its message, at least `stack`.
+    pub lead: f32,
     /// Between a row notice's title and its message.
-    title_gap: f32,
+    pub title_gap: f32,
     /// The least gap above a row notice's actions that stand under its text.
-    action_lead: f32,
+    pub action_lead: f32,
     /// A card's button actions draw the field's box (`ButtonFrame::Dropdown`) in place of the push face.
-    field_actions: bool,
+    pub field_actions: bool,
     /// The message's role and colour.
     #[style(text)]
-    message: TextLook,
+    pub message: TextLook,
     /// The message's role and colour under a title.
     #[style(text)]
-    detail: TextLook,
+    pub detail: TextLook,
     /// The bullet lines' role and colour.
     #[style(text)]
-    line: TextLook,
+    pub line: TextLook,
     /// The colour of the line that stands for the bullet lines left out.
     #[style(text)]
-    more: TextLook,
+    pub more: TextLook,
     /// The icon's side and colour.
     #[style(icon)]
-    icon: IconLook,
+    pub icon: IconLook,
     /// The widest column of the centred layout.
-    reading_width: f32,
+    pub reading_width: f32,
     /// The width of every card of a toast stack, padding included, where the room allows (`size.card.width`).
-    card_width: f32,
+    pub card_width: f32,
     /// The least width of a centred notice's buttons; 0 keeps them as wide as the widest label.
-    actions_least: f32,
+    pub actions_least: f32,
 }
 
 /// The widest column of a centred notice, in body text sizes: about 460 at the 12 point body, the empty states'

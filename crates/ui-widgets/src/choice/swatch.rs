@@ -114,44 +114,46 @@ impl SwatchMetrics {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct SwatchStyle {
+    /// The least size. Padding makes the well larger.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
+    /// The focus ring.
     #[style(focus)]
-    focus: FocusLook,
-    /// The side of the square well, or of the cell.
-    side: f32,
-    /// The width of a lone square well (`SwatchWidth`); a cell's is its side.
-    width: f32,
+    pub focus: FocusLook,
+    /// The height of the well or cell, and the width of every one but a lone square well.
+    pub side: f32,
+    /// The width of a lone square well (`SwatchWidth`).
+    pub width: f32,
     /// The well's corners; square in a cell.
-    radius: CornerRadius,
+    pub radius: CornerRadius,
     /// The ring on the well's outline, which separates the well from the panel.
-    edge: Stateful<StyleColor>,
+    pub edge: Stateful<StyleColor>,
     /// The ring on the well's outline: the accent for a selected or checked well, the focus colour on the lead cell of
     /// a table (a member runs no focus step of its own, so its outline carries the ring); clear while it is off.
-    ring: Stateful<StyleColor>,
+    pub ring: Stateful<StyleColor>,
     /// The thin edge just inside the outline of a marked well, the ink of the cell marks, and the glyph of an icon cell.
-    mark: StyleColor,
+    pub mark: StyleColor,
     /// The extent of a corner or centre cell mark: `size.icon.sm`.
-    mark_size: f32,
+    pub mark_size: f32,
     /// The side of an icon cell's glyph: `size.icon.sm`, cut to the well.
-    glyph: f32,
+    pub glyph: f32,
     /// The checkerboard behind a translucent colour: the colours of its corners and its other cells.
     checker: [StyleColor; 2],
     /// The mixed well's colour, which `inner_edge` contrasts with.
     mixed: StyleColor,
     /// The size of a [`SwatchShape::Bar`] well: `size.stroke.heavy` wide, `size.icon.md` high.
-    bar: Vec2,
+    pub bar: Vec2,
     /// The colour of the channel bar along the well's bottom ([`Swatch::bar`]): the channel's `tokens.color.data`
     /// colour; `None` without a bar.
-    channel_bar_color: Option<DataColor>,
+    pub channel_bar_color: Option<DataColor>,
     /// The height of the channel bar: `stroke.heavy`.
-    channel_bar_height: f32,
+    pub channel_bar_height: f32,
     /// How far the channel bar keeps from the well's sides and bottom, and the caption from its top: `space.pad.chip`.
-    channel_bar_inset: f32,
+    pub channel_bar_inset: f32,
     /// The least a square well leaves at each side of its caption, the width of its outline: `stroke.thin`.
-    caption_clear: f32,
-    /// The side of a dot's round well (`size.icon.sm`), centred in its cell; zero for every other swatch.
-    dot: f32,
+    pub caption_clear: f32,
+    /// The side of a dot's round well (`size.icon.sm`), centred in its cell. The cell grows with a larger one.
+    pub dot: f32,
 }
 
 impl SwatchStyle {

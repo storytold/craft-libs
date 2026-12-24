@@ -52,15 +52,16 @@ pub enum BadgeShape {
 pub struct BadgeStyle {
     /// The pill: the variant's fill and edge.
     #[style(surface)]
-    surface: SurfaceLook,
+    pub surface: SurfaceLook,
+    /// Padding and the least size. The gap has no effect.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
     /// The label.
     #[style(text)]
-    text: TextLook,
+    pub text: TextLook,
     /// The label of a muted badge: the variant's secondary ink.
     #[style(text)]
-    muted: TextLook,
+    pub muted: TextLook,
 }
 
 /// A small label in a tone: a soft tint by default, a solid fill with a solid variant, an edge without fill with the

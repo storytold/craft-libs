@@ -76,39 +76,42 @@ impl Outcome for VerticalRulerOutput {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct VerticalRulerStyle {
+    /// The least size. The ruler draws over its whole rect: a padding only makes it larger.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
+    /// The focus ring.
     #[style(focus)]
-    focus: FocusLook,
+    pub focus: FocusLook,
     /// The face: the prop's, else the component set's.
-    face: RulerFace,
+    pub face: RulerFace,
     /// The strip round the centred face's bar.
-    strip: StyleColor,
+    pub strip: StyleColor,
     /// The text range.
-    fill: StyleColor,
-    /// The margins above and below it.
-    margin: StyleColor,
+    pub fill: StyleColor,
+    /// The margins above and below it, and the fill of the grips.
+    pub margin: StyleColor,
     /// The ticks.
     tick: StyleColor,
     /// The grips' lines.
-    marker: StyleColor,
-    /// The tick numbers.
+    pub marker: StyleColor,
+    /// The tick numbers. A number wider than the strip is left out.
     #[style(text)]
-    label: TextLook,
+    pub label: TextLook,
     /// The strip's width.
     thickness: f32,
-    /// The gap between a tick and its number.
-    pad: f32,
+    /// The gap between a tick and its number, at the centred face the least between a number and the ticks beside it.
+    pub pad: f32,
     /// The height of a row grip.
-    grip: f32,
+    pub grip: f32,
     /// The least height of a row grip's press area, centred on the grip.
-    grab: f32,
+    pub grab: f32,
     /// The gap between the grip lines.
-    grip_gap: f32,
-    /// How far a grip line reaches to each side of the grip's middle.
-    grip_reach: f32,
+    pub grip_gap: f32,
+    /// How far a grip line reaches to each side of the grip's middle, at most to the strip's edges.
+    pub grip_reach: f32,
     /// The least length of the ruler.
-    length: f32,
+    /// The length the ruler takes in a flow that offers none.
+    pub length: f32,
 }
 
 /// The press that began a row grip drag: the grip and the border's position then.

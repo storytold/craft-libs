@@ -51,17 +51,20 @@ fn paint_initials(draw: &Draw<'_>, rect: Rect, letters: String, ink: StyleColor)
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct AvatarStyle {
+    /// Padding round the mark, and the least size, which grows the mark with it.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
+    /// The focus ring.
     #[style(focus)]
-    focus: FocusLook,
+    pub focus: FocusLook,
     /// The fill of an avatar without a colour of its own.
-    fill: StyleColor,
+    pub fill: StyleColor,
     /// The initials on `fill`.
-    letters: StyleColor,
+    pub letters: StyleColor,
     /// The ring of a selected or hovered avatar.
-    ring: StyleColor,
-    side: f32,
+    pub ring: StyleColor,
+    /// The side of the drawn mark, in points: a control's height.
+    pub side: f32,
 }
 
 /// What an avatar returns.

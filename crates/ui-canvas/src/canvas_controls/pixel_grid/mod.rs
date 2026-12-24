@@ -96,6 +96,7 @@ fn outside(segment: &GridSegment, dirty: PixelRect) -> impl Iterator<Item = Grid
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct PixelGridStyle {
+    /// Padding, the least size and the gap between parts.
     #[style(metrics)]
     metrics: Metrics,
 }

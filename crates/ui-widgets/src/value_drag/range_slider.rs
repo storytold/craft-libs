@@ -32,31 +32,33 @@ pub(crate) const UPPER: PartKey = PartKey::new("upper");
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct RangeSliderStyle {
+    /// The padding around the slider, and the least size: a control high, and none for an axis.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
+    /// The focus ring.
     #[style(focus)]
-    focus: FocusLook,
+    pub focus: FocusLook,
     /// The labels under labelled marks.
     #[style(text)]
-    mark_text: TextLook,
+    pub mark_text: TextLook,
     /// The track and the part of it between the thumbs.
-    track: TrackLook,
+    pub track: TrackLook,
     /// The room marks keep.
-    space: MarkSpace,
+    pub space: MarkSpace,
     /// A thumb: a flat handle.
-    handle: Stateful<SurfaceStyle>,
+    pub handle: Stateful<SurfaceStyle>,
     /// The ring round a thumb while a press at the pointer would move it.
-    ring: ThumbRing,
+    pub ring: ThumbRing,
     /// The width of a drawn thumb.
-    thumb_width: f32,
-    /// The height of a drawn thumb.
-    thumb_height: f32,
+    pub thumb_width: f32,
+    /// The height of a drawn thumb; a span's end handle is as high as its bar.
+    pub thumb_height: f32,
     /// The length a slider asks for along its axis.
-    length: f32,
+    pub length: f32,
     /// The span bar's thickness.
-    bar_height: f32,
+    pub bar_height: f32,
     /// Categorical fills, including the disabled control state.
-    series: [Stateful<StyleColor>; 8],
+    pub series: [Stateful<StyleColor>; 8],
 }
 
 /// The range's form: two thumbs, a filled span with an end handle, or a labelled axis without input.

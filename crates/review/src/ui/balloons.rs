@@ -351,11 +351,13 @@ struct Leader {
 /// The style of the leaders: the divider's colour for the stretch on the page and the border's for the one to the card.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
-struct LeadersStyle {
+pub struct LeadersStyle {
     #[style(metrics)]
     metrics: Metrics,
-    on_page: StyleColor,
-    to_card: StyleColor,
+    /// The dashed stretch from the anchor to the page's edge: `line.divider`.
+    pub on_page: StyleColor,
+    /// The solid stretch from the page's edge to the card: `line.border`.
+    pub to_card: StyleColor,
 }
 
 /// The leaders of the balloons, painted over the room the balloons fill.

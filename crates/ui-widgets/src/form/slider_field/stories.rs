@@ -84,3 +84,4 @@ fn slider_field_with_reason(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let tooltip = data.tooltip("The layer's opacity");
     SliderField::new("Opacity", data.bind("value", 40.0), PERCENT).tooltip(tooltip).show(ui).into()
 }
+

@@ -141,13 +141,15 @@ impl ZoneValues {
 pub struct ToneZonesStyle {
     #[style(metrics)]
     metrics: Metrics,
+    /// The focus ring.
     #[style(focus)]
-    focus: FocusLook,
+    pub focus: FocusLook,
     /// The band over the zone the pointer or the focus is on.
-    band: StyleColor,
+    pub band: StyleColor,
     /// The height of the strip the clipping warnings keep.
     strip: f32,
-    radius: CornerRadius,
+    /// The corners of the band: square.
+    pub radius: CornerRadius,
 }
 
 /// The zone the pointer pressed or the keys last moved to.

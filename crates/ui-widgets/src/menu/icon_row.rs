@@ -41,19 +41,23 @@ impl<'a> MenuIcon<'a> {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct MenuIconRowStyle {
+    /// The surface: fill, border and corners.
     #[style(surface)]
-    surface: SurfaceLook,
+    pub surface: SurfaceLook,
+    /// Padding and the least size: at the sides a [`MenuItemStyle`](super::MenuItemStyle)'s, as the app adjusts it. The gap
+    /// between the cells is `gap`.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
+    /// The focus ring.
     #[style(focus)]
-    focus: FocusLook,
-    /// The glyphs: their side, and their colour per state.
+    pub focus: FocusLook,
+    /// The glyphs: their side, at most their `cell`'s, and their colour per state.
     #[style(icon)]
-    glyph: IconLook,
+    pub glyph: IconLook,
     /// The side of an icon's square cell: the control height.
-    cell: f32,
+    pub cell: f32,
     /// Between neighbouring cells.
-    gap: f32,
+    pub gap: f32,
 }
 
 /// A menu row of icons that is one stop: Left and Right rove among the icons, Up and Down leave the row to the

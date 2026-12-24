@@ -114,8 +114,9 @@ pub struct TrimMonitorStyle {
     metrics: Metrics,
     #[style(focus)]
     focus: FocusLook,
-    step: f32,
-    ink: StyleColor,
+    pub step: f32,
+    /// The number of frames shown during a drag: the trim kind's tone.
+    pub ink: StyleColor,
 }
 
 /// What [`TrimMonitor`] returns.

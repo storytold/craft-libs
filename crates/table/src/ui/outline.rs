@@ -163,25 +163,30 @@ pub fn bands((rows, columns): (u8, u8), headings: bool, zoom: f32, lane_size: f3
 pub struct OutlineBandStyle {
     #[style(metrics)]
     metrics: Metrics,
+    /// The focus ring.
     #[style(focus)]
-    focus: FocusLook,
-    /// The digit on a level button and the − or + on a group button.
+    pub focus: FocusLook,
+    /// The digit on a level button and the − or + on a group button. The buttons keep their size, whatever the role.
     #[style(text)]
-    text: TextLook,
-    /// One lane at 100 % zoom.
-    lane: f32,
+    pub text: TextLook,
+    /// One lane at 100 % zoom. The grid makes the bands as thick as their lanes and `inset`.
+    pub lane: f32,
     /// What a button's side is short of the lane.
-    margin: f32,
+    pub margin: f32,
     /// A button's least side.
-    min_side: f32,
+    pub min_side: f32,
     /// The first lane's inset.
-    inset: f32,
+    pub inset: f32,
     /// How far a button's hit area reaches past its square.
-    hit: f32,
-    radius: CornerRadius,
-    background: StyleColor,
-    button: StyleColor,
-    ink: StyleColor,
+    pub hit: f32,
+    /// The corners of the level and group buttons: `shape.radius.sm`.
+    pub radius: CornerRadius,
+    /// The fill of the bands: `surface.background`.
+    pub background: StyleColor,
+    /// The fill of the level and group buttons: `surface.chrome`.
+    pub button: StyleColor,
+    /// The brackets of the expanded groups and the buttons' outlines: `text.muted`.
+    pub ink: StyleColor,
 }
 
 /// What the bands did this pass.

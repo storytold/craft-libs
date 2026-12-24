@@ -32,7 +32,7 @@ use egui::{Id, Pos2, Rect, Response, Ui, Vec2, vec2};
 
 pub use backstage::{BackLook, BackstageCommands, BackstageEntry, BackstageEvent, BackstageOutput, BackstageView};
 pub use craft_ui::buttons::{GroupLevel, RibbonBody, RibbonFit, RibbonLook};
-pub use gallery::{Gallery, GalleryFace, GalleryItem, GalleryMore, GalleryOutput};
+pub use gallery::{Gallery, GalleryFace, GalleryItem, GalleryMore, GalleryOutput, GalleryStyle, GalleryTileStyle};
 pub use group::{GroupWords, RibbonGroup};
 pub use plan::{GroupWidths, plan};
 
@@ -560,24 +560,26 @@ struct RegionStyle {
     #[style(metrics)]
     metrics: Metrics,
     /// How far the row travels as a tab change slides it in (`motion.slide`).
-    slide: f32,
+    pub slide: f32,
     /// The width of an edge chevron: a hit target's.
-    chevron: f32,
+    pub chevron: f32,
     /// The least height of the group row's body, under which each group's title sits: three controls stacked with the
-    /// row gap between them, the ribbon's three rows of small buttons. Taller content lowers every title with it.
-    body: f32,
+    /// row gap between them, the ribbon's three rows of small buttons. Taller content lowers every title with it. A
+    /// look that sets the height of its rows (`RibbonLook::row`) takes three of those instead.
+    pub body: f32,
     /// The height of a group's title line, directly under its body: one line of the caption role
     /// (`typography.caption.line_height`), or the look's title height where it sets one
     /// (`RibbonLook::title`); the dialog launcher's square also takes it.
-    title: f32,
+    pub title: f32,
     /// The row's inset from its rules at the top and bottom (`RibbonLook::row_pad`); 0 keeps the framework's edge.
-    pad: f32,
+    pub pad: f32,
     /// The room before the first group (`space.pad.regular`), as the old ribbon kept it.
-    start: f32,
+    pub start: f32,
     /// The body's fill selected by `RibbonLook::body`.
-    fill: Option<craft_ui::style::StyleColor>,
-    /// The corner radius of a card body: a surface's, as a card standing inset on the window's surface takes.
-    radius: f32,
+    pub fill: Option<craft_ui::style::StyleColor>,
+    /// The corner radius of a card body (`RibbonBody::Card`): a surface's, as a card standing inset on the window's
+    /// surface takes.
+    pub radius: f32,
     /// The outer region's room around a card (the card's margin), and the inner region's room inside it.
     inset: craft_behavior::Insets,
 }

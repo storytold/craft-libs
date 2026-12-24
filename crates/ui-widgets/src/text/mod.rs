@@ -45,17 +45,18 @@ pub use craft_ui_contract::style::FieldLook;
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct FieldStyle {
+    /// The surface: fill, border and corners.
     #[style(surface)]
-    surface: SurfaceLook,
+    pub surface: SurfaceLook,
     /// Padding, the gap between adornments and the text, a control high, and `size.length.field` at the control's size
     /// wide where the room allows; a row that lacks room narrows it to `size.length.short`.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
     /// A glyph adornment: its side and colour.
     #[style(icon)]
-    glyph: IconLook,
+    pub glyph: IconLook,
     /// The side of a button adornment: the small control height, whatever the field's size.
-    button: f32,
+    pub button: f32,
 }
 
 /// The space above the first and below the last of the lines of a multi-line text in a field of `metrics`, its lines

@@ -53,11 +53,11 @@ pub struct TargetMarkStyle {
     #[style(metrics)]
     metrics: Metrics,
     /// The ring at the top of its pulse.
-    ring: StyleColor,
+    pub ring: StyleColor,
     /// The ring at the low point of its pulse.
-    ring_dim: StyleColor,
+    pub ring_dim: StyleColor,
     /// The ring's corner: a control's.
-    radius: CornerRadius,
+    pub radius: CornerRadius,
     reach: Reach,
 }
 

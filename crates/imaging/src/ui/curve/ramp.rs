@@ -9,10 +9,12 @@ use egui::{Response, Vec2};
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct ToneRampStyle {
+    /// The least size. The ramp fills its whole rect: a padding only makes it larger.
     #[style(metrics)]
-    metrics: Metrics,
-    /// The side of the square a ramp asks for.
-    thickness: f32,
+    pub metrics: Metrics,
+    /// The side of the square a ramp asks for. A curve graph sets the thickness of its bars itself, by
+    /// `CurveGraphStyle::bar`.
+    pub thickness: f32,
 }
 
 /// A gradient through `stops`, evenly spaced from the start of the bar to its end: two stops for the tone bars of a

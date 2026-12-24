@@ -75,21 +75,23 @@ pub struct GradientOverlayStyle {
     /// The end handles' look.
     handle: HandleLook,
     /// The end rings and the colour stops.
-    marker: MarkerLook,
+    pub marker: MarkerLook,
     /// The line and the style shape.
-    line: StyleColor,
+    /// The line, the style shape, and the fill of the diamonds, the aspect ratio's handle and an Angle gradient's centre.
+    pub line: StyleColor,
     /// The outline beside the line and the style shape, and round the diamonds.
-    halo: StyleColor,
+    pub halo: StyleColor,
     /// The outline on a midpoint reached by keyboard.
-    focus: StyleColor,
+    pub focus: StyleColor,
     /// Length of a dash of the mirrored style shape.
-    dash: f32,
+    pub dash: f32,
     /// Length of the gap between dashes of the mirrored style shape.
-    gap: f32,
-    /// Radius of a midpoint's diamond.
-    diamond_radius: f32,
+    pub gap: f32,
+    /// Radius of a midpoint's diamond on an Angle gradient's circle. The other styles' diamonds stand off the line at a
+    /// size of their own.
+    pub diamond_radius: f32,
     /// Distance from the line past which a dragged stop is torn off.
-    tear_off: f32,
+    pub tear_off: f32,
 }
 
 /// Distance in points from the line at which a dragged stop is torn off.

@@ -702,12 +702,16 @@ const FIELD: HostedKey = ("field", 0);
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct MenuFieldRowStyle {
+    /// The surface: fill, border and corners.
     #[style(surface)]
-    surface: SurfaceLook,
+    pub surface: SurfaceLook,
+    /// Padding, the least size and the gap between the label and the field: a [`MenuItemStyle`](super::MenuItemStyle)'s, as
+    /// the app adjusts it.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
+    /// The label.
     #[style(text)]
-    text: TextLook,
+    pub text: TextLook,
 }
 
 /// What a [`MenuFieldRow`] returns. The field's output goes to the closure the row was built with.
@@ -883,12 +887,13 @@ impl Component for MenuFieldRow<'_> {
     }
 }
 
-/// The style of a menu's companion layer: the surface comes from the container.
+/// The style of the layer a menu's companion bar ([`Menu::companion`]) shows in: the surface comes from the container.
 #[derive(Clone, Debug, Default, PartialEq, ComponentStyle)]
 #[non_exhaustive]
-struct CompanionLayerStyle {
+pub struct CompanionLayerStyle {
+    /// Padding around the bar on top of the container's own, and the layer's least size: none.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
 }
 
 /// What a companion layer reports.

@@ -58,17 +58,20 @@ impl Outcome for FilterButtonOutput {
 #[style(variants = [Variant::SECONDARY])]
 #[non_exhaustive]
 pub struct FilterButtonStyle {
+    /// The surface: fill, border and corners.
     #[style(surface)]
-    surface: SurfaceLook,
+    pub surface: SurfaceLook,
+    /// Padding, on top of `inset`, and the least size.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
+    /// The focus ring.
     #[style(focus)]
-    focus: FocusLook,
+    pub focus: FocusLook,
     /// The chevron, the funnel and the sort arrow.
     #[style(icon)]
-    glyph: IconLook,
+    pub glyph: IconLook,
     /// The space between the glyphs and the button's edge.
-    inset: f32,
+    pub inset: f32,
 }
 
 /// The drop-down button of a header cell: a chevron, a funnel while the column is filtered, and beside it the sort

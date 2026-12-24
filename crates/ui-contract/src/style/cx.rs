@@ -97,7 +97,7 @@ pub struct StyleCx<'a> {
     on_fill: bool,
     /// The line height per point of text of the interface face, as the scope's frame began.
     line_ratio: f32,
-    ctx: &'a Context,
+    pub(crate) ctx: &'a Context,
     values: &'a AppValues,
     /// The component whose motion memory `exiting` reads, and the motion policy it runs under; set by the collection
     /// hook for the layout it asks of the component.

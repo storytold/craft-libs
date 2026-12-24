@@ -596,12 +596,15 @@ impl<'a> TransitionSpans<'a> {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct TransitionLaneStyle {
+    /// The gap between the lane's three rows, and the least size. The rows start at the lane's top edge whatever the
+    /// padding is.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
     #[style(focus)]
     focus: FocusLook,
-    clip: ClipLook,
-    row_height: f32,
+    pub clip: ClipLook,
+    /// The height of each of the lane's three rows, in points: a control's height.
+    pub row_height: f32,
     row_step: f32,
     height: f32,
 }

@@ -43,9 +43,9 @@ pub struct GroupGripStyle {
     metrics: Metrics,
     /// The ring the grip shows while it has keyboard focus.
     #[style(focus)]
-    focus: FocusLook,
+    pub focus: FocusLook,
     /// The marks a grip with [`ticks`](GroupGrip::ticks) shows.
-    marks: GripMarks,
+    pub marks: GripMarks,
 }
 
 /// Whether the dock's grips show their marks. An app sets it once at its root (`RootEnv::values`); this is how an app
@@ -78,9 +78,12 @@ const GRIP_TICK_GAP: f32 = 1.0;
 /// groups by a rule (`IconGroupSeparator::Rule`), where the groups have no grip strips, or hides them
 /// ([`DockGripMarks::Hidden`]).
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) struct GripMarks {
-    ink: StyleColor,
-    look: DockGripMarks,
+#[non_exhaustive]
+pub struct GripMarks {
+    /// The ticks: `line.grip`.
+    pub ink: StyleColor,
+    /// Whether the ticks show, as the app sets [`DockGripMarks`] at its root.
+    pub look: DockGripMarks,
 }
 
 impl GripMarks {
@@ -393,9 +396,9 @@ pub struct DockGroupStyle {
     metrics: Metrics,
     /// The ring around the drag band or the panel menu button while it has keyboard focus.
     #[style(focus)]
-    focus: FocusLook,
+    pub focus: FocusLook,
     /// The rule across the top of the body of the dock's current group: `line.focus`.
-    current: StyleColor,
+    pub current: StyleColor,
     header: f32,
     sizes: DockSizes,
 }
@@ -1728,14 +1731,17 @@ enum TitleStop {
 /// The style of a titled header's panel title: the shown panel's ink and the other members'.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
-struct TitleTabStyle {
+pub struct TitleTabStyle {
+    /// Padding around the title and the least size: none.
     #[style(metrics)]
-    metrics: Metrics,
-    /// The shown tab is the keyboard stop when cycling between panels.
+    pub metrics: Metrics,
+    /// The focus ring: the shown panel's title is the keyboard stop when cycling between panels.
     #[style(focus)]
-    focus: FocusLook,
-    shown: StyleColor,
-    other: StyleColor,
+    pub focus: FocusLook,
+    /// The shown panel's title: `text.normal`.
+    pub shown: StyleColor,
+    /// The other members' titles: `text.muted`.
+    pub other: StyleColor,
 }
 
 /// A member panel's title in a titled group's header ([`DockGroup::titled`]): its name in the title type, the shown

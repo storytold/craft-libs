@@ -257,51 +257,57 @@ const DIALOG_CLOSE_INK: (Rgba, Rgba) = (Rgba::rgb(0xff, 0xff, 0xff), Rgba::rgb(0
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct TitleRowStyle {
+    /// The least height, the padding and the gap between the parts of the row. The parts stand in the middle of the
+    /// height.
     #[style(metrics)]
-    metrics: Metrics,
-    /// The title's type role and colour.
+    pub metrics: Metrics,
+    /// The title's type role and colour. The colour is for the `Caption`, `Quiet`, `Overline` and `Band` strengths;
+    /// the other titles take the ink of the surface they are on. A floating window's title row keeps its height under a
+    /// larger role: change `metrics.min_size` with it.
     #[style(text)]
-    text: TextLook,
+    pub text: TextLook,
     /// The glyphs of the title band (a disclosure lead's slot, the icon before the title, the drag handle): one side,
     /// `size.icon.sm`, a small glyph beside the title.
     #[style(icon)]
-    icon: IconLook,
+    pub icon: IconLook,
     /// The kind at the band's end: caption text in the faint text colour.
-    subtitle: TextLook,
+    pub subtitle: TextLook,
     /// The ring around the lead, command or action part that has keyboard focus.
     #[style(focus)]
-    focus: FocusLook,
-    /// The side of an action part: the control height, which is below a tall header's height.
-    action: f32,
+    pub focus: FocusLook,
+    /// The side of an action part, at most the row's height: the control height, which is below a tall header's
+    /// height.
+    pub action: f32,
     /// The tint of a disclosure row under the pointer (`SectionHeaderLook::Row`); none under `Panel`.
-    hover: Option<StyleColor>,
+    pub hover: Option<StyleColor>,
     /// The line the row's content keeps inside its padding: the header's height where the row keeps room round its
     /// title (a strong section header under `SectionHeaderLook::Row`), else none, as the least size holds the height.
-    line: f32,
+    pub line: f32,
     /// The look of the action squares under [`TitleActionLook::Corner`].
-    corner: CornerLook,
+    pub corner: CornerLook,
 }
 
 /// How a corner row ([`TitleActionLook::Corner`]) sets its title in and paints its action squares.
 #[derive(Clone, Debug, PartialEq)]
-struct CornerLook {
+#[non_exhaustive]
+pub struct CornerLook {
     /// The title's distance from the start edge when the row is given no padding tier (`TitleRow::corner_pad`):
     /// the dialog's padding, so it lines up with the body.
-    indent: f32,
+    pub indent: f32,
     /// The side of an action's icon other than close: `size.icon.md`.
-    glyph: f32,
+    pub glyph: f32,
     /// The side of the square the close x's strokes cross from corner to corner: `size.icon.glyph_sm`.
-    cross: f32,
+    pub cross: f32,
     /// The glyph at rest, on the row's surface.
-    ink: StyleColor,
+    pub ink: StyleColor,
     /// The glyph of a disabled row.
-    disabled: StyleColor,
+    pub disabled: StyleColor,
     /// The close square's fill under the pointer ([`DIALOG_CLOSE`]).
-    fill: StyleColor,
+    pub fill: StyleColor,
     /// The close red while pressed.
-    pressed: StyleColor,
+    pub pressed: StyleColor,
     /// The glyph on the close red ([`DIALOG_CLOSE_INK`]).
-    on_fill: StyleColor,
+    pub on_fill: StyleColor,
     /// The surface's corner radius.
     radius: f32,
     /// The surface's edge: a square this near the end edge stands in the corner.

@@ -269,12 +269,15 @@ impl LogListLook {
 #[derive(Clone, Debug, Default, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct EventListStyle {
+    /// Padding around the rows and the least size. The gap has no effect.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
+    /// The surface: fill, border and corners.
     #[style(surface)]
-    surface: Option<SurfaceLook>,
+    pub surface: Option<SurfaceLook>,
+    /// The focus ring.
     #[style(focus)]
-    focus: Option<FocusLook>,
+    pub focus: Option<FocusLook>,
 }
 
 /// The list of events: one selected event in the log layout, several in the console; an empty log says so.

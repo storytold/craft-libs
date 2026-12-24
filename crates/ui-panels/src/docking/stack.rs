@@ -101,7 +101,7 @@ pub struct StackSectionsStyle {
     metrics: Metrics,
     /// The ring around the divider that has keyboard focus.
     #[style(focus)]
-    focus: FocusLook,
+    pub focus: FocusLook,
     sizes: DockSizes,
 }
 

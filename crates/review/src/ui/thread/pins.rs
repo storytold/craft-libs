@@ -124,20 +124,35 @@ impl Outcome for PinOut {
 /// The style of a pin bubble.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
-pub(crate) struct PinStyle {
+pub struct PinStyle {
+    /// The least size; a pin is as wide as it is high. The face keeps `inset` from the edge; padding only makes the bubble
+    /// larger.
     #[style(metrics)]
-    metrics: Metrics,
-    fill: StyleColor,
-    fill_hot: StyleColor,
-    edge: StyleColor,
-    dot: StyleColor,
-    cluster: StyleColor,
-    on_fill: StyleColor,
-    resolved: StyleColor,
-    resolved_ink: StyleColor,
-    side: f32,
-    inset: f32,
-    mark_side: f32,
+    pub metrics: Metrics,
+    /// The bubble's fill: `surface.raised`.
+    pub fill: StyleColor,
+    /// The bubble's fill while it is hovered or focused or its thread is open: `accent.soft`.
+    pub fill_hot: StyleColor,
+    /// The bubble's outline: `line.border`.
+    pub edge: StyleColor,
+    /// The dot of an unread thread and the check of a resolved one: `accent.indicator`.
+    pub dot: StyleColor,
+    /// The fill behind a cluster's count: `accent.fill`.
+    pub cluster: StyleColor,
+    /// A cluster's count: `text.on_accent_fill`.
+    pub on_fill: StyleColor,
+    /// The author's face on the pin of a resolved thread: `surface.sunken`.
+    pub resolved: StyleColor,
+    /// The initials on a resolved thread's face: `text.muted`.
+    pub resolved_ink: StyleColor,
+    /// The bubble's height, and its width unless a cluster's count needs more: a control's height.
+    pub side: f32,
+    /// Between the bubble's edge and the face or count in it, and from its corner to the middle of a dot or check of the
+    /// shared size.
+    pub inset: f32,
+    /// The side of the unread dot and the resolved check: `size.icon.sm`. The mark overhangs the bubble's corner a little;
+    /// one an app enlarged grows into the bubble from there.
+    pub mark_side: f32,
 }
 
 /// A speech-bubble pin or a cluster of them: round on three corners, square at the spot (bottom-left).

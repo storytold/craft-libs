@@ -14,16 +14,19 @@ use egui::{Rect, Response, Vec2, pos2};
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct RenderPillStyle {
+    /// The surface: fill, border and corners.
     #[style(surface)]
-    surface: SurfaceLook,
+    pub surface: SurfaceLook,
+    /// Padding and the least size; `gap` spaces the spinner and the text.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
+    /// The text.
     #[style(text)]
-    text: TextLook,
+    pub text: TextLook,
     /// The spinner's side.
     spinner: f32,
     /// The space between the spinner and the text.
-    gap: f32,
+    pub gap: f32,
 }
 
 /// "Rendering…" with a spinner while a render is overdue, or "Render failed" with the message as its tooltip. The tile

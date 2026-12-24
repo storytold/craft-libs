@@ -81,15 +81,23 @@ fn thumb_of(bar: PartKey) -> PartRef {
 pub struct ScrollbarsStyle {
     #[style(metrics)]
     metrics: Metrics,
-    look: ScrollBarLook,
-    document: Option<DocumentLook>,
-    margin: f32,
+    /// The tracks, thumbs and thickness of the two bars. Under document chrome a thumb is three quarters of its bar,
+    /// whatever `thumb_width` says.
+    pub look: ScrollBarLook,
+    /// The corner and arrows of bars under document chrome; `None` otherwise.
+    pub document: Option<DocumentLook>,
+    /// Between a bar and the canvas's edge and between the two bars, in points: none under document chrome.
+    pub margin: f32,
 }
 
+/// The extra parts of scroll bars under document chrome.
 #[derive(Clone, Debug, PartialEq)]
-struct DocumentLook {
-    corner: StyleColor,
-    arrow: Stateful<StyleColor>,
+#[non_exhaustive]
+pub struct DocumentLook {
+    /// The square where the two bars meet: `surface.panel`.
+    pub corner: StyleColor,
+    /// The arrows at the ends of the bars.
+    pub arrow: Stateful<StyleColor>,
 }
 
 /// One axis of the view, in document units counted from the document's start on that axis.

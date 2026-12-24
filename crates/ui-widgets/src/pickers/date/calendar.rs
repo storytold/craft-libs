@@ -462,31 +462,37 @@ fn cell_of(part: PartRef) -> Option<i32> {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct CalendarStyle {
+    /// The padding around the page, and the least size.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
+    /// The focus ring.
     #[style(focus)]
-    focus: FocusLook,
-    /// The page title.
+    pub focus: FocusLook,
+    /// The page title. Its strip keeps its height under a larger role.
     #[style(text)]
-    title: TextLook,
-    /// The weekday names.
+    pub title: TextLook,
+    /// The weekday names. Their row stays `cell` high under a larger role.
     #[style(text)]
-    weekday: TextLook,
-    /// A cell's text.
+    pub weekday: TextLook,
+    /// A cell's text. The cell stays as large as `cell` says under a larger role.
     #[style(text)]
-    text: TextLook,
-    /// The text of a cell outside the bounds: the faint ink of the theme's pair table.
+    pub text: TextLook,
+    /// The text of a cell outside the bounds: the faint ink of the theme's pair table. The cell keeps its size, as under
+    /// `text`.
     #[style(text)]
-    unavailable: TextLook,
+    pub unavailable: TextLook,
     /// The fill of a cell: clear, the hover fill, and the selection fill with its hover shade for the value's cell.
-    fill: Stateful<StyleColor>,
+    pub fill: Stateful<StyleColor>,
     /// The ring around the cell that holds today.
-    today: StyleColor,
-    radius: CornerRadius,
-    /// A cell's height and least width, the gap between cells and the height of the title strip and its buttons.
-    cell: f32,
-    gap: f32,
-    strip: f32,
+    pub today: StyleColor,
+    /// The corners of a cell's fill and of the ring around today: `shape.radius.control`.
+    pub radius: CornerRadius,
+    /// The height of a cell and of the row of weekday names, and a cell's least width.
+    pub cell: f32,
+    /// Between neighbouring cells, and between the title strip, the weekday names and the cells.
+    pub gap: f32,
+    /// The height of the title strip, and the side of its previous and next buttons: `size.control.md`.
+    pub strip: f32,
     /// The width of the page: seven cells and six gaps.
     width: f32,
 }
