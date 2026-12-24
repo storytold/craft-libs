@@ -1202,8 +1202,10 @@ fn contributions_differ(was: &[Arc<dyn Contribution>], now: &[Arc<dyn Contributi
 /// the aggregators open now, once the body's own closed, are compared.
 fn reports_otherwise<P: PartialEq + 'static>(ctx: &Context, moment: &Moment, body: Id, placement: &P, tolerance: f32) -> bool {
     let other = with(ctx, moment, |memory| {
-        // Only a run from a real run, or a draft's that may be kept in one, is checked for it (`check_hole`).
-        if memory.holes.contains_key(&body) || (memory.measuring.len() > 1 && memory.drafts.is_empty()) {
+        // Only a run from a real run that checks a kept transcript is checked for it, or a draft's once the outermost
+        // draft is kept in one (`check_hole`, `checked_around`): any other is not compared.
+        let from_real = memory.drafts.first().map_or(memory.measuring.len() == 1, |outermost| outermost.floor == 0);
+        if memory.holes.contains_key(&body) || !from_real || memory.scopes.iter().all(|scope| scope.served.is_none()) {
             return None;
         }
         let last = memory.kept.get(&body).filter(|kept| kept.transcript.placement.downcast_ref::<P>() == Some(placement))?;
