@@ -142,9 +142,10 @@ impl Passed {
     }
 
     /// `name` in the one spelling and in lowercase, as extensions are compared: `É` and `é` are one, which ignoring ASCII
-    /// case misses once each is one character.
+    /// case misses once each is one character. `Σ`, `σ` and `ς` are one too: `str::to_lowercase` makes a `Σ` one or the
+    /// other by the letters around it, which differ between a name and an extension alone.
     fn folded(&self, name: &str) -> String {
-        (self.spelled)(name).to_lowercase()
+        (self.spelled)(name).chars().flat_map(char::to_lowercase).map(|c| if c == 'ς' { 'σ' } else { c }).collect()
     }
 
     /// Keeps the names of a choice.

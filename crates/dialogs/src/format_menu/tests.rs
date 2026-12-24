@@ -309,6 +309,18 @@ fn an_accented_extension_in_capitals_is_the_listed_one() {
     assert_eq!((answer("CAFE\u{301}.gz"), answer("café.gz")), (Some(2), Some(0)));
 }
 
+/// A capital sigma is the listed one, whichever of its two small letters the filter has and whatever is before it.
+#[trial]
+fn an_extension_with_a_capital_sigma_is_the_listed_one() {
+    let all = [Filter::new("Archive", &["Σ", "τες", "τες.gz"]), Filter::new("Zip", &["zip"])];
+    let (listed, passed) = (entries(&all), none_passed(&all));
+    for (returned, respelled) in [("a.Σ", false), ("a.σ", true), ("a.ς", true), ("a.ΤΕΣ", true), ("a.ΤΕΣ.gz", true)] {
+        assert_eq!(passed.answered_type(returned, None, None, &all, &listed, 1), Some(0), "{returned} typed with Zip chosen");
+        assert_eq!(passed.completed(returned, returned, false, &all, &listed, 0), None, "{returned} has the whole extension");
+        assert_eq!(passed.has_extension_respelled(returned, &all[0]), respelled, "{returned}");
+    }
+}
+
 /// Between extensions with the same last part the name passes through another, which has none of the old extension left;
 /// a choice that finds that one in the field builds on the name before it.
 #[trial]
