@@ -78,7 +78,8 @@ fn the_pointer_opens_replaces_and_leaves_flyouts() {
     rig.to(group);
     let redo = rig.row("Redo");
     assert_eq!(rig.to(redo).wait(1.0).rows().len(), 2, "the flyout keeps itself open");
-    assert_eq!(rig.to(ASIDE).wait(0.05).rows().len(), 2, "a short slip off it keeps it");
+    rig.fixture.frame(vec![moved(ASIDE)]).advance(0.05).idle(1);
+    assert_eq!(rig.rows().len(), 2, "a short slip off it keeps it");
     assert_eq!(rig.to(redo).wait(LEFT).rows().len(), 2, "back in time");
     assert!(rig.to(ASIDE).wait(LEFT).rows().is_empty(), "leaving both closes it");
     rig.to(group);
@@ -152,7 +153,7 @@ fn a_press_beside_a_hover_flyout_reaches_what_it_lands_on() {
     let mut fixture = Fixture::new(move |ui| {
         let _ = ToolRail::new("Tools", &slots, &UNDO, &last).hover_flyouts().show_column(ui, |_, _| {});
         let beside = Rect::from_center_size(ASIDE, Vec2::splat(20.0));
-        if ui.interact(beside, ui.id().with("beside"), egui::Sense::click()).clicked() {
+        if ui.interact(beside, ui.scope_id().with("beside"), egui::Sense::click()).clicked() {
             count.set(count.get() + 1);
         }
     });

@@ -527,7 +527,7 @@ impl<T: Value + 'static> Component for FlyoutButton<'_, T> {
                     id: cx.id,
                     popup: Some(menu.id()),
                     over: cx.response.hovered(),
-                    pressed: cx.press().phase.is_press() || cx.part(MARK).press.phase.is_press(),
+                    pressed: cx.press().phase.is_press() || self.has_flyout() && cx.part(MARK).press.phase.is_press(),
                     open: menu.is_open(cx),
                 };
                 let ctx = cx.ctx.clone();
@@ -622,7 +622,7 @@ impl<T: Value + 'static> Component for FlyoutButton<'_, T> {
         // PLAN: dp.T2 asks the flyout to bring `reveal_row` into view, but a menu row has no reveal request of its own
         // (`MenuItem` calls no `Focus::reveal`); the rows show from the top, which holds a tool group in every window
         // the rail fits. Owner of the menu rows: ui-widgets.
-        let mut list = |ui: &mut egui::Ui| {
+        let list = |ui: &mut egui::Ui| {
             let row = Row::new().show(ui, |ui, _| {
                 let rows = Menu::inline(name.clone()).show(ui, |ui, _| {
                     let mut ran = None;
