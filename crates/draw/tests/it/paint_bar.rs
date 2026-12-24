@@ -1109,6 +1109,35 @@ fn whole_percent_typing_drops_only_the_separator_the_locale_does_not_use() {
     }
 }
 
+/// Whole-percent typing drops letters, not arithmetic (photocraft#28392): the operators and brackets reach Opacity, Flow
+/// and Smoothing and their result is the value, and a leading `+` is a sign, not a step from the old value.
+#[trial]
+fn whole_percent_typing_keeps_typed_arithmetic() {
+    for label in ["Opacity", "Flow", "Smoothing"] {
+        for (typed, kept) in [("50/2", 0.25), ("50+10", 0.6), ("30*2", 0.6), ("10-5", 0.05), ("(20)", 0.2), ("+5", 0.05)] {
+            let mut values = PaintValues::new(0u32);
+            (values.opacity, values.flow, values.smoothing.amount) = (0.5, 0.5, 0.5);
+            let model = Rc::new(RefCell::new(values));
+            let shown = Rc::clone(&model);
+            let mut fixture = Fixture::new(move |ui| {
+                PaintBar::new(PaintTool::Brush, &mut shown.borrow_mut()).whole_percent_typing(true).opacity_leading_plus_absolute(true).show(ui);
+            });
+            fixture.in_room(Room::Window).settle();
+            if label == "Smoothing" {
+                page_to_end(&mut fixture);
+            }
+            type_into(&mut fixture, label, typed);
+            let model = model.borrow();
+            let value = match label {
+                "Opacity" => model.opacity,
+                "Flow" => model.flow,
+                _ => model.smoothing.amount,
+            };
+            assert!((value - kept).abs() < 1e-9, "{label} {typed}: {value} != {kept}");
+        }
+    }
+}
+
 /// With whole-percent typing on (photocraft#17610), a letter or the separator the locale does not use typed into Opacity
 /// or Flow never reaches the field, while digits, `-` and `%` still go in: "a7b" commits 7 and "5,5" commits 55; the
 /// bar without it reads the letters otherwise; "-1.5%" reads below the range and reports the range alert, and "abc" leaves

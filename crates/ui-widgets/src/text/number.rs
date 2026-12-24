@@ -623,7 +623,7 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     /// A leading `+` sets an absolute number without changing the displayed sign. Off by default.
     #[prop]
     leading_plus_absolute: bool,
-    /// Typing takes digits, `-`, `%` and the locale's decimal separator (`NumberCodec::whole_percent_typing`), plus `+`
+    /// Typing takes digits, `-`, `%`, the locale's decimal separator and `*`, `/`, `(`, `)` (`NumberCodec::whole_percent_typing`), plus `+`
     /// when `leading_plus_absolute` is enabled, whichever codec the field reads
     /// with: a letter or the other decimal separator typed into a whole-percent field never reaches its text, so it neither
     /// replaces the selection nor moves the caret (`TextOptions::refuse_keys`).

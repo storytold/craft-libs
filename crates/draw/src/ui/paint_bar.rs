@@ -253,7 +253,7 @@ impl Percents {
         Percents { pointer_caret: on, ..self }
     }
 
-    /// The same percents, taking only digits, `-` and `%` as typed when `whole` is set.
+    /// The same percents, taking no letter and only the locale's decimal separator as typed when `whole` is set.
     fn whole_typing(self, whole: bool) -> Self {
         Percents { whole, ..self }
     }
@@ -422,9 +422,10 @@ impl<'a, M: Value> PaintBar<'a, M> {
         self
     }
 
-    /// Whether Opacity, Flow and Smoothing take only digits, `-`, `%` and the locale's decimal separator as typed, so a
-    /// letter or the other separator never reaches them: "a7b" types as 7, and with a decimal comma "5.5" as 55 while
-    /// "5,5" rounds to 6. Off by default; the Mixer Brush's fields always take any text.
+    /// Whether Opacity, Flow and Smoothing take only digits, `-`, `%`, the locale's decimal separator and the
+    /// arithmetic signs `+`, `*`, `/`, `(` and `)` as typed, so "50/2" gives 25 while a letter or the other separator never reaches them: "a7b" types as 7, and with a decimal comma "5.5" as 55 while
+    /// "5,5" rounds to 6. A leading `+` in Flow and Smoothing is then an absolute sign ("+5" gives 5); for Opacity the
+    /// host says so with [`opacity_leading_plus_absolute`](Self::opacity_leading_plus_absolute). Off by default; the Mixer Brush's fields always take any text.
     pub fn whole_percent_typing(mut self, on: bool) -> Self {
         self.whole_percent_typing = on;
         self
@@ -522,11 +523,13 @@ impl<'a, M: Value> PaintBar<'a, M> {
             pass.percent(ui, "opacity", &words.opacity, opacity, pass.values.opacity, |v, x| v.opacity = x);
             pass.toggle(ui, PRESSURE, &words.pressure_opacity, sized, pass.values.pressure_opacity, |v, x| v.pressure_opacity = x);
             if tool != PaintTool::Pencil {
-                let flow = Percents::from_one(sized && soft, brush).whole_typing(whole_percent_typing);
+                let mut flow = Percents::from_one(sized && soft, brush).whole_typing(whole_percent_typing);
+                flow.leading_plus_absolute = whole_percent_typing;
                 pass.percent(ui, "flow", &words.flow, flow, pass.values.flow, |v, x| v.flow = x);
                 pass.toggle(ui, "sparkles", &words.build_up, sized && soft, pass.values.build_up, |v, x| v.build_up = x);
             }
-            let smoothing = Percents::any(true).whole_typing(whole_percent_typing);
+            let mut smoothing = Percents::any(true).whole_typing(whole_percent_typing);
+            smoothing.leading_plus_absolute = whole_percent_typing;
             pass.percent(ui, "smoothing", &words.smoothing, smoothing, pass.values.smoothing.amount, |v, x| v.smoothing.amount = x);
             pass.smoothing_options(ui, cx, &words, None);
             // Measured on the reference application: the Eraser's Angle follows the gear as the Brush's does, and in Block
