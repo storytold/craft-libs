@@ -5,7 +5,6 @@
 //! reads them. A dialog's own container binds its open state to the dialog's entry in the host.
 
 use std::any::{Any, TypeId};
-use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::fmt;
 use std::ops::{Deref, DerefMut};
@@ -16,6 +15,7 @@ use serde_json::Value;
 use super::held::HeldOk;
 use super::stack::{DialogId, DialogStack};
 use crate::contract::{Pattern, PatternKind, PatternProbe};
+use crate::runtime::frame::{PerViewport, Stored};
 use crate::runtime::requests::ColorRequest;
 
 /// The color a color row draws in place of a color ([`StackDialog::drawn_colors`]).
@@ -534,10 +534,19 @@ impl DerefMut for OpenedDialog {
     }
 }
 
-thread_local! {
-    /// The dialogs opened over the dialog the host shows now, for that dialog's own OS window to show
-    /// ([`show_in_window`]). A window's pass runs inside the host's, on this thread.
-    static OVER_WINDOW: RefCell<Option<OverWindow>> = const { RefCell::new(None) };
+/// The dialogs opened over the dialog the host shows now, for that dialog's own OS window to show
+/// ([`show_in_window`]), empty between the shows. One record for the context, at the root viewport: the running host's
+/// stands in for those of a host around it.
+#[derive(Default)]
+struct OverSlot(Option<OverWindow>);
+
+impl Stored for OverSlot {}
+
+impl OverSlot {
+    /// Runs `f` on the slot. `f` must not reach the context.
+    fn with<R>(ctx: &Context, f: impl FnOnce(&mut Option<OverWindow>) -> R) -> R {
+        PerViewport::<Self>::with(ctx, ViewportId::ROOT, |slot| f(&mut slot.0))
+    }
 }
 
 /// The dialogs opened over one dialog, off the host's list while that dialog shows.
@@ -572,7 +581,7 @@ pub(super) fn show_in_window(ui: &mut Ui) {
     let ctx = ui.ctx().clone();
     let (window, opener) = (ctx.viewport_id(), ctx.parent_viewport_id());
     // The window opened from the host's is the dialog's own; one opened from inside the dialog is not.
-    let Some(mut over) = OVER_WINDOW.with(|slot| slot.borrow_mut().take_if(|over| window != over.host && opener == over.host)) else { return };
+    let Some(mut over) = OverSlot::with(&ctx, |slot| slot.take_if(|over| window != over.host && opener == over.host)) else { return };
     over.shown = true;
     let stack = &over.stack;
     // A dialog that finished in an earlier run of the body in this frame stays closed.
@@ -588,7 +597,7 @@ pub(super) fn show_in_window(ui: &mut Ui) {
             dialog.result = shown;
         }
     }
-    OVER_WINDOW.with(|slot| *slot.borrow_mut() = Some(over));
+    OverSlot::with(&ctx, |slot| *slot = Some(over));
 }
 
 /// Shows `dialog` with `values`, those its key has over the app's own.
@@ -787,7 +796,7 @@ impl DialogHost {
             let scope = id.with(shown_ids[..place].iter().filter(|&&under| under == id).count());
             let over = self.take_over_window(&ctx, at, shown_ids.len(), &pending);
             // A host run inside a dialog's body puts its own dialogs here for its run.
-            let outer = OVER_WINDOW.with(|slot| slot.replace(over));
+            let outer = OverSlot::with(&ctx, |slot| std::mem::replace(slot, over));
             let values = self.values_of(at);
             let stack = &self.stack;
             let dialog = &mut self.open[at];
@@ -796,7 +805,7 @@ impl DialogHost {
             // The child is taken after every show, so a request is never left for a later pass; a dialog that just
             // finished would close its child with it, so its request is dropped.
             let child = dialog.take_child_erased();
-            if let Some(over) = OVER_WINDOW.with(|slot| slot.replace(outer)) {
+            if let Some(over) = OverSlot::with(&ctx, |slot| std::mem::replace(slot, outer)) {
                 shown_ids.extend(self.put_back(&ctx, over));
                 pending = self.stack.ids().filter(|id| pending.contains(id) && !shown_ids.contains(id)).collect();
             }
