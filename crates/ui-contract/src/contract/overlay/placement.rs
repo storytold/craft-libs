@@ -169,6 +169,13 @@ fn within_bounds(overlay: &Overlay, bounds: Rect) -> Rect {
     overlay.bounds.map(|own| own.intersect(bounds)).filter(|both| !both.is_negative()).unwrap_or(bounds)
 }
 
+/// The least width the host shows a layer of `overlay` at, beside `anchor` in the safe rect `bounds`: a layer that fills
+/// its bounds is as wide as the part of them it stays inside, where a panel reaches past the window.
+pub(super) fn shown_least_width(overlay: &Overlay, anchor: Rect, bounds: Rect) -> f32 {
+    let width = overlay.least_width(anchor.width());
+    if overlay.fill_width.is_some() { width.min(within_bounds(overlay, bounds).width()) } else { width }
+}
+
 /// The rect a layer of `overlay` is placed and measured inside, the one rule the host and the body's measuring run
 /// share: the safe rect `bounds` within the overlay's own bounds (`within_bounds`), and for a `Corner` anchor the part
 /// of its rect (`resolved`, in screen space) within that, less `inset`, so a toast stays inside the body whose corner
@@ -271,7 +278,7 @@ pub(crate) fn content_room(overlay: &Overlay, covers: bool, bounds: Rect, kept: 
         return cap.min(kept.size());
     }
     let request = PlaceRequest::new(anchor, cap, kept).side(*side).rtl(rtl).min_width(overlay.min_width).covers_anchor(covers);
-    let on = |side: Side| place(&request.kept(Some(side))).rect.size();
+    let on = |side: Side| place(&request.kept(Some(side))).size;
     let (vertical, other) = match side {
         Side::Below => (true, Side::Above),
         Side::Above => (true, Side::Below),
@@ -317,7 +324,7 @@ pub(super) fn placement(
     let gap = layer.env.tokens.space.inset.screen;
     let cap = cap(layer.overlay, bounds, anchor, gap);
     match &layer.overlay.place {
-        Place::Anchored { side, align, flips_across, offset, clear, .. } => {
+        Place::Anchored { side, align, flips_across, offset, clear, avoid, .. } => {
             memory.forget_top();
             let kept = off_edge(layer.overlay, layer_bounds(layer, bounds), anchor, layer.env.tokens.space.pad.regular);
             let Some(size) = size else {
@@ -341,12 +348,16 @@ pub(super) fn placement(
                 .flips_across(*flips_across)
                 .covers_anchor(covers)
                 .offset(offset.unwrap_or(egui::Vec2::ZERO))
-                .clear(*clear);
+                .clear(*clear)
+                .avoid(*avoid);
             let menu = layer.overlay.keys == OwnerClass::Menu;
             let placed = place_with_horizontal_fallback(&request, menu);
             // The room is what the side the layer took leaves for a body as large as the cap, or for a layer that covers
-            // its anchor, what the bounds leave.
-            let room = place(&request.kept(Some(placed.side)).size(cap)).rect.size();
+            // its anchor, what the bounds leave. It counts from where the layer stands: a layer that stood off `avoid`
+            // has the room past it, however large its body grows.
+            let mut most = request.kept(Some(placed.side)).size(cap).avoid(None);
+            most.anchor = placed.anchor;
+            let room = place(&most).size;
             Placed { at: placed.rect.min, side: Some(placed.side), asked: Some(*side), room }
         }
         Place::Float(float) => {
@@ -365,5 +376,32 @@ pub(super) fn placement(
             let at = if float.is_centered() { inside } else { layer.overlay.drag_bounds.keep(rect, kept, &layer.env.tokens).min };
             Placed { at, side: None, asked: None, room: (kept.max - inside).max(egui::Vec2::ZERO).min(cap) }
         }
+    }
+}
+
+#[cfg(feature = "suite")]
+pub(crate) mod fill_panel_tests {
+    use super::{Overlay, Rect, shown_least_width};
+    use crate::runtime::env::EnclosingPanel;
+    use crate::testing::trial;
+    use egui::emath::TSTransform;
+    use egui::pos2;
+
+    /// A layer that fills its panel shows as wide as the part of the panel inside the window, less the padding on the
+    /// side that is inside.
+    #[trial]
+    fn a_filling_layer_is_no_wider_than_the_part_of_its_panel_in_the_window() {
+        let (window, pad) = (Rect::from_min_max(pos2(0.0, 0.0), pos2(800.0, 600.0)), 10.0);
+        let anchor = Rect::from_min_max(pos2(20.0, 20.0), pos2(60.0, 40.0));
+        let panel = |left: f32, right: f32| EnclosingPanel::placed(Rect::from_min_max(pos2(left, 0.0), pos2(right, 500.0)), TSTransform::IDENTITY);
+        let width = |panel: EnclosingPanel| {
+            let filling = Overlay::popover().fill_panel(true).filling(&panel, pad);
+            filling.map(|filling| shown_least_width(&filling, anchor, window))
+        };
+        assert_eq!(width(panel(0.0, 400.0)), Some(380.0), "a panel in the window is filled");
+        assert_eq!(width(panel(-200.0, 200.0)), Some(190.0), "past the left edge");
+        assert_eq!(width(panel(700.0, 1100.0)), Some(90.0), "past the right edge");
+        assert_eq!(width(panel(0.0, 2.0 * pad)), None, "padding alone leaves no column");
+        assert!(Overlay::popover().filling(&panel(0.0, 400.0), pad).is_none(), "a layer without the option keeps its own width");
     }
 }

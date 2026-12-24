@@ -207,6 +207,8 @@ pub use craft_gpu_yuv as gpu_yuv;
 pub use craft_gridcraft_format as gridcraft_format;
 #[cfg(feature = "gzip")]
 pub use craft_gzip as gzip;
+#[cfg(feature = "haptics")]
+pub use craft_haptics as haptics;
 #[cfg(feature = "har")]
 pub use craft_har as har;
 #[cfg(feature = "hdr")]
