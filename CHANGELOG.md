@@ -1046,6 +1046,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
   structs' serde form, so new saved data needs a new field, and marking them `#[non_exhaustive]` instead would break
   every struct literal outside this crate too.
 
+### craft-media: the sample entry of uncompressed QuickTime video
+
+- `isobmff::SampleEntry::uncompressed` makes the entry of a `2vuy`, `yuvs`, `v210`, `raw `, `r210` or `R10k` track, with
+  the description version Apple's TN2162 asks for and the boxes set in its `VideoParams` (`colr`, `fiel`, `clap`,
+  `pasp`). An app no longer lays out these bytes itself (storytold/craft-libs#6998).
+- A demuxed entry's `codec` is still `CodecConfig::Unknown`, so apps that match on it are not affected.
+
 ### craft-ui-canvas: a raster display that samples without filtering
 
 - New `RasterDisplay::unfiltered`, off by default, so existing displays are unchanged. With it on, a source picture's
