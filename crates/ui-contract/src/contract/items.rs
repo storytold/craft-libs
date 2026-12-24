@@ -5,7 +5,7 @@ pub(super) mod rows;
 use super::collection::{CollectionEvent, ColumnLayout, LeadSource, ShownRow};
 use super::{Collection, ItemFn};
 use crate::runtime::egui::areas;
-use craft_behavior::{Axis, GestureId, ItemSource, ScrollPos, TypeAhead};
+use craft_behavior::{Axis, GestureId, Insets, ItemSource, ScrollPos, TypeAhead};
 use egui::{Pos2, Rect, Ui, Vec2};
 use std::ops::Range;
 use std::sync::Arc;
@@ -275,6 +275,9 @@ pub(super) struct ItemsHooks<'s, 'r, C: Collection> {
     in_view: bool,
     /// The collection shows at most `max_rows` rows: its height is bounded by its rows, whatever its sizing.
     capped: bool,
+    /// The room the style's padding takes around the header and rows, less what the collection counts itself
+    /// (`Collection::padding_in_layout`). `inner_room` takes it off, and step 5 adds the style's padding back.
+    style_pad: Insets,
     /// The least height of a collection that fills along its rows: its header and `min_rows` rows, with its padding.
     least_height: f32,
     /// The distance one wheel notch scrolls the rows, from `CollectionProps::notch`.
@@ -399,6 +402,7 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
             own_wheel: false,
             in_view: false,
             capped: false,
+            style_pad: Insets::default(),
             least_height: 0.0,
             notch: craft_behavior::WheelNotch::DEFAULT,
             overflow: Axis::Y,

@@ -1466,6 +1466,11 @@ impl<K: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> Collection 
         tabs + strip_lead(self.kind, self.width, cx.tokens)
     }
 
+    /// The strip lead, which `item_layout` and `ideal_width` count.
+    fn padding_in_layout(&self, _: &TabStripStyle, cx: &StyleCx<'_>) -> Insets {
+        Insets::new(strip_lead(self.kind, self.width, cx.tokens), 0.0, 0.0, 0.0)
+    }
+
     /// The shown tab is the single selection; the strip reports a change and the host applies it.
     fn selection(&mut self) -> Option<BindMut<'_, Selection<K>>> {
         self.held = Bind::given(self.shown.clone().map_or_else(Selection::default, Selection::single));

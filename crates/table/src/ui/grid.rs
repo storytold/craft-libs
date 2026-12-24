@@ -410,6 +410,11 @@ impl Collection for CellGrid<'_> {
         self.model.columns().total() as f32 * self.zoom
     }
 
+    /// The whole padding: it holds the headers and the outline bands, and the sheet's lines stand where they do in any room.
+    fn padding_in_layout(&self, style: &CellGridStyle, _: &StyleCx<'_>) -> Insets {
+        style.metrics.padding
+    }
+
     fn item_layout(&self, _: &dyn ItemSource<u32>, _: f32, _: &StyleCx<'_>) -> SheetLayout {
         self.sheet_layout()
     }
