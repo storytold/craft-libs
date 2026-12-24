@@ -255,6 +255,10 @@ pub struct TabStyle {
     /// Document tabs in [`DocumentTabLook::Shrinking`](super::DocumentTabLook::Shrinking): a name capped at
     /// `MAX_NAME_DIGITS` digits' width, a readable prefix at their least, and the marker dot for a modified tab.
     shrinking: bool,
+    /// Document tabs in [`DocumentTabLook::Fitting`](super::DocumentTabLook::Fitting): at their least the title's first
+    /// `MIN_LETTERS` letters and the ellipsis, and a modified tab's `*` after the whole title, outside the text
+    /// the ellipsis cuts.
+    fitting: bool,
     /// A label too long for the tab is clipped at its edge, as panel tabs that shrink to their first letters are
     /// in most looks ([`PanelTabLook::clips_label`]), instead of ending in an ellipsis.
     clips: bool,
@@ -372,7 +376,9 @@ pub struct Tab<'a> {
     #[prop(flag)]
     spaced_mark: bool,
     /// The length in bytes of the label's name part (a document's name before its zoom and colour mode): a modified
-    /// tab under the `*` look shows the mark right after the name, inside the label.
+    /// tab under the `*` look shows the mark right after the name, inside the label; under
+    /// [`DocumentTabLook::Fitting`](super::DocumentTabLook::Fitting) the mark follows the whole title, so a title cut
+    /// short keeps it.
     #[prop]
     name_len: Option<usize>,
     /// Whether the tab can be closed; by default whether the kind shows a close button.
@@ -468,9 +474,9 @@ impl<'a> Tab<'a> {
     }
 
     /// Where in `label` the modified mark `*` goes: after the name part, for a modified tab whose look shows no dot for
-    /// it.
+    /// it and does not keep the mark after a cut title.
     fn mark_at(&self, style: &TabStyle, label: &str) -> Option<usize> {
-        self.name_len.filter(|at| self.modified && !style.shrinking && label.is_char_boundary(*at))
+        self.name_len.filter(|at| self.modified && !style.shrinking && !style.fitting && label.is_char_boundary(*at))
     }
 
     /// Whether the modified mark `*` shows after the text: a modified tab whose look shows no dot for it, and whose
@@ -636,6 +642,7 @@ impl Component for Tab<'_> {
         let bare_underlined = (key.kind == TabKind::Panel && key.panel_look == PanelTabLook::Underline)
             || (key.kind == TabKind::Document && cx.env::<super::DocumentTabLook>() == super::DocumentTabLook::Underline);
         let shrinking = key.kind.shrinks_in(cx.env::<super::DocumentTabLook>());
+        let fitting = key.kind.peeks_in(cx.env::<super::DocumentTabLook>());
         let fill = if ribbon {
             Stateful::new(c(clear)).off(States::new(c(clear), hover, c(clear), c(clear))).on(States::new(c(clear), c(clear), c(clear), c(clear)))
         } else if filled {
@@ -759,6 +766,7 @@ impl Component for Tab<'_> {
             }),
             sizes,
             shrinking,
+            fitting,
             clips: key.kind == TabKind::Panel && key.panel_look.clips_label(),
             least_ellipsis: key.kind == TabKind::Panel && key.panel_look.least_ellipsis(),
             least_letters: if key.kind == TabKind::Panel { key.panel_look.least_letters() } else { MIN_LETTERS },
@@ -796,7 +804,7 @@ impl Component for Tab<'_> {
             cx.layout_at(&self.label_run(cx.style, &first), f32::INFINITY).size().x
         };
         let width = |run: &TextRun<'_>| cx.layout_at(run, f32::INFINITY).size().x;
-        if cx.proposal == Proposal::Min && !cx.style.shrinking {
+        if cx.proposal == Proposal::Min && !cx.style.shrinking && !cx.style.fitting {
             // A close button that gives way is not part of the least: the letters stay, the button goes.
             if self.shows_close() && self.kind.close_gives_way() {
                 return Vec2::new(self.least_beside_close(cx.style, label, width), sizes.label_line);
@@ -818,9 +826,13 @@ impl Component for Tab<'_> {
             natural += sizes.gap + cx.style.marker;
         }
         let measured = if cx.proposal == Proposal::Min {
-            let end = label.char_indices().nth(12).map_or(label.len(), |(index, _)| index);
-            let prefix = label.get(..end).unwrap_or(label);
-            let readable = natural - capped + width(&self.label_run(cx.style, prefix));
+            let prefix = if cx.style.fitting {
+                Cow::Owned(least_prefix(label, MIN_LETTERS, true))
+            } else {
+                let end = label.char_indices().nth(12).map_or(label.len(), |(index, _)| index);
+                Cow::Borrowed(label.get(..end).unwrap_or(label))
+            };
+            let readable = natural - capped + width(&self.label_run(cx.style, &prefix));
             readable.max(parts + letters()).min(natural)
         } else {
             natural
