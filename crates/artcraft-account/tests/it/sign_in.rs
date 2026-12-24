@@ -1,10 +1,11 @@
 use crate::fake::{
-    APPROVAL, CHECK, DEVICE, Fake, SESSION, approved, busy, created, created_at, created_body, cut_off, json, link, pending, signed_in, state, status,
+    APPROVAL, CHECK, DEVICE, Fake, SESSION, TestClock, approved, busy, created, created_at, created_body, cut_off, json, link, pending, signed_in,
+    state, status,
 };
 use crate::server::{Reply, Server};
 use crate::stores::TestStore;
 use craft_artcraft_account::{AccountConfig, ArtCraftAccount, CancelToken, Clock, EndReason, ErrorKind, Session, WaitState};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 fn failed_kind(reason: &EndReason) -> Option<ErrorKind> {
@@ -255,6 +256,38 @@ fn a_wait_that_starts_in_the_last_two_seconds_asks_once() {
     assert_eq!(late(Fake::new()).1.unwrap(), "mira");
     let (fake, ended) = late(Fake::new().poll(pending).poll(pending));
     assert_eq!((ended.unwrap_err().reason, fake.polled()), (EndReason::Expired, 1));
+}
+
+/// Time that also moves by `step` once, right after the next look at it.
+#[derive(Default)]
+struct PassingClock {
+    time: TestClock,
+    step: Mutex<Duration>,
+}
+
+impl Clock for PassingClock {
+    fn now(&self) -> Duration {
+        let now = self.time.now();
+        self.time.pause(std::mem::take(&mut *self.step.lock().unwrap()), None);
+        now
+    }
+
+    fn pause(&self, time: Duration, cancel: Option<&CancelToken>) {
+        self.time.pause(time, cancel);
+    }
+}
+
+#[test]
+fn a_wait_that_starts_just_before_the_last_two_seconds_still_asks() {
+    let clock = Arc::new(PassingClock::default());
+    let fake = Fake::with(|config| config.clock = clock.clone());
+    let fake = fake.create(|| created_at("Wed, 23 Dec 2026 10:19:42 GMT", &link(APPROVAL)));
+    let request = fake.account.start_sign_in().unwrap();
+    // The request lasts 18 seconds. The last two begin right after the wait first looks at the time.
+    clock.pause(Duration::from_millis(15_999), None);
+    *clock.step.lock().unwrap() = Duration::from_millis(1);
+    let found = request.wait(&CancelToken::new(), &mut |_| {}).unwrap();
+    assert_eq!((found.account().username.as_str(), fake.polled()), ("mira", 1));
 }
 
 #[test]
