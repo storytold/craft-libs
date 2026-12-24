@@ -596,9 +596,15 @@ impl<C: Component> PartsCx<'_, C> {
 
 /// How far `content` still scrolls through `view` each way.
 fn wheel_room(view: Rect, content: Rect) -> craft_behavior::WheelRoom {
+    let (left, right) = room_along(view.x_range(), content.x_range());
+    let (up, down) = room_along(view.y_range(), content.y_range());
+    craft_behavior::WheelRoom::new(Vec2::new(left, up), Vec2::new(right, down))
+}
+
+/// How far `content` runs past the start and the end of `view` on one axis.
+fn room_along(view: egui::Rangef, content: egui::Rangef) -> (f32, f32) {
     // The coordinates of a very long content are rounded, and what that leaves at an end is no room.
-    let rounding = 4.0 * f32::EPSILON * content.min.to_vec2().abs().max(content.max.to_vec2().abs()).max_elem();
+    let rounding = 4.0 * f32::EPSILON * content.min.abs().max(content.max.abs());
     let room = |past: f32| if past > rounding { past } else { 0.0 };
-    let (before, after) = (view.min - content.min, content.max - view.max);
-    craft_behavior::WheelRoom::new(Vec2::new(room(before.x), room(before.y)), Vec2::new(room(after.x), room(after.y)))
+    (room(view.min - content.min), room(content.max - view.max))
 }

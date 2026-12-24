@@ -175,6 +175,20 @@ fn a_very_long_log_leaves_the_wheel_to_the_page_at_its_end() {
     }
 }
 
+/// The length of a log takes nothing off its room sideways: a small turn still shows the end of a line.
+#[trial]
+fn a_very_long_log_scrolls_sideways_to_the_end_of_a_line() {
+    let shown = format!("entry {}\n{}", "with many words ".repeat(60), log(0..40_000));
+    let mut fixture = page(shown, |block| block.wrap(false));
+    let (whole, seen) = text(&fixture);
+    wheel(&mut fixture, seen, Vec2::new(seen.right() - whole.right() + 0.25, 0.0));
+    let left = text(&fixture).0.right() - seen.right();
+    fixture.advance(1.0);
+    wheel(&mut fixture, seen, Vec2::new(-5.0, 0.0));
+    let end = text(&fixture).0.right() - seen.right();
+    assert!(end < left && left < 1.0, "{left} points were left, now {end}");
+}
+
 /// A long line wraps in the box; without the wrap it stays one line and the box scrolls sideways to its end.
 #[trial]
 fn a_long_line_wraps_or_scrolls_sideways() {
