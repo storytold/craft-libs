@@ -2,10 +2,13 @@
 """Fetch the pinned, licensed PDF test fixtures outside the checkout."""
 
 import argparse
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 import hashlib
 import json
 import os
 from pathlib import Path
+import random
 import tempfile
 import time
 import urllib.error
@@ -23,23 +26,53 @@ class _HttpsOnlyRedirectHandler(urllib.request.HTTPRedirectHandler):
 urllib.request.install_opener(urllib.request.build_opener(_HttpsOnlyRedirectHandler))
 
 
+def _retry_delay(attempt, error=None):
+    """Back off politely: honour Retry-After, else exponential with jitter.
+
+    Parallel CI shards fetch the same pinned fonts at once, so a fixed
+    one-second retry hammers a rate-limited host in lockstep. The delay
+    grows per attempt, is capped so a hostile or broken header cannot
+    stall a job indefinitely, and carries jitter to spread the shards.
+    """
+    delay = min(5 * 2**attempt, 60)
+    if error is not None and error.headers is not None:
+        retry_after = error.headers.get("Retry-After")
+        if retry_after is not None:
+            try:
+                delay = max(delay, min(int(retry_after), 120))
+            except ValueError:
+                try:
+                    when = parsedate_to_datetime(retry_after)
+                except (TypeError, ValueError):
+                    when = None
+                if when is not None:
+                    if when.tzinfo is None:
+                        when = when.replace(tzinfo=timezone.utc)
+                    seconds = (when - datetime.now(timezone.utc)).total_seconds()
+                    if seconds > 0:
+                        delay = max(delay, min(seconds, 120))
+    return delay + random.uniform(0, 1)
+
+
 def fetch(url):
     if urllib.parse.urlsplit(url).scheme != "https":
         raise ValueError("refusing to fetch a non-HTTPS URL")
-    for attempt in range(3):
+    for attempt in range(5):
         try:
             with urllib.request.urlopen(url, timeout=60) as response:
                 return response.read(16 * 1024 * 1024 + 1)
         except urllib.error.HTTPError as error:
             if error.code not in (408, 429) and not 500 <= error.code <= 599:
                 raise
-            if attempt == 2:
+            if attempt == 4:
                 raise
+            delay = _retry_delay(attempt, error)
             error.close()
         except (urllib.error.URLError, TimeoutError, ConnectionError):
-            if attempt == 2:
+            if attempt == 4:
                 raise
-        time.sleep(attempt + 1)
+            delay = _retry_delay(attempt)
+        time.sleep(delay)
     raise RuntimeError("fixture download retries exhausted")
 
 
