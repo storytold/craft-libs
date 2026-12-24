@@ -240,10 +240,14 @@ impl Component for PagePictures<'_> {
         }
     }
 
-    fn access(&self, access: &mut Access, _: &Cx<'_, Self>) {
+    fn access(&self, access: &mut Access, cx: &Cx<'_, Self>) {
         // The text nodes hang under this component's node; without a describer it stands for none.
         match self.describer {
-            Some(describer) => describe(access, self.pages, describer),
+            Some(describer) => {
+                // A page listed only for its balloons is out of view, and so is its text.
+                let in_view: Vec<PlacedPage> = self.pages.iter().filter(|page| page.rect.intersects(cx.rect)).cloned().collect();
+                describe(access, &in_view, describer);
+            }
             None => {
                 access.role(Role::None);
             }
