@@ -694,10 +694,10 @@ impl Component for WarpGrid<'_> {
             return;
         }
         let screen = |index: usize| view.to_screen(mesh.points[index]);
-        let near = |p: Pos2| !self.points_by_keyboard && slot.hover.is_some_and(|hover| hover.distance(p) <= cx.style.reveal);
+        let near = |p: Pos2| slot.hover.is_some_and(|hover| hover.distance(p) <= cx.style.reveal);
         let kept = [slot.dragging, slot.picked.filter(|_| cx.focus_visible())].map(|index| index.and_then(|index| mesh.anchor_of(index)));
         let mut ends = Vec::new();
-        for anchor in mesh.anchors() {
+        for anchor in mesh.anchors().filter(|&anchor| !self.points_by_keyboard || kept.contains(&Some(anchor))) {
             for (index, _) in mesh.handles(anchor) {
                 if near(screen(index)) || near(screen(anchor)) || kept.contains(&Some(anchor)) {
                     draw.stroke(&PaintShape::Path(vec![screen(anchor), screen(index)]), StrokeWidth::Hairline, style.arm);
