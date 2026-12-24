@@ -840,7 +840,8 @@ impl<'a> TransformBox<'a> {
     /// these measured bands apply; omitted or invalid bands keep the normal box geometry.
     /// A negative `inside` starts the edges that far outside their lines, so a press on a line is not the edge's;
     /// [`TransformBox::control_handles`] then keeps the handles' reach inside the box.
-    /// This opt-in is for a rectangular box without a line or move-only reach, using [`RotateZone::Band`], or
+    /// On a skewed box each corner's square lies along the side that starts there.
+    /// This opt-in is for a box without a line or move-only reach, using [`RotateZone::Band`], or
     /// [`RotateZone::Outside`], where everything past `outside` rotates and `rotate` is not read.
     // design: allow[props/point-size](the bands are measured screen distances the host supplies, not a size the box chooses)
     pub fn control_bands(mut self, inside: f32, outside: f32, corner: f32, rotate: f32) -> Self {
@@ -2390,9 +2391,72 @@ pub(crate) mod hit_trials {
                     for (x, y) in [(291.0, 224.0), (309.0, 224.0), (307.0, 227.0)] {
                         assert!(matches!(hit(x, y), Some(BoxPart::Corner(_))), "{x},{y}");
                     }
-                    assert!(matches!(hit(309.0, 229.0), Some(BoxPart::Edge(_))));
+                    let past_the_disc = hit(309.0, 229.0);
+                    assert!(matches!(past_the_disc, Some(BoxPart::Edge(_))));
                 });
             }
+            seen.set(true);
+        });
+        fixture.room(egui::vec2(720.0, 540.0)).settle();
+        assert!(checked.get());
+    }
+
+    #[trial]
+    fn a_band_that_starts_just_outside_its_line_leaves_the_line_to_the_inside() {
+        let checked = Rc::new(Cell::new(false));
+        let seen = Rc::clone(&checked);
+        let mut fixture = Fixture::new(move |ui| {
+            let start = DocRect::new(100.0, 100.0, 300.0, 220.0);
+            let within = Rect::from_min_max(Pos2::ZERO, egui::pos2(600.0, 400.0));
+            let view = CanvasView::new(within, Point::new(300.0, 200.0), 1.0);
+            let state = BoxState::from_rect(start);
+            let control = TransformBox::new("Session", Bind::given(state), start, 0.0).reference_point(false).control_bands(-0.0005, 12.5, 7.5, 24.5);
+            let env = Env::of(ui);
+            style::with_cx(ui.ctx(), &env.tokens, craft_theme::Variant::SECONDARY, env.size, |style| {
+                for (line, outside) in [
+                    (Point::new(150.0, 100.0), Point::new(150.0, 99.0)),
+                    (Point::new(300.0, 190.0), Point::new(301.0, 190.0)),
+                    (Point::new(250.0, 220.0), Point::new(250.0, 221.0)),
+                    (Point::new(100.0, 130.0), Point::new(99.0, 130.0)),
+                ] {
+                    let hit = |at: Point| control.hit_part(&state, &view, within, view.to_screen(at), style);
+                    assert_eq!(hit(line), Some(BoxPart::Inside), "{line:?}");
+                    assert!(matches!(hit(outside), Some(BoxPart::Edge(_))), "{outside:?}");
+                }
+            });
+            seen.set(true);
+        });
+        fixture.room(egui::vec2(720.0, 540.0)).settle();
+        assert!(checked.get());
+    }
+
+    #[trial]
+    fn a_skewed_box_keeps_the_corners_reach() {
+        let checked = Rc::new(Cell::new(false));
+        let seen = Rc::clone(&checked);
+        let mut fixture = Fixture::new(move |ui| {
+            let start = DocRect::new(100.0, 100.0, 300.0, 220.0);
+            let within = Rect::from_min_max(Pos2::ZERO, egui::pos2(600.0, 400.0));
+            let view = CanvasView::new(within, Point::new(300.0, 200.0), 1.0);
+            // Two corners of 45 degrees and two of 135.
+            let quad = [Point::new(220.0, 100.0), Point::new(420.0, 100.0), Point::new(300.0, 220.0), Point::new(100.0, 220.0)];
+            let state = BoxState::new(quad, Point::new(260.0, 160.0));
+            let control = TransformBox::new("Skewed", Bind::given(state), start, 0.0)
+                .reference_point(false)
+                .control_bands(-0.5, 12.5, 7.5, 24.5)
+                .control_handles(11.0);
+            let env = Env::of(ui);
+            style::with_cx(ui.ctx(), &env.tokens, craft_theme::Variant::SECONDARY, env.size, |style| {
+                for k in 0..4_u8 {
+                    let at = |k: usize| view.to_screen(quad[k % 4]);
+                    let corner = at(usize::from(k));
+                    let inward = ((at(usize::from(k) + 1) - corner).normalized() + (at(usize::from(k) + 3) - corner).normalized()).normalized();
+                    for (distance, part) in [(3.0, BoxPart::Corner(k)), (10.5, BoxPart::Corner(k)), (12.0, BoxPart::Inside)] {
+                        let hit = control.hit_part(&state, &view, within, corner + inward * distance, style);
+                        assert_eq!(hit, Some(part), "corner {k}, {distance} inside");
+                    }
+                }
+            });
             seen.set(true);
         });
         fixture.room(egui::vec2(720.0, 540.0)).settle();
@@ -2793,7 +2857,8 @@ fn corner_square(quad: &[Pos2; 4], corner: usize, reach: f32) -> HitShape {
     let reach = reach + BAND_LINE;
     let at = quad[corner];
     let a = (quad[(corner + 1) % 4] - at).normalized() * reach;
-    let b = (quad[(corner + 3) % 4] - at).normalized() * reach;
+    // At right angles to the one side, not along the other: a skewed box would stretch the square.
+    let b = a.rot90();
     HitShape::Polygon(vec![at + a + b, at - a + b, at - a - b, at + a - b])
 }
 
@@ -2803,7 +2868,9 @@ fn control_edge_band(quad: &[Pos2; 4], side: usize, inside: f32, outside: f32) -
     let outside = outside + BAND_LINE;
     let along = (b - a).normalized() * outside;
     // A short box must not let this side's inward band escape past its opposite side.
-    let inside = inside.min(control_interior(quad, side, out)) + BAND_LINE;
+    let inside = inside.min(control_interior(quad, side, out));
+    // A band that starts outside its line stays outside it, however close to the line it starts.
+    let inside = if inside < 0.0 { (inside + BAND_LINE).min(inside / 2.0) } else { inside + BAND_LINE };
     HitShape::Polygon(vec![a - along - out * inside, b + along - out * inside, b + along + out * outside, a - along + out * outside])
 }
 
@@ -2833,19 +2900,27 @@ fn control_middle_inside(quad: &[Pos2; 4], side: usize, reach: f32, line: f32) -
     Some(placed(&clipped_to(&points, room), a.lerp(b, 0.5), (b - a).normalized(), -out))
 }
 
-/// The zone of corner `corner` inside the box: a quarter disc of radius `reach`, from `line` outside its two sides, cut
-/// off half way along either side; `None` where one of them has no length.
+/// The zone of corner `corner` inside the box: the part of a disc of radius `reach` between its two sides, from `line`
+/// outside them, cut off half way along either side; `None` where a side has no length or the two lie on one line.
 fn control_corner_inside(quad: &[Pos2; 4], corner: usize, reach: f32, line: f32) -> Option<HitShape> {
     let at = quad[corner];
     let (next, prev) = (quad[(corner + 1) % 4] - at, quad[(corner + 3) % 4] - at);
     if next.length().min(prev.length()) < 1e-3 {
         return None;
     }
-    let (mut points, radius) = arc(reach, std::f32::consts::FRAC_PI_2);
+    let (x, y) = (next.normalized(), prev.normalized());
+    let (cos, sin) = (x.dot(y), (x.x * y.y - x.y * y.x).abs());
+    if sin < 1e-3 {
+        return None;
+    }
+    // The points are measured along the two sides, which a skewed box does not have at right angles.
+    let (points, radius) = arc(reach, sin.atan2(cos));
+    let mut points: Vec<Pos2> = points.into_iter().map(|point| Pos2::new(point.x - point.y * cos / sin, point.y / sin)).collect();
+    let line = line / sin;
     points.extend([Pos2::new(-line, radius), Pos2::new(-line, -line), Pos2::new(radius, -line)]);
     let half = Pos2::new(next.length() / 2.0 + BAND_LINE, prev.length() / 2.0 + BAND_LINE);
     let room = Rect::from_min_max(Pos2::new(-line, -line), half);
-    Some(placed(&clipped_to(&points, room), at, next.normalized(), prev.normalized()))
+    Some(placed(&clipped_to(&points, room), at, x, y))
 }
 
 /// Points round the origin from the x axis through `sweep` radians, and their radius: enough over `reach` for the

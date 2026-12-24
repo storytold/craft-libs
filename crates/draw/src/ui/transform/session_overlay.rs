@@ -179,7 +179,6 @@ impl<'a, W: TransformWarp> TransformOverlay<'a, W> {
     /// Measured zones for the box in screen points, in place of the shared ones: [`TransformBox::control_bands`] with
     /// `inside`, `outside`, `corner` and `rotate`, and [`TransformBox::control_handles`] and
     /// [`TransformBox::control_corners`] with `handles`.
-    // design: allow[props/point-size](the bands are measured screen distances the host supplies, not a size the box chooses)
     #[must_use]
     pub fn control_bands(mut self, inside: f32, outside: f32, corner: f32, rotate: f32, handles: f32) -> Self {
         self.control_bands = Some([inside, outside, corner, rotate, handles]);
