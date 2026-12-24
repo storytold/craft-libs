@@ -3030,6 +3030,7 @@ The component traits, context types, `PaintUi`, `Looks`, the pipeline and its st
   - `pub fn close<C: Component>(self, cx: &mut Cx<'_, C>)`. Queues a close; step 15 writes the slot, so this pass still shows the popup open.
   - `pub fn close_and_refresh<C: Component>(self, cx: &mut Cx<'_, C>)`. Queues a close like [`close`]; when the popup is open, the memoized view around the component also runs once more.
   - `pub fn changed<C: Component>(self, cx: &mut Cx<'_, C>) -> bool`. Whether a toggle, `open` or `close` queued in this pass leaves the popup's open state different from the state the pass began with.
+  - `pub fn ended<C: Component>(self, cx: &mut Cx<'_, C>) -> bool`. Whether [`end_popups`] closed the popup and its owner takes that close in this pass.
   - `pub fn bind_open<C: Component>(self, cx: &mut Cx<'_, C>, mut open: BindMut<'_, bool>) -> bool`. Binds the popup's open state to `open`: call it in `update`, after the toggles and closes the component queues.
   - `pub fn is_open<C: Component>(self, cx: &mut Cx<'_, C>) -> bool`. Whether the popup is open in this pass: valid from step 8, with the changes queued so far applied.
 - `craft_ui::contract::PopupKind`: re-export of `craft_ui::runtime::access::PopupKind`.
@@ -3356,6 +3357,7 @@ Chapter 15: the `Overlay` data, its presets, popup handles, `OverlayUi` and the 
   - `pub fn close<C: Component>(self, cx: &mut Cx<'_, C>)`. Queues a close; step 15 writes the slot, so this pass still shows the popup open.
   - `pub fn close_and_refresh<C: Component>(self, cx: &mut Cx<'_, C>)`. Queues a close like [`close`]; when the popup is open, the memoized view around the component also runs once more.
   - `pub fn changed<C: Component>(self, cx: &mut Cx<'_, C>) -> bool`. Whether a toggle, `open` or `close` queued in this pass leaves the popup's open state different from the state the pass began with.
+  - `pub fn ended<C: Component>(self, cx: &mut Cx<'_, C>) -> bool`. Whether [`end_popups`] closed the popup and its owner takes that close in this pass.
   - `pub fn bind_open<C: Component>(self, cx: &mut Cx<'_, C>, mut open: BindMut<'_, bool>) -> bool`. Binds the popup's open state to `open`: call it in `update`, after the toggles and closes the component queues.
   - `pub fn is_open<C: Component>(self, cx: &mut Cx<'_, C>) -> bool`. Whether the popup is open in this pass: valid from step 8, with the changes queued so far applied.
 - `craft_ui::contract::overlay::PopupRegion`: `pub struct PopupRegion(pub Option<egui::Rect>)`. The screen rect the popups opened in an env are contained in, and the popups opened from those: the menus of a menu bar stay below the bar. `None`, the root's, lets popups take the whole safe rect.
