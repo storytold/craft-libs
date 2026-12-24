@@ -1,7 +1,7 @@
 use crate::fake::{CHECK, CREDITS, Fake, LOGOUT, SESSION, cut_off, json, status};
 use crate::server::{Reply, Server};
 use crate::stores::{Lock, TestStore};
-use craft_artcraft_account::{AccountConfig, ArtCraftAccount, ErrorKind, Session, SessionCheck, WebPage};
+use craft_artcraft_account::{AccountConfig, ArtCraftAccount, Error, ErrorKind, Session, SessionCheck, WebPage};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -83,15 +83,27 @@ fn removing_a_session_from_this_computer_keeps_one_another_app_saved() {
     let shown = Session::load(&store).unwrap().unwrap();
     store.save_from_another_app("needle-newer");
     ArtCraftAccount::forget(&shown, &store).unwrap();
-    ArtCraftAccount::forget_unreadable(&store).unwrap();
+    ArtCraftAccount::forget_unreadable(&why(ErrorKind::Damaged), &store).unwrap();
     assert_eq!(store.held().as_deref(), Some("needle-newer"));
+}
+
+fn why(kind: ErrorKind) -> Error {
+    Error::new(kind, "from an earlier read")
 }
 
 #[test]
 fn a_sign_in_that_can_never_be_read_can_be_removed() {
     let store = saved().reads(&[true]);
-    ArtCraftAccount::forget_unreadable(&store).unwrap();
+    ArtCraftAccount::forget_unreadable(&why(ErrorKind::Storage), &store).unwrap();
     assert_eq!(store.held(), None);
+}
+
+#[test]
+fn a_sign_in_that_fails_in_another_way_by_now_stays() {
+    let store = saved().reads(&[true]);
+    let changed = ArtCraftAccount::forget_unreadable(&why(ErrorKind::Damaged), &store).unwrap_err();
+    assert_eq!(changed.kind, ErrorKind::Storage);
+    assert_eq!(store.held().as_deref(), Some(SESSION));
 }
 
 #[test]
@@ -167,7 +179,7 @@ fn a_store_that_cannot_be_locked_is_not_changed() {
         let failed = fake.account.sign_out(&store).unwrap_err();
         assert!(failed.ended);
         let forgotten = ArtCraftAccount::forget(&session(), &store).unwrap_err();
-        let damaged = ArtCraftAccount::forget_unreadable(&store).unwrap_err();
+        let damaged = ArtCraftAccount::forget_unreadable(&why(ErrorKind::Damaged), &store).unwrap_err();
         for error in [failed.error, forgotten, damaged] {
             assert_eq!(error.kind, kind);
             assert!(!error.message.contains("needle"));
@@ -181,8 +193,8 @@ fn an_error_never_repeats_a_session_the_store_named() {
     let read = Session::load(&saved().reads(&[true])).unwrap_err();
     let forgotten = ArtCraftAccount::forget(&session(), &saved().writes(&[true])).unwrap_err();
     let broken = TestStore::holding(Some("needle broken"));
-    let damaged = ArtCraftAccount::forget_unreadable(&broken.writes(&[true])).unwrap_err();
-    let locked = ArtCraftAccount::forget_unreadable(&saved().reads(&[true]).writes(&[true])).unwrap_err();
+    let damaged = ArtCraftAccount::forget_unreadable(&why(ErrorKind::Damaged), &broken.writes(&[true])).unwrap_err();
+    let locked = ArtCraftAccount::forget_unreadable(&why(ErrorKind::Storage), &saved().reads(&[true]).writes(&[true])).unwrap_err();
     let fake = Fake::new();
     let kept = fake.account.sign_out(&saved().reads(&[true])).unwrap_err();
     assert!(!kept.ended);
@@ -265,7 +277,7 @@ fn a_saved_value_that_cannot_be_a_session_is_not_sent_and_can_be_removed() {
         let error = Session::load(&store).unwrap_err();
         assert_eq!(error.kind, ErrorKind::Damaged);
         assert!(!error.message.contains("needle"));
-        ArtCraftAccount::forget_unreadable(&store).unwrap();
+        ArtCraftAccount::forget_unreadable(&error, &store).unwrap();
         assert!(Session::load(&store).unwrap().is_none());
     }
 }

@@ -8,8 +8,15 @@ does both. It builds for the desktop and not for the web.
 
 ```rust,no_run
 use craft_artcraft_account::{
-    AccountConfig, ArtCraftAccount, CancelToken, CreditNotice, Session, SuiteStore, credit_notice,
+    AccountConfig, ArtCraftAccount, CancelToken, CreditNotice, Session, StillOpen, SuiteStore, credit_notice,
 };
+
+/// An app shows this with a button that calls `end`.
+fn try_again(open: Option<StillOpen>) {
+    if let Some(Err(still)) = open.map(StillOpen::end) {
+        println!("A session is still open at ArtCraft: {}", still.error());
+    }
+}
 
 fn sign_in(is_this_you: fn(&str) -> bool, open: fn(&str)) -> Result<(), Box<dyn std::error::Error>> {
     let account = ArtCraftAccount::new(AccountConfig::default())?;
@@ -21,16 +28,30 @@ fn sign_in(is_this_you: fn(&str) -> bool, open: fn(&str)) -> Result<(), Box<dyn 
         open(request.link().expose());
 
         let cancel = CancelToken::new(); // A clone belongs to the dialog's Cancel button.
-        let Ok(found) = request.wait(&cancel, &mut |_state| {}) else {
-            return Ok(());
+        let found = match request.wait(&cancel, &mut |_state| {}) {
+            Ok(found) => found,
+            Err(ended) => {
+                if ended.maybe_open {
+                    println!("A session may still be open at ArtCraft");
+                }
+                try_again(ended.still_open);
+                return Ok(());
+            }
         };
         if !is_this_you(&found.account().username) {
-            // An error holds the session, to try again.
-            let _ = found.reject();
+            try_again(found.reject().err());
             return Ok(());
         }
-        if let Err(failed) = found.confirm(&store) {
-            return Err(failed.error.into());
+        match found.confirm(&store) {
+            Ok(confirmed) => try_again(confirmed.replaced),
+            Err(failed) => {
+                try_again(failed.still_open);
+                if let Some(lost) = failed.not_restored {
+                    // `lost.earlier` may still be in use, so ask before ending it.
+                    println!("The earlier sign-in may be gone: {}", lost.error);
+                }
+                return Err(failed.error.into());
+            }
         }
     }
     if let Some(session) = Session::load(&store)? {
@@ -77,8 +98,9 @@ An app that keeps the sign-in elsewhere implements `SignInStore`.
 ## Network
 
 Requests go through the HTTP proxy that the environment variables name, such as `HTTPS_PROXY`. SOCKS proxies and
-a proxy set only in the system's settings are not supported. A service on this computer is asked without a
-proxy. Certificates are checked by the operating system.
+a proxy set only in the system's settings are not supported. When `ALL_PROXY` names a SOCKS proxy, `HTTPS_PROXY`
+is not used either. A service on this computer is asked without a proxy. The operating system checks the
+certificates.
 
 ## Testing an app
 

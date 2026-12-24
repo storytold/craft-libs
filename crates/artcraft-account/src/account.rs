@@ -145,6 +145,9 @@ impl ArtCraftAccount {
     /// Ends the saved session on the server, then removes it from the store. Does nothing when none
     /// is saved. A session another app saved meanwhile stays.
     ///
+    /// Each call signs out the account that is saved when it starts. Another app can have signed
+    /// someone else in since a failed call, so show who is signed in before trying again.
+    ///
     /// A store made of several shows only its first session. When it holds an older one behind this
     /// one, that one is removed without being ended.
     ///
@@ -170,16 +173,19 @@ impl ArtCraftAccount {
         exclusively(store, || remove(session, store))?
     }
 
-    /// Removes a saved sign-in for which [`Session::load`] gives an error. One it can read stays.
+    /// Removes a saved sign-in for which [`Session::load`] gave `why`. One that can be read by now
+    /// stays.
     ///
     /// Call it for [`ErrorKind::Damaged`]. When another error does not go away, ask the person
     /// first: the session may work again later, and nothing ends it on the server.
     ///
     /// # Errors
-    /// The store could not remove it. The message does not repeat what the store said.
-    pub fn forget_unreadable(store: &dyn SignInStore) -> Result<(), Error> {
+    /// The store could not remove it, or gives an error of another kind than `why` by now. Then
+    /// nothing is removed. The message does not repeat what the store said.
+    pub fn forget_unreadable(why: &Error, store: &dyn SignInStore) -> Result<(), Error> {
         exclusively(store, || match Session::load(store) {
             Ok(_) => Ok(()),
+            Err(now) if now.kind != why.kind => Err(now),
             Err(_) => store.delete().map_err(|error| Error::new(error.kind, NOT_REMOVED)),
         })?
     }

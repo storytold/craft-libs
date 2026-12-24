@@ -69,7 +69,8 @@ impl UnconfirmedSignIn {
     ///
     /// Check that [`crate::Session::load`] can read the store before the sign-in starts. When it
     /// cannot be read, nothing is saved. Ending a session blocks for as long as [`StillOpen::end`],
-    /// also after the new one is saved.
+    /// also after the new one is saved. An app that quits during that can leave the replaced session
+    /// open on the server until it expires.
     ///
     /// The whole change, a failed one that is put back included, is made inside
     /// [`SignInStore::exclusive`], so a sign-in another app saves at the same time is not lost. The

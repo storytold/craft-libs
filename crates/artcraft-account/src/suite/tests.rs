@@ -126,8 +126,9 @@ fn an_entry_that_does_not_match_its_account_is_damaged_and_can_be_removed() {
     let list = store.accounts.path().unwrap();
     let edited = std::fs::read_to_string(&list).unwrap().replace("\"user-a\"", "\"user-b\"");
     std::fs::write(&list, edited).unwrap();
-    assert_eq!(store.get().unwrap_err().kind, ErrorKind::Damaged);
-    crate::ArtCraftAccount::forget_unreadable(&store).unwrap();
+    let why = store.get().unwrap_err();
+    assert_eq!(why.kind, ErrorKind::Damaged);
+    crate::ArtCraftAccount::forget_unreadable(&why, &store).unwrap();
     assert_eq!(store.get().unwrap(), None);
     assert_eq!(tokens.count(), 0);
 }
