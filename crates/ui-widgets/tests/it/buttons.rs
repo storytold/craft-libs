@@ -664,19 +664,22 @@ fn a_round_icon_buttons_surface_is_a_circle_on_its_square() {
     assert!(square < round, "a square button keeps tighter corners: {square} against {round}");
 }
 
-/// An icon button aligned to the reading end of a wide rect paints its glyph, or its spinner while it loads, and a
-/// marked command's dot in the square at that end, in both reading directions; one with no alignment keeps them at the
-/// middle.
+/// An icon button aligned to an edge of a wide rect paints its glyph, or its spinner while it loads, with a popup's mark
+/// and a marked command's dot in the square at that edge, in both reading directions; one with no alignment keeps its
+/// glyph at the middle.
 #[trial]
 fn an_aligned_icon_button_keeps_its_glyph_and_marker_in_the_end_square() {
+    use craft_ui::buttons::PopupMark;
     use craft_ui::primitives::HAlign;
     use craft_ui::runtime::env::Direction;
 
     for direction in [Direction::Ltr, Direction::Rtl] {
-        let painted = |align: HAlign, loading: bool| {
+        let painted = |align: HAlign, loading: bool, mark: Option<PopupMark>| {
             let mut fixture = Fixture::new(move |ui| {
                 let at = Rect::from_min_size(ui.max_rect().min, vec2(200.0, 24.0));
-                IconButton::command(IconId::new("list"), CommandRef::new("trial.open")).label("Open").align(align).loading(loading).show_at(ui, at);
+                let button = IconButton::command(IconId::new("list"), CommandRef::new("trial.open")).label("Open").align(align).loading(loading);
+                let button = if let Some(mark) = mark { button.popup(PopupKind::Menu).popup_mark(mark) } else { button };
+                button.show_at(ui, at);
             });
             fixture.command_state(CommandRef::new("trial.open"), CommandState::new().marked(true));
             fixture.direction(direction).room(vec2(300.0, 100.0)).settle();
@@ -686,16 +689,17 @@ fn an_aligned_icon_button_keeps_its_glyph_and_marker_in_the_end_square() {
             let bounds = shapes.iter().map(egui::Shape::visual_bounding_rect).filter(|rect| rect.is_positive()).reduce(|all, rect| all.union(rect));
             (button, bounds.expect("the glyph paints"))
         };
-        for loading in [false, true] {
-            let (button, glyph) = painted(HAlign::End, loading);
-            let from = if direction.is_rtl() { button.left() } else { button.right() - button.height() };
-            let end = Rect::from_min_size(pos2(from, button.top()), Vec2::splat(button.height()));
+        let plain = [(false, None), (true, None), (false, Some(PopupMark::Menu)), (false, Some(PopupMark::ToolGroup))];
+        for (align, (loading, mark)) in [HAlign::Start, HAlign::End].into_iter().flat_map(|align| plain.map(|with| (align, with))) {
+            let (button, glyph) = painted(align, loading, mark);
+            let from = if direction.is_rtl() == (align == HAlign::End) { button.left() } else { button.right() - button.height() };
+            let square = Rect::from_min_size(pos2(from, button.top()), Vec2::splat(button.height()));
             assert!(
-                end.expand(0.5).contains_rect(glyph),
-                "{direction:?}, loading {loading}: the glyph and marker {glyph:?} sit in the end square {end:?}"
+                square.expand(0.5).contains_rect(glyph),
+                "{direction:?} {align:?}, loading {loading}, {mark:?}: the glyph and marks {glyph:?} sit in the square {square:?}"
             );
         }
-        let (button, glyph) = painted(HAlign::Center, false);
+        let (button, glyph) = painted(HAlign::Center, false, None);
         assert!((glyph.center().x - button.center().x).abs() < button.height() / 2.0, "unaligned, {glyph:?} is at the middle of {button:?}");
     }
 }

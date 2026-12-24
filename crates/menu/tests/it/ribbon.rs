@@ -580,16 +580,19 @@ fn a_groups_title_sits_under_its_body_and_the_group_ends_with_it() {
 }
 
 /// A titled group's launcher covers the caption row from edge to edge of the group's content, whichever of the body and
-/// the title is wider, in both reading directions and in a row that scrolls: a press on the title or on the empty start of the row runs its
-/// command once. Its icon keeps clear of a title as wide as the group.
+/// the title is wider, in both reading directions and in a row that scrolls, whether or not its groups fit: a press on
+/// the title or on the empty start of the row runs its command once. Its icon keeps clear of a title as wide as the
+/// group.
 #[trial]
 fn a_press_anywhere_on_a_caption_row_runs_the_groups_launcher() {
     use craft_ui::runtime::frame::take_output;
 
     const WIDE_BODY: &str = "A control much wider than the title";
     const LONG_TITLE: &str = "A title much wider than its body";
-    let looks = [RibbonLook::default(), RibbonLook::default().fit(RibbonFit::Scroll)];
-    for (direction, look) in [Direction::Ltr, Direction::Rtl].into_iter().flat_map(|direction| looks.map(|look| (direction, look))) {
+    const NARROW: f32 = 300.0;
+    let scrolls = RibbonLook::default().fit(RibbonFit::Scroll);
+    let looks = [(RibbonLook::default(), 900.0), (scrolls, 900.0), (scrolls, NARROW)];
+    for (direction, (look, room)) in [Direction::Ltr, Direction::Rtl].into_iter().flat_map(|direction| looks.map(|look| (direction, look))) {
         let mut fixture = Fixture::new(move |ui| {
             let tabs = [RibbonTab::new(0_usize, "Home")];
             let _ = Ribbon::new("Ribbon", &tabs, Bind::given(0_usize)).look(look).show(ui, |row, _| {
@@ -601,9 +604,15 @@ fn a_press_anywhere_on_a_caption_row_runs_the_groups_launcher() {
                 });
             });
         });
-        fixture.direction(direction).room(vec2(900.0, 400.0)).motion(MotionMode::Reduced).settle();
+        fixture.direction(direction).room(vec2(room, 400.0)).motion(MotionMode::Reduced).settle();
         let shapes = fixture.frame_shapes();
-        for (title, command) in [("Body", "body.dialog"), (LONG_TITLE, "title.dialog")] {
+        let mut groups = vec![("Body", "body.dialog"), (LONG_TITLE, "title.dialog")];
+        if room == NARROW {
+            groups.truncate(1);
+            let past = fixture.by_label(&format!("{LONG_TITLE} settings")).expect("its launcher").rect;
+            assert!(past.left() < 0.0 || past.right() > room, "the row overflows its {room} points: {past:?}");
+        }
+        for (title, command) in groups {
             let caption = fixture.texts().iter().find(|run| run.text == title).expect("the title shows").rect;
             let launcher = fixture.by_label(&format!("{title} settings")).expect("the launcher").rect;
             if title == LONG_TITLE {

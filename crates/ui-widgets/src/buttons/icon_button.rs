@@ -438,12 +438,12 @@ impl Component for IconButton<'_> {
         let draw = ui.draw();
         match mark {
             Some(PopupMark::ToolGroup) => {
+                let rect = self.slot(cx.rect, cx.style, rtl);
                 // The corner square takes at most a third of the button's side. The inset shrinks before the triangle does.
-                let third = (cx.rect.width().min(cx.rect.height()) / 3.0).max(0.0);
+                let third = (rect.width().min(rect.height()) / 3.0).max(0.0);
                 let side = cx.style.mark.min(third);
                 let inset = cx.style.mark_inset.min((third - side) / 2.0);
-                let (end, bottom) =
-                    if rtl { (cx.rect.left() + inset, cx.rect.bottom() - inset) } else { (cx.rect.right() - inset, cx.rect.bottom() - inset) };
+                let (end, bottom) = if rtl { (rect.left() + inset, rect.bottom() - inset) } else { (rect.right() - inset, rect.bottom() - inset) };
                 let reach = if rtl { side } else { -side };
                 let corner = Pos2::new(end, bottom);
                 let triangle = PaintShape::Polygon(vec![corner, Pos2::new(end, bottom - side), Pos2::new(end + reach, bottom)]);
