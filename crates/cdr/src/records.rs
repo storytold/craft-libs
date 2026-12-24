@@ -1,5 +1,5 @@
 //! Hand-written decoders of the records a drawing's objects refer to: the `loda` argument table
-//! (R6), transforms (R8), colors (R14), fills (R11) and outlines (R12, R13).
+//! (R6), transforms (R8), colors (R14), fills (R11, R89) and outlines (R12, R13).
 
 use std::sync::Arc;
 
@@ -271,31 +271,77 @@ pub(crate) fn untinted(rgb: [f32; 3], tint: f32) -> [f32; 3] {
     rgb.map(|v| (1.0 - (1.0 - v) / tint).clamp(0.0, 1.0))
 }
 
-/// A decoded fill record. A missing, unsupported or empty paint has no fill.
-#[derive(Clone)]
+/// What a fill record holds.
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Fill {
+    None,
     Uniform(Color),
+    /// A fountain fill read from a record of type 2 (R96, R104).
     Fountain(Arc<FountainFill>),
+    /// A two-color pattern, a color bitmap or a texture, repeated as tiles (R89).
+    Tiles(TileFill),
 }
 
-/// A fill record (R11, R86). A malformed fill is damage; known unsupported paints are named in
-/// the warnings and leave the geometry intact.
-pub(crate) fn fill(b: &[u8], p: &Profile, budget: &mut Budget, warn: &mut Vec<Warning>) -> Option<Option<Fill>> {
-    let mut r = Rd::at(b, 4); // The caller already indexed the record by its id.
+/// A fill of repeated tiles (R89).
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct TileFill {
+    pub(crate) source: TileSource,
+    pub(crate) size: TileSize,
+    /// The tiles change with the object's transform.
+    pub(crate) transforms: bool,
+}
+
+/// The picture on a tile.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum TileSource {
+    /// The `bmpf` chunk of this id, whose 0 bits show `foreground` and 1 bits `background`.
+    Pattern { id: u32, foreground: Color, background: Color },
+    /// The `bmp ` chunk of this id.
+    Bitmap(u32),
+}
+
+/// A tile's width and height.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum TileSize {
+    /// In points.
+    Points(f64, f64),
+    /// As shares of the width and height of the object's box.
+    Share(f64, f64),
+}
+
+/// Fill types (R11).
+const TWO_COLOR_PATTERN: u16 = 7;
+const COLOR_BITMAP: u16 = 9;
+const TEXTURE: u16 = 11;
+/// The flags of a fill of tiles (R89): the tiles change with the object, and the tile's size is
+/// the object's.
+const TILE_TRANSFORMS: u8 = 1;
+const TILE_FITS: u8 = 4;
+/// The largest tile size that a tile the size of its object stores as a percentage (R89).
+const MAX_PERCENT: i32 = 1000;
+
+/// A fill record: its id and what it holds. Fills of kinds not read are none, with a warning
+/// (R11).
+pub(crate) fn fill(b: &[u8], p: &Profile, budget: &mut Budget, warn: &mut Vec<Warning>) -> Option<(u32, Fill)> {
+    let mut r = Rd::new(b);
+    let id = r.u32()?;
     let (body, complete) = if p.tagged { tagged_body(&mut r)? } else { (r.bytes(r.left())?, true) };
     let mut r = Rd::new(body);
-    match r.u16()? {
-        0 => Some(None),
+    let kind = r.u16()?;
+    let fill = match kind {
+        0 => Fill::None,
         1 if p.tagged => {
             if r.u32()? != TAG_1300 {
-                return None;
+                push(warn, Warning::Damaged);
+                return Some((id, Fill::None));
             }
+            // A uniform fill whose color can't be read is damage, not a fill of none.
             let len = r.u32()? as usize;
-            Some(Some(Fill::Uniform(property_color(r.bytes(len.min(r.left()))?, p, warn)?)))
+            Fill::Uniform(property_color(r.bytes(len.min(r.left()))?, p, warn)?)
         }
         1 => {
             r.skip(2)?;
-            Some(Some(Fill::Uniform(color(&mut r, p, warn)?)))
+            Fill::Uniform(color(&mut r, p, warn)?)
         }
         2 if p.fountain && budget.reads_fountains() => {
             if !complete || r.u32()? != TAG_1300 {
@@ -303,19 +349,92 @@ pub(crate) fn fill(b: &[u8], p: &Profile, budget: &mut Budget, warn: &mut Vec<Wa
             }
             let len = r.u32()? as usize;
             let fountain = r.bytes(len)?;
-            Some(match fountain::read(fountain, r, p, budget, warn) {
-                Ok(gradient) => Some(Fill::Fountain(Arc::new(gradient))),
+            match fountain::read(fountain, r, p, budget, warn) {
+                Ok(gradient) => Fill::Fountain(Arc::new(gradient)),
                 Err(warning) => {
                     push(warn, warning);
-                    None
+                    Fill::None
                 }
-            })
+            }
         }
+        // Files of 16-bit fields hold tiles that no public file shows: they are not read.
+        TWO_COLOR_PATTERN if !p.short => Fill::Tiles(pattern(&mut r, p, warn)?),
+        COLOR_BITMAP | TEXTURE if !p.short => Fill::Tiles(image_tiles(&mut r, p, warn)?),
         _ => {
             push(warn, Warning::UnsupportedFills);
-            Some(None)
+            Fill::None
         }
+    };
+    Some((id, fill))
+}
+
+/// A two-color pattern (R89) after its fill type: 2 bytes before version 13 and the head of a
+/// record tagged 1300 from it, the id of its `bmpf` chunk, the tile, then the color of the 0 bits
+/// and the one of the 1 bits, each a property list from version 13.
+fn pattern(r: &mut Rd, p: &Profile, warn: &mut Vec<Warning>) -> Option<TileFill> {
+    let mut r = if p.tagged {
+        Rd::new(tagged_body(r)?.0)
+    } else {
+        r.skip(2)?;
+        *r
+    };
+    let id = r.u32()?;
+    let (size, transforms) = tile(&mut r, p, warn)?;
+    r.skip(1)?;
+    let mut ink = || if p.tagged { property_color(property_list(&mut r)?, p, warn) } else { color(&mut r, p, warn) };
+    let (foreground, background) = (ink()?, ink()?);
+    Some(TileFill { source: TileSource::Pattern { id, foreground, background }, size, transforms })
+}
+
+/// A color bitmap or a texture (R89) after its fill type: before version 13 2 bytes and an id, the
+/// tile, 21 bytes and the id of its `bmp ` chunk; from it a record tagged 1300 that holds another
+/// one with the tile, 17 bytes and the id.
+fn image_tiles(r: &mut Rd, p: &Profile, warn: &mut Vec<Warning>) -> Option<TileFill> {
+    let (mut r, after) = if p.tagged {
+        let outer = tagged_body(r)?.0;
+        let outer = tagged_body(&mut Rd::new(outer))?.0;
+        (Rd::new(outer), 17)
+    } else {
+        r.skip(2 + 4)?;
+        (*r, 21)
+    };
+    let (size, transforms) = tile(&mut r, p, warn)?;
+    r.skip(after)?;
+    Some(TileFill { source: TileSource::Bitmap(r.u32()?), size, transforms })
+}
+
+/// A tile's size and whether it changes with the object (R89): the width and height, where the
+/// first tile starts (two u16 shares), how far each next row or column moves (a u16 share) and the
+/// flags. A start, a move and the flags not read leave the plain tiles, with the
+/// unsupported-fills warning. A size of 0 or less is damage.
+fn tile(r: &mut Rd, p: &Profile, warn: &mut Vec<Warning>) -> Option<(TileSize, bool)> {
+    let (w, h) = (r.i32()?, r.i32()?);
+    let (start, stagger, flags) = ([r.u16()?, r.u16()?], r.u16()?, r.u8()?);
+    if w <= 0 || h <= 0 {
+        return None;
     }
+    if start != [0, 0] || stagger != 0 || flags & !(TILE_TRANSFORMS | TILE_FITS) != 0 {
+        push(warn, Warning::UnsupportedFills);
+    }
+    let size = if flags & TILE_FITS != 0 && w <= MAX_PERCENT && h <= MAX_PERCENT {
+        TileSize::Share(f64::from(w) / 100.0, f64::from(h) / 100.0)
+    } else {
+        TileSize::Points(f64::from(w) * p.unit(), f64::from(h) * p.unit())
+    };
+    Some((size, flags & TILE_TRANSFORMS != 0))
+}
+
+/// The bytes of the property list at `r`, its end mark (a kind of 0 and four bytes) included.
+fn property_list<'a>(r: &mut Rd<'a>) -> Option<&'a [u8]> {
+    let mut end = *r;
+    loop {
+        let (kind, len) = (end.u8()?, end.u32()?);
+        if kind == 0 {
+            break;
+        }
+        end.skip(len as usize)?;
+    }
+    r.bytes(end.pos() - r.pos())
 }
 
 /// What a fill record is to a transparency made of it (R69), which does not use its color.
@@ -340,7 +459,6 @@ pub(crate) fn fill_kind(b: &[u8], p: &Profile) -> FillKind {
 }
 
 /// The body of the record tagged 1300 that follows tagged records of later layouts (R11).
-/// The flag distinguishes a complete body from one clamped for the uniform-fill reader.
 fn tagged_body<'a>(r: &mut Rd<'a>) -> Option<(&'a [u8], bool)> {
     for _ in 0..=MAX_SKIPPED {
         let (tag, len) = (r.u32()?, r.u32()? as usize);
@@ -437,7 +555,7 @@ pub(crate) fn outline(b: &[u8], p: &Profile, warn: &mut Vec<Warning>) -> Option<
     Some((id, Some(Outline { width, color, cap, join, dashes, behind_fill, scale_with })))
 }
 
-/// The transparency an argument 8000 holds (R47, R93).
+/// The transparency an argument 8000 holds (R47, R103).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Transparency {
     pub(crate) opacity: f32,
@@ -445,15 +563,15 @@ pub(crate) struct Transparency {
     /// The id of the fill it is made of (R69).
     pub(crate) fill: u32,
     /// A graded object transparency's opaque-to-transparent endpoints in the object's own space
-    /// (R93); `None` for a uniform transparency.
+    /// (R103); `None` for a uniform transparency.
     pub(crate) mask_ends: Option<[Pt; 2]>,
 }
 
-/// The transparency of argument 8000 (R47, R93). From version 13 the argument holds records of a
+/// The transparency of argument 8000 (R47, R103). From version 13 the argument holds records of a
 /// u32 version, a u32 length and a body, and the body of version 1300 is the transparency's; before,
 /// the whole argument is. VectorCraft reads the stored f64 as the transparency in percent, 0
 /// opaque and 100 clear. Versions 13 to 15 also store a linear grayscale mask in the same body
-/// when byte 29 is 1 and the type at 37 is 1 (R93): the endpoints at bytes 41 and 49 are the mask's
+/// when byte 29 is 1 and the type at 37 is 1 (R103): the endpoints at bytes 41 and 49 are the mask's
 /// opaque end first, in the object's own space, with 0 and 100 at bytes 61 and 69. `None` for any
 /// other argument, such as a lens, for a version whose layout no source gives, and for a value out
 /// of range or a merge mode without a VectorCraft blend mode.

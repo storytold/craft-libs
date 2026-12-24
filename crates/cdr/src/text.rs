@@ -11,7 +11,7 @@ pub(crate) use tagged::Paragraph as TaggedParagraph;
 /// Object types (R6).
 pub(crate) const ARTISTIC: u32 = 4;
 pub(crate) const PARAGRAPH: u32 = 6;
-/// The binary-style layouts (R81) precede the tagged layouts (R88).
+/// The binary-style layouts (R81) precede the tagged layouts (R98).
 pub(crate) const FIRST: u16 = 700;
 const TAGGED_FROM: u16 = 1600;
 
@@ -114,7 +114,7 @@ struct Variant {
 const VARIANTS: [Variant; 3] =
     [Variant { frame_34: false, extra_64: false }, Variant { frame_34: true, extra_64: false }, Variant { frame_34: false, extra_64: true }];
 
-/// The `txsm` chunk `b` of a drawing of `version` (R81, R88). Its paragraphs, characters and
+/// The `txsm` chunk `b` of a drawing of `version` (R81, R98). Its paragraphs, characters and
 /// styles are counted before they are read, against the `left` the read may still take.
 pub(crate) fn txsm(b: &[u8], version: u16, left: usize) -> Result<Txsm, Refused> {
     if tagged::VERSIONS.contains(&version) {

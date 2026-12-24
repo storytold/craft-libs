@@ -3,6 +3,8 @@
 
 use std::sync::Arc;
 
+use crate::records::TileSize;
+
 /// A point in points.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Pt {
@@ -143,7 +145,7 @@ pub enum Blend {
     Luminosity,
 }
 
-/// The two fountain geometries decoded from a CDR fill record (R86).
+/// The two fountain geometries decoded from a CDR fill record (R96).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum FountainKind {
@@ -156,11 +158,11 @@ pub struct FountainStop {
     /// Position from 0 to 1 in the file's direction: along a linear fill, or edge to center for a radial fill.
     pub offset: f64,
     pub color: Color,
-    /// Opacity from 0 (clear) to 1 (opaque). Stops without opacity data are opaque (R92).
+    /// Opacity from 0 (clear) to 1 (opaque). Stops without opacity data are opaque (R102).
     pub opacity: f32,
 }
 
-/// A shape's fountain fill before it is placed on the shape's geometry (R86, R87).
+/// A shape's fountain fill before it is placed on the shape's geometry (R96, R97).
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct FountainFill {
@@ -172,7 +174,7 @@ pub struct FountainFill {
     /// Width and height multipliers along the fill's axes.
     pub scale: [f64; 2],
     /// For a tagged linear fountain, the run axis and the direction of its bands, as the two
-    /// columns of a matrix in units of the object's width and height (R91).
+    /// columns of a matrix in units of the object's width and height (R101).
     pub linear_frame: Option<Matrix>,
     /// The stored midpoint in percent, not applied to the stop positions.
     pub midpoint: u8,
@@ -182,7 +184,7 @@ pub struct FountainFill {
     pub stops: Box<[FountainStop]>,
 }
 
-/// A graded object transparency: a grayscale fountain mask in the object's own space (R93).
+/// A graded object transparency: a grayscale fountain mask in the object's own space (R103).
 /// The mask's luminance sets the object's opacity; it is not the alpha of a fill's stops.
 #[derive(Clone, Debug, PartialEq)]
 pub struct OpacityMask {
@@ -196,14 +198,18 @@ pub struct OpacityMask {
 pub struct Shape {
     pub geometry: Geometry,
     pub matrix: Matrix,
+    /// The color of a uniform fill. `None` for a shape without a fill, and for one filled with
+    /// `tiles`.
     pub fill: Option<Color>,
     /// The fountain paint in place of a uniform fill, from an opt-in CDR read. Shapes sharing a
     /// fill record share its stops.
     pub fountain: Option<Arc<FountainFill>>,
-    /// The first and last colors' points in the object's own space, when its linear fill records them (R91).
+    /// The first and last colors' points in the object's own space, when its linear fill records them (R101).
     pub linear_fountain_ends: Option<[Pt; 2]>,
-    /// A graded object transparency from an opt-in CDR read (R93), separate from `fountain`.
+    /// A graded object transparency from an opt-in CDR read (R103), separate from `fountain`.
     pub opacity_mask: Option<Arc<OpacityMask>>,
+    /// A two-color pattern, a color bitmap or a texture that fills the shape.
+    pub tiles: Option<Tiles>,
     pub outline: Option<Outline>,
     /// The fill covers every area its subpaths wind around (nonzero); otherwise subpaths that
     /// overlap leave holes (even-odd).
@@ -224,6 +230,7 @@ impl Shape {
             fountain: None,
             linear_fountain_ends: None,
             opacity_mask: None,
+            tiles: None,
             outline,
             nonzero: false,
             opacity: 1.0,
@@ -231,6 +238,26 @@ impl Shape {
             flags: Flags::default(),
         }
     }
+}
+
+/// A fill that repeats a picture in rows and columns of tiles without gaps, each the size of the
+/// first one (R89, R90). A tile may be far smaller than the shape: a caller that draws the tiles
+/// one by one bounds their number.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Tiles {
+    /// The picture on each tile, shared by every shape whose fill shows it.
+    pub raster: Arc<Raster>,
+    /// Places the first tile, whose bottom left corner is the one of the shape's box in the
+    /// drawing: from pixel space, as [`Image::matrix`], to the drawing. The shape's own matrix
+    /// does not apply to it.
+    pub matrix: Matrix,
+    /// The colors of a 1-bit picture's pixels: a two-color pattern's two colors, or black and
+    /// white. `None` for other color models.
+    pub mono: Option<Mono>,
+    /// The size the file gives each tile, and whether the tiles change with the shape: what places
+    /// the tiles of a shape in linked groups once those have placed it (R95).
+    pub(crate) size: TileSize,
+    pub(crate) transforms: bool,
 }
 
 /// How a paragraph's lines line up.
@@ -327,7 +354,7 @@ pub struct Image {
     /// Places the bitmap: pixel space, with (0, 0) at the top left corner of the first pixel and
     /// (`width`, `height`) at the bottom right corner of the last, to the drawing.
     pub matrix: Matrix,
-    /// The bitmap object's closed outline in page coordinates, from its own geometry record (R90).
+    /// The bitmap object's closed outline in page coordinates, from its own geometry record (R100).
     /// Its pixel data and matrix stay unchanged outside this outline.
     pub clip: Option<Path>,
     /// The fill and outline the object carries, read as a shape's are. They are not drawn around
@@ -410,8 +437,9 @@ pub struct Page {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Warning {
     /// Text before version 7 or from version 18, bitmaps before version 6 or in color models not
-    /// read, splines and other objects not read yet; text set along a path, which is read as
-    /// straight text; and characters turned or shifted by their style, which are read in place.
+    /// read, blends and the other linked groups that hold no objects, splines and other objects not
+    /// read yet; text set along a path, which is read as straight text; and characters turned or
+    /// shifted by their style, which are read in place.
     /// Underlines, overlines, strikethrough, superscript, subscript, nonzero paragraph indents and
     /// the tab, bullet, hyphenation and drop cap entries of paragraph styles in text are not read,
     /// nor are bytes of a multibyte character set, which read as Windows-1252. The case (all
@@ -420,7 +448,13 @@ pub enum Warning {
     /// shifted characters and the text formatting not read belong to objects that are read, and
     /// it does not count them.
     UnsupportedObjects,
-    /// Pattern, texture and PostScript fills, and fountain fills the reader or its caller does not take.
+    /// Fountain, PostScript and vector pattern fills. Two-color pattern, color bitmap and texture
+    /// fills are read as [`Shape::tiles`] from version 6, and give this warning for what is not:
+    /// tiles that start away from the corner of the shape's box, whose next row or column is moved
+    /// along, that are mirrored or that turned or scaled with the shape, which read as plain tiles; a
+    /// texture or bitmap the file does not hold or in a color model not read; tiles whose place is
+    /// past what an f64 holds; and such a fill on text, on a bitmap or in versions before 6. Fountain
+    /// fills the reader or its caller does not take give it too.
     UnsupportedFills,
     /// Colors in models not read; shown black.
     UnknownColors,
@@ -455,8 +489,9 @@ pub struct LeftOut {
     /// Bitmap objects the reader leaves out: those before version 6, and those whose bitmap is
     /// damaged, of a color model or bit depth not read, or past the bitmap limits.
     pub bitmaps: usize,
-    /// Linked groups: blends, contours, brush strokes and other groups that place their objects
-    /// with a matrix of their own.
+    /// Linked groups that hold no objects: the settings of blends, drop shadows and extrusions,
+    /// whose steps and faces the file does not store. A linked group that holds objects, such as
+    /// the steps of a contour or the strokes of a brush, reads as an [`Object::Group`].
     pub linked_groups: usize,
     /// Objects of the other kinds the reader does not read, such as arcs and pies in a version 1
     /// or 2 file, and ellipses and rectangles in a `.cmx` file.

@@ -1,4 +1,4 @@
-//! Text with length-prefixed styles in X6/X7 `txsm` chunks (R88–R89).
+//! Text with length-prefixed styles in X6/X7 `txsm` chunks (R98–R99).
 
 use std::sync::Arc;
 
