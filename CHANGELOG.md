@@ -1361,6 +1361,14 @@ even when the embedding binary disables defaults.
   first applies a valid typed but uncommitted value as its own edit, so the scrub steps from it and not from the
   applied value, and a preset pick ends a typed but uncommitted entry. Fields without `commit_typed` are unchanged.
 
+### craft-behavior, craft-draw: the Shape bar reports text its length fields cannot read
+
+- The Shape bar's stroke width, Radius and Weight read the locale's decimal mark only, so `1.000` is no thousand under a
+  decimal comma. Text they cannot read keeps the number it begins with, or the value from before the edit, and
+  `ShapeBarOutput::invalid_entry` reports it when it commits (storytold/photocraft#28395). `StrokeCells` does the same
+  with `StrokeCells::invalid_entries`, off by default; the Shape panel is unchanged.
+- `NumberCodec::keeps_leading_number`, off by default, and `Reader::leading_number` read that number.
+
 ### craft-ui-contract: a layer that resizes by its corners only
 
 - New `Resize::corners_only` field and `Overlay::resize_corners_only`, off by default, so existing layers are

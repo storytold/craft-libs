@@ -1,7 +1,7 @@
 //! [`StrokeCells`]: the stroke width cell and the Stroke style button, shared by the Shape bar, the Appearance section
 //! of the panel and the Pen tools' Shape mode.
 
-use super::panel::{NumberCell, length_menu};
+use super::panel::{BarCellOutput, NumberCell, length_menu};
 use super::{ShapeAppearance, ShapeChange, ShapeWords};
 use crate::ui::stroke::StrokeButton;
 use craft_behavior::{EditEvent, EditEvents, Mixed};
@@ -91,12 +91,23 @@ pub struct StrokeCells<'a> {
     unit: Option<UnitKind>,
     bar: bool,
     on_commit: bool,
+    invalid_entries: bool,
 }
 
 impl<'a> StrokeCells<'a> {
     /// The cells for `appearance`, in a document of `pixels_per_inch`.
     pub fn new(appearance: &'a ShapeAppearance, pixels_per_inch: f64) -> Self {
-        StrokeCells { appearance, pixels_per_inch, corners: true, stroke_open: None, keeps_decimals: false, unit: None, bar: false, on_commit: false }
+        StrokeCells {
+            appearance,
+            pixels_per_inch,
+            corners: true,
+            stroke_open: None,
+            keeps_decimals: false,
+            unit: None,
+            bar: false,
+            on_commit: false,
+            invalid_entries: false,
+        }
     }
 
     /// Whether the style popover offers corner joins; off for an ellipse.
@@ -142,9 +153,18 @@ impl<'a> StrokeCells<'a> {
         self
     }
 
+    /// Text the width field cannot read is an invalid entry, reported in [`StrokeCellsOutput::invalid_entry`]: only the
+    /// locale's decimal mark reads ("1.000" is no thousand under a decimal comma), and the number the text begins with
+    /// is kept, or the width from before the edit when it begins with none. Off by default: such text stays in the
+    /// field, marked, until the field is left.
+    pub fn invalid_entries(mut self) -> Self {
+        self.invalid_entries = true;
+        self
+    }
+
     /// Adds the cells to the bar's row `ui` and reports each change.
     pub fn show(self, ui: &mut Ui) -> StrokeCellsOutput {
-        let StrokeCells { appearance, pixels_per_inch, corners, mut stroke_open, keeps_decimals, unit, bar, on_commit } = self;
+        let StrokeCells { appearance, pixels_per_inch, corners, mut stroke_open, keeps_decimals, unit, bar, on_commit, invalid_entries } = self;
         let env = Env::of(ui);
         let (words, units) = (env.words::<ShapeWords>(), env.units());
         let mut events = Vec::new();
@@ -152,6 +172,7 @@ impl<'a> StrokeCells<'a> {
         let cell = if bar { cell.bar_field() } else { cell };
         let cell = if on_commit { cell.applies_on_commit() } else { cell };
         let cell = if keeps_decimals { cell.step_keeps_decimals() } else { cell };
+        let cell = if invalid_entries { cell.invalid_entries() } else { cell };
         let cell = match unit {
             Some(unit) => cell.shown_in(&units, unit),
             None => cell,
@@ -159,17 +180,11 @@ impl<'a> StrokeCells<'a> {
         let shown = unit;
         let menu = unit.map(|_| length_menu(&units));
         let hidden = SideLabel::new().kind(LabelKind::Hidden);
-        let (width, out_of_range, unit) = Field::new(cell.caption.clone())
+        let BarCellOutput { events: width, out_of_range, invalid_entry, unit } = Field::new(cell.caption.clone())
             .id_salt(cell.key)
             .side(hidden)
             .sizing(Sizing::Content)
-            .show(ui, |ui, _| match menu.as_deref() {
-                Some(menu) => cell.show_with_units(ui, menu),
-                None => {
-                    let (events, alert) = cell.show(ui);
-                    (events, alert, None)
-                }
-            })
+            .show(ui, |ui, _| cell.show_in_bar(ui, menu.as_deref()))
             .inner
             .unwrap_or_default();
         // A unit picked or typed is the one the width shows in from now on.
@@ -178,7 +193,7 @@ impl<'a> StrokeCells<'a> {
         if let Some(open) = stroke_open.as_mut() {
             style_button(ui, &words, appearance, open, corners, &mut events);
         }
-        StrokeCellsOutput { events, out_of_range, unit }
+        StrokeCellsOutput { events, out_of_range, invalid_entry, unit }
     }
 }
 
@@ -191,6 +206,9 @@ pub struct StrokeCellsOutput {
     pub events: Vec<EditEvent<ShapeChange>>,
     /// A width typed past its range this pass, which the field clamped: the app answers with its range alert.
     pub out_of_range: Option<RangeAlert>,
+    /// With [`invalid_entries`](StrokeCells::invalid_entries): text the width field could not read was committed this
+    /// pass. The app answers with its invalid-entry alert.
+    pub invalid_entry: Option<RangeAlert>,
     /// The unit picked from the width's units menu, or named by the typed text, with
     /// [`length_unit`](StrokeCells::length_unit): the host shows the width in it from then on.
     pub unit: Option<UnitKind>,
