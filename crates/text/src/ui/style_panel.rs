@@ -8,7 +8,7 @@ use craft_theme::variant::Tone;
 use craft_ui::bars::StatusMessage;
 use craft_ui::contract::{
     ActivateOn, Bind, CollectionEvent, CommandSet, Commands as _, ListDrag, NoValue, Outcome, Pad, Props as _, Remember as _, SelectMode, Show as _,
-    ShowCollection as _, ShowContainer as _, rename_pending, request_rename,
+    ShowCollection as _, ShowContainer as _, cancel_rename, rename_pending, request_rename,
 };
 use craft_ui::display::Divider;
 use craft_ui::list::{List, ListRow, RowInk};
@@ -213,6 +213,8 @@ struct Facts {
     selected: Vec<u64>,
     /// The style Rename edits the name of: the picked one while it is listed alone, never style 0.
     renames: Option<u64>,
+    /// [`TextStylesPanel::renamable`].
+    renamable: bool,
 }
 
 impl Facts {
@@ -476,6 +478,10 @@ impl<'a> TextStylesPanel<'a> {
         let shown =
             Panel::new(label.clone()).pad(Pad::None).collection_body().command_scope(TextStyleCommand::SCOPE).footer(footer).show(ui, |ui, cx| {
                 let before = cx.memory::<Facts>().clone();
+                // A field left open would still report a name after the app turned renaming off.
+                if before.renamable && !renamable {
+                    cancel_rename::<u64>(ui.ctx(), list_id);
+                }
                 while let Some((command, _)) = cx.take_command::<TextStyleCommand>() {
                     if command == TextStyleCommand::Rename {
                         if let Some(id) = before.renames {
@@ -488,7 +494,7 @@ impl<'a> TextStylesPanel<'a> {
                 let held = selection.reborrow().read(cx).and_then(|held| held.same().cloned()).unwrap_or_default();
                 let picked = held.lead.or(current);
                 let renames = picked.filter(|id| renamable && *id != 0 && held.items.len() < 2 && rows.iter().any(|row| row.id == *id));
-                let facts = Facts { base, target, overridden, current, picked, selected: held.items.clone(), renames };
+                let facts = Facts { base, target, overridden, current, picked, selected: held.items.clone(), renames, renamable };
                 for command in [
                     TextStyleCommand::ClearOverride,
                     TextStyleCommand::Redefine,

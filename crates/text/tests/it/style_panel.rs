@@ -271,12 +271,13 @@ struct Renaming {
     selection: Selection<u64>,
     actions: Vec<TextStyleAction>,
     names: Vec<(u64, String)>,
+    renamable: bool,
 }
 
 /// A panel over None, Emphasis (current and overridden) and Strong whose app applies the names it reports.
 fn renaming_panel(renamable: bool) -> (Fixture, Rc<RefCell<Renaming>>) {
     let rows = vec![TextStyleRow::new(0, "None"), TextStyleRow::new(1, "Emphasis"), TextStyleRow::new(2, "Strong")];
-    let state = Rc::new(RefCell::new(Renaming { rows, ..Renaming::default() }));
+    let state = Rc::new(RefCell::new(Renaming { rows, renamable, ..Renaming::default() }));
     let shared = state.clone();
     let mut fixture = Fixture::new(move |ui| {
         let state = &mut *shared.borrow_mut();
@@ -284,7 +285,7 @@ fn renaming_panel(renamable: bool) -> (Fixture, Rc<RefCell<Renaming>>) {
             .current(Some(1), true)
             .target(true)
             .highlighting(true)
-            .renamable(renamable)
+            .renamable(state.renamable)
             .show(ui);
         state.actions.extend(out.action);
         if let Some(renamed) = out.renamed {
@@ -371,4 +372,17 @@ fn neither_a_double_click_nor_f2_starts_a_rename() {
     assert!(!renaming(&fixture), "a double click");
     fixture.key(Key::F2, Modifiers::NONE).idle(4);
     assert!(!renaming(&fixture), "F2");
+}
+
+/// An app that turns renaming off while the field is open gets no name from it.
+#[trial]
+fn turning_renaming_off_closes_the_open_field_without_a_name() {
+    let (mut fixture, state) = renaming_panel(true);
+    assert!(rename(&mut fixture, &state, &[2]));
+    fixture.type_text("Loud").idle(2);
+    state.borrow_mut().renamable = false;
+    fixture.idle(4);
+    assert!(!renaming(&fixture), "the field closed");
+    fixture.key(Key::Enter, Modifiers::NONE).idle(4);
+    assert_eq!(state.borrow().names, vec![]);
 }
