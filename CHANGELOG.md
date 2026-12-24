@@ -4,6 +4,10 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-window: a macOS menu bar without a Windows menu updates in place
+
+- A change of an item's label, enabled or checked state no longer rebuilds the whole native menu bar when the bar has no `MenuKind::Windows` menu. It updates the items in place, as in a bar that has one.
+
 ### craft-dialogs: a file dialog that can't be used no longer asks for Linux packages on macOS and Windows
 
 - `UnavailableWords::sentence` names the packages to install (xdg-desktop-portal, libdbus, zenity) only on Linux and the

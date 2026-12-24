@@ -13,8 +13,8 @@
 //! - A check item is flipped by the platform when it is chosen; the next [`NativeBar::apply`] sets
 //!   it back to the described state.
 //! - A change of [`Bar::structure`] rebuilds every menu; a change of [`Bar::windows`] rebuilds only
-//!   the [`MenuKind::Windows`] menu, because AppKit adds its own items there. Anything else is
-//!   updated in place (label, enabled, checked).
+//!   the [`MenuKind::Windows`] menu, because AppKit adds its own items there. An [`Item`]'s
+//!   `label`, `enabled` and `checked` state are updated in place.
 //! - When a rebuild fails, the menus stay as they were and [`NativeBar::failed`] reports it, so
 //!   the caller can apply the same bar again later.
 //! - While a menu is open ([`NativeBar::tracking`]) the caller waits to rebuild: replacing a menu the
@@ -230,8 +230,9 @@ impl Menu {
 pub struct Bar {
     /// The menus, left to right.
     pub menus: Vec<Menu>,
-    /// Changes when the set of menus, submenus, items, their kinds or shortcuts change; a changed
-    /// value rebuilds the bar.
+    /// Changes when the set of menus, submenus, items, their kinds, shortcuts, or any menu,
+    /// submenu or platform-item title changes; a changed value rebuilds the bar. Only an
+    /// [`Item`]'s `label`, `enabled` and `checked` state are updated in place.
     pub structure: u64,
     /// Changes when the [`MenuKind::Windows`] menu's items change; a changed value rebuilds only
     /// that menu.
@@ -360,9 +361,9 @@ impl NativeBar {
         self.0.set_handler(handler);
     }
 
-    /// Bring the menus in step with `bar`: rebuild all, rebuild the windows menu, or update labels,
-    /// enabled and checked in place, as [`Bar::structure`] and [`Bar::windows`] say. Returns
-    /// whether menus were rebuilt, in which case the ids of the items may have changed.
+    /// Bring the menus in step with `bar`: rebuild all, rebuild the windows menu, or update item
+    /// labels, enabled and checked state in place, as [`Bar::structure`] and [`Bar::windows`] say.
+    /// Returns whether menus were rebuilt, in which case the ids of the items may have changed.
     pub fn apply(&mut self, bar: &Bar) -> bool {
         self.0.apply(bar)
     }

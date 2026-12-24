@@ -358,7 +358,12 @@ impl Installed {
             return self.build(bar);
         }
         let mut rebuilt = false;
-        if self.window.as_ref().map(|w| w.2) != Some(bar.windows) {
+        // A bar without a Windows menu has none to rebuild, whatever its windows key.
+        let stale = match &self.window {
+            Some((.., windows)) => *windows != bar.windows,
+            None => bar.menus.iter().any(|m| m.kind == MenuKind::Windows),
+        };
+        if stale {
             rebuilt = self.rebuild_window(bar);
         }
         self.set_items(bar);
