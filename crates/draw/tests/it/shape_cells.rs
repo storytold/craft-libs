@@ -454,6 +454,20 @@ fn the_stroke_width_and_radius_units_menus_convert_one_field_and_keep_the_length
     assert!(width.starts_with("0.5"), "the width shows in inches: {width:?}");
 }
 
+/// photocraft#28398: the bar's stroke width in pixels is stored with the two decimals it shows; a width that rounds to
+/// the one held is no edit. The Radius keeps every decimal typed, and so does a width in another unit.
+#[trial]
+fn the_bar_s_stroke_width_in_pixels_is_stored_with_two_decimals() {
+    let (mut fixture, host) = unit_bar(10.0, 6.0);
+    type_into(&mut fixture, "Stroke width", &local("2.345"));
+    assert_eq!(host.borrow().look.stroke_width, 2.35, "the width takes the two decimals shown");
+    type_into(&mut fixture, "Radius", &local("2.3456"));
+    assert_eq!(host.borrow().settings.corner_radius, 2.3456, "the radius keeps the typed value");
+    type_into(&mut fixture, "Stroke width", &local("0.12345 in"));
+    let width = host.borrow().look.stroke_width;
+    assert!((width - 0.12345 * 300.0).abs() < 1e-9, "a width in inches keeps its length: {width}");
+}
+
 /// storytold/photocraft#16814: over a Shape bar field the pointer is the text cursor and a drag selects, never
 /// changing the value; a drag on the Radius caption still scrubs.
 #[trial]
