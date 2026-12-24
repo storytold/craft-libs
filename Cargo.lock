@@ -3886,6 +3886,8 @@ dependencies = [
 name = "craft-metafile"
 version = "0.1.0"
 dependencies = [
+ "craft-geom",
+ "craft-pathops",
  "encoding_rs",
  "image",
  "kurbo",
