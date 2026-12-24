@@ -1066,6 +1066,16 @@ All crates share the workspace version. See [the versioning policy](docs/version
   on the types they concern.
 - `fixtures` has sample payloads, and `fixtures/v1.0-sample.craftobjects` is the version 1.0 sample a test decodes.
 
+### craft-behavior, craft-ui-panels, craft-ui-patterns: a drop on the boundary under the canvas adds a row above the bottom row
+
+- A panel, group or window released on the boundary between the canvas and the row of panels under it becomes a new row
+  between them, as wide as the canvas, and the boundary is marked while it is held there. The new row takes its room
+  from the canvas; the row below keeps its height and its tab strip still takes tabs. Before, the release floated the
+  panel, and only the bottom edge added a row, below the others.
+- It applies where the canvas's `Permissions::accepts_splits` is on and `DockConfig::drop_edges` has the bottom edge.
+- `DockSpot::Row` (constructor `DockSpot::row`), `docking::frame::row_bands`, `register_row_band` and `RowBand`, and the
+  constructor `DockPlacement::split_sized`.
+
 ### craft-ui-canvas: the canvas rulers can report a double press on a strip
 
 - `Rulers::double_press_guide(false)` turns off the guide a double press on a ruler strip places.
