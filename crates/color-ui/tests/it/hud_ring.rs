@@ -1,0 +1,167 @@
+//! The HUD Color Picker with a hue ring round its square: where the ring stands, the hue its band picks, and what its
+//! hole and the area outside it leave alone.
+
+use std::cell::Cell;
+use std::rc::Rc;
+
+use craft_behavior::EditEvent;
+use craft_color_ui::AreaMode;
+use craft_color_ui::ui::{ColorHud, HudGeometry};
+use craft_theme::{ColorModel, HsbModel, Srgba};
+use craft_ui::contract::Bind;
+use craft_ui::runtime::env::with_env;
+use craft_ui::testing::{Fixture, trial};
+use egui::{Event, Pos2, Rect, Vec2, pos2, vec2};
+
+const AT: Pos2 = Pos2::new(300.0, 200.0);
+/// Hue 210, saturation 50, brightness 80: its spot is away from the square's middle.
+const START: Srgba = Srgba::rgb(0.4, 0.6, 0.8);
+const SQUARE: Vec2 = Vec2::new(103.0, 102.0);
+const DIAMETER: f32 = 308.0;
+const BAND: f32 = 60.0;
+
+struct Rig {
+    fixture: Fixture,
+    color: Rc<Cell<Srgba>>,
+    frozen: Rc<Cell<bool>>,
+}
+
+impl Rig {
+    fn new(edge_crossing: bool) -> Self {
+        let (color, frozen) = (Rc::new(Cell::new(START)), Rc::new(Cell::new(false)));
+        let (c, f) = (color.clone(), frozen.clone());
+        let mut fixture = Fixture::new(move |ui| {
+            let out = with_env(
+                ui,
+                |set| set.read_only = Some(f.get()),
+                |ui| {
+                    let hud = ColorHud::new("Color HUD", AT, Bind::given(c.get()));
+                    let hud = hud.start(START).geometry(HudGeometry::ring(SQUARE, DIAMETER, BAND)).unframed();
+                    if edge_crossing { hud.with_edge_crossing() } else { hud }.show(ui)
+                },
+            );
+            for event in out.events {
+                if let EditEvent::Update { value, .. } | EditEvent::Commit { after: value, .. } = &event {
+                    c.set(*value);
+                }
+            }
+        });
+        fixture.room(vec2(600.0, 400.0));
+        fixture.settle();
+        Rig { fixture, color, frozen }
+    }
+
+    fn area(&self) -> Rect {
+        self.fixture.by_label(AreaMode::Hue.name()).expect("the square").rect
+    }
+
+    fn ring(&self) -> Rect {
+        self.fixture.by_label("Hue").expect("the ring").rect
+    }
+
+    /// The point `radius` from the ring's centre, `degrees` clockwise from the top.
+    fn polar(&self, degrees: f32, radius: f32) -> Pos2 {
+        let (sin, cos) = degrees.to_radians().sin_cos();
+        self.ring().center() + vec2(sin, -cos) * radius
+    }
+
+    fn band(&self, degrees: f32) -> Pos2 {
+        self.polar(degrees, (DIAMETER - BAND) / 2.0)
+    }
+
+    fn move_to(&mut self, to: Pos2) {
+        self.fixture.frame(vec![Event::PointerMoved(to)]);
+        self.fixture.idle(2);
+    }
+
+    fn hsb(&self) -> [f32; 3] {
+        let values = HsbModel.from_srgb(self.color.get()).values;
+        [values[0], values[1], values[2]]
+    }
+}
+
+fn close(a: f32, b: f32) -> bool {
+    (a - b).abs() <= 1.5
+}
+
+/// The ring has the square's centre and leaves a hole round it, and the start colour's spot in the square is under the
+/// host's pointer.
+#[trial]
+fn the_ring_stands_round_the_square_with_the_start_colour_under_the_pointer() {
+    let rig = Rig::new(true);
+    let (area, ring) = (rig.area(), rig.ring());
+    assert!(ring.center().distance(area.center()) <= 1.0, "{ring:?} round {area:?}");
+    assert!(area.size().length() / 2.0 < ring.width() / 2.0 - BAND, "the square stands in the hole");
+    let spot = pos2(area.left() + 0.5 * area.width(), area.top() + 0.2 * area.height());
+    assert!(spot.distance(AT) <= 2.0, "the start colour's spot {spot:?} is under {AT:?}");
+}
+
+/// The hue is the clockwise angle from the top, and the picked hue is the one painted there.
+#[trial]
+fn the_band_picks_the_hue_painted_at_its_clockwise_angle_from_the_top() {
+    for edge_crossing in [true, false] {
+        let mut rig = Rig::new(edge_crossing);
+        for (degrees, hue) in [(90.0, 90.0), (180.0, 180.0), (200.6, 201.0), (270.0, 270.0)] {
+            let at = rig.band(degrees);
+            rig.move_to(at);
+            assert!(close(rig.hsb()[0], hue), "at {degrees}: hue {}", rig.hsb()[0]);
+            let edge = rig.polar(degrees, DIAMETER / 2.0);
+            let painted = rig.fixture.frame_shapes().iter().find_map(|shape| match shape {
+                egui::Shape::Mesh(mesh) => mesh.vertices.iter().find(|vertex| vertex.pos.distance(edge) < 6.0).map(|vertex| vertex.color),
+                _ => None,
+            });
+            let painted = HsbModel.from_srgb(Srgba::from(painted.expect("the ring is painted there"))).values[0];
+            assert!((painted - hue).abs() < 5.0, "at {degrees}: painted {painted}");
+        }
+    }
+}
+
+/// From the square onto the band the hue and the crossed edge are picked; from the band, the hole and the outside
+/// change nothing, and the square picks again.
+#[trial]
+fn the_hole_and_the_outside_of_the_ring_pick_no_hue() {
+    let mut rig = Rig::new(true);
+    let (center, hole, outside) = (rig.area().center(), rig.polar(90.0, 80.0), rig.polar(90.0, 200.0));
+    rig.move_to(center);
+    for off in [hole, outside] {
+        rig.move_to(off);
+        let [hue, saturation, brightness] = rig.hsb();
+        assert!(close(hue, 210.0), "a jump off the square keeps the hue: {hue}");
+        assert!(close(saturation, 100.0) && close(brightness, 50.0), "and clips at the square's edge: {saturation}/{brightness}");
+        rig.move_to(center);
+    }
+
+    let band = rig.band(90.0);
+    rig.move_to(band);
+    let [hue, saturation, brightness] = rig.hsb();
+    assert!(close(hue, 90.0) && close(saturation, 100.0) && close(brightness, 50.0), "{hue} {saturation}/{brightness}");
+
+    let picked = rig.color.get();
+    for off in [hole, outside] {
+        rig.move_to(off);
+        assert_eq!(rig.color.get(), picked, "{off:?} changes nothing after the band");
+        rig.move_to(band);
+    }
+    rig.move_to(center);
+    let [hue, saturation, brightness] = rig.hsb();
+    assert!(close(hue, 90.0) && close(saturation, 50.0) && close(brightness, 50.0), "back in the square: {hue} {saturation}/{brightness}");
+}
+
+/// A read-only HUD follows no move, and picks at the pointer once it takes edits again, without a move of its own.
+#[trial]
+fn a_ring_that_was_read_only_picks_at_the_pointer_when_it_takes_edits_again() {
+    let mut rig = Rig::new(true);
+    let center = rig.area().center();
+    rig.move_to(center);
+    let before = rig.color.get();
+    rig.frozen.set(true);
+    rig.fixture.idle(1);
+    let band = rig.band(180.0);
+    rig.move_to(band);
+    assert_eq!(rig.color.get(), before, "read-only");
+    rig.frozen.set(false);
+    rig.fixture.idle(2);
+    let [hue, saturation, brightness] = rig.hsb();
+    assert!(close(hue, 180.0), "the pointer's hue: {hue}");
+    assert!(close(saturation, 50.0) && close(brightness, 50.0), "no edge was seen crossed: {saturation}/{brightness}");
+}
