@@ -4,10 +4,51 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-widgets: a picked segment has the accent edge at high contrast
+
+- Under `ActiveLook::Accent`, the default, the picked segment of a `Segmented` row has the edge `accent.border` at high
+  contrast, as an icon button that is on does. Its edge used to be `line.control_edge`, which is faint on a panel, or in
+  a theme with bevels the bevel alone. Standard contrast and the other looks are unchanged.
+
+### craft-ui-contract, craft-ui-widgets: the buttons at the end of a selected row blend with its fill
+
+- The icon buttons and toggles at the end of a selected `ListRow`, its "More" button included, show the pointer and the
+  press as a translucent tint over the row's fill, and their glyphs take the ink of that fill. Before, they painted the
+  panel's own hover fill, which showed as a gray box on a colored selection. The row's disclosures, a group
+  row's own and a trailing one, take the ink too, and so do the parts of the highlighted row of a command list. A
+  toggle there that is on, and that would show it in the accent, shows a plate in the ink with a black or white glyph,
+  because the accent can be the selection's own color.
+- `PaintUi::face_on_fill` paints a part's face that way in any composite, and `StyleCx::on_fill` tells a style that its
+  component is such a face.
+
+### craft-ui-patterns: Save for Web lists its formats as GIF, JPEG, PNG-8, PNG-24, WBMP, WebP
+
+- `WebFormat::ALL`, the order of Save for Web's format list, is GIF, JPEG, PNG-8, PNG-24, WBMP, then WebP. It was GIF,
+  PNG-8, PNG-24, JPEG, WebP, WBMP. Saved settings and presets name the format, so they pick the same one as before.
+
 ### craft-ipc: the date check of a link record uses jiff instead of chrono
 
 - `LinkRecord::validate` checks the day in `created` with jiff, because chrono is unmaintained (RUSTSEC-2026-0543). It
   accepts and rejects the same texts as before, a record is written as the same bytes, and the public API is the same.
+
+### craft-ui-contract: a menu or list of a palette stays open while the focus settles after it opens
+
+- A menu or a list of choices that opens in its own window from a palette no longer closes when, in the first half
+  second, a frame passes in which no window of the app has the focus. Before, it closed in the first such frame after
+  its window had taken the focus.
+- Where the system does not say whether the app is active, switching to another app within that half second closes the
+  layer when the half second is over. After it, the layer closes at once, as before.
+
+### craft-ui-contract: a rename started with the pointer leaves no focus ring around its list
+
+- In a list, a table or a tile grid that renames in place, typing the new name used to count as keyboard use of the
+  whole collection: Enter or Escape left a focus ring around it. A rename started with the pointer now ends without
+  the ring, and the next arrow key shows it. A rename started from the keyboard still ends with the ring. Shift+Enter,
+  Tab to the next item, `commit_rename` and `cancel_rename` follow the same rule.
+- `commit_rename` with `request_rename` in one pass opens the field of the second rename. The field used to close in the
+  pass that opened it. When both name the same item, the field opens in the next pass, over the name the app then gives.
+- An item can be renamed again after `cancel_rename` or `commit_rename` ended its rename with a typed name in the field.
+  The next field on that item used to close as it opened.
 
 ### craft-ui-contract: a right-click opens a component's menu only where the component shows
 
@@ -24,6 +65,18 @@ All crates share the workspace version. See [the versioning policy](docs/version
   scale can install a `SystemReader`, for reduced motion and the caret's blink, and keep its size.
 - `RootEnv::scale` is unchanged: it takes that text size out, so a set 100% is 100% of the display.
 
+### craft-ui-contract: a tooltip no longer flashes as the pointer goes from one part of a control to the next
+
+- The pointer that goes from a part whose tooltip shows to another part, such as the next segment of a `Segmented`, gets
+  that part's tooltip at once. The first tooltip used to fade out with the text of the second and at its place, and the
+  second then waited for the whole delay. A part that a scroll brings under a resting pointer still waits for the delay.
+- A tooltip inside its window is painted at its own size and place in the frame it opens in. Its first frame used to be
+  empty.
+- A tooltip that shows at once after a neighbor's stays while the pointer rests. It used to hide after 0.3 seconds and
+  come back when its own delay ended.
+- On Windows a tooltip, menu, popover or toast opened from a floating palette shows and goes without a fade. Its window
+  does not blend with the desktop there, so the fade showed it as a black box.
+
 ### craft-ui-contract: a scrolling body's bars are pressed where they are painted, and its content clears them
 
 - The bars and the scroll strips of a body with a side label (`ContainerProps::label`) are pressed where they are
@@ -39,6 +92,18 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - A bar takes its lane and takes presses only along an axis whose content overflows. The horizontal bar of a body
   whose content fits along y runs to the body's end edge, and a press at that edge reaches the content. Content that
   fits along an axis until the other bar takes its lane gets a bar there too.
+
+### craft-dialogs, craft-ui-contract, craft-ui-shell, craft-window: a floating document window stays in front of the main window
+
+- A `DocumentWindow` at `WindowLevel::Palette` belongs to the window it was opened from: owned on Windows, marked with
+  `WM_TRANSIENT_FOR` on X11 where that is the main window. It stays in front of the main window while a dialog is open
+  and while another app is active, and does not cover that app. Before, it went behind the main window in both cases.
+- An app-modal layer that such a window overlaps also shows in a window above it, as menus do. Where that window cannot
+  open, or the dialog fills the main window, a document over the dialog makes way for it as before, or hides where its
+  owner keeps it in front. A document beside the dialog keeps its place.
+- `WindowSpec::owned` applies to a document window at the palette level too.
+- A native dialog (`craft-dialogs`) blocks the other windows of its parent on Windows while it is open. Before, a click on
+  a window beside it brought that window in front of the dialog.
 
 ### craft-ui-contract: floating palettes stay shown on Windows while their window shows a dialog
 
@@ -71,6 +136,24 @@ All crates share the workspace version. See [the versioning policy](docs/version
   chrome has another track, where Tokyo Night light stays a little under the minimum. Apps that leave `ScrollBarRest` at
   `Thin` see no change.
 
+### craft-font-instructions: older Chinese and Japanese fonts are drawn with their strokes in place
+
+- A new crate draws glyph outlines in font units and runs the TrueType instructions of the fonts that skrifa lists as
+  needing them, such as DFKai-SB and MingLiU. These fonts store a character as strokes that the instructions move into
+  place, and without them the strokes are scattered. The outlines of other fonts and all advance widths are unchanged.
+- `craft-font-catalog`'s `FontOutline`, the Type 42 fonts of `craft-ps` and the outline measurements of
+  `craft-font-manager`'s Appearance filter use it. No call changes.
+- The time these instructions can take is limited, for one glyph and for one EPS file. A glyph over a limit is drawn
+  without them, as before.
+- The instructions run in `vendor/craft-skrifa`, a copy of skrifa 0.47.0 that also limits the work of a single
+  instruction. Apps get it with `craft-font-instructions` and need no `[patch]` entry for it.
+
+### craft-ui-contract: a slow second click on a tile without a caption opens no rename field
+
+- In a tile grid that renames in place, two slow clicks on a tile without a caption (a swatch, a brush) used to open a
+  rename field over the tile. A slow second click now renames only on a caption. F2 and `request_rename` still open the
+  field over a tile without a caption.
+
 ### craft-tablet: a tablet's own mouse or puck is not read as a pen
 
 - The WinTab reader (`wintab`) asks the driver what each cursor is (`CSR_TYPE`). A tablet mouse or a puck reports
@@ -96,12 +179,52 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - A confined folder is the one its path leads to when `set_confined_dirs` is called. Replacing the folder by a link
   later no longer takes the link's target in; call `set_confined_dirs` again for a folder that moved.
 
+### craft-ui-panels: a button after a dock group's tabs stays whole in a narrow group
+
+- Items placed with `HeaderPlace::End` keep at least the room of one control (`size.control.md`) beside a tab strip. In a
+  group a little wider than its shrunk tabs, a header button used to get a few points and stood over the drag band,
+  which took its clicks. Tabs that no longer fit beside it go to the overflow menu. `HeaderPlace::end(0.0)` keeps
+  exactly one control in a crowded header. Headers whose items already had more room see no change.
+- A group whose `group_header` shows nothing keeps the same room, so its tabs stay in place when only some of its panels
+  have items. Return `HeaderPlace::Start` from `header_place` for a group none of whose panels has any.
+- With `HeaderPlace::end_capped(0.0)` the items take one control at every width. The tab strip has the rest of the line,
+  where a drag moves the group, and the drag band narrows before any title is cut.
+- Tab and assistive technology reach end-placed items after the tabs.
+
+### craft-ui-contract: `EguiStyle::Theme` gives egui's text and outlines the theme's colors, and holds in every OS mode
+
+- Under `EguiStyle::Theme`, labels, weak text, links, warnings, errors, widget text and outlines drawn with egui take the
+  theme's colors. Only egui's panel, window and field fills followed the theme before, so an app's own egui text could be
+  too faint on the theme's panel. Pressed and strong text, widget fills and the selection stay egui's.
+- Where a theme's text color is too faint on the theme's panel or window, in a text edit, or on egui's fill for a widget
+  at rest, hovered or open, egui's text is lighter or darker than the theme's, by as much as the contrast minimum asks
+  for.
+- In a theme whose text is white or black, a label is a step quieter than the theme's text, so strong text stands out.
+- With a fixed mode, egui keeps the theme's mode when the OS changes between light and dark. An app that started in the
+  OS's mode used to switch egui's style with it.
+- With `ModeChoice::System`, egui shows the mode the theme does. The window's own theme follows the OS on macOS, and on
+  Windows under a theme with both modes. Otherwise it is the mode the theme shows.
+- On Windows, under a theme with one mode or a fixed mode, a window that reports a change of the OS's mode gets the
+  theme's mode for its title bar again, shortly after the report and after any press, drag, held key or input method's
+  composition. A window whose title bar the app draws is left alone. Another change of the Windows settings can still
+  leave the title bar in the OS's mode, because the window does not report it.
+- Apps that leave `EguiStyle` at `App` see no change in egui's style or the window's theme.
+- In every app, an input method's composition that ends while a system dialog is open (`FrameInput::external_modal`) ends
+  in the text field too, and the field gets the committed text. The field used to stay in the composition after the
+  dialog closed. Text composed after that, while the dialog is open, still does not reach the field.
+
 ### craft-ui-panels: a dialog that gains a footer button keeps every button inside it
 
 - `FooterBar::show_footer_leading` places its dialog buttons by the width they need in the current pass. A dialog with
   footer content whose buttons grew, by a button that appeared or a change from two lines to one, used to keep the
   buttons at their old width: the last ones stood outside the dialog, where a click did not reach them. On Windows this
   was a footer toggle of a properties form with extra buttons; on Linux and macOS it was OK and Cancel.
+
+### craft-develop: Shadows and Highlights take about half the time
+
+- `camera_raw`'s Shadows and Highlights give the same bits in about half the time on 2 and 4 cores, and faster still on
+  more. They hold up to eight blurred copies at once, up to 110 MB for a large photo while they run; on wasm32,
+  which builds the copies one after another, they hold one.
 
 ### craft-ui-panels, craft-ui-patterns: a panel floated from an open flyout stays open
 
@@ -222,6 +345,15 @@ All crates share the workspace version. See [the versioning policy](docs/version
   changed. While a widget holds the focus, the hidden run sees none of the frame's input events, so a key acts once, in
   the run that shows the widget. A widget that is drawn disabled, or only in a hidden run, still loses the focus.
 
+### craft-behavior, craft-imaging: a Fixed Ratio marquee keeps its ratio at the canvas edge
+
+- `MarqueeTool` holds a Fixed Ratio rectangle inside the document at its ratio, also for a press outside it. Its box used
+  to run past the edge, where the app's selection cut it to another ratio. The outline of the drag is the committed box.
+  A drag that the document's edge leaves with no area, as one beside the document, deselects with New or Intersect and
+  reports nothing with Add or Subtract; a drag inside the document that its ratio leaves with no area (along one axis)
+  selects the pixel under the press, as before.
+- `MarqueeGesture::size_to_inside` is `size_to` for a document that covers a given rectangle.
+
 ### craft-font-marks: the user's font library data, read only
 
 - New crate, `craft`'s `font-marks` feature. `LibraryReader` reads the collections, tags, favorites, library folders and
@@ -268,6 +400,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `Catalog::load` returns `FontFileError::Io` when a suitcase font's resource fork can't be read. It returned
   `FontFileError::NotAFont`.
 - `Catalog::faces_with_versions` gives the listed faces first, then their other versions, from one catalog snapshot.
+
+### craft-ui-panels, craft-ui-patterns: a dock host greys panel commands and shows the menu button per panel
+
+- `DockPanels::dock_command_enabled` greys a dock command of one panel while the host's state holds it, in the panel
+  menu, the tab menu and a docked icon's menu, without changing the panel's permissions. A held command also stops the
+  double clicks that run it, and a held Float hides a flyout's Float button. The default enables all.
+- `DockPanels::panel_menu_button` shows the panel menu button on the group of one panel that has no rows of its own.
+  The default is off, as before.
 
 ### craft-mcp-server: a JSON-RPC batch stops once its replies pass 64 MiB
 
@@ -558,10 +698,26 @@ All crates share the workspace version. See [the versioning policy](docs/version
   above that window, minimizes with it and has no taskbar or Alt-Tab entry of its own, and an app-modal
   dialog disables the window while it is shown. Other platforms are unchanged.
 
+### craft-draw: a drag with a path tool keeps the cursor of its press
+
+- `BezierOverlay` shows the cursor chosen at a press on an anchor, a handle or a segment until the press ends. Pressing
+  or releasing Alt or Ctrl/Cmd during such a drag no longer changes it, as the drag itself does not change; after the
+  release it follows the keys again. The cursor of a press on the empty canvas or a marquee still follows the keys.
+
 ### craft-draw: Pulled String Mode disables the catch-up options
 
 - In `PaintBar`'s smoothing options, Stroke Catch-up and Catch-up on Stroke End are disabled while Pulled String Mode is
   on, since neither has an effect there. They keep their values and check marks (photocraft#13163).
+
+### craft-draw: a units menu for each length field of the transform fields
+
+- `TransformFields::length_units` gives X, Y, W and H each a units menu on a right click, the Menu key or Shift+F10; the
+  pick and its field come back in `TransformFieldsOutput::length_unit_picked`. An empty list opens no menu, not even the
+  edit menu, for fields that only read for now. Without it `size_units` and `unit_picked` work as before, except that an
+  empty `size_units` list now opens no menu either; with both set it replaces the W and H menu of `size_units`, and
+  `unit_picked` reports no W or H pick.
+- `TransformFields::pixels_per_inch` sets the resolution a length typed in another unit converts through. Without it the
+  X ruler's unit still implies it, which is 72 for a ruler in pixels.
 
 ### craft-draw: a placement menu for Free Transform, and a menu that opens upward
 
@@ -896,6 +1052,18 @@ even when the embedding binary disables defaults.
   (storytold/photocraft#12810). `takes_smart_filters(to)` stays, and the default of `accepts_filter_drop` asks it.
 - Smart Filter rows released on the top half of their own layer's row now stay on that layer. That half means the gap
   above the row, which handed them to the layer above when it took them.
+
+### craft-layers: the app rules on where a layer move lands
+
+- New `LayerTree::accepts_layer_move(movement)`, given the `LayerMove` a drop of layers would report: the target layer
+  and the side of it. Its default takes every move, so existing apps are unchanged. `accepts_drop` gets a position among
+  the displayed rows, which counts open groups' layers and effects rows; an app that keeps a layer in place, such as a
+  Background at the bottom, asks here instead. A refused move shows no marker and no canvas preview and reports no drop;
+  the stacking commands (`LayersPanelCommands::event`) make none either (storytold/photocraft#27083).
+- The stacking commands name a place as a drag does (`LayerMove`): `Into` a group at its first slot, `After` a
+  layer whose effects or Smart Filter rows show above the place, else `Before` the next sibling, else `After` the last
+  one. They used to report `After` the layer passed on the way down.
+- `LayerPosition` is `PlainData`.
 
 ### craft-layers: an app's hint on a layer row's lock
 
@@ -1758,6 +1926,14 @@ Breaking (migrate as shown):
 - `Mesh::validate` adds a submesh's start and count as `u64`, so on 32-bit targets such as
   `wasm32` a range whose sum overflows `usize` is reported as out of range instead of
   overflowing. The remaps rely on this check.
+
+### craft-behavior, craft-ui-canvas, craft-draw: a guide drawn across one board pulls only there
+
+- `SnapTarget::pulls_within` limits where along its line a target pulls, also with `SnapTargets::reach_past_spans`. A
+  guide drawn across one artboard sets it and leaves alone what lies outside that board.
+- `Snap::apply_point` and `Snap::apply_at` snap a point, or a coordinate whose extent on the other axis is known, with
+  that limit. The tools' `ToolContext::snap` and `snap_to`, the ruler's zero point, the gradient, connector and object
+  handles, and the slice and artboard drags use them. Targets without the limit pull as before.
 
 ## v0.1.0 — 2026-10-12
 

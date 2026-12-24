@@ -9,7 +9,8 @@ use craft_behavior::MotionMode;
 use craft_i18n::CalendarDate;
 use craft_i18n::Direction;
 use craft_theme::{
-    AppSizes, Appearance, ComponentSet, Contrast, ContrastChoice, Mode, ModeChoice, MotionChoice, Size, SystemAppearance, TextSize, ThemeDef, ThemeId,
+    AppSizes, Appearance, ComponentSet, Contrast, ContrastChoice, Mode, ModeChoice, MotionChoice, Size, SystemAppearance, TextSize, ThemeDef,
+    ThemeId, Variants,
 };
 use egui::Context;
 use std::sync::{Arc, LazyLock};
@@ -299,16 +300,25 @@ impl RootEnv {
     /// The mode the root's theme actually shows on `ctx`: the resolved mode clamped to the theme's supported
     /// variants (for example, `Mode::Light` for a light-only theme even when dark mode is requested).
     pub(crate) fn effective_mode(&self, ctx: &Context) -> Mode {
-        let wanted = self.resolved(ctx).mode;
+        self.variants().mode_for(self.resolved(ctx).mode)
+    }
+
+    /// Whether the theme shows the OS's mode whichever it is: the mode choice is `System` and the theme has both modes.
+    pub(crate) fn shows_system_mode(&self) -> bool {
+        self.mode == ModeChoice::System && self.variants() == Variants::Both
+    }
+
+    /// The modes the root's theme has.
+    fn variants(&self) -> Variants {
         if let Some(def) = &self.theme_def {
-            return def.variants.mode_for(wanted);
+            return def.variants;
         }
         let themes = craft_theme::builtins();
         let theme = [self.theme.as_str(), craft_theme::SUITE_DEFAULT]
             .into_iter()
             .find_map(|id| themes.iter().find(|theme| theme.id.as_str() == id))
             .unwrap_or(&themes[0]);
-        theme.variants.mode_for(wanted)
+        theme.variants
     }
 
     /// What the choices resolve to when the OS reports `system`.

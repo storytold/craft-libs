@@ -205,6 +205,8 @@ pub struct OpenEntry {
     pub(crate) among_windows: bool,
     /// The layer can also show in a window above the palettes (`windows::lift_layer`).
     pub(crate) liftable: bool,
+    /// The layer fills its window, or the region it is contained in, whatever its content covers.
+    pub(crate) full_window: bool,
 }
 
 /// A replay moves the entry's screen rects with its record; the rest stays.
@@ -262,6 +264,7 @@ impl OpenEntry {
             dialog: None,
             among_windows: false,
             liftable: false,
+            full_window: false,
         }
     }
 
@@ -580,6 +583,16 @@ pub(crate) fn modals_and_popups(ctx: &Context) -> ModalsAndPopups {
         let modals = live().filter(|entry| entry.rank.is_modal()).map(|entry| (entry.id, entry.liftable.then_some(entry.rect)));
         let popups = live().filter(|entry| entry.rank == Rank::Popup).map(|entry| (entry.id, entry.rect));
         ModalsAndPopups { modals: modals.collect(), popups: popups.collect() }
+    })
+}
+
+/// The modals the running pass has shown, each with its id and the screen rect it covers, for the end of the pass. One
+/// that fills the window has no rect.
+pub(crate) fn modal_rects(ctx: &Context) -> Vec<(Id, Option<Rect>)> {
+    let covers = |entry: &OpenEntry| if entry.full_window { entry.region } else { Some(entry.rect) };
+    with_pass(ctx, |pass| {
+        let modals = pass.current.iter().filter(|entry| !entry.exiting && entry.rank.is_modal());
+        modals.map(|entry| (entry.id, covers(entry))).collect()
     })
 }
 
