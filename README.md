@@ -531,7 +531,7 @@ See the [release notes](CHANGELOG.md) for included functionality and known limit
   samples. Sizes are bounded by `Limits`. From MaterialCraft.
 - [`craft-timeline`](crates/timeline/README.md): timelines: exact media time, frame rates,
   timecode, the playback clock, a frame cache and frame server, and editorial interchange (ALE,
-  CMX 3600 EDL, Final Cut Pro 7 XML, FCPXML, OpenTimelineIO), all egui-free; the timeline panel,
+  CMX 3600 EDL, Final Cut Pro 7 XML, FCPXML, OpenTimelineIO, Kdenlive projects), all egui-free; the timeline panel,
   ruler, clips, keyframe lanes, graph editor, transport, timecode fields, preview, overview and
   render queue (`ui` feature).
 - [`craft-metadata`](crates/metadata/README.md): photo metadata, from LightCraft: EXIF (read and write,

@@ -14,6 +14,8 @@ pub(crate) mod grid;
 pub(crate) mod header_layout;
 pub(crate) mod lanes;
 #[cfg(all(feature = "xml", feature = "otio"))]
+pub(crate) mod mlt;
+#[cfg(all(feature = "xml", feature = "otio"))]
 pub(crate) mod otio;
 pub(crate) mod panel;
 pub(crate) mod point_markers;

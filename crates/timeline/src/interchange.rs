@@ -935,10 +935,12 @@ pub enum Format {
     Aaf,
     /// OMF Interchange 2.0 (Bento container).
     Omf,
+    /// MLT XML: Kdenlive projects. Read, not written.
+    Mlt,
 }
 
 impl Format {
-    pub const ALL: [Format; 6] = [Format::Edl, Format::Fcp7Xml, Format::Fcpxml, Format::Otio, Format::Aaf, Format::Omf];
+    pub const ALL: [Format; 7] = [Format::Edl, Format::Fcp7Xml, Format::Fcpxml, Format::Otio, Format::Aaf, Format::Omf, Format::Mlt];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -948,6 +950,7 @@ impl Format {
             Format::Otio => "OpenTimelineIO",
             Format::Aaf => "AAF",
             Format::Omf => "OMF",
+            Format::Mlt => "Kdenlive (MLT XML)",
         }
     }
 
@@ -960,6 +963,7 @@ impl Format {
             Format::Otio => "otio",
             Format::Aaf => "aaf",
             Format::Omf => "omf",
+            Format::Mlt => "kdenlive",
         }
     }
 
@@ -973,6 +977,7 @@ impl Format {
             "otio" => Some(Format::Otio),
             "aaf" => Some(Format::Aaf),
             "omf" | "omfi" => Some(Format::Omf),
+            "kdenlive" | "mlt" => Some(Format::Mlt),
             _ => None,
         }
     }
@@ -1064,19 +1069,23 @@ impl FcpxmlVersion {
     }
 }
 
-/// Sniff which text format (EDL, xmeml, FCPXML, OTIO) a document is from its bytes, using the file
+/// Sniff which text format (EDL, xmeml, FCPXML, MLT XML, OTIO) a document is from its bytes, using the file
 /// extension as a hint. The binary formats (AAF, OMF) have their own sniffers; try those first.
 pub fn detect_text(bytes: &[u8], extension: Option<&str>) -> Option<Format> {
     let head = String::from_utf8_lossy(bytes.get(..bytes.len().min(4096)).unwrap_or_default());
     let head = head.trim_start_matches('\u{feff}').trim_start();
     if head.starts_with('<') {
+        // The root element first: an MLT document can mention `<xmeml` or `<fcpxml` in a comment.
+        if root_element(head) == Some("mlt") {
+            return Some(Format::Mlt);
+        }
         if head.contains("<xmeml") {
             return Some(Format::Fcp7Xml);
         }
         if head.contains("<fcpxml") {
             return Some(Format::Fcpxml);
         }
-        return extension.and_then(Format::from_extension).filter(|f| matches!(f, Format::Fcp7Xml | Format::Fcpxml));
+        return extension.and_then(Format::from_extension).filter(|f| matches!(f, Format::Fcp7Xml | Format::Fcpxml | Format::Mlt));
     }
     if head.starts_with('{') {
         if head.contains("\"OTIO_SCHEMA\"") {
@@ -1088,6 +1097,26 @@ pub fn detect_text(bytes: &[u8], extension: Option<&str>) -> Option<Format> {
         return Some(Format::Edl);
     }
     extension.and_then(Format::from_extension).filter(|f| *f == Format::Edl)
+}
+
+/// The name of the first element of an XML document's start, past its declaration, processing
+/// instructions, comments and document type. `None` if `head` ends first.
+fn root_element(head: &str) -> Option<&str> {
+    let mut rest = head;
+    loop {
+        rest = rest.trim_start();
+        let end = if rest.starts_with("<?") {
+            "?>"
+        } else if rest.starts_with("<!--") {
+            "-->"
+        } else if rest.starts_with("<!") {
+            ">"
+        } else {
+            let (name, _) = rest.strip_prefix('<')?.split_once(|c: char| c.is_whitespace() || c == '>' || c == '/')?;
+            return Some(name);
+        };
+        rest = rest.split_once(end)?.1;
+    }
 }
 
 /// The text of a document: UTF-8 (with or without a byte order mark), else Latin-1 (old EDLs).
@@ -1117,6 +1146,11 @@ pub(crate) mod tests {
         assert_eq!(detect_text(b"hello", Some("edl")), Some(Format::Edl));
         assert_eq!(detect_text(b"hello", Some("aaf")), None);
         assert_eq!(detect_text(b"", None), None);
+        // The root element makes an MLT document, whatever a comment before it or its name's start says.
+        assert_eq!(detect_text(b"<?xml version='1.0'?>\n<!DOCTYPE mlt>\n<!-- not <xmeml> or <fcpxml> -->\n<mlt>\n</mlt>", None), Some(Format::Mlt));
+        assert_eq!(detect_text(b"<!-- <mlt> --><other/>", None), None);
+        assert_eq!(detect_text(b"<mltfoo/>", None), None);
+        assert_eq!(detect_text(b"<!-- unclosed", Some("mlt")), Some(Format::Mlt));
         for f in Format::ALL {
             assert_eq!(Format::from_extension(f.extension()), Some(f), "{}", f.name());
         }

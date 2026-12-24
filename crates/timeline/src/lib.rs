@@ -19,6 +19,7 @@
 //! - [`edl`]: CMX 3600 edit decision lists.
 //! - `fcp7` (feature `xml`): Final Cut Pro 7 XML (`xmeml`).
 //! - `fcpxml` (feature `xml`): FCPXML 1.9–1.11.
+//! - `mlt` (feature `xml`): MLT XML, the projects of Kdenlive. Read only.
 //! - `otio` (feature `otio`): OpenTimelineIO JSON.
 //!
 //! The interchange modules do no file I/O: documents are text or bytes, and media references are
@@ -40,6 +41,8 @@ pub mod fx;
 pub mod grid;
 pub mod interchange;
 pub mod markers;
+#[cfg(feature = "xml")]
+pub mod mlt;
 pub mod model;
 #[cfg(feature = "otio")]
 pub mod otio;

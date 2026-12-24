@@ -23,8 +23,9 @@ default = []
 ui = ["dep:craft-behavior", "dep:craft-host", "dep:craft-keymap", "dep:craft-theme", "dep:craft-ui", "dep:egui"]
 # The stories and the integration tests (`tests/it`).
 screen-testing = ["ui", "craft-ui/testing"]
-# Final Cut Pro 7 XML and FCPXML (`interchange` formats), read with craft-xml's bounded parser.
-xml = ["dep:craft-xml"]
+# Final Cut Pro 7 XML, FCPXML and MLT XML (`interchange` formats), read with craft-xml's bounded parser;
+# serde_json counts the guides and markers a Kdenlive project keeps as JSON in its properties.
+xml = ["dep:craft-xml", "dep:serde_json"]
 # OpenTimelineIO JSON, with serde_json.
 otio = ["dep:serde_json"]
 
