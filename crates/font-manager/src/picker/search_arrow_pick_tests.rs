@@ -141,6 +141,24 @@ fn a_page_key_alone_leaves_enter_on_the_typed_family() {
     assert_eq!(seen.borrow().picks, [rows[0].clone()], "Up goes on from the row the Page key reached");
 }
 
+/// A slow pass can hold several keys: they count as they do one by one.
+#[trial]
+fn keys_in_one_pass_count_as_they_do_one_by_one() {
+    for keys in [[Key::PageDown, Key::ArrowUp], [Key::ArrowDown, Key::PageDown], [Key::ArrowDown, Key::ArrowDown]] {
+        let (mut one_by_one, expected) = search("inter");
+        press(&mut one_by_one, &keys);
+        press(&mut one_by_one, &[Key::Enter]);
+
+        let (mut fx, seen) = search("inter");
+        let pressed = |key| Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE };
+        fx.frame(keys.map(pressed).to_vec());
+        fx.settle();
+        press(&mut fx, &[Key::Enter]);
+        assert!(seen.borrow().picks.iter().any(|(_, style)| style.is_some()), "{keys:?} picks a style");
+        assert_eq!(seen.borrow().picks, expected.borrow().picks, "{keys:?}");
+    }
+}
+
 #[trial]
 fn escape_after_an_arrow_picks_nothing() {
     let (mut fx, seen) = search("inter");

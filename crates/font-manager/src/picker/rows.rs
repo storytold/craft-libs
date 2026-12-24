@@ -1241,18 +1241,22 @@ impl SearchLead {
         if of == stamp { lead } else { Self::First }
     }
 
-    /// Reads the move the list `id` gets in this pass, ahead of the list: a lead on the only row stays where it is and
-    /// reports no move. True when the move enters the results: the first one is highlighted before any key, so the first
-    /// Down selects that row instead of the one after it.
+    /// Reads the moves the list `id` gets in this pass, ahead of the list: a lead on the only row stays where it is and
+    /// reports no move. True when the first move enters the results: the first one is highlighted before any key, so the
+    /// first Down selects that row instead of the one after it.
     fn step(&mut self, ctx: &egui::Context, id: egui::Id) -> bool {
-        let Some((step, _)) = intents_of(ctx, Some(id), false).take_move() else { return false };
-        let first = *self == Self::First;
-        if matches!(step, NavMove::Up | NavMove::Down) {
-            *self = Self::Arrows;
-        } else if first {
-            *self = Self::Moved;
+        let mut enters = false;
+        // A slow pass can hold several keys, and the list acts on each. The intents are a copy: the list still gets them.
+        let mut intents = intents_of(ctx, Some(id), false);
+        while let Some((step, _)) = intents.take_move() {
+            enters |= *self == Self::First && step == NavMove::Down;
+            if matches!(step, NavMove::Up | NavMove::Down) {
+                *self = Self::Arrows;
+            } else if *self == Self::First {
+                *self = Self::Moved;
+            }
         }
-        first && step == NavMove::Down
+        enters
     }
 
     /// The lead to keep for the next pass: a list that is no longer `open` starts over.
