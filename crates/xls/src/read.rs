@@ -100,11 +100,13 @@ struct Budget {
     records: usize,
     /// A shared formula's text was refused: no later shared formula, in any sheet, is expanded.
     shared_text_spent: bool,
+    /// Ranges the kept conditional formats hold in all.
+    condition_ranges: usize,
 }
 
 impl Budget {
     fn new(limits: Limits) -> Self {
-        Budget { limits, cells: 0, text: 0, records: 0, shared_text_spent: false }
+        Budget { limits, cells: 0, text: 0, records: 0, shared_text_spent: false, condition_ranges: 0 }
     }
     fn record(&mut self) -> Result<(), Error> {
         self.records = self.records.saturating_add(1);
@@ -136,6 +138,19 @@ impl Budget {
     fn try_shared_text(&mut self, len: usize) -> bool {
         self.shared_text_spent = self.shared_text_spent || !self.try_text(len);
         !self.shared_text_spent
+    }
+    /// Whether a conditional format may hold `len` more ranges, which are charged if so.
+    fn try_condition_ranges(&mut self, len: usize) -> bool {
+        let total = self.condition_ranges.saturating_add(len);
+        let fits = total <= cond::MAX_KEPT_RANGES;
+        if fits {
+            self.condition_ranges = total;
+        }
+        fits
+    }
+    /// Releases `len` ranges charged by a sheet that is discarded before it is kept.
+    fn release_condition_ranges(&mut self, len: usize) {
+        self.condition_ranges = self.condition_ranges.saturating_sub(len);
     }
     fn text(&mut self, len: usize) -> Result<(), Error> {
         self.text = self.text.saturating_add(len);
@@ -683,7 +698,10 @@ fn worksheet<'g>(
                 continue;
             }
             _ if depth > 1 => continue,
-            WSBOOL if rec.parts.first().and_then(|p| p.first()).is_some_and(|b| b & WSBOOL_DIALOG != 0) => return Ok(None),
+            WSBOOL if rec.parts.first().and_then(|p| p.first()).is_some_and(|b| b & WSBOOL_DIALOG != 0) => {
+                budget.release_condition_ranges(st.sheet.conditional_formats.iter().map(|cf| cf.ranges.len()).sum());
+                return Ok(None);
+            }
             _ => {}
         }
         sheet_record(&rec, &mut st, budget, report)?;
@@ -903,7 +921,7 @@ fn sheet_record(rec: &Record<'_>, st: &mut SheetState<'_>, budget: &mut Budget, 
                 report.warn(Warning::ConditionalFormattingSkipped);
             }
         },
-        0x01B1 if conditional_format(&mut c, st).is_none() => report.warn(Warning::ConditionalFormattingSkipped),
+        0x01B1 if conditional_format(&mut c, st, budget).is_none() => report.warn(Warning::ConditionalFormattingSkipped),
         0x01B1 => {}
         0x0879 => report.warn(Warning::ConditionalFormatting12),
         // A short DVal starts no rules.
@@ -985,7 +1003,7 @@ fn keep_drawing(buf: &mut Vec<u8>, bytes: &[u8], cap: usize) {
 }
 
 /// One CF record of the current CondFmt; `None` when it is not kept.
-fn conditional_format(c: &mut Cursor<'_, '_>, st: &mut SheetState<'_>) -> Option<()> {
+fn conditional_format(c: &mut Cursor<'_, '_>, st: &mut SheetState<'_>, budget: &mut Budget) -> Option<()> {
     let g = st.g;
     let rule = cond::cf(c, &st.palette, |ifmt| g.formats.get(&ifmt).cloned()).ok()?;
     let (base, ranges) = st.cf.as_ref()?;
@@ -1000,6 +1018,10 @@ fn conditional_format(c: &mut Cursor<'_, '_>, st: &mut SheetState<'_>) -> Option
         (2, _) => ConditionRule::Expression { formula: formula(&rule.rgce1)? },
         _ => return None,
     };
+    // Every rule of a CondFmt gets its own copy of the ranges.
+    if !budget.try_condition_ranges(ranges.len()) {
+        return None;
+    }
     st.sheet.conditional_formats.push(ConditionalFormat { ranges: ranges.clone(), rule: rule_kind, format: rule.format });
     Some(())
 }

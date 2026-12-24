@@ -12,6 +12,9 @@ use crate::styles::{border_style, color, pattern};
 
 /// Ranges one CondFmt record lists at most.
 pub(crate) const MAX_CF_RANGES: usize = 4096;
+/// Ranges the conditional formats of a workbook hold in all, counting a CondFmt's ranges once for each of its rules; the
+/// rules past it are skipped with a warning.
+pub(crate) const MAX_KEPT_RANGES: usize = 1 << 20;
 /// Conditional formats kept per sheet; more are skipped with a warning.
 pub(crate) const MAX_RULES: usize = 65_536;
 

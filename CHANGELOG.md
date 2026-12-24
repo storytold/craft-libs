@@ -4,6 +4,10 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-xls: Conditional formats no longer multiply a small file's range list
+
+- A workbook's conditional formats hold at most 1,048,576 ranges in all, counting a range list once for each rule that uses it. The rules past that are skipped with `Warning::ConditionalFormattingSkipped`. A 1 MB file could take about 4 GB to open.
+
 ### craft-dialogs: a file dialog that can't be used no longer asks for Linux packages on macOS and Windows
 
 - `UnavailableWords::sentence` names the packages to install (xdg-desktop-portal, libdbus, zenity) only on Linux and the

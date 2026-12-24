@@ -7,12 +7,34 @@ use super::common;
 use common::*;
 use craft_xls::{ClientAnchor, Color, ConditionRule, DxfFill, Operator, Pattern, Range, Workbook};
 
-fn book(globals_extra: &[u8], sheet_records: &[u8]) -> (Workbook, Report) {
+fn book_sheets(globals_extra: &[u8], sheets: &[&[u8]]) -> (Workbook, Report) {
     let xf = rec(0x00E0, &cat(&[&u16s(&[0, 0, 0]), &[0; 14]]));
-    let globals = |pos: u32| cat(&[&bof(0x0005), &xf, globals_extra, &rec(0x0085, &cat(&[&pos.to_le_bytes(), &[0, 0, 6, 0], b"Sheet1"])), &eof()]);
-    let sheet = cat(&[&bof(0x0010), sheet_records, &eof()]);
-    let stream = cat(&[&globals(globals(0).len() as u32), &sheet]);
+    let boundsheet = |pos: u32, name: &str| rec(0x0085, &cat(&[&pos.to_le_bytes(), &[0, 0, name.len() as u8, 0], name.as_bytes()]));
+    let names: Vec<String> = (1..=sheets.len()).map(|i| format!("Sheet{i}")).collect();
+    let bodies: Vec<Vec<u8>> = sheets.iter().map(|records| cat(&[&bof(0x0010), records, &eof()])).collect();
+    let globals = |positions: &[u32]| {
+        let mut g = cat(&[&bof(0x0005), &xf, globals_extra]);
+        for (&pos, name) in positions.iter().zip(&names) {
+            g.extend(boundsheet(pos, name));
+        }
+        g.extend(eof());
+        g
+    };
+    let mut pos = globals(&vec![0; sheets.len()]).len() as u32;
+    let mut positions = Vec::with_capacity(sheets.len());
+    for body in &bodies {
+        positions.push(pos);
+        pos += body.len() as u32;
+    }
+    let mut stream = globals(&positions);
+    for body in &bodies {
+        stream.extend(body);
+    }
     read_xls(&compound("Workbook", &stream)).unwrap()
+}
+
+fn book(globals_extra: &[u8], sheet_records: &[u8]) -> (Workbook, Report) {
+    book_sheets(globals_extra, &[sheet_records])
 }
 
 fn wide(s: &str) -> Vec<u8> {
@@ -161,6 +183,45 @@ fn unreadable_conditional_formats_are_skipped() {
     assert_eq!(wb.sheets[0].conditional_formats.len(), 1);
     assert!(report.warnings.iter().any(|w| w.contains("conditional formatting rules could not be read")), "{:?}", report.warnings);
     assert!(report.warnings.iter().any(|w| w.contains("data bars")), "{:?}", report.warnings);
+}
+
+/// Each rule keeps a copy of its CondFmt's ranges, so a small file must not repeat a long list without end. The rules
+/// that fit are kept with every range, the cap is shared across sheets, and the skipped ones are reported.
+#[test]
+fn many_rules_over_a_long_range_list_do_not_multiply_without_end() {
+    const CAP: usize = 1 << 20;
+    let list: Vec<[u16; 4]> = (0..1000).map(|row| [row, row, 0, 0]).collect();
+    let rule = cf(2, 0, &relative(), &cat(&[&0u32.to_le_bytes(), &[0, 0]]));
+    let cond = condfmt([0, 999, 0, 0], &list);
+    let first = cat(&[&cond, &rule.repeat(600)]);
+    let second = cat(&[&cond, &rule.repeat(9_400)]);
+    let (wb, report) = book_sheets(&[], &[&first, &second]);
+    let s1 = &wb.sheets[0].conditional_formats;
+    let s2 = &wb.sheets[1].conditional_formats;
+    assert_eq!(s1.len(), 600);
+    assert!(!s2.is_empty() && s2.len() < 600, "second sheet shares the remaining workbook budget ({} rules kept)", s2.len());
+    assert!(s1.iter().chain(s2).all(|cf| cf.ranges.len() == list.len()), "a rule keeps all its ranges or is skipped");
+    let retained: usize = s1.iter().chain(s2).map(|cf| cf.ranges.len()).sum();
+    assert!(retained <= CAP, "{retained} ranges kept across {} rules", s1.len() + s2.len());
+    assert!(report.warnings.iter().any(|w| w.contains("conditional formatting rules could not be read")), "{:?}", report.warnings);
+}
+
+/// A dialog sheet discarded on `WsBool` frees the conditional-format range budget it used while parsing, without
+/// releasing charges from earlier kept worksheets.
+#[test]
+fn discarded_dialog_sheet_releases_its_conditional_range_budget() {
+    let list: Vec<[u16; 4]> = (0..1000).map(|row| [row, row, 0, 0]).collect();
+    let rule = cf(2, 0, &relative(), &cat(&[&0u32.to_le_bytes(), &[0, 0]]));
+    let cond = condfmt([0, 999, 0, 0], &list);
+    let first = cat(&[&cond, &rule.repeat(600)]);
+    let dialog = cat(&[&cond, &rule.repeat(448), &rec(0x0081, &[0x10, 0x00])]);
+    let second = cat(&[&cond, &rule.repeat(449)]);
+    let (wb, report) = book_sheets(&[], &[&first, &dialog, &second]);
+    assert_eq!(wb.sheets.len(), 2);
+    assert_eq!(wb.sheets[0].conditional_formats.len(), 600);
+    assert_eq!(wb.sheets[1].conditional_formats.len(), 448, "{:?}", report.warnings);
+    assert!(report.warnings.iter().any(|w| w.contains("dialog sheets")), "{:?}", report.warnings);
+    assert!(report.warnings.iter().any(|w| w.contains("conditional formatting rules could not be read")), "{:?}", report.warnings);
 }
 
 fn od(vi: u16, ty: u16, body: &[u8]) -> Vec<u8> {
