@@ -80,7 +80,7 @@ pub fn content(texts: &[SheetText], font: &str) -> String {
     if lines.is_empty() {
         return String::new();
     }
-    let mut out = String::from("q 0 g\n");
+    let mut out = String::from("q 0 g 0 Tc 0 Tw 100 Tz 0 Tr 0 Ts\n");
     for t in lines {
         out.push_str(&format!("BT /{font} {} Tf {} {} Td ({}) Tj ET\n", number(t.size), number(t.at[0]), number(t.at[1]), literal(&t.text)));
     }
@@ -125,10 +125,18 @@ pub(crate) mod tests {
     fn lines_are_drawn_in_black_with_the_named_font() {
         let texts = [SheetText::new([40.0, 772.25], 7.0, "Page 1: row 1"), SheetText::new([-0.00001, 10.5], 3.125, "(x)")];
         let ops = content(&texts, "F0");
-        assert!(ops.starts_with("q 0 g\n") && ops.ends_with("Q\n"), "saved, black, restored: {ops}");
+        assert!(ops.starts_with("q 0 g ") && ops.ends_with("Q\n"), "saved, black, text state reset, restored: {ops}");
         assert_eq!(ops.matches("BT /F0 ").count(), 2, "one text object a line: {ops}");
         assert!(ops.contains("(Page 1: row 1) Tj") && ops.contains(r"(\(x\)) Tj"), "escaped strings: {ops}");
         assert!(!ops.contains(" -0 "), "a tiny negative offset is written as zero: {ops}");
+    }
+
+    #[trial]
+    fn text_state_is_reset_before_the_first_line() {
+        let ops = content(&[SheetText::new([1.0, 2.0], 7.0, "a")], "F0");
+        let reset = ops.find("0 Tc 0 Tw 100 Tz 0 Tr 0 Ts").expect("text state reset");
+        assert!(reset < ops.find("BT ").expect("a text object"), "reset precedes the label: {ops}");
+        assert!(ops.find("q ").is_some_and(|q| q < reset), "inside the saved scope: {ops}");
     }
 
     #[trial]
