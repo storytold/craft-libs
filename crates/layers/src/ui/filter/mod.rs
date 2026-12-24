@@ -946,7 +946,8 @@ impl<'a> LayerFilterBar<'a> {
     }
 
     /// Draws the bar on one row of the available width. With a switch, a bar too narrow for that puts the type's controls
-    /// and the switch on a second line below the type select.
+    /// and the switch on a second line below the type select. A bar never wraps where the app's environment sets
+    /// [`ObjectsSearch::Fill`]: its row fills the width whatever the type, with or without a switch.
     pub fn show(self, ui: &mut Ui) -> LayerFilterOutput {
         let Self { mut filter, blend_modes, focus_name, enabled, types: offered, mut switch } = self;
         if offered.is_empty() {
