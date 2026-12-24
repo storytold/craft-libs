@@ -257,8 +257,9 @@ impl LengthCell<'_> {
     /// `empty_unit` of an empty field. Returns whether `value` or `empty_unit` changed; a typed value outside the
     /// range of `limits` is clamped and reported in the first of `alerts`; with `limits.strict_lengths`, text with the
     /// other decimal mark keeps the number in front of it and is reported in the second. With
-    /// `limits.length_by_resolution_field` only a value over the range is clamped: one under it brings back the length
-    /// from before the edit and is reported in the second. Typed text converts at `entry_ppi`.
+    /// `limits.length_by_resolution_field` only a value over the range is clamped: one under it, also the number in
+    /// front of the other decimal mark (`0,5`), brings back the length from before the edit and is reported in the
+    /// second. The range is at `entry_ppi`; typed text converts at the crop's own resolution, `lengths`'.
     #[expect(clippy::too_many_arguments, reason = "the cell's inputs")]
     fn show(
         &self,
@@ -276,7 +277,8 @@ impl LengthCell<'_> {
         // The unit a typed length is read in: the field's, or inches for a Columns field, whose bare numbers count
         // columns.
         let base = if unit == UnitKind::Columns { UnitKind::Inches } else { unit };
-        // What typed text and the range convert at. The document's resolution stays out of it, so it moves no limit.
+        // What the range converts at. The document's resolution stays out of it, so it moves no limit; typed text
+        // converts at `lengths`, as the crop does.
         let entry = Lengths { pixels_per_inch: entry_ppi, ..lengths };
         let range_in = |unit: UnitKind| limits.length_range(unit, entry.pixels_per_inch, entry.points_per_inch);
         let range = range_in(unit);
@@ -285,9 +287,10 @@ impl LengthCell<'_> {
         let mut strict_entry = false;
         let mut typed_unit = None;
         let mut alert = None;
+        let mut short = None;
         let mut picked = None;
         Field::new(self.caption.clone()).id_salt(self.salt).show(ui, |ui, _| {
-            let shown = LengthUnits::new(unit, unit, entry.pixels_per_inch);
+            let shown = LengthUnits::new(unit, unit, lengths.pixels_per_inch);
             // An options bar's field: a drag on its body selects the text, it never scrubs (photocraft#16814).
             let mut field = NumberField::length(self.caption.clone(), Bind::given(value.map(|length| length.value)), shown)
                 .range(range.clone())
@@ -298,7 +301,7 @@ impl LengthCell<'_> {
             if self.menu.is_some() {
                 // Columns are no factor of a length: a typed `2 col` is read as a count, beside the lengths in `base`.
                 // The right click is the units menu, so the field opens no edit menu of its own.
-                let reader = units.length_reader(LengthUnits::new(base, base, entry.pixels_per_inch));
+                let reader = units.length_reader(LengthUnits::new(base, base, lengths.pixels_per_inch));
                 let reader = if unit == UnitKind::Columns || lengths.columns.is_some() { units.with_columns(reader) } else { reader };
                 field = field.codec(NumberCodec::new(reader, *unit.decimals().end())).own_context_menu();
             }
@@ -314,9 +317,15 @@ impl LengthCell<'_> {
             if limits.length_by_resolution_field && field.live_out_of_range.as_ref().is_some_and(|live| live.typed < *live.range.start()) {
                 typed = None;
             }
-            if field.invalid_entry.is_some() {
+            if let Some(invalid) = field.invalid_entry {
                 strict_entry = true;
-                *invalid_entry = field.invalid_entry;
+                if limits.length_by_resolution_field && invalid.typed < *invalid.range.start() {
+                    // The number in front of the other mark is under the range (`0,5`): the field would hold it to the
+                    // least length, so it is judged below like a too short entry.
+                    short = Some(invalid);
+                } else {
+                    *invalid_entry = Some(invalid);
+                }
             }
             if let Some(entries) = self.menu {
                 let entries: Vec<Entry<UnitKind>> = entries.iter().map(|entry| entry.clone().checked(entry.value() == Some(&unit))).collect();
@@ -328,11 +337,11 @@ impl LengthCell<'_> {
         // checked here even where the field let it pass.
         let passed = typed.flatten().filter(|_| typed_unit.is_some_and(|to| to != unit) && !strict_entry);
         if limits.length_by_resolution_field
-            && let Some(mut refused) = alert.take().or_else(|| passed.map(|value| RangeAlert::new(value, value, range.clone())))
+            && let Some(mut refused) = short.or_else(|| alert.take()).or_else(|| passed.map(|value| RangeAlert::new(value, value, range.clone())))
         {
             // The typed length is judged in the unit it was typed in, which the field takes over.
             let to = typed_unit.unwrap_or(unit);
-            let entered = if to == unit || to == UnitKind::Columns { Some(refused.typed) } else { entry.convert(refused.typed, base, to) };
+            let entered = if to == unit || to == UnitKind::Columns { Some(refused.typed) } else { lengths.convert(refused.typed, base, to) };
             let entered = entered.unwrap_or(refused.typed);
             let (low, high) = range_in(to).into_inner();
             let mut word = |kept: f64, unit: UnitKind| {
@@ -351,7 +360,7 @@ impl LengthCell<'_> {
                 let worded = if unit == UnitKind::Columns { to } else { unit };
                 let kept = before.flatten().map_or(CropLength::new(*range_in(worded).start(), worded), |value| CropLength::new(value, unit));
                 // The alert's numbers are in the unit it words its range in.
-                word(entry.convert(kept.value, kept.unit, worded).unwrap_or(kept.value), worded);
+                word(lengths.convert(kept.value, kept.unit, worded).unwrap_or(kept.value), worded);
                 if worded == to {
                     refused.typed = entered;
                 }
@@ -391,7 +400,7 @@ impl LengthCell<'_> {
             // A count of columns as typed.
             Some(UnitKind::Columns) => CropLength::new(length, UnitKind::Columns),
             // The value is in the field's unit; a typed unit becomes the field's.
-            Some(to) if to != unit => entry.convert(length, base, to).map_or(CropLength::new(length, unit), |value| CropLength::new(value, to)),
+            Some(to) if to != unit => lengths.convert(length, base, to).map_or(CropLength::new(length, unit), |value| CropLength::new(value, to)),
             _ => CropLength::new(length, unit),
         });
         changed |= next != *value;

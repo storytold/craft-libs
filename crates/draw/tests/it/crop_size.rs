@@ -328,6 +328,9 @@ fn w_and_h_limits_follow_the_resolution_field() {
         ("300", Some((4.0, Inches)), "0.001", (4.0, Inches), Restored(Inches)),
         ("300", Some((100.0, Pixels)), "0", (100.0, Pixels), Restored(Pixels)),
         ("300", None, "0.001 in", (1.0, Pixels), Restored(Pixels)),
+        // The number in front of the other decimal mark is under the range: the length comes back, as with a dot.
+        ("300", Some((100.0, Pixels)), "0,5", (100.0, Pixels), Restored(Pixels)),
+        ("300", None, "0,5", (1.0, Pixels), Restored(Pixels)),
         ("", Some((100.0, Pixels)), "4500 in", (4166.667, Inches), Clamped(Inches)),
         ("", Some((100.0, Pixels)), "4000 in", (4000.0, Inches), Nothing),
         ("150", Some((100.0, Pixels)), "2500 in", (2000.0, Inches), Clamped(Inches)),
@@ -370,6 +373,25 @@ fn w_and_h_limits_follow_the_resolution_field() {
             if let ([Some(range), _], Clamped(Inches)) = (&*alerts.borrow(), told) {
                 assert!(!range.whole, "{what}: an alert in inches asks for no whole number");
             }
+        }
+    }
+}
+
+/// With the Resolution field empty, a typed expression that mixes units reads at the resolution the crop converts
+/// lengths at (the document's), not at the 72 px/in the limits stand for.
+#[trial]
+fn a_mixed_unit_expression_with_an_empty_resolution_converts_at_the_crops_resolution() {
+    let postscript = units(PointSize::PostScript);
+    let doc = document(800.0, 500.0, 300.0);
+    for (start, text, pixels) in [((100.0, UnitKind::Pixels), "+1 in", 400.0), ((100.0, UnitKind::Pixels), "2 in*2", 1200.0)] {
+        for side in [0, 1] {
+            let (mut fixture, settings, _) = alerting_bar(fields(Some(start), Some(start), "", ResolutionUnit::PixelsPerInch));
+            let field = size_fields(&fixture)[side];
+            type_into(&mut fixture, &field, text);
+            let size = settings.borrow().size.clone();
+            let target = size.target(&doc, &postscript);
+            let got = [target.width, target.height][side];
+            assert!(near(got, pixels), "{text:?} over {start:?}, side {side}: {got:?} from {size:?}");
         }
     }
 }
