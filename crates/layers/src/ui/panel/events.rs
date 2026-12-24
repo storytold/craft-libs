@@ -214,7 +214,8 @@ impl<K> LayersEvent<K> {
         Self::Activate { row, on }
     }
 
-    /// A committed rename of `row` to `text`, which the panel gives trimmed, not empty and not the unchanged name.
+    /// A committed rename of `row` to `text`, which the panel gives as typed, with its outer spaces (a name of only
+    /// spaces included), never empty and not the unchanged name.
     pub fn rename(row: LayerRowKey<K>, text: impl Into<String>) -> Self {
         Self::Rename { row, text: text.into() }
     }
