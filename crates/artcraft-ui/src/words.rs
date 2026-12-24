@@ -15,7 +15,7 @@ craft_ui::words! {
         refresh_tip: "artcraft.refreshTip" = "New credits can take a few minutes to appear.";
         buy: "artcraft.buy" = "Buy Credits on Website";
         buy_tip: template "artcraft.buyTip" = "{app} uses {name}. Credits bought in another account do not appear here.";
-        check_website: template "artcraft.checkWebsite" = "Check that the website is signed in as {name}.";
+        check_website: template "artcraft.checkWebsite" = "Before you buy, check that the website is signed in as {name}. Credits go to the account that is signed in there.";
         signed_in_as: template "artcraft.signedInAs" = "Signed in as {name}";
         sign_out_open: "artcraft.signOutOpen" = "Sign Out...";
         website: "artcraft.website" = "Open ArtCraft Website";
@@ -23,7 +23,7 @@ craft_ui::words! {
         help: "artcraft.help" = "Get Help";
         create_account: "artcraft.createAccount" = "Create Account";
         opens_browser: "artcraft.opensBrowser" = "Opens a page in your browser.";
-        invite: "artcraft.invite" = "Sign in to see your credits and use your ArtCraft account in the Craft apps.";
+        invite: "artcraft.invite" = "Sign in to use your ArtCraft account and your credits.";
         sign_in: "artcraft.signIn" = "Sign In with Browser";
         page_note: "artcraft.pageNote" = "Changes on this page happen right away. Cancel does not undo them.";
         agents_before: "artcraft.agentsBefore" = "To let AI agents use this window, see ";
@@ -36,17 +36,16 @@ craft_ui::words! {
         shared_copy: template "artcraft.sharedCopy" = "This sign-in is used only by this copy of {app}.";
         shared_folder: "artcraft.sharedFolder" = "This sign-in is shared by the Craft apps in the same portable folder.";
 
-        signed_out: "artcraft.signedOut" = "You are signed out of ArtCraft. Sign in to see your credits and make pictures.";
+        signed_out: "artcraft.signedOut" = "You were signed out of ArtCraft.";
         not_accepted: "artcraft.notAccepted" = "ArtCraft did not accept your saved sign-in. Sign in again.";
         balance_unknown: "artcraft.balanceUnknown" = "Your credit balance is not available right now.";
         /// `{time}` is a time of day.
         balance_unknown_last: template "artcraft.balanceUnknownLast" = "Your credit balance is not available right now. The last known balance was {credits} at {time}.";
         /// `{date}` and `{time}` are the day and the time of day of the reading.
         balance_unknown_dated: template "artcraft.balanceUnknownDated" = "Your credit balance is not available right now. The last known balance was {credits} on {date} at {time}.";
-        dismiss: "artcraft.dismiss" = "Dismiss credit notice";
-        other_app: template "artcraft.otherApp" = "Signed in as {name} from another Craft app.";
+        other_app: "artcraft.otherApp" = "You signed in from another Craft app.";
         use_another: "artcraft.useAnother" = "Use Another Account...";
-        locked: template "artcraft.locked" = "You are signed in as {name}, but this computer's password storage did not let {app} read the sign-in. Unlock it or allow access, then try again.";
+        locked: template "artcraft.locked" = "{app} could not open your saved sign-in. Unlock your computer's password storage, then try again.";
         sign_in_again: "artcraft.signInAgain" = "Sign In Again";
         try_again: "artcraft.tryAgain" = "Try Again";
 
@@ -97,12 +96,14 @@ craft_ui::words! {
         forget: "artcraft.forget" = "Also remove this account's descriptions and picture list from this computer";
         forget_tip: "artcraft.forgetTip" = "This does not delete picture files from the Pictures folder.";
         sign_out: "artcraft.signOut" = "Sign Out";
+        /// The title while the app signs out.
+        signing_out_title: "artcraft.signingOutTitle" = "Signing Out of ArtCraft";
         signing_out: "artcraft.signingOut" = "Signing out...";
         sign_out_unreachable: "artcraft.signOutUnreachable" = "ArtCraft could not be reached. Try again when you are online to sign out completely.";
         not_removed: "artcraft.notRemoved" = "This computer could not remove your sign-in, so it is still saved here. Unlock the password storage or allow access, then try again.";
         remove_here: "artcraft.removeHere" = "Remove from This Computer";
         /// The button under `remove_warning`, which has said what is removed and from where.
         remove_sign_in: "artcraft.removeSignIn" = "Remove Sign-In";
-        remove_warning: "artcraft.removeWarning" = "This computer will forget your sign-in, but ArtCraft will still accept it until it expires. If someone may have copied it, reset your ArtCraft password, which signs out all devices, and check the API keys in your ArtCraft account.";
+        remove_warning: "artcraft.removeWarning" = "This computer will forget your sign-in. If you think someone else has used your account, reset your ArtCraft password. That signs out every device.";
     }
 }

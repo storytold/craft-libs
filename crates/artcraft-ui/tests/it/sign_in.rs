@@ -139,6 +139,50 @@ fn a_double_click_on_try_again_does_not_cancel() {
     }
 }
 
+/// The answer to a press can put another button in the pressed one's place.
+#[trial]
+fn a_double_click_asks_for_one_thing() {
+    let not_opened = || waiting(1182, Some(WaitTrouble::BrowserDidNotOpen));
+    let stopped = SignInStage::Stopped(SignInProblem::Unreachable);
+    for (before, first, after, second, wanted) in [
+        (stopped, "Try Again", not_opened(), "Copy Link", SignInRequest::CopyLink),
+        (not_opened(), "Try Again", waiting(1182, None), "Open Page Again", SignInRequest::OpenPageAgain),
+    ] {
+        let mut rig = at(before);
+        click(&mut rig.fixture, first);
+        assert_eq!(request(&mut rig), Some(SignInRequest::TryAgain));
+        rig.with(|dialog: &mut SignInDialog| dialog.set_stage(after.clone()));
+        click(&mut rig.fixture, second);
+        assert_eq!(request(&mut rig), None, "the second click was on its way: {second}");
+        rig.wait();
+        click(&mut rig.fixture, second);
+        assert_eq!(request(&mut rig), Some(wanted));
+    }
+}
+
+/// Cancel can stand where Copy Link stood.
+#[trial]
+fn a_double_click_on_copy_link_does_not_cancel() {
+    let mut rig = at(waiting(1182, Some(WaitTrouble::BrowserDidNotOpen)));
+    click(&mut rig.fixture, "Copy Link");
+    assert_eq!(request(&mut rig), Some(SignInRequest::CopyLink));
+    rig.with(|dialog: &mut SignInDialog| dialog.set_stage(waiting(1182, None)));
+    click(&mut rig.fixture, "Cancel");
+    assert!(rig.is_open::<SignInDialog>());
+    rig.wait();
+    click(&mut rig.fixture, "Cancel");
+    assert!(matches!(rig.answer::<SignInDialog>(), Some(DialogResult::Cancel)));
+}
+
+/// When the browser did not open, copying the link is the step that goes on, so it ends the footer.
+#[trial]
+fn copy_link_is_the_last_button_of_the_footer() {
+    let rig = at(waiting(1182, Some(WaitTrouble::BrowserDidNotOpen)));
+    let [again, cancel, copy] = ["Try Again", "Cancel", "Copy Link"].map(|label| find(&rig.fixture, label).rect);
+    assert!(again.right() <= cancel.left() && cancel.right() <= copy.left(), "{again:?}, {cancel:?}, {copy:?}");
+    assert!(again.height() == cancel.height() && cancel.height() == copy.height(), "{again:?}, {cancel:?}, {copy:?}");
+}
+
 /// From the left edge of the title to the right edge of the close button beside it.
 fn width(rig: &DialogRig, title: &str) -> f32 {
     let texts = rig.fixture.texts();

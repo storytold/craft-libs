@@ -21,7 +21,8 @@ const fn room(letter: char) -> usize {
 }
 
 /// An account's name ("@mira"), made from the name the server sent, without control, bidi and other format characters.
-/// [`IdentityDialog`](crate::IdentityDialog) shows it whole; the other screens cut a very long one with an ellipsis.
+/// [`IdentityDialog`](crate::IdentityDialog) shows it whole; the other screens cut a name longer than its line with an
+/// ellipsis.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct AccountName(String);
 
@@ -38,7 +39,7 @@ impl AccountName {
         &self.0
     }
 
-    /// The name with its "@", cut when it is too long for a line of a narrow panel.
+    /// The name with its "@" for a sentence, cut when it is too long for a line of a narrow panel.
     pub(crate) fn short(&self) -> String {
         let mut taken = 0;
         let fits = self.0.chars().take_while(|letter| {

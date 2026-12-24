@@ -38,6 +38,8 @@ fn signing_out_waits_for_the_app_and_then_closes() {
     click(&mut rig.fixture, "Sign Out");
     assert!(matches!(request(&mut rig), Some(SignOutRequest::SignOut { forget: true, .. })));
     assert!(!has(&rig.fixture, "Sign Out"), "a second press cannot ask twice");
+    let titled = |rig: &DialogRig, title: &str| rig.fixture.texts().iter().any(|text| text.text == title);
+    assert!(titled(&rig, "Signing Out of ArtCraft") && !titled(&rig, "Sign out of ArtCraft?"), "the question is answered");
     rig.with(SignOutDialog::finish);
     assert!(matches!(rig.answer::<SignOutDialog>(), Some(DialogResult::Ok(()))));
 }
@@ -108,7 +110,7 @@ fn an_unreachable_artcraft_warns_before_removing_the_sign_in_here() {
     assert_eq!(focused(&rig.fixture), "Cancel");
     click(&mut rig.fixture, "Remove from This Computer");
     assert_eq!(request(&mut rig), None, "the first press only warns");
-    assert!(names(&rig.fixture).contains("ArtCraft will still accept it until it expires"));
+    assert!(names(&rig.fixture).contains("reset your ArtCraft password"));
     click(&mut rig.fixture, "Remove Sign-In");
     assert_eq!(request(&mut rig), None, "a double click does not answer the warning");
     rig.wait();

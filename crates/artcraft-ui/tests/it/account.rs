@@ -32,8 +32,23 @@ fn a_very_long_name_is_cut_on_the_page_and_stays_another_account() {
     let long = |end: &str| name(&format!("{}{end}", "a".repeat(200)));
     assert_ne!(long("b"), long("c"), "names that differ only at the end are two accounts");
     let rig = AccountRig::new(PAGE, Account::SignedIn(SignedIn::new(long("b"), Balance::Known(512))));
-    let shown = names(&rig.fixture);
-    assert!(shown.contains("aaa…") && !shown.contains(long("b").as_str()), "{shown}");
+    let texts = rig.fixture.texts();
+    let line = texts.iter().find(|painted| painted.text.starts_with("Signed in as")).expect("whose account it is");
+    assert!(line.elided && line.clip.contains_rect(line.rect), "{line:?}");
+    assert!(names(&rig.fixture).contains(long("b").as_str()), "a screen reader gets the whole name");
+}
+
+/// A name that fits its line is not cut.
+#[trial]
+fn a_name_is_whole_while_there_is_room() {
+    let long = "mirabellawatercolorandinkstudio-of-the-northern-lakes";
+    for shows in [PAGE, Shows::Row] {
+        let mut rig = AccountRig::new(shows, Account::SignedIn(SignedIn::new(name(long), Balance::Known(512))));
+        rig.fixture.room(vec2(440.0, 600.0)).settle();
+        let texts = rig.fixture.texts();
+        let line = texts.iter().find(|painted| painted.text.contains("@mira")).expect("whose account it is");
+        assert!(line.text.ends_with("northern-lakes") && !line.elided, "{line:?}");
+    }
 }
 
 #[trial]
@@ -57,8 +72,8 @@ fn the_signed_in_page_reports_each_control() {
 #[trial]
 fn the_signed_out_page_offers_signing_in_and_shows_no_notice() {
     let mut rig = AccountRig::new(PAGE, Account::SignedOut(SignedOut::ByChoice));
-    assert!(names(&rig.fixture).contains("Sign in to see your credits"));
-    assert!(!names(&rig.fixture).contains("You are signed out"), "someone who never signed in is not told they are signed out");
+    assert!(names(&rig.fixture).contains("Sign in to use your ArtCraft account"));
+    assert!(!names(&rig.fixture).contains("You were signed out"), "someone who never signed in is not told they are signed out");
     assert!(!has(&rig.fixture, "Buy Credits on Website"));
     for (label, action) in [
         ("Sign In with Browser", AccountAction::SignIn),
@@ -84,15 +99,70 @@ fn an_injected_press_is_not_reported_and_a_screen_reader_press_is() {
 }
 
 #[trial]
-fn the_line_above_buy_names_the_account_the_website_needs() {
+fn the_line_under_buy_names_the_account_the_website_needs() {
     for shows in [PAGE, Shows::Row] {
         let rig = AccountRig::new(shows, signed_in(512));
-        let check = find(&rig.fixture, "Check that the website is signed in as @mira.");
+        let texts = rig.fixture.texts();
+        let check = texts.iter().find(|painted| painted.text.contains("check that the website is signed in as @mira.")).expect("the line");
+        assert!(check.text.ends_with("Credits go to the account that is signed in there."), "it says why: {check:?}");
         let buy = find(&rig.fixture, "Buy Credits on Website");
-        assert!(above(check.rect, buy.rect), "{:?} above {:?}", check.rect, buy.rect);
+        assert!(above(buy.rect, check.rect), "{:?} above {:?}", buy.rect, check.rect);
         let description = rig.fixture.tree().description_of(buy.node).unwrap_or_default().to_owned();
         assert!(description.contains("Sample App uses @mira"), "the tip names the account too: {description:?}");
     }
+}
+
+/// The painted text that says the balance.
+fn balance(fixture: &Fixture) -> Rect {
+    let texts = fixture.texts();
+    texts.iter().find(|painted| painted.text.ends_with(" credits")).unwrap_or_else(|| panic!("no balance: {texts:?}")).rect
+}
+
+#[trial]
+fn buy_stands_at_the_end_of_the_balance_line_and_under_it_on_a_narrow_page() {
+    let mut rig = AccountRig::new(PAGE, signed_in(512));
+    for (width, one_line) in [(440.0, true), (280.0, false)] {
+        rig.fixture.room(vec2(width, 600.0)).settle();
+        let (credits, buy) = (balance(&rig.fixture), find(&rig.fixture, "Buy Credits on Website").rect);
+        let refresh = refreshes(&rig)[0].rect;
+        assert!(credits.right() <= refresh.left(), "{credits:?} before {refresh:?}");
+        if one_line {
+            assert!(credits.y_range().contains(buy.center().y) && refresh.right() <= buy.left(), "{buy:?} beside {credits:?}");
+        } else {
+            assert!(above(refresh, buy) && buy.left() <= refresh.left(), "{buy:?} under {credits:?}");
+        }
+    }
+}
+
+/// A balance of many digits stays on one line beside Refresh instead of breaking between the number and its word.
+#[trial]
+fn a_large_balance_takes_one_line_on_a_narrow_page() {
+    let mut rig = AccountRig::new(PAGE, signed_in(512));
+    rig.fixture.room(vec2(280.0, 600.0)).settle();
+    let small = balance(&rig.fixture);
+    rig.set(signed_in(1_234_567));
+    let large = balance(&rig.fixture);
+    assert!(large.height() < small.height(), "a smaller type on one line: {large:?} and {small:?}");
+    assert!(large.right() <= refreshes(&rig)[0].rect.left());
+}
+
+/// The row's first line keeps its height and the name its place when the credits give way to the notice.
+#[trial]
+fn the_rows_name_stays_in_place_without_the_credits() {
+    let mut rig = AccountRig::new(Shows::Row, signed_in(512));
+    let places = |rig: &AccountRig| (find(&rig.fixture, "@mira").rect.min, find(&rig.fixture, "Buy Credits on Website").rect.min);
+    let known = places(&rig);
+    rig.set(Account::SignedIn(mira(Balance::Unknown(None))));
+    let unknown = places(&rig);
+    assert!((known.0 - unknown.0).length() <= 0.5 && (known.1 - unknown.1).length() <= 0.5, "{known:?} and {unknown:?}");
+}
+
+/// Refresh ends where the buttons and notices of the panel end.
+#[trial]
+fn the_rows_refresh_ends_at_the_panels_edge() {
+    let rig = AccountRig::new(Shows::Row, signed_in(512));
+    let (refresh, shown) = (refreshes(&rig)[0].rect, rig.fixture.shown());
+    assert!((refresh.right() - shown.right()).abs() <= 0.5, "{refresh:?} in {shown:?}");
 }
 
 #[trial]
@@ -205,8 +275,9 @@ fn a_name_of_wide_letters_is_cut_at_the_edge_of_a_narrow_row() {
     let texts = fixture.texts();
     let shown: Vec<_> = texts.iter().filter(|painted| painted.text.contains("@WWW")).collect();
     assert_eq!(shown.len(), 2, "the name, and the line that says which account the website needs: {texts:?}");
+    assert!(shown[0].elided, "{:?}", shown[0]);
+    assert!(shown[1].text.contains("W… Credits"), "one ellipsis ends the name and no period follows: {:?}", shown[1]);
     for painted in shown {
-        assert!(painted.text.ends_with("W…"), "one ellipsis ends it and no period follows: {painted:?}");
         assert!(painted.rect.right() <= 260.0 && painted.clip.contains_rect(painted.rect), "{painted:?}");
     }
     assert!(has(&fixture, "512 credits") && has(&fixture, "Refresh"), "{}", names(&fixture));

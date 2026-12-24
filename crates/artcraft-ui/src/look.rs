@@ -22,14 +22,17 @@ pub(crate) fn body(ui: &mut Ui, mut content: impl FnMut(&mut Ui)) {
     Stack::new().sizing(sizing).gap(Gap::Section).id_salt("body").show(ui, |ui, _| content(ui));
 }
 
-/// The sunken plate a screen's large value stands on: the code, the account, the credits.
-pub(crate) fn plate(ui: &mut Ui, mut content: impl FnMut(&mut Ui)) {
-    Stack::new().fill_width().surface(SurfaceKind::Sunken).pad(Pad::Roomy).gap(Gap::Stack).id_salt("plate").show(ui, |ui, _| content(ui));
+/// The sunken plate a screen's large value stands on: the code, the account, the credits. Without a `value` its content
+/// stands on the page, and its controls keep the focus when the plate comes and goes.
+pub(crate) fn plate(ui: &mut Ui, value: bool, mut content: impl FnMut(&mut Ui)) {
+    let stack = Stack::new().fill_width().gap(Gap::Stack).id_salt("plate");
+    let stack = if value { stack.surface(SurfaceKind::Sunken).pad(Pad::Roomy) } else { stack };
+    stack.show(ui, |ui, _| content(ui));
 }
 
 /// A plate with its value in the middle.
 pub(crate) fn centered_plate(ui: &mut Ui, mut content: impl FnMut(&mut Ui)) {
-    plate(ui, |ui| {
+    plate(ui, true, |ui| {
         Row::new().fill_width().align(RowAlign::Center).show(ui, |ui, _| content(ui));
     });
 }

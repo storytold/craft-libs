@@ -2,9 +2,11 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use craft_artcraft_ui::{Account, AccountAction, AccountNotices, AccountPage, Balance, Installation, LastBalance, SignOutDialog, SignedOut};
-use craft_i18n::{CalendarDate, DateTime};
+use craft_host::{AppInfo, Host};
+use craft_i18n::{CalendarDate, DateTime, Digits, I18n, Region};
 use craft_ui::contract::Role;
 use craft_ui::dialog::DialogHost;
 use craft_ui::testing::access::focused_key;
@@ -16,8 +18,8 @@ use crate::support::{APP, AccountRig, Shows, click, find, focused, has, inject_c
 
 const PAGE: Shows = Shows::Page(Installation::Shared);
 const UNKNOWN: &str = "Your credit balance is not available right now.";
-const SIGNED_OUT: &str = "You are signed out of ArtCraft. Sign in to see your credits and make pictures.";
-const LOCKED: &str = "You are signed in as @mira, but this computer's password storage did not let Sample App read the sign-in. Unlock it or allow access, then try again.";
+const SIGNED_OUT: &str = "You were signed out of ArtCraft.";
+const LOCKED: &str = "Sample App could not open your saved sign-in. Unlock your computer's password storage, then try again.";
 
 fn known(credits: u64) -> Account {
     Account::SignedIn(mira(Balance::Known(credits)))
@@ -54,10 +56,22 @@ fn the_last_known_balance_is_given_with_its_time() {
     let mut rig = AccountRig::new(PAGE, last(day(14)));
     let all = names(&rig.fixture);
     assert!(all.contains("The last known balance was 512 credits at 10:42"), "{all}");
-    assert!(!has(&rig.fixture, "Dismiss credit notice"), "it stands until a reading succeeds");
+    assert!(!has(&rig.fixture, "Dismiss"), "it stands until a reading succeeds");
     rig.set(last(day(16)));
     let all = names(&rig.fixture);
     assert!(all.contains("512 credits on Dec 14, 2026 at 10:42"), "a reading of another day has its date: {all}");
+}
+
+/// The time follows the person's region: Germany has 24 hours and no PM.
+#[trial]
+fn the_time_of_the_last_balance_follows_the_region() {
+    let today = CalendarDate::new(2026, 12, 14).expect("a day");
+    let at = DateTime { date: today, hour: 22, minute: 42, second: 0 };
+    let mut rig = AccountRig::new(PAGE, Account::SignedIn(mira(Balance::Unknown(Some(LastBalance::new(512, at, today))))));
+    let i18n = I18n::from_owned([("de".to_owned(), String::new(), String::new())], &["de"]).0;
+    i18n.set_region(&Region::from_tag("de-DE"), Digits::Locale);
+    rig.fixture.host(Arc::new(Host::builder(AppInfo { id: "trial", name: "Trial", version: "0" }).i18n(Arc::new(i18n)).build())).settle();
+    assert!(names(&rig.fixture).contains("512 credits at 22:42."), "{}", names(&rig.fixture));
 }
 
 #[trial]
@@ -66,7 +80,7 @@ fn the_signed_out_notice_is_dismissed_until_the_person_signs_in_again() {
     assert_eq!(count(&said(&rig.fixture), SIGNED_OUT), 1);
     click(&mut rig.fixture, "Sign In with Browser");
     assert_eq!(rig.asked(), [AccountAction::SignIn]);
-    click(&mut rig.fixture, "Dismiss credit notice");
+    click(&mut rig.fixture, "Dismiss");
     assert!(!names(&rig.fixture).contains(SIGNED_OUT));
     assert!(rig.asked().is_empty(), "dismissing asks the app for nothing");
     rig.set(known(512));
@@ -90,18 +104,18 @@ fn locked_storage_stands_in_place_of_the_invitation() {
     click(&mut rig.fixture, "Try Again");
     click(&mut rig.fixture, "Sign In Again");
     assert_eq!(rig.asked(), [AccountAction::TryAgain, AccountAction::SignIn]);
-    click(&mut rig.fixture, "Close");
+    click(&mut rig.fixture, "Dismiss");
     assert!(rig.asked().is_empty());
-    assert!(!names(&rig.fixture).contains(LOCKED) && has(&rig.fixture, "Sign In with Browser"), "closing it shows the signed-out page");
+    assert!(!names(&rig.fixture).contains(LOCKED) && has(&rig.fixture, "Sign In with Browser"), "dismissing it shows the signed-out page");
 }
 
 #[trial]
-fn a_sign_in_from_another_app_is_named_once_and_offers_another_account() {
+fn a_sign_in_from_another_app_is_said_once_and_offers_another_account() {
     let mut rig = AccountRig::new(PAGE, Account::SignedIn(mira(Balance::Known(512)).from_other_app(true)));
-    assert_eq!(count(&said(&rig.fixture), "Signed in as @mira from another Craft app."), 1);
+    assert_eq!(count(&said(&rig.fixture), "You signed in from another Craft app."), 1);
     click(&mut rig.fixture, "Use Another Account...");
     assert_eq!(rig.asked(), [AccountAction::UseAnother]);
-    click(&mut rig.fixture, "Dismiss credit notice");
+    click(&mut rig.fixture, "Dismiss");
     assert!(!has(&rig.fixture, "Use Another Account..."));
     let noor = craft_artcraft_ui::SignedIn::new(name("noor"), Balance::Known(3)).from_other_app(true);
     rig.set(Account::SignedIn(noor));
@@ -137,7 +151,7 @@ fn a_notice_takes_no_focus_and_leaves_its_focus_to_refresh() {
     press_by_keyboard(&mut rig.fixture, "Buy Credits on Website");
     rig.set(Account::SignedIn(mira(Balance::Known(512)).from_other_app(true)));
     assert_eq!(focused(&rig.fixture), "Buy Credits on Website", "a new notice leaves the focus where it is");
-    press_by_keyboard(&mut rig.fixture, "Dismiss credit notice");
+    press_by_keyboard(&mut rig.fixture, "Dismiss");
     rig.fixture.idle(2).settle();
     assert_eq!(focused(&rig.fixture), "Refresh");
 }
@@ -197,12 +211,12 @@ fn a_reading_that_fails_leaves_the_focus_of_refresh_to_the_notice() {
 #[trial]
 fn a_signed_out_notice_leaves_its_focus_to_signing_in() {
     let mut rig = AccountRig::new(PAGE, Account::Locked(name("mira")));
-    press_by_keyboard(&mut rig.fixture, "Close");
+    press_by_keyboard(&mut rig.fixture, "Dismiss");
     rig.fixture.idle(2).settle();
     assert_eq!(focused(&rig.fixture), "Sign In with Browser");
 
     let mut row = AccountRig::new(Shows::Row, Account::Locked(name("mira")));
-    press_by_keyboard(&mut row.fixture, "Close");
+    press_by_keyboard(&mut row.fixture, "Dismiss");
     row.fixture.idle(2).settle();
     assert!(row.focus_lost.get(), "a row without Refresh tells the panel to move the focus");
 }
@@ -263,9 +277,9 @@ fn a_notice_is_news_again_for_a_new_sign_in_and_for_another_account() {
     assert_eq!(count(&said(&rig.fixture), UNKNOWN), 1, "the same person signed in again");
 
     let mut locked = AccountRig::new(PAGE, Account::Locked(name("mira")));
-    click(&mut locked.fixture, "Close");
+    click(&mut locked.fixture, "Dismiss");
     locked.set(Account::Locked(name("noor")));
-    assert!(names(&locked.fixture).contains("You are signed in as @noor"), "closing one account's notice says nothing of another's");
+    assert!(names(&locked.fixture).contains(LOCKED), "dismissing one account's notice says nothing of another's");
 }
 
 #[trial]

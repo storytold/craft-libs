@@ -250,7 +250,8 @@ impl StackDialog for SignOutDialog {
         let forget = &mut self.forget;
         // Each stage opens as a dialog of its own, so its Cancel takes the focus and the control that opened the first
         // one gets it back.
-        let mut dialog = Dialog::prompt(words.sign_out_title.clone())
+        let title = if stage == Stage::Working { &words.signing_out_title } else { &words.sign_out_title };
+        let mut dialog = Dialog::prompt(title.clone())
             .id_salt(match stage {
                 Stage::Question => "question",
                 Stage::Unreachable => "unreachable",

@@ -1,9 +1,10 @@
 //! The account row: whose account, its credits and Refresh, the account's notice, and Buy Credits on Website.
 
-use craft_behavior::IconId;
-use craft_ui::buttons::{Button, IconButton};
-use craft_ui::contract::{Gap, Props as _, RowAlign, Show as _, ShowContainer as _, clicked};
+use craft_behavior::{IconId, Proposal};
+use craft_ui::buttons::{Button, IconButton, IconButtonShape};
+use craft_ui::contract::{Gap, LeastHeight, Props as _, RowAlign, Show as _, ShowContainer as _, clicked};
 use craft_ui::display::{Elide, Shade, Text};
+use craft_ui::layout::fits_one_line;
 use craft_ui::layout_components::{Row, Stack};
 use craft_ui::runtime::env::Env;
 use craft_ui::runtime::focus::{FocusRequest, focus_in_run};
@@ -26,10 +27,10 @@ pub struct AccountRowOutput {
     pub focus_lost: bool,
 }
 
-/// The account a panel uses: its name, its credits with Refresh, and Buy Credits on Website, which names the account
-/// the website must be signed in to. The account's notice stands under it, one at a time: the password storage is
-/// locked, the sign-in ended, the balance is not known, or the sign-in came from another app. Signed out, only the
-/// notice shows, and nothing when there is none: the panel says what signing in is for.
+/// The account a panel uses: its name, its credits with Refresh, and Buy Credits on Website over the line that names
+/// the account the website must be signed in to. The account's notice stands under it, one at a time: the password
+/// storage is locked, the sign-in ended, the balance is not known, or the sign-in came from another app. Signed out,
+/// only the notice shows, and nothing when there is none: the panel says what signing in is for.
 ///
 /// - A notice waits while the person drags, takes no focus, and is announced once, politely.
 /// - The credits give way to the notice that says the balance is not known, which has the one Refresh, until a reading
@@ -65,6 +66,8 @@ impl<'a> AccountRow<'a> {
                     Stack::new().fill_width().gap(Gap::Stack).id_salt("account").show(ui, |ui, _| {
                         action = action.or(balance_row(ui, signed_in, &step, &mut credits_focused));
                         action = action.or(buy(ui, app, signed_in));
+                        let check = check_website(&Env::of(ui).words::<ArtCraftWords>(), signed_in);
+                        Text::new(check).role(TypeRole::Label).shade(Shade::Muted).show(ui);
                     });
                 }
                 action = action.or(notices.show(ui, app, account, &step, false));
@@ -78,32 +81,71 @@ impl<'a> AccountRow<'a> {
     }
 }
 
-/// Whose account it is, with the credits line of `step` at the end edge.
+/// Whose account it is, with the credits line of `step` at the end edge. Without the credits the name keeps the height
+/// it has beside them.
 fn balance_row(ui: &mut Ui, signed_in: &SignedIn, step: &Step, focused: &mut bool) -> Option<AccountAction> {
     let mut action = None;
-    Row::new().fill_width().wrap(true).align(RowAlign::SpaceBetween).id_salt("balance").show(ui, |ui, _| {
-        Text::new(signed_in.name.short()).role(TypeRole::BodyStrong).elide(Elide::End).show(ui);
-        action = action.or(credits_line(ui, signed_in, step, TypeRole::Body, focused));
+    let row = Row::new().fill_width().align(RowAlign::SpaceBetween).id_salt("balance");
+    let row = if step.credits {
+        row.wrap(true)
+    } else {
+        let refresh = refresh_button(&Env::of(ui).words::<ArtCraftWords>(), IconButtonShape::Glyph).measure_in(ui, Proposal::Ideal);
+        row.least_height(LeastHeight::Points(refresh.y)).center_line()
+    };
+    row.show(ui, |ui, _| {
+        Text::new(signed_in.name.as_str().to_owned()).role(TypeRole::BodyStrong).elide(Elide::End).show(ui);
+        action = action.or(credits_line(ui, signed_in, step, (TypeRole::Body, IconButtonShape::Glyph), focused));
     });
     action
 }
 
-/// The credits with Refresh beside them, where `step` shows them: a balance that is known stands in `role`. Refresh
-/// takes the focus the step lost, and `focused` tells whether it has the focus.
-pub(crate) fn credits_line(ui: &mut Ui, signed_in: &SignedIn, step: &Step, role: TypeRole, focused: &mut bool) -> Option<AccountAction> {
+/// The credits with Refresh beside them, where `step` shows them: `look` is the type role of a balance that is known and
+/// the shape of Refresh. Refresh takes the focus the step lost, and `focused` tells whether it has the focus.
+pub(crate) fn credits_line(
+    ui: &mut Ui,
+    signed_in: &SignedIn,
+    step: &Step,
+    look: (TypeRole, IconButtonShape),
+    focused: &mut bool,
+) -> Option<AccountAction> {
     if !step.credits {
         return None;
     }
     let ctx = ui.ctx().clone();
+    let env = Env::of(ui);
+    let words = env.words::<ArtCraftWords>();
+    // The line is as high as with a balance while the first reading runs, so what stands under it stays in place.
+    let height = Text::new(credits_text(&env, &words, 0)).role(look.0).measure_in(ui, Proposal::Ideal).y;
     let mut pressed = false;
     let (_, focus) = focus_in_run(&ctx, || {
-        Row::new().id_salt("credits").show(ui, |ui, _| {
-            credits(ui, signed_in, role);
-            pressed |= refresh(ui, step.focus_lost, signed_in.reading());
+        Row::new().least_height(LeastHeight::Points(height)).center_line().id_salt("credits").show(ui, |ui, _| {
+            credits(ui, signed_in, look.0);
+            let mut refresh = refresh_button(&words, look.1).loading(signed_in.reading());
+            if step.focus_lost {
+                refresh = refresh.request_focus(FocusRequest::Take);
+            }
+            pressed |= clicked(&refresh.show(ui));
         })
     });
     *focused |= focus.is_some();
     pressed.then_some(AccountAction::Refresh)
+}
+
+/// The type role of the balance on the page: the largest one, or a heading where the balance and Refresh would not fit
+/// one line of `ui` in it.
+pub(crate) fn page_role(ui: &mut Ui, signed_in: &SignedIn) -> TypeRole {
+    if !matches!(signed_in.balance, Balance::Known(_)) {
+        return TypeRole::Display;
+    }
+    let words = Env::of(ui).words::<ArtCraftWords>();
+    let key = ui.scope_id().with("balance fits");
+    let fits = fits_one_line(ui, key, |ui| {
+        Row::new().show(ui, |ui, _| {
+            credits(ui, signed_in, TypeRole::Display);
+            refresh_button(&words, IconButtonShape::Square).show(ui);
+        });
+    });
+    if fits { TypeRole::Display } else { TypeRole::Heading }
 }
 
 /// The credits of `signed_in`: a balance that is known in `role`, or where its reading stands.
@@ -119,23 +161,21 @@ fn credits(ui: &mut Ui, signed_in: &SignedIn, role: TypeRole) {
     line.show(ui);
 }
 
-/// Refresh, as an icon whose tooltip starts with its word. A spinner takes the icon's place while the app is `reading`.
-/// It takes the focus with `take_focus`.
-fn refresh(ui: &mut Ui, take_focus: bool, reading: bool) -> bool {
-    let words = Env::of(ui).words::<ArtCraftWords>();
+/// Refresh, as an icon whose tooltip starts with its word.
+fn refresh_button(words: &ArtCraftWords, shape: IconButtonShape) -> IconButton<'static> {
     let tip = format!("{}\n{}", words.refresh.as_str(), words.refresh_tip.as_str());
-    let mut refresh = IconButton::new(IconId::new("refresh")).label(words.refresh.clone()).loading(reading).tooltip(tip).id_salt("refresh");
-    if take_focus {
-        refresh = refresh.request_focus(FocusRequest::Take);
-    }
-    clicked(&refresh.show(ui))
+    IconButton::new(IconId::new("refresh")).label(words.refresh.clone()).shape(shape).tooltip(tip).id_salt("refresh")
 }
 
-/// Buy Credits on Website, right under the line that names the account the website must be signed in to.
+/// The line that names the account the website must be signed in to, and says why.
+pub(crate) fn check_website(words: &ArtCraftWords, signed_in: &SignedIn) -> String {
+    one_ending(&words.check_website.fill(&[("name", &signed_in.name.short())]))
+}
+
+/// Buy Credits on Website, whose tooltip names the account the app uses.
 pub(crate) fn buy(ui: &mut Ui, app: &str, signed_in: &SignedIn) -> Option<AccountAction> {
     let words = Env::of(ui).words::<ArtCraftWords>();
     let name = signed_in.name.short();
-    Text::new(one_ending(&words.check_website.fill(&[("name", &name)]))).role(TypeRole::Label).shade(Shade::Muted).show(ui);
     let tip = one_ending(&words.buy_tip.fill(&[("app", app), ("name", &name)]));
     let out = Button::new(words.buy.clone()).tooltip(tip).id_salt("buy").show(ui);
     clicked(&out).then_some(AccountAction::Open(WebPage::BuyCredits))

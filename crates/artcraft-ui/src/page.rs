@@ -3,9 +3,9 @@
 use craft_behavior::IconId;
 use craft_theme::ControlSize;
 use craft_theme::variant::{Tone, Variant};
-use craft_ui::buttons::{Button, Link};
+use craft_ui::buttons::{Button, IconButtonShape, Link};
 use craft_ui::contract::{Gap, Props as _, RowAlign, Show as _, ShowContainer as _, clicked};
-use craft_ui::display::{Divider, Icon, Shade, Text};
+use craft_ui::display::{Divider, Elide, Icon, Shade, Text};
 use craft_ui::layout_components::{Row, Stack};
 use craft_ui::notices::{Notice, NoticeIcon, NoticeLayout};
 use craft_ui::primitives::IconSpec;
@@ -18,7 +18,7 @@ use crate::account::{Account, AccountAction, Installation, SignedIn, WebPage};
 use crate::by_person;
 use crate::look::plate;
 use crate::notices::{AccountNotices, FocusIn, Kind};
-use crate::row::{buy, credits_line};
+use crate::row::{buy, check_website, credits_line, page_role};
 use crate::words::ArtCraftWords;
 
 /// The account page of an app's Preferences: signed in, the account with Sign Out, its credits with Refresh, the
@@ -66,11 +66,14 @@ impl<'a> AccountPage<'a> {
                     Some(signed_in) => {
                         action = action.or(identity(ui, &words, signed_in));
                         action = action.or(notices.show(ui, app, account, &step, false));
-                        plate(ui, |ui| {
-                            action = action.or(credits_line(ui, signed_in, &step, TypeRole::Heading, &mut credits_focused));
-                            action = action.or(buy(ui, app, signed_in));
+                        plate(ui, step.credits, |ui| {
+                            let look = (page_role(ui, signed_in), IconButtonShape::Square);
+                            Row::new().fill_width().wrap(true).align(RowAlign::SpaceBetween).id_salt("balance").show(ui, |ui, _| {
+                                action = action.or(credits_line(ui, signed_in, &step, look, &mut credits_focused));
+                                action = action.or(buy(ui, app, signed_in));
+                            });
                         });
-                        action = action.or(website(ui, &words));
+                        action = action.or(website(ui, &words, signed_in));
                     }
                     None => {
                         action = action.or(notices.show(ui, app, account, &step, true));
@@ -106,8 +109,8 @@ impl<'a> AccountPage<'a> {
 fn identity(ui: &mut Ui, words: &ArtCraftWords, signed_in: &SignedIn) -> Option<AccountAction> {
     let mut pressed = false;
     Row::new().fill_width().wrap(true).align(RowAlign::SpaceBetween).id_salt("identity").show(ui, |ui, _| {
-        let name = signed_in.name.short();
-        Text::styled(strong_name(words.signed_in_as.fill(&[("name", &name)]), &name)).show(ui);
+        let name = signed_in.name.as_str();
+        Text::styled(strong_name(words.signed_in_as.fill(&[("name", name)]), name)).elide(Elide::End).show(ui);
         pressed |= clicked(&Button::new(words.sign_out_open.clone()).id_salt("sign out").show(ui));
     });
     pressed.then_some(AccountAction::SignOut)
@@ -124,11 +127,11 @@ fn strong_name(line: String, name: &str) -> Vec<Span<'static>> {
     }
 }
 
-/// What the website is for, with its links.
-fn website(ui: &mut Ui, words: &ArtCraftWords) -> Option<AccountAction> {
+/// What the website is for and which account it must be signed in to, with its links.
+fn website(ui: &mut Ui, words: &ArtCraftWords, signed_in: &SignedIn) -> Option<AccountAction> {
     let mut action = None;
     Stack::new().id_salt("website").show(ui, |ui, _| {
-        note(ui, words.on_website.clone());
+        note(ui, format!("{} {}", words.on_website.as_str(), check_website(words, signed_in)));
         Row::new().wrap(true).gap(Gap::Section).id_salt("links").show(ui, |ui, _| {
             action = action.or(page_link(ui, words, words.website.clone(), WebPage::Website));
             action = action.or(page_link(ui, words, words.help.clone(), WebPage::Help));

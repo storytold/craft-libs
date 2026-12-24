@@ -3,6 +3,7 @@
 use craft_ui::contract::{Bind, Props as _, Show as _, ShowContainer as _};
 use craft_ui::dialog::{Dialog, DialogId, DialogResult, DialogStack, StackDialog, dialog_id};
 use craft_ui::display::Text;
+use craft_ui::primitives::HAlign;
 use craft_ui::runtime::access::{Politeness, announce};
 use craft_ui::runtime::env::Env;
 use craft_ui::runtime::focus::Initial;
@@ -77,6 +78,7 @@ impl StackDialog for IdentityDialog {
                             .spoken(approved.clone())
                             .role(role)
                             .wraps()
+                            .align(HAlign::Center)
                             .default_stop()
                             .show(ui);
                     });

@@ -4,12 +4,11 @@ use craft_theme::variant::Tone;
 use craft_ui::contract::{Props as _, Show as _};
 use craft_ui::notices::NoticeAction;
 use craft_ui::runtime::access::{Politeness, announce};
-use craft_ui::runtime::env::{Env, Overrides, Word, WordRows, WordsOverride, with_env};
+use craft_ui::runtime::env::Env;
 use craft_ui::runtime::focus::{FocusRequest, focus_in_run, has, has_any};
 use craft_ui::runtime::frame::{clock, request_repaint, request_repaint_after};
 use craft_ui::runtime::measure;
 use craft_ui::runtime::overlay::covered_by_modal;
-use craft_ui::runtime::words::CommonWords;
 use egui::{Id, Ui};
 
 use crate::account::{Account, AccountAction, AccountName, Balance, SignedIn, SignedOut, credits_text, last_balance_text};
@@ -329,35 +328,31 @@ impl AccountNotices {
         // While the app reads, the button that asks for a reading says so. It keeps its place and the focus, so nothing
         // moves under the pointer, and a press asks for no second reading.
         let reading = account.signed_in().is_some_and(SignedIn::reading);
-        let waits = |action: AccountAction| reading && action == AccountAction::Refresh;
         for action in actions {
-            let label = if waits(*action) { words.credits_loading.clone() } else { label(*action, kind, &words) };
-            notice = notice.action(NoticeAction::new(label));
+            let waits = reading && *action == AccountAction::Refresh;
+            let label = if waits { words.credits_loading.clone() } else { label(*action, kind, &words) };
+            let button = NoticeAction::new(label).loading(waits);
+            notice = notice.action(if *action == AccountAction::TryAgain { button.primary() } else { button });
         }
-        let close = kind == Kind::Locked;
         // The notice takes the focus where no Refresh of a credits line stands to take it.
-        if step.focus_lost && (close || (kind == Kind::BalanceUnknown && !step.credits)) {
+        if step.focus_lost && (kind == Kind::Locked || (kind == Kind::BalanceUnknown && !step.credits)) {
             notice = notice.request_focus(FocusRequest::Take);
         }
-        if close {
-            notice = notice.action(NoticeAction::new(env.words::<CommonWords>().close.clone()));
-        } else if kind != Kind::BalanceUnknown {
+        if kind != Kind::BalanceUnknown {
             notice = notice.dismiss();
         }
-        let dismiss = WordRows::new().row(Word::keyed("notice.dismiss", "Dismiss"), words.dismiss.as_str());
-        let dismiss = |overrides: &mut Overrides| overrides.words = Some(WordsOverride::Overlay(dismiss));
-        let (out, focused) = focus_in_run(&ctx, || with_flat_cards(ui, |ui| with_env(ui, dismiss, |ui| notice.show(ui))));
+        let (out, focused) = focus_in_run(&ctx, || with_flat_cards(ui, |ui| notice.show(ui)));
         if measure::active(&ctx) {
             return None;
         }
         if focused.is_some() {
             self.focused = Some(Focused { owner: step.owner, kind, id: out.response.id, pass: ctx.cumulative_pass_nr() });
         }
-        if out.dismissed || (close && out.action == Some(actions.len())) {
+        if out.dismissed {
             self.marks[kind as usize].dismissed = true;
             request_repaint(&ctx);
         }
-        out.action.and_then(|at| actions.get(at)).copied().filter(|action| !waits(*action))
+        out.action.and_then(|at| actions.get(at)).copied()
     }
 }
 
@@ -383,12 +378,11 @@ fn label(action: AccountAction, kind: Kind, words: &ArtCraftWords) -> craft_ui::
 
 /// What the notice `kind` says about `account`.
 fn message(kind: Kind, env: &Env, words: &ArtCraftWords, app: &str, account: &Account) -> String {
-    let name = account.name().map(AccountName::short).unwrap_or_default();
     match kind {
-        Kind::Locked => words.locked.fill(&[("name", &name), ("app", app)]),
+        Kind::Locked => words.locked.fill(&[("app", app)]),
         Kind::NotAccepted => words.not_accepted.as_str().to_owned(),
         Kind::Ended => words.signed_out.as_str().to_owned(),
-        Kind::OtherApp => words.other_app.fill(&[("name", &name)]),
+        Kind::OtherApp => words.other_app.as_str().to_owned(),
         Kind::BalanceUnknown => match account.signed_in().map(|signed_in| signed_in.balance) {
             Some(Balance::Unknown(Some(last))) => last_balance_text(env, words, last),
             _ => words.balance_unknown.as_str().to_owned(),

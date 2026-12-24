@@ -194,8 +194,8 @@ pub struct SignInDialog {
     said_stage: bool,
     /// The person asked to try again and the app has not moved the dialog since.
     trying: bool,
-    /// When the person last asked to try again, on the frame clock.
-    tried_at: Option<f64>,
+    /// When the person last asked for something, on the frame clock.
+    pressed_at: Option<f64>,
     /// The request has a new code, which takes the focus.
     new_code: bool,
     /// The passes left in which the code takes a focus that nothing holds: the pressed button may be gone.
@@ -217,7 +217,7 @@ impl SignInDialog {
             said_minute: false,
             said_stage: false,
             trying: false,
-            tried_at: None,
+            pressed_at: None,
             new_code: false,
             refocus: 0,
             request: None,
@@ -392,10 +392,14 @@ impl StackDialog for SignInDialog {
         self.said_stage = true;
 
         let stopped = matches!(self.stage, SignInStage::Stopped(_));
-        // Try Again of a stopped sign-in is the dialog's main button; the others stand at the footer's start edge.
-        let (main, side): (Vec<_>, Vec<_>) = self.offers(&words).into_iter().partition(|(request, _)| stopped && *request == SignInRequest::TryAgain);
-        let mut buttons: Vec<FooterButton> =
-            main.iter().map(|(request, label)| FooterButton::new(label.clone(), DialogRole::Accept).stays_open(true).key(key(*request))).collect();
+        // The step that goes on is the dialog's main button: Try Again of a stopped sign-in, and Copy Link when the
+        // browser did not open. The others stand at the footer's start edge.
+        let goes_on = |request: SignInRequest| match request {
+            SignInRequest::TryAgain => stopped,
+            SignInRequest::CopyLink => true,
+            SignInRequest::OpenPageAgain | SignInRequest::Help => false,
+        };
+        let (main, side): (Vec<_>, Vec<_>) = self.offers(&words).into_iter().partition(|(request, _)| goes_on(*request));
         let side_faces: Vec<SideButton> = side
             .iter()
             .map(|(request, label)| SideButton {
@@ -406,10 +410,12 @@ impl StackDialog for SignInDialog {
             .collect();
         let side_pressed = Cell::new(None);
         let leave = if stopped { common.close.clone() } else { common.cancel.clone() };
-        // Cancel stands where Try Again stood, also when the new code arrives between the presses of a double click. A
-        // `Cancel` button always closes: `takes_press` answers for this one.
+        // Cancel may stand where Try Again or Copy Link stood, also when the stage changes between the presses of a double
+        // click. A `Cancel` button always closes: `takes_press` answers for this one.
         let role = if stopped { DialogRole::Cancel } else { DialogRole::Other };
-        buttons.push(FooterButton::new(leave, role).stays_open(!stopped).key("cancel"));
+        // First, so it keeps the focus when the main button comes or goes: the roles place the buttons.
+        let mut buttons = vec![FooterButton::new(leave, role).stays_open(!stopped).key("cancel")];
+        buttons.extend(main.iter().map(|(request, label)| FooterButton::new(label.clone(), DialogRole::Accept).stays_open(true).key(key(*request))));
 
         // Each stage opens as a dialog of its own, so its first control takes the focus and the control that opened
         // the first one gets it back.
@@ -432,12 +438,14 @@ impl StackDialog for SignInDialog {
                     notes(ui, [&replaced, &None]);
                 }
                 SignInStage::Waiting(approval) => {
-                    // The card of a browser that did not open says what to do in place of this line.
-                    if approval.trouble != Some(WaitTrouble::BrowserDidNotOpen) {
-                        Text::new(words.approve.clone()).show(ui);
-                    }
                     Stack::new().fill_width().gap(Gap::Stack).id_salt("code").show(ui, |ui, _| {
-                        Text::new(words.check_code.clone()).show(ui);
+                        Stack::new().fill_width().gap(Gap::None).id_salt("steps").show(ui, |ui, _| {
+                            // The card of a browser that did not open says what to do in place of this line.
+                            if approval.trouble != Some(WaitTrouble::BrowserDidNotOpen) {
+                                Text::new(words.approve.clone()).show(ui);
+                            }
+                            Text::new(words.check_code.clone()).show(ui);
+                        });
                         centered_plate(ui, |ui| {
                             let mut code = DetailText::new(approval.code.grouped(), words.check_code.clone())
                                 .spoken(approval.code.spelled())
@@ -471,17 +479,17 @@ impl StackDialog for SignInDialog {
             .footer(|ui, _| side_buttons(ui, &side_faces, &side_pressed))
             .show(ui, |ui, _| body(ui, content))
             .output;
-        let leaves = shown.picked == Some(main.len()) && takes_press(&ctx, self.tried_at);
+        // A press changes which button stands where, so the second half of a double click counts for none of them.
+        let taken = takes_press(&ctx, self.pressed_at);
+        let leaves = shown.picked == Some(0) && taken;
         if shown.closed.is_some() || leaves {
             return Some(DialogResult::Cancel);
         }
-        let asked = side_pressed.get().and_then(|at: usize| side.get(at)).or_else(|| shown.picked.and_then(|at| main.get(at)));
-        if let Some((request, _)) = asked.filter(|_| by_person(&ctx)) {
+        let asked = side_pressed.get().and_then(|at: usize| side.get(at)).or_else(|| shown.picked.and_then(|at| main.get(at.checked_sub(1)?)));
+        if let Some((request, _)) = asked.filter(|_| taken && by_person(&ctx)) {
             self.request = Some(*request);
             self.trying = *request == SignInRequest::TryAgain;
-            if self.trying {
-                self.tried_at = Some(clock(&ctx));
-            }
+            self.pressed_at = Some(clock(&ctx));
         }
         None
     }
