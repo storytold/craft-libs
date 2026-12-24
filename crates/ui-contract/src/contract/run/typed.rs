@@ -94,8 +94,8 @@ impl<'c, 'h, C: Component> Typed<'c, 'h, C> {
 
     /// The output `finish` made.
     #[expect(clippy::expect_used, reason = "`super::run` runs every step, and the last one sets the output")]
-    fn output(self) -> C::Output {
-        self.output.expect("the pipeline finishes every run")
+    fn output(&mut self) -> C::Output {
+        self.output.take().expect("the pipeline finishes every run")
     }
 
     /// The component's `Cx` over the run's `core`, with the value step 4 found.
@@ -142,6 +142,10 @@ impl<C: Component> Erased for Typed<'_, '_, C> {
 
     fn common(&self) -> &Common {
         self.comp.get_ref().common(Internal::new())
+    }
+
+    fn note_measured(&mut self, env: &Env) {
+        crate::contract::note_measured(self.comp.get(), env);
     }
 
     fn take_common(&mut self) -> Common {
@@ -611,12 +615,12 @@ pub(crate) fn show_leaf<C: Component + Meta<Shape = crate::contract::shape::Leaf
     typed.output()
 }
 
-/// The slot of a container's show, on the heap: the container's body shows its children while the slot holds it, so a
-/// slot in the show's frame would sit on the stack once per nesting level.
+/// The slot of a container's show, with the changes of `env` run on it, on the heap: the container's body shows its
+/// children while the slot holds it, so a slot in the show's frame would sit on the stack once per nesting level.
 // Kept out of the recursive frame: the container moves through this function's frame, not the show's.
 #[inline(never)]
-pub(crate) fn container_slot<C: Container>(comp: C) -> Box<Option<C>> {
-    Box::new(Some(comp))
+pub(crate) fn container_slot<C: Container>(comp: C, env: &Env) -> Box<Option<C>> {
+    Box::new(Some(crate::contract::changed(comp, env)))
 }
 
 /// Shows a container at `rect` and takes the rect's room in the flow of `ui`, through the one helper that moves a
@@ -625,10 +629,9 @@ pub(crate) fn container_slot<C: Container>(comp: C) -> Box<Option<C>> {
 pub(crate) fn show_container_taking<C: Container, R>(
     slot: &mut Option<C>,
     ui: &mut Ui,
-    rect: Rect,
+    (rect, place): (Rect, Env),
     body: &mut dyn FnMut(&mut Ui, &mut BodyCx<'_>) -> R,
 ) -> Inner<C::Output, R> {
-    let place = Env::of(ui);
     let inert = {
         let comp = held(slot);
         let id = next_id(&*comp, ui);
@@ -664,8 +667,15 @@ pub(crate) fn show_container<C: Container, R>(
     let mut hooks = crate::contract::body::BodyHooks::of(held(slot), &mut call);
     let mut typed = Typed::owned(slot, &mut *hooks);
     super::run(&mut typed, ui, at, tip, place);
-    let output = typed.output();
-    let id = crate::contract::Outcome::response(&output).id;
+    settled(typed.output(), inner, ran, ui)
+}
+
+/// What a container's show returns once its run is over: its `output` with the body's result `inner`, which settles after
+/// a real run (`ran`).
+// Kept out of `show_container`: the copies the result is built from would stay on the stack while the body's children run.
+#[inline(never)]
+fn settled<O: crate::contract::Outcome, R>(output: O, inner: Option<R>, ran: bool, ui: &Ui) -> Inner<O, R> {
+    let id = output.response().id;
     let settle = ran.then(|| crate::contract::settle::SettleAt { ctx: ui.ctx().clone(), body: sub(id, "body"), owner: id });
     Inner { output, inner, settle }
 }
@@ -720,12 +730,12 @@ fn unshown<C: Container>(comp: &mut C, ui: &Ui) -> Option<C::Output> {
 pub(crate) fn show_items<'r, C: Collection>(
     slot: &mut Option<C>,
     ui: &mut Ui,
+    place: Env,
     source: &dyn ItemSource<C::Key>,
     item: &mut ItemFn<'r, C>,
 ) -> C::Output {
     let mut hooks = crate::contract::items::ItemsHooks::<C>::new(source, item);
     let mut typed = Typed::owned(slot, &mut hooks);
-    let place = Env::of(ui);
     super::run(&mut typed, ui, ShowAt::Flow, None, place);
     typed.output()
 }

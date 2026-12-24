@@ -23,3 +23,19 @@ rule = "raw-colour/const"
 path = "crates/ui-contract/src/primitives/pointer_art.rs"
 reason = "The monochrome drawing cursor and a brush ring toned by its backdrop use fixed black and white to contrast with arbitrary artwork."
 count = 3
+
+[[exception]]
+name = "text-run-look"
+kind = "marker"
+rule = "style/text-role"
+path = "crates/ui-contract/src/primitives/text.rs"
+reason = "`TextRun::look` is where a run takes a look apart."
+count = 1
+
+[[exception]]
+name = "text-options-look"
+kind = "marker"
+rule = "style/text-role"
+path = "crates/ui-contract/src/primitives/text_input.rs"
+reason = "`TextOptions::set_in` takes a look apart for the text editor, as `TextRun::look` does for a run."
+count = 1

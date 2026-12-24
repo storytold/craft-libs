@@ -23,7 +23,7 @@ use craft_ui::contract::{
 use craft_ui::primitives::{Dashes, Marker, MarkerSize, PaintShape, StrokeWidth};
 use craft_ui::runtime::env::Label;
 use craft_ui::runtime::focus::KeyUse;
-use craft_ui::style::{ComponentStyle, HandleLook, MarkerLook, StyleColor, StyleCx};
+use craft_ui::style::{ComponentStyle, MarkerLook, StyleColor, StyleCx};
 use egui::{Color32, Pos2, Rect, Response, Vec2, vec2};
 
 use super::gradient_line::{at_screen, midpoint_location};
@@ -70,26 +70,30 @@ const CLAIMS: &[Chord] = &[INSERT, CMD_ENTER];
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct GradientOverlayStyle {
-    #[style(metrics)]
+    /// The control takes its canvas's rect.
+    #[style(metrics, closed = "it is shown over the whole canvas and draws where the view puts the document")]
     metrics: Metrics,
-    /// The end handles' look.
-    handle: HandleLook,
-    /// The end rings and the colour stops.
-    marker: MarkerLook,
-    /// The line and the style shape.
-    line: StyleColor,
+    /// The rings at the ends, at its `large` radius, and the aspect ratio's handle, at its `radius`. The colour stops
+    /// and an Angle gradient's centre take its colours only: their sizes are the overlay's own.
+    pub marker: MarkerLook,
+    /// How far a ring at an end reaches by the tokens.
+    #[style(closed = "it is what the ring in `marker` starts from, which tells one an adjustment enlarged")]
+    own_reach: f32,
+    /// The line, the style shape, and the fill of the diamonds, the aspect ratio's handle and an Angle gradient's centre.
+    pub line: StyleColor,
     /// The outline beside the line and the style shape, and round the diamonds.
-    halo: StyleColor,
+    pub halo: StyleColor,
     /// The outline on a midpoint reached by keyboard.
-    focus: StyleColor,
+    pub focus: StyleColor,
     /// Length of a dash of the mirrored style shape.
-    dash: f32,
+    pub dash: f32,
     /// Length of the gap between dashes of the mirrored style shape.
-    gap: f32,
-    /// Radius of a midpoint's diamond.
-    diamond_radius: f32,
+    pub gap: f32,
+    /// Radius of a midpoint's diamond on an Angle gradient's circle. The other styles' diamonds stand off the line at a
+    /// size of their own.
+    pub diamond_radius: f32,
     /// Distance from the line past which a dragged stop is torn off.
-    tear_off: f32,
+    pub tear_off: f32,
 }
 
 /// Distance in points from the line at which a dragged stop is torn off.
@@ -350,7 +354,7 @@ impl Component for GradientOverlay<'_> {
         let (overlay, size, stroke) = (&cx.tokens.color.overlay, &cx.tokens.size, &cx.tokens.stroke);
         GradientOverlayStyle {
             metrics: Metrics::new().min_size(Vec2::splat(size.handle.md)),
-            handle: cx.handle(),
+            own_reach: Marker::reach(&cx.marker(), MarkerSize::Large),
             marker: cx.marker(),
             line: cx.color(overlay.handle_fill),
             halo: cx.color(overlay.halo),
@@ -362,8 +366,8 @@ impl Component for GradientOverlay<'_> {
         }
     }
 
-    fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
-        Vec2::splat(cx.style.handle.side)
+    fn measure(&mut self, _: &MeasureCx<'_, Self>) -> Vec2 {
+        Vec2::ZERO
     }
 
     fn bind(&mut self) -> Option<BindMut<'_, LineGradient>> {

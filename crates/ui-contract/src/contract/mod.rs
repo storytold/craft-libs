@@ -2,6 +2,7 @@
 
 pub(crate) mod body;
 mod canvas_layer;
+mod change;
 mod collection;
 mod container;
 mod cx;
@@ -50,6 +51,7 @@ pub use crate::runtime::access::{
     Access, FieldLabel, GridPlace, Name, Numeric, Politeness, PopupKind, Role, RunDirection, SetPosition, SubNode, announce,
 };
 pub use crate::runtime::commands::{CommandSet, Commands};
+pub use crate::runtime::env::changes::AnyChange;
 pub use crate::runtime::keys::MenuKey;
 pub use crate::runtime::memory::{Remember, Savable, SaveKey, Slot};
 pub use crate::runtime::motion::{Animate, Interpolate, MotionSpec, Presence, Tween, spec};
@@ -61,6 +63,10 @@ pub use body::grip_band;
 pub use body::keep_inside;
 pub(crate) use canvas_layer::CanvasUnderlay;
 pub use canvas_layer::{CanvasControl, CanvasLayer, publish_canvas_underlay};
+#[cfg(feature = "testing")]
+pub(crate) use change::PROBE;
+pub use change::{Change, ChangeCx, Changeable};
+pub(crate) use change::{Taken, change_kept, changed, changed_slot, note_measured};
 // PLAN: assumed body::scroll::scroll_position(ctx: &Context, owner: Id) -> ScrollPos (widgets-w2)
 pub use body::scroll::{reset_scroll, scroll_extent, scroll_position, scroll_revealing};
 #[doc(hidden)]
@@ -101,15 +107,16 @@ pub use items::{lead_position, lead_slack};
 // PLAN: assumed items::cancel_rename<K>(ctx: &Context, collection: Id) (panels-w12)
 pub use crate::runtime::tip::{Tooltip, TooltipAt, TooltipSpec, TooltipWhen};
 pub use items::{ColumnCommands, SweepApply, SweepStep, cancel_rename, commit_rename, item_part_open, rename_pending, request_rename, section_part};
+pub use items::{EmptyTextStyle, HeaderTextStyle};
 #[doc(hidden)]
 pub use items::{RowToggle, put_toggle_names};
-pub use items::{measure_item, show_item, show_item_in_flow};
+pub use items::{measure_built_item, measure_item, show_item, show_item_in_flow};
 #[doc(hidden)]
 pub use label::colon_of;
 pub use label::{
     AfterInk, CaptionAlign, CaptionColon, CaptionColumn, CaptionInk, CellWidth, FieldLabelRole, FieldLayout, FormControls, FormLabelColumn,
-    GlyphColon, GlyphLabel, HeadCaptionColon, InsideLabel, InspectorLabelColumn, LabelGap, LabelKind, LabelPress, LabelScheme, LinkLabelInk,
-    LinkLabelUnderline, Scrub, SideLabel, UncaptionedRows, child_inset,
+    GlyphColon, GlyphLabel, HeadCaptionColon, InsideLabel, InspectorLabelColumn, LabelGap, LabelKind, LabelPress, LabelScheme, LabelStyle,
+    LinkLabelInk, LinkLabelUnderline, Scrub, SideLabel, UncaptionedRows, child_inset,
 };
 pub use lazy::Lazy;
 #[doc(hidden)]
@@ -137,6 +144,8 @@ pub use sampler::{CanvasGesture, Sampler};
 pub use settle::SettleCx;
 #[doc(hidden)]
 pub use steps::scrub_press_blocked as edit_target_press_blocked;
+#[doc(hidden)]
+pub use steps::style_of;
 pub use text::{EDIT_MENU, drafts_parse, retire_drafts, selection_click_of, with_draft_owner};
 pub use values::{Bind, BindCheck, BindMut, EditResponse, Hover, ItemOutput, NoValue, Outcome, Validity, ValueOf, clicked, pressed, response_of};
 
@@ -273,6 +282,19 @@ pub trait Meta {
     #[doc(hidden)]
     fn set_sizing(&mut self, sizing: Sizing, _: Internal) {
         self.common_mut(Internal::new()).sizing = Some(sizing);
+    }
+    /// The component after `change`, when that is a `Changeable::Change` of its type; the derive writes it.
+    #[doc(hidden)]
+    fn changed(self, _change: &dyn std::any::Any, _cx: &ChangeCx<'_>) -> Self
+    where
+        Self: Sized,
+    {
+        self
+    }
+    /// Whether `change` is a `Changeable::Change` of the component's type; the derive writes it.
+    #[doc(hidden)]
+    fn takes_change(_change: &dyn std::any::Any) -> bool {
+        false
     }
 }
 
@@ -763,7 +785,8 @@ pub trait Collection: Component + HasProps + Meta<Shape = shape::Items> {
 
     /// Whether the layout sizes its items from their own measure: the items step measures every item at its ideal
     /// size and hands the largest to `item_layout_in_room` and `ideal_width`. The measure is kept while the items' inputs
-    /// hold (the rows stamp or the source's revision, the item count, the room, the env and `dress_inputs`).
+    /// hold (the rows stamp or the source's revision, the item count, the room, the env and `dress_inputs`, and in a scope
+    /// with a `Change` every value of the scope).
     fn measures_items(&self) -> bool {
         false
     }
@@ -841,6 +864,21 @@ pub trait Collection: Component + HasProps + Meta<Shape = shape::Items> {
     /// the column's own width. Zero (no strip) by default.
     fn column_lead(&self, _cx: &StyleCx<'_>) -> f32 {
         0.0
+    }
+
+    /// The indent of one level of a sub-row (`ItemSource::sub_row`), by which its toggles take presses: the control's
+    /// icon side by default. A collection whose rows draw them by a style returns the indent an app gave that style.
+    fn sub_row_indent(&self, cx: &StyleCx<'_>) -> f32 {
+        cx.control().icon
+    }
+
+    /// The part of the style's `metrics.padding`, on each side, that the collection counts itself: in `item_layout`,
+    /// `item_layout_in_room` and `ideal_width`, or because its layout does not depend on the room (a tab strip's lead, the
+    /// headers of a cell grid). The items step takes only the rest of the padding off the room it hands them. None by
+    /// default: a collection that takes its style's padding off its width itself returns that padding here, or the
+    /// padding comes off twice.
+    fn padding_in_layout(&self, _style: &Self::Style, _cx: &StyleCx<'_>) -> craft_behavior::Insets {
+        craft_behavior::Insets::default()
     }
 
     /// Hosts a component in the header cell of `column`, in `rect`, measured and shown under `key` (the column's index
@@ -938,13 +976,13 @@ pub trait Collection: Component + HasProps + Meta<Shape = shape::Items> {
     /// default is the height of `CollectionProps::empty` laid out at `width`; an override replaces the empty text, so
     /// it replaces `empty` as well.
     fn empty_height(&self, width: f32, ui: &Ui, cx: &StyleCx<'_>) -> f32 {
-        self.items().empty.as_ref().map_or(0.0, |text| items::empty_text::height(ui, cx.tokens, text, width))
+        self.items().empty.as_ref().map_or(0.0, |text| items::empty_text::height(ui, cx, text, width))
     }
 
     /// The width the empty state asks for where the collection takes its width from its content. The default is
     /// `CollectionProps::empty` on one line.
     fn empty_width(&self, ui: &Ui, cx: &StyleCx<'_>) -> f32 {
-        self.items().empty.as_ref().map_or(0.0, |text| items::empty_text::width(ui, cx.tokens, text))
+        self.items().empty.as_ref().map_or(0.0, |text| items::empty_text::width(ui, cx, text))
     }
 
     /// Whether the `PartsCx::in_body` parts are document content, whose places are data (a graph's wires and notes, as
@@ -990,23 +1028,24 @@ pub trait Show: Component + Meta<Shape = shape::Leaf> + sealed::Show {
     /// Shows the component at `rect`, with no allocation.
     fn show_at(self, ui: &mut Ui, rect: Rect) -> Self::Output {
         let place = Env::of(ui);
-        run::show_leaf(&mut Some(self), ui, (ShowAt::Rect(rect), place), None)
+        run::show_leaf(&mut changed_slot(self, &place), ui, (ShowAt::Rect(rect), place), None)
     }
 
     /// Shows the component with rich tooltip content from the same call.
     fn show_with_tip(self, ui: &mut Ui, tip: impl FnOnce(&mut Ui)) -> Self::Output {
         let place = Env::of(ui);
-        run::show_leaf(&mut Some(self), ui, (ShowAt::Flow, place), Some(Box::new(tip)))
+        run::show_leaf(&mut changed_slot(self, &place), ui, (ShowAt::Flow, place), Some(Box::new(tip)))
     }
 
     /// Shows the component at `rect` with rich tooltip content.
     fn show_at_with_tip(self, ui: &mut Ui, rect: Rect, tip: impl FnOnce(&mut Ui)) -> Self::Output {
         let place = Env::of(ui);
-        run::show_leaf(&mut Some(self), ui, (ShowAt::Rect(rect), place), Some(Box::new(tip)))
+        run::show_leaf(&mut changed_slot(self, &place), ui, (ShowAt::Rect(rect), place), Some(Box::new(tip)))
     }
 
     /// Measures without allocating: steps 1 to 5 under the id `show` would use next. It registers no id, opens no
-    /// memory stage and reads memory through a peek that moves no slot.
+    /// memory stage and reads memory through a peek that moves no slot. In a scope an app may change components in
+    /// (`Change`), measure `with_changes(ui)`: the component as it is shown.
     fn measure_in(&mut self, ui: &Ui, proposal: Proposal) -> Vec2 {
         run::measure_under(self, ui, None, proposal, None)
     }
@@ -1017,30 +1056,33 @@ pub trait ShowContainer: Container + sealed::ShowContainer {
     /// Shows the container in the flow of `ui`.
     fn show<R>(self, ui: &mut Ui, mut body: impl FnMut(&mut Ui, &mut BodyCx<'_>) -> R) -> Inner<Self::Output, R> {
         let place = Env::of(ui);
-        run::show_container(&mut run::container_slot(self), ui, (ShowAt::Flow, place), &mut body, None)
+        run::show_container(&mut run::container_slot(self, &place), ui, (ShowAt::Flow, place), &mut body, None)
     }
 
     /// Shows the container at `rect`, with no allocation: a frame over a split or a layer the parent places.
     fn show_at<R>(self, ui: &mut Ui, rect: Rect, mut body: impl FnMut(&mut Ui, &mut BodyCx<'_>) -> R) -> Inner<Self::Output, R> {
         let place = Env::of(ui);
-        run::show_container(&mut run::container_slot(self), ui, (ShowAt::Rect(rect), place), &mut body, None)
+        run::show_container(&mut run::container_slot(self, &place), ui, (ShowAt::Rect(rect), place), &mut body, None)
     }
 
     /// Shows the container at `rect` and takes that rect's room in the flow of `ui`: what is shown after it lies
     /// past it, as after [`show`](Self::show).
     fn show_at_taking_room<R>(self, ui: &mut Ui, rect: Rect, mut body: impl FnMut(&mut Ui, &mut BodyCx<'_>) -> R) -> Inner<Self::Output, R> {
-        run::show_container_taking(&mut run::container_slot(self), ui, rect, &mut body)
+        let place = Env::of(ui);
+        run::show_container_taking(&mut run::container_slot(self, &place), ui, (rect, place), &mut body)
     }
 
     /// Measures the container with `body` without allocating: steps 1 to 5 under the id `show` would use next, with
     /// the body, header, footer and end regions run once in an invisible sizing pass, laid out as `show` lays them
     /// out. The size comes from this pass's content alone; along an axis the body scrolls on it is at most the room.
+    /// In a scope an app may change components in (`Change`), measure `with_changes(ui)`: the container as it is shown.
     fn measure_in<R>(&mut self, ui: &Ui, proposal: Proposal, mut body: impl FnMut(&mut Ui, &mut BodyCx<'_>) -> R) -> Vec2 {
         run::measure_container(self, ui, proposal, &mut body, None, None)
     }
 
     /// Measures with the supplied environment when the caller has no parent `Ui`. The proposal supplies the room;
-    /// the body, header, footer and end regions use the same read-only sizing pipeline as [`Self::measure_in`].
+    /// the body, header, footer and end regions use the same read-only sizing pipeline as [`Self::measure_in`]. The
+    /// container takes the changes of `env` from `with_changes_of(env)`.
     fn measure_with_env<R>(
         &mut self,
         ctx: &egui::Context,
@@ -1070,7 +1112,7 @@ pub trait ShowContainer: Container + sealed::ShowContainer {
     /// Shows the container with rich tooltip content.
     fn show_with_tip<R>(self, ui: &mut Ui, mut body: impl FnMut(&mut Ui, &mut BodyCx<'_>) -> R, tip: impl FnOnce(&mut Ui)) -> Inner<Self::Output, R> {
         let place = Env::of(ui);
-        run::show_container(&mut run::container_slot(self), ui, (ShowAt::Flow, place), &mut body, Some(Box::new(tip)))
+        run::show_container(&mut run::container_slot(self, &place), ui, (ShowAt::Flow, place), &mut body, Some(Box::new(tip)))
     }
 
     /// Shows the container at `rect` with rich tooltip content.
@@ -1082,7 +1124,7 @@ pub trait ShowContainer: Container + sealed::ShowContainer {
         tip: impl FnOnce(&mut Ui),
     ) -> Inner<Self::Output, R> {
         let place = Env::of(ui);
-        run::show_container(&mut run::container_slot(self), ui, (ShowAt::Rect(rect), place), &mut body, Some(Box::new(tip)))
+        run::show_container(&mut run::container_slot(self, &place), ui, (ShowAt::Rect(rect), place), &mut body, Some(Box::new(tip)))
     }
 }
 
@@ -1090,7 +1132,8 @@ pub trait ShowContainer: Container + sealed::ShowContainer {
 pub trait ShowCollection: Collection + sealed::ShowCollection {
     /// Shows the visible items of `source`, one `item` call each.
     fn show_items<'r>(self, ui: &mut Ui, source: &dyn ItemSource<Self::Key>, item: &mut ItemFn<'r, Self>) -> Self::Output {
-        run::show_items(&mut Some(self), ui, source, item)
+        let place = Env::of(ui);
+        run::show_items(&mut changed_slot(self, &place), ui, place, source, item)
     }
 }
 

@@ -6,7 +6,7 @@ pub(crate) mod stories;
 
 use craft_behavior::nav::LARGE_STEPS;
 use craft_behavior::{Caret, Codec, IconId, NavMove, NotAValue, PartKey, Proposal, Sense, ValueDrag};
-use craft_theme::ControlSize;
+use craft_theme::{ControlSize, States};
 use craft_ui::buttons::IconButton;
 use craft_ui::contract::{
     Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, Focus as _, Held, Input, MeasureCx, NoValue, Outcome, PartsCx, Props, Role,
@@ -20,7 +20,7 @@ use craft_ui::primitives::{Span, TextKey, TextOptions, TextRun};
 use craft_ui::runtime::access::part_key;
 use craft_ui::runtime::env::{Env, Label};
 use craft_ui::runtime::focus::KeyUse;
-use craft_ui::style::{GlyphRole, Ink, StyleCx, TypeRole};
+use craft_ui::style::{GlyphRole, Ink, StyleCx, TextLook, TypeRole};
 use craft_ui::text::{FieldLook, FieldStyle};
 use egui::{Rect, Response, Ui, Vec2};
 use std::borrow::Cow;
@@ -30,7 +30,7 @@ use std::sync::Arc;
 use crate::time::Tick;
 use crate::timecode::{TimeDisplay, TimeFormat, TimecodeError, format_time, parse_time};
 use readout::TimecodeReadout;
-pub use readout::{TimecodeScale, toolbar_clock};
+pub use readout::{FillTime, TimecodeReadoutStyle, TimecodeScale, toolbar_clock};
 
 /// How the timecode fields and the Timecode panel read, app-wide. An app sets it once at its root (`RootEnv::values`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, craft_ui::runtime::env::EnvValue, craft_ui::contract::MemoProps)]
@@ -248,6 +248,7 @@ pub struct TimecodeField<'a> {
     #[prop]
     look: FieldLook,
     /// The large readout ([`large`](Self::large)).
+    #[style_key]
     large: bool,
     options: TextOptions,
 }
@@ -256,7 +257,6 @@ impl<'a> TimecodeField<'a> {
     /// A field named `label` that shows and edits `value` in `format`.
     pub fn new(label: impl Into<Label>, value: Bind<'a, Tick>, format: TimeFormat) -> Self {
         let mut options = TextOptions::new();
-        options.mono = true;
         options.select_on_focus = true;
         options.submits = true;
         options.keeps_rejected = true;
@@ -271,21 +271,16 @@ impl<'a> TimecodeField<'a> {
     /// the readout holds still while the time runs.
     #[must_use]
     pub fn large(mut self) -> Self {
-        self.options.ink = Some(Ink::Accent);
         self.large = true;
         self
     }
 
-    /// The field's text options in the app's `look`.
-    fn options_in(&self, look: TimecodeLook) -> TextOptions {
-        let mut options = TextOptions { inline: self.look == FieldLook::Inline, ..self.options.clone() };
+    /// The field's text options in the app's `look`, set in `text`.
+    fn options_in(&self, look: TimecodeLook, text: &TextLook) -> TextOptions {
+        let mut options = TextOptions { inline: self.look == FieldLook::Inline, ..self.options.clone() }.set_in(text);
         if look == TimecodeLook::Video {
             options.enter_leaves = true;
-            if self.large {
-                options.role = TypeRole::BodyLarge;
-                options.mono = false;
-                options.tabular = true;
-            }
+            options.tabular |= self.large;
         }
         options
     }
@@ -312,7 +307,13 @@ impl Component for TimecodeField<'_> {
 
     /// A field as wide as its widest time, as its `measure` gives it.
     fn style(cx: &StyleCx<'_>, key: TimecodeFieldStyleKey) -> FieldStyle {
-        FieldStyle::at(cx).sized_by_content().look(cx, key.look)
+        let mut style = FieldStyle::at(cx).sized_by_content().look(cx, key.look);
+        style.text.role = if key.large && cx.env::<TimecodeLook>() == TimecodeLook::Video { TypeRole::BodyLarge } else { TypeRole::Mono };
+        if key.large {
+            let accent = cx.ink(Ink::Accent);
+            style.text.color.off = States::new(accent, accent, accent, style.text.color.off.disabled);
+        }
+        style
     }
 
     /// A drag on the body scrubs a field that is not in edit.
@@ -323,18 +324,17 @@ impl Component for TimecodeField<'_> {
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
         let codec = self.codec();
         let sample = codec.sample(cx.value().unwrap_or(&Tick::ZERO));
-        let options = self.options_in(cx.env.get::<TimecodeLook>());
+        let options = self.options_in(cx.env.get::<TimecodeLook>(), &cx.style.text);
         let span = Span::new(sample.as_ref());
         let span = if options.tabular { span.tabular() } else { span };
-        let role = if options.mono { TypeRole::Mono } else { options.role };
-        cx.field_text(&TextRun::spans(vec![span]).role(role))
+        cx.field_text(&TextRun::spans(vec![span]).look(&cx.style.text.as_written()))
     }
 
     fn parts(&mut self, _: Rect, cx: &mut PartsCx<'_, Self>) {
         let codec = self.codec();
         let rect = cx.content_rect;
         if let Some(value) = cx.value() {
-            let options = self.options_in(cx.env.get::<TimecodeLook>());
+            let options = self.options_in(cx.env.get::<TimecodeLook>(), &cx.style.text);
             cx.text(TextKey::new(TEXT), rect, &codec, value, &options);
         }
     }
@@ -706,12 +706,13 @@ impl<'a> TimecodePanel<'a> {
                 }
                 button.show(ui).response
             };
-            let add_height = Row::new().fill_width().align(RowAlign::End).measure_in(ui, Proposal::Min, |ui, _| add_button(ui)).y;
+            let add_height = Row::new().fill_width().align(RowAlign::End).with_changes(ui).measure_in(ui, Proposal::Min, |ui, _| add_button(ui)).y;
             // A filling first row leaves the room of the row under it, as production's short panel kept two rows.
             let second = texts.get(1).map_or(0.0, |shown| {
                 gap + TimecodeReadout::new(shown.spoken.clone(), &shown.value, &shown.caption)
                     .captions(before.captions)
                     .scale(scale)
+                    .with_changes(ui)
                     .measure_in(ui, Proposal::Min)
                     .y
             });
@@ -732,6 +733,7 @@ impl<'a> TimecodePanel<'a> {
                     if at == 0 && scale == TimecodeScale::FillWidth {
                         readout = readout.max_height(first_most);
                     }
+                    readout = readout.with_changes(ui);
                     // Under the video look the rows show while they fit the view, as production's: each row after the
                     // first shows only while its least height still fits under the rows before it (half a point of
                     // slack, as a filling first row leaves exactly the second row's room).

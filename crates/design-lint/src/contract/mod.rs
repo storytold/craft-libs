@@ -29,6 +29,7 @@ mod sites;
 mod style;
 mod test_rules;
 mod text_edit;
+mod text_role;
 mod types;
 mod unsafe_allow;
 
@@ -42,7 +43,7 @@ use crate::report::Finding;
 use sites::Site;
 
 /// Every rule id of this module, for the marker and exemption validation in [`crate::RULES`].
-pub(crate) const IDS: [&str; 41] = [
+pub(crate) const IDS: [&str; 43] = [
     egui_import::ID,
     runtime_egui::ID,
     text_edit::ID,
@@ -76,6 +77,8 @@ pub(crate) const IDS: [&str; 41] = [
     style::TOKEN_READ,
     style::INSTANCE_SETTER,
     style::TO_EGUI,
+    style::OPEN,
+    text_role::ID,
     entry::ID,
     shape::SHADOW,
     shape::WIDGET,
@@ -89,7 +92,7 @@ pub(crate) const IDS: [&str; 41] = [
 type Check = fn(&Cx<'_>, &mut Vec<Finding>);
 
 /// REGISTRY: add a rule by adding its `check` here and its ids to [`IDS`].
-const REGISTRY: [Check; 23] = [
+const REGISTRY: [Check; 24] = [
     egui_import::check,
     runtime_egui::check,
     text_edit::check,
@@ -108,6 +111,7 @@ const REGISTRY: [Check; 23] = [
     pipeline_only::check,
     props::check,
     style::check,
+    text_role::check,
     entry::check,
     shape::check,
     unsafe_allow::check,

@@ -21,6 +21,7 @@ pub(crate) mod tile;
 
 pub use arrange::{ArrangeSpace, ComparePair, survey_cell};
 pub use caption::CompareCaption;
+pub use pill::RenderPillStyle;
 pub use style::CompareTileStyle;
 pub use tile::{CompareImage, CompareOutput, CompareTile, RenderState};
 

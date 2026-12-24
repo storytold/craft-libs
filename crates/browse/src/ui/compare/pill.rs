@@ -1,7 +1,7 @@
 //! `RenderPill`: a compare tile's render state over its picture.
 
 use craft_behavior::{Insets, Metrics, Sense};
-use craft_ui::contract::{Common, Component, Cx, MeasureCx, PaintUi, Props as _, Role, Styled as _};
+use craft_ui::contract::{Common, Component, Cx, MeasureCx, Meta as _, PaintUi, Props as _, Role, Styled as _};
 use craft_ui::display::Spinner;
 use craft_ui::primitives::TextRun;
 use craft_ui::runtime::access::Access;
@@ -14,16 +14,20 @@ use egui::{Rect, Response, Vec2, pos2};
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct RenderPillStyle {
+    /// The surface: fill, border and corners.
     #[style(surface)]
-    surface: SurfaceLook,
+    pub surface: SurfaceLook,
+    /// Padding and the least size; `gap` spaces the spinner and the text.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
+    /// The text.
     #[style(text)]
-    text: TextLook,
-    /// The spinner's side.
-    spinner: f32,
+    pub text: TextLook,
+    /// The spinner's size, its padding and least size included.
+    #[style(closed = "it is the spinner's own size; an `Adjust` of `SpinnerStyle` changes both")]
+    spinner: Vec2,
     /// The space between the spinner and the text.
-    gap: f32,
+    pub gap: f32,
 }
 
 /// "Rendering…" with a spinner while a render is overdue, or "Render failed" with the message as its tooltip. The tile
@@ -52,17 +56,17 @@ impl RenderPill {
         }
     }
 
-    /// The text's start along the pill and, while pending, the spinner's square.
+    /// The text's start along the pill and, while pending, the spinner's rect.
     fn layout(&self, cx: &Cx<'_, Self>, text: Vec2) -> (f32, Option<Rect>) {
         let content = cx.content_rect;
         if self.failed {
             return (content.center().x - text.x / 2.0, None);
         }
-        let side = cx.style.spinner;
+        let size = cx.style.spinner;
         let rtl = cx.env.direction().is_rtl();
-        let x = if rtl { content.right() - side } else { content.left() };
-        let spinner = Rect::from_min_size(pos2(x, content.center().y - side / 2.0), Vec2::splat(side));
-        let start = if rtl { content.left() } else { content.left() + side + cx.style.gap };
+        let x = if rtl { content.right() - size.x } else { content.left() };
+        let spinner = Rect::from_min_size(pos2(x, content.center().y - size.y / 2.0), size);
+        let start = if rtl { content.left() } else { content.left() + size.x + cx.style.gap };
         (start, Some(spinner))
     }
 }
@@ -82,18 +86,20 @@ impl Component for RenderPill {
         let fill = Stateful::new(cx.color(fill));
         let control = cx.control();
         let pad_y = cx.tokens.space.pad.chip;
+        let spinner = cx.adjusted_style(Spinner::style(cx, Spinner::new().style_key()));
+        let around = spinner.metrics.padding;
         RenderPillStyle {
             surface: SurfaceLook::new(fill.clone()).radius(UiTokens::corner(cx.tokens.shape.radius.pill)),
             metrics: Metrics::new().padding(Insets::new(control.pad_x, control.pad_x, pad_y, pad_y)),
             text: TextLook::new(TypeRole::Caption, Stateful::new(cx.color(ink))).on(fill),
-            spinner: control.icon,
+            spinner: (Vec2::splat(spinner.arc.side) + Vec2::new(around.start + around.end, around.top + around.bottom)).max(spinner.metrics.min_size),
             gap: cx.tokens.space.gap.inline,
         }
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
-        let text = cx.layout(&TextRun::new(cx.resolved.label).role(cx.style.text.role)).size();
-        if self.failed { text } else { Vec2::new(text.x + cx.style.gap + cx.style.spinner, text.y.max(cx.style.spinner)) }
+        let text = cx.layout(&TextRun::new(cx.resolved.label).look(&cx.style.text)).size();
+        if self.failed { text } else { Vec2::new(text.x + cx.style.gap + cx.style.spinner.x, text.y.max(cx.style.spinner.y)) }
     }
 
     fn sense(&self) -> Sense {
@@ -105,12 +111,12 @@ impl Component for RenderPill {
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
-        let run = TextRun::new(cx.resolved.label).role(cx.style.text.role).color(cx.resolve(&cx.style.text.color));
+        let run = TextRun::new(cx.resolved.label).look(&cx.style.text).color(cx.resolve(&cx.style.text.color));
         let layout = ui.draw().layout(&run, cx.content_rect.width());
         let (start, spinner) = self.layout(cx, layout.size());
         ui.draw().galley(pos2(start, cx.content_rect.center().y - layout.size().y / 2.0), &layout);
-        if let Some(square) = spinner {
-            ui.child("spinner", square, Spinner::new());
+        if let Some(rect) = spinner {
+            ui.child("spinner", rect, Spinner::new());
         }
     }
 

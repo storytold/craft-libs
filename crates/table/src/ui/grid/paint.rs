@@ -5,7 +5,7 @@ use craft_behavior::{
     CursorIcon, HitLevel, HitPriority, Metrics, PartKey, Positions, Proposal, RowAt, ScrollPos, SelectionModel as _, Sense, TextPos,
 };
 use craft_theme::ControlSize;
-use craft_ui::contract::{Access, Cx, Focus as _, Name, PaintUi, PartsCx, Remember as _, Role, Styled as _};
+use craft_ui::contract::{Access, Component as _, Cx, Focus as _, Name, PaintUi, PartsCx, Remember as _, Role, Styled as _};
 use craft_ui::primitives::{
     Dashes, Draw, EditorLine, EditorPurpose, EditorRun, EditorState, HAlign, PaintShape, RectSide, RuleKind, StrokeWidth, TextRun,
 };
@@ -15,7 +15,7 @@ use craft_ui::style::{Flags, State, StateMix, StateSet, Stateful, StyleColor, St
 use egui::{CornerRadius, Pos2, Rect, Vec2};
 
 use super::editor::{EditState, Mode};
-use super::row::CellPaint;
+use super::row::{CellPaint, GridRow, GridRowStyleKey};
 use super::{
     CellAt, CellGrid, CellGridStyle, CellGridStyleKey, CellGridWords, CellRange, CellSelection, ColumnEdges, ColumnFilter, GridLayout, GridModel,
     SheetGeometry, SheetMetrics,
@@ -23,7 +23,7 @@ use super::{
 use super::{digits_of, edges, header_insets, row_digits};
 use crate::ui::error_tag::ErrorTag;
 use crate::ui::filter::FilterButton;
-use crate::ui::outline::{self, OutlineBand};
+use crate::ui::outline::{self, OutlineBand, OutlineBandStyleKey};
 
 pub(super) const EDITOR: PartKey = PartKey::new("editor");
 pub(super) const COLUMN: PartKey = PartKey::new("column_header");
@@ -61,7 +61,9 @@ pub(super) fn style(cx: &StyleCx<'_>, key: CellGridStyleKey) -> CellGridStyle {
     // Headers are a small control high at every density, as a spreadsheet's are.
     let sheet = SheetMetrics::new(cx.control_of(ControlSize::Sm).height, cx.text_width(TypeRole::Label, "0"), control.pad_x);
     let zoom = f32::from(key.percent) / 100.0;
-    let bands = outline::bands(key.levels, key.headings, zoom, cx.tokens.size.icon.sm, cx.tokens.space.gap.tight);
+    let band = cx.adjusted_style(OutlineBand::style(cx, OutlineBandStyleKey));
+    let bands = outline::bands(key.levels, key.headings, zoom, band.lane, band.inset);
+    let row = cx.adjusted_style(GridRow::style(cx, GridRowStyleKey));
     let c = &cx.tokens.color;
     CellGridStyle {
         surface: cx.text_well(),
@@ -69,14 +71,14 @@ pub(super) fn style(cx: &StyleCx<'_>, key: CellGridStyleKey) -> CellGridStyle {
         metrics: Metrics::new().padding(header_insets(sheet, key.headings, zoom, digits_of(0), bands)),
         sheet,
         bands,
-        background: cx.color(c.surface.background),
+        background: row.background,
         header: Stateful::new(cx.color(c.surface.chrome)).when(Flags::SELECTED, cx.color(c.state.selected)),
         header_text: Stateful::new(cx.color(c.text.muted)).when(Flags::SELECTED, cx.color(c.text.on_selected)),
         freeze_line: cx.color(c.line.border),
         accent: cx.color(c.accent.indicator),
         accent_bar: cx.tokens.stroke.thick,
         preview: cx.color(c.text.muted),
-        tint: super::row::cell_tint(cx),
+        tint: row.tint,
         handle_fill: cx.color(c.accent.indicator),
         handle_ring: cx.color(c.surface.background),
         edit_fill: cx.color(c.surface.raised),
@@ -305,13 +307,13 @@ impl CellGrid<'_> {
             }
             let Some(pane) = geometry.range_panes(&CellRange::cell(cell)).first().map(|pane| geometry.mirror_rect(*pane)) else { continue };
             let rect = geometry.mirror_rect(geometry.cell_rect(cell));
-            let size = cx.child(filter_key(cell), &mut filter_button(self.model, filter), Proposal::Ideal);
+            let size = cx.built_child(filter_key(cell), filter_button(self.model, filter), Proposal::Ideal);
             let size = Vec2::new(size.x, size.y.min(rect.height()));
             let x = if rtl { rect.left() + inset } else { rect.right() - inset - size.x };
             chrome.filters.push((at, Rect::from_min_size(Pos2::new(x, rect.center().y - size.y / 2.0), size), pane));
         }
         if let Some(problem) = &self.error_tag {
-            let size = cx.child(TAG_KEY, &mut ErrorTag::new(problem.problem.clone(), problem.fixes), Proposal::Ideal);
+            let size = cx.built_child(TAG_KEY, ErrorTag::new(problem.problem.clone(), problem.fixes), Proposal::Ideal);
             let cell = geometry.cell_rect(problem.cell);
             let before = cell.left() - size.x - inset;
             let left = if before >= geometry.cells().left() { before } else { cell.right() + inset };

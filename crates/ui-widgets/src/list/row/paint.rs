@@ -1,6 +1,6 @@
 //! Painting a row's trailing items, toggles, thumbnails, text and cells.
 
-use super::placement::{Placed, Sizes, StatusMeasure, action_link};
+use super::placement::{LineHeights, Placed, Sizes, StatusMeasure, action_link};
 use super::show::{LINK, STATUS_ACTION, TEXT_CELL, TOGGLE};
 use super::style::{ListRowStyle, RowForm, row_ink_of};
 use super::thumb::{RowThumb, ThumbPaint, ThumbTargetLook, target_at};
@@ -55,8 +55,8 @@ impl ListRow<'_> {
         })
     }
 
-    pub(super) fn paint_trailing(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>, placed: &Placed) {
-        let side = Vec2::splat(cx.style.sizes.icon);
+    pub(super) fn paint_trailing(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>, placed: &Placed, icon: f32) {
+        let side = Vec2::splat(icon);
         let selected = cx.resolved.selected == Some(true) || cx.env.facts_of(cx.id).is_some_and(|facts| facts.flags.contains(Flags::SELECTED));
         let on_fill = self.on_fill_ink(cx);
         let on_fill = on_fill.as_ref();
@@ -198,11 +198,16 @@ impl ListRow<'_> {
 
     /// Paints the thumbnails, their frames and the target marks in `ink`; an inked first thumbnail gets `icon_ink`, the
     /// ink the row's icon is drawn in unless the icon has a colour of its own.
-    pub(super) fn paint_thumbs(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>, placed: &Placed, ink: StyleColor, icon_ink: StyleColor) {
+    pub(super) fn paint_thumbs(
+        &mut self,
+        ui: &mut PaintUi<'_>,
+        cx: &Cx<'_, Self>,
+        (placed, sizes): (&Placed, &Sizes),
+        ink: StyleColor,
+        icon_ink: StyleColor,
+    ) {
         let style = cx.style;
-        let frame = style.sizes.thumb_frame;
-        let outset = style.sizes.tight;
-        let arm = style.sizes.gap;
+        let (frame, outset, arm) = (sizes.thumb_frame, sizes.tight, sizes.gap);
         let rects: Vec<Rect> = placed.first.into_iter().chain(placed.extras.iter().map(|(thumb, _)| *thumb)).collect();
         // Whether the first thumbnail's slot gets its frame: an inked painter says so.
         let first_framed = std::cell::Cell::new(true);
@@ -260,11 +265,11 @@ impl ListRow<'_> {
                 continue;
             }
             let id = IconId::new(if *linked { "link" } else { "unlink" });
-            let side = Rect::from_center_size(slot.center(), Vec2::splat(style.sizes.icon));
+            let side = Rect::from_center_size(slot.center(), Vec2::splat(sizes.icon));
             let color = glyph_ink(cx, LINK.at(at as u64), *linked);
             ui.draw().icon(side, &IconSpec::svg(id).color(color));
         }
-        if let (Some(status), Some(slot)) = (&self.thumb_status, self.badge_slot(placed, &style.sizes, cx.flow.is_rtl()))
+        if let (Some(status), Some(slot)) = (&self.thumb_status, self.badge_slot(placed, sizes, cx.flow.is_rtl()))
             && let Some(icon) = tone_icon(status.tone)
         {
             let form = RowForm::of(self.option, self.command);
@@ -358,38 +363,37 @@ impl ListRow<'_> {
         &self,
         draw: &Draw<'_>,
         cx: &Cx<'_, Self>,
-        label: Rect,
+        (label, sizes): (Rect, &Sizes),
+        lines: LineHeights,
         hue: Option<StyleColor>,
         document: Option<f32>,
     ) -> (f32, Rect, Rect) {
         let style = cx.style;
-        let sizes = &style.sizes;
         let rtl = cx.flow.is_rtl();
-        let wrapped = self.lines.as_ref().map(|lines| {
-            let run = lines.run().role(style.detail.role).color(cx.resolve(&style.detail.color)).wrap(self.lines_wrap());
-            let layout = draw.layout(&run, self.text_block(label, sizes, 0.0).0.width());
+        let wrapped = self.lines.as_ref().map(|text| {
+            let run = text.run().look(&style.detail).color(cx.resolve(&style.detail.color)).wrap(self.lines_wrap());
+            let layout = draw.layout(&run, self.text_block(label, sizes, lines, 0.0).0.width());
             (run, layout)
         });
-        let lines = wrapped.as_ref().map_or(0.0, |(_, layout)| sizes.gap + layout.size().y);
+        let wrapped_height = wrapped.as_ref().map_or(0.0, |(_, layout)| sizes.gap + layout.size().y);
         let band = label;
-        let (label, mut top) = self.text_block(label, sizes, lines + self.below_height(sizes));
-        let label_height = self.label_field.as_ref().and_then(|field| field.size).map_or(sizes.label_line, |size| size.ideal.y);
+        let (label, mut top) = self.text_block(label, sizes, lines, wrapped_height + self.below_height(sizes));
+        let label_height = self.label_height(lines);
         let label_rect = Rect::from_min_size(Pos2::new(label.left(), top), Vec2::new(label.width(), label_height));
         let mut name = band;
         // A heading's detail sits at the end of the label's line and the title is cut to what it leaves.
         let beside = match (&self.detail, self.heading) {
             (Some(detail), true) => {
-                let run = self.detail_run(detail).role(style.detail.role).color(cx.resolve(&style.detail.color)).elide();
+                let run = self.detail_run(detail).look(&style.detail).color(cx.resolve(&style.detail.color)).elide();
                 let shown = draw.layout(&run, label.width());
                 let x = if rtl { label.left() } else { label.right() - shown.size().x };
-                draw.galley(Pos2::new(x, top + (sizes.label_line - shown.size().y) / 2.0), &shown);
+                draw.galley(Pos2::new(x, top + (lines.label - shown.size().y) / 2.0), &shown);
                 shown.size().x + sizes.gap
             }
             _ => 0.0,
         };
         if !self.renaming && !self.label_has_field() && self.label_field.is_none() {
-            let muted = self.label_column(&self.cells).is_some_and(|column| self.muted.contains(column));
-            let look = if muted { &style.cell_muted } else { &style.text };
+            let look = self.label_look(style);
             let ink = hue.unwrap_or_else(|| cx.resolve(&look.color));
             let width = (label.width() - beside).max(0.0);
             // A heading's detail at the left end of the line leaves the room right of it.
@@ -400,12 +404,12 @@ impl ListRow<'_> {
                     // alone; measure made the row tall enough for it.
                     let runs = [run];
                     let text = DocText { align: rows.align, ..DocText::new(&runs).elide() };
-                    draw.doc(Rect::from_min_size(Pos2::new(from, top + (sizes.label_line - height) / 2.0), Vec2::new(width, height)), &text);
+                    draw.doc(Rect::from_min_size(Pos2::new(from, top + (lines.label - height) / 2.0), Vec2::new(width, height)), &text);
                 }
                 _ => {
                     let cut = if self.elide_middle { Wrap::ElideMiddle } else { Wrap::Elide };
-                    let run = self.label_run(cx.resolved.label).role(look.role).color(ink).wrap(cut);
-                    let room = Rect::from_min_size(Pos2::new(from, top), Vec2::new(width, sizes.label_line));
+                    let run = self.label_run(cx.resolved.label).look(look).color(ink).wrap(cut);
+                    let room = Rect::from_min_size(Pos2::new(from, top), Vec2::new(width, lines.label));
                     let after = self.detail_after_label();
                     if self.underline == LabelUnderline::Dashed || after.is_some() {
                         let shown = draw.layout(&run, room.width());
@@ -426,10 +430,10 @@ impl ListRow<'_> {
                                 // turn: with room left, a label off the room's left edge reads from the right.
                                 let from_right = x > room.left();
                                 let start = if from_right { room.left() } else { room.left() + used };
-                                let run = TextRun::new(detail.as_str()).role(style.detail.role).color(cx.resolve(&style.detail.color)).elide();
+                                let run = TextRun::new(detail.as_str()).look(&style.detail).color(cx.resolve(&style.detail.color)).elide();
                                 let shown = draw.layout(&run, left);
                                 let x = if from_right { start + left - shown.size().x } else { start };
-                                draw.galley(Pos2::new(x, top + (sizes.label_line - shown.size().y) / 2.0), &shown);
+                                draw.galley(Pos2::new(x, top + (lines.label - shown.size().y) / 2.0), &shown);
                             }
                         }
                     } else {
@@ -440,21 +444,21 @@ impl ListRow<'_> {
                 }
             }
         }
-        top += self.label_height(sizes);
+        top += label_height;
         if self.progress_layout == ProgressLayout::Card {
             top += self.progress_line(sizes);
         }
         if let Some(detail) = self.detail.as_ref().filter(|_| self.detail_line()) {
-            let run = self.detail_run(detail).role(style.detail.role).color(cx.resolve(&style.detail.color)).elide();
-            draw.text(Rect::from_min_size(Pos2::new(label.left(), top), Vec2::new(label.width(), sizes.detail_line)), &run);
-            top += sizes.detail_line;
+            let run = self.detail_run(detail).look(&style.detail).color(cx.resolve(&style.detail.color)).elide();
+            draw.text(Rect::from_min_size(Pos2::new(label.left(), top), Vec2::new(label.width(), lines.detail)), &run);
+            top += lines.detail;
         }
         if let Some((run, layout)) = wrapped {
             // Under the label, at the side its paragraph starts at.
             let x = draw.text_x(label, &run, &layout);
             draw.galley(Pos2::new(x, top + sizes.gap), &layout);
         }
-        (top + lines, label_rect, name)
+        (top + wrapped_height, label_rect, name)
     }
 }
 
@@ -485,7 +489,7 @@ impl ListRow<'_> {
         let (align, numeric, cut) = self.align_of(&text.column);
         let mut span = Span::new(text.text.as_str());
         span.tabular = numeric;
-        let run = TextRun::spans(vec![span]).role(self.cell_look(style, &text.column).role).align(align);
+        let run = TextRun::spans(vec![span]).look(&self.cell_text_look(style, at)).align(align);
         if text.wrap { run.wrap(Wrap::Wrap) } else { run.wrap(cut) }
     }
 
@@ -495,8 +499,7 @@ impl ListRow<'_> {
         text.wrap && self.selectable.contains(&text.column)
     }
 
-    pub(super) fn paint_cells(&self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>, placed: &Placed) {
-        let sizes = &cx.style.sizes;
+    pub(super) fn paint_cells(&self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>, placed: &Placed, sizes: &Sizes) {
         let rtl = cx.flow.is_rtl();
         for (column, color) in &self.cell_swatches {
             let room = if self.label_column(&self.cells) == Some(column) {
@@ -532,8 +535,8 @@ impl ListRow<'_> {
                 room = split_field_text(room, rtl, width, sizes.gap).1;
             }
             let layout = ui.draw().layout(&run, room.width());
-            let top =
-                if text.wrap { room.top() + ((room.height() - layout.size().y) / 2.0).max(0.0) } else { room.center().y - sizes.label_line / 2.0 };
+            let line = look.line_height(cx.env.type_sizes());
+            let top = if text.wrap { room.top() + ((room.height() - layout.size().y) / 2.0).max(0.0) } else { room.center().y - line / 2.0 };
             let x = ui.draw().text_x(room, &run, &layout);
             if self.cell_selects(*at) {
                 ui.selectable_text(TEXT_CELL.at(*position as u64), Rect::from_min_size(Pos2::new(x, top), layout.size()), &run);
@@ -545,10 +548,9 @@ impl ListRow<'_> {
 
     /// The status cells, centred on the row's height: the tone icon and the text in the tone's ink (the selection's
     /// paired ink on a selected row), then the action link in the link look of its own part's state.
-    pub(super) fn paint_statuses(&self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>, placed: &Placed) {
-        let sizes = &cx.style.sizes;
+    pub(super) fn paint_statuses(&self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>, placed: &Placed, sizes: &Sizes) {
         let rtl = cx.flow.is_rtl();
-        let role = cx.style.cell.role;
+        let look = &cx.style.cell;
         let form = RowForm::of(self.option, self.command);
         for (at, _, cell) in &placed.statuses {
             let status = &self.statuses[*at].status;
@@ -563,17 +565,17 @@ impl ListRow<'_> {
                     cell,
                     sizes,
                     rtl,
-                    role,
+                    look,
                     StatusMeasure { text_width: &|run| draw.layout(run, f32::INFINITY).size().x, action_width: &|_| cx.part(part).rect.width() },
                 );
                 if let (Some(slot), Some(icon)) = (slots.icon, tone_icon(status.tone)) {
                     draw.icon(Rect::from_center_size(slot.center(), Vec2::splat(sizes.mark)), &IconSpec::svg(IconId::new(icon)).color(ink));
                 }
-                draw.text(slots.text, &TextRun::new(status.text.as_str()).role(role).color(ink).elide());
+                draw.text(slots.text, &TextRun::new(status.text.as_str()).look(look).color(ink).elide());
                 slots.action.and(status.action.as_ref())
             };
             if let Some(action) = action {
-                ui.face(part, action_link(action, role));
+                ui.face(part, action_link(action, look));
             }
         }
     }
@@ -588,8 +590,7 @@ impl ListRow<'_> {
     /// Shows each cell field in its column's cell, or in the label's room in the label's column, at its own height up to
     /// the row's, centred on the row's band. A link is as wide as its text, at the room's start, as a text cell's text
     /// is: a press past it acts on the row.
-    pub(super) fn paint_cell_fields(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>, placed: &Placed) {
-        let sizes = &cx.style.sizes;
+    pub(super) fn paint_cell_fields(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>, placed: &Placed, sizes: &Sizes) {
         let rtl = cx.flow.is_rtl();
         let label = self.label_column(&self.cells).cloned();
         let band = placed.label.y_range();
@@ -598,7 +599,7 @@ impl ListRow<'_> {
             .iter()
             .filter(|text| self.field_suffixes.contains(&text.column))
             .map(|text| {
-                let run = TextRun::new(text.text.as_str()).role(cx.style.cell.role);
+                let run = TextRun::new(text.text.as_str()).look(self.cell_look(cx.style, &text.column));
                 (text.column.clone(), ui.draw().layout(&run, f32::INFINITY).size().x)
             })
             .collect();

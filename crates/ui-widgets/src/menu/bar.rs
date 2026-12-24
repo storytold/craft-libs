@@ -110,17 +110,26 @@ pub enum MenuTitleLook {
 /// highlight (`CommandHighlight`) under the pointer and while its menu is open or the keyboard is on it.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
-struct TitleFaceStyle {
+pub struct TitleFaceStyle {
+    /// The surface: clear at rest, the command highlight on the active title.
     #[style(surface)]
-    surface: SurfaceLook,
+    pub surface: SurfaceLook,
+    /// The room on each side of the title's text and the title's height, as [`MenuTitleLook`] and [`MenuTitlePad`] set them.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
+    /// The focus ring of a title on its own.
     #[style(focus)]
+    #[style(closed = "the bar rings its titles with `MenuBarStyle::focus`")]
     focus: FocusLook,
+    /// The title, in the type of [`MenuTitleRole`]: `text.normal`, and the command highlight's ink on the active title.
     #[style(text)]
-    text: TextLook,
+    pub text: TextLook,
+    /// The icon look the shared button face takes.
     #[style(icon)]
+    #[style(closed = "a title shows no icon")]
     icon: IconLook,
+    /// The gaps and extra sizes the shared button face takes.
+    #[style(closed = "a title is one word with nothing beside it")]
     face: FaceLook,
 }
 
@@ -140,11 +149,15 @@ impl TitleFace {
         TitleFace { common: Common::new(), lit, mnemonic }.label(label)
     }
 
-    fn spec<'a>(&self, label: &'a str, role: TypeRole) -> FaceSpec<'a> {
+    fn sample() -> Self {
+        TitleFace::new("Title", false, None)
+    }
+
+    fn spec<'s>(&self, label: &'s str, text: &'s TextLook) -> FaceSpec<'s> {
         FaceSpec {
             arrangement: crate::buttons::Arrangement::Inline,
             label,
-            role: (role != TypeRole::Label).then_some(role),
+            text,
             lead: None,
             picture: None,
             trail: None,
@@ -154,10 +167,6 @@ impl TitleFace {
             chord: None,
             detail: None,
         }
-    }
-
-    fn sample() -> Self {
-        TitleFace::new("Title", false, None)
     }
 }
 
@@ -196,7 +205,7 @@ impl Component for TitleFace {
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
-        face::measure(cx, &self.spec(cx.resolved.label, cx.style.text.role), cx.style.icon.side)
+        face::measure(cx, &self.spec(cx.resolved.label, &cx.style.text), cx.style.icon.side)
     }
 
     fn sense(&self) -> Sense {
@@ -208,8 +217,7 @@ impl Component for TitleFace {
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
-        let spec = self.spec(cx.resolved.label, cx.style.text.role);
-        face::paint(ui, cx, (&cx.style.text, &cx.style.icon), &cx.style.face, &spec, cx.content_rect);
+        face::paint(ui, cx, &cx.style.icon, &cx.style.face, &self.spec(cx.resolved.label, &cx.style.text), cx.content_rect);
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> egui::Response {
@@ -222,10 +230,12 @@ impl Component for TitleFace {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct MenuBarStyle {
+    /// Padding around the titles and the least size. The gap has no effect: the titles' own padding sets them apart.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
+    /// The focus ring.
     #[style(focus)]
-    focus: FocusLook,
+    pub focus: FocusLook,
 }
 
 /// A title's text without its marker, and its mnemonic: the letter and its character index in the text, none for a
@@ -627,10 +637,11 @@ impl Component for MenuBar<'_> {
         Sense::HOVER
     }
 
-    fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
+    fn parts(&mut self, _: Rect, cx: &mut PartsCx<'_, Self>) {
         if !self.in_window(&cx.env) {
             return;
         }
+        let rect = cx.content_rect;
         let (widths, _, more) = self.widths(cx);
         self.natural = widths.iter().sum();
         let fit = fit_titles(&widths, more, rect.width());

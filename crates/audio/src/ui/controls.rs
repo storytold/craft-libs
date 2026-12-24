@@ -247,7 +247,9 @@ impl<'a> ParamCell<'a> {
                 caption(ui);
             }
             let height = match (&control, step_well) {
-                (ParamControl::Steps(..), Some(_)) => Some(LeastHeight::Points(AngleDial::new(Bind::given(0.0)).measure_in(ui, Proposal::Ideal).y)),
+                (ParamControl::Steps(..), Some(_)) => {
+                    Some(LeastHeight::Points(AngleDial::new(Bind::given(0.0)).with_changes(ui).measure_in(ui, Proposal::Ideal).y))
+                }
                 _ => None,
             };
             let edit = centred(ui, height, |ui| match &mut control {

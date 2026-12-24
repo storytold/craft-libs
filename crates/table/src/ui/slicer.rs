@@ -104,8 +104,8 @@ impl<'a> Slicer<'a> {
     /// The slicer's height at `width`: its header over every row of tiles, none scrolled. An app sizes a new slicer
     /// with it.
     pub fn height_for(&self, ui: &Ui, width: f32) -> f32 {
-        let mut card = SlicerCard::new(self.caption.clone(), self.filtered);
-        card.measure_in(ui, Proposal::Width(width), |ui, _| self.tiles(ui)).y
+        let card = SlicerCard::new(self.caption.clone(), self.filtered);
+        card.with_changes(ui).measure_in(ui, Proposal::Width(width), |ui, _| self.tiles(ui)).y
     }
 
     /// Shows the slicer in `rect` and reports what the user did.
@@ -175,9 +175,11 @@ impl Outcome for SlicerCardOutput {
 
 /// The style of the card: the surface comes from the container.
 #[derive(Clone, Debug, Default, PartialEq, ComponentStyle)]
-struct SlicerCardStyle {
+#[non_exhaustive]
+pub struct SlicerCardStyle {
+    /// Padding, on top of the control padding every card has, and the least size.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
 }
 
 /// The raised card: the caption in its accent header band, the funnel button at the band's end, the tiles in its
@@ -241,11 +243,13 @@ impl Container for SlicerCard {
     }
 }
 
-/// The style of the tiles collection.
+/// The style of the tiles collection: the room around the tiles. Each tile has its own `SlicerTileStyle`.
 #[derive(Clone, Debug, Default, PartialEq, ComponentStyle)]
-struct SlicerTilesStyle {
+#[non_exhaustive]
+pub struct SlicerTilesStyle {
+    /// Padding around the tiles and the least size; the gap between tiles is `space.gap.tight`, not this one.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
 }
 
 /// The tiles: a collection of equal tiles in a fixed number of columns, one Tab stop, no selection of its own. A press
@@ -314,17 +318,24 @@ impl Collection for SlicerTiles {
 
 /// The style of a tile.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
-struct SlicerTileStyle {
+#[non_exhaustive]
+pub struct SlicerTileStyle {
+    /// The tile's fill and corners: `accent.fill` while its value is on, `state.hover` while off.
     #[style(surface)]
-    surface: SurfaceLook,
+    pub surface: SurfaceLook,
+    /// Padding and the least size. The slicer's columns and zoom set the size a tile shows at.
     #[style(metrics)]
+    #[style(closed = "the slicer lays out its tiles from the same control height; a `TokenAdjust` changes both")]
     metrics: Metrics,
+    /// The focus ring.
     #[style(focus)]
-    focus: FocusLook,
+    pub focus: FocusLook,
+    /// The value: `text.on_accent_fill` while it is on, `text.muted` while off. The tile keeps its height, whatever
+    /// the role.
     #[style(text)]
-    text: TextLook,
+    pub text: TextLook,
     /// The space between the tile's edge and its text.
-    inset: f32,
+    pub inset: f32,
 }
 
 /// One value tile.
@@ -364,7 +375,7 @@ impl Component for SlicerTile {
     }
 
     fn measure(&mut self, cx: &craft_ui::contract::MeasureCx<'_, Self>) -> Vec2 {
-        let text = cx.layout(&TextRun::new(cx.resolved.label).role(cx.style.text.role)).size();
+        let text = cx.layout(&TextRun::new(cx.resolved.label).look(&cx.style.text)).size();
         Vec2::new(text.x + 2.0 * cx.style.inset, text.y)
     }
 
@@ -379,7 +390,7 @@ impl Component for SlicerTile {
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         let inset = cx.style.inset;
         let area = Rect::from_min_max(pos2(cx.rect.left() + inset, cx.rect.top()), pos2(cx.rect.right() - inset, cx.rect.bottom()));
-        let run = TextRun::new(cx.resolved.label).role(cx.style.text.role).color(cx.resolve(&cx.style.text.color)).elide();
+        let run = TextRun::new(cx.resolved.label).look(&cx.style.text).color(cx.resolve(&cx.style.text.color)).elide();
         ui.draw().text(area, &run);
     }
 

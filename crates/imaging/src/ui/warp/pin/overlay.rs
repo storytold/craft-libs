@@ -83,21 +83,22 @@ impl PinWarpCommands {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct PinWarpStyle {
+    /// The padding and the least size.
     #[style(metrics)]
+    #[style(closed = "it is shown at the canvas's rect and paints in document units, whatever the padding and the least size say")]
     metrics: Metrics,
-    /// A pin: a yellow marker, its ring in the selected colour while selected.
-    marker: MarkerLook,
+    /// A pin: a marker filled yellow, its ring in the selected colour while selected.
+    pub marker: MarkerLook,
     /// A selected pin's core diameter, in the marker's halo colour.
-    core: f32,
+    pub core: f32,
     /// The fixed-rotation ring and its line.
-    turn: StyleColor,
-    /// The radius of the fixed-rotation ring.
-    turn_ring: f32,
+    pub turn: StyleColor,
+    /// The radius of the fixed-rotation ring, and how far from a selected pin an Alt press turns it.
+    pub turn_ring: f32,
     /// The mesh lines while Show Mesh is on.
-    mesh: StyleColor,
-    /// How far from a selected pin an Alt press turns it: the turn ring is the target.
-    turn_reach: f32,
-    /// How far from a pin a press takes the mesh's pin hits.
+    pub mesh: StyleColor,
+    /// How far past the mesh's bounds the pins take a press.
+    #[style(closed = "it draws nothing: a press past the mesh places no pin")]
     reach: f32,
 }
 
@@ -286,7 +287,7 @@ impl PinWarp<'_> {
     fn press_mesh(&mut self, cx: &mut Cx<'_, Self>, space: &CanvasSpace, pins: &[Pin], alt: bool, origin: Pos2) {
         let at = space.view.to_doc(origin);
         if alt {
-            let turn = nearest_selected(&space.view, pins, self.selection(), origin, cx.style.turn_reach).and_then(|i| {
+            let turn = nearest_selected(&space.view, pins, self.selection(), origin, cx.style.turn_ring).and_then(|i| {
                 let pin = pins[i];
                 let base = pin.angle.or_else(|| self.mesh.turn_at(pin.rest))?;
                 Some(Drag {
@@ -486,7 +487,6 @@ impl Component for PinWarp<'_> {
             turn: cx.color(overlay.stroke),
             turn_ring: tokens.size.handle.ring,
             mesh: cx.color(overlay.line),
-            turn_reach: tokens.size.handle.ring,
             reach: tokens.size.hit.target,
         }
     }

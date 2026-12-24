@@ -56,19 +56,29 @@ pub fn shares(widths: &[f64]) -> Vec<f64> {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct ColumnBarStyle {
+    /// The least size, which holds the bar's height. The bar draws over its whole rect: a padding only makes it larger.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
+    /// The focus ring.
     #[style(focus)]
-    focus: FocusLook,
-    outline: StyleColor,
-    divider: StyleColor,
-    divider_active: StyleColor,
-    fill: StyleColor,
-    fill_alt: StyleColor,
-    label: StyleColor,
+    pub focus: FocusLook,
+    /// The outline round the whole bar: `line.control_edge`.
+    pub outline: StyleColor,
+    /// A line between two columns: `line.control_edge`.
+    pub divider: StyleColor,
+    /// A divider while it is hovered, pressed or focused: `accent.indicator`.
+    pub divider_active: StyleColor,
+    /// The fill of the first column and every second one after it: `accent.soft`.
+    pub fill: StyleColor,
+    /// The fill of the columns between those: `surface.sunken`.
+    pub fill_alt: StyleColor,
+    /// Each column's percentage: `text.normal`.
+    pub label: StyleColor,
+    /// The corners of the bar's outline.
+    #[style(closed = "the columns' fills have square corners, which would stand outside a rounder outline")]
     radius: CornerRadius,
     /// How far from a divider the pointer still grabs it.
-    grab: f32,
+    pub grab: f32,
 }
 
 /// What the column bar reports.

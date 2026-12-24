@@ -14,7 +14,7 @@ use craft_ui::contract::{
     Access, Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, Focus as _, MeasureCx, Name, Outcome, PaintUi, PartsCx, Pointer as _,
     Props as _, Remember as _, Role, Styled as _, WordSetCx as _,
 };
-use craft_ui::primitives::{PaintShape, StrokeWidth};
+use craft_ui::primitives::{DataWidth, PaintShape, StrokeWidth};
 use craft_ui::runtime::env::Label;
 use craft_ui::runtime::focus::KeyUse;
 use craft_ui::style::{ComponentStyle, DataColor, HandleLook, StyleColor, StyleCx};
@@ -73,19 +73,27 @@ impl<'a> WarpRule<'a> {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct WarpGridStyle {
+    /// The padding and the least size.
     #[style(metrics)]
+    #[style(closed = "it is shown at the canvas's rect and paints in document units, whatever the padding and the least size say")]
     metrics: Metrics,
-    line: StyleColor,
-    arm: StyleColor,
-    split: StyleColor,
-    halo: StyleColor,
-    anchor: HandleLook,
-    end: HandleLook,
-    /// How far from an anchor or a handle end a press takes it.
-    reach: f32,
-    /// How far from the pointer a handle and its arm show where they are not always drawn; measured to
-    /// the handle or to its anchor.
-    reveal: f32,
+    /// The cells' edges, the guide lines inside them and the selection rectangle: `overlay.line`.
+    pub line: StyleColor,
+    /// The line from an anchor to its handle, and the fill of a selected anchor: `overlay.handle_stroke`.
+    pub arm: StyleColor,
+    /// The preview of the lines a split adds: `overlay.stroke`.
+    pub split: StyleColor,
+    /// The wider line under the split preview: `overlay.halo`.
+    pub halo: StyleColor,
+    /// The squares on the mesh's anchors; a selected one is filled with `arm`.
+    pub anchor: HandleLook,
+    /// The circles at the ends of the handles, `size.handle.sm` across.
+    pub end: HandleLook,
+    /// How far from an anchor or a handle end a press takes it: change it with `anchor` and `end`.
+    pub reach: f32,
+    /// How far from the pointer a handle and its arm show where they are not always drawn; measured to the handle or to
+    /// its anchor.
+    pub reveal: f32,
 }
 
 /// The most thin guide lines a host can ask for inside one cell, each way. It only bounds the work
@@ -613,11 +621,9 @@ impl Component for WarpGrid<'_> {
         let sense = if armed { Sense::CLICK | Sense::TAKE_FOCUS } else { Sense::DRAG | Sense::CLICK | Sense::TAKE_FOCUS };
         for index in Self::points(mesh) {
             let at = space.view.to_screen(mesh.points[index]);
-            let part = cx
-                .part(POINT.at(index as u64), HitShape::circle(at, cx.style.reach))
-                .sense(sense)
-                .priority(HitPriority::new(HitLevel::Handle, 0))
-                .focusable();
+            let reach = cx.style.reach;
+            let part =
+                cx.part(POINT.at(index as u64), HitShape::circle(at, reach)).sense(sense).priority(HitPriority::new(HitLevel::Handle, 0)).focusable();
             if !armed {
                 part.cursor(CursorIcon::Crosshair);
             }
@@ -728,7 +734,7 @@ impl Component for WarpGrid<'_> {
             let selected = slot.selected_anchors.contains(&anchor) || slot.marquee.is_some_and(|rect| rect.contains(screen(anchor)));
             let fill = if selected { style.arm } else { look(anchor, &style.anchor.fill) };
             draw.fill(&square, fill);
-            draw.stroke(&square, StrokeWidth::Thin, style.anchor.stroke);
+            draw.stroke(&square, DataWidth::points(style.anchor.stroke_width), style.anchor.stroke);
             if selected {
                 let inset = PaintShape::Rect(Rect::from_center_size(screen(anchor), Vec2::splat(style.anchor.side * 0.5)), CornerRadius::ZERO);
                 draw.stroke(&inset, StrokeWidth::Hairline, style.anchor.stroke);
@@ -737,7 +743,7 @@ impl Component for WarpGrid<'_> {
         for index in ends {
             let circle = PaintShape::Circle(screen(index), style.end.side / 2.0);
             draw.fill(&circle, look(index, &style.end.fill));
-            draw.stroke(&circle, StrokeWidth::Thin, style.end.stroke);
+            draw.stroke(&circle, DataWidth::points(style.end.stroke_width), style.end.stroke);
         }
         if let Some(rect) = slot.marquee {
             draw.stroke(&PaintShape::Rect(rect, CornerRadius::ZERO), StrokeWidth::Thin, style.line);

@@ -95,10 +95,12 @@ impl<'a> StripImage<'a> {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct BrushStrokeStripStyle {
+    /// The surface under the picture, which covers it but where the picture is transparent.
     #[style(surface)]
-    surface: SurfaceLook,
+    pub surface: SurfaceLook,
+    /// The least size: the band's height. The picture fills the strip's rect: padding only makes it larger.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
 }
 
 /// The stroke preview strip: the app's rendering of the test stroke, kept as a texture by its [`Revision`]. The

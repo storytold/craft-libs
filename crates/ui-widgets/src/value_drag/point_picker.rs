@@ -54,25 +54,36 @@ craft_ui::words! {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct PointPickerStyle {
+    /// The padding around the well, and the least size with it: a plot, or where the well narrows ([`PointPickerLeast`],
+    /// [`PointPicker::least`]) how far it does.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
+    /// The focus ring.
     #[style(focus)]
-    focus: FocusLook,
-    /// The length of the cross at the point.
-    thumb: f32,
-    /// The ring at the point.
-    marker: MarkerLook,
+    pub focus: FocusLook,
+    /// The length of the cross at the point ([`PointMark::Cross`]).
+    pub thumb: f32,
+    /// The ring at the point ([`PointMark::Ring`], [`PointMark::Puck`]).
+    pub marker: MarkerLook,
     /// The fill of the puck: the accent, the colour a value under the hand reads in.
-    puck: StyleColor,
-    /// How far a puck's travel stands in from the plot's edge, so it stays whole at the ends: `space.pad.control`.
-    puck_inset: f32,
+    pub puck: StyleColor,
+    /// How far a puck's travel stands in from the plot's edge, so it stays whole at the ends: `space.pad.control`. It stands in
+    /// further by what `marker` is larger than the tokens make it.
+    pub puck_inset: f32,
+    /// How far the ring at the point reaches from its middle by the tokens.
+    #[style(closed = "it is what `marker` starts from, which tells a ring an adjustment enlarged")]
+    own_reach: f32,
     /// The side of the square that grabs the point.
-    hit: f32,
-    /// The well's least side: a plot's height in control heights (`least`), else the square that grabs the point.
-    least: f32,
+    pub hit: f32,
     /// The well narrows in a row too short for a plot (a `least` side asked for, or [`PointPickerLeast::Grab`]);
     /// otherwise it stays a plot wide and high.
+    #[style(closed = "`metrics.min_size` is a plot or the narrowest side by it; an app sets it with `PointPickerLeast`")]
     narrows: bool,
+}
+
+/// How far a marker of `look` reaches from its middle: its ring and the halo around it.
+fn reach(look: &MarkerLook) -> f32 {
+    look.radius + look.ring_width + look.halo_width
 }
 
 /// How narrow a point picker's well may get in a row that cannot give it a plot. An app sets it once at its root
@@ -228,7 +239,7 @@ impl PointerMark {
 }
 
 impl<'a> PointPicker<'a> {
-    /// The value pair at `pos` in `rect`, on the step grid: the plot, the two `ValueDrag`s and the settle in one
+    /// The value pair at `pos` in `rect`, the picker's rect less the padding of its style, on the step grid: the plot, the two `ValueDrag`s and the settle in one
     /// function, which the drag calls, so the picker and a host that maps its own pointer (the colour HUD) share one
     /// mapping. Modifiers change nothing: the point is where the pointer is. `None` when the picker has no area.
     pub fn value_at(&self, rect: Rect, pos: Pos2) -> Option<[f64; 2]> {
@@ -392,7 +403,7 @@ impl<'a> PointPicker<'a> {
         Some((axis, self.moved(placed, axis, |from| notch(from).unwrap_or(from))))
     }
 
-    /// The image fitted in `well`, else the well; a puck's travel stands in from it by the puck's room.
+    /// The image fitted in `well`, the picker's rect less the padding of its style, else the well; a puck's travel stands in from it by the puck's room.
     pub fn plot(&self, well: Rect) -> Rect {
         let plot = match self.aspect.filter(|aspect| aspect.is_finite() && *aspect > 0.0) {
             Some(aspect) => {
@@ -406,7 +417,7 @@ impl<'a> PointPicker<'a> {
 
     /// Takes the puck's room from `style` for this pass.
     fn take_inset(&mut self, style: &PointPickerStyle) {
-        self.inset = if self.mark == PointMark::Puck { style.puck_inset } else { 0.0 };
+        self.inset = if self.mark == PointMark::Puck { style.puck_inset + (reach(&style.marker) - style.own_reach).max(0.0) } else { 0.0 };
     }
 
     /// Where `value` stands in `plot`.
@@ -478,8 +489,8 @@ impl Component for PointPicker<'_> {
             marker: cx.marker(),
             puck: cx.tone(Tone::Accent),
             puck_inset: cx.tokens.space.pad.control,
+            own_reach: reach(&cx.marker()),
             hit,
-            least,
             narrows,
         }
     }
@@ -512,25 +523,28 @@ impl Component for PointPicker<'_> {
     /// takes it at the width it leaves; with an aspect it is as tall as its image at the width it is given, never taller
     /// than a plot.
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
-        // A well that does not narrow is a plot wide; its least size gives its height.
+        // A well that does not narrow is its least size, a plot.
         if !cx.style.narrows {
-            return Vec2::new(cx.tokens.size.plot.width, 0.0);
+            return Vec2::ZERO;
         }
-        let least = cx.style.least;
-        let plot = Vec2::new(cx.tokens.size.plot.width, cx.tokens.size.plot.height).max(Vec2::splat(least));
+        // The least size holds the padding, which the pipeline adds to what this returns.
+        let padding = cx.style.metrics.padding;
+        let around = Vec2::new(padding.start + padding.end, padding.top + padding.bottom);
+        let least = (cx.style.metrics.min_size - around).max(Vec2::ZERO);
+        let plot = Vec2::new(cx.tokens.size.plot.width, cx.tokens.size.plot.height).max(least);
         let tall_at = |width: f32| match self.aspect.filter(|aspect| aspect.is_finite() && *aspect > 0.0) {
             Some(aspect) => (width / aspect).min(plot.y),
             None => plot.y,
         };
         match cx.proposal {
-            Proposal::Min => Vec2::splat(least),
+            Proposal::Min => least,
             Proposal::Width(width) => {
-                let width = width.clamp(least, plot.x);
-                Vec2::new(width, tall_at(width).max(least))
+                let width = (width - around.x).clamp(least.x, plot.x);
+                Vec2::new(width, tall_at(width).max(least.y))
             }
             Proposal::Size(room) => {
-                let width = room.x.clamp(least, plot.x);
-                Vec2::new(width, tall_at(width).max(least))
+                let width = (room.x - around.x).clamp(least.x, plot.x);
+                Vec2::new(width, tall_at(width).max(least.y))
             }
             _ => plot,
         }
@@ -540,8 +554,9 @@ impl Component for PointPicker<'_> {
         if self.wheel_steps { Sense::FOCUS | Sense::WHEEL_X | Sense::WHEEL_Y } else { Sense::FOCUS }
     }
 
-    fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
+    fn parts(&mut self, _: Rect, cx: &mut PartsCx<'_, Self>) {
         self.take_inset(cx.style);
+        let rect = cx.content_rect;
         let placed = self.placed(cx.value().unwrap_or(&ALL_MIXED));
         let thumb = Rect::from_center_size(self.position(placed, self.plot(rect)), Vec2::splat(cx.style.hit));
         let sense = Sense::CLICK | Sense::DRAG | Sense::TAKE_FOCUS;
@@ -561,7 +576,7 @@ impl Component for PointPicker<'_> {
 
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
         self.take_inset(cx.style);
-        let rect = cx.rect;
+        let rect = cx.content_rect;
         let mut picked = None;
         for key in [THUMB, Self::WELL] {
             if self.drag == PointDrag::Jump {
@@ -691,8 +706,8 @@ impl Component for PointPicker<'_> {
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         self.take_inset(cx.style);
         let painter = ui.content_painter(cx);
-        let inside = painter.plot_frame(cx.rect);
-        let plot = self.plot(cx.rect);
+        let inside = painter.plot_frame(cx.content_rect);
+        let plot = self.plot(cx.content_rect);
         match self.backdrop.take() {
             Some(Backdrop(paint)) => paint(&painter, plot),
             None => painter.checker(plot.intersect(inside)),

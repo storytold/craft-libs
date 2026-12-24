@@ -101,7 +101,7 @@ impl DockPanels<usize> for Demo {
         if !(self.canvas_view && panels.contains(&CANVAS)) {
             return None;
         }
-        let mut document = Text::new("Document");
+        let mut document = Text::new("Document").with_changes(ui);
         Some(match at {
             GroupAt::Measure(width) => document.measure_in(ui, Proposal::Width(width)).y,
             GroupAt::Show(rect) => {

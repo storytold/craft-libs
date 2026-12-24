@@ -38,6 +38,7 @@ fn taken(end: &End) -> f32 {
 
 /// The style of the page band: the page shows through it.
 #[derive(Clone, Debug, Default, PartialEq, ComponentStyle)]
+#[style(closed = "an unpainted move band over the page; its caption buttons have their own style")]
 #[non_exhaustive]
 pub(crate) struct PageBandStyle {
     #[style(metrics)]

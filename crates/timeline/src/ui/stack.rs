@@ -31,15 +31,14 @@ use craft_ui::choice::{Switch, SwitchLook};
 use craft_ui::contract::{
     Access, Bind, BindMut, Collection, CollectionEvent, CollectionProps, CollectionResponse, ColumnKind, ColumnSpec, Common, Component,
     ContainerProps, ContentAlign, Cx, Edit as _, Focus as _, ItemKeys, ItemOutput, MeasureCx, Name, Outcome, PaintUi, PartsCx, Pointer as _, Props,
-    Remember as _, Role, RowToggle, Scroll, ScrollAnchor, SelectMode, Show as _, Sizing, SpaceAction, ToggleColumn, WordSetCx as _,
+    Remember as _, Role, RowToggle, Scroll, ScrollAnchor, SelectMode, Show as _, Sizing, SpaceAction, Styled as _, ToggleColumn, WordSetCx as _,
 };
 use craft_ui::controls::disclosure::Disclosure;
-use craft_ui::display::Text;
 use craft_ui::primitives::{IconSpec, PaintShape, RectSide, RuleKind, TextRun};
 use craft_ui::runtime::access::PopupKind;
 use craft_ui::runtime::commands::FireSource;
 use craft_ui::runtime::edit::next_gesture_id;
-use craft_ui::runtime::env::{Env, Label};
+use craft_ui::runtime::env::{Env, EnvView, Label};
 use craft_ui::runtime::focus::{ActivateKeys, KeyUse};
 use craft_ui::style::{ComponentStyle, DataColor, Flags, FocusLook, GlyphRole, Stateful, StyleColor, StyleCx, TextLook, TypeRole, UiTokens};
 use egui::{Color32, CornerRadius, Pos2, Rect, Response, Ui, Vec2};
@@ -341,7 +340,7 @@ impl HeaderColumns {
             .enumerate()
             .map(|(at, patch)| {
                 let sample = digits_as(patch.source, digit);
-                patch_face(&words, layout, &sample, true).id_salt(("header.patch", at)).measure_in(ui, Proposal::Ideal).x
+                patch_face(&words, layout, &sample, true).id_salt(("header.patch", at)).with_changes(ui).measure_in(ui, Proposal::Ideal).x
             })
             .fold(switch, f32::max);
         // The lettered Mute and Solo faces, as wide as their letter with the button's sides; under the video look
@@ -351,7 +350,9 @@ impl HeaderColumns {
             SwitchFaces::Letters if !video => [SwitchMeaning::Mute, SwitchMeaning::Solo]
                 .into_iter()
                 .enumerate()
-                .map(|(at, meaning)| letter_face(&words, meaning, false).id_salt(("header.letter", at)).measure_in(ui, Proposal::Ideal).x)
+                .map(|(at, meaning)| {
+                    letter_face(&words, meaning, false).id_salt(("header.letter", at)).with_changes(ui).measure_in(ui, Proposal::Ideal).x
+                })
                 .fold(switch, f32::max),
             _ => switch,
         };
@@ -362,7 +363,7 @@ impl HeaderColumns {
                 .enumerate()
                 .map(|(at, track)| {
                     let sample = digits_as(track.name, digit);
-                    label_tile(&sample, words.target.clone(), false).id_salt(("header.target", at)).measure_in(ui, Proposal::Ideal).x
+                    label_tile(&sample, words.target.clone(), false).id_salt(("header.target", at)).with_changes(ui).measure_in(ui, Proposal::Ideal).x
                 })
                 .fold(switch, f32::max)
         } else {
@@ -413,25 +414,20 @@ impl HeaderColumns {
             Some(width) => (width - header.extent()).max(0.0),
             // The detail line runs under the switches after the targeting one, and a pane's name column takes what its
             // line leaves of the widest, so the name column gives the detail only what the widest line leaves.
-            None if labelled => tracks
-                .iter()
-                .enumerate()
-                .filter_map(|(at, track)| {
-                    let detail = track.detail?;
-                    let under = header.line();
-                    let text = Text::new(detail.to_owned()).role(DETAIL_ROLE).id_salt(("header.detail", at)).measure_in(ui, Proposal::Ideal).x;
-                    Some(text + 2.0 * pad - under)
-                })
-                .fold(0.0, f32::max),
+            None if labelled => {
+                let cx = StyleCx::of_env(ui.ctx(), &env);
+                tracks
+                    .iter()
+                    .filter_map(|track| Some(TextRun::new(track.detail?).role(DETAIL_ROLE).width_in(&cx) + 2.0 * pad - header.line()))
+                    .fold(0.0, f32::max)
+            }
             None => {
-                let role = env.get::<TrackNameRole>().for_layout(layout);
+                // As the rows draw the names: in the row's style as the app left it.
+                let cx = StyleCx::of_env(ui.ctx(), &env);
+                let row = cx.adjusted_style(TrackRow::style(&cx, TrackRowStyleKey));
                 let widest = tracks
                     .iter()
-                    .enumerate()
-                    .map(|(at, track)| {
-                        let text = Text::new(track.name.to_owned()).role(role).id_salt(("header.name", at)).measure_in(ui, Proposal::Ideal).x;
-                        text + 2.0 * name_inset(pad, track)
-                    })
+                    .map(|track| TextRun::new(track.name).look(&row.name).width_in(&cx) + 2.0 * name_inset(pad, track))
                     .fold(0.0, f32::max);
                 // Above its line of switches and buttons the name spans them too, so its column adds only what that
                 // line leaves short of the widest name.
@@ -607,7 +603,16 @@ fn label_tile(name: &str, spoken: Label, on: bool) -> ToggleButton<'static> {
 /// The digit whose patch face is widest under `layout`: the one a measured name's digits stand in as.
 fn widest_digit(ui: &Ui, words: &TimelineWords, layout: HeaderLayout) -> char {
     ('0'..='9')
-        .map(|digit| (digit, patch_face(words, layout, &digit.to_string(), false).id_salt(("header.digit", digit)).measure_in(ui, Proposal::Ideal).x))
+        .map(|digit| {
+            (
+                digit,
+                patch_face(words, layout, &digit.to_string(), false)
+                    .id_salt(("header.digit", digit))
+                    .with_changes(ui)
+                    .measure_in(ui, Proposal::Ideal)
+                    .x,
+            )
+        })
         .fold(('0', f32::NEG_INFINITY), |widest, at| if at.1 > widest.1 { at } else { widest })
         .0
 }
@@ -938,6 +943,7 @@ pub struct MovePointer {
 /// The stack has no look of its own: its rows and the view's overlay draw everything.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
+#[style(closed = "it draws nothing, and its columns line up with the ruler and the panel's head, which don't read it")]
 pub struct TrackStackStyle {
     #[style(metrics)]
     metrics: Metrics,
@@ -1299,42 +1305,58 @@ fn divider_reach(cx: &StyleCx<'_>) -> f32 {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct TrackRowStyle {
+    /// Padding, the least size and the gap between parts: none.
     #[style(metrics)]
+    #[style(closed = "the stack places its rows by their tracks' heights and the header columns")]
     metrics: Metrics,
-    /// The header cells' fill. The lane cell has none: the time area's well and its divisions show through it.
-    header_fill: StyleColor,
-    /// A music header shows the panel through a narrow gap between neutral lane faces.
-    lane_face: Option<(StyleColor, f32, CornerRadius)>,
-    /// The track name.
+    /// The header cells' fill: `surface.panel`, or `surface.lane` under [`TimelineLook::Music`]. The lane cell has none:
+    /// the time area's well and its divisions show through it.
+    pub header_fill: StyleColor,
+    /// Under [`TimelineLook::Music`] at standard contrast, `header_fill` is a face in the header cells: the colour round
+    /// it, how far it stands in from the cells' edges, and its corners.
+    pub lane_face: Option<(StyleColor, f32, CornerRadius)>,
+    /// The track name, and the detail line under it under `HeaderLayout::Columns`; [`TrackNameRole`] gives the role it
+    /// starts in. Under `HeaderLayout::LabelTarget` the name is a toggle button's.
     #[style(text)]
-    name: TextLook,
+    pub name: TextLook,
     /// The detail line under the switches (`HeaderLayout::LabelTarget`).
-    detail: StyleColor,
+    pub detail: StyleColor,
     /// The badge of a track with no targeting switch under `HeaderLayout::LabelTarget`: its name's ink on the fill
-    /// its clips take, the gap it stands in from its cell, and its corners.
-    badge: (StyleColor, f32, f32),
-    /// The badge's fill while the track has no label: the caption clip colour, as its unlabelled clips take.
-    badge_fill: StyleColor,
+    /// its clips take (while the track has no label, the caption clips' fill in `clip`), the gap it stands in from its cell, and its corners.
+    pub badge: (StyleColor, f32, f32),
     /// The colour strip while the track has no label and the pointer is over it.
-    hover: StyleColor,
+    pub hover: StyleColor,
     /// Under `TimelineLook::Video`, the sync lock's bare glyph while on and while off: muted, and faint off.
-    sync_lock: (StyleColor, StyleColor),
+    pub sync_lock: (StyleColor, StyleColor),
     /// Under `TimelineLook::Video`, a host's plain toggle button's bare glyph (the keyframe lane switch) while on and
     /// while off: the track keyframe line's yellow, and the disabled ink off.
-    lane_switch: (StyleColor, StyleColor),
+    pub lane_switch: (StyleColor, StyleColor),
     /// The room after the colour strip in its column ([`HeaderColumns::spread`]), left unpainted.
+    #[style(closed = "the header columns make the strip's column wider by the same token; a `TokenAdjust` changes both")]
     strip_spread: f32,
     /// Between the strip and the name, and the indent of one level of depth.
+    #[style(closed = "the header columns measure the name with the same token; a `TokenAdjust` changes both")]
     pad: f32,
     /// The reach of a height edge each side of the row's boundary.
-    edge: f32,
+    pub edge: f32,
     /// How far the hit bar of the divider between the panes reaches into the row beside it.
+    #[style(closed = "the split area lays out the divider from the same tokens; a `TokenAdjust` changes both")]
     divider_reach: f32,
+    /// The height drag's limits, the double-click heights and the header's line height.
+    #[style(closed = "the stack places its rows from the same tokens; a `TokenAdjust` changes both")]
     sizes: TrackSizes,
-    /// The clips' fills and strokes.
-    clip: ClipLook,
+    /// The colours of the track's clips.
+    pub clip: ClipLook,
     /// The cell cursor's outline: the focus ring every component draws.
-    focus: FocusLook,
+    pub focus: FocusLook,
+}
+
+impl TrackRowStyle {
+    /// The height of a header line: the least track's, or a line of the name an app made higher.
+    fn line(&self, env: &EnvView<'_>) -> f32 {
+        let own = env.get::<TrackNameRole>().for_layout(env.get());
+        self.sizes.least.max(self.name.grown_line(own, env.type_sizes()))
+    }
 }
 
 /// One track: its header in the header cells, its clips as parts of the lane cell.
@@ -1556,10 +1578,9 @@ impl Component for TrackRow<'_> {
             lane_face: (cx.env::<TimelineLook>() == TimelineLook::Music && cx.contrast() == craft_theme::Contrast::Standard)
                 .then(|| (cx.color(color.surface.panel), cx.tokens.space.gap.tight, UiTokens::corner(cx.tokens.shape.radius.surface))),
             metrics: Metrics::new(),
-            name: TextLook::new(cx.env::<TrackNameRole>().for_layout(cx.env::<HeaderLayout>()), Stateful::new(cx.color(color.text.normal))),
+            name: TextLook::new(cx.env::<TrackNameRole>().for_layout(cx.env::<HeaderLayout>()), Stateful::new(cx.ink(cx.surface_ink))),
             detail: cx.color(color.text.muted),
             badge: (cx.color(color.text.on_picture), cx.tokens.space.gap.tight, cx.tokens.shape.radius.control),
-            badge_fill: cx.color(super::clips::CAPTION_CLIP.0),
             hover: cx.color(color.state.hover),
             sync_lock: (cx.color(color.text.muted), cx.color(color.text.faint)),
             lane_switch: (cx.color(color.data.yellow), cx.color(color.text.disabled)),
@@ -1605,7 +1626,7 @@ impl Component for TrackRow<'_> {
         // The detail line shows when the row holds two header lines, each a short track high; a one-line row keeps the
         // name alone, centred. The name, the switches and the buttons share the first line; under the labelled layout
         // the switches up to the targeting one stand the row's height instead.
-        let line = cx.style.sizes.least;
+        let line = cx.style.line(&cx.env);
         let layout = cx.env.get::<HeaderLayout>();
         // Under the name-above layout the name takes a line of its own and shows no detail; a row of two lines holds
         // the switches and buttons on the second.
@@ -1699,7 +1720,7 @@ impl Component for TrackRow<'_> {
         }
         // The name above the switches is the rename button, keyed `<track key>.name`; that layout has no name column
         // whose toggle cell could take the same key.
-        if self.name_band(cx.style.sizes.least).is_some() {
+        if self.name_band(cx.style.line(&cx.env)).is_some() {
             let node = access.node(NAME_PART, Role::BUTTON);
             node.name = Name::Text(self.track.name.to_owned());
             node.automation_key("name");
@@ -2105,7 +2126,7 @@ impl TrackRow<'_> {
         if let Some((_, name)) = self.group_places(style.sizes.unit, cx.flow.is_rtl()) {
             let flow = craft_behavior::Flow::new(name, cx.flow.is_rtl());
             let text = flow.inset(craft_behavior::Insets::horizontal(style.pad));
-            draw.text(text, &TextRun::new(group.info.name).role(style.name.role).elide());
+            draw.text(text, &TextRun::new(group.info.name).look(&style.name).color(cx.resolve(&style.name.color)).elide());
         }
         if let (Some(lane), Some(axis), true) = (self.cell(&LANE), time_axis(&cx.env), group.folded) {
             let fill = DataColor::new(tint.unwrap_or_else(|| style.clip.neutral.egui()));
@@ -2130,6 +2151,7 @@ impl TrackRow<'_> {
     fn paint_name(&self, ui: &PaintUi<'_>, cx: &Cx<'_, Self>, labelled: bool) {
         let rtl = cx.flow.is_rtl();
         let style = cx.style;
+        let line = style.line(&cx.env);
         let draw = ui.draw();
         if labelled {
             // The name is on the targeting switch's tile, or plain in its column for a track without one; the detail
@@ -2139,47 +2161,47 @@ impl TrackRow<'_> {
             let badge_cell = self.cell(&SOURCE_PATCH).or_else(|| self.cell(&TARGET));
             if let Some(cell) = badge_cell.filter(|_| self.track.targeted.is_none()) {
                 let (ink, inset, corner) = style.badge;
-                let badge = self.first_line(cell, style.sizes.least).shrink(inset);
+                let badge = self.first_line(cell, line).shrink(inset);
                 if self.track.enabled == Some(false) {
                     draw.surface(badge, craft_ui::style::SurfaceKind::Well, craft_ui::style::Corners::All);
                 } else {
                     let palette: LabelPalette = label_palette(&cx.env);
                     let fill = match self.track.label {
                         Some(label) => palette.0[usize::from(label.0) % palette.0.len()],
-                        None => style.badge_fill.egui(),
+                        None => style.clip.caption.0.egui(),
                     };
                     draw.data_fill(&PaintShape::Rect(badge, craft_ui::style::UiTokens::corner(corner)), DataColor::new(fill));
                 }
-                let run = TextRun::new(self.track.name).role(NAME_ROLE).align(craft_ui::primitives::HAlign::Center).color(ink).elide();
+                let run = TextRun::new(self.track.name).look(&style.name).align(craft_ui::primitives::HAlign::Center).color(ink).elide();
                 draw.text(badge, &run);
             }
-            if let (Some(detail), Some(lower)) = (self.track.detail, self.label_detail(style.sizes.least, style.pad, rtl)) {
+            if let (Some(detail), Some(lower)) = (self.track.detail, self.label_detail(line, style.pad, rtl)) {
                 draw.text(lower, &TextRun::new(detail).role(DETAIL_ROLE).color(style.detail).elide());
             }
-        } else if let Some(band) = self.name_band(style.sizes.least) {
+        } else if let Some(band) = self.name_band(line) {
             // The name on its own line; a muted track's in the muted ink, as its detail would be.
             let flow = craft_behavior::Flow::new(band, rtl);
             let text = flow.inset(craft_behavior::Insets::horizontal(name_inset(style.pad, self.track)));
-            let run = TextRun::new(self.track.name).role(style.name.role).elide();
-            let run = if self.track.muted == Some(true) { run.color(style.detail) } else { run };
+            let run = TextRun::new(self.track.name).look(&style.name).elide();
+            let run = run.color(if self.track.muted == Some(true) { style.detail } else { cx.resolve(&style.name.color) });
             draw.text(text, &run);
         } else if let Some(cell) = self.cell(&NAME) {
             let flow = craft_behavior::Flow::new(cell, rtl);
             let text = flow.inset(craft_behavior::Insets::horizontal(name_inset(style.pad, self.track)));
+            let name = TextRun::new(self.track.name).look(&style.name).color(cx.resolve(&style.name.color)).elide();
             match self.track.detail.filter(|_| self.two_lines) {
                 // Two lines: the name on the first, beside the switches; the detail under it, reaching from the name's
                 // start to the headers' far end, as nothing else shares its line.
                 Some(detail) => {
                     let headers = self.headers();
-                    let line = style.sizes.least;
                     let upper = self.first_line(text, line);
                     let (start, end) = if rtl { (headers.left() + style.pad, text.right()) } else { (text.left(), headers.right() - style.pad) };
                     let lower = Rect::from_x_y_ranges(start..=end, upper.bottom()..=upper.bottom() + line);
-                    draw.text(upper, &TextRun::new(self.track.name).role(NAME_ROLE).elide());
-                    draw.text(lower, &TextRun::new(detail).role(NAME_ROLE).elide());
+                    draw.text(upper, &name);
+                    draw.text(lower, &TextRun::new(detail).look(&style.name).color(cx.resolve(&style.name.color)).elide());
                 }
                 None => {
-                    draw.text(text, &TextRun::new(self.track.name).role(NAME_ROLE).elide());
+                    draw.text(text, &name);
                 }
             }
         }

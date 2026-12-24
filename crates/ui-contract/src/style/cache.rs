@@ -89,6 +89,12 @@ impl StyleCache {
     }
 }
 
+/// The style of a component before the adjustments: what the app's replacement or `default` builds, which no cache keeps.
+pub(crate) fn unadjusted_style<K: StyleKey, S: ComponentStyle>(cx: &StyleCx<'_>, key: K, default: for<'a> fn(&StyleCx<'a>, K) -> S) -> S {
+    let build = Frozen::of::<K, S>(cx.ctx).unwrap_or(default);
+    build(&cx.with_variant(accepted_variant::<K, S>(cx.variant).variant), key)
+}
+
 /// The style of a component: the cached one for `(TypeId::of::<K>(), TypeId::of::<S>(), key, EnvKey, variant, size)`, else the app's
 /// replacement or `default` run on a miss. A hit costs one lock, one hash lookup and one `Arc` clone; the style
 /// function runs outside the lock and its result is inserted after it returns.
@@ -106,7 +112,10 @@ pub fn resolve_style<K: StyleKey, S: ComponentStyle>(
         return hit;
     }
     let build = Frozen::of::<K, S>(ctx).unwrap_or(default);
-    let style = Arc::new(build(&cx.with_variant(accepted.variant), key));
+    let cx_of = cx.with_variant(accepted.variant);
+    let mut style = cx_of.adjusted_style(build(&cx_of, key));
+    cx_of.adjust_instance(&mut style);
+    let style = Arc::new(style);
     let entry =
         Entry { ty: TypeId::of::<K>(), style_ty: TypeId::of::<S>(), key: Box::new(key), env, variant: accepted.variant, size, style: style.clone() };
     pass_state::with::<StyleCache, _>(ctx, |cache| {

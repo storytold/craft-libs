@@ -1,6 +1,7 @@
 //! The style layer: the state set and its resolver, style parts and `ComponentStyle`, tokens (`UiTokens`,
 //! `StyleCx`), the token-group cache and the style cache.
 
+mod adjust;
 mod app_icons;
 pub(crate) mod cache;
 pub(crate) mod cx;
@@ -16,6 +17,8 @@ mod surround;
 pub(crate) mod text_measure;
 mod tokens;
 
+pub use adjust::{Adjust, AnyAdjust, TokenAdjust, grown, held, within};
+pub(crate) use adjust::{Adjustments, TokenChange};
 pub use app_icons::{AppIconArt, AppIconDrawing, AppIconSet, AppIconSets};
 pub(crate) use app_icons::{Art, SetEntry, small_index};
 pub use cache::{Accepted, accepted_variant};
@@ -30,11 +33,11 @@ pub use cx::{GlyphRole, StyleCx, VariantParts};
 pub(crate) use icon_packs::PackIcon;
 pub use icon_packs::{IconPack, IconPacks, Icons};
 pub use key::{EnvKey, Ink, StyleKey, TextInk};
-pub(crate) use look::StyleView;
 pub use look::{
     ComponentStyle, Corners, DataChannel, DataColor, DisabledSolidLook, FieldLook, FocusLook, HandleHover, Hue, IconLook, InlineHover, ModalBackdrop,
-    ScrollBarRest, ScrollBarSize, ScrollFades, StyleColor, SurfaceKind, SurfaceLook, TextLook, TrackFill, TrackLook, ZoomEnds,
+    ScrollBarRest, ScrollBarSize, ScrollFades, StyleColor, SurfaceKind, SurfaceLook, TextLook, TextWeight, TrackFill, TrackLook, ZoomEnds,
 };
+pub(crate) use look::{StyleView, usable_factor};
 pub use paint::{
     AutoScrollMarkLook, HandleLook, MarkerLook, ResetMarkLook, ResizeLineLook, RuleKind, RuleLook, RuleWidth, ScrollBarKind, ScrollBarLook,
     resize_line_look,

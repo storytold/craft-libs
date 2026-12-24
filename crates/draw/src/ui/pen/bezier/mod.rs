@@ -27,7 +27,7 @@ use craft_ui::contract::{
     Access, Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, Focus as _, MeasureCx, Name, Outcome, PaintUi, PartsCx, Pointer as _,
     Props as _, Remember as _, Role, Styled as _, WordSetCx as _,
 };
-use craft_ui::primitives::{DataWidth, FocusKind, FocusRing, PaintShape, StrokeWidth};
+use craft_ui::primitives::{DataWidth, FocusKind, FocusRing, PaintShape};
 use craft_ui::runtime::env::Label;
 use craft_ui::runtime::focus::{EditSet, KeyUse};
 use craft_ui::style::DataColor;
@@ -1929,17 +1929,18 @@ impl Component for BezierOverlay<'_> {
         let painter = ui.content_painter(cx);
         let draw = ui.draw();
         let handle_style = options.map_or(HandleStyle::Solid, |options| options.handles);
-        let mut anchor_look = style.anchor.clone();
+        let (mut anchor_look, mut control_look) = (style.anchor.clone(), style.control.clone());
         if let Some(side) = options.and_then(|options| options.anchor_size) {
-            anchor_look.side = side;
+            (anchor_look.side, control_look.side) = (side, side);
         }
-        // A handle end is a dot as wide as the anchor square, a large one as wide as the anchor under the pointer.
-        let mut control_look = style.control.clone();
-        control_look.side = if handle_style == HandleStyle::Large { style.close.side } else { anchor_look.side };
+        // A large handle end is a dot as wide as the anchor under the pointer.
+        if handle_style == HandleStyle::Large {
+            control_look.side = style.close.side;
+        }
         // A hollow end is filled as an unselected anchor and outlined; a solid or large one is a dot in the path's
         // colour with no outline, and takes the anchor's hover and pressed fills.
         let hollow = handle_style == HandleStyle::Hollow;
-        let handle_fill = &style.anchor.fill;
+        let handle_fill = &style.control.fill;
         let circles = self.anchors == AnchorsShown::Curvature;
         // A direction handle: its line from the anchor and its end dot.
         let handle_mark = |path: &EditPath, knot: KnotRef, end: Pos2, fill: Fill| Mark {
@@ -1949,10 +1950,10 @@ impl Component for BezierOverlay<'_> {
             fill,
             color: path.color,
         };
-        // The path's thickness is a document width; without one the lines take the theme's widths. A path with a
+        // The path's thickness is a document width; without one the lines take the style's widths. A path with a
         // thickness and no colour of its own keeps that width in the theme's line colour.
         let line = |shape: &PaintShape, segment: bool, color: Option<Srgba>| {
-            let named = if segment { StrokeWidth::Thick } else { StrokeWidth::Medium };
+            let named = DataWidth::points(if segment { style.segment_width } else { style.line_width });
             match (color, thickness) {
                 (color, Some(thickness)) => {
                     let ink = color.map_or(DataColor::new(style.line.egui()), |color| DataColor::new(color.into()));

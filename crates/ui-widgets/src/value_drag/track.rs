@@ -2,7 +2,7 @@
 //! marks, and the press resolver that says which thumb a press moves and how.
 
 use crate::contract::{PaintUi, Show};
-use crate::primitives::{Draw, PaintShape, StrokeWidth, TextRun};
+use crate::primitives::{DataWidth, Draw, PaintShape, StrokeWidth, TextRun};
 use crate::runtime::env::Label;
 use crate::style::{StyleColor, StyleCx, SurfaceEdge, SurfaceKind, SurfaceStyle, TextLook, TrackLook, TypeRole, UiTokens};
 use craft_behavior::intent::{MoveMods, NavMove};
@@ -69,16 +69,39 @@ pub(crate) fn knob(cx: &StyleCx<'_>, shape: KnobShape) -> Stateful<SurfaceStyle>
     Stateful::new(knob).off(States::new(knob, knob, knob, disabled))
 }
 
+/// The thickness of `track`'s groove, `faced` by a gradient ramp or plain, where an adjustment made it larger
+/// ([`crate::style::grown`]).
+pub(crate) fn grown_groove(tokens: &UiTokens, track: &TrackLook, faced: bool) -> f32 {
+    if faced { crate::style::grown(track.ramp, tokens.size.ramp.groove) } else { crate::style::grown(track.thickness, tokens.size.groove) }
+}
+
+/// What a thumb with the `faces` needs across its track where an adjustment made it larger there than the token `own`, else
+/// 0: the thumb in the middle and the offset of its shadow on both sides.
+pub(crate) fn grown_thumb(faces: &Stateful<SurfaceStyle>, thumb: f32, own: f32) -> f32 {
+    let thumb = crate::style::grown(thumb, own);
+    if thumb <= 0.0 {
+        return 0.0;
+    }
+    let shadow = faces.off.rest.shadow.map_or(0.0, |shadow| {
+        let [x, y] = shadow.offset;
+        f32::from(x.unsigned_abs().max(y.unsigned_abs())) + f32::from(shadow.spread)
+    });
+    thumb + 2.0 * shadow
+}
+
 /// The three grip lines across a ridged fader cap.
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) struct CapGrip {
+#[non_exhaustive]
+pub struct CapGrip {
+    /// The lines' ink, made to stand out on the cap: change it with `SliderStyle::cap`.
     pub ink: Stateful<StyleColor>,
-    gap: f32,
+    /// From the middle line to each outer one, at most a quarter of the cap's length: `space.gap.item`.
+    pub gap: f32,
 }
 
 impl CapGrip {
     /// The middle line marks the level. Keep all three ridges inside a compact cap.
-    pub fn paint(&self, draw: &Draw<'_>, along: Along, centre: Pos2, ink: StyleColor) {
+    pub(crate) fn paint(&self, draw: &Draw<'_>, along: Along, centre: Pos2, ink: StyleColor) {
         let at = along.coord(centre);
         let offset = self.gap.min(along.thumb / 4.0);
         let length = (along.across - 2.0 * offset).max(0.0);
@@ -171,9 +194,12 @@ pub(crate) fn paint_pointer(draw: &Draw<'_>, points: Vec<Pos2>, face: &SurfaceSt
     draw.stroke(&shape, StrokeWidth::Thin, StyleColor(edge));
 }
 
+/// The type role of the labels under labelled marks.
+pub(crate) const MARK_TEXT: TypeRole = TypeRole::Caption;
+
 /// The look of the labels under labelled marks: caption type in the muted text colour.
 pub(crate) fn mark_text(cx: &StyleCx<'_>) -> TextLook {
-    TextLook::new(TypeRole::Caption, Stateful::new(cx.color(cx.tokens.color.text.muted)))
+    TextLook::new(MARK_TEXT, Stateful::new(cx.color(cx.tokens.color.text.muted)))
 }
 
 /// The groove across the middle of `rect`.
@@ -220,16 +246,26 @@ impl<'a> TrackFace<'a> {
 /// The room marks keep: the gap below a tick before its label and between two labels side by side, and how near a
 /// mark a drag snaps to it.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub(crate) struct MarkSpace {
+#[non_exhaustive]
+pub struct MarkSpace {
+    /// The gap below a tick before its label, and between two labels side by side.
     pub label_gap: f32,
+    /// How near a mark, along the track, a drag snaps to it.
     pub snap: f32,
     /// The least clear room between two labels' glyphs down a vertical track, so no two labels touch.
     pub clear: f32,
+    /// The length of a mark by the tokens, which tells one an adjustment enlarged.
+    own_mark: f32,
 }
 
 impl MarkSpace {
     pub fn new(cx: &StyleCx<'_>) -> Self {
-        MarkSpace { label_gap: cx.tokens.space.gap.tight, snap: cx.tokens.size.handle.md, clear: cx.tokens.space.gap.tight }
+        MarkSpace {
+            label_gap: cx.tokens.space.gap.tight,
+            snap: cx.tokens.size.handle.md,
+            clear: cx.tokens.space.gap.tight,
+            own_mark: cx.track().mark_length,
+        }
     }
 }
 
@@ -264,7 +300,7 @@ impl Marks {
         self.values = self.labels.iter().map(|(value, _)| *value).collect();
     }
 
-    /// Resolves and measures the labels in the caption role; `measure` gives a label's size and its glyphs' extent down
+    /// Resolves and measures the labels in `look`; `measure` gives a label's size and its glyphs' extent down
     /// it ([`label_measure`]).
     pub fn lay_out(
         &mut self,
@@ -279,7 +315,7 @@ impl Marks {
             .iter()
             .map(|(value, label)| {
                 let text = resolve(label).as_str().to_owned();
-                let (size, ink) = measure(&TextRun::new(text.clone()).role(look.role));
+                let (size, ink) = measure(&TextRun::new(text.as_str()).look(look));
                 (*value, text, size, ink)
             })
             .collect();
@@ -341,10 +377,15 @@ impl Marks {
         }
     }
 
-    /// The room the labels take below the track: their tallest line and the gaps around it; none without labels.
+    /// The room the labels take below the track: their tallest line and the gaps around it; none without labels. A mark
+    /// starts its own length under the groove, which counts once an adjustment enlarges it.
     pub fn below(&self, look: &TrackLook, axis: Axis) -> f32 {
         let extent = self.shaped.iter().map(|(_, _, size, _)| if axis == Axis::X { size.y } else { size.x }).fold(0.0, f32::max);
-        if self.shaped.is_empty() { 0.0 } else { extent + look.mark_length + self.space.label_gap }
+        if self.shaped.is_empty() {
+            return 0.0;
+        }
+        let drop = if axis == Axis::X { crate::style::grown(look.mark_length, self.space.own_mark) } else { 0.0 };
+        extent + look.mark_length + self.space.label_gap + drop
     }
 
     /// The least width that holds the labels in the range on one line with the label gap between each two: the width
@@ -468,17 +509,17 @@ impl Along {
     }
 }
 
-/// The colours of marks and their labels.
-pub(crate) struct MarkInk {
+/// The colours of marks and their labels, and the look the labels were laid out in ([`Marks::lay_out`]).
+pub(crate) struct MarkInk<'a> {
     pub marks: StyleColor,
     pub labels: StyleColor,
-    pub role: TypeRole,
+    pub text: &'a TextLook,
 }
 
 /// Paints the ticks, the marks and the labels under the groove of `along`, the labels kept inside `whole`; beside the
 /// groove of a vertical track. The groove is the slider's line: a row label beside it lines up with the groove, not
 /// with a mark's label.
-pub(crate) fn paint_marks(draw: &Draw<'_>, look: &TrackLook, marks: &Marks, scale: &Scale, along: Along, whole: Rect, ink: &MarkInk) {
+pub(crate) fn paint_marks(draw: &Draw<'_>, look: &TrackLook, marks: &Marks, scale: &Scale, along: Along, whole: Rect, ink: &MarkInk<'_>) {
     draw.line_center(along.area.center().y);
     if along.axis == Axis::Y {
         // The ticks and labels stand beside the track, clear of the thumb that rides across it (a fader's cap), so the
@@ -505,7 +546,7 @@ pub(crate) fn paint_marks(draw: &Draw<'_>, look: &TrackLook, marks: &Marks, scal
                 edge - look.mark_length - marks.space.label_gap - size.x
             };
             let y = (along.at(scale.position(*value)) - size.y / 2.0).clamp(whole.top(), (whole.bottom() - size.y).max(whole.top()));
-            draw.text(Rect::from_min_size(Pos2::new(x, y), *size), &TextRun::new(text.as_str()).role(ink.role).color(ink.labels));
+            draw.text(Rect::from_min_size(Pos2::new(x, y), *size), &TextRun::new(text.as_str()).look(ink.text).color(ink.labels));
         }
         return;
     }
@@ -521,7 +562,7 @@ pub(crate) fn paint_marks(draw: &Draw<'_>, look: &TrackLook, marks: &Marks, scal
     }
     let label_top = top + look.mark_length + marks.space.label_gap;
     for (start, text, size) in label_starts(marks, scale, along, whole) {
-        draw.text(Rect::from_min_size(Pos2::new(start, label_top), size), &TextRun::new(text).role(ink.role).color(ink.labels));
+        draw.text(Rect::from_min_size(Pos2::new(start, label_top), size), &TextRun::new(text).look(ink.text).color(ink.labels));
     }
 }
 
@@ -892,11 +933,13 @@ impl Press {
 /// The ring round a thumb that takes the hover look: the thumb a press at the pointer would move, or the one a drag
 /// moves.
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) struct ThumbRing {
+#[non_exhaustive]
+pub struct ThumbRing {
+    /// The ring's colour, clear at rest.
     pub color: Stateful<StyleColor>,
-    /// The ring's width.
+    /// The ring's width. The ring lies outside the thumb and takes no room of its own.
     pub width: f32,
-    /// The room between a surface thumb's edge and the ring.
+    /// The room between a surface thumb's edge and the ring; a pointer's ring touches it.
     pub gap: f32,
 }
 
@@ -918,7 +961,7 @@ impl ThumbRing {
         let out = self.gap + self.width / 2.0;
         let grow = |r: u8| (f32::from(r) + out).round().min(f32::from(u8::MAX)) as u8;
         let corner = CornerRadius { nw: grow(corner.nw), ne: grow(corner.ne), sw: grow(corner.sw), se: grow(corner.se) };
-        draw.stroke(&PaintShape::Rect(rect.expand(out), corner), StrokeWidth::Thick, color);
+        draw.stroke(&PaintShape::Rect(rect.expand(out), corner), DataWidth::points(self.width), color);
     }
 
     /// Paints the ring in `color` round a pointer thumb, the triangle `points`: the triangle grown by the ring's width,

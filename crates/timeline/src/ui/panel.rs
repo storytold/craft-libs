@@ -500,6 +500,7 @@ impl HeaderRoom {
 
 /// The empty room has no look of its own.
 #[derive(Clone, Debug, Default, PartialEq, ComponentStyle)]
+#[style(closed = "an unpainted area that only takes the secondary click for the panel's menu")]
 #[non_exhaustive]
 struct HeaderRoomStyle {
     #[style(metrics)]
@@ -1219,7 +1220,7 @@ impl<M: TimelineModel> Timeline<'_, M> {
             // since its inset and every pane's columns take them.
             let video = env.get::<TimelineLook>() == TimelineLook::Video;
             let head = Head { words: &words, playhead, format, snap, linked_selection, lead: toolbar_lead.as_ref(), key: key.as_deref(), video };
-            let least = head_stack(video).measure_in(ui, Proposal::Ideal, |ui, _| head_block(ui, &head)).x;
+            let least = head_stack(video).with_changes(ui).measure_in(ui, Proposal::Ideal, |ui, _| head_block(ui, &head)).x;
             let mut header = HeaderColumns::measure(ui, &tracks, header_width, least);
             header.switch_parts.clone_from(&switch_parts);
             let palette = label_palette(&env.view());
@@ -2092,6 +2093,7 @@ impl Container for TopStrip {}
 /// The top strip has no look of its own.
 #[derive(Clone, Debug, Default, PartialEq, ComponentStyle)]
 #[non_exhaustive]
+#[style(closed = "it draws nothing, and its columns line up with the track headers and the lanes, which don't read it")]
 pub struct TopStripStyle {
     #[style(metrics)]
     metrics: Metrics,

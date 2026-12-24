@@ -13,13 +13,12 @@ use super::layout::{
     Around, ArrangeSpacing, GridLayout, HeaderScroll, Slot, TailRow, TileGroup, Tiling, arrange, aspects_of, columns_in, fit_candidates,
     normalize_columns, slot_at,
 };
-use super::tile::{AroundPicture, PictureLook};
 use super::{CaptionPlace, CaptionType, CardMark, CardText, PictureEdge, Tile, TileActionPlace, TilePartEvent, TileZoom, ZoomStep};
 use crate::contract::{
     Access, Bind, BindMut, Collection, CollectionEvent, CollectionProps, CollectionResponse, ColumnKind, ColumnSpec, Common, Component,
     ContainerProps, Cx, DragPayload, DragPreview, DropKind, DropMark, DropTarget, EditResponse, Focus as _, ListDrag, Meta as _, NoValue, Notch,
     Outcome, PaintUi, PartsCx, Pointer as _, Props as _, Role, RowState, SelectMode, Show as _, Sizing, SpaceAction, SweepApply, SweepStep,
-    ToggleColumn, section_part,
+    ToggleColumn, section_part, style_of,
 };
 use crate::controls::disclosure::Disclosure;
 use crate::list::{DropTest, ListRow, ListRowStyle, RowNameCheck, RowTest, ThumbSize, ToggleState};
@@ -197,24 +196,27 @@ impl<K> Outcome for TileGridOutput<K> {
     }
 }
 
-/// The look of the pinned group headers and of the headers themselves, which are heading rows.
+/// The look of the pinned group headers and of the insert gaps. The headers themselves are heading rows (`ListRowStyle`).
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct TileGridStyle {
+    /// Padding around the headers and the tiles and the least size. The gap has no effect.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
+    /// The focus ring.
     #[style(focus)]
-    focus: FocusLook,
-    /// A header pinned over its group's tiles.
-    pinned: StyleColor,
-    /// The look of a group header: a heading row, which places the disclosure the grid declares.
+    pub focus: FocusLook,
+    /// The fill of a header pinned over its group's tiles, and of the disc under an insert gap's plus.
+    pub pinned: StyleColor,
+    /// The style of a group header, a heading row, which places the disclosure the grid declares.
+    #[style(closed = "it only places the headers' disclosures; an `Adjust` of `ListRowStyle` changes the headers and this alike")]
     header: ListRowStyle,
     /// The line down the middle of an insert gap under the pointer.
-    insert: StyleColor,
+    pub insert: StyleColor,
     /// The plus of an insert gap at rest, before the pointer reaches it: muted, so the gaps do not compete with the tiles.
-    insert_idle: StyleColor,
+    pub insert_idle: StyleColor,
     /// The width of an insert gap, centred on the edge of the tile it precedes.
-    insert_width: f32,
+    pub insert_width: f32,
 }
 
 /// The card thumbnail's side at zoom 1, from the style in the env of `ui`: what a grid with no thumbnail size and no
@@ -231,8 +233,8 @@ struct GridSizes {
     card: f32,
     /// The picture side of a card at zoom 1 for each thumbnail size.
     thumbs: [f32; 3],
-    /// What a tile adds around its picture.
-    around: AroundPicture,
+    /// What a tile adds around its picture in the grid's caption arrangement.
+    around: Around,
     /// The gaps of the arrangement and the height of a group header (a heading row, as high as the grid's rows: the
     /// collection's row height), for captioned tiles and for bare ones.
     spacing: ArrangeSpacing,
@@ -250,15 +252,7 @@ impl GridSizes {
         GridSizes {
             card: Self::card_side(cx),
             thumbs: [cx.tokens.size.thumb.sm, cx.tokens.size.thumb.md, cx.tokens.size.thumb.lg],
-            around: Tile::around(
-                cx,
-                card,
-                grid.card_text,
-                grid.caption_type,
-                grid.regular_card_padding,
-                PictureLook { action_place: grid.action_place, edge: grid.picture_edge },
-                grid.name_lines,
-            ),
+            around: grid.arranged(Tile::new(Label::default())).caption(grid.caption).around_in_grid(cx, grid.detail_line),
             spacing,
             // Bare tiles sit with no gap between them: the room around each picture keeps them apart.
             bare_spacing: if card { spacing } else { ArrangeSpacing { gap: 0.0, ..spacing } },
@@ -516,6 +510,14 @@ impl<K: PartialEq> DropTarget<GroupDrag<K>> for GroupDrop<K> {
 }
 
 impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> TileGrid<'a, K> {
+    /// `tile` with what this grid sets on every tile's arrangement: all its style key holds but the caption's place and
+    /// the rules round it.
+    #[inline]
+    fn arranged<'t>(&self, tile: Tile<'t>) -> Tile<'t> {
+        let tile = tile.caption_type(self.caption_type).name_lines(self.name_lines).picture_edge(self.picture_edge).action_place(self.action_place);
+        if self.card { tile.card().card_text(self.card_text).regular_card_padding(self.regular_card_padding).card_mark(self.card_mark) } else { tile }
+    }
+
     /// Projects full-outline reorder positions to tiles after removing moved keys; headers and tails are refused.
     pub fn tile_reorder(&self, source: &dyn ItemSource<K>, movement: &crate::contract::ReorderMove<K>) -> Option<crate::contract::ReorderMove<K>> {
         let outline = Outline::new(source, &self.shown_groups(), self.tail, self.collapses(), self.group_heads);
@@ -531,9 +533,17 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> TileGrid<'a, K> {
         Some(crate::contract::ReorderMove::new(movement.key.clone(), movement.keys.clone(), to, movement.copy).in_group(movement.parent.clone()))
     }
 
-    /// Queries the grid arrangement in the supplied room through the same style and column rule.
+    /// Queries the grid arrangement in the supplied room, the grid's own padding (`TileGridStyle::metrics`) taken off
+    /// it, through the same style and column rule.
     pub fn layout_in(&self, source: &dyn ItemSource<K>, room: Vec2, env: &crate::runtime::env::Env, ctx: &egui::Context) -> GridLayout {
-        self.laid_out(source, room, None, &StyleCx::of_env(ctx, env))
+        let cx = StyleCx::of_env(ctx, env);
+        self.laid_out(source, room - self.padding_room(&cx), None, &cx)
+    }
+
+    /// What the padding of the grid's style takes of its width and height.
+    fn padding_room(&self, cx: &StyleCx<'_>) -> Vec2 {
+        let padding = style_of(cx, self).metrics.padding;
+        vec2(padding.start + padding.end, padding.top + padding.bottom)
     }
 
     /// A grid named `label`, with multiple selection and equal square cards of the card thumbnail. Space picks the lead and
@@ -596,19 +606,23 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> TileGrid<'a, K> {
     }
 
     /// The side of a card's picture at the grid's zoom, from its style in the env of `ui`: the side a host asks its
-    /// pictures at, so a thumbnail is made at the size the cells show it.
+    /// pictures at, so a thumbnail is made at the size the cells show it. In a scope an app may change components in
+    /// (`Change`), ask the grid `with_changes(ui)`: as it is shown.
     pub fn cell_picture_side(&self, ui: &Ui) -> f32 {
         let style = self.sizes_in(ui);
-        self.picture_side(&style, None, style.around.get(self.caption, self.detail_line))
+        self.picture_side(&style, None, style.around)
     }
 
-    /// The width the grid takes to show one column of its cards at their size, from its style in the env of `ui`: the
-    /// least width of a pane that holds the grid, under which its cards shrink.
+    /// The width the grid takes to show one column of its cards at their size, its padding included, from its style in the
+    /// env of `ui`: the least width of a pane that holds the grid, under which its cards shrink. In a scope an app may
+    /// change components in (`Change`), ask the grid `with_changes(ui)`: as it is shown.
     pub fn column_width(&self, ui: &Ui) -> f32 {
-        let style = self.sizes_in(ui);
+        let env = crate::runtime::env::Env::of(ui);
+        let cx = StyleCx::of_env(ui.ctx(), &env);
+        let style = GridSizes::of(&cx, self);
         let aspect = if self.aspect.is_finite() && self.aspect > 0.0 { self.aspect } else { 1.0 };
-        let around = style.around.get(self.caption, self.detail_line);
-        style.card(self.picture_side(&style, None, around), aspect, around).x + 2.0 * style.spacing(self.caption).inset
+        let around = style.around;
+        style.card(self.picture_side(&style, None, around), aspect, around).x + 2.0 * style.spacing(self.caption).inset + self.padding_room(&cx).x
     }
 
     /// The grid's sizes in the env of `ui`.
@@ -721,7 +735,7 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> TileGrid<'a, K> {
         let width = room.x.max(1.0);
         let style = GridSizes::of(cx, self);
         let mut spacing = self.arrange_spacing(&style);
-        let around = style.around.get(self.caption, self.detail_line);
+        let around = style.around;
         // A card never outgrows the grid: in a column narrower than a card the card takes the column.
         let mut side = self.picture_side(&style, item, around).min(width - 2.0 * spacing.inset - around.size().x).max(1.0);
         let aspect = self.picture_aspect(item, around);
@@ -938,7 +952,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Component for TileGrid<'_, K>
             metrics: Metrics::new(),
             focus: cx.focus_look(),
             pinned: cx.color(cx.tokens.color.surface.panel),
-            header: ListRow::style(cx, ListRow::new(Label::default()).heading().style_key()),
+            header: cx.adjusted_style(ListRow::style(cx, ListRow::new(Label::default()).heading().style_key())),
             insert: cx.color(cx.tokens.color.accent.indicator),
             insert_idle: cx.color(cx.tokens.color.text.muted),
             insert_width: cx.tokens.size.icon.lg,
@@ -1415,7 +1429,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Collection for TileGrid<'_, K
             return 0.0;
         }
         let style = GridSizes::of(cx, self);
-        let around = style.around.get(self.caption, self.detail_line);
+        let around = style.around;
         let aspect = self.picture_aspect(item, around);
         let card = style.card(self.picture_side(&style, item, around), aspect, around).x;
         // At least one card: in a narrower column the cards shrink, and the grid would measure shorter than it shows
@@ -1442,18 +1456,14 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Collection for TileGrid<'_, K
     /// Every tile gets the grid's caption place, detail line, picture edge, row rules and actions' place, the card look, and its
     /// row's rename state. Under `checks` a tile's check is its own selection, so the app keeps no second copy of it.
     fn dress<'r>(&self, tile: Self::Item<'r>, row: &RowState) -> Self::Item<'r> {
-        let tile = tile
+        let tile = self
+            .arranged(tile)
             .caption(self.caption)
-            .caption_type(self.caption_type)
             .detail_line(self.detail_line)
-            .picture_edge(self.picture_edge)
             .ruled_row(self.ruled_rows())
-            .name_lines(self.name_lines)
-            .action_place(self.action_place)
             .renaming(row.renaming)
             .selected(row.selected);
-        let tile = if self.checks { tile.check(if row.selected { ToggleState::On } else { ToggleState::Off }) } else { tile };
-        if self.card { tile.card().card_text(self.card_text).regular_card_padding(self.regular_card_padding).card_mark(self.card_mark) } else { tile }
+        if self.checks { tile.check(if row.selected { ToggleState::On } else { ToggleState::Off }) } else { tile }
     }
 
     fn rename_problem(&self, key: &K, name: &str) -> Option<Label> {

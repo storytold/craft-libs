@@ -218,12 +218,14 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
 
     fn measured_extent(&mut self, comp: &mut C, at: &Measuring<'_, '_>, cx: &mut Cx<'_, C>) -> Vec2 {
         let id = cx.core.id;
+        self.take_style_pad(comp, cx.style, at.scx);
         self.record_largest(comp, at, id);
         self.items_extent(comp, at, id)
     }
 
-    fn pass_extent(&mut self, comp: &mut C, at: &Measuring<'_, '_>, _style: &C::Style, _shown: Option<Arc<ValueOf<C>>>) -> Vec2 {
+    fn pass_extent(&mut self, comp: &mut C, at: &Measuring<'_, '_>, style: &C::Style, _shown: Option<Arc<ValueOf<C>>>) -> Vec2 {
         let id = at.resolved.id;
+        self.take_style_pad(comp, style, at.scx);
         self.record_largest(comp, at, id);
         self.items_extent(comp, at, id)
     }
@@ -252,13 +254,14 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         // A sibling may have taken part of the width. Account for the lane using the actual
         // share returned above, without registering another fill request.
         let tokens = &place.tokens;
-        let inner = (width - 2.0 * Self::props_pad(comp, tokens)).max(0.0);
+        let around = self.style_room();
+        let inner = (width - 2.0 * Self::props_pad(comp, tokens) - around.x).max(0.0);
         let lane = self.scrollbar_lane(inner, tokens, place.view());
         let mut size = size;
         if lane != self.measured_bar {
             size.y = (size.y - self.measured_bar).max(0.0) + lane;
             if matches!(sizing, Sizing::Content | Sizing::FillWidth) {
-                size.y = self.whole_rows(size.y, Self::inner_room(comp, tokens, self.room).y, self.header.height + lane);
+                size.y = self.whole_rows(size.y - around.y, self.inner_room(comp, tokens, self.room).y, self.header.height + lane) + around.y;
             }
         }
         // A collection that fills the height takes it by the fill rule: in a body that shares its height, its share.
@@ -730,7 +733,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
                 #[cfg(feature = "testing")]
                 crate::runtime::measure::count_row_build(&ctx, item_id);
                 let item = (self.item)(&key, &mut icx);
-                let mut item = comp.dress(item, &state);
+                let mut item = crate::contract::changed(comp.dress(item, &state), &base_env);
                 let tip = icx.tip.take();
                 let detail = icx.take_detail(layout.is_auto(at));
                 let openers = std::mem::take(&mut icx.openers);
@@ -1913,8 +1916,8 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         // its room until its exit ends.
         let scx = &scx.measured_by(ui).owned_by(id, env.motion);
         self.room = room;
-        self.indent_step = scx.control().icon;
-        let room = Self::inner_room(comp, scx.tokens, room);
+        self.indent_step = comp.sub_row_indent(scx);
+        let room = self.inner_room(comp, scx.tokens, room);
         // Where the enclosing body does not give the width, the collection takes its width from its content, whether
         // it fills or fills the width, as a container does. Held in a content-sized column it measures so, and shows
         // across the width the column settles on.
@@ -1950,7 +1953,8 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             }
             // An unbounded room (a horizontally scrolling body) takes the widest row, as a content-sized collection does.
             (_, _) => {
-                let floor = env.get::<crate::contract::overlay::LayerFloor>().0;
+                // The floor is of the whole collection, the style's padding included.
+                let floor = env.get::<crate::contract::overlay::LayerFloor>().0 - self.style_room().x;
                 let widest = layout_memory::measured(ui.ctx(), sub(id, "largest")).map_or(0.0, |measured| measured.took.x);
                 // Columns side by side at their own widths: a `Content` column takes its widest cell, not the share of
                 // the widest row it would get.
@@ -2017,7 +2021,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         let props = comp.items();
         let row = props.row_height.of(scx);
         let floor = rows_height(&layout, self.source.len(), props.min_rows, row);
-        self.least_height = floor + self.header.height + 2.0 * Self::props_pad(comp, scx.tokens);
+        self.least_height = floor + self.header.height + 2.0 * Self::props_pad(comp, scx.tokens) + self.style_room().y;
         let cap = props.max_rows.map(|rows| rows_height(&layout, self.source.len(), rows, row).max(floor));
         self.columns = layout.column_count() as u32;
         self.layout = Some(Arc::new(layout));

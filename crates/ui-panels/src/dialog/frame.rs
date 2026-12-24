@@ -472,8 +472,9 @@ pub(crate) fn chrome_props() -> ContainerProps {
 #[derive(Clone, Debug, Default, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct DialogFrameStyle {
+    /// Padding, on top of the container's own, and the least size.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
 }
 
 /// The look of a dialog in the flow of its parent: the dialog surface, a title row, the body and a footer. It has no

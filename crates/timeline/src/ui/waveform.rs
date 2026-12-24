@@ -280,36 +280,43 @@ craft_ui::words! {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct WaveformStripStyle {
+    /// The least size. The wave covers the whole rect: padding only makes it larger, and it has no gap.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
+    /// The focus ring.
     #[style(focus)]
-    focus: FocusLook,
-    /// The In/Out shade and a band region's tint.
-    shade: StyleColor,
-    /// The selection edges and the translucent wash between them.
-    selection_ink: StyleColor,
-    wave: StyleColor,
-    head: StyleColor,
+    pub focus: FocusLook,
+    /// The shade from the In point to the Out point, and a band region's tint: `state.selected`.
+    pub shade: StyleColor,
+    /// The selection's edges and the translucent wash between them: `accent.indicator`.
+    pub selection_ink: StyleColor,
+    /// The waveform: `data.green`, or `accent.indicator` under [`WaveInk::Accent`].
+    pub wave: StyleColor,
+    /// The playhead's line: `data.playhead`, or `line.focus` under [`TimelineLook::Video`].
+    pub head: StyleColor,
     /// The centre line.
-    centre: StyleColor,
+    pub centre: StyleColor,
     /// The room the centre line leaves on each side of a pending or silent strip's label.
-    label_gap: f32,
-    text: TextLook,
-    /// The cursor line, a region's caption and its crossed diagonals.
-    ink: StyleColor,
-    /// The mark lines.
-    mark: StyleColor,
+    pub label_gap: f32,
+    /// The label of a pending or silent strip, a region's caption and a grip's mark. The caption and the mark have inks of
+    /// their own.
+    pub text: TextLook,
+    /// The cursor line, a region's caption and its crossed diagonals: `text.normal`.
+    pub ink: StyleColor,
+    /// The mark lines: `line.mark`.
+    pub mark: StyleColor,
     /// A grip; hovered or pressed in the accent.
-    grip: Stateful<StyleColor>,
-    /// An accent grip.
-    grip_accent: Stateful<StyleColor>,
-    /// The width a grip's press area is declared at, centred on its line.
-    grip_width: f32,
+    pub grip: Stateful<StyleColor>,
+    /// An accent grip ([`WaveGrip::accent`]).
+    pub grip_accent: Stateful<StyleColor>,
+    /// The width of a grip's press area, centred on its line: `size.hit.grab`.
+    pub grip_width: f32,
     /// The side of a grip's cap.
-    cap: f32,
+    pub cap: f32,
     /// Between a grip's line and its mark.
-    pad: f32,
+    pub pad: f32,
     /// The hosted envelope line.
+    #[style(closed = "a value line's look has no public fields; a `TokenAdjust` changes its colours and sizes")]
     lines: ValueLineLook,
 }
 
@@ -772,7 +779,7 @@ impl<'a> WaveformStrip<'a> {
                     draw.faded(Opacity::TINT, |draw| draw.fill(&PaintShape::Rect(span, CornerRadius::ZERO), cx.style.shade));
                     if let Some(caption) = &region.caption {
                         let text = cx.env.resolve(caption);
-                        let run = TextRun::new(text.as_str()).role(cx.style.text.role).color(cx.style.ink);
+                        let run = TextRun::new(text.as_str()).look(&cx.style.text).color(cx.style.ink);
                         let size = draw.layout(&run, rect.width()).size();
                         if size.x <= span.width() && size.y <= span.height() {
                             draw.text(Rect::from_center_size(pos2(span.center().x, span.bottom() - size.y / 2.0), size), &run);
@@ -804,7 +811,7 @@ impl<'a> WaveformStrip<'a> {
             draw.fill(&PaintShape::Rect(Rect::from_min_size(pos2(x - cap / 2.0, rect.top()), vec2(cap, cap)), CornerRadius::ZERO), ink);
             if let Some(mark) = &grip.mark {
                 let text = cx.env.resolve(mark);
-                let run = TextRun::new(text.as_str()).role(cx.style.text.role).color(ink);
+                let run = TextRun::new(text.as_str()).look(&cx.style.text).color(ink);
                 let size = draw.layout(&run, rect.width()).size();
                 let left = if grip.mark_end { x - cx.style.pad - size.x } else { x + cx.style.pad };
                 draw.text(Rect::from_min_size(pos2(left, rect.bottom() - size.y), size), &run);
@@ -1065,7 +1072,8 @@ impl Component for WaveformStrip<'_> {
         Some(Axis::Y)
     }
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
-        Vec2::new(cx.room.unwrap_or(0.0), cx.tokens.size.control.md)
+        let line = cx.style.text.grown_line(TypeRole::Caption, &cx.tokens.typography);
+        Vec2::new(cx.room.unwrap_or(0.0), cx.tokens.size.control.md.max(line))
     }
     fn bind(&mut self) -> Option<BindMut<'_, Tick>> {
         Some(self.playhead.reborrow())
@@ -1150,7 +1158,7 @@ impl Component for WaveformStrip<'_> {
         let label = match self.data {
             WaveData::Pending | WaveData::Silent => {
                 let text = if matches!(self.data, WaveData::Pending) { &words.pending } else { &words.silent };
-                let run = TextRun::new(text.as_str()).role(cx.style.text.role).color(cx.resolve(&cx.style.text.color));
+                let run = TextRun::new(text.as_str()).look(&cx.style.text).color(cx.resolve(&cx.style.text.color));
                 let size = ui.draw().layout(&run, rect.width()).size();
                 Some((Rect::from_center_size(rect.center(), size), run))
             }

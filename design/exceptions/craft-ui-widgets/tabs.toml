@@ -15,3 +15,11 @@ rule = "api/non-exhaustive"
 path = "crates/ui-widgets/src/tabs/content_entry.rs"
 reason = "ContentEntryFrame is already public with constructible fields; marking it non_exhaustive would break external struct literals, so it stays as is until a breaking release."
 count = 1
+
+[[exception]]
+name = "tab-idle-role"
+kind = "marker"
+rule = "style/text-role"
+path = "crates/ui-widgets/src/tabs/tab.rs"
+reason = "A tab that is not shown rests in a second role of its label (the ribbon's regular weight) and keeps the rest of the label's look."
+count = 1

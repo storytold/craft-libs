@@ -6,13 +6,16 @@ use craft_behavior::geometry::{
 use craft_behavior::kurbo::{Point, Rect};
 use craft_behavior::{Axis, CancelReason, CanvasView, EditEvent};
 use craft_ui::canvas::{
-    Canvas, CanvasTool, CropApply, CropOutside, CropOverlay, CropScope, Snap, ToolAction, ToolContext, ToolHost, ToolPath, ToolPointer, tool_pass,
+    Canvas, CanvasStyle, CanvasTool, CropApply, CropOutside, CropOverlay, CropScope, CropShield, Snap, ToolAction, ToolContext, ToolHost, ToolPath,
+    ToolPointer, tool_pass,
 };
 use craft_ui::contract::{Bind, Show as _, ShowContainer as _};
 use craft_ui::primitives::Draw;
 use craft_ui::runtime::access::Role;
+use craft_ui::runtime::env::{Overrides, with_env};
+use craft_ui::style::{Adjust, Stateful, StyleColor};
 use craft_ui::testing::{Fixture, Frames, focus, input, layout, pointer, trial};
-use egui::{Event, Modifiers, Pos2, Vec2};
+use egui::{Color32, Event, Modifiers, Pos2, Vec2};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -1227,4 +1230,33 @@ fn an_upright_frame_moves_on_a_drag_outside_and_never_turns() {
         assert_eq!(rig.seen.borrow().straightened, None, "image {image}: no Straighten angle");
         assert_eq!(rig.crop().angle, 0.0, "image {image}: the frame stays upright");
     }
+}
+
+static RED_CANVAS: Adjust<CanvasStyle> = Adjust::new("test.red-canvas", |style, _| {
+    if let Some(surface) = &mut style.surface {
+        surface.fill = Stateful::new(StyleColor(Color32::RED));
+    }
+});
+
+/// Outside the frame an opaque Match Canvas shield paints the canvas's own colour, also where an app changed that.
+#[trial]
+fn the_shield_matches_a_canvas_an_app_recoloured() {
+    let outside = |change: fn(&mut Overrides)| {
+        let mut fixture = Fixture::new(move |ui| {
+            let view = CanvasView::new(ui.available_rect_before_wrap(), Point::new(200.0, 150.0), 1.0);
+            let mut shield = CropShield::default();
+            shield.show_cropped_area = false;
+            with_env(ui, change, |ui| {
+                Canvas::new("Document").view(view).show(ui, |ui, body| {
+                    let mut crop = CropBox::upright(RECT);
+                    CropOverlay::new("Crop", Bind::bound(&mut crop)).shield(shield.clone()).show_at(ui, body.rect);
+                });
+            });
+        });
+        fixture.settle();
+        let shapes = fixture.frame_shapes();
+        shapes.iter().any(|shape| matches!(shape, egui::Shape::Mesh(mesh) if mesh.vertices.iter().all(|vertex| vertex.color == Color32::RED)))
+    };
+    assert!(!outside(|_| {}), "the theme's canvas is not red");
+    assert!(outside(|scope| _ = scope.adjust(&RED_CANVAS)), "the shield is as red as the canvas");
 }

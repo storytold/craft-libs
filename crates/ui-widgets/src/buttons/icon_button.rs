@@ -2,7 +2,7 @@
 
 use super::button::ButtonOutput;
 use super::face::{self, tinted};
-use crate::contract::{Access, Common, Component, Cx, MeasureCx, PaintUi, Pointer as _, PopupKind, Props, Role, Styled as _};
+use crate::contract::{Access, Common, Component, Cx, MeasureCx, Meta as _, PaintUi, Pointer as _, PopupKind, Props, Role, Styled as _};
 use crate::controls::disclosure::{DisclosureGlyph, DropdownArrow};
 use crate::primitives::{Draw, IconSpec, PaintShape, StrokeWidth};
 use crate::runtime::commands::{CommandRef, ResolvedCommand};
@@ -29,13 +29,14 @@ fn over_picture_look(tokens: &craft_theme::Tokens) -> craft_theme::VariantLook {
 
 /// The marker dot's look: the one reading of the tokens that `IconButton` and `Tab` paint it from.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct MarkerStyle {
+#[non_exhaustive]
+pub struct MarkerStyle {
     /// The dot's diameter.
-    pub(crate) side: f32,
+    pub side: f32,
     /// The dot's fill.
-    pub(crate) color: StyleColor,
+    pub color: StyleColor,
     /// The dot's edge.
-    pub(crate) edge: StyleColor,
+    pub edge: StyleColor,
 }
 
 impl MarkerStyle {
@@ -74,34 +75,41 @@ pub(crate) fn paint_marker_on(draw: &Draw<'_>, glyph: egui::Rect, rtl: bool, sty
 ])]
 #[non_exhaustive]
 pub struct IconButtonStyle {
+    /// The surface: fill, border and corners.
     #[style(surface)]
-    surface: SurfaceLook,
+    pub surface: SurfaceLook,
+    /// The least size, which is the button's square, and the padding around the glyph. A menu arrow on the glyph's corner
+    /// keeps inside a padding too, so with one any padding gives the arrow a room of its own beside the glyph.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
+    /// The focus ring.
     #[style(focus)]
-    focus: FocusLook,
+    pub focus: FocusLook,
     /// The glyph: its side, and its colour per state (the on look takes the accent text).
     #[style(icon)]
-    glyph: IconLook,
+    pub glyph: IconLook,
+    /// The glyph's side by the tokens.
+    #[style(closed = "it is what `glyph` starts from, which tells a glyph an adjustment enlarged")]
+    own_glyph: f32,
     /// The marker dot's diameter.
-    marker: f32,
+    pub marker: f32,
     /// The marker dot of a marked command.
-    marker_color: StyleColor,
+    pub marker_color: StyleColor,
     /// The ring around the marker dot.
-    marker_edge: StyleColor,
-    /// The side of the tool group's triangle at the end-bottom corner.
-    mark: f32,
-    /// The triangle's inset from the corner.
-    mark_inset: f32,
+    pub marker_edge: StyleColor,
+    /// The side of the tool group's triangle at the end-bottom corner, at most a third of the button's.
+    pub mark: f32,
+    /// The triangle's inset from the corner, and the gap between the glyph and an arrow beside it.
+    pub mark_inset: f32,
     /// The side of the square the menu arrow is drawn in.
-    arrow: f32,
-    /// The color of the menu arrow.
-    mark_color: StyleColor,
+    pub arrow: f32,
+    /// The color of the menu arrow under the glyph; one beside it takes the glyph's.
+    pub mark_color: StyleColor,
     /// The tool group's triangle uses the selected face's ink while selected and tool rail ink otherwise.
     /// Its ink stays enabled when the shown tool is disabled.
-    group_mark_color: Stateful<StyleColor>,
+    pub group_mark_color: Stateful<StyleColor>,
     /// The state layer over the scrim, below the glyph.
-    overlay: Option<Stateful<StyleColor>>,
+    pub overlay: Option<Stateful<StyleColor>>,
 }
 
 /// The mark an icon button shows for the popup it opens.
@@ -117,6 +125,21 @@ pub enum PopupMark {
     Menu,
     /// A dropdown arrow beside the icon, within the same button's hit area.
     Beside,
+}
+
+impl IconButtonStyle {
+    /// The side of an icon button in `cx` where an app's adjustment makes it larger than the tokens do, else 0
+    /// ([`grown`](crate::style::grown)): a component that gives its icon buttons a square of its own sizes the square by it.
+    pub fn grown_side(cx: &StyleCx<'_>) -> f32 {
+        let side = |style: &IconButtonStyle| {
+            let (padding, least) = (style.metrics.padding, style.metrics.min_size);
+            let around = (padding.start + padding.end).max(padding.top + padding.bottom);
+            (style.glyph.side + around).max(least.x).max(least.y)
+        };
+        let own = IconButton::style(cx, IconButton::new(craft_behavior::IconId::new("more")).style_key());
+        let own_side = side(&own);
+        crate::style::grown(side(&cx.adjusted_style(own)), own_side)
+    }
 }
 
 impl PopupMark {
@@ -277,6 +300,7 @@ impl Component for IconButton<'_> {
             surface,
             metrics: face.metrics,
             focus: face::focus(cx),
+            own_glyph: glyph.side,
             glyph,
             marker: marker.side,
             marker_color: marker.color,
@@ -294,6 +318,17 @@ impl Component for IconButton<'_> {
         let mut size = Vec2::splat(cx.style.glyph.side);
         if self.popup.is_some() && self.popup_mark == PopupMark::Beside {
             size.x += cx.style.mark_inset + cx.style.arrow;
+        }
+        // The menu arrow stands on the glyph's corner. The button's square has the room for it, until the glyph is larger or
+        // the square has padding of its own to keep.
+        if self.popup.is_some() && self.popup_mark == PopupMark::Menu {
+            let (padding, larger) = (cx.style.metrics.padding, cx.style.glyph.side > cx.style.own_glyph);
+            if larger || padding.start + padding.end > 0.0 {
+                size.x += cx.style.arrow;
+            }
+            if larger || padding.top + padding.bottom > 0.0 {
+                size.y += cx.style.arrow;
+            }
         }
         size
     }
@@ -320,7 +355,9 @@ impl Component for IconButton<'_> {
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         let mark = self.popup.map(|_| self.popup_mark);
         let rtl = cx.flow.is_rtl();
-        let mut glyph = egui::Rect::from_center_size(cx.rect.center(), Vec2::splat(cx.style.glyph.side.min(cx.rect.width()).min(cx.rect.height())));
+        let content = cx.content_rect;
+        let mut glyph =
+            egui::Rect::from_center_size(content.center(), Vec2::splat(cx.style.glyph.side.min(content.width()).min(content.height()).max(0.0)));
         let draw = ui.draw();
         if let Some(overlay) = &cx.style.overlay {
             draw.fill(&PaintShape::Rect(cx.rect, cx.style.surface.radius), cx.resolve(overlay));
@@ -330,9 +367,10 @@ impl Component for IconButton<'_> {
             let side = glyph.width();
             let gap = cx.style.mark_inset;
             let arrow = cx.style.arrow;
-            let fit = (cx.rect.width() / (side + gap + arrow)).min(1.0);
+            let (room, whole) = (content.width(), side + gap + arrow);
+            let fit = if room < whole { (room / whole).max(0.0) } else { 1.0 };
             let direction = if rtl { -1.0 } else { 1.0 };
-            let center = cx.rect.center();
+            let center = content.center();
             let icon_center = center - Vec2::new(direction * (gap + arrow) * fit / 2.0, 0.0);
             let arrow_center = center + Vec2::new(direction * (side + gap) * fit / 2.0, 0.0);
             glyph = egui::Rect::from_center_size(icon_center, Vec2::splat(side * fit));

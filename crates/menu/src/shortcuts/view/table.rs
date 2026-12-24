@@ -19,12 +19,12 @@ use craft_ui::contract::{
     ShowCollection as _, Sizing, Styled as _, clicked,
 };
 use craft_ui::controls::disclosure::Disclosure;
-use craft_ui::display::{Elide, Icon, Kbd, Shade, Text};
+use craft_ui::display::{Elide, Icon, Kbd, KbdStyle, Shade, Text};
 use craft_ui::list::{ListRow, ListRowStyle, tree_steps};
 use craft_ui::primitives::{IconSpec, Span, TextRun};
 use craft_ui::runtime::env::Label;
 use craft_ui::style::FocusLook;
-use craft_ui::style::{ComponentStyle, Ink, Stateful, StyleCx, TextLook, TypeRole};
+use craft_ui::style::{ComponentStyle, Ink, Stateful, StyleCx, TextLook, TypeRole, grown, held};
 use egui::{Pos2, Rect, Response, Ui, Vec2};
 
 use craft_ui::runtime::pointer::RecordedClick;
@@ -135,14 +135,22 @@ impl DisplayOrder<usize> for Lines<'_> {
 
 impl ItemSource<usize> for Lines<'_> {}
 
-/// The style of the table: the look of its group headers.
+/// The style of the table: the room around its rows. Each command's row has its own [`CommandRowStyle`].
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
-pub(crate) struct ShortcutTableStyle {
+pub struct ShortcutTableStyle {
+    /// Padding around the rows and the table's least size.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
     /// A group header: a heading row, which places the disclosure the table declares.
+    #[style(closed = "it only places the headers' disclosures; an `Adjust` of `ListRowStyle` changes the headers and this alike")]
     header: ListRowStyle,
+}
+
+/// The style of a group header, by the tokens and with the adjustments an app made to the list rows.
+fn header_style(cx: &StyleCx<'_>) -> (ListRowStyle, ListRowStyle) {
+    let own = ListRow::style(cx, ListRow::new(Label::default()).section_heading().style_key());
+    (own.clone(), cx.adjusted_style(own))
 }
 
 /// A group header in view this pass.
@@ -210,7 +218,7 @@ impl Component for ShortcutTable<'_> {
     type Output = CollectionResponse<usize, RowAct>;
 
     fn style(cx: &StyleCx<'_>, _: ShortcutTableStyleKey) -> ShortcutTableStyle {
-        ShortcutTableStyle { metrics: Metrics::new(), header: ListRow::style(cx, ListRow::new(Label::default()).section_heading().style_key()) }
+        ShortcutTableStyle { metrics: Metrics::new(), header: header_style(cx).1 }
     }
 
     /// A sense-less part over each group header in view, and one over its disclosure column: they only carry the
@@ -289,26 +297,53 @@ impl Collection for ShortcutTable<'_> {
     }
 }
 
-/// The style of a row.
+/// The style of a command's row in the shortcuts table.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
-pub(crate) struct CommandRowStyle {
+pub struct CommandRowStyle {
+    /// Padding and the least size.
     #[style(metrics)]
+    #[style(closed = "the table lays out its rows and their cells")]
     metrics: Metrics,
-    /// The command's name.
+    /// The command's name, and the keys of a fixed row.
     #[style(text)]
-    label: TextLook,
-    /// Path parts, notes and unusable saved texts.
+    pub label: TextLook,
+    /// The colour of a fixed row whose keys a command has taken (`text.muted`); its type role is `label`'s.
     #[style(text)]
-    dim: TextLook,
+    pub dim: TextLook,
     /// The row and control height.
+    #[style(closed = "the table lays out its rows from the same control height; a `TokenAdjust` changes both")]
     height: f32,
-    pad: f32,
-    gap: f32,
-    /// The side of the conflict mark.
-    icon: f32,
-    /// One step of a tree's indent, as a menu row's.
+    /// Between a cell's edges and the command's name, or a fixed row's keys.
+    pub pad: f32,
+    /// Between the chips and buttons of a cell, and between an icon and the command's name: `space.gap.inline`.
+    pub gap: f32,
+    /// The side of the conflict mark and of the command's icon, at most the row's height.
+    pub icon: f32,
+    /// The control's icon side.
+    #[style(closed = "it is what `icon` starts from, which tells an icon an adjustment enlarged")]
+    own_icon: f32,
+    /// A level of a tree's indent, as a menu row's.
+    #[style(closed = "the commands step in with their group headers; an `Adjust` of `ListRowStyle` changes both")]
     indent: f32,
+    /// The disclosure column of the group header, which its commands stand past.
+    #[style(closed = "it is as wide as in the group headers; an `Adjust` of `ListRowStyle` changes both")]
+    disclosure: f32,
+    /// The height of a chip where an adjustment makes it higher than the tokens do, else 0: a row of chips grows with it.
+    #[style(closed = "it follows the chips; an `Adjust` of `ChordChipStyle` or `KbdStyle` changes both")]
+    chips: f32,
+}
+
+impl CommandRowStyle {
+    /// The side the marks are drawn at.
+    fn icon_side(&self) -> f32 {
+        held(self.icon, self.own_icon, self.height)
+    }
+
+    /// The cell `band` of a button in a row as high as its chips: as high as the button, in the row's middle.
+    fn button(&self, band: Rect) -> Rect {
+        if self.chips > self.height { band.shrink2(Vec2::new(0.0, (band.height() - self.height).max(0.0) / 2.0)) } else { band }
+    }
 }
 
 /// What a row returns.
@@ -468,7 +503,7 @@ impl<'r> CommandRow<'r> {
         let gap = cx.style.gap;
         let mut cell = 0.0;
         for (_, chip) in shown_chips(line, kind) {
-            let width = cx.child(("chip", &chip.text), &mut ChordChip::new(chip.text.clone()), Proposal::Ideal).x;
+            let width = cx.built_child(("chip", &chip.text), ChordChip::new(chip.text.clone()), Proposal::Ideal).x;
             self.widths.insert((Shown::Chip, chip.text.clone()), width);
             cell += width + gap;
         }
@@ -506,6 +541,11 @@ fn unparsed_note(text: &str, name: String) -> Text {
     Text::new(text.to_owned()).shade(Shade::Faint).elide(Elide::End).label(name)
 }
 
+/// The look of a fixed shortcut's row: dimmed once another command took its keys.
+fn fixed_look<'s>(style: &'s CommandRowStyle, fixed: &FixedLine) -> &'s TextLook {
+    if fixed.now_used_by.is_some() { &style.dim } else { &style.label }
+}
+
 /// The part of `row` that starts `at` from its leading edge and runs `length`, over the row's full height.
 fn band(flow: &Flow, row: Rect, at: f32, length: f32) -> Rect {
     let span = flow.span(at, length);
@@ -518,6 +558,11 @@ impl Component for CommandRow<'_> {
     type Output = RowOut;
 
     fn style(cx: &StyleCx<'_>, _: CommandRowStyleKey) -> CommandRowStyle {
+        // Without an adjustment a level is an icon wide, also where a list's own differs (`TreeIndent`, `ThumbRows`).
+        let (own, header) = header_style(cx);
+        let step = |adjusted: f32, own: f32| if adjusted == own { cx.control().icon } else { adjusted };
+        // A header's disclosure takes a slot as wide as the wider of its icon and its mark.
+        let slot = |row: &ListRowStyle| row.sizes.icon.max(row.sizes.mark);
         CommandRowStyle {
             metrics: Metrics::new(),
             label: TextLook::new(TypeRole::Label, Stateful::new(cx.ink(Ink::OnPanel))),
@@ -526,7 +571,10 @@ impl Component for CommandRow<'_> {
             pad: cx.control().pad_x,
             gap: cx.tokens.space.gap.inline,
             icon: cx.control().icon,
-            indent: cx.control().icon,
+            own_icon: cx.control().icon,
+            indent: step(header.sizes.indent, own.sizes.indent),
+            disclosure: step(slot(&header), slot(&own)),
+            chips: ChordChipStyle::grown_height(cx),
         }
     }
 
@@ -539,12 +587,12 @@ impl Component for CommandRow<'_> {
                 let mut cell = self.measure_chips(cx, line, CellKind::Keys);
                 if line.chips.is_empty() {
                     let none = self.env.words.none.as_str().to_owned();
-                    let width = cx.child(("chip", "none"), &mut ChordChip::new(none.clone()), Proposal::Ideal).x;
+                    let width = cx.built_child(("chip", "none"), ChordChip::new(none.clone()), Proposal::Ideal).x;
                     self.widths.insert((Shown::Chip, none), width);
                     cell += width + gap;
                 }
                 for text in line.unparsed.iter().filter(|_| !line.continued()) {
-                    let width = cx.child(("unparsed", text), &mut unparsed_note(text, String::new()), Proposal::Ideal).x;
+                    let width = cx.built_child(("unparsed", text), unparsed_note(text, String::new()), Proposal::Ideal).x;
                     self.widths.insert((Shown::Unparsed, text.clone()), width);
                     cell += width + gap;
                 }
@@ -566,12 +614,13 @@ impl Component for CommandRow<'_> {
                 }
             }
             Line::Fixed(fixed) => {
-                let keys = cx.layout(&TextRun::new(fixed.keys.as_str()).role(cx.style.label.role)).size().x;
+                let keys = cx.layout(&TextRun::new(fixed.keys.as_str()).look(fixed_look(cx.style, fixed))).size().x;
                 cx.cell_width(&SHORTCUT, keys + 2.0 * cx.style.pad);
             }
             Line::Header { .. } => {}
         }
-        Vec2::new(0.0, height)
+        let chips = if matches!(self.line, Line::Row(_)) { cx.style.chips } else { 0.0 };
+        Vec2::new(0.0, height.max(chips))
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
@@ -583,7 +632,8 @@ impl Component for CommandRow<'_> {
                 // shortcut's line leaves the command cell empty.
                 if !line.continued() {
                     let steps = if line.depth > 0 { tree_steps(line.depth, false) } else { 0 };
-                    let indent = (steps as f32 * cx.style.indent).min(command.width());
+                    let past_disclosure = if steps > 0 { cx.style.disclosure - cx.style.indent } else { 0.0 };
+                    let indent = (steps as f32 * cx.style.indent + past_disclosure).min(command.width());
                     let area = band(&Flow::new(command, rtl), command, indent, command.width() - indent);
                     self.paint_label(ui, cx, area, line);
                 }
@@ -613,7 +663,7 @@ impl CommandRow<'_> {
         let mut area = area;
         if line.conflict {
             let flow = Flow::new(area, cx.env.direction().is_rtl());
-            let side = cx.style.icon;
+            let side = cx.style.icon_side();
             let slot = flow.span(0.0, side);
             ui.child(
                 "conflict",
@@ -624,7 +674,7 @@ impl CommandRow<'_> {
         }
         if let Some(icon) = &line.icon {
             let flow = Flow::new(area, cx.env.direction().is_rtl());
-            let side = cx.style.icon;
+            let side = cx.style.icon_side();
             let slot = flow.span(0.0, side);
             ui.child(
                 "command_icon",
@@ -643,17 +693,16 @@ impl CommandRow<'_> {
             spans.push(Span::new(" ").muted());
             spans.push(Span::new(words.cycles.as_str()).muted());
         }
-        let run = TextRun::spans(spans).role(cx.style.label.role).color(cx.resolve(&cx.style.label.color)).elide();
+        let run = TextRun::spans(spans).look(&cx.style.label).color(cx.resolve(&cx.style.label.color)).elide();
         ui.draw().text(area, &run);
     }
 
     fn paint_fixed(&self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>, rtl: bool, area: Rect, fixed: &FixedLine) {
-        let taken = fixed.now_used_by.is_some();
-        let color = if taken { &cx.style.dim.color } else { &cx.style.label.color };
-        let run = TextRun::new(fixed.label.as_str()).role(cx.style.label.role).color(cx.resolve(color)).elide();
+        let look = fixed_look(cx.style, fixed);
+        let run = TextRun::new(fixed.label.as_str()).look(look).color(cx.resolve(&look.color)).elide();
         ui.draw().text(area, &run);
         let keys = Flow::new(self.cell(SHORTCUT), rtl).inset(Insets::horizontal(cx.style.pad));
-        let run = TextRun::new(fixed.keys.as_str()).role(cx.style.label.role).color(cx.resolve(color)).elide();
+        let run = TextRun::new(fixed.keys.as_str()).look(look).color(cx.resolve(&look.color)).elide();
         ui.draw().text(keys, &run);
         if let Some(holder) = &fixed.now_used_by {
             let tip = self.env.words.now_used_by_label.fill(&[("label", holder)]);
@@ -767,7 +816,7 @@ impl CommandRow<'_> {
             ui.child(("unparsed", line.key.as_str(), n), rect, note);
         }
         if adds && at + height <= reset_at {
-            let rect = band(&flow, cell, at, height);
+            let rect = cx.style.button(band(&flow, cell, at, height));
             let (name, add_salt) = match kind {
                 CellKind::Keys => (words.add_a_shortcut_to_label.fill(&[("label", &line.label)]), "add"),
                 CellKind::Hold => (words.add_a_hold_shortcut_to_label.fill(&[("label", &line.label)]), "addHold"),
@@ -782,7 +831,7 @@ impl CommandRow<'_> {
             }
         }
         // Restore belongs to the row: a gesture's Shortcut cell records nothing, and its clicks still restore here.
-        if resets && self.paint_reset(ui, line, band(&flow, cell, reset_at, height)) {
+        if resets && self.paint_reset(ui, line, cx.style.button(band(&flow, cell, reset_at, height))) {
             act = Some(RowAct::Reset);
         }
         if act.is_some() {
@@ -1060,11 +1109,22 @@ pub(super) fn stamp_of<'a>(area: &AreaId, query: &str, filter: &str, rows: impl 
 /// The style of a shortcut chip: no look of its own (the keys are drawn as keycaps), the focus edge.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
-pub(crate) struct ChordChipStyle {
+pub struct ChordChipStyle {
+    /// Padding and the least size.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
+    /// The focus ring.
     #[style(focus)]
-    focus: FocusLook,
+    pub focus: FocusLook,
+}
+
+impl ChordChipStyle {
+    /// The height of a chip where an app's adjustments make it higher than the tokens do, else 0 ([`grown`]).
+    fn grown_height(cx: &StyleCx<'_>) -> f32 {
+        let (own, keys) = KbdStyle::keycaps_height(cx);
+        let metrics = cx.adjusted_style(ChordChip::style(cx, ChordChip::new(String::new()).style_key())).metrics;
+        grown((keys + metrics.padding.top + metrics.padding.bottom).max(metrics.min_size.y), own)
+    }
 }
 
 /// One shortcut of a row: its chord as keycaps, the look the framework gives a chord. A click, Enter or Space asks
@@ -1118,7 +1178,7 @@ impl Component for ChordChip {
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
-        ui.child("keys", cx.rect, self.face());
+        ui.child("keys", cx.content_rect, self.face());
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> ChipOut {

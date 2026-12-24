@@ -1,16 +1,17 @@
 //! `Kbd`: a key chord as text, plain or one keycap per key.
 
 use super::words::DisplayWords;
-use crate::contract::{Access, Common, Component, Cx, MeasureCx, Name, PaintUi, Props, Role, Styled as _, WordSetCx as _};
+use crate::contract::{Access, Common, Component, Cx, MeasureCx, Meta as _, Name, PaintUi, Props, Role, Styled as _, WordSetCx as _};
 use crate::primitives::{ChordText, TextRun};
 use crate::runtime::commands::{CommandRef, ResolvedCommand};
 use crate::runtime::env::Label;
-use crate::style::{ComponentStyle, StyleColor, StyleCx, SurfaceKind, SurfaceLook, TextLook, TypeRole};
-use craft_behavior::{Insets, Metrics, Sense};
+use crate::style::{ComponentStyle, LetterCase, StyleColor, StyleCx, SurfaceKind, SurfaceLook, TextLook, TypeRole, grown};
+use craft_behavior::{Flow, Insets, Metrics, Sense};
 use craft_host::target::Os;
 use craft_keymap::{Chord, Layout, ReturnGlyph, Trigger};
 use craft_theme::Stateful;
 use egui::{Rect, Response, Vec2, pos2};
+use std::borrow::Cow;
 
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
@@ -21,16 +22,57 @@ pub(crate) mod stories;
 pub struct KbdStyle {
     /// The raised box of one keycap; the chord as text and the row of keycaps have none.
     #[style(surface)]
-    keycap: Option<SurfaceLook>,
+    pub keycap: Option<SurfaceLook>,
+    /// Padding around the chord and the least size. The room around the text of one keycap is `key_pad`, the gap between
+    /// keycaps `key_gap`. In the keycap form an adjustment of the scope pads each key by as much as the chord.
     #[style(metrics)]
-    metrics: Metrics,
-    /// The keys.
+    pub metrics: Metrics,
+    /// The keys. In the keycap form each key is a `Kbd` of its own, which an adjustment of the scope reaches and one of the
+    /// instance does not.
     #[style(text)]
-    text: TextLook,
+    pub text: TextLook,
     /// Around the text of one keycap.
-    key_pad: Insets,
+    pub key_pad: Insets,
     /// Between keycaps.
-    key_gap: f32,
+    pub key_gap: f32,
+    /// What each keycap's own style adds around its `key_pad`, and its least size.
+    #[style(closed = "it is the `metrics` of the keys, which an adjustment of the scope changes with the chord's")]
+    keys: Metrics,
+}
+
+impl KbdStyle {
+    /// The height of a chord shown as text in `cx`, in `role` (`None` for the chord's own), where an app's adjustment makes it
+    /// higher than the tokens do, else 0 ([`grown`]): a component that shows a chord beside its label grows with it.
+    pub(crate) fn grown_height(cx: &StyleCx<'_>, role: Option<TypeRole>) -> f32 {
+        let height = |style: &KbdStyle| {
+            let metrics = &style.metrics;
+            let line = style.text.line_height(&cx.tokens.typography);
+            (line + metrics.padding.top + metrics.padding.bottom).max(metrics.min_size.y)
+        };
+        let own = Kbd::style(cx, Kbd { text_role: role, ..Kbd::new(Label::Empty) }.style_key());
+        let own_height = height(&own);
+        grown(height(&cx.adjusted_style(own)), own_height)
+    }
+
+    /// The height of a chord in keycaps in `cx`: by the tokens, and as an app's adjustments make it. A component that shows
+    /// keycaps grows by the second where it is more than the first ([`grown`]).
+    pub fn keycaps_height(cx: &StyleCx<'_>) -> (f32, f32) {
+        let height = |style: &KbdStyle, keys: &Metrics| {
+            let metrics = &style.metrics;
+            let line = style.text.line_height(&cx.tokens.typography);
+            (style.key_box(Vec2::new(0.0, line), keys).y + metrics.padding.top + metrics.padding.bottom).max(metrics.min_size.y)
+        };
+        let own = Kbd::style(cx, Kbd::new(Label::Empty).keycap(true).style_key());
+        let own_height = height(&own, &Metrics::new());
+        let adjusted = cx.adjusted_style(own);
+        (own_height, height(&adjusted, &adjusted.keys))
+    }
+
+    /// The box of a keycap around a text of size `text`, where the key's own style adds `keys`.
+    fn key_box(&self, text: Vec2, keys: &Metrics) -> Vec2 {
+        let around = |pad: &Insets| Vec2::new(pad.start + pad.end, pad.top + pad.bottom);
+        (text + around(&self.key_pad) + around(&keys.padding)).max(keys.min_size)
+    }
 }
 
 /// What a chord shows: one text per key, and whether they are written without a separator (macOS symbols).
@@ -105,18 +147,33 @@ pub struct Kbd {
     /// One key of the keycap form: the box itself.
     #[style_key]
     single: bool,
+    /// The room around the text of one key of the keycap form, as the chord it belongs to gives it.
+    key_pad: Insets,
+    /// The look of the text the chord is set with (`set_in`).
+    host: Option<TextLook>,
 }
 
 impl Kbd {
     /// A chord written as `chord`, which is also its accessible name.
     pub fn new(chord: impl Into<Label>) -> Self {
         let chord = chord.into();
-        Kbd { common: Common::new(), chord: chord.clone(), shown: None, keycap: false, text_role: None, slanted: false, single: false }.label(chord)
+        Kbd {
+            common: Common::new(),
+            chord: chord.clone(),
+            shown: None,
+            keycap: false,
+            text_role: None,
+            slanted: false,
+            single: false,
+            key_pad: Insets::uniform(0.0),
+            host: None,
+        }
+        .label(chord)
     }
 
-    /// `text` as the run a chord's keys are set in: in the style's role, slanted when the chord is.
-    fn run<'t>(&self, text: &'t ChordText, role: TypeRole) -> TextRun<'t> {
-        let mut run = text.run().role(role);
+    /// `text` as the run a chord's keys are set in: in `look`, slanted when the chord is.
+    fn run<'t>(&self, text: &'t ChordText, look: &TextLook) -> TextRun<'t> {
+        let mut run = text.run().look(look);
         if self.slanted {
             for span in &mut run.spans {
                 span.italic = true;
@@ -172,9 +229,27 @@ impl Kbd {
         <Kbd as Props>::command(Kbd::new(Label::Empty), command)
     }
 
-    /// One keycap of a chord drawn by the keycap form.
-    fn key(text: &str) -> Self {
-        Kbd { single: true, keycap: true, ..Kbd::new(text.to_owned()) }
+    /// The chord in the type of the text it sits beside: the role, weight and size of `look`. Its keys keep the letter
+    /// case the platform writes them in.
+    // design: allow[style/instance-setter](the look of the host's text, which the host's own style holds)
+    pub(crate) fn set_in(mut self, look: &TextLook) -> Self {
+        // design: allow[style/text-role](the role is the style key, and `text_look` takes the rest)
+        self.text_role = Some(look.role);
+        self.host = Some(look.clone());
+        self
+    }
+
+    /// The look the keys show in: the style's, with the weight and size of the text the chord is set with.
+    fn text_look<'s>(&self, style: &'s KbdStyle) -> Cow<'s, TextLook> {
+        let Some(host) = &self.host else { return Cow::Borrowed(&style.text) };
+        let mut look = style.text.set_in(host);
+        look.case = style.text.case.or(Some(LetterCase::AsWritten));
+        Cow::Owned(look)
+    }
+
+    /// One keycap of a chord drawn by the keycap form, with `key_pad` around its text.
+    fn key(text: &str, key_pad: Insets) -> Self {
+        Kbd { single: true, keycap: true, key_pad, ..Kbd::new(text.to_owned()) }
     }
 
     /// The keys shown: the bound command's chord for `os`, else the given chord. Key names that are words
@@ -224,27 +299,36 @@ impl Component for Kbd {
         let (pad_x, pad_y) = (tokens.space.gap.inline, tokens.space.pad.chip);
         let key_pad = Insets::new(pad_x, pad_x, pad_y, pad_y);
         let muted = Stateful::new(cx.color(tokens.color.text.muted));
-        let (keycap, metrics, ink) = if key.single {
+        let (keycap, ink) = if key.single {
             let raised = cx.surface(SurfaceKind::Raised);
             let look = SurfaceLook::new(Stateful::new(StyleColor(raised.fill))).kind(SurfaceKind::Raised).radius(raised.radius);
-            (Some(look), Metrics::new().padding(key_pad), Stateful::new(cx.color(tokens.color.text.normal)))
+            (Some(look), Stateful::new(cx.color(tokens.color.text.normal)))
         } else {
-            (None, Metrics::new(), cx.host_muted_ink(cx.host_ink(muted)))
+            (None, cx.host_muted_ink(cx.host_ink(muted)))
         };
-        KbdStyle { keycap, metrics, text: TextLook::new(key.text_role.unwrap_or(TypeRole::Caption), ink), key_pad, key_gap: tokens.space.gap.tight }
+        let keys =
+            if key.keycap && !key.single { cx.adjusted_style(Kbd::style(cx, Kbd::key("", key_pad).style_key())).metrics } else { Metrics::new() };
+        KbdStyle {
+            keycap,
+            metrics: Metrics::new(),
+            text: TextLook::new(key.text_role.unwrap_or(TypeRole::Caption), ink),
+            key_pad,
+            key_gap: tokens.space.gap.tight,
+            keys,
+        }
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
         let keys = self.keys(cx.command(), cx.env.os(), cx.env.keyboard_layout(), &cx.words::<DisplayWords>());
-        let size = |text: &str| cx.layout(&self.run(&ChordText::new(text), cx.style.text.role)).size();
-        if !self.keycap || self.single {
+        let look = self.text_look(cx.style);
+        let size = |text: &str| cx.layout(&self.run(&ChordText::new(text), &look)).size();
+        if self.single {
+            return size(&keys.text()) + Vec2::new(self.key_pad.start + self.key_pad.end, self.key_pad.top + self.key_pad.bottom);
+        }
+        if !self.keycap {
             return size(&keys.text());
         }
-        let boxes: Vec<Vec2> = keys
-            .parts
-            .iter()
-            .map(|part| size(part) + Vec2::new(cx.style.key_pad.start + cx.style.key_pad.end, cx.style.key_pad.top + cx.style.key_pad.bottom))
-            .collect();
+        let boxes: Vec<Vec2> = keys.parts.iter().map(|part| cx.style.key_box(size(part), &cx.style.keys)).collect();
         let gaps = cx.style.key_gap * boxes.len().saturating_sub(1) as f32;
         Vec2::new(boxes.iter().map(|size| size.x).sum::<f32>() + gaps, boxes.iter().map(|size| size.y).fold(0.0, f32::max))
     }
@@ -266,6 +350,7 @@ impl Component for Kbd {
         if keys.parts.is_empty() {
             return;
         }
+        let look = self.text_look(cx.style);
         if self.keycap && !self.single {
             let pad = cx.style.key_pad;
             let sizes: Vec<Vec2> = {
@@ -274,24 +359,25 @@ impl Component for Kbd {
                     .iter()
                     .map(|part| {
                         let run = ChordText::new(part.as_str());
-                        let text = draw.layout(&run.run().role(cx.style.text.role), f32::INFINITY).size();
-                        text + Vec2::new(pad.start + pad.end, pad.top + pad.bottom)
+                        cx.style.key_box(draw.layout(&run.run().look(&look), f32::INFINITY).size(), &cx.style.keys)
                     })
                     .collect()
             };
             let mut x = cx.content_rect.min.x;
             for (at, (part, size)) in keys.parts.iter().zip(sizes).enumerate() {
                 let top = cx.content_rect.center().y - size.y / 2.0;
-                ui.child(at, Rect::from_min_size(pos2(x, top), size), Kbd::key(part));
+                ui.child(at, Rect::from_min_size(pos2(x, top), size), Kbd::key(part, pad));
                 x += size.x + cx.style.key_gap;
             }
             return;
         }
         let text = ChordText::new(keys.text());
-        let run = self.run(&text, cx.style.text.role).color(cx.resolve(&cx.style.text.color));
+        let run = self.run(&text, &look).color(cx.resolve(&look.color));
         let draw = ui.draw();
-        let layout = draw.layout(&run, cx.content_rect.width());
-        draw.galley(cx.content_rect.center() - layout.size() / 2.0, &layout);
+        // The chord sized a key's box by its own `key_pad`, which an adjustment of one chord changes for that chord alone.
+        let content = if self.single { Flow::new(cx.content_rect, cx.flow.is_rtl()).inset(self.key_pad) } else { cx.content_rect };
+        let layout = draw.layout(&run, content.width());
+        draw.galley(content.center() - layout.size() / 2.0, &layout);
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> Response {

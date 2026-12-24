@@ -39,6 +39,7 @@ pub(crate) mod capture;
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
 
+pub use capture::CaptureStyle;
 use capture::{CaptureView, CaptureWindow};
 
 craft_ui::words! {

@@ -220,24 +220,29 @@ macro_rules! with_end {
     };
 }
 
+/// The role of the card's meta line.
+const META_ROLE: TypeRole = TypeRole::Caption;
+
 /// The style of a family card.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct FamilyCardStyle {
+    /// The least size, and padding around the whole card, its divider too: none by default. `pad` and `gap` space the
+    /// card's contents.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
     /// The family name.
     #[style(text)]
-    name: TextLook,
+    pub name: TextLook,
     /// Styles, categories and source.
     #[style(text)]
-    meta: TextLook,
+    pub meta: TextLook,
     /// Space round the card's contents.
-    pad: f32,
+    pub pad: f32,
     /// Space between the card's parts.
-    gap: f32,
+    pub gap: f32,
     /// The header's least height.
-    line: f32,
+    pub line: f32,
 }
 
 /// Where the card's parts sit, from the parts step to the paint.
@@ -403,19 +408,19 @@ impl FamilyCard {
     fn plan(&self, cx: &MeasureCx<'_, Self>, width: f32) -> Plan {
         let style = cx.style;
         let words = cx.env.words::<FontsBrowseWords>();
-        let name = cx.layout(&TextRun::new(self.data.name.as_str()).role(style.name.role)).size();
+        let name = cx.layout(&TextRun::new(self.data.name.as_str()).look(&style.name)).size();
         let end: Vec<(End, Vec2)> = self
             .ends()
             .into_iter()
-            .map(|end| (end, with_end!(self, words, end, |child| cx.child(("end", end as u8), &mut { child }, Proposal::Ideal))))
+            .map(|end| (end, with_end!(self, words, end, |child| cx.built_child(("end", end as u8), child, Proposal::Ideal))))
             .collect();
         let inner = (width - 2.0 * style.pad).max(0.0);
         // Half a point of slack: a card shown at its own ideal width keeps the one line it was measured with.
         let beside = name.x + end.iter().map(|(_, size)| style.gap + size.x).sum::<f32>() <= inner + 0.5;
         let under = if beside { Vec::new() } else { lines::wrapped(end.iter().map(|(_, size)| size.x), inner, style.gap) };
-        let header = name.y.max(style.line).max(if beside { line_height(&end) } else { 0.0 });
-        let mut sample = self.sample(&words);
-        let sample = cx.child("sample", &mut sample, Proposal::Width(inner));
+        let line = name.y.max(style.line).max(style.meta.grown_line(META_ROLE, &cx.tokens.typography));
+        let header = line.max(if beside { line_height(&end) } else { 0.0 });
+        let sample = cx.built_child("sample", self.sample(&words), Proposal::Width(inner));
         Plan { name, end, under, header, sample }
     }
 }
@@ -429,7 +434,7 @@ impl Component for FamilyCard {
         FamilyCardStyle {
             metrics: Metrics::new(),
             name: TextLook::new(TypeRole::BodyStrong, Stateful::new(cx.ink(Ink::OnPanel))),
-            meta: TextLook::new(TypeRole::Caption, Stateful::new(cx.color(cx.tokens.color.text.faint))),
+            meta: TextLook::new(META_ROLE, Stateful::new(cx.color(cx.tokens.color.text.faint))),
             pad: cx.tokens.space.pad.regular,
             gap: cx.tokens.space.gap.inline,
             line: cx.control().height,
@@ -454,7 +459,8 @@ impl Component for FamilyCard {
         Vec2::new(width, style.pad + plan.top(style.gap) + style.gap + plan.sample.y + style.pad)
     }
 
-    fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
+    fn parts(&mut self, _: Rect, cx: &mut PartsCx<'_, Self>) {
+        let rect = cx.content_rect;
         let rtl = cx.flow.is_rtl();
         let style = cx.style.clone();
         let plan = self.plan(&*cx, rect.width());
@@ -505,11 +511,11 @@ impl Component for FamilyCard {
         let words = cx.env.words::<FontsBrowseWords>();
         {
             let draw = ui.draw();
-            draw.text(placed.name, &TextRun::new(self.data.name.as_str()).role(style.name.role).color(cx.resolve(&style.name.color)).elide());
+            draw.text(placed.name, &TextRun::new(self.data.name.as_str()).look(&style.name).color(cx.resolve(&style.name.color)).elide());
             if let Some(meta) = placed.meta {
-                draw.text(meta, &TextRun::new(self.data.meta.as_str()).role(style.meta.role).color(cx.resolve(&style.meta.color)).elide());
+                draw.text(meta, &TextRun::new(self.data.meta.as_str()).look(&style.meta).color(cx.resolve(&style.meta.color)).elide());
             }
-            draw.edge_rule(RuleKind::Divider, cx.rect, RectSide::Bottom);
+            draw.edge_rule(RuleKind::Divider, cx.content_rect, RectSide::Bottom);
         }
         for (piece, rect) in &placed.end {
             let action = piece.event(self.data.cancel);
@@ -531,8 +537,9 @@ impl Component for FamilyCard {
 #[derive(Clone, Debug, Default, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct FamilyCardsStyle {
+    /// The padding around the cards, none by default; the least size and the gap do nothing.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
 }
 
 /// The family cards of one list: one Tab stop, Up and Down move the lead, Enter or a click activates a card.

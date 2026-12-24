@@ -753,12 +753,20 @@ impl Outcome for LinedScriptOutput {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct LinedScriptStyle {
+    /// The least size. The rows are laid out over the script's whole rect: padding only makes it larger, and it has no
+    /// gap.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
+    /// The focus ring.
     #[style(focus)]
-    focus: FocusLook,
-    sizes: Sizes,
-    bar: ScrollBarLook,
+    pub focus: FocusLook,
+    /// The sizes of the rows, takes, setups and margin ruler.
+    pub sizes: Sizes,
+    /// The scroll bars along the takes and the rows. `min_thumb` only draws: a drag takes the thumb at the least length
+    /// the tokens give.
+    pub bar: ScrollBarLook,
+    /// The corners of the take number boxes and of the outline round a setup's thumbnail.
+    #[style(closed = "a thumbnail's plate and picture keep their own corners, so the outline would leave them")]
     radius: CornerRadius,
 }
 
@@ -1017,6 +1025,7 @@ impl<'a> LinedScript<'a> {
     /// The pass's geometry, from the press the parts follow (`held`).
     fn layout(&self, rect: Rect, cx: &PartsCx<'_, Self>, held: Option<&Held>) -> ScriptGeometry {
         let mut sizes = cx.style.sizes;
+        sizes.bar = cx.style.bar.thickness;
         // A take number's box and a caption chin hold a caption line, which grows with the text.
         let caption = cx.layout(&TextRun::new("0").role(TypeRole::Caption)).size().y;
         sizes.number = sizes.number.max(caption);
@@ -1035,6 +1044,7 @@ impl<'a> LinedScript<'a> {
         let key = (
             self.revision,
             [width, size, thumbnail, sizes.row_least, sizes.row_pad, sizes.number, sizes.chin, spacing.unwrap_or(-1.0)],
+            [sizes.number_gap, sizes.top_gap, sizes.top_floor],
             self.rows.len() as u64,
         );
         let measure: &MeasureCx<'_, Self> = cx;
@@ -1760,13 +1770,7 @@ impl Component for LinedScript<'_> {
 
     fn style(cx: &StyleCx<'_>, _key: LinedScriptStyleKey) -> LinedScriptStyle {
         let bar = cx.scroll_bar_of(ScrollBarKind::Docked);
-        LinedScriptStyle {
-            metrics: Metrics::new(),
-            focus: cx.focus_look(),
-            sizes: Sizes::of(cx.tokens, bar.thickness),
-            bar,
-            radius: cx.field().radius,
-        }
+        LinedScriptStyle { metrics: Metrics::new(), focus: cx.focus_look(), sizes: Sizes::of(cx.tokens), bar, radius: cx.field().radius }
     }
 
     fn sense(&self) -> Sense {

@@ -6,12 +6,16 @@ use craft_ui::contract::{Common, Component, Cx, MeasureCx, PaintUi, Role};
 use craft_ui::style::{ComponentStyle, RuleLook, RuleWidth, StyleCx};
 use egui::{Response, Vec2};
 
+/// The style of the line under the Layers panel's filter row.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
-pub(crate) struct FilterRuleStyle {
+#[non_exhaustive]
+pub struct FilterRuleStyle {
+    /// The height the line stands in the middle of (the least size), and room over and under it (padding). The line runs
+    /// from edge to edge.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
     /// The line: `surface.background`, one physical pixel wide.
-    rule: RuleLook,
+    pub rule: RuleLook,
 }
 
 /// The filter row's bottom line, as wide as the room it is offered. Decoration: it is not in the AccessKit tree.

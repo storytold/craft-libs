@@ -4,7 +4,7 @@
 use craft_behavior::{Input, Metrics, Proposal};
 use craft_pages::ui::PlacedPage;
 use craft_ui::contract::{
-    Common, Component, Cx, ItemOutput, Outcome, PaintUi, Pattern, Role, SetPosition, Show as _, clicked, measure_item, show_item,
+    Common, Component, Cx, ItemOutput, Outcome, PaintUi, Pattern, Props as _, Role, SetPosition, Show as _, clicked, measure_item, show_item,
 };
 use craft_ui::primitives::{PaintShape, StrokeWidth};
 use craft_ui::runtime::env::{Env, Label};
@@ -233,7 +233,8 @@ impl<'a> CommentBalloons<'a> {
                     Some((placed_page, bottom)) if placed_page == page.page => anchor.y.max(bottom + gap),
                     _ => anchor.y,
                 };
-                let (mut row, thread) = card(item, &words, &*state, now, read_only, reply_to_resolved);
+                let (row, thread) = card(item, &words, &*state, now, read_only, reply_to_resolved);
+                let mut row = row.with_changes(ui);
                 let height = measure_item(ui, &mut row, SetPosition::new(at).of(count), Proposal::Width(width)).y;
                 while let Some(bottom) = placed
                     .iter()
@@ -351,11 +352,14 @@ struct Leader {
 /// The style of the leaders: the divider's colour for the stretch on the page and the border's for the one to the card.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
-struct LeadersStyle {
+pub struct LeadersStyle {
     #[style(metrics)]
+    #[style(closed = "the leaders run from each anchor to its card, whatever the style says")]
     metrics: Metrics,
-    on_page: StyleColor,
-    to_card: StyleColor,
+    /// The dashed stretch from the anchor to the page's edge: `line.divider`.
+    pub on_page: StyleColor,
+    /// The solid stretch from the page's edge to the card: `line.border`.
+    pub to_card: StyleColor,
 }
 
 /// The leaders of the balloons, painted over the room the balloons fill.

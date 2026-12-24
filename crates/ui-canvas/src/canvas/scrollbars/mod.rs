@@ -35,7 +35,7 @@ use crate::runtime::commands::FireSource;
 use crate::runtime::env::{Env, Label};
 use crate::runtime::focus::KeyUse;
 use crate::runtime::frame;
-use crate::style::{ComponentStyle, ScrollBarKind, ScrollBarLook, Stateful, StyleColor, StyleCx, UiTokens};
+use crate::style::{ComponentStyle, ScrollBarKind, ScrollBarLook, Stateful, StyleColor, StyleCx, UiTokens, resolve_style};
 use craft_behavior::kurbo::{Point, Rect as DocRect};
 use craft_behavior::overlay::{Align, Side};
 use craft_behavior::scroll::ScrollSpan;
@@ -79,17 +79,27 @@ fn thumb_of(bar: PartKey) -> PartRef {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct ScrollbarsStyle {
+    /// Padding, the least size and the gap between parts.
     #[style(metrics)]
+    #[style(closed = "the bars lie along the edges of the whole canvas")]
     metrics: Metrics,
-    look: ScrollBarLook,
-    document: Option<DocumentLook>,
-    margin: f32,
+    /// The tracks, thumbs and thickness of the two bars. Under document chrome a thumb is three quarters of its bar,
+    /// whatever `thumb_width` says.
+    pub look: ScrollBarLook,
+    /// The corner and arrows of bars under document chrome; `None` otherwise.
+    pub document: Option<DocumentLook>,
+    /// Between a bar and the canvas's edge and between the two bars, in points: none under document chrome.
+    pub margin: f32,
 }
 
+/// The extra parts of scroll bars under document chrome.
 #[derive(Clone, Debug, PartialEq)]
-struct DocumentLook {
-    corner: StyleColor,
-    arrow: Stateful<StyleColor>,
+#[non_exhaustive]
+pub struct DocumentLook {
+    /// The square where the two bars meet: `surface.panel`.
+    pub corner: StyleColor,
+    /// The arrows at the ends of the bars.
+    pub arrow: Stateful<StyleColor>,
 }
 
 /// One axis of the view, in document units counted from the document's start on that axis.
@@ -646,11 +656,12 @@ impl<'a> CanvasScrollbars<'a> {
     /// right edge and, unless `bars` is [`ShownBars::Vertical`], the horizontal bar's along the bottom; an overflowing
     /// axis keeps its strip, as its bar shows once the view scrolls or zooms past the document. `document_chrome` is the
     /// bars' own flag. A canvas control placed in a corner of the view (the Rotate View compass) is placed inside this
-    /// rect so the bars do not cover it.
+    /// rect so the bars do not cover it. It knows the bars' style in the scope of `ui`, not one instance's adjustments.
     pub fn clear_of(ui: &Ui, rect: Rect, document_chrome: bool, bars: ShownBars) -> Rect {
         let env = Env::of(ui);
-        let (thickness, margin) = bar_size(&env.tokens, document_chrome);
-        let strip = thickness + margin;
+        let cx = StyleCx::of_env(ui.ctx(), &env);
+        let style = resolve_style(&cx, CanvasScrollbarsStyleKey { document_chrome, floating: false }, ui.ctx(), CanvasScrollbars::style);
+        let strip = style.look.thickness + style.margin;
         let right = (rect.right() - strip).max(rect.left());
         let bottom = if bars == ShownBars::Vertical { rect.bottom() } else { (rect.bottom() - strip).max(rect.top()) };
         Rect::from_min_max(rect.min, pos2(right, bottom))

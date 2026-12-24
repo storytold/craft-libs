@@ -157,18 +157,27 @@ impl<'a> ZoneText<'a> {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct HeaderFooterZonesStyle {
+    /// The padding and the least size.
     #[style(metrics)]
+    #[style(closed = "it is shown at the canvas's rect and paints in document units, whatever the padding and the least size say")]
     metrics: Metrics,
+    /// The focus ring.
     #[style(focus)]
-    focus: FocusLook,
+    pub focus: FocusLook,
     /// The space between a section and the band's top and bottom.
-    inset: f32,
-    hint: StyleColor,
-    editing: StyleColor,
-    neighbour: StyleColor,
-    faint: StyleColor,
-    dash: f32,
-    gap: f32,
+    pub inset: f32,
+    /// The dashed outline of an empty section while it is hovered or focused: `line.control_edge`.
+    pub hint: StyleColor,
+    /// The outline of the section being edited: `accent.indicator`.
+    pub editing: StyleColor,
+    /// The outline of the other sections of the header or footer being edited: `line.control_edge`.
+    pub neighbour: StyleColor,
+    /// The "add header" or "add footer" text in an empty section while it is hovered or focused: `text.faint`.
+    pub faint: StyleColor,
+    /// The length of a dash of an empty section's outline: `stroke.dash`.
+    pub dash: f32,
+    /// The gap between the dashes of an empty section's outline: `stroke.dash_gap`.
+    pub gap: f32,
 }
 
 /// What the zones report.

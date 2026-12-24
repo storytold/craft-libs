@@ -471,13 +471,60 @@ An app has one layout in every theme and size. A theme never changes the layout.
 
 ### 4.6 Customization ladder
 
-Use the first step that works.
+The defaults keep the apps consistent. An app that needs something else changes it in its own code, starting from the default. Use the smallest step that does the job.
 
-1. **Density.** Compact or Comfortable.
-2. **Size overrides.** The app ships a `sizes.json` that overrides base sizes (for example `size.control.md`). A base override carries to every size derived from it. Overrides stay within the validator's limits.
-3. **Builder options.** Options cover structural differences. A new need gets a new option, not a new component.
-4. **Per-app colour overrides.** A theme file can carry a section per app. Values are theme roles or literal colours, so themes, dark mode and high contrast keep working.
-5. **One-off app components.** A last resort, built from shared pieces. Allowed and not policed.
+1. **Density, sizes and theme colours.** Compact or Comfortable; a `sizes.json` that overrides base sizes (for example `size.control.md`), which carries to every size derived from it and stays within the validator's limits; the app's section in a theme file, whose values are theme roles or literal colours, so themes, dark mode and high contrast keep working.
+2. **An option the component already has.**
+3. **Change values of a component.** An `Adjust` starts from the shared style and changes what you name: colours, padding, sizes, corners, and of a text its role, letter case, weight and size. Apply it to the whole app, to one area or to one instance.
+4. **Change tokens for an area.** A `TokenAdjust` changes a colour, a text size or a spacing for everything in it.
+5. **Change options of the components inside a shared one.** A `Change` calls the setters of a component that a dialog, a panel or another composite builds itself.
+6. **Put your own content in**, through the component's slot.
+7. **Build your own component** from shared pieces, on the component contract, so keyboard, screen reader and translation support come with it.
+
+```rust
+/// Check boxes with a smaller mark and no edge: neither the line of a flat theme nor the bevel of a bevelled one. High
+/// contrast keeps the edge.
+static TICK: Adjust<CheckboxStyle> = Adjust::new("myapp.tick", |style, cx| {
+    style.side = cx.tokens.size.icon.sm;
+    if cx.contrast() == Contrast::Standard {
+        style.well.kind = None;
+        style.well.border = None;
+    }
+});
+
+looks.adjust(&TICK);                                                // the whole app: `InstallSpec::looks`
+with_env(ui, |scope| _ = scope.adjust(&TICK), |ui| form(ui));       // one area, the parts of composites included
+Checkbox::new(bind).adjust(&TICK).show(ui);                         // one check box
+
+/// Status text a step quieter.
+static QUIET: TokenAdjust = TokenAdjust::new("myapp.quiet", |tokens| tokens.color.text.normal = tokens.color.text.muted);
+
+with_env(ui, |scope| _ = scope.adjust_tokens(&QUIET), |ui| status(ui));
+
+/// Menu headings in capitals. Their accessible names stay as written.
+static HEADINGS: Adjust<MenuItemStyle> = Adjust::new("myapp.headings", |style, _| style.heading.case = Some(LetterCase::Upper));
+
+/// The select a `BlendPair` builds opens as tall as its modes.
+static EVERY_MODE: Change<Select<String>> = Select::change("myapp.every-mode", |select, _| select.lists_every_option());
+
+with_env(ui, |scope| _ = scope.change(&EVERY_MODE), |ui| layers(ui));
+```
+
+A `Change` runs on every component of its type in the scope, before the component is measured and shown. Its second argument has the component's label and the environment, to pick one of several.
+
+Popups, menus and tooltips opened in an area take its changes. A dialog shown through a `DialogHost` takes those around `DialogHost::run`, not those around the button that opened it.
+
+A field you can set gives its look whole when you set it alone; where only a part of it works, its doc comment says so. A field that something else computes from the tokens as well is private, and the code says what reads the same value. Those are often the sizes of rows and tiles: a list, a tile grid, a table and a track stack place their items from the tokens before they show them. Change such a size with the collection's own option or a `TokenAdjust`.
+
+What an adjustment does not name keeps following the theme, the density and later changes to the shared look. Values taken from the tokens follow the theme, dark mode and high contrast. A fixed value stays the same in every theme. An adjustment runs after the contrast pass, so high contrast doesn't bring back what it takes away: one that removes an edge or a fill, or makes a line thinner, asks `cx.contrast()` first. A `TokenAdjust` sees only the tokens: it takes its values from other tokens, which high contrast has already raised, as `QUIET` does. When craft-libs renames or removes a style field, the app that changes it fails to compile at its next repin.
+
+None of these needs a craft-libs change. Open one when:
+
+- several apps need it, or can reasonably be expected to;
+- it is a bug in the shared component;
+- steps 3 to 7 can't reach what you need. Then ask for the general hook or piece that is missing (a style field, a slot, a public part), not for an option that covers your case.
+
+A component one app needs starts in that app. When a second app needs it, it moves to craft-libs in its own PR, and the first app switches to the shared one. An app that expects this keeps such components in one folder or crate laid out like craft-libs, so the move is a copy.
 
 ### 4.7 Themes
 

@@ -108,8 +108,9 @@ impl Outcome for LutPickerOutput {
 #[derive(Clone, Debug, Default, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct LutPickerStyle {
+    /// The least size of the select, which fills the picker's rect: padding only makes it larger, and there is no gap.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
 }
 
 /// A row of the select: Load 3D LUT… or a choice.
@@ -270,8 +271,7 @@ impl Component for LutPicker<'_> {
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
         let words = cx.words::<LutWords>();
         let entries = self.entries(&words, cx.value(), &Vec::new(), cx.value() != Some(&LutChoice::None));
-        let mut select = self.select(&words, Mixed::Mixed, &entries);
-        cx.child("select", &mut select, Proposal::Ideal)
+        cx.built_child("select", self.select(&words, Mixed::Mixed, &entries), Proposal::Ideal)
     }
 
     fn bind(&mut self) -> Option<BindMut<'_, LutChoice>> {

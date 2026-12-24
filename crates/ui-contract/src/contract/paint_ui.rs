@@ -86,6 +86,7 @@ impl PaintUi<'_> {
     /// click only while the component is enabled and writable.
     pub fn selectable_text(&mut self, part: impl Into<PartRef>, rect: Rect, run: &TextRun<'_>) {
         let part = part.into();
+        let run = &*run.as_written();
         if !self.selections.contains(&part) {
             self.draw().text(rect, run);
             return;
@@ -246,7 +247,7 @@ impl PaintUi<'_> {
         let id = self.id.with(key);
         self.note_shown(rect);
         let env = Env::of(self.ui);
-        let mut child = child;
+        let mut child = super::changed(child, &env);
         let under = label::leaf_under(&env, &side, &child, (self.enabled, self.size));
         let beside = side.layout == label::FieldLayout::Beside;
         // A label joins the group's column only where the column, the gap and the child's least fit `rect`; in a
@@ -361,6 +362,7 @@ impl PaintUi<'_> {
     /// label the child is the control of.
     fn child_with<C: Show>(&mut self, id: Id, rect: Rect, child: C, tip: Option<TipFn<'_>>, inside: Option<Arc<InsideLabel>>) -> C::Output {
         self.note_shown(rect);
+        let child = super::changed(child, self.env);
         self.in_kids(inside, |kids, env| run::show_leaf(&mut Some(super::Props::id(child, id)), kids, (ShowAt::Rect(rect), env), tip))
     }
 
@@ -453,6 +455,7 @@ impl PaintUi<'_> {
             sized = self.env.derive_local(|scoped| scoped.size = size);
             &sized
         };
+        let face = super::changed(face, env);
         let focus = self.active.filter(|(active, _)| *active == part).map(|(_, visible)| visible);
         let source = FaceSource {
             id: self.id,

@@ -28,8 +28,9 @@ use egui::{Align2, Context, Id, Pos2, Rangef, Rect, Response, Ui, Vec2, Viewport
 #[derive(Clone, Debug, Default, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct DialogStyle {
+    /// Padding, on top of the container's own, and the least size.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
 }
 
 type GuardFn<'a> = Box<dyn FnMut(&FooterButton, &mut BodyCx<'_>) -> bool + 'a>;
@@ -571,6 +572,7 @@ fn free_spans(area: Rect, kept: &[Rect]) -> Vec<Rect> {
 
 /// The style of a modal drag strip: it paints nothing.
 #[derive(Clone, Debug, Default, PartialEq, ComponentStyle)]
+#[style(closed = "an unpainted strip that only moves the window under a modal dialog")]
 #[non_exhaustive]
 pub(crate) struct ModalDragStripStyle {
     #[style(metrics)]

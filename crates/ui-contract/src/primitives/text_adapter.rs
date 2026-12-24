@@ -1005,6 +1005,11 @@ fn held_mods(ctx: &Context) -> Mods {
     ctx.input(|input| Mods::from_egui(&input.modifiers, os))
 }
 
+/// The point of `rect` nearest `at`; the edges of a text rect that a wider padding turned inside out hold nothing.
+fn nearest(rect: Rect, at: Pos2) -> Pos2 {
+    at.clamp(rect.min, rect.max.max(rect.min))
+}
+
 /// After egui's text edit ran: a focused widget keeps the runtime's rule that egui never surrenders its focus (egui's
 /// text edit asks for the focus again on its own click, which hands its surrender back to the app's rule, so a click in
 /// the field's padding would take the focus the runtime keeps, 8.3), and a primary press in the room around the text (the
@@ -1018,7 +1023,7 @@ fn keep_focus_and_place_caret(ctx: &Context, widget: Id, input: &AdapterIn<'_>, 
     if let Some(at) = input.press.filter(|at| !input.rect.contains(*at))
         && placing
     {
-        let near = at.clamp(input.rect.min, input.rect.max);
+        let near = nearest(input.rect, at);
         let caret = shown.galley.cursor_from_pos(near - shown.galley_pos).index.0;
         // Shift extends the selection from its anchor, as it does on the text: only a plain press moves the anchor too.
         let anchor = match selection(ctx, widget).filter(|_| held_mods(ctx).shift) {
@@ -1033,7 +1038,7 @@ fn keep_focus_and_place_caret(ctx: &Context, widget: Id, input: &AdapterIn<'_>, 
 /// caret (`TextOptions::pointer_caret_on_focus`) while the press itself went to its component.
 fn place_clicked_caret(ctx: &Context, widget: Id, input: &AdapterIn<'_>, shown: &text_edit::Shown) {
     if let Some(at) = input.caret_at.filter(|_| shown.focused) {
-        let near = at.clamp(input.rect.min, input.rect.max);
+        let near = nearest(input.rect, at);
         let caret = shown.galley.cursor_from_pos(near - shown.galley_pos).index.0;
         select(ctx, widget, caret, caret);
     }
@@ -1066,9 +1071,9 @@ fn select_dragged(ctx: &Context, widget: Id, state: &mut TextState, input: &Adap
     }
     let char_at = |at: Pos2| galley.cursor_from_pos(at - galley_pos).index.0;
     let rect = input.rect;
-    let anchor = *drag.anchor.get_or_insert_with(|| char_at(from.clamp(rect.min, rect.max)));
+    let anchor = *drag.anchor.get_or_insert_with(|| char_at(nearest(rect, from)));
     // Past the field's left or right edge the drag reaches the characters that do not show.
-    let caret = to.map_or(anchor, |to| char_at(Pos2::new(to.x, to.y.clamp(rect.top(), rect.bottom()))));
+    let caret = to.map_or(anchor, |to| char_at(Pos2::new(to.x, nearest(rect, to).y)));
     drag.reached = to.map(|to| (to, (caret, anchor)));
     if now != Some((caret, anchor)) {
         select(ctx, widget, anchor, caret);
@@ -1279,10 +1284,11 @@ pub(crate) fn run(state: &mut TextState, mut input: AdapterIn<'_>) -> AdapterOut
     // the widget's single line would take Up and Down to its start and end.
     filter.vertical_arrows &= !reports_up_down(input.options);
     // A single line sits on the baseline of its control's line, whatever its face: a number field's mono digits on
-    // the body text's.
-    let baseline = (!input.options.multiline()).then(|| {
+    // the body text's. A text whose size is the caller's own is centred on the part instead: its row is taller than the
+    // role's, so the role's baseline would lift the row and its clip out of the top of the part.
+    let baseline = (!input.options.multiline() && input.options.size.is_none()).then(|| {
         let text_env = super::text::TextEnv { tokens: &env.tokens, direction: env.direction, ink: input.ink, fonts: crate::fonts::stack_facts(ctx) };
-        super::text::line_baseline(ctx, &text_env, input.options.role, input.rect.center().y)
+        super::text::line_baseline(ctx, &text_env, input.options.role, input.options.scale, input.rect.center().y)
     });
     let before_widget = display.clone();
     // A single line no one was editing: no focus last pass, no draft, composition, edit or selection set this pass.
@@ -1327,6 +1333,8 @@ pub(crate) fn run(state: &mut TextState, mut input: AdapterIn<'_>) -> AdapterOut
         inline_underline: input.inline_underline,
         role: input.options.role,
         size: input.options.size,
+        weight: input.options.weight,
+        scale: input.options.scale,
         top: input.options.top,
         ink: input.ink,
         filter,
@@ -1539,6 +1547,8 @@ pub(crate) fn show_selectable(ui: &mut Ui, text: Selectable<'_>) -> Option<crate
             inline_underline: false,
             role: run.role,
             size: None,
+            weight: None,
+            scale: run.scale(),
             top: false,
             ink,
             filter: egui_focus::event_filter(keep, false),

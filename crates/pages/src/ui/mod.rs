@@ -41,31 +41,35 @@ pub mod view;
 pub mod view_rulers;
 
 pub use access::{AccessBuilder, AccessDescriber, AccessNode, AccessPosition, BlockRole};
-pub use column_bar::{ColumnBar, ColumnBarOutput};
-pub use grid::{PageGrid, PageGridColors, PageGrids, baseline_lines};
-pub use header_footer::{HeaderFooterPage, HeaderFooterZones, HeaderFooterZonesOutput, Zone, ZoneAt, ZoneBands, ZoneText};
+pub use column_bar::{ColumnBar, ColumnBarOutput, ColumnBarStyle};
+pub use grid::{PageGrid, PageGridColors, PageGrids, PageGridsStyle, baseline_lines};
+pub use header_footer::{HeaderFooterPage, HeaderFooterZones, HeaderFooterZonesOutput, HeaderFooterZonesStyle, Zone, ZoneAt, ZoneBands, ZoneText};
 pub use list::{PageList, PageListEvent, PageListOutput, PageListRow, PageListWords};
-pub use margins::{MarginChange, MarginEdge, MarginHandles, MarginHandlesOutput, MarginRules, PageEdges, clamp_margin, dragged_margin, margin_range};
-pub use marks::{FrameExtras, HiddenMark, MarkAnchor, PlacedMark, TextFrameMarks};
-pub use page_rulers::{PageRulers, PageRulersOutput, RowDrag, VerticalRuler, VerticalRulerOutput};
+pub use margins::{
+    MarginChange, MarginEdge, MarginHandles, MarginHandlesOutput, MarginHandlesStyle, MarginRules, PageEdges, clamp_margin, dragged_margin,
+    margin_range,
+};
+pub use marks::{FrameExtras, HiddenMark, MarkAnchor, PlacedMark, TextFrameMarks, TextFrameMarksStyle};
+pub use page_rulers::{PageRulers, PageRulersOutput, RowDrag, VerticalRuler, VerticalRulerOutput, VerticalRulerStyle};
 pub use preview::{PagePreview, PagePreviewCommands, PagePreviewOutput, PagePreviewWords};
 pub use range::{PageRangeChoices, PageRangeCodec, PageRangeField, PageRangeFieldOutput, PageRangeOptions, PageRangeOptionsOutput, PageSelection};
-pub use reading::{ReadingNav, ReadingNavOutput, ReadingState, ReadingView, ReadingViewOutput};
+pub use reading::{ReadingNav, ReadingNavOutput, ReadingState, ReadingView, ReadingViewOutput, ReadingViewStyle};
 pub use setup::{PageLayoutChoice, PageLayoutMenus, PageSetupDialog};
 pub use sync_views::{Lead, SyncedViews, SyncedViewsOutput, SyncedViewsState};
 pub use table::{
-    BorderEdges, BorderPreset, CellAlign, CellSelectionOverlay, EdgeKey, EdgeLook, EdgePicker, EdgeSize, RowHeight, SampleArea, TableChange,
-    TableGeometry, TableProperties, TablePropertiesOutput, TableSizePicker, TableSizePickerOutput, TableValues, TextDirection,
+    BorderEdges, BorderPreset, CellAlign, CellSelectionOverlay, CellSelectionStyle, EdgeKey, EdgeLook, EdgePicker, EdgePickerStyle, EdgeSize,
+    RowHeight, SampleArea, TableChange, TableGeometry, TableProperties, TablePropertiesOutput, TableSizePicker, TableSizePickerOutput,
+    TableSizePickerStyle, TableValues, TextDirection,
 };
 pub use text_selection::{
-    MarkArea, MarkKind, PageTextSource, PageTexts, TextMark, TextMarks, TextSelectState, TextSelectTool, TextSelection, TextSpan,
+    MarkArea, MarkKind, PageTextSource, PageTexts, TextMark, TextMarks, TextMarksStyle, TextSelectState, TextSelectTool, TextSelection, TextSpan,
 };
 pub use thumbnails::{
     ORGANIZE_ZOOM, PageThumbnails, PageThumbnailsOutput, THUMBNAIL_ZOOM, ThumbnailArrangement, ThumbnailEvent, ThumbnailMarks, ThumbnailSection,
     ThumbnailWords, moved_page,
 };
 pub use view::{
-    GoTo, GoToPlace, PICTURE_REACH, PageBody, PageInsets, PageRegion, PageRevision, PageSnap, PageSource, PageView, PageViewOutput, PageViewState,
-    PageViewWords, PlacedPage,
+    GoTo, GoToPlace, PICTURE_REACH, PageBody, PageInsets, PageMetricsStyle, PageRegion, PageRevision, PageSnap, PageSource, PageView, PageViewOutput,
+    PageViewState, PageViewWords, PlacedPage,
 };
-pub use view_rulers::{PageViewRulers, PageViewRulersOutput, RulerOrigin, RulerSpan, ruler_origin};
+pub use view_rulers::{PageViewRulers, PageViewRulersOutput, PageViewRulersStyle, RulerOrigin, RulerSpan, ruler_origin};

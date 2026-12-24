@@ -12,24 +12,29 @@ pub(crate) mod stories;
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct DividerStyle {
+    /// Padding and the least size. The gap has no effect.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
     /// The line's width.
+    #[style(closed = "the line is drawn as the theme's divider rule, whose width this is")]
     width: RuleWidth,
     /// The width of the box a vertical line sits in inside a bar, the line centred: `space.gap.item`.
-    slot: f32,
+    pub slot: f32,
     /// The least length of a line, vertical or horizontal: one control height.
-    length: f32,
+    pub length: f32,
     /// A horizontal line in a menu, with its room.
-    separator: SeparatorRule,
+    pub separator: SeparatorRule,
 }
 
 /// A line between groups of items, in a menu (a horizontal [`Divider`]) or a list (`ListRow::separator`): the divider
 /// rule with `space.gap.inline` of room above and below it.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct SeparatorRule {
+#[non_exhaustive]
+pub struct SeparatorRule {
+    /// The line's width. Closed: the line is drawn as the theme's divider rule, whose width this is.
     width: RuleWidth,
-    pad: f32,
+    /// The room above the line, and the same again below it: `space.gap.inline`.
+    pub pad: f32,
 }
 
 impl SeparatorRule {
@@ -122,7 +127,7 @@ impl Component for Divider {
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
-        let rect = cx.rect;
+        let rect = cx.content_rect;
         let (from, to) = match self.axis {
             Axis::Horizontal => (rect.left_center(), rect.right_center()),
             Axis::Vertical => (rect.center_top(), rect.center_bottom()),

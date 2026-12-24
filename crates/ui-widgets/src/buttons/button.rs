@@ -1,8 +1,8 @@
 //! `Button`: a push button with an optional leading icon or picture, a trailing icon and a busy state.
 
-use super::face::{self, Arrangement, FaceLook, FaceSpec};
+use super::face::{self, Arrangement, Aside, FaceLook, FaceSpec};
 use crate::contract::{
-    Access, Common, Component, Cx, Hover, LeastWidth, MeasureCx, NoValue, Outcome, PaintUi, PartsCx, Pointer as _, PopupKind, Props, Role,
+    Access, Common, Component, Cx, Hover, LeastWidth, MeasureCx, Meta as _, NoValue, Outcome, PaintUi, PartsCx, Pointer as _, PopupKind, Props, Role,
     Styled as _, WordSetCx as _,
 };
 use crate::display::{ChordWrite, DisplayWords, Kbd, Picture, Spinner};
@@ -10,7 +10,7 @@ use crate::list::ThumbAspect;
 use crate::primitives::{HAlign, IconSpec, PaintShape, StrokeWidth, Wrap};
 use crate::runtime::commands::{CommandRef, ResolvedCommand};
 use crate::runtime::env::Label;
-use crate::style::{ComponentStyle, DataColor, FocusLook, IconLook, Ink, StyleColor, StyleCx, SurfaceLook, TextInk, TextLook, TypeRole};
+use crate::style::{ComponentStyle, DataColor, FocusLook, IconLook, Ink, StyleColor, StyleCx, SurfaceLook, TextInk, TextLook, TypeRole, grown};
 use craft_behavior::{Flow, GesturePhase, Insets, Metrics, PartKey, PointerButton, PressPhase, Proposal, Sense};
 use craft_host::target::Os;
 use craft_keymap::{Mods, Trigger};
@@ -40,21 +40,28 @@ const SIDE_MENU_DISABLED_ALPHA: u8 = 110;
 #[style(variants = [Variant::SECONDARY, Variant::PRIMARY, Variant::GHOST, Variant::DANGER, Variant::look(Emphasis::Outline, Tone::Accent), Variant::look(Emphasis::Ghost, Tone::Accent), super::FILLED])]
 #[non_exhaustive]
 pub struct ButtonStyle {
+    /// The surface: fill, border and corners.
     #[style(surface)]
-    surface: SurfaceLook,
+    pub surface: SurfaceLook,
+    /// Padding, the least size and the gap between parts.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
+    /// The focus ring.
     #[style(focus)]
-    focus: FocusLook,
+    pub focus: FocusLook,
     /// The label.
     #[style(text)]
-    text: TextLook,
-    /// The leading and trailing icons.
+    pub text: TextLook,
+    /// The leading and trailing icons. The large leading icon of a stacked button takes only its ink from here.
     #[style(icon)]
-    icon: IconLook,
+    pub icon: IconLook,
+    /// The ink of the chord after the label and of the detail line under it: the variant's muted ink.
+    pub muted: Stateful<StyleColor>,
+    /// The sizes of a stacked button and, in a ribbon, the trailing arrow's.
+    #[style(closed = "the button is measured from the same tokens, not from this field; a `TokenAdjust` changes both")]
     face: FaceLook,
     /// The state overlay a tinted face carries over its fill.
-    overlay: Stateful<StyleColor>,
+    pub overlay: Stateful<StyleColor>,
 }
 
 impl ButtonStyle {
@@ -67,9 +74,22 @@ impl ButtonStyle {
             focus: face::focus(cx),
             text,
             icon,
+            muted: cx.variant_look().muted,
             face: FaceLook::of(cx),
             overlay: cx.state_layer(),
         }
+    }
+
+    /// The height of a push button in `cx` where an app's adjustment makes it higher than the tokens do, else 0 ([`grown`]): a
+    /// component that gives its buttons a height of its own makes room by it.
+    pub(crate) fn grown_height(cx: &StyleCx<'_>) -> f32 {
+        let height = |style: &ButtonStyle| {
+            let (padding, line) = (style.metrics.padding, style.text.line_height(&cx.tokens.typography));
+            (style.icon.side.max(line) + padding.top + padding.bottom).max(style.metrics.min_size.y)
+        };
+        let own = Button::style(cx, Button::new("").style_key());
+        let own_height = height(&own);
+        grown(height(&cx.adjusted_style(own)), own_height)
     }
 
     /// The style of a button whose face is filled with `tint`: the label and icons read on it.
@@ -78,7 +98,7 @@ impl ButtonStyle {
         let ink = cx.ink_on(DataColor::new(cx.color(tint).egui()));
         style.text = TextLook::new(TypeRole::Label, Stateful::new(ink));
         style.icon = IconLook::new(super::small_icon(cx, cx.control().icon), Stateful::new(ink));
-        style.face.muted = Stateful::new(ink);
+        style.muted = Stateful::new(ink);
         style
     }
 }
@@ -242,6 +262,7 @@ pub struct Button<'a> {
     align: HAlign,
     /// The type role for the face's main text, such as a prominent value that opens a picker. By default
     /// the button's place supplies it. The chord and detail keep their own roles.
+    #[style_key]
     #[prop]
     text_role: Option<TypeRole>,
     /// A muted caption under the icon and label of an inline button. It is the accessible description unless
@@ -380,7 +401,7 @@ impl<'a> Button<'a> {
     }
 
     /// The face as it shows `label` in `style`, with `chord` after it: the painted text in its place when set.
-    fn spec<'s>(&'s self, label: &'s str, style: &ButtonStyle, chord: Option<&'s str>) -> FaceSpec<'s> {
+    fn spec<'s>(&'s self, label: &'s str, style: &'s ButtonStyle, chord: Option<&'s str>) -> FaceSpec<'s> {
         self.face_of(self.painted.as_ref().map_or(label, Label::as_str), style, chord)
     }
 
@@ -395,21 +416,21 @@ impl<'a> Button<'a> {
         cx.resolved.label.chars().position(|c| c.to_uppercase().eq(letter.to_uppercase()))
     }
 
-    /// The face showing `label` as it is, with `chord` after it. A requested role takes precedence over the place's.
-    fn face_of<'s>(&'s self, label: &'s str, style: &ButtonStyle, chord: Option<&'s str>) -> FaceSpec<'s> {
+    /// The face showing `label` as it is, in the text look of `style`, with `chord` after it.
+    fn face_of<'s>(&'s self, label: &'s str, style: &'s ButtonStyle, chord: Option<&'s str>) -> FaceSpec<'s> {
         let detail_wrap = if self.wrap_detail { Wrap::Wrap } else { Wrap::Line };
         FaceSpec {
             arrangement: self.arrangement,
             label,
-            role: self.text_role.or((style.text.role != TypeRole::Label).then_some(style.text.role)),
+            text: &style.text,
             lead: self.icon.as_ref(),
             picture: self.picture.as_ref().map(|(aspect, _)| *aspect),
             trail: self.trailing_icon.as_ref(),
             loading: self.loading,
             mnemonic: None,
             align: self.align,
-            chord,
-            detail: self.detail.as_ref().map(|detail| (detail.as_str(), detail_wrap)),
+            chord: chord.map(|text| Aside { text, ink: &style.muted }),
+            detail: self.detail.as_ref().map(|detail| (Aside { text: detail.as_str(), ink: &style.muted }, detail_wrap)),
         }
     }
 
@@ -528,9 +549,7 @@ impl Component for Button<'_> {
             // A place's icon is the large icon, not a control's standard one, set off from its name by a section gap: a
             // list of places reads by its icons (WordCraft's File rail: 18 pt icons, nearest token 20 pt, 12 pt before 14 pt names).
             style.icon = IconLook::new(style.icon.side.max(cx.tokens.size.icon.lg), text);
-            // The face paints by its gap and the measure by the metrics', so the two stay one.
-            style.face.gap = style.face.gap.max(cx.tokens.space.gap.section);
-            style.metrics.gap = style.face.gap;
+            style.metrics.gap = cx.control().gap.max(cx.tokens.space.gap.section);
             style.surface.fill = fill;
         }
         // A dropdown's closed box in place of the neutral push face, read as a select reads: the field's well and the
@@ -583,12 +602,13 @@ impl Component for Button<'_> {
             style.text.color = set_aside(&style.text.color);
             style.icon.color = set_aside(&style.icon.color);
         }
+        style.text.role = key.text_role.unwrap_or(style.text.role);
         style.surface = face::default_ring(cx, style.surface, key.default_ring, key.frame);
         style
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
-        if let Some(picture) = self.face_picture.as_mut() {
+        if let Some(picture) = cx.with_changes_in(&mut self.face_picture) {
             return cx.child("picture", picture, cx.proposal);
         }
         let chord = self.chord_text(cx.command(), || (cx.env.os(), cx.words::<DisplayWords>()));
@@ -718,7 +738,7 @@ impl Component for Button<'_> {
         let chord = self.chord_text(cx.command.as_deref(), || (cx.env.os(), cx.words::<DisplayWords>()));
         let mut spec = self.spec(cx.resolved.label, cx.style, chord.as_deref());
         spec.mnemonic = self.shown_access_key(cx);
-        face::paint(ui, cx, (&cx.style.text, &cx.style.icon), &cx.style.face, &spec, cx.content_rect);
+        face::paint(ui, cx, &cx.style.icon, &cx.style.face, &spec, cx.content_rect);
         if cx.part_if_declared(SPINNER).is_some() {
             ui.face(SPINNER, Spinner::new().size(cx.resolved.size));
         }

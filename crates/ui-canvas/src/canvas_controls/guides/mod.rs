@@ -17,7 +17,7 @@ use crate::contract::{
     Access, Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, Focus as _, MeasureCx, Name, Numeric, Outcome, PaintUi, PartsCx,
     Pointer as _, Props as _, Remember as _, Role, WordSetCx as _,
 };
-use crate::primitives::{Dashes, FocusKind, FocusRing, PaintShape, Rule, StrokeWidth};
+use crate::primitives::{Dashes, FocusKind, FocusRing, PaintShape, Rule, dashed};
 use crate::runtime::env::Label;
 use crate::runtime::focus::KeyUse;
 use crate::runtime::keys;
@@ -120,23 +120,28 @@ pub enum GuideDragLine {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct GuideStyle {
+    /// Padding, the least size and the gap between parts.
     #[style(metrics)]
+    #[style(closed = "it is shown over the whole canvas and draws where the view puts the document")]
     metrics: Metrics,
     /// A guide that has no colour of its own.
-    line: StyleColor,
+    pub line: StyleColor,
     /// The selected guide.
-    selected: StyleColor,
+    pub selected: StyleColor,
     /// The line that follows the pointer while a guide is dragged.
-    drag: StyleColor,
+    pub drag: StyleColor,
     /// The outline that keeps the drag line visible over artwork and the pasteboard.
-    drag_outline: StyleColor,
-    focus: FocusLook,
-    /// The width of a guide line.
-    width: f32,
-    /// The width of the key guide's line.
-    key_width: f32,
-    dash: f32,
-    gap: f32,
+    pub drag_outline: StyleColor,
+    /// The focus ring.
+    pub focus: FocusLook,
+    /// The width of a guide line. The line that follows a drag is one pixel wide.
+    pub width: f32,
+    /// The width of the key guide's line. A dashed one is `width` wide.
+    pub key_width: f32,
+    /// The length of a dash of a slanted guide drawn dashed: `stroke.dash`.
+    pub dash: f32,
+    /// The gap between a slanted guide's dashes or dots.
+    pub gap: f32,
 }
 
 /// What the guides report beyond the edit: selection, clicks and the secondary click.
@@ -682,7 +687,8 @@ impl Component for Guides<'_> {
                     if let Some(mesh) = pixel_dashes {
                         painter.painter.add(Shape::mesh(mesh));
                     } else {
-                        painter.dashed(&[a, b], Dashes::new(style.dash, style.gap), StrokeWidth::Thin, color);
+                        let clip = painter.painter.clip_rect();
+                        painter.painter.extend(dashed(&[a, b], Dashes::new(style.dash, style.gap), style.width, color, clip));
                     }
                 }
                 GuideLine::Dots => painter.painter.extend(Rule::dotted(&look, a, b, style.gap, ppp)),

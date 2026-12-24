@@ -56,7 +56,7 @@ pub(crate) fn issued_date(unix: u64) -> String {
 /// How often a pass is asked for while the installed fonts are being read.
 pub(crate) const SCAN_POLL_SECONDS: f64 = 0.1;
 
-pub use cards::{CardData, CardEvent, CardKey, CardKeys, CardState, FamilyCard, FamilyCards};
+pub use cards::{CardData, CardEvent, CardKey, CardKeys, CardState, FamilyCard, FamilyCardStyle, FamilyCards, FamilyCardsStyle};
 
 craft_ui::words! {
     /// The words of the panel's tabs, filters, toolbar, notes and family cards.
@@ -208,8 +208,8 @@ impl FontsPanel {
     pub(crate) fn column_top_bar(&mut self, ui: &mut Ui, browse: &FontsBrowseWords, format: &Format, search: Id) {
         self.tabs(ui, browse, format);
         Row::new().fill_width().wrap(true).wrap_width(WrapWidth::Room).show(ui, |ui, _| {
-            let mut toggle = ToggleButton::new(browse.filters.clone(), Bind::given(self.filters_open));
-            let reserve = toggle.measure_in(ui, Proposal::Ideal).x + ui.spacing().item_spacing.x;
+            let toggle = ToggleButton::new(browse.filters.clone(), Bind::given(self.filters_open));
+            let reserve = toggle.with_changes(ui).measure_in(ui, Proposal::Ideal).x + ui.spacing().item_spacing.x;
             if self.search_field(ui, browse, search, Some(reserve)) {
                 self.filters_open = false;
             }
@@ -246,7 +246,7 @@ impl FontsPanel {
             Tab::Installed => (&mut self.installed_text, &browse.search_installed),
         };
         let before = text.clone();
-        let mut field = TextField::search(browse.search.clone(), Bind::bound(text)).placeholder(hint.clone()).id(search);
+        let mut field = TextField::search(browse.search.clone(), Bind::bound(text)).placeholder(hint.clone()).id(search).with_changes(ui);
         if let Some(reserve) = reserve {
             let mut size = field.measure_in(ui, Proposal::Ideal);
             let room = ui.available_rect_before_wrap().width();
@@ -447,8 +447,10 @@ impl FontsPanel {
 
     fn size_field(&mut self, ui: &mut Ui, browse: &FontsBrowseWords) {
         let mut size = f64::from(self.settings.size);
-        let mut field =
-            SliderField::new(browse.size.clone(), Bind::bound(&mut size), 12.0..=120.0).unit_kind(UnitKind::Points).layout(SliderFieldLayout::Inline);
+        let mut field = SliderField::new(browse.size.clone(), Bind::bound(&mut size), 12.0..=120.0)
+            .unit_kind(UnitKind::Points)
+            .layout(SliderFieldLayout::Inline)
+            .with_changes(ui);
         if ui.layout().main_wrap() {
             let mut extent = field.measure_in(ui, Proposal::Ideal);
             extent.x = extent.x.min(ui.max_rect().width());

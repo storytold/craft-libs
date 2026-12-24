@@ -100,10 +100,13 @@ pub enum BarCommands {
 #[derive(Clone, Debug, Default, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct BarStyle {
+    /// The padding around the members, beside the bar's own, and the least size.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
+    /// The surface of a bar over a picture, and of one with an accent edge. `None` for any other bar, whose chrome is its
+    /// container's and covers a surface set here.
     #[style(surface)]
-    surface: Option<SurfaceLook>,
+    pub surface: Option<SurfaceLook>,
 }
 
 /// What a bar reports: its response and the commit and cancel buttons clicked this pass.
@@ -274,6 +277,7 @@ impl<'a> Bar<'a> {
     /// view choices under them in a narrow panel. The fit is the groups' own widths against the bar's room
     /// ([`fits_one_line`](crate::layout::fits_one_line)), found when the bar measures.
     pub fn show_middle_drops(mut self, ui: &mut Ui, mut group: impl FnMut(&mut Ui, BarGroup)) -> BarOutput {
+        self = self.with_changes(ui);
         self.props = self.props.layout(BodyLayout::stack());
         self.props.scroll = None;
         let gap = self.props.body_gap;

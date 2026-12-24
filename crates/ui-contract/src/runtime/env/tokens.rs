@@ -4,7 +4,7 @@ use super::root::{ResolvedRoot, RootEnv};
 use crate::runtime::egui::pass;
 use crate::runtime::pass_state;
 use crate::style::UiTokens;
-use crate::style::{AppIconSets, IconPacks};
+use crate::style::{AppIconSets, IconPacks, TokenChange};
 use craft_theme::{AccentSeeds, AppId, AppSizes, Appearance, Contrast, Mode, SUITE_DEFAULT, Size, TextSize, ThemeDef, ThemeId, builtins};
 use egui::Context;
 use std::sync::Arc;
@@ -122,7 +122,7 @@ fn resolve_inputs(inputs: &TokenInputs) -> Arc<UiTokens> {
         &inputs.icon_packs,
         &inputs.app_icon_sets,
     );
-    Arc::new(if inputs.message { tokens.message_box() } else { tokens })
+    Arc::new(if inputs.changes.is_empty() { tokens } else { tokens.changed(&inputs.changes) })
 }
 
 /// What the resolved root tokens depend on. The sizes, the icon packs and the app-icon sets are compared by identity, as `set_input` does.
@@ -143,8 +143,8 @@ pub(crate) struct TokenInputs {
     pub(super) icon_packs: Arc<IconPacks>,
     /// The library app-icon sets a theme may name.
     pub(super) app_icon_sets: Arc<AppIconSets>,
-    /// The set is a message box's (`ThemeScope::message_box`).
-    pub(super) message: bool,
+    /// The changes the scopes make to the resolved set, outermost first (`ThemeScope::message_box`, `ThemeScope::adjust`).
+    pub(super) changes: Vec<TokenChange>,
 }
 
 impl TokenInputs {
@@ -162,7 +162,7 @@ impl TokenInputs {
             app,
             icon_packs: root.icon_packs.clone(),
             app_icon_sets: root.app_icon_sets.clone(),
-            message: false,
+            changes: Vec::new(),
         }
     }
 
@@ -180,7 +180,7 @@ impl TokenInputs {
             && self.app == other.app
             && (Arc::ptr_eq(&self.icon_packs, &other.icon_packs) || self.icon_packs == other.icon_packs)
             && (Arc::ptr_eq(&self.app_icon_sets, &other.app_icon_sets) || self.app_icon_sets == other.app_icon_sets)
-            && self.message == other.message
+            && self.changes == other.changes
     }
 
     fn same(&self, other: &TokenInputs) -> bool {
@@ -195,7 +195,7 @@ impl TokenInputs {
             && self.app == other.app
             && same_packs(&self.icon_packs, &other.icon_packs)
             && same_app_icon_sets(&self.app_icon_sets, &other.app_icon_sets)
-            && self.message == other.message
+            && self.changes == other.changes
     }
 }
 

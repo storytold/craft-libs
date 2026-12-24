@@ -20,10 +20,12 @@ const TEXT: PartKey = PartKey::new("text");
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct SelectableStyle {
+    /// Padding and the least size.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
+    /// The text. Its letters are what the user copies, so it takes no capitals from the look's letter case.
     #[style(text)]
-    text: TextLook,
+    pub text: TextLook,
 }
 
 /// Read-only text the user focuses with a press to select and copy, which Tab passes over. Its node is a label named
@@ -107,20 +109,20 @@ impl<'a> SelectableText<'a> {
         self
     }
 
-    /// The text in `wrap`.
-    fn run_in(&self, role: TypeRole, wrap: Wrap) -> TextRun<'_> {
+    /// The text in `look` and `wrap`, without capitals the look sets.
+    fn run_in(&self, look: &TextLook, wrap: Wrap) -> TextRun<'_> {
         let spans = if self.mono { self.spans.iter().cloned().map(Span::mono).collect() } else { self.spans.clone() };
-        TextRun::spans(spans).role(role).wrap(wrap)
+        TextRun::spans(spans).look(&look.as_written()).wrap(wrap)
     }
 
     /// The text as it is shown when nothing selects in it: cut where `elide` said.
-    fn run(&self, role: TypeRole) -> TextRun<'_> {
-        self.run_in(role, self.wrap)
+    fn run(&self, look: &TextLook) -> TextRun<'_> {
+        self.run_in(look, self.wrap)
     }
 
     /// The text selection and copy act on: a cut line whole, on one line.
-    fn whole(&self, role: TypeRole) -> TextRun<'_> {
-        self.run_in(role, if self.wrap.cuts() { Wrap::Line } else { self.wrap })
+    fn whole(&self, look: &TextLook) -> TextRun<'_> {
+        self.run_in(look, if self.wrap.cuts() { Wrap::Line } else { self.wrap })
     }
 }
 
@@ -151,7 +153,7 @@ impl Component for SelectableText<'_> {
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
-        let run = self.run(cx.style.text.role);
+        let run = self.run(&cx.style.text);
         // A wrapping text breaks its lines where a paragraph does: at its column's width, up to the line length.
         if self.wrap == Wrap::Wrap {
             return cx.layout_at(&run, cx.column_room().unwrap_or(f32::INFINITY)).size();
@@ -176,20 +178,20 @@ impl Component for SelectableText<'_> {
     }
 
     fn parts(&mut self, _: Rect, cx: &mut PartsCx<'_, Self>) {
-        cx.selectable_text(TEXT, &self.whole(cx.style.text.role));
+        cx.selectable_text(TEXT, &self.whole(&cx.style.text));
     }
 
-    fn access(&self, access: &mut Access, _: &Cx<'_, Self>) {
-        access.value(self.run(self.role).full_text());
+    fn access(&self, access: &mut Access, cx: &Cx<'_, Self>) {
+        access.value(self.run(&cx.style.text).full_text());
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
-        let role = cx.style.text.role;
+        let look = &cx.style.text;
         // While the text holds focus a cut line shows whole, cut at its edge as a field's line is, so the selection
         // counts the characters it covers. The press that focuses it lands on the cut line, whose characters up to the
         // ellipsis are the whole text's, since `elide` cuts only at the end.
-        let run = if cx.is_focused() { self.whole(role) } else { self.run(role) };
-        ui.selectable_text(TEXT, cx.content_rect, &run.color(cx.resolve(&cx.style.text.color)));
+        let run = if cx.is_focused() { self.whole(look) } else { self.run(look) };
+        ui.selectable_text(TEXT, cx.content_rect, &run.color(cx.resolve(&look.color)));
     }
 
     /// Returns the response after command dispatch.

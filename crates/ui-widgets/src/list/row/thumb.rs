@@ -309,6 +309,7 @@ pub(super) fn target_at(at: usize) -> ThumbTarget {
 
 /// The style of a thumbnail: it has no look of its own.
 #[derive(Clone, Debug, Default, PartialEq, ComponentStyle)]
+#[style(closed = "the row sets the picture's rect and draws its frame, and the app paints the picture")]
 pub(crate) struct RowThumbStyle {
     #[style(metrics)]
     metrics: Metrics,

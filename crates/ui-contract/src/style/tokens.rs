@@ -1,6 +1,6 @@
 //! `UiTokens`: the runtime's egui-ready view of one resolved token set.
 
-use super::{AppIconSet, AppIconSets, IconPacks, Icons};
+use super::{AppIconSet, AppIconSets, IconPacks, Icons, TextWeight};
 use crate::fonts::{SEMIBOLD, StackFacts, TAB_TITLE};
 use crate::primitives::IconSet;
 use craft_theme::{
@@ -106,18 +106,12 @@ impl UiTokens {
         UiTokens { key, tokens, groups, mode, contrast, density, icons, app_icons }
     }
 
-    /// The set a message box reads in (`ThemeScope::message_box`): its body, strong body and label text at the message
-    /// text's size (`typography.message_body`), its heading in the message title's style (`typography.message_title`)
-    /// and its footer buttons `size.dialog.message_button` high. Every other token is this set's.
-    pub(crate) fn message_box(&self) -> Self {
+    /// This set with `changes` run on it, in order.
+    pub(crate) fn changed(&self, changes: &[super::TokenChange]) -> Self {
         let mut tokens = (*self.tokens).clone();
-        let t = &mut tokens.typography;
-        let body = t.message_body;
-        t.body = body;
-        t.body_strong = craft_theme::TypeStyle { size: body.size, line_height: body.line_height, ..t.body_strong };
-        t.label = craft_theme::TypeStyle { size: body.size, line_height: body.line_height, ..t.label };
-        t.heading = t.message_title;
-        tokens.size.dialog.button_height = tokens.size.dialog.message_button;
+        for change in changes {
+            change.run(&mut tokens);
+        }
         Self::with_icons(Arc::new(tokens), self.mode, self.contrast, self.density, self.icons.clone(), self.app_icons.clone())
     }
 
@@ -170,15 +164,20 @@ impl UiTokens {
     /// stack of `facts` has one, and in the proportional family otherwise, so text never lands in a family with no
     /// faces. The condensed slot draws in the [`TAB_TITLE`] family when the stack has one, and as the semibold slot
     /// otherwise.
+    #[cfg(all(feature = "testing", any(test, feature = "suite")))]
     pub(crate) fn font(&self, facts: StackFacts, role: TypeRole, mono: bool) -> FontId {
-        self.font_weighted(facts, role, mono, false)
+        self.font_weighted(facts, role, mono, None)
     }
 
-    /// The font of `role` as [`Self::font`] gives it, in the semibold slot when `strong` and the run is not mono: a
-    /// strong span keeps its role's size.
-    pub(crate) fn font_weighted(&self, facts: StackFacts, role: TypeRole, mono: bool, strong: bool) -> FontId {
+    /// The font of `role` as [`Self::font`] gives it, in the slot of `weight` when there is one and the run is not mono: the
+    /// text keeps its role's size. A condensed face is semibold already.
+    pub(crate) fn font_weighted(&self, facts: StackFacts, role: TypeRole, mono: bool, weight: Option<TextWeight>) -> FontId {
         let style = if mono { self.typography.mono } else { self.typography.get(role) };
-        let slot = if strong && style.font == craft_theme::FontSlot::Ui { craft_theme::FontSlot::UiSemibold } else { style.font };
+        let slot = match (weight, style.font) {
+            (Some(TextWeight::Regular), craft_theme::FontSlot::UiSemibold | craft_theme::FontSlot::UiCondensed) => craft_theme::FontSlot::Ui,
+            (Some(TextWeight::Semibold), craft_theme::FontSlot::Ui) => craft_theme::FontSlot::UiSemibold,
+            (_, slot) => slot,
+        };
         let family = match slot {
             craft_theme::FontSlot::Mono => FontFamily::Monospace,
             craft_theme::FontSlot::Ui => FontFamily::Proportional,

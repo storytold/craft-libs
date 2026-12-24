@@ -3,7 +3,7 @@
 
 use crate::contract::overlay::OverlayFit;
 use crate::contract::{
-    Animate as _, Bind, BindMut, Common, Component, Container, ContainerProps, Cx, Mount, Overlay, Pad, PaintUi, Role, ShowContainer as _,
+    Animate as _, Bind, BindMut, Common, Component, Container, ContainerProps, Cx, Mount, Overlay, Pad, PaintUi, Props as _, Role, ShowContainer as _,
 };
 use crate::primitives::{PaintShape, StrokeWidth};
 use crate::runtime::env::Env;
@@ -50,14 +50,18 @@ impl Reach {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct TargetMarkStyle {
+    /// No padding and no least size.
     #[style(metrics)]
+    #[style(closed = "the ring is drawn around its target, whatever room the mark has")]
     metrics: Metrics,
     /// The ring at the top of its pulse.
-    ring: StyleColor,
+    pub ring: StyleColor,
     /// The ring at the low point of its pulse.
-    ring_dim: StyleColor,
+    pub ring_dim: StyleColor,
     /// The ring's corner: a control's.
-    radius: CornerRadius,
+    pub radius: CornerRadius,
+    /// How far the ring stands off the target, how far it pulses and its line width.
+    #[style(closed = "the layer the ring draws in is sized from the same tokens; a `TokenAdjust` changes both")]
     reach: Reach,
 }
 
@@ -83,6 +87,7 @@ impl TargetMark {
 
     /// Shows the mark around its target.
     pub fn show_mark(mut self, ui: &mut Ui) -> Response {
+        self = self.with_changes(ui);
         let outer = Reach::of(&Env::of(ui).tokens).outer(self.target);
         let layer = Overlay::tooltip().fit(OverlayFit::Content).placed(outer).body_scroll(false);
         self.props = self.props.mount(Mount::Layer(layer));

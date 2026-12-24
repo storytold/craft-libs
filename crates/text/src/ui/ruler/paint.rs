@@ -62,13 +62,14 @@ impl TextRuler<'_> {
                 draw.fill(&PaintShape::Circle(centre, style.dot), line);
             }
         }
+        let reach = vec2(0.0, style.grip_in(g.strip));
         for marker in &column_boxes {
             draw.fill(&rect(*marker), style.margin);
             draw.stroke(&rect(*marker), StrokeWidth::Thin, cx.resolve(&style.marker));
             let middle = marker.center();
             for step in GRIP_LINES {
                 let at = pos2(middle.x + step * style.grip_gap, middle.y);
-                draw.stroke(&path(at - vec2(0.0, style.grip_reach), at + vec2(0.0, style.grip_reach)), StrokeWidth::Thin, cx.resolve(&style.marker));
+                draw.stroke(&path(at - reach, at + reach), StrokeWidth::Thin, cx.resolve(&style.marker));
             }
         }
         if held.widths {
@@ -77,7 +78,7 @@ impl TextRuler<'_> {
             let color: StyleColor = cx.resolve(&style.label.color);
             for pair in self.columns.windows(2) {
                 let [left, right] = pair else { continue };
-                let run = TextRun::new(text.format_value(&units, f64::from((right - left).abs()), 0.0)).role(style.label.role).color(color);
+                let run = TextRun::new(text.format_value(&units, f64::from((right - left).abs()), 0.0)).look(&style.label).color(color);
                 let size = draw.layout(&run, f32::INFINITY).size();
                 let boxed = Rect::from_center_size(pos2(g.x((left + right) / 2.0), g.strip.center().y), size);
                 draw.fill(&rect(boxed), style.fill);
@@ -115,7 +116,7 @@ impl TextRuler<'_> {
                 let room = side - 2.0 * INSET * side;
                 let boxed = PaintShape::Rect(selector, style.selector_radius);
                 draw.fill(&boxed, cx.resolve_part(SELECTOR, &style.selector));
-                draw.stroke(&boxed, StrokeWidth::Thin, style.tick);
+                draw.stroke(&boxed, StrokeWidth::Thin, style.selector_edge);
                 // One scale for every kind, set by the stem standing inside the room (never grown); a mark wider or
                 // taller than the room is squeezed along that axis only, so the stems stay alike. It is centred on the
                 // box by its own bounds (a left or right stop's foot runs to one side of its stem).
@@ -165,7 +166,7 @@ impl TextRuler<'_> {
             }
             let x = g.x(at(tick));
             let label = text.tick_label(&numbers, tick.value, tick.step);
-            let run = TextRun::new(label).role(style.label.role).color(color);
+            let run = TextRun::new(label).look(&style.label).color(color);
             let size = draw.layout(&run, f32::INFINITY).size();
             let boxed = match style.face {
                 RulerFace::Edge => {

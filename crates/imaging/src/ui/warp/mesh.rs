@@ -12,9 +12,12 @@ use egui::{Response, Vec2};
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct MeshLinesStyle {
+    /// The padding and the least size.
     #[style(metrics)]
+    #[style(closed = "it is shown at the canvas's rect and paints in document units, whatever the padding and the least size say")]
     metrics: Metrics,
-    line: StyleColor,
+    /// The mesh's lines: `overlay.line`.
+    pub line: StyleColor,
 }
 
 /// The lines of a deformed mesh over a canvas, each edge once: Puppet Warp's pin mesh and Liquify's

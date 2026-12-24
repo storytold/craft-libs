@@ -97,11 +97,15 @@ pub fn section_heights(sections: &[StackSection], total: f32, header: f32) -> Ve
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct StackSectionsStyle {
+    /// Padding, the least size and the gap between parts.
     #[style(metrics)]
+    #[style(closed = "the stack lays its sections out in its whole rect")]
     metrics: Metrics,
     /// The ring around the divider that has keyboard focus.
     #[style(focus)]
-    focus: FocusLook,
+    pub focus: FocusLook,
+    /// The docking sizes: a section's title row, how thick a divider is to the pointer and how far an arrow key moves it.
+    #[style(closed = "the dock places the sections of the stack by the same tokens; a `TokenAdjust` changes both")]
     sizes: DockSizes,
 }
 

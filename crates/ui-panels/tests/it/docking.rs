@@ -5,10 +5,13 @@ use craft_behavior::Axis;
 use craft_behavior::dock::{Column, DockEdge, Group, Layout, Node, PanelPlace, Permissions, SplitSize, Workspace};
 use craft_theme::{Contrast, ControlSize, Mode, Variant};
 use craft_ui::contract::{Role, ShowContainer as _, SizeLimits};
+use craft_ui::controls::disclosure::DisclosureStyle;
 use craft_ui::docking::tree::{FrameRules, frames};
 use craft_ui::docking::{DockCommands, DockGrid, DockScene, DockSizes, DockTo, DockWords, DragUnit, FloatSpace, actions, dock_states, move_actions};
-use craft_ui::docking::{SplitArea, SplitFramesCx as _};
-use craft_ui::runtime::env::Env;
+use craft_ui::docking::{FloatingGroup, SplitArea, SplitFramesCx as _, WindowColumn};
+use craft_ui::runtime::env::{Env, Overrides, with_env};
+use craft_ui::sections::TitleRowStyle;
+use craft_ui::style::{Adjust, TypeRole};
 use craft_ui::testing::focus::AccessActionKind;
 use craft_ui::testing::style::{tokens, with_cx};
 use craft_ui::testing::{Fixture, trial};
@@ -508,4 +511,74 @@ fn float_is_off_for_a_panel_or_group_that_floats_alone_in_its_window() {
     };
     workspace.apply_all(joins, false, allow).expect("the workspace takes the move");
     assert_eq!(floats_offered(&workspace), (true, false), "Library can leave its group, but the group is the whole window");
+}
+
+/// Title rows six points taller, padding included.
+static TALL_TITLES: Adjust<TitleRowStyle> = Adjust::new("test.tall-titles", |style, _| {
+    style.metrics.min_size.y += 4.0;
+    style.metrics.padding.top += 2.0;
+});
+
+/// The dock sizes a floating window before it shows its title row, so the height it adds for the row follows an
+/// adjustment of the row's style.
+#[trial]
+fn a_floating_windows_chrome_follows_an_adjusted_title_row() {
+    let seen = Rc::new(Cell::new((0.0, 0.0)));
+    let out = seen.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let plain = DockSizes::of_scope(ui).window_chrome(true);
+        let mut tall = plain;
+        with_env(ui, |scope| _ = scope.adjust(&TALL_TITLES), |ui| tall = DockSizes::of_scope(ui).window_chrome(true));
+        out.set((plain, tall));
+    });
+    fixture.settle();
+    let (plain, tall) = seen.get();
+    assert!((tall - plain - 6.0).abs() < 0.01, "{tall} against {plain}");
+}
+
+static TALL_NAMES: Adjust<TitleRowStyle> = Adjust::new("test.tall-names", |style, _| {
+    if style.text.role == TypeRole::BodyStrong {
+        style.metrics.min_size.y += 12.0;
+    }
+});
+
+/// A window that names itself keeps the room of its own title row, whose role a plain bar's isn't: its fitted content
+/// shows whole when an app makes that row higher.
+#[trial]
+fn a_titled_windows_fitted_content_shows_whole_under_a_taller_title() {
+    let seen = Rc::new(Cell::new(0.0));
+    let out = seen.clone();
+    let size = vec2(200.0, 160.0);
+    let mut fixture = Fixture::new(move |ui| {
+        let rect = Rect::from_min_size(Pos2::new(10.0, 10.0), vec2(200.0, 200.0));
+        let group = FloatingGroup::new("Layers", rect).titled().column(WindowColumn::fitted(DockEdge::End, size));
+        with_env(ui, |scope| _ = scope.adjust(&TALL_NAMES), |ui| _ = group.show_group(ui, |ui, _| out.set(ui.max_rect().height())));
+    });
+    fixture.room(vec2(400.0, 400.0)).settle();
+    assert!((seen.get() - size.y).abs() < 0.5, "the content has {}", seen.get());
+}
+
+static PADDED_FOLD: Adjust<DisclosureStyle> = Adjust::new("test.padded-fold", |style, _| {
+    style.metrics.padding.start += 3.0;
+    style.metrics.padding.end += 5.0;
+});
+
+/// The handle of a pair that folds is as thick as its fold button, so it grows by the padding an app gives the button.
+#[trial]
+fn a_pairs_fold_handle_is_as_thick_as_the_padded_fold_button() {
+    let thickness = |change: fn(&mut Overrides)| {
+        let rects = Rc::new(RefCell::new(Vec::<(usize, Rect)>::new()));
+        let seen = rects.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let limits = |_: &usize| SizeLimits::default();
+            let pair = SplitArea::pair("Pair", Axis::X, (0, 1), SplitSize::Ratio(0.5), FrameRules::new(&limits), 0).fold_second(false, "Console");
+            with_env(ui, change, |ui| pair.show(ui, |_, body| *seen.borrow_mut() = body.group_frames::<usize>()));
+        });
+        fixture.room(vec2(600.0, 200.0)).settle();
+        let rects = rects.borrow();
+        let rect_of = |panel: usize| rects.iter().find(|(key, _)| *key == panel).map(|(_, rect)| *rect).expect("the pane is shown");
+        rect_of(1).left() - rect_of(0).right()
+    };
+    let (plain, padded) = (thickness(|_| {}), thickness(|scope| _ = scope.adjust(&PADDED_FOLD)));
+    assert!((padded - plain - 8.0).abs() < 0.01, "{padded} against {plain}");
 }

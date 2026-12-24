@@ -1,16 +1,16 @@
 //! `CompareCaption`: label, name, stars, flag and colour dot.
 
-use craft_behavior::{IconId, Proposal};
+use craft_behavior::{IconId, Metrics, Proposal};
 use craft_i18n::Format;
 use craft_theme::Srgba;
 use craft_theme::variant::Tone;
 use craft_ui::choice::Rating;
-use craft_ui::contract::{Bind, Gap, Props as _, Show as _, ShowContainer as _};
+use craft_ui::contract::{Bind, Gap, Props as _, Show as _, ShowContainer as _, style_of};
 use craft_ui::display::{Icon, Shade, Text};
 use craft_ui::layout_components::Row;
 use craft_ui::primitives::IconSpec;
 use craft_ui::runtime::env::Env;
-use craft_ui::style::{DataColor, TypeRole};
+use craft_ui::style::{DataColor, StyleCx, TypeRole};
 use craft_ui::tile_grid::TileFlag;
 use egui::{Color32, Rect, Ui};
 
@@ -102,38 +102,51 @@ impl CompareCaption {
         Text::new(self.name.clone()).role(TypeRole::Caption).shade(Shade::Muted)
     }
 
-    /// The strip's height: its tallest part.
+    /// The row the strip shows its parts in.
+    fn row() -> Row {
+        Row::new().gap(Gap::Row)
+    }
+
+    /// The strip's height: its tallest part, in the row that holds them.
     pub(super) fn height(&self, ui: &Ui) -> f32 {
-        let mut height = self.label_text().measure_in(ui, Proposal::Ideal).y;
-        if let Some(mut stars) = self.stars() {
-            height = height.max(stars.measure_in(ui, Proposal::Ideal).y);
+        let mut height = self.label_text().with_changes(ui).measure_in(ui, Proposal::Ideal).y;
+        if let Some(stars) = self.stars() {
+            height = height.max(stars.with_changes(ui).measure_in(ui, Proposal::Ideal).y);
         }
-        for mut mark in self.marks() {
-            height = height.max(mark.measure_in(ui, Proposal::Ideal).y);
+        for mark in self.marks() {
+            height = height.max(mark.with_changes(ui).measure_in(ui, Proposal::Ideal).y);
         }
-        height
+        let around = Self::around(ui);
+        (height + around.padding.top + around.padding.bottom).max(around.min_size.y)
+    }
+
+    /// The padding and the least size of the row, which an app may adjust.
+    fn around(ui: &Ui) -> Metrics {
+        style_of(&StyleCx::of_env(ui.ctx(), &Env::of(ui)), &Self::row()).metrics
     }
 
     /// Shows the strip at `rect`: the label, then the stars, the flag and the dot while each fits, then the name in
     /// the room they leave after the label.
     pub(super) fn strip(&self, ui: &mut Ui, rect: Rect) {
         let gap = Env::of(ui).tokens.space.gap.row;
-        let mut used = self.label_text().measure_in(ui, Proposal::Ideal).x;
+        let padding = Self::around(ui).padding;
+        let room = rect.width() - padding.start - padding.end;
+        let mut used = self.label_text().with_changes(ui).measure_in(ui, Proposal::Ideal).x;
         // The stars, then each mark, while the next one fits.
         let mut widths = Vec::new();
-        if let Some(mut stars) = self.stars() {
-            widths.push(stars.measure_in(ui, Proposal::Ideal).x);
+        if let Some(stars) = self.stars() {
+            widths.push(stars.with_changes(ui).measure_in(ui, Proposal::Ideal).x);
         }
-        widths.extend(self.marks().into_iter().map(|mut mark| mark.measure_in(ui, Proposal::Ideal).x));
+        widths.extend(self.marks().into_iter().map(|mark| mark.with_changes(ui).measure_in(ui, Proposal::Ideal).x));
         let shown = widths.iter().take_while(|width| {
-            let fits = used + gap + **width <= rect.width();
+            let fits = used + gap + **width <= room;
             if fits {
                 used += gap + **width;
             }
             fits
         });
         let shown = shown.count();
-        let name_fits = used + gap + self.name_text().measure_in(ui, Proposal::Ideal).x <= rect.width();
+        let name_fits = used + gap + self.name_text().with_changes(ui).measure_in(ui, Proposal::Ideal).x <= room;
         let shown_stars = usize::from(self.stars().is_some()).min(shown);
         let shown_marks = shown - shown_stars;
         let env = Env::of(ui);
@@ -141,7 +154,7 @@ impl CompareCaption {
             let n = u64::from(n.min(STARS));
             env.words::<CompareWords>().stars.text(n, &env.view().format().integer(n)).to_string()
         });
-        Row::new().gap(Gap::Row).show_at(ui, rect, |ui, _| {
+        Self::row().show_at(ui, rect, |ui, _| {
             self.label_text().show(ui);
             if name_fits {
                 self.name_text().show(ui);

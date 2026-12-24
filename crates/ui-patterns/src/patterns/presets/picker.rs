@@ -102,12 +102,14 @@ pub enum PickerField {
 pub struct PresetPickerStyle {
     /// The field well.
     #[style(surface)]
-    surface: SurfaceLook,
+    pub surface: SurfaceLook,
     /// No padding of its own: the face carries the field's.
     #[style(metrics)]
+    #[style(closed = "the face over the whole field carries the field's padding and size")]
     metrics: Metrics,
+    /// The focus ring.
     #[style(focus)]
-    focus: FocusLook,
+    pub focus: FocusLook,
 }
 
 /// What a preset picker reports.

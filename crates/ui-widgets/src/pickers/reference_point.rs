@@ -10,7 +10,7 @@ use crate::contract::{
 use crate::primitives::{PaintShape, StrokeWidth};
 use crate::runtime::env::Label;
 use crate::runtime::focus::{ActivateKeys, KeyUse};
-use crate::style::{ComponentStyle, Flags, FocusLook, Stateful, States, StyleColor, StyleCx, SurfaceKind, SurfaceLook, UiTokens};
+use crate::style::{ComponentStyle, Flags, FocusLook, Stateful, States, StyleColor, StyleCx, SurfaceKind, SurfaceLook, UiTokens, grown};
 use craft_behavior::{Anchor9, Metrics, NavShape, PartKey, PartRef, Roving, Sense};
 use craft_theme::Rgba;
 use egui::{CornerRadius, Pos2, Rect, Vec2, vec2};
@@ -49,42 +49,49 @@ const BAR_GAP: f32 = 0.25;
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct ReferencePointStyle {
+    /// The padding around the grid, and the least size. The cells grow with it; the grid of the `Squares` look keeps its own
+    /// size, in the middle of a larger one.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
+    /// The surface: fill, border and corners.
     #[style(surface)]
-    surface: SurfaceLook,
+    pub surface: SurfaceLook,
+    /// The focus ring.
     #[style(focus)]
-    focus: FocusLook,
+    pub focus: FocusLook,
     /// The side of one point's cell; in the `Squares` look, the step from one square's centre to the next.
-    cell: f32,
-    /// The side of an unpicked point's dot.
-    dot: f32,
-    /// The side of the picked point's dot.
-    picked_dot: f32,
+    pub cell: f32,
+    /// The side of an unpicked point's dot: change it with `cell`, or neighbouring dots meet.
+    pub dot: f32,
+    /// The side of the picked point's dot: change it with `cell`, as `dot`.
+    pub picked_dot: f32,
     /// The dots' corner radius.
-    dot_radius: egui::CornerRadius,
+    pub dot_radius: egui::CornerRadius,
     /// The picked point's dot or square: `accent.text`, `text.normal` in the `Squares` look.
-    ink: Stateful<StyleColor>,
-    /// The side of the square one growth arrow fits in.
-    arrow: f32,
+    pub ink: Stateful<StyleColor>,
+    /// The side of the square one growth arrow fits in. The cells of a picker with arrows grow with it.
+    pub arrow: f32,
+    /// The side of a growth arrow's square by the tokens.
+    #[style(closed = "it is what `arrow` starts from, which tells an arrow an adjustment enlarged")]
+    own_arrow: f32,
     /// The unpicked dots and squares, the line joining the squares and the growth arrows.
-    arrow_ink: Stateful<StyleColor>,
+    pub arrow_ink: Stateful<StyleColor>,
     /// The side of a square of the `Squares` look, which is two cells and a square wide.
-    square: f32,
+    pub square: f32,
     /// The width of the `Squares` line and of the unpicked squares' outline.
-    line: StrokeWidth,
+    pub line: StrokeWidth,
     /// The length of a long text bar of an alignment cell.
-    bar: f32,
+    pub bar: f32,
     /// The length of an alignment cell's short text bar.
-    bar_short: f32,
+    pub bar_short: f32,
     /// The distance between an alignment cell's text bars.
-    bar_gap: f32,
+    pub bar_gap: f32,
     /// The fill of the picked alignment cell.
-    picked_fill: Stateful<StyleColor>,
+    pub picked_fill: Stateful<StyleColor>,
     /// The corner radius of the picked alignment cell's fill.
-    fill_radius: egui::CornerRadius,
+    pub fill_radius: egui::CornerRadius,
     /// The ink of an alignment cell's text bars.
-    bar_ink: Stateful<StyleColor>,
+    pub bar_ink: Stateful<StyleColor>,
 }
 
 /// What a [`ReferencePoint`]'s pick means.
@@ -192,6 +199,29 @@ impl<'a> ReferencePoint<'a> {
         Rect::from_min_size(rect.min + vec2(column as f32 * cell.x, row as f32 * cell.y), cell)
     }
 
+    /// Where the grid lies in `content`: all of it, or for the `Squares` look, whose squares stand `cell` apart, their own
+    /// square in the middle where the style's least size leaves more room.
+    fn grid(&self, content: Rect, style: &ReferencePointStyle) -> Rect {
+        if self.look != ReferencePointLook::Squares {
+            return content;
+        }
+        let (side, metrics) = (self.side(style), &style.metrics);
+        let around = vec2(metrics.padding.start + metrics.padding.end, metrics.padding.top + metrics.padding.bottom);
+        let taken = |least: f32, around: f32, room: f32| if least > side + around { side.min(room) } else { room };
+        let size = vec2(taken(metrics.min_size.x, around.x, content.width()), taken(metrics.min_size.y, around.y, content.height()));
+        if size == content.size() { content } else { Rect::from_center_size(content.center(), size) }
+    }
+
+    /// The side of the grid: three cells, or in the `Squares` look two cells and a square.
+    fn side(&self, style: &ReferencePointStyle) -> f32 {
+        if self.look == ReferencePointLook::Squares {
+            return style.cell * (GRID - 1) as f32 + style.square;
+        }
+        // The head's point is the part of an arrow furthest from the middle of its cell.
+        let arrow = self.growth.map_or(0.0, |_| grown(style.arrow, style.own_arrow) * 2.0 * (ARROW_TIP + ARROW_POINT));
+        style.cell.max(arrow) * GRID as f32
+    }
+
     fn name_of(point: Anchor9, words: &PickerWords) -> &Label {
         match point {
             Anchor9::TopLeft => &words.point_top_left,
@@ -245,6 +275,7 @@ impl Component for ReferencePoint<'_> {
             dot_radius: UiTokens::corner(cx.tokens.shape.radius.sm),
             ink: look(cx.color(if squares { colors.text.normal } else { colors.accent.text })),
             arrow: cx.tokens.size.icon.sm,
+            own_arrow: cx.tokens.size.icon.sm,
             arrow_ink: look(cx.color(colors.text.muted)),
             square: SQUARES_SQUARE,
             line: StrokeWidth::Thin,
@@ -258,23 +289,20 @@ impl Component for ReferencePoint<'_> {
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
-        Vec2::splat(if self.look == ReferencePointLook::Squares {
-            cx.style.cell * (GRID - 1) as f32 + cx.style.square
-        } else {
-            cx.style.cell * GRID as f32
-        })
+        Vec2::splat(self.side(cx.style))
     }
 
     fn sense(&self) -> Sense {
         Sense::HOVER
     }
 
-    fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
+    fn parts(&mut self, _: Rect, cx: &mut PartsCx<'_, Self>) {
         let current = Self::position_of(cx.value());
         let words = cx.words::<PickerWords>();
+        let grid = self.grid(cx.content_rect, cx.style);
         for (at, point) in Anchor9::ALL.into_iter().enumerate() {
             let name = Self::name_of(point, &words).clone();
-            let part = cx.part(Self::part(at), Self::cell_rect(rect, at)).sense(Sense::CLICK | Sense::FOCUS).focusable().state_layer().tooltip(name);
+            let part = cx.part(Self::part(at), Self::cell_rect(grid, at)).sense(Sense::CLICK | Sense::FOCUS).focusable().state_layer().tooltip(name);
             if current == Some(at) {
                 part.flags(Flags::CHECKED).selected();
             }
@@ -321,7 +349,7 @@ impl Component for ReferencePoint<'_> {
             let color = cx.resolve(&cx.style.bar_ink);
             let gap = cx.style.bar_gap;
             for (at, point) in Anchor9::ALL.iter().enumerate() {
-                let cell = Self::cell_rect(cx.rect, at);
+                let cell = Self::cell_rect(cx.content_rect, at);
                 if current == Some(at) {
                     draw.fill(&PaintShape::Rect(cell, cx.style.fill_radius), cx.resolve(&cx.style.picked_fill));
                 }
@@ -348,7 +376,7 @@ impl Component for ReferencePoint<'_> {
         }
         if squares {
             // The outer squares' edges meet the picker's edges, a cell apart.
-            let first = cx.rect.min + Vec2::splat(cx.style.square / 2.0);
+            let first = self.grid(cx.content_rect, cx.style).min + Vec2::splat(cx.style.square / 2.0);
             let centres: Vec<Pos2> = Anchor9::ALL
                 .iter()
                 .map(|point| {
@@ -374,7 +402,7 @@ impl Component for ReferencePoint<'_> {
             return;
         }
         for (at, point) in Anchor9::ALL.iter().enumerate() {
-            let cell = Self::cell_rect(cx.rect, at);
+            let cell = Self::cell_rect(cx.content_rect, at);
             let (side, ink) = if current == Some(at) { (cx.style.picked_dot, &cx.style.ink) } else { (cx.style.dot, &cx.style.arrow_ink) };
             draw.fill(&PaintShape::Rect(Rect::from_center_size(cell.center(), Vec2::splat(side)), cx.style.dot_radius), cx.resolve(ink));
             if let Some(growth) = self.growth

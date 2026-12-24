@@ -27,12 +27,12 @@ pub use node::{Node, NodeOutput, NodeStyle};
 
 use crate::contract::{
     Bind, BindMut, Collection, CollectionEvent, CollectionProps, CollectionResponse, Common, Component, ContainerProps, Cx, DropKind, Focus as _,
-    LeadSource, NoValue, Outcome, PaintUi, PartsCx, Pointer as _, Remember as _, Role, RowState, SelectMode, Sizing, WordSetCx as _,
+    LeadSource, NoValue, Outcome, PaintUi, PartsCx, Pointer as _, Remember as _, Role, RowState, SelectMode, Sizing, Styled as _, WordSetCx as _,
 };
 use crate::primitives::{DataWidth, HAlign, PaintShape, StrokeWidth, TextRun};
 use crate::runtime::commands::FireSource;
 use crate::runtime::focus::{KeepKeys, KeyUse};
-use crate::style::{ComponentStyle, Flags, Stateful, States, StyleColor, StyleCx, TypeRole, UiTokens};
+use crate::style::{ComponentStyle, Flags, Stateful, States, StyleColor, StyleCx, TextLook, TypeRole, UiTokens};
 use annotation::Layers;
 use craft_behavior::{
     CanvasTransform, EditEvent, GestureId, HitLevel, HitPriority, HitShape, Intent, ItemLayout, ItemSource, KeyRole, Metrics, Mixed, NavShape,
@@ -263,40 +263,42 @@ fn shown<T: Value + Clone>(bind: Option<&mut Bind<'_, T>>, kept: Option<T>) -> O
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct NodeGraphStyle {
+    /// No padding and no least size.
     #[style(metrics)]
+    #[style(closed = "the wires and annotations lie from the graph's corner, which a padding would move the nodes off")]
     metrics: Metrics,
-    wire: Stateful<StyleColor>,
-    /// The wire a drag is making.
-    loose: StyleColor,
-    /// The edge of a backdrop.
-    backdrop_edge: Stateful<StyleColor>,
-    /// The type role of a node's title.
-    title_role: TypeRole,
-    /// The type role of an annotation's text.
-    text_role: TypeRole,
-    /// The ink of a note's text.
-    note_text: Stateful<StyleColor>,
-    /// The ink of a marker.
-    marker: StyleColor,
+    /// A wire: `line.mark` at rest, `text.normal` under the pointer and with the key focus, the accent when selected.
+    pub wire: Stateful<StyleColor>,
+    /// The wire a drag is making, and the outline of the marquee.
+    pub loose: StyleColor,
+    /// The edge of a backdrop, and in its selected look the outline of a selected marker.
+    pub backdrop_edge: Stateful<StyleColor>,
+    /// The title above a backdrop. It is set as document text in the interface face, at the role's size. A larger one can
+    /// meet a note or a marker, which stand where the document puts them.
+    pub title: TextLook,
+    /// The text of an annotation: a backdrop's description and a note, set as the title is, and a marker's label, which
+    /// takes the ink of the surface in place of the colour.
+    pub text: TextLook,
+    /// The ink of a marker's pin.
+    pub marker: StyleColor,
     /// The corners of a selected marker's outline.
-    marker_radius: CornerRadius,
+    pub marker_radius: CornerRadius,
     /// The ink of a backdrop's resize grip.
-    grip: StyleColor,
+    pub grip: StyleColor,
     /// The least size a backdrop resizes to.
-    backdrop_min: Vec2,
-    /// The side of a backdrop's resize grip.
-    grip_side: f32,
+    pub backdrop_min: Vec2,
+    /// The side of a backdrop's resize grip, and how far in from its edges the description stands.
+    pub grip_side: f32,
     /// The ink of a wire that touches a selected node and is not itself selected.
-    hot: StyleColor,
+    pub hot: StyleColor,
     /// The ink of a dimmed wire (`WireLook::dimmed`): the resting wire's tone, faded toward whatever lies under it.
-    dimmed: StyleColor,
-    /// How far an outside port name stands from its port, and the plate's margin around it.
-    label_gap: f32,
-    label_pad: f32,
-    /// The size of a footer's caption role, which `NodeTextBounds` keeps on screen.
-    caption_size: f32,
-    /// The ink of a footer's caption.
-    caption: StyleColor,
+    pub dimmed: StyleColor,
+    /// How far an outside port name ([`PortLabels::Outside`]) stands from its port.
+    pub label_gap: f32,
+    /// The margin of that plate around an outside port name: half the control's side padding.
+    pub label_pad: f32,
+    /// The caption of a footer below its card (`NodeFooter::below`).
+    pub footer: TextLook,
 }
 
 /// A graph of nodes at stored positions, joined by wires. `positions` and `kinds` are indexed by `NodeId`.
@@ -665,14 +667,14 @@ impl<E: 'static> Component for NodeGraph<'_, E> {
         let color = &cx.tokens.color;
         let (rest, hover, accent) = (cx.color(color.line.mark), cx.color(color.text.normal), cx.color(color.accent.indicator));
         let edge = cx.color(color.line.border);
+        let note = Stateful::new(cx.color(color.text.normal)).when(Flags::SELECTED, accent);
         NodeGraphStyle {
             metrics: Metrics::new(),
             wire: Stateful::new(rest).off(States::new(rest, hover, hover, rest)).when(Flags::SELECTED, accent).when(Flags::FOCUS_VISIBLE, hover),
             loose: accent,
             backdrop_edge: Stateful::new(edge).when(Flags::SELECTED, accent),
-            title_role: TypeRole::Heading,
-            text_role: TypeRole::Body,
-            note_text: Stateful::new(cx.color(color.text.normal)).when(Flags::SELECTED, accent),
+            title: TextLook::new(TypeRole::Heading, note.clone()),
+            text: TextLook::new(TypeRole::Body, note),
             marker: accent,
             marker_radius: UiTokens::corner(cx.tokens.shape.radius.sm),
             grip: cx.color(color.text.muted),
@@ -682,8 +684,7 @@ impl<E: 'static> Component for NodeGraph<'_, E> {
             dimmed: cx.color(color.line.mark.faded(Opacity::DISABLED)),
             label_gap: cx.handle().side / 2.0 + cx.control().pad_x,
             label_pad: cx.control().pad_x / 2.0,
-            caption_size: cx.tokens.typography.get(TypeRole::Caption).size,
-            caption: cx.color(color.text.muted),
+            footer: TextLook::new(TypeRole::Caption, Stateful::new(cx.color(color.text.muted))),
         }
     }
 
@@ -945,11 +946,12 @@ impl<E: 'static> Collection for NodeGraph<'_, E> {
         let style = cx.style;
         {
             let draw = ui.draw();
-            let scale = self.text_bounds.scale(self.text_bounds.footer, style.caption_size, self.zoom.scale);
+            let scale = self.text_bounds.scale(self.text_bounds.footer, style.footer.size(&ui.env.tokens.typography), self.zoom.scale);
+            let ink = cx.resolve(&style.footer.color);
             for (kind, rect) in self.kinds.iter().zip(self.positions) {
                 let Some(footer) = kind.footer().filter(|footer| footer.below) else { continue };
                 let band = Rect::from_min_size(rect.left_bottom() + origin, Vec2::new(rect.width(), footer.height));
-                let caption = TextRun::new(footer.text).role(TypeRole::Caption).size_scale(scale).color(style.caption).align(HAlign::Center);
+                let caption = TextRun::new(footer.text).look(&style.footer).size_scale(scale).color(ink).align(HAlign::Center);
                 draw.text(band, &caption.elide());
             }
             if self.port_labels == PortLabels::Outside

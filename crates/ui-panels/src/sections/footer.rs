@@ -38,10 +38,11 @@ pub(crate) mod stories;
 #[derive(Clone, Debug, Default, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct FooterBarStyle {
+    /// Padding, on top of the container's own, and the least size.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
     /// Draws the rule along the top edge.
-    rule: bool,
+    pub rule: bool,
 }
 
 /// A footer region's content: its body is the caller's closure, and each member is its own Tab stop, in display order.
@@ -278,8 +279,9 @@ impl FooterAction {
 #[derive(Clone, Debug, Default, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct DropActionStyle {
+    /// Padding, on top of the container's own, and the least size.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
 }
 
 /// What a drop slot reports.
@@ -990,6 +992,7 @@ impl FooterBar {
     }
 
     fn show_footer_with<R>(mut self, ui: &mut Ui, mut leading: Option<impl FnMut(&mut Ui, &mut BodyCx<'_>) -> R>) -> (FooterOutput, Option<R>) {
+        self = self.with_changes(ui);
         let content = std::mem::take(&mut self.content);
         let action_key = self.automation_key_ref().map(str::to_owned);
         let owner_key = self.owner_key.clone();
@@ -1133,7 +1136,7 @@ impl FooterBar {
                         if let Some(base) = base {
                             widget = widget.id(member_id(base, at));
                         }
-                        widgets.push((at, widget));
+                        widgets.push((at, widget.with_changes(ui)));
                     }
                     if !column && !one_line && widgets.len() > 1 {
                         // Every button in a row is as wide as the widest: each keeps room for the widest one's label, as
@@ -1402,7 +1405,7 @@ fn show_end_group(ui: &mut Ui, bar: &BodyCx<'_>, end: EndGroup<'_>, held_apart: 
             // In a room as wide as a scrolling region, the group takes its one-line length. An infinite width would give
             // a drop slot in the group a room of NaN width.
             let unbounded = Proposal::Width(crate::contract::MAX_EXTENT);
-            let line = Row::new().id(bar.id.with("footer.end_line")).measure_in(ui, unbounded, |ui, _| body(ui));
+            let line = Row::new().id(bar.id.with("footer.end_line")).with_changes(ui).measure_in(ui, unbounded, |ui, _| body(ui));
             crate::runtime::layout_memory::emit_width(ui.ctx(), line_id, line.x);
             let rect = crate::layout::place_in_flow(ui, Vec2::new(line.x, 0.0));
             if room.width().is_finite() {
@@ -1415,7 +1418,7 @@ fn show_end_group(ui: &mut Ui, bar: &BodyCx<'_>, end: EndGroup<'_>, held_apart: 
             // A group wrapped beside the leading controls onto three lines or more stands narrower than its members in a
             // row, a column down the bar's end; below the leading controls it takes fewer lines.
             let unbounded = Proposal::Width(crate::contract::MAX_EXTENT);
-            let line = Row::new().id(bar.id.with("footer.end_line")).measure_in(ui, unbounded, |ui, _| body(ui));
+            let line = Row::new().id(bar.id.with("footer.end_line")).with_changes(ui).measure_in(ui, unbounded, |ui, _| body(ui));
             Row::new().fill_width().align(align).wrap(true).show(ui, |ui, _| {
                 body(ui);
                 let rect = ui.min_rect();

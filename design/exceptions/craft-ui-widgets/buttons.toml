@@ -1,1 +1,17 @@
 config_version = 1
+
+[[exception]]
+name = "link-host-look"
+kind = "marker"
+rule = "style/text-role"
+path = "crates/ui-widgets/src/buttons/link.rs"
+reason = "A link takes the look a host's text shows in: the role is its style key, and `text_look` adds the case, weight and size."
+count = 1
+
+[[exception]]
+name = "link-host-look-setter"
+kind = "marker"
+rule = "style/instance-setter"
+path = "crates/ui-widgets/src/buttons/link.rs"
+reason = "`Link::set_in` is crate-private: a host passes the look of its own text, which its style holds, so an app's `Adjust` of the host reaches it."
+count = 1

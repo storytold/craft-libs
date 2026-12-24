@@ -25,15 +25,16 @@ const ESCAPE: Chord = Chord::plain(Key::Escape);
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct KeytipsStyle {
-    /// The room around a badge's letters; its top is also a badge's inset from its control's corner.
+    /// The padding around a badge's letters; its top is also a badge's inset from its control's corner. The rest has
+    /// no effect.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
     /// A badge: the accent fill, with the ring that parts it from the control under it. Not the component's root
     /// surface, which would fill the whole area the keytips show over.
-    badge: SurfaceLook,
+    pub badge: SurfaceLook,
     /// The badge letters.
     #[style(text)]
-    text: TextLook,
+    pub text: TextLook,
 }
 
 /// What the keys are on.
@@ -464,7 +465,7 @@ impl Component for Keytips<'_> {
         let color = cx.resolve(&style.text.color);
         let at_rest = StateSet::default();
         for (control, badge) in &self.badges {
-            let run = TextRun::new(badge.clone()).role(style.text.role).color(color);
+            let run = TextRun::new(badge.clone()).look(&style.text).color(color);
             let layout = draw.layout(&run, f32::INFINITY);
             let rect = badge_rect(*control, layout.size(), style.metrics.padding, rtl);
             draw.surface_look(rect, &style.badge, &at_rest);

@@ -221,6 +221,48 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `DockDropped::then` lists the actions that expand the column and select the shown tab as needed. A host that applies
   `DockDropped::action` itself applies them in order after its workspace accepts that action.
 
+### craft-ui: an app changes a component's look, or an area's tokens, from its own code
+
+- `Adjust<S>` changes the style `S` of a component after the shared style function ran, so what it does not name keeps
+  following the theme, the density and later changes to the shared look. `Looks::adjust` applies it to the whole app,
+  `Overrides::adjust` to everything in a `with_env` scope and `Props::adjust` to one instance. They run in that order. A
+  scope reaches the parts of composites and the popups opened in it; a dialog shown through a `DialogHost` takes the
+  changes around `DialogHost::run`.
+- `TokenAdjust` changes the resolved tokens of a scope: `Overrides::adjust_tokens`, or `ThemeScope::adjust` for a
+  container's own scope. `Overrides::theme` gives a `with_env` scope a theme, mode, contrast or density.
+- Component styles are public and exported, those of the private parts of composites included (`TitleFaceStyle`,
+  `HeaderTextStyle`, `LabelStyle`, `SegmentStyle`, `SlicerTileStyle` and others), and so is every field that gives its
+  look whole when an app sets it alone. A style or field that stays private says why with `#[style(closed = "why")]`,
+  which the `style/open` rule of craft-design-lint checks in this workspace. The derive accepts private styles and
+  fields as before, so an app's own components need no change.
+- The padding of a collection's style goes around its header and rows: the collection counts its columns and tiles, and
+  measures its rows, in the room the padding leaves. An app's own `Collection` with a padding in its style that takes this
+  padding off its width in `item_layout` or adds it in `ideal_width` returns it from `Collection::padding_in_layout`, or
+  the padding comes off twice; one without a padding needs no change.
+- `TileGrid::column_width` holds the padding of the grid's style.
+- The toggles of a list's sub-rows (`ItemSource::sub_row`) take presses where an adjusted `ListRowStyle::sizes.indent` draws
+  them. An app's own `Collection` whose rows draw sub-rows by an adjustable indent returns it from
+  `Collection::sub_row_indent`.
+- A component without an adjustment looks, measures and takes presses as before.
+- `docs/craft-framework.md` 4.6 lists the ways to change a shared component from an app, and `docs/porting.md` follows it.
+
+### craft-ui: an app sets a text's capitals, weight and size, and the options of inner controls
+
+- `TextLook` has `case`, `weight` and `scale`, and `TextRun::look` applies them with the role. Every component that has a
+  `TextLook` for a text in its style measures and draws the text with all of it, so an `Adjust` can set menu headings in
+  capitals or a tab's label larger. The accessible name stays as written, and text a user edits or copies keeps its
+  letters. A look that sets none of the three measures and paints as before.
+- `Change` runs an app's code on every component of one type in a `with_env` scope (`Overrides::change`), those a dialog, a
+  panel or another composite builds inside included: `Select::change("myapp.every-mode", |select, _| ..)`. The component is
+  measured with the changes it is shown with.
+- A composite of an app's own that builds a component only to measure it passes it to `MeasureCx::built_child`,
+  `built_labelled`, `built_container` or `measure_built_item`, so that an app's changes count there too. `child`,
+  `labelled`, `container` and `measure_item` work as before.
+- `MenuItemStyle::heading` is the look of a heading row.
+- `craft_ui::display::grown_look` replaces `grown_role`, which is deprecated.
+- `TextOptions` has four more public fields. An app that builds one field by field adds `..TextOptions::new()`.
+- The rule `style/text-role` of craft-design-lint flags a `TextLook` read for its role alone. It checks this workspace.
+
 ### craft-ui: five layouts that kept another size than they drew
 
 - An icon-only `ToggleButton` with a trailing icon has room for both icons and the gap between them, in a row and stacked. It

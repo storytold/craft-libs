@@ -13,7 +13,7 @@ use craft_ui::contract::{
     Access, Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, Focus as _, MeasureCx, Name, Outcome, PaintUi, PartsCx, Pointer as _,
     Props as _, Remember as _, Role, Styled as _, WordSetCx as _,
 };
-use craft_ui::primitives::{PaintShape, StrokeWidth};
+use craft_ui::primitives::{DataWidth, PaintShape, StrokeWidth};
 use craft_ui::runtime::env::Label;
 use craft_ui::runtime::focus::KeyUse;
 use craft_ui::style::{ComponentStyle, HandleLook, StyleColor, StyleCx};
@@ -224,16 +224,18 @@ pub enum CylinderHandle {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct CylinderWarpStyle {
+    /// The padding and the least size.
     #[style(metrics)]
+    #[style(closed = "it is shown at the canvas's rect and paints in document units, whatever the padding and the least size say")]
     metrics: Metrics,
     /// The cylinder's outline and its grid.
-    line: StyleColor,
+    pub line: StyleColor,
     /// Under the lines, so they read over any picture.
-    halo: StyleColor,
+    pub halo: StyleColor,
     /// The five handles.
-    handle: HandleLook,
-    /// How far from a handle a press takes it.
-    reach: f32,
+    pub handle: HandleLook,
+    /// How far from a handle a press takes it: change it with `handle`.
+    pub reach: f32,
 }
 
 /// A press the editor owns: the handle, where it began and the values then, which every move is applied to.
@@ -385,13 +387,14 @@ impl Component for CylinderWarp<'_> {
         let (Some(space), Some(values)) = (canvas_space(&cx.env), cx.value().copied()) else { return };
         let view = &space.view;
         let diagonal = DocVec::new(values.right - values.left, values.top - values.bottom);
+        let reach = cx.style.reach;
         for (index, (handle, at)) in HANDLES.into_iter().zip(values.handle_points()).enumerate() {
             let cursor = match handle {
                 CylinderHandle::TopRight | CylinderHandle::BottomLeft => resize_cursor(view, diagonal),
                 CylinderHandle::Bend | CylinderHandle::Bottom => resize_cursor(view, DocVec::new(0.0, 1.0)),
                 _ => resize_cursor(view, DocVec::new(1.0, 0.0)),
             };
-            cx.part(HANDLE.at(index as u64), HitShape::circle(view.to_screen(at), cx.style.reach))
+            cx.part(HANDLE.at(index as u64), HitShape::circle(view.to_screen(at), reach))
                 .sense(Sense::DRAG | Sense::TAKE_FOCUS)
                 .priority(HitPriority::new(HitLevel::Handle, 0))
                 .cursor(cursor)
@@ -458,7 +461,7 @@ impl Component for CylinderWarp<'_> {
             let fill = if cx.part_if_declared(part).is_some() { cx.resolve_part(part, &look.fill) } else { cx.resolve(&look.fill) };
             let square = PaintShape::Rect(Rect::from_center_size(center, Vec2::splat(look.side)), CornerRadius::ZERO);
             draw.fill(&square, fill);
-            draw.stroke(&square, StrokeWidth::Thin, look.stroke);
+            draw.stroke(&square, DataWidth::points(look.stroke_width), look.stroke);
         }
     }
 

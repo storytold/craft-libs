@@ -10,6 +10,7 @@
 use craft_behavior::Mixed;
 use craft_behavior::{Axis, EditEvent, EditEvents, Metrics, PartKey};
 use craft_cms::convert::CmykConverter;
+use craft_i18n::Direction;
 use craft_keymap::Mods;
 use craft_theme::Srgba;
 use craft_ui::buttons::{Button, PopupMark};
@@ -19,16 +20,18 @@ use craft_ui::contract::{
     Overlays as _, Pages, PaintUi, PartsCx, Pointer as _, PopupKind, Props as _, Remember as _, Role, Show as _, ShowContainer as _, Validity,
     WordSetCx as _,
 };
-use craft_ui::controls::disclosure::DisclosureGlyph;
+use craft_ui::controls::disclosure::{ArrowForm, DisclosureGlyph, DropdownArrow};
 use craft_ui::layout_components::Row;
 use craft_ui::patterns::presets::{DefaultOpen, PresetBrowser, PresetEvent, PresetRowMenu, PresetState};
 use craft_ui::primitives::textures::CachedTexture;
-use craft_ui::primitives::{ContentPainterCx, FacePaint, MixedMark, PaintShape, StrokeWidth};
+use craft_ui::primitives::{ContentPainterCx, FacePaint, Glyph, IconSpec, MixedMark, PaintShape, StrokeWidth};
 use craft_ui::rails::RailDensity;
 use craft_ui::runtime::env::{Env, Label};
 use craft_ui::runtime::requests::ColorRequest;
-use craft_ui::style::{ComponentStyle, DataColor, Flags, FocusLook, State, StateMix, StateSet, StyleColor, StyleCx, SurfaceEdge, SurfaceStyle};
-use egui::{Color32, Pos2, Rect, Response, Ui, pos2, vec2};
+use craft_ui::style::{
+    ComponentStyle, DataColor, Flags, FocusLook, State, StateMix, StateSet, StyleColor, StyleCx, SurfaceEdge, SurfaceStyle, UiTokens, grown,
+};
+use egui::{Color32, Painter, Pos2, Rect, Response, Shape, Stroke, Ui, pos2, vec2};
 
 use super::popover::compact_picker;
 use super::swatches::library::{swatch_source_with_none, visible_entries};
@@ -230,35 +233,39 @@ pub enum PaintChipSize {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct PaintChipStyle {
+    /// The least size. The well, or a compact chip's slot, fills it: padding only makes it larger, and there is no gap.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
+    /// The focus ring.
     #[style(focus)]
-    focus: FocusLook,
-    /// The well's size.
-    well: egui::Vec2,
-    /// The chip's size before the room of its mark: the well's, or for a compact chip the slot round it. A swatch
-    /// chip's is its least size, which a wider row grows ([`PaintChipStyle::swatch_side`]).
-    slot: egui::Vec2,
+    pub focus: FocusLook,
+    /// The well's size. A swatch chip's is its least, which a wider row grows up to `swatch_most`.
+    pub well: egui::Vec2,
+    /// The slot round a compact chip's well: how much wider than the well it is, and its least height. None for the
+    /// other sizes.
+    pub slot: egui::Vec2,
     /// The gap between swatch chips in a row: `space.gap.tight`.
+    #[style(closed = "the row the chips stand in spaces them by the same token; a `TokenAdjust` changes both")]
     swatch_gap: f32,
     /// The largest side a swatch chip takes in a wide row: a rail button at the rail's density.
-    swatch_most: f32,
+    pub swatch_most: f32,
     /// The chip's corners.
-    radius: egui::CornerRadius,
-    /// The ring on the chip's outline.
-    edge: StyleColor,
-    /// The fill of a picture chip with no texture yet: the field's.
-    none_fill: StyleColor,
+    pub radius: egui::CornerRadius,
+    /// The outline of a well that is not a ring: `line.control_edge`.
+    pub edge: StyleColor,
+    /// The fill of No Color, and of a pattern or a picture with no texture yet: `surface.sunken`.
+    pub none_fill: StyleColor,
     /// The No Color diagonal.
-    none_mark: StyleColor,
+    pub none_mark: StyleColor,
     /// The swatch look the ring is painted with.
+    #[style(closed = "it is the swatch's own style; an `Adjust` of `SwatchStyle` changes both")]
     swatch: SwatchStyle,
     /// The side of the dropdown arrow a chip with [`PopupMark::Menu`] shows after its well.
-    arrow: f32,
-    /// The room the arrow takes after the well: the arrow with a tight gap on each side.
-    arrow_room: f32,
+    pub arrow: f32,
+    /// The gap on each side of the arrow, in the room after the well: `space.gap.tight`.
+    pub arrow_gap: f32,
     /// The arrow's colour.
-    arrow_color: StyleColor,
+    pub arrow_color: StyleColor,
 }
 
 impl PaintChipStyle {
@@ -280,7 +287,7 @@ impl PaintChipStyle {
     /// rail button. A row narrower than three chips at the least side keeps the least side and wraps. Without a room,
     /// the least side.
     fn swatch_side(&self, room: Option<f32>) -> f32 {
-        let least = self.slot.x;
+        let least = self.well.x;
         let Some(room) = room else { return least };
         let share = ((room - (SWATCHES_PER_RAIL_BUTTON - 1.0) * self.swatch_gap) / SWATCHES_PER_RAIL_BUTTON).floor();
         share.clamp(least, self.swatch_most.floor().max(least))
@@ -591,7 +598,7 @@ impl<'a> PaintChip<'a> {
 
     /// The room after the well the mark takes: the arrow's for [`PopupMark::Menu`], none otherwise.
     fn mark_room(&self, style: &PaintChipStyle) -> f32 {
-        if self.shows_menu_mark() { style.arrow_room } else { 0.0 }
+        if self.shows_menu_mark() { style.arrow + 2.0 * style.arrow_gap } else { 0.0 }
     }
 
     /// Whether the chip draws the menu mark: a [`display_only`](Self::display_only) chip and a
@@ -665,25 +672,17 @@ impl Component for PaintChip<'_> {
     fn style(cx: &StyleCx<'_>, key: PaintChipStyleKey) -> PaintChipStyle {
         let colors = &cx.tokens.color;
         let metrics = craft_ui::choice::SwatchMetrics::of(cx);
-        let arrow = cx.tokens.size.icon.glyph_sm;
         let rail_button = cx.env::<RailDensity>().button(cx.tokens);
         let (well, slot) = match key.chip_size {
-            PaintChipSize::Regular => {
-                let well = vec2(metrics.side * CHIP_WIDTH_IN_HEIGHTS, metrics.side);
-                (well, well)
-            }
-            PaintChipSize::Compact => {
-                let well = egui::Vec2::splat(cx.tokens.size.icon.md);
-                (well, vec2(well.x + cx.tokens.space.gap.item, metrics.side))
-            }
+            PaintChipSize::Regular => (vec2(metrics.side * CHIP_WIDTH_IN_HEIGHTS, metrics.side), egui::Vec2::ZERO),
+            PaintChipSize::Compact => (egui::Vec2::splat(cx.tokens.size.icon.md), vec2(cx.tokens.space.gap.item, metrics.side)),
             PaintChipSize::Swatch => {
                 // The least side: the cell is a rail button at the density the rail publishes, and the gaps between the
                 // chips take the rest of it. Whole points, as a row rounds a fraction up and the last chip would wrap.
                 // At least one point, as a theme's tight gap can reach a third of a small rail button.
                 let (cell, gap) = (rail_button, cx.tokens.space.gap.tight);
                 let side = ((cell - (SWATCHES_PER_RAIL_BUTTON - 1.0) * gap) / SWATCHES_PER_RAIL_BUTTON).floor().max(1.0);
-                let well = egui::Vec2::splat(side);
-                (well, well)
+                (egui::Vec2::splat(side), egui::Vec2::ZERO)
             }
         };
         PaintChipStyle {
@@ -697,9 +696,9 @@ impl Component for PaintChip<'_> {
             edge: cx.color(colors.line.control_edge),
             none_fill: cx.color(colors.surface.sunken),
             none_mark: cx.color(colors.status.bad.solid),
-            swatch: Swatch::style(cx, Swatch::new(Label::default(), Srgba::BLACK).style_key()),
-            arrow,
-            arrow_room: arrow + 2.0 * cx.tokens.space.gap.tight,
+            swatch: cx.adjusted_style(Swatch::style(cx, Swatch::new(Label::default(), Srgba::BLACK).style_key())),
+            arrow: cx.tokens.size.icon.glyph_sm,
+            arrow_gap: cx.tokens.space.gap.tight,
             arrow_color: cx.color(colors.text.muted),
         }
     }
@@ -709,8 +708,13 @@ impl Component for PaintChip<'_> {
     }
 
     fn measure(&mut self, cx: &craft_ui::contract::MeasureCx<'_, Self>) -> egui::Vec2 {
-        let slot = if self.chip_size == PaintChipSize::Swatch { egui::Vec2::splat(cx.style.swatch_side(cx.room)) } else { cx.style.slot };
-        slot + vec2(self.mark_room(cx.style), 0.0)
+        let style = cx.style;
+        let size = match self.chip_size {
+            PaintChipSize::Swatch => egui::Vec2::splat(style.swatch_side(cx.room)),
+            PaintChipSize::Compact => vec2(style.well.x + style.slot.x, style.slot.y.max(grown(style.well.y, cx.tokens.size.icon.md))),
+            PaintChipSize::Regular => vec2(style.well.x + style.slot.x, style.well.y.max(style.slot.y)),
+        };
+        size + vec2(self.mark_room(cx.style), 0.0)
     }
 
     fn parts(&mut self, rect: egui::Rect, cx: &mut PartsCx<'_, Self>) {
@@ -917,9 +921,9 @@ impl Component for PaintChip<'_> {
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         let (well, mark) = self.layout(cx.rect, cx.style, cx.flow.is_rtl());
         if self.shows_menu_mark() {
-            let mut arrow = DisclosureGlyph::dropdown_of(cx.env.get());
-            arrow.color = Some(cx.style.arrow_color);
-            ui.draw().icon(Rect::from_center_size(mark.center(), vec2(cx.style.arrow, cx.style.arrow)), &arrow);
+            let arrow = ChipArrow { form: cx.env.get(), side: cx.style.arrow };
+            let rect = Rect::from_center_size(mark.center(), vec2(cx.style.arrow, cx.style.arrow));
+            ui.draw().icon(rect, &IconSpec::glyph(&arrow).color(cx.style.arrow_color));
         }
         let Some(paint) = cx.value().cloned() else {
             ui.face(WELL, Swatch::new(cx.resolved.label.to_owned(), Mixed::<Srgba>::Mixed).mixed_mark(self.mixed_mark));
@@ -941,6 +945,30 @@ impl Component for PaintChip<'_> {
             clicked: self.clicked,
             swatch_color: self.swatch_color,
         }
+    }
+}
+
+/// The dropdown arrow `side` across, in the colour it is given: `DisclosureGlyph` alone takes both from the tokens.
+#[derive(Clone, Copy, Debug, PartialEq, craft_ui::contract::MemoProps)]
+struct ChipArrow {
+    form: DropdownArrow,
+    side: f32,
+}
+
+impl Glyph for ChipArrow {
+    fn paint(&self, painter: &Painter, tokens: &UiTokens, rect: Rect, color: Color32, _: bool) {
+        let mut glyph = DisclosureGlyph::new(1.0);
+        if self.form == DropdownArrow::Chevron {
+            glyph.form = ArrowForm::Dropdown;
+        }
+        // The shared arrow is `size.icon.glyph_sm` across, in a square of `size.icon.md`.
+        let size = &tokens.size.icon;
+        let square = egui::Vec2::splat(size.md * (self.side / size.glyph_sm));
+        let points = glyph.path(Rect::from_center_size(rect.center(), square), Direction::Ltr);
+        painter.add(match self.form {
+            DropdownArrow::Chevron => Shape::line(points, Stroke::new(tokens.stroke.thin, color)),
+            _ => Shape::convex_polygon(points, color, Stroke::NONE),
+        });
     }
 }
 

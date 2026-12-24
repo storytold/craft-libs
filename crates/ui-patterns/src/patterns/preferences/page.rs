@@ -860,7 +860,7 @@ fn show_groups(ui: &mut Ui, arrangement: PageArrangement, count: usize, mut grou
     let mut heights = [0.0_f32; 2];
     let mut columns: [Vec<usize>; 2] = [Vec::new(), Vec::new()];
     for at in 0..count {
-        let height = Stack::new().id_salt(("measure", at)).measure_in(ui, Proposal::Width(width), |ui, _| group(ui, at)).y;
+        let height = Stack::new().id_salt(("measure", at)).with_changes(ui).measure_in(ui, Proposal::Width(width), |ui, _| group(ui, at)).y;
         let column = usize::from(heights[1] < heights[0]);
         heights[column] += height + gap;
         columns[column].push(at);

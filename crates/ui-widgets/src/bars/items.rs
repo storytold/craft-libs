@@ -149,18 +149,18 @@ impl BarItem {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct BarItemsStyle {
+    /// The gap between items, the padding around the strip, and the least size.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
+    /// The focus ring.
     #[style(focus)]
-    focus: FocusLook,
-    /// Between an item and the rule of a section change.
-    joint: f32,
-    /// The clear space of a section change, on both sides of its rule together.
-    section_gap: f32,
+    pub focus: FocusLook,
+    /// Between an item and the rule of a section change, on each side of the rule.
+    pub joint: f32,
     /// Between the groups of a vertical strip, which draws no rule: an item gap and `space.gap.stack`.
-    stack_gap: f32,
+    pub stack_gap: f32,
     /// The strip's glyph role, which its item faces show their icons in.
-    glyphs: GlyphRole,
+    pub glyphs: GlyphRole,
 }
 
 /// An item whose command resolved this pass.
@@ -354,7 +354,7 @@ impl BarItems {
     /// The space between two groups on the strip: around the rule of a horizontal strip, or the stack gap of a
     /// vertical one.
     fn group_gap(&self, style: &BarItemsStyle, sizes: &Sizes) -> f32 {
-        if self.axis == Axis::Y { style.stack_gap } else { style.section_gap + sizes.rule }
+        if self.axis == Axis::Y { style.stack_gap } else { style.joint * 2.0 + sizes.rule }
     }
 
     /// The groups of the items the strip can show, in order. `Menu` items are in no group.
@@ -405,7 +405,6 @@ impl Component for BarItems {
             metrics: Metrics::new().gap(gap),
             focus: cx.focus_look(),
             joint: gap,
-            section_gap: gap * 2.0,
             stack_gap: gap + cx.tokens.space.gap.stack,
             glyphs: cx.glyph_role(),
         }
@@ -448,7 +447,8 @@ impl Component for BarItems {
 
     /// Fits the items into the rect, places the shown items, the rules between sections and the "More" part, and
     /// declares the items and "More" as one roving group in reading order.
-    fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
+    fn parts(&mut self, _: Rect, cx: &mut PartsCx<'_, Self>) {
+        let rect = cx.content_rect;
         let axis = self.axis;
         let present = self.present(cx);
         let sizes = self.sizes(cx, &present);

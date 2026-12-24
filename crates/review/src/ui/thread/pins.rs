@@ -8,7 +8,7 @@ use craft_ui::layout_components::Stack;
 use craft_ui::menu::{Menu, MenuItem};
 use craft_ui::primitives::{HAlign, IconSpec, PaintShape, StrokeWidth, TextRun};
 use craft_ui::runtime::env::{Env, Label};
-use craft_ui::style::{ComponentStyle, DataColor, StyleColor, StyleCx, TypeRole};
+use craft_ui::style::{ComponentStyle, DataColor, StyleColor, StyleCx, TypeRole, grown};
 use egui::{Color32, CornerRadius, Pos2, Rect, Response, Ui, Vec2};
 
 use crate::comments::ThreadId;
@@ -124,20 +124,38 @@ impl Outcome for PinOut {
 /// The style of a pin bubble.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
-pub(crate) struct PinStyle {
+pub struct PinStyle {
+    /// The least size; a pin is as wide as it is high. The face keeps `inset` from the edge; padding only makes the bubble
+    /// larger.
     #[style(metrics)]
-    metrics: Metrics,
-    fill: StyleColor,
-    fill_hot: StyleColor,
-    edge: StyleColor,
-    dot: StyleColor,
-    cluster: StyleColor,
-    on_fill: StyleColor,
-    resolved: StyleColor,
-    resolved_ink: StyleColor,
-    side: f32,
-    inset: f32,
-    mark_side: f32,
+    pub metrics: Metrics,
+    /// The bubble's fill: `surface.raised`.
+    pub fill: StyleColor,
+    /// The bubble's fill while it is hovered or focused or its thread is open: `accent.soft`.
+    pub fill_hot: StyleColor,
+    /// The bubble's outline: `line.border`.
+    pub edge: StyleColor,
+    /// The dot of an unread thread and the check of a resolved one: `accent.indicator`.
+    pub dot: StyleColor,
+    /// The fill behind a cluster's count: `accent.fill`.
+    pub cluster: StyleColor,
+    /// A cluster's count: `text.on_accent_fill`.
+    pub on_fill: StyleColor,
+    /// The author's face on the pin of a resolved thread: `surface.sunken`.
+    pub resolved: StyleColor,
+    /// The initials on a resolved thread's face: `text.muted`.
+    pub resolved_ink: StyleColor,
+    /// The bubble's height, and its width unless a cluster's count needs more: a control's height.
+    pub side: f32,
+    /// Between the bubble's edge and the face or count in it, and from its corner to the middle of a dot or check of the
+    /// shared size.
+    pub inset: f32,
+    /// The side of the unread dot and the resolved check: `size.icon.sm`. The mark overhangs the bubble's corner a little;
+    /// one an app enlarged grows into the bubble from there.
+    pub mark_side: f32,
+    /// `mark_side` by the tokens.
+    #[style(closed = "it is what `mark_side` starts from, which tells a mark an adjustment enlarged")]
+    own_mark: f32,
 }
 
 /// A speech-bubble pin or a cluster of them: round on three corners, square at the spot (bottom-left).
@@ -190,6 +208,7 @@ impl Component for PinBubble {
             side: cx.control().height,
             inset: cx.tokens.space.gap.inline,
             mark_side: cx.tokens.size.icon.sm,
+            own_mark: cx.tokens.size.icon.sm,
         }
     }
 
@@ -229,6 +248,7 @@ impl Component for PinBubble {
         draw.fill(&shape, if hot { st.fill_hot } else { st.fill });
         draw.stroke(&shape, StrokeWidth::Thin, st.edge);
         let inner = rect.shrink(st.inset);
+        let mark_inset = st.inset + (grown(st.mark_side, st.own_mark) - st.own_mark).max(0.0) / 2.0;
         match &self.face {
             Face::Pin { author, color, unread, resolved, .. } => {
                 if *resolved {
@@ -238,11 +258,11 @@ impl Component for PinBubble {
                     paint_avatar(ui, inner, author, DataColor::new(Color32::from_rgb(r, g, b)));
                 }
                 if *unread {
-                    let centre = Pos2::new(rect.right() - st.inset, rect.top() + st.inset);
+                    let centre = Pos2::new(rect.right() - mark_inset, rect.top() + mark_inset);
                     draw.icon(Rect::from_center_size(centre, Vec2::splat(st.mark_side)), &IconSpec::disc().color(st.dot));
                 }
                 if *resolved {
-                    let check = Rect::from_center_size(Pos2::new(rect.right() - st.inset, rect.bottom() - st.inset), Vec2::splat(st.mark_side));
+                    let check = Rect::from_center_size(Pos2::new(rect.right() - mark_inset, rect.bottom() - mark_inset), Vec2::splat(st.mark_side));
                     draw.icon(check, &IconSpec::svg(IconId::new("check")).color(st.dot));
                 }
             }
@@ -314,7 +334,7 @@ impl CommentPins<'_> {
     pub fn show(self, ui: &mut Ui) -> CommentPinsOutput {
         let CommentPins { label, pins, me, open } = self;
         let words = Env::of(ui).words::<ThreadWords>();
-        let side = PinBubble::new(Face::Cluster { count: 1 }, String::new()).measure_in(ui, Proposal::Ideal).y;
+        let side = PinBubble::new(Face::Cluster { count: 1 }, String::new()).with_changes(ui).measure_in(ui, Proposal::Ideal).y;
         let points: Vec<Pos2> = pins.iter().map(|pin| pin.point).collect();
         let mut spots: Vec<PinCluster> = cluster(&points, side)
             .into_iter()
@@ -361,7 +381,7 @@ impl CommentPins<'_> {
                 } else {
                     let name = words.cluster.fill(&[("n", &spot.threads.len().to_string())]);
                     let face = Face::Cluster { count: spot.threads.len() };
-                    let width = PinBubble::new(face.clone(), String::new()).measure_in(ui, Proposal::Ideal).x;
+                    let width = PinBubble::new(face.clone(), String::new()).with_changes(ui).measure_in(ui, Proposal::Ideal).x;
                     let rect = Rect::from_min_max(Pos2::new(spot.at.x, spot.at.y - side), Pos2::new(spot.at.x + width, spot.at.y));
                     let first = spot.threads.first().map_or(0, |thread| thread.0);
                     let bubble = PinBubble::new(face, name.clone()).id_salt(("cluster", first)).show_at(ui, rect);

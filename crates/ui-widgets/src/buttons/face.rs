@@ -16,15 +16,14 @@ use craft_theme::{
 };
 use egui::{Rect, Vec2, pos2};
 
-/// The parts of a button's look that the face paints besides its text and icon looks.
+/// The sizes of a button's face besides those of its text and icon looks.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct FaceLook {
-    /// The gap between icon and label.
-    pub gap: f32,
-    /// The colour of the chord and of the detail line: the variant's muted ink, as a `Kbd` chord is muted.
-    pub muted: Stateful<StyleColor>,
     /// The side of a stacked face's leading icon (`stacked_side`).
     pub stacked_icon: f32,
+    /// What the gap between the face's parts adds to the gap of the style's metrics ([`gap`](Self::gap)): in a toggle whose
+    /// metrics are a square's or a tile's.
+    pub extra_gap: f32,
     /// How far under a stacked face's leading icon the split button's parts meet.
     pub divide_gap: f32,
     /// Whether a stacked face lays its block out from its top (`stacked_lines`): in a ribbon.
@@ -36,13 +35,17 @@ pub(crate) struct FaceLook {
 }
 
 impl FaceLook {
-    /// The face look of the instance's variant: the control's gap, the variant's muted ink and the stacked icon side.
+    /// The gap between the parts of a face whose style has `metrics`, which the face paints and measures with.
+    pub(crate) fn gap(&self, metrics: &Metrics) -> f32 {
+        metrics.gap + self.extra_gap
+    }
+
+    /// The face sizes at the control size and in the place of `cx`.
     pub(crate) fn of(cx: &StyleCx<'_>) -> FaceLook {
         let control = cx.control();
         FaceLook {
-            gap: control.gap,
-            muted: cx.variant_look().muted,
             stacked_icon: stacked_side(cx.tokens, control.icon, cx.env::<ControlPlace>(), cx.env::<RibbonLook>()),
+            extra_gap: 0.0,
             divide_gap: cx.tokens.space.gap.tight,
             stacked_top: stacked_lines(cx.env::<ControlPlace>()) > 0,
             arrow: arrow_room(cx.env::<ControlPlace>(), cx.env::<RibbonLook>()),
@@ -96,13 +99,21 @@ pub enum Arrangement {
     Stacked,
 }
 
+/// A text a face shows beside its label: its chord, or its detail line.
+#[derive(Clone, Copy)]
+pub(crate) struct Aside<'a> {
+    pub text: &'a str,
+    pub ink: &'a Stateful<StyleColor>,
+}
+
 /// What a face shows.
 #[derive(Clone, Copy)]
 pub(crate) struct FaceSpec<'a> {
     /// How the icon and label are laid out.
     pub arrangement: Arrangement,
     pub label: &'a str,
-    pub role: Option<TypeRole>,
+    /// The label's look.
+    pub text: &'a TextLook,
     pub lead: Option<&'a IconSpec<'a>>,
     /// A picture in the leading icon's place, as high as the leading icon and this many times as wide. The face
     /// reserves its box and paints nothing there: the button shows the picture in that box (`lead_rect`).
@@ -116,18 +127,14 @@ pub(crate) struct FaceSpec<'a> {
     /// Where the icons and the label sit along the area when it is wider than they are.
     pub align: HAlign,
     /// The command's chord, shown after the label of an inline face and dropped before the label elides.
-    pub chord: Option<&'a str>,
+    pub chord: Option<Aside<'a>>,
     /// A caption under the icon and label of an inline face, with its wrapping policy.
-    pub detail: Option<(&'a str, Wrap)>,
+    pub detail: Option<(Aside<'a>, Wrap)>,
 }
 
 impl FaceSpec<'_> {
     fn run(&self) -> TextRun<'_> {
-        let run = TextRun::mnemonic(self.label, self.mnemonic).elide();
-        match self.role {
-            Some(role) => run.role(role),
-            None => run,
-        }
+        TextRun::mnemonic(self.label, self.mnemonic).elide().look(self.text)
     }
 
     /// Whether the face has a leading part: an icon or a picture.
@@ -158,15 +165,15 @@ impl FaceSpec<'_> {
     /// The chord as a run: only after a label, and not while the face is busy. It keeps its left-to-right order under
     /// right-to-left, as `ChordText` lays a chord out.
     fn chord_run(&self) -> Option<TextRun<'_>> {
-        self.chord.filter(|chord| !chord.is_empty() && !self.loading && !self.label.is_empty()).map(|chord| {
-            let mut run = TextRun::new(chord).role(TypeRole::Caption);
+        self.chord.filter(|chord| !chord.text.is_empty() && !self.loading && !self.label.is_empty()).map(|chord| {
+            let mut run = TextRun::new(chord.text).role(TypeRole::Caption);
             run.ltr = true;
             run
         })
     }
 
     pub(super) fn detail_run(&self) -> Option<TextRun<'_>> {
-        self.detail.filter(|(detail, _)| !detail.is_empty()).map(|(detail, wrap)| TextRun::new(detail).role(TypeRole::Caption).wrap(wrap))
+        self.detail.filter(|(detail, _)| !detail.text.is_empty()).map(|(detail, wrap)| TextRun::new(detail.text).role(TypeRole::Caption).wrap(wrap))
     }
 }
 
@@ -212,11 +219,7 @@ impl<'a> FaceSpec<'a> {
 
     /// One line of a stacked label: `text` with its character `at` marked.
     fn line(&self, text: &'a str, at: Option<usize>) -> TextRun<'a> {
-        let run = TextRun::mnemonic(text, at).elide();
-        match self.role {
-            Some(role) => run.role(role),
-            None => run,
-        }
+        TextRun::mnemonic(text, at).elide().look(self.text)
     }
 
     /// The lines of a stacked label: broken where the label breaks its line itself (`"Page\nNumber"`, as the ribbon's
@@ -633,8 +636,8 @@ pub(crate) fn measure<C: Component>(cx: &MeasureCx<'_, C>, spec: &FaceSpec<'_>, 
     measure_spaced(cx, spec, icon_side, cx.gap())
 }
 
-/// [`measure`] with `gap` between the parts that show, the gap the face paints with (`FaceLook::gap`), for a style whose
-/// own metrics keep none: an icon-only face's square.
+/// [`measure`] with `gap` between the parts that show, the gap the face paints with ([`FaceLook::gap`]), for a style whose
+/// own metrics keep less: a toggle's square or tile.
 pub(crate) fn measure_spaced<C: Component>(cx: &MeasureCx<'_, C>, spec: &FaceSpec<'_>, icon_side: f32, gap: f32) -> Vec2 {
     let spec = &spec.at(cx.env.get::<GroupLevel>());
     if spec.arrangement == Arrangement::Stacked {
@@ -763,9 +766,10 @@ fn icon_at(slot: Rect, area: Rect, side: f32) -> Rect {
 }
 
 /// The top of a label in `area`: its baseline sits where the baseline of centred body text sits, the text of the
-/// labels and fields beside a control, so a row of controls shares one baseline whatever the label's own role.
-fn text_top(draw: &crate::primitives::Draw<'_>, area: Rect, text: &crate::primitives::TextLayout) -> f32 {
-    let body = draw.layout(&TextRun::new("x").role(TypeRole::Body), f32::INFINITY);
+/// labels and fields beside a control, so a row of controls shares one baseline whatever the label's own role. The
+/// body text is taken at `scale`, the label look's factor on its size, so a scaled label stays centred in its row.
+fn text_top(draw: &crate::primitives::Draw<'_>, area: Rect, text: &crate::primitives::TextLayout, scale: f32) -> f32 {
+    let body = draw.layout(&TextRun::new("x").role(TypeRole::Body).size_scale(scale), f32::INFINITY);
     area.center().y - body.size().y / 2.0 + body.first_baseline - text.first_baseline
 }
 
@@ -773,39 +777,39 @@ fn text_top(draw: &crate::primitives::Draw<'_>, area: Rect, text: &crate::primit
 /// reading end, the chord after the label when it fits beside the whole label, the detail line centred in `area` with
 /// them as one block. A face that drops its label (`FaceSpec::drops_label`) says so in the paint record, so the
 /// tooltip shows the label.
-pub(crate) fn paint<C: Component>(ui: &PaintUi<'_>, cx: &Cx<'_, C>, ink: (&TextLook, &IconLook), look: &FaceLook, spec: &FaceSpec<'_>, area: Rect) {
+pub(crate) fn paint<C: Component>(ui: &PaintUi<'_>, cx: &Cx<'_, C>, icon_look: &IconLook, look: &FaceLook, spec: &FaceSpec<'_>, area: Rect) {
     let level = cx.env.get::<GroupLevel>();
     if spec.drops_label(level) {
         ui.draw().drop_label();
     }
     let spec = &spec.at(level);
     if spec.arrangement == Arrangement::Stacked {
-        paint_stacked(ui, cx, ink, look, spec, area);
+        paint_stacked(ui, cx, icon_look, look, spec, area);
         return;
     }
-    let (text_look, icon_look) = ink;
-    let (text_color, icon_color, side) = (cx.resolve(&text_look.color), cx.resolve(&icon_look.color), icon_look.side);
+    let (text_color, icon_color, side) = (cx.resolve(&spec.text.color), cx.resolve(&icon_look.color), icon_look.side);
     let draw = ui.draw();
     let trail_side = look.arrow.unwrap_or(side);
-    let fixed = spec.icons_width(side, trail_side) + look.gap * spec.gaps() as f32;
+    let gap = look.gap(&cx.style.metrics());
+    let fixed = spec.icons_width(side, trail_side) + gap * spec.gaps() as f32;
     let run = spec.run().color(text_color);
-    let muted = cx.resolve(&look.muted);
+    let ink_of = |aside: Option<Aside<'_>>| aside.map_or(text_color, |aside| cx.resolve(aside.ink));
     let beside = spec.chord_run().and_then(|chord| {
         let label = draw.layout(&run, f32::INFINITY);
-        let chord = draw.layout(&chord.color(muted), f32::INFINITY);
-        chord_fits(label.size().x, chord.size().x, fixed, look.gap, area.width()).then_some((label, chord))
+        let chord = draw.layout(&chord.color(ink_of(spec.chord)), f32::INFINITY);
+        chord_fits(label.size().x, chord.size().x, fixed, gap, area.width()).then_some((label, chord))
     });
     let (text, chord) = match beside {
         Some((label, chord)) => (Some(label), Some(chord)),
         None if spec.label.is_empty() => (None, None),
         None => (Some(draw.layout(&run, (area.width() - fixed).max(0.0))), None),
     };
-    let detail = spec.detail_run().map(|detail| draw.layout(&detail.color(muted), area.width()));
+    let detail = spec.detail_run().map(|detail| draw.layout(&detail.color(ink_of(spec.detail.map(|(detail, _)| detail))), area.width()));
     let height = |layout: &Option<TextLayout>| layout.as_ref().map_or(0.0, |layout| layout.size().y);
-    let row = row_rect(area, height(&text).max(height(&chord)).max(side), detail.as_ref().map(|detail| detail.size().y), look.gap);
+    let row = row_rect(area, height(&text).max(height(&chord)).max(side), detail.as_ref().map(|detail| detail.size().y), gap);
     let rtl = cx.flow.is_rtl();
     let text_width = text.as_ref().map_or(0.0, |text| text.size().x);
-    let slots = slots(spec, (side, trail_side), look.gap, text_width, chord.as_ref().map(|chord| chord.size().x), row, rtl);
+    let slots = slots(spec, (side, trail_side), gap, text_width, chord.as_ref().map(|chord| chord.size().x), row, rtl);
     if let (Some(lead), Some(slot)) = (spec.lead, slots.lead)
         && !spec.loading
     {
@@ -814,10 +818,10 @@ pub(crate) fn paint<C: Component>(ui: &PaintUi<'_>, cx: &Cx<'_, C>, ink: (&TextL
     if let (Some(text), Some(slot)) = (&text, slots.text)
         && !(spec.loading && !spec.leads())
     {
-        draw.galley(pos2(slot.min.x, text_top(&draw, row, text)), text);
+        draw.galley(pos2(slot.min.x, text_top(&draw, row, text, spec.text.factor())), text);
     }
     if let (Some(chord), Some(slot)) = (&chord, slots.chord) {
-        draw.galley(pos2(slot.min.x, text_top(&draw, row, chord)), chord);
+        draw.galley(pos2(slot.min.x, text_top(&draw, row, chord, spec.text.factor())), chord);
     }
     if let (Some(trail), Some(slot)) = (spec.trail, slots.trail) {
         draw.icon(icon_at(slot, row, trail_side), &tinted(trail, icon_color));
@@ -826,24 +830,24 @@ pub(crate) fn paint<C: Component>(ui: &PaintUi<'_>, cx: &Cx<'_, C>, ink: (&TextL
         let width = detail.size().x;
         let (_, rest) = Flow::new(area, rtl).take_start(lead_offset(spec.align, (area.width() - width).max(0.0)));
         let (slot, _) = rest.take_start(width);
-        draw.galley(pos2(slot.min.x, row.max.y + look.gap), detail);
+        draw.galley(pos2(slot.min.x, row.max.y + gap), detail);
     }
 }
 
 /// Paints a stacked face in `area` (`stack`): the leading icon over the label's lines, the trailing icon after the
 /// last line. A loading face leaves the leading icon's slot (the label's, without an icon) to the spinner.
-fn paint_stacked<C: Component>(ui: &PaintUi<'_>, cx: &Cx<'_, C>, ink: (&TextLook, &IconLook), look: &FaceLook, spec: &FaceSpec<'_>, area: Rect) {
-    let (text_look, icon_look) = ink;
-    let (text_color, icon_color) = (cx.resolve(&text_look.color), cx.resolve(&icon_look.color));
+fn paint_stacked<C: Component>(ui: &PaintUi<'_>, cx: &Cx<'_, C>, icon_look: &IconLook, look: &FaceLook, spec: &FaceSpec<'_>, area: Rect) {
+    let (text_color, icon_color) = (cx.resolve(&spec.text.color), cx.resolve(&icon_look.color));
     let side = look.arrow.unwrap_or(icon_look.side);
+    let gap = look.gap(&cx.style.metrics());
     let draw = ui.draw();
     let lines = spec.lines(look.one_line);
     let colored: Vec<TextRun<'_>> = lines.into_iter().map(|run| run.color(text_color)).collect();
     let count = colored.len();
     let layouts: Vec<TextLayout> =
-        colored.iter().enumerate().map(|(i, run)| draw.layout(run, line_room(spec, i + 1 == count, area.width(), side, look.gap))).collect();
+        colored.iter().enumerate().map(|(i, run)| draw.layout(run, line_room(spec, i + 1 == count, area.width(), side, gap))).collect();
     let sizes: Vec<Vec2> = layouts.iter().map(TextLayout::size).collect();
-    let placed = stack(spec, (look.stacked_icon, side), look.gap, &sizes, area, cx.flow.is_rtl(), look.stacked_top);
+    let placed = stack(spec, (look.stacked_icon, side), gap, &sizes, area, cx.flow.is_rtl(), look.stacked_top);
     if let (Some(lead), Some(slot)) = (spec.lead, placed.lead)
         && !spec.loading
     {
@@ -861,11 +865,12 @@ fn paint_stacked<C: Component>(ui: &PaintUi<'_>, cx: &Cx<'_, C>, ink: (&TextLook
 
 /// A stacked face placed in `area` as `paint_stacked` places it, its lines laid out for `area`'s width.
 fn stacked_in<C: Component>(cx: &MeasureCx<'_, C>, spec: &FaceSpec<'_>, look: &FaceLook, side: f32, area: Rect, rtl: bool) -> Stack {
+    let gap = look.gap(&cx.style.metrics());
     let lines = spec.lines(look.one_line);
     let count = lines.len();
     let sizes: Vec<Vec2> =
-        lines.iter().enumerate().map(|(i, run)| cx.layout_at(run, line_room(spec, i + 1 == count, area.width(), side, look.gap)).size()).collect();
-    stack(spec, (look.stacked_icon, side), look.gap, &sizes, area, rtl, look.stacked_top)
+        lines.iter().enumerate().map(|(i, run)| cx.layout_at(run, line_room(spec, i + 1 == count, area.width(), side, gap)).size()).collect();
+    stack(spec, (look.stacked_icon, side), gap, &sizes, area, rtl, look.stacked_top)
 }
 
 /// Where a stacked split button's parts meet in `area`: halfway down the gap under the face's leading icon, so the
@@ -905,12 +910,12 @@ pub(super) fn spinner_rect<C: Component>(
 /// The slots of an inline face in `area` as `paint` places them, and the row of icons, label and chord they sit on:
 /// the chord beside the whole label when it fits, else the label laid out in the room the icons and gaps leave.
 fn inline_slots<C: Component>(cx: &MeasureCx<'_, C>, spec: &FaceSpec<'_>, look: &FaceLook, side: f32, area: Rect, rtl: bool) -> (Slots, Rect) {
-    let trail = look.arrow.unwrap_or(side);
-    let fixed = spec.icons_width(side, trail) + look.gap * spec.gaps() as f32;
+    let (trail, gap) = (look.arrow.unwrap_or(side), look.gap(&cx.style.metrics()));
+    let fixed = spec.icons_width(side, trail) + gap * spec.gaps() as f32;
     let beside = spec.chord_run().and_then(|chord| {
         let label = cx.layout_at(&spec.run(), f32::INFINITY).size();
         let chord = cx.layout_at(&chord, f32::INFINITY).size();
-        chord_fits(label.x, chord.x, fixed, look.gap, area.width()).then_some((label, chord))
+        chord_fits(label.x, chord.x, fixed, gap, area.width()).then_some((label, chord))
     });
     let (text, chord) = match beside {
         Some((label, chord)) => (label, Some(chord)),
@@ -918,8 +923,8 @@ fn inline_slots<C: Component>(cx: &MeasureCx<'_, C>, spec: &FaceSpec<'_>, look: 
         None => (cx.layout_at(&spec.run(), (area.width() - fixed).max(0.0)).size(), None),
     };
     let detail = spec.detail_run().map(|detail| cx.layout_at(&detail, area.width()).size().y);
-    let row = row_rect(area, text.y.max(chord.map_or(0.0, |chord| chord.y)).max(side), detail, look.gap);
-    (slots(spec, (side, trail), look.gap, text.x, chord.map(|chord| chord.x), row, rtl), row)
+    let row = row_rect(area, text.y.max(chord.map_or(0.0, |chord| chord.y)).max(side), detail, gap);
+    (slots(spec, (side, trail), gap, text.x, chord.map(|chord| chord.x), row, rtl), row)
 }
 
 /// The box of the face's leading part in `area`, as `paint` places it: the leading icon's square, or the picture's

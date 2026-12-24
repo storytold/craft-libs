@@ -97,3 +97,51 @@ pub struct ChipCorner {
     #[doc(hidden)]
     pub radius: f32,
 }
+
+#[derive(Clone, Debug, PartialEq, ComponentStyle)]
+#[style(variants = [Variant::PRIMARY], closed = "a full-window layer that draws nothing")]
+struct LayerStyle {
+    #[style(metrics)]
+    metrics: Metrics,
+}
+
+#[derive(Clone, Debug, PartialEq, ComponentStyle)]
+#[non_exhaustive]
+pub struct WellStyle {
+    #[style(metrics)]
+    pub metrics: Metrics,
+    #[style(closed = "a cache key of the picture, not a look")]
+    picture: u64,
+}
+
+mod testing {
+    /// The style of a component only the trials show.
+    #[derive(Clone, Debug, PartialEq, ComponentStyle)]
+    struct SampleStyle {
+        #[style(metrics)]
+        metrics: Metrics,
+    }
+}
+
+struct Face {
+    side: f32,
+}
+
+impl Component for Tag {
+    fn style(cx: &StyleCx<'_>, key: TagStyleKey) -> TagStyle {
+        let text = TextLook::new(key.role, cx.quiet_ink());
+        TagStyle { line: cx.tokens.typography.get(text.role).line_height, text }
+    }
+
+    fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
+        let button = DialogButton { role: self.role };
+        let look = button;
+        {
+            let look = &cx.style.text;
+            let _ = look.size(cx.sizes);
+        }
+        let _ = look.role;
+        let _ = self.lines.iter().map(|line| line.role).count();
+        cx.layout(&TextRun::new("a").look(&cx.style.text)).size() + rule(self.role)
+    }
+}

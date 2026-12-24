@@ -197,6 +197,8 @@ pub(super) struct BodyHooks<'b> {
     /// The container is given both axes in a finite room and is not a share of a scrolling view
     /// (`measure_open_room`): it takes its room whatever its content takes. A real pass takes it from its measuring run.
     takes_room: bool,
+    /// What an adjustment of the container's padding changes for the body, as this run measures it.
+    adjusted_pad: size::AdjustedPad,
     /// `pass_extent` took the `fixed_extent` shortcut without running `measured_extent` in this pass.
     fixed_shortcut: bool,
     /// The container is in a flow that leaves at least one axis unbounded, so its size there follows its content.
@@ -325,6 +327,7 @@ impl<'b> BodyHooks<'b> {
             window_from_content: false,
             given: (false, false),
             takes_room: false,
+            adjusted_pad: size::AdjustedPad::default(),
             fixed_shortcut: false,
             flow_unbounded: false,
             content_capped: false,

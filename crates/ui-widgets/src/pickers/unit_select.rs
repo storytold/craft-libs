@@ -19,12 +19,13 @@ pub(crate) mod stories;
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct UnitSelectStyle {
+    /// The gap between the field and the select, the padding around the two, and the least size.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
     /// The width of the number field; the select has the room after it.
-    number: f32,
+    pub number: f32,
     /// The width of the number field of a content-sized unit select: one number cell.
-    cell: f32,
+    pub cell: f32,
 }
 
 /// The output of a unit select: the number's edit, the unit's edit when a unit was picked, and the number field's
@@ -190,10 +191,10 @@ impl Component for UnitSelect<'_> {
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
         let group = cx.label();
-        let mut number = self.number(group.clone(), shown_of(cx.value()), None);
-        let mut select = sized(Select::new(self.select_name(&group), Bind::<UnitKind>::given(Mixed::Mixed), self.units), cx.resolved);
-        let number = cx.child("number", &mut number, Proposal::Ideal);
-        let select = cx.child("unit", &mut select, Proposal::Ideal);
+        let number = self.number(group.clone(), shown_of(cx.value()), None);
+        let select = sized(Select::new(self.select_name(&group), Bind::<UnitKind>::given(Mixed::Mixed), self.units), cx.resolved);
+        let number = cx.built_child("number", number, Proposal::Ideal);
+        let select = cx.built_child("unit", select, Proposal::Ideal);
         Vec2::new(number_width(cx.resolved, cx.style, self.cell_number) + cx.gap() + select.x, number.y.max(select.y))
     }
 
@@ -206,9 +207,9 @@ impl Component for UnitSelect<'_> {
     /// is adopted as the component's own.
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         let group = cx.label();
-        let (number_rect, select_rect) = arrange(cx.rect.size(), cx.style.metrics.gap, number_width(cx.resolved, cx.style, self.cell_number));
-        let flow = Flow::new(cx.rect, cx.flow.is_rtl());
-        let place = |logical: Rect| flow.to_physical(logical.translate(cx.rect.min.to_vec2()));
+        let (number_rect, select_rect) = arrange(cx.content_rect.size(), cx.style.metrics.gap, number_width(cx.resolved, cx.style, self.cell_number));
+        let flow = Flow::new(cx.content_rect, cx.flow.is_rtl());
+        let place = |logical: Rect| flow.to_physical(logical.translate(cx.content_rect.min.to_vec2()));
         let kind = match self.unit.reborrow().get() {
             Some(Mixed::Same(kind)) => Some(kind),
             _ => None,

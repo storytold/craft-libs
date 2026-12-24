@@ -13,7 +13,7 @@ use super::words::ListWords;
 use crate::contract::{Common, OpenChange, RowHeight, RowPressed, RowState, Show};
 use crate::primitives::{ContentPainterCx, HAlign, IconSpec, Span, TextRun, Wrap};
 use crate::runtime::env::Label;
-use crate::style::StyleColor;
+use crate::style::{StyleColor, TextLook};
 use craft_behavior::{ColumnKey, Cursor, PartRef};
 use craft_i18n::Word;
 use craft_theme::variant::Tone;
@@ -40,6 +40,7 @@ pub use placement::indent_steps;
 #[cfg(feature = "testing")]
 #[doc(hidden)]
 pub use placement::placement_under_fixed_sizes;
+pub(super) use placement::sub_row_indent;
 pub use placement::{TreeLeaves, tree_steps};
 pub(crate) use placement::{chip_column_width, chip_strip_width};
 pub use style::{ChosenOption, CommandHighlight, HoverTint, ListRowStyle, RowStyleCx, SelectedTint, ThumbRows, TreeIndent};
@@ -330,9 +331,10 @@ impl<'a> LeadColumn<'a> {
         self
     }
 
-    /// The role `widest` measures in: the mono role for a column with a time, else the row's lead role.
-    pub(super) fn widest_role(&self, lead_role: TypeRole) -> TypeRole {
-        if self.at_start { TypeRole::Mono } else { lead_role }
+    /// The look `widest` measures in, for lines set as `detail`: in the mono role for a column with a time, else in the
+    /// row's lead role.
+    pub(super) fn widest_look(&self, detail: &TextLook, lead_role: TypeRole) -> TextLook {
+        detail.in_role(if self.at_start { TypeRole::Mono } else { lead_role })
     }
 
     /// A line of text in the lead role.

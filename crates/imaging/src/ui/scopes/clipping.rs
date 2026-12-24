@@ -70,10 +70,20 @@ pub enum ClippingMode {
     HighlightChannels,
 }
 
-/// The data colours of the channels: `data.red`, `data.green`, `data.blue` and `data.scope`, as the style hooks read
-/// them from the tokens.
+/// The data colours of the channels, as the style hooks read them from the tokens: red, green, blue and alpha bytes, not
+/// premultiplied.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-struct ChannelInks([[u8; 4]; 4]);
+#[non_exhaustive]
+pub struct ChannelInks {
+    /// The red channel: `data.red`. Its alpha is not used.
+    pub red: [u8; 4],
+    /// The green channel: `data.green`. Its alpha is not used.
+    pub green: [u8; 4],
+    /// The blue channel: `data.blue`. Its alpha is not used.
+    pub blue: [u8; 4],
+    /// No channel: `data.scope`.
+    pub none: [u8; 4],
+}
 
 impl ClippingFrame {
     /// The clipped channels: `shadows` at 0, `highlights` at 1.
@@ -85,18 +95,18 @@ impl ClippingFrame {
 impl ChannelInks {
     fn new(cx: &StyleCx<'_>) -> Self {
         let data = &cx.tokens.color.data;
-        ChannelInks([data.red.0, data.green.0, data.blue.0, data.scope.0])
+        ChannelInks { red: data.red.0, green: data.green.0, blue: data.blue.0, none: data.scope.0 }
     }
 
     /// The colour of the channels in `mask`: `data.red`, `data.green` and `data.blue` added (saturating), `data.scope`
     /// for none (PhotoCraft's `histogram_color`).
     fn color(&self, mask: ChannelMask) -> Color32 {
         if mask.is_empty() {
-            let [r, g, b, a] = self.0[3];
+            let [r, g, b, a] = self.none;
             return Color32::from_rgba_unmultiplied(r, g, b, a);
         }
         let mut sum = [0u8; 3];
-        for (bit, [r, g, b, _]) in [ChannelMask::R, ChannelMask::G, ChannelMask::B].into_iter().zip(self.0) {
+        for (bit, [r, g, b, _]) in [ChannelMask::R, ChannelMask::G, ChannelMask::B].into_iter().zip([self.red, self.green, self.blue]) {
             if mask.contains(bit) {
                 for (total, part) in sum.iter_mut().zip([r, g, b]) {
                     *total = total.saturating_add(part);
@@ -111,16 +121,20 @@ impl ChannelInks {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct ClipWarningStyle {
+    /// The padding around the triangle's square and the least size.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
+    /// The focus ring.
     #[style(focus)]
-    focus: FocusLook,
-    inks: ChannelInks,
+    pub focus: FocusLook,
+    /// The triangle's fill by the channels that clip: the data colours, `data.scope` when none clips.
+    pub inks: ChannelInks,
     /// The triangle's outline while the warning is on.
-    on: StyleColor,
+    pub on: StyleColor,
     /// The triangle's outline while it is off.
-    off: StyleColor,
-    side: f32,
+    pub off: StyleColor,
+    /// The side of the button's square, in points: the triangle stands a sixth of it in from each edge.
+    pub side: f32,
 }
 
 /// One clipping warning button: a triangle filled with the data colour of the clipped channels (`data.scope` when none
@@ -152,14 +166,13 @@ impl Component for ClipWarning<'_> {
 
     fn style(cx: &StyleCx<'_>, _: ClipWarningStyleKey) -> ClipWarningStyle {
         let colors = &cx.tokens.color;
-        let side = cx.control().icon;
         ClipWarningStyle {
-            metrics: Metrics::new().min_size(Vec2::splat(side)),
+            metrics: Metrics::new(),
             focus: cx.focus_look(),
             inks: ChannelInks::new(cx),
             on: cx.color(colors.text.normal),
             off: cx.color(colors.text.faint),
-            side,
+            side: cx.control().icon,
         }
     }
 
@@ -184,7 +197,7 @@ impl Component for ClipWarning<'_> {
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         let inset = cx.style.side * INSET_SHARE;
-        let triangle = cx.rect.shrink(inset);
+        let triangle = cx.content_rect.shrink(inset);
         let shape = PaintShape::Polygon(vec![pos2(triangle.center().x, triangle.top()), triangle.left_bottom(), triangle.right_bottom()]);
         let on = cx.value().copied().unwrap_or(false);
         let draw = ui.draw();
@@ -203,9 +216,12 @@ impl Component for ClipWarning<'_> {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct ClippingOverlayStyle {
+    /// The padding and the least size.
     #[style(metrics)]
+    #[style(closed = "it is shown at the canvas's rect and paints in document units, whatever the padding and the least size say")]
     metrics: Metrics,
-    inks: ChannelInks,
+    /// The colour drawn over a pixel by its channels: `data.red`, `data.green` and `data.blue` added, `data.scope` for none.
+    pub inks: ChannelInks,
 }
 
 /// The clipping overlay over a preview, a canvas control: one texture of the mask's size, nearest-sampled, drawn over

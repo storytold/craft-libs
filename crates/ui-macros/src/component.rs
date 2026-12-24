@@ -2,10 +2,11 @@
 
 use crate::util::{named_fields, ui_crate};
 use proc_macro2::TokenStream;
-use quote::{format_ident, quote};
+use quote::{ToTokens as _, format_ident, quote};
 use syn::parse::{Parse, ParseStream, Parser};
 use syn::punctuated::Punctuated;
 use syn::visit::Visit;
+use syn::visit_mut::VisitMut;
 use syn::{Attribute, DeriveInput, Field, GenericParam, Generics, Ident, Lifetime, LitStr, Meta, Token, Type};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -567,6 +568,19 @@ pub(crate) fn derive(input: TokenStream) -> syn::Result<TokenStream> {
             }
         }
     });
+    let changeable = changeable(&k, ident, &input.generics);
+    let changed = quote! {
+        fn changed(self, change: &dyn ::core::any::Any, cx: &#k::contract::ChangeCx<'_>) -> Self {
+            match change.downcast_ref::<<Self as #k::contract::Changeable>::Change>() {
+                ::core::option::Option::Some(change) => change(self, cx),
+                ::core::option::Option::None => self,
+            }
+        }
+
+        fn takes_change(change: &dyn ::core::any::Any) -> bool {
+            change.is::<<Self as #k::contract::Changeable>::Change>()
+        }
+    };
     let registration = if options.unregistered {
         let declared = &options.declared;
         if !declared.exempt.is_empty() || declared.sample.is_some() || !options.probe.is_empty() {
@@ -597,13 +611,72 @@ pub(crate) fn derive(input: TokenStream) -> syn::Result<TokenStream> {
                 #common_mut
             }
             #set_sizing
+            #changed
         }
+        #changeable
         #has_props
         #content_painter
         #canvas_control
         #widget
         #registration
     })
+}
+
+/// `Changeable` for the component: a function over every lifetime of the type, so one function serves a component that
+/// borrows from any caller.
+fn changeable(k: &TokenStream, ident: &Ident, generics: &Generics) -> TokenStream {
+    let (impl_generics, type_generics, where_clause) = generics.split_for_impl();
+    let lifetimes: Vec<Lifetime> =
+        generics.lifetimes().enumerate().map(|(i, _)| Lifetime::new(&format!("'__change{i}"), proc_macro2::Span::call_site())).collect();
+    let rest = generics.params.iter().filter_map(|param| match param {
+        GenericParam::Type(param) => Some(&param.ident),
+        GenericParam::Const(param) => Some(&param.ident),
+        GenericParam::Lifetime(_) => None,
+    });
+    let arguments: Vec<TokenStream> = lifetimes.iter().map(|lifetime| quote!(#lifetime)).chain(rest.map(|name| quote!(#name))).collect();
+    let ty = if arguments.is_empty() { quote!(#ident) } else { quote!(#ident<#(#arguments),*>) };
+    let function = quote!(for<#(#lifetimes),*> fn(#ty, &#k::contract::ChangeCx<'_>) -> #ty);
+    // The constructor is on the type itself: its parameter names the function type, so a closure needs no types.
+    let mut owned = generics.clone();
+    owned.params = owned.params.into_iter().filter(|param| !matches!(param, GenericParam::Lifetime(_))).collect();
+    // A bound may name a lifetime of the type (`T: 'a`), which is `'static` here.
+    Owned(generics.lifetimes().map(|param| param.lifetime.ident.clone()).collect()).visit_generics_mut(&mut owned);
+    let (owned_generics, _, owned_where) = owned.split_for_impl();
+    let own: Vec<TokenStream> = generics
+        .params
+        .iter()
+        .map(|param| match param {
+            GenericParam::Lifetime(_) => quote!('static),
+            GenericParam::Type(param) => param.ident.to_token_stream(),
+            GenericParam::Const(param) => param.ident.to_token_stream(),
+        })
+        .collect();
+    let own = if own.is_empty() { quote!(#ident) } else { quote!(#ident<#(#own),*>) };
+    quote! {
+        impl #owned_generics #own #owned_where {
+            /// A `Change` an app makes to every one of these in a scope, those other components build inside included.
+            /// `id` is `"app.name"`.
+            #[allow(dead_code)]
+            pub const fn change(id: &'static str, change: #function) -> #k::contract::Change<Self> {
+                #k::contract::Change::new(id, change)
+            }
+        }
+
+        impl #impl_generics #k::contract::Changeable for #ident #type_generics #where_clause {
+            type Change = #function;
+        }
+    }
+}
+
+/// Turns the lifetimes of these names into `'static`.
+struct Owned(Vec<Ident>);
+
+impl VisitMut for Owned {
+    fn visit_lifetime_mut(&mut self, lifetime: &mut Lifetime) {
+        if self.0.contains(&lifetime.ident) {
+            *lifetime = Lifetime::new("'static", lifetime.span());
+        }
+    }
 }
 
 /// `register_contract!(Type, ..; options)`: the registration of an `impl Component` written without the derive.

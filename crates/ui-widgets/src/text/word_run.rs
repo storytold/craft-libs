@@ -91,26 +91,27 @@ pub struct RunWord<K> {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct WordRunStyle {
-    /// The run's metrics; words on a line sit the font's own space apart.
+    /// The padding around the run, and the least size; words on a line sit the font's own space apart.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
+    /// The focus ring.
     #[style(focus)]
-    focus: FocusLook,
-    /// A word's text.
+    pub focus: FocusLook,
+    /// A word's text. The words sit a space of it apart.
     #[style(text)]
-    text: TextLook,
-    /// A struck word's text and its line.
+    pub text: TextLook,
+    /// The ink of a struck word and its line.
     #[style(text)]
-    faint: TextLook,
-    /// The current word's text.
+    pub faint: TextLook,
+    /// The ink of the current word.
     #[style(text)]
-    accent: TextLook,
+    pub accent: TextLook,
     /// The fill under a word.
-    fill: Stateful<StyleColor>,
+    pub fill: Stateful<StyleColor>,
     /// The fill beneath a search match.
-    match_fill: StyleColor,
+    pub match_fill: StyleColor,
     /// The corners of a word's fill.
-    radius: CornerRadius,
+    pub radius: CornerRadius,
 }
 
 /// A wrapping run of pickable words in one Tab stop: the arrows move focus over the words in reading order, Home and
@@ -175,8 +176,19 @@ impl<K: Value> Outcome for WordRunOutput<K> {
     }
 }
 
-/// The text of `word` in `role`, underlined or struck through as the word's state says.
-fn word_text<K>(word: &RunWord<K>, role: TypeRole) -> TextRun<'_> {
+/// The look of `word` in a run whose current word is `current`: a struck word's faint, unless it is the current one.
+fn look_of<'s, K: PartialEq>(style: &'s WordRunStyle, word: &RunWord<K>, current: Option<&K>) -> &'s TextLook {
+    if current == Some(&word.key) {
+        &style.accent
+    } else if word.state == WordState::Struck {
+        &style.faint
+    } else {
+        &style.text
+    }
+}
+
+/// The text of `word` in `look`, underlined or struck through as the word's state says.
+fn word_text<'w, K>(word: &'w RunWord<K>, look: &TextLook) -> TextRun<'w> {
     let span = Span::new(word.text.as_str());
     let span = match word.state {
         WordState::Underlined => span.underline(),
@@ -184,7 +196,7 @@ fn word_text<K>(word: &RunWord<K>, role: TypeRole) -> TextRun<'_> {
         WordState::Match => span,
         _ => span,
     };
-    TextRun::spans(vec![span]).role(role)
+    TextRun::spans(vec![span]).look(look)
 }
 
 /// The position of the picked word, when `selected` names one of `words`.
@@ -276,15 +288,15 @@ impl Arranged {
     }
 }
 
-/// Measures `words` in the run's role and flows them into `room`, a space of the role's font apart, as text sets its
-/// words. At the least proposal the room is the widest word, so each word keeps its whole text.
-fn arrange<K: Value + Ord + std::fmt::Display>(cx: &MeasureCx<'_, WordRun<'_, K>>, words: &[RunWord<K>], room: f32) -> Arranged {
-    let role = cx.style.text.role;
-    let sizes: Vec<Vec2> = words.iter().map(|word| cx.layout_at(&word_text(word, role), f32::INFINITY).size()).collect();
+/// Measures `words` in the looks they show in (`look_of`) and flows them into `room`, a space of the run's text apart,
+/// as text sets its words. At the least proposal the room is the widest word, so each word keeps its whole text.
+fn arrange<K: Value + Ord + std::fmt::Display>(cx: &MeasureCx<'_, WordRun<'_, K>>, words: &[RunWord<K>], current: Option<&K>, room: f32) -> Arranged {
+    let look = &cx.style.text;
+    let sizes: Vec<Vec2> = words.iter().map(|word| cx.layout_at(&word_text(word, look_of(cx.style, word, current)), f32::INFINITY).size()).collect();
     let wants: Vec<f32> = sizes.iter().map(|size| size.x).collect();
-    let one = cx.layout_at(&TextRun::new("x").role(role), f32::INFINITY).size();
+    let one = cx.layout_at(&TextRun::new("x").look(look), f32::INFINITY).size();
     // The space's own advance: a lone or trailing space may be laid out as nothing, so it is read between two letters.
-    let space = (cx.layout_at(&TextRun::new("x x").role(role), f32::INFINITY).size().x - 2.0 * one.x).max(0.0);
+    let space = (cx.layout_at(&TextRun::new("x x").look(look), f32::INFINITY).size().x - 2.0 * one.x).max(0.0);
     let line = sizes.iter().map(|size| size.y).fold(one.y, f32::max);
     let room = if cx.proposal == Proposal::Min { wants.iter().copied().fold(0.0, f32::max).min(room) } else { room };
     Arranged { placement: place(&wants, room, space), wants, line }
@@ -343,14 +355,14 @@ impl<K: Value + Ord + std::fmt::Display + 'static> Component for WordRun<'_, K> 
 
     /// The lines the words take in the column's room; the framework reuses the measure while its inputs hold.
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
-        arrange(cx, self.words, cx.column_room().unwrap_or(f32::INFINITY)).size()
+        arrange(cx, self.words, self.current.as_ref(), cx.column_room().unwrap_or(f32::INFINITY)).size()
     }
 
     /// A focusable part per word, one roving group, entered on the picked word or the first. A word cut to its line
     /// shows its whole text as its tooltip.
     fn parts(&mut self, _: Rect, cx: &mut PartsCx<'_, Self>) {
         let content = cx.content_rect;
-        let arranged = arrange(cx, self.words, content.width());
+        let arranged = arrange(cx, self.words, self.current.as_ref(), content.width());
         let rtl = cx.flow.is_rtl();
         let range = cx.value().and_then(Option::as_ref).cloned();
         let lead = lead(self.words, cx.value());
@@ -452,16 +464,9 @@ impl<K: Value + Ord + std::fmt::Display + 'static> Component for WordRun<'_, K> 
                 draw.fill(&PaintShape::Rect(rect, style.radius), style.match_fill);
             }
             draw.fill(&PaintShape::Rect(rect, style.radius), cx.resolve_part(part, &style.fill));
-            let struck = word.state == WordState::Struck;
-            let look = if self.current.as_ref() == Some(&word.key) {
-                &style.accent
-            } else if struck {
-                &style.faint
-            } else {
-                &style.text
-            };
+            let look = look_of(style, word, self.current.as_ref());
             let color = cx.resolve_part(part, &look.color);
-            let run = word_text(word, look.role).color(color).elide();
+            let run = word_text(word, look).color(color).elide();
             draw.text(rect, &run);
         }
     }

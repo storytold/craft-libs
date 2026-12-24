@@ -37,18 +37,20 @@ const PRODUCTIVITY_GAP_RATIO: f32 = 1.5;
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct PageMetricsStyle {
+    /// The padding and the least size.
     #[style(metrics)]
+    #[style(closed = "it is shown at no size: the page view reads its spacing alone")]
     metrics: Metrics,
     /// Between pages, and between rows.
-    gap: f32,
+    pub gap: f32,
     /// Above the first and below the last row.
-    margin: f32,
+    pub margin: f32,
     /// Kept clear at each side.
-    side: f32,
+    pub side: f32,
     /// What Hide White Space leaves above and below a page's text area, at 100 % zoom.
-    white_space_pad: f32,
-    /// The seam Hide White Space draws between pages.
-    seam: f32,
+    pub white_space_pad: f32,
+    /// The seam Hide White Space leaves between pages.
+    pub seam: f32,
 }
 
 /// What the metrics report: the spacing the layout uses.
@@ -150,6 +152,7 @@ impl Component for PageMetrics {
 /// The style of the page pictures: they paint the pictures the source renders and nothing of their own.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
+#[style(closed = "the pictures are painted on their page frames, whatever the style says")]
 pub struct PagePicturesStyle {
     #[style(metrics)]
     metrics: Metrics,

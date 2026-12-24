@@ -2,7 +2,7 @@
 
 use super::{BUTTON, NavColumn, NavColumnButton, NavColumnOutput};
 use crate::canvas::testing::canvas_story::on_canvas;
-use crate::contract::Show as _;
+use crate::contract::{Props as _, Show as _};
 use crate::runtime::env::Env;
 use crate::testing::{Drive, Fixture, Grip, StoryData, StoryOutput, story};
 use craft_behavior::{IconId, Proposal};
@@ -38,7 +38,7 @@ fn two() -> Vec<NavColumnButton> {
 fn show_column(ui: &mut Ui, area: Rect, buttons: &[NavColumnButton]) -> NavColumnOutput {
     let env = Env::of(ui);
     let inset = env.tokens.space.gap.section;
-    let mut column = NavColumn::new("Navigation", buttons);
+    let mut column = NavColumn::new("Navigation", buttons).with_changes(ui);
     let size = column.measure_in(ui, Proposal::Ideal);
     let x = if env.direction.is_rtl() { area.left() + inset } else { area.right() - inset - size.x };
     column.show_at(ui, Rect::from_min_size(egui::pos2(x, area.top() + inset), size))

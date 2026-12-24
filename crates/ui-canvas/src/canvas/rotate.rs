@@ -11,7 +11,7 @@ use crate::contract::{
 use crate::primitives::{Draw, PaintShape, StrokeWidth};
 use crate::runtime::env::{Env, Label};
 use crate::runtime::focus::KeyUse;
-use crate::style::{ComponentStyle, DataColor, StyleColor, StyleCx};
+use crate::style::{ComponentStyle, DataColor, StyleColor, StyleCx, resolve_style};
 use craft_behavior::geometry::crop::{normalized_angle, snap_angle};
 use craft_behavior::{CancelReason, CanvasView, CursorIcon, HitLevel, HitPriority, HitShape, Metrics, PartKey, PressPhase, Sense};
 use egui::{Align2, Pos2, Rect, Response, Ui, Vec2};
@@ -72,13 +72,20 @@ const NEEDLE_REACH: f32 = 0.64;
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct RotateViewStyle {
+    /// Padding, the least size and the gap between parts.
     #[style(metrics)]
+    #[style(closed = "the compass is as large as `side`")]
     metrics: Metrics,
-    side: f32,
-    face: StyleColor,
-    rim: StyleColor,
-    needle: StyleColor,
-    focus: StyleColor,
+    /// The side of the drawn mark, in points.
+    pub side: f32,
+    /// The fill of the compass's disc: `overlay.handle_fill`.
+    pub face: StyleColor,
+    /// The disc's outline: `overlay.handle_stroke`.
+    pub rim: StyleColor,
+    /// The needle from the centre that points at the view's rotation: `overlay.line`.
+    pub needle: StyleColor,
+    /// The focus ring.
+    pub focus: StyleColor,
 }
 
 /// What the compass did this pass.
@@ -132,14 +139,16 @@ impl<'a> RotateView<'a> {
         rotation.is_finite() && rotation.abs() > VISIBLE_DEG
     }
 
-    /// The compass' rect in the top corner of `canvas` where the reading direction ends, a medium thumbnail side
-    /// across (`size.thumb.md`, as the old `compass_rect`), inset from the canvas edges by the stack gap. A canvas that
+    /// The compass' rect in the top corner of `canvas` where the reading direction ends, as large as the compass's style
+    /// makes it (`size.thumb.md`) in the scope of `ui`, inset from the canvas edges by the stack gap. A canvas that
     /// shows scroll bars passes [`CanvasScrollbars::clear_of`](super::CanvasScrollbars::clear_of) its rect, so the
     /// vertical bar does not cover the compass.
     pub fn compass_rect(ui: &Ui, canvas: Rect) -> Rect {
         let env = Env::of(ui);
         let corner = if env.direction.is_rtl() { Align2::LEFT_TOP } else { Align2::RIGHT_TOP };
-        corner.align_size_within_rect(Vec2::splat(env.tokens.size.thumb.md), canvas.shrink(env.tokens.space.gap.stack))
+        let cx = StyleCx::of_env(ui.ctx(), &env);
+        let side = resolve_style(&cx, RotateViewStyleKey, ui.ctx(), RotateView::style).side;
+        corner.align_size_within_rect(Vec2::splat(side), canvas.shrink(env.tokens.space.gap.stack))
     }
 }
 
@@ -161,7 +170,7 @@ impl Component for RotateView<'_> {
     fn style(cx: &StyleCx<'_>, _: RotateViewStyleKey) -> RotateViewStyle {
         let (colors, side) = (&cx.tokens.color, cx.tokens.size.thumb.md);
         RotateViewStyle {
-            metrics: Metrics::new().min_size(Vec2::splat(side)),
+            metrics: Metrics::new(),
             side,
             face: cx.color(colors.overlay.handle_fill),
             rim: cx.color(colors.overlay.handle_stroke),

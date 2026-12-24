@@ -369,8 +369,10 @@ fn snapped_cell(view: &CanvasView, cell: DocRect, pixels_per_point: f32) -> Opti
 
 /// The style of the pixel cell.
 #[derive(Clone, Debug, Default, PartialEq, ComponentStyle)]
+#[style(closed = "the cell is a pixel of the document, outlined where the view puts it")]
 #[non_exhaustive]
 pub struct TipCellStyle {
+    /// Padding, the least size and the gap between parts.
     #[style(metrics)]
     metrics: Metrics,
 }

@@ -13,7 +13,7 @@ use craft_ui::contract::{
     Access, Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, Focus as _, MeasureCx, Name, Outcome, PaintUi, PartsCx, Pointer as _,
     Props as _, Remember as _, Role, Styled as _, WordSetCx as _,
 };
-use craft_ui::primitives::{Handle, PaintShape, StrokeWidth};
+use craft_ui::primitives::{DataWidth, Handle, PaintShape, StrokeWidth};
 use craft_ui::runtime::env::Label;
 use craft_ui::runtime::focus::{FocusShape, KeyUse};
 use craft_ui::style::{ComponentStyle, HandleLook, StyleColor, StyleCx};
@@ -109,13 +109,19 @@ pub enum PathGrab {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct PathTextMarkersStyle {
+    /// The padding and the least size.
     #[style(metrics)]
+    #[style(closed = "it is shown at the canvas's rect and paints in document units, whatever the padding and the least size say")]
     metrics: Metrics,
-    handle: HandleLook,
-    line: StyleColor,
-    halo: StyleColor,
-    /// The hit radius of a mark.
-    hit: f32,
+    /// The round end mark with its overflow plus; its side also sizes the start mark's cross, whose colours are `line`
+    /// and `halo`.
+    pub handle: HandleLook,
+    /// The start mark's cross: `overlay.line`.
+    pub line: StyleColor,
+    /// The wider stroke under the start mark's cross: `overlay.halo`.
+    pub halo: StyleColor,
+    /// The hit radius of a mark: change it with `handle`.
+    pub hit: f32,
 }
 
 /// The press the markers are dragging with, kept from the press to its release.
@@ -513,7 +519,7 @@ impl Component for PathTextMarkers<'_> {
         if let Some((at, _)) = self.screen_at(&space.view, range.end, range.flip) {
             let circle = PaintShape::Circle(at, radius);
             draw.fill(&circle, cx.resolve_part(MARK.at(1), &look.fill));
-            draw.stroke(&circle, StrokeWidth::Thin, look.stroke);
+            draw.stroke(&circle, DataWidth::points(look.stroke_width), look.stroke);
             if self.overflow {
                 Handle::plus(&draw, look, at, look.side);
             }

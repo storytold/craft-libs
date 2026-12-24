@@ -3,7 +3,7 @@
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
 
-use super::adorn::{self, Adornment};
+use super::adorn::{self, Adornment, FieldLine};
 use super::{FieldStyle, completions, lines_inset, text_part, words};
 use crate::contract::{
     Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, Focus as _, MeasureCx, OverlayUi, PaintUi, PartsCx, Pointer as _, Props as _,
@@ -11,8 +11,8 @@ use crate::contract::{
 };
 use crate::primitives::{Completer, IconSpec, LineBreaks, SubmitKey, TabKey, TextOptions, TextRun, Wrap};
 use crate::runtime::env::{EnvView, Label, Message};
-use crate::style::{FieldLook, Span, TypeRole};
-use craft_behavior::{Codec, EditEvent, Granularity, IconId, Insets, Intent, Mixed, PartKey, PlainText, Proposal, Sense};
+use crate::style::{FieldLook, Span, TextLook, TypeRole};
+use craft_behavior::{Codec, EditEvent, Granularity, IconId, Intent, Mixed, PartKey, PlainText, Proposal, Sense};
 use egui::{Id, Rect, Vec2};
 use smallvec::SmallVec;
 use std::borrow::Cow;
@@ -513,11 +513,24 @@ impl<C: Codec + Clone + 'static> TextField<'_, C> {
 }
 
 impl<C: Codec + Clone + 'static> TextField<'_, C> {
-    /// `text` as the field draws it: in its role, in the monospace face for a [`mono`](Self::mono) field, which a mono
-    /// run sets at its role's size.
-    fn run<'t>(&self, text: impl Into<Cow<'t, str>>) -> TextRun<'t> {
+    /// Sets the text part in the style's text look, and the leading adornments with it: those of a compact field in the
+    /// text's role and size, whichever of `prefix` and `compact` came first, the others in the role they were given.
+    fn settle_look(&mut self, look: &TextLook, tokens: &crate::style::UiTokens) {
+        self.options.set_look(look);
+        self.mono_scale = self.compact_mono(tokens).map_or(1.0, |(_, scale)| scale);
+        let (role, compact, scale, given) = (self.options.role, self.compact, self.mono_scale, self.size_role);
+        self.leading = std::mem::take(&mut self.leading)
+            .into_iter()
+            .map(|a| if compact { a.in_role(role).scaled(scale) } else { a })
+            .map(|a| a.set_in(look, given))
+            .collect();
+    }
+
+    /// `text` as the field draws it: in its look but as written, in the monospace face for a [`mono`](Self::mono) field,
+    /// which a mono run sets at its role's size.
+    fn run<'t>(&self, look: &TextLook, text: impl Into<Cow<'t, str>>) -> TextRun<'t> {
         let run = if self.options.mono { TextRun::spans(vec![Span::new(text).mono()]).size_scale(self.mono_scale) } else { TextRun::new(text) };
-        run.role(self.options.role)
+        run.look(&look.as_written())
     }
 
     /// The size a compact monospace field draws its text at, in points, and its ratio to the monospace role's size: the
@@ -543,16 +556,9 @@ impl<C: Codec + Clone + 'static> TextField<'_, C> {
         (drawn.is_finite() && mono.is_finite() && drawn > 0.0 && mono > 0.0).then_some((drawn, drawn / mono))
     }
 
-    /// The leading adornments of a compact field set in the field's role and size, whichever of `prefix` and `compact`
-    /// came first; the others as they are. Needs `mono_scale` set.
-    fn leading_in_role(&mut self) -> Vec<Adornment> {
-        let (role, compact, scale) = (self.options.role, self.compact, self.mono_scale);
-        std::mem::take(&mut self.leading).into_iter().map(|a| if compact { a.in_role(role).scaled(scale) } else { a }).collect()
-    }
-
     /// The height of one line of the editor's text.
     fn line(&self, cx: &MeasureCx<'_, Self>) -> f32 {
-        cx.layout(&self.run("M")).size().y
+        cx.layout(&self.run(&cx.style.text, "M")).size().y
     }
 }
 
@@ -567,12 +573,14 @@ impl<C: Codec + Clone + 'static> Component for TextField<'_, C> {
     /// at the size drawn (the text role's, for a monospace face) with a pixel of slack.
     fn style(cx: &crate::style::StyleCx<'_>, key: TextFieldStyleKey<C>) -> FieldStyle {
         let mut style = FieldStyle::at(cx);
+        style.text.role = key.size_role;
         if key.compact {
             // The floor is the compact field's own (its padding and an icon), not `size.length.short`, which
             // `held_at` would floor a narrow `width_chars` at.
             let side = cx.tokens.space.gap.tight;
             let least = 2.0 * side + cx.control().icon;
-            style.metrics = style.metrics.padding(Insets::horizontal(side)).least_width(least);
+            style = style.padded(side);
+            style.metrics = style.metrics.least_width(least);
             style.metrics = style.metrics.min_size(Vec2::new(0.0, style.metrics.min_size.y));
         }
         if let Some(chars) = key.width_chars {
@@ -605,7 +613,7 @@ impl<C: Codec + Clone + 'static> Component for TextField<'_, C> {
     /// face the text is drawn in (the monospace face of a [`mono`](Self::mono) field), so a content-sized field shows
     /// all of it; the placeholder, which the editor draws in the proportional face, is measured in the field's role.
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
-        self.mono_scale = self.compact_mono(cx.tokens).map_or(1.0, |(_, scale)| scale);
+        self.settle_look(&cx.style.text, cx.tokens);
         if let Some(settle) = self.settle {
             settle(&mut self.codec, &cx.env);
         }
@@ -614,14 +622,15 @@ impl<C: Codec + Clone + 'static> Component for TextField<'_, C> {
             None => Cow::Borrowed(""),
         };
         let run = if sample.is_empty() {
-            TextRun::new(self.options.placeholder.as_ref().map_or("", Label::as_str)).role(self.options.role)
+            TextRun::new(self.options.placeholder.as_ref().map_or("", Label::as_str)).look(&cx.style.text)
         } else {
-            self.run(sample.as_ref())
+            self.run(&cx.style.text, sample.as_ref())
         };
         let mut size = cx.field_text(&run);
         let clear = (self.search && self.clear_button).then(|| Self::clear_name(&cx.words::<words::TextWords>()));
-        self.leading = self.leading_in_role().into_iter().map(|a| a.measured(cx)).collect();
-        let reserve = adorn::reserve(cx.style, &self.leading, &self.trailing(clear, cx.env.get()));
+        self.leading = std::mem::take(&mut self.leading).into_iter().map(|a| a.measured(cx)).collect();
+        let trailing = self.trailing(clear, cx.env.get());
+        let reserve = adorn::reserve(cx.style, &self.leading, &trailing);
         // A multi-line field takes the height of its lines, and grows past them with longer text, as the editor does, up
         // to `max_lines`; past that its text scrolls inside it (the text part is its scroll owner). The rows are the
         // field's own text wrapped as the editor wraps it, not the codec's width sample, which a plain field leaves
@@ -641,13 +650,14 @@ impl<C: Codec + Clone + 'static> Component for TextField<'_, C> {
                 _ => None,
             };
             let wrap_at = offered.map_or(f32::INFINITY, |width| (width - reserve).max(0.0));
-            let tall = cx.layout_at(&self.run(shown).wrap(Wrap::Wrap), wrap_at).size().y;
+            let tall = cx.layout_at(&self.run(&cx.style.text, shown).wrap(Wrap::Wrap), wrap_at).size().y;
             let rows = if line > 0.0 { (tall / line).round() as usize } else { 1 };
             size.y = size.y.max(height(lines.max(rows)));
             if let Some(most) = self.options.max_lines {
                 size.y = size.y.min(height(most.max(lines)));
             }
         }
+        size.y = size.y.max(adorn::adorned_height(cx.style, &self.leading, &trailing));
         // At its least a field shows a short part of its text and scrolls the rest.
         if cx.proposal == Proposal::Min {
             size.x = 0.0;
@@ -659,7 +669,7 @@ impl<C: Codec + Clone + 'static> Component for TextField<'_, C> {
             && cx.proposal != Proposal::Min
             && cx.resolved.sizing() != Some(Sizing::Content)
         {
-            let digit = cx.layout(&self.run("0")).size().x;
+            let digit = cx.layout(&self.run(&cx.style.text, "0")).size().x;
             let mut held = Self::compact_chars_width(chars, digit, 0.0);
             // `cx.room` is the content's, the padding already off it.
             if let Some(room) = cx.room.filter(|room| room.is_finite()) {
@@ -668,6 +678,15 @@ impl<C: Codec + Clone + 'static> Component for TextField<'_, C> {
             size.x = size.x.max(held);
         }
         size.x += reserve;
+        // The width of a `width_chars` field has the tokens' padding in it; more of it comes on top, so the characters stay
+        // whole.
+        if self.width_chars.is_some() && !self.compact && cx.proposal != Proposal::Min && cx.resolved.sizing() != Some(Sizing::Content) {
+            let (metrics, (start, end)) = (&cx.style.metrics, FieldLine::of(cx.style).own_padding());
+            if metrics.padding.start + metrics.padding.end > start + end {
+                let held = metrics.ideal_width - start - end;
+                size.x = size.x.max(cx.room.map_or(held, |room| held.min(room)));
+            }
+        }
         // Short text keeps a field at `size.length.short`, so a column of fields ends at one edge; a content-sized field
         // takes its text and adornments only, as a content-sized number field does.
         // A compact field has no such floor: its width is its own, as narrow as `width_chars` asks.
@@ -697,8 +716,8 @@ impl<C: Codec + Clone + 'static> Component for TextField<'_, C> {
         let value = cx.value();
         let clear = self.clear_shown(value).then(|| Self::clear_name(&cx.words::<words::TextWords>()));
         let trailing = self.trailing(clear, cx.env.get());
-        self.mono_scale = self.compact_mono(cx.tokens).map_or(1.0, |(_, scale)| scale);
-        self.leading = self.leading_in_role().into_iter().map(|a| a.measured(cx)).collect();
+        self.settle_look(&cx.style.text, cx.tokens);
+        self.leading = std::mem::take(&mut self.leading).into_iter().map(|a| a.measured(cx)).collect();
         let mut placed = adorn::place(cx.content_rect, cx.style, &self.leading, &trailing, cx.flow.is_rtl());
         for (adornment, rect) in trailing.iter().zip(&placed.trailing) {
             if adornment.part() == Some(CLEAR) {
@@ -778,7 +797,7 @@ impl<C: Codec + Clone + 'static> Component for TextField<'_, C> {
         let placed = adorn::place(cx.content_rect, cx.style, &self.leading, &trailing, cx.flow.is_rtl());
         let color = cx.resolve(&cx.style.glyph.color);
         for (adornment, rect) in self.leading.iter().chain(&trailing).zip(placed.leading.iter().chain(&placed.trailing)) {
-            adornment.paint(ui, *rect, color, self.options.role);
+            adornment.paint_at(ui, *rect, color, self.options.role, self.options.scale);
         }
     }
 
