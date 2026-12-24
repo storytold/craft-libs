@@ -15,6 +15,21 @@ All crates share the workspace version. See [the versioning policy](docs/version
   Affected app: SoundCraft (the literal in `window_view`, `crates/ui-egui/src/panels/plugins.rs`). There is no additive
   form: the file is this struct's serde form.
 
+### craft-draw, craft-ui-widgets: the transform fields can step by their unit, and a step no longer stalls
+
+- `TransformFields::length_steps` sets what an arrow key, a wheel notch or a scrubbed point changes X, Y and a length W
+  or H by, for each field's own unit. With `UnitKind::step`, a field in centimeters moves by 0.1 cm and one in
+  millimeters by 1 mm. Without it the fields move by one whole unit, as before.
+- An arrow key moves a field whose value lies just below or above the next step. X at 100.7 pixels, shown as 101, used
+  to stay there however often Up was pressed. A side too thin to show still takes no such step.
+- Up and Down that arrive in one frame both apply, so the field ends where it began. An arrow key that takes a running
+  wheel turn back to the value it began from applies too.
+- A wheel turn that begins in the frame another one ends, or in the frame of an arrow key, is no longer canceled.
+- A W or H left at 0 takes the next value, stepped, typed or dragged. The box used to stay collapsed.
+  It also opens after the app moved it or an undo made it flat again.
+- `NumberOutput::stepped` reports that a key, a step button or an assistive step ran in the pass and that no value was
+  set whole after it.
+
 ### craft-ui-contract, craft-behavior: the mouse pointer no longer covers a tooltip
 
 - A tooltip opened by a hover stands clear of the mouse pointer: under the pointer's picture, or over the control when
@@ -29,6 +44,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
   Its body is offered the room past that rect.
 - `overlay::Placement` also holds the `size` the overlay was given and the `anchor` it hangs from, which reaches out to
   the avoided rect when the overlay stands off it.
+
+### craft-ui-contract, craft-window: a bar clears the macOS window buttons at every interface zoom
+
+- `WindowHost::frame`, `WindowHost::lights_room` and `WindowInfo::insets` give the place of the macOS window buttons in
+  the interface's points at its current zoom. The zoom does not scale the buttons, so below a zoom of 1 the first
+  control or document tab of a title bar lay under them, and above it the bar left too much room. An app that divided
+  the inset of `WindowHost::frame` by the zoom itself no longer does.
+- `MacInset::at_zoom` converts an inset.
 
 ### craft-ui-widgets: a picked segment has the accent edge at high contrast
 
@@ -52,6 +75,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `WebFormat::ALL`, the order of Save for Web's format list, is GIF, JPEG, PNG-8, PNG-24, WBMP, then WebP. It was GIF,
   PNG-8, PNG-24, JPEG, WebP, WBMP. Saved settings and presets name the format, so they pick the same one as before.
 
+### craft-cdr: contours and brush strokes read as groups
+
+- The objects of a linked group, such as the steps of a contour or the strokes of a brush, read as an `Object::Group`,
+  placed by the linked group's matrix. They were left out with the unsupported-objects warning.
+- A linked group that holds no objects, such as a blend, whose steps the file does not store, is still left out with
+  that warning. `LeftOut::linked_groups` counts only these.
+
 ### craft-print: a page that fails to print on Windows is named in the error
 
 - On the XPS route, the error for a page that Windows could not draw or add to the print job has the page's number and
@@ -64,6 +94,40 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 - `LinkRecord::validate` checks the day in `created` with jiff, because chrono is unmaintained (RUSTSEC-2026-0543). It
   accepts and rejects the same texts as before, a record is written as the same bytes, and the public API is the same.
+
+### craft-suite-account: each service keeps its own account in use
+
+- `Store::shared_for_service`, `Store::sign_in_for_service` and `Store::set_active_for_service` work with the account of
+  one service. Signing in to a service, switching accounts there or signing out leaves every other service on its
+  account.
+- `shared_for_service` returns an error when the account list is there and cannot be read. `shared` still answers
+  `Shared::None`.
+- `sign_in`, `set_active` and `shared` keep their one current account. `sign_in` and `set_active` also record it as the
+  one its service uses.
+- `Store::discard` of the current account now moves to another account at the same service. When there is none, nobody is
+  signed in for `shared` until the same account signs in again or an application calls `sign_in` or `set_active`. It
+  used to move to the first account on the list, whichever service that was for.
+- A sign-in, a token refresh or a sign-out refused because the account list cannot be read or would be too large to write
+  no longer changes the keychain.
+- `Store::has_token` answers `false` for a keychain entry whose bytes are not a token, and `migrate::adopt` replaces that
+  entry. Both used to return an error.
+- `migrate::adopt` on an account that is on the list with no token stores the token from the file and leaves the accounts
+  in use, and the account's details, as they are. It used to sign the account in, which made it the current one.
+- `migrate::adopt` answers `Adopted::Kept` and leaves the file and the list alone when the account's row on the list is
+  one whose token `shared` never hands out: its service or user no longer matches its handle, or no token may be sent to
+  its service. The file goes on a later start, after a sign-in has replaced the row.
+- `TokenStore::holds_token` is new, with a default that calls `get`. A sign-in calls it before it takes the accounts lock.
+  A `TokenStore` whose `get` fails on bytes that are not a token answers `Ok(false)` for them here, so that a sign-in can
+  replace the entry.
+- `Accounts` has a new optional field, `active_by_service`. Code that builds an `Accounts` by hand adds it or
+  `..Default::default()`. An earlier build reads the file and drops the field when it writes; each service then uses the
+  current account when that is at the service, and its most recently used account otherwise.
+- Each change to the list puts the account a service uses before the service's other accounts, and raises its `last_used`
+  to the latest of theirs when it is earlier. `touch` on another account there can raise it that way.
+- `update_token` sets `last_used` to `now` only on the account its service uses. A token refreshed in the background no
+  longer counts as a use of another account.
+- `Error::InvalidAccount` is new: a service address no token may be sent to, or an empty user. `update_token` answers it,
+  and stores nothing, for a row on the list whose token `shared` never hands out.
 
 ### craft-ui-contract: Shift+Enter in a rename selects the committed name
 
@@ -326,6 +390,33 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `Canvas::whole_pixel_smart_lines` draws the smart lines over that canvas as one opaque pixel instead of centred on the
   edge they mark, for an app that wants that look where it draws the picture without the GPU. The default is centred.
 
+### craft-ui-contract: a drag between windows drops in the window under the pointer
+
+- On Windows and Linux, a drag released over a window whose display has another scale than the source window's lands
+  under the pointer. The drop used to land at another place in that window, or nowhere. The drop mark and the end the
+  source reads are placed the same way.
+- A drag whose window closes while the button is held ends without a drop. Its session used to stay, and no other drag
+  could start.
+- New: `WindowHost::viewports_under(viewport, at)` lists the shown windows under a point of a window, the topmost first,
+  at each window's own scale. `WindowHost::viewports_at` still takes a desktop point in one shared scale.
+- Of overlapping windows that never had the focus, `WindowHost::viewport_at` and `viewports_at` list first the one that
+  is smallest on the desktop, whatever the scales of their displays.
+- `WindowHost::viewport_at`, `viewports_at` and `viewports_under` list a palette or another window that stays on top
+  before the ordinary windows, and one kept at the bottom after them. On Windows, a window that came to the front is
+  listed together with its OS owner and the other windows that owner owns: a focused palette puts the main window in
+  front of the document windows that had the focus before it. On X11 the same holds for a document window that belongs to
+  the main window, which is listed before it. A window that passes the pointer to the windows behind it
+  (a tooltip's) is not listed. A window the app opens with egui itself counts with the level, the visibility, the pointer
+  passthrough and the owner of its `ViewportBuilder`, or with the level, the visibility and the passthrough an egui
+  command gave it since. `WindowAction::Raise` leaves such a window at its level.
+- A window that `WindowAction::Raise` brought to the front is listed before the other windows at its level, the focused
+  one included, until a window takes the focus or the focused one is pressed, moved or resized.
+- New: `WindowHost::covered_at(viewport, at)` tells whether a point of a window lies behind another window of the app, or
+  the window is minimized or hidden. After `drag::front_window_only(ctx)` the running drag drops only in the frontmost
+  window under the pointer, and selects no tab in a window behind it. A window-wide target follows the same rule; the one
+  in the source's window still takes a drop outside every window of the app. Where the platform tells no window position
+  (Wayland), targets take drops as they do without it.
+
 ### craft-ui-contract: a container with a left-to-right axis scrolls in that order under a right-to-left interface
 
 - The body of a container that declares `ltr_axis` shows the left of its content at offset zero under a right-to-left
@@ -391,6 +482,15 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `AgentLinkStatus::starting` is new, and the Agents page shows that the connection is starting (`agents.starting`).
   A status line that changes while the page is open is announced to screen readers.
 - `AgentLink::jobs` takes the app's `Jobs`. An app test that reads the link right after one `sync` passes `InlineJobs`.
+
+### New Document: print and screen presets show their resolution in pixels per inch or per centimetre
+
+- `NewDocumentDialog::print_resolution_unit` and `screen_resolution_unit` set the unit the preset cards read
+  ("4 × 6 in @ 250 ppcm") and the Resolution field takes with a card. The default is pixels per inch, and the
+  resolutions themselves stay in pixels per inch.
+- A recent document or saved preset reads its resolution in the unit it was made in.
+- For an app with its own settings type, `DocumentSettings::set_resolution_units` hands the units to its setup; it does
+  nothing by default.
 
 ### craft-ui-contract: measuring keeps the focus of an app's own widget
 
@@ -492,6 +592,19 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `craft_window::restore::place_framed` places a window whose frame is drawn around the saved size. `app::run` uses it
   on macOS when it restores a saved window, so one with a native title bar that is fitted to a display is no taller
   than the work area, its title bar included. A window laid across displays keeps its size as before.
+
+### craft-ui-patterns, craft-automation: the preferences search lists every match in a results panel
+
+- In the classic `PreferencesWindow`, Enter or a click on the suggestion list's see-all row opens a panel titled
+  `Results for "<text>"` with every match and each setting's description under it. The row used to do nothing but
+  close the list. The panel works by keyboard: arrows, Page keys, Home and End move, Enter picks, Escape closes it.
+- A pick clears the search, shows the setting's page, scrolls to the setting's row and draws a box around it for two
+  seconds. No value changes. `PreferencesState::pick_result` does the same from code.
+- `patterns::preferences::results` gives every match, `suggestions` the first few of them, and `Suggestion` has the
+  setting's `description`.
+- `PageInfo::settings` names the settings a custom page draws (`PageSetting`; `PageSpec::settings` and `SettingSpec` in a
+  hand-written model), so the suggestions and the results list them. The page draws each one inside `setting_row`, which
+  gives it the highlight after a pick. `AgentsPage::settings` lists that page's settings, and the page uses `setting_row`.
 
 ### craft-pdf: a decode pays for the encoded bytes it reads
 
@@ -801,6 +914,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `craft-ui-widgets`: new `Menu::side`, so a menu can prefer to hang above its anchor; a right-click menu with
   `Side::Above` has its bottom edge flush at the pointer, and opens below only when that side alone holds it. Menus
   keep opening below by default.
+
+### craft-draw: the Shape bar's Radius and Weight show three decimals
+
+- `ShapeBar` shows a Rectangle's Radius and a Line's Weight in pixels with up to three decimals: 2.3456 shows 2.346
+  (storytold/photocraft#28399). The value is still kept whole. The stroke width, the Triangle's Radius, a Radius shown
+  in another unit and the Shape panel's cells keep the decimals they had.
 
 ### craft-gcode
 
