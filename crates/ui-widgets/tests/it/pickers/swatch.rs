@@ -10,7 +10,7 @@ use craft_theme::{Contrast, ControlSize, Mode, Srgba};
 use craft_ui::choice::{CellMarks, RadioGroup, RingWell, Swatch, SwatchShape, paint_mixed_ring_in, paint_ring, paint_ring_edges};
 use craft_ui::contract::{Bind, Component as _, Meta as _, Props as _, Role, Show as _, ShowContainer as _};
 use craft_ui::layout_components::{Row, Stack};
-use craft_ui::primitives::{MixedMark, StrokeWidth};
+use craft_ui::primitives::{MixedMark, StrokeWidth, TextRun};
 use craft_ui::runtime::drag;
 use craft_ui::runtime::env::Direction;
 use craft_ui::style::{DataChannel, Flags, Ink, State, StateMix, StateSet, SurfaceKind, UiTokens, Variant};
@@ -1096,6 +1096,26 @@ fn a_mixed_wells_mark_stays_in_the_room_it_is_given() {
             }
         }
     }
+}
+
+/// A mark painted in a rect with room to spare keeps the size its run asks for, in the middle of the rect.
+#[trial]
+fn a_mark_with_room_to_spare_keeps_the_size_of_its_run() {
+    let tokens = tokens(Mode::Dark, Contrast::Standard);
+    let mut frames = Frames::new();
+    let room = Rect::from_min_size(egui::pos2(4.0, 4.0), vec2(80.0, 80.0));
+    let [plain, large] = [1.0, 2.0].map(|scale| {
+        let (shapes, _) = paint_frame(&mut frames, &tokens, Direction::Ltr, Ink::default(), |draw| {
+            draw.mark_within(&TextRun::new("?").size_scale(scale), room);
+        });
+        let mark = flat(shapes).into_iter().find_map(|shape| match shape {
+            Shape::Text(text) => Some(text.galley.mesh_bounds.translate(text.pos.to_vec2())),
+            _ => None,
+        });
+        mark.expect("the mark")
+    });
+    assert!(large.height() > plain.height() * 1.5, "twice the size asked for: {large:?} against {plain:?}");
+    assert!([plain, large].iter().all(|mark| mark.center().distance(room.center()) < 1.0), "in the middle: {plain:?} {large:?}");
 }
 
 /// The name of a well in a failure message, and the swatch that shows it.

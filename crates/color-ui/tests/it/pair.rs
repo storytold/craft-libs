@@ -839,7 +839,8 @@ fn a_back_well_with_little_in_view_keeps_its_mark_in_its_middle() {
         let mut root = craft_ui::runtime::env::RootEnv::default();
         root.sizes = std::sync::Arc::new(craft_theme::AppSizes::parse(sizes.as_bytes()).expect("the sizes parse"));
         let mut fixture = mixed_pair(MixedMark::Dash, Well::Primary, ring, false, width);
-        fixture.root(root);
+        // Fine pixels, so a sliver of the narrow ring's open middle is in view.
+        fixture.root(root).density(Size::Compact).pixels_per_point(4.0);
         let ([behind, _], clear) = mixed_marks(&mut fixture, Well::Primary, false);
         let back = fixture.by_label("Stroke").expect("the Stroke well").rect;
         assert!(clear < 0.0, "ring {ring}: the front well covers the middle of the back one");
