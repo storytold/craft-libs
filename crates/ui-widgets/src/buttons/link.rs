@@ -345,7 +345,8 @@ impl Component for Link {
         let color = cx.resolve(&cx.style.text.color);
         let draw = ui.draw();
         let around = self.around(|label| cx.env.resolve(label));
-        let run = self.run(cx.style, cx.resolved.enabled, cx.resolved.label, stretches(&around)).link_color(color.egui());
+        // The face of a disabled host is disabled in its state alone.
+        let run = self.run(cx.style, !cx.state().is_disabled(), cx.resolved.label, stretches(&around)).link_color(color.egui());
         let layout = draw.layout(&run, cx.content_rect.width());
         draw.galley(origin(cx.content_rect, &cx.flow, &layout), &layout);
     }

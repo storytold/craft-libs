@@ -8,7 +8,7 @@ use crate::style::{Ink, StateSet, StyleColor, UiTokens, ink_color};
 use craft_theme::Contrast;
 use egui::emath::GuiRounding as _;
 use egui::epaint::{RoundedRect, tessellator::path::rounded_rectangle};
-use egui::{Pos2, Rect, Shape, Stroke, Vec2};
+use egui::{Pos2, Shape, Stroke, Vec2};
 
 /// The most dashes one outline draws: a very large surface takes longer ones.
 const MOST_DASHES: f32 = 512.0;
@@ -67,7 +67,7 @@ impl DisabledOutline {
 }
 
 /// The corners of the line `inset` inside the edge of `shape`, a rect's on the pixel grid; none for a shape without room
-/// for it. A polygon is convex around its middle, as a focus ring's is.
+/// for it.
 fn inside_edge(shape: &PaintShape, inset: f32, pixels_per_point: f32) -> Vec<Pos2> {
     let points: Vec<Pos2> = match shape {
         PaintShape::Rect(rect, radius) => {
@@ -82,14 +82,50 @@ fn inside_edge(shape: &PaintShape, inset: f32, pixels_per_point: f32) -> Vec<Pos
             let turn = |at: usize| at as f32 / CIRCLE_SIDES as f32 * std::f32::consts::TAU;
             (0..CIRCLE_SIDES).map(|at| *center + Vec2::angled(turn(at)) * (radius - inset)).collect()
         }
-        PaintShape::Polygon(corners) if corners.len() > 2 => {
-            let middle = Rect::from_points(corners).center();
-            let inward = |corner: &Pos2| *corner + (middle - *corner).normalized() * inset.min(corner.distance(middle));
-            corners.iter().map(inward).collect()
-        }
-        PaintShape::Circle(..) | PaintShape::Polygon(_) | PaintShape::Path(_) => Vec::new(),
+        PaintShape::Polygon(corners) => inset_polygon(corners, inset),
+        PaintShape::Circle(..) | PaintShape::Path(_) => Vec::new(),
     };
     if points.iter().all(|point| point.is_finite()) { points } else { Vec::new() }
+}
+
+/// `corners` with each edge moved `inset` into the polygon, whichever way round they go; none where the edges leave no
+/// room. A sharp corner moves in by at most four times `inset`.
+fn inset_polygon(corners: &[Pos2], inset: f32) -> Vec<Pos2> {
+    let mut corners = corners.to_vec();
+    corners.dedup();
+    if corners.len() > 1 && corners.first() == corners.last() {
+        corners.pop();
+    }
+    let count = corners.len();
+    if count < 3 {
+        return Vec::new();
+    }
+    let turn = signed_area(&corners).signum();
+    // The unit normal, into the polygon, of the edge that starts at each corner.
+    let normals: Vec<Vec2> = (0..count).map(|at| (corners[(at + 1) % count] - corners[at]).normalized().rot90() * -turn).collect();
+    let moved = |at: usize| {
+        let (before, after) = (normals[(at + count - 1) % count], normals[at]);
+        let along = before + after;
+        let shift = along * (inset / (1.0 + before.dot(after)).max(f32::EPSILON));
+        corners[at] + if shift.length() > 4.0 * inset { along.normalized() * (4.0 * inset) } else { shift }
+    };
+    let line: Vec<Pos2> = (0..count).map(moved).collect();
+    // Where there is no room every edge turns round.
+    let edge = |points: &[Pos2], at: usize| points[(at + 1) % count] - points[at];
+    let room = (0..count).any(|at| edge(&line, at).dot(edge(&corners, at)) > 0.0);
+    if room { line } else { Vec::new() }
+}
+
+/// Twice the area of the polygon through `corners`, negative for one that goes the other way round.
+fn signed_area(corners: &[Pos2]) -> f32 {
+    let Some(&first) = corners.first() else { return 0.0 };
+    corners
+        .windows(2)
+        .map(|pair| {
+            let (from, to) = (pair[0] - first, pair[1] - first);
+            from.x * to.y - from.y * to.x
+        })
+        .sum()
 }
 
 /// The part of the line along `points` from `from` to `to`, distances from its start.

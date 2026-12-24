@@ -1,11 +1,16 @@
 //! `Draw::disabled_outline`: the broken line around a disabled part at high contrast.
 
+use craft_behavior::{Metrics, Sense};
 use craft_theme::{Contrast, Mode, Rgba};
+use craft_ui::contract::{Common, Component, Cx, MeasureCx, Props as _, Role, Show as _};
 use craft_ui::runtime::env::Direction;
-use craft_ui::style::{Flags, Ink, State, StateMix, StateSet, Stateful, StyleColor, SurfaceLook};
+use craft_ui::runtime::focus::FocusShape;
+use craft_ui::style::{ComponentStyle, Flags, Ink, State, StateMix, StateSet, Stateful, StyleColor, StyleCx, SurfaceLook};
 use craft_ui::testing::style::{paint_frame, tokens};
-use craft_ui::testing::{Frames, trial};
-use egui::{Color32, CornerRadius, Pos2, Rect, Shape, pos2, vec2};
+use craft_ui::testing::{Fixture, Frames, trial};
+use egui::{Color32, CornerRadius, Pos2, Rect, Response, Shape, Vec2, pos2, vec2};
+use std::cell::Cell;
+use std::rc::Rc;
 
 const RADIUS: u8 = 6;
 
@@ -91,6 +96,81 @@ fn the_outline_of_a_look_that_nearly_covers_a_picture_reads_on_its_fill() {
     let line = Rgba::from(dashes(&shapes).first().expect("a dash").1);
     let ratio = craft_theme::contrast_ratio(line, Rgba::rgb(255, 255, 255));
     assert!(ratio >= craft_theme::non_text_contrast_min(Contrast::High), "{ratio:.2}:1");
+}
+
+/// A button in the shape of `corners`, from the corner of its rect.
+#[derive(Component)]
+#[component(unregistered)]
+struct Shaped {
+    #[common]
+    common: Common,
+    corners: Vec<Vec2>,
+}
+
+/// A style with a clear surface.
+#[derive(Clone, Debug, PartialEq, ComponentStyle)]
+struct ClearStyle {
+    #[style(metrics)]
+    metrics: Metrics,
+    #[style(surface)]
+    surface: SurfaceLook,
+}
+
+impl Component for Shaped {
+    const ROLE: Role = Role::BUTTON;
+    type Style = ClearStyle;
+    type Output = Response;
+
+    fn style(_: &StyleCx<'_>, _: ShapedStyleKey) -> ClearStyle {
+        ClearStyle { metrics: Metrics::new(), surface: SurfaceLook::new(Stateful::new(StyleColor(Color32::TRANSPARENT))) }
+    }
+
+    fn sense(&self) -> Sense {
+        Sense::CLICK | Sense::FOCUS
+    }
+
+    fn measure(&mut self, _: &MeasureCx<'_, Self>) -> Vec2 {
+        vec2(40.0, 40.0)
+    }
+
+    fn update(&mut self, cx: &mut Cx<'_, Self>) {
+        cx.focus_shape(FocusShape::Polygon(self.corners.iter().map(|corner| cx.rect.min + *corner).collect()));
+    }
+
+    fn finish(self, cx: Cx<'_, Self>) -> Response {
+        cx.response.clone()
+    }
+}
+
+/// The dashes of a disabled [`Shaped`] button, from the corner of its rect.
+fn shaped_dashes(corners: &[(f32, f32)]) -> Vec<Pos2> {
+    let corners: Vec<Vec2> = corners.iter().map(|&(x, y)| vec2(x, y)).collect();
+    let corner = Rc::new(Cell::new(Pos2::ZERO));
+    let seen = corner.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let shaped = Shaped { common: Common::new(), corners: corners.clone() };
+        seen.set(shaped.id_salt("shaped").label("Shaped").enabled(false).show(ui).rect.min);
+    });
+    fixture.theme(Mode::Dark, Contrast::High).settle();
+    let dashes = dashes(&fixture.frame_shapes());
+    dashes.into_iter().flat_map(|(points, _)| points).map(|at| (at - corner.get()).to_pos2()).collect()
+}
+
+/// The outline of a shape with a notch lies inside the shape, whichever way round its corners go, and one of a shape too
+/// small for the line is left out.
+#[trial]
+fn the_outline_of_a_notched_shape_lies_inside_it() {
+    let mut corners = [(0.0, 0.0), (40.0, 0.0), (40.0, 10.0), (10.0, 10.0), (10.0, 40.0), (0.0, 40.0)];
+    let arms = [Rect::from_min_max(pos2(0.0, 0.0), pos2(40.0, 10.0)), Rect::from_min_max(pos2(0.0, 0.0), pos2(10.0, 40.0))];
+    for way in ["clockwise", "counterclockwise"] {
+        let line = shaped_dashes(&corners);
+        let bounds = Rect::from_points(&line);
+        assert!(bounds.width() > 38.0 && bounds.height() > 38.0, "{way}: around the shape: {bounds:?}");
+        let outside: Vec<_> = line.iter().filter(|at| !arms.iter().any(|arm| arm.shrink(0.4).contains(**at))).collect();
+        assert!(outside.is_empty(), "{way}: off the shape: {outside:?}");
+        corners.reverse();
+    }
+    assert_eq!(shaped_dashes(&[(0.0, 0.0), (0.8, 0.0), (0.8, 0.8), (0.0, 0.8)]), [], "no room for the line");
 }
 
 #[trial]

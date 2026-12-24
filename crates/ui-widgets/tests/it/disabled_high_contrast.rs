@@ -3,6 +3,7 @@
 
 use craft_behavior::{ColumnKey, Mixed, keyed};
 use craft_i18n::DateFormat;
+use craft_theme::variant::Tone;
 use craft_theme::{Contrast, Mode, Rgba, Srgba, ThemeId, Variant, contrast_ratio, non_text_contrast_min, over};
 use craft_ui::buttons::{ActiveLook, Arrangement, Button, IconButton, Link, SplitButton, SplitMenuEnablement, ToggleButton};
 use craft_ui::choice::{Checkbox, Rating, Segmented, Swatch, SwatchShape, Switch, SwitchLook};
@@ -11,6 +12,7 @@ use craft_ui::controls::disclosure::Disclosure;
 use craft_ui::layout_components::Stack;
 use craft_ui::list::{ListRow, ToggleCell, ToggleFace, ToggleState, TrailingFace, TrailingPart};
 use craft_ui::menu::{MenuFieldRow, MenuIcon, MenuIconRow, MenuItem};
+use craft_ui::notices::{Notice, NoticeAction};
 use craft_ui::pickers::{Anchor9, Calendar, CalendarView, DatePrecision, PickedDate, ReferencePoint, ReferencePointLook};
 use craft_ui::primitives::IconSpec;
 use craft_ui::runtime::env::{Env, with_env};
@@ -671,18 +673,28 @@ fn a_disabled_tinted_button_loses_its_tint_at_high_contrast() {
 /// A disabled link drops the underline that marks a link, at high contrast only.
 #[trial]
 fn a_disabled_link_is_not_underlined_at_high_contrast() {
-    let underlined = |enabled: bool, contrast: Contrast| {
-        let (_, shapes, _) = frame(Mode::Dark, contrast, NAME, move |ui| {
+    /// Shows a link that is enabled or not.
+    type ShowLink = fn(&mut Ui, bool);
+    let shows: [(&str, ShowLink); 2] = [
+        ("a link", |ui, enabled| {
             let _ = Link::new(NAME).enabled(enabled).show(ui);
-        });
-        shapes.iter().any(|shape| match shape {
-            Shape::Text(text) => text.galley.job.sections.iter().any(|section| section.format.underline.width > 0.0),
-            _ => false,
-        })
-    };
-    assert!(underlined(true, Contrast::High), "an enabled link");
-    assert!(!underlined(false, Contrast::High), "a disabled one");
-    assert!(underlined(false, Contrast::Standard), "standard contrast keeps it");
+        }),
+        ("the action of a notice", |ui, enabled| {
+            let _ = Notice::new(Tone::Info, "Secured.").action(NoticeAction::new(NAME)).enabled(enabled).show(ui);
+        }),
+    ];
+    for (who, show) in shows {
+        let underlined = |enabled: bool, contrast: Contrast| {
+            let (_, shapes, _) = frame(Mode::Dark, contrast, NAME, move |ui| show(ui, enabled));
+            shapes.iter().any(|shape| match shape {
+                Shape::Text(text) => text.galley.job.sections.iter().any(|section| section.format.underline.width > 0.0),
+                _ => false,
+            })
+        };
+        assert!(underlined(true, Contrast::High), "{who}, enabled");
+        assert!(!underlined(false, Contrast::High), "{who}, disabled");
+        assert!(underlined(false, Contrast::Standard), "{who}: standard contrast keeps it");
+    }
 }
 
 /// A disabled disclosure's triangle is an outline.
