@@ -6,11 +6,12 @@
 //! width, caps and joins; dashes as separate lines). Objects take the lowest free slot of the
 //! object table, as players number them: slots 0 and 1 hold a null pen and a null brush, our pen
 //! and brush come after and are deleted when replaced. Images are StretchDIB records of 24-bit
-//! bitmaps composited over white.
+//! bitmaps composited over white. An inverted path is filled under the R2_NOT mix mode, and the mode
+//! goes back to R2_COPYPEN after it.
 
 use kurbo::{Affine, BezPath, Point, Rect};
 
-use super::emf::{PS_ENDCAP_FLAT, PS_ENDCAP_SQUARE, PS_JOIN_BEVEL, PS_JOIN_MITER, SRCCOPY, colorref};
+use super::emf::{INVERT_BRUSH, PS_ENDCAP_FLAT, PS_ENDCAP_SQUARE, PS_JOIN_BEVEL, PS_JOIN_MITER, R2_COPYPEN, R2_NOT, SRCCOPY, colorref};
 use super::{Image, Op, Out, Pen, Wmf, dib};
 use crate::{Cap, Join};
 
@@ -21,6 +22,7 @@ pub(crate) const PLACEABLE_KEY: u32 = 0x9AC6_CDD7;
 pub(crate) const EOF: u16 = 0x0000;
 pub(crate) const SETBKMODE: u16 = 0x0102;
 pub(crate) const SETMAPMODE: u16 = 0x0103;
+pub(crate) const SETROP2: u16 = 0x0104;
 pub(crate) const SETPOLYFILLMODE: u16 = 0x0106;
 pub(crate) const SETWINDOWORG: u16 = 0x020B;
 pub(crate) const SETWINDOWEXT: u16 = 0x020C;
@@ -56,6 +58,27 @@ pub(crate) fn units_per_inch(w: f64, h: f64) -> u16 {
 /// The XOR of the first ten 16-bit words of a placeable header.
 pub(crate) fn checksum(header: &[u8]) -> u16 {
     header.as_chunks::<2>().0.iter().take(10).fold(0, |acc, w| acc ^ u16::from_le_bytes(*w))
+}
+
+/// `polys` joined into as few polygons of at most [`MAX_POINTS`] points as their order allows, with
+/// the same interior under both fill rules: the line out to each polygon is also the line back.
+/// Every polygon has a point.
+fn joined(polys: Vec<Vec<[i16; 2]>>) -> Vec<Vec<[i16; 2]>> {
+    let mut out: Vec<Vec<[i16; 2]>> = vec![];
+    for p in polys {
+        match out.last_mut() {
+            Some(q) if q.len() + p.len() + 3 <= MAX_POINTS => {
+                let start = q[0];
+                if q.last() != Some(&start) {
+                    q.push(start);
+                }
+                q.extend_from_slice(&p);
+                q.extend([p[0], start]);
+            }
+            _ => out.push(p),
+        }
+    }
+    out
 }
 
 /// What a pen object is made of.
@@ -130,7 +153,8 @@ pub(crate) fn write(ops: &[Op], region: Rect) -> Wmf {
     let mut lost = Wmf::default();
     for op in ops {
         match op {
-            Op::Fill { path, even_odd, rgb } => wr.fill(path, *even_odd, *rgb),
+            Op::Fill { path, even_odd, rgb } => wr.fill(path, *even_odd, *rgb, false),
+            Op::Invert { path, even_odd } => wr.fill(path, *even_odd, INVERT_BRUSH, true),
             Op::Stroke { path, pen } => wr.stroke(path, pen),
             Op::Image { image, xf, opacity } => {
                 // The record's sizes are 16-bit.
@@ -314,11 +338,14 @@ impl Writer {
         self.select_pen(slot);
     }
 
-    fn fill(&mut self, bp: &BezPath, even_odd: bool, rgb: [u8; 3]) {
+    /// Fill `bp` with `rgb`, or with the inverse of what is below when `invert` is set.
+    fn fill(&mut self, bp: &BezPath, even_odd: bool, rgb: [u8; 3], invert: bool) {
         let polys: Vec<Vec<[i16; 2]>> = super::flatten(bp, FLATNESS / self.k).iter().map(|(p, _)| self.points(p)).filter(|p| p.len() > 2).collect();
         if polys.is_empty() {
             return;
         }
+        // A second record would invert back what it shares with the first.
+        let polys = if invert && polys.len() > usize::from(u16::MAX) { joined(polys) } else { polys };
         // ALTERNATE (even-odd) or WINDING (non-zero).
         let mode = if even_odd { 1 } else { 2 };
         if self.fill_mode != Some(mode) {
@@ -327,6 +354,9 @@ impl Writer {
         }
         self.use_brush(rgb);
         self.select_pen(NULL_PEN);
+        if invert {
+            self.record(SETROP2, |o| o.u16(R2_NOT));
+        }
         for chunk in polys.chunks(usize::from(u16::MAX)) {
             self.record(POLYPOLYGON, |o| {
                 o.u16(chunk.len() as u16);
@@ -336,6 +366,9 @@ impl Writer {
                     o.i16(p[1]);
                 }
             });
+        }
+        if invert {
+            self.record(SETROP2, |o| o.u16(R2_COPYPEN));
         }
     }
 

@@ -14,11 +14,13 @@
 //!   coordinates, behind a placeable header that gives the size. WMF has no clip paths, no
 //!   transparency and no turned images; [`Wmf`] says which of these the picture lost.
 //! - **PICT** ([`PictWriter`]): a QuickDraw version 2 picture written record by record in device
-//!   units: polygons in a color and pixel maps of 24-bit color in 32-bit pixels. The caller
-//!   flattens and fills its own drawing into these.
+//!   units: polygons in a color, polygons that invert what is below them and pixel maps of 24-bit
+//!   color in 32-bit pixels. The caller flattens and fills its own drawing into these.
 //!
 //! The reader reads back what the writers write: the tests round-trip EMF and WMF through
-//! [`crate::parse`], and PICT through [`crate::parse_pict`].
+//! [`crate::parse`], and PICT through [`crate::parse_pict`]. An inverted path is the exception:
+//! [`crate::parse`] gives it as a white path, and only [`crate::parse_pict_blended`] reads the
+//! inversion back.
 
 mod dib;
 mod emf;
@@ -50,6 +52,12 @@ pub enum Op {
         path: BezPath,
         even_odd: bool,
         rgb: [u8; 3],
+    },
+    /// What is below a path's interior, inverted: each RGB channel `d` becomes `255 - d`, and white
+    /// paper black. A reader that plays no mix modes paints the path white.
+    Invert {
+        path: BezPath,
+        even_odd: bool,
     },
     /// A path stroked with a pen.
     Stroke {

@@ -132,9 +132,12 @@ destinations. RLE compression is not decoded.
 ## Writers (feature `write`)
 
 `write::emf(ops, region, app, title)` and `write::wmf(ops, region)` take `write::Op`s in points,
-y down, in paint order: `Fill` (path, fill rule, colour), `Stroke` (path and `Pen`: colour, width,
-cap, join, miter limit, dashes), `Image` (RGBA pixels, an affine placement, an opacity), `Clip`
-and `Unclip`. `region` is the part of that space the picture covers.
+y down, in paint order: `Fill` (path, fill rule, colour), `Invert` (path, fill rule: what is below
+the path's interior, inverted), `Stroke` (path and `Pen`: colour, width, cap, join, miter limit,
+dashes), `Image` (RGBA pixels, an affine placement, an opacity), `Clip` and `Unclip`. `region` is
+the part of that space the picture covers. `Invert` is a white fill under
+[`SETROP2` `R2_NOT`](https://learn.microsoft.com/en-us/windows/win32/api/wingdi/nf-wingdi-setrop2)
+in both formats, so a reader that plays no mix modes paints it white.
 
 - EMF keeps curves, writes geometric pens (`EXTCREATEPEN`; dashes as `PS_USERSTYLE` when the pen
   can draw them, else one line per dash), path clips inside `SAVEDC`/`RESTOREDC`, opaque images as
@@ -147,7 +150,8 @@ and `Unclip`. `region` is the part of that space the picture covers.
 of 1 to 16 a point. `PictWriter::new(width, height, units)` starts a picture of `width` × `height`
 points with the extended version 2 header, whose device frame is the frame in points times
 `units`. `paint_poly(rgb, figures)` writes one `PaintPoly` of several figures joined into one
-polygon (QuickDraw fills it even-odd), at most `PICT_MAX_POLY_POINTS` (8,189) points.
+polygon (QuickDraw fills it even-odd), at most `PICT_MAX_POLY_POINTS` (8,189) points, and
+`invert_poly(figures)` one `InvertPoly` of the same kind.
 `direct_bits(width, height, pixels, dst)` writes one `DirectBitsRect` of 24-bit colour in 32-bit
 pixels, rows packed with PackBits, at most `PICT_MAX_PIXMAP_SIDE` (4,095) pixels a side. A record
 the format cannot hold returns false and writes nothing. `finish()` ends the picture and returns
@@ -155,7 +159,8 @@ the file with its 512 bytes of application data. Flattening curves, filling non-
 outlining strokes and compositing transparency are the caller's.
 
 The reader reads back what the writers write; the tests round-trip EMF and WMF through `parse` and
-PICT through `parse_pict`.
+PICT through `parse_pict`. `parse` gives an inverted path as a white one, and `parse_pict_blended`
+gives an inverted polygon as white with `Difference`.
 
 ## QuickDraw pictures
 
