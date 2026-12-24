@@ -1,0 +1,24 @@
+[package]
+name = "craft-artcraft-account"
+description = "The ArtCraft account for the Craft apps: browser sign-in, session check, credit balance, credit notices, the person's own pictures and sign-out, saved once for every app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+# Reads the size of a downloaded picture from its header. PNG, JPEG, GIF and WebP need no feature for that.
+craft-image-codecs = { path = "../image-codecs", default-features = false }
+craft-suite-account = { workspace = true }
+jiff = { workspace = true }
+log = "0.4"
+serde_json = { workspace = true }
+# rustls with the ring crypto provider and the operating system's certificate verifier, as craft-update.
+ureq = { version = "3.4", default-features = false, features = ["rustls-no-provider", "_ring", "platform-verifier"] }
+
+[dev-dependencies]
+tempfile = "3"

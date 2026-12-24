@@ -14,6 +14,35 @@ fn decode_default(bytes: &[u8]) -> Result<Decoded, Error> {
     decode(bytes, &Limits::default(), None)
 }
 
+/// The frame is found past bytes that belong to no segment, and no other marker is taken for one.
+#[test]
+fn the_frame_is_found_past_stray_bytes() {
+    let twelve = [0xFF, 0xC1, 0, 11, 12, 0, 8, 0, 8, 1, 1, 0x11, 0];
+    let found = Some(FrameKind { marker: 0xC1, precision: 12 });
+    for stray in [&[][..], &[0], &[7, 9], &[0xFF], &[0xFF, 0]] {
+        assert_eq!(frame(&[&[0xFF, 0xD8][..], stray, &twelve].concat()), found, "after {stray:?}");
+    }
+    assert_eq!(frame(&[&[0xFF, 0xD8, 0, 0xFF, 0xD9][..], &twelve].concat()), None, "after the end marker");
+    assert_eq!(frame(&[0xFF, 0xD8, 0, 7, 9]), None, "no marker left");
+}
+
+/// The guard judges the frame that zune-jpeg finds, which reads a length after a restart marker and
+/// (0.5.15) a byte past an APP0 that holds four, and skips a frame of a coding it doesn't know.
+#[test]
+fn a_finer_component_is_found_where_zune_jpeg_finds_the_frame() {
+    let frame = |marker, first| [0xFF, marker, 0, 14, 8, 0, 8, 0, 8, 2, 1, first, 0, 2, 0x22, 0];
+    let after = |before: &[u8], frame: [u8; 16]| finer_than_first(&[&[0xFF, 0xD8], before, &frame].concat());
+    let finer = frame(0xC2, 0x11);
+    let inside_app1 = [&[0xFF, 0xE0, 0, 6, 0, 0, 0, 0, 0xFF, 0xE1, 0, 18][..], &finer].concat();
+    for before in [&[][..], &[0], &[0xFF, 0], &[0xFF, 0xE0, 0, 4, 0, 0], &[0xFF, 0xD0, 0, 4, 0xFF, 0xD9], &[0xFF, 0xC5, 0, 2]] {
+        assert!(after(before, finer), "after {before:x?}");
+        assert!(!after(before, frame(0xC2, 0x22)), "an even frame after {before:x?}");
+        assert!(!after(before, frame(0xC0, 0x11)), "a baseline frame after {before:x?}");
+    }
+    assert!(after(&inside_app1, frame(0xC2, 0x22)), "zune-jpeg 0.5.15 reads the frame in the APP1");
+    assert!(!after(&[0xFF, 0xDA, 0, 2], finer), "after a scan");
+}
+
 /// `to_u8` is `clamp` then `round` (half away from zero), with NaN as 0: at every integer and
 /// half step around `0..=255`, the floats next to them, and values far outside.
 #[test]
@@ -37,7 +66,7 @@ fn half_width_interpolation_equals_the_general_one() {
     let mut seed = 7u32;
     for w in 1..=67usize {
         let cw = w.div_ceil(2);
-        let xs = super::idct::upsample_map(w, cw, 1, 2);
+        let xs = super::idct::upsample_map(w, cw, 1, 2).unwrap();
         let row: Vec<f32> = (0..cw + 3)
             .map(|_| {
                 seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
@@ -46,14 +75,14 @@ fn half_width_interpolation_equals_the_general_one() {
             .collect();
         let (mut general, mut half) = (vec![0.0; w], vec![0.0; w]);
         super::idct::across(&xs, &row, &mut general);
-        let mut across = super::idct::Across::new(Some(&xs), w);
+        let mut across = super::idct::Across::new(Some(&xs), w, super::alloc::zeroed).unwrap();
         across.load(&xs, 0, || row.as_slice());
         half.copy_from_slice(across.get(0));
         assert!(general.iter().zip(&half).all(|(a, b)| a.to_bits() == b.to_bits()), "width {w}");
         assert!(super::idct::half_map(&xs).is_some(), "width {w}");
     }
     for (factor, fmax) in [(1usize, 3usize), (1, 4), (3, 4)] {
-        let xs = super::idct::upsample_map(40, (40 * factor).div_ceil(fmax), factor, fmax);
+        let xs = super::idct::upsample_map(40, (40 * factor).div_ceil(fmax), factor, fmax).unwrap();
         assert!(super::idct::half_map(&xs).is_none(), "{factor}/{fmax}");
     }
 }
@@ -708,6 +737,75 @@ fn avi1_default_huffman_tables_restore_a_missing_dht() {
     let expected = decode_default(fixture).unwrap();
     assert_eq!(decoded, expected);
     assert!(matches!(with_avi1_default_huffman(fixture), std::borrow::Cow::Borrowed(_)));
+}
+
+/// Every buffer of the picture the system refuses, one after another, is an error with its own
+/// message: the coefficients, the samples, the maps and rows that interpolate a subsampled
+/// component, and the output of each decode, and the buffers of a reader of bands.
+#[test]
+fn a_refused_allocation_is_an_error() {
+    use super::alloc::ALLOWED;
+    let gray = |precision| arith_stream(precision, 2, 2, &coefficients(4, 1, 100), &[(0, 63, 0, 0)], 0);
+    let color = |sampling, progressive| {
+        let mut out = Vec::new();
+        let mut enc = jpeg_encoder::Encoder::new(&mut out, 90);
+        enc.set_sampling_factor(sampling);
+        enc.set_progressive(progressive);
+        enc.encode(&[90; 16 * 16 * 3], 16, 16, jpeg_encoder::ColorType::Rgb).unwrap();
+        out
+    };
+    use jpeg_encoder::SamplingFactor::{F_1_1, F_2_2};
+    // Two components halved both ways have two maps, a row and two rows interpolated across each.
+    let halved = 2 * (2 + 1 + 2);
+    let cases = [
+        ("8-bit", gray(8), 3),
+        ("12-bit", gray(12), 3),
+        ("whole", color(F_1_1, true), 3 + 3 + 1),
+        ("whole, subsampled", color(F_2_2, true), 3 + 3 + halved + 1),
+        // The output, and a reader's band and planes. A refusal sends the file through the whole
+        // image, which has no allocation left then.
+        ("in bands", color(F_1_1, false), 1 + 1 + 3),
+        ("in bands, subsampled", color(F_2_2, false), 1 + 1 + 3 + halved),
+    ];
+    for (what, stream, needed) in &cases {
+        let needed = *needed;
+        for shrink in 0..=1 {
+            for allowed in 0..=needed {
+                ALLOWED.set(Some(allowed));
+                let decoded =
+                    if shrink == 0 { decode(stream, &Limits::default(), None) } else { decode_reduced(stream, &Limits::default(), None, shrink) };
+                ALLOWED.set(None);
+                match decoded {
+                    Err(Error::LimitExceeded(m)) if allowed < needed && m.starts_with("cannot allocate ") => {}
+                    Ok(_) if allowed == needed => {}
+                    other => panic!("{what}, 1/{}, {allowed} allowed: {other:?}", 1 << shrink),
+                }
+            }
+        }
+    }
+    // The maps are made with the bands, and the rest with each reader.
+    let stream = color(F_2_2, false);
+    let limits = Limits::default();
+    let refused = |e: Option<Error>| matches!(e, Some(Error::LimitExceeded(m)) if m.starts_with("cannot allocate "));
+    for allowed in 0..4 {
+        ALLOWED.set(Some(allowed));
+        let bands = Bands::new(&stream, &limits, None);
+        ALLOWED.set(None);
+        assert!(refused(bands.err()), "bands, {allowed} allowed");
+    }
+    let bands = Bands::new(&stream, &limits, None).unwrap();
+    let needed = 1 + 3 + 2 * (1 + 2);
+    for allowed in 0..=needed {
+        ALLOWED.set(Some(allowed));
+        let reader = bands.try_reader();
+        ALLOWED.set(None);
+        if allowed < needed {
+            assert!(refused(reader.err()), "a reader, {allowed} allowed");
+        } else {
+            let (mut reader, mut other) = (reader.unwrap(), bands.reader());
+            assert_eq!(reader.next_band().unwrap(), other.next_band().unwrap());
+        }
+    }
 }
 
 #[test]
