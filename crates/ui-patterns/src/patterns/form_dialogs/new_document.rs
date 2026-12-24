@@ -23,7 +23,7 @@ use crate::layout_components::{Grid, Stack};
 
 use crate::patterns::presets::{GroupPath, NamedPresetEvent, PresetLibrary, PresetWords as LibraryWords};
 
-use crate::runtime::env::{Env, Label, Units};
+use crate::runtime::env::{Env, Label, UnitKind, Units};
 use crate::runtime::overlay::CloseReason;
 use crate::style::SurfaceKind;
 use craft_behavior::{ColumnWidth, PixelSize};
@@ -604,6 +604,13 @@ pub struct NewDocumentDialog<'a, S: DocumentSettings = DocumentOptions> {
     /// The resolution screen presets open at, in pixels per inch, over the setup's.
     #[prop(quantity = "resolution in pixels per inch")]
     screen_resolution: Option<f64>,
+    /// The unit print presets show their resolution in, over the setup's: pixels per inch or per centimetre. The
+    /// resolution itself stays in pixels per inch.
+    #[prop]
+    print_resolution_unit: Option<UnitKind>,
+    /// The unit screen presets show their resolution in, over the setup's, as `print_resolution_unit`.
+    #[prop]
+    screen_resolution_unit: Option<UnitKind>,
     /// Which tabs the dialog shows.
     #[prop]
     tabs: DocumentTabs,
@@ -639,6 +646,8 @@ impl<'a, S: DocumentSettings> NewDocumentDialog<'a, S> {
             setup: S::Setup::default(),
             print_resolution: None,
             screen_resolution: None,
+            print_resolution_unit: None,
+            screen_resolution_unit: None,
             tabs: DocumentTabs::default(),
             title: None,
             pictures: None,
@@ -734,12 +743,15 @@ impl<'a, S: DocumentSettings> NewDocumentDialog<'a, S> {
             mut setup,
             print_resolution,
             screen_resolution,
+            print_resolution_unit,
+            screen_resolution_unit,
             tabs,
             title,
             pictures,
             reset_saved_card,
         } = self;
         S::set_resolutions(&mut setup, print_resolution, screen_resolution);
+        S::set_resolution_units(&mut setup, print_resolution_unit, screen_resolution_unit);
         let recent_is_bound = recent_bound.is_some();
         let recent: Vec<S> = match recent_bound.as_mut() {
             Some(bind) => read_bind(bind).unwrap_or_default(),
@@ -885,6 +897,14 @@ pub struct HostedNewDocument<S: DocumentSettings = DocumentOptions> {
 }
 
 impl<S: DocumentSettings> HostedNewDocument<S> {
+    /// Supplies the host's initial details memory before the dialog is opened or receives automation.
+    /// Callers that omit this keep [`Default::default`].
+    #[must_use]
+    pub fn memory(mut self, memory: S::Memory) -> Self {
+        self.memory = memory;
+        self
+    }
+
     /// Names the tab the dialog opens on.
     #[must_use]
     pub fn tab(mut self, key: impl Into<String>) -> Self {
@@ -966,6 +986,7 @@ impl<S: DocumentSettings> HostedNewDocument<S> {
         let built = (self.build)(&mut self.options);
         let mut setup = self.setup.clone().unwrap_or(built.setup);
         S::set_resolutions(&mut setup, built.print_resolution, built.screen_resolution);
+        S::set_resolution_units(&mut setup, built.print_resolution_unit, built.screen_resolution_unit);
         setup
     }
 

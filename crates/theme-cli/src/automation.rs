@@ -80,7 +80,7 @@ pub(crate) fn check(out: &mut dyn Write, files: &[String], json: bool) -> Result
     for file in files {
         let mut report = match std::fs::read(file) {
             Ok(bytes) => check_bytes(&bytes),
-            Err(e) => json!({ "errors": [{ "path": "", "message": format!("cannot read: {e}") }], "warnings": [] }),
+            Err(e) => json!({ "errors": [{ "path": "", "message": format!("cannot read: {e}") }], "unknown_keys": [], "warnings": [] }),
         };
         report["file"] = json!(file);
         reports.push(report);
@@ -97,6 +97,9 @@ pub(crate) fn check(out: &mut dyn Write, files: &[String], json: bool) -> Result
                 let (path, message) = (e["path"].as_str().unwrap_or(""), e["message"].as_str().unwrap_or(""));
                 if path.is_empty() { writeln!(out, "  error: {message}")? } else { writeln!(out, "  error: {path}: {message}")? }
             }
+            for k in report["unknown_keys"].as_array().into_iter().flatten() {
+                writeln!(out, "  warning: {}: {}", k["path"].as_str().unwrap_or(""), k["message"].as_str().unwrap_or(""))?;
+            }
             for w in report["warnings"].as_array().into_iter().flatten() {
                 writeln!(
                     out,
@@ -108,7 +111,7 @@ pub(crate) fn check(out: &mut dyn Write, files: &[String], json: bool) -> Result
                     w["minimum"]
                 )?;
             }
-            warnings += count(report, "warnings");
+            warnings += count(report, "unknown_keys") + count(report, "warnings");
         }
         writeln!(out, "{} file(s) checked: {errors} error(s), {warnings} warning(s)", reports.len())?;
     }

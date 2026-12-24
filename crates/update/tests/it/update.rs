@@ -21,8 +21,10 @@ fn newer() -> Release {
     Release { tag: "v9.0.0".into(), version: craft_update::parse_version("9.0.0"), ..Release::default() }
 }
 
+/// The host builder of a test app. Its jobs run inline, so an icon's raster lands in the next frame, not whenever a
+/// background thread gets to it.
 fn photocraft() -> craft_host::HostBuilder {
-    Host::builder(AppInfo { id: "photocraft", name: "PhotoCraft", version: "1.0" })
+    Host::builder(AppInfo { id: "photocraft", name: "PhotoCraft", version: "1.0" }).jobs(Arc::new(craft_host::InlineJobs))
 }
 
 /// A fixture running `dialogs` every pass for an app named PhotoCraft.
@@ -459,7 +461,7 @@ fn the_updaters_prompt_shows_the_apps_icon_and_accent() {
     let branded: &'static craft_update::app::App =
         Box::leak(Box::new(craft_update::app::App { icon_png: Some(icon), accent: Some([0xb7, 0x02, 0x28]), ..craft_update::suite::PDFCRAFT }));
     let shown = |app: &'static craft_update::app::App| {
-        let host = Host::builder(AppInfo { id: "pdfcraft", name: "PdfCraft", version: "0.23.0" }).build();
+        let host = Host::builder(AppInfo { id: "pdfcraft", name: "PdfCraft", version: "0.23.0" }).jobs(Arc::new(craft_host::InlineJobs)).build();
         let (mut fixture, dialogs) = rig_for(DialogHost::new(), host);
         let mut u = Updater::new(app, "0.23.0").with_source(Arc::new(|| Ok(Some(newer())))).with_pins_path(no_pins());
         u.check_now();
@@ -494,7 +496,7 @@ fn a_check_dialog_drawn_before_the_updater_runs_takes_its_icon() {
     dialog.set_status(Status::UpToDate);
     let mut dialogs = DialogHost::new();
     dialogs.open(dialog);
-    let host = Host::builder(AppInfo { id: "pdfcraft", name: "PdfCraft", version: "0.23.0" }).build();
+    let host = Host::builder(AppInfo { id: "pdfcraft", name: "PdfCraft", version: "0.23.0" }).jobs(Arc::new(craft_host::InlineJobs)).build();
     let (mut fixture, dialogs) = rig_for(dialogs, host);
     assert!(fixture.texts().iter().any(|t| t.text == "P"), "before the updater runs: the initial");
     let mut u = Updater::new(branded, "0.23.0").with_pins_path(no_pins());

@@ -19,6 +19,7 @@ use craft_ui::patterns::presets::{
 };
 use craft_ui::primitives::IconSpec;
 use craft_ui::runtime::env::{Count, Env};
+use craft_ui::tile_grid::TileZoom;
 use egui::{AsIdSalt, IdSalt, Response, Ui};
 
 use super::library::{GroupView, HostThumb, RowIndex, find_swatch, keep_live, panel_source};
@@ -83,6 +84,8 @@ type PayloadAdder<'a> = Box<dyn for<'b> Fn(PresetBrowser<'b, SwatchKey>) -> Pres
 ///   [`search`](SwatchesPanel::search), [`row_icons`](SwatchesPanel::row_icons), [`takes_drop`](SwatchesPanel::takes_drop),
 ///   [`row_items`](SwatchesPanel::row_items) and [`columns`](SwatchesPanel::columns) pass through; the events they cause come out in
 ///   [`SwatchesPanelOutput::events`].
+/// - [`thumb_range`](SwatchesPanel::thumb_range) sets the zoom range the browser keeps the swatch size in; a zoom
+///   change is written to the state's `browser.zoom` and reports no event.
 /// - [`document`](SwatchesPanel::document) keeps the browser's own state (an open rename field, the scroll position)
 ///   per document, so a host that shows one panel for several documents does not carry it from one to another.
 /// - It fills the room it is given, and its browser scrolls the swatches: show it outside a body that scrolls. In a
@@ -105,6 +108,7 @@ pub struct SwatchesPanel<'a> {
     reveal: Option<SwatchKey>,
     search: bool,
     row_icons: Option<RowIconsFn<'a>>,
+    labels: Option<&'a BTreeMap<SwatchKey, String>>,
     select: SelectMode,
     drops: Vec<DropMaker<'a>>,
     report_invalid_renames: bool,
@@ -116,6 +120,7 @@ pub struct SwatchesPanel<'a> {
     group_view: GroupView<'a>,
     bulk_reorder_at: Option<usize>,
     columns: u16,
+    thumb_range: TileZoom,
 }
 
 /// What the body decided; `show` stores the state and reports the rest after the real run.
@@ -146,6 +151,7 @@ impl<'a> SwatchesPanel<'a> {
             reveal: None,
             search: true,
             row_icons: None,
+            labels: None,
             select: SelectMode::Single,
             drops: Vec::new(),
             report_invalid_renames: false,
@@ -157,7 +163,15 @@ impl<'a> SwatchesPanel<'a> {
             group_view: GroupView::Inline,
             bulk_reorder_at: None,
             columns: 0,
+            thumb_range: SWATCH_ZOOM,
         }
+    }
+
+    /// Display labels for named swatches and groups. Keys and edit events keep the stored names.
+    /// The label map is part of the browser cache input, so changing translations updates the rows.
+    pub fn labels(mut self, labels: &'a BTreeMap<SwatchKey, String>) -> Self {
+        self.labels = Some(labels);
+        self
     }
 
     /// The document's CMYK converter, which draws CMYK swatches and gives their colours when used; without it they
@@ -316,6 +330,15 @@ impl<'a> SwatchesPanel<'a> {
         self
     }
 
+    /// The zoom range of the swatches, as `PresetBrowser::thumb_range` takes it: the browser clamps the state's zoom
+    /// to it each pass, and the footer's slider and buttons stay inside it. The default runs from a third of the card
+    /// thumbnail to five times it, so a host whose views use a smaller swatch passes a range that reaches it.
+    /// [`SwatchesState::default`] starts at a third; a host with another starting size sets `browser.zoom` itself.
+    pub fn thumb_range(mut self, range: TileZoom) -> Self {
+        self.thumb_range = range;
+        self
+    }
+
     /// Emits one [`SwatchEdit::Reorder`] for a move of at least `items`, so a host using
     /// [`SwatchLibrary::apply`](super::SwatchLibrary::apply) can move them together. Single moves still report an
     /// individual edit. Without this option the panel reports one edit per moved item.
@@ -341,6 +364,7 @@ impl<'a> SwatchesPanel<'a> {
             reveal,
             search,
             row_icons,
+            labels,
             select,
             drops,
             report_invalid_renames,
@@ -352,6 +376,7 @@ impl<'a> SwatchesPanel<'a> {
             group_view,
             bulk_reorder_at,
             columns,
+            thumb_range,
         } = self;
         let cmyk = cmyk.unwrap_or_else(|| CmykConverter::coated());
         let words = Env::of(ui).words::<SwatchesWords>();
@@ -367,7 +392,7 @@ impl<'a> SwatchesPanel<'a> {
             None => BTreeMap::new(),
         };
         // Built once: the body can run more than once a pass, and the host's painter is moved into the source.
-        let source = panel_source(groups, cmyk, icons, thumb, group_view, true);
+        let source = panel_source(groups, cmyk, icons, thumb, group_view, true, labels);
         // Events look names up in this index, which reads the rows at the first lookup.
         let rows = RowIndex::new(groups).group_view(group_view);
         let mut shown = Stack::new().fill().show(ui, |ui, cx| {
@@ -386,7 +411,7 @@ impl<'a> SwatchesPanel<'a> {
             };
             let out = {
                 let mut browser = PresetBrowser::new(words.title.clone(), Bind::bound(&mut st.browser), &source)
-                    .thumb_range(SWATCH_ZOOM)
+                    .thumb_range(thumb_range)
                     .toolbar(true)
                     .tools_at_start(tools_at_start)
                     .search(search)
@@ -482,10 +507,12 @@ impl<'a> SwatchesPanel<'a> {
                             | PresetEvent::Reorder { .. }
                     ))
                 .then(|| event.clone());
-                // The browser has discarded empty and unchanged names. Keep a live target's attempt for diagnostics
-                // if translating it into an edit fails. Validation and its selection updates still run in one place.
-                let attempted_rename =
-                    (report_invalid_renames && matches!(&event, PresetEvent::Rename { key, .. } if rows.has(key))).then(|| event.clone());
+                // A displayed label can differ from the stored name. An attempt to keep the stored name is not
+                // invalid; keep only genuinely changed names for diagnostics when translating them into edits fails.
+                let attempted_rename = (report_invalid_renames
+                    && matches!(&event, PresetEvent::Rename { key: key @ (SwatchKey::Group(name) | SwatchKey::Swatch(name)), text, .. }
+                        if rows.has(key) && name.as_str() != text.trim()))
+                .then(|| event.clone());
                 let resolved = event_edits(&rows, &mut st, event, foreground, &words, bulk_reorder_at);
                 if resolved.is_empty() {
                     events.extend(attempted_rename);

@@ -57,7 +57,8 @@ fn color_token_table_dump() {
         }
         return;
     }
-    let old = std::fs::read_to_string(&path).unwrap_or_default();
+    // A Windows checkout may convert the file's line endings; its content is what the table says.
+    let old = std::fs::read_to_string(&path).unwrap_or_default().replace("\r\n", "\n");
     assert!(old == text, "docs/color-tokens.md differs; rerun with UPDATE_DUMPS=1 to rewrite it\n{}", diff(&old, &text));
 }
 

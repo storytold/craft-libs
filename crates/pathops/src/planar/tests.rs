@@ -15,12 +15,34 @@ fn crossings_are_sparse_counts() {
     assert_eq!(Crossings::default() + Crossings::default(), Crossings::default());
 }
 
+#[test]
+fn polar_grid_spokes_divide_the_outer_ring_without_gap_detection() {
+    for (width, height, skew) in [(890.82, 890.82, 0.0), (890.82, 500.0, 12.0)] {
+        let grid = shapes::polar_grid(Rect::new(0.0, 0.0, width, height), (0, 0.0), (30, skew), false);
+        let shapes: Vec<_> = grid.into_iter().enumerate().map(|(i, path)| Shape::new(path, FillRule::NonZero, i as u64)).collect();
+        let (regions, _) = live_paint(&shapes);
+        assert_eq!(regions.len(), 30, "{width} × {height}, skew {skew}");
+    }
+}
+
 fn line(a: (f64, f64), b: (f64, f64), key: u64) -> Shape {
     Shape::new(PathData::single(SubPath::polyline(&[Point::new(a.0, a.1), Point::new(b.0, b.1)], false)), FillRule::NonZero, key)
 }
 
 fn rect(x0: f64, y0: f64, x1: f64, y1: f64, key: u64) -> Shape {
     Shape::new(shapes::rectangle(Rect::new(x0, y0, x1, y1)), FillRule::NonZero, key)
+}
+
+#[test]
+fn overlapping_thin_trapezoids_stay_within_the_closed_gap_work_limit() {
+    let shapes: Vec<_> = (0_u32..450)
+        .map(|i| {
+            let height = 1.0 + f64::from(i) / 449.0;
+            let outline = poly(&[(100.0, 0.0), (101.0, height), (0.0, height), (0.0, 0.0)], true);
+            Shape::new(PathData::single(outline), FillRule::NonZero, u64::from(i))
+        })
+        .collect();
+    assert_eq!(try_find_gaps(&shapes, 3.0), Ok(vec![]));
 }
 
 fn area(r: &Region) -> f64 {
@@ -299,6 +321,64 @@ fn a_line_ending_on_an_edge_splits_the_shape() {
     }
 }
 
+/// A circle of radius `r` about the origin, its first anchor turned by `turn`.
+fn turned_circle(r: f64, turn: f64) -> BezPath {
+    Affine::rotate(turn) * kurbo::Circle::new((0.0, 0.0), r).to_path(1e-6)
+}
+
+/// A ring of outer radius `size` whose wall is `wall` thick. The counter's anchors sit between those
+/// of the outline, so a coarse flattening bends the two curves differently.
+fn thin_ring(size: f64, wall: f64) -> PathData {
+    let mut ring = turned_circle(size, 0.1);
+    ring.extend(turned_circle(size - wall, 0.13).reverse_subpaths());
+    PathData::from_bezpath(&ring)
+}
+
+/// A curved wall much thinner than the shape is large has a point inside it.
+#[test]
+fn a_thin_curved_ring_has_an_interior_point() {
+    for (size, wall) in [(1000.0, 1.0), (1000.0, 0.05), (1000.0, 0.005), (10.0, 0.001)] {
+        let p = interior_point(&thin_ring(size, wall)).unwrap_or_else(|| panic!("no point in the {wall} wall of a ring of {size}"));
+        let r = p.to_vec2().hypot();
+        assert!(size - wall < r && r < size, "{p:?} is {r} from the middle of a ring of {size} with a wall of {wall}");
+    }
+}
+
+/// The wall of a thin ring is a face its shape covers, and merges back as itself.
+#[test]
+fn a_thin_curved_ring_is_a_face_its_shape_covers() {
+    let s = [Shape::new(thin_ring(1000.0, 0.05), FillRule::NonZero, 0)];
+    let (faces, _) = live_paint(&s);
+    assert_eq!(faces.len(), 2, "the wall and the counter");
+    let [wall] = at(&faces, 999.975, 0.0)[..] else { panic!("one face holds the middle of the wall") };
+    assert_eq!(wall.sources, [0]);
+    let [counter] = at(&faces, 0.0, 0.0)[..] else { panic!("one face holds the middle of the ring") };
+    assert!(counter.sources.is_empty(), "{:?}", counter.sources);
+    let p = interior_point(&wall.path).expect("a point in the wall");
+    let merged = map(&s, true).unwrap().merge(&[p], &crate::pathfinder::cover(&[wall], s.len()), None).expect("the wall found again");
+    let [got, want] = [&merged, &s[0].path].map(|p| crate::area(p, FillRule::NonZero));
+    assert!((got - want).abs() < 0.01 * want, "{got}, not {want}");
+}
+
+/// The side that an open subpath leaves out closes it, on whichever side of the shape it is.
+#[test]
+fn an_open_path_has_an_interior_point() {
+    for mirror in [1.0, -1.0] {
+        let triangle = open(&[(0.0, 0.0), (100.0 * mirror, 50.0), (0.0, 100.0)], 0).path;
+        let p = interior_point(&triangle).unwrap_or_else(|| panic!("no point, mirrored by {mirror}"));
+        let x = p.x * mirror;
+        assert!(0.0 < x && x < 2.0 * p.y.min(100.0 - p.y), "{p:?}");
+    }
+}
+
+/// A path that encloses nothing has no interior point.
+#[test]
+fn a_path_without_an_inside_has_no_interior_point() {
+    assert_eq!(interior_point(&PathData::default()), None);
+    assert_eq!(interior_point(&line((0.0, 0.0), (0.0, 100.0), 0).path), None);
+    assert_eq!(interior_point(&line((0.0, 0.0), (100.0, 0.0), 0).path), None);
+}
+
 #[test]
 fn nothing_or_garbage_gives_an_empty_map() {
     assert_eq!(live_paint(&[]), (vec![], vec![]));
@@ -440,6 +520,21 @@ fn shape_builder_lines_cut_regions() {
 }
 
 #[test]
+fn shape_builder_can_identify_lines_from_a_mixed_input() {
+    let mut shape = rect(0.0, 0.0, 100.0, 50.0, 7);
+    shape.path.subpaths.extend(line((40.0, -20.0), (60.0, 70.0), 8).path.subpaths);
+    let shapes = [shape];
+    assert!(shape_builder(&shapes, true).lines.is_empty());
+    let (arrangement, _) = shape_builder_with_mixed_lines(&shapes, true, 0.0);
+    assert_eq!(arrangement.regions.len(), 2);
+    assert!(arrangement.regions.iter().all(|r| r.sources == [0]));
+    assert_eq!(arrangement.lines.len(), 3);
+    assert!(arrangement.lines.iter().all(|piece| piece.key == 0 && !piece.path.is_closed()));
+    assert!(!arrangement.edges.is_empty());
+    assert!(arrangement.edges.iter().all(|piece| piece.key == 0));
+}
+
+#[test]
 fn shape_builder_keeps_the_pieces_of_a_line_under_an_outline_in_front() {
     // A line whose left half lies under the bottom edge of a rectangle in front of it.
     let s = [line((0.0, 50.0), (200.0, 50.0), 0), rect(0.0, 0.0, 100.0, 50.0, 1)];
@@ -494,10 +589,15 @@ fn shape_builder_merges_adjacent_gap_closed_faces_without_keeping_bridges() {
         0,
     );
     let shapes = [outline, line((50.0, 0.0), (50.0, 100.0), 1)];
-    let arr = shape_builder_with_gap(&shapes, true, 6.0);
+    let (arr, report) = shape_builder_with_gap_report(&shapes, true, 6.0);
+    assert_eq!(arr, shape_builder_with_gap(&shapes, true, 6.0));
+    assert_eq!(try_shape_builder_with_gap_report(&shapes, true, 6.0), Ok((arr.clone(), report.clone())));
+    assert_eq!(report.gaps.len(), 1);
+    assert!(report.searched && !report.is_limited());
     assert_eq!(arr.regions.len(), 2);
     let faces: Vec<_> = arr.regions.iter().collect();
     let merged = crate::FaceMerger::with_gap(&shapes, 6.0).merge(&faces);
+    assert_eq!(crate::FaceMerger::with_gap_report(&shapes, &report).merge(&faces), merged);
     assert!((crate::area(&merged, FillRule::NonZero).abs() - 10000.0).abs() < 1e-6);
     assert_eq!(merged.subpaths.len(), 1, "the shared edge disappears");
     assert!(arr.lines.iter().chain(&arr.edges).all(|p| p.key < 2), "bridges are not art");
@@ -632,7 +732,10 @@ fn closed_gap_search_reports_its_limit_without_partial_results() {
     assert_eq!(loose_gaps.len(), 1);
     assert_eq!(try_live_paint_with_gaps(&shapes, 0.05), Err(TooManyPieces));
     assert_eq!(try_find_gaps(&shapes, 0.05), Err(TooManyPieces));
-    assert_eq!(find_gaps(&shapes, 0.05), loose_gaps);
+    let report = find_gaps_with_report(&shapes, 0.05);
+    assert_eq!(report.gaps, loose_gaps);
+    assert!(report.closed_limited && !report.loose_limited && report.is_limited());
+    assert_eq!(try_shape_builder_with_gap_report(&shapes, true, 0.05), Err(TooManyPieces));
 
     let mut bridged = shapes.clone();
     let [from, to] = loose_gaps[0];
@@ -644,6 +747,7 @@ fn closed_gap_search_reports_its_limit_without_partial_results() {
     assert!(!capped);
     assert!(!arr.lines.is_empty() && !arr.edges.is_empty());
     assert_eq!(arr, expected);
+    assert_eq!(shape_builder_with_gap_report(&shapes, true, 0.05), (expected, report));
 
     let (faces, edges, gaps) = live_paint_with_gaps(&shapes, 0.05);
     assert_eq!(gaps, loose_gaps);
@@ -701,6 +805,51 @@ fn lines_across_closed_contour_gaps_close_them() {
         across.push(Shape::new(PathData::single(SubPath::polyline(&back, false)), FillRule::NonZero, 2));
         assert!(find_gaps(&across, 0.05).is_empty(), "the way round, then straight back across the gap");
     }
+}
+
+/// Two rectangles face each other along parallel edges 1 pt apart: the gap is bridged at x = 96, an
+/// end of the shorter edge, and a line across it there closes it.
+#[test]
+fn a_line_across_the_end_of_parallel_edges_closes_the_gap() {
+    let s = vec![rect(0.0, -100.0, 128.0, 0.0, 0), rect(32.0, 1.0, 96.0, 101.0, 1)];
+    let gaps = find_gaps(&s, 3.0);
+    assert_eq!(gaps.len(), 1, "{gaps:?}");
+    assert!(gaps[0].iter().all(|p| (p.x - 96.0).abs() < 1e-6), "{gaps:?}");
+    let mut closed = s.clone();
+    closed.push(line((96.0, 0.0), (96.0, 1.0), 2));
+    assert!(find_gaps(&closed, 3.0).is_empty());
+}
+
+/// A closed path touches the top of a square at (20, 0), rises to a sharp peak 3.01 pt below the top,
+/// comes back to 1 pt below it at (30, 1) and falls away: the peak opens the channel between the
+/// touch and the near approach, so the approach is bridged.
+#[test]
+fn a_sharp_peak_past_the_gap_opens_the_channel_to_a_touch() {
+    let inset = poly(&[(20.0, 0.0), (25.0, 3.01), (30.0, 1.0), (50.0, 10.0), (50.0, 40.0), (20.0, 40.0)], true);
+    let s = [rect(0.0, 0.0, 100.0, 100.0, 0), Shape::new(PathData::single(inset), FillRule::NonZero, 1)];
+    let gaps = find_gaps(&s, 3.0);
+    assert_eq!(gaps.len(), 1, "{gaps:?}");
+    assert!(gaps[0][0].distance(Point::new(30.0, 0.0)) < 1e-6 && gaps[0][1].distance(Point::new(30.0, 1.0)) < 1e-6, "{gaps:?}");
+}
+
+/// Bridging the parallel run closes it along its length and leaves a separate approach open.
+#[test]
+fn a_line_across_a_parallel_channel_closes_the_run() {
+    let square = rect(0.0, 0.0, 200.0, 200.0, 0);
+    let inset = |points: &[(f64, f64)]| Shape::new(PathData::single(poly(points, true)), FillRule::NonZero, 1);
+    let mut points = vec![(100.0, 0.0), (1.0, 70.0), (1.0, 130.0), (100.0, 160.0)];
+    let polygon = inset(&points);
+    let gaps = find_gaps(&[square.clone(), polygon.clone()], 3.0);
+    assert_eq!(gaps.len(), 1, "{gaps:?}");
+    let [a, b] = gaps[0];
+    assert!(a.x.abs() < 1e-6 && (70.0..=130.0).contains(&a.y), "{gaps:?}");
+    let bridge = line((a.x, a.y), (b.x, b.y), 2);
+    assert_eq!(try_find_gaps(&[square.clone(), polygon, bridge.clone()], 3.0), Ok(vec![]));
+
+    points.push((198.0, 100.0));
+    let gaps = find_gaps(&[square, inset(&points), bridge], 3.0);
+    assert_eq!(gaps.len(), 1, "{gaps:?}");
+    assert!(gaps[0][1].distance(Point::new(198.0, 100.0)) < 1e-6, "{gaps:?}");
 }
 
 #[test]
@@ -881,7 +1030,9 @@ fn gap_search_work_grows_by_the_same_amount_for_each_curve_through_a_gap_end() {
     assert!(closed_200 + 19_800 * (units + 1) < 1 << 20, "20,000 curves fit the closed-contour budget");
     assert_eq!(found, Err(TooManyPieces), "the loose-end search reports its limit");
     assert_eq!(try_find_gaps(&shapes, 0.05), Err(TooManyPieces));
-    assert_eq!(find_gaps(&shapes, 0.05), gaps, "the closed-contour gap alone");
+    let report = find_gaps_with_report(&shapes, 0.05);
+    assert_eq!(report.gaps, gaps, "the closed-contour gap alone");
+    assert!(!report.closed_limited && report.loose_limited && report.is_limited());
 }
 
 /// 2,048 open diamonds 2 pt apart, each drawn with a 0.5 pt gap at its top. With cells as wide as
@@ -991,6 +1142,281 @@ fn closed_gap_detection_preserves_intersections_and_rejects_far_paths() {
         assert!(find_gaps(&shapes, 0.05).is_empty());
         assert_eq!(shape_builder_with_gap(&shapes, true, 0.05), shape_builder(&shapes, true));
     }
+}
+
+/// A triangle touches the top of a square at (100, 0) and comes within 1 pt of its left side at
+/// (1, 150), far along both from the touch: the touch leaves that gap open, so a bridge closes it
+/// and parts the pocket left of the triangle from the rest of the square. 9 pt from the side, the
+/// approach is past the gap and nothing is bridged.
+#[test]
+fn closed_contours_that_touch_are_bridged_at_a_gap_away_from_the_touch() {
+    let triangle = |x: f64| Shape::new(PathData::single(poly(&[(100.0, 0.0), (x, 150.0), (100.0, 150.0)], true)), FillRule::NonZero, 1);
+    let s = [rect(0.0, 0.0, 200.0, 200.0, 0), triangle(1.0)];
+    let gaps = find_gaps(&s, 3.0);
+    assert_eq!(gaps.len(), 1, "{gaps:?}");
+    let [on_square, on_triangle] = gaps[0];
+    assert!(on_square.distance(Point::new(0.0, 150.0)) < 1e-6 && on_triangle.distance(Point::new(1.0, 150.0)) < 1e-6, "{gaps:?}");
+    let square_only = |s: &[Shape], gap: f64| shape_builder_with_gap(s, false, gap).regions.iter().filter(|r| r.sources == [0]).count();
+    assert_eq!(square_only(&s, 0.0), 1, "without gap detection the square around the triangle is one region");
+    assert_eq!(square_only(&s, 3.0), 2, "the bridge parts the pocket left of the triangle");
+    let far = [rect(0.0, 0.0, 200.0, 200.0, 0), triangle(9.0)];
+    assert!(find_gaps(&far, 3.0).is_empty());
+}
+
+/// The square's corner is over 3 pt from the diagonal even though the diagonal
+/// stays within 3 pt of the square. A touch farther down the left edge gives both
+/// contours the same left bound, so reversing the inputs swaps the banks.
+#[test]
+fn a_channel_can_open_along_either_bank_in_both_input_orders() {
+    let square = rect(0.0, 0.0, 200.0, 200.0, 0);
+    let points = [(5.0, 1.0), (40.0, 2.0), (70.0, 30.0), (20.0, 65.0), (0.0, 50.0), (1.0, 5.0)];
+    let inset = Shape::new(PathData::single(poly(&points, true)), FillRule::NonZero, 1);
+    let gaps = find_gaps(&[square.clone(), inset.clone()], 3.0);
+    let reversed = find_gaps(&[inset, square], 3.0);
+    assert_eq!(gaps.len(), 1, "{gaps:?}");
+    assert_eq!(reversed.len(), 1, "{reversed:?}");
+    let matches_bridge = |[a, b]: [Point; 2]| {
+        let at_approach = |a: Point, b: Point| a.distance(Point::new(5.0, 0.0)) < 1e-6 && b.distance(Point::new(5.0, 1.0)) < 1e-6;
+        at_approach(a, b) || at_approach(b, a)
+    };
+    assert!(matches_bridge(gaps[0]), "{gaps:?}");
+    assert!(matches_bridge(reversed[0]), "{reversed:?}");
+}
+
+/// The inset's cubics run just inside the gap threshold for 1,000,000 pt.
+#[test]
+fn a_long_channel_next_to_a_cubic_stays_within_the_work_limit() {
+    let square = rect(0.0, 0.0, 1e6 + 100.0, 1e6 + 100.0, 0);
+    for (height, rise) in [(2.999_999_9, 0.0), (2.999, 0.0005), (2.999, 0.0012)] {
+        let mut path = kurbo::BezPath::new();
+        path.move_to((0.0, height));
+        path.curve_to((1e6 / 3.0, height + rise), (2e6 / 3.0, height + rise), (1e6, height));
+        path.line_to((1e6, 100.0));
+        path.line_to((100.0, 100.0));
+        path.close_path();
+        let inset = Shape::new(PathData::from_bezpath(&path), FillRule::NonZero, 1);
+        let gaps = try_find_gaps(&[square.clone(), inset], 3.0);
+        assert!(gaps.is_ok(), "height {height}, rise {rise}: {gaps:?}");
+    }
+    let straight = poly(&[(0.0, 3.0), (1e6, 3.0), (1e6, 100.0), (100.0, 100.0)], true);
+    let gaps = try_find_gaps(&[square, Shape::new(PathData::single(straight), FillRule::NonZero, 1)], 3.0);
+    assert!(gaps.is_ok(), "a straight edge exactly the gap away: {gaps:?}");
+}
+
+/// The narrow channel along the square's edge is already closed at both touches.
+#[test]
+fn a_parallel_run_between_touches_is_no_gap() {
+    let inset = poly(&[(49.0, 0.0), (50.0, 1.0), (150.0, 1.0), (151.0, 0.0), (180.0, 50.0), (20.0, 50.0)], true);
+    let s = [rect(0.0, 0.0, 200.0, 200.0, 0), Shape::new(PathData::single(inset), FillRule::NonZero, 1)];
+    let gaps = find_gaps(&s, 3.0);
+    assert!(gaps.is_empty(), "{gaps:?}");
+}
+
+/// Two closed polylines of 1,100 segments share their first edge and extend in opposite directions.
+#[test]
+fn long_closed_polylines_with_a_shared_edge_stay_within_the_closed_gap_work_limit() {
+    let outline = |side: f64, key| {
+        let mut points = vec![(0.0, 0.0), (1.0, 0.0)];
+        points.extend((1..=549).map(|i| (side * 10.0 * f64::from(i), side * 20.0)));
+        points.extend((1..=549).rev().map(|i| (side * 10.0 * f64::from(i), side * 40.0)));
+        Shape::new(PathData::single(poly(&points, true)), FillRule::NonZero, key)
+    };
+    let gaps = try_find_gaps(&[outline(-1.0, 0), outline(1.0, 1)], 3.0);
+    assert!(gaps.is_ok(), "{gaps:?}");
+}
+
+/// A closed path leaves the top of a square from a corner at (100, 0) along a parabola, rising
+/// 1 pt in its first 10 pt, or along a straight edge rising 1 pt in 100 pt. The channel
+/// stays narrow all the way back to the touch, even when the parabola has many segments.
+#[test]
+fn the_slope_beside_a_touch_of_closed_contours_is_no_gap() {
+    let mut parabola: Vec<(f64, f64)> = (0..=17).map(|i| (100.0 + f64::from(i), f64::from(i * i) / 100.0)).collect();
+    parabola.push((100.0, 50.0));
+    let edge = vec![(100.0, 0.0), (200.0, 1.0), (200.0, 50.0), (100.0, 50.0)];
+    for (name, pts) in [("parabola", parabola), ("edge", edge)] {
+        let s = [rect(0.0, 0.0, 300.0, 300.0, 0), Shape::new(PathData::single(poly(&pts, true)), FillRule::NonZero, 1)];
+        assert!(find_gaps(&s, 3.0).is_empty(), "{name}: {:?}", find_gaps(&s, 3.0));
+        assert_eq!(shape_builder_with_gap(&s, false, 3.0), shape_builder(&s, false), "{name}");
+    }
+}
+
+/// A curve leaves the top of a square at (20, 0), bows down and comes back to 1 pt below the top at
+/// (120, 1): the same two segments touch at one end and nearly touch at the other, and that gap is
+/// bridged. Cutting the curve in two at its middle bridges the same gap.
+#[test]
+fn a_gap_on_the_segments_of_a_touch_is_bridged_however_the_curve_is_cut() {
+    use kurbo::{BezPath, CubicBez, ParamCurve};
+    let curve = CubicBez::new((20.0, 0.0), (50.0, 60.0), (90.0, 1.0), (120.0, 1.0));
+    let mut whole = BezPath::new();
+    whole.move_to(curve.p0);
+    whole.curve_to(curve.p1, curve.p2, curve.p3);
+    let mut halves = BezPath::new();
+    halves.move_to(curve.p0);
+    for half in [curve.subsegment(0.0..0.5), curve.subsegment(0.5..1.0)] {
+        halves.curve_to(half.p1, half.p2, half.p3);
+    }
+    for (name, mut bp) in [("whole", whole), ("halves", halves)] {
+        bp.line_to((120.0, 80.0));
+        bp.line_to((20.0, 80.0));
+        bp.close_path();
+        let s = [rect(0.0, 0.0, 200.0, 200.0, 0), Shape::new(PathData::from_bezpath(&bp), FillRule::NonZero, 1)];
+        let gaps = find_gaps(&s, 3.0);
+        assert_eq!(gaps.len(), 1, "{name}: {gaps:?}");
+        assert!(gaps[0][0].distance(Point::new(120.0, 0.0)) < 1e-3 && gaps[0][1].distance(Point::new(120.0, 1.0)) < 1e-3, "{name}: {gaps:?}");
+    }
+}
+
+/// A cubic touches the top edge at its start and comes within 1 pt of the same edge
+/// 600 pt later. The second placement puts the touch at the midpoint of the edge's
+/// first half to exercise subdivision past an isolated midpoint contact.
+#[test]
+fn a_gap_in_the_same_quarter_as_a_touch_is_bridged() {
+    use kurbo::{BezPath, CubicBez, ParamCurve};
+    // y(t) = 1 + (t - 0.2)^2 (4000t - 25), with a rise past 3 pt on both sides of the minimum.
+    for (x, split) in [(100.0, false), (100.0, true), (2500.0, false), (2500.0, true)] {
+        let curve = CubicBez::new((x, 0.0), (x + 1000.0, 170.0 / 3.0), (x + 2000.0, -1285.0 / 3.0), (x + 3000.0, 2545.0));
+        let mut path = BezPath::new();
+        path.move_to(curve.p0);
+        if split {
+            for piece in [curve.subsegment(0.0..0.1), curve.subsegment(0.1..1.0)] {
+                path.curve_to(piece.p1, piece.p2, piece.p3);
+            }
+        } else {
+            path.curve_to(curve.p1, curve.p2, curve.p3);
+        }
+        path.line_to((x + 3000.0, 3000.0));
+        path.line_to((x, 3000.0));
+        path.close_path();
+        let s = [rect(0.0, 0.0, 10000.0, 10000.0, 0), Shape::new(PathData::from_bezpath(&path), FillRule::NonZero, 1)];
+        let gaps = find_gaps(&s, 3.0);
+        assert_eq!(gaps.len(), 1, "x={x}, split={split}: {gaps:?}");
+        let [on_square, on_curve] = gaps[0];
+        assert!(
+            on_square.distance(Point::new(x + 600.0, 0.0)) < 1e-3 && on_curve.distance(Point::new(x + 600.0, 1.0)) < 1e-3,
+            "x={x}, split={split}: {gaps:?}"
+        );
+    }
+}
+
+/// The cubic starts beside the touch, rises past the gap, and then dips to a
+/// separate minimum. The minimum is bridged even when the cubic is one segment.
+#[test]
+fn a_rejected_curve_approach_leaves_an_interior_gap() {
+    use kurbo::BezPath;
+    // y(t) = 1 + (t - 0.7)^2 (100t - 50/49), starting at 0.5 pt.
+    let (c1, c2) = (49.0 + 10.0 / 7.0, -140.0 - 50.0 / 49.0);
+    let mut path = BezPath::new();
+    path.move_to((80.0, 0.0));
+    path.line_to((100.0, 0.5));
+    path.curve_to((200.0, 0.5 + c1 / 3.0), (300.0, 0.5 + (2.0 * c1 + c2) / 3.0), (400.0, 100.5 + c1 + c2));
+    path.line_to((400.0, 80.0));
+    path.line_to((80.0, 80.0));
+    path.close_path();
+    let s = [rect(0.0, 0.0, 500.0, 500.0, 0), Shape::new(PathData::from_bezpath(&path), FillRule::NonZero, 1)];
+    let gaps = find_gaps(&s, 3.0);
+    assert_eq!(gaps.len(), 1, "{gaps:?}");
+    let [on_square, on_curve] = gaps[0];
+    assert!(on_square.distance(Point::new(310.0, 0.0)) < 1e-3 && on_curve.distance(Point::new(310.0, 1.0)) < 1e-3, "{gaps:?}");
+}
+
+#[test]
+fn short_cubic_widening_opens_the_channel() {
+    let mut path = kurbo::BezPath::new();
+    path.move_to((20.0, 0.0));
+    path.line_to((25.0, 2.989));
+    path.curve_to((25.0 + 0.1 / 3.0, 2.989 + 0.08 / 3.0), (25.0 + 0.2 / 3.0, 2.989), (25.1, 2.989));
+    path.line_to((30.0, 1.0));
+    path.line_to((50.0, 10.0));
+    path.line_to((50.0, 40.0));
+    path.line_to((20.0, 40.0));
+    path.close_path();
+    let s = [rect(0.0, 0.0, 100.0, 100.0, 0), Shape::new(PathData::from_bezpath(&path), FillRule::NonZero, 1)];
+    let gaps = find_gaps(&s, 3.0);
+    assert_eq!(gaps.len(), 1, "{gaps:?}");
+    let [on_square, on_curve] = gaps[0];
+    assert!(on_square.distance(Point::new(30.0, 0.0)) < 1e-3 && on_curve.distance(Point::new(30.0, 1.0)) < 1e-3, "{gaps:?}");
+}
+
+/// A closed path touches the top of a square at (100, 0) and comes within 1 pt of its left side
+/// and 2 pt of its right side; a line already runs across the nearer gap, so the farther one is
+/// bridged.
+#[test]
+fn touching_contours_are_bridged_at_the_nearest_gap_no_line_runs_across() {
+    let kite = Shape::new(PathData::single(poly(&[(100.0, 0.0), (198.0, 100.0), (100.0, 150.0), (1.0, 100.0)], true)), FillRule::NonZero, 1);
+    let s = [rect(0.0, 0.0, 200.0, 200.0, 0), kite.clone()];
+    let gaps = find_gaps(&s, 3.0);
+    assert_eq!(gaps.len(), 1, "{gaps:?}");
+    assert!(gaps[0][1].distance(Point::new(1.0, 100.0)) < 1e-6, "the nearer gap: {gaps:?}");
+    let s = [rect(0.0, 0.0, 200.0, 200.0, 0), kite, line((0.0, 100.0), (1.0, 100.0), 2)];
+    let gaps = find_gaps(&s, 3.0);
+    assert_eq!(gaps.len(), 1, "{gaps:?}");
+    assert!(gaps[0][1].distance(Point::new(198.0, 100.0)) < 1e-6, "the farther gap: {gaps:?}");
+}
+
+/// Fifty rectangles share their top edge and are 1 to 2 pt tall: their bottom edges come within the
+/// 3 pt gap of each other and of the shared top all through the row, and the search stays within its
+/// work limit.
+#[test]
+fn rectangles_sharing_an_edge_stay_within_the_closed_gap_work_limit() {
+    let s: Vec<Shape> = (0..50).map(|i| rect(0.0, 0.0, 100.0, 1.0 + f64::from(i) / 49.0, i as u64)).collect();
+    assert_eq!(try_find_gaps(&s, 3.0), Ok(vec![]));
+}
+
+#[test]
+fn curved_contours_sharing_a_base_stay_within_the_closed_gap_work_limit() {
+    let mut shapes: Vec<_> = (0_u32..70)
+        .map(|i| {
+            let top = 10.0 + f64::from(i) * 0.01;
+            let mut path = kurbo::BezPath::new();
+            path.move_to((0.0, 0.0));
+            path.line_to((100.0, 0.0));
+            path.line_to((100.0, top));
+            path.curve_to((75.0, top + 15.0), (25.0, top + 15.0), (0.0, top));
+            path.close_path();
+            Shape::new(PathData::from_bezpath(&path), FillRule::NonZero, u64::from(i))
+        })
+        .collect();
+    let separate = [rect(150.0, 0.0, 200.0, 100.0, 70), rect(150.25, 0.25, 199.75, 99.75, 71)];
+    let gaps = try_find_gaps(&separate, 1.0).unwrap();
+    assert_eq!(gaps.len(), 1);
+    shapes.extend(separate);
+    assert_eq!(try_find_gaps(&shapes, 1.0), Ok(gaps));
+}
+
+#[test]
+fn separate_contours_keep_the_gap_search_work_budget() {
+    let mut shapes: Vec<_> = (0_u32..290)
+        .flat_map(|i| {
+            let x = f64::from(i) * 150.0;
+            let key = u64::from(i) * 2;
+            [rect(x, 0.0, x + 50.0, 100.0, key), rect(x + 50.5, 0.0, x + 100.5, 100.0, key + 1)]
+        })
+        .collect();
+    shapes.extend((0_u32..33).map(|i| {
+        let y = f64::from(i) * 200.0;
+        rect(50_000.0, y, 50_050.0, y + 100.0, 580 + u64::from(i))
+    }));
+    assert_eq!(try_find_gaps(&shapes, 1.0).unwrap().len(), 290);
+}
+
+#[test]
+fn coincident_closed_contours_with_different_starts_use_no_gap_bridges() {
+    let square = [(0.0, 0.0), (100.0, 0.0), (100.0, 100.0), (0.0, 100.0)];
+    let mut rotated = square;
+    rotated.rotate_left(1);
+    let mut shapes: Vec<_> = (0..1500)
+        .map(|i| {
+            let points = if i % 2 == 0 { &square } else { &rotated };
+            Shape::new(PathData::single(poly(points, true)), FillRule::NonZero, i)
+        })
+        .collect();
+    assert_eq!(try_find_gaps(&shapes, 3.0), Ok(vec![]));
+
+    let separate = [rect(1000.0, 0.0, 1100.0, 100.0, 1500), rect(1102.0, 0.0, 1202.0, 100.0, 1501)];
+    let gaps = try_find_gaps(&separate, 3.0).unwrap();
+    assert_eq!(gaps.len(), 1);
+    shapes.extend(separate);
+    assert_eq!(try_find_gaps(&shapes, 3.0), Ok(gaps));
 }
 
 #[test]
@@ -1450,6 +1876,113 @@ fn cut_out_splits_open_paths_and_keeps_closing_edges_invisible() {
     assert!((cut.length() - 160.0).abs() < 1e-6, "{}", cut.length());
 }
 
+/// Cutting a long run out of an outline with many segments looks along the outline a fixed number of
+/// times, however many segments the run has.
+#[test]
+fn cut_out_work_grows_with_the_outline_not_its_square() {
+    let zigzag = |n: usize| (0..n).map(|i| (i as f64, (i % 2) as f64 * 5.0)).collect::<Vec<_>>();
+    let work = |n: usize| {
+        let path = PathData::single(poly(&zigzag(n), false));
+        let piece = poly(&zigzag(n)[1..n - 1], false);
+        let started = work_done();
+        assert_eq!(cut_out(&path, &piece, false, 1e-3).expect("on the zigzag").subpaths.len(), 2);
+        work_done() - started
+    };
+    let (small, large) = (work(401), work(1601));
+    assert!(large <= small * 5, "{small} then {large} for four times the segments");
+}
+
+/// The long diagonals of a hatch drawn in one stroke have bounds that nearly all overlap. Each is
+/// compared with the few others near it, not with every one whose bounds hold the point.
+#[test]
+fn cut_out_work_stays_below_the_square_of_a_diagonal_hatch() {
+    let work = |n: usize| {
+        let step = 1000.0 / n as f64;
+        let hatch: Vec<_> = (0..n).map(|i| (i as f64 * step + (i % 2) as f64 * 1000.0, (i % 2) as f64 * 1000.0)).collect();
+        let path = PathData::single(poly(&hatch, false));
+        let started = work_done();
+        let rest = cut_out(&path, &poly(&hatch[1..n - 1], false), false, 1e-3).expect("on the hatch");
+        assert_eq!(rest.subpaths.len(), 2);
+        work_done() - started
+    };
+    let (small, large) = (work(201), work(801));
+    assert!(large <= small * 10, "{small} then {large} for four times the segments");
+}
+
+/// The segments of a level or nearly level line are not cut into thousands of pieces the size of the
+/// lookup grid's cells, which have almost no height there.
+#[test]
+fn cut_out_splits_the_segments_of_a_nearly_level_line_into_few_pieces() {
+    for height in [0.0, 0.002, 0.1] {
+        let line: Vec<_> = (0..101).map(|i| (i as f64 * 10.0, (i % 2) as f64 * height)).collect();
+        let path = PathData::single(poly(&line, false));
+        let started = work_done();
+        let rest = cut_out(&path, &poly(&line[1..100], false), false, 1e-3).expect("on the line");
+        assert_eq!(rest.subpaths.len(), 2);
+        let work = work_done() - started;
+        // 64 pieces for each of the path and the piece, the cells those are filed under, and lookups.
+        assert!(work < 100 * 400, "{height} high: {work} for 100 segments");
+    }
+}
+
+#[test]
+fn cut_out_work_is_bounded_when_the_outline_retraces_itself() {
+    let work = |n: usize| {
+        // The ends match, but every run between them includes the retraced line.
+        let mut points = vec![(-10.0, 0.0)];
+        points.extend((0..=n).map(|i| ((i % 2) as f64 * 100.0, 0.0)));
+        points.push((110.0, 0.0));
+        let path = PathData::single(poly(&points, false));
+        let piece = poly(&[(-10.0, 0.0), (110.0, 0.0)], false);
+        let started = work_done();
+        assert_eq!(cut_out(&path, &piece, false, 1e-3), None);
+        work_done() - started
+    };
+    let (small, large) = (work(401), work(1601));
+    assert!(large <= small * 5, "{small} then {large} for four times the segments");
+}
+
+/// Every segment of a piece that runs back and forth over one level line crosses the whole lookup
+/// grid. Neither filing them nor comparing the path with them takes each with every other.
+#[test]
+fn cut_out_work_stays_below_the_square_of_a_piece_that_retraces_itself() {
+    let work = |n: usize| {
+        let mut points = vec![(-10.0, 0.0)];
+        points.extend((0..=n).map(|i| ((i % 2) as f64 * 100.0, 0.0)));
+        points.push((110.0, 0.0));
+        let line = poly(&points, false);
+        let started = work_done();
+        assert!(cut_out(&PathData::single(line.clone()), &line, false, 1e-3).expect("the whole line").is_empty());
+        work_done() - started
+    };
+    let (small, large) = (work(401), work(1601));
+    assert!(large <= small * 8, "{small} then {large} for four times the segments");
+}
+
+#[test]
+fn rect_index_tests_an_item_once_and_stops_at_the_first_that_passes() {
+    use std::cell::RefCell;
+    // Three lines along the same 10 cells, and one past the end of what a lookup reaches.
+    let line = |x0: f64, x1: f64| PathSeg::Line(kurbo::Line::new((x0, 0.0), (x1, 0.0)));
+    let items: Vec<_> = [line(0.0, 1000.0), line(0.0, 1000.0), line(0.0, 1000.0), line(1000.0, 1010.0)]
+        .into_iter()
+        .enumerate()
+        .map(|(k, s)| (s.bounding_box(), (s, k)))
+        .collect();
+    let index = RectIndex::with_footprint(items, |r, (s, _), cell| segment_footprint(r, s, cell));
+    let tested = |pass: &[usize]| {
+        let seen = RefCell::new(Vec::new());
+        let found = index.any_at(Point::new(500.0, 0.0), 300.0, |(_, k)| {
+            seen.borrow_mut().push(*k);
+            pass.contains(k)
+        });
+        (found, seen.into_inner())
+    };
+    assert_eq!(tested(&[]), (false, vec![0, 1, 2]));
+    assert_eq!(tested(&[1]), (true, vec![0, 1]));
+    assert_eq!(tested(&[3]), (false, vec![0, 1, 2]), "the line out of reach is not tested");
+}
+
 #[test]
 fn run_around_stops_at_the_stops_either_side() {
     // A lone square's edge is its whole outline; with its corners as stops, a point by any side
@@ -1502,6 +2035,22 @@ fn run_around_a_ring_of_4000_sides_measures_only_the_stops_it_reaches() {
     }
     let work = work_done() - started;
     assert!(work <= 1_000_000, "20 runs made {work} searches");
+}
+
+#[test]
+fn run_around_a_folded_piece_measures_the_same_stop_only_once() {
+    // Every segment passes within tolerance of the stop, but only the last segment actually
+    // contains it. The hover is on the first segment, so the run crosses all the folds.
+    let n = 500usize;
+    let pts: Vec<_> = (0..=n).map(|k| (if k % 2 == 0 { 0.0 } else { 100.0 }, 0.02 * n.saturating_sub(k + 1) as f64 / n as f64)).collect();
+    let piece = poly(&pts, false);
+    let stop = Point::new(50.0, 0.0);
+    let started = work_done();
+    let run = run_around(&piece, &[stop], piece.segment(0).eval(0.5), 0.05).expect("a run through all the folds");
+    assert_eq!(ends(&run), (Point::from(pts[0]), stop));
+    assert_eq!(run.segment_count(), n);
+    let work = work_done() - started;
+    assert_eq!(work, 2 * n as u64, "one nearest-point search for the hover and one for the stop");
 }
 
 /// Proptest shrank a failure of `pieces_cut_out_of_their_inputs` to this input with linesweeper

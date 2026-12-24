@@ -187,6 +187,14 @@ impl<'a> BodyCx<'a> {
         crate::contract::body::scroll::gliding(self.memory.ctx(), self.container)
     }
 
+    /// Reveal a native egui widget within this body's scroll area. Call with the widget's
+    /// response after showing it, for example when the response gains keyboard focus.
+    pub fn reveal_widget(&self, response: &egui::Response) {
+        if !self.memory.is_peek() {
+            crate::contract::steps::scroll_owner::queue_native_reveal(self.memory.ctx(), self.container, response);
+        }
+    }
+
     /// Whether the body is open.
     pub fn is_open(&self) -> bool {
         *self.open

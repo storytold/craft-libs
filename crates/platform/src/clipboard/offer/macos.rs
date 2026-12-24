@@ -8,13 +8,13 @@
 
 use std::sync::{Mutex, PoisonError};
 
-use objc2::rc::Retained;
+use objc2::rc::{Retained, autoreleasepool};
 use objc2::runtime::ProtocolObject;
 use objc2_app_kit::{NSPasteboard, NSPasteboardItem, NSPasteboardWriting};
 use objc2_foundation::{NSArray, NSData, NSString, NSURL};
 
 use super::Plan;
-use super::pasteboard::{Item, RTF_TYPE, mime, plan_items, read_types};
+use super::pasteboard::{Item, RTF_TYPE, any_read_as, mime, plan_items, read_types};
 use crate::clipboard::types::{ClipboardError, RTF};
 
 /// Most types looked at.
@@ -22,6 +22,10 @@ const MAX_TYPES: usize = 128;
 
 /// The pasteboard's change count recorded after this process's last write, by any `SystemClipboard` of the process.
 static CHANGE: Mutex<Option<isize>> = Mutex::new(None);
+
+pub(in crate::clipboard) fn sequence() -> Option<u64> {
+    autoreleasepool(|_| u64::try_from(NSPasteboard::generalPasteboard().changeCount()).ok())
+}
 
 /// The pasteboard needs no state of its own: the general pasteboard and [`CHANGE`] are the process's.
 pub(super) struct State;
@@ -105,6 +109,32 @@ pub(super) fn encoded(_state: &mut State, mime: &str, limit: u64, _offered: &mut
     }
 }
 
+/// Read both types from the same pasteboard item and discard the bytes if the board changed.
+pub(super) fn read_marked(_state: &mut State, mime: &str, marker: &str, limit: u64) -> Result<Option<Vec<u8>>, ClipboardError> {
+    let board = NSPasteboard::generalPasteboard();
+    let change = board.changeCount();
+    let Some(items) = board.pasteboardItems() else { return Ok(None) };
+    let markers = read_types(marker);
+    let names = read_types(mime);
+    for item in items.iter() {
+        let types = item.types();
+        let holds = |name: &str| types.iter().any(|offered| offered.to_string() == name);
+        if !markers.iter().any(|name| holds(name)) {
+            continue;
+        }
+        let Some(name) = names.iter().find(|name| holds(name)) else { continue };
+        let Some(data) = item.dataForType(&NSString::from_str(name)) else { continue };
+        if board.changeCount() != change {
+            return Ok(None);
+        }
+        if data.len() as u64 > limit {
+            return Err(ClipboardError::TooLarge { limit });
+        }
+        return Ok(Some(data.to_vec()));
+    }
+    Ok(None)
+}
+
 /// The pasteboard's types, and the MIME type of each a read takes. `types` lists the formats on
 /// offer; no item's data is fetched.
 pub(super) fn formats(_state: &mut State) -> Vec<String> {
@@ -132,6 +162,11 @@ pub(super) fn holds_encoded(_state: &mut State, mime: &str) -> Option<bool> {
     }
     let Some(types) = NSPasteboard::generalPasteboard().types() else { return Some(false) };
     Some(types.iter().any(|offered| names.contains(&offered.to_string().as_str())))
+}
+
+/// Whether the pasteboard holds a type read as `mime`, looked for among all of its types, as [`holds_encoded`] does.
+pub(super) fn holds_any(_state: &mut State, mime: &str) -> bool {
+    NSPasteboard::generalPasteboard().types().is_some_and(|types| any_read_as(types.iter().map(|name| name.to_string()), mime))
 }
 
 pub(super) fn owns(_state: &mut State, _owner: &[u8]) -> Option<bool> {

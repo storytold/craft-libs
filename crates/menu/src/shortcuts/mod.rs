@@ -110,6 +110,7 @@ mod codec;
 mod hosted;
 mod import_offer;
 pub(crate) mod keyboard;
+pub(crate) mod page;
 mod pages;
 pub(crate) mod recorder;
 mod review;
@@ -125,6 +126,7 @@ mod words;
 pub use codec::ChordCodec;
 pub use hosted::{HostedShortcuts, ShortcutsAnswer};
 pub use import_offer::{ImportOffer, ImportOfferWords, NoOffer, OfferAnswer, OfferRecord};
+pub use page::{BindingEdit, ShortcutEdit, ShortcutsPage, ShortcutsPageOutput};
 pub use pages::{DialogSnapshot, DialogTab, ReviewCode, ReviewEntry, ReviewSnapshot};
 pub use recorder::{ChordRecorder, RecorderOutput};
 pub use state::DialogState;
@@ -489,6 +491,9 @@ pub struct Options {
     /// The name, already translated, that edits of a built-in set are saved under. `None`: the dialog's own
     /// "Custom".
     pub custom_set_name: Option<String>,
+    /// Display labels for built-in shortcut sets, keyed by their stored names. Unlisted built-ins and
+    /// user-created sets are displayed by name. The labels do not change profile keys or exports.
+    pub builtin_set_labels: BTreeMap<String, String>,
     /// Ask.
     pub conflicts: ConflictMode,
     /// true: Keep Both is offered.
@@ -523,7 +528,8 @@ pub struct Options {
     pub scope_areas: bool,
     /// `None`: every catalog entry is listed. Otherwise the table, its Show entries and search
     /// list only the entries it returns true for; the others keep their bindings and still count
-    /// in conflicts.
+    /// in conflicts. The dialog asks it, and the rules of [`areas`](Self::areas), again on each pass, so
+    /// a rule that reads the app's own state shows its new answer at once.
     pub visible: Option<fn(&CommandDef) -> bool>,
     /// false: the on-screen keyboard pane.
     pub keyboard: bool,
@@ -588,6 +594,7 @@ impl Default for Options {
             size: None,
             editable: true,
             custom_set_name: None,
+            builtin_set_labels: BTreeMap::new(),
             conflicts: ConflictMode::Ask,
             allow_keep: true,
             double_press: false,
@@ -1003,7 +1010,7 @@ struct Session<'s, 'e> {
 
 /// One pass: take the keys the body does not, show the dialog, close it as the user asked, report.
 fn frame(ui: &mut Ui, env: &mut Env<'_>, state: &mut DialogState, key: Option<std::sync::Arc<str>>) -> ShortcutsOutput {
-    state.begin(env);
+    state.begin_shown(env);
     if !state.is_showing() {
         return ShortcutsOutput { response: ui.response(), outcome: state.finish() };
     }

@@ -3,13 +3,15 @@
 //! out beside the bar when it does not.
 
 use craft_behavior::ColumnKey;
-use craft_ui::contract::{ContainerProps, Props as _, Scroll, Show as _, ShowContainer as _, Sizing};
+use craft_theme::TextSize;
+use craft_ui::contract::{ContainerProps, Lazy, PastEnd, Props as _, Scroll, Show as _, ShowContainer as _, Sizing};
 use craft_ui::layout::ambient_width;
+use craft_ui::runtime::env::{Direction, RootEnv, with_env};
 use craft_ui::testing::layout::Block;
 use craft_ui::testing::{Frames, is_measuring, pointer, trial};
 use craft_ui_test_kit::body::Slab;
 use egui::{Pos2, Rect, Ui, Vec2};
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 
 /// The container's rect.
 const AT: Rect = Rect { min: Pos2::new(20.0, 20.0), max: Pos2::new(220.0, 120.0) };
@@ -63,6 +65,258 @@ fn content_that_fits_at_the_full_width_shows_no_bar() {
     assert!(full.is_finite() && lane.is_finite() && lane < full - 0.5, "content that overflows lies beside the bar: full {full}, beside {lane}");
     let (wraps, _) = laid_out(Content { full, at_full: 0.5, narrower: 1.5 });
     assert!((wraps - full).abs() < 0.5, "content that fits at the full width takes it, with no bar: full {full}, laid out at {wraps}");
+}
+
+/// Paragraphs of `words` (each paragraph's width on one line) that wrap at the width they are given, `line` tall a line.
+#[derive(Clone, Debug)]
+struct Text {
+    words: Vec<f32>,
+    line: f32,
+}
+
+impl Text {
+    fn height(&self, width: f32) -> f32 {
+        self.words.iter().map(|words| (words / width).ceil().max(1.0) * self.line).sum()
+    }
+
+    /// Whether a view of `view` shows the text beside the bar's lane `lane` wide, and the sweeps of a measuring run that
+    /// knows nothing of an earlier one: beside the lane first; content a view or more past the view stays there, content
+    /// that fits takes the full width, and content between them does when it fits there.
+    fn settles(&self, view: Vec2, lane: f32) -> (bool, usize) {
+        let (beside, full) = (self.height(view.x - lane) - view.y, self.height(view.x) - view.y);
+        match (beside > 0.5, beside < view.y, full > 0.5) {
+            (false, ..) => (false, 2),
+            (true, false, _) => (true, 1),
+            (true, true, over) => (over, if over { 3 } else { 2 }),
+        }
+    }
+}
+
+/// What a frame showed of a scroll body: the place of its text in the last real run, and how many sweeps each pass
+/// measured it in. The text changes without a word to the runtime, so a frame that replays a kept measurement finds it
+/// stale in its first pass, with no sweep, and measures in a second one.
+#[derive(Clone, Debug)]
+struct Shown {
+    text: Rect,
+    sweeps: Vec<usize>,
+}
+
+/// One frame of a scroll body at `at` over `text`, and of a second one over `inner` at the top of it when there is one.
+fn wrapped_frame(frames: &mut Frames, direction: Direction, at: Rect, text: &Text, inner: Option<(f32, &Text)>) -> (Shown, Rect) {
+    let (sweeps, shown, shown_inner) = (RefCell::new(vec![0_usize]), Cell::new(Rect::NOTHING), Cell::new(Rect::NOTHING));
+    let props = || ContainerProps::new().sizing(Sizing::Fill).scroll(Scroll::vertical());
+    let passes = frames.frame(vec![], |ui| {
+        with_env(
+            ui,
+            |o| o.direction = Some(direction),
+            |ui| {
+                Slab::new(props()).id_salt("outer").show_at(ui, at, |ui, _| {
+                    let room = ui.available_width();
+                    let rect = Block::new(Vec2::new(room, text.height(room))).show(ui).rect;
+                    if let Some((height, inner)) = inner {
+                        let top = Rect::from_min_size(rect.min, Vec2::new(rect.width(), height));
+                        Slab::new(props()).id_salt("inner").show_at(ui, top, |ui, _| {
+                            let room = ui.available_width();
+                            let rect = Block::new(Vec2::new(room, inner.height(room))).show(ui).rect;
+                            if !is_measuring(ui.ctx()) {
+                                shown_inner.set(rect);
+                            }
+                        });
+                    }
+                    if is_measuring(ui.ctx()) {
+                        *sweeps.borrow_mut().last_mut().unwrap() += 1;
+                    } else {
+                        shown.set(rect);
+                        sweeps.borrow_mut().push(0);
+                    }
+                });
+            },
+        );
+    });
+    let mut sweeps = sweeps.into_inner();
+    assert_eq!(sweeps.pop(), Some(0), "no sweep follows the last real run");
+    assert_eq!(sweeps.len(), passes, "a real run a pass");
+    (Shown { text: shown.get(), sweeps }, shown_inner.get())
+}
+
+/// The width of the bar's lane in `frames`: what content that overflows leaves of the view.
+fn lane_of(frames: &mut Frames) -> f32 {
+    let long = Text { words: vec![1.0], line: AT.height() * 4.0 };
+    AT.width() - wrapped_frame(frames, Direction::Ltr, AT, &long, None).0.text.width()
+}
+
+/// Content that overflows its view by half a view is measured at the full width and beside the bar, once each, in a pass
+/// that changes it. The pass a body first shows in knows no earlier extent and measures beside the bar twice.
+#[trial]
+fn content_that_keeps_overflowing_by_less_than_a_view_is_measured_twice() {
+    let mut frames = Frames::new();
+    let mut sweeps = Vec::new();
+    for step in 0..6 {
+        let text = Text { words: vec![1.0], line: AT.height() * 1.5 + step as f32 };
+        let (shown, _) = wrapped_frame(&mut frames, Direction::Ltr, AT, &text, None);
+        assert!(shown.text.width() < AT.width() - 0.5, "the content lies beside the bar: {shown:?}");
+        sweeps.extend(shown.sweeps.into_iter().filter(|sweeps| *sweeps > 0));
+    }
+    assert_eq!(sweeps, [3, 2, 2, 2, 2, 2], "the first pass, then the full width and the lane, once each");
+}
+
+/// The sweeps of each pass, by frame, of a body that overflows by less than a view while its last child grows by a
+/// point a frame and the wheel scrolls it by `steps`, and the offset the content is placed at in each frame.
+fn sweeps_while_scrolled(past_end: PastEnd, steps: &[f32]) -> Vec<(Vec<usize>, f32)> {
+    let (sweeps, start) = (RefCell::new(vec![0_usize]), Cell::new(f32::NAN));
+    let mut frames = Frames::new();
+    frames.pixels_per_point(1.0);
+    let mut frame = |events, last: f32| {
+        let passes = frames.frame(events, |ui| {
+            let props = ContainerProps::new().sizing(Sizing::Fill).scroll(Scroll::vertical().past_end(past_end));
+            Slab::new(props).id_salt("scrolled").show_at(ui, AT, |ui, _| {
+                let measuring = is_measuring(ui.ctx());
+                if !measuring {
+                    start.set(ui.max_rect().min.y);
+                }
+                for (key, height) in [50.0, 20.0, last].into_iter().enumerate() {
+                    Lazy::new(key, height).show(ui, |ui| {
+                        let room = ui.available_width();
+                        Block::new(Vec2::new(room, height)).show(ui);
+                    });
+                }
+                if measuring {
+                    *sweeps.borrow_mut().last_mut().unwrap() += 1;
+                } else {
+                    sweeps.borrow_mut().push(0);
+                }
+            });
+        });
+        let mut counted = sweeps.replace(vec![0]);
+        assert_eq!(counted.pop(), Some(0), "no sweep follows the last real run");
+        assert_eq!(counted.len(), passes, "a real run a pass");
+        (counted, AT.min.y - start.get())
+    };
+    frame(vec![pointer::moved(AT.center())], 60.0);
+    for _ in 0..4 {
+        frame(vec![], 60.0);
+    }
+    steps.iter().enumerate().map(|(at, step)| frame(vec![pointer::wheel(-step)], 61.0 + at as f32)).collect()
+}
+
+/// A body that scrolls between two pixels while its content changes is measured as it is at a whole pixel: in as many
+/// passes, and at the full width and beside the bar once each. The room past the end is part of the extent that orders
+/// the sweeps, so it must not follow the rounding of the offset.
+#[trial]
+fn a_body_scrolled_between_pixels_is_measured_as_at_a_whole_pixel() {
+    for past_end in [PastEnd::None, PastEnd::Always] {
+        let whole = sweeps_while_scrolled(past_end, &[10.0, 2.0, -2.0, 2.0, -2.0]);
+        let between = sweeps_while_scrolled(past_end, &[10.4, 1.1, -1.1, 1.1, -1.1]);
+        assert_eq!(between, whole, "{past_end:?}: the sweeps of each pass and the place of the content");
+        assert_eq!(between.iter().map(|(_, at)| *at).collect::<Vec<_>>(), [10.0, 12.0, 10.0, 12.0, 10.0], "{past_end:?}");
+        for (sweeps, _) in &between {
+            assert_eq!(sweeps.iter().copied().filter(|sweeps| *sweeps > 0).collect::<Vec<_>>(), [2], "{past_end:?}: one pass measures, {sweeps:?}");
+        }
+    }
+}
+
+/// The view a measuring run starts from never decides where it ends. Wrapping content grows and shrinks a line at a time
+/// across every boundary, the view is resized, the writing direction and the text size vary and a second scroll body
+/// nests in the first: each pass shows what a run that knows no earlier pass settles on, in that same pass.
+#[trial]
+fn the_last_pass_never_decides_the_layout_of_wrapping_content() {
+    let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
+    let mut draw = move |below: usize| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed % below as u64) as usize
+    };
+    let (mut gained, mut lost, mut only_beside) = (0, 0, 0);
+    for (direction, text_size, nested) in [Direction::Ltr, Direction::Rtl]
+        .into_iter()
+        .flat_map(|direction| [TextSize::Small, TextSize::Large].map(|size| (direction, size)))
+        .flat_map(|(direction, size)| [false, true].map(|nested| (direction, size, nested)))
+    {
+        let line = if text_size == TextSize::Large { 17.0 } else { 11.0 };
+        let env = || {
+            let mut root = RootEnv::default();
+            root.text_size = text_size;
+            root
+        };
+        let mut probe = Frames::new();
+        probe.root(env());
+        let lane = lane_of(&mut probe);
+        assert!(lane > 0.5, "the bar takes room: {lane}");
+        let mut frames = Frames::new();
+        frames.root(env());
+        let (mut at, mut text, mut inner) = (AT, Text { words: vec![], line }, Text { words: vec![1.0], line });
+        let (mut growing, mut was, mut last) = (true, None, None::<(f32, f32)>);
+        for step in 0..if nested { 90 } else { 260 } {
+            // Paragraphs near the view's width wrap beside the bar and not without it.
+            let width = at.width();
+            let words = |draw: &mut dyn FnMut(usize) -> usize| width - lane * 2.0 + draw(30) as f32;
+            if draw(12) == 0 {
+                at.max = at.min + Vec2::new(150.0 + draw(120) as f32, 60.0 + draw(80) as f32);
+            } else if growing {
+                text.words.push(words(&mut draw));
+            } else {
+                text.words.pop();
+            }
+            if inner.words.len() > 1 && draw(2) == 0 {
+                inner.words.pop();
+            } else {
+                inner.words.push(words(&mut draw));
+            }
+            growing = if text.words.is_empty() { true } else { growing && text.height(at.width()) < at.height() * 2.6 };
+            let at_inner = 40.0_f32;
+            let (shown, shown_inner) = wrapped_frame(&mut frames, direction, at, &text, nested.then_some((at_inner, &inner)));
+            let content = |width: f32| if nested { text.height(width).max(at_inner) } else { text.height(width) };
+            let place = |view: Rect, beside: bool| {
+                let width = view.width() - if beside { lane } else { 0.0 };
+                if direction == Direction::Rtl { view.max.x - width..=view.max.x } else { view.min.x..=view.min.x + width }
+            };
+            let matches = |rect: Rect, view: Rect, beside: bool| {
+                let span = place(view, beside);
+                (rect.min.x - span.start()).abs() < 0.5 && (rect.max.x - span.end()).abs() < 0.5 && (rect.min.y - view.min.y).abs() < 0.5
+            };
+            let (beside, today) = text.settles(at.size(), lane);
+            let context = format!("{direction:?} {text_size:?} nested {nested} step {step}: {shown:?} of {text:?} in {at:?}");
+            assert!(matches(shown.text, at, beside), "beside the bar: {beside}; {context}");
+            assert!((shown.text.height() - text.height(shown.text.width())).abs() < 0.5, "laid out for another width; {context}");
+            if nested {
+                let view = Rect::from_min_size(shown.text.min, Vec2::new(shown.text.width(), at_inner));
+                let (beside, _) = inner.settles(view.size(), lane);
+                assert!(
+                    matches(shown_inner, view, beside),
+                    "inner body beside the bar: {beside}, {shown_inner:?} in {view:?} of {inner:?}; {context}"
+                );
+            }
+            // At most the pass that finds the kept measurement stale comes before the last: where a run starts adds none.
+            let (settled, stale) = shown.sweeps.split_last().unwrap();
+            assert!(stale.len() < 2, "a pass more than the stale one and the one that settles; {context}");
+            // A body whose content overflowed by less than a view in the pass before asks the full width first. The pass
+            // that replayed a stale measurement laid this text out where the last text lay.
+            if !stale.is_empty() {
+                last = Some((content(at.width() - if was == Some(true) { lane } else { 0.0 }), at.height()));
+            }
+            let asks = last.is_some_and(|(extent, view)| extent - view > 0.5 && extent - view < view);
+            let sweeps = match (asks, content(at.width()) - at.height() > 0.5) {
+                (false, _) => today,
+                (true, true) => 2,
+                (true, false) => today + 1,
+            };
+            // The second body's own measures run the first one's content too, so only a body alone counts its sweeps.
+            if !nested {
+                assert!(stale.iter().all(|sweeps| *sweeps == 0), "one pass measures; {context}");
+                assert_eq!(*settled, sweeps, "asks {asks}, {today} from no earlier pass; {context}");
+            }
+            gained += usize::from(was == Some(false) && beside);
+            lost += usize::from(was == Some(true) && !beside);
+            only_beside += usize::from(was == Some(true) && !beside && text.height(at.width() - lane) - at.height() > 0.5);
+            was = Some(beside);
+            last = Some((content(shown.text.width()), at.height()));
+        }
+    }
+    assert!(
+        gained > 20 && lost > 20 && only_beside > 5,
+        "the run crosses each boundary: {gained} gained, {lost} lost, {only_beside} overflowing only beside the bar"
+    );
 }
 
 #[trial]

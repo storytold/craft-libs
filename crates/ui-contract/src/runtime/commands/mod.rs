@@ -17,6 +17,7 @@ pub use registry::{SetEntry, sets};
 #[cfg(feature = "suite")]
 pub(crate) use registry::{StorySelection, configure_story_sets, with_story_sets};
 
+pub use board::binds_scoped;
 #[cfg(feature = "testing")]
 #[doc(hidden)]
 pub use board::clear_focus_vantage;
@@ -33,13 +34,15 @@ pub use board::note_unfocused_keys_layer;
 pub(crate) use board::observe_fired;
 pub(crate) use board::publish as publish_for;
 pub(crate) use board::take as take_for_instance;
+#[doc(hidden)]
+pub use board::{
+    FollowHeld, HeldDown, HeldRuns, bound_around, follow_held, held_down, keymap_generation, note_held_runs, publish_around, take_around,
+};
 pub(crate) use board::{app_runs_now, binds_now, hold_runs_now, runs_now, typing_keeps};
 pub(crate) use board::{
-    begin, binds_scoped, edit_chords, end, install, note_focus, register_instance, set_input, take_declined, take_delivered, take_dimmed, take_fired,
+    begin, edit_chords, end, install, note_focus, register_instance, set_input, take_declined, take_delivered, take_dimmed, take_fired,
     window_shortcuts,
 };
-#[doc(hidden)]
-pub use board::{bound_around, held_down, keymap_generation, publish_around, take_around};
 #[cfg(feature = "testing")]
 #[doc(hidden)]
 pub use board::{chord_text_builds, keymap_builds};
@@ -212,6 +215,10 @@ pub struct Fired {
     pub cycle: bool,
     /// The chord pressed was a bound chord of the command with Alt added, and the command opted in.
     pub alt_variant: bool,
+    /// A hold binding of the key (`Hold L`) fired it, whatever ended the key's wait: its deadline, its release, another
+    /// key or a modifier change. The release of a momentary or tool command carries what its press did. `false` for the
+    /// key's other bindings, a tap that settles a wait among them, and for the other sources.
+    pub from_hold: bool,
     /// The input time, in seconds of egui's input clock, of the event that fired it: for a key, when its press or
     /// release arrived, also when the runtime held the event back to a later frame; the pass time for the other
     /// sources. A key's hold is the time between its press and its release, however late a frame runs them.
@@ -234,7 +241,7 @@ pub struct Fired {
 
 impl Fired {
     /// `command` fired from `source` in `phase` at the input time `time`, for the app scope (no target), without a group
-    /// cycle, the Alt variant or paste content.
+    /// cycle, the Alt variant, a hold binding or paste content.
     pub fn new(command: CommandRef, source: FireSource, phase: FirePhase, time: f64) -> Fired {
         Fired {
             command,
@@ -243,6 +250,7 @@ impl Fired {
             phase,
             cycle: false,
             alt_variant: false,
+            from_hold: false,
             time,
             mods: craft_keymap::Mods::NONE,
             place: None,
@@ -604,6 +612,34 @@ pub struct CommandInput {
     pub(crate) holds: Option<f64>,
     pub(crate) shortcut_repeats: Option<(ViewportId, Arc<[String]>)>,
     pub(crate) paste_reads_clipboard: bool,
+    pub(crate) played: Option<PlayedKeys>,
+}
+
+/// The keys an app plays as its own input this frame, such as an instrument played from the computer keyboard: a bare
+/// press (no Cmd, Ctrl, Alt or Shift) or repeat the predicate takes fires no shortcut, so it stays in
+/// [`keys::unclaimed_events`](crate::runtime::keys::unclaimed_events) for the app to play. Chords with a modifier, and
+/// keys the predicate does not take, run their commands as before. The predicate gets the key the layout typed and,
+/// when the platform reports one, the key at the same position on a US keyboard (egui's `physical_key`; none for a key
+/// sent by name).
+#[derive(Clone)]
+pub struct PlayedKeys(Arc<dyn Fn(egui::Key, Option<egui::Key>) -> bool + Send + Sync>);
+
+impl PlayedKeys {
+    /// The keys `plays` takes, given the typed key and the physical key.
+    pub fn new(plays: impl Fn(egui::Key, Option<egui::Key>) -> bool + Send + Sync + 'static) -> Self {
+        PlayedKeys(Arc::new(plays))
+    }
+
+    /// Whether the app plays the key that typed `typed` at the position `physical`.
+    pub fn plays(&self, typed: egui::Key, physical: Option<egui::Key>) -> bool {
+        (self.0)(typed, physical)
+    }
+}
+
+impl fmt::Debug for PlayedKeys {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("PlayedKeys")
+    }
 }
 
 impl CommandInput {
@@ -669,6 +705,14 @@ impl CommandInput {
     #[must_use]
     pub fn paste_reads_clipboard(mut self, on: bool) -> Self {
         self.paste_reads_clipboard = on;
+        self
+    }
+
+    /// The keys the app plays as its own input this frame ([`PlayedKeys`]): their bare presses fire no shortcut. Hand
+    /// it each frame the app plays them; a frame without it plays none.
+    #[must_use]
+    pub fn played_keys(mut self, keys: PlayedKeys) -> Self {
+        self.played = Some(keys);
         self
     }
 }
@@ -779,9 +823,16 @@ pub trait Commands: CommandAccess {
 }
 
 /// Fires `command` from a surface that has no component of its own: a menu, the palette or automation. Scoped
-/// commands go to the live instance that contains key focus, else the one that contained it most recently, else
-/// the first live one. Returns whether the command was queued: a disabled command, or a scoped command with no
-/// live instance, is not.
+/// commands go to the window that has the keys (the running viewport when it is that window; a native menu's click
+/// runs from the root's pass, whichever window the user works in): the live instance that contains its key focus, else
+/// the canvas that holds a momentary tool open (the app has one such canvas, and it can be in any viewport: a dialog in
+/// its own window reaches the canvas it holds open), else the one that contained the focus of that window most
+/// recently, else the first live one of that window. Only when none of these is an instance of the scope does the
+/// command go to one in another viewport: the one around that viewport's focus first, and when no focus chain holds an
+/// instance, the first live instance of any viewport. A command that an instance inside the top modal layer declares
+/// (`ModalRule::Declared`) goes to that instance in place of all of these, in whichever viewport it is: the instance
+/// that answers for the command receives it. Returns whether the command was queued: a disabled command, or a scoped
+/// command with no live instance, is not.
 pub fn fire(ctx: &Context, command: impl Into<CommandRef>, source: FireSource) -> bool {
     if !crate::runtime::measure::effect(ctx, "commands::fire") {
         return false;
@@ -1019,7 +1070,8 @@ pub(crate) fn set_modal_open(ctx: &Context, open: bool, viewport: ViewportId, ro
     board::set_modal_open(ctx, open, viewport, root);
 }
 
-/// An undo or redo a text part or editor had nothing to do for goes to the app command of the same id (11.3).
-pub(crate) fn fall_through(ctx: &Context, command: craft_behavior::EditCommand, place: Option<usize>) {
-    board::fall_through(ctx, command, place);
+/// An undo or redo a text part or editor had nothing to do for goes to the app command of the same id (11.3),
+/// with whether a hold binding fired it (`Fired::from_hold`).
+pub(crate) fn fall_through(ctx: &Context, command: craft_behavior::EditCommand, place: Option<usize>, from_hold: bool) {
+    board::fall_through(ctx, command, place, from_hold);
 }

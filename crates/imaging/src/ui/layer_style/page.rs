@@ -27,8 +27,8 @@ use super::contour::{ContourAction, ContourField, ContourKey, ContourRequest, Co
 use super::gradient::{GradientAction, GradientField, GradientPresetGroup, GradientRequest};
 use super::labels::LayerStyleWords;
 use crate::layer_style::{
-    Contour, EffectField, EffectId, EffectInstance, EffectSpec, FieldKind, FieldUnit, GradientOffsetDrag, LayerStyle, LayerStyleDraft, StyleParams,
-    StyleValue,
+    Contour, EffectField, EffectId, EffectInstance, EffectKind, EffectSpec, FieldKind, FieldUnit, GradientOffsetDrag, LayerStyle, LayerStyleDraft,
+    StyleParams, StyleValue,
 };
 
 /// The angle field shows whole degrees.
@@ -37,6 +37,8 @@ const WHOLE: usize = 0;
 const ANGLE_RANGE: std::ops::RangeInclusive<f64> = -180.0..=180.0;
 /// One turn, in degrees.
 const TURN: f64 = 360.0;
+/// The hidden keys of a pattern's origin offset, which Snap to Origin sets to 0.
+const PHASE_KEYS: [&str; 2] = ["phaseX", "phaseY"];
 
 #[derive(Clone, Default)]
 struct AngleHistory {
@@ -137,6 +139,15 @@ pub(super) fn apply_op(op: &StyleOp, style: &LayerStyle) -> Option<LayerStyle> {
     (draft.style != *style).then_some(draft.style)
 }
 
+/// One `Set` that writes both parts of instance `id`'s pattern origin as 0, labelled `label`.
+fn snap_to_origin_edit(style: &LayerStyle, id: EffectId, label: &str) -> Option<EditEvent<LayerStyle>> {
+    let mut draft = LayerStyleDraft::new(style.clone());
+    for key in PHASE_KEYS {
+        draft.set_param(id, key, StyleValue::Number(0.0));
+    }
+    (draft.style != *style).then(|| EditEvent::set(Mixed::Same(style.clone()), draft.style, label.into(), None))
+}
+
 /// The style edits of a child's edits: its events with every value replaced by `style` after `op` of that value, so a
 /// slider drag stays one gesture of the whole style.
 pub(super) fn style_edit<T: Clone>(edit: &EditResponse<T>, style: &LayerStyle, op: impl Fn(&T) -> StyleOp) -> EditEvents<LayerStyle> {
@@ -227,7 +238,9 @@ pub(super) struct PageOutput {
 /// - `GradientMethod`: Perceptual, Linear, Classic, Smooth, with Custom first while the value names none of them (an
 ///   imported gradient without a method, kept as it is until one is picked).
 /// - `Pattern`: a `PresetPicker` over `patterns`, with the host's `pattern_picker` settings; an empty value shows the
-///   first pattern and reports it as `fill_default`, not as an edit.
+///   first pattern and reports it as `fill_default`, not as an edit. On a Pattern Overlay page, Snap to Origin beside
+///   it is one `Set` that writes `phaseX` and `phaseY` as 0, and no edit when the page already shows both as 0 (a
+///   missing or non-finite value counts as 0).
 /// - `Contour`: a [`ContourField`] with the Anti-aliased check of the field's `anti_alias` key.
 /// - `Check`: a `Checkbox`.
 /// - `Group`: a `Section` around a `FieldGroup` titled with the group's word ([`LayerStyleWords::group`], else the row's
@@ -607,22 +620,37 @@ fn field_row(ui: &mut Ui, input: &PageInput<'_>, field: &EffectField, shown: &St
             let stored = text_of(shown.get(key)).filter(|t| !t.is_empty());
             let first = input.patterns.rows(ui.ctx(), &Env::of(ui)).iter().find(|row| !row.is_group()).map(|row| row.key.clone());
             let current = stored.map(str::to_owned).or(first.clone());
-            let picker = Field::new(label.clone())
+            let snaps = input.instance.kind == EffectKind::PatternOverlay;
+            let shown_field = Field::new(label.clone())
                 .id_salt(key)
                 .show(ui, |ui, _| {
-                    let picker = PresetPicker::new(label.clone(), Bind::given(current.clone()), input.patterns, Bind::kept());
-                    match input.pattern_picker {
-                        Some(adjust) => adjust(picker).show(ui).edit,
-                        None => picker.show(ui).edit,
-                    }
+                    Row::new()
+                        .show(ui, |ui, _| {
+                            let picker = PresetPicker::new(label.clone(), Bind::given(current.clone()), input.patterns, Bind::kept());
+                            let picker = match input.pattern_picker {
+                                Some(adjust) => adjust(picker).show(ui).edit,
+                                None => picker.show(ui).edit,
+                            };
+                            let snap = snaps && clicked(&Button::new(words.snap_to_origin.clone()).id_salt("snap").show(ui));
+                            (picker, snap)
+                        })
+                        .inner
                 })
-                .inner;
+                .inner
+                .flatten();
+            let (picker, snapped) = shown_field.map_or((None, false), |(picker, snap)| (Some(picker), snap));
             if let Some(edit) = picker {
                 if edit.events.is_empty() && stored.is_none() && first.is_some() {
                     out.fill_default = current.map(|text| (key.to_owned(), StyleValue::Text(text)));
                 }
                 let edit = edit.map(Option::unwrap_or_default);
                 push_edit(&mut out.edit, style_edit(&edit, input.style, |v| param(StyleValue::Text(v.clone()))));
+            }
+            // Both parts already showing 0 (a missing or non-finite one counts as 0) leave nothing to move, and writing
+            // the missing keys must not count as an edit.
+            let at_origin = PHASE_KEYS.iter().all(|phase| shown.number(phase).filter(|v| v.is_finite()).unwrap_or(0.0) == 0.0);
+            if snapped && !at_origin {
+                push_edit(&mut out.edit, snap_to_origin_edit(input.style, id, words.snap_to_origin.as_str()));
             }
         }
         FieldKind::Contour { anti_alias } => {

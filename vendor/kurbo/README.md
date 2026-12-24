@@ -90,5 +90,5 @@ Unless you explicitly state otherwise, any contribution intentionally submitted 
 [flo_curves]: https://crates.io/crates/flo_curves
 [vek]: https://crates.io/crates/vek
 [A Primer on Bézier Curves]: https://pomax.github.io/bezierinfo/
-[AUTHORS]: ./AUTHORS
-[CHANGELOG.md]: ./CHANGELOG.md
+[AUTHORS]: https://github.com/linebender/kurbo/blob/838b69ef35f3381cefc007d86aa8364f5a6dc673/AUTHORS
+[CHANGELOG.md]: https://github.com/linebender/kurbo/blob/838b69ef35f3381cefc007d86aa8364f5a6dc673/CHANGELOG.md

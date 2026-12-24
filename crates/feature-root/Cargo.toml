@@ -14,8 +14,8 @@ autobenches = false
 
 # cargo unifies features over the packages a command selects. tools/cl selects this package in every command, so each
 # local build resolves the features of every shared crate (the framework, egui, wgpu, ...) as the gallery with every
-# domain crate does, and a target directory holds one build of the framework. No command selects this bin, so nothing
-# here is compiled.
+# domain crate does, and a target directory holds one build of the framework. No `cl` command selects this bin, so
+# nothing here is compiled. A `--workspace` command does compile it, and main.rs names every dependency below for that.
 [[bin]]
 name = "feature-root"
 path = "src/main.rs"
@@ -31,6 +31,7 @@ workspace = true
 [dependencies]
 craft-ui-gallery = { path = "../ui-gallery", default-features = false }
 # The gallery's optional domain crates, with the gallery's features (`cl doctor` checks that the lists match).
+craft-artcraft-ui = { workspace = true, features = ["suite"] }
 craft-automation = { workspace = true, features = ["suite"] }
 craft-browse = { workspace = true, features = ["suite"] }
 craft-color-ui = { workspace = true, features = ["suite"] }

@@ -1,10 +1,11 @@
 //! Momentary tools, as in Photoshop: tools in effect only while a key is held.
 //!
 //! Space is the Hand while held, Cmd+Space (Ctrl+Space off the Mac) Zoom In, Alt+Space Zoom Out; Alt added to a held
-//! Zoom In zooms out. Rotate View is a command of its own, and with [`MomentaryShift::RotateView`] Shift added to the
-//! held Hand is Rotate View. The keys are the [`MomentaryCommands`] set (`Kind::Momentary`): the board fires a press when the
-//! key goes down and a release when it comes up. The set is scoped to the canvas (`canvasView`), so the commands go
-//! to the canvas that holds the key focus or surrounds it, else the one that held it last.
+//! Zoom In zooms out, and a Zoom whose modifier goes up while Space stays down is the Hand again. Rotate View is a
+//! command of its own, and with [`MomentaryShift::RotateView`] Shift added to the held Hand is Rotate View. The keys
+//! are the [`MomentaryCommands`] set (`Kind::Momentary`): the board fires a press when the key goes down and a release
+//! when it comes up. The set is scoped to the canvas (`canvasView`), so the commands go to the canvas that holds the
+//! key focus or surrounds it, else the one that held it last.
 //! [`ToolHost::run`](super::ToolHost::run) takes them for its canvas and folds them into [`Momentary`], which picks
 //! the tool for the pass; [`ToolHost::momentary`](super::ToolHost::momentary) runs that tool instead of the selected
 //! one. An app plumbs nothing. A drag that began with a tool finishes with it. Space during a marquee or shape drag is the
@@ -13,8 +14,9 @@
 use super::CanvasTool;
 use super::navigate::NavigationOptions;
 use super::tools::{HandTool, RotateViewTool, ZoomTool};
-use crate::runtime::commands::FirePhase;
-use craft_keymap::{Key, Mods};
+use crate::runtime::commands::{CommandChain, FirePhase, HeldDown};
+use craft_keymap::Mods;
+use egui::{Id, ViewportId};
 
 /// The commands that put a tool in effect while their key is held. They are scoped like [`ViewCommands`](super::ViewCommands): a canvas is
 /// an instance of the one `canvasView` scope, and a full-window dialog's canvas leaves it to the dialog. They fire
@@ -107,6 +109,16 @@ impl From<MomentaryCommands> for MomentaryTool {
     }
 }
 
+/// Where a key hold began: the window its key went down in, and the canvas that took the press, with the command chain
+/// around it. The canvas can be in another window than the key: a window with nothing focused sends its keys to the
+/// canvas that held them last.
+#[derive(Clone, Debug)]
+pub(crate) struct HoldPlace {
+    pub(crate) viewport: ViewportId,
+    pub(crate) canvas: Id,
+    pub(crate) around: CommandChain,
+}
+
 /// The momentary tools and the one in effect, kept by the app across passes. The app hands it to
 /// [`ToolHost::momentary`](super::ToolHost::momentary), which feeds it the fired [`MomentaryCommands`]s and runs its
 /// Hand or Zoom tool in place of the selected tool while a key is held.
@@ -116,8 +128,16 @@ pub struct Momentary {
     held: Option<MomentaryCommands>,
     /// Whether a key started the current hold.
     held_from_key: bool,
-    /// The key that started the current hold, once the board has named it.
-    held_key: Option<Key>,
+    /// The press that started the current hold, once the board has named it.
+    held_start: Option<HeldDown>,
+    /// Where the current key hold began. A set shared by canvases in several windows follows the keys of that window
+    /// only: the other windows never see them.
+    held_place: Option<HoldPlace>,
+    /// The canvas of the last press each of the set's tools took (the Hand, the Zoom, the Rotate View): the only one its
+    /// drag or glide moves. A Zoom on one canvas leaves the Hand's glide on another alone.
+    pressed_on: [Option<Id>; 3],
+    /// The modifiers that last changed what the held key runs, with the momentary command it runs since.
+    rebound: Option<(Mods, Option<MomentaryCommands>)>,
     /// The tool the last pass without a gesture chose: the one a drag keeps.
     latched: Option<MomentaryTool>,
     hand: HandTool,
@@ -135,7 +155,10 @@ impl Momentary {
         Momentary {
             held: None,
             held_from_key: false,
-            held_key: None,
+            held_start: None,
+            held_place: None,
+            pressed_on: [None; 3],
+            rebound: None,
             latched: None,
             hand: HandTool::new(options).lent(),
             zoom: ZoomTool::new(options).lent(),
@@ -175,11 +198,17 @@ impl Momentary {
         self.hand.stop_glide();
     }
 
-    /// Takes a fired momentary command: a press puts its tool in effect, a release ends it.
+    /// Takes a fired momentary command: a press puts its tool in effect, a release ends it. The release of a command that
+    /// a later press of another one replaced changes nothing.
     pub fn fired(&mut self, command: MomentaryCommands, phase: FirePhase) {
+        if phase == FirePhase::Release && self.held != Some(command) {
+            return;
+        }
         self.held_from_key = false;
         if phase != FirePhase::Repeat || self.held != Some(command) {
-            self.held_key = None;
+            self.held_start = None;
+            self.held_place = None;
+            self.rebound = None;
         }
         match phase {
             FirePhase::Press | FirePhase::Repeat => self.held = Some(command),
@@ -187,10 +216,17 @@ impl Momentary {
         }
     }
 
-    /// [`fired`](Self::fired), noting whether a key fired it: only a key's hold ends once its key is no longer down.
+    /// [`fired`](Self::fired), noting whether a key fired it (`from_key`): only a key's hold ends once its key is no
+    /// longer down.
     pub(crate) fn fired_by(&mut self, command: MomentaryCommands, phase: FirePhase, from_key: bool) {
+        // A hold the app started over a key that is down, also of that key's command, outlasts the key's repeats and release.
+        if phase != FirePhase::Press && from_key && self.held.is_some() && !self.held_from_key {
+            return;
+        }
         self.fired(command, phase);
-        self.held_from_key = from_key && self.held.is_some();
+        if phase != FirePhase::Release {
+            self.held_from_key = from_key;
+        }
     }
 
     /// Returns the held command if a key started it.
@@ -198,16 +234,66 @@ impl Momentary {
         self.held.filter(|_| self.held_from_key)
     }
 
-    /// Notes `key` as the key that started the current key hold, unless one is already noted.
-    pub(crate) fn note_key(&mut self, key: Key) {
-        if self.key_held().is_some() && self.held_key.is_none() {
-            self.held_key = Some(key);
+    /// Notes `start` as the press that started the current key hold, unless one of the same key is already noted. The
+    /// press of another key takes over: the key noted before is up.
+    pub(crate) fn note_start(&mut self, start: HeldDown) {
+        if self.key_held().is_some() && self.held_start.as_ref().is_none_or(|noted| noted.key != start.key) {
+            if let Some(place) = &mut self.held_place {
+                place.viewport = start.viewport;
+            }
+            self.held_start = Some(start);
+            self.rebound = None;
         }
     }
 
-    /// The key that started the current key hold, if the board named it.
-    pub(crate) fn held_key(&self) -> Option<Key> {
-        self.held_key.filter(|_| self.key_held().is_some())
+    /// Notes the canvas that took a key's press or repeat as the `place` of the current key hold, unless one is noted.
+    pub(crate) fn note_place(&mut self, place: impl FnOnce() -> HoldPlace) {
+        if self.key_held().is_some() && self.held_place.is_none() {
+            self.held_place = Some(place());
+        }
+    }
+
+    /// Notes that `tool` takes a press on `canvas`.
+    pub(crate) fn note_press(&mut self, tool: MomentaryTool, canvas: Id) {
+        let [hand, zoom, rotate] = &mut self.pressed_on;
+        let pressed = match tool {
+            MomentaryTool::Hand => hand,
+            MomentaryTool::ZoomIn | MomentaryTool::ZoomOut => zoom,
+            MomentaryTool::RotateView => rotate,
+        };
+        *pressed = Some(canvas);
+    }
+
+    /// Whether `tool` runs its drag or glide on `canvas`: false once another canvas had its last press.
+    pub(crate) fn runs_on(&self, tool: MomentaryTool, canvas: Id) -> bool {
+        let [hand, zoom, rotate] = self.pressed_on;
+        let pressed = match tool {
+            MomentaryTool::Hand => hand,
+            MomentaryTool::ZoomIn | MomentaryTool::ZoomOut => zoom,
+            MomentaryTool::RotateView => rotate,
+        };
+        pressed.is_none_or(|pressed| pressed == canvas)
+    }
+
+    /// Where the current key hold began, for a canvas in `viewport` when its key went down in another window.
+    pub(crate) fn held_elsewhere(&self, viewport: ViewportId) -> Option<&HoldPlace> {
+        self.held_place.as_ref().filter(|place| self.key_held().is_some() && place.viewport != viewport)
+    }
+
+    /// The press that started the current key hold, if the board named it.
+    pub(crate) fn held_start(&self) -> Option<&HeldDown> {
+        self.held_start.as_ref().filter(|_| self.key_held().is_some())
+    }
+
+    /// The modifiers that last changed what the held key runs, with the momentary command it runs since. `None` while
+    /// the key runs the command its press fired.
+    pub(crate) fn rebound(&self) -> Option<(Mods, Option<MomentaryCommands>)> {
+        self.rebound
+    }
+
+    /// Sets [`rebound`](Self::rebound).
+    pub(crate) fn set_rebound(&mut self, rebound: Option<(Mods, Option<MomentaryCommands>)>) {
+        self.rebound = rebound;
     }
 
     /// The tool for this pass with `mods` held. Modifiers pressed after the key still count, in any order: Cmd turns
@@ -217,13 +303,14 @@ impl Momentary {
         self.tool_holding(None, false, mods, in_gesture)
     }
 
-    /// [`tool`](Self::tool) with `injected`, the command that the keys injected input holds with no key event
-    /// ([`ToolInput::hold`](super::ToolInput::hold)) run through the keymap: it counts before the command whose window
-    /// key is down, as the real key would. With `navigates` ([`ToolHost::navigates`](super::ToolHost::navigates)) the
-    /// Hand is in effect whatever the keys hold.
+    /// [`tool`](Self::tool) with `rebound`, the command that the held keys run through the keymap with this pass's
+    /// modifiers: the keys injected input holds with no key event ([`ToolInput::hold`](super::ToolInput::hold)), else
+    /// the window key that started the hold, read again once a modifier of its chord goes up or a bound one is added.
+    /// `None` keeps the command the key fired; `Some(None)` clears it while the key stays down. With
+    /// `navigates` ([`ToolHost::navigates`](super::ToolHost::navigates)) the Hand is in effect whatever the keys hold.
     pub(crate) fn tool_holding(
         &mut self,
-        injected: Option<MomentaryCommands>,
+        rebound: Option<Option<MomentaryCommands>>,
         navigates: bool,
         mods: Mods,
         in_gesture: bool,
@@ -231,7 +318,7 @@ impl Momentary {
         if in_gesture {
             return self.latched;
         }
-        let tool = if navigates { Some(MomentaryTool::Hand) } else { self.pick(injected.or(self.held), mods) };
+        let tool = if navigates { Some(MomentaryTool::Hand) } else { self.pick(rebound.unwrap_or(self.held), mods) };
         self.latched = tool;
         tool
     }

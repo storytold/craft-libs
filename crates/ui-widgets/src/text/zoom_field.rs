@@ -4,6 +4,7 @@ use super::NumberField;
 use super::words::TextWords;
 use crate::contract::{Bind, NoValue, Outcome, Props as _, Show as _};
 use crate::runtime::env::{Env, Label, UnitKind};
+use craft_behavior::codec::zoom_display_decimals;
 use craft_behavior::kurbo::Size;
 use craft_behavior::{CanvasView, EditEvents, ZoomScheme};
 use egui::{Rect, Response, Ui};
@@ -11,7 +12,7 @@ use egui::{Rect, Response, Ui};
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
 
-/// The decimals the zoom range's ends are written with in the message, as the field shows a zoom.
+/// The normal decimals the zoom range's ends are written with in the message.
 const MESSAGE_DECIMALS: usize = 2;
 
 /// A zoom field: a `NumberField` over the view's zoom in percent on its [`ZoomScale`] (device pixels unless set),
@@ -296,8 +297,23 @@ impl InvalidZoom {
     /// 0.25% and 12,800.00% is required. Closest value inserted.", or "A number between ..." when [`InvalidZoom::number`]).
     pub fn message(&self, env: &Env) -> String {
         let format = env.format();
-        let low = format.percent(self.low / 100.0, MESSAGE_DECIMALS);
-        let high = format.percent(self.high / 100.0, MESSAGE_DECIMALS);
+        let endpoint = |value: f64| {
+            let range = self.low..=self.high;
+            let accepted = |places: usize| format!("{value:.places$}").parse::<f64>().is_ok_and(|n| range.contains(&n));
+            let mut places = zoom_display_decimals(value, MESSAGE_DECIMALS);
+            // Start with the shortest round-trip spelling when the normal precision is outside the
+            // range. Fixed formatting at that precision can still round to an adjacent float.
+            if !accepted(places) && range.contains(&value) {
+                places = value.to_string().split_once('.').map_or(places, |(_, fraction)| places.max(fraction.len()));
+                // Even the smallest positive f64 has an exact decimal expansion within 1074 places.
+                while places < 1074 && !accepted(places) {
+                    places += 1;
+                }
+            }
+            format.percent_value(value, places)
+        };
+        let low = endpoint(self.low);
+        let high = endpoint(self.high);
         let words = env.words::<TextWords>();
         let template = if self.number { &words.range_number } else { &words.range_integer };
         template.fill(&[("low", low.as_str()), ("high", high.as_str())])

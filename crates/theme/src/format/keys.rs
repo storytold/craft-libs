@@ -32,6 +32,14 @@ pub(super) const TOP_ORDER: [&str; 19] = [
 pub(super) const NEUTRAL: &str = "neutral";
 pub(super) const ACCENT: &str = "accent";
 pub(super) const STATUS: &str = "status";
+/// The keys of `seeds` and of a mode's `seeds` overrides.
+pub(super) const SEED_KEYS: [&str; 3] = [NEUTRAL, ACCENT, STATUS];
+/// The keys of `based_on`.
+pub(super) const BASED_ON_KEYS: [&str; 2] = ["id", "version"];
+/// The keys of a `high_contrast` object: one colour map per mode.
+pub(super) const MODE_KEYS: [&str; 2] = ["light", "dark"];
+/// The keys of an entry in `apps`. `sizes` is refused: sizes belong to the app (`AppSizes`).
+pub(super) const APP_KEYS: [&str; 5] = ["light", "dark", "high_contrast", "shape", "controls"];
 /// The keys of `seeds.status`, in the order a file lists them.
 pub(super) const STATUS_KEYS: [&str; 4] = ["good", "warn", "bad", "info"];
 

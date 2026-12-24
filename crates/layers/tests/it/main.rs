@@ -13,6 +13,7 @@ pub(crate) mod options;
 pub(crate) mod panel_badges;
 pub(crate) mod panel_disabled_scope;
 pub(crate) mod panel_drag_menu;
+pub(crate) mod panel_effects_parts;
 pub(crate) mod panel_eye;
 pub(crate) mod panel_eye_menu;
 pub(crate) mod panel_filter;

@@ -321,6 +321,79 @@ fn a_later_read_leaves_rtf_to_the_closure() {
     assert_eq!(clipboard.encoded_reads.load(std::sync::atomic::Ordering::SeqCst), 1);
 }
 
+/// A clipboard whose owner answers a text or HTML read only once the test lets it: a read on the thread `ui` gets no
+/// answer (`TimedOut`), and a read on another thread tells the test its type and then waits for the flavor to answer
+/// with.
+#[cfg(not(windows))]
+#[derive(Clone)]
+struct BlockedOwner {
+    ui: std::thread::ThreadId,
+    asked: std::sync::mpsc::Sender<String>,
+    answers: Arc<std::sync::Mutex<std::sync::mpsc::Receiver<Option<Flavor>>>>,
+}
+
+#[cfg(not(windows))]
+impl ClipboardBackend for BlockedOwner {
+    fn write(&mut self, _flavors: &[Flavor]) -> Result<usize, ClipboardError> {
+        Err(ClipboardError::Unavailable)
+    }
+    fn read(&mut self, mimes: &[&str], _limit: u64) -> Result<Option<Flavor>, ClipboardError> {
+        for &mime in mimes {
+            if std::thread::current().id() == self.ui {
+                return Err(ClipboardError::TimedOut);
+            }
+            self.asked.send(mime.to_owned()).unwrap();
+            if let Some(flavor) = self.answers.lock().unwrap().recv().unwrap() {
+                return Ok(Some(flavor));
+            }
+        }
+        Ok(None)
+    }
+    fn read_image(&mut self, _limit: u64) -> Result<Option<ClipboardImage>, ClipboardError> {
+        Ok(None)
+    }
+    fn read_files(&mut self, _limit: usize) -> Result<Option<Vec<PathBuf>>, ClipboardError> {
+        Ok(None)
+    }
+    fn has(&mut self, mimes: &[&str]) -> bool {
+        mimes.iter().any(|mime| matches!(*mime, TEXT | HTML))
+    }
+}
+
+// Paste of text whose owner does not answer: the call on the UI thread asks the owner for no text or HTML and returns
+// at once; the closure, run on another thread, waits for the answer, and goes on from HTML that reads nothing to text.
+#[cfg(not(windows))]
+#[test]
+fn a_later_read_leaves_text_and_html_to_the_closure() {
+    for mimes in [&[TEXT][..], &[HTML, TEXT][..]] {
+        let (asked, asks) = std::sync::mpsc::channel();
+        let (answer, answers) = std::sync::mpsc::channel();
+        let mut owner = BlockedOwner { ui: std::thread::current().id(), asked, answers: Arc::new(std::sync::Mutex::new(answers)) };
+        let fresh = owner.clone();
+        let make = read_later_deferring_bitmaps(&mut owner, mimes, u64::MAX, |owner, mime| Ok(owner.has(&[mime])), move || fresh);
+        let make = make.expect("no read on the calling thread").expect("text is on offer");
+        assert!(asks.try_recv().is_err(), "{mimes:?}: the owner was asked before the closure ran");
+        let paste = std::thread::spawn(make);
+        for &mime in mimes {
+            assert_eq!(asks.recv().unwrap(), mime);
+            answer.send((mime == TEXT).then(|| Flavor::text("words"))).unwrap();
+        }
+        assert_eq!(paste.join().unwrap(), Ok(Some(Flavor::text("words"))), "{mimes:?}");
+    }
+}
+
+// A clipboard that offers no text gives no text read, and the bitmap after it is still found.
+#[cfg(not(windows))]
+#[test]
+fn a_later_read_passes_over_text_that_is_not_on_offer() {
+    let mut empty = counted(&[]);
+    assert!(read_later_counted(&mut empty, &[HTML, TEXT]).is_none());
+    let mut bitmap = counted(&[Flavor::rgba8(&image(9))]);
+    let make = read_later_counted(&mut bitmap, &[HTML, TEXT, BITMAP]).unwrap();
+    assert_eq!(bitmap.bitmap_reads.load(std::sync::atomic::Ordering::SeqCst), 0, "read on the calling thread");
+    assert_eq!(make().unwrap().unwrap().rgba8_image(), Some(image(9)));
+}
+
 #[cfg(all(unix, not(target_os = "macos")))]
 #[test]
 fn a_later_read_leaves_uri_list_transfers_to_the_closure() {
@@ -481,7 +554,9 @@ fn a_gnome_list_reads_as_files_and_a_long_list_is_too_large() {
     let files = held(std::slice::from_ref(&gnome)).read_files().unwrap().unwrap();
     assert_eq!(files, [PathBuf::from("/tmp/a.svg"), PathBuf::from("/tmp/b.png")]);
     let remote = Flavor::new(URI_LIST, b"file://server/a.svg\r\n".to_vec());
-    assert_eq!(held(&[remote, gnome]).read_files().unwrap().unwrap().len(), 2);
+    // Where a host other than localhost names a network path (Windows), the list names a file and the GNOME list is not read.
+    let with_remote = if cfg!(windows) { 1 } else { 2 };
+    assert_eq!(held(&[remote, gnome]).read_files().unwrap().unwrap().len(), with_remote);
     assert_eq!(ClipboardLimits::DEFAULT.files, 10_000);
     let list = |n: usize| (0..n).map(|i| format!("file:///tmp/f{i}.svg\r\n")).collect::<String>().into_bytes();
     assert_eq!(held(&[Flavor::new(URI_LIST, list(10_000))]).read_files().unwrap().unwrap().len(), 10_000);
