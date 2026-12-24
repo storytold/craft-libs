@@ -968,11 +968,48 @@ fn enlarged_about_clamps_to_shrunk_window() {
     let right_edge = egui::pos2(dialog.right() - 1.0, dialog.center().y);
     fixture.drag_at(right_edge, Vec2::new(300.0, 0.0)).idle(10);
     let enlarged = fixture.by_role(Role::DIALOG).first().expect("the dialog shows").rect;
-    assert!(enlarged.width() > dialog.width() + 200.0 && enlarged.width() > 620.0, "About dialog enlarged: {} -> {}", dialog.width(), enlarged.width());
+    assert!(
+        enlarged.width() > dialog.width() + 200.0 && enlarged.width() > 620.0,
+        "About dialog enlarged: {} -> {}",
+        dialog.width(),
+        enlarged.width()
+    );
 
     let small = Vec2::new(620.0, 480.0);
     fixture.window(small).idle(10);
     let clamped = fixture.by_role(Role::DIALOG).first().expect("the dialog shows").rect;
     let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, small);
     assert!(screen.contains_rect(clamped), "clamped About stays inside shrunk window: {clamped:?} in {screen:?}");
+}
+
+/// In a narrow window with long credit cells, the table area stays scrollable and the footer button stays inside the
+/// dialog and reachable.
+#[trial]
+fn narrow_window_with_long_credit_cells_scrolls_and_reaches_footer() {
+    let people: Vec<_> = (0..18)
+        .map(|i| {
+            Contributor::new(format!("very-long-contributor-name-{i:02}"))
+                .real_name(format!("Very Long Contributor Display Name Number {i:02}"))
+                .counts(10 + i, 100 + i)
+                .lines(5000 + i, 1000 + i)
+                .active("2026-01-01", "2026-12-01")
+        })
+        .collect();
+    let long_credits = Credits::new(people, Vec::new(), 25000);
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = AboutDialog::new(&INFO, &long_credits).tab(Bind::given(AboutTab::Contributors)).show(ui);
+    });
+    let narrow = Vec2::new(420.0, 340.0);
+    fixture.window(narrow).idle(30);
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, narrow);
+    let dlg = fixture.by_role(Role::DIALOG).first().expect("the dialog shows").rect;
+    assert!(screen.contains_rect(dlg), "narrow About stays inside window: {dlg:?} in {screen:?}");
+
+    let table = fixture.by_label("Table").expect("the View control offers Table");
+    fixture.click(&table).idle(30);
+    let dlg_after = fixture.by_role(Role::DIALOG).first().expect("the dialog shows").rect;
+    assert!(screen.contains_rect(dlg_after), "narrow Table stays inside window: {dlg_after:?} in {screen:?}");
+    let ok = fixture.by_label("OK").expect("the footer OK button");
+    assert!(dlg_after.contains_rect(ok.rect), "footer OK stays inside narrow dialog: {:?} in {dlg_after:?}", ok.rect);
+    fixture.click(&ok).idle(10);
 }
