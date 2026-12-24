@@ -38,7 +38,8 @@ test = false
 # One feature per domain crate whose stories the viewer links; `apps` is all of them and the default. A build
 # that needs one crate's stories only (the story renderer) turns the default off and names the crate.
 default = ["apps"]
-apps = ["automation", "browse", "color-ui", "draw", "imaging", "layers", "menu", "pages", "print", "review", "table", "text", "timeline", "audio", "dialogs", "font-manager", "update"]
+apps = ["artcraft-ui", "automation", "browse", "color-ui", "draw", "imaging", "layers", "menu", "pages", "print", "review", "table", "text", "timeline", "audio", "dialogs", "font-manager", "update"]
+artcraft-ui = ["dep:craft-artcraft-ui"]
 automation = ["dep:craft-automation"]
 browse = ["dep:craft-browse"]
 color-ui = ["dep:craft-color-ui"]
@@ -84,6 +85,7 @@ serde_json = { workspace = true }
 web-time = "1.1"
 
 # The domain crates' stories, registered under each crate's `suite`.
+craft-artcraft-ui = { workspace = true, features = ["suite"], optional = true }
 craft-automation = { workspace = true, features = ["suite"], optional = true }
 craft-browse = { workspace = true, features = ["suite"], optional = true }
 craft-color-ui = { workspace = true, features = ["suite"], optional = true }

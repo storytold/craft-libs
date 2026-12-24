@@ -251,11 +251,6 @@ impl Host for LayerHost {
         // A resizable layer with a default size is placed by it until the user or the caller sizes it.
         let region = overlay::region_for(env, &self.overlay);
         let mut overlay = self.overlay.opened_in(env);
-        // The panel can move while the view that shows the layer keeps its room, and the env's key leaves the panel's
-        // rect out, so a record of the view is not replayed while the layer is open.
-        if overlay.opener.as_ref().is_some_and(|opener| opener.names_panel) {
-            crate::runtime::replay::note_unsettled(&ctx);
-        }
         // The caller's placement, float position and bounds are in the parent's layer space; the layer is placed, and
         // its body moves and resizes it, in screen space. The body's reports go back to the parent's space.
         let to_screen = areas::layer_to_screen(&ctx, parent.layer_id());

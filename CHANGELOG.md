@@ -66,6 +66,61 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `overlay::Placement` also holds the `size` the overlay was given and the `anchor` it hangs from, which reaches out to
   the avoided rect when the overlay stands off it.
 
+### craft-artcraft-ui: the ArtCraft account screens
+
+- New crate, `craft::artcraft_ui` behind the feature `artcraft-ui`. `SignInDialog` shows the code to compare with the
+  browser page, counts down the time left and says what went wrong. `IdentityDialog` asks "Is this you?" before a
+  sign-in is saved. `AccountPage` and `AccountRow` show the account, its credits and a link to buy more on the website.
+  `SignOutDialog` signs out, or removes the sign-in from the computer when ArtCraft cannot be reached, and says when
+  the computer did not remove it.
+- The notices for a balance that is not known, a sign-in that ended, a locked password storage and a sign-in from
+  another Craft app show one at a time under the account and are announced once.
+- The screens take plain data and report the button pressed. A press that an automation client injected asks the app for
+  nothing. It can still cancel a dialog, choose Not Me or dismiss a notice.
+
+### craft-ui-widgets, craft-ui-panels: buttons at the start of a dialog's footer are as high as the others
+
+- A `Button` shown in the footer content of a dialog, at the start edge of the button row, has the height of the
+  dialog's buttons. It used to be lower. Buttons of a footer in a column are unchanged.
+
+### craft-ui-widgets: notices with a dismiss button, and primary and loading notice actions
+
+- The dismiss button of a `Notice` no longer makes its first line higher, so the padding above and below a message is
+  the same with and without the button.
+- `NoticeAction::primary` fills an action's button as the card's main one.
+- `NoticeAction::loading` dims an action's button and shows a spinner in it while its work runs. The button keeps the
+  focus, ignores presses and reports busy to a screen reader.
+
+### craft-ui-widgets: `IconButtonShape::Glyph`
+
+- An icon button of this shape is as wide as its glyph, and a ghost one has no fill, so it ends where the text and
+  controls of its panel end.
+
+### craft-ui-contract, craft-ui-widgets: `Row::center_line` centers in the row's least height
+
+- A row with `Row::least_height` and `Row::center_line` sets its children in the middle of that height. Without
+  `center_line` they stay at the top.
+
+### craft-ui-widgets: `DetailText::spoken`, `DetailText::wraps` and `DetailText::align`
+
+- `DetailText::spoken` sets the accessible name in place of the text, for a text a screen reader would misread, such as
+  a code spelled letter by letter.
+- `DetailText::wraps` continues a text that does not fit on the next line instead of cutting it with an ellipsis, and
+  `DetailText::align` places its lines.
+
+### craft-ui-widgets: a card notice that fills the width, `IconButton::loading`, `Link::muted_sentence` and `keep_together`
+
+- A `Notice` in the `Card` layout with `Sizing::FillWidth` wraps its message at the width of its room. Before, its
+  surface filled the room and its message still wrapped at the card width.
+- `IconButton::loading` shows a spinner in the glyph's place while the work the button started runs. The button keeps
+  its box and the focus, ignores presses and reports busy to a screen reader.
+- `Link::muted_sentence` sets the words around a link in the muted ink. `Link::keep_together` keeps the words of a link
+  in a sentence on one line where the line can hold them.
+
+### craft-ui-panels: `FooterButton::focus_without_enter` is public
+
+- An app's own dialog can give a footer button the first focus while Enter answers nothing.
+
 ### craft-ui-contract, craft-window: a bar clears the macOS window buttons at every interface zoom
 
 - `WindowHost::frame`, `WindowHost::lights_room` and `WindowInfo::insets` give the place of the macOS window buttons in
@@ -199,6 +254,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
   its window had taken the focus.
 - Where the system does not say whether the app is active, switching to another app within that half second closes the
   layer when the half second is over. After it, the layer closes at once, as before.
+
+### craft-ui-contract: a popover placed from its panel follows the panel from inside a memoized view
+
+- An open layer that names `Anchor::Panel` or fills its panel runs its memoized view again when the panel moves or gets
+  another size. Before, a view whose own room stayed the same showed the layer at the place of the earlier panel.
 
 ### craft-ui-contract: a rename started with the pointer leaves no focus ring around its list
 

@@ -318,6 +318,10 @@ impl BodyHooks<'_> {
 
     fn host_in(&mut self, props: &ContainerProps, at: crate::contract::run::HostCx<'_>) -> Box<dyn crate::contract::run::Host> {
         let moving = overlay_of(props).filter(|overlay| overlay.movable).and_then(|_| self.mode.running_move(at.ui.ctx(), at.id));
+        // A closed layer is placed nowhere: the pass that opens it runs the view it is in.
+        if self.open {
+            note_panel_read(at.ui.ctx(), props);
+        }
         let resolved = on_panel_of(props, at.ui.ctx(), at.env);
         let props = resolved.as_deref().unwrap_or(props);
         let sized = self.body_sized(props, at.size);
@@ -1755,6 +1759,21 @@ fn body_ui(run: &BodyRun<'_>, parent: &mut Ui, at: Rect) -> Box<Ui> {
     body_ui
 }
 
+/// Whether the place of `overlay` or one of its openers names `Anchor::Panel`.
+fn names_panel(overlay: &crate::contract::Overlay) -> bool {
+    matches!(&overlay.place, Place::Anchored { anchor: Anchor::Panel, .. })
+        || overlay.opener.as_ref().is_some_and(|opener| std::iter::once(opener).chain(&opener.others).any(|one| one.anchor == Some(Anchor::Panel)))
+}
+
+/// Notes that the running code reads the panel around the container's caller, for a layer of `props` that is placed from
+/// it (`panel_anchored`) or fills it (`panel_filling`), so a memoized view around the caller does not replay the layer
+/// at the place an earlier panel gave it. A caller outside a panel notes it too: a panel can come to enclose it.
+fn note_panel_read(ctx: &Context, props: &ContainerProps) {
+    if overlay_of(props).is_some_and(|overlay| overlay.fill_panel || names_panel(overlay)) {
+        crate::runtime::replay::note_app_values(ctx, &[AppValues::enclosing_panel()]);
+    }
+}
+
 /// `props` with every `Anchor::Panel` of its layer (the place's and each opener's) turned into the rect of the panel the
 /// container's caller runs in (`env`, the caller's): in that caller's layer space for the place and in each opener's for
 /// the opener, from which the host places the layer as from any rect anchor. An opener with no anchor of its own takes
@@ -1805,7 +1824,6 @@ fn panel_anchored(props: &ContainerProps, ctx: &Context, env: &Env) -> Option<Co
     if let Some(opener) = &mut overlay.opener {
         to_rect(opener);
         opener.others.iter_mut().for_each(to_rect);
-        opener.names_panel = true;
     }
     Some(resolved)
 }
@@ -2300,6 +2318,10 @@ impl BodyHooks<'_> {
             let body_rect = plan.body_rect;
             Rect::from_min_max(body_rect.min, Pos2::new(body_rect.max.x, body_rect.min.y + self.body_height() * self.presence.t))
         });
+        let least = props.least_height.map_or(0.0, |least| least.points(&env.tokens));
+        // A row that centres its line sets its children on the middle of its least height, as on a line it shares.
+        let centred = props.center_line && least > 0.0 && super::size::unwrapped_row(props);
+        let (shared, least) = if centred { (Some(plan.line.unwrap_or(0.0).max(least)), 0.0) } else { (plan.line, least) };
         let run = BodyRun {
             ctx: &plan.ctx,
             id: plan.id,
@@ -2312,7 +2334,7 @@ impl BodyHooks<'_> {
             room_x: plan.room.x,
             scroll: plan.scroll,
             layout: &props.layout,
-            line: layout::BodyLine { shared: plan.line, least: props.least_height.map_or(0.0, |least| least.points(&env.tokens)) },
+            line: layout::BodyLine { shared, least },
             columns: LabelColumns::of(props, !self.wide() && !self.held(props, env)),
             env: body_env,
             reveal_clip,

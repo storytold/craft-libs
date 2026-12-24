@@ -66,9 +66,6 @@ pub struct Opener {
     /// Where the layer hangs when this opener opened it. `None` hangs it at the opener's rect, or, for a
     /// `Trigger::Context` opener, at the pointer a release opened it at or the rect its key request named.
     pub anchor: Option<Anchor>,
-    /// This opener or another of the layer asked for `Anchor::Panel`, so where the layer goes depends on the panel, also
-    /// when it hangs from the opener for want of room beside it.
-    pub(crate) names_panel: bool,
     /// `anchor` is the rect of the panel the opener is in (`Anchor::Panel`, found by the container step): the layer
     /// stands beside the panel, so the opener stays the one part of the panel whose presses are not outside the layer,
     /// and a scroll that hides the opener leaves the layer open while the panel shows.
@@ -160,7 +157,6 @@ impl Opener {
             shown: !anchor.rect.is_positive() || anchor.interact_rect.is_positive(),
             visible: anchor.rect.intersect(anchor.interact_rect),
             anchor: None,
-            names_panel: false,
             on_panel: false,
             panel_shown: true,
             others: Vec::new(),

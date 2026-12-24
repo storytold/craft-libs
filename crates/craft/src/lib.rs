@@ -24,6 +24,8 @@ pub use craft_android_res as android_res;
 pub use craft_anicraft_format as anicraft_format;
 #[cfg(feature = "artcraft-account")]
 pub use craft_artcraft_account as artcraft_account;
+#[cfg(feature = "artcraft-ui")]
+pub use craft_artcraft_ui as artcraft_ui;
 #[cfg(feature = "asr")]
 pub use craft_asr as asr;
 #[cfg(feature = "assuan")]

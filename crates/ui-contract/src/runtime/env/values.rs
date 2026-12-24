@@ -183,6 +183,30 @@ impl EnvValue for InBar {
 
 impl super::StyleValue for InBar {}
 
+/// Set by a dialog's footer for the content at its start edge, which stands in the row of the dialog's buttons: a push
+/// button in one line there is as high as they are, and its width stays its own. A layer opened from the footer starts
+/// without it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::contract::MemoProps)]
+#[doc(hidden)]
+pub struct InDialogButtonRow(pub bool);
+
+impl EnvValue for InDialogButtonRow {
+    const AFFECTS_STYLE: bool = true;
+
+    fn root() -> Self {
+        InDialogButtonRow(false)
+    }
+
+    fn style_hash(&self) -> Option<u64> {
+        use std::hash::{Hash as _, Hasher as _};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        self.hash(&mut hasher);
+        Some(hasher.finish())
+    }
+}
+
+impl super::StyleValue for InDialogButtonRow {}
+
 /// Set for a region whose controls act on something else that holds the keyboard: a pointer press on one of them
 /// leaves key focus where it is, so the keys go on reaching what the control acted on, and a menu or list it opens
 /// gives the focus back there. A panel group's header tools, whose commands work on the panel's body. A control that
