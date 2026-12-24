@@ -328,6 +328,37 @@ fn picking_several_toggles_rows_without_applying_and_selects_no_range() {
     }
 }
 
+/// A Cmd-click toggles its row and applies nothing however its keys and its button fall into frames: all in one frame, as
+/// a quick click on a slow machine does, and with the key let go before the button.
+#[trial]
+fn a_quick_cmd_click_toggles_and_applies_nothing() {
+    let button = |pos, pressed, modifiers| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers };
+    for one_frame in [true, false] {
+        let (mut fixture, state) = picking_panel();
+        click_row(&mut fixture, &state, "Strong", Modifiers::NONE);
+        let mut quick = |row: &str| {
+            let at = fixture.by_label(row).expect("the row is shown").center();
+            fixture.advance(1.0).frame(vec![pointer::moved(at)]);
+            if one_frame {
+                fixture.frame(vec![button(at, true, Modifiers::COMMAND), button(at, false, Modifiers::COMMAND)]);
+            } else {
+                fixture.hold(Modifiers::COMMAND);
+                fixture.frame(vec![button(at, true, Modifiers::COMMAND)]);
+                fixture.hold(Modifiers::NONE);
+                fixture.idle(1);
+                fixture.frame(vec![button(at, false, Modifiers::NONE)]);
+            }
+            fixture.idle(4);
+            (picked(&state), std::mem::take(&mut state.borrow_mut().1))
+        };
+        assert_eq!(quick("Code"), (vec![2, 3], vec![]), "one frame {one_frame}");
+        assert_eq!(quick("Strong"), (vec![3], vec![]), "one frame {one_frame}");
+        assert_eq!(quick("Code"), (vec![3], vec![]), "the only row stays, one frame {one_frame}");
+        fixture.key(Key::Enter, Modifiers::NONE).idle(4);
+        assert_eq!(std::mem::take(&mut state.borrow_mut().1), vec![TextStyleAction::apply(3, false)], "Enter still applies the row");
+    }
+}
+
 /// The keyboard picks several rows too: Cmd+arrow moves without picking, Ctrl+Space adds the row.
 #[trial]
 fn picking_several_works_from_the_keyboard() {

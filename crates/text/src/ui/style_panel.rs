@@ -7,8 +7,8 @@ use craft_behavior::{EditEvent, IconId, Mixed, Selection, SelectionChange, keyed
 use craft_theme::variant::Tone;
 use craft_ui::bars::StatusMessage;
 use craft_ui::contract::{
-    ActivateOn, Bind, CollectionEvent, CommandSet, Commands as _, ListDrag, NoValue, Outcome, Pad, Props as _, Remember as _, SelectMode, Show as _,
-    ShowCollection as _, ShowContainer as _,
+    ActivateOn, Bind, CollectionEvent, CommandSet, Commands as _, LeadSource, ListDrag, NoValue, Outcome, Pad, Props as _, Remember as _, SelectMode,
+    Show as _, ShowCollection as _, ShowContainer as _,
 };
 use craft_ui::display::Divider;
 use craft_ui::list::{List, ListRow, RowInk};
@@ -272,6 +272,11 @@ fn toggled(held: &Selection<u64>, row: u64, in_use: Option<u64>) -> Selection<u6
 #[derive(Clone, Debug, Default)]
 struct RowMenu(Option<u64>);
 
+/// Whether the press in progress toggled a row: its click applies nothing, also when Ctrl or Cmd is let go before the
+/// button.
+#[derive(Clone, Debug, Default)]
+struct TogglePress(bool);
+
 /// The footer's buttons: the start group from the start edge, the rest from the end edge.
 const FOOTER: [TextStyleCommand; 6] = [
     TextStyleCommand::ClearOverride,
@@ -498,7 +503,9 @@ impl<'a> TextStylesPanel<'a> {
                 *cx.memory::<Facts>() = facts;
 
                 let source = keyed(rows, |row: &TextStyleRow| row.id);
-                let mods = craft_ui::runtime::pointer::mods(ui.ctx());
+                // A quick click can let go of its keys in the pass of its release, so a pick reads the modifiers of the release.
+                let pointer = craft_ui::runtime::pointer::frame(ui.ctx());
+                let mods = pointer.pick_mods;
                 // `pick_several` toggles rows and selects no ranges. The list is a multiple selection only while Ctrl or Cmd
                 // is held or several rows are selected, so every other click and key does what it does in a single selection.
                 let toggles = pick_several && !mods.shift && (mods.cmd || mods.ctrl || held.items.len() > 1);
@@ -541,12 +548,20 @@ impl<'a> TextStylesPanel<'a> {
                     cx.memory::<RowMenu>().0 = Some(row);
                 }
 
+                if pointer.press.is_some() || (pointer.release.is_none() && pointer.buttons == Default::default()) {
+                    cx.memory::<TogglePress>().0 = false;
+                }
+                // A Ctrl or Cmd-click that went down and up in one pass reports the row it picked, not a toggle.
                 if pick_several
-                    && let Some(row) = events.iter().rev().find_map(|event| match event {
-                        CollectionEvent::Selection { change: SelectionChange::Toggle(row), .. } => Some(*row),
+                    && let Some((row, by)) = events.iter().rev().find_map(|event| match event {
+                        CollectionEvent::Selection { change: SelectionChange::Toggle(row), by, .. } => Some((*row, *by)),
+                        CollectionEvent::Selection { change: SelectionChange::Set(rows), by, mods } if mods.cmd && !mods.shift => {
+                            rows.last().map(|row| (*row, *by))
+                        }
                         _ => None,
                     })
                 {
+                    cx.memory::<TogglePress>().0 = matches!(by, LeadSource::Pointer);
                     let in_use = current.filter(|id| target && (*id != 0 || base));
                     let after = toggled(&held, row, in_use);
                     let set = EditEvent::set(Mixed::Same(held), after, label.as_str().into(), None);
@@ -555,12 +570,13 @@ impl<'a> TextStylesPanel<'a> {
                 }
                 let several = pick_several && selection.reborrow().read(cx).is_some_and(|held| held.same().is_some_and(|held| held.items.len() > 1));
 
+                let toggling = pick_several && (mods.cmd || cx.memory::<TogglePress>().0);
                 let alt = mods.alt;
                 let plain = !mods.shift && !mods.cmd;
                 for event in events {
                     match event {
-                        // Neither Enter on several rows nor a double click that toggled a row acts on that row's style.
-                        CollectionEvent::Activate(_) if several || (pick_several && mods.cmd) => {}
+                        // Neither Enter on several rows nor a click that toggled a row acts on that row's style.
+                        CollectionEvent::Activate(_) if several || toggling => {}
                         CollectionEvent::Activate(id) if second && (id != 0 || base) => action.set(Some(TextStyleAction::Options(id))),
                         CollectionEvent::Activate(id) if target && (paragraph || text_selected) && plain => {
                             action.set(Some(TextStyleAction::apply(id, alt)));
