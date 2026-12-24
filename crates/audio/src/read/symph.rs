@@ -112,10 +112,11 @@ fn open(bytes: Cow<'_, [u8]>, detected: Option<Container>) -> Result<Opened> {
     if start > 0 && start >= bytes.len() {
         return Err(AudioError::Malformed("ID3v2 tag extends past the end of the file".into()));
     }
-    let (checked, flac_layout) = match precheck(&bytes, start, detected)? {
+    let (checked, flac_layout, end) = match precheck(&bytes, start, detected)? {
         Precheck::Empty(info) => return Ok(Opened::Empty(info)),
-        Precheck::Flac(expected, layout) => (Precheck::Checked(expected), layout),
-        checked => (checked, None),
+        Precheck::Flac(expected, layout) => (Precheck::Checked(expected), layout, None),
+        Precheck::Caf(expected, end) => (Precheck::Checked(expected), None, end),
+        checked => (checked, None, None),
     };
     let body = bytes.get(start..).unwrap_or_default();
     // symphonia finds the first page past leading bytes, so look for it the same way.
@@ -123,7 +124,9 @@ fn open(bytes: Cow<'_, [u8]>, detected: Option<Container>) -> Result<Opened> {
     let ogg_streams = first_page.map(|at| super::flac::ogg_audio_streams(&body[at..]));
     // symphonia reads from an owned stream: a borrowed buffer is copied once, a buffer read from
     // a shared source is moved in.
-    let bytes = Bytes(Arc::new(bytes.into_owned()));
+    let mut bytes = bytes.into_owned();
+    bytes.truncate(end.unwrap_or(usize::MAX));
+    let bytes = Bytes(Arc::new(bytes));
     let mut mss = MediaSourceStream::new(Box::new(Cursor::new(bytes.clone())), MediaSourceStreamOptions::default());
     // Seek (rather than pre-positioning the cursor) so the stream's absolute position is `start`
     // too: container offsets such as MP4's `stco` are absolute file offsets.

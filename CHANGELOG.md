@@ -72,6 +72,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
   its state when the account changes.
 - Its words are in the new set `LibraryWords`.
 
+### craft-audio: a CAF file with a few bytes after its last chunk opens
+
+- libsndfile, which many audio tools use, writes a pad byte after an odd number of audio bytes, and older versions left
+  four bytes. Such a file was refused with "unexpected end of file". Bytes too few for another chunk are now ignored
+  (soundcraft#1792).
+
 ### craft-menu: an open Keyboard Shortcuts dialog follows the app's rules and options
 
 - When `Options::visible`, or an `Area`'s `rows`, `order` or `tree_rank`, answers differently than on the last pass, the
