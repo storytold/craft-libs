@@ -33,8 +33,12 @@ pub(super) struct ChannelDrag<K> {
     pub(super) grabbed: K,
 }
 
-/// Delete takes saved channels, a layer mask, or a process colour or Quick Mask when the host opts in.
+/// Delete takes saved channels, a layer mask, or a process colour or Quick Mask when the host opts in; never a row the
+/// host refuses to delete.
 fn deletable<K>(row: &ChannelRow<K>) -> bool {
+    if row.refuse_footer_delete {
+        return false;
+    }
     match row.kind {
         ChannelKind::Composite => false,
         ChannelKind::Color => row.can_delete_color(),
