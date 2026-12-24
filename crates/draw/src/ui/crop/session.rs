@@ -237,9 +237,14 @@ pub struct CropSession {
     drag: Option<(GestureId, CropBox)>,
 }
 
+/// Whether `rect` has an area; a NaN side has none.
+fn has_area(rect: &Rect) -> bool {
+    rect.width() > 0.0 && rect.height() > 0.0
+}
+
 /// The part of `document`'s selection a crop can frame: its bounds clipped to the canvas, `None` when nothing is left.
 fn selection_box(document: &CropDocument) -> Option<Rect> {
-    document.selection.map(|s| s.intersect(document.canvas())).filter(|r| r.width() > 0.0 && r.height() > 0.0)
+    document.selection.map(|s| s.intersect(document.canvas())).filter(has_area)
 }
 
 /// The default frame of `document`: the selection's bounds clipped to the canvas, else the
@@ -247,7 +252,7 @@ fn selection_box(document: &CropDocument) -> Option<Rect> {
 /// used. `None` for a canvas without area.
 pub(super) fn default_box(document: &CropDocument, ratio: Option<f64>) -> Option<(CropBox, bool)> {
     let canvas = document.canvas();
-    if canvas.width() <= 0.0 || canvas.height() <= 0.0 {
+    if !has_area(&canvas) {
         return None;
     }
     let selection = selection_box(document);
