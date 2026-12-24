@@ -76,3 +76,108 @@ fn docks_over_leave_the_node_beside_them_its_whole_rect() {
     assert_eq!(over[0], rect, "a dock over the node leaves it the whole rect");
     assert_eq!(over[1], beside[1], "and keeps its own frame at the edge");
 }
+
+const LEAST_HEIGHT: f32 = 30.0;
+const ROOM: Rect = Rect { min: Pos2::ZERO, max: Pos2::new(WIDTH, 700.0) };
+
+fn tabs(panel: usize) -> Node<usize> {
+    Node::tabs(vec![panel], 0)
+}
+
+fn rows(size: SplitSize, first: Node<usize>, second: Node<usize>) -> Node<usize> {
+    Node::split(Axis::Y, size, first, second)
+}
+
+fn row_limits(_: &usize) -> SizeLimits {
+    SizeLimits::at_least(Vec2::new(LEAST_WIDTH, LEAST_HEIGHT))
+}
+
+/// The heights of the canvas `A` and the rows `B` and `C`.
+fn heights(root: &Node<usize>, rules: &FrameRules<'_, usize>) -> [f32; 3] {
+    let frames = tree::frames(root, ROOM, &sizes(), rules, false);
+    [A, B, C].map(|panel| frames.groups.iter().find(|group| group.anchor() == Some(&panel)).expect("each group shows").rect.height())
+}
+
+fn drag(root: &mut Node<usize>, rules: &FrameRules<'_, usize>, path: &[bool], delta: f32) {
+    let edits = tree::drag_sizes(root, ROOM, &sizes(), rules, path, delta);
+    tree::apply_sizes(root, &edits);
+}
+
+/// The canvas `A` over the rows `B` and `C`, in both nestings of the splits, each with the path of the canvas's bottom
+/// edge and of the divider between the rows.
+fn canvas_over_two_rows() -> [(Node<usize>, Vec<bool>, Vec<bool>); 2] {
+    let around = rows(SplitSize::FixedSecond(100.0), rows(SplitSize::Ratio(0.8), tabs(A), tabs(B)), tabs(C));
+    let beside = rows(SplitSize::FixedFirst(480.0), tabs(A), rows(SplitSize::Ratio(0.5), tabs(B), tabs(C)));
+    [(around, vec![false], Vec::new()), (beside, Vec::new(), vec![true])]
+}
+
+#[trial]
+fn the_canvas_bottom_edge_resizes_every_row_under_it() {
+    let canvas = |panel: &usize| *panel == A;
+    let rules = FrameRules::new(&row_limits).canvas(&canvas);
+    for (mut root, edge, _) in canvas_over_two_rows() {
+        let [_, b, c] = heights(&root, &rules);
+        drag(&mut root, &rules, &edge, -200.0);
+        let [_, tall_b, tall_c] = heights(&root, &rules);
+        assert!(tall_b > b + 50.0 && tall_c > c + 50.0, "both rows grow: {b} to {tall_b}, {c} to {tall_c}");
+        assert!((tall_b + tall_c - b - c - 200.0).abs() < EPS, "the edge is where it was dragged");
+
+        drag(&mut root, &rules, &edge, 100.0);
+        let [_, low_b, low_c] = heights(&root, &rules);
+        assert!(low_b < tall_b - 20.0 && low_c < tall_c - 20.0, "both rows shrink again: {low_b}, {low_c}");
+
+        drag(&mut root, &rules, &edge, 2000.0);
+        let [_, least_b, least_c] = heights(&root, &rules);
+        let least = LEAST_HEIGHT + HEADER;
+        assert!((least_b - least).abs() < EPS && (least_c - least).abs() < EPS, "each row stops at its least height: {least_b}, {least_c}");
+        drag(&mut root, &rules, &edge, -2000.0);
+        assert!((heights(&root, &rules)[0] - least).abs() < EPS, "the canvas stops at its own");
+    }
+}
+
+/// A row at its greatest height leaves the rest of the room to the others.
+#[trial]
+fn a_full_row_under_the_canvas_leaves_the_room_to_the_others() {
+    let canvas = |panel: &usize| *panel == A;
+    let most = 130.0;
+    let limits = |panel: &usize| {
+        let least = Vec2::new(LEAST_WIDTH, LEAST_HEIGHT);
+        if *panel == B { SizeLimits::new(least, Vec2::new(SizeLimits::BOUND, most)) } else { SizeLimits::at_least(least) }
+    };
+    let rules = FrameRules::new(&limits).canvas(&canvas);
+    for (mut root, edge, _) in canvas_over_two_rows() {
+        let [_, b, c] = heights(&root, &rules);
+        drag(&mut root, &rules, &edge, -200.0);
+        let [_, tall_b, tall_c] = heights(&root, &rules);
+        assert!((tall_b - most - HEADER).abs() < EPS, "the capped row is full: {tall_b}");
+        assert!((tall_b + tall_c - b - c - 200.0).abs() < EPS, "the other row takes the rest: {tall_c}");
+    }
+}
+
+#[trial]
+fn a_divider_between_two_rows_leaves_the_canvas_alone() {
+    let canvas = |panel: &usize| *panel == A;
+    let rules = FrameRules::new(&row_limits).canvas(&canvas);
+    for (mut root, _, between) in canvas_over_two_rows() {
+        let before = heights(&root, &rules);
+        drag(&mut root, &rules, &between, 20.0);
+        let after = heights(&root, &rules);
+        assert!((after[0] - before[0]).abs() < EPS, "the canvas keeps its height: {before:?} to {after:?}");
+        assert!((after[1] - before[1] - 20.0).abs() < EPS && (before[2] - after[2] - 20.0).abs() < EPS, "{before:?} to {after:?}");
+    }
+}
+
+/// A row above the canvas gives way once the canvas is at its least height, and the rows below still share the room.
+#[trial]
+fn a_row_above_the_canvas_gives_way_after_it() {
+    let canvas = |panel: &usize| *panel == A;
+    let rules = FrameRules::new(&row_limits).canvas(&canvas);
+    let below = rows(SplitSize::Ratio(0.6), rows(SplitSize::Ratio(0.7), tabs(A), tabs(B)), tabs(C));
+    let mut root = rows(SplitSize::FixedFirst(200.0), tabs(3), below);
+    let [_, b, c] = heights(&root, &rules);
+    drag(&mut root, &rules, &[true, false], -2000.0);
+    let [least, tall_b, tall_c] = heights(&root, &rules);
+    assert!((least - LEAST_HEIGHT - HEADER).abs() < EPS, "the canvas is at its least height: {least}");
+    assert!(tall_b > b && tall_c > c, "both rows grow");
+    assert!((tall_b + tall_c - ROOM.height() + 2.0 * least).abs() < EPS, "the row above is at its least height too");
+}

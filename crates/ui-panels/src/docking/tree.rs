@@ -7,6 +7,9 @@
 //! together, and the line goes on past them once one is at its minimum. The line follows splits of the drag's axis
 //! up the tree and ends at a split across it or beside a dock. Every other group keeps its size.
 //!
+//! The divider under the canvas is the top edge of the rows below it: those rows grow and shrink together, each in
+//! proportion to its height and within its limits (`FrameRules::canvas`). A divider between two rows moves as any other.
+//!
 //! The maths runs in reading order: a dock on `DockEdge::Start` is at the left of its rect. `frames` mirrors the
 //! rects it returns for right-to-left.
 
@@ -29,6 +32,7 @@ pub struct FrameRules<'a, P> {
     dock_width: Option<&'a DockWidthFn<'a, P>>,
     dock_claim_width: Option<&'a dyn Fn(DockEdge) -> Option<f32>>,
     stripless: Option<&'a dyn Fn(&P) -> bool>,
+    canvas: Option<&'a dyn Fn(&P) -> bool>,
     dock_gap: Option<f32>,
     docks_over: bool,
 }
@@ -45,7 +49,7 @@ impl<'a, P> FrameRules<'a, P> {
     /// Rules with the panels' `limits`. A dock is as wide as its columns' stored widths (the dock column width for
     /// a column without one) until a `dock_width` says otherwise, and every panel has a strip.
     pub fn new(limits: &'a dyn Fn(&P) -> SizeLimits) -> Self {
-        FrameRules { limits, dock_width: None, dock_claim_width: None, stripless: None, dock_gap: None, docks_over: false }
+        FrameRules { limits, dock_width: None, dock_claim_width: None, stripless: None, canvas: None, dock_gap: None, docks_over: false }
     }
 
     /// The room between a dock and the node beside it, in place of the dividers' gap (`DockSizes::dock_gap`).
@@ -83,6 +87,15 @@ impl<'a, P> FrameRules<'a, P> {
     #[must_use]
     pub fn stripless(mut self, stripless: &'a dyn Fn(&P) -> bool) -> Self {
         self.stripless = Some(stripless);
+        self
+    }
+
+    /// The panels that are the canvas the others are arranged around. The divider between the canvas and the rows
+    /// under it resizes all of those rows, not only the first. Without a canvas every divider resizes the groups
+    /// that touch it.
+    #[must_use]
+    pub fn canvas(mut self, canvas: &'a dyn Fn(&P) -> bool) -> Self {
+        self.canvas = Some(canvas);
         self
     }
 
@@ -318,6 +331,26 @@ fn split_bounds(available: f32, axis: Axis, first: Bounds, second: Bounds) -> (f
 
 type Children<'n, P> = [(&'n Node<P>, Rect); 2];
 
+/// Divides `room` between rows given as `(height, most)`: in proportion to their heights, and no row takes more than
+/// its `most`. What a full row cannot take goes to the others.
+fn shares(rows: &[(f32, f32)], room: f32) -> Vec<f32> {
+    let mut taken = vec![None; rows.len()];
+    let mut rest = room;
+    loop {
+        let open: Vec<usize> = (0..rows.len()).filter(|&at| taken[at].is_none()).collect();
+        let heights: f32 = open.iter().map(|&at| rows[at].0).sum();
+        let part = |at: usize| if heights > 0.0 { rest * rows[at].0 / heights } else { rest / open.len() as f32 };
+        let full: Vec<usize> = open.iter().copied().filter(|&at| part(at) >= rows[at].1).collect();
+        if full.is_empty() {
+            return (0..rows.len()).map(|at| taken[at].unwrap_or_else(|| part(at))).collect();
+        }
+        for at in full {
+            taken[at] = Some(rows[at].1);
+            rest = (rest - rows[at].1).max(0.0);
+        }
+    }
+}
+
 struct Sizer<'r, 'a, P> {
     rules: &'r FrameRules<'a, P>,
     sizes: &'r DockSizes,
@@ -544,6 +577,134 @@ impl<P> Sizer<'_, '_, P> {
         }
     }
 
+    /// Whether the canvas touches the bottom edge of `node`.
+    fn canvas_at_bottom(&self, node: &Node<P>) -> bool {
+        match node {
+            Node::Tabs { panels, .. } => self.rules.canvas.is_some_and(|canvas| panels.iter().any(canvas)),
+            Node::Split { axis: Axis::X, first, second, .. } => self.canvas_at_bottom(first) || self.canvas_at_bottom(second),
+            Node::Split { second, .. } => self.canvas_at_bottom(second),
+            _ => false,
+        }
+    }
+
+    /// The rows of `node` drawn in `rect`, top to bottom: the parts its splits of rows stack.
+    fn rows<'n>(&self, node: &'n Node<P>, rect: Rect, out: &mut Vec<(&'n Node<P>, Rect)>) {
+        match (node, self.children(node, rect)) {
+            (Node::Split { axis: Axis::Y, .. }, Some([a, b])) => {
+                self.rows(a.0, a.1, out);
+                self.rows(b.0, b.1, out);
+            }
+            _ => out.push((node, rect)),
+        }
+    }
+
+    /// The rows under the canvas that the divider above `second` resizes together, top to bottom: those of `second` and
+    /// those further down the `line`. `None` when the divider is not the canvas's bottom edge.
+    fn rows_under_canvas<'n>(
+        &self,
+        axis: Axis,
+        first: &Node<P>,
+        second: (&'n Node<P>, Rect),
+        line: &[(usize, Children<'n, P>, bool)],
+    ) -> Option<Vec<(&'n Node<P>, Rect)>> {
+        if axis != Axis::Y || !self.canvas_at_bottom(first) {
+            return None;
+        }
+        let mut rows = Vec::new();
+        self.rows(second.0, second.1, &mut rows);
+        for (_, [_, below], second_child) in line {
+            if !second_child {
+                self.rows(below.0, below.1, &mut rows);
+            }
+        }
+        Some(rows)
+    }
+
+    /// The sizes that grow each row of `node` drawn in `rect` by the next of `grows`, and how much `node` grows by them.
+    /// Paths are relative to `path`.
+    fn resize_rows(
+        &self,
+        (node, rect): (&Node<P>, Rect),
+        grows: &mut dyn Iterator<Item = f32>,
+        path: &mut Vec<bool>,
+        out: &mut Vec<(Vec<bool>, SplitSize)>,
+    ) -> f32 {
+        if let (Node::Split { axis: Axis::Y, size, .. }, Some([a, b])) = (node, self.children(node, rect)) {
+            path.push(false);
+            let a_grow = self.resize_rows(a, grows, path, out);
+            path.pop();
+            path.push(true);
+            let b_grow = self.resize_rows(b, grows, path, out);
+            path.pop();
+            let first_size = a.1.height() + a_grow;
+            push_size(path, *size, first_size, first_size + b.1.height() + b_grow, out);
+            return a_grow + b_grow;
+        }
+        let grow = grows.next().unwrap_or(0.0);
+        if grow != 0.0 {
+            self.follow((node, rect), Axis::Y, false, grow, path, out);
+        }
+        grow
+    }
+
+    /// The canvas's bottom edge, the divider of the last split of `chain` at `path`, moved by `delta` points within its
+    /// range: `rows` share the room it gives or takes, and above it the canvas and the groups beyond give way in turn.
+    fn drag_canvas_bottom(
+        &self,
+        chain: &[(&Node<P>, Rect)],
+        path: &[bool],
+        line: &[(usize, Children<'_, P>, bool)],
+        rows: &[(&Node<P>, Rect)],
+        delta: f32,
+    ) -> Vec<(Vec<bool>, SplitSize)> {
+        let mut out = Vec::new();
+        let Some(&(node, rect)) = chain.last() else { return out };
+        let (Node::Split { size, .. }, Some([first, second])) = (node, self.children(node, rect)) else { return out };
+        let limits: Vec<(f32, f32)> = rows
+            .iter()
+            .map(|(row, rect)| {
+                let (inward, outward) = self.travel(row, *rect, Axis::Y, false);
+                (rect.height(), if delta > 0.0 { inward } else { outward })
+            })
+            .collect();
+        let mut grows = shares(&limits, delta.abs()).into_iter().map(|share| if delta > 0.0 { -share } else { share });
+        let mut path = path.to_vec();
+
+        let above = if delta > 0.0 { delta } else { delta.max(-self.travel(first.0, first.1, Axis::Y, true).0) };
+        path.push(false);
+        self.follow(first, Axis::Y, true, above, &mut path, &mut out);
+        path.pop();
+        path.push(true);
+        let below = self.resize_rows(second, &mut grows, &mut path, &mut out);
+        path.pop();
+        let first_size = first.1.height() + above;
+        push_size(&path, *size, first_size, first_size + second.1.height() + below, &mut out);
+
+        // Each split further up takes the growth of the part the divider is in, and gives its other part's share.
+        let (mut grown, mut rest) = (above + below, above - delta);
+        for (depth, [a, b], second_child) in line {
+            path.truncate(*depth);
+            path.push(!second_child);
+            let (a_grow, b_grow) = if *second_child {
+                let taken = rest.clamp(0.0, self.travel(a.0, a.1, Axis::Y, true).0);
+                if taken > 0.0 {
+                    self.follow(*a, Axis::Y, true, -taken, &mut path, &mut out);
+                }
+                rest -= taken;
+                (-taken, grown)
+            } else {
+                (grown, self.resize_rows(*b, &mut grows, &mut path, &mut out))
+            };
+            path.pop();
+            grown = a_grow + b_grow;
+            if let Some((Node::Split { size, .. }, _)) = chain.get(*depth) {
+                let first_size = a.1.height() + a_grow;
+                push_size(&path, *size, first_size, first_size + b.1.height() + b_grow, &mut out);
+            }
+        }
+        out
+    }
+
     /// The drawn splits from `root` down to the one at `path`, each with its rect.
     fn chain<'n>(&self, root: (&'n Node<P>, Rect), path: &[bool]) -> Option<Vec<(&'n Node<P>, Rect)>> {
         let mut chain = vec![root];
@@ -587,6 +748,10 @@ impl<P> Sizer<'_, '_, P> {
         if delta == 0.0 || !delta.is_finite() || cells.available <= 0.0 {
             return Vec::new();
         }
+        let line = self.line(&chain, path, axis);
+        if let Some(rows) = self.rows_under_canvas(axis, first, (second, cells.second), &line) {
+            return self.drag_canvas_bottom(&chain, path, &line, &rows, delta);
+        }
         // Toward the end edge the second child gives way, toward the start the first.
         let forward = delta > 0.0;
         let moved = delta.abs();
@@ -609,7 +774,7 @@ impl<P> Sizer<'_, '_, P> {
         // What the split's own child could not give, the ancestors' children beyond it give: the split grows by
         // `rest` toward them, and so does each ancestor until one absorbs it.
         let mut rest = moved - given;
-        for (depth, [a, b], second_child) in self.line(&chain, &path, axis) {
+        for (depth, [a, b], second_child) in line {
             if rest <= 0.0 {
                 break;
             }
@@ -646,15 +811,20 @@ impl<P> Sizer<'_, '_, P> {
 
     /// How far the divider of the split at `path` under `root` can move: `(lo, hi)`, with `lo <= 0 <= hi`. Each way
     /// it is the lesser of the room the groups touching the divider have to grow and the room every group beyond the
-    /// divider, along the line of same-axis splits, has to shrink.
+    /// divider, along the line of same-axis splits, has to shrink. The rows under the canvas grow together, so there it is
+    /// the room all of them have.
     fn range(&self, root: (&Node<P>, Rect), path: &[bool]) -> (f32, f32) {
         let Some(chain) = self.chain(root, path) else { return (0.0, 0.0) };
         let Some(&(node, rect)) = chain.last() else { return (0.0, 0.0) };
         let Node::Split { axis, size, first, second, .. } = node else { return (0.0, 0.0) };
         let Some(cells) = self.split(*axis, *size, first, second, rect) else { return (0.0, 0.0) };
         let (mut first_in, first_out) = self.travel(first, cells.first, *axis, true);
-        let (mut second_in, second_out) = self.travel(second, cells.second, *axis, false);
-        for (_, [a, b], second_child) in self.line(&chain, path, *axis) {
+        let (mut second_in, mut second_out) = self.travel(second, cells.second, *axis, false);
+        let line = self.line(&chain, path, *axis);
+        if let Some(rows) = self.rows_under_canvas(*axis, first, (second, cells.second), &line) {
+            second_out = rows.iter().map(|(row, rect)| self.travel(row, *rect, *axis, false).1).sum();
+        }
+        for (_, [a, b], second_child) in line {
             if second_child {
                 first_in += self.travel(a.0, a.1, *axis, true).0;
             } else {
