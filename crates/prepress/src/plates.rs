@@ -17,8 +17,8 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Mutex};
 
 use craft_cms::Profile;
-use craft_pdf::interpret::InterpreterSettings;
 use craft_pdf::interpret::color::{CmykSimulation, Ink as PdfInk, InkSinkFn, Plate};
+use craft_pdf::interpret::{ExtendedWarning, InterpreterSettings};
 use craft_pdf::raster::{self, MAX_SIDE, RenderCache};
 use craft_pdf::syntax::Pdf;
 use craft_pdf::syntax::object::dict::keys::{DEST_OUTPUT_PROFILE, OUTPUT_CONDITION, OUTPUT_CONDITION_IDENTIFIER, OUTPUT_INTENTS, S};
@@ -169,9 +169,21 @@ pub enum Error {
 /// [`MAX_SPOT_INKS`] spot inks the page paints. Spot inks only soft masks use are left out
 /// (masks don't print). [`plates_in_bands`] separates at higher resolutions. Never panics.
 pub fn plates(pdf: &[u8], page: usize, dpi: f32, opts: &Options) -> Result<Plates, Error> {
+    plates_with(pdf, page, dpi, opts, &InterpreterSettings::default())
+}
+
+/// [`plates`] with a viewer's own `settings`, so the plates show what its other renders show:
+/// its fonts, layers and comments.
+///
+/// - The warning sinks hear each distinct warning once, not once per plate. They may also hear
+///   about content that doesn't show, which a normal render skips.
+/// - Setting `cancelled` stops the separation, which then fails with [`raster::Error::Cancelled`].
+/// - `plate` and `ink_sink` are ignored: the separation sets its own.
+pub fn plates_with(pdf: &[u8], page: usize, dpi: f32, opts: &Options, settings: &InterpreterSettings) -> Result<Plates, Error> {
     let mut whole = None;
+    let request = Request { pdf, page, dpi, opts, settings };
     // One band of the whole page: `plate_scale` keeps it within `MAX_PLATE_PIXELS`.
-    separate(pdf, page, dpi, opts, plate_scale, BandLimit { pixels: MAX_PLATE_PIXELS, rows: Some(u32::MAX) }, &mut |band: Band| {
+    separate(&request, plate_scale, BandLimit { pixels: MAX_PLATE_PIXELS, rows: Some(u32::MAX) }, &mut |band: Band| {
         whole = Some(band.plates);
         ControlFlow::Break(())
     })?;
@@ -197,8 +209,22 @@ pub struct Band {
 ///
 /// `each` gets the bands in order and returns [`ControlFlow::Break`] to stop. Each band renders
 /// the page again, clipped to its rows. Never panics.
-pub fn plates_in_bands(pdf: &[u8], page: usize, dpi: f32, opts: &Options, mut each: impl FnMut(Band) -> ControlFlow<()>) -> Result<(), Error> {
-    separate(pdf, page, dpi, opts, banded_scale, BandLimit { pixels: MAX_PLATE_PIXELS, rows: None }, &mut each)
+pub fn plates_in_bands(pdf: &[u8], page: usize, dpi: f32, opts: &Options, each: impl FnMut(Band) -> ControlFlow<()>) -> Result<(), Error> {
+    plates_in_bands_with(pdf, page, dpi, opts, &InterpreterSettings::default(), each)
+}
+
+/// [`plates_in_bands`] with a viewer's own `settings`, used as [`plates_with`] does. A warning is
+/// reported once for all the bands, and cancelling between two bands stops before the next.
+pub fn plates_in_bands_with(
+    pdf: &[u8],
+    page: usize,
+    dpi: f32,
+    opts: &Options,
+    settings: &InterpreterSettings,
+    mut each: impl FnMut(Band) -> ControlFlow<()>,
+) -> Result<(), Error> {
+    let request = Request { pdf, page, dpi, opts, settings };
+    separate(&request, banded_scale, BandLimit { pixels: MAX_PLATE_PIXELS, rows: None }, &mut each)
 }
 
 /// The printing condition page `page` (from 0) of `pdf` separates through with `opts`: the CMYK
@@ -221,6 +247,15 @@ pub fn press_profile(pdf: &[u8], page: usize, opts: &Options) -> Result<Option<P
     })
 }
 
+/// What a caller asks to separate, and how.
+struct Request<'a> {
+    pdf: &'a [u8],
+    page: usize,
+    dpi: f32,
+    opts: &'a Options,
+    settings: &'a InterpreterSettings,
+}
+
 struct BandLimit {
     pixels: f32,
     rows: Option<u32>,
@@ -228,17 +263,16 @@ struct BandLimit {
 
 /// Separates at `scale_of`'s scale, in the requested rows or as many as fit the plate limit.
 fn separate(
-    pdf: &[u8],
-    page: usize,
-    dpi: f32,
-    opts: &Options,
+    request: &Request<'_>,
     scale_of: impl Fn(f32, f32, f32) -> f32,
     limit: BandLimit,
     each: &mut dyn FnMut(Band) -> ControlFlow<()>,
 ) -> Result<(), Error> {
+    let &Request { pdf, page, dpi, opts, settings } = request;
     if !dpi.is_finite() || dpi <= 0.0 {
         return Err(Error::InvalidDpi);
     }
+    let settings = warning_once(settings);
     let doc = open_slice(pdf, None)?;
     let (simulation, conversion) = match catch_unwind(AssertUnwindSafe(|| output_intent(&doc, page))) {
         Ok(Some(found)) => (Some(found.0), found.1),
@@ -253,7 +287,8 @@ fn separate(
     let scale = scale_of(w, h, dpi / 72.0);
     let cache = RenderCache::new();
     // Inks are found on a small render of the whole page, within the renderer's limits.
-    let (inks, separated, unseparated) = discover(p, &cache, plate_scale_within(w, h, DISCOVERY_SCALE.min(scale), limit.pixels))?;
+    let Discovery { inks, separated, unseparated, truncated } =
+        discover(p, &cache, &settings, plate_scale_within(w, h, DISCOVERY_SCALE.min(scale), limit.pixels))?;
     // The page's size in pixels, as the renderer floors it. Only each band's viewport goes to
     // the renderer, so the page itself may pass the renderer's own size limits.
     let [width, page_height] = [w, h].map(|side| (side * scale).floor().max(1.0) as u32);
@@ -269,9 +304,11 @@ fn separate(
         let mut planes = Vec::with_capacity(separated.len());
         for ink in &separated {
             let plate = Plate { ink: ink.clone(), overprint: opts.overprint, simulation: simulation.clone(), spots_as_process: false };
-            let settings = InterpreterSettings { plate: Some(plate), ..Default::default() };
+            let settings = InterpreterSettings { plate: Some(plate), ink_sink: None, ..settings.clone() };
             let viewport = raster::Options { size: Some([width, height]), offset: [0.0, top as f32], ..film(scale) };
-            let film = raster::render(p, &cache, &settings, &viewport)?;
+            // Past the page's decoding budget, a shared cache would let each plate draw more images than the last.
+            let own_cache = RenderCache::new();
+            let film = raster::render(p, if truncated { &own_cache } else { &cache }, &settings, &viewport)?;
             // The film is gray on white: its red channel is the paper left uncovered.
             planes.push(film.bytes().as_chunks::<4>().0.iter().map(|[red, ..]| 255 - red).collect());
         }
@@ -285,13 +322,28 @@ fn separate(
     Ok(())
 }
 
-/// The inks page `p` paints, found at `scale`, a low resolution: the process inks, then up to
-/// [`MAX_SPOT_INKS`] spots as the [`InkSet`], the renderer's inks to separate in the same
-/// order, and the names of spots left unseparated.
-fn discover<'a>(p: &'a craft_pdf::syntax::page::Page<'a>, cache: &RenderCache<'a>, scale: f32) -> Result<(InkSet, Vec<PdfInk>, Vec<String>), Error> {
+/// What the first, low resolution render of a page finds.
+struct Discovery {
+    /// The process inks, then up to [`MAX_SPOT_INKS`] spots.
+    inks: InkSet,
+    /// The renderer's inks to separate, in the order of `inks`.
+    separated: Vec<PdfInk>,
+    /// The names of spots left unseparated.
+    unseparated: Vec<String>,
+    /// The render left content out, for one because the page's image decoding budget ran out.
+    truncated: bool,
+}
+
+/// The inks page `p` paints, found at `scale`, a low resolution.
+fn discover<'a>(
+    p: &'a craft_pdf::syntax::page::Page<'a>,
+    cache: &RenderCache<'a>,
+    settings: &InterpreterSettings,
+    scale: f32,
+) -> Result<Discovery, Error> {
     let log = Arc::new(Mutex::new(SpotLog::default()));
-    let settings = InterpreterSettings { ink_sink: Some(spot_sink(&log)), ..Default::default() };
-    raster::render(p, cache, &settings, &film(scale))?;
+    let settings = InterpreterSettings { plate: None, ink_sink: Some(spot_sink(&log)), preview: false, ..settings.clone() };
+    let truncated = raster::render(p, cache, &settings, &film(scale))?.diagnostics.content_truncated;
     let spots = std::mem::take(&mut log.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).order);
 
     let mut inks = InkSet::new();
@@ -311,7 +363,7 @@ fn discover<'a>(p: &'a craft_pdf::syntax::page::Page<'a>, cache: &RenderCache<'a
             _ => unseparated.push(ink.name().to_string()),
         }
     }
-    Ok((inks, separated, unseparated))
+    Ok(Discovery { inks, separated, unseparated, truncated })
 }
 
 /// Raster options for a gray film at `scale`. The plate's film must keep its tints: no color
@@ -361,6 +413,37 @@ pub(crate) fn fallback(fallback: &Fallback) -> Result<(Option<CmykSimulation>, C
     let simulation = conversion.simulation(icc);
     let profile = simulation.description().unwrap_or("unnamed CMYK profile").to_string();
     Ok((Some(simulation), Conversion::Fallback { profile }))
+}
+
+/// `settings` whose warning sinks pass each distinct warning on once, however many plates and
+/// bands raise it.
+fn warning_once(settings: &InterpreterSettings) -> InterpreterSettings {
+    let (warning_sink, extended_warning_sink) = (settings.warning_sink.clone(), settings.extended_warning_sink.clone());
+    InterpreterSettings {
+        warning_sink: Arc::new(once_each(std::mem::discriminant, move |warning| warning_sink(warning))),
+        extended_warning_sink: Arc::new(once_each(ExtendedWarning::clone, move |warning| extended_warning_sink(warning))),
+        ..settings.clone()
+    }
+}
+
+/// Calls `sink` only with values whose `key` it has not had yet.
+fn once_each<T, K: PartialEq + Send>(key: impl Fn(&T) -> K + Send + Sync, sink: impl Fn(T) + Send + Sync) -> impl Fn(T) + Send + Sync {
+    let seen = Mutex::new(Vec::new());
+    move |value| {
+        if is_first(&seen, key(&value)) {
+            sink(value);
+        }
+    }
+}
+
+/// Whether `seen` did not hold `key` yet; it does from now on.
+fn is_first<K: PartialEq>(seen: &Mutex<Vec<K>>, key: K) -> bool {
+    let mut seen = seen.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let first = !seen.contains(&key);
+    if first {
+        seen.push(key);
+    }
+    first
 }
 
 /// Spot inks reported while a page renders, in the order first painted, each with its sRGB
@@ -477,6 +560,20 @@ fn output_intents(pdf: &Pdf, page: usize) -> Vec<Dict<'_>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// [`super::separate`] with the default settings.
+    fn separate(
+        pdf: &[u8],
+        page: usize,
+        dpi: f32,
+        opts: &Options,
+        scale_of: impl Fn(f32, f32, f32) -> f32,
+        limit: BandLimit,
+        each: &mut dyn FnMut(Band) -> ControlFlow<()>,
+    ) -> Result<(), Error> {
+        let settings = InterpreterSettings::default();
+        super::separate(&Request { pdf, page, dpi, opts, settings: &settings }, scale_of, limit, each)
+    }
 
     /// A 40 × 40 pt page: a black disc with anti-aliased edges, a spot square overprinting it.
     fn disc_and_spot() -> Vec<u8> {

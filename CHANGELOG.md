@@ -872,6 +872,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - New crate `craft-font-os-fontconfig` with `font_files()`, which loads the fontconfig configuration and gives the files
   of its TrueType and OpenType fonts. It returns `None` without fontconfig and on other systems.
 
+### craft-prepress: plates with a viewer's fonts, layers and comments
+
+- `plates_with` and `plates_in_bands_with` take a viewer's `InterpreterSettings`, so its plates use its installed fonts,
+  layer states and comment visibility. Its warning sinks hear each distinct warning once, and setting its `cancelled`
+  flag stops the separation with `raster::Error::Cancelled`. `plates` and `plates_in_bands` work as before.
+- Past a page's JBIG2 decoding budget, every plate leaves out the same images. Each drew more of them than the last.
+
 ### craft-menu: a mixed item shows its dash in the macOS menu bar
 
 - An `ItemKind::Mixed` item shows AppKit's mixed mark, the dash, in the native macOS menu bar. It showed a plain check
