@@ -799,7 +799,7 @@ impl FontsPanel {
         let shown = {
             let me = &*self;
             let keys = CardKeys::new(&results, CardKey::Index, |i| index.families().get(i).map(|f| f.family.as_str()));
-            FamilyCards::new(texts.browse.cards.clone()).selected(me.selected_card().cloned()).id(me.list_id(search)).show_items(
+            FamilyCards::new(texts.browse.cards.clone()).selected_key(me.selected_card().cloned()).id(me.list_id(search)).show_items(
                 ui,
                 &keys,
                 &mut |key, _| {
@@ -826,11 +826,7 @@ impl FontsPanel {
                     self.select_card(chosen);
                 }
                 CollectionEvent::Activate(key) => self.show_details(&key),
-                CollectionEvent::Item(key, CardEvent::Install(share)) => {
-                    if let CardKey::Index(i) = key {
-                        self.ask(host, Pending::Install(i, share));
-                    }
-                }
+                CollectionEvent::Item(CardKey::Index(i), CardEvent::Install(share)) => self.ask(host, Pending::Install(i, share)),
                 CollectionEvent::Item(_, CardEvent::Cancel(id)) => self.jobs.cancel(id),
                 CollectionEvent::Item(key, CardEvent::Apply) => self.applied = regular(&self.faces_of(&key)).cloned(),
                 CollectionEvent::Item(CardKey::Index(i), CardEvent::Retry) => {
@@ -1012,7 +1008,7 @@ impl FontsPanel {
             let me = &*self;
             let key = |i: usize| me.installed.get(i).map_or(CardKey::Index(i), |f| CardKey::Installed(f.name.to_lowercase(), f.source));
             let keys = CardKeys::new(&shown, key, |i| me.installed.get(i).map(|f| f.name.as_str()));
-            FamilyCards::new(browse.cards.clone()).selected(me.selected_card().cloned()).id(me.list_id(search)).show_items(
+            FamilyCards::new(browse.cards.clone()).selected_key(me.selected_card().cloned()).id(me.list_id(search)).show_items(
                 ui,
                 &keys,
                 &mut |key, _| FamilyCard::new(me.installed_card(key, texts)),

@@ -1,6 +1,6 @@
 //! The large letters at the head of the details dialog: a sample in the middle of a well.
 
-use craft_behavior::Proposal;
+use craft_behavior::{Proposal, Sense};
 use craft_ui::contract::{Common, Component, Cx, MeasureCx, PaintUi, Props as _, Role};
 use craft_ui::primitives::PaintShape;
 use craft_ui::runtime::env::Label;
@@ -25,12 +25,14 @@ pub(crate) struct SampleWellStyle {
 
 /// `text` in `face`, `points` high, in the middle of a well as wide as it is offered.
 #[derive(craft_ui::contract::Component)]
+#[component(sample = SampleWell::sample)]
 pub(crate) struct SampleWell<'a> {
     #[common]
     common: Common,
     name: String,
     text: String,
-    face: &'a HeldFace,
+    /// `None` draws the letters in the interface font.
+    face: Option<&'a HeldFace>,
     points: f32,
     sample: Vec2,
 }
@@ -38,12 +40,20 @@ pub(crate) struct SampleWell<'a> {
 impl<'a> SampleWell<'a> {
     /// The well of `family`'s letters `text`.
     pub(super) fn new(family: &str, text: String, face: &'a HeldFace, points: f32) -> Self {
-        let name = format!("{family}: {text}");
+        SampleWell::over(format!("{family}: {text}"), text, Some(face), points)
+    }
+
+    fn over(name: String, text: String, face: Option<&'a HeldFace>, points: f32) -> Self {
         SampleWell { common: Common::new(), name: name.clone(), text, face, points, sample: Vec2::ZERO }.label(Label::from(name))
     }
 
+    /// A well for the checks of its style, which no story shows on its own.
+    fn sample() -> SampleWell<'static> {
+        SampleWell::over("Hack: AaBbCc".to_owned(), "AaBbCc".to_owned(), None, 56.0)
+    }
+
     fn leaf(&self) -> FontSample<'a> {
-        FontSample::new(self.name.clone(), self.text.clone(), HeldFace::sample(Some(self.face)), self.points)
+        FontSample::new(self.name.clone(), self.text.clone(), HeldFace::sample(self.face), self.points)
     }
 }
 
@@ -59,6 +69,10 @@ impl Component for SampleWell<'_> {
             fill: cx.color(cx.tokens.color.surface.sunken),
             radius: craft_ui::style::UiTokens::corner(cx.tokens.shape.radius.surface),
         }
+    }
+
+    fn sense(&self) -> Sense {
+        Sense::empty()
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {

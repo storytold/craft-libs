@@ -6,7 +6,7 @@ use craft_ui::contract::{ActivateOn, Bind, BindMut, Props as _, RowState, Styled
 use craft_ui::display::Elide;
 use craft_ui::primitives::{IconSpec, PaintShape, RectSide};
 use craft_ui::runtime::access::PopupKind;
-use craft_ui::style::StyleColor;
+use craft_ui::style::{Flags, StyleColor};
 use egui::CornerRadius;
 
 use super::{
@@ -236,16 +236,12 @@ pub struct FamilyCardStyle {
     /// Category and styles.
     #[style(text)]
     meta: TextLook,
-    /// Category and styles on a selected card.
-    meta_selected: StyleColor,
     /// The download icon at rest.
     quiet: StyleColor,
     /// The check of an installed family.
     good: StyleColor,
     /// The warning icon of a failure.
-    bad: StyleColor,
-    /// The warning icon of a failure on a selected card.
-    bad_selected: StyleColor,
+    bad: Stateful<StyleColor>,
     /// The fill of the card under the pointer.
     hover: StyleColor,
     /// The fill of the selected card.
@@ -269,7 +265,7 @@ enum Caption {
     /// The state of the running job.
     Running(String),
     /// Why the last job failed.
-    Failed(Text),
+    Failed(Label),
 }
 
 /// Where the card's parts sit, from the parts step to the paint.
@@ -429,12 +425,10 @@ impl FamilyCard {
                     Kind::Preview => &words.failed_download,
                     Kind::SystemFonts => &words.failed_system_fonts,
                 };
-                let reason = match error.is_empty() {
+                Caption::Failed(match error.is_empty() {
                     true => what.clone(),
                     false => Label::from(words.failed_because.fill(&[("what", what.as_str()), ("error", error)])),
-                };
-                let text = Text::new(reason.clone()).role(TypeRole::Caption).elide(Elide::End).tooltip(reason);
-                Caption::Failed(if self.row.selected { text } else { text.tone(Tone::Bad) })
+                })
             }
             _ => Caption::Meta,
         }
@@ -500,7 +494,7 @@ impl FamilyCard {
         let caption = match self.caption(&words) {
             Caption::Meta => caption_run(self.data.meta.as_str()),
             Caption::Running(text) => cx.child("caption", &mut running_text(text, Shade::Muted), Proposal::Ideal),
-            Caption::Failed(mut text) => cx.child("caption", &mut text, Proposal::Ideal),
+            Caption::Failed(reason) => cx.child("caption", &mut failed_text(reason, self.row.selected), Proposal::Ideal),
         };
         let caption = Vec2::new(caption.x, caption.y.max(caption_run(BETWEEN).y));
         let notes = self.notes(&words).iter_mut().enumerate().map(|(at, note)| cx.child(("note", at), note, Proposal::Ideal)).collect();
@@ -534,6 +528,12 @@ fn running_text(text: String, shade: Shade) -> Text {
     Text::new(Label::from(text)).role(TypeRole::Caption).shade(shade).elide(Elide::End)
 }
 
+/// The caption that says why a job failed; on the selected card it has the color of the card's other text.
+fn failed_text(reason: Label, selected: bool) -> Text {
+    let text = Text::new(reason.clone()).role(TypeRole::Caption).elide(Elide::End).tooltip(reason);
+    if selected { text } else { text.tone(Tone::Bad) }
+}
+
 impl Component for FamilyCard {
     const ROLE: Role = Role::LIST_ITEM;
     type Style = FamilyCardStyle;
@@ -545,12 +545,10 @@ impl Component for FamilyCard {
             metrics: Metrics::new(),
             name: TextLook::new(TypeRole::BodyStrong, Stateful::new(cx.ink(Ink::OnPanel))),
             bare: TextLook::new(TypeRole::Heading, Stateful::new(cx.ink(Ink::OnPanel))),
-            meta: TextLook::new(TypeRole::Caption, Stateful::new(cx.color(colors.text.muted))),
-            meta_selected: cx.color(colors.text.normal),
+            meta: TextLook::new(TypeRole::Caption, Stateful::new(cx.color(colors.text.muted)).when(Flags::SELECTED, cx.color(colors.text.normal))),
             quiet: cx.color(colors.text.faint),
             good: cx.color(colors.status.good.text),
-            bad: cx.color(colors.status.bad.text),
-            bad_selected: cx.color(colors.status.bad.on_neutral),
+            bad: Stateful::new(cx.color(colors.status.bad.text)).when(Flags::SELECTED, cx.color(colors.status.bad.on_neutral)),
             hover: cx.color(colors.state.hover),
             selected: cx.color(colors.state.selected),
             pad: cx.tokens.space.pad.regular,
@@ -652,7 +650,9 @@ impl Component for FamilyCard {
             }
             let look = self.name_look(style);
             draw.text(placed.name, &TextRun::new(self.data.name.as_str()).role(look.role).color(cx.resolve(&look.color)).elide());
-            let quiet = if selected { style.meta_selected } else { cx.resolve(&style.meta.color) };
+            let mut state = *cx.state();
+            state.flags.set(Flags::SELECTED, selected);
+            let quiet = state.resolve(&style.meta.color);
             if matches!(caption, Caption::Meta) {
                 draw.text(placed.caption, &TextRun::new(self.data.meta.as_str()).role(style.meta.role).color(quiet).elide());
             }
@@ -660,7 +660,7 @@ impl Component for FamilyCard {
                 draw.text(*separator, &TextRun::new(BETWEEN).role(style.meta.role).color(quiet));
             }
             if let Some(warning) = placed.warning {
-                draw.icon(warning, &IconSpec::svg(IconId::new("warning")).color(if selected { style.bad_selected } else { style.bad }));
+                draw.icon(warning, &IconSpec::svg(IconId::new("warning")).color(state.resolve(&style.bad)));
             }
             if let Some(check) = placed.check {
                 draw.icon(check, &IconSpec::svg(IconId::new("check")).color(style.good));
@@ -680,8 +680,8 @@ impl Component for FamilyCard {
                 ui.child("caption", placed.caption, child);
                 Some(text)
             }
-            Caption::Failed(text) => {
-                ui.child("caption", placed.caption, text);
+            Caption::Failed(reason) => {
+                ui.child("caption", placed.caption, failed_text(reason, selected));
                 None
             }
         };
@@ -728,7 +728,8 @@ pub struct FamilyCards {
     #[container]
     props: ContainerProps,
     items: CollectionProps,
-    selection: Bind<'static, Selection<CardKey>>,
+    /// The caller's selection; without one the list keeps its own.
+    selection: Option<Bind<'static, Selection<CardKey>>>,
 }
 
 /// The family of a card.
@@ -748,15 +749,15 @@ impl FamilyCards {
             common: Common::new(),
             props: ContainerProps::new().sizing(Sizing::Fill),
             items: CollectionProps::new().select(SelectMode::Single).activate(ActivateOn::DoubleClick),
-            selection: Bind::given(Selection::default()),
+            selection: None,
         }
         .label(label)
     }
 
     /// The selected card, which the caller keeps from the list's selection events.
     #[must_use]
-    pub fn selected(mut self, key: Option<CardKey>) -> Self {
-        self.selection = Bind::given(key.map_or_else(Selection::default, Selection::single));
+    pub fn selected_key(mut self, key: Option<CardKey>) -> Self {
+        self.selection = Some(Bind::given(key.map_or_else(Selection::default, Selection::single)));
         self
     }
 }
@@ -791,7 +792,7 @@ impl Collection for FamilyCards {
     }
 
     fn selection(&mut self) -> Option<BindMut<'_, Selection<CardKey>>> {
-        Some(self.selection.reborrow())
+        self.selection.as_mut().map(Bind::reborrow)
     }
 
     /// The card the keyboard is on shows the focus ring, not the whole list.

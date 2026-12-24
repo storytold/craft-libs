@@ -272,7 +272,7 @@ impl ItemOutput<Pressed> for RowOut {
 }
 
 /// One style: its sample, its name and its action on one line. A sample longer than its room fades out.
-#[derive(craft_ui::contract::Component)]
+#[derive(craft_ui::contract::Component, craft_ui::contract::Props)]
 pub(super) struct StyleRow<'r> {
     #[common]
     common: Common,
@@ -281,9 +281,11 @@ pub(super) struct StyleRow<'r> {
     sample: &'r str,
     words: &'r DetailsWords,
     cancel_focus: &'r CancelFocus,
-    /// A rule separates the row from the next one.
+    /// Whether a rule separates the row from the next one.
+    #[prop]
     ruled: bool,
-    /// Install waits for the answer to the question about downloads.
+    /// Whether Install is disabled, while the question about downloads waits for its answer.
+    #[prop]
     held: bool,
     pressed: Option<Pressed>,
     /// The pieces at the end with their widths, in reading order, and the name's width, measured in the pass's measure
@@ -297,17 +299,6 @@ impl<'r> StyleRow<'r> {
     pub(super) fn new(line: &'r StyleLine, family: &'r str, sample: &'r str, words: &'r DetailsWords, cancel_focus: &'r CancelFocus) -> Self {
         let (ruled, held, pressed, pieces, name) = (false, false, None, Vec::new(), 0.0);
         StyleRow { common: Common::new(), line, family, sample, words, cancel_focus, ruled, held, pressed, pieces, name }.label(line.label.clone())
-    }
-
-    /// Whether Install is disabled, while the question about downloads waits for its answer.
-    pub(super) fn held(mut self, on: bool) -> Self {
-        self.held = on;
-        self
-    }
-
-    fn ruled(mut self, on: bool) -> Self {
-        self.ruled = on;
-        self
     }
 
     /// What the row has at its end, in reading order.
@@ -442,7 +433,8 @@ impl Component for StyleRow<'_> {
                     None
                 }
             };
-            pressed = pressed.or(answer);
+            // A file that is removed in this pass is not applied, too.
+            pressed = if *piece == Piece::Remove { answer.or(pressed) } else { pressed.or(answer) };
         }
         self.pressed = pressed;
         let label = TextRun::new(self.line.label.as_str()).role(style.name.role).color(cx.resolve(&style.name.color)).elide();

@@ -53,12 +53,15 @@ pub fn install_interface_fonts(ctx: &Context, language: &str, craft_faces: &[Emb
 
 /// The width of the filter pane, with the tabs over it.
 const FILTER_PANE: ColumnWidth = ColumnWidth::Fixed(212.0);
+/// What the filters and the details leave. A long message over the list wraps in it: at its own width it would put the
+/// panes one under another.
+const LIST: ColumnWidth = ColumnWidth::fill(1.0).giving_way();
 /// The tabs over the filters, and the toolbar over the list.
 const HEAD: [ColumnWidth; 2] = [FILTER_PANE, ColumnWidth::fill(1.0)];
 /// The filters, a rule and the list.
-const FILTERS_AND_LIST: [ColumnWidth; 3] = [FILTER_PANE, ColumnWidth::Content, ColumnWidth::fill(1.0)];
+const FILTERS_AND_LIST: [ColumnWidth; 3] = [FILTER_PANE, ColumnWidth::Content, LIST];
 /// All of that, a rule and the details pane.
-const LIST_AND_DETAILS: [ColumnWidth; 3] = [ColumnWidth::fill(1.0), ColumnWidth::Content, ColumnWidth::Fixed(280.0)];
+const LIST_AND_DETAILS: [ColumnWidth; 3] = [LIST, ColumnWidth::Content, ColumnWidth::Fixed(280.0)];
 /// A panel at least this wide shows the selected family's details in a pane beside the list; a narrower one opens them
 /// in a dialog.
 const WIDE_PANEL: f32 = 860.0;
@@ -1770,8 +1773,8 @@ pub enum FontsCommand {
     /// While an install asks about a family of the same name: install nothing.
     #[command(label = "Keep Installed Font")]
     KeepInstalled,
-    /// While the card under the list asks about downloads: download nothing.
-    #[command(label = "Not Now", default = "Escape")]
+    /// While the card under the list asks about downloads: download nothing, as Escape does with the focus in the panel.
+    #[command(label = "Not Now")]
     NotNow,
     /// Allow downloads from the font sources, or stop allowing them. Checked while they are allowed.
     #[command(label = "Allow Font Downloads")]
@@ -1810,8 +1813,8 @@ impl Outcome for FontsPanelOutput {
 /// - **Downloads.** The first download asks for permission on a card under the list, and in a prompt while the details
 ///   dialog is open.
 /// - **Keys.** The Find command (Cmd or Ctrl+F) focuses the search field, and Down in it goes to the list. The cards are
-///   one Tab stop: Up and Down move between them, Right goes to a card's controls. Escape answers the question about
-///   downloads with Not Now, and closes the details dialog.
+///   one Tab stop: Up and Down move between them, Right goes to a card's controls. Escape closes the details dialog.
+///   With the focus in the panel, it answers the question about downloads with Not Now.
 /// - **State.** The model is the host's [`FontsPanel`]; the view keeps nothing of its own between passes.
 #[must_use = "show the panel with `show`"]
 #[derive(craft_ui::contract::Pattern)]
@@ -1897,26 +1900,33 @@ impl<'a> FontsPanelView<'a> {
                 root.publish(FontsCommand::AllowDownloads, CommandState::new().checked(panel.allowed()));
                 let offered = panel.installer.available_to_all_supported();
                 root.publish(FontsCommand::CraftAppsOnly, CommandState::new().enabled(offered).checked(panel.craft_apps_only));
-                if !panel.pane {
-                    return panel.list_area(ui, &area);
-                }
-                let shown = Grid::new(&LIST_AND_DETAILS).fill().gap(Gap::None).show(ui, |ui, _| {
-                    let visible = panel.list_area(ui, &area);
-                    Divider::vertical().show(ui);
-                    let ctx = ui.ctx().clone();
-                    let pane = Stack::new().fill().pad(Pad::Roomy).scroll(Scroll::vertical()).label(details_words.title.clone());
-                    let (_, stops) = focus::stops_in(&ctx, || {
-                        pane.id_salt(("details", panel.detail_name())).show(ui, |ui, _| match &mut details {
-                            Some(details) => details.show(ui, &env, &mut panel.detail_axes),
-                            None => {
-                                Text::new(details_words.nothing_selected.clone()).shade(Shade::Muted).show(ui);
-                            }
-                        })
+                let (visible, stops) = focus::stops_in(&ctx, || {
+                    if !panel.pane {
+                        return panel.list_area(ui, &area);
+                    }
+                    let shown = Grid::new(&LIST_AND_DETAILS).fill().gap(Gap::None).show(ui, |ui, _| {
+                        let visible = panel.list_area(ui, &area);
+                        Divider::vertical().show(ui);
+                        let pane = Stack::new().fill().pad(Pad::Roomy).scroll(Scroll::vertical()).label(details_words.title.clone());
+                        let (_, stops) = focus::stops_in(&ctx, || {
+                            pane.id_salt(("details", panel.detail_name())).show(ui, |ui, _| match &mut details {
+                                Some(details) => details.show(ui, &env, &mut panel.detail_axes),
+                                None => {
+                                    Text::new(details_words.nothing_selected.clone()).shade(Shade::Muted).show(ui);
+                                }
+                            })
+                        });
+                        first_stop = stops.first;
+                        visible
                     });
-                    first_stop = stops.first;
-                    visible
+                    shown.inner.flatten()
                 });
-                shown.inner.flatten()
+                // An Escape in the panel that no field and no popover took. With the focus in a prompt or in another part
+                // of the window it belongs there, and with no focus to the window, whose canvas may cancel an edit with it.
+                if question.is_some() && stops.focused && root.take_cancel() {
+                    panel.consent_answer = Some(false);
+                }
+                visible
             })
         });
         // A measuring run has no rows on screen, and a pass that runs again may have the wrong ones.

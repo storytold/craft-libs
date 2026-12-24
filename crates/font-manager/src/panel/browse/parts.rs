@@ -26,6 +26,7 @@ pub(crate) struct FiltersButtonStyle {
 /// The button that opens the filters, with a dot at its top reading-end corner while a filter is on. Its tooltip, which
 /// is its accessible description too, says how many are on.
 #[derive(craft_ui::contract::Component)]
+#[component(sample = FiltersButton::sample)]
 pub(crate) struct FiltersButton {
     #[common]
     common: Common,
@@ -54,6 +55,11 @@ impl Outcome for FiltersOut {
 impl FiltersButton {
     pub(crate) fn new(label: Label, on: Option<Label>, open: bool) -> Self {
         FiltersButton { common: Common::new(), label: label.clone(), on, open, pressed: false }.label(label)
+    }
+
+    /// The button with its dot, for the checks of its style.
+    fn sample() -> Self {
+        FiltersButton::new(Label::from("Filters"), Some(Label::from("2 filters on")), false)
     }
 
     fn button(&self) -> IconButton<'static> {
@@ -110,6 +116,7 @@ pub(crate) struct ConsentAnswersStyle {
 /// Not Now and Allow Downloads at the reading end of the download card, one over the other where the card is too narrow
 /// for both.
 #[derive(craft_ui::contract::Component)]
+#[component(sample = ConsentAnswers::sample)]
 pub(crate) struct ConsentAnswers {
     #[common]
     common: Common,
@@ -139,6 +146,11 @@ impl Outcome for ConsentAnswer {
 impl ConsentAnswers {
     pub(crate) fn new(label: Label, not_now: Label, allow: Label, take_focus: bool) -> Self {
         ConsentAnswers { common: Common::new(), allow, not_now, take_focus, placed: [Rect::NOTHING; 2], answer: None }.label(label)
+    }
+
+    /// Both answers, for the checks of their style.
+    fn sample() -> Self {
+        ConsentAnswers::new(Label::from("Allow font downloads?"), Label::from("Not Now"), Label::from("Allow Downloads"), false)
     }
 
     /// Not Now, then Allow Downloads.

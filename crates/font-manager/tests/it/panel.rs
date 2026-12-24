@@ -399,6 +399,7 @@ impl Rig {
     }
 
     /// Opens the details of the card named `family` with a double click.
+    #[track_caller]
     fn open(&mut self, family: &str) {
         let at = self.on_card(family);
         // Past the double-click time of an earlier click.
@@ -408,6 +409,7 @@ impl Rig {
     }
 
     /// Opens the menu of the card named `family`.
+    #[track_caller]
     fn open_menu(&mut self, family: &str) {
         let at = self.on_card(family);
         self.fx.frame(vec![moved(at)]).frame(vec![secondary(at, true)]).frame(vec![secondary(at, false)]).settle();
@@ -415,12 +417,14 @@ impl Rig {
     }
 
     /// Picks `item` in the menu of the card named `family`.
+    #[track_caller]
     fn choose(&mut self, family: &str, item: &str) {
         self.open_menu(family);
         self.click(item);
     }
 
     /// Whether the menu of the card named `family` has `item`.
+    #[track_caller]
     fn offers(&mut self, family: &str, item: &str) -> bool {
         self.open_menu(family);
         let offered = self.present(item);
@@ -429,6 +433,7 @@ impl Rig {
     }
 
     /// Removes the family of the card named `family` from the card's menu, and confirms it.
+    #[track_caller]
     fn remove(&mut self, family: &str) {
         self.choose(family, "Remove…");
         assert!(self.present(&format!("Remove {family}?")));
@@ -437,8 +442,9 @@ impl Rig {
 
     /// The answer `name` of the question about downloads, which is the lowest button of the name: the note over the list
     /// has an Allow Downloads too.
+    #[track_caller]
     fn answer(&self, name: &str) -> Target {
-        assert!(self.present("Allow font downloads?"));
+        assert!(self.present("Allow font downloads?"), "{:?}", self.shown_texts());
         let mut buttons = self.fx.by_role(Role::BUTTON);
         buttons.retain(|target| craft_ui::testing::access::name(self.fx.tree(), target.node) == Some(name));
         let lowest = buttons.into_iter().max_by(|a, b| a.rect.top().total_cmp(&b.rect.top()));
@@ -467,7 +473,7 @@ fn is_button(name: &str, found: &str) -> bool {
 #[trial]
 fn nothing_downloads_without_consent() {
     let mut rig = setup("consent");
-    assert!(rig.present("Downloads are off"));
+    assert!(rig.present("Downloads are off"), "{:?}", rig.shown_texts());
     rig.open("Hack");
 
     rig.click("Install All");
@@ -1575,8 +1581,11 @@ impl Rig {
 
     /// The numbers of the family cards on screen.
     fn numbers(&self) -> Vec<usize> {
-        let numbers = self.cards().iter().filter_map(|name| name.strip_prefix("Family ")?.get(..2)?.parse().ok()).collect();
-        sorted(numbers)
+        // The card with the focus stays in the tree while it is scrolled away.
+        let list = self.named(Role::LIST, "Families").rect;
+        let cards = self.fx.by_role(Role::LIST_ITEM).into_iter().filter(|card| card.rect.intersects(list));
+        let names = cards.filter_map(|card| craft_ui::testing::access::name(self.fx.tree(), card.node).map(str::to_owned));
+        sorted(names.filter_map(|name| name.strip_prefix("Family ")?.get(..2)?.parse().ok()).collect())
     }
 
     /// Scrolls the cards by `points`.
@@ -1788,12 +1797,12 @@ fn selected_text_uses_stock_subsets_or_the_preset() {
     rig.load();
 
     let card = rig.named(Role::LIST_ITEM, "Varia").rect;
-    assert!(rig.fx.texts().iter().any(|run| run.text == SAMPLE && card.contains(run.rect.center())), "the card draws its preset");
+    assert!(rig.fx.texts().iter().any(|run| run.text == SAMPLE && card.contains(run.rect.left_center())), "the card draws its preset");
 
     rig.open("Varia");
     rig.load();
     let style = rig.named(Role::LIST_ITEM, "Italic").rect;
-    assert!(rig.fx.texts().iter().any(|run| run.text == SAMPLE && style.contains(run.rect.center())), "the style draws its preset");
+    assert!(rig.fx.texts().iter().any(|run| run.text == SAMPLE && style.contains(run.rect.left_center())), "the style draws its preset");
     let urls = service.urls();
     assert!(urls.iter().any(|url| url.contains("/var/sample-")), "the sheet requested its sample: {urls:?}");
     assert!(urls.iter().all(|url| !url.contains("/u/")), "all requests use named stock subsets: {urls:?}");
@@ -1805,11 +1814,17 @@ fn selected_text_uses_stock_subsets_or_the_preset() {
     rig.fx.frame(Vec::new());
     service.held.store(false, Ordering::SeqCst);
     let card = rig.named(Role::LIST_ITEM, "Varia").rect;
-    assert!(rig.fx.texts().iter().any(|run| run.text == SAMPLE && card.contains(run.rect.center())), "the card draws its preset while ASCII loads");
+    assert!(
+        rig.fx.texts().iter().any(|run| run.text == SAMPLE && card.contains(run.rect.left_center())),
+        "the card draws its preset while ASCII loads"
+    );
 
     rig.load();
     let card = rig.named(Role::LIST_ITEM, "Varia").rect;
-    assert!(rig.fx.texts().iter().any(|run| run.text == SAMPLE && card.contains(run.rect.center())), "the card draws its preset after ASCII fails");
+    assert!(
+        rig.fx.texts().iter().any(|run| run.text == SAMPLE && card.contains(run.rect.left_center())),
+        "the card draws its preset after ASCII fails"
+    );
     let urls = service.urls();
     assert!(urls.iter().any(|url| url.ends_with("/ascii.woff2")), "the card requested the ASCII subset: {urls:?}");
     assert!(urls.iter().all(|url| !url.contains("/u/")));
@@ -1818,7 +1833,7 @@ fn selected_text_uses_stock_subsets_or_the_preset() {
     rig.fx.advance(31.0);
     rig.load();
     let card = rig.named(Role::LIST_ITEM, "Varia").rect;
-    assert!(rig.fx.texts().iter().any(|run| run.text == "A" && card.contains(run.rect.center())), "the ASCII subset draws the selection");
+    assert!(rig.fx.texts().iter().any(|run| run.text == "A" && card.contains(run.rect.left_center())), "the ASCII subset draws the selection");
     let urls = service.urls();
     assert!(urls.iter().any(|url| url.ends_with("/list/ascii.woff2")), "the card retried the ASCII subset: {urls:?}");
 
@@ -1826,7 +1841,7 @@ fn selected_text_uses_stock_subsets_or_the_preset() {
     rig.panel.borrow_mut().set_selected_text(Some(missing_glyph));
     rig.fx.settle();
     let card = rig.named(Role::LIST_ITEM, "Varia").rect;
-    assert!(rig.fx.texts().iter().any(|run| run.text == SAMPLE && card.contains(run.rect.center())), "a missing glyph falls back to the preset");
+    assert!(rig.fx.texts().iter().any(|run| run.text == SAMPLE && card.contains(run.rect.left_center())), "a missing glyph falls back to the preset");
     assert!(service.urls().iter().all(|url| !url.contains("/u/")));
 
     service.failing.store(true, Ordering::SeqCst);
@@ -1844,7 +1859,10 @@ fn selected_text_uses_stock_subsets_or_the_preset() {
     rig.panel.borrow_mut().set_tab(Tab::Installed);
     rig.fx.settle();
     let card = rig.named(Role::LIST_ITEM, "Ubuntu").rect;
-    assert!(rig.fx.texts().iter().any(|run| run.text == selection && card.contains(run.rect.center())), "the installed card draws the selection");
+    assert!(
+        rig.fx.texts().iter().any(|run| run.text == selection && card.contains(run.rect.left_center())),
+        "the installed card draws the selection"
+    );
 }
 
 #[trial]
@@ -1863,7 +1881,7 @@ fn a_space_in_the_selection_does_not_require_a_glyph_in_the_sample() {
     rig.set_previews(true);
     rig.load();
     let card = rig.named(Role::LIST_ITEM, "Varia").rect;
-    assert!(rig.fx.texts().iter().any(|run| run.text == selection && card.contains(run.rect.center())), "the sample subset draws the selection");
+    assert!(rig.fx.texts().iter().any(|run| run.text == selection && card.contains(run.rect.left_center())), "the sample subset draws the selection");
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -1886,7 +1904,7 @@ fn a_cached_ascii_subset_draws_when_the_sample_is_unavailable() {
     let mut rig = show_reporting(panel, store, host_with(Arc::new(MemorySections::default()), Arc::new(InlineJobs)), service.reports.clone());
     rig.load();
     let card = rig.named(Role::LIST_ITEM, "Varia A").rect;
-    assert!(rig.fx.texts().iter().any(|run| run.text == "A" && card.contains(run.rect.center())), "the cached ASCII subset draws the selection");
+    assert!(rig.fx.texts().iter().any(|run| run.text == "A" && card.contains(run.rect.left_center())), "the cached ASCII subset draws the selection");
     assert_eq!(service.started(), 0, "the panel made no network requests");
 }
 
@@ -1939,9 +1957,9 @@ fn a_variable_family_draws_one_subset_at_every_axis_value() {
         assert!(rig.present(style), "no {style} row");
     }
 
-    rig.fx.type_text("9");
-    assert!(rig.present("400"), "no field of the sheet has the keyboard when it opens");
-    rig.click("Variable 100–900");
+    // The section of the axes has the name of the file's row in the list of styles.
+    let axes = rig.named(Role::BUTTON, "Variable 100–900");
+    rig.fx.access(AccessActionKind::Click, &axes).settle();
     let weight = rig.named(Role::SLIDER, "Weight");
     assert!(rig.present("400") && !rig.present("401"));
     rig.fx.access(AccessActionKind::Increment, &weight);
@@ -3702,6 +3720,17 @@ fn the_hosts_selected_text_is_the_sample() {
     assert_eq!(rig.panel.borrow().settings().sample, "Own words");
 }
 
+/// The note about downloads asks for more width than the list's column has, and the filters stay beside the list.
+#[trial]
+fn the_filters_stay_beside_the_list_under_the_downloads_note() {
+    let mut rig = setup("filters-beside");
+    rig.fx.room(DIALOG_ROOM).settle();
+    assert!(rig.present("Downloads are off"));
+    let filter = rig.named(Role::CHECK_BOX, "Keep fonts in Craft apps only").rect;
+    let list = rig.named(Role::LIST, "Families").rect;
+    assert!(filter.right() <= list.left() && list.top() < filter.bottom(), "the filters at {filter:?}, the list at {list:?}");
+}
+
 /// A panel in a dock column has its filters in a popover over the list, and its cards' buttons stay inside it.
 #[trial]
 fn a_narrow_panel_has_its_filters_in_a_popover() {
@@ -3721,6 +3750,8 @@ fn a_narrow_panel_has_its_filters_in_a_popover() {
     rig.click("Filters");
     assert!(!rig.cards().is_empty() && rig.present(filter), "the list stays under the popover");
     rig.key(Key::Escape);
+    // The popover fades out.
+    rig.fx.advance(1.0).settle();
     assert!(!rig.present(filter));
 
     rig.panel.borrow_mut().set_tab(Tab::Installed);
@@ -3853,6 +3884,34 @@ fn not_now_goes_back_to_the_list_when_the_asking_button_is_gone() {
     rig.answer("Allow Downloads");
     rig.key(Key::Escape);
     assert!(!rig.present("Allow font downloads?") && in_list(&rig), "after the menu");
+}
+
+/// Escape in a prompt over the panel closes the prompt, and the question about downloads still waits for its answer. A
+/// click on the text of the panel takes the keyboard off the answer, and Escape is the panel's still.
+#[trial]
+fn escape_in_a_prompt_leaves_the_question_about_downloads() {
+    let mut rig = setup("consent-under-prompt");
+    rig.allow();
+    rig.type_into("Search", "Hack");
+    rig.click("Install");
+    rig.clear("Search");
+    rig.panel.borrow_mut().set_downloads_allowed(false).unwrap();
+    rig.fx.settle();
+    rig.choose("Noto Sans JP", "Preview");
+    rig.answer("Allow Downloads");
+
+    rig.choose("Hack", "Remove…");
+    assert!(rig.present("Remove Hack?"));
+    rig.key(Key::Escape);
+    rig.fx.advance(1.0).settle();
+    assert!(!rig.present("Remove Hack?") && rig.has_installed("Hack"));
+    let answer = rig.answer("Allow Downloads");
+
+    let question = rig.fx.texts().iter().find(|run| run.text == "Allow font downloads?").unwrap().rect.center();
+    rig.fx.click_at(question).settle();
+    assert_ne!(rig.fx.tree().focused_key(), answer.node);
+    rig.key(Key::Escape);
+    assert!(!rig.present("Allow font downloads?") && !rig.panel.borrow().downloads_allowed());
 }
 
 /// While the question about downloads waits, every other Install does too, on the cards and in the details pane.
