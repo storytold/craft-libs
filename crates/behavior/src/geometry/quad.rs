@@ -1122,14 +1122,25 @@ impl BoxState {
         let q = &self.quad;
         let x = (q[1] - q[0]) + (q[2] - q[3]);
         let y = (q[3] - q[0]) + (q[2] - q[1]);
-        let (side, k_along, k_across) = if y.hypot() > x.hypot() { (y, ky, kx) } else { (x, kx, ky) };
+        let rounding = self.rounding();
+        // Folded so that both pairs of opposite corners meet, opposite sides run against each other and their sums are
+        // zero or rounding. The top is then the whole line, and `parts` reads its length as W.
+        let top = q[1] - q[0];
+        let folded = x.hypot().max(y.hypot()) <= rounding && top.hypot() > rounding;
+        let (side, k_along, k_across) = if folded {
+            (top, kx, ky)
+        } else if y.hypot() > x.hypot() {
+            (y, ky, kx)
+        } else {
+            (x, kx, ky)
+        };
         let length = side.hypot();
         let along = if length > 0.0 { side / length } else { Vec2::new(1.0, 0.0) };
         let scaled = |c: Point| {
             let from_pivot = c - self.pivot;
             let run = along * along.dot(from_pivot);
             // The rounding of a point on the line is no distance across it: a flip across the line leaves it as it is.
-            let across = Some(from_pivot - run).filter(|v| v.hypot() > self.rounding()).unwrap_or(Vec2::ZERO);
+            let across = Some(from_pivot - run).filter(|v| v.hypot() > rounding).unwrap_or(Vec2::ZERO);
             c + run * (k_along - 1.0) + across * (k_across - 1.0)
         };
         BoxState { quad: self.quad.map(scaled), pivot: self.pivot }

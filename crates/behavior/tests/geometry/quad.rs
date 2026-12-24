@@ -325,6 +325,24 @@ fn a_box_distorted_onto_one_line_scales_along_it() {
 }
 
 #[test]
+fn a_box_folded_until_its_opposite_corners_meet_scales_along_its_line() {
+    // Its opposite sides cancel, exactly and with one corner off by rounding.
+    for (end, off) in [(p(100.0, 100.0), 0.0), (p(100.0, 100.0), 1e-14), (p(100.0, 0.0), 0.0), (p(50.0, 100.0), 0.0)] {
+        let folded = BoxState::new([p(0.0, 0.0), end, p(0.0, off), end], p(0.0, 0.0));
+        for (along, across) in [(-1.0, 1.0), (1.0, -1.0), (-1.0, -1.0), (0.5, 1.0), (0.5, 0.5)] {
+            let got = folded.scaled_about_pivot(along, across);
+            let want = folded.quad.map(|q| p(q.x * along, q.y * along));
+            assert!(got.quad.iter().zip(&want).all(|(g, w)| near(*g, *w)), "{end:?}, off {off}, by {along}, {across}: {got:?}");
+            assert_eq!(got.pivot, folded.pivot);
+        }
+    }
+    // A reference point off the line: the other factor moves the line across it.
+    let level = BoxState::new([p(0.0, 0.0), p(100.0, 0.0), p(0.0, 0.0), p(100.0, 0.0)], p(50.0, 50.0));
+    let flipped = level.scaled_about_pivot(1.0, -1.0);
+    assert!(flipped.quad.iter().zip(&level.quad).all(|(g, q)| near(*g, p(q.x, 100.0))), "{flipped:?}");
+}
+
+#[test]
 fn a_straight_line_reads_its_length_and_angle_against_its_start_box() {
     for (rect, upright) in [(Rect::new(20.0, 40.0, 220.0, 40.0), false), (Rect::new(20.0, 40.0, 20.0, 240.0), true)] {
         let start = BoxState::from_rect(rect);
