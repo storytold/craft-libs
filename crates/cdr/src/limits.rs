@@ -42,7 +42,9 @@ pub struct Limits {
     /// [`Warning::TooDeep`]: crate::Warning::TooDeep
     pub image_bytes: usize,
     /// Bytes of all bitmaps' decoded pixels and transparency masks together, counted as
-    /// `image_bytes` counts them, each bitmap once however many objects show it. Past them a
+    /// `image_bytes` counts them, each bitmap once however many objects show it or are filled with
+    /// it, and the pictures of pattern fills likewise. They count in the order the objects name
+    /// them, so big fills leave less for the bitmap objects after them. Past them a
     /// bitmap is left out, with the [`Warning::TooDeep`] warning.
     ///
     /// [`Warning::TooDeep`]: crate::Warning::TooDeep
