@@ -54,6 +54,7 @@ pub(super) fn grammar_en(text: &str, capital_first: bool) -> Vec<Issue> {
             });
         }
     }
+    v.extend(crate::en_context::check(text, &ws));
     // Space before punctuation; doubled spaces.
     for (i, _) in text.match_indices(" ,").chain(text.match_indices(" .")).chain(text.match_indices(" ;")) {
         if text.get(i + 2..).is_some_and(|r| r.starts_with('.') || r.starts_with(',')) {

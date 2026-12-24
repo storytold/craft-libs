@@ -4,6 +4,18 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-proof: French and English mistakes that need the words around them
+
+- French marks homophones (`il à` → `a`, `ils on` → `ont`, `sa va` → `ça`), a verb that doesn't agree with its
+  subject pronoun (`ils mange`, `je peut`), an infinitive for a participle and the reverse (`j'ai manger`,
+  `je vais mangé`), and a singular noun after a plural determiner and the reverse (`les enfant`). Regular verbs and
+  nouns are read from the installed French dictionary; without one only the rules on closed lists apply.
+- French also reads further than the next word: a verb after a noun (`la voisine l'avais`), a participle after its
+  object (`les fleurs que tu as acheté`), the moods after `il faut que` and `si`, the gender of common nouns
+  (`un maison`), hyphens (`peut tu`, `ce jour là`) and `ne … pas`.
+- English marks `could of`, `your welcome`, `its been`, `their is`, `better then the`, `he don't` and `I have went`,
+  each with its correction.
+
 ### craft-dialogs: a file dialog that can't be used no longer asks for Linux packages on macOS and Windows
 
 - `UnavailableWords::sentence` names the packages to install (xdg-desktop-portal, libdbus, zenity) only on Linux and the

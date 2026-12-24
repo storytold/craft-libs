@@ -61,6 +61,11 @@ impl AffixDict {
         if self.cpd.as_ref().is_some_and(|c| c.no_suggestions) { e.without_compounds() } else { e }
     }
 
+    /// Is `w` a dictionary entry as written, before any affix rule (`cours`; not `maisons`)?
+    pub(crate) fn is_entry(&self, w: &str) -> bool {
+        self.stem_flags(w).is_some()
+    }
+
     /// Flag set of a stem, if `w` is one.
     pub(super) fn stem_flags(&self, w: &str) -> Option<&[u16]> {
         self.stem_flags_except(w, self.excluded(false))

@@ -16,7 +16,7 @@ craft-proof = { git = "https://github.com/storytold/craft-libs", rev = "<commit>
 | English (en-US, en-CA, en-AU, en-GB and the British-spelling Englishes such as en-NZ) | SCOWL 2026 Hunspell dictionary per English + `en-extra.txt`, dialect policy (`en-variants.txt`); a dictionaries-folder English first; without SCOWL the installed Hunspell English, else the built-in Moby list ([below](#english-is-always-checked)) | yes | Moby list, our patterns, heuristic |
 | Polish, Portuguese (pt-BR; pt-PT and the regions that write like Portugal, such as pt-AO and pt-MZ, read `pt_PT`), Italian | the installed Hunspell dictionary | yes | TeX patterns (embedded, or a Language pack) |
 | Croatian, Turkish, Russian, Czech, Indonesian, Spanish (es, es-MX, es-419, es-UY) | the installed Hunspell dictionary (Russian also `ru-extra.txt`) | yes | Turkish and Russian rules; English fallback otherwise |
-| French (fr-FR, fr-CA and other French pack locales) | the installed Language pack or Hunspell dictionary; dictionary-driven elisions and accent-oriented suggestions | conservative typography and basic checks, with Quebec punctuation spacing in fr-CA | the Language pack (generic fr fallback) |
+| French (fr-FR, fr-CA and other French pack locales) | the installed Language pack or Hunspell dictionary; dictionary-driven elisions and accent-oriented suggestions | conservative typography and basic checks, with Quebec punctuation spacing in fr-CA; homophones, verb endings and number agreement (below) | the Language pack (generic fr fallback) |
 | German | — | — | TeX patterns (embedded, or a Language pack) |
 | Bulgarian | — | — | syllable rules |
 | Gujarati, Hindi | the installed Hunspell dictionary (Gujarati: a word with a nukta also matches it without one; Hindi: nukta letters spelled either way, and a loanword's nukta on क ख ग ज फ written or left out) | generic checks | akshara rules (a Language pack's exception words first) |
@@ -48,7 +48,16 @@ French remains a `ProofLang::Pack` locale: use its full `tag()` for settings and
 The shared pack loader keeps regional dictionary overrides, fallback to `fr`, reloads and its
 memory budget; no separate French dictionary slot or embedded French patterns are added.
 Only French packs receive the French spelling tuning and typography; other pack languages
-keep their existing behavior. French agreement and conjugation are outside these checks.
+keep their existing behavior. French contextual checks (`src/fr/context.rs` and `src/fr/context/phrases.rs`)
+mark homophones (`il à`, `ils on`, `sa va`), a verb after its pronoun or noun (`ils mange`,
+`la voisine l'avais`), infinitive or participle (`j'ai manger`, `avant de mangé`), a participle after its
+object (`les fleurs que tu as acheté`), the number and gender of a noun after its determiner (`les enfant`,
+`un maison`), the moods after `il faut que` and `si`, missing hyphens (`peut tu`) and a missing `ne`. The rules
+on regular verbs and nouns read the installed dictionary and are silent without one; genders come from the lists
+in `src/fr/gender.rs`. A noun subject away from its verb and irregular verbs outside the closed lists are not
+checked.
+English contextual checks (`src/en_context.rs`) use closed word lists: `could of`, `your welcome`,
+`its been`, `their is`, `better then the`, `he don't`, `I have went`.
 
 State is process-wide: `add_word`, `ignore_word`, `set_dictionaries_folder`,
 `load_user_dictionary`/`save_user_dictionary`. The crate reads no document model; callers pass
