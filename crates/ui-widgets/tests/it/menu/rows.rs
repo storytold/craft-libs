@@ -5,21 +5,56 @@ use craft_host::target::Os;
 use craft_i18n::Direction;
 use craft_ui::buttons::Button;
 use craft_ui::contract::tooltip::DELAY;
-use craft_ui::contract::{CommandSet, Entry, PopupKind, Props as _, Show as _, ShowContainer as _, Trigger};
+use craft_ui::contract::{CommandSet, Entry, PopupKind, Props as _, Show as _, ShowContainer as _, TooltipSpec, Trigger};
 use craft_ui::list::{CommandHighlight, ThumbAspect};
 use craft_ui::menu::{
-    ContextMenuShortcuts, GroupItem, Menu, MenuIcon, MenuIconRow, MenuIcons, MenuItem, MenuRow, MenuShortcutType, PanelMenu, PanelRow, ValueMark,
-    menu_rows,
+    ContextMenuShortcuts, GroupItem, Menu, MenuIcon, MenuIconRow, MenuIconScale, MenuIcons, MenuItem, MenuRow, MenuShortcutType, PanelMenu, PanelRow,
+    ValueMark, menu_rows,
 };
 use craft_ui::primitives::FacePaint;
 use craft_ui::runtime::commands::{AppCatalog, Binding, CommandDef, CommandInput, CommandRef, CommandState, Scope};
-use craft_ui::runtime::env::{Scale, with_env};
+use craft_ui::runtime::env::{EnvValue, Scale, with_env};
 use craft_ui::testing::{Fixture, Room, pointer, trial};
-use egui::Rect;
-use std::cell::Cell;
+use egui::{Id, Key, Modifiers, Rect};
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
+
+/// A disabled row with a reason stays focusable so the keyboard can read the reason; arrows move past it rather
+/// than stalling on the row the menu still had active.
+#[trial]
+fn arrow_keys_move_past_a_focused_disabled_row_with_a_reason() {
+    let rows: Rc<RefCell<HashMap<&'static str, Id>>> = Rc::default();
+    let seen = rows.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let opener = Button::new("Open actions").show(ui);
+        Menu::new("Actions").opened_by(&opener, Trigger::Click).show(ui, |ui, _| {
+            let alpha = MenuItem::new("Alpha").show(ui);
+            let bravo = MenuItem::new("Bravo").enabled(false).tooltip(TooltipSpec::new("Unavailable now").disabled_text("Unavailable now")).show(ui);
+            let charlie = MenuItem::new("Charlie").show(ui);
+            for (label, response) in [("Alpha", alpha), ("Bravo", bravo), ("Charlie", charlie)] {
+                seen.borrow_mut().insert(label, response.response.id);
+            }
+        });
+    });
+    fixture.settle();
+    let opener = fixture.by_label("Open actions").expect("the opener");
+    fixture.click(&opener).settle();
+    let focused = |fixture: &Fixture| {
+        let (id, _) = fixture.focused_stop()?;
+        rows.borrow().iter().find(|(_, row)| **row == id).map(|(label, _)| *label)
+    };
+    let press = |fixture: &mut Fixture, key: Key| {
+        fixture.key(key, Modifiers::NONE).settle();
+        focused(fixture)
+    };
+    assert_eq!(press(&mut fixture, Key::ArrowDown), Some("Alpha"), "Down enters at the first row");
+    assert_eq!(press(&mut fixture, Key::ArrowDown), Some("Bravo"), "Down reaches the disabled row and its reason");
+    assert_eq!(press(&mut fixture, Key::ArrowDown), Some("Charlie"), "Down leaves the disabled row for the next");
+    assert_eq!(press(&mut fixture, Key::ArrowUp), Some("Bravo"), "Up returns to the disabled row");
+    assert_eq!(press(&mut fixture, Key::ArrowUp), Some("Alpha"), "and continues past it");
+}
 
 #[trial]
 fn panel_row_groups_show_one_separator_with_no_empty_edge_groups() {
@@ -379,6 +414,24 @@ fn a_command_rows_label_shows_its_ampersand_and_marks_no_letter() {
     }
 }
 
+/// A row given a name from data ("Noise & Tone") shows its `&`: an `&` before a space marks no letter and is not
+/// dropped, while `&` before a letter still marks it.
+#[trial]
+fn an_ampersand_before_a_space_shows_as_written() {
+    let mut fixture = Fixture::new(|ui| {
+        Menu::inline("m").show(ui, |ui, _| {
+            MenuItem::new("Noise & Tone").show(ui);
+            MenuItem::new("&Bass").show(ui);
+        });
+    });
+    fixture.os(Os::Linux);
+    fixture.settle();
+    assert!(run(&fixture, "Noise & Tone").is_some(), "the row paints its `&`: {:?}", fixture.texts());
+    assert!(fixture.by_label("Noise & Tone").is_some(), "and is named with it");
+    let bass = fixture.by_label("Bass").expect("a marker before a letter is dropped");
+    assert_eq!(fixture.tree().access_key_of(bass.node), Some('B'), "and marks its letter");
+}
+
 #[trial]
 fn a_detail_shows_as_a_second_line_under_the_label() {
     let mut fixture = Fixture::new(|ui| {
@@ -395,6 +448,28 @@ fn a_detail_shows_as_a_second_line_under_the_label() {
     let (label, detail) = (text("A4"), text("210 × 297 mm"));
     assert!(detail.min.y >= label.max.y - 0.5, "the detail lies under the label");
     assert!((detail.min.x - label.min.x).abs() < 1.0, "the detail starts where the label starts");
+}
+
+/// A detail placed after the label stands on the label's line, after the label and inside the row, and the row is no
+/// taller than a plain one: LoopCraft's Recent rows (file, then folder).
+#[trial]
+fn a_detail_after_the_label_stays_on_its_line() {
+    use craft_ui::menu::MenuDetailPlace;
+    let mut fixture = Fixture::new(|ui| {
+        Menu::inline("Recent").show(ui, |ui, _| {
+            MenuItem::new("Clear list").show(ui);
+            MenuItem::new("Drum machine.loop").detail("~/Music/Sketches").detail_place(MenuDetailPlace::After).show(ui);
+        });
+    });
+    fixture.settle();
+    let plain = fixture.by_label("Clear list").expect("the plain row").rect;
+    let row = fixture.by_label("Drum machine.loop").expect("the row with a detail").rect;
+    assert!(row.height() <= plain.height() + 0.5, "the row is one line high");
+    let text = |wanted: &str| fixture.texts().iter().find(|run| run.text == wanted).map(|run| run.rect).expect("the run is painted");
+    let (label, detail) = (text("Drum machine.loop"), text("~/Music/Sketches"));
+    assert!(detail.min.x > label.max.x, "the detail follows the label");
+    assert!(detail.center().y > label.min.y && detail.center().y < label.max.y, "on the label's line");
+    assert!(row.contains_rect(detail), "inside the row");
 }
 
 #[trial]
@@ -1075,8 +1150,8 @@ fn a_label_type_menu_shortcut_and_label_share_one_text_size() {
 }
 
 /// Where the labels "New" (a row naming an icon) and "Rulers" (a checked row) of an open click menu start under the
-/// root value `icons`.
-fn label_starts(icons: MenuIcons) -> (f32, f32) {
+/// env value `icons`.
+fn label_starts<V: EnvValue + Copy>(icons: V) -> (f32, f32) {
     let mut fixture = Fixture::new(move |ui| {
         with_env(
             ui,
@@ -1109,6 +1184,24 @@ fn hidden_menu_icons_drop_the_icon_column_and_keep_the_mark_column() {
     assert!(new_hidden < new_shown, "hidden, the icon column is gone: {new_hidden} against {new_shown}");
     assert!(rulers_hidden < rulers_shown, "and every row's label moves with it: {rulers_hidden} against {rulers_shown}");
     assert!((new_hidden - rulers_hidden).abs() < 0.5, "the labels still line up: {new_hidden} against {rulers_hidden}");
+}
+
+/// Larger menu icons (`MenuIconScale`) widen the lead column for the marks and the icons, so every label starts farther
+/// from the menu's edge and the labels still line up; at 100 percent the rows are the unscaled ones.
+#[trial]
+fn a_menus_icon_scale_widens_the_lead_column_and_keeps_the_labels_in_line() {
+    let (new, rulers) = label_starts(MenuIconScale::default());
+    let (new_large, rulers_large) = label_starts(MenuIconScale::new(150));
+    assert_eq!(label_starts(MenuIconScale::new(100)), (new, rulers), "100 percent is the unscaled menu");
+    assert!(new_large > new, "the larger icons push the label over: {new_large} against {new}");
+    assert!((new_large - rulers_large).abs() < 0.5, "the labels still line up: {new_large} against {rulers_large}");
+}
+
+/// A menu icon scale outside 100 to 300 percent becomes the nearer end, so a row's marks never draw at no size.
+#[trial]
+fn a_menu_icon_scale_stays_within_its_range() {
+    assert_eq!(MenuIconScale::new(0), MenuIconScale::new(100));
+    assert_eq!(MenuIconScale::new(u16::MAX), MenuIconScale::new(300));
 }
 
 /// Where the label "Cut" of an open iconless click menu starts, with a check row ("Enable") beside it or a plain one.

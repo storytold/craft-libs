@@ -98,7 +98,8 @@ fn simplify(pts: &[Point], tol: f64) -> Vec<Point> {
 fn resample(pts: &[Point], length: f64) -> Vec<Point> {
     const SAMPLES: usize = 256;
     let (Some(&first), Some(&last)) = (pts.first(), pts.last()) else { return Vec::new() };
-    let mut out = vec![first];
+    let mut out = Vec::with_capacity(SAMPLES);
+    out.push(first);
     let mut walked = 0.0;
     for (&a, &b) in pts.iter().zip(pts.iter().skip(1)) {
         let segment = a.distance(b);
@@ -123,14 +124,16 @@ fn resample(pts: &[Point], length: f64) -> Vec<Point> {
 fn closed_corners(pts: &[Point], tol: f64) -> Vec<Point> {
     let Some(&first) = pts.first() else { return Vec::new() };
     let start = pts.iter().enumerate().max_by(|(_, a), (_, b)| a.distance(first).total_cmp(&b.distance(first))).map_or(0, |(i, _)| i);
-    let ring: Vec<Point> = pts.iter().skip(start).chain(pts.iter().take(start)).copied().collect();
+    let mut ring = Vec::with_capacity(pts.len() + 1);
+    ring.extend(pts.iter().skip(start).chain(pts.iter().take(start)).copied());
     let Some(&first) = ring.first() else { return Vec::new() };
     let split = ring.iter().enumerate().max_by(|(_, a), (_, b)| a.distance(first).total_cmp(&b.distance(first))).map_or(0, |(i, _)| i);
-    let (Some(left), Some(right)) = (ring.get(..=split), ring.get(split..)) else { return Vec::new() };
+    let Some(left) = ring.get(..=split) else { return Vec::new() };
     let mut corners = simplify(left, tol);
     corners.pop();
-    let other: Vec<Point> = right.iter().copied().chain(std::iter::once(first)).collect();
-    let mut other = simplify(&other, tol);
+    ring.push(first);
+    let Some(right) = ring.get(split..) else { return Vec::new() };
+    let mut other = simplify(right, tol);
     other.pop();
     corners.extend(other);
     while corners.len() > 3 {

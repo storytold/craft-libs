@@ -50,6 +50,10 @@ pub(super) struct BodyHooks<'b> {
     pub(super) body: &'b mut dyn FnMut(&mut Ui, &mut BodyCx<'_>),
     /// The container's props, cloned once for the run: every hook and the measuring run read this copy.
     props: Arc<ContainerProps>,
+    /// The container's axis keeps its left-to-right order (`Props::ltr_axis`), read before step 1 takes its `Common`.
+    ltr_axis: bool,
+    /// The container's header, body and end region stand right to left (`BodyHooks::read_direction`).
+    frame_rtl: bool,
     /// The body's size from this pass's measuring run; `None` inside the measuring run itself.
     measured_body: Option<Vec2>,
     /// The header's size from this pass's measuring run; `None` without a header or inside the measuring run.
@@ -130,6 +134,8 @@ pub(super) struct BodyHooks<'b> {
     last_extent: (f32, f32),
     /// The height of a scroll strip (`ScrollIndicator::Strips`).
     strip: f32,
+    /// The thickness of a scroll bar and of the lane it takes.
+    bar: f32,
     /// The height of a control: the row a strip scrolls by.
     row: f32,
     /// This pass's sizes, recorded at step 17.
@@ -165,6 +171,8 @@ pub(super) struct BodyHooks<'b> {
     view: Option<Rect>,
     /// The scroll taker and reset room from the parts step, registered after sensing settles the clip.
     scroll_wheel: Option<(WheelTaker<Id>, WheelRoom)>,
+    /// The viewport that read this body's scroll position in the real pass.
+    scroll_reader: Option<egui::ViewportId>,
     save: Option<SaveKey>,
     layer: bool,
     /// How open the body is: 0 to 1, animating when the container's `Collapse` does.
@@ -234,13 +242,16 @@ impl<'b> BodyHooks<'b> {
     /// The hooks of `comp`'s run, over its props as they are now. They live on the heap: the run holds them while its
     /// children run.
     pub(super) fn of<C: super::Container>(comp: &C, body: &'b mut dyn FnMut(&mut Ui, &mut BodyCx<'_>)) -> Box<Self> {
-        Box::new(Self::new(body, Arc::new(comp.props(super::Internal::new()).clone())))
+        let ltr_axis = comp.common(super::Internal::new()).ltr_axis;
+        Box::new(Self::new(body, Arc::new(comp.props(super::Internal::new()).clone()), ltr_axis))
     }
 
-    pub(super) fn new(body: &'b mut dyn FnMut(&mut Ui, &mut BodyCx<'_>), props: Arc<ContainerProps>) -> Self {
+    pub(super) fn new(body: &'b mut dyn FnMut(&mut Ui, &mut BodyCx<'_>), props: Arc<ContainerProps>, ltr_axis: bool) -> Self {
         BodyHooks {
             body,
             props,
+            ltr_axis,
+            frame_rtl: false,
             measured_body: None,
             measured_header: None,
             measured_footer: Vec2::ZERO,
@@ -283,6 +294,7 @@ impl<'b> BodyHooks<'b> {
             last: BodyView::default(),
             last_extent: (0.0, 0.0),
             strip: 0.0,
+            bar: 0.0,
             row: 0.0,
             body_size: None,
             header_size: None,
@@ -301,6 +313,7 @@ impl<'b> BodyHooks<'b> {
             lane_overflows: None,
             view: None,
             scroll_wheel: None,
+            scroll_reader: None,
             save: None,
             layer: false,
             presence: Presence { t: 1.0, visible: true, exiting: false },

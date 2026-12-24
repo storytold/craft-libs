@@ -6,7 +6,7 @@ use craft_keymap::Chord;
 use craft_ui::contract::{Role, Show as _};
 use craft_ui::runtime::focus::{EditSet, KeyUse};
 use craft_ui::runtime::keys::{claim_alt_tap, escape_mods, take_alt_tap};
-use craft_ui::testing::focus::{intents_of, take_claimed};
+use craft_ui::testing::focus::{intents_of, settle, take_claimed};
 use craft_ui::testing::input::{key_press, key_repeat};
 use craft_ui::testing::{Frames, trial};
 use egui::{Event, Key, Modifiers};
@@ -24,6 +24,8 @@ fn the_first_arrow_and_escape_after_a_focus_change_act_as_intents() {
         let mut intents = intents_of(ui.ctx(), Some(id("a")), false);
         moves.borrow_mut().extend(intents.take_move().map(|(mv, _)| mv));
         cancels.set(cancels.get() + usize::from(intents.take(Intent::Cancel)));
+        // A component writes back what it took, so the Escape it took lets no focus go (L-245).
+        settle(ui.ctx(), Some(id("a")), &intents);
     };
     frames.idle(2, &mut show);
     focus(&mut frames, "a", &mut show);
@@ -45,7 +47,10 @@ fn a_held_escape_cancels_once() {
         let cancels = Cell::new(0);
         let mut show = |ui: &mut egui::Ui| {
             control(ui, "a");
-            cancels.set(cancels.get() + usize::from(intents_of(ui.ctx(), target, false).take(Intent::Cancel)));
+            let mut intents = intents_of(ui.ctx(), target, false);
+            cancels.set(cancels.get() + usize::from(intents.take(Intent::Cancel)));
+            // The focused component took the Escape, so it keeps the keyboard (L-245).
+            settle(ui.ctx(), target, &intents);
         };
         frames.idle(2, &mut show);
         if target.is_some() {

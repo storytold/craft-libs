@@ -166,6 +166,7 @@ fn a_painted_pointer_is_the_window_cursor_image_where_the_window_takes_one() {
         PaintedCursor::arrow(false),
         PaintedCursor::arrow(true),
         PaintedCursor::BlackArrow,
+        PaintedCursor::badged_arrow(CursorBadge::Target),
         PaintedCursor::path_text(true, false),
         PaintedCursor::pointer_tool(PointerGlyph::Crosshair, IconId::new("crop")),
         PaintedCursor::pointer_tool(PointerGlyph::Arrow, IconId::new("paint_bucket")),
@@ -191,6 +192,31 @@ fn a_painted_pointer_is_the_window_cursor_image_where_the_window_takes_one() {
     }
     let hidden = painted(&mut frames, PaintedCursor::Hidden);
     assert!(hidden.image.is_none() && hidden.shapes == 0 && hidden.icon == egui::CursorIcon::None);
+}
+
+/// The crosshair leaves room between its arms, so its badge sits closer to the hotspot than the arrow's, clear of both
+/// arms, and every selection badge takes the same place.
+#[trial]
+fn a_badge_sits_closer_to_the_crosshair_than_to_the_arrow_and_clear_of_its_arms() {
+    for scale in [1.0, 1.5, 2.0] {
+        let mut frames = frames(linux(), scale);
+        let mut bounds = |base, badge| {
+            frames.frame(vec![moved(AT)], |ui| {
+                cursor::request(ui.ctx(), Cursor::Painted(PaintedCursor::badged(base, badge)), CursorPriority::Tool);
+            });
+            let mut paint = frames.take_paint().expect("the frames record their paint");
+            paint.textures_delta.clear();
+            let marks = paint.shapes.iter().map(|s| s.shape.visual_bounding_rect()).filter(|r| r.is_positive());
+            marks.reduce(Rect::union).expect("the badge is painted").translate(-AT.to_vec2())
+        };
+        let plus = bounds(CursorIcon::Crosshair, CursorBadge::Add);
+        for badge in [CursorBadge::Add, CursorBadge::Subtract, CursorBadge::Intersect] {
+            let (cross, arrow) = (bounds(CursorIcon::Crosshair, badge), bounds(CursorIcon::Default, badge));
+            assert!(cross.center().x < arrow.center().x && cross.center().y < arrow.center().y, "{scale} {badge:?}: {cross:?} {arrow:?}");
+            assert!(cross.min.x > 1.0 && cross.min.y > 1.0, "{scale} {badge:?}: {cross:?} is clear of the arms through the hotspot");
+            assert!(cross.center().distance(plus.center()) < 0.1, "{scale} {badge:?}: {cross:?} sits where the plus does");
+        }
+    }
 }
 
 /// Selecting an anchor fills its square without filling the Direct Selection arrow.
@@ -457,6 +483,38 @@ fn a_pen_pointer_puts_the_nib_of_every_icon_set_on_the_hotspot() {
     }
 }
 
+/// A sampler pointer puts the centre of every icon set's target on the hotspot, whatever corner the tool names: the
+/// colour comes from under the target's centre, not from a pipette's tip (photocraft#22807).
+#[trial]
+fn a_sampler_pointer_puts_the_centre_of_every_icon_sets_target_on_the_hotspot() {
+    // The pipette's corner, as the eyedropper names it.
+    let corner = Vec2::new(2.0, 22.0);
+    for pack in ["lucide", "phosphor", "carbon", "tabler"] {
+        for scale in [1.0, 2.0] {
+            let mut frames = frames(linux(), scale);
+            frames.root(RootEnv::new().library_theme(pack_theme(pack)).mode(ModeChoice::Dark));
+            let image = painted(&mut frames, PaintedCursor::tool(IconId::new("sampler"), corner, None)).image.unwrap();
+            let (mut min, mut max) = ([i32::MAX; 2], [i32::MIN; 2]);
+            for y in 0..i32::from(image.size[1]) {
+                for x in 0..i32::from(image.size[0]) {
+                    if pixel(&image, x, y)[3] > 0 {
+                        (min, max) = ([min[0].min(x), min[1].min(y)], [max[0].max(x), max[1].max(y)]);
+                    }
+                }
+            }
+            let centre = [f64::from(min[0] + max[0]) / 2.0, f64::from(min[1] + max[1]) / 2.0];
+            let [hx, hy] = image.hotspot.map(f64::from);
+            // Within a device pixel and a half, for the halo and the odd-sized image.
+            let reach = 1.5 * f64::from(scale);
+            assert!(
+                (hx - centre[0]).abs() <= reach && (hy - centre[1]).abs() <= reach,
+                "{pack} at {scale}: hotspot {:?} is not the drawing's centre {centre:?}",
+                image.hotspot
+            );
+        }
+    }
+}
+
 /// A painted pointer is drawn in `overlay.cursor`: a theme that pins it gets a tool's icon and the pointer's own marks
 /// in the pin, with no pixel in `overlay.stroke`, and a theme that does not gets them in `overlay.stroke`, which the
 /// cursor colour follows.
@@ -616,6 +674,75 @@ fn the_black_arrow_stays_black_under_a_light_cursor_theme() {
     assert!(count(&black, false) > 0, "the black arrow's edge is white");
     assert!(count(&themed, false) > count(&themed, true), "the plain arrow takes the theme's white cursor colour");
     assert_eq!((black.size, black.hotspot), (themed.size, themed.hotspot), "the same arrow, tip on the same hotspot");
+}
+
+/// The badged arrow is the black arrow with a mark of its own beside it: the arrow's pixels are the black arrow's, and
+/// the mark has a black core and a white edge, under a white and a tinted cursor colour, in the themed and the
+/// monochrome look, at both sizes (photocraft#12587).
+#[trial]
+fn the_badged_arrow_and_its_mark_are_black_edged_in_white_in_every_theme() {
+    use craft_ui::primitives::DrawingCursorLook;
+    use craft_ui::runtime::cursor::ToolCursorSize;
+    for light in [true, false] {
+        for look in [DrawingCursorLook::Themed, DrawingCursorLook::Monochrome] {
+            for size in [ToolCursorSize::Standard, ToolCursorSize::Compact] {
+                let mut frames = frames(linux(), 2.0);
+                let mut root = RootEnv::new().library_theme(tinted_theme(light)).mode(ModeChoice::Dark);
+                root.values.set(look);
+                root.values.set(size);
+                frames.root(root);
+                frames.frame(Vec::new(), |_| {});
+                let arrow = painted(&mut frames, PaintedCursor::BlackArrow).image.unwrap();
+                let badged = painted(&mut frames, PaintedCursor::badged_arrow(CursorBadge::Target)).image.unwrap();
+                let ([ax, ay], [bx, by]) = (arrow.hotspot.map(i32::from), badged.hotspot.map(i32::from));
+                let (mut dark, mut white) = (0, 0);
+                for y in 0..i32::from(badged.size[1]) {
+                    for x in 0..i32::from(badged.size[0]) {
+                        let p = pixel(&badged, x, y);
+                        // The images centre on the hotspot, so a pixel of one is found in the other by its offset from it.
+                        let (px, py) = (x - bx + ax, y - by + ay);
+                        let inside = (0..i32::from(arrow.size[0])).contains(&px) && (0..i32::from(arrow.size[1])).contains(&py);
+                        let plain = if inside { pixel(&arrow, px, py) } else { [0; 4] };
+                        if plain[3] > 0 {
+                            assert_eq!(p, plain, "{light} {look:?} {size:?}: the mark covers the arrow at ({x}, {y})");
+                        } else if p[3] > 200 {
+                            assert!(p[0] == p[1] && p[1] == p[2], "{light} {look:?} {size:?}: a tinted pixel {p:?}");
+                            dark += usize::from(p[0] < 60);
+                            white += usize::from(p[0] > 225);
+                        }
+                    }
+                }
+                // The outline runs along both sides of the lines, so it covers more than they do.
+                assert!(dark > 0 && white > dark, "{light} {look:?} {size:?}: {dark} black and {white} white pixels in the mark");
+            }
+        }
+    }
+}
+
+/// No mark covers the arrow it rides beside, a wide one or one drawn in a thick theme stroke included.
+#[trial]
+fn no_mark_covers_the_arrow_it_rides_beside() {
+    use craft_theme::SizeValue;
+    for thin in [1.0, 2.0] {
+        let mut frames = frames(linux(), 2.0);
+        let mut root = RootEnv::new();
+        Arc::make_mut(&mut root.sizes).all.insert("stroke.thin".into(), SizeValue::Number(thin));
+        frames.root(root);
+        frames.frame(Vec::new(), |_| {});
+        let arrow = painted(&mut frames, PaintedCursor::BlackArrow).image.unwrap();
+        for badge in [CursorBadge::Scissors, CursorBadge::Target, CursorBadge::Copy, CursorBadge::NotAllowed, CursorBadge::Count(CountMark::Add)] {
+            let badged = painted(&mut frames, PaintedCursor::badged_arrow(badge)).image.unwrap();
+            let ([ax, ay], [bx, by]) = (arrow.hotspot.map(i32::from), badged.hotspot.map(i32::from));
+            for y in 0..i32::from(arrow.size[1]) {
+                for x in 0..i32::from(arrow.size[0]) {
+                    let plain = pixel(&arrow, x, y);
+                    if plain[3] == 255 {
+                        assert_eq!(pixel(&badged, x - ax + bx, y - ay + by), plain, "{badge:?}, stroke {thin}: covers the arrow at ({x}, {y})");
+                    }
+                }
+            }
+        }
+    }
 }
 
 /// An unchanged pointer hands the window the same image, so the integration uploads it to the OS once; a new size or
